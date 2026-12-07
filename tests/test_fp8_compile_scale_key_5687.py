@@ -5,9 +5,9 @@
 ``_decoded_weight_bound_ready`` used to compare a key that carries
 ``scale.data_ptr()``. On CUDA that comparison runs inside the traced forward
 (``_native_gemm_eligible`` -> ``_weights_fit_activation_dtype``), and dynamo
-rejects it as an "Unsupported: Data pointer comparison" graph break. The eager
-warm-up already publishes the bound for the current payload, so a trace or
-capture must read it without re-keying.
+rejects it as an "Unsupported: Data pointer comparison" graph break. During
+tracing the key is read from the real scale tensor. A matching eager bound can
+be reused, while a cache miss uses the wide decode without a host read.
 """
 
 import pytest

@@ -1,0 +1,127 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Compare packed audio-conditioned generation on real waveform processor outputs."""
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+
+
+@torch.inference_mode()
+def _worker(mode, root, device):
+    from safetensors.torch import load_file, save_file
+
+    torch.set_num_threads(1)
+    if mode == "standalone":
+        from tests.test_standalone_llama import _block_model_dependencies
+
+        _block_model_dependencies()
+        from gptqmodel_torch import load_checkpoint
+        from gptqmodel_torch.checkpoint import quantize_checkpoint
+
+        quantize_checkpoint(root / "source", root / "packed", group_size=16)
+        model = load_checkpoint(root / "packed", device=device, dtype=torch.float16)
+    else:
+        from gptqmodel import BACKEND, GPTQModel
+
+        model = GPTQModel.load(
+            str(root / "packed"),
+            backend=BACKEND.TORCH,
+            device=device,
+            dtype=torch.float16,
+            attn_implementation="eager",
+        ).model.eval()
+
+    requests = [load_file(root / f"prompt{i}.safetensors", device=device) for i in (0, 1)]
+    results = {}
+    for i, inputs in enumerate(requests):
+        inputs["input_features"] = inputs["input_features"].half()
+        output = model(**inputs, use_cache=True)
+        results[f"prefill{i}"] = output.logits.float()
+        results[f"decode{i}"] = model(
+            input_ids=torch.tensor([[6]], device=device), cache=output.cache, use_cache=True
+        ).logits.float()
+    assert (results["prefill0"][:, -1] - results["prefill1"][:, -1]).abs().max() > 1e-4
+    legacy = dict(requests[0])
+    ids = legacy["input_ids"]
+    select = ~((ids[0, 1:] == 4) & (ids[0, :-1] == 4))
+    select = torch.cat([select.new_ones(1), select])
+    legacy["input_ids"] = ids[:, select]
+    legacy["attention_mask"] = legacy["attention_mask"][:, select]
+    results["legacy"] = model(**legacy).logits.float()
+    torch.testing.assert_close(results["legacy"], results["prefill0"])
+    pair = {
+        "input_ids": legacy["input_ids"].expand(2, -1),
+        "attention_mask": legacy["attention_mask"].expand(2, -1),
+        "input_features": torch.cat([request["input_features"] for request in requests]),
+        "feature_attention_mask": torch.cat([request["feature_attention_mask"] for request in requests]),
+    }
+    batched = model(**pair)
+    results["merged_mask"] = batched.attention_mask
+    results["merged_logits"] = batched.logits[batched.attention_mask.bool()].float()
+    if mode == "standalone":
+        engine = model.continuous_dispatch(page_size=3, max_batch_size=2)
+        events = {0: [], 1: []}
+        for i, inputs in enumerate((legacy, requests[1])):
+            engine.submit(i, inputs["input_ids"][0].tolist(), processor_inputs=inputs, max_new_tokens=3)
+            for key, token, _ in engine.step():
+                events[key].append(token)
+        while len(events[1]) < 3:
+            for key, token, _ in engine.step():
+                events[key].append(token)
+        results["tokens"] = torch.tensor([events[0], events[1]])
+    else:
+        results["tokens"] = torch.cat(
+            [
+                model.generate(**inputs, do_sample=False, max_new_tokens=3, eos_token_id=None)[:, -3:]
+                for inputs in requests
+            ]
+        )
+    save_file({k: v.cpu().contiguous() for k, v in results.items()}, root / f"{mode}.safetensors")
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
+)
+def test_processor_audio_packed_parity(tmp_path, device):
+    import numpy as np
+    from safetensors.torch import load_file, save_file
+    from transformers import Qwen2AudioProcessor
+
+    from tests.test_qwen2_audio_support import _build_tiny_fixture, _synthetic_audio
+
+    source = _build_tiny_fixture(tmp_path / "source")
+    source.config.tie_word_embeddings = device == "cpu"
+    source.config.pad_token_id = 0
+    source.config.save_pretrained(tmp_path / "source")
+    processor = Qwen2AudioProcessor.from_pretrained(tmp_path / "source")
+    audio = _synthetic_audio()
+    for i, wave in enumerate((audio, np.cos(np.arange(5200, dtype=np.float32) * 0.3))):
+        inputs = processor(text=["tok5 <|AUDIO|> tok10"], audio=[wave], sampling_rate=16000, return_tensors="pt")
+        save_file(
+            {
+                k: inputs[k].contiguous()
+                for k in ("input_ids", "input_features", "feature_attention_mask", "attention_mask")
+            },
+            tmp_path / f"prompt{i}.safetensors",
+        )
+    for mode in ("standalone", "reference"):
+        subprocess.run(
+            [sys.executable, "-m", "tests.test_standalone_qwen2_audio", mode, str(tmp_path), device],
+            check=True,
+            timeout=180,
+        )
+    got = load_file(tmp_path / "standalone.safetensors")
+    want = load_file(tmp_path / "reference.safetensors")
+    for key in got:
+        torch.testing.assert_close(
+            got[key], want[key], atol=0 if key == "tokens" else 0.002, rtol=0 if key == "tokens" else 0.004
+        )
+
+
+if __name__ == "__main__":
+    _worker(sys.argv[1], Path(sys.argv[2]), sys.argv[3])

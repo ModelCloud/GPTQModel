@@ -97,6 +97,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Ricursive generation, attention, and training contracts](ricursive-cached-generation.md)
 - [Safetensors reference offload](safetensors-reference-offload.md)
 - [SINQ (Sinkhorn-normalized weight quantization)](sinq.md)
+- [LLVQ shell-indexed shape–gain quantization](llvq.md)
 - [Tetra 2-bit block quantization](tetra.md)
 - [FITQ trellis quantization](fitq.md)
 - [Torch compile fallback](torch-compile-fallback.md)

@@ -70,6 +70,7 @@ from .config import (
                      TWLAConfig,
                      VPTQConfig,
                      TetraConfig,
+                     LLVQConfig,
                      FITQConfig,
                      WeightOnlyConfig,
                      WeightOnlyMethod,

@@ -63,10 +63,10 @@ flowchart TD
 
 | Path | Weight traffic per forward | Enabled when |
 | --- | --- | --- |
-| `_forward_block_gemv` (`gptqmodel/utils/fp8_block_triton.py`) | reads the 1 B/element payload once; no decoded temporary | block payload, `float8_e4m3fn`/`float8_e5m2`, CUDA, a target that can lower that FP8 operand, FP16/BF16 activations, exact divisible 128-wide column blocks, range-safe FP16 bound, no autograd graph, row count at or below the measured fused limit |
-| `_forward_block_decode` | reads 1 B/element, writes the activation dtype once | the same payload conditions without the fused kernel's row/GEMM/grad limits, and a decoded weight that narrows into the activation dtype without overflow |
+| `_forward_block_gemv` (`gptqmodel/utils/fp8_block_triton.py`) | reads the 1 B/element payload once; no decoded temporary | block payload, `float8_e4m3fn`/`float8_e5m2`, CUDA, a target that can lower that FP8 operand, FP16/BF16 activations, exact divisible 128-wide column blocks, decoded weights within the activation dtype's finite range, no autocast or autograd graph, row count at or below the measured fused limit |
+| `_forward_block_decode` | reads 1 B/element, writes the activation dtype once | the same payload conditions without the fused kernel's row/GEMM/grad limits, a decoded weight that narrows into the activation dtype without overflow, and autocast disabled |
 | `_forward_lean_scaled_matmul` | reads 1 B/element, no decoded temporary | row/tensor scales (unchanged, #5146) |
-| portable decode | the two-pass cast and scale | every payload the predicates above reject: E8M0, AMD `fnuz` formats, padded/cropped block scales, non-CUDA, ROCm, an FP8 operand the target cannot lower, `torch.compile`/`export`, non-contiguous activations |
+| portable decode | the two-pass cast and scale | every payload the predicates above reject: E8M0, AMD `fnuz` formats, padded/cropped block scales, non-CUDA, ROCm, an FP8 operand the target cannot lower, `torch.compile`/`export`, autocast, non-contiguous activations |
 
 The fused limit is not a correctness boundary. It is where a general GEMM
 overtakes the decode-in-the-loop tiling that the fused kernel uses; past it the
@@ -115,13 +115,13 @@ resolved once per payload and shares that plan's cache invalidation.
 
 - A zero inverse scale decodes a code to `inf` and can turn a zero product
   into `NaN`, so those payloads keep the exact portable reference path.
-- The single-pass decode writes the decoded weight in the activation dtype, so
-  a payload whose decoded weight exceeds the FP16 finite range (for example
-  65536, above the FP16 maximum of 65504) would store `inf` and turn a finite
-  dot product into `NaN` (#5405). Those payloads keep the exact FP32 fallback,
-  which decodes and multiplies in FP32 and narrows only the result. The fused
-  product carries the same requirement; BF16 and FP32 keep the FP32 exponent
-  range and are unaffected.
+- The single-pass decode and fused product narrow decoded weights to the
+  activation dtype. The scale-derived bound must fit the finite maximum for
+  FP16 and BF16. Above the rounding boundary, narrowing a finite weight
+  produces `inf` and can turn a finite dot product into `NaN`. The fallback
+  decodes and multiplies in FP32, then casts the result to the activation dtype.
+- Under autocast, block payloads use the FP32 Torch path with autocast disabled
+  for the product. This preserves the operand range and the public output dtype.
 - A target whose Triton backend cannot lower the payload's FP8 operand keeps
   the portable decode (#5400). Triton only accepts `fp8e4nv` (`float8_e4m3fn`)
   at SM 8.9 and later, so an Ampere layer decodes through the portable path
@@ -129,11 +129,12 @@ resolved once per payload and shares that plan's cache invalidation.
 - `torch.compile`/`export` never see the launch. The decode plan is declined
   inside a trace, so the traced graph keeps the Torch decode, and
   `SUPPORTS_COMPILE_LEVEL` is unchanged. CUDA-graph capture is supported: the
-  launch is graph-safe, and the plan is resolved before capture.
-- The decode plan (layout, dtype, device family, range bound) is payload-derived
-  and cached per module. A reload, device move, dtype move, or weight/scale
-  rebind raises a generation counter and recomputes it, so a stale answer
-  cannot outlive the payload.
+  launch is graph-safe when the plan has been resolved for the current payload.
+- The module keys its decode plan and range bound on the payload metadata,
+  including the scale's storage and version. An eager forward can refresh a
+  stale bound. During capture or tracing, a stale or missing bound selects the
+  FP32 path without reading scale values on the host. Export also takes that
+  path because its substituted buffers may lack storage metadata.
 
 ## Validation
 

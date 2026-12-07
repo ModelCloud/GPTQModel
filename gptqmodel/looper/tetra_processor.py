@@ -34,6 +34,12 @@ log = setup_logger()
 class TetraProcessor(SharedInputCaptureProcessor):
     """Captures activations and quantizes modules with the Tetra workflow."""
 
+    supports_attention_sink_exclusion = False
+    task_cls = Tetra
+    linear_cls = TetraLinear
+    method = METHOD.TETRA
+    format = FORMAT.TETRA
+
     lifecycle = ProcessorLifecycleConfig(
         calibration=CalibrationTypes.EACH_MODULE_NEEDS_INPUT,
         checkpointing=CheckpointSupport.PRIMARY,
@@ -47,7 +53,7 @@ class TetraProcessor(SharedInputCaptureProcessor):
         forward: Optional[ForwardConfig] = None,
         calculate_w_wq_diff: bool = False,
     ):
-        if calibration is not None and calibration.exclude_attention_sinks:
+        if calibration is not None and calibration.exclude_attention_sinks and not self.supports_attention_sink_exclusion:
             raise ValueError(
                 "Tetra does not support `CalibrationConfig.exclude_attention_sinks`; leave it False."
             )
@@ -72,7 +78,7 @@ class TetraProcessor(SharedInputCaptureProcessor):
         bind_resolved_module_config(module, resolved_cfg)
 
         qcfg_clone = copy.deepcopy(self.qcfg)
-        task = Tetra(module=module, qcfg=qcfg_clone)
+        task = self.task_cls(module=module, qcfg=qcfg_clone)
         task.fallback = normalize_fallback(
             resolved_cfg.get("fallback", None),
             normalize_fallback(fallback, qcfg_clone.fallback),
@@ -182,11 +188,11 @@ class TetraProcessor(SharedInputCaptureProcessor):
         layers = {module.full_name: model.model.get_submodule(module.full_name)}
         module_label = getattr(module, "full_name", getattr(module, "name", ""))
 
-        kernel = getattr(model, "qlinear_kernel", None) or TetraLinear
+        kernel = getattr(model, "qlinear_kernel", None) or self.linear_cls
         backend = (
             BACKEND.TETRA_TRITON
             if getattr(kernel, "QUANT_TYPE", None) == "tetra_triton"
-            else BACKEND.TETRA_TORCH
+            else self.linear_cls.SUPPORTS_BACKENDS[0]
         )
         qmodule = self.build_quant_module(
             module,
@@ -208,15 +214,15 @@ class TetraProcessor(SharedInputCaptureProcessor):
 
     def finalize(self, model: BaseQModel, **kwargs):
         model.quantized = True
-        model.quantize_config.method = METHOD.TETRA
-        model.quantize_config.format = FORMAT.TETRA
+        model.quantize_config.method = self.method
+        model.quantize_config.format = self.format
         super().finalize(model=model, **kwargs)
 
     calibration_dataset_owner = "TetraProcessor"
 
     @classmethod
     def name(cls) -> str:
-        return "tetra"
+        return cls.method.value
 
     def has_captured_input_ids(self, name: str) -> bool:
         return self.tasks[name].fwd_counter > 0

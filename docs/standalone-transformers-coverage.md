@@ -1,0 +1,90 @@
+<!-- SPDX-FileCopyrightText: 2026 ModelCloud.ai
+SPDX-License-Identifier: Apache-2.0 -->
+
+# Transformers dependencies and standalone model coverage
+
+## Install the standalone runtime
+
+Build the pure-Python wheel from a repository checkout. The build uses the shared `gptqmodel_torch` sources and the GPT-QModel release version.
+
+```sh
+python -m pip install 'setuptools>=84.2.1,<85'
+python scripts/build_standalone_wheel.py --out-dir dist
+python -m venv .venv-standalone
+.venv-standalone/bin/python -m pip install dist/gptqmodel_torch-*.whl
+.venv-standalone/bin/python -I -c 'from gptqmodel_torch import supported_model_types; print(supported_model_types())'
+```
+
+Use a dedicated environment because the full GPT-QModel distribution ships the same Python package. The standalone distribution depends on PyTorch and DataShoal. DataShoal pulls in LogBar. Install a PyTorch build appropriate for the target hardware before installing the wheel if needed.
+
+For a local packed checkpoint from a supported architecture, pass token IDs directly to the loaded model.
+
+```python
+import torch
+from gptqmodel_torch import load_checkpoint
+
+model = load_checkpoint("/path/to/packed", device="cpu")
+with torch.inference_mode():
+    logits = model(input_ids=torch.tensor([[1, 2, 3]])).logits
+```
+
+## Inspect checkpoint configs and packed tensors
+
+The standalone wheel can resolve a local config for every model type registered in GPT-QModel. Pass one or more checkpoint directories to inspect them in bulk. Each directory produces one JSON record. A failed inspection sets a nonzero exit status after the remaining directories have been inspected.
+
+```sh
+python -m gptqmodel_torch.checkpoint_inspection --config-only /path/to/model-a /path/to/model-b
+python -m gptqmodel_torch.checkpoint_inspection /path/to/model-a /path/to/model-b
+```
+
+Config inspection preserves nested architecture metadata and uses the same trusted family selection as standalone loading and conversion. An explicit model type takes precedence over legacy architecture hints. The original alternating-attention Ministral checkpoint is identified by its declared Mistral layer schedule. The legacy MiniCPM architecture name is accepted when the model type is absent. Checkpoint-supplied Python paths are treated as data.
+
+Full inspection reads safetensors headers and checks shard membership, packed projection companions, dtype, group count, and dimensions for INT4 AWQ GEMM or GPTQ. It reports the stored tensor bytes and number of logical weights in packed projections. These checks apply even before a family has a standalone forward implementation. They verify the physical checkpoint layout. Numerical support requires executing the particular model and quantizer. For ordinary floating-point checkpoints the report describes the stored tensors.
+
+After changing model definitions, regenerate the trusted registry in a development environment with `python scripts/generate_checkpoint_registry.py`. Its `--check` option verifies the committed export. The runtime wheel consumes only declarative metadata. The integrated and standalone RWKV and xLSTM decoders also reuse the same tensor blocks, including their stabilized recurrent updates. Their constructors select ordinary or packed projections according to the checkpoint format, while xLSTM keeps the exponential memory gates dense.
+
+## Audit model coverage
+
+Run the inventory from the repository root in the GPT-QModel development environment. It reads the live `MODEL_MAP`, including aliases and registrations added after its initial dictionary declaration.
+
+```sh
+python scripts/audit_standalone_models.py --json /tmp/gptqmodel-standalone.json
+```
+
+The summary gives the registry total, declared standalone entries, importable standalone classes, model tasks and overlapping dependency groups. The JSON indexes evidence by exact, case-sensitive registry key. The following command shows the integrated and standalone paths for Mixtral.
+
+```sh
+python -c 'import json; r=json.load(open("/tmp/gptqmodel-standalone.json"))["mixtral"]; print(r["model_source"], r["standalone_decoder"], r["architecture_features_in_model_source"])'
+```
+
+For a completion gate, add `--require-all`. The command writes the entire report, prints every missing or unimportable registration, and exits with status 1 if any remain. This gate measures **selection and import coverage**. It runs before checkpoint loading or model construction.
+
+## What the audit measures
+
+| Evidence per registry key | Interpretation |
+| --- | --- |
+| Definition, model and config loaders, selected source, optional processor and tokenizer | The integrated checkpoint entry points. Task-aware native registries are resolved before scanning. An entry can select multiple model implementations from checkpoint metadata, as with Kimi Linear. |
+| Task and source features | The inference surface exposed by the registered head and features referenced by the selected module. Different configurations in one module can activate different features. A feature implemented in a parent class or delegated submodel can be absent from this column. |
+| Direct Transformers symbols and groups | Syntactic imports in the selected model source and config or config-loader source, including imports under conditions and inside functions. |
+| Transitive Transformers symbols and groups | Imports reachable by following explicit Python import statements into other local port modules. These include optional training, processor and generation imports. Dynamic imports and non-port third-party dependencies are outside this scan. Group totals count registry keys and can overlap. |
+| Declared standalone entry, importable standalone class, import error | A separate Python process queries the standalone registry and resolves each model type while refusing imports of `transformers` and `gptqmodel`. A missing module and a missing registry key remain distinguishable. |
+
+A selected class can still reject a given configuration, quantizer, feature or tensor layout. **End-to-end support** requires a numerical checkpoint test through `gptqmodel_torch.load_checkpoint` in the clean process. Exercise a real single-file or indexed fixture, compare dense or packed logits with the integrated port, then compare cached continuations and the public generation or task output. A tokenizer or media processor, where required, has its own input contract. The framework-free boundary for pretokenized or preprocessed inputs can be tested separately from text or media preprocessing.
+
+## Calibration coverage
+
+The standalone converter supports weight-only round-to-nearest for its registered decoder families. Llama, Mistral, Ministral 3, Qwen2, Qwen3, Gemma 2, and OLMo 3 also support sequential, activation-calibrated GPTQ on CPU. The caller supplies representative unpadded token IDs. The converter collects projection input covariance, applies Hessian-based error feedback, and replays packed groups before calibrating later projections. It materializes one decoder layer at a time and keeps calibration hidden states in host memory. A separate tokenizer can produce these token IDs. The quantized checkpoint uses the same standalone loader and paged decoder as an RTN checkpoint.
+
+## Reusing port implementations
+
+Keep the installed Transformers implementation as the development oracle for the integrated surface. Move shared inference code into ordinary modules under `gptqmodel_torch`. Existing integrated ports can import those modules and keep their Transformers-facing config, pretrained-model, processor and output wrappers. The standalone loader imports the shared modules directly. This direction avoids importing `gptqmodel` during standalone startup and avoids installing a substitute package named `transformers`.
+
+| Integration step | Framework dependencies to replace or isolate | Evidence required |
+| --- | --- | --- |
+| Config and checkpoint loading | Extract the inference fields currently read from `PreTrainedConfig`, including nested text, vision and audio configs. Reuse local safetensors index loading and packed tensor validation. Connect checkpoint keys, tied weights and architecture aliases to explicit constructors. | Round-trip dense and supported packed checkpoints, including sharded files. Check missing keys, tied embeddings and unsupported formats. |
+| Dense decoder layers | Share the existing port's projection ordering, normalization, positional encoding, attention mask and residual equations. Replace framework model outputs with lightweight named results. Make mask construction and cache access explicit arguments. | Compare full-prompt and cached logits, per-layer K/V and masked batches. Include GQA, sliding windows and rotary scaling where supported. |
+| Expert and recurrent models | Keep expert routing, tensor packing, grouped projections, convolution history and recurrent state in their original representation. Reuse the owned cache interfaces for ordinary K/V, compressed K/V, convolution and recurrent tensors. | Compare route IDs or expert contributions and per-request state over page boundaries. Cover late admission and cancellation. |
+| Conditional and multimodal models | Move encoder/decoder and cross-attention handoff, image patch placement, audio features and position metadata into explicit inputs. Keep processor entry points separate from embedding logic. | Compare two different source inputs with the same text prompt, encoder projection reuse, and continuation after media has been consumed. |
+| Nonstandard tasks and generation | Preserve the native output contract for headless representations, diffusion refinement, trajectories, scores, action predictions, waveforms and parallel audio codebooks. Some checkpoints expose only a decoder tower of a larger architecture. | Compare the appropriate native output and stopping rule for each task, including codes, scores or waveform samples where applicable. |
+
+Use the evidence for a specific family before deciding which pieces can be shared. Establish checkpoint and numerical equivalence with weight-loading and execution tests for the particular architecture.
