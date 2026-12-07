@@ -9,7 +9,7 @@ from torch.nn import functional as F
 from transformers.masking_utils import create_bidirectional_mask
 from transformers.modeling_outputs import BaseModelOutputWithPooling
 from transformers.utils.output_capturing import capture_outputs
-from transformers.utils import can_return_tuple
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.generation import GenerationMixin
 from ..clip.modeling_clip import eager_attention_forward as simple_eager_attention_forward
 from ..phi3.modeling_phi3 import (
@@ -86,7 +86,7 @@ class Phi4MultimodalVisionEmbeddings(nn.Module):
         )
 
     def forward(self, pixel_values, patch_attention_mask):
-        tokens = self.patch_embedding(pixel_values).flatten(2).transpose(1, 2)
+        tokens = self.patch_embedding(pixel_values.to(self.patch_embedding.weight)).flatten(2).transpose(1, 2)
         mask = patch_attention_mask.bool()
         side = self.num_patches_per_side
         boundaries = torch.arange(1 / side, 1, 1 / side, device=tokens.device)
@@ -208,6 +208,7 @@ class Phi4MultimodalImageEmbedding(nn.Module):
 class Phi4MultimodalFeatureEmbedding(nn.Module):
     def __init__(self, config):
         super().__init__()
+        self.config = config
         self.image_token_id = config.vision_config.image_token_id
         self.audio_token_id = config.audio_config.audio_token_id
         self.image_embed = Phi4MultimodalImageEmbedding(config)
@@ -254,6 +255,7 @@ class Phi4MultimodalModel(Phi3Model, Phi4MultimodalPreTrainedModel):
         self.embed_tokens_extend = Phi4MultimodalFeatureEmbedding(config)
         self.post_init()
 
+    @deprecate_kwarg("past_key_values", "5.40", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -302,6 +304,7 @@ class Phi4MultimodalForCausalLM(Phi3ForCausalLM, Phi4MultimodalPreTrainedModel):
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
         self.post_init()
 
+    @deprecate_kwarg("past_key_values", "5.40", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -338,6 +341,7 @@ class Phi4MultimodalForCausalLM(Phi3ForCausalLM, Phi4MultimodalPreTrainedModel):
             **kwargs,
         )
 
+    @deprecate_kwarg("past_key_values", "5.40", new_name="cache")
     def prepare_inputs_for_generation(
         self,
         input_ids,

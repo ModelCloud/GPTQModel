@@ -21,7 +21,8 @@ def _probe(reverse):
         for name, cls in classes:
             if isinstance(cls, type) and cls.__module__ == module.__name__ and issubclass(cls, NativePreTrainedModel):
                 capabilities[f"{path.parent.name}.{name}"] = [
-                    cls._can_set_attn_implementation(), cls._can_set_experts_implementation()
+                    cls._can_set_attn_implementation(),
+                    cls._can_set_experts_implementation(),
                 ]
     return capabilities
 
@@ -30,8 +31,11 @@ def test_native_backend_load_order(tmp_path):
     snapshots = []
     for direction in ("forward", "reverse"):
         output = tmp_path / f"{direction}.json"
-        subprocess.run([sys.executable, "-m", "tests.test_native_backend_load_order", direction, str(output)],
-                       cwd=Path(__file__).resolve().parents[1], check=True)
+        subprocess.run(
+            [sys.executable, "-m", "tests.test_native_backend_load_order", direction, str(output)],
+            cwd=Path(__file__).resolve().parents[1],
+            check=True,
+        )
         snapshots.append(json.loads(output.read_text()))
     assert snapshots[0] == snapshots[1]
 
