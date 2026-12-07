@@ -681,49 +681,50 @@ def test_pairswap_batched_pairs_match_host_decision_reference(device):
     initial = solver._project(weight, grids)
 
     expected, expected_flips = _pairswap_reference(solver, weight, initial.clone(), hessian, grids)
-    actual, flips = solver._pairswap(weight, initial.clone(), hessian, grids)
+    with torch.device(device):
+        actual, flips = solver._pairswap(weight, initial.clone(), hessian, grids)
 
     assert flips == expected_flips
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
-def test_pairswap_bounds_host_reads_per_batch(monkeypatch):
-    torch.manual_seed(5)
-    weight = torch.randn(OUT_FEATURES, IN_FEATURES) * 0.2
-    x = _calibration()
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("improves", [False, True], ids=["no-gain", "tied-gains"])
+def test_pairswap_bounds_host_reads_per_batch(device, improves):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+
+    # Every pair has the same gain. With a positive gain, only the first
+    # pair in the seeded order should move, and only once per output row.
+    weight = torch.full((1, 4), 0.75 if improves else 0.0, device=device)
+    initial = torch.zeros_like(weight)
+    hessian = torch.eye(4, device=device)
+    scale = torch.ones((1, 1), device=device)
+    grid = _Grid(0, 4, scale, torch.zeros_like(scale), None, None, 7)
     config = _small_config(
         group_size=-1,
         pairswap_mode="always",
-        pairswap_rounds=3,
-        pairswap_batch=4,
-        pairswap_pairs=3,
-        pairswap_seed=0,
+        pairswap_rounds=1,
+        pairswap_batch=1,
+        pairswap_pairs=2,
+        pairswap_seed=17,
     )
-    solver = ADMMQ(_make_layer(weight), qcfg=config)
-    solver.quantizer.configure(perchannel=True)
-    solver.add_batch(x, None)
-    grids = solver._fit_grids(weight)
-    initial = solver._project(weight, grids)
+    solver = ADMMQ(_make_layer(weight.cpu()).to(device), qcfg=config)
+    expected = initial.clone()
+    if improves:
+        generator = torch.Generator(device="cpu").manual_seed(config.pairswap_seed)
+        first_pair = torch.randperm(4, generator=generator, device="cpu")[:2].to(device)
+        expected[:, first_pair] = 1.0
 
-    reads = {"count": 0}
-    real_item = torch.Tensor.item
-    real_tolist = torch.Tensor.tolist
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        actual, flips = solver._pairswap(weight, initial, hessian, [grid])
 
-    def counting_item(self):
-        reads["count"] += 1
-        return real_item(self)
-
-    def counting_tolist(self):
-        reads["count"] += 1
-        return real_tolist(self)
-
-    monkeypatch.setattr(torch.Tensor, "item", counting_item)
-    monkeypatch.setattr(torch.Tensor, "tolist", counting_tolist)
-    solver._pairswap(weight, initial.clone(), _damped_hessian(x, 0.01), grids)
-
-    # Every batch reads the gain once; an applied batch reads both indices
-    # once more. The original loop read the device four times per applied pair.
-    assert reads["count"] <= 2 * int(config.pairswap_rounds) * int(config.pairswap_batch) + 1
+    assert flips == int(improves)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    # The dispatcher also exposes the implicit scalar conversions made by
+    # indexing a tensor with a 0-D tensor. A Python item() wrapper misses them.
+    reads = sum(event.count for event in profile.key_averages() if event.key == "aten::_local_scalar_dense")
+    assert reads == 2  # One gain per batch and one flip count per solve.
 
 
 def test_projection_objective_is_squared_frobenius_norm():

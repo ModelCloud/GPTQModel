@@ -774,7 +774,10 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
     admm_worker_count = 0
 
     def admm_eigensolve_and_rank_update() -> None:
-        """Check ADMM-Q's solver and PairSwap primitives with independent oracles."""
+        """Check ADMM-Q's solver and PairSwap with independent oracles."""
+        from gptqmodel.quantization.admmq import ADMMQ, _Grid
+        from gptqmodel.quantization.config import ADMMQConfig
+
         nonlocal admm_worker_count
         if not hasattr(admm_thread, "device"):
             with admm_device_lock:
@@ -794,6 +797,15 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         before = torch.ones((16, 128), dtype=torch.float32)
         expected_update = before - shift[:, None] * row[None, :]
 
+        pair_generator = torch.Generator(device="cpu").manual_seed(admm_thread.seed)
+        first_pair = torch.randperm(4, generator=pair_generator, device="cpu")[:2]
+        expected_pair_update = torch.zeros((1, 4), device="cpu")
+        expected_pair_update[:, first_pair] = 1.0
+        config = ADMMQConfig(
+            group_size=-1, offload_to_disk=False, pairswap_rounds=1,
+            pairswap_pairs=2, pairswap_batch=1, pairswap_seed=admm_thread.seed,
+        )
+
         with torch.cuda.stream(admm_thread.stream), torch.inference_mode():
             eigenvalues, eigenvectors = torch.linalg.eigh(hessian.to(device))
             rebuilt = (eigenvectors * eigenvalues) @ eigenvectors.T
@@ -802,8 +814,20 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             actual_hessian = rebuilt.cpu()
             actual_update = gradient.cpu()
 
+            solver = ADMMQ(torch.nn.Linear(4, 1, bias=False, device=device), qcfg=config)
+            weight = torch.full((1, 4), 0.75, device=device)
+            scale = torch.ones((1, 1), device=device)
+            grid = _Grid(0, 4, scale, torch.zeros_like(scale), None, None, 7)
+            actual_pair_update, flips = solver._pairswap(
+                weight, torch.zeros_like(weight), torch.eye(4, device=device), [grid],
+            )
+            actual_pair_update = actual_pair_update.cpu()
+
         torch.testing.assert_close(actual_hessian, hessian, rtol=1e-9, atol=1e-9)
         torch.testing.assert_close(actual_update, expected_update, rtol=0, atol=0)
+        torch.testing.assert_close(actual_pair_update, expected_pair_update, rtol=0, atol=0)
+        if flips != 1:
+            raise AssertionError(f"expected one PairSwap row update, got {flips}")
 
     def awq_fp32_dequantize() -> bool:
         """Exercise the shared AWQ FP32 dense fallback on two worker devices."""
