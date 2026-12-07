@@ -158,7 +158,10 @@ class HrmTextModel(HrmTextPreTrainedModel):
             position_ids = (torch.arange(x.size(1), device=x.device) + start)[None, :]
         prefix = None
         if self.config.prefix_lm and token_type_ids is not None:
-            prefix = lambda b, h, q, k: (token_type_ids[b, q] == 0) & (token_type_ids[b, k] == 0)
+
+            def prefix(b, h, q, k):
+                return (token_type_ids[b, q] == 1) & (token_type_ids[b, k] == 1)
+
         mask = create_causal_mask(self.config, x, attention_mask, cache, position_ids, or_mask_function=prefix)
         rotary = self.rotary_emb(x, position_ids)
         offset = 0

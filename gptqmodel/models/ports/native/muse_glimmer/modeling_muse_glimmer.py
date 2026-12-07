@@ -5,7 +5,6 @@
 import math
 import torch
 from torch import nn
-from torch.nn import functional as F
 from transformers.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
@@ -15,7 +14,7 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 from transformers.utils.deprecation import deprecate_kwarg
 from ..gemma3.modeling_gemma3 import apply_rotary_pos_emb, Gemma3RMSNorm
-from ..lfm2.modeling_lfm2 import Lfm2RotaryEmbedding, Lfm2RMSNorm, eager_attention_forward
+from ..lfm2.modeling_lfm2 import Lfm2RotaryEmbedding, eager_attention_forward
 from ..lfm3_vl.modeling_lfm3_vl import (
     Lfm3VlModel,
     Lfm3VlForConditionalGeneration,
@@ -23,7 +22,6 @@ from ..lfm3_vl.modeling_lfm3_vl import (
     Lfm3VlModelOutputWithPast,
     Lfm3VlCausalLMOutputWithPast,
     AxialRotaryEmbedding,
-    patch_coordinates,
 )
 from .configuration_muse_glimmer import MuseGlimmerConfig, MuseGlimmerTextConfig, MuseGlimmerVisionConfig
 
@@ -192,14 +190,25 @@ class MuseGlimmerVisionPatchEmbedder(nn.Module):
 
     def forward(self, pixel_values, grid_thw):
         x = self.patch_embedding(pixel_values.to(self.patch_embedding.weight.dtype))
-        table = self.position_embedding_table.weight.view(*self.table_shape, -1).permute(2, 0, 1)[None]
         features = []
+        table_h, table_w = self.table_shape
         for t, h, w in grid_thw.tolist():
-            u = (torch.arange(h, device=x.device).float() + 0.5) * 2 / h - 1
-            v = (torch.arange(w, device=x.device).float() + 0.5) * 2 / w - 1
-            grid = torch.stack(torch.meshgrid(v, u, indexing="ij")[::-1], dim=-1)
-            image = F.grid_sample(table.float(), grid[None], align_corners=False).to(x.dtype)[0].permute(1, 2, 0)
-            features.append(image.reshape(-1, x.shape[-1]).repeat(t, 1))
+
+            def neighbors(length, side):
+                coords = (torch.arange(length, device=x.device).float() + 0.5) * side / length - 0.5
+                left = coords.floor().long()
+                corners = left[:, None] + torch.arange(2, device=x.device)
+                weight = (1 - (coords[:, None] - corners).abs()).clamp_min(0)
+                weight = weight * ((corners >= 0) & (corners < side))
+                return corners.clamp(0, side - 1), weight
+
+            rows, wr = neighbors(w, table_h)
+            cols, wc = neighbors(h, table_w)
+            index = rows[:, None, :, None] * table_w + cols[None, :, None, :]
+            weight = wr[:, None, :, None] * wc[None, :, None, :]
+            pos = self.position_embedding_table(index.flatten(-2))
+            pos = (pos * weight.flatten(-2).unsqueeze(-1)).sum(-2)
+            features.append(pos.reshape(-1, x.shape[-1]).repeat(t, 1).to(x.dtype))
         return x + torch.cat(features)
 
 
@@ -276,7 +285,7 @@ class MuseGlimmerVisionModel(MuseGlimmerPreTrainedModel):
     def forward(self, pixel_values, grid_thw, **kwargs):
         x = self.ln_pre(self.patch_embedder(pixel_values, grid_thw))
         grids = grid_thw.tolist()
-        window = self.config.pos_emb_width
+        window = self.config.pos_emb_height
         coordinates = []
         window_order = []
         window_sizes = []
@@ -329,11 +338,11 @@ class MuseGlimmerModel(Lfm3VlModel, MuseGlimmerPreTrainedModel):
         self.vision_adapter = MuseGlimmerVisionAdapter(
             config.out_hidden_size,
             config.projector_hidden_size,
-            config.text_config.hidden_size,
+            config.projector_hidden_size,
             config.projector_hidden_act,
             False,
         )
-        self.vision_projection = nn.Linear(config.text_config.hidden_size, config.text_config.hidden_size, bias=False)
+        self.vision_projection = nn.Linear(config.projector_hidden_size, config.text_config.hidden_size, bias=False)
         self.perception_emb_norm = MuseGlimmerRMSNorm(config.text_config.hidden_size, config.text_config.rms_norm_eps)
         self.post_init()
 
