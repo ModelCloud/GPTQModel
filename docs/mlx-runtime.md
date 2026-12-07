@@ -185,7 +185,7 @@ The after column is an exact packed transfer: the converted affine words are the
 source layer's own codes, with the source scales cast to float16 as MLX
 requires.
 
-## MACaQ, NF12, FITQ, LLVQ, Tetra and CPTC Metal kernels
+## MACaQ, NF12, FITQ, LLVQ, Tetra, CPTC, NVFP4, SINQ and TWLA Metal kernels
 
 These additional formats transfer their packed checkpoint state unchanged and
 run on dedicated Metal kernels.
@@ -256,6 +256,62 @@ Torch devices do not include MPS. Against the Torch CPU reference the fused
 GEMV matches at FP32 rounding scale (relative L2 `2.5e-7` at one token,
 `1.1e-6` at eight tokens); the 128-token prefill path uses the matrix units and
 stays at relative L2 `7.6e-4`.
+
+### NVFP4 linear dispatch
+
+`MlxNVFP4Linear` keeps the packed E2M1 nibbles, E4M3 block scales and the
+per-tensor multiplier. The two-nibbles-per-byte checkpoint is the
+little-endian prefix of MLX's eight-nibbles-per-`uint32` NVFP4 layout, so the
+weight is a `uint8 -> uint32` reinterpretation with no repack. The multiplier
+folds into the activation, and `mx.quantized_matmul(..., mode="nvfp4")`
+decodes the block scales on the matrix units. A custom Metal GEMV and tiled
+decoder remain as a fallback for MLX builds without native NVFP4 support.
+
+| Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 6.18 ms | 1.66 ms | **0.17 ms** | **10x** |
+| 8 | 6.46 ms | 1.72 ms | **0.18 ms** | **9.4x** |
+| 128 | 7.61 ms | 1.82 ms | **0.25 ms** | **7.2x** |
+
+The one-token path matches the Torch FP32 reference at relative L2
+`1.6e-7`; wider batches use MLX's matrix units and stay at relative L2
+`4.1e-4`. See [NVFP4](nvfp4.md#apple-silicon-mlxmetal).
+
+### SINQ linear dispatch
+
+`MlxSINQLinear` reuses the GPTQ affine repack for SINQ's
+`qweight`/`qzeros`/`scales` payload and wraps the stock MLX
+`QuantizedLinear` with the input-column `sinq_scale`. The scale is applied to
+the activation before the matmul, so the packed weight is never expanded.
+Only uniform 1D tiling with 32-aligned input and output widths transfers;
+2D tiling and the NF4/NF3 codebooks keep the Torch path.
+
+| Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 4.62 ms | 2.25 ms | **0.17 ms** | **13x** |
+| 8 | 5.65 ms | 2.23 ms | **0.21 ms** | **11x** |
+| 128 | 6.59 ms | 2.42 ms | **0.27 ms** | **9x** |
+
+The MLX path stays within relative L2 `7.3e-4` of the Torch FP32 reference.
+See [SINQ](sinq.md#apple-silicon-mlxmetal).
+
+### TWLA linear dispatch
+
+`MlxTWLALinear` keeps the packed INT32 ternary words, per-group scales and
+shifts, and the two Kronecker factors. The optional rotation and per-group
+activation quantizer run as MLX ops; the contraction decodes one group at a
+time and multiplies it on Metal. Each group tile is released after its
+matmul, so the packed weight is never expanded to a dense layer.
+
+| Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 10.94 ms | 3.54 ms | **1.22 ms** | **2.9x** |
+| 8 | 12.11 ms | 3.93 ms | **1.31 ms** | **3.0x** |
+| 128 | 16.07 ms | 4.17 ms | **1.50 ms** | **2.8x** |
+
+The weight-only path matches the Torch FP32 reference at relative L2
+`7.1e-4`; KOTMS rotation stays at `1.9e-3` and 4-bit activation quantization
+at `1.7e-2`. See [TWLA](twla.md#apple-silicon-mlxmetal).
 
 ### SealKV codec on Metal
 

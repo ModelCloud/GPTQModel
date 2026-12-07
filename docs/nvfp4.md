@@ -145,6 +145,30 @@ decoder, measured with the same harness:
 The absolute values move between runs; the `origin/main` to fused ratio is
 the meaningful comparison.
 
+### Apple Silicon MLX/Metal
+
+`MlxNVFP4Linear` transfers the three packed checkpoint tensors unchanged.
+The checkpoint's two-nibbles-per-byte storage is already the little-endian
+prefix of MLX's eight-nibbles-per-`uint32` NVFP4 layout, so the weight is a
+plain `uint8 -> uint32` reinterpretation. The per-tensor `weight_scale_2`
+folds into the activation, and MLX's fused NVFP4 Metal matmul decodes each
+E2M1 nibble and E4M3 block scale inside the kernel. A custom Metal GEMV and
+tiled decoder remain as a fallback for MLX builds without the native NVFP4
+mode.
+
+On an M5 Ultra with a synthetic `K=N=4096` layer, FP32 activations, medians
+of 20 warm forwards:
+
+| Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 6.18 ms | 1.66 ms | **0.17 ms** | **10x** |
+| 8 | 6.46 ms | 1.72 ms | **0.18 ms** | **9.4x** |
+| 128 | 7.61 ms | 1.82 ms | **0.25 ms** | **7.2x** |
+
+The one-token path matches the Torch FP32 reference at relative L2
+`1.6e-7`. Wider batches use MLX's matrix units and stay at relative L2
+`4.1e-4`. See [MLX runtime](mlx-runtime.md#nvfp4-linear-dispatch).
+
 ## End-to-end scores
 
 Every row below was produced by the current solver (full conditional
