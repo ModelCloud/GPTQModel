@@ -4,6 +4,7 @@
 
 import math
 from collections.abc import Mapping
+from functools import partial
 
 import torch
 from torch import nn
@@ -232,7 +233,7 @@ class StandaloneBart(_SourceDecoder):
     config_defaults = {}
     tied_embedding_key = "model.decoder.embed_tokens.weight"
 
-    def __init__(self, config):
+    def __init__(self, config, *, _fixed_positions=None):
         nn.Module.__init__(self)
         architectures = config.get("architectures")
         decoder_only = config.get("is_decoder", False) and not config.get("is_encoder_decoder", True)
@@ -271,7 +272,10 @@ class StandaloneBart(_SourceDecoder):
         self.model = nn.Module()
         decoder = self.model.decoder = nn.Module()
         decoder.embed_tokens = nn.Embedding(config["vocab_size"], width)
-        decoder.embed_positions = self.make_positions(config, width)
+        if _fixed_positions is None:
+            decoder.embed_positions = nn.Embedding(config["max_position_embeddings"] + self.position_offset, width)
+        else:
+            decoder.embed_positions = _fixed_positions(width)
         decoder.layernorm_embedding = nn.LayerNorm(width) if self.normalize_embeddings else nn.Identity()
         setattr(decoder, self.final_norm, nn.LayerNorm(width) if self.pre_norm else nn.Identity())
         decoder.layers = nn.ModuleList(
@@ -281,9 +285,6 @@ class StandaloneBart(_SourceDecoder):
         setattr(self, self.head_name, nn.Linear(width, config["vocab_size"], bias=False))
         self.tie_weights()
         self.eval()
-
-    def make_positions(self, config, width):
-        return nn.Embedding(config["max_position_embeddings"] + self.position_offset, width)
 
     @property
     def decoder(self):
@@ -379,12 +380,10 @@ class StandaloneTrOCR(StandaloneBart):
 
     def __init__(self, config):
         self.normalize_embeddings = config.get("layernorm_embedding", True)
-        super().__init__(config)
-
-    def make_positions(self, config, width):
-        if config.get("use_learned_position_embeddings", True):
-            return super().make_positions(config, width)
-        return TokenPositions(width, config.get("pad_token_id", 1))
+        fixed_positions = None
+        if not config.get("use_learned_position_embeddings", True):
+            fixed_positions = partial(TokenPositions, padding_idx=config.get("pad_token_id", 1))
+        super().__init__(config, _fixed_positions=fixed_positions)
 
     def prepare_positions(self, hidden, position_ids, input_ids, offset):
         if isinstance(self.decoder.embed_positions, TokenPositions):
