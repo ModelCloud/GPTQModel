@@ -7,7 +7,6 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers import initialization as init
-from transformers.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.core_model_loading import Concatenate, MergeModulelist, WeightConverter
 from transformers.generation import GenerationMixin
@@ -19,6 +18,8 @@ from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
 from transformers.utils import can_return_tuple
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..native.lfm3.modeling_lfm3 import Lfm3RotaryEmbedding
 from ..native.llama.modeling_llama import apply_rotary_pos_emb, eager_attention_forward

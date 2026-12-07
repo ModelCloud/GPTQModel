@@ -20,7 +20,6 @@ from typing import Optional
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
@@ -30,6 +29,8 @@ from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ...dispatch import is_dispatch_cache
 from .configuration_grinmoe import GRINMoEConfig

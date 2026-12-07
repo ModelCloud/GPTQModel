@@ -4,10 +4,11 @@
 import torch
 from torch import nn
 from transformers import PreTrainedConfig
-from transformers.activations import ACT2FN
 from transformers.modeling_outputs import MultimodalBaseModelOutputWithPast, MultimodalCausalLMOutputWithPast
 from transformers.modeling_utils import slice_logits_to_keep
 from transformers.utils import can_return_tuple
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..aria_text import AriaTextConfig, AriaTextModel
 from ..native.llava.modeling_llava import LlavaForConditionalGeneration, LlavaModel, LlavaPreTrainedModel

@@ -3,7 +3,6 @@
 """BioGPT's autoregressive biomedical text decoder."""
 import torch
 from torch import nn
-from transformers.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.generation import GenerationMixin
@@ -12,6 +11,8 @@ from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..native.bart.modeling_bart import BartScaledWordEmbedding
 from ..native.llama.modeling_llama import LlamaForCausalLM

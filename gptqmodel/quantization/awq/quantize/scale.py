@@ -9,7 +9,6 @@ from typing import Dict, Iterable, List, Set, Tuple
 
 import torch
 import torch.nn as nn
-from transformers.activations import GELUActivation, GELUTanh, NewGELUActivation
 
 from gptqmodel._rocm_env import running_on_rocm
 from gptqmodel.quantization.awq.modules.act import ScaledActivation
@@ -17,6 +16,7 @@ from gptqmodel.quantization.awq.utils.module import get_op_by_name, set_op_by_na
 from gptqmodel.quantization.norm_tuning import resolve_gain_offset
 from gptqmodel.utils.device import get_device
 from gptqmodel.utils.model import move_to
+from gptqmodel_torch.activations import GELUActivation, GELUTanh, NewGELUActivation
 
 
 log = logging.getLogger(__name__)
@@ -60,7 +60,7 @@ _TRANSFORMERS_FOLD_NORM_PATHS = frozenset(
 )
 _TRANSFORMERS_FOLD_ACTIVATION_PATHS = frozenset(
     f"transformers.models.{family}.modeling_{family}.{name}" for family, name in _VENDORED_FOLD_ACTIVATIONS
-)
+) | {"transformers.activations.GELUActivation", "transformers.activations.NewGELUActivation", "transformers.activations.GELUTanh"}
 
 
 def _class_paths(module):

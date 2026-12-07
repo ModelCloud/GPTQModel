@@ -4,7 +4,7 @@
 
 import torch
 from torch import nn
-from transformers.activations import ACT2FN
+from gptqmodel_torch.activations import ACT2FN
 from transformers.integrations.moe import use_experts_implementation
 from transformers.modeling_outputs import MoeCausalLMOutputWithPast, MoeModelOutputWithPast
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults

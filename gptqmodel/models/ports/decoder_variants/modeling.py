@@ -5,11 +5,12 @@
 from torch import nn
 from torch.nn import functional as F
 from transformers import GenerationMixin
-from transformers.activations import ACT2FN
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import CausalLMOutputWithPast
 from transformers.utils import can_return_tuple
 from transformers.utils.output_capturing import OutputRecorder
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..kolibri1_1.modeling import Kolibri1_1ForCausalLM, Kolibri1_1Model
 from ..native.deepseek_v3.modeling_deepseek_v3 import (

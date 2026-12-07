@@ -6,7 +6,7 @@ from math import isqrt
 import torch
 from torch import nn
 from transformers import initialization as init
-from transformers.activations import ACT2FN
+from gptqmodel_torch.activations import ACT2FN
 from transformers.generation import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import (

@@ -32,12 +32,13 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from transformers import initialization as init
-from transformers.activations import GELUTanh as PytorchGELUTanh
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.generation import GenerationMixin
 from transformers.modeling_utils import PreTrainedModel
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
+
+from gptqmodel_torch.activations import GELUTanh as PytorchGELUTanh
 
 from ..native.llava.modeling_llava import LlavaCausalLMOutputWithPast
 from .checkpoint import KimiCheckpointMixin
