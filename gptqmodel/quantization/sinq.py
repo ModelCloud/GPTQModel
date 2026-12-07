@@ -734,43 +734,65 @@ class SINQ(RTN):
         full_col_tiles = full_cols // tile
         tiles_per_chunk = max(1, _SINKHORN_CHUNK_ELEMENTS // max(tile * tile, 1))
 
-        # Full square tiles, one output-row block at a time so placement stays
-        # a contiguous slice even when the input axis is chunked.
-        for row_tile in range(full_row_tiles):
-            row_start = row_tile * tile
-            blocks = (
-                weights[row_start:row_start + tile, :full_cols]
-                .reshape(tile, full_col_tiles, tile)
-                .permute(1, 0, 2)
-                .contiguous()
-            )
-            for col_start_tile in range(0, full_col_tiles, tiles_per_chunk):
-                col_stop_tile = min(col_start_tile + tiles_per_chunk, full_col_tiles)
+        # Full square tiles, batched across output-row tiles so one call fills
+        # the temporary budget instead of launching once per row block. Each
+        # chunk is a contiguous tile rectangle, so the fitted batch maps back
+        # to the output with a reshape/permute rather than per-tile writes.
+        # Every tile is fitted independently, so the batching only changes the
+        # kernel-launch granularity, not the result.
+        col_tiles_per_chunk = (
+            min(full_col_tiles, tiles_per_chunk) if full_col_tiles else 1
+        )
+        row_tiles_per_chunk = max(1, tiles_per_chunk // col_tiles_per_chunk)
+        for row_start_tile in range(0, full_row_tiles, row_tiles_per_chunk):
+            row_stop_tile = min(row_start_tile + row_tiles_per_chunk, full_row_tiles)
+            n_row = row_stop_tile - row_start_tile
+            row_start = row_start_tile * tile
+            row_stop = row_stop_tile * tile
+            for col_start_tile in range(0, full_col_tiles, col_tiles_per_chunk):
+                col_stop_tile = min(
+                    col_start_tile + col_tiles_per_chunk, full_col_tiles
+                )
+                n_col = col_stop_tile - col_start_tile
+                col_start = col_start_tile * tile
+                col_stop = col_stop_tile * tile
+                blocks = (
+                    weights[row_start:row_stop, col_start:col_stop]
+                    .reshape(n_row, tile, n_col, tile)
+                    .permute(0, 2, 1, 3)
+                    .reshape(n_row * n_col, tile, tile)
+                    .contiguous()
+                )
                 dequant, stored_scale, zeros, col_scale = fit(
-                    blocks[col_start_tile:col_stop_tile],
+                    blocks,
                     (
-                        awq_scale[col_start_tile * tile:col_stop_tile * tile].reshape(
-                            col_stop_tile - col_start_tile, 1, tile
-                        )
+                        awq_scale[col_start:col_stop]
+                        .reshape(n_col, 1, tile)
+                        .repeat(n_row, 1, 1)
                         if awq_scale is not None
                         else None
                     ),
                 )
-                quantized[
-                    row_start:row_start + tile,
-                    col_start_tile * tile:col_stop_tile * tile,
-                ] = dequant.permute(1, 0, 2).reshape(
-                    tile, (col_stop_tile - col_start_tile) * tile
+                quantized[row_start:row_stop, col_start:col_stop] = (
+                    dequant.reshape(n_row, n_col, tile, tile)
+                    .permute(0, 2, 1, 3)
+                    .reshape(n_row * tile, n_col * tile)
                 )
-                scale[
-                    col_start_tile:col_stop_tile, row_start:row_start + tile
-                ] = stored_scale.squeeze(-1)
-                zero[
-                    col_start_tile:col_stop_tile, row_start:row_start + tile
-                ] = zeros.squeeze(-1)
-                sinq_scale[
-                    row_tile, col_start_tile * tile:col_stop_tile * tile
-                ] = col_scale.reshape(-1)
+                scale[col_start_tile:col_stop_tile, row_start:row_stop] = (
+                    stored_scale.squeeze(-1)
+                    .reshape(n_row, n_col, tile)
+                    .permute(1, 0, 2)
+                    .reshape(n_col, n_row * tile)
+                )
+                zero[col_start_tile:col_stop_tile, row_start:row_stop] = (
+                    zeros.squeeze(-1)
+                    .reshape(n_row, n_col, tile)
+                    .permute(1, 0, 2)
+                    .reshape(n_col, n_row * tile)
+                )
+                sinq_scale[row_start_tile:row_stop_tile, col_start:col_stop] = (
+                    col_scale.reshape(n_row, n_col * tile)
+                )
 
         row_remainder = out_features - full_rows
         col_remainder = valid_cols - full_cols

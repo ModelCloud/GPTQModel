@@ -919,6 +919,39 @@ def test_sinq_2d_chunking_does_not_change_results(monkeypatch):
         torch.testing.assert_close(actual_tensor, expected_tensor, rtol=0, atol=0)
 
 
+def test_sinq_2d_full_tiles_batch_across_output_row_blocks(monkeypatch):
+    """A chunk spans several output-row tiles and still matches per-tile fits."""
+
+    linear = _make_linear(80, 96, dtype=torch.float32)
+    qcfg = SINQConfig(
+        bits=4,
+        group_size=16,
+        tiling_mode="2d",
+        kurtosis_threshold=None,
+    )
+    task = SINQ(linear, qcfg)
+    batch_sizes = []
+    fit_batch = task._fit_tile_batch
+
+    def recording_fit(blocks, **kwargs):
+        batch_sizes.append(int(blocks.shape[0]))
+        return fit_batch(blocks, **kwargs)
+
+    monkeypatch.setattr(task, "_fit_tile_batch", recording_fit)
+    expected = task.quantize()
+
+    # 96x80 at group 16 is a 6x5 grid of full tiles. The default chunk budget
+    # fits the whole grid, so the old one-row-block-at-a-time loop is what the
+    # assertion rules out; every tile is still fitted exactly once.
+    assert max(batch_sizes) > 80 // 16
+    assert sum(batch_sizes) == (96 // 16) * (80 // 16)
+
+    monkeypatch.setattr("gptqmodel.quantization.sinq._SINKHORN_CHUNK_ELEMENTS", 1)
+    actual = SINQ(linear, qcfg).quantize()
+    for expected_tensor, actual_tensor in zip(expected[:4], actual[:4]):
+        torch.testing.assert_close(actual_tensor, expected_tensor, rtol=0, atol=0)
+
+
 def test_sinq_2d_group_gate_applies_only_low_kurtosis_tiles():
     linear = nn.Linear(16, 16, bias=False)
     with torch.no_grad():

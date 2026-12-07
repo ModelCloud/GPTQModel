@@ -77,7 +77,11 @@ scales; the row scale is folded into that tile's affine `scales`, and the
 column scale is stored per output-row block in `sinq_scale`.
 
 The Sinkhorn chunk size is an implementation detail; it bounds temporary
-memory and does not change the per-tile result in either mode.
+memory and does not change the per-tile result in either mode. In 2D mode the
+complete square tiles are fitted in chunks that span multiple output-row
+blocks, so one call fills the temporary budget; only the partial row, column
+and corner tiles take a separate path. Every tile is still fitted
+independently.
 
 #### Tiling flow
 
@@ -664,12 +668,14 @@ better.
 
 2D wins on the coarser grids and on both tested models at 3-bit
 `group_size=128`; it loses at 4-bit `group_size=128` and 3-bit
-`group_size=64`, so 1D remains the default. 2D quantization took 1.2x to 3.5x
-the 1D time in this sweep (for example 27.9 s versus 8.8 s for
-Qwen2.5-0.5B-Instruct at 4-bit group 128); inference cost is unchanged because the
-checkpoint still stores packed GPTQ codes and one extra scale row per output
-block. The 2D quantizer also used less peak quantization memory in these runs
-because it processes one output-row block at a time.
+`group_size=64`, so 1D remains the default. The quantization time in this
+sweep was measured before complete-tile batching: 2D took 1.2x to 3.5x the 1D
+time (for example 27.9 s versus 8.8 s for Qwen2.5-0.5B-Instruct at 4-bit group
+128). Inference cost is unchanged because the checkpoint still stores packed
+GPTQ codes and one extra scale row per output block. Complete square tiles are
+now fitted in bounded chunks that span output-row blocks, so scheduling no
+longer scales with the row-block count; temporary memory stays bounded by one
+chunk.
 
 ### Kurtosis threshold sweep
 
