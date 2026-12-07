@@ -27,7 +27,7 @@ class _OPTAttention(nn.Module):
         query, key, value = heads(self.q_proj), heads(self.k_proj), heads(self.v_proj)
         if cache is not None:
             key, value = cache.update(key, value, self.index)
-        output = F.scaled_dot_product_attention(query, key, value, attn_mask=mask)
+        output = F.scaled_dot_product_attention(query, key, value, attn_mask=mask, is_causal=mask is None and x.size(1) > 1)
         return self.out_proj(output.transpose(1, 2).reshape_as(x))
 
 
@@ -44,7 +44,7 @@ class _OPTLayer(nn.Module):
         self.self_attn_layer_norm = nn.LayerNorm(width, elementwise_affine=affine)
         self.final_layer_norm = nn.LayerNorm(width, elementwise_affine=affine)
 
-    def forward(self, x, mask, cache):
+    def forward(self, x, rotations, mask, cache):
         residual = x
         x = self.self_attn_layer_norm(x) if self.before else x
         x = residual + self.self_attn(x, mask, cache)
@@ -130,6 +130,15 @@ class StandaloneOPT(_StandaloneDecoder):
     def embed(self, input_ids):
         return self.get_input_embeddings()(input_ids)
 
+    def prepare_embeddings(self, hidden):
+        return self.model.decoder.project_in(hidden)
+
+    def add_position_embeddings(self, hidden, position_ids):
+        return hidden + self.model.decoder.embed_positions(position_ids + 2)
+
+    def rotary_embeddings(self, position_ids, dtype):
+        return None
+
     def forward(
         self,
         input_ids=None,
@@ -175,7 +184,7 @@ class StandaloneOPT(_StandaloneDecoder):
         if position_ids.ndim != 2 or position_ids.size(1) != length or position_ids.size(0) not in (1, batch):
             raise ValueError("position_ids must match the input sequence and batch")
         decoder = self.model.decoder
-        x = decoder.project_in(inputs_embeds) + decoder.embed_positions(position_ids + 2)
+        x = self.add_position_embeddings(self.prepare_embeddings(inputs_embeds), position_ids)
         for layer in decoder.layers:
-            x = layer(x, mask, cache)
+            x = layer(x, None, mask, cache)
         return DecoderOutput(self.lm_head(decoder.project_out(decoder.final_layer_norm(x))), cache)

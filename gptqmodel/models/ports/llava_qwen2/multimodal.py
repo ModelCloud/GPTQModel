@@ -6,8 +6,9 @@ import ast
 
 import torch
 
+from gptqmodel_torch.visual_tokens import LLAVA_IMAGE_TOKEN_INDEX as IMAGE_TOKEN_INDEX
 
-IMAGE_TOKEN_INDEX = -200
+
 IGNORE_INDEX = -100
 
 

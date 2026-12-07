@@ -11,7 +11,7 @@ from safetensors.torch import load_file
 from tests.test_standalone_llama import _worker
 
 
-@pytest.fixture(scope="module", params=["convert", "convert_gptq_v2"], ids=["awq", "gptq-v2"])
+@pytest.fixture(scope="module", params=["convert", "convert_gptq_v2", "calibrate_gptq_v2"], ids=["awq", "gptq-v2", "calibrated"])
 def cohere_compass_checkpoint(request, tmp_path_factory):
     from tokenizers import Tokenizer, models
     from transformers import PreTrainedTokenizerFast

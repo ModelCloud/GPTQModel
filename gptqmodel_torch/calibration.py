@@ -144,9 +144,11 @@ class CalibrationPlan:
 _GATED = CalibrationPlan()
 _FUSED_MLP = (("mlp.dense_h_to_4h",), ("mlp.dense_4h_to_h",))
 _CALIBRATION_PLANS = dict.fromkeys((
-    "cohere", "gemma", "gemma2", "gemma3_text", "granite", "internlm3", "iquestcoder", "llama",
-    "ministral", "ministral3", "mistral", "olmo", "olmo2", "olmo3", "qwen2", "qwen3", "smollm3", "yi",
+    "cohere", "cohere2", "cohere_compass_text", "gemma", "gemma2", "gemma3_text", "granite", "helium",
+    "hyperclovax", "internlm3", "iquestcoder", "llama", "ministral", "ministral3", "mistral", "olmo",
+    "olmo2", "olmo3", "qwen2", "qwen3", "seed_oss", "smollm3", "stablelm", "stablelm_epoch", "vaultgemma", "yi",
 ), _GATED)
+_CALIBRATION_PLANS.update(dict.fromkeys(("arcee", "nemotron"), CalibrationPlan((*_GROUPS[:2], ("mlp.up_proj",), _GROUPS[3]))))
 _CALIBRATION_PLANS.update({
     "bloom": CalibrationPlan(
         (("self_attention.query_key_value",), ("self_attention.dense",), *_FUSED_MLP),
@@ -162,6 +164,10 @@ _CALIBRATION_PLANS.update({
     "gptj": CalibrationPlan(
         (("attn.q_proj", "attn.k_proj", "attn.v_proj"), ("attn.out_proj",), ("mlp.fc_in",), ("mlp.fc_out",)),
         "transformer.h",
+    ),
+    "opt": CalibrationPlan(
+        (_GROUPS[0], ("self_attn.out_proj",), ("fc1",), ("fc2",)),
+        "model.decoder.layers", ("model.decoder.project_in", "model.decoder.embed_positions"),
     ),
     "phi3": CalibrationPlan((("self_attn.qkv_proj",), *_GROUPS[1:])),
     "starcoder2": CalibrationPlan((*_GROUPS[:2], ("mlp.c_fc",), ("mlp.c_proj",))),

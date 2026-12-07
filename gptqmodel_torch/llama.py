@@ -42,8 +42,9 @@ def _rope_config(config):
     kind = scaling.get("rope_type", scaling.get("type", "default"))
     if "type" in scaling and scaling["type"] != kind:
         raise ValueError("Conflicting rotary type declarations")
+    mla = config["model_type"] in ("deepseek_v2", "deepseek_v3", "kimi_k2")
     if kind not in ("default", "llama3") and not (
-        config["model_type"] in ("qwen2", "qwen3", "qwen3_moe", "ministral3", "olmo3") and kind == "yarn"
+        kind == "yarn" and (mla or config["model_type"] in ("qwen2", "qwen3", "qwen3_moe", "ministral3", "olmo3", "exaone", "exaone4"))
     ):
         raise ValueError(f"Unsupported rotary type {kind!r}")
     fields = {"type", "rope_type", "rope_theta", "partial_rotary_factor"}
@@ -53,7 +54,7 @@ def _rope_config(config):
         fields.update(
             ("factor", "original_max_position_embeddings", "attention_factor", "beta_fast", "beta_slow", "truncate")
         )
-    if kind == "yarn" and config["model_type"] == "ministral3":
+    if kind == "yarn" and (mla or config["model_type"] == "ministral3"):
         fields.update(("mscale", "mscale_all_dim"))
     if scaling.keys() - fields:
         raise ValueError(f"Unsupported rotary fields {sorted(scaling.keys() - fields)}")
@@ -84,7 +85,7 @@ def _rope_config(config):
         if amplitude is None:
             correction = 0.1 * math.log(factor)
             mscale, mscale_all = scaling.get("mscale"), scaling.get("mscale_all_dim")
-            if mscale is not None and mscale_all is not None:
+            if mscale is not None and mscale_all is not None and not (mla and (mscale == 0 or mscale_all == 0)):
                 numerator = 1 + correction * _positive_float(mscale, "mscale")
                 denominator = 1 + correction * _positive_float(mscale_all, "mscale_all_dim")
                 amplitude = numerator / denominator
@@ -101,7 +102,8 @@ def _rope_config(config):
         if (
             factor < 1
             or rope["theta"] <= 1
-            or rope["beta_fast"] <= rope["beta_slow"]
+            or rope["beta_fast"] < rope["beta_slow"]
+            or (not mla and rope["beta_fast"] == rope["beta_slow"])
             or type(rope["truncate"]) is not bool
         ):
             raise ValueError("Invalid YaRN scaling parameters")
@@ -135,6 +137,9 @@ def _qwen_windows(config):
 
 def _validate(config, family):
     title = {
+        "deepseek_v2": "DeepseekV2",
+        "deepseek_v3": "DeepseekV3",
+        "kimi_k2": "DeepseekV3",
         "qwen2_moe": "Qwen2Moe",
         "qwen3_moe": "Qwen3Moe",
         "hyperclovax": "HyperCLOVAX",
@@ -655,6 +660,9 @@ _DECODERS = {
     "bert": (".bert", "StandaloneBert"),
     "bert-generation": (".bert", "StandaloneBert"),
     "bloom": (".bloom", "StandaloneBloom"),
+    "deepseek_v2": (".deepseek", "StandaloneDeepseekV2"),
+    "deepseek_v3": (".deepseek", "StandaloneDeepseekV3"),
+    "kimi_k2": (".deepseek", "StandaloneKimiK2"),
     "codegen": (".classic_gpt", "StandaloneCodeGen"),
     "cohere": (".cohere", "StandaloneCohere"),
     "cohere2": (".cohere2", "StandaloneCohere2"),
@@ -663,6 +671,9 @@ _DECODERS = {
     "dbrx_converted": (".dbrx", "StandaloneDbrxConverted"),
     "deepseek_vl": (".deepseek_vl", "StandaloneDeepseekVL"),
     "ernie": (".bert", "StandaloneBert"),
+    "exaone": (".exaone", "StandaloneExaone"),
+    "exaone4": (".exaone", "StandaloneExaone4"),
+    "exaone4_5_text": (".exaone", "StandaloneExaone4"),
     "gemma": (".gemma", "StandaloneGemma"),
     "gemma2": (".gemma", "StandaloneGemma2"),
     "gemma3": (".gemma3_vision", "StandaloneGemma3"),
@@ -704,9 +715,13 @@ _DECODERS = {
     "qwen2_vl": (".qwen2_vl", "StandaloneQwen2VL"),
     "qwen3": StandaloneQwen3,
     "qwen3_moe": (".qwen3_moe", "StandaloneQwen3Moe"),
+    "qwen3_next": (".qwen_hybrid", "StandaloneQwenHybrid"),
+    "qwen3_5_text": (".qwen_hybrid", "StandaloneQwenHybrid"),
+    "qwen3_5_moe_text": (".qwen_hybrid", "StandaloneQwenHybrid"),
     "rwkv": (".rwkv", "StandaloneRWKV"),
     "seed_oss": (".native_dense", "StandaloneSeedOss"),
     "smollm3": (".smollm3", "StandaloneSmolLM3"),
+    "smolvlm": (".smolvlm", "StandaloneSmolVLM"),
     "stablelm": (".native_dense", "StandaloneStableLm"),
     "stablelm_epoch": (".native_dense", "StandaloneStableLmEpoch"),
     "starcoder2": (".starcoder2", "StandaloneStarcoder2"),

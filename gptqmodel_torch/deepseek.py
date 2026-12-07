@@ -1,0 +1,215 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Packed DeepSeek decoders with multi-head latent attention and routed experts."""
+
+import math
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from .checkpoint import CheckpointIndexView
+from .llama import _MLP, _Layer, _positive_int, _RMSNorm, _StandaloneDecoder, packed_linear
+from .mixtral import apply_experts, normalize_expert_index
+from .mla import deepseek_v2_topk, deepseek_v3_topk, expand_mla_key_value, rotate_complex_pairs
+from .nn import apply_rotary
+
+
+class _LatentAttention(nn.Module):
+    def __init__(self, config, index, heads, group):
+        super().__init__()
+        width = config["hidden_size"]
+        self.index = index
+        self.heads = heads
+        self.rope_width = config["qk_rope_head_dim"]
+        self.key_width = config["qk_nope_head_dim"]
+        self.value_width = config["v_head_dim"]
+        self.latent_width = config["kv_lora_rank"]
+        query_width = heads * (self.key_width + self.rope_width)
+        bias = config.get("attention_bias", False)
+        rank = config["q_lora_rank"]
+        if rank is None:
+            self.q_proj = packed_linear(config, width, query_width, group, False)
+        else:
+            self.q_a_proj = packed_linear(config, width, rank, group, bias)
+            self.q_a_layernorm = _RMSNorm(rank, 1e-6)
+            self.q_b_proj = packed_linear(config, rank, query_width, group, False)
+        self.kv_a_proj_with_mqa = packed_linear(config, width, self.latent_width + self.rope_width, group, bias)
+        self.kv_a_layernorm = _RMSNorm(self.latent_width, 1e-6)
+        self.kv_b_proj = packed_linear(
+            config, self.latent_width, heads * (self.key_width + self.value_width), group, False
+        )
+        self.o_proj = packed_linear(config, heads * self.value_width, width, group, bias)
+        self.v2 = config["model_type"] == "deepseek_v2"
+        self.interleave = config.get("rope_interleave", True)
+        self.scale = (self.key_width + self.rope_width) ** -0.5
+        rope = config.get("rope_parameters") or config.get("rope_scaling") or {}
+        if rope.get("rope_type", rope.get("type")) == "yarn" and rope.get("factor", 1) > 1:
+            self.scale *= (1 + 0.1 * rope.get("mscale_all_dim", 0) * math.log(rope["factor"])) ** 2
+
+    def rotate(self, tensor, rotations):
+        cos, sin = rotations
+        if self.v2:
+            half = self.rope_width // 2
+            return rotate_complex_pairs(tensor, torch.complex(cos[..., :half], sin[..., :half]))
+        if self.interleave:
+            tensor = tensor.unflatten(-1, (-1, 2)).transpose(-1, -2).flatten(-2)
+        return apply_rotary(tensor, cos, sin)
+
+    def forward(self, x, rotations, mask, cache):
+        if hasattr(self, "q_proj"):
+            query = self.q_proj(x)
+        else:
+            query = self.q_b_proj(self.q_a_layernorm(self.q_a_proj(x)))
+        query = query.unflatten(-1, (self.heads, -1)).transpose(1, 2)
+        q, qr = query.split((self.key_width, self.rope_width), dim=-1)
+        latent, kr = self.kv_a_proj_with_mqa(x).unsqueeze(1).split((self.latent_width, self.rope_width), dim=-1)
+        qr, kr = self.rotate(qr, rotations), self.rotate(kr, rotations)
+        latent = self.kv_a_layernorm(latent)
+        if cache is not None:
+            latent, kr = cache.update(latent, kr, self.index)
+        # Cache one latent vector and one position key per token; only expand for attention.
+        key, value = expand_mla_key_value(
+            self.kv_b_proj(latent.squeeze(1)), kr, self.heads, self.key_width, self.value_width
+        )
+        context = F.scaled_dot_product_attention(
+            torch.cat((q, qr), dim=-1),
+            key,
+            value,
+            attn_mask=mask,
+            scale=self.scale,
+            is_causal=mask is None and q.size(2) > 1,
+        )
+        return self.o_proj(context.transpose(1, 2).flatten(2))
+
+
+class _RoutedMLP(nn.Module):
+    def __init__(self, config, group):
+        super().__init__()
+        self.config = config
+        count = config["n_routed_experts"]
+        self.v2 = config["model_type"] == "deepseek_v2"
+        self.gate = nn.Linear(config["hidden_size"], count, bias=False)
+        if not self.v2:
+            self.gate.register_buffer("e_score_correction_bias", torch.zeros(count))
+        expert = dict(config, intermediate_size=config["moe_intermediate_size"])
+        self.experts = nn.ModuleList(_MLP(expert, group) for _ in range(count))
+        shared = config["n_shared_experts"]
+        self.shared_experts = (
+            _MLP(dict(expert, intermediate_size=shared * expert["intermediate_size"]), group) if shared else None
+        )
+
+    def forward(self, hidden):
+        config = self.config
+        tokens = hidden.flatten(0, 1)
+        logits = F.linear(tokens.float(), self.gate.weight.float())
+        routing = (
+            config["n_group"],
+            config["topk_group"],
+            config["num_experts_per_tok"],
+            config["norm_topk_prob"],
+            config["routed_scaling_factor"],
+        )
+        if self.v2:
+            weights, selected = deepseek_v2_topk(logits, config.get("topk_method", "greedy"), *routing)
+        else:
+            weights, selected = deepseek_v3_topk(logits, self.gate.e_score_correction_bias, *routing)
+        result = apply_experts(tokens, self.experts, selected, weights).reshape_as(hidden)
+        return result if self.shared_experts is None else result + self.shared_experts(hidden)
+
+
+class _DeepseekLayer(_Layer):
+    def __init__(self, config, index, heads, kv_heads, head_dim, group):
+        nn.Module.__init__(self)
+        self.self_attn = _LatentAttention(config, index, heads, group)
+        schedule = config.get("mlp_layer_types")
+        sparse = schedule[index] != "dense" if schedule else index >= config["first_k_dense_replace"]
+        if config["model_type"] == "deepseek_v2":
+            sparse = index >= config["first_k_dense_replace"] and index % config.get("moe_layer_freq", 1) == 0
+        self.mlp = _RoutedMLP(config, group) if sparse and config["n_routed_experts"] else _MLP(config, group)
+        self.input_layernorm = _RMSNorm(config["hidden_size"], config.get("rms_norm_eps", 1e-6))
+        self.post_attention_layernorm = _RMSNorm(config["hidden_size"], config.get("rms_norm_eps", 1e-6))
+
+
+class StandaloneDeepseekV3(_StandaloneDecoder):
+    family = "deepseek_v3"
+    layer_class = _DeepseekLayer
+
+    def __init__(self, config):
+        v2 = self.family == "deepseek_v2"
+        settings = {
+            "qk_nope_head_dim": 128,
+            "qk_rope_head_dim": 64,
+            "v_head_dim": 128,
+            "q_lora_rank": 1536,
+            "kv_lora_rank": 512,
+            "n_routed_experts": 64 if v2 else 256,
+            "n_shared_experts": 2 if v2 else 1,
+            "num_experts_per_tok": 6 if v2 else 8,
+            "first_k_dense_replace": 0 if v2 else 3,
+            "moe_intermediate_size": 1407 if v2 else 2048,
+            "routed_scaling_factor": 1.0 if v2 else 2.5,
+            "norm_topk_prob": not v2,
+            "n_group": None if v2 else 8,
+            "topk_group": None if v2 else 4,
+            **config,
+        }
+        if (
+            "kimi_k2" in (self.family, config.get("source_model_type"))
+            and settings["n_group"] != settings["topk_group"]
+        ):
+            raise ValueError("Kimi-K2 requires n_group == topk_group")
+        if config.get("sliding_window") is not None:
+            raise ValueError("DeepSeek MLA requires full causal attention")
+        if v2 and (settings.get("ep_size", 1) != 1 or settings.get("scoring_func", "softmax") != "softmax"):
+            raise ValueError("DeepSeek V2 requires local experts with softmax routing")
+        if v2 and settings.get("topk_method", "greedy") not in ("greedy", "group_limited_greedy"):
+            raise ValueError("Unsupported DeepSeek V2 expert routing method")
+        if v2:
+            _positive_int(settings.get("moe_layer_freq", 1), "moe_layer_freq")
+        count = settings["n_routed_experts"]
+        if count is not None:
+            _positive_int(count, "n_routed_experts")
+            top_k = _positive_int(settings["num_experts_per_tok"], "num_experts_per_tok")
+            if top_k > count:
+                raise ValueError("num_experts_per_tok exceeds n_routed_experts")
+            if not v2 or settings.get("topk_method") == "group_limited_greedy":
+                groups = _positive_int(settings["n_group"], "n_group")
+                keep = _positive_int(settings["topk_group"], "topk_group")
+                if (
+                    count % groups
+                    or keep > groups
+                    or top_k > keep * (count // groups)
+                    or (not v2 and count // groups < 2)
+                ):
+                    raise ValueError("Invalid DeepSeek expert group sizes")
+        settings["head_dim"] = settings["qk_rope_head_dim"]
+        super().__init__(settings)
+
+    def rotary_embeddings(self, position_ids, dtype):
+        return super().rotary_embeddings(position_ids, torch.float32 if self.family == "deepseek_v2" else dtype)
+
+    def normalize_checkpoint_index(self, index):
+        # V3 MTP weights follow the numbered decoder layers in published checkpoints.
+        extra = self.config.get("num_nextn_predict_layers", 0)
+        if extra and self.family != "deepseek_v2":
+            start = self.config["num_hidden_layers"]
+            prefixes = tuple(f"model.layers.{i}." for i in range(start, start + extra))
+            index = CheckpointIndexView(
+                {name: ref for name, ref in index.refs.items() if not name.startswith(prefixes)}
+            )
+        return normalize_expert_index(
+            index,
+            self.config["n_routed_experts"],
+            self.config["hidden_size"],
+            self.config["moe_intermediate_size"],
+            self.family,
+        )
+
+
+class StandaloneDeepseekV2(StandaloneDeepseekV3):
+    family = "deepseek_v2"
+
+
+class StandaloneKimiK2(StandaloneDeepseekV3):
+    family = "kimi_k2"

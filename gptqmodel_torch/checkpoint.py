@@ -35,6 +35,7 @@ _AUXILIARY = (
     "tokenizer.json",
     "tokenizer.model",
     "qwen.tiktoken",
+    "tiktoken.model",
     "tokenizer_config.json",
     "special_tokens_map.json",
     "added_tokens.json",

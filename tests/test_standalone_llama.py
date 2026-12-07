@@ -149,7 +149,7 @@ def _run(mode, checkpoint, device, destination):
     from safetensors.torch import save_file
 
     torch.set_num_threads(1)
-    conversions = {"convert": "gemm", "convert_gptq": "gptq", "convert_gptq_v2": "gptq_v2"}
+    conversions = {"convert": "gemm", "convert_gptq": "gptq", "convert_gptq_v2": "gptq_v2", "calibrate_gptq_v2": "gptq_v2"}
     if mode in conversions or mode == "standalone":
         _block_model_dependencies()
     family = json.loads((checkpoint / "config.json").read_text())["model_type"]
@@ -161,7 +161,11 @@ def _run(mode, checkpoint, device, destination):
         else:
             from gptqmodel_torch.checkpoint import quantize_checkpoint
 
-            quantize_checkpoint(checkpoint, destination, group_size=32, checkpoint_format=conversions[mode])
+            calibration = (
+                {"calibration_data": [[1, 7, 4, 6], [1, 9, 6, 3, 7, 5], [2, 5, 9, 8, 7]], "desc_act": True}
+                if mode == "calibrate_gptq_v2" else {}
+            )
+            quantize_checkpoint(checkpoint, destination, group_size=32, checkpoint_format=conversions[mode], **calibration)
         return
     if mode == "reference":
         from gptqmodel import BACKEND, GPTQModel

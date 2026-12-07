@@ -8,6 +8,7 @@ from transformers import OPTConfig, OPTForCausalLM
 
 from gptqmodel_torch import load_checkpoint
 from gptqmodel_torch.checkpoint import quantize_checkpoint
+from tests.test_standalone_llama import _worker
 
 
 @pytest.mark.parametrize(
@@ -15,6 +16,7 @@ from gptqmodel_torch.checkpoint import quantize_checkpoint
     [
         ("gemm", True, True, True),
         ("gptq_v2", False, False, False),
+        ("calibrated", True, True, True),
     ],
 )
 @pytest.mark.parametrize(
@@ -41,9 +43,12 @@ def test_opt_checkpoint_generation(tmp_path, fmt, before, projected, tied, devic
     reference = OPTForCausalLM(config).eval()
     source = tmp_path / "source"
     reference.save_pretrained(source, max_shard_size="24KB")
-    packed = load_checkpoint(
-        quantize_checkpoint(source, tmp_path / "packed", group_size=16, checkpoint_format=fmt), device=device
-    )
+    destination = tmp_path / "packed"
+    if fmt == "calibrated":
+        _worker("calibrate_gptq_v2", source, "cpu", destination)
+    else:
+        quantize_checkpoint(source, destination, group_size=16, checkpoint_format=fmt)
+    packed = load_checkpoint(destination, device=device)
     reference.to(device)
     assert (packed.get_input_embeddings().weight is packed.lm_head.weight) == tied
     # Compare both decoders on the identical quantized grid. Feeding a basis

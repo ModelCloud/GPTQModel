@@ -18,6 +18,8 @@ from transformers.modeling_utils import PreTrainedModel
 from transformers.utils import can_return_tuple
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.visual_tokens import OVIS2_INDICATOR_IDS as INDICATOR_IDS
+from gptqmodel_torch.visual_tokens import OVIS2_VISUAL_ATOM_ID as VISUAL_ATOM_ID  # noqa: F401
 
 from ..native.siglip.image_processing_pil_siglip import SiglipImageProcessorPil
 from .configuration_ovis2_5 import Siglip2NavitConfig
@@ -28,8 +30,6 @@ IMAGE_PLACEHOLDER_ID = -200
 VIDEO_PLACEHOLDER = "<video>"
 VIDEO_PLACEHOLDER_ID = -201
 
-VISUAL_ATOM_ID = -300
-INDICATOR_IDS = [-301, -302, -303, -304]
 
 
 # copied from qwen2.5-vl
