@@ -711,6 +711,7 @@ _DECODERS = {
     "arcee": (".decoder_variants", "StandaloneArcee"),
     "bart": (".bart", "StandaloneBart"),
     "bert": (".bert", "StandaloneBert"),
+    "roformer": (".bert", "StandaloneBert"),
     "camembert": (".bert", "StandaloneBert"),
     "data2vec-text": (".bert", "StandaloneBert"),
     "roberta": (".bert", "StandaloneBert"),

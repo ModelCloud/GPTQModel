@@ -22,6 +22,12 @@ def rotary_cos_sin(position_ids, inv_freq, dtype, scaling=1.0, *, interleaved=Fa
     return cos.to(dtype), sin.to(dtype)
 
 
+def rotate_pairs(x, sin, cos):
+    """Rotate adjacent channels with one sine and cosine per pair."""
+    even, odd = x[..., ::2], x[..., 1::2]
+    return torch.stack((even * cos - odd * sin, odd * cos + even * sin), dim=-1).flatten(-2)
+
+
 def rotate_half(x):
     left, right = x.chunk(2, dim=-1)
     return torch.cat((-right, left), dim=-1)
