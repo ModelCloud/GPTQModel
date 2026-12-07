@@ -161,6 +161,8 @@ def _validate(config, family):
         "diffllama": "DiffLlama",
         "nemotron_h": "NemotronH",
         "falcon_h1": "FalconH1",
+        "flex_olmo": "FlexOlmo",
+        "grinmoe": "GRINMoE",
         "nanochat": "NanoChat",
         "internlm": "InternLM",
         "internlm2": "InternLM2",
@@ -494,19 +496,20 @@ class _W1W3W2MLP(_MLP):
 class _Layer(nn.Module):
     attention_class = _Attention
     mlp_class = _MLP
+    mlp_name = "mlp"
     norm_class = _RMSNorm
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
         self.self_attn = self.attention_class(config, index, heads, kv_heads, head_dim, group)
-        self.mlp = self.mlp_class(config, group)
+        self.add_module(self.mlp_name, self.mlp_class(config, group))
         width, epsilon = config["hidden_size"], config.get("rms_norm_eps", 1e-6)
         self.input_layernorm = self.norm_class(width, epsilon)
         self.post_attention_layernorm = self.norm_class(width, epsilon)
 
     def forward(self, x, rotations, mask, cache):
         x = x + self.self_attn(self.input_layernorm(x), rotations, mask, cache)
-        return x + self.mlp(self.post_attention_layernorm(x))
+        return x + getattr(self, self.mlp_name)(self.post_attention_layernorm(x))
 
 
 class _AppendCache:
@@ -985,12 +988,14 @@ _DECODERS = {
     "olmo2": (".olmo2", "StandaloneOlmo2"),
     "olmo3": (".olmo", "StandaloneOlmo3"),
     "olmoe": (".olmoe", "StandaloneOlmoe"),
+    "flex_olmo": (".olmo2", "StandaloneFlexOlmo"),
     "openai-gpt": (".classic_gpt", "StandaloneOpenAIGPT"),
     "opt": (".opt", "StandaloneOPT"),
     "persimmon": (".phi", "StandalonePersimmon"),
     "phi": (".phi", "StandalonePhi"),
     "phi3": (".phi3", "StandalonePhi3"),
     "phimoe": (".phimoe", "StandalonePhimoe"),
+    "grinmoe": (".phimoe", "StandaloneGrinMoe"),
     "qwen": (".qwen", "StandaloneQwen"),
     "qwen2": StandaloneQwen2,
     "qwen2_5_vl": (".qwen2_vl", "StandaloneQwen25VL"),
