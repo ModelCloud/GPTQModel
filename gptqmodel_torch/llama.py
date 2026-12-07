@@ -59,7 +59,7 @@ def _rope_config(config):
     if scaling.keys() - fields:
         raise ValueError(f"Unsupported rotary fields {sorted(scaling.keys() - fields)}")
     if (
-        config["model_type"] not in ("nemotron", "stablelm", "glm", "glm4")
+        config["model_type"] not in ("nemotron", "stablelm", "glm", "glm4", "bamba")
         and scaling.get("partial_rotary_factor", config.get("partial_rotary_factor", 1.0)) != 1
     ):
         raise ValueError("Llama requires full-head rotary embeddings")
@@ -141,6 +141,7 @@ def _validate(config, family):
     title = {
         "apertus1p5_text": "Apertus1p5Text",
         "minicpm": "MiniCPM",
+        "falcon_h1": "FalconH1",
         "llama4_text": "Llama4",
         "mllama_text_model": "Mllama",
         "deepseek_v2": "DeepseekV2",
@@ -509,6 +510,8 @@ def _window_mask(attention_mask, cache, offset, length, window, x, layer_idx, *,
 class _StandaloneDecoder(nn.Module):
     extra_input_tokens = 0
     family: str
+    dispatch_model_masks = False
+    final_norm_name = "norm"
     layer_class = _Layer
     chunked_attention = False
     backbone_only = False
@@ -526,7 +529,7 @@ class _StandaloneDecoder(nn.Module):
             self.layer_class(config, i, heads, kv_heads, self.head_dim, group)
             for i in range(config["num_hidden_layers"])
         )
-        backbone.norm = _RMSNorm(width, config.get("rms_norm_eps", 1e-6))
+        backbone.add_module(self.final_norm_name, _RMSNorm(width, config.get("rms_norm_eps", 1e-6)))
         if not self.backbone_only:
             self.add_module("model", backbone)
             self.lm_head = nn.Linear(width, config["vocab_size"], bias=False)
@@ -651,7 +654,7 @@ class _StandaloneDecoder(nn.Module):
                 raise ValueError("attention_mask must be a 2-D padding mask or 4-D attention mask")
             masks[window] = mask
         x = self.run_layers(x, input_ids, rotations, masks, cache, **layer_inputs)
-        return self.decoder_output(self.text_backbone.norm(x), cache)
+        return self.decoder_output(getattr(self.text_backbone, self.final_norm_name)(x), cache)
 
     def decoder_output(self, hidden, cache):
         return DecoderOutput(self.project_logits(hidden), cache)
@@ -673,6 +676,7 @@ class _StandaloneDecoder(nn.Module):
             page_size=page_size,
             max_batch_size=max_batch_size,
             max_prefix_pages=max_prefix_pages,
+            model_masks=self.dispatch_model_masks,
             sliding_window=self.window,
             layer_windows=self.layer_windows if self.mixed_windows else None,
         )
@@ -752,6 +756,8 @@ _DECODERS = {
     "falcon": (".falcon", "StandaloneFalcon"),
     "refinedWeb": (".falcon", "StandaloneFalcon"),
     "refinedWebModel": (".falcon", "StandaloneFalcon"),
+    "bamba": (".bamba", "StandaloneBamba"),
+    "falcon_h1": (".falcon_h1", "StandaloneFalconH1"),
     "falcon_mamba": (".mamba", "StandaloneFalconMamba"),
     "gpt_neox": (".gpt_neox", "StandaloneGPTNeoX"),
     "gpt_neox_japanese": (".gpt_neox", "StandaloneGPTNeoXJapanese"),
@@ -777,6 +783,7 @@ _DECODERS = {
     "mixtral": (".mixtral", "StandaloneMixtral"),
     "mllama": (".mllama", "StandaloneMllama"),
     "mllama_text_model": (".mllama", "StandaloneMllamaText"),
+    "modernbert-decoder": (".modernbert_decoder", "StandaloneModernBertDecoder"),
     "nemotron": (".decoder_variants", "StandaloneNemotron"),
     "olmo": (".olmo", "StandaloneOlmo"),
     "olmo2": (".olmo2", "StandaloneOlmo2"),
