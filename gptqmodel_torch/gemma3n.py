@@ -9,6 +9,7 @@ import torch
 from torch import nn
 
 from .activations import ACT2FN
+from .checkpoint import CheckpointIndexView
 from .gemma3n_layers import Gemma3nTextAltUp, Gemma3nTextLaurelBlock, Gemma3nTextMLP, decoder_step, match_magnitude
 from .gemma4 import StandaloneGemma4Text, _Attention, _Norm
 from .llama import packed_linear
@@ -99,6 +100,28 @@ class StandaloneGemma3nText(StandaloneGemma4Text):
             nn.Linear(width, width, bias=False) for _ in self.model.altup_projections
         )
         self.eval()
+
+    def normalize_checkpoint_index(self, index, *, prefix="model.layers."):
+        # E2B and E4B releases serialize full-width K/V projections and K norm on consumers.
+        # These layers read their producer's cache and never use the checkpoint copies.
+        refs = index.refs.copy()
+        first = len(self.schedule) - self.config["num_kv_shared_layers"]
+        dim = self.config["head_dim"]
+        kv = dim * self.config["num_key_value_heads"]
+        unused = {
+            "k_norm.weight": (dim,),
+            "k_proj.weight": (kv, self.config["hidden_size"]),
+            "v_proj.weight": (kv, self.config["hidden_size"]),
+        }
+        for i in range(first, len(self.schedule)):
+            for suffix, shape in unused.items():
+                name = f"{prefix}{i}.self_attn.{suffix}"
+                ref = refs.pop(name, None)
+                if ref is not None and (
+                    ref.shape != shape or ref.dtype not in (torch.float16, torch.bfloat16, torch.float32)
+                ):
+                    raise ValueError(f"Invalid inactive Gemma 3n consumer tensor {name}: {ref.shape}, {ref.dtype}")
+        return CheckpointIndexView(refs) if len(refs) != len(index.refs) else index
 
     def initialize_runtime_buffers(self, device):
         for layer in self.model.layers:

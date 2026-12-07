@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Gemma 3n E2B/E4B text layout with producing and consuming attention layers."""
 
+import json
+
 import pytest
 import torch
 
@@ -40,6 +42,20 @@ def checkpoint(request, tmp_path_factory):
         for layer in model.model.layers:
             layer.altup.correct_output_scale.fill_(0.65)
     model.save_pretrained(root / "source", max_shard_size="64KB")
+    if request.param == "convert_gptq_v2":
+        # E2B/E4B release writers included inactive consumer K/V matrices.
+        from safetensors.torch import save_file
+
+        path = root / "source" / "model.safetensors.index.json"
+        index = json.loads(path.read_text())
+        unused = {}
+        for i in (2, 3):
+            for suffix, shape in (("k_proj.weight", (32, 64)), ("v_proj.weight", (32, 64)), ("k_norm.weight", (16,))):
+                key = f"model.layers.{i}.self_attn.{suffix}"
+                unused[key] = torch.randn(shape)
+                index["weight_map"][key] = "historical-consumers.safetensors"
+        save_file(unused, root / "source" / "historical-consumers.safetensors")
+        path.write_text(json.dumps(index))
     write_tokenizer(root / "source")
     _worker(request.param, root / "source", "cpu", root / "packed")
     return root
@@ -105,6 +121,19 @@ def test_text_release_schema(layers, shared, intermediate, count, digest):
     assert shapes["model.embed_tokens_per_layer.weight"] == (262144, layers * 256)
     assert shapes["model.layers.19.self_attn.k_proj.weight"] == (512, 2048)
     assert "model.layers.20.self_attn.k_proj.weight" not in shapes
-    names = sorted("model.language_model." + k.removeprefix("model.") for k in shapes if k != "lm_head.weight")
+    from types import SimpleNamespace
+
+    from gptqmodel_torch.checkpoint import CheckpointIndexView
+
+    release_shapes = {k: SimpleNamespace(shape=v, dtype=torch.bfloat16) for k, v in shapes.items()}
+    for i in range(layers - shared, layers):
+        for suffix, shape in (
+            ("k_norm.weight", (256,)),
+            ("k_proj.weight", (512, 2048)),
+            ("v_proj.weight", (512, 2048)),
+        ):
+            release_shapes[f"model.layers.{i}.self_attn.{suffix}"] = SimpleNamespace(shape=shape, dtype=torch.bfloat16)
+    assert set(model.normalize_checkpoint_index(CheckpointIndexView(release_shapes)).refs) == set(shapes)
+    names = sorted("model.language_model." + k.removeprefix("model.") for k in release_shapes if k != "lm_head.weight")
     assert len(names) == count
     assert hashlib.sha256("\n".join(names).encode()).hexdigest() == digest
