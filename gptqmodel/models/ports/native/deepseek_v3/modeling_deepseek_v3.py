@@ -3,10 +3,10 @@
 """DeepSeek decoder with a latent key/value cache and group-limited expert routing."""
 
 import math
+
 import torch
 from torch import nn
 from transformers import initialization as init
-from gptqmodel_torch.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.integrations.moe import use_experts_implementation
 from transformers.masking_utils import create_causal_mask
@@ -16,7 +16,10 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
-from ...dbrx_ops import apply_rotary_pos_emb, eager_attention_forward, rotate_half, repeat_kv
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.mla import deepseek_v3_topk, expand_mla_key_value
+
+from ...dbrx_ops import apply_rotary_pos_emb, eager_attention_forward, repeat_kv, rotate_half
 from ..mistral import modeling_mistral as mistral
 from .configuration_deepseek_v3 import DeepseekV3Config
 
@@ -87,10 +90,9 @@ class DeepseekV3Attention(nn.Module):
         return rotate(query, key, *position_embeddings)
 
     def expand_kv(self, kv_nope, k_rot):
-        batch, _, length, _ = kv_nope.shape
-        expanded = self.kv_b_proj(kv_nope).reshape(batch, length, self.num_heads, -1).transpose(1, 2)
-        key, value = expanded.split([self.qk_nope_head_dim, self.v_head_dim], -1)
-        return torch.cat((key, k_rot.expand(-1, self.num_heads, -1, -1)), -1), value
+        return expand_mla_key_value(
+            self.kv_b_proj(kv_nope), k_rot, self.num_heads, self.qk_nope_head_dim, self.v_head_dim
+        )
 
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
         batch, length, _ = hidden_states.shape
@@ -175,19 +177,11 @@ class DeepseekV3TopkRouter(nn.Module):
         cfg = self.config
         tokens = hidden_states.reshape(-1, cfg.hidden_size)
         logits = nn.functional.linear(tokens.float(), self.weight.float())
-        probabilities = logits.sigmoid()
-        groups = (probabilities + self.e_score_correction_bias).reshape(
-            -1, cfg.n_group, self.num_experts // cfg.n_group
+        weights, indices = deepseek_v3_topk(
+            logits, self.e_score_correction_bias, cfg.n_group, cfg.topk_group,
+            cfg.num_experts_per_tok, cfg.norm_topk_prob, cfg.routed_scaling_factor,
         )
-        ranking = groups.topk(2, dim=-1).values.sum(-1)
-        retained = ranking.topk(cfg.topk_group, sorted=False).indices
-        active = torch.zeros_like(ranking, dtype=torch.bool).scatter_(1, retained, True)
-        candidates = groups.masked_fill(~active.unsqueeze(-1), 0).reshape_as(logits)
-        indices = candidates.topk(cfg.num_experts_per_tok, sorted=False).indices
-        weights = probabilities.gather(1, indices)
-        if cfg.norm_topk_prob:
-            weights = weights / (weights.sum(-1, keepdim=True) + 1e-20)
-        return logits, weights * cfg.routed_scaling_factor, indices
+        return logits, weights, indices
 
 
 class DeepseekV3MoE(nn.Module):

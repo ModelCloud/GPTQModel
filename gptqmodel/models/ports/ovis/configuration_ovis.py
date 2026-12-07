@@ -6,6 +6,10 @@ import copy
 
 from transformers import PretrainedConfig
 
+from gptqmodel_torch.visual_tokens import OVIS_IMAGE_ATOM_ID as IMAGE_ATOM_ID  # noqa: F401
+from gptqmodel_torch.visual_tokens import OVIS_IMAGE_INDICATOR_IDS as IMAGE_INDICATOR_IDS  # noqa: F401
+from gptqmodel_torch.visual_tokens import OVIS_IMAGE_TOKEN_ID as IMAGE_TOKEN_ID  # noqa: F401
+
 from ..native.clip.configuration_clip import CLIPVisionConfig
 from ..native.gemma2.configuration_gemma2 import Gemma2Config
 from ..native.llama.configuration_llama import LlamaConfig
@@ -14,9 +18,6 @@ from ..native.siglip.configuration_siglip import SiglipVisionConfig
 
 
 IGNORE_ID = -100
-IMAGE_TOKEN_ID = -200
-IMAGE_ATOM_ID = -300
-IMAGE_INDICATOR_IDS = [-301, -302, -303, -304, -305]
 IMAGE_TOKEN = "<image>"
 TEXT_CONFIGS = {"llama": LlamaConfig, "gemma2": Gemma2Config, "qwen2": Qwen2Config}
 

@@ -8,7 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .checkpoint import CheckpointIndexView
+from .checkpoint import rename_checkpoint_prefixes
 from .dispatch import ContinuousBatcher
 from .llama import StandaloneLlama
 
@@ -75,11 +75,11 @@ class _VisionAttention(nn.Module):
         self.q_proj = nn.Linear(width, width)
         self.out_proj = nn.Linear(width, width)
 
-    def forward(self, tokens):
+    def forward(self, tokens, attention_mask=None):
         batch, length, width = tokens.shape
         shape = (batch, length, self.heads, width // self.heads)
         q, k, v = (proj(tokens).reshape(shape).transpose(1, 2) for proj in (self.q_proj, self.k_proj, self.v_proj))
-        attended = F.scaled_dot_product_attention(q, k, v)
+        attended = F.scaled_dot_product_attention(q, k, v, attn_mask=attention_mask)
         return self.out_proj(attended.transpose(1, 2).reshape_as(tokens))
 
 
@@ -104,8 +104,8 @@ class _VisionLayer(nn.Module):
         self.mlp = _VisionMLP(config)
         self.layer_norm2 = nn.LayerNorm(config["hidden_size"], eps=config["layer_norm_eps"])
 
-    def forward(self, x):
-        x = x + self.self_attn(self.layer_norm1(x))
+    def forward(self, x, attention_mask=None):
+        x = x + self.self_attn(self.layer_norm1(x), attention_mask)
         return x + self.mlp(self.layer_norm2(x))
 
 
@@ -210,6 +210,7 @@ class _ModalPrefill:
 
 
 class _ImageTokenDecoder(nn.Module):
+    text_backbone_name = "language_model"
     vision_options = frozenset()
     tied_embedding_key = "model.language_model.embed_tokens.weight"
     tied_head_key = "lm_head.weight"
@@ -222,14 +223,14 @@ class _ImageTokenDecoder(nn.Module):
         decoder = decoder_class(text)
         # Expose the checkpoint hierarchy while using the existing text model's
         # prefill, decoding and page-mask routines on these very same modules.
-        self.model.language_model = decoder.model
+        setattr(self.model, self.text_backbone_name, decoder.model)
         self.lm_head = decoder.lm_head
         self._text_forward = decoder.forward
         self._text_dispatch = decoder.continuous_dispatch
         self.eval()
 
     def get_input_embeddings(self):
-        return self.model.language_model.embed_tokens
+        return getattr(self.model, self.text_backbone_name).embed_tokens
 
     @property
     def device(self):
@@ -295,17 +296,7 @@ def _normalize_image_checkpoint_index(index):
         ("vision_tower.", "model.vision_tower."),
         ("multi_modal_projector.", "model.multi_modal_projector."),
     )
-    refs = {}
-    for key, ref in index.refs.items():
-        target = key
-        for old, new in aliases:
-            if key.startswith(old):
-                target = new + key[len(old) :]
-                break
-        if target in refs:
-            raise ValueError(f"Conflicting image checkpoint keys for {target}")
-        refs[target] = ref
-    return CheckpointIndexView(refs) if refs.keys() != index.refs.keys() else index
+    return rename_checkpoint_prefixes(index, aliases, "image")
 
 
 class StandaloneLlava(_ImageTokenDecoder):

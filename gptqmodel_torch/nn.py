@@ -32,6 +32,12 @@ def apply_rotary(x, cos, sin):
     return x * cos + rotate_half(x) * sin
 
 
+def apply_rotary_prefix(x, cos, sin):
+    """Apply split-half rotation to the channels covered by the rotary tables."""
+    width = cos.size(-1)
+    return torch.cat((apply_rotary(x[..., :width], cos, sin), x[..., width:]), dim=-1)
+
+
 def select_multimodal_rotary(table, sections):
     """Select temporal, height and width channels for both halves of split-half RoPE."""
     return torch.cat([chunk[i % 3] for i, chunk in enumerate(table.split(tuple(sections) * 2, dim=-1))], dim=-1)

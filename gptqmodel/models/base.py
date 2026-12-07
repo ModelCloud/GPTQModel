@@ -5345,9 +5345,9 @@ class BaseQModel(nn.Module):
         from gptqmodel_torch.diffusion_dispatch import DiffusionDispatch, supports_diffusion_dispatch
         from gptqmodel_torch.dispatch import ContinuousDispatch
         from gptqmodel_torch.musicgen_dispatch import MUSICGEN_MODEL_TYPES, MusicgenDispatch
-        from gptqmodel_torch.speech_dispatch import SPEECH_MODEL_TYPES, SpeechDispatch
+        from gptqmodel_torch.speech_dispatch import SPEECH_MODEL_TYPES
 
-        from .dispatch import resolve_dispatch_model
+        from .dispatch import create_speech_dispatch, resolve_dispatch_model
 
         model = self.model
         if model.training:
@@ -5365,7 +5365,7 @@ class BaseQModel(nn.Module):
         if generation_kwargs and not diffusion:
             raise ValueError("generation_kwargs is supported by the native diffusion sampler")
         if model.config.model_type in SPEECH_MODEL_TYPES:
-            return SpeechDispatch(model, max_batch_size=max_batch_size, forward_context=model_global_state_lock().reader)
+            return create_speech_dispatch(model, max_batch_size=max_batch_size, forward_context=model_global_state_lock().reader)
         if diffusion:
             return DiffusionDispatch(model, page_size=page_size, max_batch_size=max_batch_size,
                                      generation_kwargs=generation_kwargs, forward_context=model_global_state_lock().reader)

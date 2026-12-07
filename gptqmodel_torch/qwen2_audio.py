@@ -8,7 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .checkpoint import CheckpointIndexView
+from .checkpoint import rename_checkpoint_prefixes
 from .llama import StandaloneQwen2
 from .llava import _activation, _ImageTokenDecoder, _ModalPrefill
 from .outputs import DecoderOutput
@@ -194,16 +194,7 @@ class StandaloneQwen2Audio(_ImageTokenDecoder):
             ("multi_modal_projector.", "model.multi_modal_projector."),
             ("audio_tower.", "model.audio_tower."),
         )
-        refs = {}
-        for name, ref in index.refs.items():
-            for old, new in aliases:
-                if name.startswith(old):
-                    name = new + name[len(old) :]
-                    break
-            if name in refs:
-                raise ValueError(f"Duplicate Qwen2-Audio checkpoint tensor {name}")
-            refs[name] = ref
-        return CheckpointIndexView(refs) if refs.keys() != index.refs.keys() else index
+        return rename_checkpoint_prefixes(index, aliases, "Qwen2-Audio")
 
     @staticmethod
     def _lengths(feature_attention_mask):

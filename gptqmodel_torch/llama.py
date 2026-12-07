@@ -3,16 +3,19 @@
 """Standalone PyTorch decoder inference with asymmetric AWQ GEMM projection weights."""
 
 import math
+from functools import partial
 from importlib import import_module
 
 import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .attention import repeat_kv, split_heads
 from .awq import awq_linear
 from .dispatch import ContinuousBatcher, ContinuousDispatch
+from .llama_layers import GatedMLP, LlamaRMSNorm
 from .nn import apply_rotary as _rotate
-from .nn import rms_norm, rotary_cos_sin
+from .nn import rotary_cos_sin
 from .outputs import DecoderOutput
 
 
@@ -39,8 +42,9 @@ def _rope_config(config):
     kind = scaling.get("rope_type", scaling.get("type", "default"))
     if "type" in scaling and scaling["type"] != kind:
         raise ValueError("Conflicting rotary type declarations")
+    mla = config["model_type"] in ("deepseek_v2", "deepseek_v3", "kimi_k2")
     if kind not in ("default", "llama3") and not (
-        config["model_type"] in ("qwen2", "qwen3", "qwen3_moe", "ministral3", "olmo3") and kind == "yarn"
+        kind == "yarn" and (mla or config["model_type"] in ("qwen2", "qwen3", "qwen3_moe", "ministral3", "olmo3", "exaone", "exaone4"))
     ):
         raise ValueError(f"Unsupported rotary type {kind!r}")
     fields = {"type", "rope_type", "rope_theta", "partial_rotary_factor"}
@@ -50,7 +54,7 @@ def _rope_config(config):
         fields.update(
             ("factor", "original_max_position_embeddings", "attention_factor", "beta_fast", "beta_slow", "truncate")
         )
-    if kind == "yarn" and config["model_type"] == "ministral3":
+    if kind == "yarn" and (mla or config["model_type"] == "ministral3"):
         fields.update(("mscale", "mscale_all_dim"))
     if scaling.keys() - fields:
         raise ValueError(f"Unsupported rotary fields {sorted(scaling.keys() - fields)}")
@@ -81,7 +85,7 @@ def _rope_config(config):
         if amplitude is None:
             correction = 0.1 * math.log(factor)
             mscale, mscale_all = scaling.get("mscale"), scaling.get("mscale_all_dim")
-            if mscale is not None and mscale_all is not None:
+            if mscale is not None and mscale_all is not None and not (mla and (mscale == 0 or mscale_all == 0)):
                 numerator = 1 + correction * _positive_float(mscale, "mscale")
                 denominator = 1 + correction * _positive_float(mscale_all, "mscale_all_dim")
                 amplitude = numerator / denominator
@@ -98,7 +102,8 @@ def _rope_config(config):
         if (
             factor < 1
             or rope["theta"] <= 1
-            or rope["beta_fast"] <= rope["beta_slow"]
+            or rope["beta_fast"] < rope["beta_slow"]
+            or (not mla and rope["beta_fast"] == rope["beta_slow"])
             or type(rope["truncate"]) is not bool
         ):
             raise ValueError("Invalid YaRN scaling parameters")
@@ -132,6 +137,9 @@ def _qwen_windows(config):
 
 def _validate(config, family):
     title = {
+        "deepseek_v2": "DeepseekV2",
+        "deepseek_v3": "DeepseekV3",
+        "kimi_k2": "DeepseekV3",
         "qwen2_moe": "Qwen2Moe",
         "qwen3_moe": "Qwen3Moe",
         "hyperclovax": "HyperCLOVAX",
@@ -277,14 +285,20 @@ class _AWQLinear(nn.Module):
         )
 
 
-class _RMSNorm(nn.Module):
+class _RMSNorm(LlamaRMSNorm):
     def __init__(self, width, eps):
-        super().__init__()
-        self.weight = nn.Parameter(torch.ones(width))
-        self.eps = eps
+        super().__init__(width, eps)
+
+    @property
+    def eps(self):
+        return self.variance_epsilon
+
+    @eps.setter
+    def eps(self, value):
+        self.variance_epsilon = value
 
     def forward(self, hidden):
-        return self.weight * rms_norm(hidden, self.eps)
+        return super().forward(hidden)
 
 
 def _rotary(position_ids, head_dim, rope, dtype):
@@ -343,36 +357,31 @@ class _Attention(nn.Module):
         return _rotate(q, *rotations), _rotate(k, *rotations)
 
     def forward(self, x, rotations, mask, cache):
-        shape = (*x.shape[:2], -1, self.head_dim)
-        q, k, v = (projection.reshape(shape) for projection in self.project_qkv(x))
+        q, k, v = (split_heads(projection, self.head_dim) for projection in self.project_qkv(x))
         if self.per_head_qk_norm:
             q, k = self.q_norm(q), self.k_norm(k)
         q, k = self.position_qk(q.transpose(1, 2), k.transpose(1, 2), rotations)
         v = v.transpose(1, 2)
         if cache is not None:
             k, v = cache.update(k, v, self.index)
-        if self.repeats != 1:
-            k = k.repeat_interleave(self.repeats, dim=1)
-            v = v.repeat_interleave(self.repeats, dim=1)
+        k = repeat_kv(k, self.repeats)
+        v = repeat_kv(v, self.repeats)
         y = F.scaled_dot_product_attention(
             q, k, v, attn_mask=mask, is_causal=mask is None and q.shape[2] > 1, scale=self.scale
         )
         return self.o_proj(y.transpose(1, 2).reshape(*x.shape[:2], -1))
 
 
-class _MLP(nn.Module):
+class _MLP(GatedMLP):
     activation = staticmethod(F.silu)
-
     def __init__(self, config, group):
-        super().__init__()
-        width, inner = config["hidden_size"], config["intermediate_size"]
-        bias = config.get("mlp_bias", False)
-        self.gate_proj = packed_linear(config, width, inner, group, bias)
-        self.up_proj = packed_linear(config, width, inner, group, bias)
-        self.down_proj = packed_linear(config, inner, width, group, bias)
+        super().__init__(
+            config["hidden_size"], config["intermediate_size"], bias=config.get("mlp_bias", False),
+            linear=partial(packed_linear, config, group_size=group),
+        )
 
     def forward(self, x):
-        return self.down_proj(self.activation(self.gate_proj(x)) * self.up_proj(x))
+        return super().forward(x, self.activation)
 
 
 class _Layer(nn.Module):
@@ -651,6 +660,9 @@ _DECODERS = {
     "bert": (".bert", "StandaloneBert"),
     "bert-generation": (".bert", "StandaloneBert"),
     "bloom": (".bloom", "StandaloneBloom"),
+    "deepseek_v2": (".deepseek", "StandaloneDeepseekV2"),
+    "deepseek_v3": (".deepseek", "StandaloneDeepseekV3"),
+    "kimi_k2": (".deepseek", "StandaloneKimiK2"),
     "codegen": (".classic_gpt", "StandaloneCodeGen"),
     "cohere": (".cohere", "StandaloneCohere"),
     "cohere2": (".cohere2", "StandaloneCohere2"),
@@ -659,6 +671,9 @@ _DECODERS = {
     "dbrx_converted": (".dbrx", "StandaloneDbrxConverted"),
     "deepseek_vl": (".deepseek_vl", "StandaloneDeepseekVL"),
     "ernie": (".bert", "StandaloneBert"),
+    "exaone": (".exaone", "StandaloneExaone"),
+    "exaone4": (".exaone", "StandaloneExaone4"),
+    "exaone4_5_text": (".exaone", "StandaloneExaone4"),
     "gemma": (".gemma", "StandaloneGemma"),
     "gemma2": (".gemma", "StandaloneGemma2"),
     "gemma3": (".gemma3_vision", "StandaloneGemma3"),
@@ -700,9 +715,13 @@ _DECODERS = {
     "qwen2_vl": (".qwen2_vl", "StandaloneQwen2VL"),
     "qwen3": StandaloneQwen3,
     "qwen3_moe": (".qwen3_moe", "StandaloneQwen3Moe"),
+    "qwen3_next": (".qwen_hybrid", "StandaloneQwenHybrid"),
+    "qwen3_5_text": (".qwen_hybrid", "StandaloneQwenHybrid"),
+    "qwen3_5_moe_text": (".qwen_hybrid", "StandaloneQwenHybrid"),
     "rwkv": (".rwkv", "StandaloneRWKV"),
     "seed_oss": (".native_dense", "StandaloneSeedOss"),
     "smollm3": (".smollm3", "StandaloneSmolLM3"),
+    "smolvlm": (".smolvlm", "StandaloneSmolVLM"),
     "stablelm": (".native_dense", "StandaloneStableLm"),
     "stablelm_epoch": (".native_dense", "StandaloneStableLmEpoch"),
     "starcoder2": (".starcoder2", "StandaloneStarcoder2"),

@@ -4,8 +4,6 @@
 
 import torch
 from torch import nn
-from torch.nn import functional as F
-from gptqmodel_torch.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
@@ -23,37 +21,33 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
-from gptqmodel_torch.nn import apply_rotary, rms_norm, rotary_cos_sin
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import eager_gqa, split_heads
+from gptqmodel_torch.attention import repeat_kv as repeat_kv
+from gptqmodel_torch.llama_layers import GatedMLP
+from gptqmodel_torch.llama_layers import LlamaRMSNorm as TorchLlamaRMSNorm
+from gptqmodel_torch.nn import apply_rotary, rotary_cos_sin
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ..auto import NativePreTrainedModel
 from .configuration_llama import LlamaConfig
 
 
-class LlamaRMSNorm(nn.Module):
-    def __init__(self, hidden_size, eps=1e-6):
-        super().__init__()
-        self.weight = nn.Parameter(torch.ones(hidden_size))
-        self.variance_epsilon = eps
-
-    def forward(self, hidden_states):
-        return self.weight * rms_norm(hidden_states, self.variance_epsilon)
+class LlamaRMSNorm(TorchLlamaRMSNorm):
+    pass
 
 
-class LlamaMLP(nn.Module):
+class LlamaMLP(GatedMLP):
     def __init__(self, config):
-        super().__init__()
+        super().__init__(
+            config.hidden_size, config.intermediate_size, bias=config.mlp_bias,
+            linear=nn.Linear,
+        )
         self.config = config
-        self.hidden_size = config.hidden_size
-        self.intermediate_size = config.intermediate_size
-        self.gate_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=config.mlp_bias)
-        self.up_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=config.mlp_bias)
-        self.down_proj = nn.Linear(self.intermediate_size, self.hidden_size, bias=config.mlp_bias)
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, x):
-        gate = self.act_fn(self.gate_proj(x))
-        return self.down_proj(gate * self.up_proj(x))
+        return super().forward(x, self.act_fn)
 
 
 class LlamaRotaryEmbedding(nn.Module):
@@ -85,21 +79,8 @@ def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
     return apply_rotary(q, cos, sin), apply_rotary(k, cos, sin)
 
 
-def repeat_kv(hidden_states, n_rep):
-    if n_rep == 1:
-        return hidden_states
-    return hidden_states.repeat_interleave(n_rep, dim=1)
-
-
 def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    keys = repeat_kv(key, module.num_key_value_groups)
-    scores = (query @ keys.transpose(-1, -2)) * scaling
-    if attention_mask is not None:
-        scores = scores + attention_mask
-    weights = F.softmax(scores, dim=-1, dtype=torch.float32).to(query.dtype)
-    weights = F.dropout(weights, p=dropout, training=module.training)
-    result = weights @ repeat_kv(value, module.num_key_value_groups)
-    return result.transpose(1, 2).contiguous(), weights
+    return eager_gqa(query, key, value, attention_mask, scaling, module.num_key_value_groups, dropout, module.training)
 
 
 class LlamaAttention(nn.Module):
@@ -125,7 +106,7 @@ class LlamaAttention(nn.Module):
 
         def project(linear):
             projected = linear(hidden_states)
-            return projected.reshape(batch, length, -1, self.head_dim).transpose(1, 2)
+            return split_heads(projected, self.head_dim).transpose(1, 2)
 
         query, key = apply_rotary_pos_emb(project(self.q_proj), project(self.k_proj), *position_embeddings)
         value = project(self.v_proj)

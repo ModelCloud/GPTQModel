@@ -38,8 +38,11 @@ class _SiglipEncoder(nn.Module):
             )
         tokens = patch(pixels.to(dtype=patch.weight.dtype)).flatten(2).transpose(1, 2)
         tokens = tokens + self.embeddings.position_embedding.weight
+        return self.encode_tokens(tokens)
+
+    def encode_tokens(self, tokens, attention_mask=None):
         for layer in self.encoder.layers:
-            tokens = layer(tokens)
+            tokens = layer(tokens, attention_mask)
         return self.post_layernorm(tokens)
 
 

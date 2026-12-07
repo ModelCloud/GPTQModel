@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from types import SimpleNamespace
+
 import pytest
 import torch
 
@@ -64,7 +66,9 @@ def test_transcription_matches_native_with_different_utterance_lengths(kind, bla
     enc_hook = model.encoder.register_forward_hook(lambda _, args, out: batches.append(out.last_hidden_state.size(0)))
     observed = []
     joint_hook = model.joint.register_forward_hook(lambda _, args, out: observed.append(out.detach().clone()))
-    dispatch = SpeechDispatch(model, max_batch_size=2)
+    from gptqmodel.models.base import BaseQModel
+
+    dispatch = BaseQModel.continuous_dispatch(SimpleNamespace(model=model), max_batch_size=2)
     futures = [dispatch.submit(i, source, max_new_tokens=11) for i, source in enumerate(sources)]
     for _ in range(12):
         dispatch.step()
@@ -74,6 +78,9 @@ def test_transcription_matches_native_with_different_utterance_lengths(kind, bla
     assert observed[0].size(0) == 2
     for idx, future in enumerate(futures):
         actual = future.result(timeout=1)
+        assert type(actual) is type(expected[idx])
+        assert actual[0] is actual["sequences"] is actual.sequences
+        assert actual[1] is actual["durations"] is actual.durations
         assert torch.equal(actual.sequences, expected[idx].sequences)
         assert torch.equal(actual.durations, expected[idx].durations)
         for i, logits in enumerate(expected_logits[idx]):

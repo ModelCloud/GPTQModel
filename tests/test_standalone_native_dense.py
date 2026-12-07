@@ -5,13 +5,17 @@ from importlib import import_module
 import pytest
 import torch
 
-from tests.test_standalone_llama import _worker
-from tests.test_standalone_rwkv import compare_decoding, write_tokenizer
+from tests.test_standalone_llama import _worker, compare_decoding
+from tests.test_standalone_rwkv import write_tokenizer
 
 
-@pytest.fixture(scope="module", params=["helium", "seed_oss", "stablelm", "stablelm_epoch"])
+@pytest.fixture(scope="module", params=[
+    pytest.param((family, mode), id=f"{family}-{mode}")
+    for family in ("helium", "seed_oss", "stablelm", "stablelm_epoch")
+    for mode in ("calibrate_gptq_v2", "convert_gptq_v2" if family in ("seed_oss", "stablelm") else "convert")
+])
 def packed_checkpoint(request, tmp_path_factory):
-    family = request.param
+    family, mode = request.param
     base = "stablelm" if family == "stablelm_epoch" else family
     title = {"stablelm": "StableLm", "seed_oss": "SeedOss", "helium": "Helium"}[base]
     package = f"gptqmodel.models.ports.native.{base}"
@@ -52,7 +56,7 @@ def packed_checkpoint(request, tmp_path_factory):
     model.save_pretrained(source, max_shard_size="64KB")
     write_tokenizer(source)
     target = source / "packed"
-    _worker("convert_gptq_v2" if family in ("seed_oss", "stablelm") else "convert", source, "cpu", target)
+    _worker(mode, source, "cpu", target)
     return target
 
 

@@ -2,16 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
-import subprocess
-import sys
-from pathlib import Path
 
 import pytest
 import torch
-from safetensors.torch import load_file
 
-from tests.test_standalone_llama import _qwen2_bias, _worker
-from tests.test_standalone_llama import test_standalone_logits_and_interleaved_greedy as _compare_checkpoint
+from tests.test_standalone_llama import _qwen2_bias, _worker, compare_decoding
 
 
 @pytest.mark.parametrize(
@@ -73,28 +68,11 @@ def test_dense_family_calibration_matches_production(family, config_name, model_
         config_file = source / "config.json"
         config_file.write_text(json.dumps({**json.loads(config_file.read_text()), "model_type": family}))
     save_tokenizer(source)
-    _convert_calibrated(tmp_path)
+    _worker("calibrate_gptq_v2", tmp_path / "dense", "cpu", packed)
     config = json.loads((packed / "config.json").read_text())
     assert config["model_type"] == family
     assert config["quantization_config"]["true_sequential"]
-    _compare_checkpoint(packed, "cpu", tmp_path)
-
-
-def _convert_calibrated(root):
-    program = """
-from pathlib import Path
-import sys
-import torch
-from tests.test_standalone_llama import _block_model_dependencies
-_block_model_dependencies()
-from gptqmodel_torch.checkpoint import quantize_checkpoint
-torch.set_num_threads(1)
-root = Path(sys.argv[1])
-quantize_checkpoint(root / 'dense', root / 'packed', group_size=32, checkpoint_format='gptq_v2',
-                    calibration_data=[[1, 7, 4, 6], [1, 9, 6, 3, 7, 5], [2, 5, 9, 8, 7]], desc_act=True)
-"""
-    subprocess.run([sys.executable, "-c", program, str(root)], check=True,
-                   cwd=Path(__file__).resolve().parents[1], timeout=120)
+    compare_decoding(packed, tmp_path, "cpu")
 
 
 @pytest.mark.parametrize(("family", "config_name", "model_name", "options"), [
@@ -120,11 +98,5 @@ def test_non_llama_projection_layouts_calibrate(family, config_name, model_name,
         config_file = dense / "config.json"
         config_file.write_text(json.dumps({**json.loads(config_file.read_text()), "model_type": family}))
     save_tokenizer(dense)
-    _convert_calibrated(tmp_path)
-    reference, actual = tmp_path / "oracle.json", tmp_path / "standalone.json"
-    _worker("reference", packed, "cpu", reference)
-    _worker("standalone", packed, "cpu", actual)
-    expected = load_file(reference.with_suffix(".safetensors"))["logits"]
-    for values in load_file(actual.with_suffix(".safetensors")).values():
-        torch.testing.assert_close(values, expected, atol=1e-3, rtol=2e-3)
-    assert json.loads(actual.read_text()) == json.loads(reference.read_text())
+    _worker("calibrate_gptq_v2", tmp_path / "dense", "cpu", packed)
+    compare_decoding(packed, tmp_path, "cpu")

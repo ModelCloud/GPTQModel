@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Standalone packed GPT-NeoX causal decoder."""
 
-import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .llama import _positive_float, _positive_int, _rotate, _StandaloneDecoder, packed_group_size, packed_linear
+from .llama import _positive_float, _positive_int, _StandaloneDecoder, packed_group_size, packed_linear
+from .nn import apply_rotary_prefix
 
 
 class _Attention(nn.Module):
@@ -24,12 +24,7 @@ class _Attention(nn.Module):
         # NeoX stores Q, K and V consecutively within each attention head.
         packed = self.query_key_value(hidden).reshape(batch, length, -1, 3 * self.head_width)
         query, key, value = packed.transpose(1, 2).chunk(3, dim=-1)
-        rotary_width = rotations[0].size(-1)
-
-        def rotate_prefix(x):
-            return torch.cat((_rotate(x[..., :rotary_width], *rotations), x[..., rotary_width:]), dim=-1)
-
-        query, key = rotate_prefix(query), rotate_prefix(key)
+        query, key = apply_rotary_prefix(query, *rotations), apply_rotary_prefix(key, *rotations)
         if cache is not None:
             key, value = cache.update(key, value, self.index)
         attended = F.scaled_dot_product_attention(

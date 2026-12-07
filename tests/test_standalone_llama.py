@@ -149,7 +149,7 @@ def _run(mode, checkpoint, device, destination):
     from safetensors.torch import save_file
 
     torch.set_num_threads(1)
-    conversions = {"convert": "gemm", "convert_gptq": "gptq", "convert_gptq_v2": "gptq_v2"}
+    conversions = {"convert": "gemm", "convert_gptq": "gptq", "convert_gptq_v2": "gptq_v2", "calibrate_gptq_v2": "gptq_v2"}
     if mode in conversions or mode == "standalone":
         _block_model_dependencies()
     family = json.loads((checkpoint / "config.json").read_text())["model_type"]
@@ -161,7 +161,11 @@ def _run(mode, checkpoint, device, destination):
         else:
             from gptqmodel_torch.checkpoint import quantize_checkpoint
 
-            quantize_checkpoint(checkpoint, destination, group_size=32, checkpoint_format=conversions[mode])
+            calibration = (
+                {"calibration_data": [[1, 7, 4, 6], [1, 9, 6, 3, 7, 5], [2, 5, 9, 8, 7]], "desc_act": True}
+                if mode == "calibrate_gptq_v2" else {}
+            )
+            quantize_checkpoint(checkpoint, destination, group_size=32, checkpoint_format=conversions[mode], **calibration)
         return
     if mode == "reference":
         from gptqmodel import BACKEND, GPTQModel
@@ -256,14 +260,18 @@ def _run(mode, checkpoint, device, destination):
     ],
 )
 def test_standalone_logits_and_interleaved_greedy(packed_checkpoint, device, tmp_path):
+    compare_decoding(packed_checkpoint, tmp_path, device)
+
+
+def compare_decoding(checkpoint, tmp_path, device, *, atol=1e-3):
     from safetensors.torch import load_file
 
     reference, actual = tmp_path / "reference.json", tmp_path / "actual.json"
-    _worker("reference", packed_checkpoint, device, reference)
-    _worker("standalone", packed_checkpoint, device, actual)
+    _worker("reference", checkpoint, device, reference)
+    _worker("standalone", checkpoint, device, actual)
     expected_logits = load_file(reference.with_suffix(".safetensors"))["logits"]
     for actual_logits in load_file(actual.with_suffix(".safetensors")).values():
-        torch.testing.assert_close(actual_logits, expected_logits, atol=1e-3, rtol=2e-3)
+        torch.testing.assert_close(actual_logits, expected_logits, atol=atol, rtol=2e-3)
     assert json.loads(actual.read_text()) == json.loads(reference.read_text())
 
 

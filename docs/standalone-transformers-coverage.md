@@ -92,6 +92,10 @@ Keep the installed Transformers implementation as the development oracle for the
 
 The native ports and standalone GPT decoders share a package-owned PyTorch activation registry. The DBRX ports share rotary and router operations, and Qwen2-VL and Qwen2.5-VL share multimodal rotary channel selection. The standalone Qwen vision paths accept processor-produced image patches or video frames and grids. Each paged request retains its own rotary offset for subsequent text tokens.
 
+The integrated and standalone Llama decoders share gated MLP, weighted RMS normalization, and attention head operations. The integrated eager attention adapter preserves the attention weights it returns to callers. The standalone attention path uses PyTorch SDPA. Both Qwen hybrid paths use the same gated-delta update and convolution state operations. Standalone DeepSeek V2, DeepSeek V3, and Kimi-K2 store compressed latent KV and a rotary key in the paged cache.
+
+The production AWQ processor shares channel statistics, scale grid selection, and reconstruction-error reductions through `gptqmodel_torch.awq_search`. Model capture, replay, and folding still use the integrated processor. Registry coverage for standalone conversion continues to distinguish RTN and calibrated GPTQ.
+
 | Integration step | Framework dependencies to replace or isolate | Evidence required |
 | --- | --- | --- |
 | Config and checkpoint loading | Extract the inference fields currently read from `PreTrainedConfig`, including nested text, vision and audio configs. Reuse local safetensors index loading and packed tensor validation. Connect checkpoint keys, tied weights and architecture aliases to explicit constructors. | Round-trip dense and supported packed checkpoints, including sharded files. Check missing keys, tied embeddings and unsupported formats. |

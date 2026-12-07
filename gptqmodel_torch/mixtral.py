@@ -37,7 +37,7 @@ def apply_experts(tokens, modules, experts, weights):
     for index, expert in enumerate(modules):
         rows, slots = torch.where(experts == index)
         if rows.numel():
-            result.index_add_(0, rows, expert(tokens[rows]) * weights[rows, slots, None])
+            result.index_add_(0, rows, (expert(tokens[rows]) * weights[rows, slots, None]).to(result.dtype))
     return result
 
 

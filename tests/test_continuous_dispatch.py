@@ -100,3 +100,24 @@ def test_torch_dispatch_runs_with_transformers_imports_blocked():
         test_prefix_reuse_and_mixed_length_admission()
     """)
     subprocess.run([sys.executable, "-c", program], cwd=Path(__file__).resolve().parents[1], check=True)
+
+
+def test_full_prompt_late_join_with_equal_prompt_lengths():
+    positions = []
+
+    def forward(input_ids, position_ids, attention_mask, cache, **kwargs):
+        assert position_ids.shape == input_ids.shape
+        positions.append(position_ids.tolist())
+        values = input_ids[:, None, :, None].float()
+        _, history = cache.update(values, values, 0)
+        scores = torch.matmul((attention_mask == 0).float(), history).flatten(1)
+        assert scores.shape == input_ids.shape
+        return SimpleNamespace(logits=torch.nn.functional.one_hot(scores.long().remainder(10), 10))
+
+    dispatch = ContinuousDispatch(forward, device="cpu", dtype=torch.float32, full_prefill=True)
+    dispatch.submit("first", [1, 2, 3], max_new_tokens=2)
+    assert dispatch.step() == [("first", 6, False)]
+    dispatch.submit("late", [4, 5, 6], max_new_tokens=2)
+    assert dispatch.step() == [("first", 2, True), ("late", 5, False)]
+    assert dispatch.step() == [("late", 0, True)]
+    assert positions == [[[0, 1, 2]], [[3]], [[0, 1, 2]], [[3]]]
