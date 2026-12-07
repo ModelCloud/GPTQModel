@@ -769,6 +769,13 @@ class _ScaledRotaryDecoder(_StandaloneDecoder):
         if self.rope["type"] == "dynamic" and self.head_dim <= 2:
             raise ValueError("Dynamic NTK requires a head dimension greater than two")
 
+    def continuous_dispatch(self, **kwargs):
+        dispatch = super().continuous_dispatch(**kwargs)
+        if self.rope["type"] == "dynamic":
+            # Dynamic NTK derives all prompt key rotations from the complete prefill length.
+            dispatch.full_prefill = True
+        return dispatch
+
     def rotary_embeddings(self, position_ids, dtype):
         return self.rotary_embeddings_for_step(position_ids, dtype, None)
 

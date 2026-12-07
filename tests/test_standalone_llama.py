@@ -296,8 +296,13 @@ def _run(mode, checkpoint, device, destination):
         outputs.update(conditioned_rocbert_probe(model, mode, device))
     save_file(outputs, str(destination.with_suffix(".safetensors")))
     prompts = _PROMPTS
-    if family == "nemotron-nas" and any(block["attention"].get("num_sink_tokens") for block in metadata["block_configs"]):
-        # Both requests cross the shifted-sink window during paged decode.
+    nas_sinks = family == "nemotron-nas" and any(
+        block["attention"].get("num_sink_tokens") for block in metadata["block_configs"]
+    )
+    rotary = metadata.get("rope_parameters") or metadata.get("rope_scaling") or {}
+    dynamic_ntk = family in ("deci", "internlm2") and rotary.get("rope_type", rotary.get("type")) == "dynamic"
+    if nas_sinks or dynamic_ntk:
+        # Exercise long prefills across the shifted-sink or dynamic-NTK boundary.
         prompts = {name: [*row, *range(25)] for name, row in _PROMPTS.items()}
     tokens = {key: [] for key in prompts}
     if mode == "reference":
