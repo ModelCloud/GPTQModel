@@ -11,6 +11,7 @@ from torch.nn import functional as F
 from .checkpoint import rename_checkpoint_prefixes
 from .dispatch import ContinuousBatcher
 from .llama import StandaloneLlama
+from .llava_config import llava_image_token_id, llava_vision_config
 
 
 def _pair(value):
@@ -329,32 +330,9 @@ class StandaloneLlava(_ImageTokenDecoder):
         self.tied_weights = bool(config.get("tie_word_embeddings") or text.get("tie_word_embeddings"))
         text["tie_word_embeddings"] = self.tied_weights
         text["quantization_config"] = config.get("quantization_config")
-        vision = config.get("vision_config")
-        if vision is None:
-            vision = {
-                "hidden_size": 1024,
-                "intermediate_size": 4096,
-                "patch_size": 14,
-                "image_size": 336,
-                "num_attention_heads": 16,
-                "num_hidden_layers": 24,
-            }
-        if vision.get("model_type", "clip_vision_model") != "clip_vision_model":
-            raise ValueError("Standalone LLaVA requires a CLIP vision tower")
-        vision = {
-            "hidden_size": 768,
-            "intermediate_size": 3072,
-            "num_hidden_layers": 12,
-            "num_attention_heads": 12,
-            "num_channels": 3,
-            "image_size": 224,
-            "patch_size": 32,
-            "hidden_act": "quick_gelu",
-            "layer_norm_eps": 1e-5,
-            **vision,
-        }
+        vision = llava_vision_config(config)
         self.config = config.copy()
-        self.image_token_id = config.get("image_token_id", config.get("image_token_index", 32000))
+        self.image_token_id = llava_image_token_id(config)
         self.feature_layers = config.get("vision_feature_layer", -2)
         self.strategy = config.get("vision_feature_select_strategy", "default")
         indices = self._indices(self.feature_layers)

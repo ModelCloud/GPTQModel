@@ -32,7 +32,7 @@ with torch.inference_mode():
 
 ## Prepare images for LLaVA checkpoints using CLIP
 
-`ClipImagePreprocessor.from_checkpoint(directory)` reads CLIP settings from the local processor sidecar and returns the batched NCHW `pixel_values` accepted by standalone LLaVA. It accepts uint8 RGB PyTorch tensors in CHW or NCHW order. Install Pillow if you want to pass a Pillow image. Supply token IDs with the image tokens already expanded for the checkpoint.
+`ClipImagePreprocessor.from_checkpoint(directory)` reads CLIP settings from the local processor sidecar and returns the batched NCHW `pixel_values` accepted by standalone LLaVA. It accepts uint8 RGB PyTorch tensors in CHW or NCHW order. Install Pillow if you want to pass a Pillow image. Pass expanded token IDs alongside the pixels, or use the prompt processor below.
 
 ```python
 from gptqmodel_torch.clip_image import ClipImagePreprocessor
@@ -41,6 +41,18 @@ preprocess = ClipImagePreprocessor.from_checkpoint("/path/to/packed")
 pixel_values = preprocess(rgb_image)
 logits = model(input_ids=input_ids, pixel_values=pixel_values).logits
 ```
+
+To assemble one rendered chat prompt, install the optional `tokenizers` package. Supply the role markers and generation prefix used by your checkpoint and one raw image per placeholder, in prompt order. The returned dict can also be supplied as `processor_inputs` to continuous dispatch.
+
+```python
+from gptqmodel_torch.llava_prompt import LlavaPromptProcessor
+
+prepare = LlavaPromptProcessor.from_checkpoint("/path/to/packed")
+inputs = prepare("USER: <image>\nDescribe the image. ASSISTANT:", images=rgb_image)
+logits = model(**inputs).logits
+```
+
+This path supports generic `TokenizersBackend` and `PreTrainedTokenizerFast` checkpoints, plus the byte-fallback BPE `LlamaTokenizer` serialized with LLaVA 1.5 (`legacy=false`, BOS enabled and EOS disabled). The local `tokenizer.json` must encode the complete normalization, added tokens, and optional BOS/EOS postprocessor. Use `add_special_tokens=False` when the rendered string already includes them. The LLaVA processor settings must specify the CLIP patch size, one extra CLS token and the model’s feature selection strategy. Tokenizer subclasses with Python-specific behavior and message-to-chat-template rendering require their original processor.
 
 ## Inspect checkpoint configs and packed tensors
 
