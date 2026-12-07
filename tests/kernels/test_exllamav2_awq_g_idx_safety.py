@@ -1,0 +1,136 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Memory-safety regression tests for ExLlamaV2 AWQ make_q_matrix_awq (#6820).
+
+Verifies that direct callers of the native ExLlamaV2 AWQ torch.ops entry point
+cannot trigger host heap out-of-bounds writes, short prefix-sum truncation, or
+infinite loops via untrusted ``gptq_g_idx`` or ``groups == 0`` inputs.
+"""
+
+import pytest
+import torch
+
+from gptqmodel.utils.exllamav2 import (
+    exllamav2_awq_make_q_matrix,
+    exllamav2_free_q_matrix,
+)
+from gptqmodel.utils.rocm import IS_ROCM
+
+
+pytestmark = [
+    pytest.mark.skipif(
+        IS_ROCM or not torch.cuda.is_available(),
+        reason="CUDA GPU required",
+    ),
+    pytest.mark.cuda,
+]
+
+
+def _awq_tensors(in_features=128, out_features=64, groups=4):
+    device = torch.device("cuda", 0)
+    qweight = torch.zeros(
+        (in_features // 8, out_features), dtype=torch.int32, device=device
+    )
+    qzeros = torch.zeros(
+        (groups, out_features // 8), dtype=torch.int32, device=device
+    )
+    scales = torch.ones(
+        (groups, out_features), dtype=torch.float16, device=device
+    )
+    q_perm = torch.empty((in_features,), dtype=torch.short, device=device)
+    q_invperm = torch.empty((in_features,), dtype=torch.short, device=device)
+    return qweight, qzeros, scales, q_perm, q_invperm
+
+
+def test_make_q_matrix_awq_rejects_zero_groups():
+    qweight, qzeros, scales, _, _ = _awq_tensors(in_features=128, out_features=64, groups=0)
+    with pytest.raises(RuntimeError, match="at least one scale group"):
+        exllamav2_awq_make_q_matrix(
+            qweight, None, None, None, None, None, qzeros, scales, None
+        )
+
+
+def test_make_q_matrix_awq_rejects_cuda_g_idx():
+    qweight, qzeros, scales, q_perm, q_invperm = _awq_tensors()
+    g_idx = torch.zeros((128,), dtype=torch.int32, device=qweight.device)
+    with pytest.raises(RuntimeError, match="CPU tensor"):
+        exllamav2_awq_make_q_matrix(
+            qweight, q_perm, q_invperm, None, None, None, qzeros, scales, g_idx
+        )
+
+
+@pytest.mark.parametrize("bad_len", [64, 256])
+def test_make_q_matrix_awq_rejects_mismatched_g_idx_length(bad_len):
+    qweight, qzeros, scales, q_perm, q_invperm = _awq_tensors()
+    g_idx = torch.zeros((bad_len,), dtype=torch.int32, device="cpu")
+    with pytest.raises(RuntimeError, match="entries but the weight has"):
+        exllamav2_awq_make_q_matrix(
+            qweight, q_perm, q_invperm, None, None, None, qzeros, scales, g_idx
+        )
+
+
+@pytest.mark.parametrize("bad_value", [-1, 4, 1_000_000])
+def test_make_q_matrix_awq_rejects_out_of_range_g_idx(bad_value):
+    qweight, qzeros, scales, q_perm, q_invperm = _awq_tensors()
+    g_idx = torch.zeros((128,), dtype=torch.int32, device="cpu")
+    g_idx[17] = bad_value
+    with pytest.raises(RuntimeError, match=r"gptq_g_idx must be in \[0, 3\]"):
+        exllamav2_awq_make_q_matrix(
+            qweight, q_perm, q_invperm, None, None, None, qzeros, scales, g_idx
+        )
+
+
+def test_make_q_matrix_awq_rejects_missing_perm_buffers_with_g_idx():
+    qweight, qzeros, scales, _, _ = _awq_tensors()
+    g_idx = torch.arange(128, dtype=torch.int32, device="cpu") // 32
+    with pytest.raises(RuntimeError, match="q_perm"):
+        exllamav2_awq_make_q_matrix(
+            qweight, None, None, None, None, None, qzeros, scales, g_idx
+        )
+
+
+def test_make_q_matrix_awq_valid_act_order_and_large_group_prefix_sum():
+    # Group 0 holds 36864 rows (>= 32768), which previously overflowed the
+    # signed `short` prefix-sum accumulator in make_sequential().
+    in_features, out_features, groups = 40960, 64, 2
+    qweight, qzeros, scales, q_perm, q_invperm = _awq_tensors(
+        in_features=in_features, out_features=out_features, groups=groups
+    )
+    g_idx = torch.cat(
+        [
+            torch.zeros((36864,), dtype=torch.int32),
+            torch.ones((4096,), dtype=torch.int32),
+        ]
+    )
+
+    handle = exllamav2_awq_make_q_matrix(
+        qweight, q_perm, q_invperm, None, None, None, qzeros, scales, g_idx
+    )
+    try:
+        assert handle != 0
+        expected = torch.arange(in_features, dtype=torch.int64)
+        assert torch.equal(q_perm.cpu().to(torch.int64) & 0xFFFF, expected)
+        assert torch.equal(q_invperm.cpu().to(torch.int64) & 0xFFFF, expected)
+    finally:
+        exllamav2_free_q_matrix(handle, awq=True)
+
+
+def test_make_q_matrix_awq_already_shuffled_skips_g_idx():
+    qweight, qzeros, scales, _, _ = _awq_tensors()
+    ignored_g_idx = torch.full((4,), 999, dtype=torch.int32, device="cpu")
+    handle = exllamav2_awq_make_q_matrix(
+        qweight,
+        None,
+        None,
+        None,
+        None,
+        None,
+        qzeros,
+        scales,
+        ignored_g_idx,
+        already_shuffled=True,
+    )
+    try:
+        assert handle != 0
+    finally:
+        exllamav2_free_q_matrix(handle, awq=True)

@@ -76,9 +76,38 @@ int64_t make_q_matrix(
         height = q_weight.size(0) * 8;
     }
 
+    TORCH_CHECK(groups > 0, "ExLlamaV2 AWQ requires at least one scale group, got ", groups);
+
     // No dense reconstruction buffer is attached: the quantized kernel above
     // decodes inside its launch, and the dense fallback allocates a transient
     // tensor per call in gemm_half_q_half().
+
+    // Act-order remapping reads g_idx on the host and writes a histogram
+    // indexed by its values. Validate the checkpoint tensor at the op entry so
+    // direct API callers cannot reach make_sequential() with an unchecked
+    // index. Already-shuffled matrices do not consume g_idx.
+    if (gptq_g_idx.defined() && !gptq_g_idx.device().is_meta() && !already_shuffled)
+    {
+        TORCH_CHECK(gptq_g_idx.is_cpu(), "gptq_g_idx must be a CPU tensor");
+        TORCH_CHECK(gptq_g_idx.numel() == height,
+                    "gptq_g_idx has ", gptq_g_idx.numel(), " entries but the weight has ", height, " rows");
+        TORCH_CHECK(q_perm.defined() && !q_perm.device().is_meta() && q_perm.device() == q_weight.device() &&
+                        q_perm.is_contiguous() && q_perm.numel() >= height,
+                    "q_perm must be a contiguous CUDA tensor on the weight device with at least ", height,
+                    " elements for act-order remapping");
+        TORCH_CHECK(q_invperm.defined() && !q_invperm.device().is_meta() && q_invperm.device() == q_weight.device() &&
+                        q_invperm.is_contiguous() && q_invperm.numel() >= height,
+                    "q_invperm must be a contiguous CUDA tensor on the weight device with at least ", height,
+                    " elements for act-order remapping");
+        gptq_g_idx = gptq_g_idx.contiguous();
+        if (height > 0)
+        {
+            const int64_t g_min = gptq_g_idx.min().item<int64_t>();
+            const int64_t g_max = gptq_g_idx.max().item<int64_t>();
+            TORCH_CHECK(g_min >= 0 && g_max < groups,
+                        "gptq_g_idx must be in [0, ", groups - 1, "], got min=", g_min, " max=", g_max);
+        }
+    }
 
     QMatrix* m = new QMatrix(
         device,
@@ -96,6 +125,12 @@ int64_t make_q_matrix(
         (!gptq_g_idx.defined() || gptq_g_idx.device().is_meta()) ? NULL : (uint32_t*) gptq_g_idx.data_ptr(),
         already_shuffled
     );
+
+    if (m->failed)
+    {
+        delete m;
+        TORCH_CHECK(false, "ExLlamaV2 AWQ failed to build the act-order row mapping from g_idx");
+    }
 
     return static_cast<int64_t>(reinterpret_cast<uintptr_t>(m));
 }
