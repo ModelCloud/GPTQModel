@@ -1023,10 +1023,6 @@
   "sha256": "92cf2a9dfc27aac84fedc15c13ce716d71f693a8b02dcf806e4ab4ae621069e5",
   "status": "verbatim"
  },
- "minicpmv4_6/modeling_minicpmv4_6.py": {
-  "sha256": "975984d4d6c87d5bb76eb793ad35660f8e57984a3bb3934d68e1aeacee5c3e68",
-  "status": "verbatim"
- },
  "minicpmv4_6/processing_minicpmv4_6.py": {
   "sha256": "309bd1e3bfec58979a80111f70c6aae7810a83c3c78e6417af388657bef32ab1",
   "status": "verbatim"
@@ -1525,10 +1521,6 @@
  },
  "radio/configuration_radio.py": {
   "sha256": "d52e655aab05fe330382b83fcf71183e38dddb96f2afd8b84ebd1e37ffa7e7ba",
-  "status": "verbatim"
- },
- "radio/modeling_radio.py": {
-  "sha256": "a7a9a17ee20e69f63ad0930ecec36a7d16ab34c6f97840ba0b0911b89f5ae5a4",
   "status": "verbatim"
  },
  "roberta/__init__.py": {

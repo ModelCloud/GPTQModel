@@ -1,899 +1,246 @@
-# Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
-# Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
-# Copyright 2026 OpenBMB and the HuggingFace Inc. team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
-
-from collections.abc import Callable
-from typing import Any
-
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+from math import prod
 import torch
-import torch.nn.functional as F
 from torch import nn
-
-from transformers import initialization as init
-from transformers.activations import ACT2FN, gelu_pytorch_tanh
+from torch.nn import functional as F
+from torch.nn.modules.utils import _pair
+from transformers.activations import ACT2FN
 from transformers.generation import GenerationMixin
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import (
-    BaseModelOutput,
-    BaseModelOutputWithPooling,
-    MultimodalBaseModelOutputWithPast,
-    MultimodalCausalLMOutputWithPast,
-)
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
-from ..auto import NativePreTrainedModel  # GPT-QModel: vendored classes are library code, not custom code
-from transformers.processing_utils import Unpack
-from transformers.utils import TransformersKwargs, auto_docstring
-from transformers.utils.deprecation import deprecate_kwarg
-from transformers.utils.generic import can_return_tuple, get_max_seqlen, is_flash_attention_requested, merge_with_config_defaults
-from transformers.utils.import_utils import torch_compilable_check
-from transformers.utils.output_capturing import capture_outputs
-from transformers.vision_utils import get_vision_nearest_position_ids, get_vision_window_index
-from ..auto import AutoModel
-from .configuration_minicpmv4_6 import MiniCPMV4_6Config, MiniCPMV4_6VisionConfig
+from transformers.modeling_outputs import BaseModelOutput, BaseModelOutputWithPooling, MultimodalBaseModelOutputWithPast, MultimodalCausalLMOutputWithPast
+from transformers.modeling_utils import slice_logits_to_keep
+from transformers.utils import can_return_tuple, torch_compilable_check
+from ..auto import AutoModel, NativePreTrainedModel
+from ..deepseek_vl.modeling_deepseek_vl import ImageTokenGeneration
+from ..siglip.modeling_siglip import SiglipAttention,SiglipMLP,SiglipEncoderLayer
+from .configuration_minicpmv4_6 import MiniCPMV4_6Config,MiniCPMV4_6VisionConfig
 
 
 class MiniCPMV4_6VisionEmbeddings(nn.Module):
-    """
-    This is a modified version of `siglip.modelign_siglip.SiglipVisionEmbeddings` to enable images of variable
-    resolution.
-
-    The modifications are adapted from [Patch n' Pack: NaViT, a Vision Transformer for any Aspect Ratio and Resolution](https://huggingface.co/papers/2307.06304)
-    which allows treating images in their native aspect ratio and without the need to resize them to the same
-    fixed size. In particular, we start from the original pre-trained SigLIP model
-    (which uses images of fixed-size square images) and adapt it by training on images of variable resolutions.
-    """
-
-    def __init__(self, config: MiniCPMV4_6VisionConfig):
+    def __init__(self,c):
         super().__init__()
-        self.embed_dim = config.hidden_size
-        self.image_size = config.image_size
-        self.patch_size = config.patch_size
-
-        self.patch_embedding = nn.Conv2d(
-            in_channels=config.num_channels,
-            out_channels=self.embed_dim,
-            kernel_size=self.patch_size,
-            stride=self.patch_size,
-            padding="valid",
-        )
-
-        self.num_patches_per_side = self.image_size // self.patch_size
-        self.num_patches = self.num_patches_per_side**2
-        self.num_positions = self.num_patches
-        self.position_embedding = nn.Embedding(self.num_positions, self.embed_dim)
-
-    def forward(
-        self,
-        pixel_values: torch.Tensor,
-        target_sizes: torch.IntTensor | None = None,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> torch.Tensor:
-        patch_embeds = self.patch_embedding(pixel_values)
-        embeddings = patch_embeds.flatten(2).transpose(1, 2)
-
-        pos_ids = get_vision_nearest_position_ids(target_sizes, self.num_patches_per_side, kwargs=kwargs)
-        pos_ids = pos_ids.to(self.position_embedding.weight.device)
-        position_embeddings = self.position_embedding(pos_ids).unsqueeze(0)
-        embeddings = embeddings + position_embeddings
-        return embeddings
+        patch=_pair(c.patch_size)
+        self.grid=tuple(s//p for s,p in zip(_pair(c.image_size),patch))
+        self.patch_embedding=nn.Conv2d(c.num_channels,c.hidden_size,patch,stride=patch,padding="valid")
+        self.position_embedding=nn.Embedding(prod(self.grid),c.hidden_size)
+    def forward(self,pixel_values,target_sizes=None,**kwargs):
+        patches=self.patch_embedding(pixel_values)
+        if target_sizes is None:
+            target_sizes=torch.tensor([patches.shape[-2:]],device=patches.device)
+        indices=[]
+        for h,w in target_sizes.tolist():
+            rows=torch.arange(h,device=patches.device)*self.grid[0]//h
+            cols=torch.arange(w,device=patches.device)*self.grid[1]//w
+            indices.append((rows[:,None]*self.grid[1]+cols).flatten())
+        return patches.flatten(2).transpose(1,2)+self.position_embedding(torch.cat(indices))
 
 
-class MiniCPMV4_6VisionMLP(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        self.config = config
-        self.activation_fn = ACT2FN[config.hidden_act]
-        self.fc1 = nn.Linear(config.hidden_size, config.intermediate_size)
-        self.fc2 = nn.Linear(config.intermediate_size, config.hidden_size)
-
-    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        hidden_states = self.fc1(hidden_states)
-        hidden_states = self.activation_fn(hidden_states)
-        hidden_states = self.fc2(hidden_states)
-        return hidden_states
+class MiniCPMV4_6VisionAttention(SiglipAttention):
+    def forward(self,hidden_states,attention_mask=None,cu_seqlens=None,max_seqlen=None,**kwargs):
+        if cu_seqlens is None:
+            return super().forward(hidden_states,attention_mask,**kwargs)
+        pieces=hidden_states.split(cu_seqlens.diff().tolist(),dim=1)
+        outputs=[super(MiniCPMV4_6VisionAttention,self).forward(piece,None,**kwargs)[0] for piece in pieces]
+        return torch.cat(outputs,dim=1),None
 
 
-def repeat_kv(hidden_states: torch.Tensor, n_rep: int) -> torch.Tensor:
-    """
-    This is the equivalent of torch.repeat_interleave(x, dim=1, repeats=n_rep). The hidden states go from (batch,
-    num_key_value_heads, seqlen, head_dim) to (batch, num_attention_heads, seqlen, head_dim)
-    """
-    batch, num_key_value_heads, slen, head_dim = hidden_states.shape
-    if n_rep == 1:
-        return hidden_states
-    hidden_states = hidden_states[:, :, None, :, :].expand(batch, num_key_value_heads, n_rep, slen, head_dim)
-    return hidden_states.reshape(batch, num_key_value_heads * n_rep, slen, head_dim)
+class MiniCPMV4_6VisionMLP(SiglipMLP):
+    pass
 
 
-def eager_attention_forward(
-    module: nn.Module,
-    query: torch.Tensor,
-    key: torch.Tensor,
-    value: torch.Tensor,
-    attention_mask: torch.Tensor | None,
-    scaling: float,
-    dropout: float = 0.0,
-    **kwargs,
-):
-    key_states = repeat_kv(key, module.num_key_value_groups)
-    value_states = repeat_kv(value, module.num_key_value_groups)
-
-    attn_weights = torch.matmul(query, key_states.transpose(2, 3)) * scaling
-    if attention_mask is not None:
-        attn_weights = attn_weights + attention_mask
-
-    attn_weights = nn.functional.softmax(attn_weights, dim=-1, dtype=torch.float32).to(query.dtype)
-    attn_weights = nn.functional.dropout(attn_weights, p=dropout, training=module.training)
-    attn_output = torch.matmul(attn_weights, value_states)
-    attn_output = attn_output.transpose(1, 2).contiguous()
-
-    return attn_output, attn_weights
-
-
-class MiniCPMV4_6VisionAttention(nn.Module):
-    def __init__(self, config) -> None:
-        super().__init__()
-        self.dim = config.hidden_size
-        self.num_heads = config.num_attention_heads
-        self.head_dim = self.dim // self.num_heads
-        self.num_key_value_groups = 1  # needed for eager attention
-        self.scaling = self.head_dim**-0.5
-        self.config = config
-        self.attention_dropout = config.attention_dropout
-        self.is_causal = False
-        if self.head_dim * self.num_heads != self.dim:
-            raise ValueError(
-                f"embed_dim must be divisible by num_heads (got `embed_dim`: {self.dim} and `num_heads`:"
-                f" {self.num_heads})."
-            )
-
-        self.k_proj = nn.Linear(self.dim, self.dim)
-        self.v_proj = nn.Linear(self.dim, self.dim)
-        self.q_proj = nn.Linear(self.dim, self.dim)
-        self.out_proj = nn.Linear(self.dim, self.dim)
-
-    def forward(
-        self,
-        hidden_states: torch.Tensor,
-        cu_seqlens: torch.Tensor,
-        max_seqlen: int | None,
-        attention_mask: torch.Tensor | None = None,
-        **kwargs,
-    ) -> torch.Tensor:
-        """Input shape: Batch x Time x Channel"""
-        input_shape = hidden_states.shape[:-1]
-        hidden_shape = (*input_shape, -1, self.head_dim)
-
-        query_states = self.q_proj(hidden_states).view(hidden_shape).transpose(1, 2)
-        key_states = self.k_proj(hidden_states).view(hidden_shape).transpose(1, 2)
-        value_states = self.v_proj(hidden_states).view(hidden_shape).transpose(1, 2)
-
-        attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
-        )
-
-        if is_flash_attention_requested(self.config):
-            # Flash Attention: Use cu_seqlens for variable length attention
-            max_seqlen = get_max_seqlen(cu_seqlens, self.config, kwargs={"max_seqlen": max_seqlen})
-            attn_output, _ = attention_interface(
-                self,
-                query_states,
-                key_states,
-                value_states,
-                attention_mask=None,
-                scaling=self.scaling,
-                dropout=0.0 if not self.training else self.attention_dropout,
-                cu_seq_lens_q=cu_seqlens,
-                cu_seq_lens_k=cu_seqlens,
-                max_length_q=max_seqlen,
-                max_length_k=max_seqlen,
-                is_causal=False,
-                **kwargs,
-            )
-        else:
-            # Other implementations: Process each chunk separately
-            lengths = cu_seqlens[1:] - cu_seqlens[:-1]
-            splits = [
-                torch.split(tensor, lengths.tolist(), dim=2) for tensor in (query_states, key_states, value_states)
-            ]
-
-            attn_outputs = [
-                attention_interface(
-                    self,
-                    q,
-                    k,
-                    v,
-                    attention_mask=None,
-                    scaling=self.scaling,
-                    dropout=0.0 if not self.training else self.attention_dropout,
-                    is_causal=False,
-                    **kwargs,
-                )[0]
-                for q, k, v in zip(*splits)
-            ]
-            attn_output = torch.cat(attn_outputs, dim=1)
-
-        attn_output = attn_output.reshape(*input_shape, -1).contiguous()
-        attn_output = self.out_proj(attn_output)
-
-        return attn_output, None
-
-
-class MiniCPMV4_6VisionEncoderLayer(GradientCheckpointingLayer):
-    def __init__(self, config: MiniCPMV4_6VisionConfig):
-        super().__init__()
-        self.embed_dim = config.hidden_size
-        self.layer_norm1 = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_eps)
-        self.self_attn = MiniCPMV4_6VisionAttention(config)
-        self.layer_norm2 = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_eps)
-        self.mlp = MiniCPMV4_6VisionMLP(config)
-
-    @auto_docstring
-    def forward(
-        self,
-        hidden_states: torch.Tensor,
-        attention_mask: torch.Tensor,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> torch.Tensor:
-        residual = hidden_states
-
-        hidden_states = self.layer_norm1(hidden_states)
-        hidden_states, _ = self.self_attn(
-            hidden_states=hidden_states,
-            attention_mask=attention_mask,
-            **kwargs,
-        )
-        hidden_states = residual + hidden_states
-
-        residual = hidden_states
-        hidden_states = self.layer_norm2(hidden_states)
-        hidden_states = self.mlp(hidden_states)
-        hidden_states = residual + hidden_states
-
-        return hidden_states
+class MiniCPMV4_6VisionEncoderLayer(SiglipEncoderLayer):
+    attention_type=MiniCPMV4_6VisionAttention
+    mlp_type=MiniCPMV4_6VisionMLP
 
 
 class MiniCPMV4_6VisionEncoder(nn.Module):
-    """Transformer encoder consisting of `config.num_hidden_layers` [`MiniCPMV4_6VisionEncoderLayer`] layers."""
-
-    def __init__(self, config: MiniCPMV4_6VisionConfig):
+    def __init__(self,c):
         super().__init__()
-        self.config = config
-        self.layers = nn.ModuleList([MiniCPMV4_6VisionEncoderLayer(config) for _ in range(config.num_hidden_layers)])
-        self.gradient_checkpointing = False
+        self.layers=nn.ModuleList(MiniCPMV4_6VisionEncoderLayer(c) for _ in range(c.num_hidden_layers))
+    def forward(self,inputs_embeds,attention_mask=None,**kwargs):
+        for layer in self.layers:
+            inputs_embeds=layer(inputs_embeds,attention_mask,**kwargs)
+        return BaseModelOutput(last_hidden_state=inputs_embeds)
 
-    # Ignore copy
-    @auto_docstring
-    def forward(
-        self,
-        inputs_embeds,
-        attention_mask: torch.Tensor | None = None,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> BaseModelOutput:
-        hidden_states = inputs_embeds
-        for encoder_layer in self.layers:
-            hidden_states = encoder_layer(
-                hidden_states,
-                attention_mask,
-                **kwargs,
-            )
 
-        return BaseModelOutput(last_hidden_state=hidden_states)
+def _windows(grid,window):
+    h,w=grid.shape[:2]
+    kh,kw=window
+    return grid.reshape(h//kh,kh,w//kw,kw,-1).permute(0,2,1,3,4).reshape(h*w//(kh*kw),-1)
 
 
 class MiniCPMV4_6ViTWindowAttentionMerger(nn.Module):
-    def __init__(self, config: MiniCPMV4_6VisionConfig):
+    def __init__(self,c):
         super().__init__()
-        self.window_kernel_size = tuple(config.window_kernel_size)
-        self.embed_dim = config.hidden_size
-
-        self.self_attn = MiniCPMV4_6VisionAttention(config)
-
-        self.layer_norm1 = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_eps)
-
-        self.pre_norm = nn.LayerNorm(config.window_hidden_size, eps=config.layer_norm_eps)
-        self.linear_1 = nn.Linear(config.window_hidden_size, config.window_intermediate_size, bias=True)
-        self.act = gelu_pytorch_tanh
-        self.linear_2 = nn.Linear(config.window_intermediate_size, self.embed_dim, bias=True)
-
-    def _init_weights(self):
-        """Block-diagonal normal init: preserves the structural prior that each
-        2x2 window patch is processed independently at initialization.
-
-        Uses ``init.*`` helpers so the ``_is_hf_initialized`` guard is
-        respected.  The ``linear_1`` block-diagonal init writes to *slices*
-        which do not inherit the flag, so we guard the entire block manually.
-        """
-        for proj in (self.self_attn.q_proj, self.self_attn.k_proj, self.self_attn.v_proj, self.self_attn.out_proj):
-            init.normal_(proj.weight)
-            init.zeros_(proj.bias)
-
-        for ln in (self.layer_norm1, self.pre_norm):
-            init.ones_(ln.weight)
-            init.zeros_(ln.bias)
-
-        hidden_size = self.embed_dim
-        intermediate_size = self.linear_1.weight.shape[0] // 4
-        if not getattr(self.linear_1.weight, "_is_hf_initialized", False):
-            self.linear_1.weight.data.zero_()
-            for i in range(4):
-                self.linear_1.weight.data[
-                    i * intermediate_size : (i + 1) * intermediate_size,
-                    i * hidden_size : (i + 1) * hidden_size,
-                ].normal_()
-            self.linear_1.weight._is_hf_initialized = True
-        init.normal_(self.linear_1.bias, std=1e-6)
-
-        init.normal_(self.linear_2.weight, std=0.25)
-        init.normal_(self.linear_2.bias, std=1e-6)
-
-    def get_window_index(self, target_sizes, kwargs=None):
-        window_h, window_w = self.window_kernel_size
-        if window_h != window_w:
-            raise ValueError(f"window_kernel_size must be square; got ({window_h}, {window_w})")
-        grid_thw = F.pad(target_sizes, (1, 0), value=1)
-        window_index, cu_seqlens = get_vision_window_index(
-            grid_thw, spatial_merge_size=1, window_size=window_h, patch_size=1, kwargs=kwargs
-        )
-        return window_index, cu_seqlens, window_h * window_w
-
-    def forward(
-        self,
-        hidden_states: torch.Tensor,
-        target_sizes: torch.IntTensor,
-        **kwargs: Unpack[TransformersKwargs],
-    ):
-        residual = hidden_states
-        hidden_states = self.layer_norm1(hidden_states)
-        device = hidden_states.device
-
-        window_index, window_cu_seqlens, window_max_seqlens = self.get_window_index(target_sizes, kwargs=kwargs)
-        window_index = window_index.to(device)
-
-        hidden_states = hidden_states[:, window_index, :]
-        hidden_states, _ = self.self_attn(
-            hidden_states=hidden_states,
-            cu_seqlens=window_cu_seqlens.to(device),
-            max_seqlen=window_max_seqlens,
-        )
-        hidden_states = residual[:, window_index, :] + hidden_states
-
-        window_h, window_w = self.window_kernel_size
-        window_size = window_h * window_w
-        embed_dim = hidden_states.shape[-1]
-        torch_compilable_check(
-            window_cu_seqlens.numel() - 1 == hidden_states.shape[1] // window_size,
-            f"Patch grids {target_sizes} must be divisible by window kernel size {self.window_kernel_size}",
-        )
-        patch = hidden_states.reshape(-1, window_size, embed_dim)
-        flat = patch.flatten(1)
-        patch_residual = patch.mean(dim=1)
-
-        hidden_state = self.pre_norm(flat)
-        hidden_state = self.linear_1(hidden_state)
-        hidden_state = self.act(hidden_state)
-        hidden_state = self.linear_2(hidden_state)
-        hidden_state = (hidden_state + patch_residual).unsqueeze(0)
-
-        return hidden_state
+        self.window=c.window_kernel_size
+        self.self_attn=MiniCPMV4_6VisionAttention(c)
+        self.layer_norm1=nn.LayerNorm(c.hidden_size,eps=c.layer_norm_eps)
+        self.pre_norm=nn.LayerNorm(c.window_hidden_size,eps=c.layer_norm_eps)
+        self.linear_1=nn.Linear(c.window_hidden_size,c.window_intermediate_size)
+        self.act=ACT2FN[c.hidden_act]
+        self.linear_2=nn.Linear(c.window_intermediate_size,c.hidden_size)
+    def get_window_index(self,target_sizes,kwargs=None):
+        indices=[]
+        offset=0
+        for h,w in target_sizes.tolist():
+            grid=torch.arange(offset,offset+h*w,device=target_sizes.device).reshape(h,w)
+            indices.append(_windows(grid,self.window).flatten())
+            offset+=h*w
+        size=prod(self.window)
+        cu=torch.arange(0,offset+1,size,device=target_sizes.device,dtype=torch.int32)
+        return torch.cat(indices),cu,size
+    def forward(self,hidden_states,target_sizes,**kwargs):
+        order,offsets,size=self.get_window_index(target_sizes)
+        x=hidden_states[:,order]
+        x=x+self.self_attn(self.layer_norm1(x),cu_seqlens=offsets,max_seqlen=size,**kwargs)[0]
+        grouped=x.reshape(-1,size*x.size(-1))
+        projected=self.linear_2(self.act(self.linear_1(self.pre_norm(grouped))))
+        return projected[None]+x.reshape(1,-1,size,x.size(-1)).mean(2)
 
 
 class MiniCPMV4_6VisionPreTrainedModel(NativePreTrainedModel):
-    config: MiniCPMV4_6VisionConfig
-    main_input_name = "pixel_values"
-    _input_embed_layer = "patch_embedding"
-    supports_gradient_checkpointing = True
-    _supports_sdpa = True
-    _supports_flash_attn = True
-
-    _can_record_outputs = {
-        "hidden_states": MiniCPMV4_6VisionEncoderLayer,
-        "attentions": MiniCPMV4_6VisionAttention,
-    }
+    config_class=MiniCPMV4_6VisionConfig
+    main_input_name="pixel_values"
+    supports_gradient_checkpointing=True
+    _supports_sdpa=True
+    _supports_attention_backend=True
+    @classmethod
+    def _can_set_attn_implementation(cls):
+        return True
 
 
 class MiniCPMV4_6VisionModel(MiniCPMV4_6VisionPreTrainedModel):
-    def __init__(self, config: MiniCPMV4_6VisionConfig):
+    def __init__(self,config):
         super().__init__(config)
-        embed_dim = config.hidden_size
-
-        self.embeddings = MiniCPMV4_6VisionEmbeddings(config)
-        self.encoder = MiniCPMV4_6VisionEncoder(config)
-        self.post_layernorm = nn.LayerNorm(embed_dim, eps=config.layer_norm_eps)
-        self.vit_merger = MiniCPMV4_6ViTWindowAttentionMerger(config)
+        self.embeddings=MiniCPMV4_6VisionEmbeddings(config)
+        self.encoder=MiniCPMV4_6VisionEncoder(config)
+        self.post_layernorm=nn.LayerNorm(config.hidden_size,eps=config.layer_norm_eps)
+        self.vit_merger=MiniCPMV4_6ViTWindowAttentionMerger(config)
         self.post_init()
-
-    def get_downsampled_inputs(
-        self, target_sizes: torch.Tensor, max_seqlens: int | None, device: torch.device, **kwargs
-    ) -> tuple[dict[str, Any], torch.Tensor, torch.Tensor]:
-        # NOTE: intentionally not checking for shapes as this is expensive to call `.any()`
-        target_sizes = target_sizes // 2
-        # `max_seqlens` is only computed and used for Flash Attention.
-        if max_seqlens is not None:
-            max_seqlens = max_seqlens // 4
-
-        cu_seqlens = F.pad(
-            torch.cumsum(target_sizes[:, 0] * target_sizes[:, 1], dim=0, dtype=torch.int32).to(device), (1, 0)
-        )
-
-        downsampled_kwargs = {
-            "attention_mask": None,
-            "cu_seqlens": cu_seqlens,
-            "max_seqlen": max_seqlens,
-            **kwargs,
-        }
-        return downsampled_kwargs, target_sizes, cu_seqlens
-
-    @merge_with_config_defaults
-    @capture_outputs
-    @auto_docstring
-    def forward(
-        self,
-        pixel_values,
-        target_sizes: torch.IntTensor | None = None,
-        use_vit_merger: bool = True,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> BaseModelOutputWithPooling:
-        r"""
-        target_sizes (`torch.IntTensor` of shape `(batch_size, 2)`, *optional*):
-            Patch grid sizes `(h, w)` for computing position embeddings.
-        use_vit_merger (`bool`, *optional*, defaults to `True`):
-            Whether to apply the ViT window-attention merger after the encoder.
-        """
-
-        hidden_states = self.embeddings(pixel_values, target_sizes=target_sizes, **kwargs)
-
-        cu_seqlens = F.pad(
-            torch.cumsum(target_sizes[:, 0] * target_sizes[:, 1], dim=0, dtype=torch.int32).to(hidden_states.device),
-            (1, 0),
-        )
-        max_seqlens = get_max_seqlen(cu_seqlens, self.config, kwargs=kwargs)
-
-        attn_kwargs = {
-            "attention_mask": None,
-            "cu_seqlens": cu_seqlens,
-            "max_seqlen": max_seqlens,
-            **kwargs,
-        }
-
-        insert_layer_id = self.config.insert_layer_id if use_vit_merger else -1
-        if use_vit_merger and insert_layer_id >= 0:
-            for layer_index, encoder_layer in enumerate(self.encoder.layers):
-                hidden_states = encoder_layer(hidden_states, **attn_kwargs)
-                if layer_index == insert_layer_id:
-                    hidden_states = self.vit_merger(hidden_states, target_sizes, **kwargs)
-
-                    # NOTE: Downsampled hidden states, and therefore other kwargs should also!
-                    attn_kwargs, target_sizes, cu_seqlens = self.get_downsampled_inputs(
-                        target_sizes=target_sizes, max_seqlens=max_seqlens, device=hidden_states.device, **kwargs
-                    )
-        else:
-            encoder_outputs = self.encoder(inputs_embeds=hidden_states, **attn_kwargs)
-            hidden_states = encoder_outputs.last_hidden_state
-
-        last_hidden_state = self.post_layernorm(hidden_states)
-
-        return BaseModelOutputWithPooling(last_hidden_state=last_hidden_state)
+    def get_downsampled_inputs(self,target_sizes,max_seqlens,device,**kwargs):
+        sizes=target_sizes//target_sizes.new_tensor(self.config.window_kernel_size)
+        offsets=F.pad(sizes.prod(-1).cumsum(0),(1,0)).to(device=device,dtype=torch.int32)
+        return dict(attention_mask=None,cu_seqlens=offsets,max_seqlen=max_seqlens),sizes,offsets
+    @can_return_tuple
+    def forward(self,pixel_values,target_sizes=None,use_vit_merger=True,**kwargs):
+        x=self.embeddings(pixel_values,target_sizes)
+        if target_sizes is None:
+            target_sizes=torch.tensor([[1,x.size(1)]],device=x.device)
+        sizes=target_sizes
+        offsets=F.pad(sizes.prod(-1).cumsum(0),(1,0)).to(torch.int32)
+        options=dict(attention_mask=None,cu_seqlens=offsets,max_seqlen=None)
+        history=[x] if kwargs.get("output_hidden_states",self.config.output_hidden_states) else None
+        for i,layer in enumerate(self.encoder.layers):
+            x=layer(x,**options,**kwargs)
+            if history is not None:
+                history.append(x)
+            if use_vit_merger and i==self.config.insert_layer_id:
+                x=self.vit_merger(x,sizes,**kwargs)
+                options,sizes,_=self.get_downsampled_inputs(sizes,None,x.device)
+        return BaseModelOutputWithPooling(last_hidden_state=self.post_layernorm(x),hidden_states=None if history is None else tuple(history),attentions=() if kwargs.get("output_attentions",self.config.output_attentions) else None)
 
 
 class MiniCPMV4_6DownsampleMLP(nn.Module):
-    def __init__(self, hidden_size: int, llm_embed_dim: int):
+    def __init__(self,hidden_size,llm_embed_dim):
         super().__init__()
-        # factor 4 = two successive 2×2 spatial merges (ViT insert merger + downsample MLP)
-        merged_hidden_size = hidden_size * 4
-
-        self.pre_norm = nn.LayerNorm(merged_hidden_size, eps=1e-6)
-        self.linear_1 = nn.Linear(merged_hidden_size, merged_hidden_size, bias=True)
-        self.act = nn.GELU()
-        self.linear_2 = nn.Linear(merged_hidden_size, llm_embed_dim, bias=True)
-
-    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        hidden_states = self.pre_norm(hidden_states).view(-1, self.linear_1.in_features)
-        hidden_states = self.linear_1(hidden_states)
-        hidden_states = self.act(hidden_states)
-        hidden_states = self.linear_2(hidden_states)
-        return hidden_states
+        self.pre_norm=nn.LayerNorm(hidden_size,eps=1e-6)
+        self.linear_1=nn.Linear(hidden_size,hidden_size)
+        self.act=nn.GELU()
+        self.linear_2=nn.Linear(hidden_size,llm_embed_dim)
+    def forward(self,hidden_states):
+        return self.linear_2(self.act(self.linear_1(self.pre_norm(hidden_states))))
 
 
 class MiniCPMV4_6Merger(nn.Module):
-    def __init__(self, config: MiniCPMV4_6Config):
+    def __init__(self,c):
         super().__init__()
-
-        self.merge_kernel_size = tuple(config.merge_kernel_size)
-        self.merger_times = config.merger_times
-        hidden_size = config.vision_config.hidden_size
-        llm_embed_dim = config.text_config.hidden_size
-        # Downsample `self.merger_times - 1` times and finally apply projection into LLM space
-        mlps = [MiniCPMV4_6DownsampleMLP(hidden_size, hidden_size) for _ in range(self.merger_times - 1)]
-        mlps.append(MiniCPMV4_6DownsampleMLP(hidden_size, llm_embed_dim))
-        self.mlp = nn.ModuleList(mlps)
-
-    def forward(
-        self,
-        hidden_states: torch.Tensor,
-        target_sizes: torch.IntTensor,
-    ) -> list[torch.Tensor]:
-        merge_h, merge_w = self.merge_kernel_size
-
-        start = 0
-        processed_features = []
-        for batch_idx in range(len(target_sizes)):
-            height, width = target_sizes[batch_idx]
-            num_patches = height * width
-
-            embed_dim = hidden_states.shape[-1]
-            merged_h, merged_w = height // merge_h, width // merge_w
-            hidden_state = (
-                hidden_states[0, start : start + num_patches, :]
-                .view(merged_h, merge_h, merged_w, merge_w, embed_dim)
-                .permute(0, 2, 1, 3, 4)
-                .reshape(merged_h * merged_w, merge_h * merge_w * embed_dim)
-            )
-            hidden_state = self.mlp[0](hidden_state)
-
-            for i in range(1, self.merger_times):
-                if height % merge_h != 0 or width % merge_w != 0:
-                    raise ValueError(
-                        f"Patch grid ({height}, {width}) must be divisible by merge kernel size "
-                        f"{self.merge_kernel_size} at merge round {i}"
-                    )
-                height = height // merge_h
-                width = width // merge_w
-
-                inner_dim = hidden_state.shape[-1]
-                merged_h, merged_w = height // merge_h, width // merge_w
-                hidden_state = (
-                    hidden_state.view(merged_h, merge_h, merged_w, merge_w, inner_dim)
-                    .permute(0, 2, 1, 3, 4)
-                    .reshape(merged_h * merged_w, merge_h * merge_w * inner_dim)
-                )
-                hidden_state = self.mlp[i](hidden_state)
-
-            start += num_patches
-            processed_features.append(hidden_state)
-
-        return processed_features
+        self.window=c.merge_kernel_size
+        d=c.vision_config.hidden_size
+        self.mlp=nn.ModuleList(MiniCPMV4_6DownsampleMLP(prod(self.window)*d,c.text_config.hidden_size if i==c.merger_times-1 else d) for i in range(c.merger_times))
+    def forward(self,hidden_states,target_sizes):
+        groups=hidden_states.squeeze(0).split(target_sizes.prod(-1).tolist())
+        outputs=[]
+        for x,(h,w) in zip(groups,target_sizes.tolist()):
+            for mlp in self.mlp:
+                x=mlp(_windows(x.reshape(h,w,-1),self.window))
+                h,w=h//self.window[0],w//self.window[1]
+            outputs.append(x)
+        return outputs
 
 
 class MiniCPMV4_6PreTrainedModel(NativePreTrainedModel):
-    config: MiniCPMV4_6Config
-    base_model_prefix = "model"
-    input_modalities = ("image", "video", "text")
-    supports_gradient_checkpointing = True
-    _supports_flash_attn = True
-    _supports_sdpa = True
-    _no_split_modules = [
-        "MiniCPMV4_6VisionEmbeddings",
-        "MiniCPMV4_6VisionEncoderLayer",
-        "MiniCPMV4_6ViTWindowAttentionMerger",
-    ]
+    config_class=MiniCPMV4_6Config
+    base_model_prefix="model"
+    input_modalities=("image","text","video")
+    supports_gradient_checkpointing=True
+    _supports_sdpa=True
+    _supports_attention_backend=True
+    @classmethod
+    def _can_set_attn_implementation(cls):
+        return True
 
 
-@auto_docstring(
-    custom_intro="""
-    The MiniCPMV4_6 model which consists of a vision backbone and a language model, without a language modeling head.
-    """
-)
 class MiniCPMV4_6Model(MiniCPMV4_6PreTrainedModel):
-    def __init__(self, config: MiniCPMV4_6Config):
+    def __init__(self,config):
         super().__init__(config)
-
-        self.vision_tower = MiniCPMV4_6VisionModel._from_config(config.vision_config)
-        self.language_model = AutoModel.from_config(config.text_config)
-        self.merger = MiniCPMV4_6Merger(config)
+        self.vision_tower=MiniCPMV4_6VisionModel(config.vision_config)
+        if config.drop_vision_last_layer:
+            del self.vision_tower.encoder.layers[-1]
+        self.language_model=AutoModel.from_config(config.text_config)
+        self.merger=MiniCPMV4_6Merger(config)
         self.post_init()
-
     @can_return_tuple
-    @auto_docstring(custom_intro="Extract image features: vision encoder, insert merger, then MLP merger.")
-    def get_image_features(
-        self,
-        pixel_values: torch.Tensor,
-        target_sizes: torch.IntTensor,
-        downsample_mode: str | None = None,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> BaseModelOutputWithPooling:
-        r"""
-        target_sizes (`torch.IntTensor` of shape `(num_images, 2)`):
-            Height and width (in patches) of each image.
-        downsample_mode (`str`, *optional*):
-            When set to `"4x"` the intermediate `vit_merger` is skipped so that each image keeps
-            `4×` more visual tokens. Default `"16x"` mode applies the full merge pipeline.
-        """
-        downsample_mode = downsample_mode if downsample_mode else self.config.downsample_mode
-        use_vit_merger = downsample_mode != "4x"
-        pixel_values = pixel_values.to(dtype=self.vision_tower.dtype)
-
-        vision_output = self.vision_tower(
-            pixel_values,
-            target_sizes=target_sizes,
-            use_vit_merger=use_vit_merger,
-            **kwargs,
-        )
-
-        if use_vit_merger:
-            target_sizes = target_sizes // 2
-        vision_output.pooler_output = self.merger(vision_output.last_hidden_state, target_sizes)
-        return vision_output
-
-    def get_placeholder_mask(
-        self,
-        input_ids: torch.LongTensor,
-        inputs_embeds: torch.Tensor,
-        features: torch.Tensor,
-        token_id: int,
-    ):
-        """
-        Obtains multimodal placeholder mask from `input_ids` or `inputs_embeds`, and checks that the placeholder token count is
-        equal to the length of multimodal features. If the lengths are different, an error is raised.
-        """
-        if input_ids is None:
-            special_mask = inputs_embeds == self.get_input_embeddings()(
-                torch.tensor(token_id, dtype=torch.long, device=inputs_embeds.device)
-            )
-            special_mask = special_mask.all(-1)
-        else:
-            special_mask = input_ids == token_id
-
-        n_tokens = special_mask.sum()
-        special_mask = special_mask.unsqueeze(-1).expand_as(inputs_embeds).to(inputs_embeds.device)
-        n_features = features.shape[0]
-        torch_compilable_check(
-            inputs_embeds[special_mask].numel() == features.numel(),
-            f"Multimodal features and tokens do not match, tokens: {n_tokens}, features: {n_features}",
-        )
-        return special_mask
-
+    def get_image_features(self,pixel_values,target_sizes,downsample_mode=None,**kwargs):
+        use=(downsample_mode or self.config.downsample_mode)=="16x"
+        out=self.vision_tower(pixel_values,target_sizes,use_vit_merger=use,return_dict=True,**kwargs)
+        sizes=target_sizes//target_sizes.new_tensor(self.config.vision_config.window_kernel_size) if use else target_sizes
+        out.pooler_output=self.merger(out.last_hidden_state,sizes)
+        return out
+    def get_video_features(self,pixel_values_videos,target_sizes_videos,downsample_mode=None,**kwargs):
+        return self.get_image_features(pixel_values_videos,target_sizes_videos,downsample_mode,**kwargs)
+    def get_placeholder_mask(self,input_ids,inputs_embeds,features,token_id):
+        mask=input_ids==token_id if input_ids is not None else (inputs_embeds==self.get_input_embeddings().weight[token_id]).all(-1)
+        mask=mask.unsqueeze(-1).expand_as(inputs_embeds)
+        torch_compilable_check(mask.sum()==features.numel(),"Visual features and placeholder tokens disagree")
+        return mask
     @can_return_tuple
-    @auto_docstring
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
-    def forward(
-        self,
-        input_ids: torch.LongTensor | None = None,
-        pixel_values: torch.Tensor | None = None,
-        target_sizes: torch.IntTensor | None = None,
-        pixel_values_videos: torch.Tensor | None = None,
-        target_sizes_videos: torch.IntTensor | None = None,
-        attention_mask: torch.Tensor | None = None,
-        position_ids: torch.LongTensor | None = None,
-        cache: list[torch.Tensor] | None = None,
-        inputs_embeds: torch.Tensor | None = None,
-        use_cache: bool | None = None,
-        downsample_mode: str | None = None,
-        mm_encoder_outputs: dict[str, BaseModelOutputWithPooling] | None = None,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> tuple | MultimodalBaseModelOutputWithPast:
-        r"""
-        pixel_values (`torch.Tensor`, *optional*):
-            Pixel value patches for images, NaViT-packed.
-        target_sizes (`torch.IntTensor`, *optional*):
-            Height and width (in patches) for each image.
-        pixel_values_videos (`torch.Tensor`, *optional*):
-            Pixel value patches for video frames, NaViT-packed.
-        target_sizes_videos (`torch.IntTensor`, *optional*):
-            Height and width (in patches) for each video frame.
-        downsample_mode (`str`, *optional*):
-            `"4x"` keeps 4x more visual tokens; default `"16x"` applies full merge.
-        """
-        if (pixel_values is not None or pixel_values_videos is not None) and mm_encoder_outputs is not None:
-            raise ValueError(
-                "You cannot specify both pixel_values/pixel_values_videos and mm_encoder_outputs at the same time"
-            )
-
+    def forward(self,input_ids=None,pixel_values=None,target_sizes=None,pixel_values_videos=None,target_sizes_videos=None,attention_mask=None,position_ids=None,cache=None,inputs_embeds=None,use_cache=None,downsample_mode=None,mm_encoder_outputs=None,**kwargs):
+        if (input_ids is None)==(inputs_embeds is None):
+            raise ValueError("Supply exactly one token representation")
         if inputs_embeds is None:
-            inputs_embeds = self.get_input_embeddings()(input_ids)
+            inputs_embeds=self.language_model.get_input_embeddings()(input_ids)
+        outputs=dict(mm_encoder_outputs or {})
+        for name,values,sizes,token_id,encode in (("image",pixel_values,target_sizes,self.config.image_token_id,self.get_image_features),("video",pixel_values_videos,target_sizes_videos,self.config.video_token_id,self.get_video_features)):
+            if values is not None:
+                if name in outputs:
+                    raise ValueError(f"Supply one {name} representation")
+                outputs[name]=encode(values,sizes,downsample_mode)
+            if name in outputs:
+                features=torch.cat(outputs[name].pooler_output).to(inputs_embeds)
+                mask=self.get_placeholder_mask(input_ids,inputs_embeds,features,token_id)
+                inputs_embeds=inputs_embeds.masked_scatter(mask,features)
+        text=self.language_model(inputs_embeds=inputs_embeds,attention_mask=attention_mask,position_ids=position_ids,cache=cache,use_cache=use_cache,return_dict=True,**kwargs)
+        return MultimodalBaseModelOutputWithPast(**text,image_outputs=outputs.get("image"),video_outputs=outputs.get("video"))
 
-        mm_encoder_outputs = mm_encoder_outputs if mm_encoder_outputs is not None else {}
-        if (
-            mm_encoder_outputs.get("image") is None
-            and pixel_values is not None
-            and self.config.image_token_id is not None
-        ):
-            mm_encoder_outputs["image"] = self.get_image_features(
-                pixel_values[:1], target_sizes, downsample_mode=downsample_mode
-            )
 
-        if (
-            mm_encoder_outputs.get("video") is None
-            and pixel_values_videos is not None
-            and self.config.video_token_id is not None
-        ):
-            mm_encoder_outputs["video"] = self.get_video_features(
-                pixel_values_videos[:1], target_sizes_videos, downsample_mode=downsample_mode
-            )
-
-        if mm_encoder_outputs.get("image") is not None:
-            image_features = torch.cat(mm_encoder_outputs["image"].pooler_output, dim=0).to(
-                device=inputs_embeds.device, dtype=inputs_embeds.dtype
-            )
-            mask = self.get_placeholder_mask(input_ids, inputs_embeds, image_features, self.config.image_token_id)
-            inputs_embeds = inputs_embeds.masked_scatter(mask, image_features)
-
-        if mm_encoder_outputs.get("video") is not None:
-            video_features = torch.cat(mm_encoder_outputs["video"].pooler_output, dim=0).to(
-                device=inputs_embeds.device, dtype=inputs_embeds.dtype
-            )
-            mask = self.get_placeholder_mask(input_ids, inputs_embeds, video_features, self.config.video_token_id)
-            inputs_embeds = inputs_embeds.masked_scatter(mask, video_features)
-
-        output = self.language_model(
-            attention_mask=attention_mask,
-            position_ids=position_ids,
-            cache=cache,
-            inputs_embeds=inputs_embeds,
-            use_cache=use_cache,
-            **kwargs,
-        )
-        return MultimodalBaseModelOutputWithPast(
-            **output, image_outputs=mm_encoder_outputs.get("image"), video_outputs=mm_encoder_outputs.get("video")
-        )
-
+class MiniCPMV4_6ForConditionalGeneration(ImageTokenGeneration,MiniCPMV4_6PreTrainedModel,GenerationMixin):
+    decoder_type=MiniCPMV4_6Model
+    def get_image_features(self,*args,**kwargs):
+        return self.model.get_image_features(*args,**kwargs)
+    def get_video_features(self,*args,**kwargs):
+        return self.model.get_video_features(*args,**kwargs)
     @can_return_tuple
-    @auto_docstring(
-        custom_intro="Extract video features: repack frames into NaViT format, then vision encoder + merger."
-    )
-    def get_video_features(
-        self,
-        pixel_values_videos: torch.Tensor,
-        target_sizes_videos: torch.IntTensor,
-        downsample_mode: str | None = None,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> BaseModelOutputWithPooling:
-        r"""
-        pixel_values_videos (`torch.Tensor` of shape `(1, channels, patch_size, seq_len)`):
-            NaViT-packed pixel patches for all video frames. The video processor concatenates
-            every frame's patches along the last dimension into a single sequence with dim-0 = 1,
-            identical to the image packing format.
-        target_sizes_videos (`torch.IntTensor` of shape `(num_patches, 2)`):
-            Height and width (in patches) of each visual unit.
-        downsample_mode (`str`, *optional*):
-            When set to `"4x"` the intermediate `vit_merger` is skipped so that each frame keeps
-            `4×` more visual tokens. Default `"16x"` mode applies the full merge pipeline.
-        """
-        num_frames = pixel_values_videos.shape[0]
-        pixel_values = pixel_values_videos.permute(1, 2, 0, 3).reshape(
-            1, pixel_values_videos.shape[1], pixel_values_videos.shape[2], -1
-        )
-        target_sizes = target_sizes_videos.repeat(num_frames, 1)
-        return self.get_image_features(
-            pixel_values,
-            target_sizes,
-            downsample_mode=downsample_mode,
-            **kwargs,
-        )
+    def forward(self,input_ids=None,pixel_values=None,target_sizes=None,pixel_values_videos=None,target_sizes_videos=None,attention_mask=None,position_ids=None,cache=None,inputs_embeds=None,labels=None,use_cache=None,downsample_mode=None,mm_encoder_outputs=None,**kwargs):
+        out=self.model(input_ids,pixel_values,target_sizes,pixel_values_videos,target_sizes_videos,attention_mask,position_ids,cache,inputs_embeds,use_cache,downsample_mode,mm_encoder_outputs,return_dict=True,**kwargs)
+        logits=self.lm_head(slice_logits_to_keep(out.last_hidden_state,kwargs.get("logits_to_keep",0)))
+        loss=self.loss_function(logits=logits,labels=labels,vocab_size=logits.size(-1),**kwargs) if labels is not None else None
+        return MultimodalCausalLMOutputWithPast(loss=loss,logits=logits,cache=out.cache,hidden_states=out.hidden_states,attentions=out.attentions,image_outputs=out.image_outputs,video_outputs=out.video_outputs)
+    def prepare_inputs_for_generation(self,*args,is_first_iteration=False,**kwargs):
+        inputs=super().prepare_inputs_for_generation(*args,is_first_iteration=is_first_iteration,**kwargs)
+        if not is_first_iteration and kwargs.get("use_cache",True):
+            for name in ("pixel_values","target_sizes","pixel_values_videos","target_sizes_videos","mm_encoder_outputs"):
+                inputs.pop(name,None)
+        return inputs
 
 
-@auto_docstring
-class MiniCPMV4_6ForConditionalGeneration(MiniCPMV4_6PreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
-    _tp_plan = {"lm_head": "colwise_gather_output"}
-
-    def __init__(self, config: MiniCPMV4_6Config):
-        super().__init__(config)
-        self.model = MiniCPMV4_6Model(config)
-        self.vocab_size = config.text_config.vocab_size
-        self.lm_head = nn.Linear(config.text_config.hidden_size, self.vocab_size, bias=False)
-        self.post_init()
-
-    @can_return_tuple
-    @auto_docstring
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
-    def forward(
-        self,
-        input_ids: torch.LongTensor | None = None,
-        pixel_values: torch.Tensor | None = None,
-        target_sizes: torch.IntTensor | None = None,
-        pixel_values_videos: torch.Tensor | None = None,
-        target_sizes_videos: torch.IntTensor | None = None,
-        attention_mask: torch.Tensor | None = None,
-        position_ids: torch.LongTensor | None = None,
-        cache: list[torch.Tensor] | None = None,
-        inputs_embeds: torch.Tensor | None = None,
-        labels: torch.LongTensor | None = None,
-        use_cache: bool | None = None,
-        downsample_mode: str | None = None,
-        mm_encoder_outputs: dict[str, BaseModelOutputWithPooling] | None = None,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> tuple | MultimodalCausalLMOutputWithPast:
-        r"""
-        pixel_values (`torch.Tensor`, *optional*):
-            Pixel value patches for images, NaViT-packed.
-        target_sizes (`torch.IntTensor`, *optional*):
-            Height and width (in patches) for each image.
-        pixel_values_videos (`torch.Tensor`, *optional*):
-            Pixel value patches for video frames, NaViT-packed.
-        target_sizes_videos (`torch.IntTensor`, *optional*):
-            Height and width (in patches) for each video frame.
-        downsample_mode (`str`, *optional*):
-            `"4x"` keeps 4x more visual tokens; default `"16x"` applies full merge.
-        """
-        outputs = self.model(
-            input_ids=input_ids,
-            pixel_values=pixel_values,
-            target_sizes=target_sizes,
-            pixel_values_videos=pixel_values_videos,
-            target_sizes_videos=target_sizes_videos,
-            attention_mask=attention_mask,
-            position_ids=position_ids,
-            cache=cache,
-            inputs_embeds=inputs_embeds,
-            use_cache=use_cache,
-            mm_encoder_outputs=mm_encoder_outputs,
-            downsample_mode=downsample_mode,
-            **kwargs,
-        )
-
-        hidden_states = outputs[0]
-        logits = self.lm_head(hidden_states)
-
-        loss = None
-        if labels is not None:
-            loss = self.loss_function(
-                logits=logits, labels=labels, vocab_size=self.config.text_config.vocab_size, **kwargs
-            )
-
-        return MultimodalCausalLMOutputWithPast(
-            loss=loss,
-            logits=logits,
-            cache=outputs.cache,
-            hidden_states=outputs.hidden_states,
-            attentions=outputs.attentions,
-            image_outputs=outputs.image_outputs,
-            video_outputs=outputs.video_outputs,
-        )
-
-    @auto_docstring(custom_intro="Extract image features: vision encoder, insert merger, then MLP merger.")
-    def get_image_features(self, *args, **kwargs) -> BaseModelOutputWithPooling:
-        return self.model.get_image_features(*args, **kwargs)
-
-    @auto_docstring(
-        custom_intro="Extract video features: repack frames into NaViT format, then vision encoder + merger."
-    )
-    def get_video_features(self, *args, **kwargs) -> BaseModelOutputWithPooling:
-        return self.model.get_video_features(*args, **kwargs)
-
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
-    def prepare_inputs_for_generation(
-        self,
-        input_ids,
-        cache=None,
-        attention_mask=None,
-        inputs_embeds=None,
-        pixel_values=None,
-        target_sizes=None,
-        pixel_values_videos=None,
-        target_sizes_videos=None,
-        downsample_mode=None,
-        is_first_iteration=False,
-        **kwargs,
-    ):
-        model_inputs = super().prepare_inputs_for_generation(
-            input_ids,
-            cache=cache,
-            attention_mask=attention_mask,
-            inputs_embeds=inputs_embeds,
-            is_first_iteration=is_first_iteration,
-            downsample_mode=downsample_mode,
-            **kwargs,
-        )
-        if is_first_iteration or not kwargs.get("use_cache", True):
-            model_inputs["pixel_values"] = pixel_values
-            model_inputs["target_sizes"] = target_sizes
-            model_inputs["pixel_values_videos"] = pixel_values_videos
-            model_inputs["target_sizes_videos"] = target_sizes_videos
-        return model_inputs
-
-
-__all__ = ["MiniCPMV4_6PreTrainedModel", "MiniCPMV4_6Model", "MiniCPMV4_6ForConditionalGeneration"]
+__all__=["MiniCPMV4_6PreTrainedModel","MiniCPMV4_6Model","MiniCPMV4_6ForConditionalGeneration"]

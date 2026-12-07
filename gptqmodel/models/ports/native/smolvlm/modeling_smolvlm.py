@@ -8,10 +8,12 @@ from torch import nn
 from transformers.generation import GenerationMixin
 from transformers.modeling_outputs import MultimodalBaseModelOutputWithPast, MultimodalCausalLMOutputWithPast
 
+from ..clip.modeling_clip import CLIPAttention, CLIPMLP
 from ..deepseek_vl.modeling_deepseek_vl import ImageTokenDecoder
 from ..idefics2.modeling_idefics2 import (
     Idefics2ForConditionalGeneration,
     Idefics2Model,
+    Idefics2VisionEmbeddings, Idefics2Encoder, Idefics2EncoderLayer,
     Idefics2PreTrainedModel,
     Idefics2VisionTransformer,
 )
@@ -30,7 +32,38 @@ class SmolVLMPreTrainedModel(Idefics2PreTrainedModel):
     config_class = SmolVLMConfig
 
 
+class SmolVLMVisionEmbeddings(Idefics2VisionEmbeddings):
+    pass
+
+
+class SmolVLMVisionAttention(CLIPAttention):
+    is_causal = False
+
+
+class SmolVLMVisionMLP(CLIPMLP):
+    pass
+
+
+class SmolVLMEncoderLayer(Idefics2EncoderLayer):
+    def __init__(self,config):
+        nn.Module.__init__(self)
+        self.self_attn=SmolVLMVisionAttention(config)
+        self.layer_norm1=nn.LayerNorm(config.hidden_size,eps=config.layer_norm_eps)
+        self.mlp=SmolVLMVisionMLP(config)
+        self.layer_norm2=nn.LayerNorm(config.hidden_size,eps=config.layer_norm_eps)
+
+
+class SmolVLMEncoder(Idefics2Encoder):
+    def __init__(self,config):
+        nn.Module.__init__(self)
+        self.layers=nn.ModuleList(SmolVLMEncoderLayer(config) for _ in range(config.num_hidden_layers))
+
+
 class SmolVLMVisionTransformer(Idefics2VisionTransformer):
+    embeddings_type=SmolVLMVisionEmbeddings
+    encoder_type=SmolVLMEncoder
+    _can_record_outputs={"hidden_states":SmolVLMEncoderLayer,"attentions":SmolVLMVisionAttention}
+    _no_split_modules=["SmolVLMEncoderLayer"]
     config_class = SmolVLMVisionConfig
 
 
