@@ -39,6 +39,23 @@ class WhisperDecoderQModel(BartQModel):
     lm_head = "proj_out"
 
 
+class WhisperConditionalQModel(WhisperDecoderQModel):
+    loader = DecoderCheckpointLoader(
+        config_class=WhisperDecoderQModel.loader.config_class,
+        model_class="gptqmodel.models.ports.native.whisper.modeling_whisper.WhisperForConditionalGeneration",
+    )
+    module_tree = [*WhisperDecoderQModel.module_tree[:-1], {
+        **WhisperDecoderQModel.module_tree[-1],
+        "encoder_attn:!": ("q_proj:!", "k_proj:!", "v_proj:!", "out_proj:!"),
+    }]
+
+
+def whisper_definition(architectures):
+    if architectures == ["WhisperForConditionalGeneration"]:
+        return WhisperConditionalQModel
+    return WhisperDecoderQModel
+
+
 class BigBirdPegasusQModel(BartQModel):
     loader = _loader("BigBirdPegasus")
 

@@ -11,6 +11,7 @@ from torch.nn import functional as F
 from .checkpoint import rename_checkpoint_prefixes
 from .llama import StandaloneQwen2
 from .llava import _activation, _ImageTokenDecoder, _ModalPrefill
+from .log_mel_encoder import LogMelEncoder
 from .outputs import DecoderOutput
 
 
@@ -36,64 +37,11 @@ class AudioDecoderOutput(DecoderOutput):
         return base if self.attention_mask is None else (*base, self.attention_mask)
 
 
-class _AudioAttention(nn.Module):
-    def __init__(self, width, heads):
-        super().__init__()
-        if width % heads:
-            raise ValueError("Audio encoder attention heads must divide its width")
-        self.heads = heads
-        self.q_proj = nn.Linear(width, width)
-        self.k_proj = nn.Linear(width, width, bias=False)
-        self.v_proj = nn.Linear(width, width)
-        self.out_proj = nn.Linear(width, width)
-
-    def forward(self, x, mask):
-        q, k, v = (
-            proj(x).unflatten(-1, (self.heads, -1)).transpose(1, 2) for proj in (self.q_proj, self.k_proj, self.v_proj)
-        )
-        return self.out_proj(F.scaled_dot_product_attention(q, k, v, attn_mask=mask).transpose(1, 2).reshape_as(x))
-
-
-class _AudioLayer(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        width = config["d_model"]
-        inner = config["encoder_ffn_dim"]
-        self.self_attn = _AudioAttention(width, config["encoder_attention_heads"])
-        self.self_attn_layer_norm = nn.LayerNorm(width)
-        self.final_layer_norm = nn.LayerNorm(width)
-        self.fc1 = nn.Linear(width, inner)
-        self.fc2 = nn.Linear(inner, width)
-        self.activation = _activation(config["activation_function"])
-
-    def forward(self, x, mask):
-        x = x + self.self_attn(self.self_attn_layer_norm(x), mask)
-        x = x + self.fc2(self.activation(self.fc1(self.final_layer_norm(x))))
-        if x.dtype == torch.float16 and not torch.isfinite(x).all():
-            limit = torch.finfo(x.dtype).max - 1000
-            x = x.clamp(-limit, limit)
-        return x
-
-
-class _AudioEncoder(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        width = config["d_model"]
-        self.conv1 = nn.Conv1d(config["num_mel_bins"], width, 3, padding=1)
-        self.conv2 = nn.Conv1d(width, width, 3, stride=2, padding=1)
-        self.embed_positions = nn.Embedding(config["max_source_positions"], width)
-        self.layers = nn.ModuleList(_AudioLayer(config) for _ in range(config["encoder_layers"]))
-        self.layer_norm = nn.LayerNorm(width)
+class _AudioEncoder(LogMelEncoder):
+    activation_factory = staticmethod(_activation)
 
     def forward(self, features, valid_frames):
-        expected = 2 * self.embed_positions.num_embeddings
-        if features.ndim != 3 or features.shape[1:] != (self.conv1.in_channels, expected):
-            raise ValueError(f"input_features must have shape [audio, {self.conv1.in_channels}, {expected}]")
-        frames = F.gelu(self.conv2(F.gelu(self.conv1(features.to(self.conv1.weight))))).transpose(1, 2)
-        x = frames + self.embed_positions.weight
-        mask = torch.arange(x.size(1), device=x.device)[None, :] < valid_frames[:, None]
-        for layer in self.layers:
-            x = layer(x, mask[:, None, None, :])
+        x = self.encode_frames(features, valid_frames)
         return self.layer_norm(F.avg_pool1d(x.transpose(1, 2), 2).transpose(1, 2))
 
 

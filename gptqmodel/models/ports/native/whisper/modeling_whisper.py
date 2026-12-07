@@ -22,6 +22,8 @@ from transformers.utils import can_return_tuple
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
+from gptqmodel_torch.log_mel_encoder import log_mel_embeddings
+
 from ..auto import NativePreTrainedModel
 from ..bart.modeling_bart import _eager_attention, shift_tokens_right
 from .configuration_whisper import WhisperConfig
@@ -183,11 +185,8 @@ class WhisperEncoder(WhisperPreTrainedModel):
 
     @capture_outputs
     def forward(self, input_features, attention_mask=None, **kwargs):
-        frames = self.max_source_positions * self.conv1.stride[0] * self.conv2.stride[0]
-        if input_features.size(-1) != frames:
-            raise ValueError(f"Whisper expects {frames} mel frames per segment, received {input_features.size(-1)}")
-        features = F.gelu(self.conv2(F.gelu(self.conv1(input_features)))).transpose(1, 2)
-        state = F.dropout(features + self.embed_positions.weight, self.dropout, self.training)
+        state = log_mel_embeddings(input_features, self.conv1, self.conv2, self.embed_positions)
+        state = F.dropout(state, self.dropout, self.training)
         for layer in self.layers:
             if self.training and torch.rand(()) < self.layerdrop:
                 continue

@@ -58,6 +58,30 @@ This path supports generic `TokenizersBackend` and `PreTrainedTokenizerFast` che
 
 Standalone `gemma4` accepts regular Gemma 4 processor outputs for image, video and audio conditioning. Image and video inputs use flattened RGB patches with two-axis patch positions. Audio inputs use batched mel spectrograms and their time masks. Pass the expanded `input_ids`, `mm_token_type_ids`, and corresponding media tensors to the model or as `processor_inputs` to continuous dispatch. Use the checkpoint's processor to prepare raw images, videos, and waveforms. The regular and Unified checkpoints have distinct media encoders and preprocessing contracts. The regular route currently supports the dense Gemma 4 text decoder.
 
+## Decode a Whisper segment
+
+Load a packed `WhisperForConditionalGeneration` checkpoint and pass one fixed-length log-Mel segment per request. The processor for that checkpoint determines the number of mel bins and frames. Supply the decoder prefix IDs, including the desired language, task and timestamp-control tokens. Continuous dispatch performs greedy decoding and accepts caller-provided EOS IDs.
+
+```python
+from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch.whisper_audio import WhisperWaveformProcessor
+
+model = load_checkpoint("/path/to/packed", device="cuda")
+processor = WhisperWaveformProcessor.from_checkpoint("/path/to/packed")
+source = processor(mono_pcm, sampling_rate=16000)
+engine = model.continuous_dispatch()
+engine.submit(0, decoder_prefix_ids, processor_inputs=source, max_new_tokens=32, eos_token_ids=[eos_id])
+generated = []
+finished = False
+while not finished:
+    for _, token, finished in engine.step():
+        generated.append(token)
+```
+
+Input features have shape `[1, num_mel_bins, 2 * max_source_positions]`. The encoder runs once per submitted segment. Each request retains its own encoder-attention keys and values while the decoder reuses its self-attention pages. The waveform processor accepts unit-amplitude floating point or signed int16 PCM at the configured sampling rate. It right-pads or truncates each recording to one segment and returns float32 features and a frame attention mask on the input device. A two-dimensional tensor represents a batch of mono recordings. A list can contain recordings of different lengths. Callers handle resampling, long-form segmentation, token suppression and timestamp postprocessing.
+
+For a decoder-only `WhisperForCausalLM` checkpoint, supply `input_ids` directly. To condition on already encoded audio, pass `encoder_outputs=(hidden_states,)` to each forward call or `processor_inputs={"encoder_outputs": (hidden_states,)}` once at dispatch submission. Each source has shape `[1, source_length, d_model]`. Omit the source for text-only generation. A dispatcher can interleave both kinds of request.
+
 ## Inspect checkpoint configs and packed tensors
 
 The standalone wheel can resolve a local config for every model type registered in GPT-QModel. Pass one or more checkpoint directories to inspect them in bulk. Each directory produces one JSON record. A failed inspection sets a nonzero exit status after the remaining directories have been inspected.
