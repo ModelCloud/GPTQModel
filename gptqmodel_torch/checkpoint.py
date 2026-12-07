@@ -115,8 +115,12 @@ class CheckpointIndexView:
     def keys(self):
         return self.refs.keys()
 
-    def load(self, *, granularity, zero_copy=True):
+    def load(self, *, granularity, zero_copy=True, assembly_device="cpu", assembly_dtype=None):
         for name, ref in self.refs.items():
+            assemble = getattr(ref, "assemble", None)
+            if assemble is not None:
+                yield replace(ref, name=name), assemble(assembly_device, assembly_dtype)
+                continue
             # Load under the original header name so datashoal can verify the
             # byte interval against that tensor even when this is an alias.
             tensor = ref.load()

@@ -162,12 +162,24 @@ class _JoinedEmbedding:
     dtype: torch.dtype
 
     def load(self):
-        # Each original reference validates its file byte range independently.
-        result = torch.empty(self.shape, dtype=self.dtype)
+        return self.assemble("cpu")
+
+    def assemble(self, device, dtype=None):
+        # The release table exceeds the single-read budget. Validate each
+        # original row range and copy it directly into the final storage.
+        result = torch.empty(self.shape, dtype=dtype or self.dtype, device=device)
         start = 0
         for part in self.parts:
             end = start + part.shape[0]
-            result[start:end].copy_(part.load())
+            budget = min(part.limits.max_materialized_bytes, 16 << 20)
+            if part.wire.nbytes > budget:
+                row_bytes = part.wire.nbytes // part.shape[0]
+                stride = max(1, budget // row_bytes)
+                for lo in range(0, part.shape[0], stride):
+                    hi = min(lo + stride, part.shape[0])
+                    result[start + lo : start + hi].copy_(part.load(rows=(lo, hi)))
+            else:
+                result[start:end].copy_(part.load())
             start = end
         result[start:].zero_()
         return result
@@ -210,12 +222,16 @@ def normalize_ple_index(index, layer_ids, model, *, backbone="model", split_part
             if len(shards) != split_parts:
                 raise ValueError(f"Incomplete Qwen4 PLE shards for {name}")
             parts = tuple(shards[i] for i in range(len(shards)))
-        elif name in refs and refs[name].shape != shape:
+        elif name in refs and (
+            refs[name].shape != shape or refs[name].wire.nbytes > refs[name].limits.max_materialized_bytes
+        ):
             parts = (refs.pop(name),)
         else:
             continue
         dtype = parts[0].dtype
-        if any(len(part.shape) != 2 or part.shape[1] != shape[1] or part.dtype != dtype for part in parts):
+        if dtype not in (torch.float16, torch.bfloat16, torch.float32) or any(
+            len(part.shape) != 2 or part.shape[1] != shape[1] or part.dtype != dtype for part in parts
+        ):
             raise ValueError(f"Incompatible Qwen4 PLE shard dimensions or dtype for {name}")
         if sum(part.shape[0] for part in parts) > shape[0]:
             raise ValueError(f"Excess Qwen4 PLE rows for {name}")
