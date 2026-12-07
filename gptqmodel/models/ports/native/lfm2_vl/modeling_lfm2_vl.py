@@ -1,12 +1,11 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-import torch
-from torch import nn
-from gptqmodel_torch.activations import ACT2FN
 from transformers.generation import GenerationMixin
 from transformers.modeling_outputs import MultimodalBaseModelOutputWithPast, MultimodalCausalLMOutputWithPast
 from transformers.utils import can_return_tuple
+
+from gptqmodel_torch.lfm2_vl import Lfm2VlMultiModalProjector
 
 from ..auto import AutoModel, NativePreTrainedModel
 from ..deepseek_vl.modeling_deepseek_vl import ImageTokenDecoder, ImageTokenGeneration
@@ -19,29 +18,6 @@ class Lfm2VlModelOutputWithPast(MultimodalBaseModelOutputWithPast):
 
 class Lfm2VlCausalLMOutputWithPast(MultimodalCausalLMOutputWithPast):
     pass
-
-
-class Lfm2VlMultiModalProjector(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        self.factor = config.downsample_factor
-        width = config.vision_config.hidden_size * self.factor**2
-        self.layer_norm = nn.LayerNorm(width) if config.projector_use_layernorm else nn.Identity()
-        self.linear_1 = nn.Linear(width, config.projector_hidden_size, bias=config.projector_bias)
-        self.act = ACT2FN[config.projector_hidden_act]
-        self.linear_2 = nn.Linear(
-            config.projector_hidden_size, config.text_config.hidden_size, bias=config.projector_bias
-        )
-
-    def pixel_unshuffle(self, hidden_states):
-        batch, height, width, channels = hidden_states.shape
-        f = self.factor
-        blocks = hidden_states.reshape(batch, height // f, f, width // f, f, channels)
-        return blocks.transpose(2, 3).reshape(batch, height // f, width // f, channels * f**2)
-
-    def forward(self, image_features):
-        tokens = self.layer_norm(self.pixel_unshuffle(image_features))
-        return self.linear_2(self.act(self.linear_1(tokens)))
 
 
 class Lfm2VlPreTrainedModel(NativePreTrainedModel):
@@ -74,18 +50,7 @@ class Lfm2VlModel(ImageTokenDecoder, Lfm2VlPreTrainedModel):
             return_dict=True,
             **kwargs,
         )
-        factor = self.config.downsample_factor
-        strips = []
-        counts = []
-        for patches, (height, width) in zip(output.last_hidden_state, spatial_shapes.tolist()):
-            grid = patches[: height * width].reshape(height, width, -1)
-            rows = height // factor
-            cols = width // factor
-            blocks = grid[: rows * factor, : cols * factor].reshape(rows, factor, cols * factor, -1)
-            strips.append(blocks.transpose(0, 1).flatten(1, 2))
-            counts.append(rows * cols)
-        projected = self.multi_modal_projector(torch.cat(strips, dim=1).unsqueeze(0))
-        output.pooler_output = list(projected.flatten(0, 2).split(counts))
+        output.pooler_output = self.multi_modal_projector.project_grids(output.last_hidden_state, spatial_shapes)
         return output
 
     @can_return_tuple

@@ -14,7 +14,22 @@ import torch
 from tests.test_standalone_llama import _block_model_dependencies, _worker
 
 
-@pytest.fixture(scope="module", params=["Bart", "MBart", "Pegasus", "Blenderbot", "BlenderbotSmall", "PLBart", "Marian"])
+@pytest.fixture(
+    scope="module",
+    params=[
+        "Bart",
+        "MBart",
+        "Pegasus",
+        "Blenderbot",
+        "BlenderbotSmall",
+        "PLBart",
+        "Marian",
+        "Mvp",
+        "TrOCR",
+        "TrOCRFixed",
+        "BigBirdPegasus",
+    ],
+)
 def packed_bart(tmp_path_factory, request):
     import transformers
     from tokenizers import Tokenizer, models
@@ -23,6 +38,9 @@ def packed_bart(tmp_path_factory, request):
     family = request.param
     root = tmp_path_factory.mktemp(family)
     source = root / "dense"
+    fixed = family == "TrOCRFixed"
+    if fixed:
+        family = "TrOCR"
     config = getattr(transformers, family + "Config")(
         vocab_size=96,
         d_model=64,
@@ -31,11 +49,20 @@ def packed_bart(tmp_path_factory, request):
         decoder_ffn_dim=128,
         max_position_embeddings=128,
         scale_embedding=family != "BlenderbotSmall",
-        tie_word_embeddings=False,
+        tie_word_embeddings=family == "TrOCR" and not fixed,
         bos_token_id=1,
         eos_token_id=2,
         pad_token_id=0,
         decoder_start_token_id=1,
+        **(
+            {
+                "cross_attention_hidden_size": 48,
+                "use_learned_position_embeddings": not fixed,
+                "layernorm_embedding": not fixed,
+            }
+            if family == "TrOCR"
+            else {}
+        ),
     )
     torch.manual_seed(918)
     getattr(transformers, family + "ForCausalLM")(config).half().save_pretrained(source, max_shard_size="40KB")
@@ -72,10 +99,11 @@ def _conditioned(mode, path, device, output):
         expected_head = json.loads((path / "config.json").read_text())["architectures"][0]
         assert type(model).__name__ == expected_head
         assert sum(isinstance(module, BaseQuantLinear) for module in model.modules()) == 12
+    source_width = json.loads((path / "config.json").read_text()).get("cross_attention_hidden_size") or 64
     torch.manual_seed(33)
     sources = [
         {
-            "encoder_hidden_states": torch.randn(1, length, 64).to(device, torch.float16),
+            "encoder_hidden_states": torch.randn(1, length, source_width).to(device, torch.float16),
             "encoder_attention_mask": (torch.arange(length, device=device)[None] != 1),
         }
         for length in (5, 7)
@@ -167,15 +195,21 @@ def test_decoder_against_external_oracle(packed_bart):
     model = load_checkpoint(packed_bart, dtype=torch.float32)
     architecture = model.config["architectures"][0]
     oracle = getattr(transformers, architecture).from_pretrained(
-        packed_bart.parent / "dense", dtype=torch.float32, attn_implementation="sdpa"
+        packed_bart.parent / "dense", dtype=torch.float32, attn_implementation="eager"
     ).eval()
+    if model.config.get("use_learned_position_embeddings") is False:
+        # Transformers 5.26 leaves its nonpersistent sinusoidal table on meta after loading.
+        oracle.model.decoder.embed_positions = type(oracle)(oracle.config).model.decoder.embed_positions
     for name, layer in model.named_modules():
         if hasattr(layer, "qweight"):
-            weights = layer(torch.eye(layer.in_features)).T - layer.bias[:, None]
+            weights = layer(torch.eye(layer.in_features)).T
+            if layer.bias is not None:
+                weights = weights - layer.bias[:, None]
             oracle.get_submodule(name).weight.copy_(weights)
     ids = torch.tensor([[1, 7, 4], [1, 8, 0]])
     mask = torch.tensor([[1, 1, 1], [1, 1, 0]])
-    source = torch.arange(640, dtype=torch.float32).sin().reshape(2, 5, 64)
+    width = model.config.get("cross_attention_hidden_size") or 64
+    source = torch.arange(10 * width, dtype=torch.float32).sin().reshape(2, 5, width)
     cross_mask = torch.tensor([[1, 0, 1, 1, 0], [1, 1, 0, 0, 0]])
     for conditioning in ({}, {"encoder_hidden_states": source, "encoder_attention_mask": cross_mask}):
         args = dict(input_ids=ids, attention_mask=mask, **conditioning)

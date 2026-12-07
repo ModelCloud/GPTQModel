@@ -8,13 +8,14 @@ from torch.nn import functional as F
 
 from .activations import ACT2FN
 from .bart import _SelfCache, _SourceAdapter
-from .bert_layers import BertPredictionTransform, RemBertPredictionHead
+from .bert_layers import BertPredictionTransform, CharacterEmbeddings, RemBertPredictionHead
 from .checkpoint import CheckpointIndexView
 from .dispatch import ContinuousDispatch
 from .encoder_decoder import _CrossAttentionCache, _EncoderDecoderCache
 from .llama import _positive_float, _positive_int, _StandaloneDecoder, packed_group_size, packed_linear
 from .nn import positions_from_nonpadding_ids, rotate_pairs
 from .outputs import DecoderOutput
+from .roc_bert import CharacterAdapter
 
 
 _ROBERTA_HEADS = {
@@ -22,6 +23,7 @@ _ROBERTA_HEADS = {
     "roberta-prelayernorm": "RobertaPreLayerNormForCausalLM",
     "camembert": "CamembertForCausalLM",
     "xlm-roberta": "XLMRobertaForCausalLM",
+    "xlm-roberta-xl": "XLMRobertaXLForCausalLM",
     "data2vec-text": "Data2VecTextForCausalLM",
 }
 _HEADS = {
@@ -32,6 +34,7 @@ _HEADS = {
     "megatron-bert": "MegatronBertForCausalLM",
     "rembert": "RemBertForCausalLM",
     "roformer": "RoFormerForCausalLM",
+    "roc_bert": "RoCBertForCausalLM",
     **_ROBERTA_HEADS,
 }
 
@@ -54,7 +57,9 @@ class _Attention(nn.Module):
         self.output = nn.Module()
         self.output.dense = projection()
         norm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
-        self.input_norm = {"roberta-prelayernorm": "LayerNorm", "megatron-bert": "ln"}.get(config["model_type"])
+        self.input_norm = {
+            "roberta-prelayernorm": "LayerNorm", "megatron-bert": "ln", "xlm-roberta-xl": "self_attn_layer_norm",
+        }.get(config["model_type"])
         if self.input_norm:
             setattr(self, self.input_norm, norm)
             self.output.LayerNorm = nn.Identity()
@@ -99,6 +104,7 @@ class _Layer(nn.Module):
         norm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
         self.input_norm = {
             "roberta-prelayernorm": "intermediate.LayerNorm",
+            "xlm-roberta-xl": "LayerNorm",
             "megatron-bert": "ln",
         }.get(config["model_type"])
         if self.input_norm:
@@ -168,7 +174,7 @@ class StandaloneBert(_StandaloneDecoder):
         width = config["hidden_size"]
         if width % config["num_attention_heads"]:
             raise ValueError("hidden_size must be divisible by num_attention_heads")
-        eps = _positive_float(config.setdefault("layer_norm_eps", 1e-12), "layer_norm_eps")
+        eps = _positive_float(config.setdefault("layer_norm_eps", 1e-5 if family == "xlm-roberta-xl" else 1e-12), "layer_norm_eps")
         act = config.get("hidden_act", "gelu")
         if act not in ("gelu", "relu", "silu", "gelu_pytorch_tanh"):
             raise ValueError(f"Unsupported BERT activation {act!r}")
@@ -187,21 +193,23 @@ class StandaloneBert(_StandaloneDecoder):
                 "data2vec-text": "data2vec_text", "roberta-prelayernorm": "roberta_prelayernorm",
             }.get(family, "roberta")
         else:
-            self.prefix = family if family in {"ernie", "roformer", "electra", "rembert"} else "bert"
+            self.prefix = family if family in {"ernie", "roformer", "electra", "rembert", "roc_bert"} else "bert"
         backbone = nn.Module()
         setattr(self, self.prefix, backbone)
-        emb = backbone.embeddings = nn.Module()
         self.pad_id = config.get("pad_token_id", 1 if self.relative_to_pad else 0)
+        emb = backbone.embeddings = CharacterEmbeddings() if family == "roc_bert" else nn.Module()
+        if family == "roc_bert":
+            emb.configure_character_features(config)
         emb.word_embeddings = nn.Embedding(config["vocab_size"], embedding_width, padding_idx=self.pad_id)
         if not roformer:
             emb.position_embeddings = nn.Embedding(
                 config["max_position_embeddings"], embedding_width, padding_idx=self.pad_id if self.relative_to_pad else None
             )
         if family != "bert-generation":
-            emb.token_type_embeddings = nn.Embedding(config.get("type_vocab_size", 2), embedding_width)
+            emb.token_type_embeddings = nn.Embedding(config.get("type_vocab_size", 1 if family == "xlm-roberta-xl" else 2), embedding_width)
         if family == "ernie" and config.get("use_task_id"):
             emb.task_type_embeddings = nn.Embedding(config.get("task_type_vocab_size", 3), width)
-        emb.LayerNorm = nn.Identity() if family == "megatron-bert" else nn.LayerNorm(embedding_width, eps=eps)
+        emb.LayerNorm = nn.Identity() if family in {"megatron-bert", "xlm-roberta-xl"} else nn.LayerNorm(embedding_width, eps=eps)
         backbone.encoder = nn.Module()
         if family == "rembert":
             backbone.encoder.embedding_hidden_mapping_in = nn.Linear(embedding_width, width)
@@ -215,7 +223,9 @@ class StandaloneBert(_StandaloneDecoder):
         backbone.encoder.layer = nn.ModuleList(
             _Layer(config, i, group, activation) for i in range(config["num_hidden_layers"])
         )
-        self.final_norm = {"roberta-prelayernorm": "LayerNorm", "megatron-bert": "encoder.ln"}.get(family)
+        self.final_norm = {
+            "roberta-prelayernorm": "LayerNorm", "megatron-bert": "encoder.ln", "xlm-roberta-xl": "encoder.LayerNorm",
+        }.get(family)
         if self.final_norm:
             backbone.set_submodule(self.final_norm, nn.LayerNorm(width, eps=eps))
         self.layer_windows = (None,) * len(backbone.encoder.layer)
@@ -292,6 +302,8 @@ class StandaloneBert(_StandaloneDecoder):
         inputs_embeds=None,
         token_type_ids=None,
         task_type_ids=None,
+        input_shape_ids=None,
+        input_pronunciation_ids=None,
         encoder_hidden_states=None,
         encoder_attention_mask=None,
     ):
@@ -322,6 +334,9 @@ class StandaloneBert(_StandaloneDecoder):
                 position_ids = torch.arange(x.size(1), device=x.device)[None] + self.pad_id + 1
             else:
                 position_ids = timeline[None]
+        character_features = ()
+        if self.family == "roc_bert":
+            x, character_features = emb.character_features(x, input_shape_ids, input_pronunciation_ids)
         for name, ids in (("token_type_embeddings", token_type_ids), ("task_type_embeddings", task_type_ids)):
             bank = getattr(emb, name, None)
             if bank is not None:
@@ -332,6 +347,8 @@ class StandaloneBert(_StandaloneDecoder):
         else:
             x = x + emb.position_embeddings(position_ids)
         x = emb.LayerNorm(x)
+        if character_features:
+            x = emb.combine_character_features(x, character_features)
         if hasattr(self.backbone, "embeddings_project"):
             x = self.backbone.embeddings_project(x)
         if self.family == "rembert":
@@ -367,7 +384,7 @@ class StandaloneBert(_StandaloneDecoder):
             max_prefix_pages=max_prefix_pages,
             layer_count=len(self.layer_windows),
             vocab_size=self.config["vocab_size"],
-            conditional=_SourceAdapter(self),
+            conditional=CharacterAdapter(self) if self.family == "roc_bert" else _SourceAdapter(self),
             model_masks=self.relative_to_pad,
             full_prefill=self.relative_to_pad,
         )

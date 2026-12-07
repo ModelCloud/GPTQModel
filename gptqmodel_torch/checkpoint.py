@@ -33,6 +33,7 @@ _HEAD = "lm_head.weight"
 _AUXILIARY = (
     "generation_config.json",
     "preprocessor_config.json",
+    "video_preprocessor_config.json",
     "processor_config.json",
     "tokenizer.json",
     "tokenizer.model",
@@ -114,8 +115,12 @@ class CheckpointIndexView:
     def keys(self):
         return self.refs.keys()
 
-    def load(self, *, granularity, zero_copy=True):
+    def load(self, *, granularity, zero_copy=True, assembly_device="cpu", assembly_dtype=None):
         for name, ref in self.refs.items():
+            assemble = getattr(ref, "assemble", None)
+            if assemble is not None:
+                yield replace(ref, name=name), assemble(assembly_device, assembly_dtype)
+                continue
             # Load under the original header name so datashoal can verify the
             # byte interval against that tensor even when this is an alias.
             tensor = ref.load()
@@ -417,12 +422,32 @@ def _quantize_checkpoint(
         _write_shards(stage, tensors)
         (stage / "config.json").write_text(json.dumps(getattr(model, "packed_config", config), indent=2) + "\n", encoding="utf-8")
         (stage / "quantize_config.json").write_text(json.dumps(quant, indent=2) + "\n", encoding="utf-8")
-        for name in _AUXILIARY:
+        for name in (*_AUXILIARY, *getattr(model, "auxiliary_files", ())):
             path = _source_file(source, name)
             if path.is_file():
-                shutil.copyfile(path, stage / name)
+                target = stage / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, target)
         _publish(stage, destination)
     return destination
+
+
+def split_checkpoint_rows(refs, source, targets, tail):
+    """Expose contiguous output-row partitions of a validated fused dense tensor."""
+    ref = refs.pop(source, None)
+    if ref is None:
+        return
+    rows = sum(count for _, count in targets)
+    if ref.shape != (rows, *tail):
+        raise ValueError(f"Invalid fused projection shape for {source}: {ref.shape}")
+    row_bytes = ref.wire.nbytes // rows
+    begin = ref.wire.begin
+    for name, count in targets:
+        if name in refs:
+            raise ValueError(f"Conflicting projection layout for {source}")
+        end = begin + count * row_bytes
+        refs[name] = replace(ref, wire=ref.wire._replace(shape=(count, *tail), begin=begin, end=end))
+        begin = end
 
 
 def split_gate_up_index(index, config, *, fused_layers=()):
@@ -431,17 +456,9 @@ def split_gate_up_index(index, config, *, fused_layers=()):
     inner, width = config["intermediate_size"], config["hidden_size"]
     for i in range(config["num_hidden_layers"]):
         prefix = f"model.layers.{i}.mlp."
-        ref = refs.pop(prefix + "gate_up_proj.weight", None)
-        if ref is None:
-            continue
-        if ref.shape != (2 * inner, width):
-            raise ValueError(f"Invalid fused gate/up shape {ref.shape}")
-        half = ref.wire.nbytes // 2
-        for part, projection in enumerate(("gate_proj", "up_proj")):
-            name = prefix + projection + ".weight"
-            if name in refs or i in fused_layers:
-                raise ValueError(f"Conflicting projection layout for {prefix}gate_up_proj")
-            begin = ref.wire.begin + part * half
-            wire = ref.wire._replace(shape=(inner, width), begin=begin, end=begin + half)
-            refs[name] = replace(ref, wire=wire)
+        source = prefix + "gate_up_proj.weight"
+        if i in fused_layers and source in refs:
+            raise ValueError(f"Conflicting projection layout for {source}")
+        targets = [(prefix + part + ".weight", inner) for part in ("gate_proj", "up_proj")]
+        split_checkpoint_rows(refs, source, targets, (width,))
     return index if refs.keys() == index.refs.keys() else CheckpointIndexView(refs)

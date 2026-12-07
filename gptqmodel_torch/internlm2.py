@@ -2,11 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Packed dense InternLM2 and InternLM2.5 decoder."""
 
-import torch
 from torch import nn
 
-from .llama import _W1W3W2MLP, _Attention, _positive_int, _RMSNorm, _StandaloneDecoder, packed_linear
-from .nn import rotary_cos_sin
+from .llama import _W1W3W2MLP, _Attention, _RMSNorm, _ScaledRotaryDecoder, packed_linear
 
 
 class _InternAttention(_Attention):
@@ -45,7 +43,7 @@ class _InternLayer(nn.Module):
         return x + self.feed_forward(self.ffn_norm(x))
 
 
-class StandaloneInternLM2(_StandaloneDecoder):
+class StandaloneInternLM2(_ScaledRotaryDecoder):
     family = "internlm2"
     layer_class = _InternLayer
     token_embedding_name = "tok_embeddings"
@@ -64,27 +62,6 @@ class StandaloneInternLM2(_StandaloneDecoder):
             raise ValueError("InternLM2 head dimensions must cover hidden_size")
         if self.rope["type"] not in ("linear", "dynamic", "default"):
             raise ValueError("Unsupported InternLM2 rotary scaling")
-        self.max_positions = _positive_int(config.get("max_position_embeddings", 2048), "max_position_embeddings")
-        if self.rope["type"] == "dynamic" and self.head_dim <= 2:
-            raise ValueError("Dynamic NTK requires a head dimension greater than two")
 
     def project_logits(self, hidden):
         return super().project_logits(hidden).float()
-
-    def rotary_embeddings(self, position_ids, dtype):
-        return self.rotary_embeddings_for_step(position_ids, dtype, None)
-
-    def rotary_embeddings_for_step(self, position_ids, dtype, cache):
-        if self.rope["type"] != "dynamic":
-            return super().rotary_embeddings(position_ids, dtype)
-        if getattr(cache, "is_paged_dispatch_cache", False):
-            length = position_ids.amax(dim=-1, keepdim=True).unsqueeze(-1) + 1
-        else:
-            length = position_ids.max() + 1
-        factor = self.rope["factor"]
-        stretch = factor * length.float().clamp_min(self.max_positions) / self.max_positions - (factor - 1)
-        base = self.rope["theta"] * stretch.pow(self.head_dim / (self.head_dim - 2))
-        exponent = torch.arange(0, self.head_dim, 2, device=position_ids.device).float() / self.head_dim
-        inv_freq = base.pow(exponent).reciprocal()
-        cos, sin = rotary_cos_sin(position_ids, inv_freq, dtype)
-        return cos.unsqueeze(1), sin.unsqueeze(1)

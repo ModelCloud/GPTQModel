@@ -9,7 +9,7 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from .checkpoint import _checkpoint_index, checkpoint_tied_keys
+from .checkpoint import CheckpointIndexView, _checkpoint_index, checkpoint_tied_keys
 from .checkpoint_inspection import read_config
 from .gptq import GPTQLinear
 from .llama import _AWQLinear, decoder_class
@@ -72,8 +72,6 @@ def load_checkpoint(directory, *, device, dtype, required_family=None):
         index = normalize(index)
     prefixes = getattr(model, "auxiliary_tensor_prefixes", ())
     if prefixes and any(k.startswith(prefixes) for k in index.refs):
-        from .checkpoint import CheckpointIndexView
-
         index = CheckpointIndexView({k: ref for k, ref in index.refs.items() if not k.startswith(prefixes)})
     if dtype is None:
         embedding = getattr(model, "tied_embedding_key", "model.embed_tokens.weight")
@@ -87,7 +85,8 @@ def load_checkpoint(directory, *, device, dtype, required_family=None):
     # weights there so resident models do not consume descriptors per tensor.
     copy_cpu_weights = device.type == "cpu" and os.name == "posix" and sys.version_info < (3, 13)
     granularity = (lambda ref: ref.path) if copy_cpu_weights else "tensor"
-    for ref, tensor in index.load(granularity=granularity, zero_copy=not copy_cpu_weights):
+    assembly = {"assembly_device": device, "assembly_dtype": dtype} if isinstance(index, CheckpointIndexView) else {}
+    for ref, tensor in index.load(granularity=granularity, zero_copy=not copy_cpu_weights, **assembly):
         key = ref.name
         owner, _, name = key.rpartition(".")
         if key not in expected and name == "weight":

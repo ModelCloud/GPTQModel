@@ -2,15 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Bamba decoder with alternating grouped state-space and partial-rotary attention layers."""
 
-from torch import nn
-
 from .decoder_variants import _partial_rotary_width, _PartialRotaryAttention
-from .hybrid_decoder import HybridDecoder
+from .hybrid_decoder import HybridDecoder, SequentialHybridLayer
 from .llama import _MLP, _RMSNorm, _rotary
 from .mamba2 import _Mixer
 
 
-class _BambaLayer(nn.Module):
+class _BambaLayer(SequentialHybridLayer):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
         self.input_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
@@ -20,14 +18,6 @@ class _BambaLayer(nn.Module):
             self.self_attn = _PartialRotaryAttention(config, index, heads, kv_heads, head_dim, group)
         else:
             self.mamba = _Mixer.from_hybrid_config(config, index, group, default_head_dim=64)
-
-    def forward(self, x, rotations, mask, recurrent_mask, cache):
-        h = self.input_layernorm(x)
-        if hasattr(self, "self_attn"):
-            x = x + self.self_attn(h, rotations, mask, cache)
-        else:
-            x = x + self.mamba(h, recurrent_mask, cache)
-        return x + self.feed_forward(self.pre_ff_layernorm(x))
 
 
 class StandaloneBamba(HybridDecoder):

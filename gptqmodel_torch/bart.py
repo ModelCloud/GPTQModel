@@ -4,16 +4,19 @@
 
 import math
 from collections.abc import Mapping
+from functools import partial
 
 import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .activations import ACT2FN
 from .dispatch import ContinuousDispatch
 from .encoder_decoder import EncoderDecoderAdapter, _CrossAttentionCache, _EncoderDecoderCache
 from .llama import _AppendCache, _positive_int, _StandaloneDecoder, packed_group_size
 from .opt import _OPTLayer
 from .outputs import DecoderOutput
+from .trocr_positions import TokenPositions
 
 
 class _SelfCache(_AppendCache):
@@ -27,15 +30,15 @@ class _SelfCache(_AppendCache):
 
 
 class _CrossAttention(nn.Module):
-    def __init__(self, width, heads, index, *, key_bias=True):
+    def __init__(self, width, heads, index, *, key_bias=True, bias=True, source_width=None):
         super().__init__()
         self.heads = heads
         self.index = index
         # Production BART retains encoder_attn in checkpoint precision.
-        self.q_proj = nn.Linear(width, width)
-        self.k_proj = nn.Linear(width, width, bias=key_bias)
-        self.v_proj = nn.Linear(width, width)
-        self.out_proj = nn.Linear(width, width)
+        self.q_proj = nn.Linear(width, width, bias=bias)
+        self.k_proj = nn.Linear(source_width or width, width, bias=key_bias and bias)
+        self.v_proj = nn.Linear(source_width or width, width, bias=bias)
+        self.out_proj = nn.Linear(width, width, bias=bias)
 
     def split(self, tensor):
         return tensor.unflatten(-1, (self.heads, -1)).transpose(1, 2)
@@ -57,10 +60,14 @@ class _SourceLayer(_OPTLayer):
     """OPT-style self-attention and FFN with an optional encoder-attention sublayer."""
 
     def __init__(self, config, index, group, activation, *, key_bias=None):
-        super().__init__(config, index, group, activation, key_bias=key_bias)
+        attention_bias = config.get("use_bias", False) if config["model_type"] == "bigbird_pegasus" else True
+        super().__init__(config, index, group, activation, key_bias=key_bias, attention_bias=attention_bias)
         if config["add_cross_attention"]:
             width = config["hidden_size"]
-            self.encoder_attn = _CrossAttention(width, config["num_attention_heads"], index, key_bias=key_bias is not False)
+            self.encoder_attn = _CrossAttention(
+                width, config["num_attention_heads"], index, key_bias=key_bias is not False,
+                bias=attention_bias, source_width=config.get("cross_attention_hidden_size"),
+            )
             self.encoder_attn_layer_norm = nn.LayerNorm(width)
 
     def forward(self, x, rotations, mask, cache, *, source=None, source_mask=None, reuse_cross=False):
@@ -142,6 +149,9 @@ class _SourceDecoder(_StandaloneDecoder):
     def dtype(self):
         return self.get_output_embeddings().weight.dtype
 
+    def prepare_positions(self, hidden, position_ids, input_ids, offset):
+        return self.position_embeddings(hidden, position_ids)
+
     def forward(
         self,
         input_ids=None,
@@ -170,7 +180,7 @@ class _SourceDecoder(_StandaloneDecoder):
         timeline = torch.arange(x.size(1), device=x.device) + offset
         if position_ids is None:
             position_ids = timeline[None]
-        x = self.position_embeddings(x, position_ids)
+        x = self.prepare_positions(x, position_ids, input_ids, offset)
         mask = attention_mask
         if mask is None or mask.ndim == 2:
             causal = torch.arange(offset + x.size(1), device=x.device) <= timeline[:, None]
@@ -182,9 +192,9 @@ class _SourceDecoder(_StandaloneDecoder):
             if (
                 encoder_hidden_states.ndim != 3
                 or encoder_hidden_states.size(0) != x.size(0)
-                or encoder_hidden_states.size(-1) != x.size(-1)
+                or encoder_hidden_states.size(-1) != (self.config.get("cross_attention_hidden_size") or x.size(-1))
             ):
-                raise ValueError("encoder_hidden_states must have shape [batch, source_length, d_model]")
+                raise ValueError("encoder_hidden_states must match the decoder batch and cross-attention input width")
             if encoder_attention_mask is not None:
                 if encoder_attention_mask.shape != encoder_hidden_states.shape[:2]:
                     raise ValueError("encoder_attention_mask must cover the source")
@@ -217,12 +227,13 @@ class StandaloneBart(_SourceDecoder):
     family = "bart"
     architecture = "BartForCausalLM"
     pre_norm = False
+    final_norm = "layer_norm"
     position_offset = 2
     normalize_embeddings = True
     config_defaults = {}
     tied_embedding_key = "model.decoder.embed_tokens.weight"
 
-    def __init__(self, config):
+    def __init__(self, config, *, _fixed_positions=None):
         nn.Module.__init__(self)
         architectures = config.get("architectures")
         decoder_only = config.get("is_decoder", False) and not config.get("is_encoder_decoder", True)
@@ -248,13 +259,7 @@ class StandaloneBart(_SourceDecoder):
         ):
             raise ValueError("BART embedding options must be boolean")
         activation = config.get("activation_function", "gelu")
-        activations = {
-            "gelu": F.gelu,
-            "silu": F.silu,
-            "relu": F.relu,
-            "gelu_pytorch_tanh": nn.GELU(approximate="tanh"),
-        }
-        if activation not in activations:
+        if activation not in {"gelu", "gelu_new", "gelu_pytorch_tanh", "relu", "silu"}:
             raise ValueError(f"Unsupported BART activation_function {activation!r}")
         group = packed_group_size(config)
         config.update(
@@ -267,14 +272,17 @@ class StandaloneBart(_SourceDecoder):
         self.model = nn.Module()
         decoder = self.model.decoder = nn.Module()
         decoder.embed_tokens = nn.Embedding(config["vocab_size"], width)
-        decoder.embed_positions = nn.Embedding(config["max_position_embeddings"] + self.position_offset, width)
+        if _fixed_positions is None:
+            decoder.embed_positions = nn.Embedding(config["max_position_embeddings"] + self.position_offset, width)
+        else:
+            decoder.embed_positions = _fixed_positions(width)
         decoder.layernorm_embedding = nn.LayerNorm(width) if self.normalize_embeddings else nn.Identity()
-        decoder.layer_norm = nn.LayerNorm(width) if self.pre_norm else nn.Identity()
+        setattr(decoder, self.final_norm, nn.LayerNorm(width) if self.pre_norm else nn.Identity())
         decoder.layers = nn.ModuleList(
-            _SourceLayer(config, index, group, activations[activation]) for index in range(config["decoder_layers"])
+            _SourceLayer(config, index, group, ACT2FN[activation]) for index in range(config["decoder_layers"])
         )
         self.layer_windows = (None,) * len(decoder.layers)
-        self.lm_head = nn.Linear(width, config["vocab_size"], bias=False)
+        setattr(self, self.head_name, nn.Linear(width, config["vocab_size"], bias=False))
         self.tie_weights()
         self.eval()
 
@@ -287,7 +295,7 @@ class StandaloneBart(_SourceDecoder):
         return decoder.layernorm_embedding(hidden + decoder.embed_positions(position_ids + self.position_offset))
 
     def project_logits(self, hidden):
-        return self.lm_head(self.decoder.layer_norm(hidden))
+        return self.get_output_embeddings()(getattr(self.decoder, self.final_norm)(hidden))
 
 
 class StandaloneMBart(StandaloneBart):
@@ -355,3 +363,55 @@ class StandaloneMarian(StandaloneBart):
         if config.get("decoder_vocab_size") is not None:
             config = {**config, "vocab_size": config["decoder_vocab_size"]}
         super().__init__(config)
+
+
+class StandaloneMvp(StandaloneBart):
+    family = "mvp"
+    architecture = "MvpForCausalLM"
+    config_defaults = {"vocab_size": 50267}
+
+
+class StandaloneTrOCR(StandaloneBart):
+    family = "trocr"
+    architecture = "TrOCRForCausalLM"
+    head_name = "output_projection"
+    tied_head_key = "output_projection.weight"
+    config_defaults = {"max_position_embeddings": 512}
+
+    def __init__(self, config):
+        self.normalize_embeddings = config.get("layernorm_embedding", True)
+        fixed_positions = None
+        if not config.get("use_learned_position_embeddings", True):
+            fixed_positions = partial(TokenPositions, padding_idx=config.get("pad_token_id", 1))
+        super().__init__(config, _fixed_positions=fixed_positions)
+
+    def prepare_positions(self, hidden, position_ids, input_ids, offset):
+        if isinstance(self.decoder.embed_positions, TokenPositions):
+            if input_ids is None:
+                raise ValueError("TrOCR fixed positions require input_ids")
+            wave = self.decoder.embed_positions(input_ids, offset).to(hidden)
+            return self.decoder.layernorm_embedding(hidden + wave)
+        return self.position_embeddings(hidden, position_ids)
+
+
+class StandaloneBigBirdPegasus(StandaloneBart):
+    family = "bigbird_pegasus"
+    architecture = "BigBirdPegasusForCausalLM"
+    final_norm = "layernorm_embedding"
+    normalize_embeddings = False
+    pre_norm = True
+    position_offset = 0
+    config_defaults = {
+        "vocab_size": 96103,
+        "decoder_layers": 16,
+        "max_position_embeddings": 4096,
+        "scale_embedding": True,
+        "activation_function": "gelu_new",
+    }
+
+    def __init__(self, config):
+        # The registered causal head retains an independent output projection.
+        super().__init__({**config, "tie_word_embeddings": False})
+
+    def position_embeddings(self, hidden, position_ids):
+        return hidden + self.decoder.embed_positions(position_ids)

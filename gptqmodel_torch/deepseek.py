@@ -3,6 +3,7 @@
 """Packed DeepSeek decoders with multi-head latent attention and routed experts."""
 
 import math
+import re
 
 import torch
 from torch import nn
@@ -17,7 +18,7 @@ from .nn import apply_rotary
 
 
 class _LatentAttention(nn.Module):
-    def __init__(self, config, index, heads, group):
+    def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
         width = config["hidden_size"]
         self.index = index
@@ -130,7 +131,7 @@ class _DeepseekLayer(_Layer):
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         nn.Module.__init__(self)
-        self.self_attn = self.attention_class(config, index, heads, group)
+        self.self_attn = self.attention_class(config, index, heads, kv_heads, head_dim, group)
         schedule = config.get("mlp_layer_types")
         sparse = schedule[index] != "dense" if schedule else index >= config["first_k_dense_replace"]
         if config["model_type"] == "deepseek_v2":
@@ -140,7 +141,46 @@ class _DeepseekLayer(_Layer):
         self.post_attention_layernorm = _RMSNorm(config["hidden_size"], config.get("rms_norm_eps", 1e-6))
 
 
-class StandaloneDeepseekV3(_StandaloneDecoder):
+def _validate_groups(settings, v2=False):
+    count = settings["n_routed_experts"]
+    if count is not None:
+        _positive_int(count, "n_routed_experts")
+        top_k = _positive_int(settings["num_experts_per_tok"], "num_experts_per_tok")
+        if top_k > count:
+            raise ValueError("num_experts_per_tok exceeds n_routed_experts")
+        if not v2 or settings.get("topk_method") == "group_limited_greedy":
+            groups = _positive_int(settings["n_group"], "n_group")
+            keep = _positive_int(settings["topk_group"], "topk_group")
+            if (
+                count % groups
+                or keep > groups
+                or top_k > keep * (count // groups)
+                or (not v2 and count // groups < 2)
+            ):
+                raise ValueError("Invalid DeepSeek expert group sizes")
+
+
+class _GroupedExpertDecoder(_StandaloneDecoder):
+    def normalize_checkpoint_index(self, index):
+        # Published MTP weights follow the numbered causal decoder layers.
+        extra = self.config.get("num_nextn_predict_layers", 0)
+        if extra and self.family != "deepseek_v2":
+            start = self.config["num_hidden_layers"]
+            def is_mtp(name):
+                layer = re.match(r"model\.layers\.(0|[1-9][0-9]*)\.", name)
+                return layer is not None and start <= int(layer[1]) < start + extra
+
+            index = CheckpointIndexView({name: ref for name, ref in index.refs.items() if not is_mtp(name)})
+        return normalize_expert_index(
+            index,
+            self.config["n_routed_experts"],
+            self.config["hidden_size"],
+            self.config["moe_intermediate_size"],
+            self.family,
+        )
+
+
+class StandaloneDeepseekV3(_GroupedExpertDecoder):
     family = "deepseek_v3"
     layer_class = _DeepseekLayer
 
@@ -176,44 +216,13 @@ class StandaloneDeepseekV3(_StandaloneDecoder):
             raise ValueError("Unsupported DeepSeek V2 expert routing method")
         if v2:
             _positive_int(settings.get("moe_layer_freq", 1), "moe_layer_freq")
-        count = settings["n_routed_experts"]
-        if count is not None:
-            _positive_int(count, "n_routed_experts")
-            top_k = _positive_int(settings["num_experts_per_tok"], "num_experts_per_tok")
-            if top_k > count:
-                raise ValueError("num_experts_per_tok exceeds n_routed_experts")
-            if not v2 or settings.get("topk_method") == "group_limited_greedy":
-                groups = _positive_int(settings["n_group"], "n_group")
-                keep = _positive_int(settings["topk_group"], "topk_group")
-                if (
-                    count % groups
-                    or keep > groups
-                    or top_k > keep * (count // groups)
-                    or (not v2 and count // groups < 2)
-                ):
-                    raise ValueError("Invalid DeepSeek expert group sizes")
+        _validate_groups(settings, v2)
         settings["head_dim"] = settings["qk_rope_head_dim"]
         super().__init__(settings)
 
     def rotary_embeddings(self, position_ids, dtype):
         return super().rotary_embeddings(position_ids, torch.float32 if self.family == "deepseek_v2" else dtype)
 
-    def normalize_checkpoint_index(self, index):
-        # V3 MTP weights follow the numbered decoder layers in published checkpoints.
-        extra = self.config.get("num_nextn_predict_layers", 0)
-        if extra and self.family != "deepseek_v2":
-            start = self.config["num_hidden_layers"]
-            prefixes = tuple(f"model.layers.{i}." for i in range(start, start + extra))
-            index = CheckpointIndexView(
-                {name: ref for name, ref in index.refs.items() if not name.startswith(prefixes)}
-            )
-        return normalize_expert_index(
-            index,
-            self.config["n_routed_experts"],
-            self.config["hidden_size"],
-            self.config["moe_intermediate_size"],
-            self.family,
-        )
 
 
 class StandaloneDeepseekV2(StandaloneDeepseekV3):
@@ -222,6 +231,24 @@ class StandaloneDeepseekV2(StandaloneDeepseekV3):
 
 class StandaloneKimiK2(StandaloneDeepseekV3):
     family = "kimi_k2"
+
+
+class StandaloneYoutu(StandaloneDeepseekV3):
+    """Youtu uses dense feed-forward blocks and low-rank MLA projections."""
+
+    family = "youtu"
+
+    def __init__(self, config):
+        if config.get("num_mtp_layers") or config.get("num_nextn_predict_layers") or config.get("n_routed_experts"):
+            raise ValueError("Youtu requires dense decoder layers without auxiliary prediction blocks")
+        count = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+        _positive_int(config.get("q_lora_rank", 1536), "q_lora_rank")
+        super().__init__({
+            "tie_word_embeddings": True,
+            **config,
+            "n_routed_experts": None,
+            "first_k_dense_replace": count,
+        })
 
 
 class StandaloneSarvamMLA(StandaloneDeepseekV3):

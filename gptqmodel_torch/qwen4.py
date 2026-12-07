@@ -216,7 +216,9 @@ class StandaloneQwen4(_QwenHybridDecoder):
             self.config["model_type"],
         )
 
-        return normalize_ple_index(index, self.config.get("ple_layer_ids") or [], self)
+        return normalize_ple_index(
+            index, self.config.get("ple_layer_ids") or [], self, split_parts=self.config.get("split_ngram_parts")
+        )
 
     def forward(
         self,

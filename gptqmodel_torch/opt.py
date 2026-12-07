@@ -11,14 +11,16 @@ from .outputs import DecoderOutput
 
 
 class _OPTAttention(nn.Module):
-    def __init__(self, config, index, group, *, key_bias=None):
+    def __init__(self, config, index, group, *, key_bias=None, attention_bias=None):
         super().__init__()
         width = config["hidden_size"]
         self.index = index
         self.heads = config["num_attention_heads"]
         self.head_dim = width // self.heads
+        if attention_bias is None:
+            attention_bias = config.get("enable_bias", True)
         for name in ("q_proj", "k_proj", "v_proj", "out_proj"):
-            bias = key_bias if name == "k_proj" and key_bias is not None else config.get("enable_bias", True)
+            bias = key_bias if name == "k_proj" and key_bias is not None else attention_bias
             setattr(self, name, packed_linear(config, width, width, group, bias))
 
     def forward(self, x, mask, cache):
@@ -33,12 +35,12 @@ class _OPTAttention(nn.Module):
 
 
 class _OPTLayer(nn.Module):
-    def __init__(self, config, index, group, activation, *, key_bias=None):
+    def __init__(self, config, index, group, activation, *, key_bias=None, attention_bias=None):
         super().__init__()
         width, inner = config["hidden_size"], config["ffn_dim"]
         self.before = config.get("do_layer_norm_before", True)
         self.activation = activation
-        self.self_attn = _OPTAttention(config, index, group, key_bias=key_bias)
+        self.self_attn = _OPTAttention(config, index, group, key_bias=key_bias, attention_bias=attention_bias)
         self.fc1 = packed_linear(config, width, inner, group, config.get("enable_bias", True))
         self.fc2 = packed_linear(config, inner, width, group, config.get("enable_bias", True))
         affine = config.get("layer_norm_elementwise_affine", True)

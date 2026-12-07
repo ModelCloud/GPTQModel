@@ -244,3 +244,32 @@ def released_moe_packed(tmp_path_factory, request):
 )
 def test_released_moe_checkpoint_cached_and_interleaved(released_moe_packed, tmp_path, device):
     compare_decoding(released_moe_packed, tmp_path, device)
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
+)
+def test_large_canonical_ple_table_loads_by_rows(tmp_path, device):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from datashoal import SafeTensors
+    from datashoal.safetensors import TensorLimits
+    from datashoal.torch_ranges import CheckpointIndex
+
+    from gptqmodel_torch.qwen4_ple import normalize_ple_index
+
+    prefix = "model.language_model"
+    key = prefix + ".layers.0.ple.ple_embedding.ngram_embedding.weight"
+    table = torch.arange(384, dtype=torch.float32).reshape(48, 8)
+    file = tmp_path / "model.safetensors"
+    SafeTensors.save(file, {key: table})
+    index = CheckpointIndex([str(file)], limits=replace(TensorLimits(), max_materialized_bytes=96))
+    shell = SimpleNamespace(get_submodule=lambda name: SimpleNamespace(weight=torch.empty_like(table, device="meta")))
+    index = normalize_ple_index(index, [1], shell, backbone=prefix, split_parts=2)
+    [(ref, result)] = index.load(
+        granularity="tensor", zero_copy=False, assembly_device=device, assembly_dtype=torch.bfloat16
+    )
+    assert ref.name == key and result.device.type == device
+    torch.testing.assert_close(result.cpu(), table.bfloat16(), atol=0, rtol=0)

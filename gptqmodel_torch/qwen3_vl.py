@@ -27,6 +27,7 @@ from .qwen3_vl_ops import (
     Qwen3VLVisionPatchMerger,
     interleaved_multimodal_rotary,
 )
+from .qwen4 import StandaloneQwen4
 from .qwen_hybrid import StandaloneQwenHybrid
 
 
@@ -298,3 +299,34 @@ class StandaloneQwen35VLMoe(StandaloneQwen35VL):
         moe_intermediate_size=512,
         shared_expert_intermediate_size=512,
     )
+
+
+class StandaloneQwen4VLMoe(StandaloneQwen35VLMoe):
+    family = "qwen4_moe"
+    architecture = "Qwen4MoeForConditionalGeneration"
+    text_type = "qwen4_moe_text"
+    vision_uses_family_type = False
+    text_class = StandaloneQwen4
+    auxiliary_files = tuple(
+        "tokenizer-compat/" + name
+        for name in ("tokenizer.json", "tokenizer_config.json", "chat_template.jinja", "merges.txt", "vocab.json")
+    )
+
+    def __init__(self, config):
+        if config.get("language_model_only"):
+            raise ValueError("Expected a multimodal Qwen4 checkpoint")
+        super().__init__(config)
+
+    def _token_inputs(self, input_ids):
+        return {"ple_input_ids": input_ids}
+
+    def normalize_checkpoint_index(self, index):
+        from .qwen4_ple import normalize_ple_index
+
+        return normalize_ple_index(
+            super().normalize_checkpoint_index(index),
+            self.text_config.get("ple_layer_ids") or [],
+            self,
+            backbone="model.language_model",
+            split_parts=self.text_config.get("split_ngram_parts"),
+        )

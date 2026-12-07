@@ -72,15 +72,19 @@ class _Mixer(nn.Module):
         self.A_log = nn.Parameter(torch.empty(width, self.states))
         self.D = nn.Parameter(torch.empty(width))
 
+    def discretize(self, step, b, c):
+        if self.rms_eps is not None:
+            step, b, c = (rms_norm(value, self.rms_eps) for value in (step, b, c))
+        dt = F.softplus(F.linear(step, self.dt_proj.weight).float() + self.dt_proj.bias.float())
+        return dt, b, c
+
     def forward(self, hidden, mask, cache):
         if mask is not None:
             hidden = hidden * mask
         signal, gate = self.in_proj(hidden).chunk(2, dim=-1)
         signal = _convolve(self.conv1d, signal, mask, cache, self.index)
         step, b, c = self.x_proj(signal.contiguous()).split((self.rank, self.states, self.states), dim=-1)
-        if self.rms_eps is not None:
-            step, b, c = (rms_norm(value, self.rms_eps) for value in (step, b, c))
-        dt = F.softplus(F.linear(step, self.dt_proj.weight).float() + self.dt_proj.bias.float())
+        dt, b, c = self.discretize(step, b, c)
         spectrum = -self.A_log.float().exp()
         state = cache.get_recurrent_state(self.index) if cache is not None else None
         if state is None:

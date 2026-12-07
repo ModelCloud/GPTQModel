@@ -167,7 +167,8 @@ def _run(mode, checkpoint, device, destination):
     mode = mode.removeprefix("sharded_")
     if mode in conversions or mode == "standalone":
         _block_model_dependencies()
-    family = json.loads((checkpoint / "config.json").read_text())["model_type"]
+    metadata = json.loads((checkpoint / "config.json").read_text())
+    family = metadata["model_type"]
     if mode in conversions:
         if sharded:
             from gptqmodel_torch import checkpoint as checkpoint_io
@@ -190,8 +191,10 @@ def _run(mode, checkpoint, device, destination):
         from gptqmodel import BACKEND, GPTQModel
         from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
+        # Youtu's tied head amplifies FP16 eager-attention rounding differences.
+        attention = "sdpa" if family == "youtu" else "eager"
         wrapped = GPTQModel.load(
-            str(checkpoint), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn_implementation="eager"
+            str(checkpoint), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn_implementation=attention
         )
         model = wrapped.model.eval()
         from safetensors import safe_open
@@ -241,12 +244,14 @@ def _run(mode, checkpoint, device, destination):
     # chunk changes. Exercise the production cache with matching chunk widths.
     qwen4 = family in {"qwen4_text", "qwen4_dense_text", "qwen4_exp_text", "qwen4_moe_text"}
     # For RoBERTa the physical cache length affects position IDs following padding.
-    padding_positions = family in {"roberta-prelayernorm", "roberta", "camembert", "xlm-roberta", "data2vec-text"}
-    cached_reference = padding_positions or family in ("phimoe", "internlm2", "baichuan")
+    padding_positions = family in {
+        "roberta-prelayernorm", "roberta", "camembert", "xlm-roberta", "xlm-roberta-xl", "data2vec-text",
+    }
+    cached_reference = padding_positions or family in ("phimoe", "internlm2", "baichuan", "deci", "nemotron-nas")
     lfm2 = family in {"lfm2", "lfm2_moe"}
-    conv_hybrid = lfm2 or family in {"falcon_h1", "bamba", "nemotron_h", "granitemoehybrid"}
+    conv_hybrid = lfm2 or family in {"falcon_h1", "bamba", "jamba", "nemotron_h", "granitemoehybrid"}
     stream_reference = qwen4 or cached_reference or conv_hybrid or family in {
-        "mamba2", "modernbert-decoder", "roformer", "electra", "megatron-bert", "rembert",
+        "mamba2", "modernbert-decoder", "roformer", "electra", "megatron-bert", "rembert", "roc_bert", "youtu",
     }
     if (family != "llama" and mode == "standalone") or (stream_reference and mode == "reference"):
         # Decode past multiple windows with chunks both wider and narrower
@@ -285,10 +290,23 @@ def _run(mode, checkpoint, device, destination):
         ))
         if mode == "standalone":
             compare_request_state(model, device)
+    if family == "roc_bert":
+        from tests.test_standalone_bert import conditioned_rocbert_probe
+
+        outputs.update(conditioned_rocbert_probe(model, mode, device))
     save_file(outputs, str(destination.with_suffix(".safetensors")))
-    tokens = {key: [] for key in _PROMPTS}
+    prompts = _PROMPTS
+    nas_sinks = family == "nemotron-nas" and any(
+        block["attention"].get("num_sink_tokens") for block in metadata["block_configs"]
+    )
+    rotary = metadata.get("rope_parameters") or metadata.get("rope_scaling") or {}
+    dynamic_ntk = family in ("deci", "internlm2") and rotary.get("rope_type", rotary.get("type")) == "dynamic"
+    if nas_sinks or dynamic_ntk:
+        # Exercise long prefills across the shifted-sink or dynamic-NTK boundary.
+        prompts = {name: [*row, *range(25)] for name, row in _PROMPTS.items()}
+    tokens = {key: [] for key in prompts}
     if mode == "reference":
-        for key, prompt in _PROMPTS.items():
+        for key, prompt in prompts.items():
             ids = torch.tensor([prompt], device=device)
             cache = None
             for _ in range(_NEW_TOKENS):
@@ -302,7 +320,7 @@ def _run(mode, checkpoint, device, destination):
                 ids = torch.cat((ids, new), dim=-1)
     else:
         dispatch = model.continuous_dispatch(page_size=2, max_batch_size=2)
-        dispatch.submit("first", _PROMPTS["first"], max_new_tokens=_NEW_TOKENS)
+        dispatch.submit("first", prompts["first"], max_new_tokens=_NEW_TOKENS)
         events = []
         for _ in range(64):
             step = dispatch.step()
@@ -312,10 +330,10 @@ def _run(mode, checkpoint, device, destination):
                 events.append(key)
                 if key == "first" and len(tokens[key]) == 1:
                     # A live continuation and a new prefill share two prefix pages.
-                    dispatch.submit("second", _PROMPTS["second"], max_new_tokens=_NEW_TOKENS)
+                    dispatch.submit("second", prompts["second"], max_new_tokens=_NEW_TOKENS)
             if all(len(row) == _NEW_TOKENS for row in tokens.values()):
                 break
-        assert set(events) == set(_PROMPTS) and len(events) == 2 * _NEW_TOKENS
+        assert set(events) == set(prompts) and len(events) == 2 * _NEW_TOKENS
         assert events.index("second") < max(i for i, key in enumerate(events) if key == "first")
         assert dispatch.step() == []
     destination.write_text(json.dumps(tokens))

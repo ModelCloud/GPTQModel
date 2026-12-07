@@ -9,15 +9,18 @@ from .llava import _ImageTokenDecoder, _pair, _VisionLayer, _VisionMLP
 
 
 class _SiglipEncoder(nn.Module):
-    def __init__(self, config):
+    def __init__(self, config, *, embeddings=None):
         super().__init__()
         width = config["hidden_size"]
-        self.size = _pair(config["image_size"])
-        patch = _pair(config["patch_size"])
-        self.embeddings = nn.Module()
-        self.embeddings.patch_embedding = nn.Conv2d(config["num_channels"], width, patch, stride=patch)
-        count = (self.size[0] // patch[0]) * (self.size[1] // patch[1])
-        self.embeddings.position_embedding = nn.Embedding(count, width)
+        if embeddings is None:
+            self.size = _pair(config["image_size"])
+            patch = _pair(config["patch_size"])
+            self.embeddings = nn.Module()
+            self.embeddings.patch_embedding = nn.Conv2d(config["num_channels"], width, patch, stride=patch)
+            count = (self.size[0] // patch[0]) * (self.size[1] // patch[1])
+            self.embeddings.position_embedding = nn.Embedding(count, width)
+        else:
+            self.embeddings = embeddings
         self.encoder = nn.Module()
         self.encoder.layers = nn.ModuleList(_VisionLayer(config) for _ in range(config["num_hidden_layers"]))
         self.post_layernorm = nn.LayerNorm(width, eps=config["layer_norm_eps"])

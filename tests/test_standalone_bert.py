@@ -11,20 +11,25 @@ from tests.test_standalone_llama import compare_decoding, convert_sharded
 @pytest.fixture(
     scope="module",
     params=["bert", "bert-generation", "ernie", "roformer", "roformer-value", "roberta", "camembert",
-            "xlm-roberta", "data2vec-text", "roberta-prelayernorm", "electra", "megatron-bert", "rembert"],
+            "xlm-roberta", "xlm-roberta-xl", "data2vec-text", "roberta-prelayernorm", "electra", "megatron-bert", "rembert", "roc_bert", "roc_bert-average"],
 )
 def packed_bert(request, tmp_path_factory):
     from tokenizers import Tokenizer, models, pre_tokenizers
     from transformers import AutoConfig, AutoModelForCausalLM, PreTrainedTokenizerFast
 
     root = tmp_path_factory.mktemp(request.param)
-    roberta = request.param in {"roberta", "camembert", "xlm-roberta", "data2vec-text", "roberta-prelayernorm"}
+    roberta = request.param in {"roberta", "camembert", "xlm-roberta", "xlm-roberta-xl", "data2vec-text", "roberta-prelayernorm"}
     pad_id, bos_id = (1, 0) if roberta else (0, 1)
     roformer = request.param.startswith("roformer")
     options = {}
     if roformer:
         rotary_value = request.param == "roformer-value"
         options.update(embedding_size=32 if rotary_value else 64, rotary_value=rotary_value)
+    elif request.param.startswith("roc_bert"):
+        concat = request.param == "roc_bert"
+        options.update(concat_input=concat, shape_embed_dim=24 if concat else 64,
+                       pronunciation_embed_dim=16 if concat else 64,
+                       shape_vocab_size=73, pronunciation_vocab_size=65)
     elif request.param == "rembert":
         options.update(input_embedding_size=32, output_embedding_size=48)
     elif request.param == "electra":
@@ -32,7 +37,7 @@ def packed_bert(request, tmp_path_factory):
     elif request.param == "ernie":
         options["use_task_id"] = True
     config = AutoConfig.for_model(
-        "roformer" if roformer else request.param,
+        "roformer" if roformer else request.param.removesuffix("-average"),
         hidden_size=64,
         intermediate_size=128,
         num_attention_heads=4,
@@ -64,7 +69,7 @@ def packed_bert(request, tmp_path_factory):
         tokenizer_object=backend, unk_token="[UNK]", pad_token="[PAD]", bos_token="[CLS]", eos_token="[SEP]"
     )
     tokenizer.save_pretrained(root / "src")
-    mode = "convert_gptq_v2" if request.param in {"roformer-value", "electra", "rembert"} else "convert"
+    mode = "convert_gptq_v2" if request.param in {"roformer-value", "electra", "rembert", "roc_bert-average"} else "convert"
     return convert_sharded(root / "src", root / "packed", mode)
 
 
@@ -79,6 +84,32 @@ def packed_bert(request, tmp_path_factory):
 )
 def test_bert_packed_logits_and_interleaved_generation(packed_bert, device, tmp_path):
     compare_decoding(packed_bert, tmp_path, device)
+
+
+def conditioned_rocbert_probe(model, mode, device):
+    ids = torch.tensor([[1, 11, 9, 22, 7]], device=device)
+    result, actual = {}, {}
+    if mode == "standalone":
+        dispatch = model.continuous_dispatch(page_size=2, max_batch_size=2)
+    for index, key in enumerate(("left", "right")):
+        shape = (ids + 11 * index) % 73
+        sounds = (ids.flip(-1) + 7 * index) % 65
+        features = {"input_shape_ids": shape, "input_pronunciation_ids": sounds}
+        result[key + "_logits"] = model(input_ids=ids, **features).logits.float().cpu().contiguous()
+        if mode == "reference":
+            generated = model.generate(input_ids=ids, **features, do_sample=False, eos_token_id=None, max_new_tokens=3)
+            result[key + "_tokens"] = generated[:, -3:].cpu().contiguous()
+        else:
+            dispatch.submit(key, ids[0].tolist(), max_new_tokens=3, processor_inputs=features)
+            actual[key] = []
+    if mode == "standalone":
+        while events := dispatch.step():
+            for key, token, done in events:
+                actual[key].append(token)
+        for key, tokens in actual.items():
+            assert len(tokens) == 3
+            result[key + "_tokens"] = torch.tensor([tokens])
+    return result
 
 
 @torch.inference_mode()
@@ -98,6 +129,35 @@ def test_source_cross_attention_and_type_embeddings(packed_bert):
         args["token_type_ids"] = torch.tensor([[0, 1, 1, 0]])
     if packed.family == "ernie":
         args["task_type_ids"] = torch.tensor([[1, 2, 2, 0]])
+    if packed.family == "roc_bert":
+        shape = torch.tensor([[6, 5, 4, 3]])
+        sound = torch.tensor([[7, 10, 11, 13]])
+        for features in ({"input_shape_ids": shape}, {"input_pronunciation_ids": sound},
+                         {"input_shape_ids": shape, "input_pronunciation_ids": sound}):
+            torch.testing.assert_close(packed(input_ids=ids, **features, **args).logits,
+                                       reference(input_ids=ids, **features, **args).logits, atol=1e-3, rtol=2e-3)
+        scheduler = packed.continuous_dispatch(page_size=2, max_batch_size=2)
+        expected = {}
+        for key, aux in (("shape", shape), ("other", shape.flip(-1))):
+            features = {"input_shape_ids": aux, "input_pronunciation_ids": sound}
+            processor_inputs = {**features, **args}
+            scheduler.submit(key, ids[0].tolist(), max_new_tokens=3, processor_inputs=processor_inputs)
+            current, history, tokens = ids, None, []
+            for _ in range(3):
+                result = reference(input_ids=current, cache=history, use_cache=True, **processor_inputs)
+                current = result.logits[:, -1].argmax(-1, keepdim=True)
+                tokens.append(current.item())
+                history = result.cache
+                processor_inputs = {
+                    name: val[:, -1:] if name in {*features, "token_type_ids"} else val
+                    for name, val in processor_inputs.items()
+                }
+            expected[key] = tokens
+        actual = {key: [] for key in expected}
+        while events := scheduler.step():
+            for key, token, done in events:
+                actual[key].append(token)
+        assert actual == expected
     if packed.family == "roformer":
         # The serialized rotary table uses absolute positions, including
         # padding slots, and is independent of the token embedding width.

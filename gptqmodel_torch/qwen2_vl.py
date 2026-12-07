@@ -412,6 +412,9 @@ class StandaloneQwen2VL(_ImageTokenDecoder):
             return cache.requests[0].model_state.get("qwen_vl_rope_delta")
         return getattr(cache, "qwen_vl_rope_delta", None)
 
+    def _token_inputs(self, input_ids):
+        return {}
+
     def forward(
         self,
         input_ids,
@@ -450,7 +453,7 @@ class StandaloneQwen2VL(_ImageTokenDecoder):
             elif cache is not None and (delta := self._cached_delta(cache)) is not None:
                 start = cache.get_seq_length()
                 position_ids = start + torch.arange(input_ids.size(1), device=x.device) + delta
-        layer_inputs = {}
+        layer_inputs = self._token_inputs(input_ids)
         if deepstack:
             active, levels = merge_deepstack(x, deepstack)
             layer_inputs.update(visual_pos_masks=active, deepstack_visual_embeds=levels)

@@ -10,7 +10,7 @@ from transformers.utils.generic import can_return_tuple, merge_with_config_defau
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.bert_layers import BertPredictionTransform, RemBertPredictionHead
+from gptqmodel_torch.bert_layers import BertPredictionTransform, CharacterEmbeddings, RemBertPredictionHead
 
 from ..native.roberta.configuration_roberta import RobertaConfig
 from ..native.roberta.modeling_roberta import RobertaEmbeddings, RobertaEncoder, RobertaLMHead, RobertaPreTrainedModel
@@ -60,41 +60,16 @@ class _AbsoluteEmbeddings(nn.Module):
         return self.dropout(self.LayerNorm(hidden))
 
 
-class _CharacterEmbeddings(_AbsoluteEmbeddings):
+class _CharacterEmbeddings(_AbsoluteEmbeddings, CharacterEmbeddings):
     def __init__(self, config):
         super().__init__(config, config.hidden_size)
-        self.config = config
-        self.shape_embed = nn.Embedding(
-            config.shape_vocab_size, config.shape_embed_dim, padding_idx=config.pad_token_id
-        )
-        self.pronunciation_embed = nn.Embedding(
-            config.pronunciation_vocab_size, config.pronunciation_embed_dim, padding_idx=config.pad_token_id
-        )
-        if config.concat_input:
-            width = (
-                config.hidden_size
-                + config.enable_shape * config.shape_embed_dim
-                + config.enable_pronunciation * config.pronunciation_embed_dim
-            )
-            self.map_inputs_layer = nn.Linear(width, config.hidden_size)
+        self.configure_character_features(config.to_dict())
 
     def forward(self, input_ids, inputs_embeds, position_ids, token_type_ids, task_type_ids, shape_ids, sound_ids):
         chars = self.word_embeddings(input_ids) if inputs_embeds is None else inputs_embeds
-        auxiliary = []
-        for enabled, bank, indices in (
-            (self.config.enable_shape, self.shape_embed, shape_ids),
-            (self.config.enable_pronunciation, self.pronunciation_embed, sound_ids),
-        ):
-            if enabled and (indices is not None or self.config.concat_input):
-                if indices is None:
-                    indices = torch.zeros(chars.shape[:2], dtype=torch.long, device=chars.device)
-                auxiliary.append(bank(indices))
-        if self.config.concat_input:
-            chars = self.map_inputs_layer(torch.cat([chars, *auxiliary], dim=-1))
+        chars, features = self.character_features(chars, shape_ids, sound_ids)
         hidden = super().forward(None, chars, position_ids, token_type_ids, task_type_ids)
-        return (
-            hidden if self.config.concat_input or not auxiliary else (hidden + sum(auxiliary)) / (1 + len(auxiliary))
-        )
+        return self.combine_character_features(hidden, features)
 
 
 class _Backbone(RobertaPreTrainedModel):
@@ -440,6 +415,22 @@ class RoCBertForCausalLM(BertLMHeadModel):
         **BertLMHeadModel._tied_weights_keys,
         "cls.predictions.decoder.weight": "roc_bert.embeddings.word_embeddings.weight",
     }
+
+    def prepare_inputs_for_generation(
+        self, input_ids, next_sequence_length=None, cache=None, attention_mask=None, inputs_embeds=None,
+        is_first_iteration=False, *, input_shape_ids=None, input_pronunciation_ids=None, **kwargs,
+    ):
+        values = super().prepare_inputs_for_generation(
+            input_ids, next_sequence_length=next_sequence_length, cache=cache, attention_mask=attention_mask,
+            inputs_embeds=inputs_embeds, is_first_iteration=is_first_iteration, **kwargs,
+        )
+        current = values.get("input_ids")
+        if current is None:
+            current = values["inputs_embeds"]
+        for name, ids in (("input_shape_ids", input_shape_ids), ("input_pronunciation_ids", input_pronunciation_ids)):
+            if ids is not None:
+                values[name] = ids[:, -current.size(1):]
+        return values
 
 
 class XmodForCausalLM(_Decoder):

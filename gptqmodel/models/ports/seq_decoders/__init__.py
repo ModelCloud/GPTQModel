@@ -14,6 +14,8 @@ from transformers.utils import can_return_tuple
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
+from gptqmodel_torch.trocr_positions import TokenPositions as _TokenPositions
+
 from ..native.bart.modeling_bart import BartAttention, BartDecoderLayer, BartPreTrainedModel, BartScaledWordEmbedding
 from ..xglm import XGLMDecoderLayer
 from .configuration import (
@@ -44,24 +46,6 @@ class _SinusoidalTable(nn.Embedding):
         with torch.no_grad():
             self.weight.copy_(table)
         self.weight.requires_grad_(False)
-
-
-class _TokenPositions(nn.Module):
-    """Fairseq sinusoidal positions used by TrOCR checkpoints with fixed embeddings."""
-
-    def __init__(self, width, padding_idx):
-        super().__init__()
-        self.width = width
-        self.padding_idx = padding_idx
-
-    def forward(self, ids, cache_length):
-        mask = ids.ne(self.padding_idx)
-        indices = (mask.cumsum(dim=1) + cache_length) * mask
-        half = self.width // 2
-        freqs = torch.arange(half, device=ids.device, dtype=torch.float32)
-        phases = (indices + self.padding_idx).unsqueeze(-1) * (-math.log(10000) * freqs / (half - 1)).exp()
-        result = torch.cat([phases.sin(), phases.cos()], -1) * mask.unsqueeze(-1)
-        return nn.functional.pad(result, (0, self.width % 2))
 
 
 class _Decoder(BartPreTrainedModel):

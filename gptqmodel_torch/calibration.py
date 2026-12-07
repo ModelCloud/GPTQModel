@@ -132,13 +132,29 @@ class CalibrationPlan:
     layers: str = "model.layers"
     extra_embeddings: tuple[str, ...] = ()
 
+    def layer_groups(self, layer):
+        return self.groups
+
     def projection_keys(self, model):
         return {
             f"{self.layers}.{i}.{path}.weight"
-            for i in range(len(model.get_submodule(self.layers)))
-            for group in self.groups
+            for i, layer in enumerate(model.get_submodule(self.layers))
+            for group in self.layer_groups(layer)
             for path in group
         }
+
+
+class _DeciPlan(CalibrationPlan):
+    def layer_groups(self, layer):
+        groups = []
+        for name, replacement, full in (
+            ("self_attn", "linear_attn", _GROUPS[:2]),
+            ("mlp", "linear_mlp", _GROUPS[2:]),
+        ):
+            module = getattr(layer, name, None)
+            if module is not None:
+                groups.extend(((f"{name}.{replacement}",),) if hasattr(module, replacement) else full)
+        return groups
 
 
 _GATED = CalibrationPlan()
@@ -157,13 +173,14 @@ _GPT2 = CalibrationPlan(
 )
 _FALCON = CalibrationPlan((*_FUSED_ATTENTION, *_FUSED_MLP), "transformer.h")
 _CALIBRATION_PLANS = dict.fromkeys((
-    "emu3", "emu3_text_model", "glm", "glm4",
+    "diffllama", "emu3", "emu3_text_model", "glm", "glm4",
     "cohere", "cohere2", "cohere_compass_text", "cwm", "gemma", "gemma2", "gemma3_text", "granite", "helium",
     "exaone4", "exaone4_5_text", "minicpm",
     "hyperclovax", "instella", "internlm3", "iquestcoder", "llama", "ministral", "ministral3", "mistral", "olmo",
     "olmo2", "olmo3", "qwen2", "qwen3", "seed_oss", "smollm3", "stablelm", "stablelm_epoch", "vaultgemma", "yi",
 ), _GATED)
 _CALIBRATION_PLANS.update(dict.fromkeys(("qwen2_vl_text", "qwen2_5_vl_text"), CalibrationPlan(layers="layers")))
+_CALIBRATION_PLANS.update(dict.fromkeys(("deci", "nemotron-nas"), _DeciPlan()))
 _CALIBRATION_PLANS.update(dict.fromkeys(("apertus", "apertus1p5_text", "arcee", "jais2", "nemotron"), _TWO_PROJECTION))
 _CALIBRATION_PLANS.update(dict.fromkeys(("falcon", "refinedweb", "refinedwebmodel"), _FALCON))
 _CALIBRATION_PLANS.update(dict.fromkeys(("gpt2", "gpt-sw3", "gpt_bigcode"), _GPT2))
@@ -202,6 +219,12 @@ _CALIBRATION_PLANS.update({
     "internlm2": CalibrationPlan((("attention.wqkv",), ("attention.wo",), ("feed_forward.w1", "feed_forward.w3"), ("feed_forward.w2",))),
     "phi3": CalibrationPlan((("self_attn.qkv_proj",), *_GROUPS[1:])),
     "starcoder2": CalibrationPlan((*_GROUPS[:2], ("mlp.c_fc",), ("mlp.c_proj",))),
+    "youtu": CalibrationPlan((
+        ("self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa"),
+        ("self_attn.q_b_proj",),
+        ("self_attn.kv_b_proj",),
+        *_GROUPS[1:],
+    )),
 })
 
 
@@ -246,7 +269,8 @@ def calibrated_decoder_tensors(
         prefix = f"{plan.layers}.{layer_idx}"
         # All unprocessed projections are original dense weights. Processed
         # projections replay through the same packed kernel used on reload.
-        for group in plan.groups:
+        groups = plan.layer_groups(layer)
+        for group in groups:
             for path in group:
                 packed = layer.get_submodule(path)
                 with torch.device("meta"):
@@ -261,7 +285,7 @@ def calibrated_decoder_tensors(
             mask = None if window is None else _window_mask(None, None, 0, length, window, x, layer_idx)
             return layer(x, rotations, mask, None)
 
-        for group in plan.groups:
+        for group in groups:
             first = layer.get_submodule(group[0])
             factor, order, dead = _collect_factor(first, hidden, run, damp_percent, desc_act)
             for path in group:
@@ -288,4 +312,5 @@ def calibrated_decoder_tensors(
             hidden[i] = run(x)
         # Release this block before materializing the next one.
         layers[layer_idx] = nn.Identity()
-        del packed, values
+        if groups:
+            del packed, values

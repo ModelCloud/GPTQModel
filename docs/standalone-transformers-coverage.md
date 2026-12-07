@@ -64,7 +64,7 @@ The `gemma3n_text` decoder uses the base standalone wheel. Install the wheel wit
 
 ## Condition a BART-family decoder on prepared encoder states
 
-The standalone causal decoder heads for BART, mBART, Pegasus, Blenderbot, Blenderbot Small, PLBART and Marian accept a decoder prefix as `input_ids`. To condition generation on a source, pass `encoder_hidden_states` with shape `[batch, source_length, d_model]` and an optional `encoder_attention_mask` with shape `[batch, source_length]`. A mask value of zero excludes that source position. Continuous dispatch takes one source per request through `processor_inputs` with the same field names and reuses its cross-attention projections during decoding. These registered checkpoint heads contain the decoder only. Use the matching encoder to prepare source states.
+The standalone causal decoder heads for BART, mBART, Pegasus, Blenderbot, Blenderbot Small, PLBART, Marian, MVP, TrOCR and BigBird-Pegasus accept a decoder prefix as `input_ids`. To condition generation on a source, pass `encoder_hidden_states` with shape `[batch, source_length, d_model]` and an optional `encoder_attention_mask` with shape `[batch, source_length]`. A mask value of zero excludes that source position. Continuous dispatch takes one source per request through `processor_inputs` with the same field names and reuses its cross-attention projections during decoding. These registered checkpoint heads contain the decoder only. Use the matching encoder to prepare source states. TrOCR accepts image-encoder states whose width is `cross_attention_hidden_size` when that field is set. Its fixed sinusoidal positions derive from token IDs and the cached decoder length. BigBird-Pegasus runs the dense causal decoder on prepared source states.
 
 For Marian checkpoints with separate vocabularies, both the target embedding and the output projection must have `decoder_vocab_size` rows. Blenderbot Small follows the registered decoder’s `scale_embedding` setting before embedding normalization. Its default is `false`.
 
@@ -178,6 +178,12 @@ The LFM2-MoE route retains released `w1`, `w3`, and `w2` expert names. It reads 
 
 The `mistral3` route supports Mistral Small 3.1 with a dense language decoder and Pixtral images. Pass prepared `pixel_values` and `image_sizes` with token IDs. Continuous dispatch supports distinct images and multiple rectangular images per request. The route covers checkpoints that select one vision layer.
 
+LFM2-VL projects SigLIP2 image features into the existing LFM2 text decoder. Pass the checkpoint processor's pixel tensors, spatial shapes, and pixel masks with the prompt IDs. The CPU and CUDA tests cover independent requests and two images in one request.
+
+DeciLM and Nemotron-NAS use the key and value head count, projection groups, and residual blocks declared for each layer. The standalone cache handles windowed layers and distinguishes retained sink tokens from the sliding window. Dynamic NTK prefill processes the full prompt for each request so it uses the intended rotary base from the first token. Jamba retains Mamba-v1 state for recurrent layers and KV pages for attention layers.
+
+The registered TrOCR, MVP, and BigBird-Pegasus causal heads can condition on prepared encoder hidden states. RoCBert accepts prompt-aligned shape and pronunciation IDs along with tokens, preserving those features for each request. GLM-4 MoE and Sarvam-30B use the released expert layouts, and Sarvam's fused source query, key, and value rows are read as bounded safetensors ranges. Youtu uses DeepSeek-style latent KV and a separate calibration group for each low-rank projection input.
+
 | Standalone entry point | Configuration selected by this expansion | Retained request state |
 | --- | --- | --- |
 | `load_checkpoint` for MPT, InternLM2, and Emu3 text | Fused QKV, grouped QKV, and Llama-style attention respectively | Paged KV |
@@ -200,6 +206,8 @@ Use the evidence for a specific family before deciding which pieces can be share
 
 The released `qwen4_moe_text` route uses the same decoder as `qwen4_exp_text`. The integrated and standalone decoders share the Qwen4 hyperconnection, indexed-attention mask, compressed-state updates, gated delta rule, n-gram embeddings, and rotary operations. The standalone decoder uses the existing packed shared and routed experts. Both runtimes call the same FP32 softmax and top-k selection for Qwen4, including its ordering of tied router scores. The integrated decoder keeps its original expert weight layout.
 
+The standalone Qwen4 loader reads large per-layer embedding tables in validated row ranges. Each read uses at most 16 MiB or the configured materialization budget, whichever is smaller, subject to fitting a complete row. It fills the table directly on the requested device and casts each row range to the destination tensor's dtype.
+
 The `test_released_moe_checkpoint_cached_and_interleaved` regression in `tests/test_standalone_qwen4.py` uses reduced dimensions from the pinned 35B text config and a tied router. It checks production-calibrated AWQ and converted GPTQ v2 checkpoint logits on CPU and CUDA, including cached chunks and interleaved greedy generation in a process that blocks Transformers and GPT-QModel imports.
 
 The `qwen2_vl_text` and `qwen2_5_vl_text` checkpoint types are headless feature extractors. Their embeddings, decoder layers, and output norm live at the checkpoint root. `load_checkpoint(...)(input_ids=ids).last_hidden_state` returns one vector per token. Pass the result's `cache` to the next call to continue that sequence. Token generation uses the corresponding conditional-generation checkpoint with its trained LM head.
@@ -215,3 +223,5 @@ The `qwen3_vl_moe` conditional generator shares the dense Qwen3-VL vision tower,
 The MoE cases in `tests/test_standalone_qwen2_vl.py` cover a tied router, a dense-only layer, and sharded fused source experts. They compare processor-produced images, timestamped video, mixed media, independent cached continuations and interleaved generation across CPU and CUDA for both converted and production-calibrated packed checkpoints.
 
 The full `qwen3_5` and `qwen3_5_moe` generators reuse the Qwen3-VL patch tower and spatial merger, without DeepStack layers. The same request-local media positions feed the hybrid text decoder’s gated delta and full-attention layers. MoE checkpoints use the shared fused expert index reader under `model.language_model.layers`. Conversion preserves indexed `mtp.*` draft tensors for both families. Ordinary decoding reads only the main model. The Qwen3.5 tests in `tests/test_standalone_qwen2_vl.py` compare image, video and mixed-media features, cached logits, and interleaved generation.
+
+The released `qwen4_moe` conditional generator uses the Qwen3.5 vision tower, image and video positions, and request-local media prefill. The Qwen4 text decoder receives the original placeholder IDs for its n-gram embeddings and retains its compressed attention cache across decoding steps. Conversion reconstructs sharded PLE tables under `model.language_model.layers` and preserves the published `tokenizer-compat` assets. The Qwen4 cases in `tests/test_standalone_qwen2_vl.py` compare mixed-media logits, independent cached continuations and interleaved generation using standalone GPTQ-v2 and production AWQ checkpoints.
