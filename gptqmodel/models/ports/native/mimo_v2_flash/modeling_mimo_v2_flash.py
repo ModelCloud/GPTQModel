@@ -13,6 +13,8 @@ from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from ..deepseek_v3.modeling_deepseek_v3 import (
     DeepseekV3DecoderLayer,
+    DeepseekV3MLP,
+    DeepseekV3RMSNorm,
     DeepseekV3Experts,
     DeepseekV3PreTrainedModel,
     DeepseekV3TopkRouter,
@@ -43,11 +45,27 @@ class MiMoV2FlashRotaryEmbedding(nn.Module):
         return angles.cos().to(x.dtype), angles.sin().to(x.dtype)
 
 
+class MiMoV2FlashMLP(DeepseekV3MLP):
+    pass
+
+
+class MiMoV2FlashRMSNorm(DeepseekV3RMSNorm):
+    pass
+
+
+class MiMoV2FlashExperts(DeepseekV3Experts):
+    pass
+
+
+class MiMoV2FlashTopkRouter(DeepseekV3TopkRouter):
+    pass
+
+
 class MiMoV2FlashMoE(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.experts = DeepseekV3Experts(config)
-        self.gate = DeepseekV3TopkRouter(config)
+        self.experts = MiMoV2FlashExperts(config)
+        self.gate = MiMoV2FlashTopkRouter(config)
 
     def forward(self, hidden_states):
         _, weights, indices = self.gate(hidden_states)
@@ -118,6 +136,8 @@ class MiMoV2FlashAttention(nn.Module):
 
 
 class MiMoV2FlashDecoderLayer(DeepseekV3DecoderLayer):
+    norm_class = MiMoV2FlashRMSNorm
+    mlp_class = MiMoV2FlashMLP
     attention_class = MiMoV2FlashAttention
     moe_class = MiMoV2FlashMoE
 
@@ -128,7 +148,7 @@ class MiMoV2FlashPreTrainedModel(DeepseekV3PreTrainedModel):
     _can_record_outputs = {
         "hidden_states": MiMoV2FlashDecoderLayer,
         "attentions": MiMoV2FlashAttention,
-        "router_logits": OutputRecorder(DeepseekV3TopkRouter, index=0),
+        "router_logits": OutputRecorder(MiMoV2FlashTopkRouter, index=0),
     }
 
     def _init_weights(self, module):
@@ -141,6 +161,7 @@ class MiMoV2FlashPreTrainedModel(DeepseekV3PreTrainedModel):
 
 
 class MiMoV2FlashModel(MiMoV2FlashPreTrainedModel, MixtralModel):
+    norm_class = MiMoV2FlashRMSNorm
     layer_class = MiMoV2FlashDecoderLayer
     rotary_class = MiMoV2FlashRotaryEmbedding
 
