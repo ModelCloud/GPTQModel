@@ -367,10 +367,6 @@
   "sha256": "866b478a9d01064c11f8534d44a29440bf694623b733e3fe3d9cb5cc88dfdb5f",
   "status": "verbatim"
  },
- "ernie4_5/modeling_ernie4_5.py": {
-  "sha256": "e9355cc05589c54fae7729dd1bd53f1c328a6637bf88caebf1c054d3c4a12aed",
-  "status": "verbatim"
- },
  "ernie4_5_moe/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",
   "status": "verbatim"
@@ -973,10 +969,6 @@
  },
  "helium/configuration_helium.py": {
   "sha256": "e8389b13733c3a0f56320f236ee224162f3e9e2e575746276b9857330d294c13",
-  "status": "verbatim"
- },
- "helium/modeling_helium.py": {
-  "sha256": "1801c396086639f69fd460178b621466147877b0ce427d0024b5c99e3d47fa0c",
   "status": "verbatim"
  },
  "hrm_text/__init__.py": {
@@ -2171,10 +2163,6 @@
   "sha256": "b551f018797a30777f6f6267ecbf38eca92eca43c7dd276e5e94f30c34200b8b",
   "status": "verbatim"
  },
- "starcoder2/modeling_starcoder2.py": {
-  "sha256": "78aee652dfa35e6c943fd5c26d172497c61a33a8becad774cd3e5c62f565a6b8",
-  "status": "verbatim"
- },
  "timm_wrapper/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",
   "status": "verbatim"
@@ -2186,10 +2174,6 @@
  "timm_wrapper/image_processing_timm_wrapper.py": {
   "sha256": "008c3c1d2e5bf9cdc6837df1e1470596ab2a5dfd4e984ad48fdc197f10e8900b",
   "status": "verbatim"
- },
- "timm_wrapper/modeling_timm_wrapper.py": {
-  "sha256": "3dc18d0f373fd9369e70c34583f936f46ad3aac6155f77d685e9ff9d95cdd407",
-  "status": "patched"
  },
  "unlimited_ocr/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",

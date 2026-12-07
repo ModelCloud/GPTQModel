@@ -34,8 +34,15 @@ from pathlib import Path
 
 PATCHES = Path(__file__).resolve().parent / "vendor_patches"
 NATIVE_PARTS = ("gptqmodel", "models", "ports", "native")
-# Files under ports/native that the generator does not produce.
-HAND_WRITTEN = frozenset({"NOTICE", "__init__.py", "auto/__init__.py", "auto/_local_registry.py", "MANIFEST.json"})
+# Files under ports/native owned by GPT-QModel. Refresh and patch recording
+# both exclude these paths so new upstream releases cannot overwrite them.
+INDEPENDENT_FAMILIES = {
+    "ernie4_5",
+    "helium",
+    "starcoder2",
+    "timm_wrapper",
+}
+HAND_WRITTEN = {f"{family}/modeling_{family}.py" for family in INDEPENDENT_FAMILIES} | frozenset({"NOTICE", "__init__.py", "auto/__init__.py", "auto/_local_registry.py", "MANIFEST.json"})
 SRC = MODELS = DEST = None
 
 
@@ -52,7 +59,7 @@ KEEP = re.compile(
 
 def family_files(family):
     folder = MODELS / family
-    return sorted(p for p in folder.glob("*.py") if KEEP.match(p.name))
+    return sorted(p for p in folder.glob("*.py") if KEEP.match(p.name) and f"{family}/{p.name}" not in HAND_WRITTEN)
 
 
 def model_type_to_family():
@@ -243,7 +250,9 @@ def record_patches(families):
     for family in families:
         before = verbatim(family)
         after = {name: (DEST / family / name).read_text() for name in before if (DEST / family / name).exists()}
-        extra = {p.name for p in (DEST / family).glob("*.py")} - set(before)
+        extra = {
+            p.name for p in (DEST / family).glob("*.py") if f"{family}/{p.name}" not in HAND_WRITTEN
+        } - set(before)
         if extra or set(after) != set(before):
             raise SystemExit(f"{family}: files differ from the generator's set: {sorted(extra or set(before) - set(after))}")
         patch = make_patch(family, before, after)
