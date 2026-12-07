@@ -747,7 +747,7 @@ def test_interleaved_dense_and_moe_cached_decode(families):
 
 
 @pytest.mark.parametrize(("family", "backend"), [("qwen3_5", "experts"), ("qwen3_5_moe", "experts"),
-                                                 ("gpt_neo", "attn")])
+                                                 ("gpt_neo", "attn"), ("deepseek_v4", "attn")])
 def test_native_backend_switching_capability(family, backend):
     spec = json.loads((FIXTURES / f"{family}.json").read_text())
     for module, name in spec["model_classes"]:

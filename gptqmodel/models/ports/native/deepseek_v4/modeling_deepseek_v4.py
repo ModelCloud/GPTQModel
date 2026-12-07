@@ -19,7 +19,7 @@ from transformers.modeling_outputs import (
     MoeModelOutputWithPast,
 )
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
-from transformers.modeling_utils import slice_logits_to_keep
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
@@ -402,8 +402,11 @@ class DeepseekV4Attention(nn.Module):
             kv = torch.cat((kv, extra), dim=-2)
             bias = query.new_zeros(allowed.shape).masked_fill(~allowed, torch.finfo(query.dtype).min)
             mask = torch.cat((mask, bias[:, None]), dim=-1)
-        context, weights = eager_attention_forward(
-            self, query, kv, kv, mask, self.scaling, self.config.attention_dropout
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        context, weights = attend(
+            self, query, kv, kv, mask, scaling=self.scaling,
+            dropout=self.config.attention_dropout if self.training else 0.0,
+            s_aux=self.sinks, **kwargs
         )
         grouped = _rotate(context, angles, inverse=True).reshape(*hidden_states.shape[:2], self.config.o_groups, -1)
         return self.o_b_proj(self.o_a_proj(grouped).flatten(-2)), weights
