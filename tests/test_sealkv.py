@@ -70,3 +70,126 @@ def test_cuda_codec_matches_torch(bits, width, dtype):
         layer.cuda_backend = None
         expected = layer._read(block, "k", bits)
         torch.testing.assert_close(output, expected, atol=0, rtol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize(
+    "kb,vb,dtype,mask_kind",
+    [
+        (2, 2, torch.bfloat16, None),
+        (3, 4, torch.float16, "bool"),
+        (4, 3, torch.float32, "additive"),
+        (4, 2, torch.bfloat16, "additive"),
+    ],
+)
+@torch.inference_mode()
+def test_fused_attention_matches_packed_cache(kb, vb, dtype, mask_kind):
+    from types import SimpleNamespace
+
+    from gptqmodel.utils import sealkv_cuda
+
+    torch.manual_seed(18)
+    dim = 64
+    config = LlamaConfig(
+        hidden_size=384, head_dim=dim, num_attention_heads=6, num_key_value_heads=2, num_hidden_layers=1
+    )
+    cache = make_kv_quant_cache(config, SealKVConfig(kb, vb))
+    layer = cache.layers[0]
+    module = SimpleNamespace(
+        training=False,
+        config=SimpleNamespace(_attn_implementation="sdpa"),
+        _forward_hooks={},
+        scaling=dim**-0.5,
+        layer_idx=0,
+    )
+    x = torch.randn(2, 2, 447, dim, device="cuda", dtype=dtype)
+    if not sealkv_cuda.supported(x):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    layer.update(x, x.flip([-2]))
+    for length in (448, 449, 450):
+        if length == 450:
+            layer.reorder_cache(torch.tensor([1, 0], device=x.device))
+        q = torch.randn(2, 6, 1, dim, device=x.device, dtype=dtype)
+        k, v = torch.randn_like(q[:, :2]), torch.randn_like(q[:, :2])
+        mask = None
+        if mask_kind == "bool":
+            mask = torch.ones(2, 1, 1, length, dtype=torch.bool, device=x.device)
+            mask[0, ..., ::3] = False
+            mask[1] = False
+        elif mask_kind == "additive":
+            mask = torch.randn(1, 6, 1, length, device=x.device)
+            mask[..., 32:99] = -float("inf")
+        out = cache.sealkv_decode(module, q, k, v, mask, {})
+        assert out is not None
+        assert layer.get_seq_length() == length
+        keys, values = layer.materialize()
+        expected = torch.nn.functional.scaled_dot_product_attention(
+            q.float(), keys.float(), values.float(), attn_mask=mask, enable_gqa=True
+        )
+        torch.testing.assert_close(out.float(), expected, rtol=0.01, atol=0.002 if dtype != torch.float32 else 2e-6)
+    layer.reset()
+    assert layer.storage_bytes() == 0
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@torch.inference_mode()
+def test_long_fused_attention_rotates_once():
+    from gptqmodel.utils import sealkv_cuda
+
+    torch.manual_seed(42)
+    dim, blocks = 128, 2049
+    config = LlamaConfig(
+        hidden_size=512, head_dim=dim, num_attention_heads=4, num_key_value_heads=1, num_hidden_layers=1
+    )
+    layer = make_kv_quant_cache(config, SealKVConfig(3, 2)).layers[0]
+    q = torch.randn(1, 4, 1, dim, device="cuda", dtype=torch.bfloat16)
+    if not sealkv_cuda.supported(q):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    sink = {n: torch.randn(1, 1, 128, dim, device=q.device, dtype=q.dtype) for n in ("k", "v")}
+    tail = {n: torch.randn_like(t).repeat(1, 1, 2, 1) for n, t in sink.items()}
+    layer.lazy_initialization(sink["k"], sink["v"])
+    records = [layer._seal({n: t[..., i : i + 16, :] for n, t in sink.items()}) for i in (0, 16)]
+    arena = {n: torch.stack([records[i % 2][n] for i in range(blocks)]) for n in records[0]}
+    mask = torch.rand(1, 1, 1, 384 + 16 * blocks, device=q.device) > 0.3
+    out = sealkv_cuda._packed_attention(q, sink, tail, arena, blocks, layer.book, layer.signs, 3, 2, mask, dim**-0.5)
+    dense = []
+    for name, bits in (("k", 3), ("v", 2)):
+        pair = [layer._read(record, name, bits) for record in records]
+        dense.append(torch.cat([sink[name], *[pair[i % 2] for i in range(blocks)], tail[name]], dim=-2))
+    expected = torch.nn.functional.scaled_dot_product_attention(
+        q.float(), *(t.float() for t in dense), attn_mask=mask, enable_gqa=True
+    )
+    torch.testing.assert_close(out.float(), expected, rtol=0.015, atol=0.004)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@torch.inference_mode()
+def test_native_qwen3_fused_decode_uses_packed_cache(monkeypatch):
+    from gptqmodel.models.ports.native.qwen3.configuration_qwen3 import Qwen3Config
+    from gptqmodel.models.ports.native.qwen3.modeling_qwen3 import Qwen3ForCausalLM
+    from gptqmodel.utils import sealkv_cuda
+
+    cfg = Qwen3Config(
+        num_hidden_layers=1,
+        vocab_size=64,
+        hidden_size=128,
+        head_dim=32,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        intermediate_size=256,
+    )
+    cfg._attn_implementation = "sdpa"
+    model = Qwen3ForCausalLM(cfg).to(device="cuda", dtype=torch.bfloat16).eval()
+    ids = torch.randint(64, (1, 401), device="cuda")
+    fused, reference = (make_kv_quant_cache(cfg, SealKVConfig(4, 2)) for _ in range(2))
+    if not sealkv_cuda.supported(torch.empty(32, device=ids.device)):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    for cache in (fused, reference):
+        model(ids[:, :-1], cache=cache, use_cache=True)
+    monkeypatch.setattr(reference, "sealkv_decode", None)
+    monkeypatch.setattr(fused.layers[0], "_materialize", lambda *_: pytest.fail("unexpected dense K/V replay"))
+    actual = model(ids[:, -1:], cache=fused, use_cache=True).logits
+    expected = model(ids[:, -1:], cache=reference, use_cache=True).logits
+    assert fused.get_seq_length() == 401
+    assert fused.layers[0]._arena_used == 2
+    torch.testing.assert_close(actual, expected, atol=0.005, rtol=0.01)

@@ -357,8 +357,20 @@ of up to 256 tokens in the input dtype. It seals the middle in 16-token blocks.
 Block means, per-token scales and protected tokens add to the payload size.
 On NVIDIA SM80+ GPUs with Triton, head widths of 8 through 256 (powers of two)
 use CUDA kernels for Viterbi encoding and packed row replay. Other supported
-configurations use the PyTorch codec. Attention materializes dense K/V for each call, so peak memory and throughput
-differ from the paper's fused vLLM implementation.
+configurations use the PyTorch codec.
+
+Native Llama and Qwen3 use fused packed attention for single-token CUDA decode
+with eager or SDPA attention. Each tile reads sealed codes, means and scales
+directly, then combines its attention result with the dense sink and recent
+window using a shared softmax normalization. Grouped queries share each
+decoded tile. Prefill, requests for attention weights and other model ports
+use the existing attention implementation.
+
+Run the attention-only comparison against PyTorch BF16 SDPA with
+`python scripts/benchmark_sealkv_attention.py --batch 1 8 --context 16384 65536`.
+The benchmark uses the Qwen3-8B attention geometry and identical cached values
+for both paths. Model layers and the cost of appending and sealing tokens are
+outside its timing window.
 
 The default CPTC codebook uses the published 10-bit-window coefficients and
 Gaussian conditional-mean initialization. Select `codebook="1mad"` for the

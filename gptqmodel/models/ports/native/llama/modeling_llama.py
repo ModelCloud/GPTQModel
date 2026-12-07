@@ -130,6 +130,10 @@ class LlamaAttention(nn.Module):
 
         query, key = apply_rotary_pos_emb(project(self.q_proj), project(self.k_proj), *position_embeddings)
         value = project(self.v_proj)
+        if length == 1 and (decode := getattr(cache, "sealkv_decode", None)) is not None:
+            context = decode(self, query, key, value, attention_mask, kwargs)
+            if context is not None:
+                return self.o_proj(context.reshape(batch, length, -1)), None
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)

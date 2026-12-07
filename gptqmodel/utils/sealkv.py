@@ -67,6 +67,11 @@ class SealKVLayer(TurboQuantLayer):
     window = 256
     block_size = 16
 
+    def __init__(self, state):
+        super().__init__(state)
+        self._arena = None
+        self._arena_used = 0
+
     def _prepare(self):
         generator = torch.Generator(device="cpu").manual_seed(self.state.config.seed % (2**63))
         permutation = torch.randperm(self.head_dim, generator=generator, device="cpu")
@@ -135,8 +140,7 @@ class SealKVLayer(TurboQuantLayer):
             raise RuntimeError("SealKV cache has not been initialized")
         return self._materialize(self._chunks) if self._chunks else self._empty()
 
-    @torch.no_grad()
-    def update(self, key_states, value_states, *args, **kwargs):
+    def _stage(self, key_states, value_states):
         self.lazy_initialization(key_states, value_states)
         self._validate_update(key_states, value_states)
         chunks = self._chunks.copy()
@@ -145,7 +149,7 @@ class SealKVLayer(TurboQuantLayer):
         # cannot keep the entire prefill allocation alive.
         if self._seq_len < self.sink_size:
             count = min(self.sink_size - self._seq_len, key_states.shape[-2])
-            sink = {n: x[..., :count, :].clone() for n, x in incoming.items()}
+            sink = {n: x[..., :count, :].clone(memory_format=torch.contiguous_format) for n, x in incoming.items()}
             if chunks:
                 sink = {n: torch.cat((chunks[0][n], x), -2) for n, x in sink.items()}
             chunks = [sink]
@@ -153,17 +157,141 @@ class SealKVLayer(TurboQuantLayer):
         elif len(chunks) > 1 and "k" in chunks[-1]:
             tail = chunks.pop()
             incoming = {n: torch.cat((tail[n], x), -2) for n, x in incoming.items()}
+            if incoming["k"].shape[-2] <= self.window:
+                chunks.append(incoming)
+                return chunks
         length = incoming["k"].shape[-2]
         sealed = max(0, length - self.window + self.block_size - 1) // self.block_size * self.block_size
         for start in range(0, sealed, self.block_size):
             chunks.append(self._seal({n: x[..., start : start + self.block_size, :] for n, x in incoming.items()}))
         if length > sealed:
-            chunks.append({n: x[..., sealed:, :].clone() for n, x in incoming.items()})
+            chunks.append(
+                {n: x[..., sealed:, :].clone(memory_format=torch.contiguous_format) for n, x in incoming.items()}
+            )
+        return chunks
+
+    @torch.no_grad()
+    def update(self, key_states, value_states, *args, **kwargs):
+        chunks = self._stage(key_states, value_states)
         output = self._materialize(chunks) if self._seq_len else (key_states, value_states)
         self._chunks = chunks
         self._seq_len += key_states.shape[-2]
         return output
 
+    def _stage_arena(self, chunks):
+        # [block, batch, kv_head, ...] keeps token payloads and mean records
+        # directly addressable by the attention kernel. Only newly sealed
+        # blocks need a copy. Chunk views keep ordinary cache iteration valid.
+        count = len(chunks) - 2
+        arena = self._arena
+        used = self._arena_used
+        if count == used:
+            return arena
+        if arena is None or arena["k_codes"].shape[0] < count:
+            # Limit reserved KV memory at long context. Grow geometrically
+            # while leaving at most about one eighth of a large arena free.
+            capacity = max(count, used + max(1, used // 8))
+            if capacity >= 16:
+                capacity = (capacity + 15) // 16 * 16
+            grown = {n: t.new_empty((capacity, *t.shape)) for n, t in chunks[1].items()}
+            if used:
+                for n, t in grown.items():
+                    t[:used].copy_(arena[n][:used])
+            arena = grown
+            start = 0
+        else:
+            start = used
+        for n, t in arena.items():
+            torch.stack([c[n] for c in chunks[1 + used : 1 + count]], out=t[used:count])
+        for i in range(start, count):
+            chunks[1 + i] = {n: t[i] for n, t in arena.items()}
+        return arena
+
+    def reset(self):
+        self._arena = None
+        self._arena_used = 0
+        super().reset()
+
+    def reorder_cache(self, beam_idx):
+        super().reorder_cache(beam_idx)
+        self._arena = None
+        self._arena_used = 0
+
+    def batch_repeat_interleave(self, repeats):
+        super().batch_repeat_interleave(repeats)
+        self._arena = None
+        self._arena_used = 0
+
+    def storage_bytes(self):
+        size = super().storage_bytes()
+        if self._arena is not None:
+            size += sum(t[self._arena_used :].numel() * t.element_size() for t in self._arena.values())
+        return size
+
+    @torch.no_grad()
+    def _decode_attention(self, query, key, value, mask, scale):
+        chunks = self._stage(key, value)
+        arena = self._stage_arena(chunks)
+        output = self.cuda_backend._packed_attention(
+            query,
+            chunks[0],
+            chunks[-1],
+            arena,
+            len(chunks) - 2,
+            self.book,
+            self.signs,
+            self.state.config.key_bits,
+            self.state.config.value_bits,
+            mask,
+            scale,
+        )
+        self._arena = arena
+        self._arena_used = len(chunks) - 2
+        self._chunks = chunks
+        self._seq_len += 1
+        return output
+
 
 class SealKVDynamicCache(TurboQuantDynamicCache):
     layer_class = SealKVLayer
+
+    def sealkv_decode(self, module, query, key, value, mask, options):
+        layer = self.layers[module.layer_idx]
+        if (
+            module.training
+            or torch.is_grad_enabled()
+            or query.shape[-2] != 1
+            or not layer.is_initialized
+            or layer.cuda_backend is None
+            or layer.get_seq_length() < layer.sink_size + layer.window
+            # The merge reduces at most 65536 splits. At long context a
+            # packed split spans 256 tokens plus six dense splits per head.
+            or layer.get_seq_length() >= (65536 - 6) * 256
+            or query.shape[0] * query.shape[1] > 65535
+            or module.config._attn_implementation not in ("eager", "sdpa")
+            or options.get("output_attentions")
+            or getattr(module.config, "output_attentions", False)
+            or module._forward_hooks
+            or getattr(module, "sliding_window", None)
+            or query.dtype != key.dtype
+            or query.device != key.device
+            or key.shape[-2] != 1
+            or query.shape[0] != key.shape[0]
+            or query.shape[-1] != key.shape[-1]
+            or not key.shape[1]
+            or query.shape[1] % key.shape[1]
+            or not query.numel()
+        ):
+            return None
+        if mask is not None and (
+            not torch.is_tensor(mask)
+            or mask.device != query.device
+            or mask.ndim != 4
+            or mask.dtype not in (torch.bool, torch.float32, query.dtype)
+            or mask.shape[0] not in (1, query.shape[0])
+            or mask.shape[1] not in (1, query.shape[1])
+            or mask.shape[2] != 1
+            or mask.shape[-1] != layer.get_seq_length() + 1
+        ):
+            return None
+        return layer._decode_attention(query, key, value, mask, module.scaling)
