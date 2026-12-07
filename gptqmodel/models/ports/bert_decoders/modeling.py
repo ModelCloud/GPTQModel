@@ -10,7 +10,7 @@ from transformers.utils.generic import can_return_tuple, merge_with_config_defau
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.bert_layers import BertPredictionTransform
+from gptqmodel_torch.bert_layers import BertPredictionTransform, RemBertPredictionHead
 
 from ..native.roberta.configuration_roberta import RobertaConfig
 from ..native.roberta.modeling_roberta import RobertaEmbeddings, RobertaEncoder, RobertaLMHead, RobertaPreTrainedModel
@@ -239,15 +239,6 @@ class _Backbone(RobertaPreTrainedModel):
         )
 
 
-class _RemBertHead(BertPredictionTransform):
-    def __init__(self, config):
-        super().__init__(config.hidden_size, config.output_embedding_size, config.layer_norm_eps, ACT2FN[config.hidden_act])
-        self.decoder = nn.Linear(config.output_embedding_size, config.vocab_size)
-
-    def forward(self, hidden):
-        return self.decoder(super().forward(hidden))
-
-
 class _PredictionHead(nn.Module):
     def __init__(self, config, with_transform):
         super().__init__()
@@ -283,7 +274,10 @@ class _Decoder(RobertaPreTrainedModel, GenerationMixin):
         if self.head_path == "cls.predictions":
             self.cls = nn.Module()
             self.cls.predictions = (
-                _RemBertHead(config)
+                RemBertPredictionHead(
+                    config.hidden_size, config.output_embedding_size, config.layer_norm_eps,
+                    ACT2FN[config.hidden_act], config.vocab_size,
+                )
                 if config.model_type == "rembert"
                 else _PredictionHead(config, with_transform=True)
             )

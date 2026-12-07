@@ -11,7 +11,7 @@ from tests.test_standalone_llama import compare_decoding, convert_sharded
 @pytest.fixture(
     scope="module",
     params=["bert", "bert-generation", "ernie", "roformer", "roformer-value", "roberta", "camembert",
-            "xlm-roberta", "data2vec-text", "roberta-prelayernorm", "electra"],
+            "xlm-roberta", "data2vec-text", "roberta-prelayernorm", "electra", "megatron-bert", "rembert"],
 )
 def packed_bert(request, tmp_path_factory):
     from tokenizers import Tokenizer, models, pre_tokenizers
@@ -25,6 +25,8 @@ def packed_bert(request, tmp_path_factory):
     if roformer:
         rotary_value = request.param == "roformer-value"
         options.update(embedding_size=32 if rotary_value else 64, rotary_value=rotary_value)
+    elif request.param == "rembert":
+        options.update(input_embedding_size=32, output_embedding_size=48)
     elif request.param == "electra":
         options["embedding_size"] = 32
     elif request.param == "ernie":
@@ -41,7 +43,7 @@ def packed_bert(request, tmp_path_factory):
         add_cross_attention=True,
         type_vocab_size=2,
         hidden_act="relu" if request.param in {"data2vec-text", "electra"} else "gelu",
-        tie_word_embeddings=request.param != "data2vec-text",
+        tie_word_embeddings=request.param not in {"data2vec-text", "rembert"},
         bos_token_id=bos_id,
         eos_token_id=2,
         pad_token_id=pad_id,
@@ -62,7 +64,7 @@ def packed_bert(request, tmp_path_factory):
         tokenizer_object=backend, unk_token="[UNK]", pad_token="[PAD]", bos_token="[CLS]", eos_token="[SEP]"
     )
     tokenizer.save_pretrained(root / "src")
-    mode = "convert_gptq_v2" if request.param in {"roformer-value", "electra"} else "convert"
+    mode = "convert_gptq_v2" if request.param in {"roformer-value", "electra", "rembert"} else "convert"
     return convert_sharded(root / "src", root / "packed", mode)
 
 
@@ -148,6 +150,8 @@ def test_source_cross_attention_and_type_embeddings(packed_bert):
 @pytest.mark.parametrize(("family", "architecture"), [
     ("bert", "BertForMaskedLM"),
     ("electra", "ElectraForPreTraining"),
+    ("rembert", "RemBertForMaskedLM"),
+    ("megatron-bert", "MegatronBertForPreTraining"),
     ("roberta-prelayernorm", "RobertaPreLayerNormForMaskedLM"),
 ])
 def test_reject_masked_lm(family, architecture):

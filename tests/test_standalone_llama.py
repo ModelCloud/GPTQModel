@@ -240,7 +240,7 @@ def _run(mode, checkpoint, device, destination):
     cached_reference = padding_positions or family in ("phimoe", "internlm2")
     conv_hybrid = family in {"falcon_h1", "bamba", "lfm2", "nemotron_h"}
     stream_reference = qwen4 or cached_reference or conv_hybrid or family in {
-        "mamba2", "modernbert-decoder", "roformer", "electra",
+        "mamba2", "modernbert-decoder", "roformer", "electra", "megatron-bert", "rembert",
     }
     if (family != "llama" and mode == "standalone") or (stream_reference and mode == "reference"):
         # Decode past multiple windows with chunks both wider and narrower
