@@ -149,16 +149,19 @@ def _run(mode, checkpoint, device, destination):
     from safetensors.torch import save_file
 
     torch.set_num_threads(1)
-    if mode in {"convert", "standalone"}:
+    conversions = {"convert": "gemm", "convert_gptq": "gptq", "convert_gptq_v2": "gptq_v2"}
+    if mode in conversions or mode == "standalone":
         _block_model_dependencies()
     family = json.loads((checkpoint / "config.json").read_text())["model_type"]
-    if mode == "convert":
-        if family != "llama":
-            from gptqmodel_torch.checkpoint import quantize_checkpoint as convert
-        else:
-            from gptqmodel_torch.checkpoint import quantize_llama_checkpoint as convert
+    if mode in conversions:
+        if family == "llama" and mode == "convert":
+            from gptqmodel_torch.checkpoint import quantize_llama_checkpoint
 
-        convert(checkpoint, destination, group_size=32)
+            quantize_llama_checkpoint(checkpoint, destination, group_size=32)
+        else:
+            from gptqmodel_torch.checkpoint import quantize_checkpoint
+
+            quantize_checkpoint(checkpoint, destination, group_size=32, checkpoint_format=conversions[mode])
         return
     if mode == "reference":
         from gptqmodel import BACKEND, GPTQModel
@@ -167,7 +170,14 @@ def _run(mode, checkpoint, device, destination):
         model = GPTQModel.load(
             str(checkpoint), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn_implementation="eager"
         ).model.eval()
-        assert sum(isinstance(module, BaseQuantLinear) for module in model.modules()) == 14
+        from safetensors import safe_open
+
+        packed_names = set()
+        for shard in checkpoint.glob("*.safetensors"):
+            with safe_open(shard, framework="pt") as tensors:
+                packed_names.update(name.removesuffix(".qweight") for name in tensors.keys() if name.endswith(".qweight"))
+        assert packed_names
+        assert {name for name, module in model.named_modules() if isinstance(module, BaseQuantLinear)} == packed_names
     else:
         if family != "llama":
             from gptqmodel_torch import load_checkpoint as load
@@ -188,7 +198,11 @@ def _run(mode, checkpoint, device, destination):
     # A longer distinct prompt exercises the scaled frequencies past the original
     # context of the Llama 3 fixture. Retain logits at every position and token.
     direct = torch.tensor([[1] + [(7 * i + 13) % 95 for i in range(37)]], device=device)
-    logits = model(input_ids=direct).logits.float().cpu().contiguous()
+    result = model(input_ids=direct)
+    if mode == "standalone":
+        assert result["logits"] is result[0] is result.logits
+        assert tuple(result) == ("logits",)
+    logits = result.logits.float().cpu().contiguous()
     assert torch.isfinite(logits).all()
     outputs = {"logits": logits}
     if family != "llama" and mode == "standalone":
@@ -198,6 +212,7 @@ def _run(mode, checkpoint, device, destination):
         cache = None
         for chunk in direct.split([7, 1, 4, 1, 25], dim=1):
             result = model(input_ids=chunk, cache=cache, use_cache=True)
+            assert result["cache"] is result[1] is result.past_key_values
             streamed.append(result.logits.float().cpu())
             cache = result.cache
         outputs["streamed"] = torch.cat(streamed, dim=1)

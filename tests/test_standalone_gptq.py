@@ -1,0 +1,107 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+
+from gptqmodel_torch.gptq import GPTQLinear
+
+
+@pytest.mark.parametrize("fmt", ["gptq", "gptq_v2"])
+def test_act_order_and_asymmetric_zero_lanes(fmt):
+    # Independent integer packing, including neighboring zero points 0, 1 and 15.
+    groups = torch.tensor([1, 0, 1, 1, 0, 1, 0, 0] * 2, dtype=torch.int32)
+    codes = (torch.arange(128).view(8, 16) * 7) % 16
+    zeros = torch.tensor([[0, 1, 15, 0, 6, 1, 5, 10], [15, 0, 1, 13, 0, 1, 1, 15]])
+    def word(values):
+        unsigned = sum(int(code) << (4 * i) for i, code in enumerate(values))
+        return unsigned - (1 << 32) if unsigned >= 1 << 31 else unsigned
+    layer = GPTQLinear(16, 8, 8, True, checkpoint_format=fmt)
+    layer.qweight.copy_(torch.tensor([[word(row[i:i+8]) for row in codes] for i in (0, 8)]))
+    stored = (zeros - int(fmt == "gptq")) % 16
+    layer.qzeros.copy_(torch.tensor([[word(row)] for row in stored]))
+    layer.scales.copy_(torch.arange(16).view(2, 8) / 12 + 1)
+    layer.g_idx.copy_(groups)
+    x = torch.randn(2, 3, 16)
+    dense = (codes - zeros[groups.long()].T) * layer.scales[groups.long()].T
+    torch.testing.assert_close(layer(x), torch.nn.functional.linear(x, dense, layer.bias))
+
+
+@pytest.mark.parametrize("fmt", ["gptq", "gptq_v2"])
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA unavailable"))])
+def test_gptq_reference_and_blocked_reload(tmp_path, fmt, device):
+    from safetensors.torch import load_file
+    from tokenizers import Tokenizer, models
+    from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+
+    from tests.test_standalone_llama import _worker
+
+    config = LlamaConfig(vocab_size=96, hidden_size=64, intermediate_size=128, num_hidden_layers=2,
+                         num_attention_heads=4, num_key_value_heads=2, max_position_embeddings=128)
+    torch.manual_seed(12)
+    dense, packed = tmp_path / "dense", tmp_path / fmt
+    LlamaForCausalLM(config).half().save_pretrained(dense)
+    tokenizer = Tokenizer(models.WordLevel({str(i): i for i in range(96)}, unk_token="0"))
+    PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token="0").save_pretrained(dense)
+    program = """
+import sys
+from tests.test_standalone_llama import _block_model_dependencies
+_block_model_dependencies()
+from gptqmodel_torch.checkpoint import quantize_checkpoint
+quantize_checkpoint(sys.argv[1], sys.argv[2], group_size=32, checkpoint_format=sys.argv[3])
+"""
+    subprocess.run([sys.executable, "-c", program, str(dense), str(packed), fmt],
+                   cwd=Path(__file__).resolve().parents[1], check=True)
+    reference, actual = tmp_path / "reference.json", tmp_path / "standalone.json"
+    _worker("reference", packed, device, reference)
+    _worker("standalone", packed, device, actual)
+    torch.testing.assert_close(load_file(actual.with_suffix(".safetensors"))["logits"],
+                               load_file(reference.with_suffix(".safetensors"))["logits"], atol=1e-3, rtol=2e-3)
+    assert json.loads(actual.read_text()) == json.loads(reference.read_text())
+
+
+@pytest.mark.parametrize("desc_act,corrupt", [(False, False), (True, False), (True, True)])
+def test_checkpoint_group_map_validation(tmp_path, desc_act, corrupt):
+    from safetensors.torch import save_file
+
+    from gptqmodel_torch import load_checkpoint
+    from gptqmodel_torch.llama import StandaloneLlama
+
+    config = {"model_type": "llama", "hidden_size": 32, "intermediate_size": 64, "num_hidden_layers": 1,
+                  "num_attention_heads": 4, "vocab_size": 64, "quantization_config": {
+                      "quant_method": "gptq", "bits": 4, "group_size": 16, "desc_act": desc_act}}
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    state = StandaloneLlama(config).state_dict()
+    target = "model.layers.0.self_attn.q_proj.g_idx"
+    if corrupt:
+        state[target][0] = -1
+    else:
+        del state[target]
+    save_file(state, tmp_path / "model.safetensors")
+    if desc_act:
+        with pytest.raises(ValueError, match="group index outside" if corrupt else "Missing checkpoint tensors"):
+            load_checkpoint(tmp_path)
+    else:
+        loaded = load_checkpoint(tmp_path)
+        torch.testing.assert_close(loaded.state_dict()[target], torch.arange(32, dtype=torch.int32) // 16)
+
+
+@pytest.mark.parametrize("fmt", ["gptq", "gptq_v2"])
+def test_bfloat16_extreme_affine_grid_survives_packing(fmt):
+    from gptqmodel_torch.gptq import quantize_gptq_weight
+
+    maximum = torch.finfo(torch.bfloat16).max
+    weight = torch.tensor([-maximum, 0, maximum, 0, 0, 0, 0, 0], dtype=torch.bfloat16).expand(8, -1).clone()
+    packed = quantize_gptq_weight(weight, group_size=8, checkpoint_format=fmt)
+    layer = GPTQLinear(8, 8, 8, False, checkpoint_format=fmt).to(torch.bfloat16)
+    layer.load_state_dict(packed)
+    decoded = layer(torch.eye(8, dtype=torch.bfloat16))
+    assert decoded.dtype == torch.bfloat16 and decoded.isfinite().all()
+    assert (decoded[0] < -maximum / 2).all() and (decoded[2] > maximum / 2).all()
+    assert decoded[1].count_nonzero() == 0
+    assert layer.qweight.dtype == torch.int32
