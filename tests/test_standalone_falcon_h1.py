@@ -84,14 +84,14 @@ def compare_hybrid_checkpoint(packed, device, tmp_path):
     )
 
 
-def padding_probe(model, device, *, absolute_positions=False, recurrent_only=False):
+def padding_probe(model, device, *, absolute_positions=False, recurrent_only=False, prefix=3):
     ids = torch.tensor([[0, 0, 3, 11, 5], [3, 5, 6, 7, 8]], device=device)
     mask = ids.ne(0)
-    first_mask = {"linear_attention": mask[:, :3]} if recurrent_only else mask[:, :3]
-    tail_mask = {"linear_attention": mask[:, 3:]} if recurrent_only else mask
-    a = model(ids[:, :3], attention_mask=first_mask, use_cache=True)
-    positions = {"position_ids": torch.arange(3, 5, device=device)[None]} if absolute_positions else {}
-    b = model(ids[:, 3:], attention_mask=tail_mask, cache=a.cache, use_cache=True, **positions)
+    first_mask = {"linear_attention": mask[:, :prefix]} if recurrent_only else mask[:, :prefix]
+    tail_mask = {"linear_attention": mask[:, prefix:]} if recurrent_only else mask
+    a = model(ids[:, :prefix], attention_mask=first_mask, use_cache=True)
+    positions = {"position_ids": torch.arange(prefix, 5, device=device)[None]} if absolute_positions else {}
+    b = model(ids[:, prefix:], attention_mask=tail_mask, cache=a.cache, use_cache=True, **positions)
     return {"padded": torch.cat([a.logits, b.logits], 1)[mask].float().cpu()}
 
 
@@ -120,6 +120,8 @@ def compare_request_state(model, device):
                 if hasattr(block, "mamba"):
                     pairs.extend(((paged.get_conv_state(layer), ref.get_conv_state(layer)),
                                   (paged.get_recurrent_state(layer), ref.get_recurrent_state(layer))))
+                if hasattr(block, "conv"):
+                    pairs.append((paged.get_conv_state(layer), ref.get_conv_state(layer)))
                 for actual, expected in pairs:
                     torch.testing.assert_close(actual.float(), expected.float(), rtol=3e-3, atol=1e-3)
             inspected.add(name)

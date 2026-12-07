@@ -43,11 +43,14 @@ def _rope_config(config):
     if "type" in scaling and scaling["type"] != kind:
         raise ValueError("Conflicting rotary type declarations")
     mla = config["model_type"] in ("deepseek_v2", "deepseek_v3", "deepseek_v32", "kimi_k2")
-    if kind not in ("default", "llama3") and not (
+    internlm_scaled = config["model_type"] == "internlm2" and kind in ("linear", "dynamic")
+    if kind not in ("default", "llama3") and not internlm_scaled and not (
         kind == "yarn" and (mla or config["model_type"] in ("qwen2", "qwen3", "qwen3_moe", "ministral3", "olmo3", "exaone", "exaone4"))
     ):
         raise ValueError(f"Unsupported rotary type {kind!r}")
     fields = {"type", "rope_type", "rope_theta", "partial_rotary_factor"}
+    if internlm_scaled:
+        fields.add("factor")
     if kind == "llama3":
         fields.update(("factor", "low_freq_factor", "high_freq_factor", "original_max_position_embeddings"))
     if kind == "yarn":
@@ -67,6 +70,10 @@ def _rope_config(config):
         "type": kind,
         "theta": _positive_float(scaling.get("rope_theta", config.get("rope_theta", 10000)), "rope_theta"),
     }
+    if internlm_scaled:
+        rope["factor"] = _positive_float(scaling.get("factor", 1.0), "factor")
+        if rope["factor"] < 1:
+            raise ValueError("InternLM2 rotary factor must be at least one")
     if kind == "llama3":
         for name in ("factor", "low_freq_factor", "high_freq_factor", "original_max_position_embeddings"):
             rope[name] = _positive_float(scaling.get(name), name)
@@ -142,6 +149,7 @@ def _validate(config, family):
         "apertus1p5_text": "Apertus1p5Text",
         "minicpm": "MiniCPM",
         "falcon_h1": "FalconH1",
+        "internlm2": "InternLM2",
         "llama4_text": "Llama4",
         "mllama_text_model": "Mllama",
         "deepseek_v2": "DeepseekV2",
@@ -221,7 +229,7 @@ def _validate(config, family):
         uniform_attention = "indexed_attention"
     if (
         not is_qwen
-        and family not in ("cohere2", "cohere2_moe", "cohere_compass_text")
+        and family not in ("cohere2", "cohere2_moe", "cohere_compass_text", "lfm2")
         and config.get("layer_types") is not None
         and config["layer_types"]
         != [uniform_attention] * config["num_hidden_layers"]
@@ -408,6 +416,12 @@ class _MLP(GatedMLP):
         return super().forward(x, self.activation)
 
 
+class _W1W3W2MLP(_MLP):
+    gate_name = "w1"
+    up_name = "w3"
+    down_name = "w2"
+
+
 class _Layer(nn.Module):
     attention_class = _Attention
     mlp_class = _MLP
@@ -517,6 +531,8 @@ class _StandaloneDecoder(nn.Module):
     family: str
     dispatch_model_masks = False
     final_norm_name = "norm"
+    token_embedding_name = "embed_tokens"
+    lm_projection_name = "lm_head"
     layer_class = _Layer
     norm_class = _RMSNorm
     chunked_attention = False
@@ -530,7 +546,7 @@ class _StandaloneDecoder(nn.Module):
         self.config = config.copy()
         backbone = self if self.backbone_only else nn.Module()
         width = config["hidden_size"]
-        backbone.embed_tokens = nn.Embedding(config["vocab_size"] + self.extra_input_tokens, width)
+        backbone.add_module(self.token_embedding_name, nn.Embedding(config["vocab_size"] + self.extra_input_tokens, width))
         backbone.layers = nn.ModuleList(
             self.layer_class(config, i, heads, kv_heads, self.head_dim, group)
             for i in range(config["num_hidden_layers"])
@@ -538,7 +554,7 @@ class _StandaloneDecoder(nn.Module):
         backbone.add_module(self.final_norm_name, self.norm_class(width, config.get("rms_norm_eps", 1e-6)))
         if not self.backbone_only:
             self.add_module("model", backbone)
-            self.lm_head = nn.Linear(width, config["vocab_size"], bias=False)
+            self.add_module(self.lm_projection_name, nn.Linear(width, config["vocab_size"], bias=False))
             self.tie_weights()
         self.eval()
 
@@ -548,18 +564,18 @@ class _StandaloneDecoder(nn.Module):
 
     def tie_weights(self):
         if not self.backbone_only and self.config.get("tie_word_embeddings", False):
-            self.lm_head.weight = self.text_backbone.embed_tokens.weight
+            getattr(self, self.lm_projection_name).weight = getattr(self.text_backbone, self.token_embedding_name).weight
 
     @property
     def device(self):
-        return self.text_backbone.embed_tokens.weight.device
+        return getattr(self.text_backbone, self.token_embedding_name).weight.device
 
     @property
     def dtype(self):
-        return self.text_backbone.embed_tokens.weight.dtype
+        return getattr(self.text_backbone, self.token_embedding_name).weight.dtype
 
     def embed(self, input_ids):
-        return self.text_backbone.embed_tokens(input_ids)
+        return getattr(self.text_backbone, self.token_embedding_name)(input_ids)
 
     def prepare_embeddings(self, hidden):
         return hidden
@@ -568,7 +584,7 @@ class _StandaloneDecoder(nn.Module):
         return hidden
 
     def project_logits(self, hidden):
-        return self.lm_head(hidden)
+        return getattr(self, self.lm_projection_name)(hidden)
 
     def validate_position_ids(self, position_ids, batch, length):
         if position_ids.ndim != 2 or position_ids.size(-1) != length or position_ids.size(0) not in (1, batch):
@@ -716,12 +732,17 @@ class StandaloneQwen3(_StandaloneDecoder):
 
 
 _DECODERS = {
+    "fuyu": (".fuyu", "StandaloneFuyu"),
     "apertus": (".apertus", "StandaloneApertus"),
     "apertus1p5_text": (".apertus", "StandaloneApertus1p5Text"),
     "arcee": (".decoder_variants", "StandaloneArcee"),
     "whisper": (".whisper", "whisper_decoder_class"),
     "bart": (".bart", "StandaloneBart"),
+    "mbart": (".bart", "StandaloneMBart"),
+    "pegasus": (".bart", "StandalonePegasus"),
     "bert": (".bert", "StandaloneBert"),
+    "roberta-prelayernorm": (".bert", "StandaloneBert"),
+    "electra": (".bert", "StandaloneBert"),
     "roformer": (".bert", "StandaloneBert"),
     "camembert": (".bert", "StandaloneBert"),
     "data2vec-text": (".bert", "StandaloneBert"),
@@ -779,7 +800,11 @@ _DECODERS = {
     "glm4": (".glm", "StandaloneGlm4"),
     "hyperclovax": (".decoder_variants", "StandaloneHyperCLOVAX"),
     "internlm3": (".llama_variants", "StandaloneInternLM3"),
+    "internlm2": (".internlm2", "StandaloneInternLM2"),
+    "Emu3": (".llama_variants", "StandaloneEmu3"),
+    "emu3_text_model": (".llama_variants", "StandaloneEmu3"),
     "iquestcoder": (".llama_variants", "StandaloneIQuestCoder"),
+    "lfm2": (".lfm2", "StandaloneLfm2"),
     "llama": StandaloneLlama,
     "llama4": (".llama4", "StandaloneLlama4"),
     "llama4_text": (".llama4", "StandaloneLlama4Text"),
@@ -790,6 +815,7 @@ _DECODERS = {
     "ministral": (".ministral3", "StandaloneMinistral"),
     "ministral3": (".ministral3", "StandaloneMinistral3"),
     "mistral": StandaloneMistral,
+    "mpt": (".mpt", "StandaloneMpt"),
     "mixtral": (".mixtral", "StandaloneMixtral"),
     "mllama": (".mllama", "StandaloneMllama"),
     "mllama_text_model": (".mllama", "StandaloneMllamaText"),

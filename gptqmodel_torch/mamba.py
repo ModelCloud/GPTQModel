@@ -39,12 +39,14 @@ class _StateCache:
         self.recurrent[index] = state
 
 
-def _convolve(conv, signal, mask, cache, index):
-    signal = signal.transpose(1, 2)
+def causal_depthwise(conv, signal, cache, index):
     joined = signal if cache is None else cache.update_conv_state(signal, index, conv_kernel_size=conv.kernel_size[0])
-    length = signal.size(-1)
-    filtered = conv(joined)[..., : joined.size(-1)]
-    signal = F.silu(filtered[..., -length:]).transpose(1, 2)
+    return conv(joined)[..., joined.size(-1) - signal.size(-1) : joined.size(-1)]
+
+
+def _convolve(conv, signal, mask, cache, index):
+    filtered = causal_depthwise(conv, signal.transpose(1, 2), cache, index)
+    signal = F.silu(filtered).transpose(1, 2)
     if mask is not None:
         signal = signal * mask
     return signal

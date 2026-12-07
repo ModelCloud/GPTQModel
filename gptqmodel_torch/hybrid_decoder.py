@@ -20,6 +20,7 @@ class _HybridCache(_AppendCache, _StateCache):
 class HybridDecoder(_StandaloneDecoder):
     dispatch_model_masks = True
     final_norm_name = "final_layernorm"
+    mask_single_recurrent_token = False
 
     def forward(
         self,
@@ -47,7 +48,7 @@ class HybridDecoder(_StandaloneDecoder):
         recurrent_mask = None
         if isinstance(padding, dict):
             padding = padding.get("linear_attention")
-        if isinstance(padding, torch.Tensor) and padding.ndim == 2 and x.size(1) > 1:
+        if isinstance(padding, torch.Tensor) and padding.ndim == 2 and (x.size(1) > 1 or self.mask_single_recurrent_token):
             recurrent_mask = padding[:, -x.size(1) :, None].to(x.dtype)
         start = cache.get_seq_length() if isinstance(cache, _HybridCache) else None
         for layer in self.model.layers:

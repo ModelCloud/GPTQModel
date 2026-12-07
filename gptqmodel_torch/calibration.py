@@ -157,7 +157,7 @@ _GPT2 = CalibrationPlan(
 )
 _FALCON = CalibrationPlan((*_FUSED_ATTENTION, *_FUSED_MLP), "transformer.h")
 _CALIBRATION_PLANS = dict.fromkeys((
-    "glm", "glm4",
+    "emu3", "emu3_text_model", "glm", "glm4",
     "cohere", "cohere2", "cohere_compass_text", "gemma", "gemma2", "gemma3_text", "granite", "helium",
     "exaone4", "exaone4_5_text", "minicpm",
     "hyperclovax", "internlm3", "iquestcoder", "llama", "ministral", "ministral3", "mistral", "olmo",
@@ -186,6 +186,7 @@ _CALIBRATION_PLANS.update({
         (("attn.q_proj", "attn.k_proj", "attn.v_proj"), ("attn.out_proj",), *_GPTJ_MLP),
         "transformer.h",
     ),
+    "mpt": CalibrationPlan((("attn.Wqkv",), ("attn.out_proj",), ("ffn.up_proj",), ("ffn.down_proj",)), "transformer.blocks"),
     "modernbert-decoder": CalibrationPlan(
         (("attn.q_proj", "attn.k_proj", "attn.v_proj"), ("attn.Wo",), ("mlp.Wi",), ("mlp.Wo",)),
         extra_embeddings=("model.embeddings.norm",),
@@ -197,6 +198,7 @@ _CALIBRATION_PLANS.update({
     ),
     "persimmon": CalibrationPlan((("self_attn.query_key_value",), ("self_attn.dense",), *_FUSED_MLP)),
     "phi": CalibrationPlan(((*_GROUPS[0], "mlp.fc1"), ("self_attn.dense",), ("mlp.fc2",))),
+    "internlm2": CalibrationPlan((("attention.wqkv",), ("attention.wo",), ("feed_forward.w1", "feed_forward.w3"), ("feed_forward.w2",))),
     "phi3": CalibrationPlan((("self_attn.qkv_proj",), *_GROUPS[1:])),
     "starcoder2": CalibrationPlan((*_GROUPS[:2], ("mlp.c_fc",), ("mlp.c_proj",))),
 })

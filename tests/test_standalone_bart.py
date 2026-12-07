@@ -14,14 +14,16 @@ import torch
 from tests.test_standalone_llama import _block_model_dependencies, _worker
 
 
-@pytest.fixture(scope="module")
-def packed_bart(tmp_path_factory):
+@pytest.fixture(scope="module", params=["Bart", "MBart", "Pegasus"])
+def packed_bart(tmp_path_factory, request):
+    import transformers
     from tokenizers import Tokenizer, models
-    from transformers import BartConfig, BartForCausalLM, PreTrainedTokenizerFast
+    from transformers import PreTrainedTokenizerFast
 
-    root = tmp_path_factory.mktemp("bart")
+    family = request.param
+    root = tmp_path_factory.mktemp(family)
     source = root / "dense"
-    config = BartConfig(
+    config = getattr(transformers, family + "Config")(
         vocab_size=96,
         d_model=64,
         decoder_layers=2,
@@ -35,7 +37,7 @@ def packed_bart(tmp_path_factory):
         pad_token_id=0,
     )
     torch.manual_seed(918)
-    BartForCausalLM(config).half().save_pretrained(source, max_shard_size="40KB")
+    getattr(transformers, family + "ForCausalLM")(config).half().save_pretrained(source, max_shard_size="40KB")
     vocab = {"<pad>": 0, "<s>": 1, "</s>": 2, "<unk>": 3}
     vocab.update({chr(i + 32): i for i in range(4, config.vocab_size)})
     PreTrainedTokenizerFast(
@@ -153,6 +155,31 @@ def check_masked_source_decoding(checkpoint, device, tmp_path):
     for key in reference:
         torch.testing.assert_close(actual[key], reference[key], atol=1e-3, rtol=2e-3)
     assert (tmp_path / "standalone.json").read_text() == (tmp_path / "reference.json").read_text()
+
+
+@torch.inference_mode()
+def test_decoder_against_external_oracle(packed_bart):
+    import transformers
+
+    from gptqmodel_torch import load_checkpoint
+
+    model = load_checkpoint(packed_bart, dtype=torch.float32)
+    architecture = model.config["architectures"][0]
+    oracle = getattr(transformers, architecture).from_pretrained(
+        packed_bart.parent / "dense", dtype=torch.float32, attn_implementation="sdpa"
+    ).eval()
+    for name, layer in model.named_modules():
+        if hasattr(layer, "qweight"):
+            weights = layer(torch.eye(layer.in_features)).T - layer.bias[:, None]
+            oracle.get_submodule(name).weight.copy_(weights)
+    ids = torch.tensor([[1, 7, 4], [1, 8, 0]])
+    mask = torch.tensor([[1, 1, 1], [1, 1, 0]])
+    source = torch.arange(640, dtype=torch.float32).sin().reshape(2, 5, 64)
+    cross_mask = torch.tensor([[1, 0, 1, 1, 0], [1, 1, 0, 0, 0]])
+    for conditioning in ({}, {"encoder_hidden_states": source, "encoder_attention_mask": cross_mask}):
+        args = dict(input_ids=ids, attention_mask=mask, **conditioning)
+        logits = oracle(**args, use_cache=False).logits
+        torch.testing.assert_close(model(**args).logits, logits, atol=2e-5, rtol=2e-5)
 
 
 def test_full_encoder_decoder_checkpoint_rejected():

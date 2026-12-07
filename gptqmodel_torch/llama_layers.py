@@ -21,17 +21,21 @@ class LlamaRMSNorm(nn.Module):
 class GatedMLP(nn.Module):
     """Construct the three checkpoint-named projections using the caller's linear factory."""
 
+    gate_name = "gate_proj"
+    up_name = "up_proj"
+    down_name = "down_proj"
+
     def __init__(self, hidden_size, intermediate_size, *, bias, linear):
         super().__init__()
         self.hidden_size = hidden_size
         self.intermediate_size = intermediate_size
-        self.gate_proj = linear(hidden_size, intermediate_size, bias=bias)
-        self.up_proj = linear(hidden_size, intermediate_size, bias=bias)
-        self.down_proj = linear(intermediate_size, hidden_size, bias=bias)
+        self.add_module(self.gate_name, linear(hidden_size, intermediate_size, bias=bias))
+        self.add_module(self.up_name, linear(hidden_size, intermediate_size, bias=bias))
+        self.add_module(self.down_name, linear(intermediate_size, hidden_size, bias=bias))
 
     def forward(self, x, activation):
-        gate = activation(self.gate_proj(x))
-        return self.down_proj(gate * self.up_proj(x))
+        gate = activation(getattr(self, self.gate_name)(x))
+        return getattr(self, self.down_name)(gate * getattr(self, self.up_name)(x))
 
 
 class TwoProjectionMLP(nn.Module):
