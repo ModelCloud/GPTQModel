@@ -104,6 +104,15 @@
   year    = {2026}
 }
 
+# SealKV
+@article{yang2026sealkv,
+  title   = {SealKV: Accurate Low-Bit KV Compression for Faster LLM Inference},
+  author  = {Yang, Lijie and Dao, Tri and Netravali, Ravi and Saha, Rajarshi and Balın, Muhammed Fatih},
+  journal = {arXiv preprint arXiv:2612.02036},
+  year    = {2026},
+  url     = {https://arxiv.org/abs/2612.02036}
+}
+
 # TurboQuant
 @inproceedings{zandieh2026turboquant,
   title     = {TurboQuant: Online Vector Quantization with Near-optimal Distortion Rate},

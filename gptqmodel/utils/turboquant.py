@@ -677,6 +677,8 @@ class TurboQuantLayer(CacheLayerMixin):
 class TurboQuantDynamicCache(DynamicCache):
     """DynamicCache whose full-attention layers store packed TurboQuant K/V."""
 
+    layer_class = TurboQuantLayer
+
     def __init__(
         self,
         config=None,
@@ -715,7 +717,7 @@ class TurboQuantDynamicCache(DynamicCache):
                         head_dim = hidden_size // num_heads
                 if head_dim is not None:
                     _check_head_dim(head_dim)
-                self.layers[index] = TurboQuantLayer(self._state)
+                self.layers[index] = self.layer_class(self._state)
                 installed += 1
             elif isinstance(layer, DynamicSlidingWindowLayer):
                 raise ValueError(
@@ -758,15 +760,24 @@ class TurboQuantDynamicCache(DynamicCache):
         )
 
 
-def make_turboquant_cache(config, turbo_config: Optional[TurboQuantConfig] = None):
-    """Build the cache class selected by a runtime TurboQuant policy."""
+def make_kv_quant_cache(config, turbo_config=None):
+    """Build the cache class selected by the runtime KV quantization policy."""
 
     if turbo_config is None:
         return DynamicCache(config=config)
+    from .sealkv import SealKVConfig, SealKVDynamicCache
+
+    if isinstance(turbo_config, SealKVConfig):
+        return SealKVDynamicCache(config=config, turbo_config=turbo_config)
     return TurboQuantDynamicCache(config=config, turbo_config=turbo_config)
 
 
+# Preserve the public factory used by existing TurboQuant callers.
+make_turboquant_cache = make_kv_quant_cache
+
+
 __all__ = [
+    "make_kv_quant_cache",
     "TurboQuantConfig",
     "TurboQuantDynamicCache",
     "TurboQuantLayer",
