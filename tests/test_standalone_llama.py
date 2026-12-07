@@ -209,14 +209,18 @@ def _run(mode, checkpoint, device, destination):
     logits = result.logits.float().cpu().contiguous()
     assert torch.isfinite(logits).all()
     outputs = {"logits": logits}
-    if family != "llama" and mode == "standalone":
+    # Indexed attention can rank tied groups differently when the query
+    # chunk changes. Exercise the production cache with matching chunk widths.
+    qwen4 = family in {"qwen4_text", "qwen4_dense_text", "qwen4_exp_text"}
+    if (family != "llama" and mode == "standalone") or (qwen4 and mode == "reference"):
         # Decode past multiple windows with chunks both wider and narrower
         # than the short window, then compare every position to a dense prefix.
         streamed = []
         cache = None
         for chunk in direct.split([7, 1, 4, 1, 25], dim=1):
             result = model(input_ids=chunk, cache=cache, use_cache=True)
-            assert result["cache"] is result[1] is result.past_key_values
+            if mode == "standalone":
+                assert result["cache"] is result[1] is result.past_key_values
             streamed.append(result.logits.float().cpu())
             cache = result.cache
         outputs["streamed"] = torch.cat(streamed, dim=1)
@@ -263,15 +267,15 @@ def test_standalone_logits_and_interleaved_greedy(packed_checkpoint, device, tmp
     compare_decoding(packed_checkpoint, tmp_path, device)
 
 
-def compare_decoding(checkpoint, tmp_path, device, *, atol=1e-3):
+def compare_decoding(checkpoint, tmp_path, device, *, atol=1e-3, rtol=2e-3):
     from safetensors.torch import load_file
 
     reference, actual = tmp_path / "reference.json", tmp_path / "actual.json"
     _worker("reference", checkpoint, device, reference)
     _worker("standalone", checkpoint, device, actual)
-    expected_logits = load_file(reference.with_suffix(".safetensors"))["logits"]
-    for actual_logits in load_file(actual.with_suffix(".safetensors")).values():
-        torch.testing.assert_close(actual_logits, expected_logits, atol=atol, rtol=2e-3)
+    expected = load_file(reference.with_suffix(".safetensors"))
+    for name, actual_logits in load_file(actual.with_suffix(".safetensors")).items():
+        torch.testing.assert_close(actual_logits, expected.get(name, expected["logits"]), atol=atol, rtol=rtol)
     assert json.loads(actual.read_text()) == json.loads(reference.read_text())
 
 

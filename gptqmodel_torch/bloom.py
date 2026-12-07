@@ -8,6 +8,17 @@ from torch import nn
 from .llama import _positive_float, _positive_int, _StandaloneDecoder, packed_group_size, packed_linear
 
 
+def alibi_slopes(heads, device):
+    power = 1 << (heads.bit_length() - 1)
+    main = (2 ** (-8 / power)) ** torch.arange(1, power + 1, device=device, dtype=torch.float32)
+    extra = (
+        (2 ** (-4 / power)) ** torch.arange(1, 2 * (heads - power), 2, device=device, dtype=torch.float32)
+        if heads > power
+        else main[:0]
+    )
+    return torch.cat((main, extra))
+
+
 class _Attention(nn.Module):
     def __init__(self, config, index, group):
         super().__init__()
@@ -142,12 +153,4 @@ class StandaloneBloom(_StandaloneDecoder):
 
     def rotary_embeddings(self, position_ids, dtype):
         heads = self.config["n_head"]
-        power = 1 << (heads.bit_length() - 1)
-        device = position_ids.device
-        main = (2 ** (-8 / power)) ** torch.arange(1, power + 1, device=device, dtype=torch.float32)
-        extra = (
-            (2 ** (-4 / power)) ** torch.arange(1, 2 * (heads - power), 2, device=device, dtype=torch.float32)
-            if heads > power
-            else main[:0]
-        )
-        return torch.cat((main, extra))
+        return alibi_slopes(heads, position_ids.device)

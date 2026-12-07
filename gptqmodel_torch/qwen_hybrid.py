@@ -27,12 +27,15 @@ class _HybridCache(_RecurrentCache):
     def has_previous_state(self, index, state_idx=0):
         return (index, state_idx) in self.layers
 
-    def update_conv_state(self, x, index, *, conv_kernel_size):
-        previous = self.convolution.get(index)
+    def get_conv_state(self, index, state_idx=0):
+        return self.convolution.get((index, state_idx))
+
+    def update_conv_state(self, x, index, state_idx=0, *, conv_kernel_size):
+        previous = self.get_conv_state(index, state_idx)
         joined = (
             F.pad(x, (max(0, conv_kernel_size - x.size(-1)), 0)) if previous is None else torch.cat((previous, x), -1)
         )
-        self.convolution[index] = joined[..., -conv_kernel_size:].clone()
+        self.convolution[index, state_idx] = joined[..., -conv_kernel_size:].clone()
         return joined
 
     def update(self, key, value, index):
@@ -122,7 +125,27 @@ class _Layer(nn.Module):
         return x + self.mlp(self.post_attention_layernorm(x))
 
 
-class StandaloneQwenHybrid(RecurrentDecoder):
+class _QwenHybridDecoder(RecurrentDecoder):
+    def get_input_embeddings(self):
+        return self.model.embed_tokens
+
+    def get_blocks(self):
+        return self.model.layers
+
+    def _rotary(self, positions, dtype):
+        exponent = torch.arange(0, self.rotary_dim, 2, device=positions.device, dtype=torch.float32) / self.rotary_dim
+        frequency = 1 / self.theta**exponent
+        cos, sin = rotary_cos_sin(positions, frequency, dtype)
+        if positions.ndim == 3:
+            axis = torch.zeros_like(exponent, dtype=torch.long)
+            for i in (1, 2):
+                axis[i : 3 * self.sections[i] : 3] = i
+            channel = torch.arange(self.rotary_dim, device=positions.device)
+            cos, sin = (v.permute(1, 2, 0, 3)[..., axis.repeat(2), channel] for v in (cos, sin))
+        return cos.unsqueeze(1), sin.unsqueeze(1)
+
+
+class StandaloneQwenHybrid(_QwenHybridDecoder):
     architectures = {
         "qwen3_next": "Qwen3NextForCausalLM",
         "qwen3_5_text": "Qwen3_5ForCausalLM",
@@ -239,24 +262,6 @@ class StandaloneQwenHybrid(RecurrentDecoder):
             self.config["moe_intermediate_size"],
             self.config["model_type"],
         )
-
-    def get_input_embeddings(self):
-        return self.model.embed_tokens
-
-    def get_blocks(self):
-        return self.model.layers
-
-    def _rotary(self, positions, dtype):
-        exponent = torch.arange(0, self.rotary_dim, 2, device=positions.device, dtype=torch.float32) / self.rotary_dim
-        frequency = 1 / self.theta**exponent
-        cos, sin = rotary_cos_sin(positions, frequency, dtype)
-        if positions.ndim == 3:
-            axis = torch.zeros_like(exponent, dtype=torch.long)
-            for i in (1, 2):
-                axis[i : 3 * self.sections[i] : 3] = i
-            channel = torch.arange(self.rotary_dim, device=positions.device)
-            cos, sin = (v.permute(1, 2, 0, 3)[..., axis.repeat(2), channel] for v in (cos, sin))
-        return cos.unsqueeze(1), sin.unsqueeze(1)
 
     def forward(
         self,

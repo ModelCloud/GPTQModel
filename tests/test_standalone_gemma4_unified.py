@@ -1,0 +1,234 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Gemma 4 Unified processor-generated waveform and media patch inference."""
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+
+
+def _source(root):
+    import numpy as np
+    from safetensors.torch import save_file
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import (
+        Gemma4UnifiedAudioFeatureExtractor,
+        Gemma4UnifiedConfig,
+        Gemma4UnifiedForConditionalGeneration,
+        Gemma4UnifiedImageProcessor,
+        Gemma4UnifiedProcessor,
+        Gemma4UnifiedVideoProcessor,
+        PreTrainedTokenizerFast,
+    )
+
+    text = {
+        "vocab_size": 96,
+        "hidden_size": 64,
+        "intermediate_size": 96,
+        "num_hidden_layers": 4,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 2,
+        "head_dim": 16,
+        "global_head_dim": 32,
+        "num_kv_shared_layers": 2,
+        "layer_types": ["sliding_attention", "full_attention"] * 2,
+        "sliding_window": 7,
+        "use_bidirectional_attention": "vision",
+        "bos_token_id": 2,
+        "eos_token_id": None,
+        "tie_word_embeddings": False,
+    }
+    config = Gemma4UnifiedConfig(
+        text_config=text,
+        vision_config={
+            "patch_size": 2,
+            "pooling_kernel_size": 2,
+            "mm_posemb_size": 64,
+            "mm_embed_dim": 32,
+            "output_proj_dims": 32,
+        },
+        audio_config={"audio_embed_dim": 16},
+        image_token_id=3,
+        video_token_id=4,
+        audio_token_id=5,
+        boi_token_id=6,
+        eoi_token_id=7,
+        boa_token_id=8,
+        eoa_token_index=9,
+        tie_word_embeddings=False,
+    )
+    torch.manual_seed(682)
+    model = Gemma4UnifiedForConditionalGeneration(config).half().eval()
+    model.save_pretrained(root / "source", max_shard_size="128KB")
+    names = [
+        "<pad>",
+        "<unk>",
+        "<bos>",
+        "<image>",
+        "<|video|>",
+        "<audio>",
+        "<boi>",
+        "<eoi>",
+        "<boa>",
+        "<eoa>",
+        "read",
+        "here",
+        "hello",
+        "world",
+    ]
+    vocab = {name: i for i, name in enumerate(names)}
+    vocab.update({str(i): i for i in range(len(vocab), 96)})
+    tok = Tokenizer(models.WordLevel(vocab, unk_token="<unk>"))
+    tok.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=tok,
+        pad_token="<pad>",
+        unk_token="<unk>",
+        bos_token="<bos>",
+        extra_special_tokens={
+            name + "_token": "<" + name + ">" for name in ("image", "audio", "boi", "eoi", "boa", "eoa")
+        },
+    )
+    opts = {"patch_size": 2, "pooling_kernel_size": 2, "max_soft_tokens": 70}
+    processor = Gemma4UnifiedProcessor(
+        feature_extractor=Gemma4UnifiedAudioFeatureExtractor(feature_size=16, audio_samples_per_token=16),
+        image_processor=Gemma4UnifiedImageProcessor(**opts),
+        video_processor=Gemma4UnifiedVideoProcessor(**opts),
+        tokenizer=tokenizer,
+        image_seq_length=70,
+    )
+    processor.save_pretrained(root / "source")
+    prompts = [
+        processor(
+            text=["read <image> here"],
+            images=[torch.randint(0, 256, (3, 8, 16), dtype=torch.uint8)],
+            return_tensors="pt",
+        ),
+        processor(
+            text=["read <audio> here"],
+            audio=[np.sin(np.arange(128, dtype=np.float32) * 0.18)],
+            sampling_rate=16000,
+            return_tensors="pt",
+        ),
+        processor(
+            text=["read <|video|> here"],
+            videos=[torch.randint(0, 256, (2, 3, 8, 8), dtype=torch.uint8)],
+            do_sample_frames=False,
+            video_metadata=[{"fps": 2, "total_num_frames": 2, "frames_indices": [0, 1]}],
+            return_tensors="pt",
+        ),
+    ]
+    for i, p in enumerate(prompts):
+        values = {k: v.contiguous() for k, v in p.items() if torch.is_tensor(v)}
+        with torch.inference_mode():
+            baseline = model(
+                **{k: v.half() if v.is_floating_point() else v for k, v in values.items()}, use_cache=False
+            ).logits.float()
+        save_file(values, root / f"prompt{i}.safetensors")
+        save_file({"logits": baseline}, root / f"dense{i}.safetensors")
+
+
+@torch.inference_mode()
+def _worker(mode, root, device):
+    from safetensors.torch import load_file, save_file
+
+    torch.set_num_threads(1)
+    if mode == "standalone":
+        from tests.test_standalone_llama import _block_model_dependencies
+
+        _block_model_dependencies()
+        from gptqmodel_torch import load_checkpoint
+        from gptqmodel_torch.checkpoint import quantize_checkpoint
+
+        quantize_checkpoint(root / "source", root / "packed", group_size=32)
+        model = load_checkpoint(root / "packed", dtype=torch.float16, device=device)
+    else:
+        from gptqmodel import BACKEND, GPTQModel
+
+        model = GPTQModel.load(
+            str(root / "packed"),
+            backend=BACKEND.TORCH,
+            attn_implementation="eager",
+            device=device,
+            dtype=torch.float16,
+        ).model.eval()
+    prompts = []
+    results = {}
+    for i in range(3):
+        p = load_file(root / f"prompt{i}.safetensors", device=device)
+        p = {k: v.half() if v.is_floating_point() else v for k, v in p.items()}
+        prompts.append(p)
+        out = model(**p, use_cache=True)
+        results[f"prefill{i}"] = out.logits.float()
+        ids = torch.tensor([[10]], device=device)
+        results[f"decode{i}"] = model(input_ids=ids, cache=out.cache, use_cache=True).logits.float()
+    if mode == "standalone":
+        engine = model.continuous_dispatch(page_size=3, max_batch_size=2)
+        events = {i: [] for i in range(3)}
+        for i, p in enumerate(prompts):
+            engine.submit(i, p["input_ids"][0].tolist(), processor_inputs=p, max_new_tokens=3)
+            for rid, t, _ in engine.step():
+                events[rid].append(t)
+        while len(events[2]) < 3:
+            for rid, t, _ in engine.step():
+                events[rid].append(t)
+        results["tokens"] = torch.tensor(list(events.values()))
+    else:
+        results["tokens"] = torch.cat(
+            [model.generate(**p, max_new_tokens=3, do_sample=False, eos_token_id=None)[:, -3:] for p in prompts]
+        )
+    save_file({k: v.cpu().contiguous() for k, v in results.items()}, root / f"{mode}.safetensors")
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
+)
+def test_unified_media_packed_runtime(tmp_path, device):
+    from safetensors.torch import load_file
+
+    _source(tmp_path)
+    for mode in ("standalone", "reference"):
+        subprocess.run(
+            [sys.executable, "-m", "tests.test_standalone_gemma4_unified", mode, str(tmp_path), device],
+            check=True,
+            timeout=180,
+        )
+    got, want = (load_file(tmp_path / f"{mode}.safetensors") for mode in ("standalone", "reference"))
+    for k in got:
+        torch.testing.assert_close(
+            got[k], want[k], atol=0 if k == "tokens" else 0.0025, rtol=0 if k == "tokens" else 0.004
+        )
+    for i in range(3):
+        dense = load_file(tmp_path / f"dense{i}.safetensors")["logits"]
+        errors = [(source[f"prefill{i}"] - dense).square().mean().sqrt() for source in (got, want)]
+        torch.testing.assert_close(*errors, atol=0.00025, rtol=0.004)
+    if device == "cpu":
+        _compare_float32_oracle(tmp_path)
+
+
+@torch.inference_mode()
+def _compare_float32_oracle(root):
+    from safetensors.torch import load_file
+    from transformers import Gemma4UnifiedForConditionalGeneration
+
+    from gptqmodel_torch import load_checkpoint
+
+    packed = load_checkpoint(root / "packed", dtype=torch.float32)
+    reference = Gemma4UnifiedForConditionalGeneration.from_pretrained(
+        root / "source", dtype=torch.float32, attn_implementation="eager"
+    ).eval()
+    for name, projection in packed.named_modules():
+        if hasattr(projection, "qweight"):
+            reference.get_submodule(name).weight.copy_(projection(torch.eye(projection.in_features)).T)
+    for i in range(3):
+        prompt = load_file(root / f"prompt{i}.safetensors")
+        expected = reference(**prompt, use_cache=False).logits
+        torch.testing.assert_close(packed(**prompt).logits, expected, atol=6e-6, rtol=3e-5)
+
+
+if __name__ == "__main__":
+    _worker(sys.argv[1], Path(sys.argv[2]), sys.argv[3])

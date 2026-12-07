@@ -3,34 +3,28 @@
 """Packed Arcee, Nemotron, HyperCLOVAX and VaultGemma decoders."""
 
 import math
+from functools import partial
 
 from torch import nn
 from torch.nn import functional as F
 
+from .activations import ACT2FN
 from .gemma import StandaloneGemma2, _Gemma2Layer, _GemmaLayer
 from .llama import _Attention, _Layer, _positive_float, _RMSNorm, _rotary, _StandaloneDecoder, packed_linear
+from .llama_layers import TwoProjectionMLP
 from .nn import apply_rotary_prefix
 
 
-def _squared_relu(x):
-    return F.relu(x).square()
-
-
-class _TwoProjectionMLP(nn.Module):
+class _TwoProjectionMLP(TwoProjectionMLP):
     def __init__(self, config, group):
-        super().__init__()
-        width, inner = config["hidden_size"], config["intermediate_size"]
-        bias = config.get("mlp_bias", False)
-        self.up_proj = packed_linear(config, width, inner, group, bias)
-        self.down_proj = packed_linear(config, inner, width, group, bias)
+        super().__init__(
+            config["hidden_size"], config["intermediate_size"],
+            bias=config.get("mlp_bias", False), linear=partial(packed_linear, config, group_size=group),
+        )
         name = config.get("hidden_act", "relu2")
-        activations = {"relu2": _squared_relu, "relu": F.relu, "silu": F.silu, "gelu": F.gelu}
-        if name not in activations:
+        if name not in ("relu2", "relu", "silu", "gelu"):
             raise ValueError(f"Unsupported two-projection MLP activation {name!r}")
-        self.activation = activations[name]
-
-    def forward(self, x):
-        return self.down_proj(self.activation(self.up_proj(x)))
+        self.act_fn = ACT2FN[name]
 
 
 class _LayerNorm1P(nn.LayerNorm):

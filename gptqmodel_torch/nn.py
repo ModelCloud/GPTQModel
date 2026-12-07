@@ -12,10 +12,10 @@ def rms_norm(x, eps):
     return (values * inverse_rms).to(x.dtype)
 
 
-def rotary_cos_sin(position_ids, inv_freq, dtype, scaling=1.0):
-    """Build split-half rotary tables from per-pair frequencies and token positions."""
+def rotary_cos_sin(position_ids, inv_freq, dtype, scaling=1.0, *, interleaved=False):
+    """Build rotary tables for split-half or adjacent-pair channels."""
     phase = position_ids.float().unsqueeze(-1) * inv_freq.float()
-    angles = torch.cat((phase, phase), dim=-1)
+    angles = phase.repeat_interleave(2, dim=-1) if interleaved else torch.cat((phase, phase), dim=-1)
     cos, sin = angles.cos(), angles.sin()
     if not isinstance(scaling, (int, float)) or scaling != 1.0:
         cos, sin = cos * scaling, sin * scaling
@@ -51,3 +51,20 @@ def dbrx_topk(probabilities, top_k, norm_order, uniform=False):
     if uniform:
         indices = (torch.arange(indices.numel(), device=indices.device) % probabilities.shape[-1]).reshape_as(indices)
     return weights, indices
+
+
+def scaled_embedding_ids(weight, scale, embeddings):
+    """Recover exact token rows without allocating a vocabulary-by-sequence table."""
+    scale = torch.as_tensor(scale, device=weight.device, dtype=weight.dtype)
+    sorted_values, order = (weight[:, 0] * scale).sort(stable=True)
+    values = embeddings[..., 0].contiguous().flatten()
+    starts = torch.searchsorted(sorted_values, values).tolist()
+    ends = torch.searchsorted(sorted_values, values, right=True).tolist()
+    result = []
+    for row, start, end in zip(embeddings.flatten(0, 1), starts, ends):
+        candidates = order[start:end]
+        matched = candidates[(weight[candidates] * scale == row).all(-1)]
+        if not matched.numel():
+            raise RuntimeError("Pass per_layer_inputs when using custom embeddings")
+        result.append(matched[0])
+    return torch.stack(result).reshape(embeddings.shape[:2])

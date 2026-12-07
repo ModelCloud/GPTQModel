@@ -4,7 +4,10 @@
 
 import torch
 from torch import nn
-from gptqmodel_torch.activations import ACT2FN, XIELUActivation
+from gptqmodel_torch.apertus_layers import ApertusMLP
+from gptqmodel_torch.attention import eager_gqa, split_heads
+from gptqmodel_torch.llama_layers import LlamaRMSNorm
+from gptqmodel_torch.nn import apply_rotary, rotary_cos_sin
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
@@ -21,17 +24,7 @@ from ..auto import NativePreTrainedModel
 from .configuration_apertus import ApertusConfig
 
 
-class ApertusRMSNorm(nn.Module):
-    def __init__(self, hidden_size, eps=1e-6):
-        super().__init__()
-        self.weight = nn.Parameter(torch.ones(hidden_size))
-        self.variance_epsilon = eps
-
-    def forward(self, hidden_states):
-        values = hidden_states.float()
-        scale = (values.square().mean(dim=-1, keepdim=True) + self.variance_epsilon).rsqrt()
-        return self.weight * (values * scale).to(hidden_states.dtype)
-
+class ApertusRMSNorm(LlamaRMSNorm):
     def extra_repr(self):
         return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
 
@@ -56,35 +49,17 @@ class ApertusRotaryEmbedding(nn.Module):
     @torch.no_grad()
     @dynamic_rope_update
     def forward(self, x, position_ids):
-        angles = position_ids.float().unsqueeze(-1) * self.inv_freq.float()
-        phase = torch.cat([angles, angles], dim=-1)
-        return (phase.cos() * self.attention_scaling).to(x.dtype), (phase.sin() * self.attention_scaling).to(x.dtype)
-
-
-def rotate_half(x):
-    first, second = x.chunk(2, dim=-1)
-    return torch.cat((-second, first), dim=-1)
+        return rotary_cos_sin(position_ids, self.inv_freq, x.dtype, self.attention_scaling)
 
 
 def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
     cosine = cos.unsqueeze(unsqueeze_dim)
     sine = sin.unsqueeze(unsqueeze_dim)
-    return q * cosine + rotate_half(q) * sine, k * cosine + rotate_half(k) * sine
-
-
-def repeat_kv(hidden_states, n_rep):
-    return hidden_states if n_rep == 1 else hidden_states.repeat_interleave(n_rep, dim=1)
+    return apply_rotary(q, cosine, sine), apply_rotary(k, cosine, sine)
 
 
 def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    keys = repeat_kv(key, module.num_key_value_groups)
-    scores = (query @ keys.transpose(-1, -2)) * scaling
-    if attention_mask is not None:
-        scores = scores + attention_mask
-    weights = scores.softmax(dim=-1, dtype=torch.float32).to(query.dtype)
-    weights = nn.functional.dropout(weights, p=dropout, training=module.training)
-    context = weights @ repeat_kv(value, module.num_key_value_groups)
-    return context.transpose(1, 2).contiguous(), weights
+    return eager_gqa(query, key, value, attention_mask, scaling, module.num_key_value_groups, dropout, module.training)
 
 
 class ApertusAttention(nn.Module):
@@ -110,7 +85,7 @@ class ApertusAttention(nn.Module):
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
         def project(linear):
-            return linear(hidden_states).reshape(batch, length, -1, self.head_dim).transpose(1, 2)
+            return split_heads(linear(hidden_states), self.head_dim).transpose(1, 2)
 
         query = self.q_norm(project(self.q_proj))
         key = self.k_norm(project(self.k_proj))
@@ -122,23 +97,6 @@ class ApertusAttention(nn.Module):
         context, weights = attend(self, query, key, value, attention_mask, scaling=self.scaling,
                                   dropout=self.attention_dropout if self.training else 0.0, **kwargs)
         return self.o_proj(context.reshape(batch, length, -1)), weights
-
-
-class ApertusMLP(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        self.config = config
-        self.hidden_size = config.hidden_size
-        self.intermediate_size = config.intermediate_size
-        self.up_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.down_proj = nn.Linear(self.intermediate_size, self.hidden_size, bias=False)
-        if config.hidden_act == "xielu":
-            self.act_fn = XIELUActivation(dtype=self.up_proj.weight.dtype)
-        else:
-            self.act_fn = ACT2FN[config.hidden_act]
-
-    def forward(self, x):
-        return self.down_proj(self.act_fn(self.up_proj(x)))
 
 
 class ApertusDecoderLayer(GradientCheckpointingLayer):

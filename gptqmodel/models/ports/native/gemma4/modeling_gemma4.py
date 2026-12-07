@@ -18,6 +18,8 @@ from transformers.utils import can_return_tuple
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
+from gptqmodel_torch.nn import scaled_embedding_ids
+
 from ..gemma3.modeling_gemma3 import Gemma3TextScaledWordEmbedding, eager_attention_forward, rotate_half
 from ..gemma3n.modeling_gemma3n import Gemma3nRMSNorm
 
@@ -197,23 +199,7 @@ class Gemma4TextModel(Gemma4UnifiedTextModel, Gemma4PreTrainedModel):
         if input_ids is None:
             if inputs_embeds is None:
                 raise ValueError("Per-layer inputs require token ids or embeddings")
-            # Use one coordinate to find candidate rows before comparing full embeddings.
-            # Building a sequence-by-vocabulary-by-hidden tensor exhausts memory on full checkpoints.
-            weight = self.embed_tokens.weight
-            scale = self.embed_tokens.embed_scale.to(weight.dtype)
-            sorted_values, order = (weight[:, 0] * scale).sort(stable=True)
-            rows = inputs_embeds.reshape(-1, inputs_embeds.shape[-1])
-            first_values = rows[:, 0].contiguous()
-            starts = sorted_values.searchsorted(first_values).tolist()
-            ends = sorted_values.searchsorted(first_values, right=True).tolist()
-            token_ids = []
-            for row, start, end in zip(rows, starts, ends):
-                candidates = order[start:end]
-                matches = (weight[candidates] * scale == row).all(-1)
-                if not matches.any():
-                    raise RuntimeError("Pass per_layer_inputs when using custom embeddings")
-                token_ids.append(candidates[matches][0])
-            input_ids = torch.stack(token_ids).reshape(inputs_embeds.shape[:-1])
+            input_ids = scaled_embedding_ids(self.embed_tokens.weight, self.embed_tokens.embed_scale, inputs_embeds)
         return self.embed_tokens_per_layer(input_ids).unflatten(-1, (-1, self.hidden_size_per_layer_input))
 
     def project_per_layer_inputs(self, inputs_embeds, per_layer_inputs=None):
