@@ -179,10 +179,6 @@
   "sha256": "bcd05e47c46d20d467ced6bf95a5fcadb1fe5e05cc36dac794f06f752a6aab85",
   "status": "verbatim"
  },
- "deepseek_ocr2/modeling_deepseek_ocr2.py": {
-  "sha256": "c307e0c8851442e32a16c085ff571317ba2052672c4547e0d170f571c1d46821",
-  "status": "verbatim"
- },
  "deepseek_ocr2/processing_deepseek_ocr2.py": {
   "sha256": "780b17a514b04d3c99203be46de4295fa5e72b387fd3e9355b599d0e5b92324c",
   "status": "verbatim"
@@ -653,10 +649,6 @@
  },
  "got_ocr2/image_processing_pil_got_ocr2.py": {
   "sha256": "33acf15199e70420363935b5a1d0b101894b0b7f7349edee06fb9be5f6e5dda2",
-  "status": "verbatim"
- },
- "got_ocr2/modeling_got_ocr2.py": {
-  "sha256": "8381403f07385ed58da29f57c06d5740b0eba1aedc9160cba4d61217c45aa00b",
   "status": "verbatim"
  },
  "got_ocr2/processing_got_ocr2.py": {
@@ -1315,10 +1307,6 @@
   "sha256": "3ca940c5ba6f5890cdc53a3f33452d32dc007dbf3dd53f9c61ea945e06c76ea9",
   "status": "verbatim"
  },
- "ovis2/modeling_ovis2.py": {
-  "sha256": "404a92bfa5fde819fcc6bdce4fff6645659dd6d8bc0f4e4a20817c13ca2bf9e2",
-  "status": "patched"
- },
  "ovis2/processing_ovis2.py": {
   "sha256": "6ca4f41f099e57121851540134adba7fe939f5fac8e7d7b22200da6196b31cbd",
   "status": "verbatim"
@@ -1754,10 +1742,6 @@
  "unlimited_ocr/image_processing_unlimited_ocr.py": {
   "sha256": "fca0e2683d4f19f501777e3e7e47ff22fa0112fb256e9301220e81dc0eb70261",
   "status": "verbatim"
- },
- "unlimited_ocr/modeling_unlimited_ocr.py": {
-  "sha256": "737e4bd01b582f048277d840d3c9636037ad6f324e30e129b175730f42c75176",
-  "status": "patched"
  },
  "unlimited_ocr/processing_unlimited_ocr.py": {
   "sha256": "55691c4f6c3e2c7540587511b36797950251112c266854700191642ceab35d72",

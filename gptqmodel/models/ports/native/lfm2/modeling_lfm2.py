@@ -59,6 +59,8 @@ class Lfm2ShortConv(nn.Module):
             x=x*attention_mask[:,-x.size(1):,None].to(x.dtype)
         b,c,v=self.in_proj(x).transpose(1,2).chunk(3,1)
         data=b*v
+        if attention_mask is not None:
+            data=data*attention_mask[:,None,-x.size(1):].to(data.dtype)
         if cache is not None:
             data=cache.update_conv_state(data,self.layer_idx,conv_kernel_size=self.kernel_size)
         filtered=self.conv(data)[...,:data.size(-1)][...,-x.size(1):]
@@ -105,7 +107,7 @@ class Lfm2Attention(nn.Module):
         if cache is not None:
             k,v=cache.update(k,v,self.layer_idx)
         fn=ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation,eager_attention_forward)
-        y,attn=fn(self,q,k,v,attention_mask,scaling=self.scaling,sliding_window=self.sliding_window,dropout=getattr(self.config,"attention_dropout",0.) if self.training else 0.,**kwargs)
+        y,attn=fn(self,q,k,v,attention_mask,scaling=self.scaling,sliding_window=kwargs.pop("sliding_window",self.sliding_window),dropout=getattr(self.config,"attention_dropout",0.) if self.training else 0.,**kwargs)
         if hasattr(self,"g_proj"):
             gate=self.g_proj(x)
             y=y*(F.softplus(gate) if self.config.model_type=="laguna" else gate.sigmoid()).unsqueeze(-1)
@@ -144,7 +146,7 @@ class Lfm2RotaryEmbedding(nn.Module):
         self.config=c
         self.labels=[kind for kind in c.rope_parameters if isinstance(c.rope_parameters[kind],dict)] or [None]
         for kind in self.labels:
-            freqs,scale=self.frequencies(kind)
+            freqs,scale=self.frequencies(kind,torch.device("cpu"))
             prefix=kind+"_" if kind else ""
             for name in ("inv_freq","original_inv_freq"):
                 self.register_buffer(prefix+name,freqs.clone(),persistent=False)
@@ -160,12 +162,20 @@ class Lfm2RotaryEmbedding(nn.Module):
             frequencies=(props['rope_theta']**(torch.arange(0,dim,2,device=device).float()/dim)).reciprocal()
             scale=1
         else:
-            frequencies,scale=ROPE_INIT_FUNCTIONS[props['rope_type']](c,device=device,layer_type=label,seq_len=seq_len)
+            with torch.device(device or "cpu"):
+                frequencies,scale=ROPE_INIT_FUNCTIONS[props['rope_type']](c,device=device,layer_type=label,seq_len=seq_len)
         return frequencies,scale
-    def forward(self,x,position_ids,kind=None):
-        label=kind if kind in self.labels else None
+    def forward(self,x,position_ids,layer_type=None):
+        label=layer_type if layer_type in self.labels else None
         prefix=label+"_" if label else ""
         frequencies=getattr(self,prefix+"inv_freq")
+        if frequencies.is_meta:
+            for kind in self.labels:
+                stem=kind+"_" if kind else ""
+                freq,_=self.frequencies(kind,x.device)
+                setattr(self,stem+"inv_freq",freq)
+                setattr(self,stem+"original_inv_freq",freq.clone())
+            frequencies=getattr(self,prefix+"inv_freq")
         scale=getattr(self,prefix+"scale")
         angles=position_ids.float().unsqueeze(-1)*frequencies
         angles=torch.cat((angles,angles),dim=-1)
