@@ -27,6 +27,9 @@
 #include <cuda_fp16.h>
 #include <stdio.h>
 #include <torch/extension.h>
+#include <ATen/cuda/CUDAContext.h>
+#include <c10/cuda/CUDAException.h>
+#include <c10/cuda/CUDAGuard.h>
 #include "gemv_cuda.h"
 #include "../dequantize.cuh"
 #define PACK_FACTOR 8
@@ -301,6 +304,60 @@ static void launch_gemv_forward_decode(
     }
 }
 
+static void validate_gemv_fast_decode_args(
+    const torch::Tensor& in_feats,
+    const torch::Tensor& kernel,
+    const torch::Tensor& scaling_factors,
+    const torch::Tensor& zeros,
+    int m,
+    int n,
+    int k,
+    int group_size)
+{
+    TORCH_CHECK(in_feats.is_cuda(), "AWQ GEMV_FAST decode expects CUDA input activations.");
+    TORCH_CHECK(kernel.is_cuda() && scaling_factors.is_cuda() && zeros.is_cuda(),
+                "AWQ GEMV_FAST decode expects all tensors on CUDA.");
+    TORCH_CHECK(in_feats.dim() >= 1,
+                "AWQ GEMV_FAST decode expects input activations with at least one dimension.");
+    TORCH_CHECK(kernel.dim() == 2 && scaling_factors.dim() == 2 && zeros.dim() == 2,
+                "AWQ GEMV_FAST decode expects 2D packed weights, scales, and zero-points.");
+    TORCH_CHECK(in_feats.is_contiguous() && kernel.is_contiguous() &&
+                    scaling_factors.is_contiguous() && zeros.is_contiguous(),
+                "AWQ GEMV_FAST decode expects contiguous input, weights, scales, and zero-points.");
+    TORCH_CHECK(in_feats.scalar_type() == at::kHalf,
+                "AWQ GEMV_FAST decode only supports float16 activations.");
+    TORCH_CHECK(scaling_factors.scalar_type() == at::kHalf &&
+                    zeros.scalar_type() == at::kHalf,
+                "AWQ GEMV_FAST decode only supports float16 scales and zero-points.");
+    TORCH_CHECK(kernel.scalar_type() == at::kShort,
+                "AWQ GEMV_FAST decode packed weights must be int16.");
+    TORCH_CHECK(in_feats.device() == kernel.device() &&
+                    in_feats.device() == scaling_factors.device() &&
+                    in_feats.device() == zeros.device(),
+                "AWQ GEMV_FAST decode tensors must be on the same CUDA device.");
+    TORCH_CHECK(group_size == 128,
+                "AWQ GEMV_FAST decode supports group_size 128 only.");
+    TORCH_CHECK(m >= 1 && m <= 7,
+                "AWQ GEMV_FAST decode supports 1 <= m <= 7.");
+    TORCH_CHECK(k > 0 && k % 64 == 0,
+                "AWQ GEMV_FAST decode input channels must be a positive multiple of 64.");
+    TORCH_CHECK(n > 0 && n % 8 == 0,
+                "AWQ GEMV_FAST decode output channels must be a positive multiple of 8.");
+    TORCH_CHECK(in_feats.size(-1) == k,
+                "AWQ GEMV_FAST decode k does not match the input channels.");
+    TORCH_CHECK(m == in_feats.numel() / in_feats.size(-1),
+                "AWQ GEMV_FAST decode m must equal the number of input rows.");
+    TORCH_CHECK(kernel.size(0) * 4 == n,
+                "AWQ GEMV_FAST decode n does not match the packed weight rows.");
+    TORCH_CHECK(kernel.size(1) == k,
+                "AWQ GEMV_FAST decode packed weight shape does not match k.");
+    const int64_t groups = (static_cast<int64_t>(k) + group_size - 1) / group_size;
+    TORCH_CHECK(scaling_factors.size(0) >= groups && scaling_factors.size(1) == n,
+                "AWQ GEMV_FAST decode scale shape does not match n and k / group_size.");
+    TORCH_CHECK(zeros.size(0) >= groups && zeros.size(1) == n,
+                "AWQ GEMV_FAST decode zero-point shape does not match n and k / group_size.");
+}
+
 torch::Tensor gemv_forward_cuda_decode(
     torch::Tensor _in_feats,
     torch::Tensor _kernel,
@@ -312,6 +369,11 @@ torch::Tensor gemv_forward_cuda_decode(
     int group_size,
     bool fp32_output)
 {
+    validate_gemv_fast_decode_args(
+        _in_feats, _kernel, _scaling_factors, _zeros, m, n, k, group_size);
+
+    const at::cuda::OptionalCUDAGuard device_guard(device_of(_in_feats));
+
     std::vector<int64_t> output_shape = _in_feats.sizes().vec();
     output_shape.back() = n;
 
@@ -319,11 +381,6 @@ torch::Tensor gemv_forward_cuda_decode(
     auto kernel = reinterpret_cast<uint32_t*>(_kernel.data_ptr());
     auto zeros = reinterpret_cast<half*>(_zeros.data_ptr<at::Half>());
     auto scaling_factors = reinterpret_cast<half*>(_scaling_factors.data_ptr<at::Half>());
-
-    if (group_size != 128)
-    {
-      throw std::runtime_error("Unsupported group size for gemv kernel.\n");
-    }
 
     // A caller with a bias to add asks for FP32 output so the bias joins the
     // complete FP32 reduction and the result is rounded exactly once.
@@ -357,5 +414,6 @@ torch::Tensor gemv_forward_cuda_decode(
         reinterpret_cast<half*>(_out_feats.data_ptr<at::Half>())
       );
     }
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
     return _out_feats;
 }

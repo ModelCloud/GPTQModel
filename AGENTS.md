@@ -188,6 +188,7 @@ for the procedure.
 | Reviewing a change or auditing the repository; trace root causes and consumer impact, and file audit findings as they are verified | [gptqmodel-audit-and-review](.agents/skills/gptqmodel-audit-and-review/SKILL.md) |
 | Choosing, screening, claiming, handing off or releasing issue work | [gptqmodel-issue-claims](.agents/skills/gptqmodel-issue-claims/SKILL.md) |
 | Any bug fix or behaviour-changing refactor: test the transition, not just construction | [gptqmodel-regression-test-design](.agents/skills/gptqmodel-regression-test-design/SKILL.md) |
+| Fixing or reviewing native kernel input validation or tiled memory accesses | [Derive bounds from kernel loads and pipeline startup](.agents/skills/gptqmodel-regression-test-design/SKILL.md#native-kernel-input-bounds) |
 | Quantization math, packers, kernels, dispatch, fusion or MLX: no dense, dequantized or expanded weight copy (including INT4 → INT8) may outlive its operation, even on fallback or compiled paths | [gptqmodel-torch-oracle-numerics](.agents/skills/gptqmodel-torch-oracle-numerics/SKILL.md) |
 | Sorting, ranking, permutations or top-k selection in quantization code: ties resolve by position on every device (`stable=True`, `deterministic_topk`) | [Deterministic ordering in the Torch oracle skill](.agents/skills/gptqmodel-torch-oracle-numerics/SKILL.md#deterministic-ordering) |
 | Calibration, transforms, scale selection, shared Hessians, or quantization quality metrics | [gptqmodel-quantization-quality](.agents/skills/gptqmodel-quantization-quality/SKILL.md) |

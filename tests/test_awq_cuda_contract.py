@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
     [
         "gptqmodel_ext/awq/quantization/gemv_cuda.cu",
         "gptqmodel_ext/awq/quantization/gemm_cuda_gen.cu",
+        "gptqmodel_ext/awq/quantization_new/gemv/gemv_cuda.cu",
+        "gptqmodel_ext/awq/quantization_new/gemm/gemm_cuda.cu",
         "gptqmodel_ext/paro/rotation.cu",
     ],
 )
@@ -32,6 +34,68 @@ def test_awq_gemv_native_contract_checks_tensor_layout_and_device():
         "group_size == 64 || group_size == 128",
     ):
         assert contract in source
+
+
+@pytest.mark.parametrize(
+    ("source_path", "function_name", "contracts"),
+    [
+        (
+            "gptqmodel_ext/awq/quantization_new/gemv/gemv_cuda.cu",
+            "gemv_forward_cuda_decode",
+            (
+                "kernel.scalar_type() == at::kShort",
+                "scaling_factors.scalar_type() == at::kHalf",
+                "in_feats.is_contiguous()",
+                "same CUDA device",
+                "group_size == 128",
+                "m >= 1 && m <= 7",
+                "k > 0 && k % 64 == 0",
+                "n > 0 && n % 8 == 0",
+                "m == in_feats.numel() / in_feats.size(-1)",
+                "kernel.size(0) * 4 == n",
+                "kernel.size(1) == k",
+                "scaling_factors.size(0) >= groups",
+                "zeros.size(0) >= groups",
+            ),
+        ),
+        (
+            "gptqmodel_ext/awq/quantization_new/gemm/gemm_cuda.cu",
+            "gemm_forward_cuda_prefill",
+            (
+                "kernel.scalar_type() == at::kShort",
+                "scales.scalar_type() == at::kHalf",
+                "in_feats.is_contiguous()",
+                "same CUDA device",
+                "k > 0 && k % 128 == 0",
+                "n > 0 && n % 128 == 0",
+                "kernel.size(1) == k",
+                "scales.size(0) >= groups",
+                "zeros.size(0) >= groups",
+            ),
+        ),
+    ],
+)
+def test_awq_gemv_fast_entrypoints_validate_before_raw_pointers(
+    source_path, function_name, contracts
+):
+    """#6823: the quantization_new ABI must validate before raw pointer use."""
+
+    source = (ROOT / source_path).read_text()
+    body = source[source.index(f"torch::Tensor {function_name}(") :]
+    validation = body.index("validate_gemv_fast_")
+    first_raw_access = min(body.index("data_ptr"), body.index("torch::empty"))
+    assert validation < first_raw_access
+    for contract in contracts:
+        assert contract in source
+
+
+def test_awq_gemv_fast_prefill_bounds_prologue_loads():
+    source = (ROOT / "gptqmodel_ext/awq/quantization_new/gemm/gemm_cuda.cu").read_text()
+    for variant in ("", "_T2"):
+        for operand in ("A", "B"):
+            loader = f"global_to_share_one_stage_{operand}{variant}<CTA_M, CTA_N, CTA_K, CTA_SIZE, 1, STAGES>"
+            prologue_load, = (line for line in source.splitlines() if loader in line)
+            assert "k_0_0_ld < gemm_iters" in prologue_load
 
 
 def test_awq_gemm_pack_backend_stays_portable_off_cuda():

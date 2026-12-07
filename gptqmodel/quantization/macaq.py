@@ -393,6 +393,9 @@ def pack_mxfp4_from_signed_index(
     # A block holding a NaN/Inf value has no finite E8M0 exponent. Casting the
     # non-finite exponent to int folds it into a plausible one (0 on CUDA), so
     # write the format's NaN code (0xFF) instead and let it reach the output.
+    # Weight quantization rejects non-finite source weights before this point
+    # (#6822); this branch remains for activation blocks, which intentionally
+    # propagate a NaN/Inf block through the MXFP4 round trip (#4344).
     biased = torch.where(
         torch.isfinite(log2_scale), biased, torch.full_like(biased, 255.0)
     )
@@ -658,6 +661,13 @@ def macaq_quantize_weight(
     needed, but quantization error is higher than with ``rotation="hadamard"``
     (the default).
     """
+
+    # The D1 pre-scale rejects non-finite statistics, but ``pre_mode="none"``
+    # and the no-calibration fallback bypass it. Reject the source weight here
+    # so a NaN/Inf value can never be persisted as an E8M0 0xFF checkpoint that
+    # ``MacaqLinear._validate_loaded_state`` then refuses to load (#6822).
+    if not bool(torch.isfinite(weight).all()):
+        raise ValueError("MACaQ: source weight contains non-finite values")
 
     device = weight.device
     weight = weight.float()
@@ -926,6 +936,8 @@ class Macaq:
         start = time.time()
         hessian = self.materialize_hessian(self.dev)
         weight = self._layer_weight().to(self.dev)
+        if not bool(torch.isfinite(weight).all()):
+            raise ValueError("MACaQ: source weight contains non-finite values")
         if hessian.shape != (self.columns, self.columns):
             raise ValueError(
                 f"MACaQ: Hessian shape {tuple(hessian.shape)} does not match "
