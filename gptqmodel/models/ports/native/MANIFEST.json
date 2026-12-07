@@ -475,10 +475,6 @@
   "sha256": "1e6d5fa1e79babe447d464952b13abf187f03ea6cc5461485c362dd99b0057db",
   "status": "verbatim"
  },
- "gemma3n/modeling_gemma3n.py": {
-  "sha256": "b77843b06cf2125afdf45d23e4eb2a2404fbd6427211ff87e4633a1f9784710d",
-  "status": "patched"
- },
  "gemma3n/processing_gemma3n.py": {
   "sha256": "4f900312bb9eb30bcc56e757658d021441623fe3481139ca3a89a6c00fce74a4",
   "status": "verbatim"
@@ -791,10 +787,6 @@
   "sha256": "873afb380928e380a1f8755a2f9b2037ef86b7703edc1fec6ebb2330b7361396",
   "status": "verbatim"
  },
- "gpt_oss/modeling_gpt_oss.py": {
-  "sha256": "c6ad171a8d82ff11b0ce76c1fd705f19cf7e7bd7ab82500a83d5ccd2b1713b8a",
-  "status": "verbatim"
- },
  "gptj/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",
   "status": "verbatim"
@@ -875,10 +867,6 @@
   "sha256": "3636bc882ac07197dcc8b37fb262e04ef8ebdaa88ae6fe303f81ce165a5dffae",
   "status": "verbatim"
  },
- "hunyuan_v1_dense/modeling_hunyuan_v1_dense.py": {
-  "sha256": "c865a48108aa7e7d96103ab8de95483d78cfc8be765c9bac53416b86558d6ca9",
-  "status": "verbatim"
- },
  "hunyuan_v1_moe/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",
   "status": "verbatim"
@@ -886,10 +874,6 @@
  "hunyuan_v1_moe/configuration_hunyuan_v1_moe.py": {
   "sha256": "9f2dd0c3ba35ac4434021820c1947b78e21d11f1a57147cd289f7fc298aa083b",
   "status": "verbatim"
- },
- "hunyuan_v1_moe/modeling_hunyuan_v1_moe.py": {
-  "sha256": "5bbe212854e85e233b36a6bc6436c3e4f502a049f15535ef926324f58161936a",
-  "status": "patched"
  },
  "hunyuan_vl/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",
@@ -1747,10 +1731,6 @@
   "sha256": "a279be076cd122f8305eeefafee99801981338ac45b296017b6cf65a22f2f9bc",
   "status": "verbatim"
  },
- "qwen3_vl/modeling_qwen3_vl.py": {
-  "sha256": "604fca0345b5973b7f070e96359c099f56d914433b7d3e8a7fcc64ec1f80ae66",
-  "status": "verbatim"
- },
  "qwen3_vl/processing_qwen3_vl.py": {
   "sha256": "e1b116a2e7824d9d582e8b3f8e1768250a7a3a5c943f3645164d9b9be1c9ceb7",
   "status": "verbatim"
@@ -1813,10 +1793,6 @@
  },
  "seed_oss/configuration_seed_oss.py": {
   "sha256": "0e5418d973db9a025fc64140d4fb4c3ba946776bfb3f24203d261865f27efa51",
-  "status": "verbatim"
- },
- "seed_oss/modeling_seed_oss.py": {
-  "sha256": "1423a2e8c1b10536d7d3ecb073f6c62f4f64cfaa6640f1f1c469f46109ffc931",
   "status": "verbatim"
  },
  "siglip/__init__.py": {
