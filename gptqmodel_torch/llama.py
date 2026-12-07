@@ -971,6 +971,7 @@ _DECODERS = {
     "glm4_moe_lite": (".glm_mla", "StandaloneGlm4MoeLite"),
     "glm4_moe": (".glm4_moe", "StandaloneGlm4Moe"),
     "glm4": (".glm", "StandaloneGlm4"),
+    "glm_ocr": (".glm_vision", "StandaloneGlmOcr"),
     "hyperclovax": (".decoder_variants", "StandaloneHyperCLOVAX"),
     "internlm3": (".llama_variants", "StandaloneInternLM3"),
     "internlm": (".internlm2", "StandaloneInternLM"),

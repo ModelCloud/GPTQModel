@@ -178,7 +178,7 @@ def _patch_coordinates(height, width, merge, device):
 
 
 class _Attention(nn.Module):
-    def __init__(self, width, heads, kv_heads=None):
+    def __init__(self, width, heads, kv_heads=None, *, qk_norm_eps=None):
         super().__init__()
         self.heads = heads
         self.kv_heads = heads if kv_heads is None else kv_heads
@@ -187,12 +187,14 @@ class _Attention(nn.Module):
         self.head_dim = width // heads
         self.qkv = nn.Linear(width, self.head_dim * (heads + 2 * self.kv_heads))
         self.proj = nn.Linear(width, width)
+        self.q_norm = _RMSNorm(self.head_dim, qk_norm_eps) if qk_norm_eps is not None else nn.Identity()
+        self.k_norm = _RMSNorm(self.head_dim, qk_norm_eps) if qk_norm_eps is not None else nn.Identity()
 
     def forward(self, x, tables, lengths):
         q, k, v = self.qkv(x).reshape(x.size(0), -1, self.head_dim).split(
             (self.heads, self.kv_heads, self.kv_heads), dim=1,
         )
-        q, k = (apply_rotary(z.float(), *tables).to(z.dtype) for z in (q, k))
+        q, k = (apply_rotary(z.float(), *tables).to(z.dtype) for z in (self.q_norm(q), self.k_norm(k)))
         partitions = [z.transpose(0, 1).split(lengths, dim=1) for z in (q, k, v)]
         attended = torch.cat(
             [F.scaled_dot_product_attention(*group, enable_gqa=self.heads != self.kv_heads) for group in zip(*partitions)],
@@ -223,13 +225,13 @@ class _VisionMLP(nn.Module):
 
 
 class _Block(nn.Module):
-    def __init__(self, config, width, windowed, kv_heads=None):
+    def __init__(self, config, width, gated, kv_heads=None, *, norm_eps=1e-6, qk_norm=False):
         super().__init__()
-        norm = _RMSNorm if windowed else nn.LayerNorm
-        self.norm1 = norm(width, eps=1e-6)
-        self.norm2 = norm(width, eps=1e-6)
-        self.attn = _Attention(width, config["num_heads"], kv_heads)
-        self.mlp = _VisionMLP(config, width, windowed)
+        norm = _RMSNorm if gated else nn.LayerNorm
+        self.norm1 = norm(width, eps=norm_eps)
+        self.norm2 = norm(width, eps=norm_eps)
+        self.attn = _Attention(width, config["num_heads"], kv_heads, qk_norm_eps=norm_eps if qk_norm else None)
+        self.mlp = _VisionMLP(config, width, gated)
 
     def forward(self, x, tables, lengths):
         x = x + self.attn(self.norm1(x), tables, lengths)
