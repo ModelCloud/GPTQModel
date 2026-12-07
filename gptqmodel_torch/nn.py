@@ -81,3 +81,9 @@ def scaled_embedding_ids(weight, scale, embeddings):
             raise RuntimeError("Pass per_layer_inputs when using custom embeddings")
         result.append(matched[0])
     return torch.stack(result).reshape(embeddings.shape[:2])
+
+
+def positions_from_nonpadding_ids(input_ids, padding_idx, past_length):
+    """Assign nonpadding tokens sequential positions above the padding index."""
+    valid = input_ids.ne(padding_idx)
+    return (valid.cumsum(-1) + past_length) * valid + padding_idx

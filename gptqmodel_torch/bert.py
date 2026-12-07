@@ -1,20 +1,33 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Autoregressive BERT, BERT-generation and ERNIE checkpoints."""
+"""Post-norm BERT and RoBERTa-family causal decoders."""
 
 import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .activations import ACT2FN
 from .bart import _SelfCache, _SourceAdapter
 from .checkpoint import CheckpointIndexView
 from .dispatch import ContinuousDispatch
 from .encoder_decoder import _CrossAttentionCache, _EncoderDecoderCache
 from .llama import _positive_float, _positive_int, _StandaloneDecoder, packed_group_size, packed_linear
+from .nn import positions_from_nonpadding_ids
 from .outputs import DecoderOutput
 
 
-_HEADS = {"bert": "BertLMHeadModel", "bert-generation": "BertGenerationDecoder", "ernie": "ErnieForCausalLM"}
+_ROBERTA_HEADS = {
+    "roberta": "RobertaForCausalLM",
+    "camembert": "CamembertForCausalLM",
+    "xlm-roberta": "XLMRobertaForCausalLM",
+    "data2vec-text": "Data2VecTextForCausalLM",
+}
+_HEADS = {
+    "bert": "BertLMHeadModel",
+    "bert-generation": "BertGenerationDecoder",
+    "ernie": "ErnieForCausalLM",
+    **_ROBERTA_HEADS,
+}
 
 
 class _Attention(nn.Module):
@@ -77,17 +90,25 @@ class _LMHead(nn.Module):
     def __init__(self, config, transform, activation):
         super().__init__()
         width, vocab = config["hidden_size"], config["vocab_size"]
-        if transform:
+        if config["model_type"] in _ROBERTA_HEADS:
+            self.dense = nn.Linear(width, width)
+            self.layer_norm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
+        elif transform:
             self.transform = nn.Module()
             self.transform.dense = nn.Linear(width, width)
             self.transform.LayerNorm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
         self.activation = activation
-        self.decoder = nn.Linear(width, vocab, bias=False)
+        separate_bias = config["model_type"] in _ROBERTA_HEADS and not config.get("tie_word_embeddings", True)
+        self.decoder = nn.Linear(width, vocab, bias=separate_bias)
         self.bias = nn.Parameter(torch.zeros(vocab))
 
     def forward(self, x):
-        if hasattr(self, "transform"):
+        if hasattr(self, "dense"):
+            x = self.layer_norm(F.gelu(self.dense(x)))
+        elif hasattr(self, "transform"):
             x = self.transform.LayerNorm(self.activation(self.transform.dense(x)))
+        # Production restores the canonical prediction bias even when an older
+        # writer also serialized a separate decoder.bias tensor.
         return F.linear(x, self.decoder.weight, self.bias)
 
 
@@ -121,24 +142,25 @@ class StandaloneBert(_StandaloneDecoder):
         if width % config["num_attention_heads"]:
             raise ValueError("hidden_size must be divisible by num_attention_heads")
         eps = _positive_float(config.setdefault("layer_norm_eps", 1e-12), "layer_norm_eps")
-        activations = {
-            "gelu": F.gelu,
-            "relu": F.relu,
-            "silu": F.silu,
-            "gelu_pytorch_tanh": nn.GELU(approximate="tanh"),
-        }
         act = config.get("hidden_act", "gelu")
-        if act not in activations:
+        if act not in ("gelu", "relu", "silu", "gelu_pytorch_tanh"):
             raise ValueError(f"Unsupported BERT activation {act!r}")
-        activation = activations[act]
+        activation = ACT2FN[act]
         self.config = config
         group = packed_group_size(config)
-        self.prefix = "ernie" if family == "ernie" else "bert"
+        self.relative_to_pad = family in _ROBERTA_HEADS
+        if self.relative_to_pad:
+            self.prefix = "data2vec_text" if family == "data2vec-text" else "roberta"
+        else:
+            self.prefix = "ernie" if family == "ernie" else "bert"
         backbone = nn.Module()
         setattr(self, self.prefix, backbone)
         emb = backbone.embeddings = nn.Module()
-        emb.word_embeddings = nn.Embedding(config["vocab_size"], width, padding_idx=config.get("pad_token_id", 0))
-        emb.position_embeddings = nn.Embedding(config["max_position_embeddings"], width)
+        self.pad_id = config.get("pad_token_id", 1 if self.relative_to_pad else 0)
+        emb.word_embeddings = nn.Embedding(config["vocab_size"], width, padding_idx=self.pad_id)
+        emb.position_embeddings = nn.Embedding(
+            config["max_position_embeddings"], width, padding_idx=self.pad_id if self.relative_to_pad else None
+        )
         if family != "bert-generation":
             emb.token_type_embeddings = nn.Embedding(config.get("type_vocab_size", 2), width)
         if family == "ernie" and config.get("use_task_id"):
@@ -151,9 +173,9 @@ class StandaloneBert(_StandaloneDecoder):
         self.layer_windows = (None,) * len(backbone.encoder.layer)
         self.window, self.mixed_windows = None, False
         generation = family == "bert-generation"
-        self.head_path = "lm_head" if generation else "cls.predictions"
+        self.head_path = "lm_head" if generation or self.relative_to_pad else "cls.predictions"
         head = _LMHead(config, not generation, activation)
-        if generation:
+        if self.head_path == "lm_head":
             self.lm_head = head
         else:
             self.cls = nn.Module()
@@ -168,6 +190,14 @@ class StandaloneBert(_StandaloneDecoder):
         canonical = self.head_path + ".bias"
         alias = self.head_path + ".decoder.bias"
         refs = dict(index.refs)
+        if self.relative_to_pad and not self.tied_weights:
+            # Untied checkpoints may store distinct outer and projection biases.
+            # Older writers save just one when both names refer to the same tensor.
+            if canonical in refs:
+                refs.setdefault(alias, refs[canonical])
+            elif alias in refs:
+                refs[canonical] = refs[alias]
+            return CheckpointIndexView(refs)
         if alias in refs:
             alternate = refs.pop(alias)
             if canonical in refs and not torch.equal(refs[canonical].load(), alternate.load()):
@@ -226,7 +256,12 @@ class StandaloneBert(_StandaloneDecoder):
         offset = cache.get_seq_length() if cache is not None else 0
         timeline = torch.arange(x.size(1), device=x.device) + offset
         if position_ids is None:
-            position_ids = timeline[None]
+            if self.relative_to_pad and input_ids is not None:
+                position_ids = positions_from_nonpadding_ids(input_ids, self.pad_id, offset)
+            elif self.relative_to_pad:
+                position_ids = torch.arange(x.size(1), device=x.device)[None] + self.pad_id + 1
+            else:
+                position_ids = timeline[None]
         for name, ids in (("token_type_embeddings", token_type_ids), ("task_type_embeddings", task_type_ids)):
             bank = getattr(emb, name, None)
             if bank is not None:
@@ -260,4 +295,6 @@ class StandaloneBert(_StandaloneDecoder):
             layer_count=len(self.layer_windows),
             vocab_size=self.config["vocab_size"],
             conditional=_SourceAdapter(self),
+            model_masks=self.relative_to_pad,
+            full_prefill=self.relative_to_pad,
         )
