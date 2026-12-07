@@ -14,6 +14,7 @@ from .mixtral import normalize_expert_index
 from .nn import apply_rotary_prefix, rotary_cos_sin
 from .outputs import DecoderOutput
 from .qwen2_moe import _SharedExpertMLP
+from .qwen3_vl_ops import interleaved_multimodal_rotary
 from .qwen_delta import GatedDeltaNet, OffsetRMSNorm
 from .recurrent import RecurrentDecoder, _RecurrentCache
 
@@ -137,11 +138,7 @@ class _QwenHybridDecoder(RecurrentDecoder):
         frequency = 1 / self.theta**exponent
         cos, sin = rotary_cos_sin(positions, frequency, dtype)
         if positions.ndim == 3:
-            axis = torch.zeros_like(exponent, dtype=torch.long)
-            for i in (1, 2):
-                axis[i : 3 * self.sections[i] : 3] = i
-            channel = torch.arange(self.rotary_dim, device=positions.device)
-            cos, sin = (v.permute(1, 2, 0, 3)[..., axis.repeat(2), channel] for v in (cos, sin))
+            cos, sin = (interleaved_multimodal_rotary(v, self.sections) for v in (cos, sin))
         return cos.unsqueeze(1), sin.unsqueeze(1)
 
 

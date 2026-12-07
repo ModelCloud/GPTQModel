@@ -19,6 +19,7 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.nn import select_multimodal_rotary
+from gptqmodel_torch.qwen3_vl_ops import merge_deepstack
 
 from .qwen2.modeling_qwen2 import (
     Qwen2Attention,
@@ -312,13 +313,7 @@ class CompositeModel(Qwen2PreTrainedModel):
             if getattr(output, "deepstack_features", None):
                 deepstack[name] = (mask.squeeze(-1), [torch.cat(parts) for parts in output.deepstack_features])
         if deepstack:
-            active = torch.stack([mask for mask, _ in deepstack.values()]).any(0)
-            levels = []
-            for representations in zip(*(levels for _, levels in deepstack.values()), strict=True):
-                combined = x.new_empty((int(active.sum()), x.size(-1)))
-                for (mask, _), values in zip(deepstack.values(), representations):
-                    combined[mask[active]] = values.to(x)
-                levels.append(combined)
+            active, levels = merge_deepstack(x, deepstack)
             kwargs.update(deepstack_visual_embeds=levels, visual_pos_masks=active)
         if position_ids is None:
             position_ids = self.compute_3d_position_ids(
