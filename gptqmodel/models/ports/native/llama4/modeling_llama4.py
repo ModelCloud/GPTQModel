@@ -1,149 +1,79 @@
-# Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
-# Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
-# GPT-QModel: modernized to Transformers 5.25 conventions (no legacy return paths).
-# Copyright 2025 The LLAMA4 and HuggingFace Inc. team. All rights reserved.
-#
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-import math
-from collections.abc import Callable
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Llama 4 chunked-attention language decoder and image encoder."""
+
 from dataclasses import dataclass
 
 import torch
-import torch.nn as nn
-import torch.nn.functional as F
-
-from gptqmodel.models.ports.native.llama4.configuration_llama4 import Llama4VisionConfig
-
-from transformers import initialization as init
+from torch import nn
+from torch.nn import functional as F
 from transformers.activations import ACT2FN
-from transformers.cache_utils import Cache, DynamicCache
+from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_chunked_causal_mask
-from transformers.modeling_flash_attention_utils import FlashAttentionKwargs
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import (
-    BaseModelOutput,
-    BaseModelOutputWithPooling,
-    MoeCausalLMOutputWithPast,
-    MoeModelOutputWithPast,
-    MultimodalCausalLMOutputWithPast,
+    BaseModelOutput, BaseModelOutputWithPooling, MoeCausalLMOutputWithPast,
+    MoeModelOutputWithPast, MultimodalCausalLMOutputWithPast,
 )
-from transformers.modeling_rope_utils import (
-    ROPE_INIT_FUNCTIONS,
-    dynamic_rope_update,
-)
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel, slice_logits_to_keep
-from ..auto import NativePreTrainedModel  # GPT-QModel: vendored classes are library code, not custom code
-from transformers.processing_utils import Unpack
-from transformers.utils import TransformersKwargs, auto_docstring, can_return_tuple, logging, torch_compilable_check
-from transformers.utils.deprecation import deprecate_kwarg
+from transformers.modeling_rope_utils import dynamic_rope_update
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+from transformers.utils import can_return_tuple
 from transformers.utils.generic import merge_with_config_defaults
-from transformers.utils.output_capturing import OutputRecorder, capture_outputs
-from .configuration_llama4 import Llama4Config, Llama4TextConfig
+from transformers.utils.output_capturing import capture_outputs, OutputRecorder
 
-
-logger = logging.get_logger(__name__)
+from ..llama.modeling_llama import LlamaRMSNorm, LlamaRotaryEmbedding, eager_attention_forward, repeat_kv
+from ..auto import NativePreTrainedModel
+from .configuration_llama4 import Llama4Config, Llama4TextConfig, Llama4VisionConfig
 
 
 class Llama4TextExperts(nn.Module):
-    def __init__(self, config: Llama4TextConfig):
+    def __init__(self, config):
         super().__init__()
         self.num_experts = config.num_local_experts
-        self.intermediate_size = config.intermediate_size
         self.hidden_size = config.hidden_size
-        self.expert_dim = self.intermediate_size
-        self.gate_up_proj = nn.Parameter(torch.zeros(self.num_experts, self.hidden_size, 2 * self.expert_dim))
-        self.down_proj = nn.Parameter(torch.empty((self.num_experts, self.expert_dim, self.hidden_size)))
+        self.intermediate_size = self.expert_dim = config.intermediate_size
+        self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, self.hidden_size, 2 * self.expert_dim))
+        self.down_proj = nn.Parameter(torch.empty(self.num_experts, self.expert_dim, self.hidden_size))
         self.act_fn = ACT2FN[config.hidden_act]
 
-    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        """
-        This should really not be run on a single machine, as we are reaching compute bound:
-        - the inputs are expected to be "sorted" per expert already.
-        - the weights are viewed with another dim, to match num_expert, 1, shape * num_tokens, shape
-
-        Args:
-            hidden_states (torch.Tensor): (batch_size * token_num, hidden_size)
-            selected_experts (torch.Tensor): (batch_size * token_num, top_k)
-            routing_weights (torch.Tensor): (batch_size * token_num, top_k)
-        Returns:
-            torch.Tensor
-        """
-        hidden_states = hidden_states.view(self.gate_up_proj.shape[0], -1, self.hidden_size)
-        gate_up = torch.bmm(hidden_states, self.gate_up_proj)
-        gate, up = gate_up.chunk(2, dim=-1)  # not supported for DTensors
-        next_states = torch.bmm((up * self.act_fn(gate)), self.down_proj)
-        next_states = next_states.view(-1, self.hidden_size)
-        return next_states
+    def forward(self, hidden_states):
+        grouped = hidden_states.reshape(self.num_experts, -1, self.hidden_size)
+        gate, up = torch.bmm(grouped, self.gate_up_proj).chunk(2, dim=-1)
+        return torch.bmm(self.act_fn(gate) * up, self.down_proj).reshape_as(hidden_states)
 
 
-# Phi3MLP
 class Llama4TextMLP(nn.Module):
     def __init__(self, config, intermediate_size=None):
         super().__init__()
-
-        if intermediate_size is None:
-            intermediate_size = config.intermediate_size
-
-        self.config = config
-        self.gate_proj = nn.Linear(config.hidden_size, intermediate_size, bias=False)
-        self.up_proj = nn.Linear(config.hidden_size, intermediate_size, bias=False)
-        self.down_proj = nn.Linear(intermediate_size, config.hidden_size, bias=False)
+        width = intermediate_size or config.intermediate_size_mlp
+        self.gate_proj = nn.Linear(config.hidden_size, width, bias=False)
+        self.up_proj = nn.Linear(config.hidden_size, width, bias=False)
+        self.down_proj = nn.Linear(width, config.hidden_size, bias=False)
         self.activation_fn = ACT2FN[config.hidden_act]
 
     def forward(self, x):
-        down_proj = self.activation_fn(self.gate_proj(x)) * self.up_proj(x)
-        return self.down_proj(down_proj)
+        return self.down_proj(self.activation_fn(self.gate_proj(x)) * self.up_proj(x))
 
 
-class Llama4TextWeightlessRMSNorm(torch.nn.Module):
-    def __init__(self, eps: float = 1e-6):
+class Llama4TextWeightlessRMSNorm(nn.Module):
+    def __init__(self, eps=1e-6):
         super().__init__()
         self.variance_epsilon = eps
 
-    def _norm(self, x):
-        return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + self.variance_epsilon)
-
     def forward(self, x):
-        return self._norm(x.float()).type_as(x)
-
-    def extra_repr(self):
-        return f"eps={self.variance_epsilon}"
+        fp = x.float()
+        return (fp * torch.rsqrt(fp.square().mean(-1, keepdim=True) + self.variance_epsilon)).to(x.dtype)
 
 
-# Deprecated alias, kept for BC
-Llama4TextL2Norm = Llama4TextWeightlessRMSNorm
+class Llama4TextL2Norm(Llama4TextWeightlessRMSNorm):
+    def forward(self, x):
+        return F.normalize(x.float(), dim=-1, eps=self.variance_epsilon).to(x.dtype)
 
 
-class Llama4TextRMSNorm(nn.Module):
+class Llama4TextRMSNorm(LlamaRMSNorm):
     def __init__(self, hidden_size, eps=1e-5):
-        """
-        Llama4RMSNorm is equivalent to T5LayerNorm
-        """
-        super().__init__()
-        self.variance_epsilon = eps
-        self.weight = nn.Parameter(torch.ones(hidden_size))
-
-    def _norm(self, x):
-        return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + self.variance_epsilon)
-
-    def forward(self, x):
-        output = self._norm(x.float()).type_as(x)
-        return output * self.weight
-
-    def extra_repr(self):
-        return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
+        super().__init__(hidden_size, eps)
 
 
 class Llama4Router(nn.Linear):
@@ -153,1100 +83,482 @@ class Llama4Router(nn.Linear):
         self.top_k = config.num_experts_per_tok
 
     def forward(self, hidden_states):
-        router_logits = super().forward(hidden_states)
-        router_top_value, router_indices = torch.topk(router_logits, self.top_k, dim=1)
-        router_scores = torch.full_like(router_logits, float("-inf")).scatter_(1, router_indices, router_top_value)
-        router_scores = torch.nn.functional.sigmoid(router_scores.float()).to(router_scores.dtype)
-        return router_scores, router_logits
+        logits = super().forward(hidden_states)
+        scores, experts = logits.topk(self.top_k, dim=-1)
+        selected = torch.full_like(logits, -torch.inf).scatter_(-1, experts, scores)
+        return selected.sigmoid(), logits
 
 
 class Llama4TextMoe(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.top_k = config.num_experts_per_tok
-        self.hidden_dim = config.hidden_size
         self.num_experts = config.num_local_experts
+        self.hidden_dim = config.hidden_size
+        self.top_k = config.num_experts_per_tok
         self.experts = Llama4TextExperts(config)
         self.router = Llama4Router(config)
-        self.shared_expert = Llama4TextMLP(config)
+        self.shared_expert = Llama4TextMLP(config, config.intermediate_size)
 
     def forward(self, hidden_states):
-        hidden_states = hidden_states.reshape(-1, self.hidden_dim)
-        router_scores, router_logits = self.router(hidden_states)
-        routed_in = hidden_states.repeat(router_scores.shape[1], 1)
-        routed_in = routed_in * router_scores.transpose(0, 1).reshape(-1, 1)
-        routed_out = self.experts(routed_in)
-        out = self.shared_expert(hidden_states)
-        out.add_(routed_out.reshape(router_scores.shape[1], -1, routed_out.shape[-1]).sum(dim=0))
-        return out, router_logits
+        tokens = hidden_states.reshape(-1, self.hidden_dim)
+        weights, logits = self.router(tokens)
+        routed = weights.T.unsqueeze(-1) * tokens
+        updates = self.experts(routed.reshape(-1, self.hidden_dim)).view_as(routed)
+        return self.shared_expert(tokens) + updates.sum(0), logits
 
 
-# Copied from gptqmodel.models.ports.native.llama.modeling_llama.LlamaRotaryEmbedding with Llama->Llama4Text
-class Llama4TextRotaryEmbedding(nn.Module):
-    # Ignore copy
-    def __init__(self, config: Llama4TextConfig):
-        super().__init__()
-        self.max_seq_len_cached = config.max_position_embeddings
-        self.original_max_seq_len = config.max_position_embeddings
-
-        self.config = config
-
-        self.rope_type = self.config.rope_parameters["rope_type"]
-        rope_init_fn: Callable = self.compute_default_rope_parameters
-        if self.rope_type != "default":
-            rope_init_fn = ROPE_INIT_FUNCTIONS[self.rope_type]
-        inv_freq, self.attention_scaling = rope_init_fn(self.config)
-
-        self.inv_freq = nn.Buffer(inv_freq, persistent=False)
-        self.original_inv_freq = nn.Buffer(inv_freq.clone(), persistent=False)
-
-    @staticmethod
-    def compute_default_rope_parameters(config: Llama4TextConfig, **kwargs) -> tuple[torch.Tensor, float]:
-        """
-        Computes the inverse frequencies according to the original RoPE implementation
-        Args:
-            config ([`~transformers.PreTrainedConfig`]):
-                The model configuration.
-        Returns:
-            Tuple of (`torch.Tensor`, `float`), containing the inverse frequencies for the RoPE embeddings and the
-            post-processing scaling factor applied to the computed cos/sin (unused in this type of RoPE).
-        """
-        base = config.rope_parameters["rope_theta"]
-        dim = getattr(config, "head_dim", None) or config.hidden_size // config.num_attention_heads
-
-        attention_factor = 1.0  # Unused in this type of RoPE
-        # Compute the inverse frequencies
-        inv_freq = 1.0 / (base ** (torch.arange(0, dim, 2, dtype=torch.float) / dim))
-        return inv_freq, attention_factor
-
-    # Ignore copy
-    @dynamic_rope_update  # power user: used with advanced RoPE types (e.g. dynamic rope)
+class Llama4TextRotaryEmbedding(LlamaRotaryEmbedding):
+    @torch.no_grad()
+    @dynamic_rope_update
     def forward(self, x, position_ids):
-        freqs = position_ids[..., None].float() * self.inv_freq.to(device=x.device, dtype=torch.float)
-        freqs_cis = torch.polar(torch.ones_like(freqs), freqs)  # Convert to complex representation
-        freqs_cis = freqs_cis * self.attention_scaling
-
-        return freqs_cis
+        angles = position_ids.float().unsqueeze(-1) * self.inv_freq.float()
+        return torch.polar(torch.ones_like(angles), angles) * self.attention_scaling
 
 
-def apply_rotary_emb(
-    xq: torch.Tensor,
-    xk: torch.Tensor,
-    freqs_cis: torch.Tensor,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    xq_ = torch.view_as_complex(xq.float().reshape(*xq.shape[:-1], -1, 2))
-    xk_ = torch.view_as_complex(xk.float().reshape(*xk.shape[:-1], -1, 2))
-    xq_out = torch.view_as_real(xq_ * freqs_cis[:, :, None, :]).flatten(3)
-    xk_out = torch.view_as_real(xk_ * freqs_cis[:, :, None, :]).flatten(3)
-    return xq_out.type_as(xq), xk_out.type_as(xk)
+def _rotate(x, freqs):
+    pairs = torch.view_as_complex(x.float().reshape(*x.shape[:-1], -1, 2))
+    return torch.view_as_real(pairs * freqs).flatten(-2).to(x.dtype)
 
 
-def repeat_kv(hidden_states: torch.Tensor, n_rep: int) -> torch.Tensor:
-    """
-    This is the equivalent of torch.repeat_interleave(x, dim=1, repeats=n_rep). The hidden states go from (batch,
-    num_key_value_heads, seqlen, head_dim) to (batch, num_attention_heads, seqlen, head_dim)
-    """
-    batch, num_key_value_heads, slen, head_dim = hidden_states.shape
-    if n_rep == 1:
-        return hidden_states
-    hidden_states = hidden_states[:, :, None, :, :].expand(batch, num_key_value_heads, n_rep, slen, head_dim)
-    return hidden_states.reshape(batch, num_key_value_heads * n_rep, slen, head_dim)
-
-
-# Adapted from gptqmodel.models.ports.native.llama.modeling_llama.eager_attention_forward -> llama4 doesn't cast attn weights to fp32
-def eager_attention_forward(
-    module: nn.Module,
-    query: torch.Tensor,
-    key: torch.Tensor,
-    value: torch.Tensor,
-    attention_mask: torch.Tensor | None,
-    scaling: float,
-    dropout: float = 0.0,
-    **kwargs,
-):
-    key_states = repeat_kv(key, module.num_key_value_groups)
-    value_states = repeat_kv(value, module.num_key_value_groups)
-
-    attn_weights = torch.matmul(query, key_states.transpose(2, 3)) * scaling
-    if attention_mask is not None:
-        attn_weights = attn_weights + attention_mask
-
-    attn_weights = nn.functional.softmax(attn_weights, dim=-1)
-    attn_weights = nn.functional.dropout(attn_weights, p=dropout, training=module.training)
-    attn_output = torch.matmul(attn_weights, value_states)
-    attn_output = attn_output.transpose(1, 2).contiguous()
-
-    return attn_output, attn_weights
-
-
-# Adapted from gptqmodel.models.ports.native.llama.modeling_llama.eager_attention_forward -> llama4 doesn't cast attn weights to fp32
-def vision_eager_attention_forward(
-    module: nn.Module,
-    query: torch.Tensor,
-    key: torch.Tensor,
-    value: torch.Tensor,
-    attention_mask: torch.Tensor | None,
-    scaling: float,
-    dropout: float = 0.0,
-    **kwargs,
-):
-    key_states = repeat_kv(key, module.num_key_value_groups)
-    value_states = repeat_kv(value, module.num_key_value_groups)
-
-    attn_weights = torch.matmul(query, key_states.transpose(2, 3)) * module.head_dim**-0.5
-    if attention_mask is not None:
-        attn_weights = attn_weights + attention_mask
-
-    attn_weights = nn.functional.softmax(attn_weights, dim=-1)
-    attn_weights = nn.functional.dropout(attn_weights, p=dropout, training=module.training)
-    attn_output = torch.matmul(attn_weights, value_states)
-    attn_output = attn_output.transpose(1, 2).contiguous()
-
-    return attn_output, attn_weights
+def apply_rotary_emb(xq, xk, freqs_cis):
+    rotation = freqs_cis.unsqueeze(-2)
+    return _rotate(xq, rotation), _rotate(xk, rotation)
 
 
 class Llama4TextAttention(nn.Module):
-    """Multi-headed attention from 'Attention Is All You Need' paper"""
-
-    def __init__(self, config: Llama4TextConfig, layer_idx):
+    def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.head_dim = getattr(config, "head_dim", config.hidden_size // config.num_attention_heads)
+        self.head_dim = config.head_dim
         self.num_attention_heads = config.num_attention_heads
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
         self.num_key_value_heads = config.num_key_value_heads
-        self.scaling = self.head_dim**-0.5
-        self.attn_scale = config.attn_scale
-        self.floor_scale = config.floor_scale
+        self.num_key_value_groups = self.num_attention_heads // self.num_key_value_heads
+        self.scaling = self.head_dim ** -0.5
         self.attn_temperature_tuning = config.attn_temperature_tuning
+        self.floor_scale = config.floor_scale
+        self.attn_scale = config.attn_scale
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
         self.use_rope = config.no_rope_layers[layer_idx]
-        self.q_proj = nn.Linear(
-            config.hidden_size, config.num_attention_heads * self.head_dim, bias=config.attention_bias
-        )
-        self.k_proj = nn.Linear(
-            config.hidden_size, config.num_key_value_heads * self.head_dim, bias=config.attention_bias
-        )
-        self.v_proj = nn.Linear(
-            config.hidden_size, config.num_key_value_heads * self.head_dim, bias=config.attention_bias
-        )
-        self.o_proj = nn.Linear(
-            config.num_attention_heads * self.head_dim, config.hidden_size, bias=config.attention_bias
-        )
-        if self.config.use_qk_norm and self.use_rope:
-            self.qk_norm = Llama4TextWeightlessRMSNorm(config.rms_norm_eps)
+        q_width = self.num_attention_heads * self.head_dim
+        kv_width = self.num_key_value_heads * self.head_dim
+        self.q_proj = nn.Linear(config.hidden_size, q_width, bias=config.attention_bias)
+        self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.o_proj = nn.Linear(q_width, config.hidden_size, bias=config.attention_bias)
+        self.qk_norm = Llama4TextWeightlessRMSNorm(config.rms_norm_eps) if config.use_qk_norm and self.use_rope else None
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
-    def forward(
-        self,
-        hidden_states: torch.Tensor,
-        position_embeddings: tuple[torch.Tensor, torch.Tensor],
-        attention_mask: torch.Tensor | None,
-        cache: Cache | None = None,
-        **kwargs: Unpack[FlashAttentionKwargs],
-    ) -> tuple[torch.Tensor, torch.Tensor | None, tuple[torch.Tensor] | None]:
-        input_shape = hidden_states.shape[:-1]
-        hidden_shape = (*input_shape, -1, self.head_dim)
-
-        query_states = self.q_proj(hidden_states).view(hidden_shape)
-        key_states = self.k_proj(hidden_states).view(*input_shape, -1, self.head_dim)
-        value_states = self.v_proj(hidden_states).view(hidden_shape).transpose(1, 2)
-
-        if self.use_rope:  # the 16E model skips rope for long context on certain layers
-            query_states, key_states = apply_rotary_emb(
-                query_states, key_states, position_embeddings.to(query_states.device)
-            )
-
-        if hasattr(self, "qk_norm"):  # the 128E model does not use qk_norm
-            query_states = self.qk_norm(query_states)
-            key_states = self.qk_norm(key_states)
-
-        # Use temperature tuning from https://huggingface.co/papers/2501.19399) to NoROPE layers
-        if self.attn_temperature_tuning and not self.use_rope:
-            past_seen_tokens = cache.get_seq_length(self.layer_idx) if cache is not None else 0
-            positions = torch.arange(hidden_states.shape[1], device=hidden_states.device) + past_seen_tokens
-            attn_scales = (
-                torch.log1p(torch.floor((positions.float() + 1.0) / self.floor_scale)) * self.attn_scale + 1.0
-            )
-            attn_scales = attn_scales.view((1, input_shape[-1], 1, 1)).expand((*input_shape, 1, 1))  # batch size > 1
-            query_states = (query_states * attn_scales).to(query_states.dtype)
-
-        query_states = query_states.transpose(1, 2)
-        key_states = key_states.transpose(1, 2)
-
+    def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
+        batch, length = hidden_states.shape[:2]
+        q, k, v = [p(hidden_states).reshape(batch, length, -1, self.head_dim)
+                   for p in (self.q_proj, self.k_proj, self.v_proj)]
+        if self.use_rope:
+            q, k = apply_rotary_emb(q, k, position_embeddings)
+        if self.qk_norm is not None:
+            q, k = self.qk_norm(q), self.qk_norm(k)
+        if not self.use_rope and self.attn_temperature_tuning:
+            offset = cache.get_seq_length(self.layer_idx) if cache is not None else 0
+            positions = torch.arange(1, length + 1, device=q.device) + offset
+            scale = 1 + self.attn_scale * torch.log1p(positions // self.floor_scale)
+            q = q * scale.view(1, -1, 1, 1).to(q.dtype)
+        q, k, v = (t.transpose(1, 2) for t in (q, k, v))
         if cache is not None:
-            key_states, value_states = cache.update(key_states, value_states, self.layer_idx, kwargs=kwargs)
-
-        attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
-        )
-        attn_output, attn_weights = attention_interface(
-            self,
-            query_states,
-            key_states,
-            value_states,
-            attention_mask,
-            dropout=0.0 if not self.training else self.attention_dropout,
-            scaling=self.scaling,
-            **kwargs,
-        )
-
-        attn_output = attn_output.reshape(*input_shape, -1).contiguous()
-        attn_output = self.o_proj(attn_output)
-        return attn_output, attn_weights
+            k, v = cache.update(k, v, self.layer_idx)
+        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        result, weights = backend(self, q, k, v, attention_mask, scaling=self.scaling,
+                                  dropout=self.attention_dropout if self.training else 0, **kwargs)
+        return self.o_proj(result.reshape(batch, length, -1)), weights
 
 
 class Llama4TextDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.hidden_size = config.hidden_size
         self.layer_idx = layer_idx
-        self.self_attn = Llama4TextAttention(config, layer_idx)
+        self.hidden_size = config.hidden_size
         self.is_moe_layer = layer_idx in config.moe_layers
-        if self.is_moe_layer:  # the 128E model interleaves dense / sparse
-            self.feed_forward = Llama4TextMoe(config)
-        else:
-            self.feed_forward = Llama4TextMLP(config, intermediate_size=config.intermediate_size_mlp)
+        self.self_attn = Llama4TextAttention(config, layer_idx)
+        self.feed_forward = Llama4TextMoe(config) if self.is_moe_layer else Llama4TextMLP(config)
+        self.input_layernorm = Llama4TextRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attention_layernorm = Llama4TextRMSNorm(config.hidden_size, config.rms_norm_eps)
 
-        self.input_layernorm = Llama4TextRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-        self.post_attention_layernorm = Llama4TextRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
-    def forward(
-        self,
-        hidden_states: torch.Tensor,
-        attention_mask: torch.Tensor | None = None,
-        position_ids: torch.LongTensor | None = None,
-        cache: Cache | None = None,
-        use_cache: bool | None = False,
-        position_embeddings: tuple[torch.Tensor, torch.Tensor] | None = None,
-        **kwargs: Unpack[FlashAttentionKwargs],
-    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None]:
-        residual = hidden_states
-
-        hidden_states = self.input_layernorm(hidden_states)
-
-        # Self Attention
-        attention_states, _ = self.self_attn(
-            hidden_states=hidden_states,
-            position_embeddings=position_embeddings,
-            attention_mask=attention_mask,
-            cache=cache,
-            use_cache=use_cache,
-            **kwargs,
-        )
-        hidden_states = residual + attention_states
-
-        # Fully Connected
-        residual = hidden_states
-        hidden_states = self.post_attention_layernorm(hidden_states)
-        hidden_states = self.feed_forward(hidden_states)
+    def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=False,
+                position_embeddings=None, **kwargs):
+        attn, _ = self.self_attn(self.input_layernorm(hidden_states), position_embeddings, attention_mask,
+                                 cache=cache, use_cache=use_cache, **kwargs)
+        hidden = hidden_states + attn
+        update = self.feed_forward(self.post_attention_layernorm(hidden))
         if self.is_moe_layer:
-            hidden_states, _ = hidden_states
-        hidden_states = residual + hidden_states.view(residual.shape)
-        return hidden_states
+            update = update[0].reshape_as(hidden)
+        return hidden + update
 
 
-@auto_docstring
 class Llama4PreTrainedModel(NativePreTrainedModel):
-    config: Llama4Config
-    input_modalities = ("image", "text")
+    config_class = Llama4Config
     supports_gradient_checkpointing = True
-    _supports_flash_attn = False
+    _supports_flash_attn = True
     _supports_sdpa = True
     _supports_flex_attn = True
-
-    _can_compile_fullgraph = True
     _supports_attention_backend = True
+    _can_compile_fullgraph = True
 
     def _init_weights(self, module):
         super()._init_weights(module)
-        std = (
-            self.config.initializer_range
-            if hasattr(self.config, "initializer_range")
-            else self.config.text_config.initializer_range
-        )
         if isinstance(module, Llama4TextExperts):
-            init.normal_(module.gate_up_proj, mean=0.0, std=std)
-            init.normal_(module.down_proj, mean=0.0, std=std)
+            nn.init.normal_(module.gate_up_proj, std=self.config.get_text_config().initializer_range)
+            nn.init.normal_(module.down_proj, std=self.config.get_text_config().initializer_range)
         elif isinstance(module, Llama4VisionRotaryEmbedding):
-            init.copy_(module.freqs_ci, module._compute_freqs_ci(module.config))
+            module.freqs_ci.copy_(module._compute_freqs_ci(module.config))
         elif isinstance(module, Llama4VisionModel):
-            init.normal_(module.class_embedding, std=module.scale)
-            init.normal_(module.positional_embedding_vlm, std=module.scale)
+            nn.init.normal_(module.class_embedding, std=module.scale)
+            nn.init.normal_(module.positional_embedding_vlm, std=module.scale)
 
 
-@auto_docstring
 class Llama4TextModel(Llama4PreTrainedModel):
-    _no_split_modules = ["Llama4TextDecoderLayer"]
+    config_class = Llama4TextConfig
     base_model_prefix = "model"
-    input_modalities = ("text",)
-    config: Llama4TextConfig
-    _can_record_outputs = {
-        "attentions": Llama4TextAttention,
-        "hidden_states": Llama4TextDecoderLayer,
-        "router_logits": OutputRecorder(Llama4Router, index=1),
-    }
+    _no_split_modules = ["Llama4TextDecoderLayer"]
+    _can_record_outputs = {"attentions": Llama4TextAttention, "hidden_states": Llama4TextDecoderLayer,
+                           "router_logits": OutputRecorder(Llama4Router, index=1)}
 
-    def __init__(self, config: Llama4TextConfig):
+    def __init__(self, config):
         super().__init__(config)
-        self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
-
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, self.padding_idx)
-        self.layers = nn.ModuleList(
-            [Llama4TextDecoderLayer(config, layer_idx) for layer_idx in range(config.num_hidden_layers)]
-        )
-        self.norm = Llama4TextRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-        self.rotary_emb = Llama4TextRotaryEmbedding(config=config)
+        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList(Llama4TextDecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.norm = Llama4TextRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.rotary_emb = Llama4TextRotaryEmbedding(config)
         self.gradient_checkpointing = False
-
-        # Initialize weights and apply final processing
         self.post_init()
 
     @merge_with_config_defaults
     @capture_outputs
-    @auto_docstring
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
-    def forward(
-        self,
-        input_ids: torch.LongTensor | None = None,
-        attention_mask: torch.Tensor | None = None,
-        position_ids: torch.LongTensor | None = None,
-        cache: Cache | None = None,
-        inputs_embeds: torch.Tensor | None = None,
-        use_cache: bool | None = None,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> tuple | MoeModelOutputWithPast:
-        if (input_ids is None) ^ (inputs_embeds is not None):
-            raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
-
-        if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids.to(self.embed_tokens.weight.device))
-
+    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
+                inputs_embeds=None, use_cache=None, **kwargs):
+        if (input_ids is None) == (inputs_embeds is None):
+            raise ValueError("Supply exactly one of input_ids and inputs_embeds")
+        hidden = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
-
         if position_ids is None:
-            past_seen_tokens = cache.get_seq_length() if cache is not None else 0
-            position_ids = torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device) + past_seen_tokens
-            position_ids = position_ids.unsqueeze(0)
-
-        # It may already have been prepared by e.g. `generate`
-        if not isinstance(causal_mask_mapping := attention_mask, dict):
-            # Prepare mask arguments
-            mask_kwargs = {
-                "config": self.config,
-                "inputs_embeds": inputs_embeds,
-                "attention_mask": attention_mask,
-                "cache": cache,
-                "position_ids": position_ids,
-            }
-            # Create the masks, only for the layer types that are present
-            mask_creation_functions = {
-                "full_attention": lambda: create_causal_mask(**mask_kwargs),
-                "chunked_attention": lambda: create_chunked_causal_mask(**mask_kwargs),
-            }
-            causal_mask_mapping = {}
-            for layer_type in set(self.config.layer_types):
-                causal_mask_mapping[layer_type] = mask_creation_functions[layer_type]()
-
-        hidden_states = inputs_embeds
-
-        # create position embeddings to be shared across the decoder layers
-        freq_cis = self.rotary_emb(hidden_states, position_ids)
-
-        for i, decoder_layer in enumerate(self.layers[: self.config.num_hidden_layers]):
-            hidden_states = decoder_layer(
-                hidden_states,
-                attention_mask=causal_mask_mapping[self.config.layer_types[i]],
-                position_ids=position_ids,
-                cache=cache,
-                use_cache=use_cache,
-                position_embeddings=freq_cis,
-                **kwargs,
-            )
-        hidden_states = self.norm(hidden_states)
-
-        return MoeModelOutputWithPast(
-            last_hidden_state=hidden_states,
-            cache=cache if use_cache else None,
-        )
+            offset = cache.get_seq_length() if cache is not None else 0
+            position_ids = (torch.arange(hidden.shape[1], device=hidden.device) + offset).unsqueeze(0)
+        masks = attention_mask
+        if not isinstance(masks, dict):
+            args = self.config, hidden, attention_mask, cache, position_ids
+            builders = {"full_attention": create_causal_mask, "chunked_attention": create_chunked_causal_mask}
+            masks = {kind: builders[kind](*args) for kind in set(self.config.layer_types)}
+        rotation = self.rotary_emb(hidden, position_ids)
+        for layer, kind in zip(self.layers, self.config.layer_types):
+            hidden = layer(hidden, attention_mask=masks[kind], cache=cache, position_ids=position_ids,
+                           use_cache=use_cache, position_embeddings=rotation, **kwargs)
+        return MoeModelOutputWithPast(last_hidden_state=self.norm(hidden), cache=cache)
 
 
 class Llama4ForCausalLM(Llama4PreTrainedModel, GenerationMixin):
-    _no_split_modules = ["Llama4TextDecoderLayer"]
-    base_model_prefix = "language_model"
+    config_class = Llama4TextConfig
     _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
-    _fsdp_plan = {"lm_head": "keep_full_weight"}
-    _tp_plan = {"lm_head": "colwise_gather_output"}
-    config: Llama4TextConfig
+    base_model_prefix = "language_model"
+    _no_split_modules = ["Llama4TextDecoderLayer"]
 
-    def __init__(self, config: Llama4TextConfig):
+    def __init__(self, config):
         super().__init__(config)
         self.model = Llama4TextModel(config)
-        self.vocab_size = config.vocab_size
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
-
-        # Initialize weights and apply final processing
         self.post_init()
 
     @can_return_tuple
-    @auto_docstring
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
-    def forward(
-        self,
-        input_ids: torch.LongTensor | None = None,
-        attention_mask: torch.Tensor | None = None,
-        position_ids: torch.LongTensor | None = None,
-        cache: Cache | None = None,
-        inputs_embeds: torch.Tensor | None = None,
-        labels: torch.LongTensor | None = None,
-        use_cache: bool | None = None,
-        logits_to_keep: int | torch.Tensor = 0,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> tuple | MoeCausalLMOutputWithPast:
-        r"""
-        Example:
-
-        ```python
-        >>> from transformers import AutoTokenizer, Llama4ForCausalLM
-
-        >>> model = Llama4ForCausalLM.from_pretrained("meta-llama4/Llama4-2-7b-hf")
-        >>> tokenizer = AutoTokenizer.from_pretrained("meta-llama4/Llama4-2-7b-hf")
-
-        >>> prompt = "Hey, are you conscious? Can you talk to me?"
-        >>> inputs = tokenizer(prompt, return_tensors="pt")
-
-        >>> # Generate
-        >>> generate_ids = model.generate(inputs.input_ids, max_length=30)
-        >>> tokenizer.batch_decode(generate_ids, skip_special_tokens=True, clean_up_tokenization_spaces=False)[0]
-        "Hey, are you conscious? Can you talk to me?\nI'm not conscious, but I can talk to you."
-        ```"""
-        outputs = self.model(
-            input_ids=input_ids,
-            attention_mask=attention_mask,
-            position_ids=position_ids,
-            cache=cache,
-            inputs_embeds=inputs_embeds,
-            use_cache=use_cache,
-            **kwargs,
-        )
-
-        hidden_states = outputs[0]
-        hidden_states = slice_logits_to_keep(hidden_states, logits_to_keep)
-        logits = self.lm_head(hidden_states)
-        loss = None
-        if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size, **kwargs)
-
-        return MoeCausalLMOutputWithPast(
-            loss=loss,
-            logits=logits,
-            cache=outputs.cache,
-            hidden_states=outputs.hidden_states,
-            attentions=outputs.attentions,
-            router_logits=outputs.router_logits,
-        )
+    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
+                inputs_embeds=None, labels=None, use_cache=None, logits_to_keep=0, **kwargs):
+        out = self.model(input_ids=input_ids, inputs_embeds=inputs_embeds, attention_mask=attention_mask,
+                         position_ids=position_ids, cache=cache, use_cache=use_cache, return_dict=True, **kwargs)
+        keep = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
+        logits = self.lm_head(out.last_hidden_state[:, keep])
+        loss = None if labels is None else self.loss_function(logits, labels, self.config.vocab_size, **kwargs)
+        return MoeCausalLMOutputWithPast(loss=loss, logits=logits, cache=out.cache, hidden_states=out.hidden_states,
+                                        router_logits=out.router_logits, attentions=out.attentions)
 
 
-@auto_docstring
 @dataclass
 class Llama4CausalLMOutputWithPast(MultimodalCausalLMOutputWithPast):
-    r"""
-    router_logits (`tuple(torch.FloatTensor)`, *optional*, returned when `output_router_logits=True` is passed):
-        Tuple of `torch.FloatTensor` (one for each MoE layer) of shape `(batch_size * sequence_length, num_experts)`.
-    """
-
-    router_logits: tuple[torch.FloatTensor] | None = None
+    router_logits: tuple[torch.Tensor, ...] | None = None
 
     @property
     def image_hidden_states(self):
-        logger.warning_once(
-            "`image_hidden_states` is deprecated and will return a list of all hidden "
-            "states per layer from v5.30; Use `out.image_outputs.pooler_output` to obtain pooled features."
-        )
-        if self.image_outputs is None:
-            return None
-        return self.image_outputs.pooler_output
+        return None if self.image_outputs is None else self.image_outputs.pooler_output
 
 
-class Llama4VisionMLP2(torch.nn.Module):
+class Llama4VisionMLP2(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.hidden_size = config.hidden_size
-        self.intermediate_size = config.intermediate_size
-        self.fc1 = nn.Linear(self.intermediate_size, config.projector_input_dim, bias=False)
-        self.fc2 = nn.Linear(config.projector_output_dim, config.projector_output_dim, bias=False)
-        self.activation_fn = nn.GELU()  # ACT2FN[config.hidden_act]
         self.dropout = config.projector_dropout
+        expanded = int(config.hidden_size / config.pixel_shuffle_ratio**2)
+        self.fc1 = nn.Linear(expanded, config.projector_input_dim, bias=False)
+        self.fc2 = nn.Linear(config.projector_input_dim, config.projector_output_dim, bias=False)
+        self.activation_fn = nn.GELU()
 
     def forward(self, hidden_states):
-        hidden_states = self.fc1(hidden_states)
-        hidden_states = self.activation_fn(hidden_states)
-        hidden_states = F.dropout(hidden_states, p=self.dropout, training=self.training)
-        return self.activation_fn(self.fc2(hidden_states))
+        for layer in (self.fc1, self.fc2):
+            hidden_states = self.activation_fn(layer(hidden_states))
+            hidden_states = F.dropout(hidden_states, self.dropout, self.training)
+        return hidden_states
 
 
 class Llama4MultiModalProjector(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.linear_1 = nn.Linear(
-            config.vision_config.vision_output_dim,
-            config.text_config.hidden_size,
-            bias=False,
-        )
+        self.linear_1 = nn.Linear(config.vision_config.vision_output_dim, config.text_config.hidden_size,
+                                  bias=config.vision_config.multi_modal_projector_bias)
 
     def forward(self, image_features):
-        hidden_states = self.linear_1(image_features)
-        return hidden_states
+        return self.linear_1(image_features)
 
 
 def pixel_shuffle(input_tensor, shuffle_ratio):
-    # input_tensor: [batch_size, num_patches, channels]
-    batch_size, num_patches, channels = input_tensor.shape
-    patch_size = int(math.sqrt(num_patches))
-
-    input_tensor = input_tensor.view(batch_size, patch_size, patch_size, -1)
-    batch_size, height, width, channels = input_tensor.size()
-
-    reshaped_tensor = input_tensor.view(batch_size, height, int(width * shuffle_ratio), int(channels / shuffle_ratio))
-    reshaped_tensor = reshaped_tensor.permute(0, 2, 1, 3).contiguous()
-
-    reshaped_tensor = reshaped_tensor.view(
-        batch_size, int(height * shuffle_ratio), int(width * shuffle_ratio), int(channels / (shuffle_ratio**2))
-    )
-    reshaped_tensor = reshaped_tensor.permute(0, 2, 1, 3).contiguous()
-
-    output_tensor = reshaped_tensor.view(batch_size, -1, reshaped_tensor.shape[-1])
-    return output_tensor
+    batch, patches, dim = input_tensor.shape
+    side = int(patches ** 0.5)
+    small = int(side * shuffle_ratio)
+    group = side // small
+    grid = input_tensor.reshape(batch, small, group, small, group, dim)
+    return grid.permute(0, 1, 3, 2, 4, 5).reshape(batch, small * small, -1)
 
 
 class Llama4VisionPixelShuffleMLP(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.pixel_shuffle_ratio = config.pixel_shuffle_ratio
-        self.inner_dim = int(config.projector_input_dim // (self.pixel_shuffle_ratio**2))
-        self.output_dim = config.projector_output_dim
         self.mlp = Llama4VisionMLP2(config)
 
-    def forward(self, encoded_patches: torch.Tensor) -> torch.Tensor:
-        encoded_patches = pixel_shuffle(encoded_patches, self.pixel_shuffle_ratio)
-        return self.mlp(encoded_patches)
+    def forward(self, encoded_patches):
+        return self.mlp(pixel_shuffle(encoded_patches, self.pixel_shuffle_ratio))
 
 
-# TODO there is a different RoPE for vision encoder, defined as below
-def reshape_for_broadcast(freqs_ci: torch.Tensor, query: torch.Tensor):
-    ndim = query.ndim
-    shape = [d if i == 1 or i == ndim - 1 else 1 for i, d in enumerate(query.shape)]
-    return freqs_ci.view(*shape)
+def reshape_for_broadcast(freqs_ci, query):
+    return freqs_ci.unsqueeze(0)
 
 
-def vision_apply_rotary_emb(
-    query: torch.Tensor,
-    key: torch.Tensor,
-    freqs_ci: torch.Tensor,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    query_ = torch.view_as_complex(query.float().reshape(*query.shape[:-1], -1, 2))
-    key_ = torch.view_as_complex(key.float().reshape(*key.shape[:-1], -1, 2))
-    freqs_ci = reshape_for_broadcast(freqs_ci=freqs_ci, query=query_)  # freqs_ci[:,:,None,:]
-    freqs_ci = freqs_ci.to(query_.device)
-    query_out = torch.view_as_real(query_ * freqs_ci).flatten(3)
-    key_out = torch.view_as_real(key_ * freqs_ci).flatten(3)
-    return query_out.type_as(query), key_out.type_as(key)  # but this drops to 8e-3
+def vision_apply_rotary_emb(query, key, freqs_ci):
+    freqs = reshape_for_broadcast(freqs_ci, query)
+    return _rotate(query, freqs), _rotate(key, freqs)
+
+
+vision_eager_attention_forward = eager_attention_forward
 
 
 class Llama4VisionAttention(nn.Module):
-    def __init__(self, config: Llama4VisionConfig):
+    def __init__(self, config):
         super().__init__()
         self.config = config
         self.embed_dim = config.hidden_size
         self.num_heads = config.num_attention_heads
-        self.head_dim = config.hidden_size // config.num_attention_heads
+        self.head_dim = self.embed_dim // self.num_heads
         self.num_key_value_groups = 1
         self.attention_dropout = config.attention_dropout
-        self.scaling = self.head_dim**-0.5
+        self.scaling = self.head_dim ** -0.5
+        self.is_causal = False
+        self.q_proj = nn.Linear(self.embed_dim, self.embed_dim)
+        self.k_proj = nn.Linear(self.embed_dim, self.embed_dim)
+        self.v_proj = nn.Linear(self.embed_dim, self.embed_dim)
+        self.o_proj = nn.Linear(self.embed_dim, self.embed_dim)
 
-        self.q_proj = nn.Linear(self.embed_dim, self.num_heads * self.head_dim, bias=True)
-        self.k_proj = nn.Linear(self.embed_dim, self.num_heads * self.head_dim, bias=True)
-        self.v_proj = nn.Linear(self.embed_dim, self.num_heads * self.head_dim, bias=True)
-        self.o_proj = nn.Linear(self.num_heads * self.head_dim, self.embed_dim, bias=True)
-
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
-    def forward(
-        self,
-        hidden_states: torch.Tensor,
-        freqs_ci: torch.Tensor,
-        attention_mask: torch.Tensor | None = None,
-        cache: Cache | None = None,
-        **kwargs: Unpack[FlashAttentionKwargs],
-    ) -> tuple[torch.Tensor, torch.Tensor | None, tuple[torch.Tensor] | None]:
-        input_shape = hidden_states.shape[:-1]
-        hidden_shape = (*input_shape, -1, self.head_dim)
-
-        query_states = self.q_proj(hidden_states).view(hidden_shape)
-        key_states = self.k_proj(hidden_states).view(hidden_shape)
-        value_states = self.v_proj(hidden_states).view(hidden_shape)
-
-        query_states, key_states = vision_apply_rotary_emb(query_states, key_states, freqs_ci=freqs_ci)
-
-        query_states = query_states.transpose(1, 2)
-        key_states = key_states.transpose(1, 2)
-        value_states = value_states.transpose(1, 2)
-
-        attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, vision_eager_attention_forward
-        )
-
-        attn_output, attn_weights = attention_interface(
-            self,
-            query_states,
-            key_states,
-            value_states,
-            None,
-            dropout=0.0 if not self.training else self.attention_dropout,
-            scaling=None,  # TODO Might be enforced here for TP compatibility as scaling is not just sqrt(head_dim)
-            is_causal=False,  # HAS TO BE ENFORCED
-            **kwargs,
-        )
-
-        attn_output = attn_output.reshape(*input_shape, -1).contiguous()
-        attn_output = self.o_proj(attn_output)
-        return attn_output, attn_weights
+    def forward(self, hidden_states, freqs_ci, attention_mask=None, cache=None, **kwargs):
+        b, s, _ = hidden_states.shape
+        q, k, v = (p(hidden_states).view(b, s, self.num_heads, self.head_dim)
+                   for p in (self.q_proj, self.k_proj, self.v_proj))
+        q, k = vision_apply_rotary_emb(q, k, freqs_ci)
+        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, vision_eager_attention_forward)
+        result, weights = backend(self, q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2),
+                                  attention_mask, scaling=self.scaling,
+                                  dropout=self.attention_dropout if self.training else 0, **kwargs)
+        return self.o_proj(result.reshape_as(hidden_states)), weights
 
 
 class Llama4VisionMLP(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.config = config
-        self.activation_fn = nn.GELU()  # ACT2FN[config.hidden_act]
-        self.fc1 = nn.Linear(config.hidden_size, config.intermediate_size, bias=True)
-        self.fc2 = nn.Linear(config.intermediate_size, config.hidden_size, bias=True)
+        self.activation_fn = nn.GELU()
+        self.fc1 = nn.Linear(config.hidden_size, config.intermediate_size)
+        self.fc2 = nn.Linear(config.intermediate_size, config.hidden_size)
 
-    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        hidden_states = self.fc1(hidden_states)
-        hidden_states = self.activation_fn(hidden_states)
-        hidden_states = self.fc2(hidden_states)
-        return hidden_states
+    def forward(self, hidden_states):
+        return self.fc2(self.activation_fn(self.fc1(hidden_states)))
 
 
 class Llama4VisionEncoderLayer(GradientCheckpointingLayer):
-    def __init__(self, config: Llama4VisionConfig):
+    def __init__(self, config):
         super().__init__()
         self.hidden_size = config.hidden_size
-
         self.self_attn = Llama4VisionAttention(config)
         self.mlp = Llama4VisionMLP(config)
+        self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.norm_eps)
+        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.norm_eps)
 
-        self.input_layernorm = nn.LayerNorm(config.hidden_size)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size)
-
-    def forward(
-        self,
-        hidden_state: torch.Tensor,
-        freqs_ci: torch.Tensor,
-        attention_mask: torch.Tensor | None = None,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> torch.Tensor:
-        # Self Attention
-        residual = hidden_state
-
-        hidden_state = self.input_layernorm(hidden_state)
-
-        hidden_state, _ = self.self_attn(
-            hidden_state,
-            freqs_ci=freqs_ci,
-            attention_mask=attention_mask,
-        )
-        hidden_state = residual + hidden_state
-
-        # Feed forward
-        residual = hidden_state
-        hidden_state = self.post_attention_layernorm(hidden_state)
-        hidden_state = self.mlp(hidden_state)
-        hidden_state = residual + hidden_state
-        return hidden_state
+    def forward(self, hidden_state, freqs_ci, attention_mask=None, output_attentions=None):
+        update, attn = self.self_attn(self.input_layernorm(hidden_state), freqs_ci, attention_mask)
+        hidden = hidden_state + update
+        result = hidden + self.mlp(self.post_attention_layernorm(hidden))
+        return (result, attn) if output_attentions else (result,)
 
 
 class Llama4VisionEncoder(nn.Module):
-    """
-    Transformer encoder consisting of `config.num_hidden_layers` self attention layers. Each layer is a
-    [`Llama4VisionEncoderLayer`].
-
-    Args:
-        config: Llama4VisionConfig
-    """
-
-    def __init__(self, config: Llama4VisionConfig):
+    def __init__(self, config):
         super().__init__()
         self.config = config
-        self.layers = nn.ModuleList([Llama4VisionEncoderLayer(config) for _ in range(config.num_hidden_layers)])
-        self.gradient_checkpointing = False
-        self.config = config
+        self.layers = nn.ModuleList(Llama4VisionEncoderLayer(config) for _ in range(config.num_hidden_layers))
 
-    def forward(
-        self,
-        hidden_states: torch.Tensor,
-        freqs_ci: torch.Tensor,  # TODO move this to an attribute instead of keeping it around
-        attention_mask: torch.Tensor | None = None,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> BaseModelOutput:
-        r"""
-        Args:
-            hidden_states (`torch.Tensor` of shape `(batch_size, sequence_length, hidden_size)`):
-                Embedded patches fed to the first encoder layer.
-            attention_mask (`torch.Tensor` of shape `(batch_size, sequence_length)`, *optional*):
-                Mask to avoid performing attention on padding token indices.
-        """
-        for encoder_layer in self.layers:
-            hidden_states = encoder_layer(hidden_states, freqs_ci=freqs_ci, attention_mask=attention_mask, **kwargs)
-        return BaseModelOutput(last_hidden_state=hidden_states)
+    def forward(self, hidden_states, freqs_ci, attention_mask=None, output_attentions=None,
+                output_hidden_states=None, return_dict=None):
+        saved, attentions = [], []
+        for layer in self.layers:
+            if output_hidden_states:
+                saved.append(hidden_states)
+            result = layer(hidden_states, freqs_ci, attention_mask, output_attentions)
+            hidden_states = result[0]
+            if output_attentions:
+                attentions.append(result[1])
+        output = BaseModelOutput(last_hidden_state=hidden_states,
+                                 hidden_states=tuple(saved + [hidden_states]) if output_hidden_states else None,
+                                 attentions=tuple(attentions) if output_attentions else None)
+        return output if return_dict is not False else output.to_tuple()
 
 
 class Llama4UnfoldConvolution(nn.Module):
     def __init__(self, config):
         super().__init__()
-        kernel_size = config.patch_size
-        if isinstance(kernel_size, int):
-            kernel_size = (kernel_size, kernel_size)
-        self.unfold = torch.nn.Unfold(kernel_size=kernel_size, stride=config.patch_size)
-        self.linear = nn.Linear(
-            config.num_channels * kernel_size[0] * kernel_size[1],
-            config.hidden_size,
-            bias=False,
-        )
+        self.unfold = nn.Unfold(config.patch_size, stride=config.patch_size)
+        self.linear = nn.Linear(config.num_channels * config.patch_size ** 2, config.hidden_size, bias=False)
 
-    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        hidden_states = self.unfold(hidden_states)
-        hidden_states = hidden_states.permute(0, 2, 1)
-        hidden_states = self.linear(hidden_states)
-        return hidden_states
+    def forward(self, hidden_states):
+        return self.linear(self.unfold(hidden_states).transpose(1, 2))
 
 
-# note: this is same axial rope as in Pixtral
 class Llama4VisionRotaryEmbedding(nn.Module):
-    def __init__(self, config: Llama4VisionConfig):
+    def __init__(self, config):
         super().__init__()
         self.config = config
-        self.freqs_ci = nn.Buffer(self._compute_freqs_ci(config), persistent=False)
+        self.register_buffer("freqs_ci", self._compute_freqs_ci(config), persistent=False)
 
     @staticmethod
     def _compute_freqs_ci(config):
-        idx = config.image_size // config.patch_size
-        img_idx = torch.arange(idx**2, dtype=torch.int32).reshape(idx**2, 1)
-        img_idx = torch.cat([img_idx, img_idx[:1]], dim=0)
-        img_idx[-1, -1] = -2  # ID_CLS_TOKEN
-        frequencies_x = img_idx % idx  # get the coordinates of the 2d matrix along x
-        frequencies_y = img_idx // idx  # get the coordinates of the 2d matrix along y
-        freq_dim = config.hidden_size // config.num_attention_heads // 2
-        rope_freq = 1.0 / (
-            config.rope_parameters["rope_theta"]
-            ** (torch.arange(0, freq_dim, 2)[: (freq_dim // 2)].float() / freq_dim)
-        )
-        freqs_x = ((frequencies_x + 1)[..., None] * rope_freq[None, None, :]).repeat_interleave(2, dim=-1)
-        freqs_y = ((frequencies_y + 1)[..., None] * rope_freq[None, None, :]).repeat_interleave(2, dim=-1)
-        freqs = torch.cat([freqs_x, freqs_y], dim=-1).float().contiguous()[..., ::2]
-        freqs = freqs.masked_fill(img_idx.reshape(-1, 1, 1) < 0, 0)
-        freq_cis = torch.view_as_complex(torch.stack([torch.cos(freqs), torch.sin(freqs)], dim=-1))
-        return freq_cis  # idx**2, idx**2, idx * 2
+        width = config.hidden_size // config.num_attention_heads
+        side = config.image_size // config.patch_size
+        exponent = torch.arange(0, width, 4, dtype=torch.float32) / width
+        inv = (config.rope_parameters["rope_theta"] ** exponent).reciprocal()
+        ids = torch.arange(side**2)
+        x = (ids % side + 1)[:, None] * inv
+        y = (ids // side + 1)[:, None] * inv
+        angles = F.pad(torch.cat((x, y), dim=-1), (0, 0, 0, 1))
+        return torch.complex(angles.cos(), angles.sin()).unsqueeze(1)
 
     def forward(self, hidden_states):
         return self.freqs_ci.to(hidden_states.device)
 
 
 class Llama4VisionModel(Llama4PreTrainedModel):
+    config_class = Llama4VisionConfig
     base_model_prefix = "vision_model"
-    input_modalities = ("image",)
     _no_split_modules = ["Llama4VisionEncoderLayer"]
-    config: Llama4VisionConfig
-    _can_record_outputs = {
-        "hidden_states": Llama4VisionEncoderLayer,
-        "attentions": OutputRecorder(Llama4VisionAttention, index=1),
-    }
+    main_input_name = "pixel_values"
 
-    def __init__(self, config: Llama4VisionConfig):
+    def __init__(self, config):
         super().__init__(config)
+        self.hidden_size = config.hidden_size
         self.image_size = config.image_size
         self.patch_size = config.patch_size
-        self.hidden_size = config.hidden_size
         self.num_channels = config.num_channels
-
-        self.num_patches = (self.image_size // self.patch_size) ** 2 + 1
-        self.scale = config.hidden_size**-0.5
-
+        self.num_patches = (self.image_size // self.patch_size)**2 + 1
+        self.scale = self.hidden_size ** -0.5
         self.patch_embedding = Llama4UnfoldConvolution(config)
-
-        self.class_embedding = nn.Parameter(self.scale * torch.randn(self.hidden_size))
-        self.positional_embedding_vlm = nn.Parameter(self.scale * torch.randn(self.num_patches, self.hidden_size))
+        self.class_embedding = nn.Parameter(torch.empty(self.hidden_size))
+        self.positional_embedding_vlm = nn.Parameter(torch.empty(self.num_patches, self.hidden_size))
         self.rotary_emb = Llama4VisionRotaryEmbedding(config)
-
-        # layer norms
-        self.layernorm_pre = nn.LayerNorm(self.hidden_size)
-        self.layernorm_post = nn.LayerNorm(self.hidden_size)
-
-        # encoders
+        self.layernorm_pre = nn.LayerNorm(self.hidden_size, eps=config.norm_eps)
+        self.layernorm_post = nn.LayerNorm(self.hidden_size, eps=config.norm_eps)
         self.model = Llama4VisionEncoder(config)
         self.vision_adapter = Llama4VisionPixelShuffleMLP(config)
         self.post_init()
 
-    def get_input_embeddings(self):
-        """
-        This function is used to fetch the first embedding layer to activate grads on inputs.
-        """
-        return self.patch_embedding
-
-    @capture_outputs(tie_last_hidden_states=False)
-    def forward(
-        self,
-        pixel_values: torch.Tensor,
-        attention_mask: torch.Tensor | None = None,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> BaseModelOutputWithPooling:
-        r"""
-
-        Example:
-
-        ```python
-        >>> from PIL import Image
-        >>> from huggingface_hub.utils import httpx
-        >>> from io import BytesIO
-        >>> from transformers import AutoProcessor, MllamaVisionModel
-
-        >>> checkpoint = "meta-llama/Llama-3.2-11B-Vision"
-        >>> model = MllamaVisionModel.from_pretrained(checkpoint)
-        >>> processor = AutoProcessor.from_pretrained(checkpoint)
-
-        >>> url = "https://www.ilankelman.org/stopsigns/australia.jpg"
-        >>> with httpx.stream("GET", url) as response:
-        ...     image = Image.open(BytesIO(response.read()))
-        >>> inputs = processor(images=image, return_tensors="pt")
-
-        >>> output = model(**inputs)
-
-        >>> print(output.last_hidden_state.shape)
-        torch.Size([1, 1, 4, 1025, 7680])
-        ```
-        """
-        # num_concurrent_media and num_chunks are both currently 1
-        batch_size_times_num_tiles, num_channels, height, width = pixel_values.shape
-        num_concurrent_media = 1
-        num_chunks = 1
-        hidden_state = self.patch_embedding(pixel_values)
-        _, num_patches, hidden_dim = hidden_state.shape
-
-        # Add cls token
-        hidden_state = hidden_state.reshape(
-            batch_size_times_num_tiles * num_concurrent_media * num_chunks, num_patches, hidden_dim
-        )
-        class_embedding = self.class_embedding.expand(hidden_state.shape[0], 1, hidden_state.shape[-1])
-        hidden_state = torch.cat([hidden_state, class_embedding], dim=1)
-        num_patches += 1
-
-        # Position embeddings
-        hidden_state = hidden_state.reshape(
-            batch_size_times_num_tiles * num_concurrent_media, num_chunks, num_patches, hidden_dim
-        )
-        positional_embedding = self.positional_embedding_vlm.to(dtype=hidden_state.dtype, device=hidden_state.device)
-        hidden_state = hidden_state + positional_embedding
-
-        hidden_state = self.layernorm_pre(hidden_state)
-
-        hidden_state = hidden_state.view(batch_size_times_num_tiles, -1, hidden_dim)
-        freqs_ci = self.rotary_emb(pixel_values)
-
-        output = self.model(hidden_state, attention_mask=None, freqs_ci=freqs_ci)
-
-        hidden_state = output.last_hidden_state
-
-        hidden_state = self.layernorm_post(hidden_state)
-
-        hidden_state = hidden_state[:, :-1, :]
-
-        # now, we use Llama4VisionPixelShuffle + mlp to project embeddings
-        hidden_state = self.vision_adapter(hidden_state)
-
-        return BaseModelOutputWithPooling(last_hidden_state=hidden_state)
+    @can_return_tuple
+    def forward(self, pixel_values, attention_mask=None, output_attentions=None, output_hidden_states=None, **kwargs):
+        patches = self.patch_embedding(pixel_values.reshape(-1, *pixel_values.shape[-3:]))
+        cls = self.class_embedding.expand(patches.size(0), 1, -1)
+        hidden = self.layernorm_pre(torch.cat((patches, cls), dim=1) + self.positional_embedding_vlm)
+        output = self.model(hidden, self.rotary_emb(hidden), attention_mask=attention_mask,
+                            output_attentions=self.config.output_attentions if output_attentions is None else output_attentions,
+                            output_hidden_states=self.config.output_hidden_states if output_hidden_states is None else output_hidden_states,
+                            return_dict=True)
+        patches = self.layernorm_post(output.last_hidden_state)[:, :-1]
+        return BaseModelOutputWithPooling(last_hidden_state=self.vision_adapter(patches),
+                                          hidden_states=output.hidden_states, attentions=output.attentions)
 
 
 class Llama4ForConditionalGeneration(Llama4PreTrainedModel, GenerationMixin):
-    _no_split_modules = ["Llama4TextDecoderLayer", "Llama4VisionEncoderLayer"]
-    _tp_plan = {"lm_head": "colwise_gather_output"}
     base_model_prefix = "model"
-    config: Llama4Config
+    _no_split_modules = ["Llama4TextDecoderLayer", "Llama4VisionEncoderLayer"]
 
-    def __init__(self, config: Llama4Config):
+    def __init__(self, config):
         super().__init__(config)
         self.vision_model = Llama4VisionModel(config.vision_config)
-
         self.multi_modal_projector = Llama4MultiModalProjector(config)
         self.language_model = Llama4ForCausalLM(config.text_config)
-        self.vocab_size = config.text_config.vocab_size
-        if hasattr(self.config, "pad_token_id"):
-            self.pad_token_id = self.config.pad_token_id
-        else:
-            self.pad_token_id = self.config.text_config.pad_token_id or -1
-
         self.post_init()
 
-    def get_output_embeddings(self):
-        return self.language_model.get_output_embeddings()
+    def get_input_embeddings(self):
+        return self.language_model.model.embed_tokens
 
-    def set_output_embeddings(self, new_embeddings):
-        self.language_model.set_output_embeddings(new_embeddings)
+    def set_input_embeddings(self, value):
+        self.language_model.model.embed_tokens = value
+
+    def get_output_embeddings(self):
+        return self.language_model.lm_head
+
+    def set_output_embeddings(self, value):
+        self.language_model.lm_head = value
 
     def set_decoder(self, decoder):
-        self.language_model.set_decoder(decoder)
+        self.language_model = decoder
 
     def get_decoder(self):
-        return self.language_model.get_decoder()
+        return self.language_model
 
-    @capture_outputs(tie_last_hidden_states=False)
-    @auto_docstring(custom_intro="Obtains image last hidden states from the vision tower and apply al projection.")
-    def get_image_features(
-        self,
-        pixel_values: torch.Tensor,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> tuple | BaseModelOutputWithPooling:
-        image_outputs = self.vision_model(pixel_values, return_dict=True, **kwargs)
-        # `pooler_output` holds the projected features, one entry per image tile, as in the other VLMs.
-        # Generation expands it for beam search and `num_return_sequences`.
-        image_outputs.pooler_output = self.multi_modal_projector(image_outputs.last_hidden_state)
-        return image_outputs
+    @can_return_tuple
+    def get_image_features(self, pixel_values, **kwargs):
+        output = self.vision_model(pixel_values, return_dict=True, **kwargs)
+        output.pooler_output = self.multi_modal_projector(output.last_hidden_state)
+        return output
 
-    def get_placeholder_mask(
-        self, input_ids: torch.LongTensor, inputs_embeds: torch.Tensor, image_features: torch.Tensor
-    ):
-        """
-        Obtains multimodal placeholder mask from `input_ids` or `inputs_embeds`, and checks that the placeholder token count is
-        equal to the length of multimodal features. If the lengths are different, an error is raised.
-        """
+    def get_placeholder_mask(self, input_ids, inputs_embeds, image_features):
         if input_ids is None:
-            special_image_mask = inputs_embeds == self.get_input_embeddings()(
-                torch.full((), self.config.image_token_id, dtype=torch.long, device=inputs_embeds.device)
-            )
-            special_image_mask = special_image_mask.all(-1)
+            token = self.get_input_embeddings().weight[self.config.image_token_index]
+            mask = inputs_embeds.eq(token).all(-1)
         else:
-            special_image_mask = input_ids == self.config.image_token_id
+            mask = input_ids.eq(self.config.image_token_index)
+        mask = mask.unsqueeze(-1)
+        torch._assert(mask.sum() * inputs_embeds.shape[-1] == image_features.numel(),
+                      "Image features and placeholder tokens have incompatible shapes")
+        return mask
 
-        n_image_tokens = special_image_mask.sum()
-        special_image_mask = special_image_mask.unsqueeze(-1).to(inputs_embeds.device)
-        torch_compilable_check(
-            n_image_tokens * inputs_embeds.shape[-1] == image_features.numel(),
-            f"Image features and image tokens do not match, tokens: {n_image_tokens}, features: {image_features.shape[0]}",
-        )
-        return special_image_mask
-
-    @merge_with_config_defaults
-    @capture_outputs(tie_last_hidden_states=False)
-    @auto_docstring
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
-    def forward(
-        self,
-        input_ids: torch.LongTensor | None = None,
-        pixel_values: torch.Tensor | None = None,
-        attention_mask: torch.Tensor | None = None,
-        position_ids: torch.LongTensor | None = None,
-        cache: Cache | None = None,
-        inputs_embeds: torch.Tensor | None = None,
-        vision_feature_select_strategy: str | None = None,
-        labels: torch.LongTensor | None = None,
-        use_cache: bool | None = None,
-        output_attentions: bool | None = None,
-        output_hidden_states: bool | None = None,
-        logits_to_keep: int | torch.Tensor = 0,
-        mm_encoder_outputs: dict[str, BaseModelOutputWithPooling] | None = None,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> Llama4CausalLMOutputWithPast:
-        r"""
-        Example:
-
-        ```python
-        >>> from PIL import Image
-        >>> from huggingface_hub.utils import httpx
-        >>> from io import BytesIO
-        >>> from transformers import AutoProcessor, LlavaForConditionalGeneration
-
-        >>> model = LlavaForConditionalGeneration.from_pretrained("llava-hf/llava-1.5-7b-hf")
-        >>> processor = AutoProcessor.from_pretrained("llava-hf/llava-1.5-7b-hf")
-
-        >>> prompt = "USER: <image>\nWhat's the content of the image? ASSISTANT:"
-        >>> url = "https://www.ilankelman.org/stopsigns/australia.jpg"
-        >>> with httpx.stream("GET", url) as response:
-        ...     image = Image.open(BytesIO(response.read()))
-
-        >>> inputs = processor(images=image, text=prompt, return_tensors="pt")
-
-        >>> # Generate
-        >>> generate_ids = model.generate(**inputs, max_new_tokens=15)
-        >>> processor.batch_decode(generate_ids, skip_special_tokens=True, clean_up_tokenization_spaces=False)[0]
-        "USER:  \nWhat's the content of the image? ASSISTANT: The image features a busy city street with a stop sign prominently displayed"
-        ```"""
-
-        output_attentions = output_attentions if output_attentions is not None else self.config.output_attentions
-        output_hidden_states = (
-            output_hidden_states if output_hidden_states is not None else self.config.output_hidden_states
-        )
-
-        if (input_ids is None) ^ (inputs_embeds is not None):
-            raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
-
-        if pixel_values is not None and mm_encoder_outputs is not None:
-            raise ValueError("You cannot specify both pixel_values and mm_encoder_outputs at the same time")
-
+    @can_return_tuple
+    def forward(self, input_ids=None, pixel_values=None, attention_mask=None, position_ids=None, cache=None,
+                inputs_embeds=None, vision_feature_select_strategy=None, labels=None, use_cache=None,
+                output_attentions=None, output_hidden_states=None, logits_to_keep=0, mm_encoder_outputs=None, **kwargs):
         if inputs_embeds is None:
             inputs_embeds = self.get_input_embeddings()(input_ids)
-
-        mm_encoder_outputs = mm_encoder_outputs if mm_encoder_outputs is not None else {}
-        if mm_encoder_outputs.get("image") is None and pixel_values is not None:
-            mm_encoder_outputs["image"] = self.get_image_features(pixel_values=pixel_values)
-
-        if mm_encoder_outputs.get("image") is not None:
-            image_features = mm_encoder_outputs["image"].pooler_output
-            projected_vision_flat = image_features.reshape(-1, image_features.size(-1)).to(
-                inputs_embeds.device, inputs_embeds.dtype
-            )
-            special_image_mask = self.get_placeholder_mask(
-                input_ids, inputs_embeds=inputs_embeds, image_features=projected_vision_flat
-            )
-            inputs_embeds = inputs_embeds.masked_scatter(special_image_mask, projected_vision_flat)
-
-        outputs = self.language_model(
-            attention_mask=attention_mask,
-            position_ids=position_ids,
-            cache=cache,
-            inputs_embeds=inputs_embeds,
-            use_cache=use_cache,
-            output_attentions=output_attentions,
-            output_hidden_states=output_hidden_states,
-            logits_to_keep=logits_to_keep,
-            **kwargs,
+        image = (mm_encoder_outputs or {}).get("image_outputs")
+        if pixel_values is not None and image is None:
+            image = self.get_image_features(pixel_values, return_dict=True)
+        if image is not None:
+            features = image.pooler_output.to(inputs_embeds)
+            mask = self.get_placeholder_mask(input_ids, inputs_embeds, features)
+            inputs_embeds = inputs_embeds.masked_scatter(mask, features)
+        output = self.language_model(
+            inputs_embeds=inputs_embeds, attention_mask=attention_mask, position_ids=position_ids, cache=cache,
+            labels=labels, use_cache=use_cache, output_attentions=output_attentions,
+            output_hidden_states=output_hidden_states, logits_to_keep=logits_to_keep, return_dict=True, **kwargs,
         )
-
-        logits = outputs.logits
-
-        loss = None
-        if labels is not None:
-            loss = self.loss_function(
-                logits=logits, labels=labels, vocab_size=self.config.text_config.vocab_size, **kwargs
-            )
-
-        return Llama4CausalLMOutputWithPast(
-            loss=loss,
-            logits=logits,
-            cache=outputs.cache,
-            hidden_states=outputs.hidden_states,
-            attentions=outputs.attentions,
-            image_outputs=mm_encoder_outputs.get("image"),
-            router_logits=outputs.router_logits,
-        )
+        return Llama4CausalLMOutputWithPast(loss=output.loss, logits=output.logits, cache=output.cache,
+                                            hidden_states=output.hidden_states, attentions=output.attentions,
+                                            router_logits=output.router_logits, image_outputs=image)
 
 
-__all__ = [
-    "Llama4PreTrainedModel",
-    "Llama4TextModel",
-    "Llama4VisionModel",
-    "Llama4ForCausalLM",
-    "Llama4ForConditionalGeneration",
-]
+__all__ = ["Llama4PreTrainedModel", "Llama4TextModel", "Llama4ForCausalLM", "Llama4VisionModel",
+           "Llama4ForConditionalGeneration"]
