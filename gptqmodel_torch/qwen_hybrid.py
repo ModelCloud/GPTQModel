@@ -122,7 +122,27 @@ class _Layer(nn.Module):
         return x + self.mlp(self.post_attention_layernorm(x))
 
 
-class StandaloneQwenHybrid(RecurrentDecoder):
+class _QwenHybridDecoder(RecurrentDecoder):
+    def get_input_embeddings(self):
+        return self.model.embed_tokens
+
+    def get_blocks(self):
+        return self.model.layers
+
+    def _rotary(self, positions, dtype):
+        exponent = torch.arange(0, self.rotary_dim, 2, device=positions.device, dtype=torch.float32) / self.rotary_dim
+        frequency = 1 / self.theta**exponent
+        cos, sin = rotary_cos_sin(positions, frequency, dtype)
+        if positions.ndim == 3:
+            axis = torch.zeros_like(exponent, dtype=torch.long)
+            for i in (1, 2):
+                axis[i : 3 * self.sections[i] : 3] = i
+            channel = torch.arange(self.rotary_dim, device=positions.device)
+            cos, sin = (v.permute(1, 2, 0, 3)[..., axis.repeat(2), channel] for v in (cos, sin))
+        return cos.unsqueeze(1), sin.unsqueeze(1)
+
+
+class StandaloneQwenHybrid(_QwenHybridDecoder):
     architectures = {
         "qwen3_next": "Qwen3NextForCausalLM",
         "qwen3_5_text": "Qwen3_5ForCausalLM",
@@ -239,24 +259,6 @@ class StandaloneQwenHybrid(RecurrentDecoder):
             self.config["moe_intermediate_size"],
             self.config["model_type"],
         )
-
-    def get_input_embeddings(self):
-        return self.model.embed_tokens
-
-    def get_blocks(self):
-        return self.model.layers
-
-    def _rotary(self, positions, dtype):
-        exponent = torch.arange(0, self.rotary_dim, 2, device=positions.device, dtype=torch.float32) / self.rotary_dim
-        frequency = 1 / self.theta**exponent
-        cos, sin = rotary_cos_sin(positions, frequency, dtype)
-        if positions.ndim == 3:
-            axis = torch.zeros_like(exponent, dtype=torch.long)
-            for i in (1, 2):
-                axis[i : 3 * self.sections[i] : 3] = i
-            channel = torch.arange(self.rotary_dim, device=positions.device)
-            cos, sin = (v.permute(1, 2, 0, 3)[..., axis.repeat(2), channel] for v in (cos, sin))
-        return cos.unsqueeze(1), sin.unsqueeze(1)
 
     def forward(
         self,

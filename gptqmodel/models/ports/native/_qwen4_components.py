@@ -8,14 +8,19 @@ import torch
 from torch import nn
 from transformers import initialization as init
 
-from ._qwen_delta import GatedDeltaNet, GatedRMSNorm, OffsetRMSNorm
+from gptqmodel_torch.qwen4_ops import (
+    Qwen4ExpTextGatedResidual,
+    Qwen4ExpTextRMSNorm,
+    Qwen4ExpTextRMSNormGated,
+    apply_rotary_pos_emb,
+)
+
+from ._qwen_delta import GatedDeltaNet
 from ._qwen_hybrid import HybridMoE, HybridMultimodalRotaryEmbedding, HybridPreTrainedModel
-from .qwen2.modeling_qwen2 import eager_attention_forward, rotate_half
+from .qwen2.modeling_qwen2 import eager_attention_forward
 from .qwen2_moe.modeling_qwen2_moe import Qwen2MoeMLP
 from .qwen3_5.modeling_qwen3_5 import Qwen3_5VisionModel
-from .qwen3_moe.modeling_qwen3_moe import Qwen3MoeExperts
-from .qwen3_moe.modeling_qwen3_moe import Qwen3MoeTopKRouter
-from .qwen3_moe.modeling_qwen3_moe import load_balancing_loss_func
+from .qwen3_moe.modeling_qwen3_moe import Qwen3MoeExperts, Qwen3MoeTopKRouter, load_balancing_loss_func
 from .qwen4_exp.configuration_qwen4_exp import Qwen4ExpConfig, Qwen4ExpVisionConfig
 
 
@@ -29,34 +34,6 @@ class Qwen4ExpTextExperts(Qwen3MoeExperts):
 
 class Qwen4ExpTextTopKRouter(Qwen3MoeTopKRouter):
     pass
-
-
-class Qwen4ExpTextRMSNorm(OffsetRMSNorm):
-    def __init__(self, hidden_size, group_size=None, eps=1e-6):
-        super().__init__(hidden_size, eps)
-        self.group_size = group_size or hidden_size
-
-    def forward(self, x):
-        values = x.float().unflatten(-1, (-1, self.group_size))
-        values = (values * torch.rsqrt(values.square().mean(-1, keepdim=True) + self.eps)).flatten(-2)
-        return (values * (1 + self.weight.float())).to(x.dtype)
-
-
-class Qwen4ExpTextRMSNormGated(GatedRMSNorm):
-    def __init__(self, hidden_size, eps=1e-6, activation="silu"):
-        super().__init__(hidden_size, eps)
-        self.activation = activation
-
-    def forward(self, hidden_states, gate):
-        if self.activation == "silu":
-            return super().forward(hidden_states, gate)
-        x = hidden_states.float()
-        return (
-            x
-            * torch.rsqrt(x.square().mean(-1, keepdim=True) + self.variance_epsilon)
-            * self.weight
-            * gate.float().sigmoid()
-        ).to(hidden_states.dtype)
 
 
 class Qwen4ExpTextGatedDeltaNet(GatedDeltaNet):
@@ -75,38 +52,6 @@ class Qwen4ExpTextSparseMoeBlock(HybridMoE):
 
 class Qwen4ExpTextRotaryEmbedding(HybridMultimodalRotaryEmbedding):
     pass
-
-
-def apply_rotary_pos_emb(q, k=None, cos=None, sin=None, unsqueeze_dim=1):
-    cos, sin = cos.unsqueeze(unsqueeze_dim), sin.unsqueeze(unsqueeze_dim)
-
-    def rotate(x):
-        prefix = x[..., : cos.size(-1)]
-        return torch.cat((prefix * cos + rotate_half(prefix) * sin, x[..., cos.size(-1) :]), dim=-1)
-
-    return rotate(q) if k is None else (rotate(q), rotate(k))
-
-
-class Qwen4ExpTextGatedResidual(nn.Module):
-    def __init__(self, config, use_combine=True):
-        super().__init__()
-        self.hc_count = config.hc_count
-        self.hidden_size = config.hidden_size
-        width = self.hc_count * self.hidden_size
-        self.hc_norm = Qwen4ExpTextRMSNorm(width, self.hidden_size, config.rms_norm_eps)
-        self.input_mix_weight_down = nn.Linear(width, config.hc_lowrank, bias=False)
-        self.input_mix_weight_up = nn.Linear(config.hc_lowrank, width, bias=False)
-        self.block_inject_weight = nn.Linear(width, self.hc_count, bias=False) if use_combine else None
-
-    def forward(self, hyper_input):
-        x = self.hc_norm(hyper_input)
-        residual = self.input_mix_weight_down(x) / self.hc_count
-        weights = self.input_mix_weight_up(nn.functional.silu(residual)).sigmoid()
-        mixed = (weights * x).unflatten(-1, (self.hc_count, self.hidden_size)).mean(-2)
-        if self.block_inject_weight is None:
-            return mixed
-        gains = 2 * (self.block_inject_weight(x) / self.hc_count).sigmoid()
-        return mixed, hyper_input, gains
 
 
 def _splitmix64(value):

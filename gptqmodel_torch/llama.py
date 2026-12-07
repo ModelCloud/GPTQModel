@@ -737,6 +737,8 @@ _DECODERS = {
     "qwen3_moe": (".qwen3_moe", "StandaloneQwen3Moe"),
     "qwen3_next": (".qwen_hybrid", "StandaloneQwenHybrid"),
     "qwen3_5_text": (".qwen_hybrid", "StandaloneQwenHybrid"),
+    "qwen4_text": (".qwen4", "StandaloneQwen4"),
+    "qwen4_dense_text": (".qwen4", "StandaloneQwen4"),
     "qwen3_5_moe_text": (".qwen_hybrid", "StandaloneQwenHybrid"),
     "rwkv": (".rwkv", "StandaloneRWKV"),
     "seed_oss": (".native_dense", "StandaloneSeedOss"),
