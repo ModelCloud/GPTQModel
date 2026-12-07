@@ -584,6 +584,47 @@ A read from an unused stage can leave the numerical result unchanged. If the
 device is unavailable, record the static reasoning and identify the pending
 native test separately.
 
+#### Audit the whole entry point, not only the validator
+
+When you change a native entry point, take responsibility for the whole function.
+Check every launch it can reach:
+
+- **Stream:** every launch passes `at::cuda::getCurrentCUDAStream()`. A bare
+  `<<<grid, block, smem>>>` uses the legacy default stream. It is unordered
+  with the producer of its input and breaks CUDA graph capture. Check each
+  sibling path too: prefill, decode, split-K and fallbacks.
+- **Device and errors:** a device guard runs before any allocation, and a
+  launch check runs after the last launch.
+- **Degenerate shapes:** zero rows, zero batch and zero tokens. A new validator
+  or launch check turns a zero-grid launch into an error. Return an empty
+  output of the correct shape and dtype without launching.
+
+Check the module's `SUPPORTS_*` declarations against the validator in the same
+change. Every shape they advertise must pass the validator on every dispatched
+path. Every capability they claim, such as graph capture, must hold for every
+launch. Kernel selection reads these flags, so a mismatch picks a kernel that
+then rejects the layer. Add a test that builds a shape from the declarations and
+checks that the validator accepts it.
+
+On target hardware, call the public op with an empty input and with a rejected
+misaligned shape. Compare a decode call replayed from a `torch.cuda.graph`
+capture with an eager call. A source-text assertion shows only that the code is
+present, not that it works.
+
+### Non-finite and overflow guards
+
+Put the guard on the value that is packed or persisted, not only on the source.
+Trace every transform between the source and the packer: scale divides,
+rotations, block sums, accumulations and casts. A finite value near the dtype
+maximum can overflow in any of them. Pair the non-finite source regression with
+a finite source that overflows after the transform, and require the same
+quantize-time error. A comment that claims an invariant ("never", "always")
+needs a guard on the final value; otherwise correct the comment.
+
+If a caller and a callee both run the same check, keep both only when the
+caller must fail earlier, for example to avoid a misleading error. Record that
+reason in a comment.
+
 ### Arithmetic and tensor geometry
 
 Follow the [numerical oracle skill](../gptqmodel-torch-oracle-numerics/SKILL.md);
