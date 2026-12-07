@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Processor-generated media and paged decoding against production packed Qwen VL."""
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -32,7 +33,7 @@ def _source(path, family):
         if newer
         else (Qwen2VLConfig, Qwen2VLForConditionalGeneration, Qwen2VLProcessor)
     )
-    third = family == "qwen3_vl"
+    third = family in {"qwen3_vl", "qwen3_vl_moe"}
     if third:
         from transformers import (
             Qwen3VLConfig,
@@ -42,6 +43,10 @@ def _source(path, family):
         )
 
         config_cls, model_cls, processor_cls = Qwen3VLConfig, Qwen3VLForConditionalGeneration, Qwen3VLProcessor
+    if family == "qwen3_vl_moe":
+        from transformers import Qwen3VLMoeConfig, Qwen3VLMoeForConditionalGeneration
+
+        config_cls, model_cls = Qwen3VLMoeConfig, Qwen3VLMoeForConditionalGeneration
     vision = {
         "patch_size": 2,
         "temporal_patch_size": 2,
@@ -69,6 +74,17 @@ def _source(path, family):
             "num_attention_heads": 4,
             "num_key_value_heads": 2,
             **({"head_dim": 8} if third else {}),
+            **(
+                {
+                    "num_experts": 4,
+                    "num_experts_per_tok": 2,
+                    "moe_intermediate_size": 32,
+                    "mlp_only_layers": [1],
+                    "tie_word_embeddings": True,
+                }
+                if family == "qwen3_vl_moe"
+                else {}
+            ),
             "pad_token_id": 0,
             "bos_token_id": 1,
             "eos_token_id": None,
@@ -80,7 +96,14 @@ def _source(path, family):
         vision_end_token_id=6,
     )
     model = model_cls(config).half().eval()
+    if family == "qwen3_vl_moe":
+        with torch.no_grad():
+            model.model.language_model.layers[0].mlp.gate.weight.zero_()
     model.save_pretrained(path / "source", max_shard_size="64KB", save_original_format=not newer)
+    if family == "qwen3_vl_moe":
+        manifest = json.loads((path / "source/model.safetensors.index.json").read_text())["weight_map"]
+        assert "model.language_model.layers.0.mlp.experts.gate_up_proj" in manifest
+        assert "model.language_model.layers.1.mlp.gate_proj.weight" in manifest
     vocab = {
         "<pad>": 0,
         "<unk>": 1,
@@ -177,7 +200,9 @@ def _worker(mode, root, device):
         from gptqmodel_torch.checkpoint import quantize_checkpoint
 
         if not (root / "packed").exists():
-            quantize_checkpoint(root / "source", root / "packed", group_size=16)
+            family = json.loads((root / "source/config.json").read_text())["model_type"]
+            fmt = "gptq_v2" if family == "qwen3_vl_moe" else "gemm"
+            quantize_checkpoint(root / "source", root / "packed", group_size=16, checkpoint_format=fmt)
         model = load_checkpoint(root / "packed", dtype=torch.float16, device=device)
     else:
         from gptqmodel import BACKEND, GPTQModel
@@ -260,7 +285,7 @@ def _worker(mode, root, device):
     save_file({k: v.cpu().contiguous() for k, v in results.items()}, root / f"{mode}.safetensors")
 
 
-@pytest.mark.parametrize("family", ["qwen2_vl", "qwen2_5_vl", "qwen3_vl"])
+@pytest.mark.parametrize("family", ["qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe"])
 @pytest.mark.parametrize(
     "device",
     ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
@@ -289,15 +314,15 @@ def _compare_packed(tmp_path, device):
         assert (got[f"prefill{i}"] - dense).square().mean().sqrt() < 0.025
 
 
-@pytest.fixture(scope="module")
-def production_qwen3_vl(tmp_path_factory):
+@pytest.fixture(scope="module", params=["qwen3_vl", "qwen3_vl_moe"])
+def production_qwen3_vl(tmp_path_factory, request):
     from safetensors import safe_open
 
     from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
     from gptqmodel.quantization import AWQConfig
 
     root = tmp_path_factory.mktemp("production_qwen3_vl")
-    _source(root, "qwen3_vl")
+    _source(root, request.param)
     quant = AWQConfig(bits=4, group_size=16, sym=False, device="cpu", offload_to_disk=False, fallback=None)
     model = GPTQModel.load(
         str(root / "source"),
@@ -316,6 +341,10 @@ def production_qwen3_vl(tmp_path_factory):
             keys.update(f.keys())
     assert any(k.endswith(".self_attn.q_proj.qweight") for k in keys)
     assert any("deepstack_merger_list" in k for k in keys)
+    if request.param == "qwen3_vl_moe":
+        assert any(".mlp.experts." in k and k.endswith(".qweight") for k in keys)
+        assert "model.language_model.layers.0.mlp.gate.weight" in keys
+        assert "model.language_model.layers.1.mlp.gate_proj.weight" in keys
     return root
 
 
