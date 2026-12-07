@@ -185,9 +185,9 @@ The after column is an exact packed transfer: the converted affine words are the
 source layer's own codes, with the source scales cast to float16 as MLX
 requires.
 
-## MACaQ, NF12 and FITQ Metal kernels
+## MACaQ, NF12, FITQ and LLVQ Metal kernels
 
-Three additional formats transfer their packed checkpoint state unchanged and
+Four additional formats transfer their packed checkpoint state unchanged and
 run on dedicated Metal kernels.
 
 MACaQ's MXFP4 storage is already OCP MXFP4: one E2M1 nibble per value with the
@@ -218,6 +218,18 @@ threadgroups on M6, and 160 (two per 80-core GPU) on M5 Ultra. On an M6, a
 0.034 ms for one token and 0.159 ms for 512 tokens; the portable Torch MPS
 path measured 0.644 ms and 9.655 ms on the same shapes. See
 [`fitq.md`](fitq.md#apple-silicon-mlx-metal) for the dispatch and measurements.
+
+### LLVQ linear dispatch
+
+`MlxLLVQLinear` keeps the six-byte shell words, row scales, gain centroids and
+Tetra-style rotation state from the checkpoint. The Metal decoder walks the
+same Leech-lattice suffix tables as the portable codec and unranks each 47-bit
+shape index on the GPU. One token through eight tokens use a fused GEMV: four
+lanes cooperate on each output row, decode a block per lane and reduce the
+partial dot products in SIMD. Wider batches decode output-row tiles into FP32
+and call MLX's matrix multiply. The signed Walsh-Hadamard input rotation is a
+separate Metal kernel; the small odd rotation factor is contracted explicitly
+in FP32 so it stays bit-comparable to the Torch path.
 
 ### NF12 linear dispatch
 

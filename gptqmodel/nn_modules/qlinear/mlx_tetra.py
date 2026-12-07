@@ -1,0 +1,135 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Tetra packed linear inference on MLX Metal."""
+
+from __future__ import annotations
+
+import mlx.core as mx
+from mlx import nn
+
+from ...quantization.mlx_llvq import llvq_rotate_mlx
+from ...quantization.mlx_tetra import (
+    GEMV_MAX_TOKENS,
+    tetra_decode_mlx,
+    tetra_gemv_mlx,
+)
+
+
+_PREFILL_ROWS = 512
+
+
+class MlxTetraLinear(nn.Module):
+    """Decode Tetra trellis states inside Metal and multiply packed weights."""
+
+    def __init__(
+        self,
+        in_features,
+        out_features,
+        codes,
+        row_scales,
+        gain_centroids,
+        rotation_signs,
+        rotation_small,
+        tail=None,
+        bias=None,
+    ):
+        super().__init__()
+        if in_features <= 0 or out_features <= 0:
+            raise ValueError("Tetra needs positive input and output features")
+        if codes.ndim != 3 or codes.shape[2] != 6:
+            raise ValueError("Tetra codes must have shape [out, blocks, 6]")
+        if codes.shape[1] * 24 > in_features:
+            raise ValueError("Tetra codes exceed the input width")
+        if codes.shape[0] != out_features or row_scales.shape != (out_features,):
+            raise ValueError("Tetra row metadata does not match the layer")
+        if rotation_signs.shape != (in_features,):
+            raise ValueError("Tetra rotation signs do not match the input width")
+        self.in_features = int(in_features)
+        self.out_features = int(out_features)
+        self.nblocks = int(codes.shape[1])
+        self.tail_len = self.in_features - self.nblocks * 24
+        self.rotation_m = self.in_features & -self.in_features
+        self.rotation_k = self.in_features // self.rotation_m
+
+        self.codes = mx.array(codes).astype(mx.uint8)
+        self.row_scales = mx.array(row_scales).astype(mx.float32)
+        self.gain_centroids = mx.array(gain_centroids).astype(mx.float32)
+        self.rotation_signs = mx.array(rotation_signs).astype(mx.float32)
+        self.rotation_small = mx.array(rotation_small).astype(mx.float32)
+        if self.tail_len:
+            if tail is None or tail.shape != (out_features, self.tail_len):
+                raise ValueError("Tetra tail does not match the layer geometry")
+            self.tail = mx.array(tail).astype(mx.float32)
+        if bias is not None:
+            if bias.shape != (out_features,):
+                raise ValueError("Tetra bias does not match the output width")
+            self.bias = mx.array(bias).astype(mx.float32)
+        self.freeze()
+
+    def _rotate(self, x):
+        rows = x.shape[0]
+        rotated = llvq_rotate_mlx(
+            x, self.rotation_signs,
+            width=self.rotation_m, blocks=self.rotation_k,
+        )
+        if self.rotation_k > 1:
+            shaped = rotated.reshape(rows, self.rotation_k, self.rotation_m)
+            shaped = (
+                shaped.transpose(0, 2, 1)[..., None, :]
+                * self.rotation_small[None, None, :, :]
+            ).sum(axis=-1)
+            rotated = shaped.transpose(0, 2, 1).reshape(rows, self.in_features)
+        return rotated
+
+    def _prefill(self, x):
+        output = mx.zeros((x.shape[0], self.out_features), dtype=mx.float32)
+        for start in range(0, self.out_features, _PREFILL_ROWS):
+            end = min(start + _PREFILL_ROWS, self.out_features)
+            weight = tetra_decode_mlx(
+                self.codes[start:end],
+                self.row_scales[start:end],
+                self.gain_centroids,
+            )
+            output[:, start:end] = mx.matmul(x, weight.transpose())
+            mx.eval(output)
+        return output
+
+    def __call__(self, x):
+        if x.shape[-1] != self.in_features:
+            raise ValueError(
+                f"Tetra expected input width {self.in_features}, got {x.shape[-1]}"
+            )
+        output_shape = (*x.shape[:-1], self.out_features)
+        if x.size == 0:
+            return mx.zeros(output_shape, dtype=x.dtype)
+        if x.dtype not in (mx.float16, mx.bfloat16, mx.float32):
+            raise ValueError(f"Unsupported Tetra activation dtype: {x.dtype}")
+
+        original_dtype = x.dtype
+        rows = x.size // self.in_features
+        rotated = self._rotate(x.reshape(rows, self.in_features).astype(mx.float32))
+        if self.nblocks:
+            main = rotated[:, : self.nblocks * 24]
+            if rows <= GEMV_MAX_TOKENS:
+                output = tetra_gemv_mlx(
+                    main,
+                    self.codes,
+                    self.row_scales,
+                    self.gain_centroids,
+                    self.bias if "bias" in self else None,
+                )
+            else:
+                output = self._prefill(main)
+        else:
+            output = mx.zeros((rows, self.out_features), dtype=mx.float32)
+        if self.tail_len:
+            output = output + (
+                rotated[:, self.nblocks * 24 :][:, None, :]
+                * self.tail[None, :, :]
+            ).sum(axis=-1)
+        if "bias" in self and (self.nblocks == 0 or rows > GEMV_MAX_TOKENS):
+            output = output + self.bias
+        return output.reshape(output_shape).astype(original_dtype)
+
+
+__all__ = ["MlxTetraLinear"]
