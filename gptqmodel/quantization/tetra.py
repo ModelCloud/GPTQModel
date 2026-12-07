@@ -202,6 +202,7 @@ def _pack_codes(words: torch.Tensor) -> torch.Tensor:
 class Tetra:
     """Torch Tetra quantizer for one ``nn.Linear`` or ``transformers.Conv1D``."""
 
+    search_options = _TETRA_SEARCH
     config_cls = TetraConfig
     codec_tables = staticmethod(tetra_tables)
     encode_blocks = staticmethod(tetra_encode_blocks)
@@ -489,7 +490,7 @@ class Tetra:
                 )
 
         tables = self.codec_tables(device)
-        search = _TETRA_SEARCH.get(qcfg.search_effort, _TETRA_SEARCH["balanced"])
+        search = self.search_options.get(qcfg.search_effort, self.search_options["balanced"])
         working = weight_rot.clone()
         words = torch.zeros((rows, nblocks), dtype=torch.int64, device=device)
         row_scales_flat = row_scales.unsqueeze(1).expand(rows, nblocks).reshape(-1)
@@ -503,8 +504,7 @@ class Tetra:
                 row_scales,
                 centroids,
                 tables,
-                scale_ratios=search["scale_ratios"],
-                shrinks=search["shrinks"],
+                **search,
             )
             words[:, block_index] = block_words
             decoded, _ = self.decode_words(

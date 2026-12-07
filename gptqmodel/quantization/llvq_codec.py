@@ -8,6 +8,7 @@ from typing import NamedTuple
 import numpy as np
 import torch
 
+from ..utils.deterministic_order import deterministic_topk
 from .tetra_codec import _golay_words
 
 
@@ -15,6 +16,11 @@ RADIUS_SQUARED = 192
 SHAPE_COUNT = 111043117458001
 GAIN_BIT = 1 << 47
 WEIGHTS = (0, 8, 12, 16, 24)
+LLVQ_SEARCH = {
+    "fast": {"shells": (12, 6), "candidates": 1},
+    "balanced": {"shells": (12, 11, 9, 6), "candidates": 4},
+    "paper": {"shells": tuple(range(12, 1, -1)), "candidates": 8},
+}
 
 
 class Tables(NamedTuple):
@@ -111,24 +117,28 @@ def llvq_decode_words(words, scales, gains, tables):
     return decoded, gain
 
 
-def _candidate(target, parity, t):
+def _candidates(target, parity, t, count):
     # Compare the separable distance costs of all 4096 Golay residues.
-    # Repair the sum constraint at the cheapest coordinate of the winner.
+    # Repair the sum constraint at the cheapest coordinate of each shortlisted residue.
     a = ((target - parity) / 4).round() * 4 + parity
     b = ((target - parity - 2) / 4).round() * 4 + parity + 2
     difference = (target - b).square() - (target - a).square()
-    code = (difference @ t.golay.T).argmin(1)
+    costs = difference @ t.golay.T
+    if count == 1:
+        code = costs.argmin(1, keepdim=True)
+    else:
+        _, code = deterministic_topk(costs, count, largest=False)
     mask = t.golay[code].bool()
-    point = torch.where(mask, b, a)
-    flips = (((point.long() - parity - 2 * mask.long()) // 4).sum(1) - parity) & 1
-    residual = target - point
-    pos = residual.abs().argmax(1, keepdim=True)
-    step = torch.where(residual.gather(1, pos) >= 0, 4., -4.)
-    point.scatter_add_(1, pos, step * flips[:, None])
+    point = torch.where(mask, b[:, None], a[:, None])
+    flips = (((point.long() - parity - 2 * mask.long()) // 4).sum(-1) - parity) & 1
+    residual = target[:, None] - point
+    pos = residual.abs().argmax(-1, keepdim=True)
+    step = torch.where(residual.gather(-1, pos) >= 0, 4., -4.)
+    point.scatter_add_(-1, pos, step * flips[..., None])
     return point, code + 4096 * parity
 
 
-def llvq_encode_blocks(blocks, scales, gains, tables, *, scale_ratios, shrinks):
+def llvq_encode_blocks(blocks, scales, gains, tables, *, shells, candidates):
     words = []
     for block, scale in zip(blocks.split(256), scales.split(256)):
         normalized = block / scale[:, None]
@@ -136,15 +146,19 @@ def llvq_encode_blocks(blocks, scales, gains, tables, *, scale_ratios, shrinks):
         best = torch.zeros_like(block)
         coset = torch.zeros_like(scale, dtype=torch.long)
         score = torch.zeros_like(scale)
-        for radius in sorted({min(1., r * s) for r in scale_ratios for s in shrinks}, reverse=True):
-            target = direction * (RADIUS_SQUARED ** 0.5 * radius)
+        rows = torch.arange(len(block), device=block.device)
+        for shell in shells:
+            # Eq. (1) has squared norm 2m; our integer coordinates are sqrt(8) larger.
+            target = direction * (16 * shell) ** 0.5
             for parity in (0, 1):
-                point, candidate = _candidate(target, parity, tables)
-                energy = point.square().sum(1)
-                dot = (point * normalized).sum(1) / energy.clamp_min(1).sqrt()
-                take = (energy <= RADIUS_SQUARED) & (dot > score)
-                best = torch.where(take[:, None], point, best)
-                coset = torch.where(take, candidate, coset)
+                point, candidate = _candidates(target, parity, tables, candidates)
+                energy = point.square().sum(-1)
+                dots = (point * normalized[:, None]).sum(-1) / energy.clamp_min(1).sqrt()
+                dots.masked_fill_(energy > RADIUS_SQUARED, -torch.inf)
+                dot, winner = dots.max(1)
+                take = dot > score
+                best = torch.where(take[:, None], point[rows, winner], best)
+                coset = torch.where(take, candidate[rows, winner], coset)
                 score = torch.where(take, dot, score)
         gain = (score[:, None] - gains).abs().argmin(1)
         # The origin is a valid shell point and reconstructs zero at either gain.

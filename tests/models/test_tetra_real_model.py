@@ -123,9 +123,11 @@ def test_tiny_qwen_tetra_checkpoint_requires_payload(tmp_path, method, buffer):
     assert ("shell_codes" if method == "llvq" else "codes") in before[projection]
     assert before[projection]["tail"].shape == (32, 8)
     assert before[projection]["bias"].dtype == torch.float32
-    inputs = ids[:1, :5]
+    inputs = torch.randint(3, config.vocab_size, (1, 5), generator=torch.Generator().manual_seed(11))
     with torch.inference_mode():
         expected = model.model(input_ids=inputs, use_cache=False).logits
+        if method == "llvq":
+            expected_tokens = model.model.generate(input_ids=inputs, max_new_tokens=3, do_sample=False)
     assert torch.isfinite(expected).all()
     saved = tmp_path / method
     model.save(str(saved))
@@ -138,6 +140,9 @@ def test_tiny_qwen_tetra_checkpoint_requires_payload(tmp_path, method, buffer):
     torch.testing.assert_close(_packed_state(restored), before, rtol=0, atol=0)
     with torch.inference_mode():
         actual = restored.model(input_ids=inputs, use_cache=False).logits
+        if method == "llvq":
+            assert expected_tokens.shape[1] > inputs.shape[1]
+            assert torch.equal(restored.model.generate(input_ids=inputs, max_new_tokens=3, do_sample=False), expected_tokens)
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
     resaved = tmp_path / "resaved"
