@@ -41,13 +41,14 @@ def test_whisper_pcm_rejects_mismatched_sample_rate():
 
 
 def test_native_whisper_feature_kernel():
+    from transformers import WhisperFeatureExtractor
+
     from gptqmodel.models.ports.native.whisper.feature_extraction_whisper import (
         WhisperFeatureExtractor as NativeExtractor,
     )
-    from transformers import WhisperFeatureExtractor
 
     samples = torch.linspace(-1.0, 1.0, 4073).numpy()
-    kwargs = dict(sampling_rate=16000, return_attention_mask=True, return_tensors="pt")
+    kwargs = {"sampling_rate": 16000, "return_attention_mask": True, "return_tensors": "pt"}
     actual = NativeExtractor(chunk_length=1)(samples, **kwargs)
     expected = WhisperFeatureExtractor(chunk_length=1)(samples, **kwargs)
     torch.testing.assert_close(actual.input_features, expected.input_features)

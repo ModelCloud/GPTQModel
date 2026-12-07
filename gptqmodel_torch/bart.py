@@ -63,7 +63,7 @@ class _SourceLayer(_OPTLayer):
             self.encoder_attn = _CrossAttention(width, config["num_attention_heads"], index, key_bias=key_bias is not False)
             self.encoder_attn_layer_norm = nn.LayerNorm(width)
 
-    def forward(self, x, mask, source, source_mask, cache, *, reuse_cross=False):
+    def forward(self, x, rotations, mask, cache, *, source=None, source_mask=None, reuse_cross=False):
         x = self.attend(x, mask, getattr(cache, "self_attention_cache", cache))
         if source is not None or reuse_cross:
             normalized = self.encoder_attn_layer_norm(x) if self.before else x
@@ -190,7 +190,10 @@ class _SourceDecoder(_StandaloneDecoder):
                     raise ValueError("encoder_attention_mask must cover the source")
                 source_mask = encoder_attention_mask[:, None, None, :].bool()
         for layer in decoder.layers:
-            x = layer(x, mask, encoder_hidden_states, source_mask, cache, reuse_cross=self.requires_source and encoder_hidden_states is None)
+            x = layer(
+                x, None, mask, cache, source=encoder_hidden_states, source_mask=source_mask,
+                reuse_cross=self.requires_source and encoder_hidden_states is None,
+            )
         return DecoderOutput(self.project_logits(x), cache)
 
     def continuous_dispatch(self, *, page_size=16, max_batch_size=8, max_prefix_pages=256):
