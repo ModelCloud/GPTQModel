@@ -4,7 +4,7 @@
 
 from torch import nn
 
-from .llama import _MLP, _Attention, _RMSNorm, _StandaloneDecoder
+from .llama import _MLP, _ProjectedNormAttention, _RMSNorm, _StandaloneDecoder
 from .nn import rms_norm
 
 
@@ -14,16 +14,8 @@ class _Olmo2Norm(_RMSNorm):
         return (self.weight * rms_norm(x.float(), self.eps)).to(x.dtype)
 
 
-class _Olmo2Attention(_Attention):
-    def __init__(self, config, index, heads, kv_heads, head_dim, group):
-        super().__init__(config, index, heads, kv_heads, head_dim, group)
-        eps = config.get("rms_norm_eps", 1e-5)
-        self.q_norm = _Olmo2Norm(heads * head_dim, eps)
-        self.k_norm = _Olmo2Norm(kv_heads * head_dim, eps)
-
-    def project_qkv(self, x):
-        q, k, v = super().project_qkv(x)
-        return self.q_norm(q), self.k_norm(k), v
+class _Olmo2Attention(_ProjectedNormAttention):
+    norm_class = _Olmo2Norm
 
 
 class _Layer(nn.Module):
