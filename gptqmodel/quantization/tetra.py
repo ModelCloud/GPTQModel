@@ -41,6 +41,10 @@ from .tetra_codec import (
 log = setup_logger()
 
 _HESSIAN_DTYPE = torch.float64
+# Bound the float64 scratch used to accumulate block norms.  Casting the whole
+# layer at once stages two full-layer float64 tensors (the cast and its
+# square); reducing in row chunks keeps the largest temporary fixed.
+_BLOCK_GAIN_CHUNK_BYTES = 16 * 1024 * 1024
 _TETRA_SEARCH = {
     "fast": {"scale_ratios": (1.0,), "shrinks": (1.0, 0.7)},
     "balanced": {"scale_ratios": (1.0, RATIO), "shrinks": (1.0, 0.7)},
@@ -141,6 +145,36 @@ class TetraRotation:
         return self.apply_rows(first.t()).t()
 
 
+def _block_gains(
+    weight: torch.Tensor,
+    row_scales: torch.Tensor,
+    block: int,
+) -> torch.Tensor:
+    """Return every block's norm divided by its row scale.
+
+    ``weight`` is reduced in bounded row chunks.  Each block is summed on its
+    own, so the result is bit-identical to one float64 reduction over the whole
+    layer while the largest temporary stays near ``_BLOCK_GAIN_CHUNK_BYTES``
+    instead of growing with the layer.
+    """
+
+    rows, columns = weight.shape
+    nblocks = columns // block
+    blocks = weight[:, : nblocks * block].reshape(rows, nblocks, block)
+    scales = row_scales.to(torch.float64).clamp_min(1e-12)
+    gains = torch.empty(rows * nblocks, dtype=torch.float64, device=weight.device)
+    chunk_rows = max(1, _BLOCK_GAIN_CHUNK_BYTES // max(1, nblocks * block * 8))
+    for start in range(0, rows, chunk_rows):
+        stop = min(start + chunk_rows, rows)
+        chunk = blocks[start:stop].to(torch.float64)
+        chunk.square_()
+        norms = chunk.sum(dim=-1).sqrt_()
+        gains[start * nblocks : stop * nblocks] = (
+            norms / scales[start:stop].unsqueeze(1)
+        ).reshape(-1)
+    return gains
+
+
 def fit_gain_centroids(
     weight: torch.Tensor,
     row_scales: torch.Tensor,
@@ -156,13 +190,10 @@ def fit_gain_centroids(
     permutation, so repeated fits on the same weights are bit-identical.
     """
 
-    rows, columns = weight.shape
-    nblocks = columns // block
+    nblocks = weight.shape[1] // block
     if nblocks == 0:
         return torch.ones(2, dtype=torch.float32, device=weight.device)
-    blocks = weight[:, : nblocks * block].reshape(rows, nblocks, block)
-    norms = torch.sqrt((blocks.to(torch.float64) ** 2).sum(dim=-1))
-    gains = (norms / row_scales.to(torch.float64).clamp_min(1e-12).unsqueeze(1)).reshape(-1)
+    gains = _block_gains(weight, row_scales, block)
     gains = gains[torch.isfinite(gains) & (gains > 0)]
     if gains.numel() == 0:
         return torch.ones(2, dtype=torch.float32, device=weight.device)

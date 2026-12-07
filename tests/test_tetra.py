@@ -8,6 +8,7 @@ import math
 import pytest
 import torch
 import torch.nn as nn
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.quantization.config import (
     FORMAT,
@@ -134,6 +135,94 @@ def test_gain_centroids_are_reproducible_above_sample_limit():
     second = fit_gain_centroids(weight, row_scales, sample_limit=sample_limit)
 
     assert torch.equal(first, second)
+
+
+def _fit_gain_centroids_reference(
+    weight: torch.Tensor,
+    row_scales: torch.Tensor,
+    *,
+    block: int = 24,
+    iters: int = 10,
+    sample_limit: int = 262144,
+) -> torch.Tensor:
+    """The whole-layer float64 fit this helper must reproduce exactly."""
+
+    rows, columns = weight.shape
+    nblocks = columns // block
+    blocks = weight[:, : nblocks * block].reshape(rows, nblocks, block)
+    norms = torch.sqrt((blocks.to(torch.float64) ** 2).sum(dim=-1))
+    gains = (norms / row_scales.to(torch.float64).clamp_min(1e-12).unsqueeze(1)).reshape(-1)
+    gains = gains[torch.isfinite(gains) & (gains > 0)]
+    gains, _ = torch.sort(gains, stable=True)
+    if gains.numel() > sample_limit:
+        index = (
+            (2 * torch.arange(sample_limit, dtype=torch.int64, device=gains.device) + 1)
+            * gains.numel()
+        ) // (2 * sample_limit)
+        gains = gains[index]
+    centroids = torch.stack(
+        (
+            gains[gains.numel() // 4],
+            gains[(3 * gains.numel()) // 4],
+        )
+    )
+    for _ in range(iters):
+        assignment = (gains.unsqueeze(1) - centroids.unsqueeze(0)).abs().argmin(dim=1)
+        for index in range(2):
+            mask = assignment == index
+            if bool(mask.any()):
+                centroids[index] = gains[mask].mean()
+        centroids, _ = torch.sort(centroids, stable=True)
+    return centroids.to(torch.float32)
+
+
+@pytest.mark.parametrize("shape", ((33, 2423), (96, 2400), (2000, 2400)))
+def test_gain_centroids_match_the_whole_layer_fp64_fit(shape):
+    rows, columns = shape
+    torch.manual_seed(rows * 31 + columns)
+    weight = torch.randn(rows, columns)
+    row_scales = weight.square().mean(dim=1).sqrt().clamp_min(1e-12)
+    # A small limit makes the sampled branch run on every fixture; the 2000-row
+    # case also spans several norm chunks.
+    expected = _fit_gain_centroids_reference(weight, row_scales, sample_limit=1000)
+    actual = fit_gain_centroids(weight, row_scales, sample_limit=1000)
+    assert torch.equal(actual, expected)
+
+
+def _iter_tensors(value):
+    if torch.is_tensor(value):
+        yield value
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _iter_tensors(item)
+
+
+class _LargestFloat64Allocation(TorchDispatchMode):
+    def __init__(self):
+        self.largest = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        output = func(*args, **(kwargs or {}))
+        for tensor in _iter_tensors(output):
+            if tensor.dtype == torch.float64 and tensor._base is None:
+                self.largest = max(self.largest, tensor.numel())
+        return output
+
+
+def test_gain_centroid_fit_does_not_stage_the_whole_layer_in_float64():
+    rows, columns = 512, 24000
+    torch.manual_seed(17)
+    weight = torch.randn(rows, columns)
+    row_scales = weight.square().mean(dim=1).sqrt().clamp_min(1e-12)
+    packed_elements = rows * (columns // 24) * 24
+
+    counter = _LargestFloat64Allocation()
+    with counter:
+        fit_gain_centroids(weight, row_scales)
+
+    # The pre-fix fit allocated a float64 copy of every packed element (and its
+    # square).  The chunked reduction must stay below one whole-layer cast.
+    assert counter.largest < packed_elements
 
 
 def test_quantize_weight_shapes_and_tail():
