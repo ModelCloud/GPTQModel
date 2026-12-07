@@ -755,3 +755,21 @@ Text generation futures return new token IDs. For manual scheduling use `model.c
 Autoregressive decoding currently requires a resident single-device CPU or GPU model with unquantized KV. The attention backend can gather pages into temporary tensors. State-space and hybrid models preserve their recurrent state across steps. Diffusion models emit committed tokens using their native refinement rules. BLT recomputes its prefix because new bytes can change earlier patch boundaries. Parakeet returns transcription tokens and durations. MusicGen returns aligned codebook frames. LocateAnything dispatch uses its greedy language head. Use the model’s native generation method for its multi-token localization algorithm.
 
 Enable the same worker for OpenAI-compatible chat requests with `model.serve(continuous_batching=True)`. This serving mode accepts single-choice greedy text requests with an EOS token or token limit.
+
+### Standalone 4-bit Llama inference
+
+For a local Llama causal-language-model checkpoint, the PyTorch API accepts token IDs and runs without importing Transformers. Start with a dense safetensors directory or load an existing compatible 4-bit AWQ GEMM checkpoint directly.
+
+```python
+from gptqmodel_torch import load_llama_checkpoint
+from gptqmodel_torch.checkpoint import quantize_llama_checkpoint
+
+quantize_llama_checkpoint("dense-llama", "llama-int4", group_size=128)
+model = load_llama_checkpoint("llama-int4", device="cpu")
+with model.continuous_batcher(page_size=16) as batcher:
+    first = batcher.submit([1, 42, 17], max_new_tokens=12)
+    second = batcher.submit([1, 42, 31], max_new_tokens=8)
+    print(first.result(), second.result())
+```
+
+The converter applies asymmetric groupwise round-to-nearest to each layer’s attention and MLP projections and writes AWQ GEMM safetensors. Embeddings, norms, and the language head keep their floating-point weights. This path supports single-device CPU or CUDA inference and standard or Llama 3 rotary embeddings. Use the checkpoint’s tokenizer separately to turn text into IDs and generated IDs into text.
