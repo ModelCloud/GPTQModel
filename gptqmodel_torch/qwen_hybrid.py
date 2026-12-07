@@ -27,12 +27,15 @@ class _HybridCache(_RecurrentCache):
     def has_previous_state(self, index, state_idx=0):
         return (index, state_idx) in self.layers
 
-    def update_conv_state(self, x, index, *, conv_kernel_size):
-        previous = self.convolution.get(index)
+    def get_conv_state(self, index, state_idx=0):
+        return self.convolution.get((index, state_idx))
+
+    def update_conv_state(self, x, index, state_idx=0, *, conv_kernel_size):
+        previous = self.get_conv_state(index, state_idx)
         joined = (
             F.pad(x, (max(0, conv_kernel_size - x.size(-1)), 0)) if previous is None else torch.cat((previous, x), -1)
         )
-        self.convolution[index] = joined[..., -conv_kernel_size:].clone()
+        self.convolution[index, state_idx] = joined[..., -conv_kernel_size:].clone()
         return joined
 
     def update(self, key, value, index):

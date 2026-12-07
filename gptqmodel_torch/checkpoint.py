@@ -373,6 +373,7 @@ def _quantize_checkpoint(
         raise ValueError(
             f"Invalid dense state: missing {sorted(expected - keys)}, unexpected {sorted(keys - expected)}"
         )
+    # Hashing constants and expert lookup tables are stored in their declared dtype.
     integer_dtypes = {name: tensor.dtype for name, tensor in model.state_dict().items() if not tensor.is_floating_point()}
     for name, ref in index.refs.items():
         permitted = (integer_dtypes[name],) if name in integer_dtypes else _FLOAT_TYPES

@@ -2,9 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Shared hyperconnections and prompt-dependent token embeddings for Qwen4."""
 
-import math
 
-import torch
 from torch import nn
 from transformers import initialization as init
 
@@ -14,6 +12,7 @@ from gptqmodel_torch.qwen4_ops import (
     Qwen4ExpTextRMSNormGated,
     apply_rotary_pos_emb,
 )
+from gptqmodel_torch.qwen4_ple import TorchNGramEmbedding, TorchPLELayer
 
 from ._qwen_delta import GatedDeltaNet
 from ._qwen_hybrid import HybridMoE, HybridMultimodalRotaryEmbedding, HybridPreTrainedModel
@@ -54,132 +53,18 @@ class Qwen4ExpTextRotaryEmbedding(HybridMultimodalRotaryEmbedding):
     pass
 
 
-def _splitmix64(value):
-    mask = (1 << 64) - 1
-    value &= mask
-    value = ((value ^ (value >> 30)) * 0xBF58476D1CE4E5B9) & mask
-    value = ((value ^ (value >> 27)) * 0x94D049BB133111EB) & mask
-    return value ^ (value >> 31)
-
-
-def _prime_vocabularies(base, count):
-    sizes = []
-    value = max(2, base)
-    while len(sizes) < count:
-        if all(value % factor for factor in range(2, math.isqrt(value) + 1)):
-            sizes.append(value)
-        value += 1
-    return sizes
-
-
-class Qwen4ExpTextNGramEmbedding(nn.Module):
-    def __init__(self, config, embedding_dim, layer_idx, ple_layer_index=0):
-        super().__init__()
-        self.layer_idx = layer_idx
-        self.ngram_size = config.ngram_size
-        self.context_len = self.ngram_size - 1
-        self.heads_per_ngram = config.heads_per_ngram
-        self.ngram_heads = self.context_len * self.heads_per_ngram
-        self.ple_layer_index = ple_layer_index
-        self.unigram_vocab_size = config.vocab_size
-        self.ngram_vocab_size_base = config.ngram_vocab_size_base
-        self.seed = config.seed
-        self.eos_token_id = config.eos_token_id
-        if isinstance(self.eos_token_id, list):
-            self.eos_token_id = self.eos_token_id[0]
-        sizes = _prime_vocabularies(self.ngram_vocab_size_base, (ple_layer_index + 1) * self.ngram_heads)
-        self.head_vocab_sizes = sizes[-self.ngram_heads :]
-        self.head_offsets = [sum(self.head_vocab_sizes[:i]) for i in range(self.ngram_heads)]
-        divisor = config.make_ngram_vocab_size_divisible_by
-        self.total_vocab_size = math.ceil(sum(self.head_vocab_sizes) / divisor) * divisor
-        maximum = torch.iinfo(torch.int64).max // self.unigram_vocab_size // 2
-        values = torch.tensor(
-            [
-                2 * (_splitmix64(self.seed + 10007 * ple_layer_index + (i + 2) * 0x9E3779B97F4A7C15) % maximum) + 1
-                for i in range(self.ngram_size)
-            ]
-        )
-        self.register_buffer("layer_multipliers", values)
-        self.register_buffer("ngram_heads_vocab_sizes", torch.tensor(self.head_vocab_sizes))
-        self.register_buffer("ngram_heads_offsets", torch.tensor(self.head_offsets))
-        width = embedding_dim // self.ngram_heads
+class Qwen4ExpTextNGramEmbedding(TorchNGramEmbedding):
+    @staticmethod
+    def make_embedding(config, rows, width):
         bits = getattr(config, "engram_bits", None)
         if bits is None:
-            self.ngram_embedding = nn.Embedding(self.total_vocab_size, width)
-        else:
-            from ....utils.engram import PackedEngramEmbedding
-
-            self.ngram_embedding = PackedEngramEmbedding(self.total_vocab_size, width, bits)
-
-    def _shift_right_ignore_eos(self, token_ids, shift, **kwargs):
-        previous = token_ids
-        for distance in range(shift):
-            shifted = nn.functional.pad(previous, (1, 0), value=self.eos_token_id)[..., :-1]
-            if distance:
-                shifted = torch.where(previous == self.eos_token_id, self.eos_token_id, shifted)
-            previous = shifted
-        return previous
-
-    def forward(self, input_ids, cache=None, **kwargs):
-        length = input_ids.size(-1)
-        if cache is not None:
-            if cache.get_conv_state(self.layer_idx, 2) is None and length < self.context_len:
-                input_ids = nn.functional.pad(input_ids, (self.context_len - length, 0), value=self.eos_token_id)
-            input_ids = cache.update_conv_state(
-                input_ids, self.layer_idx, state_idx=2, conv_kernel_size=self.context_len
-            )
-        hashed = input_ids * self.layer_multipliers[0]
-        ids = []
-        for offset in range(1, self.ngram_size):
-            hashed = hashed ^ (
-                self._shift_right_ignore_eos(input_ids, offset, **kwargs) * self.layer_multipliers[offset]
-            )
-            ids.extend([hashed[..., -length:]] * self.heads_per_ngram)
-        buckets = torch.stack(ids, dim=-1) % self.ngram_heads_vocab_sizes + self.ngram_heads_offsets
-        return self.ngram_embedding(buckets).flatten(-2)
+            return nn.Embedding(rows, width)
+        from ....utils.engram import PackedEngramEmbedding
+        return PackedEngramEmbedding(rows, width, bits)
 
 
-class Qwen4ExpTextPLELayer(nn.Module):
-    def __init__(self, config, layer_idx, ple_layer_index=0):
-        super().__init__()
-        self.layer_idx = layer_idx
-        self.hc_count, self.hidden_size = config.hc_count, config.hidden_size
-        size = config.hidden_size * config.hc_count
-        self.ple_embedding = Qwen4ExpTextNGramEmbedding(config, config.ple_embed_dim, layer_idx, ple_layer_index)
-        self.key_proj = nn.Linear(config.ple_embed_dim, size, bias=False)
-        self.value_proj = nn.Linear(config.ple_embed_dim, config.hidden_size, bias=False)
-        self.norm_key = Qwen4ExpTextRMSNorm(size, config.hidden_size, config.rms_norm_eps)
-        self.norm_query = Qwen4ExpTextRMSNorm(size, config.hidden_size, config.rms_norm_eps)
-        self.norm_conv = Qwen4ExpTextRMSNorm(size, config.hidden_size, config.rms_norm_eps)
-        self.conv1d = nn.Conv1d(
-            size, size, config.ple_conv_kernel_size, dilation=config.ngram_size, groups=size, bias=False
-        )
-        self.short_conv_state_len = (config.ple_conv_kernel_size - 1) * config.ngram_size
-
-    def forward(self, hidden_states, input_ids, cache=None, conv_mask=None, **kwargs):
-        embeddings = self.ple_embedding(input_ids, cache, **kwargs)
-        key = self.norm_key(self.key_proj(embeddings)).unflatten(-1, (self.hc_count, self.hidden_size))
-        query = self.norm_query(hidden_states).reshape_as(key)
-        score = (key * query).sum(-1) / math.sqrt(self.hidden_size)
-        gain = (score.sign() * score.abs().sqrt()).sigmoid()
-        branch = (self.value_proj(embeddings).unsqueeze(-2) * gain.unsqueeze(-1)).flatten(-2)
-        if conv_mask is not None:
-            branch = branch * conv_mask[:, -branch.size(1) :, None]
-        conv = self.norm_conv(branch).transpose(1, 2)
-        if conv_mask is not None:
-            conv = conv * conv_mask[:, None, -conv.size(-1) :]
-        if cache is not None:
-            history = cache.get_conv_state(self.layer_idx, 1)
-            joined = cache.update_conv_state(
-                conv, self.layer_idx, state_idx=1, conv_kernel_size=self.short_conv_state_len
-            )
-            if history is not None:
-                conv = joined
-            else:
-                conv = nn.functional.pad(conv, (self.short_conv_state_len, 0))
-        else:
-            conv = nn.functional.pad(conv, (self.short_conv_state_len, 0))
-        return branch + nn.functional.silu(self.conv1d(conv)).transpose(1, 2)
+class Qwen4ExpTextPLELayer(TorchPLELayer):
+    embedding_class = Qwen4ExpTextNGramEmbedding
 
 
 class Qwen4ExpPreTrainedModel(HybridPreTrainedModel):

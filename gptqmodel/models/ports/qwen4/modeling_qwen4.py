@@ -16,6 +16,7 @@ from transformers.utils.generic import can_return_tuple, merge_with_config_defau
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.qwen4_ops import Qwen4Indexer
+from gptqmodel_torch.qwen4_ple import recover_embedding_ids
 
 from ..native._qwen4_components import (
     Qwen4ExpPreTrainedModel,
@@ -141,16 +142,7 @@ class Qwen4TextModel(Qwen4ExpPreTrainedModel):
         self.post_init()
 
     def embedding_ids(self, embeddings):
-        # Bound the temporary comparison for checkpoints with a large vocabulary.
-        ids = torch.full(embeddings.shape[:-1], -1, device=embeddings.device, dtype=torch.long)
-        with torch.no_grad():
-            for start in range(0, self.config.vocab_size, 1024):
-                matches = (embeddings.unsqueeze(-2) == self.embed_tokens.weight[start:start + 1024]).all(dim=-1)
-                batch, token, candidate = matches.nonzero(as_tuple=True)
-                ids[batch, token] = candidate + start
-        if (ids < 0).any():
-            raise ValueError("Qwen4 MoE needs ple_input_ids for modified input embeddings")
-        return ids
+        return recover_embedding_ids(self.embed_tokens, embeddings)
 
     @merge_with_config_defaults
     @capture_outputs
