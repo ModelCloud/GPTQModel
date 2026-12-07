@@ -163,6 +163,7 @@ _CALIBRATION_PLANS = dict.fromkeys((
     "hyperclovax", "internlm3", "iquestcoder", "llama", "ministral", "ministral3", "mistral", "olmo",
     "olmo2", "olmo3", "qwen2", "qwen3", "seed_oss", "smollm3", "stablelm", "stablelm_epoch", "vaultgemma", "yi",
 ), _GATED)
+_CALIBRATION_PLANS.update(dict.fromkeys(("qwen2_vl_text", "qwen2_5_vl_text"), CalibrationPlan(layers="layers")))
 _CALIBRATION_PLANS.update(dict.fromkeys(("apertus", "apertus1p5_text", "arcee", "nemotron"), _TWO_PROJECTION))
 _CALIBRATION_PLANS.update(dict.fromkeys(("falcon", "refinedweb", "refinedwebmodel"), _FALCON))
 _CALIBRATION_PLANS.update(dict.fromkeys(("gpt2", "gpt-sw3", "gpt_bigcode"), _GPT2))

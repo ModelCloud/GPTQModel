@@ -10,7 +10,16 @@ import torch
 from safetensors.torch import load_file, save_file
 
 
-@pytest.fixture(scope="module", params=["qwen2_vl_text", "qwen2_5_vl_text"])
+@pytest.fixture(
+    scope="module",
+    params=[
+        ("qwen2_vl_text", "gptq_v2"),
+        ("qwen2_5_vl_text", "awq"),
+        ("qwen2_vl_text", "calibrated"),
+        ("qwen2_5_vl_text", "calibrated"),
+    ],
+    ids=lambda case: "-".join(case),
+)
 def packed(tmp_path_factory, request):
     from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
     from gptqmodel.models.ports.native.qwen2_5_vl.configuration_qwen2_5_vl import Qwen2_5_VLTextConfig
@@ -19,7 +28,9 @@ def packed(tmp_path_factory, request):
     from gptqmodel.models.ports.native.qwen2_vl.modeling_qwen2_vl import Qwen2VLTextModel
     from gptqmodel.quantization import AWQConfig
     from tests.test_qwen2_5_vl_local_port import save_tokenizer
-    from tests.test_standalone_llama import _worker
+    from tests.test_standalone_llama import _CALIBRATION_IDS, _worker, convert_sharded
+
+    family, mode = request.param
 
     options = json.loads(
         (Path(__file__).parent / "fixtures/ports/qwen2_5_vl/fixtures/published_headless_config.json").read_text()
@@ -27,23 +38,50 @@ def packed(tmp_path_factory, request):
     for key in ("architectures", "model_type"):
         options.pop(key)
     options.update(vocab_size=96, hidden_size=32, intermediate_size=64, pad_token_id=0, eos_token_id=2)
-    if request.param == "qwen2_5_vl_text":
+    if family == "qwen2_5_vl_text":
         options.update(
             layer_types=["full_attention", "sliding_attention"],
             use_sliding_window=True,
             sliding_window=3,
             max_window_layers=1,
         )
-    root = tmp_path_factory.mktemp(request.param)
+    root = tmp_path_factory.mktemp(family)
     config, cls = (
         (Qwen2VLTextConfig, Qwen2VLTextModel)
-        if request.param == "qwen2_vl_text"
+        if family == "qwen2_vl_text"
         else (Qwen2_5_VLTextConfig, Qwen2_5_VLTextModel)
     )
     torch.manual_seed(45)
-    cls(config(**options)).half().eval().save_pretrained(root / "source")
+    if mode == "calibrated":
+        # Hold the head dimension constant while exercising multiple activation-order groups.
+        options.update(hidden_size=64, num_attention_heads=8, num_key_value_heads=4)
+    model = cls(config(**options)).half().eval()
+    model.save_pretrained(root / "source", max_shard_size="24KB")
     save_tokenizer(root / "source")
-    if request.param == "qwen2_vl_text":
+    if mode == "calibrated":
+        from gptqmodel_torch.checkpoint import checkpoint_tensors
+
+        packed = convert_sharded(root / "source", root / "packed", "calibrate_gptq_v2")
+        # Compute the activation-order groups from the actual native Q projection inputs.
+        activations = []
+        hook = model.layers[0].self_attn.q_proj.register_forward_pre_hook(
+            lambda module, args: activations.append(args[0].detach().reshape(-1, options["hidden_size"]))
+        )
+        try:
+            with torch.inference_mode():
+                for sequence in _CALIBRATION_IDS:
+                    model(input_ids=torch.tensor([sequence]), use_cache=False)
+        finally:
+            hook.remove()
+        channels = torch.cat(activations).float().square().sum(0).argsort(descending=True, stable=True)
+        expected = torch.empty_like(channels, dtype=torch.int32)
+        unpermuted_groups = torch.arange(channels.numel(), dtype=torch.int32) // 32
+        expected[channels] = unpermuted_groups
+        assert not torch.equal(expected, unpermuted_groups)
+        state = dict(checkpoint_tensors(packed))
+        for name in ("q_proj", "k_proj", "v_proj"):
+            assert torch.equal(state[f"layers.0.self_attn.{name}.g_idx"], expected)
+    elif mode == "gptq_v2":
         _worker("convert_gptq_v2", root / "source", "cpu", root / "packed")
     else:
         quant = AWQConfig(device="cpu", bits=4, group_size=32, sym=False, offload_to_disk=False, fallback=None)
