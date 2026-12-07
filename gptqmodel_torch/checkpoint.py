@@ -20,7 +20,9 @@ from datashoal import SafeTensors
 from datashoal.torch_ranges import CheckpointIndex
 
 from .awq_quantize import quantize_awq_weight
-from .checkpoint_paths import assert_source_read_allowed, resolve_checkpoint_path
+from .checkpoint_metadata import checkpoint_config as checkpoint_config
+from .checkpoint_metadata import source_file as _source_file
+from .checkpoint_metadata import unique_object as _unique_object
 
 
 _SHARD_BYTES = 256 * 1024**2
@@ -43,36 +45,6 @@ _AUXILIARY = (
     "vocab.json",
     "merges.txt",
 )
-
-
-def _source_file(directory, name):
-    path = resolve_checkpoint_path(directory, name, follow_symlinks=False)
-    assert_source_read_allowed(os.fspath(directory), path)
-    return Path(path)
-
-
-def _unique_object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"Duplicate checkpoint metadata key: {key}")
-        result[key] = value
-    return result
-
-
-def checkpoint_config(directory, filename="config.json", *, optional=False):
-    """Read a local config using the same symlink policy as checkpoint tensors."""
-    path = _source_file(directory, filename)
-    try:
-        text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        if optional and not path.is_symlink():
-            return None
-        raise
-    config = json.loads(text, object_pairs_hook=_unique_object)
-    if not isinstance(config, dict):
-        raise ValueError(f"Expected {filename} to contain an object")
-    return config
 
 
 def _checkpoint_index(directory):

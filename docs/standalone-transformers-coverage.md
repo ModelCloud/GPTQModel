@@ -28,6 +28,18 @@ with torch.inference_mode():
     logits = model(input_ids=torch.tensor([[1, 2, 3]])).logits
 ```
 
+## Prepare images for LLaVA checkpoints using CLIP
+
+`ClipImagePreprocessor.from_checkpoint(directory)` reads CLIP settings from the local processor sidecar and returns the batched NCHW `pixel_values` accepted by standalone LLaVA. It accepts uint8 RGB PyTorch tensors in CHW or NCHW order. Install Pillow if you want to pass a Pillow image. Supply token IDs with the image tokens already expanded for the checkpoint.
+
+```python
+from gptqmodel_torch.clip_image import ClipImagePreprocessor
+
+preprocess = ClipImagePreprocessor.from_checkpoint("/path/to/packed")
+pixel_values = preprocess(rgb_image)
+logits = model(input_ids=input_ids, pixel_values=pixel_values).logits
+```
+
 ## Inspect checkpoint configs and packed tensors
 
 The standalone wheel can resolve a local config for every model type registered in GPT-QModel. Pass one or more checkpoint directories to inspect them in bulk. Each directory produces one JSON record. A failed inspection sets a nonzero exit status after the remaining directories have been inspected.
