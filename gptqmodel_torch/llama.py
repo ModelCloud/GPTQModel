@@ -133,15 +133,17 @@ def _qwen_windows(config):
         if type(start) is not int or start < 0:
             raise ValueError("max_window_layers must be a nonnegative integer")
         return tuple(window if i >= start else None for i in range(count))
-    if (
-        not isinstance(types, list)
-        or len(types) != count
-        or any(t not in ("sliding_attention", "full_attention") for t in types)
+    return _explicit_layer_windows(types, count, window, "Qwen")
+
+
+def _explicit_layer_windows(types, count, window, title):
+    if not isinstance(types, list) or len(types) != count or any(
+        kind not in ("full_attention", "sliding_attention") for kind in types
     ):
-        raise ValueError("layer_types must declare full or sliding attention for each Qwen layer")
+        raise ValueError(f"layer_types must declare full or sliding attention for each {title} layer")
     if "sliding_attention" in types and window is None:
-        raise ValueError("Qwen sliding layers require use_sliding_window and a positive sliding_window")
-    return tuple(window if t == "sliding_attention" else None for t in types)
+        raise ValueError(f"{title} sliding layers require an enabled, positive sliding_window")
+    return tuple(window if kind == "sliding_attention" else None for kind in types)
 
 
 def _validate(config, family):
@@ -167,6 +169,7 @@ def _validate(config, family):
         "granitemoe": "GraniteMoe",
         "granitemoeshared": "GraniteMoeShared",
     }.get(family, family.capitalize())
+    mixed_schedule = family in ("cohere2", "cohere2_moe", "cohere_compass_text", "cwm")
     is_qwen = family in ("qwen2", "qwen2_moe", "qwen3")
     if not isinstance(config, dict) or config.get("model_type") != family:
         raise ValueError(f"Standalone{title} requires model_type='{family}'")
@@ -230,7 +233,8 @@ def _validate(config, family):
         uniform_attention = "indexed_attention"
     if (
         not is_qwen
-        and family not in ("cohere2", "cohere2_moe", "cohere_compass_text", "lfm2")
+        and not mixed_schedule
+        and family != "lfm2"
         and config.get("layer_types") is not None
         and config["layer_types"]
         != [uniform_attention] * config["num_hidden_layers"]
@@ -239,9 +243,12 @@ def _validate(config, family):
     if family != "cohere2_moe" or config.get("rms_norm_eps") is not None:
         _positive_float(config.get("rms_norm_eps", 1e-6), "rms_norm_eps")
     group = packed_group_size(config)
-    windows = _qwen_windows(config) if is_qwen else (window,) * config["num_hidden_layers"]
-    if family in ("cohere2", "cohere2_moe", "cohere_compass_text"):
-        windows = tuple(window if kind == "sliding_attention" else None for kind in config["layer_types"])
+    if is_qwen:
+        windows = _qwen_windows(config)
+    elif mixed_schedule:
+        windows = _explicit_layer_windows(config["layer_types"], config["num_hidden_layers"], window, title)
+    else:
+        windows = (window,) * config["num_hidden_layers"]
     return heads, kv_heads, head_dim, group, _rope_config(config), windows
 
 
@@ -773,6 +780,7 @@ _DECODERS = {
     "kimi_k2": (".deepseek", "StandaloneKimiK2"),
     "codegen": (".classic_gpt", "StandaloneCodeGen"),
     "cohere": (".cohere", "StandaloneCohere"),
+    "cwm": (".llama_variants", "StandaloneCwm"),
     "cohere2": (".cohere2", "StandaloneCohere2"),
     "cohere2_moe": (".cohere2_moe", "StandaloneCohere2Moe"),
     "cohere_compass_text": (".cohere_compass", "StandaloneCohereCompassText"),
