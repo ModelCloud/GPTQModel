@@ -711,3 +711,15 @@ def test_qwen_visual_merge_multiple_modalities(family, dtype):
     }
     with torch.no_grad():
         _assert_same(reference(**inputs), local(**inputs), family)
+
+
+@pytest.mark.parametrize("family", ["cohere2_moe", "granitemoe", "granitemoe_swa"])
+def test_dense_parent_expert_cache_keeps_moe_dispatch(family, monkeypatch):
+    spec = json.loads((FIXTURES / f"{family}.json").read_text())
+    dense = {"cohere2_moe": "cohere2", "granitemoe": "granite", "granitemoe_swa": "granite_swa"}[family]
+    for module, name in spec["model_classes"]:
+        reference, local = _classes(family, module, name)
+        for base in local.__mro__[1:]:
+            if base.__module__.endswith(f".modeling_{dense}"):
+                monkeypatch.setattr(base, "_can_set_experts_implementation_cached_value", False, raising=False)
+        assert local._can_set_experts_implementation() == reference._can_set_experts_implementation()
