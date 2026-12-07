@@ -14,6 +14,7 @@ import pytest
 import torch
 from transformers.pytorch_utils import Conv1D
 
+import gptqmodel.quantization.jointq as jointq_module
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.nn_modules.qlinear import _scales_for_storage
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
@@ -253,6 +254,70 @@ def test_local_search_never_increases_the_row_objective():
     assert torch.all(phi <= before + 1e-9)
     after = _row_objectives(weight, _dequantize(new_codes, new_scales, zero, plan), hessian)
     assert torch.allclose(phi, after, atol=1e-10)
+
+
+def _probe_local_search_dequantize(monkeypatch, group_size):
+    rows, columns = 8, 32
+    num_groups = columns // group_size
+    torch.manual_seed(20261207)
+    g_idx = torch.arange(columns, dtype=torch.int32) // group_size
+    plan = _build_group_plan(g_idx, num_groups)
+    weight = torch.randn(rows, columns, dtype=torch.float64)
+    hessian = torch.randn(columns, columns, dtype=torch.float64)
+    hessian = hessian @ hessian.T + 0.5 * torch.eye(columns, dtype=torch.float64)
+    codes = torch.randint(0, 16, (rows, columns), dtype=torch.int64)
+    scales = torch.rand(rows, num_groups, dtype=torch.float64) + 0.05
+
+    calls = []
+    original = jointq_module._dequantize
+
+    def probe(codes_arg, scales_arg, zero_arg, plan_arg):
+        out = original(codes_arg, scales_arg, zero_arg, plan_arg)
+        calls.append(out.numel())
+        return out
+
+    monkeypatch.setattr(jointq_module, "_dequantize", probe)
+    _local_search(
+        weight,
+        hessian,
+        codes.clone(),
+        scales.clone(),
+        plan,
+        8.0,
+        15,
+        tolerance=1e-12,
+        stall_fraction=0.1,
+        active_fraction=0.1,
+        # Disable the per-pass joint refit so the probe isolates the group
+        # loop, which is where the layer reconstruction used to be rebuilt.
+        re_solve_low=-1.0,
+        re_solve_high=2.0,
+        iteration_cap=8,
+        max_passes=1,
+        nsamples=16,
+        scale_bound=8190.0,
+    )
+    return calls, rows * columns
+
+
+def test_local_search_rebuilds_the_layer_once_regardless_of_group_count(monkeypatch):
+    # The group loop must keep one reconstruction and one curvature-space
+    # residual. Rebuilding the full layer per group makes the layer search
+    # O(groups * rows * columns) instead of O(rows * columns) plus the group
+    # updates.
+    observed = {}
+    for group_size in (4, 8, 16):
+        calls, full_layer_size = _probe_local_search_dequantize(monkeypatch, group_size)
+        observed[group_size] = (
+            sum(1 for numel in calls if numel == full_layer_size),
+            sum(calls),
+        )
+
+    assert observed == {
+        4: (1, 8 * 32),
+        8: (1, 8 * 32),
+        16: (1, 8 * 32),
+    }
 
 
 def test_finalize_storage_pins_zero_scale_groups_and_keeps_fp16_representable():

@@ -494,6 +494,9 @@ def _local_search(
 
     rows = weight.shape[0]
     num_groups = plan.num_groups
+    # Keep one reconstruction for the whole pass. Rebuilding it for every
+    # group made dequantization O(groups * rows * columns); only the rows
+    # accepted by a group proposal need updating now.
     reconstruction = _dequantize(codes, scales, zero, plan)
     phi = _row_objectives(weight, reconstruction, hessian)
     active = torch.ones(rows, dtype=torch.bool, device=weight.device)
@@ -504,7 +507,6 @@ def _local_search(
         mu = torch.zeros(rows, dtype=torch.int64, device=weight.device)
         for group_index, group_columns in enumerate(plan.columns):
             hessian_block = hessian.index_select(0, group_columns).index_select(1, group_columns)
-            reconstruction = _dequantize(codes, scales, zero, plan)
             difference = weight - reconstruction
             energy = difference @ hessian.index_select(1, group_columns)
             energy = energy + reconstruction.index_select(1, group_columns) @ hessian_block
@@ -543,6 +545,11 @@ def _local_search(
                 scales[accepted_rows, group_index] = group_scale.index_select(0, accepted_rows)
                 mu[accepted_rows] += 1
                 phi[accepted_rows] = updated_phi[accept]
+                if accepted_rows.numel() != 0:
+                    # The accepted rows already carry the new group values in
+                    # ``updated``; all other columns are unchanged.
+                    accepted_index = accept.nonzero(as_tuple=False).squeeze(1)
+                    reconstruction[accepted_rows] = updated.index_select(0, accepted_index)
         selected = active & (
             (mu > re_solve_high * num_groups) | (mu < re_solve_low * num_groups)
         )
@@ -559,8 +566,14 @@ def _local_search(
                 nsamples=nsamples,
                 scale_bound=scale_bound,
             )
+            previous_scales = scales.index_select(0, selected_rows)
             scales[selected_rows] = new_scales
             phi[selected_rows] = new_phi
+            # The integers are fixed here, so the reconstruction only moves by
+            # the scale change. Reuse that delta instead of re-dequantizing.
+            delta = plan.expand(new_scales) - plan.expand(previous_scales)
+            delta *= codes.index_select(0, selected_rows).to(weight.dtype) - zero
+            reconstruction[selected_rows] = reconstruction.index_select(0, selected_rows) + delta
         active = phi < previous_phi - nsamples * tolerance
         if int(active.sum()) < active_fraction * rows:
             break
