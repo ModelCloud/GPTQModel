@@ -1,0 +1,63 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+from types import SimpleNamespace
+
+import pytest
+import torch
+
+from gptqmodel_torch.dispatch import ContinuousBatcher, ContinuousDispatch
+
+
+class RecordingDecoder:
+    def __init__(self):
+        self.positions = []
+
+    def __call__(self, input_ids, position_ids, attention_mask, cache, **kwargs):
+        self.positions.append(position_ids.flatten().tolist())
+        if (input_ids < 0).any():
+            raise ValueError("negative ID")
+        values = input_ids[:, None, :, None].float()
+        _, history = cache.update(values, values, 0)
+        scores = history.masked_fill(attention_mask.transpose(-1, -2) < 0, 0).sum((1, 2, 3))
+        token = scores.long().remainder(10)
+        return SimpleNamespace(logits=torch.nn.functional.one_hot(token, 10)[:, None])
+
+
+def engine(model, capacity=4):
+    return ContinuousDispatch(model, device="cpu", dtype=torch.float32,
+                              max_batch_size=2, page_size=2, max_prefix_pages=capacity)
+
+
+def test_prefix_reuse_and_mixed_length_admission():
+    model = RecordingDecoder()
+    dispatch = engine(model)
+    dispatch.submit("a", [1, 2, 3, 4, 5], max_new_tokens=2)
+    for _ in range(4):
+        assert dispatch.step() == []
+    dispatch.submit("b", [1, 2, 7], max_new_tokens=1)
+    assert dispatch.step() == [("a", 5, False), ("b", 0, True)]
+    assert model.positions[-1] == [4, 2]
+    assert dispatch.cancel("a")
+    dispatch.submit("a", [1, 2, 3, 4, 9], max_new_tokens=1)
+    assert dispatch.step() == [("a", 9, True)]
+    assert model.positions[-1] == [4]
+
+
+@pytest.mark.parametrize("capacity", [0, 1])
+def test_prefix_eviction_preserves_live_pages(capacity):
+    dispatch = engine(RecordingDecoder(), capacity)
+    dispatch.submit(1, [1, 2, 3, 4, 5], max_new_tokens=1)
+    dispatch.submit(2, [9, 8, 7, 6, 5], max_new_tokens=1)
+    for _ in range(4):
+        assert dispatch.step() == []
+    assert dispatch.step() == [(1, 5, True), (2, 5, True)]
+
+
+def test_worker_recovers_from_failed_forward_and_closes():
+    with ContinuousBatcher(engine(RecordingDecoder())) as batcher:
+        with pytest.raises(ValueError, match="negative"):
+            batcher.submit([-1], max_new_tokens=1).result(timeout=5)
+        assert batcher.submit([1, 2], max_new_tokens=2).result(timeout=5) == [3, 6]
+    with pytest.raises(RuntimeError, match="closed"):
+        batcher.submit([1], max_new_tokens=1)

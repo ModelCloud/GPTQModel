@@ -1102,3 +1102,44 @@ def test_marlin_state_dict_is_readable_for_peft():
     with checkpoint_serialization():
         with pytest.raises(RuntimeError, match="cannot be reconstructed"):
             marlin.state_dict()
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA unavailable"))])
+def test_native_paged_dispatch_interleaved_quantized_llama(tmp_path, device):
+    path = str(tmp_path / "paged")
+    _build_gptq_v1_checkpoint(path)
+    wrapper = _load(path, device=device)
+    dispatch = wrapper.continuous_dispatch(page_size=2, max_batch_size=2)
+    prompts = {"a": [1, 7, 8, 3, 4], "b": [1, 7, 9], "c": [1, 7, 8, 3, 5]}
+    expected = {}
+    for name, prompt in prompts.items():
+        ids = torch.tensor([prompt], device=device)
+        for _ in range(3):
+            with torch.no_grad():
+                token = wrapper.model(input_ids=ids, use_cache=False).logits[:, -1].argmax(-1)
+            ids = torch.cat((ids, token[:, None]), dim=1)
+        expected[name] = ids[0, len(prompt):].tolist()
+
+    dispatch.submit("a", prompts["a"], max_new_tokens=3)
+    for _ in range(4):
+        assert dispatch.step() == []
+    dispatch.submit("b", prompts["b"], max_new_tokens=3)
+    dispatch.submit("cancel", [1], max_new_tokens=1)
+    assert dispatch.cancel("cancel")
+    dispatch.submit("c", prompts["c"], max_new_tokens=3)
+    actual = {key: [] for key in prompts}
+    finished = set()
+    for _ in range(20):
+        for key, token, done in dispatch.step():
+            actual[key].append(token)
+            if done:
+                finished.add(key)
+    assert actual == expected
+    assert finished == set(prompts)
+
+    with wrapper.continuous_batcher(page_size=2, max_batch_size=2) as batcher:
+        futures = [batcher.submit(prompt, max_new_tokens=3) for prompt in prompts.values()]
+        assert [future.result(timeout=60) for future in futures] == list(expected.values())
+        eos = expected["a"][0]
+        assert batcher.submit(prompts["a"], max_new_tokens=3, eos_token_ids=[eos]).result(timeout=60) == [eos]

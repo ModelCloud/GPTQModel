@@ -905,3 +905,27 @@ def test_ipv6_bracketed_host_allowed(model):
     # Starlette compares the bracketed Host header "[::1]" when connecting over IPv6
     client = TestClient(server.app, base_url="http://[::1]")
     assert client.get("/health").status_code == 200
+
+
+def test_continuous_chat_routes_and_releases_worker(model):
+    from concurrent.futures import Future
+    from unittest.mock import Mock
+
+    worker = Mock()
+    result = Future()
+    result.set_result([65, _GENERATED_EOS_ID])
+    worker.submit.return_value = result
+    model.continuous_batcher = lambda: worker
+    server = OpenAiServer(model, continuous_batching=True)
+    request = {"model": "stub-model", "messages": [{"role": "user", "content": "hello"}], "max_tokens": 4}
+    try:
+        client = TestClient(server.app)
+        response = client.post("/v1/chat/completions", json=request)
+        assert response.status_code == 200, response.text
+        assert response.json()["choices"][0]["finish_reason"] == "stop"
+        assert worker.submit.call_args.kwargs == {"max_new_tokens": 4, "eos_token_ids": [_GENERATED_EOS_ID]}
+        assert client.post("/v1/chat/completions", json={**request, "temperature": 0.5}).status_code == 400
+        assert not model.calls
+    finally:
+        server.shutdown()
+    worker.close.assert_called_once()
