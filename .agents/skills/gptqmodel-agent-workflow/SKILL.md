@@ -42,25 +42,28 @@ integration bug.
 | Quantization, packing, checkpoint key mappings, weight placement, kernel dispatch, or other GPT-QModel policy | [ModelCloud/GPTQModel](https://github.com/ModelCloud/GPTQModel) |
 | Dataset loading and streaming, SafeTensors validation and serialization, and reusable model-weight indexing, range reads, or shard I/O | [ModelCloud/DataShoal](https://github.com/ModelCloud/DataShoal) |
 | Tokenizer loading, normalization, or template compatibility | [ModelCloud/Tokenicer](https://github.com/ModelCloud/Tokenicer). Follow the [tokenizer skill](../gptqmodel-tokenizer-normalization/SKILL.md). |
+| PCRE pattern compilation, matching, or Python binding behavior | [ModelCloud/PyPcre](https://github.com/ModelCloud/PyPcre) |
+| Evaluation task execution, scoring, or metric aggregation implemented by Evalution | [ModelCloud/Evalution](https://github.com/ModelCloud/Evalution) |
 | Defusing model structures for use by the quantization pipeline | [ModelCloud/Defuser](https://github.com/ModelCloud/Defuser) |
 | Logger or progress API behavior | [ModelCloud/LogBar](https://github.com/ModelCloud/LogBar) |
 | Device discovery, properties, or SMI queries | [ModelCloud/Device-SMI](https://github.com/ModelCloud/Device-SMI) |
 
-Use a task branch in the owning repository and follow its contribution rules.
-Add a focused regression that reproduces the bug and validates the fix there.
-Use the same ownership check for features and test the new public behavior.
-If an upstream fix already exists, link it. If you are blocked from submitting
-a fix, file or link the upstream issue with the reproduction and report the
-blocker.
+When a supported call reproduces a bug in a ModelCloud dependency, upstream
+it immediately, even if discovered during an unrelated GPT-QModel task.
+Capture the affected package version, smallest failing input, and expected
+and observed results. If the dependency satisfies its contract and GPT-QModel
+passes the wrong arguments or misreads the result, fix the caller here.
 
-For any required GPT-QModel integration, link the owning PR, consume the
-upstream release when it is available, and verify the affected GPT-QModel entry
-point. Keep reusable logic in the owning library.
+Open a fix PR in the owning repository with a regression that fails on the
+affected behavior. If the fix needs further investigation or submission is
+blocked, file or update an upstream issue immediately with the reproduction
+and blocker. If an upstream fix already exists, verify it against the same
+input and track its release. Follow the owner's contribution rules.
 
-For a mixed change, upstream the reusable data or weight I/O behavior to
-DataShoal when possible. Keep model-specific names, placement, and quantization
-policy in GPT-QModel. If the upstream release is pending, link the DataShoal PR
-from the integration and record any temporary downstream code.
+For mixed changes, keep reusable behavior upstream and model-specific policy
+in GPT-QModel. Link the upstream work from the downstream task, consume the
+fixed release, and verify the original GPT-QModel entry point. If a temporary
+compatibility change is needed, record the release condition for removing it.
 
 ## Open a draft, then mark it ready
 

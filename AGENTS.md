@@ -112,13 +112,9 @@ changed instructions or examples.
   lives in package-owned code (`gptqmodel.weight_loader`,
   `gptqmodel.utils.triton_jit.jit`) or on its own model instances; GPT-QModel
   checkpoints load through `GPTQModel.load`.
-- **Upstream reusable data and weight I/O changes to DataShoal.** Take fixes
-  and improvements to dataset loading, SafeTensors parsing and serialization,
-  and model-weight indexing, streaming, or shard I/O to
-  [ModelCloud/DataShoal](https://github.com/ModelCloud/DataShoal) whenever the
-  behavior can be shared. GPT-QModel owns calibration policy, checkpoint key
-  mappings, quantization formats, and weight placement. Follow the
-  [ownership guide](.agents/skills/gptqmodel-agent-workflow/SKILL.md#contribute-fixes-and-features-upstream).
+- **Upstream confirmed ModelCloud dependency bugs immediately.** Use the
+  [dependency ownership and submission guide](.agents/skills/gptqmodel-agent-workflow/SKILL.md#contribute-fixes-and-features-upstream)
+  whenever implementation or review exposes a defect in a dependency.
 - **Weights load through `gptqmodel.weight_loader` only.** GPT-QModel does not
   depend on Accelerate and never passes `device_map` to Transformers'
   `from_pretrained` (Transformers requires Accelerate for any `device_map`).
