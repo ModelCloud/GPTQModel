@@ -1242,9 +1242,12 @@ void qqq_gemm(
       AT_ERROR("s3 must be on the same device as A.");
     if (s3.size(1) != prob_n)
       AT_ERROR("s3 second dimension must be ", prob_n, ", but got ", s3.size(1), ".");
-    groupsize = prob_k / s3.size(0);
-    if (groupsize <= 0 || groupsize * s3.size(0) != prob_k)
-      AT_ERROR("k=", prob_k, " not compatible with ", s3.size(0), " groups.");
+    // The grouped kernel is instantiated only for eight 16-row blocks.
+    constexpr int grouped_k = 128;
+    if (prob_k % grouped_k != 0 || s3.size(0) != prob_k / grouped_k)
+      AT_ERROR("s3 must have one scale row per 128 input features, but got ",
+               s3.size(0), " rows for k=", prob_k, ".");
+    groupsize = grouped_k;
     s3_ptr = s3.data_ptr();
   }
 

@@ -135,6 +135,11 @@ def test_qqq_gemm_rejects_mismatched_scales_workspace_and_max_par():
     with pytest.raises(RuntimeError, match="s3 second dimension"):
         qqq_gemm(A, B, C, D, s1, s2, bad_s3, workspace, max_par=16)
 
+    for unsupported_group_size in (8, 64):
+        bad_s3 = s3.repeat_interleave(128 // unsupported_group_size, dim=0)
+        with pytest.raises(RuntimeError, match="one scale row per 128 input features"):
+            qqq_gemm(A, B, C, D, s1, s2, bad_s3, workspace, max_par=16)
+
     # Wrong workspace dtype
     bad_ws = torch.zeros_like(workspace, dtype=torch.int16)
     with pytest.raises(RuntimeError, match="workspace dtype must be int32"):
