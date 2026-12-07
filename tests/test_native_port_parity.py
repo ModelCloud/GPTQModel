@@ -663,7 +663,7 @@ def test_gpt2_upcast_eager_attention():
     torch.testing.assert_close(actual[1], expected[1], rtol=0, atol=0)
 
 
-@pytest.mark.parametrize("family", ["gpt2", "gpt_bigcode", "gptj", "gpt_neo", "gpt_neox"])
+@pytest.mark.parametrize("family", ["gpt2", "gpt_bigcode", "gptj", "gpt_neo", "gpt_neox", "falcon", "bloom", "mpt"])
 def test_decoder_classification_and_qa_heads(family):
     spec = json.loads((FIXTURES / f"{family}.json").read_text())
     reference_config, local_config = _classes(family, spec["config_module"], spec["config_class"])
@@ -681,3 +681,33 @@ def test_decoder_classification_and_qa_heads(family):
             reference = expected(tokens)
             local = actual(tokens)
         _assert_same(reference, local, name + suffix)
+
+
+@pytest.mark.parametrize("family", ["qwen2_vl", "qwen2_5_vl", "qwen3_vl"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_qwen_visual_merge_multiple_modalities(family, dtype):
+    spec = json.loads((FIXTURES / f"{family}.json").read_text())
+    options = spec["config"]
+    options["vision_config"].update(patch_size=2, spatial_merge_size=2)
+    if family == "qwen2_5_vl":
+        options["vision_config"].update(window_size=8, fullatt_block_indexes=[1])
+    configs = _classes(family, spec["config_module"], spec["config_class"])
+    module, name = next(item for item in spec["model_classes"] if item[1].endswith("ForConditionalGeneration"))
+    classes = _classes(family, module, name)
+    reference, local = _build_pair(*classes, *(config.from_dict(options) for config in configs), attn_implementation="eager")
+    reference, local = reference.to(dtype), local.to(dtype)
+    image, video, start = [options[key] for key in ("image_token_id", "video_token_id", "vision_start_token_id")]
+    ids = torch.tensor([[8, start] + [image] * 6 + [7, start] + [video] * 2 + [9]])
+    generator = torch.Generator().manual_seed(44)
+    inputs = {
+        "input_ids": ids,
+        "attention_mask": torch.ones_like(ids),
+        "image_grid_thw": torch.tensor([[1, 4, 6]]),
+        "video_grid_thw": torch.tensor([[1, 2, 4]]),
+        "pixel_values": torch.randn(24, 24, generator=generator),
+        "pixel_values_videos": torch.randn(8, 24, generator=generator),
+        "mm_token_type_ids": (ids == image).long() + 2 * (ids == video),
+        "use_cache": False,
+    }
+    with torch.no_grad():
+        _assert_same(reference(**inputs), local(**inputs), family)
