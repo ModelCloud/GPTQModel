@@ -380,6 +380,7 @@ class _EndpointState:
         "tokenizer",
         "model_id_or_path",
         "generation_lock",
+        "batcher",
         "api_keys",
         "api_tokens",
         "server_ref",
@@ -392,6 +393,7 @@ class _EndpointState:
         # One generation at a time: the endpoint runs in the threadpool, and a
         # single device cannot serve two concurrent generations.
         self.generation_lock = threading.Lock()
+        self.batcher = None
         self.api_keys = server.api_keys
         self.api_tokens = server.api_tokens
         # A weak reference keeps the server reachable for the `/shutdown`
@@ -401,13 +403,16 @@ class _EndpointState:
     def release(self):
         self.model = None
         self.tokenizer = None
+        batcher, self.batcher = self.batcher, None
+        if batcher is not None:
+            batcher.close()
 
     def token_matches(self, authorization: str) -> bool:
         return _bearer_token_matches(authorization, self.api_tokens)
 
 
 class OpenAiServer:
-    def __init__(self, model, api_key: str = None, allowed_hosts: list = None):
+    def __init__(self, model, api_key: str = None, allowed_hosts: list = None, continuous_batching: bool = False):
         self.uvicorn_server = None
         self.app = FastAPI()
         self.model = model
@@ -430,6 +435,8 @@ class OpenAiServer:
         if self.api_keys:
             self.app.add_middleware(AuthenticationMiddleware, tokens=self.api_keys)
         self.setup_routes()
+        if continuous_batching:
+            self._endpoint_state.batcher = model.continuous_batcher()
 
     def _token_matches(self, authorization: str) -> bool:
         return _bearer_token_matches(authorization, self.api_tokens)
@@ -529,6 +536,7 @@ class OpenAiServer:
             # Keep strong locals for the whole request so a concurrent
             # `shutdown()` can drop the server's references without breaking a
             # generation that already started.
+            batcher = state.batcher
             model = state.model
             tokenizer = state.tokenizer
             if model is None or tokenizer is None:
@@ -602,19 +610,33 @@ class OpenAiServer:
                 # restore therefore all happen while the generation lock is held.
                 seeded = request.seed is not None and getattr(model, "_runtime_generate", None) is None
                 rng_state = None
-                with state.generation_lock:
-                    if seeded:
-                        rng_state = _capture_rng_state()
-                        torch.manual_seed(request.seed)
-                    try:
-                        with torch.inference_mode():
-                            outputs = model.generate(**generate_kwargs, **generate_inputs)
-                    finally:
-                        # Restore before releasing the lock: otherwise the next
-                        # request can seed and start generating, and this
-                        # request's restore then overwrites its RNG state.
-                        if rng_state is not None:
-                            _restore_rng_state(rng_state)
+                if batcher is not None:
+                    if do_sample or request.n != 1 or stop_strings:
+                        raise HTTPException(status_code=400, detail="Native continuous batching supports greedy "
+                                            "single-choice requests with EOS or a token limit.")
+                    ids = generate_inputs.get("input_ids", generate_inputs.get("inputs"))
+                    if ids.ndim != 2 or ids.size(0) != 1 or set(generate_inputs) - {"input_ids", "inputs", "attention_mask"}:
+                        raise HTTPException(status_code=400, detail="Expected one tokenized text prompt.")
+                    prompt = ids[0]
+                    mask = generate_inputs.get("attention_mask")
+                    if mask is not None:
+                        prompt = prompt[mask[0].bool()]
+                    tokens = batcher.submit(prompt.tolist(), max_new_tokens=max_tokens, eos_token_ids=eos_ids).result()
+                    outputs = torch.cat((ids, ids.new_tensor([tokens])), dim=1)
+                else:
+                    with state.generation_lock:
+                        if seeded:
+                            rng_state = _capture_rng_state()
+                            torch.manual_seed(request.seed)
+                        try:
+                            with torch.inference_mode():
+                                outputs = model.generate(**generate_kwargs, **generate_inputs)
+                        finally:
+                            # Restore before releasing the lock: otherwise the next
+                            # request can seed and start generating, and this
+                            # request's restore then overwrites its RNG state.
+                            if rng_state is not None:
+                                _restore_rng_state(rng_state)
 
                 pad_token_id = tokenizer.pad_token_id
                 eos_token_id = eos_ids or tokenizer.eos_token_id

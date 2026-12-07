@@ -5322,6 +5322,34 @@ class BaseQModel(nn.Module):
             merged["cache_implementation"] = None
         return merged
 
+    def continuous_batcher(self, **kwargs):
+        """Start continuous inference. Submit token IDs and close the worker after use."""
+        from gptqmodel_torch.dispatch import ContinuousBatcher
+
+        return ContinuousBatcher(self.continuous_dispatch(**kwargs))
+
+    def continuous_dispatch(self, *, page_size=16, max_batch_size=8, max_prefix_pages=256):
+        """Create a native paged, greedy dispatcher for a loaded Llama causal LM."""
+        from gptqmodel_torch.dispatch import ContinuousDispatch
+
+        from .ports.native.llama.modeling_llama import LlamaForCausalLM
+
+        model = self.model
+        if type(model) is not LlamaForCausalLM:
+            raise ValueError("Native continuous dispatch currently supports LlamaForCausalLM")
+        if model.training or getattr(self, "kv_quant", None) is not None:
+            raise ValueError("Native continuous dispatch requires evaluation mode and unquantized KV")
+        if model.config._attn_implementation not in {"eager", "sdpa"}:
+            raise ValueError("Native continuous dispatch requires eager or SDPA attention")
+        if model.config.rope_parameters["rope_type"] != "default":
+            raise ValueError("Native continuous dispatch currently supports default RoPE")
+        devices = {tensor.device for tensor in (*model.parameters(), *model.buffers())}
+        if len(devices) != 1 or next(iter(devices)).type not in {"cpu", "cuda"} or has_cpu_offload_hooks(model):
+            raise ValueError("Native continuous dispatch requires a single resident CPU or GPU model")
+        return ContinuousDispatch(self.forward, device=next(iter(devices)), dtype=model.dtype,
+                                  vocab_size=model.config.vocab_size, page_size=page_size,
+                                  max_batch_size=max_batch_size, max_prefix_pages=max_prefix_pages)
+
     @_global_state_reader
     @_isolate_from_accelerate
     def generate(self, inputs=None, **kwargs):
@@ -5695,10 +5723,16 @@ class BaseQModel(nn.Module):
                port: int = 80,
                async_mode: bool = False,
                api_key: Optional[Union[str, List[str]]] = None,
-               allowed_hosts: Optional[List[str]] = None):
+               allowed_hosts: Optional[List[str]] = None,
+               continuous_batching: bool = False):
         from ..utils.openai_server import OpenAiServer
-        self.server = OpenAiServer(model=self, api_key=api_key, allowed_hosts=allowed_hosts)
-        self.server.start(host=host, port=port, async_mode=async_mode)
+        self.server = OpenAiServer(model=self, api_key=api_key, allowed_hosts=allowed_hosts,
+                                   continuous_batching=continuous_batching)
+        try:
+            self.server.start(host=host, port=port, async_mode=async_mode)
+        except BaseException:
+            self.serve_shutdown()
+            raise
 
     def serve_shutdown(self):
         server = self.server

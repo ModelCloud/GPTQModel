@@ -725,3 +725,19 @@ details are available in the [citation reference](https://github.com/ModelCloud/
 | [Marlin](https://github.com/ModelCloud/GPTQModel/wiki/Kernel-Backends-Reference#marlin-and-caller-owned-scratch) | Elias Frantar et al. | [Paper](https://arxiv.org/abs/2408.11743) |
 | [Machete](https://github.com/ModelCloud/GPTQModel/wiki/Kernel-Backends-Reference#machete) | vLLM contributors | [Code](https://github.com/vllm-project/vllm/tree/main/csrc/quantization/machete) |
 | [Swordfish](https://github.com/ModelCloud/GPTQModel/wiki/Kernel-Backends-Reference#swordfish) | AlpinDale | [Article](https://blog.alpindale.net/posts/swordfish/) |
+
+### Continuous decoding with a native KV cache
+
+A loaded, single-device Llama causal LM can admit tokenized requests between decode steps. Use the batcher as a context manager to release its worker and cached pages.
+
+```python
+with model.continuous_batcher(max_batch_size=8, page_size=16, max_prefix_pages=256) as batcher:
+    first = batcher.submit([1, 42, 73], max_new_tokens=32, eos_token_ids=[2])
+    second = batcher.submit([1, 42, 91], max_new_tokens=16, eos_token_ids=[2])
+    first_tokens = first.result()
+    second_tokens = second.result()
+```
+
+Each future returns generated token IDs and can be cancelled. For manual scheduling, use `model.continuous_dispatch()` and call `step()` to receive individual tokens. The engine shares completed KV pages for matching token prefixes. Each request owns its partial page. The prefix budget counts reusable pages in addition to the active requests' KV storage. This implementation supports greedy Llama decoding with default RoPE, unquantized KV, and eager or SDPA attention. It gathers the active pages for each attention call.
+
+Enable the same worker for OpenAI-compatible chat requests with `model.serve(continuous_batching=True)`. This serving mode accepts single-choice greedy text requests with an EOS token or token limit.
