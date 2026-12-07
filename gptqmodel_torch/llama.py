@@ -157,6 +157,7 @@ def _validate(config, family):
     title = {
         "apertus1p5_text": "Apertus1p5Text",
         "minicpm": "MiniCPM",
+        "diffllama": "DiffLlama",
         "nemotron_h": "NemotronH",
         "falcon_h1": "FalconH1",
         "internlm2": "InternLM2",
@@ -714,12 +715,15 @@ class _StandaloneDecoder(nn.Module):
                     raise ValueError("2-D attention_mask must cover the current and all cached tokens")
                 if mask is not None or (offset and length > 1):
                     causal = torch.arange(offset + length, device=x.device) <= timeline[:, None]
-                    mask = causal if mask is None else causal & mask[:, None, None, :].bool()
+                    mask = causal if mask is None else self.padding_attention_mask(causal, mask, x.dtype)
             elif mask.ndim != 4:
                 raise ValueError("attention_mask must be a 2-D padding mask or 4-D attention mask")
             masks[window] = mask
         x = self.run_layers(x, input_ids, rotations, masks, cache, **layer_inputs)
         return self.decoder_output(getattr(self.text_backbone, self.final_norm_name)(x), cache)
+
+    def padding_attention_mask(self, causal, padding, dtype):
+        return causal & padding[:, None, None, :].bool()
 
     def decoder_output(self, hidden, cache):
         return DecoderOutput(self.project_logits(hidden), cache)
@@ -845,6 +849,7 @@ _DECODERS = {
     "xglm": (".xglm","StandaloneXGLM"),
     "baichuan": (".baichuan", "StandaloneBaichuan"),
     "bloom": (".bloom", "StandaloneBloom"),
+    "diffllama": (".diffllama", "StandaloneDiffLlama"),
     "deepseek_v2": (".deepseek", "StandaloneDeepseekV2"),
     "deepseek_v3": (".deepseek", "StandaloneDeepseekV3"),
     "deepseek_v32": (".deepseek_v32", "StandaloneDeepseekV32"),
