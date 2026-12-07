@@ -26,7 +26,7 @@ def _dense(tmp_path, tied=False):
         "tie_word_embeddings": tied,
     }
     (source / "config.json").write_text(json.dumps(config))
-    config["quantization_config"] = {"bits": 4, "group_size": 16}
+    config["quantization_config"] = {"bits": 4, "group_size": 16, "quant_method": "awq"}
     with torch.device("meta"):
         state = StandaloneLlama(config).state_dict()
     weights = {}

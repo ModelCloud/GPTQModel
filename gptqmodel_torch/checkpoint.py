@@ -112,22 +112,22 @@ def _source_shapes(config):
     return shapes, projections
 
 
-def _pack_projection(weight, group_size):
+def _pack_projection(ref, group_size):
     # Eight consecutive output channels share a packed int32. Tiling this axis
     # preserves intact groups and does not split any packed word.
-    outputs, inputs = weight.shape
-    step = max(8, (_TILE_BYTES // (inputs * weight.element_size()) // 8) * 8)
+    outputs, inputs = ref.shape
+    step = max(8, (_TILE_BYTES // (ref.wire.nbytes // outputs) // 8) * 8)
     if outputs <= step:
-        return quantize_awq_weight(weight, group_size=group_size)
+        return quantize_awq_weight(ref.load(), group_size=group_size)
     groups = 1 if group_size == -1 else inputs // group_size
     packed = {
         "qweight": torch.empty(inputs, outputs // 8, dtype=torch.int32),
         "qzeros": torch.empty(groups, outputs // 8, dtype=torch.int32),
-        "scales": torch.empty(groups, outputs, dtype=weight.dtype),
+        "scales": torch.empty(groups, outputs, dtype=ref.dtype),
     }
     for lo in range(0, outputs, step):
         hi = min(lo + step, outputs)
-        tile = quantize_awq_weight(weight[lo:hi], group_size=group_size)
+        tile = quantize_awq_weight(ref.load(rows=(lo, hi)), group_size=group_size)
         for key, values in tile.items():
             stride = 1 if key == "scales" else 8
             packed[key][:, lo // stride : hi // stride].copy_(values)
@@ -164,19 +164,22 @@ def _write_shards(directory, tensors):
 
 def _converted_tensors(index, projections, tied, group_size):
     names = set(index.keys())
-    alias = None
-    if tied and _HEAD in names and _EMBEDDING in names:
-        ((_, embed), (_, head)) = index.load([_EMBEDDING, _HEAD], granularity="tensor")
-        if embed.dtype != head.dtype or not torch.equal(embed, head):
-            raise ValueError("Tied embedding and language head contain different weights")
-        alias = _HEAD
-        del embed, head
-    for ref, tensor in index.load(sorted(names - {alias}), granularity="tensor"):
-        if ref.name in projections:
-            values = _pack_projection(tensor, group_size)
+    if tied and {_HEAD, _EMBEDDING} <= names:
+        embed, head = index.refs[_EMBEDDING], index.refs[_HEAD]
+        step = max(1, _TILE_BYTES // (embed.wire.nbytes // embed.shape[0]))
+        for lo in range(0, embed.shape[0], step):
+            rows = lo, min(lo + step, embed.shape[0])
+            if embed.dtype != head.dtype or not torch.equal(embed.load(rows=rows), head.load(rows=rows)):
+                raise ValueError("Tied embedding and language head contain different weights")
+        names.remove(_HEAD)
+    for name in sorted(names):
+        ref = index.refs[name]
+        if name in projections:
+            values = _pack_projection(ref, group_size)
             for suffix, value in values.items():
-                yield ref.name.removesuffix("weight") + suffix, value
+                yield name.removesuffix("weight") + suffix, value
         else:
+            tensor = ref.load()
             # The head may be the sole source name for tied weights.
             for tile in tensor.reshape(-1).split(max(1, _TILE_BYTES // tensor.element_size())):
                 if not torch.isfinite(tile).all():
