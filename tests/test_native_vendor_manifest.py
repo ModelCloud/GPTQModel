@@ -52,6 +52,13 @@ def _patched_files():
     return found
 
 
+def test_all_native_modeling_modules_are_package_owned():
+    paths = {path.relative_to(NATIVE).as_posix() for path in NATIVE.glob("*/modeling_*.py")}
+    generator = _generator()
+    assert paths == {f"{family}/modeling_{family}.py" for family in generator.INDEPENDENT_FAMILIES}
+    assert paths.isdisjoint(_manifest())
+
+
 def test_manifest_pins_every_vendored_file():
     generator = _generator()
     manifest = _manifest()

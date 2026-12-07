@@ -1351,10 +1351,6 @@
   "sha256": "86611fc6ca0d2b993cd52a0f9d788e3e2a87b20c171a74c83a497d9db2c32218",
   "status": "verbatim"
  },
- "qwen2_5_omni/modeling_qwen2_5_omni.py": {
-  "sha256": "a833d2a76c41ceb515acc0759b630b5f2a6eabcd45e9ffe93810ae93a2f5facc",
-  "status": "patched"
- },
  "qwen2_5_omni/processing_qwen2_5_omni.py": {
   "sha256": "6216b18d58dc7e59620c6a2e7300ab4db3689909d9a2844f2a50c5d099886d64",
   "status": "verbatim"
@@ -1466,10 +1462,6 @@
  "qwen3_omni_moe/configuration_qwen3_omni_moe.py": {
   "sha256": "ae7b59862f3ad7e53f41b5d0e0a30cc58b937cb317dfb45193282a1c50f78d60",
   "status": "patched"
- },
- "qwen3_omni_moe/modeling_qwen3_omni_moe.py": {
-  "sha256": "358569a6c0168c482283bdd0d5a88c4b8bc99ab88128e3fd05abb2a3d22feab5",
-  "status": "verbatim"
  },
  "qwen3_omni_moe/processing_qwen3_omni_moe.py": {
   "sha256": "65acb12a1d160de57beeda62ec0eecf26fa6b946a4f41f869692676e9fe0eca9",

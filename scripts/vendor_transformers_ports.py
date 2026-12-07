@@ -149,6 +149,7 @@ INDEPENDENT_FAMILIES = {
     "phimoe",
     "pixtral",
     "qwen2",
+    "qwen2_5_omni",
     "qwen2_5_vl",
     "qwen2_audio",
     "qwen2_moe",
@@ -158,6 +159,7 @@ INDEPENDENT_FAMILIES = {
     "qwen3_5_moe",
     "qwen3_moe",
     "qwen3_next",
+    "qwen3_omni_moe",
     "qwen3_vl",
     "qwen3_vl_moe",
     "qwen4_exp",
@@ -178,7 +180,28 @@ INDEPENDENT_FAMILIES = {
     "zamba",
     "zamba2",
 }
-HAND_WRITTEN = {f"{family}/modeling_{family}.py" for family in INDEPENDENT_FAMILIES} | frozenset({"NOTICE", "phi4_multimodal/audio_encoder.py", "__init__.py", "_qwen2_multimodal.py", "_qwen2_vision.py", "_qwen4_components.py", "_qwen_delta.py", "_qwen_hybrid.py", "auto/__init__.py", "auto/_local_registry.py", "MANIFEST.json"})
+HAND_WRITTEN = {f"{family}/modeling_{family}.py" for family in INDEPENDENT_FAMILIES} | {
+    "MANIFEST.json",
+    "NOTICE",
+    "__init__.py",
+    "_qwen2_multimodal.py",
+    "_qwen2_vision.py",
+    "_qwen4_components.py",
+    "_qwen_delta.py",
+    "_qwen_hybrid.py",
+    "_qwen_omni_audio.py",
+    "_qwen_omni_generation.py",
+    "_qwen_omni_thinker.py",
+    "auto/__init__.py",
+    "auto/_local_registry.py",
+    "phi4_multimodal/audio_encoder.py",
+    "qwen2_5_omni/talker.py",
+    "qwen2_5_omni/thinker.py",
+    "qwen2_5_omni/token2wav.py",
+    "qwen3_omni_moe/code2wav.py",
+    "qwen3_omni_moe/talker.py",
+    "qwen3_omni_moe/thinker.py",
+}
 SRC = MODELS = DEST = None
 
 
