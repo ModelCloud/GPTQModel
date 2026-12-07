@@ -10,9 +10,12 @@ range-safe, and the fused (CUDA) or Torch block path then produced ``inf``
 and ``NaN`` instead of the finite wide result.
 """
 
+from functools import partial
+
 import pytest
 import torch
 
+import gptqmodel.nn_modules.qlinear.fp8 as fp8_impl
 from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
 from tests.fp8_test_utils import install_fp8_payload
 
@@ -23,6 +26,9 @@ OUT_FEATURES = 32
 
 #: ``(2 - 2**-8) * 2**127``, the BF16 round-to-nearest overflow midpoint.
 BF16_OVERFLOW_MIDPOINT = 511 * 2.0**119
+
+_GPU = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm runtime required")
+_DEVICES = ("cpu", pytest.param("cuda", marks=_GPU))
 
 
 def _block_module(scale: float) -> TorchFP8Linear:
@@ -65,7 +71,7 @@ def test_bf16_block_gate_rejects_the_overflow_midpoint():
     assert control._native_gemm_eligible_dtype(torch.bfloat16)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm runtime required")
+@pytest.mark.parametrize("device_type", _DEVICES)
 @pytest.mark.parametrize(
     ("scale", "expected_first"),
     [
@@ -75,8 +81,8 @@ def test_bf16_block_gate_rejects_the_overflow_midpoint():
         (BF16_OVERFLOW_MIDPOINT, 256.0),
     ],
 )
-def test_fp8_block_bf16_boundary_output_stays_finite(scale, expected_first):
-    device = torch.device("cuda")
+def test_fp8_block_bf16_boundary_output_stays_finite(scale, expected_first, device_type):
+    device = torch.device(device_type)
     module = _block_module(scale).to(device).eval()
     module.post_init()
 
@@ -99,7 +105,7 @@ def test_fp8_block_bf16_boundary_output_stays_finite(scale, expected_first):
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm runtime required")
+@_GPU
 def test_fp8_block_bf16_in_range_payload_keeps_native_path():
     device = torch.device("cuda")
     module = _block_module(1e-3).to(device).eval()
@@ -112,3 +118,74 @@ def test_fp8_block_bf16_in_range_payload_keeps_native_path():
 
     assert actual.dtype == torch.bfloat16
     assert torch.isfinite(actual).all()
+
+
+@pytest.mark.parametrize("device_type", _DEVICES)
+def test_fp8_block_matmul_preserves_fp32_under_bf16_autocast(monkeypatch, device_type):
+    device = torch.device(device_type)
+    module = _block_module(BF16_OVERFLOW_MIDPOINT).to(device).eval()
+    module.post_init()
+    x = torch.zeros((2, IN_FEATURES), dtype=torch.float32, device=device)
+    x[0, 0] = 2.0**-120
+    if device_type == "cpu":
+        # Substitute for the CUDA-only decode launch. Both dispatch and the
+        # following Torch matmul still run through the regular forward.
+        monkeypatch.setattr(module, "_block_decode_plan", lambda *_: (True, False))
+        monkeypatch.setattr(
+            fp8_impl, "fp8_block_decode",
+            lambda weight, scale, *, block_size, inverse, dtype: (weight.float() * scale).to(dtype),
+        )
+    elif not module._block_decode_eligible(x, fused=False):
+        pytest.skip("native single-pass FP8 block decode unavailable")
+
+    expected = torch.zeros((2, OUT_FEATURES), dtype=torch.float32, device=device)
+    expected[0, :] = 255.5
+    with torch.inference_mode():
+        torch.testing.assert_close(module(x), expected, rtol=0, atol=0)
+        with torch.autocast(device_type, dtype=torch.bfloat16):
+            actual = module(x)
+
+    assert torch.isfinite(actual).all()
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(
+    ("execution", "scale_changed"),
+    [
+        pytest.param("capture", False, id="capture-warm"),
+        pytest.param("capture", True, id="capture-stale"),
+        pytest.param("compile", False, id="compile-warm"),
+        pytest.param("compile", True, id="compile-stale"),
+        pytest.param("export", True, id="export-stale"),
+    ],
+)
+def test_bf16_block_range_bound_matches_scale_in_graph(monkeypatch, execution, scale_changed):
+    module = _block_module(1.003).eval()
+    module.post_init()
+    # Exercise the GPU range decision with a real CPU decode and matmul.
+    eligible = partial(module._native_gemm_eligible, device_type="cuda")
+    monkeypatch.setattr(module, "_native_gemm_eligible", eligible)
+    assert eligible(torch.empty(0, dtype=torch.bfloat16))
+
+    # A scale change after warmup invalidates the bound before the first forward.
+    if scale_changed:
+        module.weight_scale_inv.fill_(BF16_OVERFLOW_MIDPOINT)
+    x = torch.zeros((2, IN_FEATURES), dtype=torch.bfloat16)
+    x[0, 0] = 1.5 * 2.0**-120
+    expected = torch.zeros((2, OUT_FEATURES), dtype=x.dtype)
+    # A warm bound lets the decoded weight round to 1.0. The stale bound
+    # needs FP32, where the product is 383.25 and rounds to 384 in BF16.
+    expected[0, :] = 384.0 if scale_changed else x[0, 0]
+
+    if execution == "capture":
+        monkeypatch.setattr(fp8_impl, "_probe_must_wait", lambda: True)
+        forward = module
+    elif execution == "compile":
+        forward = torch.compile(module, backend="eager", fullgraph=True)
+    else:
+        forward = torch.export.export(module, (x,), strict=False).module()
+    with torch.inference_mode():
+        actual = forward(x)
+
+    assert torch.isfinite(actual).all()
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
