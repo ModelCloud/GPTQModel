@@ -8,6 +8,7 @@ import os
 import shutil
 import sys
 from collections import defaultdict
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -87,51 +88,70 @@ def _checkpoint_index(directory):
     return index
 
 
-def checkpoint_tensors(directory):
-    """Yield (name, CPU tensor) from a local single-file or indexed checkpoint."""
+def _model_index(directory, model):
     index = _checkpoint_index(directory)
+    normalize = getattr(model, "normalize_checkpoint_index", None)
+    return normalize(index) if normalize is not None else index
+
+
+def checkpoint_tensors(directory, *, model=None):
+    """Yield (name, CPU tensor) from a local single-file or indexed checkpoint."""
+    index = _model_index(directory, model)
     for ref, tensor in index.load(granularity="tensor"):
         yield ref.name, tensor
 
 
-def _source_shapes(config, required_family):
-    from .llama import decoder_class
+def checkpoint_tied_keys(model):
+    """Return the checkpoint names of a shared embedding and LM head."""
+    tied = getattr(model, "tied_weights", model.config.get("tie_word_embeddings", False))
+    if tied:
+        return getattr(model, "tied_embedding_key", _EMBEDDING), getattr(model, "tied_head_key", _HEAD)
+    return None
 
-    with torch.device("meta"):
-        cls = decoder_class(config, required_family=required_family)
-        packed = cls(config).state_dict()
+
+def _source_shapes(model):
     shapes = {}
     projections = set()
-    for name, value in packed.items():
+    for name, value in model.state_dict().items():
         prefix, _, suffix = name.rpartition(".")
         if suffix == "qweight":
+            module = model.get_submodule(prefix)
             key = prefix + ".weight"
-            shapes[key] = (packed[prefix + ".scales"].shape[1], value.shape[0])
+            shapes[key] = (module.out_features, module.in_features)
             projections.add(key)
-        elif suffix not in {"qzeros", "scales"}:
+        elif suffix not in {"qzeros", "scales", "g_idx"}:
             shapes[name] = tuple(value.shape)
     return shapes, projections
 
 
-def _pack_projection(ref, group_size):
-    # Eight consecutive output channels share a packed int32. Tiling this axis
-    # preserves intact groups and does not split any packed word.
-    outputs, inputs = ref.shape
+def _pack_projection(ref, group_size, checkpoint_format):
+    # Eight output channels share a packed zero-point word. Keeping whole words
+    # in every tile works for both AWQ GEMM and GPTQ.
+    outputs = ref.shape[0]
     step = max(8, (_TILE_BYTES // (ref.wire.nbytes // outputs) // 8) * 8)
+    if checkpoint_format == "gemm":
+        pack = quantize_awq_weight
+        options = {}
+    else:
+        from .gptq import quantize_gptq_weight
+
+        pack = quantize_gptq_weight
+        options = {"checkpoint_format": checkpoint_format}
     if outputs <= step:
-        return quantize_awq_weight(ref.load(), group_size=group_size)
-    groups = 1 if group_size == -1 else inputs // group_size
-    packed = {
-        "qweight": torch.empty(inputs, outputs // 8, dtype=torch.int32),
-        "qzeros": torch.empty(groups, outputs // 8, dtype=torch.int32),
-        "scales": torch.empty(groups, outputs, dtype=ref.dtype),
-    }
+        return pack(ref.load(), group_size=group_size, **options)
+    packed = {}
     for lo in range(0, outputs, step):
         hi = min(lo + step, outputs)
-        tile = quantize_awq_weight(ref.load(rows=(lo, hi)), group_size=group_size)
-        for key, values in tile.items():
-            stride = 1 if key == "scales" else 8
-            packed[key][:, lo // stride : hi // stride].copy_(values)
+        tile = pack(ref.load(rows=(lo, hi)), group_size=group_size, **options)
+        for name, values in tile.items():
+            if name == "g_idx":
+                if lo == 0:
+                    packed[name] = values
+                continue
+            stride = 8 if name == "qzeros" or (name == "qweight" and checkpoint_format == "gemm") else 1
+            if lo == 0:
+                packed[name] = values.new_empty(values.size(0), outputs // stride)
+            packed[name][:, lo // stride : hi // stride].copy_(values)
     return packed
 
 
@@ -163,20 +183,20 @@ def _write_shards(directory, tensors):
         (directory / "model.safetensors.index.json").write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
 
 
-def _converted_tensors(index, projections, tied, group_size):
+def _converted_tensors(index, projections, tied_keys, group_size, checkpoint_format):
     names = set(index.keys())
-    if tied and {_HEAD, _EMBEDDING} <= names:
-        embed, head = index.refs[_EMBEDDING], index.refs[_HEAD]
+    if tied_keys and set(tied_keys) <= names:
+        embed, head = (index.refs[name] for name in tied_keys)
         step = max(1, _TILE_BYTES // (embed.wire.nbytes // embed.shape[0]))
         for lo in range(0, embed.shape[0], step):
             rows = lo, min(lo + step, embed.shape[0])
             if embed.dtype != head.dtype or not torch.equal(embed.load(rows=rows), head.load(rows=rows)):
                 raise ValueError("Tied embedding and language head contain different weights")
-        names.remove(_HEAD)
+        names.remove(tied_keys[1])
     for name in sorted(names):
         ref = index.refs[name]
         if name in projections:
-            values = _pack_projection(ref, group_size)
+            values = _pack_projection(ref, group_size, checkpoint_format)
             for suffix, value in values.items():
                 yield name.removesuffix("weight") + suffix, value
         else:
@@ -185,7 +205,7 @@ def _converted_tensors(index, projections, tied, group_size):
             for tile in tensor.reshape(-1).split(max(1, _TILE_BYTES // tensor.element_size())):
                 if not torch.isfinite(tile).all():
                     raise ValueError(f"Non-finite dense checkpoint tensor: {ref.name}")
-            yield (_EMBEDDING if tied and ref.name == _HEAD else ref.name), tensor
+            yield (tied_keys[0] if tied_keys and name == tied_keys[1] else name), tensor
 
 
 def _publish(stage, destination):
@@ -209,49 +229,65 @@ def _publish(stage, destination):
 
 def quantize_llama_checkpoint(source, destination, *, group_size=128):
     """Convert a dense LlamaForCausalLM directory to a new asymmetric INT4 AWQ GEMM checkpoint."""
-    return _quantize_checkpoint(source, destination, group_size=group_size, required_family="llama")
+    return _quantize_checkpoint(source, destination, group_size=group_size, checkpoint_format="gemm", required_family="llama")
 
 
-def quantize_checkpoint(source, destination, *, group_size=128):
-    """Convert a local Llama, Mistral, or Qwen2 causal decoder to 4-bit AWQ GEMM."""
-    return _quantize_checkpoint(source, destination, group_size=group_size, required_family=None)
+def quantize_checkpoint(source, destination, *, group_size=128, checkpoint_format="gemm"):
+    """Round a local dense decoder to 4-bit weights in AWQ GEMM or GPTQ layout."""
+    return _quantize_checkpoint(
+        source, destination, group_size=group_size, checkpoint_format=checkpoint_format, required_family=None
+    )
 
 
 @torch.no_grad()
-def _quantize_checkpoint(source, destination, *, group_size, required_family):
+def _quantize_checkpoint(source, destination, *, group_size, checkpoint_format, required_family):
     source = Path(source)
     destination = Path(destination)
     if os.path.lexists(destination):
         raise FileExistsError(destination)
+    if checkpoint_format not in ("gemm", "gptq", "gptq_v2"):
+        raise ValueError("checkpoint_format must be gemm, gptq or gptq_v2")
     if type(group_size) is not int or group_size not in (-1, 16, 32, 64, 128):
-        raise ValueError("group_size must be one of -1, 16, 32, 64 or 128 for the AWQ Torch backend")
+        raise ValueError("group_size must be one of -1, 16, 32, 64 or 128 for the standalone quantizer")
     config = checkpoint_config(source)
     if config.get("quantization_config") is not None or any(
         _source_file(source, name).exists() for name in ("quantize_config.json", "quant_config.json")
     ):
         raise ValueError("Expected a dense source checkpoint")
+    method = "awq" if checkpoint_format == "gemm" else "gptq"
     quant = {
         "bits": 4,
         "group_size": group_size,
-        "quant_method": "awq",
-        "method": "awq",
-        "version": "gemm",
-        "format": "gemm",
-        "checkpoint_format": "gemm",
-        "zero_point": True,
+        "quant_method": method,
+        "method": method,
+        "format": checkpoint_format,
+        "checkpoint_format": checkpoint_format,
         "sym": False,
         "desc_act": False,
         "pack_dtype": "int32",
         "lm_head": False,
     }
+    if method == "awq":
+        quant.update(version="gemm", zero_point=True)
+    elif checkpoint_format == "gptq":
+        try:
+            producer_version = version("GPTQModel")
+        except PackageNotFoundError:
+            producer_version = "7.15.0"  # First source release of the standalone GPTQ writer.
+        quant["meta"] = {"quantizer": [f"gptqmodel:{producer_version}"]}
     config["quantization_config"] = quant
-    shapes, projections = _source_shapes(config, required_family)
-    index = _checkpoint_index(source)
+    from .llama import decoder_class
+
+    with torch.device("meta"):
+        cls = decoder_class(config, required_family=required_family)
+        model = cls(config)
+    shapes, projections = _source_shapes(model)
+    index = _model_index(source, model)
     keys = set(index.keys())
-    tied = config.get("tie_word_embeddings", False)
+    tied_keys = checkpoint_tied_keys(model)
     expected = set(shapes)
-    if tied and keys.intersection({_EMBEDDING, _HEAD}):
-        expected -= {_EMBEDDING, _HEAD} - keys
+    if tied_keys and keys.intersection(tied_keys):
+        expected -= set(tied_keys) - keys
     if keys != expected:
         raise ValueError(
             f"Invalid dense state: missing {sorted(expected - keys)}, unexpected {sorted(keys - expected)}"
@@ -263,7 +299,7 @@ def _quantize_checkpoint(source, destination, *, group_size, required_family):
     with TemporaryDirectory(dir=destination.parent) as temp:
         stage = Path(temp) / "checkpoint"
         stage.mkdir()
-        _write_shards(stage, _converted_tensors(index, projections, tied, group_size))
+        _write_shards(stage, _converted_tensors(index, projections, tied_keys, group_size, checkpoint_format))
         (stage / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
         (stage / "quantize_config.json").write_text(json.dumps(quant, indent=2) + "\n", encoding="utf-8")
         for name in _AUXILIARY:
