@@ -28,9 +28,9 @@ from ..phi3.modeling_phi3 import (
 )
 from ..siglip.modeling_siglip import (
     SiglipMLP as Phi4MultimodalVisionMLP,
-    SiglipAttention as Phi4MultimodalVisionAttention,
-    SiglipEncoderLayer as Phi4MultimodalVisionEncoderLayer,
-    SiglipEncoder as Phi4MultimodalVisionEncoder,
+    SiglipAttention,
+    SiglipEncoderLayer,
+    SiglipEncoder,
     SiglipMultiheadAttentionPoolingHead as Phi4MultimodalVisionMultiheadAttentionPoolingHead,
 )
 from .configuration_phi4_multimodal import Phi4MultimodalConfig, Phi4MultimodalVisionConfig
@@ -50,6 +50,18 @@ from .audio_encoder import (
     Phi4MultimodalAudioNemoConvSubsampling,
     Phi4MultimodalAudioRelativeAttentionBias,
 )
+
+
+class Phi4MultimodalVisionAttention(SiglipAttention):
+    is_causal = True
+
+
+class Phi4MultimodalVisionEncoderLayer(SiglipEncoderLayer):
+    attention_type = Phi4MultimodalVisionAttention
+
+
+class Phi4MultimodalVisionEncoder(SiglipEncoder):
+    layer_type = Phi4MultimodalVisionEncoderLayer
 
 
 class Phi4MultimodalVisionEmbeddings(nn.Module):
