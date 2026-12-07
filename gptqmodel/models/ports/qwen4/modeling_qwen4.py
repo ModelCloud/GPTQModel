@@ -17,7 +17,7 @@ from transformers.utils.generic import can_return_tuple, merge_with_config_defau
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from ..native.qwen3_5.modeling_qwen3_5 import Qwen3_5ForConditionalGeneration, Qwen3_5Model
-from ..native.qwen4_exp.modeling_qwen4_exp import (
+from ..native._qwen4_components import (
     Qwen4ExpPreTrainedModel,
     Qwen4ExpTextGatedDeltaNet,
     Qwen4ExpTextGatedResidual,
@@ -48,7 +48,7 @@ class Qwen4Indexer(nn.Module):
         self.q_layernorm = Qwen4ExpTextRMSNorm(self.head_dim, eps=config.rms_norm_eps)
         self.k_layernorm = Qwen4ExpTextRMSNorm(self.head_dim, eps=config.rms_norm_eps)
 
-    def _row_mask(self, queries, history, valid, packed_bounds):
+    def _row_mask(self, queries, history, valid, packed_bounds, centers=None):
         query_length = queries.shape[0]
         mask = torch.zeros((query_length, valid.numel()), dtype=torch.bool, device=valid.device)
         if packed_bounds is not None:
@@ -66,10 +66,13 @@ class Qwen4Indexer(nn.Module):
         if group_count and self.group_budget:
             # Pool before normalization and apply the rotary phase of each group's first token.
             members = physical_positions[:group_count * self.group_size].view(group_count, self.group_size)
-            keys = history[members, :self.head_dim].float().mean(dim=1).to(history.dtype)
-            phase = history[members[:, 0], self.head_dim:]
-            cos, sin = phase.chunk(2, dim=-1)
-            centers = apply_rotary_pos_emb(self.k_layernorm(keys).unsqueeze(1), cos=cos, sin=sin).squeeze(1)
+            if centers is None:
+                keys = history[members, :self.head_dim].float().mean(dim=1).to(history.dtype)
+                phase = history[members[:, 0], self.head_dim:]
+                cos, sin = phase.chunk(2, dim=-1)
+                centers = apply_rotary_pos_emb(self.k_layernorm(keys).unsqueeze(1), cos=cos, sin=sin).squeeze(1)
+            else:
+                centers = centers[:group_count]
             scores = (queries.float() @ centers.float().T).relu().sum(dim=1) / math.sqrt(self.head_dim)
             # The reference ranks a uniform number of candidate slots. Retain
             # those masked slots so tied scores use the same top-k ordering.
@@ -94,11 +97,32 @@ class Qwen4Indexer(nn.Module):
         queries = apply_rotary_pos_emb(self.q_layernorm(query), cos=cos, sin=sin, unsqueeze_dim=2)
         history = torch.cat((key, cos, sin), dim=-1)
         if cache is not None:
-            # The row mask indexes physical positions, including padding. Store
-            # one candidate per position and leave validity filtering to _row_mask.
-            positions = torch.arange(compression_mask.size(1) + 1, device=history.device)
-            counts = positions.expand(history.size(0), -1)
-            history = cache.update_compressed_states(history, self.layer_idx, counts, history.size(1))
+            length = history.size(1)
+            size = self.group_size
+            counts = nn.functional.pad(compression_mask.long().cumsum(1), (1, 0))
+            tail = cache.get_compression_tail(self.layer_idx)
+            capacity = (length + size - 1) // size
+            groups = history.new_zeros(history.size(0), capacity, size, history.size(-1))
+            next_tail = history.new_zeros(history.size(0), size, history.size(-1))
+            for row in range(history.size(0)):
+                tokens = history[row, compression_mask[row, -length:]]
+                if tail is not None:
+                    prefix = counts[row, -length-1].item() % size
+                    tokens = torch.cat((tail[row, :prefix], tokens))
+                complete, leftover = divmod(tokens.size(0), size)
+                if complete:
+                    groups[row, :complete] = tokens[:complete*size].reshape(complete, size, -1)
+                if leftover:
+                    next_tail[row, :leftover] = tokens[-leftover:]
+                    if complete < capacity:
+                        groups[row, complete] = next_tail[row]
+            means = groups[..., :self.head_dim].float().mean(2).to(history.dtype)
+            pooled_cos, pooled_sin = groups[:, :, 0, self.head_dim:].chunk(2, -1)
+            centers = apply_rotary_pos_emb(self.k_layernorm(means)[:, None], cos=pooled_cos, sin=pooled_sin).squeeze(1)
+            centers = cache.update_compressed_states(centers, self.layer_idx, counts, length, group_size=size,
+                                                     tail=next_tail, groups=groups)
+            return torch.stack([self._row_mask(q, None, valid, None, k)
+                                for q, k, valid in zip(queries, centers, compression_mask)])[:, None]
         return torch.stack([
             self._row_mask(query_row, key_row, valid, packed_bounds)
             for query_row, key_row, valid in zip(queries, history, compression_mask)
@@ -187,6 +211,7 @@ class Qwen4DecoderLayer(GradientCheckpointingLayer):
 
 class Qwen4TextModel(Qwen4ExpPreTrainedModel):
     config_class = Qwen4TextConfig
+    layer_class = Qwen4DecoderLayer
     _no_split_modules = ["Qwen4DecoderLayer"]
     _can_compile_fullgraph = False
     _can_record_outputs = {
@@ -198,7 +223,7 @@ class Qwen4TextModel(Qwen4ExpPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList(Qwen4DecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(self.layer_class(config, i) for i in range(config.num_hidden_layers))
         self.rotary_emb = Qwen4ExpTextRotaryEmbedding(config)
         self.hyper_connection_mixer = Qwen4ExpTextGatedResidual(config, use_combine=False)
         self.gradient_checkpointing = False
