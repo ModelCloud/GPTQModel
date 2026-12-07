@@ -3,6 +3,7 @@
 """Raw CLIP images and packed image-conditioned inference."""
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -71,7 +72,7 @@ def test_cuda_image_tensor():
     torch.testing.assert_close(ClipImagePreprocessor(reference.to_dict())(images), expected, atol=0, rtol=0)
 
 
-def _blocked_pixels(root):
+def _blocked_prompt(root):
     from safetensors.torch import load_file, save_file
 
     from tests.test_standalone_llama import _block_model_dependencies
@@ -85,13 +86,19 @@ def _blocked_pixels(root):
             return None
 
     sys.meta_path.insert(0, BlockVision())
-    from gptqmodel_torch.checkpoint_inspection import read_config
-    from gptqmodel_torch.clip_image import ClipImagePreprocessor
-
-    assert read_config(root / "source").model_type == "llava"
+    from gptqmodel_torch.llava_prompt import LlavaPromptProcessor
     raw = load_file(root / "raw.safetensors")
-    pixels = ClipImagePreprocessor.from_checkpoint(root / "source")(raw["rgb"])
-    save_file({"pixel_values": pixels, "input_ids": raw["ids"]}, root / "prompt.safetensors")
+    prompt = LlavaPromptProcessor.from_checkpoint(root / "source")((root / "prompt.txt").read_text(), raw["rgb"])
+    save_file(prompt, root / "prompt.safetensors")
+
+
+def _prepare_in_worker(root, rendered, image):
+    from safetensors.torch import load_file, save_file
+
+    (root / "prompt.txt").write_text(rendered)
+    save_file({"rgb": image}, root / "raw.safetensors")
+    subprocess.run([sys.executable, "-m", "tests.test_standalone_clip_image", str(root)], check=True, timeout=90)
+    return load_file(root / "prompt.safetensors")
 
 
 @pytest.mark.parametrize(
@@ -107,15 +114,17 @@ def test_raw_image_checkpoint_generation(tmp_path, device):
     _source(tmp_path, "default")
     raw = torch.randint(256, (3, 19, 13), dtype=torch.uint8)
     processor = LlavaProcessor.from_pretrained(tmp_path / "source")
-    reference = processor(images=raw, text="read <image> image", return_tensors="pt")
-    save_file({"rgb": raw, "ids": reference.input_ids}, tmp_path / "raw.safetensors")
-    subprocess.run([sys.executable, "-m", "tests.test_standalone_clip_image", str(tmp_path)], check=True, timeout=90)
-    pixels = load_file(tmp_path / "prompt.safetensors")["pixel_values"]
-    torch.testing.assert_close(pixels, reference.pixel_values, atol=0, rtol=0)
+    rendered = "USER: read <image> image\nASSISTANT:"
+    reference = processor(images=raw, text=rendered, return_tensors="pt")
+    values = _prepare_in_worker(tmp_path, rendered, raw)
+    for key in values:
+        torch.testing.assert_close(values[key], reference[key], atol=0, rtol=0)
     _check_in_worker("standalone", tmp_path, device)
-    from gptqmodel_torch.clip_image import ClipImagePreprocessor
+    from gptqmodel_torch.llava_prompt import LlavaPromptProcessor
 
-    torch.testing.assert_close(ClipImagePreprocessor.from_checkpoint(tmp_path / "packed")(raw), pixels, atol=0, rtol=0)
+    packed = LlavaPromptProcessor.from_checkpoint(tmp_path / "packed")(rendered, raw)
+    for key in values:
+        torch.testing.assert_close(packed[key], values[key], atol=0, rtol=0)
     save_file(
         {"input_ids": reference.input_ids, "pixel_values": reference.pixel_values}, tmp_path / "prompt.safetensors"
     )
@@ -126,5 +135,82 @@ def test_raw_image_checkpoint_generation(tmp_path, device):
     torch.testing.assert_close(got["prompt"], want["prompt"], rtol=0.004, atol=0.0012)
 
 
+@pytest.mark.parametrize("strategy", ["default", "full"])
+def test_rendered_llava_prompt(tmp_path, strategy):
+    from tokenizers import Tokenizer, models, pre_tokenizers, processors, trainers
+    from transformers import LlavaProcessor
+
+    from gptqmodel.models.ports.native.llava.processing_llava import LlavaProcessor as NativeProcessor
+    from gptqmodel_torch.llava_prompt import LlavaPromptProcessor
+    from tests.test_standalone_llava import _source
+
+    _source(tmp_path, strategy)
+    directory = tmp_path / "source"
+    tokenizer_file = directory / "tokenizer.json"
+    if strategy == "full":
+        tok = Tokenizer(models.BPE(unk_token="<unk>"))
+        tok.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+        trainer = trainers.BpeTrainer(vocab_size=64, special_tokens=["<pad>", "<s>", "<unk>", "<image>"])
+        tok.train_from_iterator(["USER: read image. ASSISTANT: café", "read image"], trainer)
+    else:
+        tok = Tokenizer.from_file(str(tokenizer_file))
+    tok.post_processor = processors.TemplateProcessing(single="<s> $A", special_tokens=[("<s>", 1)])
+    tok.save(str(tokenizer_file))
+    reference = LlavaProcessor.from_pretrained(directory)
+    native = NativeProcessor.from_pretrained(directory)
+    prepare = LlavaPromptProcessor.from_checkpoint(directory)
+    images = torch.randint(256, (2, 3, 18, 13), dtype=torch.uint8)
+    for text, media in [("read image", None), ("USER: café <image><image> image. ASSISTANT:", images)]:
+        for add in (True, False):
+            expected = reference(text=text, images=media, return_tensors="pt", add_special_tokens=add)
+            integrated = native(text=text, images=media, return_tensors="pt", add_special_tokens=add)
+            actual = prepare(text, images=media, add_special_tokens=add)
+            assert (actual["input_ids"][0, 0].item() == 1) == add
+            for key in actual:
+                torch.testing.assert_close(actual[key], expected[key], atol=0, rtol=0)
+                torch.testing.assert_close(integrated[key], expected[key], atol=0, rtol=0)
+    with pytest.raises(ValueError, match="one image"):
+        prepare("<image>", images)
+    with pytest.raises(ValueError, match="one image"):
+        prepare("<image>")
+    metadata = directory / "tokenizer_config.json"
+    metadata.write_text(json.dumps({**json.loads(metadata.read_text()), "tokenizer_class": "CustomTokenizer"}))
+    with pytest.raises(ValueError, match="generic serialized"):
+        LlavaPromptProcessor.from_checkpoint(directory)
+
+
+@pytest.mark.skipif(not os.environ.get("LLAVA_15_ASSETS"), reason="requires local released LLaVA 1.5 processor assets")
+def test_released_llava_15_prompt(tmp_path):
+    from tokenicer import Tokenicer
+    from transformers import AutoTokenizer, LlavaProcessor
+
+    from gptqmodel_torch.llava_prompt import LlavaPromptProcessor
+
+    directory = os.environ["LLAVA_15_ASSETS"]
+    reference = LlavaProcessor.from_pretrained(directory, local_files_only=True)
+    native_tokenizer = Tokenicer.load(directory)
+    auto_tokenizer = AutoTokenizer.from_pretrained(directory, local_files_only=True)
+    prepare = LlavaPromptProcessor.from_checkpoint(directory)
+    images = torch.arange(3 * 53 * 47, dtype=torch.int32).reshape(3, 53, 47).to(torch.uint8)
+    conversation = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "What is this?"}]}]
+    rendered = reference.apply_chat_template(conversation, tokenize=False, add_generation_prompt=True)
+    (tmp_path / "source").symlink_to(Path(directory).resolve(), target_is_directory=True)
+    blocked = _prepare_in_worker(tmp_path, rendered, images)
+    expected_chat = reference(images=images, text=rendered, return_tensors="pt")
+    for key in blocked:
+        torch.testing.assert_close(blocked[key], expected_chat[key], atol=0, rtol=0)
+    for text in (rendered, "USER: café  世界<image>!\nASSISTANT:"):
+        for add in (True, False):
+            expected = reference(images=images, text=text, add_special_tokens=add, return_tensors="pt")
+            actual = prepare(text, images=images, add_special_tokens=add)
+            for key in actual:
+                torch.testing.assert_close(actual[key], expected[key], atol=0, rtol=0)
+            ids = actual["input_ids"][0].tolist()
+            assert ids.count(32000) == 576
+            expanded = text.replace("<image>", "<image>" * 576)
+            assert ids == native_tokenizer.encode(expanded, add_special_tokens=add)
+            assert ids == auto_tokenizer.encode(expanded, add_special_tokens=add)
+
+
 if __name__ == "__main__":
-    _blocked_pixels(Path(sys.argv[1]))
+    _blocked_prompt(Path(sys.argv[1]))

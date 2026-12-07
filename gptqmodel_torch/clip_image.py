@@ -69,6 +69,10 @@ class ClipImagePreprocessor:
     def from_checkpoint(cls, directory):
         """Load the local processor_config.json image section or legacy preprocessor_config.json."""
         processor = checkpoint_config(directory, "processor_config.json", optional=True) or {}
+        return cls._from_processor_config(directory, processor)
+
+    @classmethod
+    def _from_processor_config(cls, directory, processor):
         image = processor.get("image_processor")
         if image is None:
             image = checkpoint_config(directory, "preprocessor_config.json")
