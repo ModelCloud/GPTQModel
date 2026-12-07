@@ -20,11 +20,16 @@ _LAYOUTS = [
     ("RefinedWebModel", False, False, False, 1, True, "convert_gptq_v2"),
     ("refinedWebModel", False, True, True, 1, False, "convert"),
     ("RefinedWeb", True, False, True, 2, False, "convert_gptq_v2"),
+    ("falcon", True, False, True, 2, True, "calibrate_gptq_v2"),
+    ("RefinedWebModel", False, False, False, 1, True, "calibrate_gptq_v2"),
+    ("RefinedWeb", True, False, True, 2, False, "calibrate_gptq_v2"),
 ]
 
 
 @pytest.fixture(
-    scope="module", params=_LAYOUTS, ids=["mqa", "gqa-alibi", "gqa-shared-norm", "rw-mha", "rw-mqa", "rw-gqa"]
+    scope="module", params=_LAYOUTS,
+    ids=["mqa", "gqa-alibi", "gqa-shared-norm", "rw-mha", "rw-mqa", "rw-gqa",
+         "calibrated-falcon", "calibrated-rw-mha", "calibrated-rw-gqa"],
 )
 def packed_falcon(request, tmp_path_factory):
     from tokenizers import Tokenizer, models
@@ -83,15 +88,17 @@ def packed_falcon(request, tmp_path_factory):
         eos_token="2",
         pad_token="0",
     ).save_pretrained(dense)
-    format_name = {"convert": "gemm", "convert_gptq": "gptq", "convert_gptq_v2": "gptq_v2"}[conversion]
     subprocess.run(
-        [sys.executable, "-m", "tests.test_standalone_falcon", str(dense), str(folder / "packed"), format_name],
+        [sys.executable, "-m", "tests.test_standalone_falcon", str(dense), str(folder / "packed"), conversion],
         cwd=Path(__file__).resolve().parents[1],
         check=True,
         timeout=120,
     )
     assert (dense / "model.safetensors.index.json").is_file()
     assert (folder / "packed" / "model.safetensors.index.json").is_file()
+    if conversion == "calibrate_gptq_v2":
+        quant = json.loads((folder / "packed" / "config.json").read_text())["quantization_config"]
+        assert quant["true_sequential"] and quant["desc_act"]
     return folder / "packed"
 
 
@@ -145,9 +152,10 @@ def test_falcon_padding_and_cached_key_geometry(packed_falcon):
 if __name__ == "__main__":
     _block_model_dependencies()
     from gptqmodel_torch import checkpoint
+    from tests.test_standalone_llama import _run
 
     checkpoint._SHARD_BYTES = 16 * 1024
-    checkpoint.quantize_checkpoint(Path(sys.argv[1]), Path(sys.argv[2]), group_size=32, checkpoint_format=sys.argv[3])
+    _run(sys.argv[3], Path(sys.argv[1]), "cpu", Path(sys.argv[2]))
 
 
 @pytest.mark.parametrize(

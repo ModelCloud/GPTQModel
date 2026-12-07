@@ -142,30 +142,50 @@ class CalibrationPlan:
 
 
 _GATED = CalibrationPlan()
+_TWO_PROJECTION = CalibrationPlan((*_GROUPS[:2], ("mlp.up_proj",), _GROUPS[3]))
+_FUSED_ATTENTION = (("self_attention.query_key_value",), ("self_attention.dense",))
 _FUSED_MLP = (("mlp.dense_h_to_4h",), ("mlp.dense_4h_to_h",))
+_NESTED_ATTENTION = (
+    ("attn.attention.q_proj", "attn.attention.k_proj", "attn.attention.v_proj"),
+    ("attn.attention.out_proj",),
+)
+_GPTJ_MLP = (("mlp.fc_in",), ("mlp.fc_out",))
+_GPT2 = CalibrationPlan(
+    (("attn.c_attn",), ("attn.c_proj",), ("mlp.c_fc",), ("mlp.c_proj",)),
+    "transformer.h", ("transformer.wpe",),
+)
+_FALCON = CalibrationPlan((*_FUSED_ATTENTION, *_FUSED_MLP), "transformer.h")
 _CALIBRATION_PLANS = dict.fromkeys((
     "glm", "glm4",
     "cohere", "cohere2", "cohere_compass_text", "gemma", "gemma2", "gemma3_text", "granite", "helium",
+    "exaone4", "exaone4_5_text", "minicpm",
     "hyperclovax", "internlm3", "iquestcoder", "llama", "ministral", "ministral3", "mistral", "olmo",
     "olmo2", "olmo3", "qwen2", "qwen3", "seed_oss", "smollm3", "stablelm", "stablelm_epoch", "vaultgemma", "yi",
 ), _GATED)
-_CALIBRATION_PLANS.update(dict.fromkeys(("arcee", "nemotron"), CalibrationPlan((*_GROUPS[:2], ("mlp.up_proj",), _GROUPS[3]))))
+_CALIBRATION_PLANS.update(dict.fromkeys(("apertus", "apertus1p5_text", "arcee", "nemotron"), _TWO_PROJECTION))
+_CALIBRATION_PLANS.update(dict.fromkeys(("falcon", "refinedweb", "refinedwebmodel"), _FALCON))
+_CALIBRATION_PLANS.update(dict.fromkeys(("gpt2", "gpt-sw3", "gpt_bigcode"), _GPT2))
 _CALIBRATION_PLANS.update({
     "bloom": CalibrationPlan(
-        (("self_attention.query_key_value",), ("self_attention.dense",), *_FUSED_MLP),
-        "transformer.h", ("transformer.word_embeddings_layernorm",),
+        _FALCON.groups, _FALCON.layers, ("transformer.word_embeddings_layernorm",),
     ),
-    "gpt2": CalibrationPlan(
-        (("attn.c_attn",), ("attn.c_proj",), ("mlp.c_fc",), ("mlp.c_proj",)),
-        "transformer.h", ("transformer.wpe",),
+    "codegen": CalibrationPlan(
+        (("attn.qkv_proj",), ("attn.out_proj",), *_GPTJ_MLP),
+        "transformer.h",
     ),
+    "exaone": CalibrationPlan(
+        (*_NESTED_ATTENTION, ("mlp.c_fc_0", "mlp.c_fc_1"), ("mlp.c_proj",)),
+        "transformer.h",
+    ),
+    "gpt_neo": CalibrationPlan((*_NESTED_ATTENTION, *_GPT2.groups[2:]), _GPT2.layers, _GPT2.extra_embeddings),
     "gpt_neox": CalibrationPlan(
         (("attention.query_key_value",), ("attention.dense",), *_FUSED_MLP), "gpt_neox.layers",
     ),
     "gptj": CalibrationPlan(
-        (("attn.q_proj", "attn.k_proj", "attn.v_proj"), ("attn.out_proj",), ("mlp.fc_in",), ("mlp.fc_out",)),
+        (("attn.q_proj", "attn.k_proj", "attn.v_proj"), ("attn.out_proj",), *_GPTJ_MLP),
         "transformer.h",
     ),
+    "openai-gpt": CalibrationPlan(_GPT2.groups, _GPT2.layers, ("transformer.positions_embed",)),
     "opt": CalibrationPlan(
         (_GROUPS[0], ("self_attn.out_proj",), ("fc1",), ("fc2",)),
         "model.decoder.layers", ("model.decoder.project_in", "model.decoder.embed_positions"),
@@ -173,7 +193,6 @@ _CALIBRATION_PLANS.update({
     "phi3": CalibrationPlan((("self_attn.qkv_proj",), *_GROUPS[1:])),
     "starcoder2": CalibrationPlan((*_GROUPS[:2], ("mlp.c_fc",), ("mlp.c_proj",))),
 })
-_CALIBRATION_PLANS["gpt-sw3"] = _CALIBRATION_PLANS["gpt2"]
 
 
 def calibration_plan(model_type):

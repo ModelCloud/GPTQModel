@@ -4,17 +4,20 @@ import json
 
 import pytest
 import torch
-from safetensors.torch import load_file, save_file
+from safetensors.torch import save_file
 
-from tests.test_standalone_llama import _worker
+from tests.test_standalone_llama import _worker, compare_decoding
 
 
-@pytest.fixture(scope="module", params=["openai", "neo", "bigcode_mqa", "bigcode_mha", "codegen_4", "codegen_8"])
+_VARIANTS = ("openai", "neo", "bigcode_mqa", "bigcode_mha", "codegen_4", "codegen_8")
+
+
+@pytest.fixture(scope="module", params=[*_VARIANTS, *(f"calibrated-{variant}" for variant in _VARIANTS)])
 def packed_classic(request, tmp_path_factory):
     from tokenizers import Tokenizer, models
     from transformers import AutoConfig, AutoModelForCausalLM, PreTrainedTokenizerFast
 
-    variant = request.param
+    variant = request.param.removeprefix("calibrated-")
     folder = tmp_path_factory.mktemp(variant)
     dense = folder / "dense"
     kwargs = {"vocab_size": 96, "pad_token_id": 0, "eos_token_id": 2, "bos_token_id": 1}
@@ -71,6 +74,8 @@ def packed_classic(request, tmp_path_factory):
         pad_token="0",
     ).save_pretrained(dense)
     conversion = {"codegen_8": "convert_gptq_v2", "bigcode_mha": "convert_gptq"}.get(variant, "convert")
+    if request.param.startswith("calibrated-"):
+        conversion = "calibrate_gptq_v2"
     _worker(conversion, dense, "cpu", folder / "packed")
     return folder / "packed"
 
@@ -83,13 +88,7 @@ def packed_classic(request, tmp_path_factory):
     ],
 )
 def test_classic_checkpoint_matches_production(packed_classic, device, tmp_path):
-    reference, standalone = tmp_path / "reference.json", tmp_path / "standalone.json"
-    _worker("reference", packed_classic, device, reference)
-    _worker("standalone", packed_classic, device, standalone)
-    logits = load_file(reference.with_suffix(".safetensors"))["logits"]
-    for result in load_file(standalone.with_suffix(".safetensors")).values():
-        torch.testing.assert_close(result, logits, atol=1e-3, rtol=2e-3)
-    assert json.loads(standalone.read_text()) == json.loads(reference.read_text())
+    compare_decoding(packed_classic, tmp_path, device)
 
 
 @pytest.mark.parametrize("family", ["openai-gpt", "codegen", "gpt_neo", "gpt_bigcode"])
