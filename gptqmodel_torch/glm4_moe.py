@@ -8,6 +8,13 @@ from .deepseek import _DeepseekLayer, _GroupedExpertDecoder, _RoutedMLP, _valida
 from .llama import _positive_int, _rotary
 
 
+def _fp32_router_keys(model):
+    return {"e_score_correction_bias"} | {
+        f"model.layers.{i}.mlp.gate.weight" for i, layer in enumerate(model.model.layers)
+        if isinstance(layer.mlp, _RoutedMLP)
+    }
+
+
 class _Glm4MoeLayer(_DeepseekLayer):
     attention_class = _PartialRotaryAttention
 
@@ -38,10 +45,7 @@ class StandaloneGlm4Moe(_GroupedExpertDecoder):
         _validate_groups(settings)
         super().__init__(settings)
         self.rotary_width = _partial_rotary_width(settings, self.head_dim, 0.5)
-        self.keep_in_fp32 = {"e_score_correction_bias"} | {
-            f"model.layers.{i}.mlp.gate.weight" for i, layer in enumerate(self.model.layers)
-            if isinstance(layer.mlp, _RoutedMLP)
-        }
+        self.keep_in_fp32 = _fp32_router_keys(self)
 
     def rotary_embeddings(self, position_ids, dtype):
         return _rotary(position_ids, self.rotary_width, self.rope, dtype)

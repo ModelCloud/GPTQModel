@@ -925,6 +925,7 @@ _DECODERS = {
     "granitemoeshared": (".granitemoe", "StandaloneGraniteMoeShared"),
     "helium": (".native_dense", "StandaloneHelium"),
     "glm": (".glm", "StandaloneGlm"),
+    "glm4_moe_lite": (".glm_mla", "StandaloneGlm4MoeLite"),
     "glm4_moe": (".glm4_moe", "StandaloneGlm4Moe"),
     "glm4": (".glm", "StandaloneGlm4"),
     "hyperclovax": (".decoder_variants", "StandaloneHyperCLOVAX"),
