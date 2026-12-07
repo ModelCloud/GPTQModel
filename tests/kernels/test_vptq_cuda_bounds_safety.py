@@ -152,6 +152,24 @@ def test_vptq_cuda_valid_dequantize_and_linear():
 
 
 @pytest.mark.cuda
+def test_vptq_cuda_graph_replays_with_index_checks():
+    _require_vptq_cuda()
+    f = _cuda_fixture(num_centroids=3, num_res_centroids=3)
+    _call_both(f)
+    torch.cuda.synchronize()
+
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        w, y = _call_both(f)
+
+    f["x"].fill_(2)
+    graph.replay()
+    torch.cuda.synchronize()
+    torch.testing.assert_close(w, torch.ones_like(w))
+    torch.testing.assert_close(y, torch.full_like(y, 2 * f["meta"]["in_features"]))
+
+
+@pytest.mark.cuda
 @pytest.mark.parametrize("op", ["dequantize", "linear"])
 def test_vptq_cuda_rejects_undersized_tables_and_bad_perm(op):
     _require_vptq_cuda()
@@ -186,6 +204,11 @@ def test_vptq_cuda_rejects_undersized_tables_and_bad_perm(op):
     # Short indices output vectors
     f = _cuda_fixture()
     f["indices"] = f["indices"][:, :-1, :].contiguous()
+    with pytest.raises(RuntimeError, match="output vectors"):
+        invoke(f)
+
+    f = _cuda_fixture()
+    f["indices"] = torch.cat((f["indices"], f["indices"][:, :1, :]), dim=1)
     with pytest.raises(RuntimeError, match="output vectors"):
         invoke(f)
 
@@ -311,7 +334,7 @@ def test_validate_loaded_state_checks_codebook_sizes_and_packed_bounds():
             index_bits=2,
             enable_residual=True,
             num_res_centroids=3,
-            res_bits=2,
+            res_index_bits=2,
             enable_outlier=True,
             outlier_size=2,
             outlier_vector_len=4,

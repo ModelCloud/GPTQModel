@@ -472,7 +472,7 @@ class VPTQLinear(WeightOnlyQuantLinear):
             and self.indices.numel() > 0
         ):
             enable_residual = getattr(self, "enable_residual", False)
-            res_bits = getattr(self, "res_bits", 0) if enable_residual else 0
+            res_bits = self.res_index_bits if enable_residual else 0
             num_res_centroids = getattr(self, "num_res_centroids", 0) if enable_residual else 0
             check_main = num_centroids < (1 << index_bits)
             check_res = enable_residual and res_bits > 0 and num_res_centroids < (1 << res_bits)

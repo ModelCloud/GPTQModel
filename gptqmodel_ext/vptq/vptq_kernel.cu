@@ -12,6 +12,8 @@
 // to GPT-QModel's packed checkpoint layout and inference features.
 
 #include <ATen/cuda/CUDAContext.h>
+#include <ATen/cuda/CUDAGraphsUtils.cuh>
+#include <ATen/ops/_assert_async.h>
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAException.h>
 #include <torch/extension.h>
@@ -289,9 +291,11 @@ __global__ void vptq_linear_vec4_kernel(
         ? 0xffffffffu
         : ((1u << bits_per_index) - 1u);
     const uint32_t packed_index = static_cast<uint32_t>((lo | (hi << 32)) >> shift) & mask;
-    const uint32_t main_index = packed_index & ((1u << index_bits) - 1u);
+    const uint32_t main_mask = index_bits == 32 ? 0xffffffffu : ((1u << index_bits) - 1u);
+    const uint32_t res_mask = res_bits == 32 ? 0xffffffffu : ((1u << res_bits) - 1u);
+    const uint32_t main_index = packed_index & main_mask;
     const uint32_t residual_index = has_residual
-        ? ((packed_index >> index_bits) & ((1u << res_bits) - 1u))
+        ? ((packed_index >> index_bits) & res_mask)
         : 0;
     const float activation = load_float(x, static_cast<int64_t>(b) * in_features + channel);
 
@@ -483,7 +487,8 @@ static void check_outlier_indices(const c10::optional<at::Tensor>& outlier_indic
                                   const c10::optional<at::Tensor>& outlier_centroids,
                                   int64_t out_features,
                                   int64_t outlier_size,
-                                  int64_t outlier_vector_len) {
+                                  int64_t outlier_vector_len,
+                                  bool capturing) {
   if (!outlier_indices.has_value()) return;
   TORCH_CHECK(outlier_centroids.has_value() && outlier_vector_len > 0,
               "VPTQ CUDA outlier indices need an outlier codebook with positive vector_len");
@@ -496,9 +501,14 @@ static void check_outlier_indices(const c10::optional<at::Tensor>& outlier_indic
   const int64_t count = outlier_centroids->numel() / outlier_vector_len;
   TORCH_CHECK(count > 0 && outlier_centroids->numel() >= count * outlier_vector_len,
               "VPTQ CUDA outlier codebook is empty");
-  if (outlier_indices->numel() == 0) return;
-  const int64_t low = outlier_indices->min().item<int64_t>();
-  const int64_t high = outlier_indices->max().item<int64_t>();
+  const auto [min_index, max_index] = at::aminmax(*outlier_indices);
+  if (capturing) {
+    at::_assert_async(min_index.ge(0).logical_and(max_index.lt(count)),
+                      "VPTQ CUDA outlier index is outside the codebook range");
+    return;
+  }
+  const int64_t low = min_index.item<int64_t>();
+  const int64_t high = max_index.item<int64_t>();
   TORCH_CHECK(low >= 0 && high < count,
               "VPTQ CUDA outlier index is outside [0, ", count, "): got min=", low,
               " max=", high);
@@ -512,7 +522,8 @@ static void check_packed_indices_bounds(
     int64_t num_centroids,
     int64_t num_res_centroids,
     int64_t index_bits,
-    int64_t res_bits) {
+    int64_t res_bits,
+    bool capturing) {
   if (main_channels <= 0 || expected_num_indices <= 0) return;
   const bool check_main =
       (index_bits == 32) || (static_cast<uint64_t>(num_centroids) < (1ULL << index_bits));
@@ -539,6 +550,10 @@ static void check_packed_indices_bounds(
       check_main,
       check_res);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
+  if (capturing) {
+    at::_assert_async(flag.eq(0), "VPTQ CUDA packed index is outside the codebook range");
+    return;
+  }
   TORCH_CHECK(flag.item<int32_t>() == 0,
               "VPTQ CUDA packed index is outside the codebook range");
 }
@@ -572,7 +587,8 @@ static void validate_vptq_inputs(
   TORCH_CHECK(in_features > 0 && out_features > 0 && group_size > 0 && vector_len > 0,
               "VPTQ CUDA feature and group sizes must be positive");
   TORCH_CHECK(num_centroids > 0, "VPTQ CUDA num_centroids must be positive");
-  TORCH_CHECK(index_bits > 0 && res_bits >= 0 && index_bits + res_bits <= 32,
+  TORCH_CHECK(index_bits >= 0 && index_bits <= 32 && res_bits >= 0 &&
+                  res_bits <= 32 - index_bits && index_bits + res_bits > 0,
               "VPTQ CUDA packed-index metadata is invalid");
   TORCH_CHECK(outlier_size >= 0 && outlier_size <= in_features,
               "VPTQ CUDA outlier size is outside the input feature range");
@@ -587,8 +603,9 @@ static void validate_vptq_inputs(
   TORCH_CHECK(indices.size(0) >= expected_groups,
               "VPTQ CUDA indices has ", indices.size(0), " groups, need at least ",
               expected_groups);
-  TORCH_CHECK(indices.size(1) >= expected_num_indices,
-              "VPTQ CUDA indices do not cover all output vectors");
+  TORCH_CHECK(indices.size(1) == expected_num_indices,
+              "VPTQ CUDA indices must have exactly ", expected_num_indices,
+              " output vectors per group, got ", indices.size(1));
   TORCH_CHECK(indices.size(2) >= expected_packed_words,
               "VPTQ CUDA packed-index rows are too short for the declared bit width");
 
@@ -644,21 +661,30 @@ static void validate_vptq_inputs(
                 " elements, need at least ", expected_norm);
   }
 
+  // During graph replay, validate values on the stream before any kernel
+  // consumes them. Reading a CUDA scalar on the host would invalidate capture.
+  const bool capturing = at::cuda::currentStreamCaptureStatus() != at::cuda::CaptureStatus::None;
   if (inverse_perm.has_value()) {
     TORCH_CHECK(inverse_perm->numel() == in_features,
                 "VPTQ CUDA inverse_perm must have ", in_features, " elements, got ",
                 inverse_perm->numel());
-    const int64_t perm_min = inverse_perm->min().item<int64_t>();
-    const int64_t perm_max = inverse_perm->max().item<int64_t>();
-    TORCH_CHECK(perm_min >= 0 && perm_max < in_features,
-                "VPTQ CUDA inverse_perm is outside [0, ", in_features, "): got min=",
-                perm_min, " max=", perm_max);
+    const auto [min_index, max_index] = at::aminmax(*inverse_perm);
+    if (capturing) {
+      at::_assert_async(min_index.ge(0).logical_and(max_index.lt(in_features)),
+                        "VPTQ CUDA inverse_perm is outside the feature range");
+    } else {
+      const int64_t perm_min = min_index.item<int64_t>();
+      const int64_t perm_max = max_index.item<int64_t>();
+      TORCH_CHECK(perm_min >= 0 && perm_max < in_features,
+                  "VPTQ CUDA inverse_perm is outside [0, ", in_features, "): got min=",
+                  perm_min, " max=", perm_max);
+    }
   }
 
   check_outlier_indices(outlier_indices, outlier_centroids, out_features,
-                        outlier_size, outlier_vector_len);
+                        outlier_size, outlier_vector_len, capturing);
   check_packed_indices_bounds(indices, main_channels, group_size, expected_num_indices,
-                              num_centroids, num_res_centroids, index_bits, res_bits);
+                              num_centroids, num_res_centroids, index_bits, res_bits, capturing);
 }
 
 at::Tensor vptq_dequantize_cuda(
