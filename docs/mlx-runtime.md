@@ -185,7 +185,7 @@ The after column is an exact packed transfer: the converted affine words are the
 source layer's own codes, with the source scales cast to float16 as MLX
 requires.
 
-## MACaQ, NF12, FITQ, LLVQ, Tetra, CPTC, NVFP4 and SINQ Metal kernels
+## MACaQ, NF12, FITQ, LLVQ, Tetra, CPTC, NVFP4, SINQ and TWLA Metal kernels
 
 These additional formats transfer their packed checkpoint state unchanged and
 run on dedicated Metal kernels.
@@ -294,6 +294,24 @@ Only uniform 1D tiling with 32-aligned input and output widths transfers;
 
 The MLX path stays within relative L2 `7.3e-4` of the Torch FP32 reference.
 See [SINQ](sinq.md#apple-silicon-mlxmetal).
+
+### TWLA linear dispatch
+
+`MlxTWLALinear` keeps the packed INT32 ternary words, per-group scales and
+shifts, and the two Kronecker factors. The optional rotation and per-group
+activation quantizer run as MLX ops; the contraction decodes one group at a
+time and multiplies it on Metal. Each group tile is released after its
+matmul, so the packed weight is never expanded to a dense layer.
+
+| Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 10.94 ms | 3.54 ms | **1.22 ms** | **2.9x** |
+| 8 | 12.11 ms | 3.93 ms | **1.31 ms** | **3.0x** |
+| 128 | 16.07 ms | 4.17 ms | **1.50 ms** | **2.8x** |
+
+The weight-only path matches the Torch FP32 reference at relative L2
+`7.1e-4`; KOTMS rotation stays at `1.9e-3` and 4-bit activation quantization
+at `1.7e-2`. See [TWLA](twla.md#apple-silicon-mlxmetal).
 
 ### SealKV codec on Metal
 

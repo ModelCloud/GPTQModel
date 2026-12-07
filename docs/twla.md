@@ -242,6 +242,28 @@ reduction, it computes that tile in FP64 directly from the packed words.
 Each K tile stays within one group, and the bias is added once before casting
 the output to the activation dtype.
 
+### Apple Silicon MLX/Metal
+
+`MlxTWLALinear` transfers the packed INT32 ternary words, per-group scales
+and shifts, and the two Kronecker factors unchanged. It applies the optional
+rotation and per-group activation quantizer with MLX ops, then decodes one
+group at a time and multiplies it on Metal. The packed weight is never
+expanded to a dense layer; each group tile is released after its matmul.
+
+On an M5 Ultra with a synthetic `K=N=4096`, 2-bit ternary, group-128 layer
+without rotation and `act_bits=16`:
+
+| Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 10.94 ms | 3.54 ms | **1.22 ms** | **2.9x** |
+| 8 | 12.11 ms | 3.93 ms | **1.31 ms** | **3.0x** |
+| 128 | 16.07 ms | 4.17 ms | **1.50 ms** | **2.8x** |
+
+The weight-only path matches the Torch FP32 reference at relative L2
+`7.1e-4`. With KOTMS rotation the path stays at relative L2 `1.9e-3`; with
+4-bit activation quantization it stays at `1.7e-2`. See
+[MLX runtime](mlx-runtime.md#twla-linear-dispatch).
+
 ## Measured results
 
 WikiText-2 perplexity on `Qwen/Qwen2.5-1.5B-Instruct`, 16 x 1024 calibration

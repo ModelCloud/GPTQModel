@@ -47,6 +47,7 @@ from .sinq import SinqLinear
 from .tetra_torch import TetraLinear
 from .torch import TorchLinear
 from .torch_awq import AwqTorchLinear
+from .twla import TwlaTorchLinear
 
 
 class _MlxLinearContract:
@@ -112,7 +113,7 @@ class _MlxLinearContract:
             sym=module.sym,
             in_features=module.in_features,
             out_features=module.out_features,
-            pack_dtype=module.pack_dtype,
+            pack_dtype=getattr(module, "pack_dtype", torch.int32),
             dtype=None,
             device=DEVICE.MPS,
             adapter=module.adapter,
@@ -1614,3 +1615,97 @@ class SINQMlxQuantLinear(_MlxLinearContract, SinqLinear):
             scales = scales.repeat(repeats, axis=1)
             biases = biases.repeat(repeats, axis=1)
         return weight, scales, biases, params
+
+
+class TWLAMlxQuantLinear(_MlxDenseContract, TwlaTorchLinear):
+    """TWLA ternary holder decoded by the MLX Metal group kernels."""
+
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
+    SUPPORTS_GRAPH_CAPTURE = False
+
+    SUPPORTS_BACKENDS = [BACKEND.MLX]
+    SUPPORTS_METHODS = [METHOD.TWLA]
+    SUPPORTS_FORMATS = {FORMAT.TWLA: 0}
+    SUPPORTS_BITS = [2]
+    SUPPORTS_GROUP_SIZE = [-1, 16, 32, 64, 128, 256, 512, 1024]
+    SUPPORTS_DESC_ACT = [False]
+    SUPPORTS_SYM = [False]
+    SUPPORTS_SHARDS = True
+    SUPPORTS_TRAINING = False
+    SUPPORTS_AUTO_PADDING = False
+    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [16]
+    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_DEVICES = [DEVICE.MPS]
+    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
+    SUPPORTS_PACK_DTYPES = [torch.int32]
+    SUPPORTS_ADAPTERS = []
+    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    REQUIRES_FORMAT_V2 = False
+
+    SOURCE_LINEAR = TwlaTorchLinear
+
+    @classmethod
+    def source_compatible(cls, module):
+        if not isinstance(module, cls.SOURCE_LINEAR) or module.adapter is not None:
+            return False
+        ok, _ = cls._validate_source(
+            bits=module.bits,
+            group_size=module.group_size,
+            desc_act=module.desc_act,
+            sym=module.sym,
+            in_features=module.in_features,
+            out_features=module.out_features,
+            pack_dtype=getattr(module, "pack_dtype", torch.int32),
+            dtype=None,
+            device=DEVICE.MPS,
+            adapter=module.adapter,
+        )
+        if not ok:
+            return False
+        groups = (
+            1 if module.group_size == -1
+            else (module.in_features + module.group_size - 1) // module.group_size
+        )
+        dim_l, dim_r = module.twla_l.shape[0], module.twla_r.shape[0]
+        g_idx = getattr(module, "g_idx", None)
+        return (
+            module.bits == 2
+            and module.in_features % 16 == 0
+            and tuple(module.qweight.shape)
+            == (module.in_features // 16, module.out_features)
+            and module.qweight.dtype == torch.int32
+            and tuple(module.scales.shape) == (groups, module.out_features)
+            and tuple(module.shifts.shape) == (groups, module.out_features)
+            and (
+                g_idx is None
+                or tuple(g_idx.shape) == (module.in_features,)
+            )
+            and tuple(module.twla_l.shape) == (dim_l, dim_l)
+            and tuple(module.twla_r.shape) == (dim_r, dim_r)
+            and dim_l * dim_r == module.in_features
+            and 2 <= int(module.act_bits) <= 16
+            and 0.0 < float(module.act_clip) <= 1.0
+        )
+
+    @classmethod
+    def native_payload(cls, module):
+        """Return ternary words, group scales/shifts, rotations and bias."""
+        if not cls.source_compatible(module):
+            raise ValueError(f"TWLA layer {module.name} cannot be transferred to MLX")
+        return {
+            "qweight": module.qweight.detach().to("cpu").numpy(),
+            "scales": module.scales.detach().to("cpu", torch.float32).numpy(),
+            "shifts": module.shifts.detach().to("cpu", torch.float32).numpy(),
+            "twla_l": module.twla_l.detach().to("cpu", torch.float32).numpy(),
+            "twla_r": module.twla_r.detach().to("cpu", torch.float32).numpy(),
+            "group_size": module.group_size,
+            "twla_enabled": bool(module.twla_enabled),
+            "act_bits": int(module.act_bits),
+            "act_clip": float(module.act_clip),
+            "bias": (
+                None if module.bias is None
+                else module.bias.detach().to("cpu", torch.float32).numpy()
+            ),
+            "in_features": module.in_features,
+            "out_features": module.out_features,
+        }
