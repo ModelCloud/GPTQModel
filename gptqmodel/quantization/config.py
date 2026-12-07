@@ -5793,6 +5793,11 @@ _ADMMQ_PAIRSWAP_MODES = ("always", "auto", "off")
 #: Grid-start policy accepted by ``ADMMQConfig``.
 _ADMMQ_GRID_SEARCH_MODES = ("off", "fallback", "always")
 
+_ADMMQ_DYNAMIC_CHOICES = {
+    "pairswap_mode": _ADMMQ_PAIRSWAP_MODES,
+    "grid_search": _ADMMQ_GRID_SEARCH_MODES,
+}
+
 
 def _coerce_dynamic_integer(owner_name: str, label: str, value: Any, range_text: str) -> int:
     """Coerce one dynamic integer the way the top-level ``int()`` path does."""
@@ -5883,10 +5888,11 @@ def _validate_dynamic_numeric_overrides(owner, layer_name: str, layer_dict: Mapp
             if number not in (4, 8):
                 raise ValueError(f"{owner_name}: `{label}` must be 4 or 8, got {value!r}.")
             continue
-        if canonical == "pairswap_mode":
-            if not isinstance(value, str) or value not in _ADMMQ_PAIRSWAP_MODES:
+        choices = _ADMMQ_DYNAMIC_CHOICES.get(canonical)
+        if choices is not None:
+            if not isinstance(value, str) or value not in choices:
                 raise ValueError(
-                    f"{owner_name}: `{label}` must be one of {list(_ADMMQ_PAIRSWAP_MODES)}, got {value!r}."
+                    f"{owner_name}: `{label}` must be one of {list(choices)}, got {value!r}."
                 )
             continue
         integer_bounds = _DYNAMIC_INTEGER_BOUNDS.get(canonical)

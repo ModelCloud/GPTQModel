@@ -149,10 +149,11 @@ fails to produce an ADMM result.
 | `"fallback"` (default) | Configured grid, then the other standard grid | The configured start falls back to RTN or raises a numerical failure |
 | `"always"` | Both standard grids | Every layer; keeps the lower final layer objective |
 
-The starts share the source weights, Hessian and objective; only the grid fit
-and the iteration repeat. Per-layer diagnostics record `grid_candidates`,
-`grid_selected`, `grid_mse_norm`, `grid_selection_gain` and
-`grid_final_objectives`.
+Both starts use the same source weights and the same Hessian, damped once
+before either start runs. Each grid fit keeps the configured MSE workspace
+budget. Selection compares finite final objectives, including zero, and keeps
+the configured start on a tie. If every start fails numerically, the layer
+uses the GPTQ RTN fallback.
 
 | Aspect | Before | After |
 | --- | --- | --- |
@@ -164,17 +165,13 @@ and the iteration repeat. Per-layer diagnostics record `grid_candidates`,
 
 ```mermaid
 flowchart TD
-    A["_admm_weight_solve"] --> B["run the configured grid start"]
-    B --> C{"grid_search mode"}
-    C -->|off| D["publish the configured result"]
-    C -->|fallback| E{"fell back to RTN or failed?"}
-    E -->|no| D
-    E -->|yes| F["run the other standard grid"]
-    C -->|always| F
-    F --> G{"all starts failed?"}
-    G -->|yes| H["raise the last numerical failure"]
-    G -->|no| I["keep the lowest final objective"]
-    I --> J["publish grid diagnostics"]
+    A["_admm_weight_solve damps the Hessian once"] --> B["_admm_solve_with_norm runs the configured start"]
+    B --> C{"Retry allowed and requested?"}
+    C -->|"always, or fallback after RTN or failure"| F["Run the other standard start"]
+    C -->|no| G
+    F --> G{"Any finite result?"}
+    G -->|yes| I["Publish the lowest objective and its diagnostics"]
+    G -->|no| H["_quantize_impl uses GPTQ RTN"]
 ```
 
 ## Flow
@@ -211,62 +208,53 @@ flowchart TD
     V -->|yes| F["Order Hessian and solve"]
     V -->|no| S["Move Hessian to host"]
     S --> F
-    F --> G2["Fit standard grids; run each start"]
+    F --> G2["_admm_weight_solve evaluates grid starts"]
     G2 -->|accelerator allocation failure| R["Retry on CPU from original inputs"]
-    G2 -->|eigh failure| Y["RTN fallback for this layer"]
+    G2 -->|all starts fail numerically| Y["GPTQ RTN fallback for this layer"]
     G2 -->|other error| X["Propagate error"]
+    G2 -->|finite candidate| M["Return GPTQ eight-tuple"]
+    R --> G2
     Y --> M
-    G2 --> H["ADMM iterations"]
-    H -->|non-finite iterate| Y
-    R --> H
-    H --> I{"stagnation"}
-    I -->|yes| J["guarded grid refresh"]
-    I -->|no| K["PairSwap local search"]
-    J --> K
-    K --> L{"objective finite and no worse than RTN"}
-    L -->|yes| M["return GPTQ eight-tuple"]
-    L -->|no| N["RTN projection"]
-    N --> M
     G --> M
     M --> O["pack + write GPTQ tensors"]
 ```
 
 ### Solver loop and failure exits
 
-The state machine below runs once per selected grid start. The
-`_admm_weight_solve` wrapper keeps the start with the lower final objective
-and publishes that start's diagnostics.
+The state machine below runs once per evaluated grid. The
+`_admm_weight_solve` wrapper compares the finite candidates, including any
+finite RTN projections, and publishes the selected start's diagnostics.
 
 ```mermaid
 stateDiagram-v2
     [*] --> Precondition
-    Precondition --> Factorize: damp and scale by diag(H)^-1/2
+    Precondition --> Factorize: scale the damped Hessian by diag(H)^-1/2
     Factorize --> Iterate: one float64 eigh
-    Factorize --> RTN: eigh raises or non-finite spectrum
+    Factorize --> Failed: eigh raises or non-finite spectrum
     Iterate --> Iterate: closed-form B, project D, dual update, grow rho
     Iterate --> Refresh: D stagnates
     Refresh --> Iterate: resume with selected grid
-    Iterate --> RTN: non-finite iterate
+    Iterate --> Failed: non-finite iterate
     Iterate --> FinalProject: max_iter or early stop
     FinalProject --> PairSwap: decode selected pairs on the grid
-    PairSwap --> LossCheck: objective finite and within RTN baseline
-    PairSwap --> RTN: non-finite or worse than RTN
-    LossCheck --> Done: finite reconstruction loss
-    LossCheck --> RTN: non-finite reconstruction loss
-    RTN --> Done
-    Done --> [*]
+    PairSwap --> Candidate: objective finite and within RTN baseline
+    PairSwap --> Candidate: use RTN projection if its objective is finite
+    PairSwap --> Failed: non-finite RTN objective
+    Candidate --> [*]
+    Failed --> [*]
 ```
 
-The failure exits keep one layer's numerical failure from aborting the model.
-The RTN projection is the same per-group grid the solver already uses as its
-initialization and as its "did not improve" result.
+A failed start leaves the other eligible grid available. The per-start RTN
+projection uses that start's initial grid. If all starts fail, the layer
+uses the GPTQ RTN fallback.
 
 | Failure | Detection point | Result |
 | --- | --- | --- |
-| `eigh` raises `LinAlgError` | factorization | keep the RTN projection |
-| Non-finite eigenvalues | factorization | keep the RTN projection |
-| Non-finite continuous iterate (including corrupted eigenvectors) | first affected chunk | stop the iterations, keep the RTN projection |
-| Non-finite reconstruction loss | after the solve | keep the RTN projection |
+| `eigh` raises `LinAlgError` | factorization | reject the start |
+| Non-finite eigenvalues | factorization | reject the start |
+| Non-finite continuous iterate (including corrupted eigenvectors) | checked iteration chunk | reject the start |
+| Non-finite reconstruction objective after trying the start's RTN projection | after the solve | reject the start |
+| Every attempted start fails numerically | grid selection | use the GPTQ RTN fallback |
 | The RTN projection is also non-finite | after the RTN fallback | raise; do not publish a corrupt checkpoint |
 
 ### Penalty schedule selection
@@ -354,7 +342,7 @@ model.save("qwen-admmq-4bit")
 | `pairswap_batch` | `64` | Batches per round. |
 | `pairswap_seed` | `0` | Pair sampling seed. |
 | `pairswap_condition_threshold` | `5e4` | Condition number above which `"auto"` runs PairSwap. |
-| `mse` | `None` (bit-adaptive) | MSE shrink-grid clipping search. `None` enables `MSEConfig(norm=2.0)` at 3 bits and disables it at 4-8 bits. The 4-bit WikiText-2 rows below were measured with the search off. At 3 bits the search is a model-dependent trade-off: it lowers SmolLM2-135M but raises Qwen2.5-0.5B-Instruct (see the low-bit table below). Set `0` or `MSEConfig(norm=0)` to force it off, or `MSEConfig(norm=2.0)` to force it on. The automatic choice follows the run-level `bits`; a `dynamic` rule that changes `bits` should set `mse` explicitly. |
+| `mse` | `None` (bit-adaptive) | MSE shrink-grid clipping search. `None` enables `MSEConfig(norm=2.0)` at 3 bits and disables it at 4-8 bits. The 4-bit WikiText-2 rows below were measured with the search off. At 3 bits the search is a model-dependent trade-off: it lowers SmolLM2-135M but raises Qwen2.5-0.5B-Instruct (see the low-bit table below). Set `0` to start with amax or `MSEConfig(norm=2.0)` to start with the shrink grid. Set `grid_search="off"` to run only that start. The automatic choice follows the run-level `bits`; a `dynamic` rule that changes `bits` should set `mse` explicitly. |
 
 `ADMMQConfig` rejects `activation`, `gptaq`, and `foem` configs. It also
 rejects enabled `mock_quantization`, `g2ptq`, `gsq`, `gsq_training`,
@@ -380,10 +368,11 @@ the grid refresh and PairSwap passes did.
 | `fallback_strategy`, `fallback_to_rtn` | The selected fallback strategy, if any, and whether it was RTN. |
 | `fallback_reason` | The trigger for fallback, such as a numerical failure, an objective worse than RTN, or insufficient calibration. |
 | `initial_objective`, `final_objective` | Reconstruction objective before and after the solve. |
-| `grid_candidates` | Standard MSE exponents evaluated for this layer. |
+| `grid_candidates` | MSE exponents attempted for this layer, starting with the configured exponent. |
 | `grid_selected`, `grid_mse_norm` | The selected start's MSE exponent. |
-| `grid_selection_gain` | Relative final-objective improvement over the configured grid's start. |
-| `grid_final_objectives` | Final objective per evaluated start. |
+| `grid_selection_gain` | Relative improvement over the configured start's final objective when it is finite and positive. Otherwise zero. |
+| `grid_final_objectives` | Finite final objectives by start, including exact zero. |
+| `grid_failed_starts` | MSE exponent and numerical failure reason for each failed start, when applicable. |
 
 `GPTQProcessor` aggregates the per-module records and publishes them on the
 model after `quantize()`:
