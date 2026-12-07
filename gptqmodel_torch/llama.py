@@ -153,6 +153,7 @@ def _validate(config, family):
         "nemotron_h": "NemotronH",
         "falcon_h1": "FalconH1",
         "internlm2": "InternLM2",
+        "lfm2_moe": "Lfm2Moe",
         "llama4_text": "Llama4",
         "mllama_text_model": "Mllama",
         "deepseek_v2": "DeepseekV2",
@@ -234,7 +235,7 @@ def _validate(config, family):
     if (
         not is_qwen
         and not mixed_schedule
-        and family != "lfm2"
+        and family not in ("lfm2", "lfm2_moe")
         and config.get("layer_types") is not None
         and config["layer_types"]
         != [uniform_attention] * config["num_hidden_layers"]
@@ -828,6 +829,7 @@ _DECODERS = {
     "emu3_text_model": (".llama_variants", "StandaloneEmu3"),
     "iquestcoder": (".llama_variants", "StandaloneIQuestCoder"),
     "lfm2": (".lfm2", "StandaloneLfm2"),
+    "lfm2_moe": (".lfm2_moe", "StandaloneLfm2Moe"),
     "llama": StandaloneLlama,
     "llama4": (".llama4", "StandaloneLlama4"),
     "llama4_text": (".llama4", "StandaloneLlama4Text"),
