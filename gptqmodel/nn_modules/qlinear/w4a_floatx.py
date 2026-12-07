@@ -155,27 +155,9 @@ class W4AFP8Linear(PackableQuantLinear):
             ordinal = torch.cuda.current_device()
         return cls._validate_compute_capability(ordinal)
 
-    def pack(self, linear, scales, zeros, g_idx, **kwargs):
+    def _register_pack_g_idx(self, g_idx: torch.Tensor) -> None:
         self._invalidate_weight_cache()
-        super().pack(linear, scales, zeros, g_idx, **kwargs)
-        # pack() stores logical zero points. Saved GPTQ-v1 conversion is a
-        # separate serialization step, reversed by the loader before post_init.
-        self.qzero_format(2)
-
-    def pack_block(self, linear, scales, zeros, g_idx, *args, **kwargs):
-        self._invalidate_weight_cache()
-        super().pack_block(linear, scales, zeros, g_idx, *args, **kwargs)
-        self.qzero_format(2)
-
-    def pack_gpu(self, linear, scales, zeros, g_idx, *args, **kwargs):
-        self._invalidate_weight_cache()
-        super().pack_gpu(linear, scales, zeros, g_idx, *args, **kwargs)
-        self.qzero_format(2)
-
-    def pack_original(self, linear, scales, zeros, g_idx=None):
-        self._invalidate_weight_cache()
-        super().pack_original(linear, scales, zeros, g_idx)
-        self.qzero_format(2)
+        super()._register_pack_g_idx(g_idx)
 
     def _load_from_state_dict(self, *args, **kwargs):
         self._invalidate_weight_cache()
