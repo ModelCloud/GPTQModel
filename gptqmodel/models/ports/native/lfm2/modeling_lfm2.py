@@ -18,8 +18,19 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from ..auto import NativePreTrainedModel
-from ..gemma3.modeling_gemma3 import apply_rotary_pos_emb,eager_attention_forward
+from ..gemma3.modeling_gemma3 import apply_rotary_pos_emb
 from .configuration_lfm2 import Lfm2Config
+
+
+def eager_attention_forward(module,q,k,v,attention_mask,scaling,dropout=0.,**kwargs):
+    def grouped(x):
+        b,h,t,d=x.shape
+        return x.unsqueeze(2).expand(b,h,module.num_key_value_groups,t,d).reshape(b,-1,t,d)
+    scores=torch.matmul(q,grouped(k).transpose(-1,-2))*scaling
+    if attention_mask is not None:
+        scores=scores+attention_mask
+    weights=F.dropout(scores.softmax(dim=-1,dtype=torch.float32).to(q.dtype),p=dropout,training=module.training)
+    return (weights@grouped(v)).transpose(1,2).contiguous(),weights
 
 
 class Lfm2RMSNorm(nn.RMSNorm):
@@ -99,6 +110,12 @@ class Lfm2Attention(nn.Module):
             return linear(x).view(*x.shape[:2],-1,self.head_dim).transpose(1,2)
         q=getattr(self,"q_norm" if self.modern else "q_layernorm")(project(self.q_proj))
         k=getattr(self,"k_norm" if self.modern else "k_layernorm")(project(self.k_proj))
+        if position_embeddings is None:
+            positions=kwargs.get("position_ids")
+            if positions is None:
+                positions=torch.arange(x.shape[1],device=x.device)[None]
+            rotary=Lfm2RotaryEmbedding(self.config).to(x.device)
+            position_embeddings=rotary(x,positions,self.config.layer_types[self.layer_idx])
         rotary_width=position_embeddings[0].shape[-1]
         qr,kr=apply_rotary_pos_emb(q[...,:rotary_width],k[...,:rotary_width],*position_embeddings)
         q=torch.cat((qr,q[...,rotary_width:]),dim=-1) if rotary_width<q.size(-1) else qr
@@ -117,7 +134,8 @@ class Lfm2Attention(nn.Module):
 class Lfm2DecoderLayer(GradientCheckpointingLayer):
     def __init__(self,c,index):
         super().__init__()
-        if c.layer_types[index]=="conv":
+        self.is_attention_layer=c.layer_types[index]!="conv"
+        if not self.is_attention_layer:
             self.conv=Lfm2ShortConv(c,index)
         else:
             self.self_attn=Lfm2Attention(c,index)
@@ -237,7 +255,7 @@ class Lfm2Model(Lfm2PreTrainedModel):
                     masks[kind]=builder(self.config,x,attention_mask,cache,position_ids)
         positions={kind:self.rotary_emb(x,position_ids,kind) for kind in masks if kind!="conv"}
         for kind,layer in zip(self.config.layer_types,self.layers):
-            x=layer(x,attention_mask=masks[kind],cache=cache,position_embeddings=positions.get(kind),**kwargs)
+            x=layer(x,attention_mask=masks[kind],cache=cache,position_embeddings=positions.get(kind),position_ids=position_ids,**kwargs)
         return self.output_class(last_hidden_state=getattr(self,self.norm_name)(x),cache=cache)
 
 

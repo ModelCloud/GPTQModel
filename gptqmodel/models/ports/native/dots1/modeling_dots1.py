@@ -2,34 +2,33 @@
 # SPDX-License-Identifier: Apache-2.0
 """Dots1 checkpoint decoder implemented for GPT-QModel."""
 
-import torch
 from torch import nn
-from torch.nn import functional as F
-from transformers.utils.output_capturing import OutputRecorder, capture_outputs
+from transformers.masking_utils import create_masks_for_generate
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
-from transformers.masking_utils import create_masks_for_generate, create_compression_mask
-from transformers.utils.generic import merge_with_config_defaults
-from transformers.utils.deprecation import deprecate_kwarg
-from transformers.modeling_outputs import MoeModelOutputWithPast
-from transformers.cache_utils import DynamicCache
+from transformers.utils.output_capturing import OutputRecorder
+
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
-from ..deepseek_v32 import modeling_deepseek_v32 as indexed
-from ..qwen3 import modeling_qwen3 as qwen
 from ..llama.modeling_llama import LlamaRotaryEmbedding
 from ..mistral import modeling_mistral as mistral
+from ..qwen3 import modeling_qwen3 as qwen
 from .configuration_dots1 import Dots1Config
+
 
 class Dots1RMSNorm(mistral.MistralRMSNorm):
     pass
 
+
 class Dots1RotaryEmbedding(LlamaRotaryEmbedding):
     pass
+
 
 class Dots1MLP(mla.DeepseekV3MLP):
     pass
 
+
 class Dots1Experts(mla.DeepseekV3Experts):
     pass
+
 
 class Dots1Attention(nn.Module):
     def __init__(self, config, layer_idx):
@@ -37,10 +36,10 @@ class Dots1Attention(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = getattr(config, "head_dim", config.hidden_size // config.num_attention_heads)
-        self.scaling = self.head_dim ** -0.5
+        self.scaling = self.head_dim**-0.5
         self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
         self.attention_dropout = config.attention_dropout
-        self.layer_type = config.layer_types[layer_idx] if hasattr(config,"layer_types") else "full_attention"
+        self.layer_type = config.layer_types[layer_idx] if hasattr(config, "layer_types") else "full_attention"
         self.sliding_window = config.sliding_window if self.layer_type == "sliding_attention" else None
         self.is_causal = True
         query_width = config.num_attention_heads * self.head_dim
@@ -59,26 +58,37 @@ class Dots1Attention(nn.Module):
         q = self.q_norm(self.q_proj(hidden_states).reshape(shape)).transpose(1, 2)
         k = self.k_norm(self.k_proj(hidden_states).reshape(shape)).transpose(1, 2)
         v = self.v_proj(hidden_states).reshape(shape).transpose(1, 2)
-        if isinstance(attention_mask,dict):
+        if isinstance(attention_mask, dict):
             attention_mask = attention_mask[self.layer_type]
         q, k = qwen.apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, qwen.eager_attention_forward)
-        context, weights = attention(self, q, k, v, attention_mask, scaling=self.scaling,
-                                     sliding_window=self.sliding_window,
-                                     dropout=self.attention_dropout if self.training else 0.0, **kwargs)
+        attention = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, qwen.eager_attention_forward
+        )
+        context, weights = attention(
+            self,
+            q,
+            k,
+            v,
+            attention_mask,
+            scaling=self.scaling,
+            sliding_window=self.sliding_window,
+            dropout=self.attention_dropout if self.training else 0.0,
+            **kwargs,
+        )
         return self.o_proj(context.reshape(batch, length, -1)), weights
-
 
 
 class Dots1TopkRouter(mla.DeepseekV3TopkRouter):
     pass
 
+
 class Dots1MoE(mla.DeepseekV3MoE):
     experts_class = Dots1Experts
     router_class = Dots1TopkRouter
     mlp_class = Dots1MLP
+
 
 class Dots1DecoderLayer(mla.DeepseekV3DecoderLayer):
     attention_class = Dots1Attention
@@ -86,23 +96,26 @@ class Dots1DecoderLayer(mla.DeepseekV3DecoderLayer):
     moe_class = Dots1MoE
     mlp_class = Dots1MLP
 
+
 class Dots1PreTrainedModel(mla.DeepseekV3PreTrainedModel):
     config_class = Dots1Config
     _no_split_modules = ["Dots1DecoderLayer"]
-    _can_record_outputs = {"hidden_states": Dots1DecoderLayer, "attentions": Dots1Attention,
-                           "router_logits": OutputRecorder(Dots1TopkRouter, index=0)}
+    _can_record_outputs = {
+        "hidden_states": Dots1DecoderLayer,
+        "attentions": Dots1Attention,
+        "router_logits": OutputRecorder(Dots1TopkRouter, index=0),
+    }
+
 
 class Dots1Model(Dots1PreTrainedModel, mla.DeepseekV3Model):
     layer_class = Dots1DecoderLayer
     rotary_class = Dots1RotaryEmbedding
     norm_class = Dots1RMSNorm
+
     @staticmethod
     def prepare_attention_mask(config, states, mask, cache, position_ids):
-        return create_masks_for_generate(config,states,mask,cache,position_ids=position_ids)
+        return create_masks_for_generate(config, states, mask, cache, position_ids=position_ids)
 
 
 class Dots1ForCausalLM(Dots1PreTrainedModel, mla.DeepseekV3ForCausalLM):
     decoder_class = Dots1Model
-
-
-

@@ -30,12 +30,13 @@ class NemotronH_Omni_RMSNorm(NemotronHRMSNorm):
 
 
 class NemotronH_Omni_Reasoning_V3MultiModalProjector(nn.Module):
-    def __init__(self, width, config):
+    def __init__(self, width, config, projection_width=None):
         super().__init__()
+        projection_width = projection_width or config.projector_hidden_size
         self.layer_norm = NemotronH_Omni_RMSNorm(width, 1e-5)
-        self.linear_1 = nn.Linear(width, config.projector_hidden_size, bias=False)
+        self.linear_1 = nn.Linear(width, projection_width, bias=False)
         self.act = ACT2FN["relu2"]
-        self.linear_2 = nn.Linear(config.projector_hidden_size, config.text_config.hidden_size, bias=False)
+        self.linear_2 = nn.Linear(projection_width, config.text_config.hidden_size, bias=False)
 
     def forward(self, image_features):
         return self.linear_2(self.act(self.linear_1(self.layer_norm(image_features))))
@@ -64,7 +65,8 @@ class NemotronH_Omni_Reasoning_V3(NativePreTrainedModel, GenerationMixin):
         self.audio_tower = self.embed_audio = None
         if config.audio_config is not None:
             self.audio_tower = AutoModel.from_config(config.audio_config)
-            self.embed_audio = NemotronH_Omni_Reasoning_V3MultiModalProjector(config.audio_config.hidden_size, config)
+            self.embed_audio = NemotronH_Omni_Reasoning_V3MultiModalProjector(
+                config.audio_config.hidden_size, config, getattr(config.audio_config, "projection_hidden_size", 4096))
         self.post_init()
 
     def get_input_embeddings(self):

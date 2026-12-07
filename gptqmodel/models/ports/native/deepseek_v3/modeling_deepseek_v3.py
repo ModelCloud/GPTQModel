@@ -107,6 +107,8 @@ class DeepseekV3Attention(nn.Module):
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         result, weights = attend(self, query, key, value, attention_mask, scaling=self.scaling,
                                  dropout=self.config.attention_dropout if self.training else 0.0, **kwargs)
+        if hasattr(self, "g_proj"):
+            result = result * self.g_proj(hidden_states).sigmoid().unsqueeze(-1)
         return self.o_proj(result.reshape(batch, length, -1)), weights
 
 

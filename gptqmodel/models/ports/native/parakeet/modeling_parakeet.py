@@ -74,6 +74,7 @@ class ParakeetEncoderSubsamplingConv2D(nn.Module):
 class ParakeetEncoderRelPositionalEncoding(nn.Module):
     def __init__(self, config):
         super().__init__()
+        self.config = config
         self.register_buffer("inv_freq", 1 / (10000 ** (torch.arange(0, config.hidden_size, 2).float() / config.hidden_size)), persistent=False)
 
     def forward(self, hidden_states):
