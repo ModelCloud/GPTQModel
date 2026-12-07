@@ -219,6 +219,7 @@ class Qwen4MoeQModel(_PlainQwen4AWQ, Qwen4ExpQModel):
     fusable = None
     loader = _COMPOSITE_LOADER
     defuser_generic_experts = True
+    engram_modules = ("model.language_model.layers.*.ple.ple_embedding.ngram_embedding",)
     lazy_checkpoint_aliases = ()
     lazy_zero_pad_row_suffixes = ()
     module_tree = [
@@ -234,6 +235,7 @@ class Qwen4MoeQModel(_PlainQwen4AWQ, Qwen4ExpQModel):
 class Qwen4MoeTextQModel(Qwen4MoeQModel):
     """Released Qwen4 MoE text decoder."""
 
+    engram_modules = ("model.layers.*.ple.ple_embedding.ngram_embedding",)
     loader = _TEXT_LOADER
     require_load_processor = False
     pre_lm_head_norm_module = "model.hyper_connection_mixer"

@@ -157,7 +157,14 @@ class Qwen4ExpTextNGramEmbedding(nn.Module):
         self.register_buffer("layer_multipliers", values)
         self.register_buffer("ngram_heads_vocab_sizes", torch.tensor(self.head_vocab_sizes))
         self.register_buffer("ngram_heads_offsets", torch.tensor(self.head_offsets))
-        self.ngram_embedding = nn.Embedding(self.total_vocab_size, embedding_dim // self.ngram_heads)
+        width = embedding_dim // self.ngram_heads
+        bits = getattr(config, "engram_bits", None)
+        if bits is None:
+            self.ngram_embedding = nn.Embedding(self.total_vocab_size, width)
+        else:
+            from ....utils.engram import PackedEngramEmbedding
+
+            self.ngram_embedding = PackedEngramEmbedding(self.total_vocab_size, width, bits)
 
     def _shift_right_ignore_eos(self, token_ids, shift, **kwargs):
         previous = token_ids

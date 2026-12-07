@@ -146,7 +146,7 @@ def test_qwen4_public_moe_load_assembles_ple_shards(tmp_path):
     from gptqmodel.models.ports.native.qwen2_vl.image_processing_qwen2_vl import Qwen2VLImageProcessor
     from gptqmodel.models.ports.native.qwen3_vl.video_processing_qwen3_vl import Qwen3VLVideoProcessor
 
-    config = multimodal_config(True, split_ngram_parts=2)
+    config = multimodal_config(True, split_ngram_parts=2, ple_embed_dim=128)
     model = Qwen4MoeForConditionalGeneration(config).eval()
     config.save_pretrained(tmp_path)
     serialized = tmp_path / "tokenizer-compat"
@@ -192,6 +192,25 @@ def test_qwen4_public_moe_load_assembles_ple_shards(tmp_path):
     )
     torch.testing.assert_close(shell.get_parameter(key), expected, atol=0, rtol=0)
 
+    from types import SimpleNamespace
+
+    from gptqmodel import EngramConfig
+    from gptqmodel.utils.engram import quantize_engrams
+
+    options = EngramConfig(bits=3, chunk_rows=7)
+    compressed = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, engram=options)
+    name = key.removesuffix(".weight")
+    packed = compressed.model.get_submodule(name)
+    ids = torch.tensor([[1, len(expected) - 1]])
+    assert (packed(ids) - expected[ids]).norm() < 0.4 * expected[ids].norm()
+
+    with torch.device("meta"):
+        lazy_model = Qwen4MoeForConditionalGeneration(config)
+    quantize_engrams(SimpleNamespace(
+        model=lazy_model, checkpoint_source=source, engram_modules=Qwen4MoeQModel.engram_modules,
+    ), options)
+    torch.testing.assert_close(lazy_model.get_submodule(name)(ids), packed(ids), atol=0, rtol=0)
+
 
 @pytest.mark.parametrize("moe,expected_count", [(False, 19), (True, 55)])
 def test_qwen4_awq_plain_quantization_packs_the_decoder(moe, expected_count, tmp_path):
@@ -220,3 +239,60 @@ def test_qwen4_awq_plain_quantization_packs_the_decoder(moe, expected_count, tmp
     assert {name for name, module in model.model.named_modules() if isinstance(module, BaseQuantLinear)} == expected
     with torch.inference_mode():
         assert torch.isfinite(model.model(input_ids=ids[:1, :8], use_cache=False).logits).all()
+
+
+@pytest.mark.parametrize("bits", [2, 3, 4])
+def test_engram_row_lookup_and_checkpoint_roundtrip(bits, tmp_path):
+    from types import SimpleNamespace
+
+    from gptqmodel import EngramConfig
+    from gptqmodel.models.definitions.qwen4 import Qwen4MoeTextQModel
+    from gptqmodel.utils.engram import quantize_engrams
+
+    config = text_config(True, ple_embed_dim=128)
+    model = Qwen4MoeForCausalLM(config).bfloat16().eval()
+    name = "model.layers.1.ple.ple_embedding.ngram_embedding"
+    dense = model.get_submodule(name)
+    token_embedding = model.get_input_embeddings()
+    ids = torch.tensor([[0, 7, 7], [5, 0, 3]])
+    with torch.no_grad():
+        dense.weight[0].zero_()
+    expected = dense(ids).float()
+    wrapper = SimpleNamespace(model=model, engram_modules=Qwen4MoeTextQModel.engram_modules)
+    quantize_engrams(wrapper, EngramConfig(bits=bits, chunk_rows=17))
+    packed = model.get_submodule(name)
+    actual = packed(ids)
+    assert model.get_input_embeddings() is token_embedding
+    assert packed.codes.numel() == dense.weight.numel() * bits // 8
+    assert actual.dtype == torch.bfloat16
+    assert torch.equal(actual[0, 0], expected[0, 0])
+    assert (actual.float() - expected).norm() / expected.norm() < 0.5
+    model.save_pretrained(tmp_path)
+    restored = Qwen4MoeForCausalLM.from_pretrained(tmp_path, dtype=torch.bfloat16)
+    torch.testing.assert_close(restored.get_submodule(name)(ids), actual, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("bits", [2, 3, 4])
+@torch.inference_mode()
+def test_public_engram_cached_generation(bits, tmp_path):
+    from gptqmodel import EngramConfig
+
+    torch.manual_seed(941)
+    model = Qwen4MoeForCausalLM(text_config(True, ple_embed_dim=128)).bfloat16().eval()
+    model.save_pretrained(tmp_path)
+    backend = Tokenizer(WordLevel({str(i): i for i in range(40)}, unk_token="0"))
+    TokenizersBackend(tokenizer_object=backend, unk_token="0", pad_token="0").save_pretrained(tmp_path)
+    prompt = torch.tensor([[5, 11, 19, 22, 7, 8]])
+    attention = torch.ones_like(prompt)
+    dense_logits = model(input_ids=prompt, attention_mask=attention).logits.float()
+
+    loaded = GPTQModel.load(str(tmp_path), dtype=torch.bfloat16, device="cpu", engram=EngramConfig(bits=bits))
+    generated = loaded.model.generate(
+        prompt, attention_mask=attention, min_new_tokens=4, max_new_tokens=4, do_sample=False, use_cache=True,
+    )
+    assert generated.shape == (1, 10)
+    logits = loaded.model(input_ids=generated, attention_mask=torch.ones_like(generated), use_cache=False).logits.float()
+    assert torch.isfinite(logits).all()
+    assert torch.nn.functional.cosine_similarity(logits[:, :6], dense_logits, dim=-1).min() > 0.95
+    # Full-sequence predictions must reproduce greedy decisions from the generation cache.
+    assert torch.equal(logits[:, 5:-1].argmax(-1), generated[:, 6:])
