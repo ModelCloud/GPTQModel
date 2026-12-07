@@ -529,17 +529,50 @@ class SinqLinear(TorchLinear):
         ):
             fits = False
         else:
-            limit = torch.finfo(activation_dtype).max
-            scale_max = float(scale.detach().to(torch.float32).abs().amax())
-            weight_max = float(scales.detach().to(torch.float32).abs().amax())
+            info = torch.finfo(activation_dtype)
+            limit = info.max
+            scale_abs = scale.detach().to(torch.float32).abs()
+            scales_abs = scales.detach().to(torch.float32).abs()
+            scale_max = float(scale_abs.amax())
+            weight_max = float(scales_abs.amax())
             # Uniform SINQ stores unsigned GPTQ codes, so |code - zero| is at
             # most maxq. This bounds every weight the fused/streaming paths
             # would round into the activation dtype. A 2D scale's maximum is a
             # conservative bound over all output-row blocks.
             bound = scale_max * weight_max * float(self.maxq)
             fits = math.isfinite(bound) and bound <= limit
+            if fits:
+                # The fused GEMM folds the column scale into the weight and
+                # rounds the product once to the activation dtype. A nonzero
+                # value below half the smallest subnormal rounds to zero, and
+                # one just above it rounds to the smallest subnormal (up to a
+                # 2x error), so the narrow path must not admit them. Every
+                # nonzero decoded weight is at least one code step times the
+                # smallest positive stored factors.
+                positive_scale = scale_abs[scale_abs > 0]
+                positive_scales = scales_abs[scales_abs > 0]
+                if positive_scale.numel() and positive_scales.numel():
+                    smallest = float(positive_scale.amin()) * float(
+                        positive_scales.amin()
+                    )
+                    # tiny / 2 is the rounding boundary; values at or above it
+                    # keep the narrow-path relative error within 2**-10.
+                    fits = math.isfinite(smallest) and smallest >= info.tiny * 0.5
         cache[activation_dtype] = fits
         return fits
+
+    def _fused_weight_fits(self, x: torch.Tensor, *, fold_input_scale: bool) -> bool:
+        """Range answer for the operand each fused SINQ kernel stages.
+
+        The fused GEMV applies the column scale to the FP32 activation and only
+        rounds the unscaled affine weight, so the base range answer is enough.
+        The fused GEMM folds the column scale into the weight first, so it
+        needs the scaled answer, including the subnormal lower bound.
+        """
+
+        if fold_input_scale:
+            return self._decoded_weight_fits(x.dtype)
+        return super()._decoded_weight_fits(x.dtype)
 
     def _fused_dispatch(self, x: torch.Tensor) -> tuple[bool, bool]:
         """Return the fused GEMV/GEMM decisions for this activation signature.

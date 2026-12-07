@@ -1705,6 +1705,75 @@ def test_sinq_scaled_decode_range_gate_rejects_activation_overflow():
     assert not module._decoded_weight_fits(torch.float16)
 
 
+@pytest.mark.parametrize("factor", [0.25, 0.5, 0.5 + 2.0**-24, 1.0])
+def test_sinq_batch_path_keeps_scaled_weight_below_fp16_subnormal(factor):
+    """A batch forward must not round a tiny effective weight away.
+
+    The checkpoint stores an affine scale of ``2**-24`` and one code step, so
+    the effective weight is ``2**-24 * factor``. For every factor here it is
+    below half of FP16's smallest subnormal (``2**-15``): the narrow GEMM and
+    the dense decode both round it to zero or to the smallest subnormal before
+    the reduction. The same input row and checkpoint are used for every ``M``;
+    only the batch size changes. The FP64 reference stays at ``0.015625`` for
+    ``factor=0.25``.
+    """
+
+    in_features = out_features = 2048
+    group_size = 128
+    stored_scale = 2.0**-24
+    source = nn.Linear(
+        in_features, out_features, bias=False, dtype=torch.float32
+    )
+    with torch.no_grad():
+        source.weight.fill_(stored_scale)
+    scales = torch.full(
+        (out_features, in_features // group_size), stored_scale
+    )
+    zeros = torch.full(
+        (out_features, in_features // group_size), 8, dtype=torch.int32
+    )
+    g_idx = torch.arange(in_features, dtype=torch.int32) // group_size
+    column_scale = torch.full((in_features,), factor)
+    module = SinqLinear(
+        bits=4,
+        group_size=group_size,
+        desc_act=False,
+        sym=False,
+        in_features=in_features,
+        out_features=out_features,
+        register_buffers=False,
+        dtype=torch.float16,
+        compile=False,
+    )
+    hf_pack_layer(
+        module,
+        source,
+        scales=scales,
+        zeros=zeros,
+        g_idx=g_idx,
+        scales_extra=column_scale,
+    )
+    module.eval()
+    module.post_init()
+
+    # The unscaled affine weight is representable, but the folded weight is
+    # below the narrow-path floor. The gate must keep the wide reduction.
+    assert module._scaled_decode_fits(torch.float32)
+    assert not module._scaled_decode_fits(torch.float16)
+    assert not module._decoded_weight_fits(torch.float16)
+
+    row = torch.full((1, in_features), 512, dtype=torch.float16)
+    expected_value = (source.weight[0, :].double() * factor).sum() * 512
+    expected = torch.full(
+        (1, out_features), expected_value.item(), dtype=torch.float16
+    )
+    for batch in (1, 2, 8):
+        actual = module(row.repeat(batch, 1))
+        torch.testing.assert_close(
+            actual, expected.expand(batch, out_features), rtol=0, atol=0
+        )
+
+
 def test_sinq_dense_fallback_decodes_in_activation_dtype(monkeypatch):
     _, _, module = _quantize_and_pack(dtype=torch.bfloat16)
     x = torch.randn(2, 64, dtype=torch.bfloat16)

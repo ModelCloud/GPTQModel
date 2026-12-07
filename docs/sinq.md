@@ -237,17 +237,21 @@ flowchart TD
     N2 --> P
 ```
 
-For the 1D path, both fused kernels and the streaming decoder round the
-decoded weight once to the activation dtype, so their gates require the
-*scaled* weight to fit that dtype. `SinqLinear._decoded_weight_fits` adds the bound
-`max|scales| × maxq × max|sinq_scale| <= finfo(dtype).max` on top of the base
-range answer; a checkpoint that exceeds it keeps the wide dense reduction.
-The non-fused dense fallback uses the same answer: it decodes and folds in the
-activation dtype when the scaled weight fits, and otherwise keeps the
-FP32/FP64 wide decode and reduction.
-The GEMV applies the multiplier to the FP32 activation rather than the packed
-weight, because a Sinkhorn column multiplier can exceed the activation dtype's
-range while the product that cancels it stays finite.
+For the 1D path, the fused GEMM and the streaming decoder fold the column
+scale into the weight and round it once to the activation dtype, so their
+gates require the *scaled* weight to fit that dtype. `SinqLinear._scaled_decode_fits`
+checks the upper bound `max|scales| × maxq × max|sinq_scale| <= finfo(dtype).max`
+and the lower bound `min|scales| × min|sinq_scale| >= finfo(dtype).tiny / 2`.
+The lower bound matters because a nonzero value below half the smallest
+subnormal rounds to zero, and one just above it rounds to the smallest
+subnormal with up to a 2x error; a checkpoint that fails either bound keeps the
+wide dense reduction. The non-fused dense fallback uses the same answer: it
+decodes and folds in the activation dtype when the scaled weight fits, and
+otherwise keeps the FP32/FP64 wide decode and reduction.
+The fused GEMV applies the multiplier to the FP32 activation and only rounds
+the unscaled affine weight, so it uses the base range answer. That is also why
+the multiplier can exceed the activation dtype's range while the product that
+cancels it stays finite.
 
 The gate answers are cached per activation signature (shape, dtype, device,
 contiguity and gradient flags) and invalidated by `clear_weight_cache`; a
@@ -259,7 +263,7 @@ streaming decoder are eval-only paths.
 | --- | --- | --- |
 | 1D uniform affine forward | Dense FP32 weight reconstruction per forward | Shared fused GEMV, small-M GEMM or streaming decoder |
 | Column-scale application | Multiply the dense weight per forward | GEMV scales the FP32 activation; GEMM and streaming fold it into the FP32 weight before the single cast |
-| Range guard | No fused gate; the dense path always reduced wide | Fused and streaming gates require the scaled-weight bound to fit the activation dtype; otherwise the wide dense fallback |
+| Range guard | No fused gate; the dense path always reduced wide | Fused GEMM and streaming gates require the scaled weight to fit the activation dtype, including half the smallest subnormal; GEMV uses the unscaled range; a failure keeps the wide dense fallback |
 | Dense fallback | FP32 decode and fold, wide reduction | Activation-dtype decode and fold when the scaled weight fits; FP32/FP64 wide reduction otherwise |
 | Dispatch cost | Full gate list per token | Cached per activation signature; invalidated by `clear_weight_cache` |
 | Codebook forward | Torch gather over the full-layer weight | Bounded output-column tiles: codebook gather, wide reduce, bias once |

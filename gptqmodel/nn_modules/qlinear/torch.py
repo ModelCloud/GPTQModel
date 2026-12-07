@@ -959,10 +959,15 @@ class TorchLinear(PackableQuantLinear):
             and in_features_supported
             and self._rocm_gemm_out_features_supported(x)
             and self._rocm_gemm_dtype_supported(x)
-            and self._can_use_rocm_fused(x)
+            # The GEMM folds an optional input-channel scale into the weight
+            # before the activation-dtype cast; GEMV applies it to the
+            # activation instead. Ask the format which operand it stages.
+            and self._can_use_rocm_fused(x, fold_input_scale=True)
         )
 
-    def _can_use_rocm_fused(self, x: torch.Tensor) -> bool:
+    def _can_use_rocm_fused(
+        self, x: torch.Tensor, *, fold_input_scale: bool = False
+    ) -> bool:
         """Preconditions shared by the fused GPTQ GEMV / small-M GEMM kernels.
 
         Enabled on ROCm for the registered ``gfx*`` families and on Ada
@@ -995,10 +1000,23 @@ class TorchLinear(PackableQuantLinear):
             # The fused kernels stage the decoded weight in the activation
             # dtype, so they are only range-safe when every decoded weight fits
             # it; otherwise the dense path keeps the reduction wide (#5606).
-            and self._decoded_weight_fits(x.dtype)
+            # A format that folds an input-channel scale into the GEMM weight
+            # needs the range answer for that folded operand.
+            and self._fused_weight_fits(x, fold_input_scale=fold_input_scale)
             and self.qweight.device == x.device
             and self._rocm_arch_is_fused(x)
         )
+
+    def _fused_weight_fits(self, x: torch.Tensor, *, fold_input_scale: bool) -> bool:
+        """Whether the weight a fused kernel stages fits the activation dtype.
+
+        ``fold_input_scale`` distinguishes the GEMV and GEMM operands. A
+        format with a separate input-channel scale can override this to answer
+        for the scaled weight the GEMM rounds, while GEMV only rounds the
+        unscaled affine weight.
+        """
+
+        return self._decoded_weight_fits(x.dtype)
 
     def _rocm_arch_is_fused(self, x: torch.Tensor) -> bool:
         """Architecture gate for the fused kernels, with a one-shot debug reason.
