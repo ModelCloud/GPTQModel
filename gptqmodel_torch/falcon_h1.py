@@ -8,19 +8,10 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .llama import _MLP, _AppendCache, _Attention, _positive_int, _RMSNorm, _StandaloneDecoder
-from .mamba import _StateCache
+from .hybrid_decoder import HybridDecoder
+from .llama import _MLP, _Attention, _positive_int, _RMSNorm
 from .mamba2 import _Mixer
 from .mamba2_ops import gated_rms_norm
-
-
-class _HybridCache(_AppendCache, _StateCache):
-    def __init__(self, windows):
-        _AppendCache.__init__(self, windows)
-        _StateCache.__init__(self)
-
-    def get_seq_length(self, layer_idx=None):
-        return _AppendCache.get_seq_length(self, layer_idx)
 
 
 class _FalconAttention(_Attention):
@@ -101,11 +92,9 @@ class _HybridLayer(nn.Module):
         return x + mlp.down_proj(F.silu(mlp.gate_proj(h) * self.mlp_gate) * mlp.up_proj(h)) * self.mlp_out
 
 
-class StandaloneFalconH1(_StandaloneDecoder):
+class StandaloneFalconH1(HybridDecoder):
     family = "falcon_h1"
-    dispatch_model_masks = True
     layer_class = _HybridLayer
-    final_norm_name = "final_layernorm"
 
     def __init__(self, config):
         if config.get("sliding_window") is not None:
@@ -117,33 +106,3 @@ class StandaloneFalconH1(_StandaloneDecoder):
 
     def project_logits(self, hidden):
         return self.lm_head(hidden) * self.config.get("lm_head_multiplier", 1.0)
-
-    def forward(
-        self,
-        input_ids=None,
-        position_ids=None,
-        attention_mask=None,
-        cache=None,
-        use_cache=False,
-        *,
-        inputs_embeds=None,
-    ):
-        if use_cache and cache is None:
-            cache = _HybridCache(self.layer_windows)
-        return super().forward(
-            input_ids,
-            position_ids,
-            attention_mask,
-            cache,
-            use_cache,
-            inputs_embeds=inputs_embeds,
-            padding=attention_mask,
-        )
-
-    def run_layers(self, x, input_ids, rotations, masks, cache, *, padding=None):
-        recurrent_mask = None
-        if isinstance(padding, torch.Tensor) and padding.ndim == 2 and x.size(1) > 1:
-            recurrent_mask = padding[:, -x.size(1) :, None].to(x.dtype)
-        for layer in self.model.layers:
-            x = layer(x, rotations, masks[None], recurrent_mask, cache)
-        return x

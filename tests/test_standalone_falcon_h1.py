@@ -66,6 +66,10 @@ def packed(request, tmp_path_factory):
     ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"))],
 )
 def test_hybrid_packed_state_and_interleaved_generation(packed, device, tmp_path):
+    compare_hybrid_checkpoint(packed, device, tmp_path)
+
+
+def compare_hybrid_checkpoint(packed, device, tmp_path):
     for mode in ("reference", "standalone"):
         _worker(mode, packed, device, tmp_path / f"{mode}.json")
     reference = load_file(tmp_path / "reference.safetensors")
@@ -80,11 +84,14 @@ def test_hybrid_packed_state_and_interleaved_generation(packed, device, tmp_path
     )
 
 
-def padding_probe(model, device):
+def padding_probe(model, device, *, absolute_positions=False, recurrent_only=False):
     ids = torch.tensor([[0, 0, 3, 11, 5], [3, 5, 6, 7, 8]], device=device)
     mask = ids.ne(0)
-    a = model(ids[:, :3], attention_mask=mask[:, :3], use_cache=True)
-    b = model(ids[:, 3:], attention_mask=mask, cache=a.cache, use_cache=True)
+    first_mask = {"linear_attention": mask[:, :3]} if recurrent_only else mask[:, :3]
+    tail_mask = {"linear_attention": mask[:, 3:]} if recurrent_only else mask
+    a = model(ids[:, :3], attention_mask=first_mask, use_cache=True)
+    positions = {"position_ids": torch.arange(3, 5, device=device)[None]} if absolute_positions else {}
+    b = model(ids[:, 3:], attention_mask=tail_mask, cache=a.cache, use_cache=True, **positions)
     return {"padded": torch.cat([a.logits, b.logits], 1)[mask].float().cpu()}
 
 
@@ -105,13 +112,14 @@ def compare_request_state(model, device):
             ids = torch.tensor([request.tokens[:request.position]], device=device)
             ref = model(ids, use_cache=True).cache
             paged = _BatchCache([request], 2, len(model.model.layers))
-            for layer in range(len(model.model.layers)):
-                pairs = (
-                    (paged.layers[layer].keys, ref.layers[layer][0]),
-                    (paged.layers[layer].values, ref.layers[layer][1]),
-                    (paged.get_conv_state(layer), ref.get_conv_state(layer)),
-                    (paged.get_recurrent_state(layer), ref.get_recurrent_state(layer)),
-                )
+            for layer, block in enumerate(model.model.layers):
+                pairs = []
+                if hasattr(block, "self_attn"):
+                    pairs.extend(((paged.layers[layer].keys, ref.layers[layer][0]),
+                                  (paged.layers[layer].values, ref.layers[layer][1])))
+                if hasattr(block, "mamba"):
+                    pairs.extend(((paged.get_conv_state(layer), ref.get_conv_state(layer)),
+                                  (paged.get_recurrent_state(layer), ref.get_recurrent_state(layer))))
                 for actual, expected in pairs:
                     torch.testing.assert_close(actual.float(), expected.float(), rtol=3e-3, atol=1e-3)
             inspected.add(name)
