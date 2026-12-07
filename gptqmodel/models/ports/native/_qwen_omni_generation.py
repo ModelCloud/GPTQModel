@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Top-level embedding, model lifecycle and generation argument routing for Qwen Omni."""
 
+
 class OmniGeneration:
     def __init__(self, config):
         super().__init__(config)
@@ -28,9 +29,14 @@ class OmniGeneration:
     @staticmethod
     def generation_args(kwargs, thinker, talker, wave):
         for key, value in kwargs.items():
-            for prefix, target in (("thinker_", thinker), ("talker_", talker), ("token2wav_", wave), ("code2wav_", wave)):
+            for prefix, target in (
+                ("thinker_", thinker),
+                ("talker_", talker),
+                ("token2wav_", wave),
+                ("code2wav_", wave),
+            ):
                 if key.startswith(prefix):
-                    target[key[len(prefix):]] = value
+                    target[key[len(prefix) :]] = value
                     break
             else:
                 thinker[key] = value

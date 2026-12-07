@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 """Qwen3 Omni MoE audio-visual thinker."""
+
 from torch import nn
 from transformers.modeling_outputs import MultimodalMoeBaseModelOutputWithPast, MultimodalMoeCausalLMOutputWithPast
 
@@ -8,7 +9,12 @@ from .._qwen_omni_audio import OmniAudioEncoder
 from .._qwen_omni_thinker import OmniThinkerHead, OmniThinkerModel
 from ..qwen3_vl.modeling_qwen3_vl import Qwen3VLVisionModel
 from ..qwen3_vl_moe.modeling_qwen3_vl_moe import Qwen3VLMoeTextModel, Qwen3VLMoePreTrainedModel
-from .configuration_qwen3_omni_moe import Qwen3OmniMoeTextConfig, Qwen3OmniMoeThinkerConfig, Qwen3OmniMoeVisionEncoderConfig, Qwen3OmniMoeAudioEncoderConfig
+from .configuration_qwen3_omni_moe import (
+    Qwen3OmniMoeTextConfig,
+    Qwen3OmniMoeThinkerConfig,
+    Qwen3OmniMoeVisionEncoderConfig,
+    Qwen3OmniMoeAudioEncoderConfig,
+)
 
 
 class Qwen3OmniMoeVisionPatchMerger(nn.Module):
@@ -26,18 +32,12 @@ class Qwen3OmniMoeVisionPatchMerger(nn.Module):
 class Qwen3OmniMoeVisionEncoder(Qwen3VLVisionModel, Qwen3VLMoePreTrainedModel):
     config_class = Qwen3OmniMoeVisionEncoderConfig
 
+    merger_class = Qwen3OmniMoeVisionPatchMerger
+    deepstack_name = "merger_list"
+
     def __init__(self, config):
         super().__init__(config)
-        del self.deepstack_merger_list
-        self.merger_list = nn.ModuleList(Qwen3OmniMoeVisionPatchMerger(config, True) for _ in self.deepstack_visual_indexes)
         self._modules = {"merger_list": self.merger_list, **self._modules}
-        self.merger = Qwen3OmniMoeVisionPatchMerger(config)
-        self.post_init()
-
-    def __getattr__(self, name):
-        if name == "deepstack_merger_list" and "merger_list" in self._modules:
-            return self.merger_list
-        return super().__getattr__(name)
 
 
 class Qwen3OmniMoeAudioEncoder(OmniAudioEncoder):

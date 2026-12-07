@@ -448,14 +448,21 @@ class Qwen2_5OmniToken2WavDiTModel(NativePreTrainedModel):
 
     @torch.no_grad()
     def sample(
-        self, conditioning_vector, reference_mel_spectrogram, quantized_code,
-        num_steps=10, guidance_scale=0.5, sway_coefficient=-1.0,
+        self,
+        conditioning_vector,
+        reference_mel_spectrogram,
+        quantized_code,
+        num_steps=10,
+        guidance_scale=0.5,
+        sway_coefficient=-1.0,
     ):
         """Integrate the guided mel velocity with the fourth-order Runge–Kutta 3/8 rule."""
         batch, code_length = quantized_code.shape
         frames = code_length * self.repeats
         if frames > self.config.max_position_embeddings:
-            raise ValueError(f"Requested mel length ({frames}) exceeds dit_config.max_position_embeddings ({self.config.max_position_embeddings}).")
+            raise ValueError(
+                f"Requested mel length ({frames}) exceeds dit_config.max_position_embeddings ({self.config.max_position_embeddings})."
+            )
         speaker = conditioning_vector[:, None, :].expand(-1, frames, -1)
         state = torch.randn(
             batch, frames, self.mel_dim, device=conditioning_vector.device, dtype=conditioning_vector.dtype
@@ -467,8 +474,12 @@ class Qwen2_5OmniToken2WavDiTModel(NativePreTrainedModel):
         def velocity(time, mel):
             guided = guidance_scale >= 1e-5
             prediction = self(
-                hidden_states=mel, quantized_code=quantized_code, speaker_embedding=speaker,
-                condition_vector=reference_mel_spectrogram, time_step=time, apply_cfg=guided,
+                hidden_states=mel,
+                quantized_code=quantized_code,
+                speaker_embedding=speaker,
+                condition_vector=reference_mel_spectrogram,
+                time_step=time,
+                apply_cfg=guided,
             )
             if guided:
                 conditional, unconditional = prediction.chunk(2, dim=0)

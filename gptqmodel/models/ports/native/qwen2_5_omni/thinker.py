@@ -1,13 +1,19 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 """Qwen2.5 Omni audio-visual thinker."""
+
 from torch import nn
 
 from .._qwen2_multimodal import MultimodalTextModel
 from .._qwen2_vision import PackedVisionModel, VisionAttention
 from .._qwen_omni_audio import OmniAudioEncoder
 from .._qwen_omni_thinker import OmniThinkerHead, OmniThinkerModel
-from .configuration_qwen2_5_omni import Qwen2_5OmniTextConfig, Qwen2_5OmniThinkerConfig, Qwen2_5OmniAudioEncoderConfig, Qwen2_5OmniVisionEncoderConfig
+from .configuration_qwen2_5_omni import (
+    Qwen2_5OmniTextConfig,
+    Qwen2_5OmniThinkerConfig,
+    Qwen2_5OmniAudioEncoderConfig,
+    Qwen2_5OmniVisionEncoderConfig,
+)
 
 
 class Qwen2_5OmniVisionAttention(VisionAttention):
@@ -25,8 +31,9 @@ class Qwen2_5OmniVisionAttention(VisionAttention):
         self.proj = nn.Linear(width, width)
 
     def project(self, hidden_states):
-        return tuple(mod(hidden_states).reshape(hidden_states.size(0), self.num_heads, -1)
-                     for mod in (self.q, self.k, self.v))
+        return tuple(
+            mod(hidden_states).reshape(hidden_states.size(0), self.num_heads, -1) for mod in (self.q, self.k, self.v)
+        )
 
 
 class Qwen2_5OmniVisionEncoder(PackedVisionModel):

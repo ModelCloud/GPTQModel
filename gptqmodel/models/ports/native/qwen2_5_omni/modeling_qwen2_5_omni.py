@@ -1,13 +1,20 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 """Qwen2.5 Omni text and speech generation."""
+
 import torch
 from transformers.generation import GenerationMixin
 from transformers.utils import cached_file
 from .._qwen_omni_generation import OmniGeneration
 from ..qwen2.modeling_qwen2 import Qwen2PreTrainedModel
 from .configuration_qwen2_5_omni import Qwen2_5OmniConfig
-from .thinker import Qwen2_5OmniThinkerForConditionalGeneration, Qwen2_5OmniThinkerModel, Qwen2_5OmniThinkerTextModel, Qwen2_5OmniVisionEncoder, Qwen2_5OmniAudioEncoder
+from .thinker import (
+    Qwen2_5OmniThinkerForConditionalGeneration,
+    Qwen2_5OmniThinkerModel,
+    Qwen2_5OmniThinkerTextModel,
+    Qwen2_5OmniVisionEncoder,
+    Qwen2_5OmniAudioEncoder,
+)
 from .talker import Qwen2_5OmniTalkerForConditionalGeneration, Qwen2_5OmniTalkerModel
 from .token2wav import Qwen2_5OmniToken2WavModel, Qwen2_5OmniToken2WavDiTModel, Qwen2_5OmniToken2WavBigVGANModel
 
@@ -29,44 +36,85 @@ class Qwen2_5OmniForConditionalGeneration(OmniGeneration, Qwen2PreTrainedModel, 
     @classmethod
     def from_pretrained(cls, pretrained_model_name_or_path, *args, **kwargs):
         model = super().from_pretrained(pretrained_model_name_or_path, *args, **kwargs)
-        path = cached_file(pretrained_model_name_or_path, "spk_dict.pt", _raise_exceptions_for_missing_entries=False,
-                           **{key:kwargs[key] for key in ("revision","cache_dir","local_files_only","token","subfolder") if key in kwargs})
+        path = cached_file(
+            pretrained_model_name_or_path,
+            "spk_dict.pt",
+            _raise_exceptions_for_missing_entries=False,
+            **{
+                key: kwargs[key]
+                for key in ("revision", "cache_dir", "local_files_only", "token", "subfolder")
+                if key in kwargs
+            },
+        )
         if path:
             model.load_speakers(path)
         return model
 
     @torch.no_grad()
-    def generate(self, input_ids=None, speaker="Chelsie", use_audio_in_video=False, thinker_max_new_tokens=1024,
-                 talker_max_new_tokens=4096, talker_do_sample=True, talker_top_k=40, talker_top_p=0.8,
-                 talker_temperature=0.9, talker_eos_token_id=(8292,8294), talker_repetition_penalty=1.05, **kwargs):
+    def generate(
+        self,
+        input_ids=None,
+        speaker="Chelsie",
+        use_audio_in_video=False,
+        thinker_max_new_tokens=1024,
+        talker_max_new_tokens=4096,
+        talker_do_sample=True,
+        talker_top_k=40,
+        talker_top_p=0.8,
+        talker_temperature=0.9,
+        talker_eos_token_id=(8292, 8294),
+        talker_repetition_penalty=1.05,
+        **kwargs,
+    ):
         speech = kwargs.pop("generation_mode", None) != "text"
         if speech and not self.has_talker:
             raise ValueError("Speech generation requires an enabled talker.")
         thinker = dict(max_new_tokens=thinker_max_new_tokens, use_audio_in_video=use_audio_in_video)
-        talker = dict(max_new_tokens=talker_max_new_tokens, do_sample=talker_do_sample, top_k=talker_top_k, top_p=talker_top_p,
-                      temperature=talker_temperature, eos_token_id=talker_eos_token_id, repetition_penalty=talker_repetition_penalty,
-                      use_audio_in_video=use_audio_in_video)
+        talker = dict(
+            max_new_tokens=talker_max_new_tokens,
+            do_sample=talker_do_sample,
+            top_k=talker_top_k,
+            top_p=talker_top_p,
+            temperature=talker_temperature,
+            eos_token_id=talker_eos_token_id,
+            repetition_penalty=talker_repetition_penalty,
+            use_audio_in_video=use_audio_in_video,
+        )
         wave = {}
         self.generation_args(kwargs, thinker, talker, wave)
         if not speech:
             return self.thinker.generate(input_ids=input_ids, **thinker)
         voice = self.speaker_map[speaker]
-        out = self.thinker.generate(input_ids=input_ids, **thinker, output_hidden_states=True, return_dict_in_generate=True)
+        out = self.thinker.generate(
+            input_ids=input_ids, **thinker, output_hidden_states=True, return_dict_in_generate=True
+        )
         cfg = self.config.talker_config
         hidden = [step[0] + step[-1] for step in out.hidden_states]
         embed = self.thinker.get_input_embeddings()
         specials = input_ids.new_tensor([voice["bos_token"], cfg.tts_text_end_token_id, cfg.tts_text_pad_token_id])
         bos, eos, pad = embed(specials)[None].split(1, dim=1)
-        text_ids = torch.cat((input_ids, specials[:1][None],out.sequences[:,input_ids.size(1):input_ids.size(1)+1]),dim=1)
-        codec = torch.full_like(text_ids,cfg.tts_codec_mask_token_id)
-        codec[:,-2:] = codec.new_tensor([cfg.tts_codec_pad_token_id,cfg.tts_codec_start_token_id])
-        prompt = torch.cat((hidden[0],bos,hidden[1]),dim=1)
-        trailing = torch.cat((*hidden[2:],eos,pad),dim=1)
+        text_ids = torch.cat(
+            (input_ids, specials[:1][None], out.sequences[:, input_ids.size(1) : input_ids.size(1) + 1]), dim=1
+        )
+        codec = torch.full_like(text_ids, cfg.tts_codec_mask_token_id)
+        codec[:, -2:] = codec.new_tensor([cfg.tts_codec_pad_token_id, cfg.tts_codec_start_token_id])
+        prompt = torch.cat((hidden[0], bos, hidden[1]), dim=1)
+        trailing = torch.cat((*hidden[2:], eos, pad), dim=1)
         mask = thinker.get("attention_mask")
         if mask is not None:
-            talker["attention_mask"] = torch.cat((mask,torch.ones_like(codec[:,-2:])),dim=1)
-        codes = self.talker.generate(input_ids=codec,input_text_ids=text_ids,inputs_embeds=prompt,thinker_reply_part=trailing,
-                                     pad_token_id=cfg.tts_codec_pad_token_id,**talker)
-        wav = self.token2wav(code=codes[:,codec.size(1):],conditioning=voice["cond"].to(self.token2wav.dtype),
-                              reference_mel=voice["ref_mel"].to(self.token2wav.dtype),**wave)
+            talker["attention_mask"] = torch.cat((mask, torch.ones_like(codec[:, -2:])), dim=1)
+        codes = self.talker.generate(
+            input_ids=codec,
+            input_text_ids=text_ids,
+            inputs_embeds=prompt,
+            thinker_reply_part=trailing,
+            pad_token_id=cfg.tts_codec_pad_token_id,
+            **talker,
+        )
+        wav = self.token2wav(
+            code=codes[:, codec.size(1) :],
+            conditioning=voice["cond"].to(self.token2wav.dtype),
+            reference_mel=voice["ref_mel"].to(self.token2wav.dtype),
+            **wave,
+        )
         return out.sequences, wav

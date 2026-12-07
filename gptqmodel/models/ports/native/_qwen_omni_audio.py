@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Variable-length audio encoders for the Qwen Omni thinkers."""
 
-
 import torch
 from torch import nn
 from transformers.activations import ACT2FN
@@ -44,13 +43,29 @@ class OmniAudioAttention(nn.Module):
 
     def forward(self, hidden_states, cu_seqlens, max_seqlen=None, **kwargs):
         shape = (hidden_states.size(0), self.num_heads, -1)
-        q, k, v = [proj(hidden_states).view(shape).transpose(0, 1)[None] for proj in (self.q_proj, self.k_proj, self.v_proj)]
+        q, k, v = [
+            proj(hidden_states).view(shape).transpose(0, 1)[None] for proj in (self.q_proj, self.k_proj, self.v_proj)
+        ]
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        options = dict(scaling=self.scaling, is_causal=False,
-                       dropout=self.config.attention_dropout if self.training else 0., **kwargs)
+        options = dict(
+            scaling=self.scaling,
+            is_causal=False,
+            dropout=self.config.attention_dropout if self.training else 0.0,
+            **kwargs,
+        )
         if is_flash_attention_requested(self.config):
-            result, _ = attention(self, q, k, v, None, cu_seq_lens_q=cu_seqlens, cu_seq_lens_k=cu_seqlens,
-                                   max_length_q=max_seqlen, max_length_k=max_seqlen, **options)
+            result, _ = attention(
+                self,
+                q,
+                k,
+                v,
+                None,
+                cu_seq_lens_q=cu_seqlens,
+                cu_seq_lens_k=cu_seqlens,
+                max_length_q=max_seqlen,
+                max_length_k=max_seqlen,
+                **options,
+            )
         else:
             lengths = cu_seqlens.diff().tolist()
             blocks = zip(*(x.split(lengths, dim=2) for x in (q, k, v)))
@@ -87,7 +102,7 @@ class OmniAudioEncoder(Qwen2PreTrainedModel):
         self.n_window = config.n_window
         self.num_mel_bins = config.num_mel_bins
         self.max_source_positions = config.max_source_positions
-        self.embed_scale = width ** .5 if config.scale_embedding else 1.
+        self.embed_scale = width**0.5 if config.scale_embedding else 1.0
         self.dropout = config.dropout
         self.spatial_conv = hasattr(config, "conv_chunksize")
         if not self.spatial_conv:
@@ -103,7 +118,7 @@ class OmniAudioEncoder(Qwen2PreTrainedModel):
             self.conv2d1 = nn.Conv2d(1, mid, 3, stride=2, padding=1)
             self.conv2d2 = nn.Conv2d(mid, mid, 3, stride=2, padding=1)
             self.conv2d3 = nn.Conv2d(mid, mid, 3, stride=2, padding=1)
-            self.conv_out = nn.Linear(mid * ((config.num_mel_bins + 7)//8), width, bias=False)
+            self.conv_out = nn.Linear(mid * ((config.num_mel_bins + 7) // 8), width, bias=False)
             self.proj1 = nn.Linear(width, width)
             self.act = ACT2FN[config.activation_function]
             self.proj2 = nn.Linear(width, config.output_dim)
@@ -135,18 +150,18 @@ class OmniAudioEncoder(Qwen2PreTrainedModel):
     @capture_outputs
     def forward(self, input_features=None, feature_lens=None, aftercnn_lens=None, **kwargs):
         recordings = input_features.transpose(0, 1).split(feature_lens.tolist())
-        chunks = [chunk for segment in recordings for chunk in segment.split(2*self.n_window)]
+        chunks = [chunk for segment in recordings for chunk in segment.split(2 * self.n_window)]
         padded = nn.utils.rnn.pad_sequence(chunks, batch_first=True).transpose(1, 2)
         hidden = self._encode_chunks(padded)
         stride = 8 if self.spatial_conv else 2
-        lengths = [(chunk.size(0)+stride-1)//stride for chunk in chunks]
+        lengths = [(chunk.size(0) + stride - 1) // stride for chunk in chunks]
         hidden = hidden + self.positional_embedding(hidden.size(1)).to(hidden)
         hidden = torch.cat([chunk[:n] for chunk, n in zip(hidden, lengths)])
         if self.spatial_conv:
             grouped = []
             for segment in recordings:
-                size = sum((part.size(0)+7)//8 for part in segment.split(2*self.n_window))
-                window = (self.config.n_window_infer // self.n_window) * ((2*self.n_window+7)//8)
+                size = sum((part.size(0) + 7) // 8 for part in segment.split(2 * self.n_window))
+                window = (self.config.n_window_infer // self.n_window) * ((2 * self.n_window + 7) // 8)
                 grouped.extend([window] * (size // window))
                 if size % window:
                     grouped.append(size % window)
@@ -158,7 +173,7 @@ class OmniAudioEncoder(Qwen2PreTrainedModel):
         if self.spatial_conv:
             hidden = self.proj2(self.act(self.proj1(self.ln_post(hidden))))
         else:
-            per_recording = aftercnn_lens if aftercnn_lens is not None else (feature_lens+1)//2
+            per_recording = aftercnn_lens if aftercnn_lens is not None else (feature_lens + 1) // 2
             hidden = torch.cat([self.avg_pooler(segment.T).T for segment in hidden.split(per_recording.tolist())])
             hidden = self.proj(self.ln_post(hidden))
         return BaseModelOutputWithPooling(last_hidden_state=hidden, pooler_output=hidden)
