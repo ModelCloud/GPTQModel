@@ -707,10 +707,6 @@
   "sha256": "affafb503840f1e0d5d82b10caec8d63b180f3deeb81ebfddc25bc3d6b33d086",
   "status": "verbatim"
  },
- "glmasr/modeling_glmasr.py": {
-  "sha256": "f33e81148bf37fc0a4b1a67e079e6a82d9b42b9ddf96f6ee1c6d6eb8492a941a",
-  "status": "verbatim"
- },
  "glmasr/processing_glmasr.py": {
   "sha256": "118c34370f545b0b6a0a16751e002174099ccf2cd2c55200842887e59e6993a0",
   "status": "verbatim"
@@ -925,10 +921,6 @@
  },
  "idefics2/image_processing_pil_idefics2.py": {
   "sha256": "68f08d82c01095a5265e18587008fe90ea56e9c2b14ebfc5d14bf0808c486005",
-  "status": "verbatim"
- },
- "idefics2/modeling_idefics2.py": {
-  "sha256": "833b60fd7add8a0893859fbc4323a537577fb9bc06133fd351f5e1fa47888b11",
   "status": "verbatim"
  },
  "idefics2/processing_idefics2.py": {
@@ -1611,10 +1603,6 @@
   "sha256": "38425fe803b220c93807dcd6380e1ab5073933a797f775d7cd4585ba7eab4fdc",
   "status": "verbatim"
  },
- "qwen2_audio/modeling_qwen2_audio.py": {
-  "sha256": "85c8922db9b405cb76fa288d5c62f95f54eba472a8ee0c807d72957ee562f3ae",
-  "status": "verbatim"
- },
  "qwen2_audio/processing_qwen2_audio.py": {
   "sha256": "8de5fa947ec3a62179191951566bd95afcc4f8b05869952ead6df90375f25ecc",
   "status": "verbatim"
@@ -1950,10 +1938,6 @@
  "voxtral/configuration_voxtral.py": {
   "sha256": "f47e8967cd5c879fbca03d9127076d92a6a88825980a4d3cbbcc8162fb09bf3e",
   "status": "verbatim"
- },
- "voxtral/modeling_voxtral.py": {
-  "sha256": "f6868a404b5ee1b6a262497dfe91dc61e67c9999dec45044f02d0890afb2770d",
-  "status": "patched"
  },
  "voxtral/processing_voxtral.py": {
   "sha256": "10c26119899a366c11d82d9e53caf3f0fbca260a74d175d3a4ea35e491b4c21a",

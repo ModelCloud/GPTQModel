@@ -31,5 +31,11 @@ class Qwen2_5_VLForConditionalGeneration(ConditionalGeneration, Qwen2_5_VLPreTra
     composite_class = Qwen2_5_VLModel
 
 
-__all__ = ["Qwen2_5_VLForConditionalGeneration", "Qwen2_5_VLModel", "Qwen2_5_VLTextModel",
-           "Qwen2_5_VLPreTrainedModel", "Qwen2_5_VisionTransformerPretrainedModel", "apply_rotary_pos_emb_vision"]
+__all__ = [
+    "Qwen2_5_VLForConditionalGeneration",
+    "Qwen2_5_VLModel",
+    "Qwen2_5_VLTextModel",
+    "Qwen2_5_VLPreTrainedModel",
+    "Qwen2_5_VisionTransformerPretrainedModel",
+    "apply_rotary_pos_emb_vision",
+]

@@ -12,7 +12,9 @@ from transformers.modeling_outputs import BaseModelOutputWithPooling
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 from transformers.vision_utils import (
-    get_vision_attention_seqlens, get_vision_interpolation_indices_and_weights, get_vision_position_ids,
+    get_vision_attention_seqlens,
+    get_vision_interpolation_indices_and_weights,
+    get_vision_position_ids,
 )
 
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration, MultimodalTextModel
@@ -41,7 +43,7 @@ class Qwen3VLTextRotaryEmbedding(Qwen2RotaryEmbedding):
         freq = torch.arange(width, device=position_ids.device)
         axis = torch.zeros_like(freq)
         for i in (1, 2):
-            axis[i:3 * sections[i]:3] = i
+            axis[i : 3 * sections[i] : 3] = i
         channel = torch.arange(width * 2, device=position_ids.device)
         return tuple(tensor.permute(1, 2, 0, 3)[..., axis.repeat(2), channel] for tensor in (cos, sin))
 
@@ -52,7 +54,7 @@ class Qwen3VLTextAttention(Qwen3Attention):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.scaling = self.head_dim ** -0.5
+        self.scaling = self.head_dim**-0.5
         self.layer_type = "full_attention"
         self.sliding_window = None
         self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
@@ -128,7 +130,7 @@ class Qwen3VLVisionBlock(VisionBlock):
 class Qwen3VLVisionPatchMerger(nn.Module):
     def __init__(self, config, use_postshuffle_norm=False):
         super().__init__()
-        merged = config.hidden_size * config.spatial_merge_size ** 2
+        merged = config.hidden_size * config.spatial_merge_size**2
         self.norm = nn.LayerNorm(merged if use_postshuffle_norm else config.hidden_size, eps=1e-6)
         self.linear_fc1 = nn.Linear(merged, merged)
         self.act_fn = nn.GELU()
@@ -153,7 +155,9 @@ class Qwen3VLVisionModel(Qwen3VLPreTrainedModel):
         self.blocks = nn.ModuleList(Qwen3VLVisionBlock(config) for _ in range(config.depth))
         self.merger = Qwen3VLVisionPatchMerger(config)
         self.deepstack_visual_indexes = config.deepstack_visual_indexes
-        self.deepstack_merger_list = nn.ModuleList(Qwen3VLVisionPatchMerger(config, True) for _ in self.deepstack_visual_indexes)
+        self.deepstack_merger_list = nn.ModuleList(
+            Qwen3VLVisionPatchMerger(config, True) for _ in self.deepstack_visual_indexes
+        )
         self.post_init()
 
     @merge_with_config_defaults
@@ -161,10 +165,13 @@ class Qwen3VLVisionModel(Qwen3VLPreTrainedModel):
     def forward(self, hidden_states, grid_thw, **kwargs):
         x = self.patch_embed(hidden_states)
         indices, weights = get_vision_interpolation_indices_and_weights(
-            grid_thw, isqrt(self.pos_embed.num_embeddings), align_corners=True,
-            spatial_merge_size=self.spatial_merge_size, kwargs=kwargs,
+            grid_thw,
+            isqrt(self.pos_embed.num_embeddings),
+            align_corners=True,
+            spatial_merge_size=self.spatial_merge_size,
+            kwargs=kwargs,
         )
-        x = x + (self.pos_embed(indices) * weights.to(x.dtype).unsqueeze(-1)).sum(1)
+        x = x + (self.pos_embed(indices) * weights.unsqueeze(-1)).sum(1).to(x.dtype)
         positions = get_vision_position_ids(grid_thw, self.spatial_merge_size, kwargs=kwargs)
         rotary = self.rotary_emb(x, positions)
         lengths, maximum = get_vision_attention_seqlens(grid_thw, self.config, kwargs=kwargs)
@@ -174,7 +181,9 @@ class Qwen3VLVisionModel(Qwen3VLPreTrainedModel):
             if index in self.deepstack_visual_indexes:
                 merge = self.deepstack_merger_list[self.deepstack_visual_indexes.index(index)]
                 deepstack.append(merge(x))
-        return BaseModelOutputWithDeepstackFeatures(last_hidden_state=x, pooler_output=self.merger(x), deepstack_features=deepstack)
+        return BaseModelOutputWithDeepstackFeatures(
+            last_hidden_state=x, pooler_output=self.merger(x), deepstack_features=deepstack
+        )
 
 
 class Qwen3VLModel(CompositeModel, Qwen3VLPreTrainedModel):
@@ -182,8 +191,16 @@ class Qwen3VLModel(CompositeModel, Qwen3VLPreTrainedModel):
     vision_class = Qwen3VLVisionModel
     text_class = Qwen3VLTextModel
 
-    def get_rope_index(self, input_ids, mm_token_type_ids, image_grid_thw=None, video_grid_thw=None,
-                       attention_mask=None, second_per_grid_ts=None, **kwargs):
+    def get_rope_index(
+        self,
+        input_ids,
+        mm_token_type_ids,
+        image_grid_thw=None,
+        video_grid_thw=None,
+        attention_mask=None,
+        second_per_grid_ts=None,
+        **kwargs,
+    ):
         # Each video frame follows its own timestamp in the text sequence.
         if video_grid_thw is not None:
             video_grid_thw = video_grid_thw.repeat_interleave(video_grid_thw[:, 0], dim=0)
@@ -196,5 +213,10 @@ class Qwen3VLForConditionalGeneration(ConditionalGeneration, Qwen3VLPreTrainedMo
     composite_class = Qwen3VLModel
 
 
-__all__ = ["Qwen3VLModel", "Qwen3VLForConditionalGeneration", "Qwen3VLPreTrainedModel",
-           "Qwen3VLVisionModel", "Qwen3VLTextModel"]
+__all__ = [
+    "Qwen3VLModel",
+    "Qwen3VLForConditionalGeneration",
+    "Qwen3VLPreTrainedModel",
+    "Qwen3VLVisionModel",
+    "Qwen3VLTextModel",
+]

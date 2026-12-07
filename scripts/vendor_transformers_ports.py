@@ -59,6 +59,7 @@ INDEPENDENT_FAMILIES = {
     "gemma3n",
     "glm",
     "glm4",
+    "glmasr",
     "gpt2",
     "gpt_bigcode",
     "gpt_neo",
@@ -72,6 +73,7 @@ INDEPENDENT_FAMILIES = {
     "helium",
     "hunyuan_v1_dense",
     "hunyuan_v1_moe",
+    "idefics2",
     "lfm2_vl",
     "llama",
     "llama4",
@@ -92,6 +94,7 @@ INDEPENDENT_FAMILIES = {
     "pixtral",
     "qwen2",
     "qwen2_5_vl",
+    "qwen2_audio",
     "qwen2_moe",
     "qwen2_vl",
     "qwen3",
@@ -105,6 +108,7 @@ INDEPENDENT_FAMILIES = {
     "stablelm",
     "starcoder2",
     "timm_wrapper",
+    "voxtral",
     "whisper",
 }
 HAND_WRITTEN = {f"{family}/modeling_{family}.py" for family in INDEPENDENT_FAMILIES} | frozenset({"NOTICE", "__init__.py", "_qwen2_multimodal.py", "_qwen2_vision.py", "auto/__init__.py", "auto/_local_registry.py", "MANIFEST.json"})

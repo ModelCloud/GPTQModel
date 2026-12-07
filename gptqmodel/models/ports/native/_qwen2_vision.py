@@ -8,7 +8,7 @@ from transformers.activations import ACT2FN
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPooling
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
-from transformers.utils.generic import merge_with_config_defaults
+from transformers.utils.generic import is_flash_attention_requested, merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 from transformers.vision_utils import get_vision_attention_seqlens, get_vision_position_ids, get_vision_window_index
 
@@ -75,7 +75,7 @@ class VisionAttention(nn.Module):
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         q, k, v = [x.transpose(0, 1).unsqueeze(0) for x in (q, k, v)]
         options = dict(scaling=self.scaling, is_causal=False, **kwargs)
-        if self.config._attn_implementation.startswith("flash_attention"):
+        if is_flash_attention_requested(self.config):
             values, _ = attention(
                 self,
                 q,
