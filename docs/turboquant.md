@@ -360,7 +360,12 @@ of up to 256 tokens in the input dtype. It seals the middle in 16-token blocks.
 Block means, per-token scales and protected tokens add to the payload size.
 On NVIDIA SM80+ GPUs with Triton, head widths of 8 through 256 (powers of two)
 use CUDA kernels for Viterbi encoding and packed row replay. Other supported
-configurations use the PyTorch codec.
+configurations use the PyTorch codec. On Apple Silicon, an MPS cache uses the
+MLX/Metal codec: the Viterbi encode runs on MLX and replay is a single fused
+Metal kernel that unpacks the codes, applies the block mean and token scale,
+and performs the signed Walsh-Hadamard rotation. Encoding matches the Torch
+codec bit-for-bit; replay matches within `2.4e-7`. See
+[MLX runtime](mlx-runtime.md#sealkv-codec-on-metal).
 
 Native Llama and Qwen3 use fused packed attention for single-token CUDA decode
 with eager or SDPA attention. Each tile reads sealed codes, means and scales
