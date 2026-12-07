@@ -90,10 +90,12 @@ __device__ __forceinline__ float reconstructed_weight(
     const uint64_t merged = (lo | (hi << 32)) >> shift;
     const uint32_t mask = bits_per_index == 32 ? 0xffffffffu : ((1u << bits_per_index) - 1u);
     const uint32_t packed_index = static_cast<uint32_t>(merged) & mask;
-    const uint32_t main_index = packed_index & ((1u << index_bits) - 1u);
+    const uint32_t main_mask = index_bits == 32 ? 0xffffffffu : ((1u << index_bits) - 1u);
+    const uint32_t main_index = packed_index & main_mask;
     value = load_float(centroids, (static_cast<int64_t>(group) * num_centroids + main_index) * vector_len + component);
     if (has_residual) {
-      const uint32_t residual_index = (packed_index >> index_bits) & ((1u << res_bits) - 1u);
+      const uint32_t res_mask = res_bits == 32 ? 0xffffffffu : ((1u << res_bits) - 1u);
+      const uint32_t residual_index = (packed_index >> index_bits) & res_mask;
       const float residual = load_float(res_centroids, (static_cast<int64_t>(group) * num_res_centroids + residual_index) * vector_len + component);
       value = value + residual;
     }
@@ -423,6 +425,55 @@ void launch_linear(
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
+__global__ void check_packed_indices_kernel(
+    const int32_t* indices,
+    int32_t* out_of_range,
+    int main_channels,
+    int group_size,
+    int num_indices,
+    int packed_words,
+    int num_centroids,
+    int num_res_centroids,
+    int index_bits,
+    int res_bits,
+    bool check_main,
+    bool check_res) {
+  const int64_t total = static_cast<int64_t>(main_channels) * static_cast<int64_t>(num_indices);
+  const int64_t idx = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (idx >= total) return;
+  const int main_channel = static_cast<int>(idx % main_channels);
+  const int vector = static_cast<int>(idx / main_channels);
+  const int group = main_channel / group_size;
+  const int within_group = main_channel - group * group_size;
+  const int64_t packed_row = (static_cast<int64_t>(group) * num_indices + vector) * packed_words;
+  const int bits_per_index = index_bits + res_bits;
+  const int bit = within_group * bits_per_index;
+  const int word = bit >> 5;
+  const int shift = bit & 31;
+  const uint64_t lo = static_cast<uint32_t>(indices[packed_row + word]);
+  const uint64_t hi = word + 1 < packed_words
+      ? static_cast<uint32_t>(indices[packed_row + word + 1])
+      : 0ULL;
+  const uint64_t merged = (lo | (hi << 32)) >> shift;
+  const uint32_t mask = bits_per_index == 32 ? 0xffffffffu : ((1u << bits_per_index) - 1u);
+  const uint32_t packed_index = static_cast<uint32_t>(merged) & mask;
+  if (check_main) {
+    const uint32_t main_mask = index_bits == 32 ? 0xffffffffu : ((1u << index_bits) - 1u);
+    const uint32_t main_index = packed_index & main_mask;
+    if (main_index >= static_cast<uint32_t>(num_centroids)) {
+      atomicExch(out_of_range, 1);
+      return;
+    }
+  }
+  if (check_res) {
+    const uint32_t res_mask = res_bits == 32 ? 0xffffffffu : ((1u << res_bits) - 1u);
+    const uint32_t residual_index = (packed_index >> index_bits) & res_mask;
+    if (residual_index >= static_cast<uint32_t>(num_res_centroids)) {
+      atomicExch(out_of_range, 1);
+    }
+  }
+}
+
 }  // namespace
 
 // Outlier codes select a row of the outlier codebook. The quantizer bounds
@@ -430,12 +481,22 @@ void launch_linear(
 // entry before the kernel dereferences the table.
 static void check_outlier_indices(const c10::optional<at::Tensor>& outlier_indices,
                                   const c10::optional<at::Tensor>& outlier_centroids,
+                                  int64_t out_features,
+                                  int64_t outlier_size,
                                   int64_t outlier_vector_len) {
-  if (!outlier_indices.has_value() || outlier_indices->numel() == 0) return;
+  if (!outlier_indices.has_value()) return;
   TORCH_CHECK(outlier_centroids.has_value() && outlier_vector_len > 0,
-              "VPTQ CUDA outlier indices need an outlier codebook");
+              "VPTQ CUDA outlier indices need an outlier codebook with positive vector_len");
+  const int64_t expected_outlier_vectors =
+      (out_features + outlier_vector_len - 1) / outlier_vector_len;
+  const int64_t expected_outlier_indices = expected_outlier_vectors * outlier_size;
+  TORCH_CHECK(outlier_indices->numel() >= expected_outlier_indices,
+              "VPTQ CUDA outlier_indices has ", outlier_indices->numel(),
+              " elements, need at least ", expected_outlier_indices);
   const int64_t count = outlier_centroids->numel() / outlier_vector_len;
-  TORCH_CHECK(count > 0, "VPTQ CUDA outlier codebook is empty");
+  TORCH_CHECK(count > 0 && outlier_centroids->numel() >= count * outlier_vector_len,
+              "VPTQ CUDA outlier codebook is empty");
+  if (outlier_indices->numel() == 0) return;
   const int64_t low = outlier_indices->min().item<int64_t>();
   const int64_t high = outlier_indices->max().item<int64_t>();
   TORCH_CHECK(low >= 0 && high < count,
@@ -443,17 +504,64 @@ static void check_outlier_indices(const c10::optional<at::Tensor>& outlier_indic
               " max=", high);
 }
 
-at::Tensor vptq_dequantize_cuda(
-    const at::Tensor& indices, const at::Tensor& centroids,
+static void check_packed_indices_bounds(
+    const at::Tensor& indices,
+    int64_t main_channels,
+    int64_t group_size,
+    int64_t expected_num_indices,
+    int64_t num_centroids,
+    int64_t num_res_centroids,
+    int64_t index_bits,
+    int64_t res_bits) {
+  if (main_channels <= 0 || expected_num_indices <= 0) return;
+  const bool check_main =
+      (index_bits == 32) || (static_cast<uint64_t>(num_centroids) < (1ULL << index_bits));
+  const bool check_res =
+      (res_bits > 0) &&
+      ((res_bits == 32) || (static_cast<uint64_t>(num_res_centroids) < (1ULL << res_bits)));
+  if (!check_main && !check_res) return;
+
+  const int64_t total = main_channels * expected_num_indices;
+  auto flag = at::zeros({1}, indices.options().dtype(at::kInt));
+  const int64_t blocks = (total + kThreads - 1) / kThreads;
+  check_packed_indices_kernel<<<static_cast<unsigned int>(blocks), kThreads, 0,
+                                at::cuda::getCurrentCUDAStream()>>>(
+      indices.data_ptr<int32_t>(),
+      flag.data_ptr<int32_t>(),
+      static_cast<int>(main_channels),
+      static_cast<int>(group_size),
+      static_cast<int>(indices.size(1)),
+      static_cast<int>(indices.size(2)),
+      static_cast<int>(num_centroids),
+      static_cast<int>(num_res_centroids),
+      static_cast<int>(index_bits),
+      static_cast<int>(res_bits),
+      check_main,
+      check_res);
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+  TORCH_CHECK(flag.item<int32_t>() == 0,
+              "VPTQ CUDA packed index is outside the codebook range");
+}
+
+static void validate_vptq_inputs(
+    const at::Tensor& indices,
+    const at::Tensor& centroids,
     const c10::optional<at::Tensor>& res_centroids,
     const c10::optional<at::Tensor>& outlier_indices,
     const c10::optional<at::Tensor>& outlier_centroids,
     const c10::optional<at::Tensor>& inverse_perm,
     const c10::optional<at::Tensor>& weight_scale,
-    const c10::optional<at::Tensor>& weight_bias, int64_t group_size,
-    int64_t in_features, int64_t out_features, int64_t vector_len,
-    int64_t outlier_size, int64_t outlier_vector_len, int64_t num_centroids,
-    int64_t num_res_centroids, int64_t index_bits, int64_t res_bits,
+    const c10::optional<at::Tensor>& weight_bias,
+    int64_t group_size,
+    int64_t in_features,
+    int64_t out_features,
+    int64_t vector_len,
+    int64_t outlier_size,
+    int64_t outlier_vector_len,
+    int64_t num_centroids,
+    int64_t num_res_centroids,
+    int64_t index_bits,
+    int64_t res_bits,
     int64_t norm_dim) {
   TORCH_CHECK(indices.is_cuda() && indices.is_contiguous() && indices.dim() == 3 &&
                   indices.scalar_type() == at::kInt,
@@ -463,10 +571,33 @@ at::Tensor vptq_dequantize_cuda(
               "VPTQ CUDA centroids must be contiguous and on the indices device");
   TORCH_CHECK(in_features > 0 && out_features > 0 && group_size > 0 && vector_len > 0,
               "VPTQ CUDA feature and group sizes must be positive");
+  TORCH_CHECK(num_centroids > 0, "VPTQ CUDA num_centroids must be positive");
   TORCH_CHECK(index_bits > 0 && res_bits >= 0 && index_bits + res_bits <= 32,
               "VPTQ CUDA packed-index metadata is invalid");
   TORCH_CHECK(outlier_size >= 0 && outlier_size <= in_features,
               "VPTQ CUDA outlier size is outside the input feature range");
+
+  const int64_t main_channels = in_features - outlier_size;
+  const int64_t expected_groups =
+      main_channels > 0 ? (main_channels + group_size - 1) / group_size : 0;
+  const int64_t expected_num_indices = (out_features + vector_len - 1) / vector_len;
+  const int64_t expected_packed_words =
+      (group_size * (index_bits + res_bits) + 31) / 32;
+
+  TORCH_CHECK(indices.size(0) >= expected_groups,
+              "VPTQ CUDA indices has ", indices.size(0), " groups, need at least ",
+              expected_groups);
+  TORCH_CHECK(indices.size(1) >= expected_num_indices,
+              "VPTQ CUDA indices do not cover all output vectors");
+  TORCH_CHECK(indices.size(2) >= expected_packed_words,
+              "VPTQ CUDA packed-index rows are too short for the declared bit width");
+
+  const int64_t groups = indices.size(0);
+  const int64_t expected_centroids = groups * num_centroids * vector_len;
+  TORCH_CHECK(centroids.numel() >= expected_centroids,
+              "VPTQ CUDA centroids has ", centroids.numel(), " elements, need at least ",
+              expected_centroids);
+
   const auto check_optional = [&](const c10::optional<at::Tensor>& tensor,
                                   const char* name,
                                   c10::optional<at::ScalarType> expected_dtype = c10::nullopt) {
@@ -492,9 +623,64 @@ at::Tensor vptq_dequantize_cuda(
               "VPTQ CUDA normalization scale and bias must be provided together");
   TORCH_CHECK(outlier_indices.has_value() == (outlier_size > 0),
               "VPTQ CUDA outlier buffers and outlier size must agree");
-  check_outlier_indices(outlier_indices, outlier_centroids, outlier_vector_len);
 
+  if (res_centroids.has_value()) {
+    TORCH_CHECK(num_res_centroids > 0, "VPTQ CUDA num_res_centroids must be positive");
+    const int64_t expected_res_centroids = groups * num_res_centroids * vector_len;
+    TORCH_CHECK(res_centroids->numel() >= expected_res_centroids,
+                "VPTQ CUDA residual centroids has ", res_centroids->numel(),
+                " elements, need at least ", expected_res_centroids);
+  }
+
+  if (weight_scale.has_value()) {
+    TORCH_CHECK(norm_dim == 0 || norm_dim == 1,
+                "VPTQ CUDA norm_dim must be 0 or 1, got ", norm_dim);
+    const int64_t expected_norm = (norm_dim == 0) ? in_features : out_features;
+    TORCH_CHECK(weight_scale->numel() >= expected_norm,
+                "VPTQ CUDA weight_scale has ", weight_scale->numel(),
+                " elements, need at least ", expected_norm);
+    TORCH_CHECK(weight_bias->numel() >= expected_norm,
+                "VPTQ CUDA weight_bias has ", weight_bias->numel(),
+                " elements, need at least ", expected_norm);
+  }
+
+  if (inverse_perm.has_value()) {
+    TORCH_CHECK(inverse_perm->numel() == in_features,
+                "VPTQ CUDA inverse_perm must have ", in_features, " elements, got ",
+                inverse_perm->numel());
+    const int64_t perm_min = inverse_perm->min().item<int64_t>();
+    const int64_t perm_max = inverse_perm->max().item<int64_t>();
+    TORCH_CHECK(perm_min >= 0 && perm_max < in_features,
+                "VPTQ CUDA inverse_perm is outside [0, ", in_features, "): got min=",
+                perm_min, " max=", perm_max);
+  }
+
+  check_outlier_indices(outlier_indices, outlier_centroids, out_features,
+                        outlier_size, outlier_vector_len);
+  check_packed_indices_bounds(indices, main_channels, group_size, expected_num_indices,
+                              num_centroids, num_res_centroids, index_bits, res_bits);
+}
+
+at::Tensor vptq_dequantize_cuda(
+    const at::Tensor& indices, const at::Tensor& centroids,
+    const c10::optional<at::Tensor>& res_centroids,
+    const c10::optional<at::Tensor>& outlier_indices,
+    const c10::optional<at::Tensor>& outlier_centroids,
+    const c10::optional<at::Tensor>& inverse_perm,
+    const c10::optional<at::Tensor>& weight_scale,
+    const c10::optional<at::Tensor>& weight_bias, int64_t group_size,
+    int64_t in_features, int64_t out_features, int64_t vector_len,
+    int64_t outlier_size, int64_t outlier_vector_len, int64_t num_centroids,
+    int64_t num_res_centroids, int64_t index_bits, int64_t res_bits,
+    int64_t norm_dim) {
+  TORCH_CHECK(indices.is_cuda(), "VPTQ CUDA indices must be a CUDA tensor");
   c10::cuda::CUDAGuard guard(indices.device());
+  validate_vptq_inputs(
+      indices, centroids, res_centroids, outlier_indices, outlier_centroids,
+      inverse_perm, weight_scale, weight_bias, group_size, in_features,
+      out_features, vector_len, outlier_size, outlier_vector_len, num_centroids,
+      num_res_centroids, index_bits, res_bits, norm_dim);
+
   auto out = at::empty({out_features, in_features}, centroids.options());
   AT_DISPATCH_FLOATING_TYPES_AND2(at::kHalf, at::kBFloat16, centroids.scalar_type(), "vptq_dequantize", [&] {
     AT_DISPATCH_FLOATING_TYPES_AND2(at::kHalf, at::kBFloat16, out.scalar_type(), "vptq_dequantize_out", [&] {
@@ -525,53 +711,21 @@ at::Tensor vptq_linear_cuda(
   TORCH_CHECK(in_features > 0 && out_features > 0, "VPTQ CUDA feature sizes must be positive");
   TORCH_CHECK(x.size(-1) == in_features, "VPTQ CUDA activation width mismatch");
   TORCH_CHECK(x.scalar_type() == centroids.scalar_type(), "VPTQ CUDA activation/codebook dtypes must match");
-  TORCH_CHECK(indices.is_cuda() && indices.device() == x.device() && indices.is_contiguous(),
-              "VPTQ CUDA indices must be contiguous and on the activation device");
-  TORCH_CHECK(indices.scalar_type() == at::kInt && indices.dim() == 3,
-              "VPTQ CUDA indices must be a contiguous 3D int32 tensor");
-  TORCH_CHECK(centroids.is_cuda() && centroids.device() == x.device() && centroids.is_contiguous(),
-              "VPTQ CUDA centroids must be contiguous and on the activation device");
-  TORCH_CHECK(group_size > 0 && vector_len > 0 && index_bits > 0 && res_bits >= 0,
-              "VPTQ CUDA packed-index metadata is invalid");
-  TORCH_CHECK(index_bits + res_bits <= 32, "VPTQ CUDA packed indices may use at most 32 bits");
-  TORCH_CHECK(outlier_size >= 0 && outlier_size <= in_features,
-              "VPTQ CUDA outlier size is outside the input feature range");
-  TORCH_CHECK(indices.size(1) >= (out_features + vector_len - 1) / vector_len,
-              "VPTQ CUDA indices do not cover all output vectors");
-  TORCH_CHECK(indices.size(2) >= (group_size * (index_bits + res_bits) + 31) / 32,
-              "VPTQ CUDA packed-index rows are too short for the declared bit width");
-
-  const auto check_optional = [&](const c10::optional<at::Tensor>& tensor,
-                                  const char* name,
-                                  c10::optional<at::ScalarType> expected_dtype = c10::nullopt) {
-    if (!tensor.has_value()) return;
-    TORCH_CHECK(tensor->is_cuda() && tensor->device() == x.device() && tensor->is_contiguous(),
-                "VPTQ CUDA ", name, " must be contiguous and on the activation device");
-    if (expected_dtype.has_value()) {
-      TORCH_CHECK(tensor->scalar_type() == *expected_dtype,
-                  "VPTQ CUDA ", name, " has an unexpected dtype");
-    }
-  };
-  check_optional(res_centroids, "residual centroids", x.scalar_type());
-  check_optional(outlier_indices, "outlier indices", at::kInt);
-  check_optional(outlier_centroids, "outlier centroids", x.scalar_type());
-  check_optional(inverse_perm, "inverse permutation", at::kInt);
-  check_optional(weight_scale, "weight scale", x.scalar_type());
-  check_optional(weight_bias, "weight bias", x.scalar_type());
-  check_optional(bias, "bias", x.scalar_type());
-  TORCH_CHECK(res_centroids.has_value() == (res_bits > 0),
-              "VPTQ CUDA residual centroids and residual index bits must agree");
-  TORCH_CHECK(outlier_indices.has_value() == outlier_centroids.has_value(),
-              "VPTQ CUDA outlier indices and centroids must be provided together");
-  TORCH_CHECK(weight_scale.has_value() == weight_bias.has_value(),
-              "VPTQ CUDA normalization scale and bias must be provided together");
-  TORCH_CHECK(outlier_indices.has_value() == (outlier_size > 0),
-              "VPTQ CUDA outlier buffers and outlier size must agree");
-  check_outlier_indices(outlier_indices, outlier_centroids, outlier_vector_len);
+  TORCH_CHECK(indices.is_cuda() && indices.device() == x.device(),
+              "VPTQ CUDA indices must be on the activation device");
+  c10::cuda::CUDAGuard guard(x.device());
+  validate_vptq_inputs(
+      indices, centroids, res_centroids, outlier_indices, outlier_centroids,
+      inverse_perm, weight_scale, weight_bias, group_size, in_features,
+      out_features, vector_len, outlier_size, outlier_vector_len, num_centroids,
+      num_res_centroids, index_bits, res_bits, norm_dim);
   if (bias.has_value()) {
+    TORCH_CHECK(bias->is_cuda() && bias->device() == x.device() && bias->is_contiguous(),
+                "VPTQ CUDA bias must be contiguous and on the activation device");
+    TORCH_CHECK(bias->scalar_type() == x.scalar_type(),
+                "VPTQ CUDA bias has an unexpected dtype");
     TORCH_CHECK(bias->numel() == out_features, "VPTQ CUDA bias width mismatch");
   }
-  c10::cuda::CUDAGuard guard(x.device());
   const int64_t batch = x.numel() / in_features;
   auto output = at::empty({batch, out_features}, x.options());
   AT_DISPATCH_FLOATING_TYPES_AND2(at::kHalf, at::kBFloat16, x.scalar_type(), "vptq_linear", [&] {
