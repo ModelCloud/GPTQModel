@@ -175,7 +175,7 @@ class Qwen3MoeTopKRouter(nn.Module):
         super().__init__()
         self.top_k = config.num_experts_per_tok
         self.num_experts = config.num_experts
-        self.norm_topk_prob = config.norm_topk_prob
+        self.norm_topk_prob = getattr(config, "norm_topk_prob", True)
         self.hidden_dim = config.hidden_size
         self.weight = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim))
 

@@ -22,10 +22,18 @@ from transformers.utils.output_capturing import capture_outputs
 
 from ..auto import NativePreTrainedModel
 from ..helium.modeling_helium import apply_rotary_pos_emb
-from ..llama.modeling_llama import LlamaRMSNorm as Glm4RMSNorm
-from ..llama.modeling_llama import eager_attention_forward
-from ..phi.modeling_phi import PhiRotaryEmbedding as Glm4RotaryEmbedding
+from ..llama.modeling_llama import LlamaRMSNorm
+from ..qwen2.modeling_qwen2 import eager_attention_forward
+from ..phi.modeling_phi import PhiRotaryEmbedding
 from .configuration_glm4 import Glm4Config
+
+
+class Glm4RMSNorm(LlamaRMSNorm):
+    pass
+
+
+class Glm4RotaryEmbedding(PhiRotaryEmbedding):
+    pass
 
 
 class Glm4MLP(nn.Module):
@@ -88,11 +96,13 @@ class Glm4Attention(nn.Module):
 
 
 class Glm4DecoderLayer(GradientCheckpointingLayer):
+    mlp_class = Glm4MLP
+
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
         self.self_attn = Glm4Attention(config, layer_idx)
-        self.mlp = Glm4MLP(config)
+        self.mlp = self.mlp_class(config)
         self.input_layernorm = Glm4RMSNorm(self.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = Glm4RMSNorm(self.hidden_size, config.rms_norm_eps)
         self.post_self_attn_layernorm = Glm4RMSNorm(self.hidden_size, config.rms_norm_eps)

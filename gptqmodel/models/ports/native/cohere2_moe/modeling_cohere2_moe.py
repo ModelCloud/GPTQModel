@@ -153,6 +153,11 @@ class Cohere2MoeDecoderLayer(Cohere2DecoderLayer):
 
 
 class Cohere2MoePreTrainedModel(Cohere2PreTrainedModel):
+    @classmethod
+    def _can_set_experts_implementation(cls):
+        # Dense Cohere classes can cache a negative answer before this family loads.
+        return True
+
     config_class = Cohere2MoeConfig
     _no_split_modules = ["Cohere2MoeDecoderLayer"]
     _can_record_outputs = {

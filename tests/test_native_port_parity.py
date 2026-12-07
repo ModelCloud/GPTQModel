@@ -711,3 +711,47 @@ def test_qwen_visual_merge_multiple_modalities(family, dtype):
     }
     with torch.no_grad():
         _assert_same(reference(**inputs), local(**inputs), family)
+
+
+@pytest.mark.parametrize(("family", "dense"), [("cohere2_moe", "cohere2"), ("granitemoe", "granite"),
+                                              ("granitemoe_swa", "granite_swa"), ("gemma4", "gemma4_unified"),
+                                              ("lfm2_moe", "lfm2")])
+def test_dense_parent_expert_cache_keeps_moe_dispatch(family, dense, monkeypatch):
+    spec = json.loads((FIXTURES / f"{family}.json").read_text())
+    for module, name in spec["model_classes"]:
+        reference, local = _classes(family, module, name)
+        for base in local.__mro__[1:]:
+            if base.__module__.endswith(f".modeling_{dense}"):
+                monkeypatch.setattr(base, "_can_set_experts_implementation_cached_value", False, raising=False)
+        assert local._can_set_experts_implementation() == reference._can_set_experts_implementation()
+
+
+@pytest.mark.parametrize("families", [("granite", "granitemoe"), ("granitemoe", "granite"),
+                                      ("cohere2", "cohere2_moe"), ("cohere2_moe", "cohere2")])
+@torch.no_grad()
+def test_interleaved_dense_and_moe_cached_decode(families):
+    pending = []
+    for family in families:
+        spec = json.loads((FIXTURES / f"{family}.json").read_text())
+        module, name = next(pair for pair in spec["model_classes"] if pair[1].endswith("ForCausalLM"))
+        configs = _classes(family, spec["config_module"], spec["config_class"])
+        reference, local = _build_pair(*_classes(family, module, name),
+                                       *(config.from_dict(spec["config"]) for config in configs))
+        inputs = _class_inputs(name, _inputs(family, spec))
+        ref_output = reference(**inputs, use_cache=True)
+        local_output = local(**inputs, use_cache=True)
+        torch.testing.assert_close(local_output.logits, ref_output.logits, rtol=0, atol=0)
+        pending.append((reference, local, _next_steps(inputs, ref_output, reference.config, "past_key_values"),
+                        _next_steps(inputs, local_output, local.config, "past_key_values")))
+    for reference, local, ref_step, local_step in pending:
+        torch.testing.assert_close(local(**local_step).logits, reference(**ref_step).logits, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(("family", "backend"), [("qwen3_5", "experts"), ("qwen3_5_moe", "experts"),
+                                                 ("gpt_neo", "attn"), ("deepseek_v4", "attn")])
+def test_native_backend_switching_capability(family, backend):
+    spec = json.loads((FIXTURES / f"{family}.json").read_text())
+    for module, name in spec["model_classes"]:
+        reference, local = _classes(family, module, name)
+        method = f"_can_set_{backend}_implementation"
+        assert getattr(local, method)() == getattr(reference, method)()

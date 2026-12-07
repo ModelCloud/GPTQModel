@@ -105,13 +105,15 @@ class DbrxExpertGLU(nn.Module):
 class DbrxExperts(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.inner = config.ffn_hidden_size
+        self.num_experts = config.moe_num_experts
+        self.hidden_size = config.hidden_size
+        self.ffn_hidden_size = config.ffn_hidden_size
         self.mlp = DbrxExpertGLU(config)
 
     def forward(self, hidden_states, top_k_index, top_k_weights):
         tokens = hidden_states.flatten(0, 1)
         result = torch.zeros_like(tokens)
-        matrices = (parameter.split(self.inner) for parameter in (self.mlp.w1, self.mlp.v1, self.mlp.w2))
+        matrices = (parameter.split(self.ffn_hidden_size) for parameter in (self.mlp.w1, self.mlp.v1, self.mlp.w2))
         for expert, weights in enumerate(zip(*matrices)):
             slot, row = torch.where(top_k_index.T == expert)
             update = self.mlp(tokens[row], *weights) * top_k_weights[row, slot, None]

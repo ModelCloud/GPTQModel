@@ -16,10 +16,10 @@ from .qwen2.modeling_qwen2 import Qwen2PreTrainedModel, Qwen2RMSNorm, eager_atte
 
 
 class PatchEmbedding(nn.Module):
-    def __init__(self, config, width):
+    def __init__(self, config, width, bias=False):
         super().__init__()
         kernel = (config.temporal_patch_size, config.patch_size, config.patch_size)
-        self.proj = nn.Conv3d(config.in_channels, width, kernel, stride=kernel, bias=False)
+        self.proj = nn.Conv3d(config.in_channels, width, kernel, stride=kernel, bias=bias)
 
     def forward(self, pixels):
         shape = (-1, self.proj.in_channels, *self.proj.kernel_size)
@@ -68,9 +68,12 @@ class VisionAttention(nn.Module):
         self.qkv = nn.Linear(width, width * 3)
         self.proj = nn.Linear(width, width)
 
+    def project(self, hidden_states):
+        return self.qkv(hidden_states).reshape(hidden_states.size(0), 3, self.num_heads, -1).unbind(1)
+
     def forward(self, hidden_states, cu_seqlens, position_embeddings, max_seqlen=None, **kwargs):
         n = hidden_states.shape[0]
-        q, k, v = self.qkv(hidden_states).reshape(n, 3, self.num_heads, -1).unbind(1)
+        q, k, v = self.project(hidden_states)
         q, k = apply_rotary_pos_emb_vision(q, k, *position_embeddings)
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         q, k, v = [x.transpose(0, 1).unsqueeze(0) for x in (q, k, v)]

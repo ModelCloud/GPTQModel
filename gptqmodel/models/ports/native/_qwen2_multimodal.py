@@ -81,6 +81,9 @@ class MultimodalDecoderLayer(Qwen2DecoderLayer):
 
 
 class MultimodalTextModel(Qwen2PreTrainedModel):
+    rotary_axes = 3
+    norm_class = Qwen2RMSNorm
+    output_class = BaseModelOutputWithPast
     layer_class = MultimodalDecoderLayer
     rotary_class = MultimodalRotaryEmbedding
     _can_record_outputs = {"hidden_states": MultimodalDecoderLayer, "attentions": MultimodalAttention}
@@ -89,7 +92,7 @@ class MultimodalTextModel(Qwen2PreTrainedModel):
         super().__init__(config)
         self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(self.layer_class(config, layer) for layer in range(config.num_hidden_layers))
-        self.norm = Qwen2RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.norm = self.norm_class(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = self.rotary_class(config)
         self.gradient_checkpointing = False
         self.post_init()
@@ -116,9 +119,9 @@ class MultimodalTextModel(Qwen2PreTrainedModel):
             offset = 0 if cache is None else cache.get_seq_length()
             position_ids = torch.arange(x.size(1), device=x.device)[None, :] + offset
         if position_ids.ndim == 2:
-            position_ids = position_ids.unsqueeze(0).expand(3, -1, -1)
+            position_ids = position_ids.unsqueeze(0).expand(self.rotary_axes, -1, -1)
         text_positions = position_ids[0] if position_ids.size(0) == 4 else None
-        rotary = self.rotary_emb(x, position_ids[-3:])
+        rotary = self.rotary_emb(x, position_ids[-self.rotary_axes:])
         if isinstance(attention_mask, dict):
             masks = attention_mask
         else:
@@ -141,10 +144,11 @@ class MultimodalTextModel(Qwen2PreTrainedModel):
             if deepstack is not None and index < len(deepstack):
                 x = x.clone()
                 x[visual_positions] = x[visual_positions] + deepstack[index].to(x)
-        return BaseModelOutputWithPast(last_hidden_state=self.norm(x), cache=cache)
+        return self.output_class(last_hidden_state=self.norm(x), cache=cache)
 
 
 class CompositeModel(Qwen2PreTrainedModel):
+    output_class = MultimodalBaseModelOutputWithPast
     input_modalities = ("image", "video", "text")
     _can_record_outputs = None
 
@@ -338,15 +342,24 @@ class CompositeModel(Qwen2PreTrainedModel):
             return_dict=True,
             **kwargs,
         )
-        return MultimodalBaseModelOutputWithPast(
+        return self.output_class(
             **output, image_outputs=media.get("image"), video_outputs=media.get("video")
         )
 
 
 class ConditionalGeneration(Qwen2PreTrainedModel, GenerationMixin):
+    expert_count_key = "num_experts"
+    experts_per_token_key = "num_experts_per_tok"
+    output_class = MultimodalCausalLMOutputWithPast
     input_modalities = ("image", "video", "text")
     _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
     _can_record_outputs = None
+
+    @staticmethod
+    def router_auxiliary_loss(router_logits, expert_count, top_k, attention_mask):
+        from .qwen3_moe.modeling_qwen3_moe import load_balancing_loss_func
+
+        return load_balancing_loss_func(router_logits, expert_count, top_k, attention_mask)
 
     def __init__(self, config):
         super().__init__(config)
@@ -418,7 +431,20 @@ class ConditionalGeneration(Qwen2PreTrainedModel, GenerationMixin):
             if labels is not None
             else None
         )
-        return MultimodalCausalLMOutputWithPast(
+        extra = {}
+        if getattr(output, "router_logits", None) is not None:
+            text_config = self.config.text_config
+            auxiliary_loss = self.router_auxiliary_loss(
+                output.router_logits,
+                getattr(text_config, self.expert_count_key),
+                getattr(text_config, self.experts_per_token_key),
+                attention_mask,
+            )
+            if loss is not None:
+                loss = loss + text_config.router_aux_loss_coef * auxiliary_loss.to(loss.device)
+            extra.update(aux_loss=auxiliary_loss, router_logits=output.router_logits)
+        return self.output_class(
+            **extra,
             loss=loss,
             logits=logits,
             cache=output.cache,

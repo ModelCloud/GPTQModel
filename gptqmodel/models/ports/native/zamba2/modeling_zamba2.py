@@ -1,1520 +1,268 @@
-# Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
-# GPT-QModel: modernized to Transformers 5.25 conventions (no legacy return paths).
-# Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
-# Copyright 2024 Zyphra Technologies and the HuggingFace Inc. team. All rights reserved.
-#
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-import math
-from collections.abc import Callable
-from itertools import cycle
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Zamba2 decoder with grouped state-space scans and shared attention adapters."""
 
 import torch
-import torch.nn.functional as F
 from torch import nn
-
-from transformers import initialization as init
+from torch.nn import functional as F
 from transformers.activations import ACT2FN
-from transformers.cache_utils import Cache, DynamicCache
-from transformers.generation import GenerationMixin
-from transformers.integrations import use_kernel_forward_from_hub, use_kernel_func_from_hub_with_fallback, use_kernelized_func
-from transformers.integrations.accelerate import force_accelerate_hooks
-from transformers.masking_utils import create_causal_mask, create_recurrent_attention_mask
-from transformers.modeling_layers import GenericForSequenceClassification, GradientCheckpointingLayer
-from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast, SequenceClassifierOutputWithPast
-from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel, slice_logits_to_keep
-from ..auto import NativePreTrainedModel  # GPT-QModel: vendored classes are library code, not custom code
-from transformers.processing_utils import Unpack
-from transformers.utils import TransformersKwargs, auto_docstring, can_return_tuple, logging
-from transformers.utils.deprecation import deprecate_kwarg
-from transformers.utils.generic import merge_with_config_defaults
-from transformers.utils.output_capturing import capture_outputs
+from transformers.modeling_layers import GradientCheckpointingLayer
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+
+from ...dbrx_ops import apply_rotary_pos_emb, eager_attention_forward, repeat_kv, rotate_half
+from ..jamba.modeling_jamba import apply_mask_to_padding_states, causal_conv1d_forward
+from ..mistral import modeling_mistral as mistral
+from ..zamba import modeling_zamba as zamba
 from .configuration_zamba2 import Zamba2Config
 
 
-logger = logging.get_logger(__name__)
+class Zamba2RMSNorm(mistral.MistralRMSNorm):
+    pass
 
 
-class Zamba2RMSNormGated(torch.nn.Module):
+class Zamba2RMSNormGated(Zamba2RMSNorm):
     def __init__(self, hidden_size, group_size, eps=1e-6):
-        super().__init__()
-        self.weight = nn.Parameter(torch.ones(hidden_size))
-        self.variance_epsilon = eps
+        super().__init__(hidden_size, eps)
         self.group_size = group_size
 
     def forward(self, hidden_states, gate=None):
-        input_dtype = hidden_states.dtype
-        hidden_states = hidden_states.to(torch.float32)
+        x = hidden_states.float()
         if gate is not None:
-            hidden_states = hidden_states * nn.functional.silu(gate.to(torch.float32))
-        *prefix_dims, last_dim = hidden_states.shape
-        group_count = last_dim // self.group_size
-        hidden_states_group = hidden_states.view(*prefix_dims, group_count, self.group_size)
-        variance = hidden_states_group.pow(2).mean(-1, keepdim=True)
-        hidden_states_group = hidden_states_group * torch.rsqrt(variance + self.variance_epsilon)
-        hidden_states = hidden_states_group.view(*prefix_dims, group_count * self.group_size)
-        return self.weight * hidden_states.to(input_dtype)
+            x = x * F.silu(gate.float())
+        grouped = x.unflatten(-1, (-1, self.group_size))
+        normalized = grouped * torch.rsqrt(grouped.square().mean(-1, keepdim=True) + self.variance_epsilon)
+        return (self.weight * normalized.flatten(-2)).to(hidden_states.dtype)
+
+
+def segment_sum(x):
+    length = x.size(-1)
+    tiled = x.unsqueeze(-1).expand(*x.shape, length)
+    triangle = torch.ones((length, length), dtype=torch.bool, device=x.device)
+    sums = tiled.masked_fill(~triangle.tril(-1), 0).cumsum(-2)
+    return sums.masked_fill(~triangle.tril(), -torch.inf)
+
+
+def chunk_scan(x, dt, a, b, c, direct, chunk_size, previous=None):
+    batch, length, heads, dim = x.shape
+    pad = -length % chunk_size
+
+    def chunks(value):
+        if pad:
+            zeros = value.new_zeros(batch, pad, *value.shape[2:])
+            value = torch.cat((value, zeros), dim=1)
+        return value.unflatten(1, (-1, chunk_size))
+
+    scaled = chunks(x * dt.unsqueeze(-1))
+    rates = chunks(dt * a).permute(0, 3, 1, 2)
+    totals = rates.cumsum(-1)
+    b, c = chunks(b), chunks(c)
+    mixing = torch.einsum("bcthn,bcshn->bctsh", c, b)
+    mixing = mixing * segment_sum(rates).exp().permute(0, 2, 3, 4, 1)
+    within = torch.einsum("bctsh,bcshp->bcthp", mixing, scaled)
+    rest = (totals[..., -1:] - totals).exp().permute(0, 2, 3, 1)
+    entering = torch.einsum("bcthp,bcthn->bchpn", scaled, b * rest.unsqueeze(-1))
+    carry = torch.zeros_like(entering[:, 0]) if previous is None else previous
+    cross = []
+    for i in range(entering.shape[1]):
+        cross.append(carry)
+        carry = carry * totals[:, :, i, -1].exp()[:, :, None, None] + entering[:, i]
+    cross = torch.stack(cross, 1)
+    propagated = torch.einsum("bcthn,bchpn->bcthp", c, cross) * totals.exp().permute(0, 2, 3, 1).unsqueeze(-1)
+    return (within + propagated).flatten(1, 2)[:, :length] + x * direct[:, None], carry
 
 
-class Zamba2RMSNorm(nn.Module):
-    def __init__(self, hidden_size, eps=1e-6):
-        """
-        Zamba2RMSNorm is equivalent to T5LayerNorm and LlamaRMSNorm
-        """
-        super().__init__()
-        self.weight = nn.Parameter(torch.ones(hidden_size))
-        self.variance_epsilon = eps
-
-    def forward(self, hidden_states):
-        input_dtype = hidden_states.dtype
-        hidden_states = hidden_states.to(torch.float32)
-        variance = hidden_states.pow(2).mean(-1, keepdim=True)
-        hidden_states = hidden_states * torch.rsqrt(variance + self.variance_epsilon)
-        return self.weight * hidden_states.to(input_dtype)
-
-    def extra_repr(self):
-        return f"{self.weight.shape[0]}, eps={self.variance_epsilon}"
-
-
-class Zamba2RotaryEmbedding(nn.Module):
-    def __init__(self, config: Zamba2Config):
-        super().__init__()
-        self.max_seq_len_cached = config.max_position_embeddings
-        self.original_max_seq_len = config.max_position_embeddings
-
-        self.config = config
-
-        self.rope_type = self.config.rope_parameters["rope_type"]
-        rope_init_fn: Callable = self.compute_default_rope_parameters
-        if self.rope_type != "default":
-            rope_init_fn = ROPE_INIT_FUNCTIONS[self.rope_type]
-        inv_freq, self.attention_scaling = rope_init_fn(self.config)
-
-        self.inv_freq = nn.Buffer(inv_freq, persistent=False)
-        self.original_inv_freq = nn.Buffer(inv_freq.clone(), persistent=False)
-
-    @staticmethod
-    def compute_default_rope_parameters(config: Zamba2Config, **kwargs) -> tuple[torch.Tensor, float]:
-        """
-        Computes the inverse frequencies according to the original RoPE implementation
-        Args:
-            config ([`~transformers.PreTrainedConfig`]):
-                The model configuration.
-        Returns:
-            Tuple of (`torch.Tensor`, `float`), containing the inverse frequencies for the RoPE embeddings and the
-            post-processing scaling factor applied to the computed cos/sin (unused in this type of RoPE).
-        """
-        base = config.rope_parameters["rope_theta"]
-        dim = getattr(config, "head_dim", None) or config.hidden_size // config.num_attention_heads
-
-        attention_factor = 1.0  # Unused in this type of RoPE
-        # Compute the inverse frequencies
-        inv_freq = 1.0 / (base ** (torch.arange(0, dim, 2, dtype=torch.float) / dim))
-        return inv_freq, attention_factor
-
-    @dynamic_rope_update  # power user: used with advanced RoPE types (e.g. dynamic rope)
-    def forward(self, x, position_ids):
-        freqs = position_ids[..., None].float() * self.inv_freq.to(device=x.device, dtype=torch.float)
-        emb = torch.cat((freqs, freqs), dim=-1)
-        cos = emb.cos() * self.attention_scaling
-        sin = emb.sin() * self.attention_scaling
-
-        return cos.to(dtype=x.dtype), sin.to(dtype=x.dtype)
-
-
-def rotate_half(x):
-    """Rotates half the hidden dims of the input."""
-    x1 = x[..., : x.shape[-1] // 2]
-    x2 = x[..., x.shape[-1] // 2 :]
-    return torch.cat((-x2, x1), dim=-1)
-
-
-@use_kernel_forward_from_hub("rotary_pos_emb")
-def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
-    """Applies Rotary Position Embedding to the query and key tensors.
-
-    Args:
-        q (`torch.Tensor`): The query tensor.
-        k (`torch.Tensor`): The key tensor.
-        cos (`torch.Tensor`): The cosine part of the rotary embedding.
-        sin (`torch.Tensor`): The sine part of the rotary embedding.
-        unsqueeze_dim (`int`, *optional*, defaults to 1):
-            The 'unsqueeze_dim' argument specifies the dimension along which to unsqueeze cos[position_ids] and
-            sin[position_ids] so that they can be properly broadcasted to the dimensions of q and k. For example, note
-            that cos[position_ids] and sin[position_ids] have the shape [batch_size, seq_len, head_dim]. Then, if q and
-            k have the shape [batch_size, heads, seq_len, head_dim], then setting unsqueeze_dim=1 makes
-            cos[position_ids] and sin[position_ids] broadcastable to the shapes of q and k. Similarly, if q and k have
-            the shape [batch_size, seq_len, heads, head_dim], then set unsqueeze_dim=2.
-    Returns:
-        `tuple(torch.Tensor)` comprising of the query and key tensors rotated using the Rotary Position Embedding.
-    """
-    cos = cos.unsqueeze(unsqueeze_dim)
-    sin = sin.unsqueeze(unsqueeze_dim)
-    q_embed = (q * cos) + (rotate_half(q) * sin)
-    k_embed = (k * cos) + (rotate_half(k) * sin)
-    return q_embed, k_embed
-
-
-def repeat_kv(hidden_states: torch.Tensor, n_rep: int) -> torch.Tensor:
-    """
-    This is the equivalent of torch.repeat_interleave(x, dim=1, repeats=n_rep). The hidden states go from (batch,
-    num_key_value_heads, seqlen, head_dim) to (batch, num_attention_heads, seqlen, head_dim)
-    """
-    batch, num_key_value_heads, slen, head_dim = hidden_states.shape
-    if n_rep == 1:
-        return hidden_states
-    hidden_states = hidden_states[:, :, None, :, :].expand(batch, num_key_value_heads, n_rep, slen, head_dim)
-    return hidden_states.reshape(batch, num_key_value_heads * n_rep, slen, head_dim)
-
-
-def eager_attention_forward(
-    module: nn.Module,
-    query: torch.Tensor,
-    key: torch.Tensor,
-    value: torch.Tensor,
-    attention_mask: torch.Tensor | None,
-    scaling: float,
-    dropout: float = 0.0,
-    **kwargs: Unpack[TransformersKwargs],
-):
-    key_states = repeat_kv(key, module.num_key_value_groups)
-    value_states = repeat_kv(value, module.num_key_value_groups)
-
-    attn_weights = torch.matmul(query, key_states.transpose(2, 3)) * scaling
-    if attention_mask is not None:
-        attn_weights = attn_weights + attention_mask
-
-    attn_weights = nn.functional.softmax(attn_weights, dim=-1, dtype=torch.float32).to(query.dtype)
-    attn_weights = nn.functional.dropout(attn_weights, p=dropout, training=module.training)
-    attn_output = torch.matmul(attn_weights, value_states)
-    attn_output = attn_output.transpose(1, 2).contiguous()
-
-    return attn_output, attn_weights
-
-
-@use_kernelized_func(apply_rotary_pos_emb)
-class Zamba2Attention(nn.Module):
-    """
-    Multi-headed attention from 'Attention Is All You Need' paper.
-
-    Adapted from gptqmodel.models.ports.native.mistral.modeling_mistral.MistralAttention:
-    The input dimension here is attention_hidden_size = 2 * hidden_size, and head_dim = attention_hidden_size // num_heads.
-    The extra factor of 2 comes from the input being the concatenation of original_hidden_states with the output of the previous (mamba) layer
-    (see fig. 2 in https://huggingface.co/papers/2405.16712).
-    Additionally, replaced
-    attn_weights = torch.matmul(query_states, key_states.transpose(2, 3)) / math.sqrt(self.head_dim) with
-    attn_weights = torch.matmul(query_states, key_states.transpose(2, 3)) / math.sqrt(self.head_dim/2)
-    Finally, this attention layer contributes to tied transformer blocks aimed to increasing compute without increasing model size. Because this
-    layer is tied, un-tied adapters (formally the same as LoRA but used in the base model) modules are added to the q, k, v projectors to increase
-    expressivity with a small memory overhead (see Fig. 2 of https://huggingface.co/papers/2411.15242).
-    """
-
-    def __init__(
-        self,
-        config: Zamba2Config,
-        layer_idx: int | None = None,
-        num_fwd_mem_blocks: int | None = None,
-        block_id: int | None = None,
-    ):
-        super().__init__()
-        self.config = config
-        self.layer_idx = layer_idx
-        self.head_dim = getattr(config, "head_dim", config.hidden_size // config.num_attention_heads)
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
-        self.scaling = (self.head_dim / 2) ** -0.5
-        self.attention_dropout = config.attention_dropout
-        self.is_causal = True
-        self.q_proj = nn.Linear(config.attention_hidden_size, config.num_attention_heads * self.head_dim, bias=False)
-        self.k_proj = nn.Linear(config.attention_hidden_size, config.num_key_value_heads * self.head_dim, bias=False)
-        self.v_proj = nn.Linear(config.attention_hidden_size, config.num_key_value_heads * self.head_dim, bias=False)
-        self.o_proj = nn.Linear(config.num_attention_heads * self.head_dim, config.hidden_size, bias=False)
-        self.attention_hidden_size = config.attention_hidden_size
-        self.num_fwd_mem_blocks = num_fwd_mem_blocks
-        self.layer_block_map = config.hybrid_layer_ids
-        self.block_id = block_id
-
-        if config.use_shared_attention_adapter:
-            self.linear_q_adapter_list = nn.ModuleList([])
-            self.linear_k_adapter_list = nn.ModuleList([])
-            self.linear_v_adapter_list = nn.ModuleList([])
-
-            for i in range(self.num_fwd_mem_blocks):
-                if i % config.num_mem_blocks == block_id:
-                    linear_q_adapter = nn.Sequential(
-                        nn.Linear(self.attention_hidden_size, self.config.adapter_rank, bias=False),
-                        nn.Linear(self.config.adapter_rank, self.attention_hidden_size, bias=False),
-                    )
-                    linear_k_adapter = nn.Sequential(
-                        nn.Linear(self.attention_hidden_size, self.config.adapter_rank, bias=False),
-                        nn.Linear(self.config.adapter_rank, self.attention_hidden_size, bias=False),
-                    )
-                    linear_v_adapter = nn.Sequential(
-                        nn.Linear(self.attention_hidden_size, self.config.adapter_rank, bias=False),
-                        nn.Linear(self.config.adapter_rank, self.attention_hidden_size, bias=False),
-                    )
-                else:
-                    linear_q_adapter = nn.Identity()
-                    linear_k_adapter = nn.Identity()
-                    linear_v_adapter = nn.Identity()
-                self.linear_q_adapter_list.append(linear_q_adapter)
-                self.linear_k_adapter_list.append(linear_k_adapter)
-                self.linear_v_adapter_list.append(linear_v_adapter)
-
-        self.layer_dic = {value: index for index, value in enumerate(self.layer_block_map)}
-
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
-    def forward(
-        self,
-        hidden_states: torch.Tensor,
-        layer_idx: int,
-        attention_mask: torch.Tensor | None = None,
-        cache: Cache | None = None,
-        position_embeddings: tuple[torch.Tensor, torch.Tensor] | None = None,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> tuple[torch.Tensor, torch.Tensor | None, tuple[torch.Tensor] | None]:
-        input_shape = hidden_states.shape[:-1]
-        hidden_shape = (*input_shape, -1, self.head_dim)
-
-        query_states = self.q_proj(hidden_states)
-        key_states = self.k_proj(hidden_states)
-        value_states = self.v_proj(hidden_states)
-        if self.config.use_shared_attention_adapter:
-            adapter_layer_idx = self.layer_dic[layer_idx]
-            query_states = query_states + self.linear_q_adapter_list[adapter_layer_idx](hidden_states)
-            key_states = key_states + self.linear_k_adapter_list[adapter_layer_idx](hidden_states)
-            value_states = value_states + self.linear_v_adapter_list[adapter_layer_idx](hidden_states)
-
-        query_states = query_states.view(hidden_shape).transpose(1, 2)
-        key_states = key_states.view(hidden_shape).transpose(1, 2)
-        value_states = value_states.view(hidden_shape).transpose(1, 2)
-
-        if self.config.use_mem_rope:
-            cos, sin = position_embeddings
-            query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
-
-        if cache is not None:
-            key_states, value_states = cache.update(key_states, value_states, layer_idx, kwargs=kwargs)
-
-        attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
-        )
-
-        attn_output, attn_weights = attention_interface(
-            self,
-            query_states,
-            key_states,
-            value_states,
-            attention_mask,
-            dropout=0.0 if not self.training else self.attention_dropout,
-            scaling=self.scaling,
-            **kwargs,
-        )
-
-        attn_output = attn_output.reshape(*input_shape, -1).contiguous()
-        attn_output = self.o_proj(attn_output)
-        return attn_output, attn_weights
-
-
-@use_kernel_func_from_hub_with_fallback("causal_conv1d_update", "causal_conv1d")
-def causal_conv1d_update(
-    hidden_states: torch.Tensor,
-    conv_state: torch.Tensor,
-    weight: nn.Parameter,
-    bias: nn.Parameter | None = None,
-    activation: str | None = None,
-):
-    _, hidden_size, seq_len = hidden_states.shape
-    state_len = conv_state.shape[-1]
-
-    hidden_states_new = torch.cat([conv_state, hidden_states], dim=-1).to(weight.dtype)
-    conv_state.copy_(hidden_states_new[:, :, -state_len:])
-    out = F.conv1d(hidden_states_new, weight.unsqueeze(1), bias, padding=0, groups=hidden_size)
-    out = out[:, :, -seq_len:]
-    if activation is not None:
-        out = ACT2FN[activation](out)
-    return out.to(hidden_states.dtype)
-
-
-@use_kernel_func_from_hub_with_fallback("causal_conv1d_fn", "causal_conv1d")
-def causal_conv1d_fn(
-    hidden_states: torch.Tensor,
-    weight: nn.Parameter,
-    bias: nn.Parameter | None = None,
-    activation: str | None = None,
-    dilation: int = 1,
-    **kwargs,
-):
-    _, hidden_size, seq_len = hidden_states.shape
-    padding = (weight.shape[-1] - 1) * dilation
-
-    out = F.conv1d(
-        hidden_states.to(weight.dtype),
-        weight=weight.unsqueeze(1),
-        bias=bias,
-        padding=padding,
-        groups=hidden_size,
-        dilation=dilation,
-    )[:, :, :seq_len]
-    if activation is not None:
-        out = ACT2FN[activation](out)
-    return out.to(hidden_states.dtype)
-
-
-@use_kernel_forward_from_hub("causal_conv1d_forward")
-def causal_conv1d_forward(
-    conv1d: nn.Conv1d,
-    hidden_states: torch.Tensor,
-    cache: Cache | None,
-    layer_idx: int,
-    activation: str | None = None,
-    state_idx: int = 0,
-    **kwargs,
-) -> torch.Tensor:
-    """
-    Causal depthwise convolution of a linear attention layer, reading and updating its conv state in `cache`.
-    Layers list it in `use_kernelized_func`, so that `kernelize` can replace it, e.g. with a runtime that manages
-    the conv state itself.
-
-    Args:
-        conv1d (`nn.Conv1d`):
-            The depthwise convolution, whose weights and kernel size are used.
-        hidden_states (`torch.Tensor` of shape `(batch_size, channels, seq_len)`):
-            The input to the convolution.
-        cache (`Cache`, *optional*):
-            The cache holding the conv state, updated in place.
-        layer_idx (`int`):
-            The index of the layer in `cache`.
-        activation (`str`, *optional*):
-            The activation applied to the output of the convolution.
-        state_idx (`int`, *optional*, defaults to 0):
-            Which of the layer's conv states to use.
-        kwargs:
-            Passed to the convolution kernel.
-
-    Returns:
-        `torch.Tensor` of shape `(batch_size, channels, seq_len)`: The output of the convolution.
-    """
-    seq_len = hidden_states.shape[-1]
-    conv_state = cache.get_conv_state(layer_idx, state_idx=state_idx) if cache is not None else None
-    weight = conv1d.weight.squeeze(1)
-
-    # Single-token cached decode: the fused per-step kernel updates the conv state in-place.
-    if conv_state is not None and seq_len == 1 and not cache.is_recording_past(layer_idx):
-        cache.increase_count(layer_idx, state_idx)
-        return causal_conv1d_update(hidden_states, conv_state, weight, conv1d.bias, activation=activation)
-
-    if cache is not None:
-        hidden_states = cache.update_conv_state(
-            hidden_states, layer_idx, state_idx=state_idx, conv_kernel_size=conv1d.kernel_size[0]
-        )
-    hidden_states = causal_conv1d_fn(hidden_states, weight, conv1d.bias, activation=activation, **kwargs)
-    # Drop the previous states prepended by the cache
-    if cache is not None:
-        hidden_states = hidden_states[:, :, -seq_len:]
-    return hidden_states
-
-
-def apply_mask_to_padding_states(hidden_states, attention_mask):
-    """
-    Tunes out the hidden states for padding tokens, see https://github.com/state-spaces/mamba/issues/66
-    """
-    # NOTE: attention mask is a 2D boolean tensor
-    if attention_mask is not None:
-        dtype = hidden_states.dtype
-        hidden_states = (hidden_states * attention_mask[:, :, None]).to(dtype)
-
-    return hidden_states
-
-
-def pad_tensor_by_size(input_tensor: torch.Tensor, pad_size: int):
-    """
-    Padding x tensor with `pad_size` on the seq_len dim (dim=1)
-
-    Assumes that we only have tensors of either size 4 or 3
-    """
-    pad_shape = (0, 0, 0, 0, 0, pad_size, 0, 0) if len(input_tensor.shape) == 4 else (0, 0, 0, pad_size, 0, 0)
-
-    return torch.nn.functional.pad(input_tensor, pad_shape, mode="constant", value=0)
-
-
-def reshape_into_chunks(input_tensor, pad_size, chunk_size):
-    """
-    Padding input_tensor with `pad_size` on the seq_len dim (dim=1) and
-    simultaneously splitting it into chunk sequences.
-
-    Assumes that we only have tensors of either size 4 or 3
-    """
-    # [bsz, seq_len, ...] -> [bsz, seq_len multiple of chunk_size, ...]
-    input_tensor = pad_tensor_by_size(input_tensor, pad_size)
-
-    if len(input_tensor.shape) == 3:
-        # [bsz, seq_len multiple of chunk_size, num_heads] -> [bsz, -1, chunk_size, num_heads]
-        return input_tensor.reshape(input_tensor.shape[0], -1, chunk_size, input_tensor.shape[2])
-    else:
-        # [bsz, seq_len multiple of chunk_size, num_heads, head_dim or state_size] -> [bsz, -1, chunk_size, num_heads, head_dim or state_size]
-        return input_tensor.reshape(
-            input_tensor.shape[0], -1, chunk_size, input_tensor.shape[2], input_tensor.shape[3]
-        )
-
-
-def segment_sum(input_tensor):
-    """
-    More stable segment sum calculation. Uses cumulative sums and masking instead of direct subtractions.
-    """
-    chunk_size = input_tensor.size(-1)
-    # 1. expand input tensor to have an additional dimension and repeat along that dimension
-    # [..., chunk_size] -> [..., chunk_size, chunk_size]
-    input_tensor = input_tensor[..., None].expand(*input_tensor.size(), chunk_size)
-    # 2. create a lower triangular mask with the diagonal set to 0 to 0 out elements above diag
-    mask = torch.tril(torch.ones(chunk_size, chunk_size, device=input_tensor.device, dtype=torch.bool), diagonal=-1)
-    input_tensor = input_tensor.masked_fill(~mask, 0)
-    # 3. compute actual cumsum
-    tensor_segsum = torch.cumsum(input_tensor, dim=-2)
-
-    # 4. apply mask to keep only the lower triangular part of the cumulative sum result (incl diagonal this time)
-    mask = torch.tril(torch.ones(chunk_size, chunk_size, device=input_tensor.device, dtype=torch.bool), diagonal=0)
-    tensor_segsum = tensor_segsum.masked_fill(~mask, -torch.inf)
-    return tensor_segsum
-
-
-@use_kernel_func_from_hub_with_fallback("selective_state_update", "mamba_ssm")
-def mamba2_selective_state_update(
-    state: torch.Tensor,
-    hidden_states: torch.Tensor,
-    dt: torch.Tensor,
-    A: torch.Tensor,
-    B: torch.Tensor,
-    C: torch.Tensor,
-    D: torch.Tensor | None = None,
-    dt_bias: torch.Tensor | None = None,
-    dt_softplus: bool = False,
-    z: torch.Tensor | None = None,
-    **kwargs,
-):
-    batch_size, num_heads, head_dim = hidden_states.shape
-    num_groups = B.shape[1]
-    state_size = B.shape[-1]
-
-    if dt_bias is not None:
-        dt = dt + dt_bias.to(dt.dtype)
-    if dt_softplus:
-        dt = F.softplus(dt)
-    dt = dt[..., None]
-
-    # Discretize A
-    dA = torch.exp(dt.float() * A.float()).to(device=state.device)
-
-    # Discretize B
-    B = B.reshape(batch_size, num_groups, 1, state_size)
-    B = B.expand(batch_size, num_groups, num_heads // num_groups, state_size).contiguous()
-    B = B.reshape(batch_size, num_heads, 1, state_size)
-    dB = dt * B
-
-    # Discretize x into dB
-    dBx = (dB * hidden_states[..., None]).to(device=state.device)
-
-    # State calculation
-    ssm_states = state * dA + dBx
-    state.copy_(ssm_states.to(state.dtype))
-
-    # Subsequent output
-    C = C.reshape(batch_size, num_groups, 1, state_size)
-    C = C.expand(batch_size, num_groups, num_heads // num_groups, state_size).contiguous()
-    C = C.reshape(batch_size, num_heads, state_size)
-
-    # Reshape ssm_states to merge the first two dimensions
-    ssm_states = ssm_states.to(device=C.device, dtype=C.dtype)
-    ssm_states_reshaped = ssm_states.view(batch_size * num_heads, head_dim, state_size)
-    C_reshaped = C.view(batch_size * num_heads, state_size, 1)
-    out = torch.bmm(ssm_states_reshaped, C_reshaped)
-    out = out.view(batch_size, num_heads, head_dim)
-
-    # D skip connection
-    if D is not None:
-        out = (out + hidden_states * D).to(out.dtype)
-
-    if z is not None:
-        out = out * F.silu(z)
-
-    return out.to(hidden_states.dtype)
-
-
-@use_kernel_func_from_hub_with_fallback("mamba_chunk_scan_combined", "mamba_ssm")
-def mamba2_chunk_scan(
-    hidden_states: torch.Tensor,
-    dt: torch.Tensor,
-    A: torch.Tensor,
-    B: torch.Tensor,
-    C: torch.Tensor,
-    chunk_size: int,
-    D: torch.Tensor | None = None,
-    dt_bias: torch.Tensor | None = None,
-    initial_states: torch.Tensor | None = None,
-    dt_softplus: bool = False,
-    dt_limit: tuple[float, float] = (0.0, float("inf")),
-    return_final_states: bool = False,
-    **kwargs,
-):
-    batch_size, sequence_length, num_heads, head_dim = hidden_states.shape
-    num_groups = B.shape[2]
-
-    if dt_bias is not None:
-        dt = dt + dt_bias.to(dt.dtype)
-    if dt_softplus:
-        dt = F.softplus(dt)
-    dt = torch.clamp(dt, min=dt_limit[0], max=dt_limit[1])
-
-    hidden_states = hidden_states.float()
-    B = B.float().repeat_interleave(num_heads // num_groups, dim=2, output_size=num_heads)
-    C = C.float().repeat_interleave(num_heads // num_groups, dim=2, output_size=num_heads)
-
-    pad_size = (chunk_size - sequence_length % chunk_size) % chunk_size
-    D_residual = None
-    if D is not None:
-        D_residual = D[..., None] * pad_tensor_by_size(hidden_states, pad_size)
-
-    # Discretize x and A
-    hidden_states = hidden_states * dt[..., None].float()
-    A = A.to(hidden_states.dtype) * dt.float()
-
-    # Rearrange into blocks/chunks. This fixes the layout the einsums below are written against:
-    # b = batch, c = chunk index, l and s = positions within a chunk, h = head, p = head_dim,
-    # n = ssm state. So hidden_states is (b, c, l, h, p) and B and C are (b, c, l, h, n).
-    hidden_states, A, B, C = [reshape_into_chunks(tensor, pad_size, chunk_size) for tensor in (hidden_states, A, B, C)]
-
-    A = A.permute(0, 3, 1, 2)
-    A_cumsum = torch.cumsum(A, dim=-1)
-
-    # 1. Compute the output for each intra-chunk (diagonal blocks)
-    # This is the analog of a causal mask
-    L = torch.exp(segment_sum(A))
-
-    # Contraction of C and B to get G (attention-weights like): sum over the state n, leaving a
-    # position-by-position score per head. (b,c,l,h,n) x (b,c,s,h,n) -> (b,c,l,s,h).
-    G = torch.einsum("bclhn,bcshn->bclsh", C, B)
-
-    # Compute M, equivalent to applying attention mask to weights
-    M = G * L.permute(0, 2, 3, 4, 1)
-
-    # Compute Y_diag (apply to values): sum over the source position s. (b,c,l,s,h) x (b,c,s,h,p)
-    # -> (b,c,l,h,p).
-    Y_diag = torch.einsum("bclsh,bcshp->bclhp", M, hidden_states)
-
-    # 2. Compute the state for each intra-chunk
-    # (right term of low-rank factorization of off-diagonal blocks; B terms)
-    decay_states = torch.exp(A_cumsum[:, :, :, -1:] - A_cumsum)
-    B_decay = B * decay_states.permute(0, -2, -1, 1)[..., None]
-    # Sum over the positions l in the chunk: (b,c,l,h,n) x (b,c,l,h,p) -> (b,c,h,p,n).
-    states = torch.einsum("bclhn,bclhp->bchpn", B_decay, hidden_states)
-
-    # 3. Compute the inter-chunk SSM recurrence; produces correct SSM states at chunk boundaries
-    # (middle term of factorization of off-diag blocks; A terms)
-    previous_states = (
-        initial_states[:, None].to(dtype=states.dtype, device=states.device)
-        if initial_states is not None
-        else torch.zeros_like(states[:, :1])
-    )
-    states = torch.cat([previous_states, states], dim=1)
-    decay_chunk = torch.exp(segment_sum(F.pad(A_cumsum[:, :, :, -1], (1, 0)))).transpose(1, 3)
-    # Sum over the source chunk z to get each chunk's start state: (b,z,c,h) x (b,z,h,p,n) -> (b,c,h,p,n).
-    new_states = torch.einsum("bzch,bzhpn->bchpn", decay_chunk, states)
-    states, final_state = new_states[:, :-1], new_states[:, -1]
-
-    # 4. Compute state -> output conversion per chunk
-    # (left term of low-rank factorization of off-diagonal blocks; C terms)
-    state_decay_out = torch.exp(A_cumsum)
-    # Sum over the state n again, now against each chunk's start state: (b,c,l,h,n) x (b,c,h,p,n)
-    # -> (b,c,l,h,p).
-    C_times_states = torch.einsum("bclhn,bchpn->bclhp", C, states)
-    Y_off = C_times_states * state_decay_out.permute(0, 2, 3, 1)[..., None]
-
-    # Add output of intra-chunk and inter-chunk terms (diagonal and off-diagonal blocks).
-    # `contiguous` because einsum may return a permuted view, and callers such as FalconH1Mixer
-    # call `.view()` on this return value, which a permuted view refuses.
-    output = (Y_diag + Y_off).contiguous()
-    output = output.reshape(batch_size, -1, num_heads, head_dim)
-
-    if D_residual is not None:
-        output = output + D_residual
-
-    # Cutting off padded chunks
-    if pad_size > 0:
-        output = output[:, :sequence_length]
-
-    if return_final_states:
-        return output, final_state
-
-    return output
-
-
-@use_kernel_forward_from_hub("mamba2_scan_forward")
-def mamba2_scan_forward(
-    module: nn.Module,
-    hidden_states: torch.Tensor,
-    B: torch.Tensor,
-    C: torch.Tensor,
-    dt: torch.Tensor,
-    cache: Cache | None,
-    **kwargs,
-) -> torch.Tensor:
-    """
-    Selective scan of a Zamba2 layer (state space duality, SSD), reading and updating its recurrent state in `cache`.
-    Layers list it in `use_kernelized_func`, so that `kernelize` can replace it, e.g. with a runtime that manages the
-    recurrent state itself.
-
-    Args:
-        module (`nn.Module`):
-            The mixer, from which `A_log`, `D`, `dt_bias`, `time_step_limit`, `chunk_size`, `layer_idx` and the layer
-            geometry are read.
-        hidden_states (`torch.Tensor` of shape `(batch_size, seq_len, num_heads * head_dim)`):
-            The input to the scan.
-        B (`torch.Tensor` of shape `(batch_size, seq_len, n_groups * ssm_state_size)`):
-            The input projection of the state space model.
-        C (`torch.Tensor` of shape `(batch_size, seq_len, n_groups * ssm_state_size)`):
-            The output projection of the state space model.
-        dt (`torch.Tensor` of shape `(batch_size, seq_len, num_heads)`):
-            The time step, before `dt_bias` and softplus.
-        cache (`Cache`, *optional*):
-            The cache holding the recurrent state, updated in place.
-        kwargs:
-            Passed to the scan kernels.
-
-    Returns:
-        `torch.Tensor` of shape `(batch_size, seq_len, num_heads * head_dim)`: The output of the scan, including the
-        `D` skip connection.
-    """
-    batch_size, seq_len, _ = hidden_states.shape
-    recurrent_state = cache.get_recurrent_state(module.layer_idx, state_idx=0) if cache is not None else None
-    A = -torch.exp(module.A_log.float())
-
-    # Recurrent form
-    if recurrent_state is not None and seq_len == 1:
-        hidden_states = hidden_states.view(batch_size, module.num_heads, module.head_dim)
-        dt = dt.transpose(1, 2).expand(-1, -1, module.head_dim)
-        A = A[:, None, None].expand(-1, module.head_dim, module.ssm_state_size)
-        B = B.view(batch_size, module.n_groups, module.ssm_state_size)
-        C = C.view(batch_size, module.n_groups, module.ssm_state_size)
-        D = module.D[:, None].expand(-1, module.head_dim)
-        dt_bias = module.dt_bias[:, None].expand(-1, module.head_dim)
-        # We need to clone here because the kernel below updates it in-place, and we want out-of-place for the Cache in case
-        # we record the history
-        next_state = recurrent_state.clone()
-        scan_output = mamba2_selective_state_update(
-            next_state, hidden_states, dt, A, B, C, D, z=None, dt_bias=dt_bias, dt_softplus=True, **kwargs
-        )
-        cache.update_recurrent_state(next_state, module.layer_idx)
-        return scan_output.view(batch_size, 1, -1)
-
-    # Chunked form
-    num_intermediate_recurrent_states = (
-        cache.get_recurrent_states_to_keep(module.layer_idx) if cache is not None else 0
-    )
-    # Cannot be more than the number of tokens
-    num_intermediate_recurrent_states = min(num_intermediate_recurrent_states, seq_len)
-    # Since we want the last num_intermediate_recurrent_states, we need to artifically remove them from the chunks, and split the inputs
-    effective_sequence_length = seq_len - num_intermediate_recurrent_states
-    chunked_hidden_states, sequential_hidden_states = torch.tensor_split(
-        hidden_states, [effective_sequence_length], dim=1
-    )
-    chunked_dt, sequential_dt = torch.tensor_split(dt, [effective_sequence_length], dim=1)
-    chunked_B, sequential_B = torch.tensor_split(B, [effective_sequence_length], dim=1)
-    chunked_C, sequential_C = torch.tensor_split(C, [effective_sequence_length], dim=1)
-
-    all_outputs = []
-    # First, perform the fast scan computation (if we don't need only sequential)
-    scan_output = mamba2_chunk_scan(
-        chunked_hidden_states.view(batch_size, effective_sequence_length, module.num_heads, module.head_dim),
-        chunked_dt,
-        A,
-        chunked_B.view(batch_size, effective_sequence_length, module.n_groups, module.ssm_state_size),
-        chunked_C.view(batch_size, effective_sequence_length, module.n_groups, module.ssm_state_size),
-        chunk_size=module.chunk_size,
-        D=module.D,
-        z=None,
-        return_final_states=cache is not None,
-        dt_bias=module.dt_bias,
-        dt_softplus=True,
-        initial_states=recurrent_state,
-        dt_limit=module.time_step_limit,
-        **kwargs,
-    )
-    last_scan_recurrent_state = recurrent_state
-    # The number of outputs varies depending on the flag
-    if cache is not None:
-        scan_output, last_scan_recurrent_state = scan_output
-    # Collect it
-    all_outputs.append(scan_output.reshape(batch_size, effective_sequence_length, module.intermediate_size))
-
-    # If we need to return intermediate recurrent state, we now do it sequentially after the chunked part
-    intermediate_recurrent_states = []
-    last_recurrent_state = (
-        last_scan_recurrent_state if last_scan_recurrent_state is not None else A.new_zeros(B.shape[0], *A.shape)
-    )
-    # Keep the state at the scan/recurrent boundary to allow rolling back all sequential tokens
-    if effective_sequence_length > 0 and num_intermediate_recurrent_states > 0:
-        intermediate_recurrent_states.append(last_recurrent_state.clone())
-    for i in range(num_intermediate_recurrent_states):
-        local_output = mamba2_selective_state_update(
-            last_recurrent_state,
-            sequential_hidden_states[:, i].view(batch_size, module.num_heads, module.head_dim),
-            sequential_dt[:, i : i + 1].transpose(1, 2).expand(-1, -1, module.head_dim),
-            A[:, None, None].expand(-1, module.head_dim, module.ssm_state_size),
-            sequential_B[:, i].view(batch_size, module.n_groups, module.ssm_state_size),
-            sequential_C[:, i].view(batch_size, module.n_groups, module.ssm_state_size),
-            module.D[:, None].expand(-1, module.head_dim),
-            z=None,
-            dt_bias=module.dt_bias[:, None].expand(-1, module.head_dim),
-            dt_softplus=True,
-            **kwargs,
-        )
-        # Combine them
-        all_outputs.append(local_output.view(batch_size, 1, -1))
-        # Note that we need to copy here to correctly store them since it's updated in-place
-        intermediate_recurrent_states.append(last_recurrent_state.clone())
-
-    # Cat all outputs
-    scan_output = torch.cat(all_outputs, dim=1)
-
-    # In case we needed intermediate states, we return them, otherwise the last one is the chunked one
-    last_recurrent_state = (
-        intermediate_recurrent_states if len(intermediate_recurrent_states) > 0 else last_scan_recurrent_state
-    )
-    if cache is not None:
-        cache.update_recurrent_state(last_recurrent_state, module.layer_idx)
-
-    return scan_output
-
-
-@use_kernel_func_from_hub_with_fallback("mamba_split_conv1d_scan_combined", "mamba_ssm")
-def mamba2_split_conv1d_scan_combined(
-    zxbcdt: torch.Tensor,
-    conv1d_weight: torch.Tensor,
-    conv1d_bias: torch.Tensor | None,
-    dt_bias: torch.Tensor,
-    A: torch.Tensor,
-    D: torch.Tensor,
-    chunk_size: int,
-    initial_states: torch.Tensor | None = None,
-    dt_limit: tuple[float, float] = (0.0, float("inf")),
-    return_final_states: bool = False,
-    activation: str = "silu",
-    rmsnorm_weight: torch.Tensor | None = None,
-    rmsnorm_eps: float = 1e-6,
-    outproj_weight: torch.Tensor | None = None,
-    outproj_bias: torch.Tensor | None = None,
-    headdim: int | None = None,
-    ngroups: int = 1,
-    norm_before_gate: bool = True,
-    **kwargs,
-):
-    return None
-
-
-@use_kernelized_func(
-    [
-        causal_conv1d_forward,
-        causal_conv1d_fn,
-        causal_conv1d_update,
-        mamba2_split_conv1d_scan_combined,
-        mamba2_scan_forward,
-        mamba2_selective_state_update,
-        mamba2_chunk_scan,
-    ]
-)
 class Zamba2MambaMixer(nn.Module):
-    """
-    Compute ∆, A, B, C, and D the state space parameters and compute the `contextualized_states`.
-    A, D are input independent (see Mamba paper [1] Section 3.5.2 "Interpretation of A" for why A isn't selective)
-    ∆, B, C are input-dependent (this is a key difference between Mamba and the linear time invariant S4,
-    and is why Mamba is called **selective** state spaces)
-    """
-
-    def __init__(self, config: Zamba2Config, layer_idx: int | None = None, initialize_mixer_weights: bool = True):
+    def __init__(self, config, layer_idx):
         super().__init__()
-        self.config = config
-        self.num_heads = self.config.n_mamba_heads
-        self.hidden_size = config.hidden_size
-        self.ssm_state_size = config.mamba_d_state
-        self.conv_kernel_size = config.mamba_d_conv
-        self.intermediate_size = int(config.mamba_expand * self.hidden_size)
         self.layer_idx = layer_idx
-        self.use_conv_bias = config.use_conv_bias
-        self.activation = "silu"
-        self.act = nn.SiLU()
+        self.num_heads = config.n_mamba_heads
+        self.ssm_state_size = config.mamba_d_state
+        self.intermediate_size = inner = getattr(config, "mamba_inner_size", config.mamba_expand * config.hidden_size)
+        self.conv_kernel_size = config.mamba_d_conv
         self.n_groups = config.mamba_ngroups
         self.head_dim = config.mamba_headdim
         self.chunk_size = config.chunk_size
-        # No upper limit
         self.time_step_limit = (config.time_step_min, float("inf"))
-
-        self.conv_dim = self.intermediate_size + 2 * self.n_groups * self.ssm_state_size
-
+        self.activation = getattr(config, "hidden_mamba_act", "silu")
+        self.conv_dim = inner + 2 * self.n_groups * self.ssm_state_size
+        self.dt_bias = nn.Parameter(torch.zeros(self.num_heads))
+        self.A_log = nn.Parameter(torch.arange(1, self.num_heads + 1, dtype=torch.get_default_dtype()).log())
+        self.D = nn.Parameter(torch.ones(self.num_heads))
+        self.act = ACT2FN[self.activation]
         self.conv1d = nn.Conv1d(
-            in_channels=self.conv_dim,
-            out_channels=self.conv_dim,
-            bias=True,
-            kernel_size=config.mamba_d_conv,
+            self.conv_dim,
+            self.conv_dim,
+            self.conv_kernel_size,
             groups=self.conv_dim,
-            padding=config.mamba_d_conv - 1,
+            padding=self.conv_kernel_size - 1,
+            bias=config.use_conv_bias,
         )
-
-        # projection of the input hidden states
-        projection_size = self.intermediate_size + self.conv_dim + self.num_heads
         self.in_proj = nn.Linear(
-            self.hidden_size,
-            projection_size,
-            bias=config.add_bias_linear,
+            config.hidden_size, inner + self.conv_dim + self.num_heads, bias=config.add_bias_linear
         )
-        # selective projection used to make dt, B and C input dependent
+        self.norm = Zamba2RMSNormGated(inner, inner // self.n_groups, eps=1e-5)
+        self.out_proj = nn.Linear(inner, config.hidden_size, bias=config.add_bias_linear)
 
-        # time step projection (discretization)
-        self.dt_bias = nn.Parameter(torch.empty(self.num_heads))
-
-        # S4D real initialization. These are not discretized!
-        # The core is to load them, compute the discrete states, then write the updated state. Keeps the memory bounded
-        self.A_log = nn.Parameter(torch.empty(self.num_heads))
-        self.norm = Zamba2RMSNormGated(
-            self.intermediate_size, group_size=self.intermediate_size // self.n_groups, eps=1e-5
+    def forward(self, hidden_states, cache=None, attention_mask=None, **kwargs):
+        batch, length = hidden_states.shape[:2]
+        inputs = apply_mask_to_padding_states(hidden_states, attention_mask)
+        gate, conv, dt = self.in_proj(inputs).split([self.intermediate_size, self.conv_dim, self.num_heads], -1)
+        previous = cache.get_recurrent_state(self.layer_idx) if cache is not None else None
+        conv = causal_conv1d_forward(self.conv1d, conv.transpose(1, 2), cache, self.layer_idx, self.activation)
+        conv = apply_mask_to_padding_states(conv.transpose(1, 2), attention_mask)
+        x, b, c = conv.split([self.intermediate_size] + [self.n_groups * self.ssm_state_size] * 2, -1)
+        x = x.reshape(batch, length, self.num_heads, self.head_dim).float()
+        b, c = (
+            v.reshape(batch, length, self.n_groups, -1).repeat_interleave(self.num_heads // self.n_groups, 2).float()
+            for v in (b, c)
         )
-        self.D = nn.Parameter(torch.empty(self.num_heads))
-        if initialize_mixer_weights and self.dt_bias.device.type != "meta":
-            self.init_zamba2_weights()
-        self.out_proj = nn.Linear(self.intermediate_size, self.hidden_size, bias=config.add_bias_linear)
+        dt = F.softplus(dt.float() + self.dt_bias.float()).clamp(*self.time_step_limit)
+        a = -self.A_log.float().exp()
+        if previous is not None and length == 1:
+            decay = (dt[:, 0] * a).exp()
+            drive = dt[:, 0, :, None, None] * b[:, 0, :, None, :] * x[:, 0, :, :, None]
+            state = previous * decay[:, :, None, None] + drive
+            y = (state * c[:, 0, :, None, :]).sum(-1).unsqueeze(1) + x * self.D[:, None]
+        else:
+            y, state = chunk_scan(x, dt, a, b, c, self.D, self.chunk_size, previous)
+        if cache is not None:
+            cache.update_recurrent_state(state, self.layer_idx)
+        return self.out_proj(self.norm(y.flatten(-2).to(hidden_states.dtype), gate))
 
-        self.layer_type = config.layer_types[layer_idx]
-        if not config.use_mamba_kernels:
-            logger.warning_once(
-                "`use_mamba_kernels=False` is deprecated and has no effect. The implementation is selected "
-                "automatically: Hub kernels when loading with `use_kernels=True`, otherwise the `mamba-ssm` and "
-                "`causal-conv1d` packages if installed, otherwise the PyTorch implementation."
-            )
 
-    @torch.no_grad()
-    def init_zamba2_weights(self):
-        A = torch.arange(1, self.num_heads + 1, device=self.A_log.device, dtype=torch.float32)
-        init.copy_(self.A_log, torch.log(A))
-        init.ones_(self.D)
-        init.ones_(self.dt_bias)
+class Zamba2RotaryEmbedding(mistral.MistralRotaryEmbedding):
+    pass
 
-    @force_accelerate_hooks("conv1d")
-    @deprecate_kwarg("cache_params", "5.40.0", new_name="cache")
-    def forward(
-        self,
-        hidden_states: torch.Tensor,
-        cache: Cache | None = None,
-        attention_mask: torch.Tensor | None = None,
-        **kwargs,
-    ):
-        batch_size, seq_len, _ = hidden_states.shape
-        dtype = hidden_states.dtype
-        # 1. Gated MLP's linear projection
-        hidden_states = apply_mask_to_padding_states(hidden_states, attention_mask)
-        projected_states = self.in_proj(hidden_states)
 
-        A = -torch.exp(self.A_log.float())
-        fused_kwargs = kwargs | {"dt_limit": self.time_step_limit}
-        if self.training and cache is None:
-            fused_output = mamba2_split_conv1d_scan_combined(
-                projected_states,
-                self.conv1d.weight.squeeze(1),
-                self.conv1d.bias,
-                self.dt_bias,
-                A,
-                D=self.D,
-                chunk_size=self.chunk_size,
-                activation=self.activation,
-                rmsnorm_weight=self.norm.weight,
-                rmsnorm_eps=self.norm.variance_epsilon,
-                outproj_weight=self.out_proj.weight,
-                outproj_bias=self.out_proj.bias,
-                headdim=self.head_dim,
-                ngroups=self.n_groups,
-                norm_before_gate=False,
-                return_final_states=False,
-                **fused_kwargs,
-            )
+def adapters(count, in_size, out_size, rank):
+    return nn.ModuleList(
+        nn.Sequential(nn.Linear(in_size, rank, bias=False), nn.Linear(rank, out_size, bias=False))
+        for _ in range(count)
+    )
 
-            # Only kernels can use this shortcircuit, fallback to normal torch otherwise
-            if fused_output is not None:
-                return fused_output
 
-        gate, hidden_states_B_C, dt = projected_states.split(
-            [self.intermediate_size, self.conv_dim, self.num_heads], dim=-1
-        )
+class Zamba2Attention(zamba.ZambaAttention):
+    def __init__(self, config, block_id=0):
+        super().__init__(config)
+        self.layer_dic = {idx: n for n, idx in enumerate(config.hybrid_layer_ids[block_id :: config.num_mem_blocks])}
+        if config.use_shared_attention_adapter:
+            for name in ("q", "k", "v"):
+                proj = getattr(self, f"{name}_proj")
+                setattr(
+                    self,
+                    f"linear_{name}_adapter_list",
+                    adapters(len(self.layer_dic), proj.in_features, proj.out_features, config.adapter_rank),
+                )
 
-        # 2. Convolution sequence transformation
-        hidden_states_B_C = hidden_states_B_C.transpose(1, 2)
-        hidden_states_B_C = causal_conv1d_forward(
-            self.conv1d,
-            hidden_states_B_C,
-            cache,
-            self.layer_idx,
-            activation=self.activation,
+    def forward(self, hidden_states, layer_idx, attention_mask=None, cache=None, position_embeddings=None, **kwargs):
+        if not hasattr(self, "linear_q_adapter_list"):
+            return super().forward(hidden_states, layer_idx, attention_mask, cache, position_embeddings, **kwargs)
+        batch, length = hidden_states.shape[:2]
+        projected = []
+        for name in ("q", "k", "v"):
+            base = getattr(self, f"{name}_proj")(hidden_states)
+            adapter = getattr(self, f"linear_{name}_adapter_list")[self.layer_dic[layer_idx]]
+            projected.append((base + adapter(hidden_states)).reshape(batch, length, -1, self.head_dim).transpose(1, 2))
+        q, k, v = projected
+        if position_embeddings is not None:
+            q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
+        if cache is not None:
+            k, v = cache.update(k, v, layer_idx)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        y, weights = attend(
+            self,
+            q,
+            k,
+            v,
+            attention_mask,
+            scaling=self.scaling,
+            dropout=self.config.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-
-        # 3. SSM transformation
-        hidden_states_B_C = apply_mask_to_padding_states(hidden_states_B_C.transpose(1, 2), attention_mask)
-        hidden_states, B, C = torch.split(
-            hidden_states_B_C,
-            [self.intermediate_size, self.n_groups * self.ssm_state_size, self.n_groups * self.ssm_state_size],
-            dim=-1,
-        )
-
-        scan_output = mamba2_scan_forward(self, hidden_states, B, C, dt, cache, **kwargs)
-
-        # 4. Gated norm and final linear projection
-        scan_output = self.norm(scan_output, gate)
-        contextualized_states = self.out_proj(scan_output.to(dtype))
-        return contextualized_states
+        return self.o_proj(y.reshape(batch, length, -1)), weights
 
 
 class Zamba2MLP(nn.Module):
-    def __init__(self, config: Zamba2Config, num_fwd_mem_blocks=None, block_id: int | None = None):
-        """
-        This MLP layer contributes to tied transformer blocks aimed to increasing compute without increasing model size. Because this layer
-        is tied, un-tied adapter modules (formally same as LoRA, but used in the base model) are added to the up and gate projectors to increase expressivity with a small memory overhead.
-        """
+    def __init__(self, config, num_fwd_mem_blocks=None, block_id=0):
         super().__init__()
-        self.config = config
-        self.hidden_size = config.hidden_size
-        self.intermediate_size = config.intermediate_size
-        self.num_fwd_mem_blocks = num_fwd_mem_blocks
-        self.block_id = block_id
-
-        self.gate_up_proj = nn.Linear(self.hidden_size, 2 * self.intermediate_size, bias=config.add_bias_linear)
-        self.down_proj = nn.Linear(self.intermediate_size, self.hidden_size, bias=config.add_bias_linear)
+        self.layer_dic = {idx: n for n, idx in enumerate(config.hybrid_layer_ids[block_id :: config.num_mem_blocks])}
+        self.gate_up_proj = nn.Linear(config.hidden_size, 2 * config.intermediate_size, bias=False)
+        self.down_proj = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
         self.act_fn = ACT2FN[config.hidden_act]
-
-        self.gate_up_proj_adapter_list = nn.ModuleList([])
-        for i in range(self.num_fwd_mem_blocks):
-            if i % config.num_mem_blocks == block_id:
-                gate_up_proj_adapter = nn.Sequential(
-                    nn.Linear(self.config.hidden_size, self.config.adapter_rank, bias=False),
-                    nn.Linear(self.config.adapter_rank, 2 * self.intermediate_size, bias=False),
-                )
-            else:
-                gate_up_proj_adapter = nn.Identity()
-            self.gate_up_proj_adapter_list.append(gate_up_proj_adapter)
-
-        layer_block_map = config.hybrid_layer_ids
-        self.layer_dic = {value: index for index, value in enumerate(layer_block_map)}
+        self.gate_up_proj_adapter_list = adapters(
+            num_fwd_mem_blocks or len(self.layer_dic),
+            config.hidden_size,
+            2 * config.intermediate_size,
+            config.adapter_rank,
+        )
 
     def forward(self, hidden_state, layer_idx=None):
-        gate_up_state = self.gate_up_proj(hidden_state)
-        layer_idx = self.layer_dic[layer_idx]
-        gate_up_state = gate_up_state + self.gate_up_proj_adapter_list[layer_idx](hidden_state)
-
-        gate_up_state = torch.chunk(gate_up_state, 2, dim=-1)
-        hidden_state = self.act_fn(gate_up_state[0]) * gate_up_state[1]
-        output = self.down_proj(hidden_state)
-        return output
+        gate, value = (
+            self.gate_up_proj(hidden_state) + self.gate_up_proj_adapter_list[self.layer_dic[layer_idx]](hidden_state)
+        ).chunk(2, dim=-1)
+        return self.down_proj(self.act_fn(gate) * value)
 
 
-class Zamba2AttentionDecoderLayer(nn.Module):
-    def __init__(self, config: Zamba2Config, block_id: int | None = None, layer_idx: int | None = None):
+class Zamba2AttentionDecoderLayer(GradientCheckpointingLayer):
+    def __init__(self, config, block_id=0, layer_idx=None):
         super().__init__()
-        self.block_id = block_id
-        num_gs = len(config.hybrid_layer_ids)
-        self.self_attn = Zamba2Attention(config, layer_idx=-1, num_fwd_mem_blocks=num_gs, block_id=block_id)
-        self.feed_forward = Zamba2MLP(config, num_fwd_mem_blocks=num_gs, block_id=block_id)
-        self.input_layernorm = Zamba2RMSNorm(config.attention_hidden_size, eps=config.rms_norm_eps)
-        self.pre_ff_layernorm = Zamba2RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.self_attn = Zamba2Attention(config, block_id)
+        self.feed_forward = Zamba2MLP(config, block_id=block_id)
+        self.input_layernorm = Zamba2RMSNorm(config.attention_hidden_size, config.rms_norm_eps)
+        self.pre_ff_layernorm = Zamba2RMSNorm(config.hidden_size, config.rms_norm_eps)
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
-    def forward(
-        self,
-        hidden_states: torch.Tensor,
-        original_hidden_states: torch.Tensor,
-        layer_idx: int,
-        attention_mask: torch.Tensor | None = None,
-        cache: Cache | None = None,
-        position_embeddings: torch.LongTensor | None = None,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> tuple[torch.Tensor]:
-        """
-        Args:
-            hidden_states (`torch.Tensor`): output of previous Mamba layer of shape `(batch, seq_len, embed_dim)`
-            original_hidden_states (`torch.Tensor`): word embedding output of shape `(batch, seq_len, embed_dim)`.
-                This is concatenated with `hidden_states` (which is the output of the previous (mamba) layer). The
-                concatenated tensor is then used as input of the pre-attention RMSNorm
-                (see fig. 2 in https://huggingface.co/papers/2405.16712).
-            attention_mask (`torch.Tensor`, *optional*): attention mask of size
-                `(batch, sequence_length)` where padding elements are indicated by 0.
-            cache (`Cache`, *optional*): cached past key and value projection states
-            use_cache (`bool`, *optional*):
-                If set to `True`, `cache` key value states are returned and can be used to speed up decoding
-                (see `cache`).
-            position_embeddings (`tuple[torch.Tensor, torch.Tensor]`, *optional*):
-                Tuple containing the cosine and sine positional embeddings of shape `(batch_size, seq_len, head_dim)`,
-                with `head_dim` being the embedding dimension of each attention head.
-        """
-        hidden_states = torch.concatenate([hidden_states, original_hidden_states], dim=-1)
-        hidden_states = self.input_layernorm(hidden_states)
-        hidden_states, _ = self.self_attn(
-            hidden_states=hidden_states,
-            layer_idx=layer_idx,
-            attention_mask=attention_mask,
-            cache=cache,
-            position_embeddings=position_embeddings,
-            **kwargs,
-        )
-
-        hidden_states = self.pre_ff_layernorm(hidden_states)
-        hidden_states = self.feed_forward(hidden_states, layer_idx)
-
-        return hidden_states
+    def forward(self, hidden_states, original_hidden_states, layer_idx, attention_mask=None, cache=None, **kwargs):
+        inputs = torch.cat((hidden_states, original_hidden_states), -1)
+        x, _ = self.self_attn(self.input_layernorm(inputs), layer_idx, attention_mask, cache, **kwargs)
+        return self.feed_forward(self.pre_ff_layernorm(x), layer_idx)
 
 
-class Zamba2MambaDecoderLayer(GradientCheckpointingLayer):
-    def __init__(self, config: Zamba2Config, layer_idx: int):
-        super().__init__()
-        self.mamba = Zamba2MambaMixer(config=config, layer_idx=layer_idx)
-        self.input_layernorm = Zamba2RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-        self.layer_idx = layer_idx
-
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
-    def forward(
-        self,
-        hidden_states: torch.Tensor,
-        original_hidden_states: torch.Tensor | None = None,
-        layer_idx: int | None = None,
-        attention_mask: torch.Tensor | None = None,
-        causal_mask: torch.Tensor | None = None,
-        cache: Cache | None = None,
-        use_cache: bool | None = False,
-        position_ids: torch.LongTensor | None = None,
-        transformer_hidden_states: torch.Tensor | None = None,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> torch.Tensor:
-        """
-        Args:
-            hidden_states (`torch.Tensor`): input to the layer of shape `(batch, seq_len, embed_dim)`
-            attention_mask (`torch.Tensor`, *optional*): attention mask of size
-                `(batch, sequence_length)` where padding elements are indicated by 0.
-            cache (`Cache`, *optional*): cached past key and value projection states
-            use_cache (`bool`, *optional*):
-                If set to `True`, `cache` key value states are returned and can be used to speed up decoding
-                (see `cache`).
-        """
-
-        residual = hidden_states
-
-        # `transformer_hidden_states` is the output from shared transformer + linear layer (see fig. 2 in https://huggingface.co/papers/2405.16712).
-        # `transformer_hidden_states` is then added to the input to the mamba layer below (as described in eq. (6) of https://huggingface.co/papers/2405.16712).
-        hidden_states = (
-            hidden_states + transformer_hidden_states if transformer_hidden_states is not None else hidden_states
-        )
-        hidden_states = self.input_layernorm(hidden_states)
-
-        hidden_states = self.mamba(
-            hidden_states=hidden_states,
-            cache=cache,
-            attention_mask=attention_mask,
-            **kwargs,
-        )
-        # residual connection after mamba
-        hidden_states = residual + hidden_states
-
-        return hidden_states
+class Zamba2MambaDecoderLayer(zamba.ZambaMambaDecoderLayer):
+    mixer_class = Zamba2MambaMixer
+    norm_class = Zamba2RMSNorm
 
 
 class Zamba2HybridLayer(GradientCheckpointingLayer):
-    def __init__(
-        self, shared_transformer: Zamba2AttentionDecoderLayer, linear: nn.Linear, mamba: Zamba2MambaDecoderLayer
-    ):
+    def __init__(self, config, layer_idx):
         super().__init__()
-        self.linear = linear
-        self.mamba_decoder = mamba
-        self.shared_transformer = shared_transformer
+        self.linear = nn.Linear(config.hidden_size, config.hidden_size, bias=False)
+        self.mamba_decoder = Zamba2MambaDecoderLayer(config, layer_idx)
+        block_id = config.hybrid_layer_ids.index(layer_idx) % config.num_mem_blocks
+        self.shared_transformer = Zamba2AttentionDecoderLayer(config, block_id)
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
-        hidden_states: torch.Tensor,
-        original_hidden_states: torch.Tensor | None = None,
-        layer_idx: int | None = None,
-        attention_mask: torch.Tensor | None = None,
-        causal_mask: torch.Tensor | None = None,
-        cache: Cache | None = None,
-        use_cache: bool | None = False,
-        position_embeddings: torch.LongTensor | None = None,
-        position_ids: torch.LongTensor | None = None,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None]:
-        """
-        Args:
-            hidden_states (`torch.Tensor`): input to the layer of shape `(batch, seq_len, embed_dim)`
-            original_hidden_states (`torch.Tensor`): word embedding output that will be concatenated with
-            hidden activations to form the input of the shared transformer layer.
-            layer_idx (`int`): layer number.
-            attention_mask (`torch.Tensor`, *optional*): attention mask of size
-                `(batch, sequence_length)` where padding elements are indicated by 0.
-            cache (`Cache`, *optional*): cached past key and value projection states
-            use_cache (`bool`, *optional*):
-                If set to `True`, `cache` key value states are returned and can be used to speed up decoding
-                (see `cache`).
-            position_embeddings (`tuple[torch.Tensor, torch.Tensor]`, *optional*):
-                Tuple containing the cosine and sine positional embeddings of shape `(batch_size, seq_len, head_dim)`,
-                with `head_dim` being the embedding dimension of each attention head.
-        """
-
-        transformer_hidden_states = self.shared_transformer(
-            hidden_states,
-            original_hidden_states=original_hidden_states,
-            layer_idx=layer_idx,
-            attention_mask=causal_mask,
-            cache=cache,
-            position_embeddings=position_embeddings,
-            position_ids=position_ids,
-            **kwargs,
-        )
-        transformer_hidden_states = self.linear(transformer_hidden_states)
-
-        hidden_states = self.mamba_decoder(
-            hidden_states,
-            transformer_hidden_states=transformer_hidden_states,
-            attention_mask=attention_mask,
-            cache=cache,
-            use_cache=use_cache,
-            position_embeddings=position_embeddings,
-            **kwargs,
-        )
-
-        return hidden_states
-
-
-@auto_docstring
-class Zamba2PreTrainedModel(NativePreTrainedModel):
-    config: Zamba2Config
-    base_model_prefix = "model"
-    supports_gradient_checkpointing = True
-    _no_split_modules = ["Zamba2HybridLayer", "Zamba2MambaDecoderLayer"]
-    _supports_flash_attn = True
-    _supports_flex_attn = True
-    _supports_sdpa = True
-    _can_record_outputs = {
-        "hidden_states": Zamba2MambaDecoderLayer,
-        "attentions": Zamba2Attention,
-    }
-
-    def _init_weights(self, module):
-        super()._init_weights(module)
-        if isinstance(module, Zamba2MambaMixer):
-            dt = torch.exp(
-                torch.rand(self.config.n_mamba_heads)
-                * (math.log(self.config.time_step_max) - math.log(self.config.time_step_min))
-                + math.log(self.config.time_step_min)
-            ).clamp(min=self.config.time_step_floor)
-            # # Inverse of softplus: https://github.com/pytorch/pytorch/issues/72759
-            inv_dt = dt + torch.log(-torch.expm1(-dt))
-            init.copy_(module.dt_bias, inv_dt)
-
-            A = torch.arange(1, module.num_heads + 1)
-            init.copy_(module.A_log, torch.log(A))
-            init.ones_(module.D)
-
-
-@auto_docstring
-class Zamba2Model(Zamba2PreTrainedModel):
-    """
-    Model consisting of *config.num_hidden_layers* layers.
-
-    Args:
-        config: Zamba2Config
-    """
-
-    def __init__(self, config: Zamba2Config):
-        super().__init__(config)
-        self.config = config
-        self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
-
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, self.padding_idx)
-        self.layers_block_type = config.layers_block_type
-        self.layers = self.get_layers()
-
-        self._attn_implementation = config._attn_implementation
-        self.final_layernorm = Zamba2RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-        if config.use_mem_rope:
-            if config.use_long_context:
-                logger.warning_once(
-                    "`use_long_context` set to `True`: using rescaled `rope_theta` and extended `max_position_embeddings`."
-                )
-            self.rotary_emb = Zamba2RotaryEmbedding(config)
-        self.gradient_checkpointing = False
-
-        # Initialize weights and apply final processing
-        self.post_init()
-
-    @merge_with_config_defaults
-    @capture_outputs
-    @auto_docstring
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
-    def forward(
-        self,
-        input_ids: torch.LongTensor | None = None,
-        attention_mask: torch.Tensor | None = None,
-        position_ids: torch.LongTensor | None = None,
-        cache: Cache | None = None,
-        inputs_embeds: torch.Tensor | None = None,
-        use_cache: bool | None = None,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> tuple | BaseModelOutputWithPast:
-        if (input_ids is None) ^ (inputs_embeds is not None):
-            raise ValueError(
-                "You cannot specify both input_ids and inputs_embeds at the same time, and must specify either one"
-            )
-
-        if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids)
-
-        hidden_states = inputs_embeds
-
-        original_hidden_states = torch.clone(inputs_embeds)
-        # original_hidden_states: word embedding output that will be concatenated with hidden activations to form the input of the shared transformer layer
-
-        if use_cache and cache is None:
-            cache = DynamicCache(config=self.config)
-
-        if position_ids is None:
-            past_seen_tokens = cache.get_seq_length() if cache is not None else 0
-            position_ids = torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device) + past_seen_tokens
-            position_ids = position_ids.unsqueeze(0)
-
-        if not isinstance(causal_mask_mapping := attention_mask, dict):
-            mask_kwargs = {
-                "config": self.config,
-                "inputs_embeds": inputs_embeds,
-                "attention_mask": attention_mask,
-                "cache": cache,
-                "position_ids": position_ids,
-            }
-            causal_mask_mapping = {
-                "full_attention": create_causal_mask(**mask_kwargs),
-                "linear_attention": create_recurrent_attention_mask(**mask_kwargs),
-            }
-
-        # create position embeddings to be shared across the decoder layers
-        if self.config.use_mem_rope:
-            position_embeddings = self.rotary_emb(hidden_states, position_ids=position_ids)
-        else:
-            position_embeddings = None
-
-        for layer_idx, layer in enumerate(self.layers):
-            hidden_states = layer(
-                hidden_states,
-                original_hidden_states,
-                layer_idx,
-                causal_mask_mapping["linear_attention"],
-                causal_mask_mapping["full_attention"],
-                cache=cache,
-                use_cache=use_cache,
-                position_embeddings=position_embeddings,
-                position_ids=position_ids,
-                **kwargs,
-            )
-
-        hidden_states = self.final_layernorm(hidden_states)
-
-        return BaseModelOutputWithPast(
-            last_hidden_state=hidden_states,
-            cache=cache if use_cache else None,
-        )
-
-    def get_layers(self):
-        layers = []
-        self._tied_weights_keys = {}
-        self.first_transformer_layer_id = 0
-        unique_hybrid_blocks = []
-        hybrid_layer_count = 0
-
-        for layer_id, layer_type in enumerate(self.layers_block_type):
-            mamba_layer = Zamba2MambaDecoderLayer(self.config, layer_idx=layer_id)
-            if layer_type == "hybrid":
-                prefix_pattern = f"layers.{layer_id}.shared_transformer"
-
-                # Zamba ties Hybrid module weights by repeating blocks after every
-                # `num_mem_blocks`. So if `num_mem_blocks=2`, the blocks looks like
-                # [1, 2, 1, 2, 1, 2] where all "ones" share the same set of weights.
-                if (
-                    not isinstance(unique_hybrid_blocks, list)
-                    or len(unique_hybrid_blocks) >= self.config.num_mem_blocks
-                ):
-                    if isinstance(unique_hybrid_blocks, list):
-                        unique_hybrid_blocks = cycle(unique_hybrid_blocks)
-                    target_pattern = next(unique_hybrid_blocks)
-                    self._tied_weights_keys.update({prefix_pattern: target_pattern})
-                else:
-                    # Store source patterns to which the subsequent modules will be tied
-                    unique_hybrid_blocks.append(prefix_pattern)
-
-                # `block_id` must count hybrid layers, not all layers: the tie cycle above and the
-                # adapter slots inside each block (`i % num_mem_blocks == block_id`, with `i` running
-                # over hybrid layers) both follow hybrid-layer order, as do the published checkpoints.
-                block_id = hybrid_layer_count % self.config.num_mem_blocks
-                hybrid_layer_count += 1
-                attn_block = Zamba2AttentionDecoderLayer(self.config, block_id=block_id)
-                linear_layer = nn.Linear(self.config.hidden_size, self.config.hidden_size, bias=False)
-                layers.append(Zamba2HybridLayer(attn_block, linear_layer, mamba_layer))
-            else:
-                layers.append(mamba_layer)
-        return nn.ModuleList(layers)
-
-
-@auto_docstring
-class Zamba2ForCausalLM(Zamba2PreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
-    _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
-    _fsdp_plan = {"lm_head": "keep_full_weight"}
-
-    def __init__(self, config: Zamba2Config):
-        super().__init__(config)
-        self.model = Zamba2Model(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
-
-        # Initialize weights and apply final processing
-        self.post_init()
-
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
-    @can_return_tuple
-    @auto_docstring
-    def forward(
-        self,
-        input_ids: torch.LongTensor | None = None,
-        attention_mask: torch.Tensor | None = None,
-        position_ids: torch.LongTensor | None = None,
-        cache: Cache | None = None,
-        inputs_embeds: torch.Tensor | None = None,
-        labels: torch.LongTensor | None = None,
-        use_cache: bool | None = None,
-        logits_to_keep: int | torch.Tensor = 0,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> CausalLMOutputWithPast:
-        r"""
-        Example:
-
-        ```python
-        >>> from transformers import AutoTokenizer, Zamba2ForCausalLM
-
-        >>> model = Zamba2ForCausalLM.from_pretrained("Zyphra/Zamba2-7B-v1")
-        >>> tokenizer = AutoTokenizer.from_pretrained("Zyphra/Zamba2-7B-v1")
-
-        >>> prompt = "Hey, are you conscious? Can you talk to me?"
-        >>> inputs = tokenizer(prompt, return_tensors="pt")
-
-        >>> # Generate
-        >>> generate_ids = model.generate(inputs.input_ids, max_length=30)
-        >>> tokenizer.batch_decode(generate_ids, skip_special_tokens=True, clean_up_tokenization_spaces=False)[0]
-        "Hey, are you conscious? Can you talk to me?\nI'm not conscious, but I can talk to you."
-        ```"""
-        outputs: BaseModelOutputWithPast = self.model(
-            input_ids=input_ids,
-            attention_mask=attention_mask,
-            position_ids=position_ids,
-            cache=cache,
-            inputs_embeds=inputs_embeds,
-            use_cache=use_cache,
-            **kwargs,
-        )
-
-        hidden_states = outputs.last_hidden_state
-        hidden_states = slice_logits_to_keep(hidden_states, logits_to_keep)
-        logits = self.lm_head(hidden_states)
-
-        loss = None
-        if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size, **kwargs)
-
-        return CausalLMOutputWithPast(
-            loss=loss,
-            logits=logits,
-            cache=outputs.cache,
-            hidden_states=outputs.hidden_states,
-            attentions=outputs.attentions,
-        )
-
-    def prepare_inputs_for_generation(self, input_ids, **kwargs):
-        kwargs["logits_to_keep"] = self.config.logits_to_keep
-        model_inputs = super().prepare_inputs_for_generation(input_ids, **kwargs)
-        return model_inputs
-
-
-class Zamba2ForSequenceClassification(GenericForSequenceClassification, Zamba2PreTrainedModel):
-    @can_return_tuple
-    @auto_docstring
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
-    def forward(
-        self,
-        input_ids: torch.LongTensor | None = None,
-        attention_mask: torch.Tensor | None = None,
-        position_ids: torch.LongTensor | None = None,
-        cache: Cache | None = None,
-        inputs_embeds: torch.Tensor | None = None,
-        labels: torch.LongTensor | None = None,
-        use_cache: bool | None = None,
-        logits_to_keep: int | torch.Tensor = 0,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> tuple | SequenceClassifierOutputWithPast:
-        transformer_outputs: BaseModelOutputWithPast = self.model(
-            input_ids,
-            attention_mask=attention_mask,
-            position_ids=position_ids,
-            cache=cache,
-            inputs_embeds=inputs_embeds,
-            use_cache=use_cache,
-            **kwargs,
-        )
-        hidden_states = transformer_outputs[0]
-        logits = self.score(hidden_states)
-
-        if input_ids is not None:
-            batch_size = input_ids.shape[0]
-        else:
-            batch_size = inputs_embeds.shape[0]
-
-        if self.config.pad_token_id is None and batch_size != 1:
-            raise ValueError("Cannot handle batch sizes > 1 if no padding token is defined.")
-        if self.config.pad_token_id is None:
-            last_non_pad_token = -1
-        elif input_ids is not None:
-            non_pad_mask = (input_ids != self.config.pad_token_id).to(logits.device, torch.int32)
-            token_indices = torch.arange(input_ids.shape[-1], device=logits.device, dtype=torch.int32)
-            last_non_pad_token = (token_indices * non_pad_mask).argmax(-1)
-        else:
-            last_non_pad_token = -1
-            logger.warning_once(
-                f"{self.__class__.__name__} will not detect padding tokens in `inputs_embeds`. Results may be "
-                "unexpected if using padding tokens in conjunction with `inputs_embeds.`"
-            )
-
-        pooled_logits = logits[torch.arange(batch_size, device=logits.device), last_non_pad_token]
-
-        loss = None
-        if labels is not None:
-            loss = self.loss_function(
-                logits=pooled_logits, labels=labels, pooled_logits=pooled_logits, config=self.config, **kwargs
-            )
-
-        return SequenceClassifierOutputWithPast(
-            loss=loss,
-            logits=pooled_logits,
-            cache=transformer_outputs.cache,
-            hidden_states=transformer_outputs.hidden_states,
-            attentions=transformer_outputs.attentions,
+        hidden_states,
+        original_hidden_states,
+        layer_idx,
+        attention_mask=None,
+        causal_mask=None,
+        cache=None,
+        **kwargs,
+    ):
+        extra = self.shared_transformer(hidden_states, original_hidden_states, layer_idx, causal_mask, cache, **kwargs)
+        return self.mamba_decoder(
+            hidden_states, attention_mask=attention_mask, cache=cache, transformer_hidden_states=self.linear(extra)
         )
 
 
-__all__ = ["Zamba2ForCausalLM", "Zamba2ForSequenceClassification", "Zamba2Model", "Zamba2PreTrainedModel"]
+class Zamba2PreTrainedModel(zamba.ZambaPreTrainedModel):
+    config_class = Zamba2Config
+    _no_split_modules = ["Zamba2MambaDecoderLayer", "Zamba2HybridLayer"]
+    _can_record_outputs = {"hidden_states": Zamba2MambaDecoderLayer, "attentions": Zamba2Attention}
+
+
+class Zamba2Model(Zamba2PreTrainedModel, zamba.ZambaModel):
+    recurrent_class = Zamba2MambaDecoderLayer
+    hybrid_class = Zamba2HybridLayer
+    norm_class = Zamba2RMSNorm
+    rotary_class = Zamba2RotaryEmbedding
+    shared_name = "shared_transformer"
+
+
+class Zamba2ForCausalLM(Zamba2PreTrainedModel, zamba.ZambaForCausalLM):
+    decoder_class = Zamba2Model
+
+
+class Zamba2ForSequenceClassification(Zamba2PreTrainedModel, zamba.ZambaForSequenceClassification):
+    decoder_class = Zamba2Model

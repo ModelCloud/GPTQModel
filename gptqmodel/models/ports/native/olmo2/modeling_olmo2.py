@@ -87,8 +87,9 @@ class Olmo2Attention(nn.Module):
         self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.o_proj = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
 
-        self.q_norm = Olmo2RMSNorm(query_width, config.rms_norm_eps)
-        self.k_norm = Olmo2RMSNorm(kv_width, config.rms_norm_eps)
+        norm = getattr(self, "norm_class", Olmo2RMSNorm)
+        self.q_norm = norm(query_width, config.rms_norm_eps)
+        self.k_norm = norm(kv_width, config.rms_norm_eps)
 
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         batch, length, _ = hidden_states.shape
@@ -135,13 +136,17 @@ class Olmo2RMSNorm(nn.Module):
 
 
 class Olmo2DecoderLayer(GradientCheckpointingLayer):
+    attention_class = Olmo2Attention
+    norm_class = Olmo2RMSNorm
+    mlp_class = Olmo2MLP
+
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.self_attn = Olmo2Attention(config, layer_idx)
-        self.mlp = Olmo2MLP(config)
-        self.post_attention_layernorm = Olmo2RMSNorm(self.hidden_size, config.rms_norm_eps)
-        self.post_feedforward_layernorm = Olmo2RMSNorm(self.hidden_size, config.rms_norm_eps)
+        self.self_attn = self.attention_class(config, layer_idx)
+        self.mlp = self.mlp_class(config)
+        self.post_attention_layernorm = self.norm_class(self.hidden_size, config.rms_norm_eps)
+        self.post_feedforward_layernorm = self.norm_class(self.hidden_size, config.rms_norm_eps)
 
     def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=False,
                 position_embeddings=None, **kwargs):

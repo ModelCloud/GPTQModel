@@ -1,32 +1,13 @@
-# Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
-# GPT-QModel: modernized to Transformers 5.25 conventions (no legacy return paths).
-# Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
-# Copyright 2025 The HuggingFace Inc. team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
 
-import math
-from collections.abc import Callable
 from dataclasses import dataclass
-
+from math import isqrt
 import torch
 from torch import nn
-
+from torch.nn import functional as F
 from transformers import initialization as init
-from transformers.activations import ACT2FN
-from transformers.cache_utils import Cache
 from transformers.generation import GenerationMixin
-from transformers.integrations import use_kernel_forward_from_hub
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import (
     BaseModelOutput,
@@ -34,639 +15,241 @@ from transformers.modeling_outputs import (
     MultimodalBaseModelOutputWithPast,
     MultimodalCausalLMOutputWithPast,
 )
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel, slice_logits_to_keep
-from ..auto import NativePreTrainedModel  # GPT-QModel: vendored classes are library code, not custom code
-from transformers.processing_utils import Unpack
-from transformers.utils import TransformersKwargs, auto_docstring, can_return_tuple, logging, torch_compilable_check
-from transformers.utils.deprecation import deprecate_kwarg
-from transformers.utils.generic import merge_with_config_defaults
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 from ..auto import AutoModel
+from ..deepseek_vl.modeling_deepseek_vl import ImageTokenGeneration, ImageTokenDecoder, DeepseekVLPreTrainedModel
+from ..llama.modeling_llama import LlamaMLP, LlamaRMSNorm, eager_attention_forward
 from .configuration_ovis2 import Ovis2Config, Ovis2VisionConfig
 
 
-logger = logging.get_logger(__name__)
-
-
-@auto_docstring
 @dataclass
 class BaseModelOutputWithVisualIndicatorFeatures(BaseModelOutputWithPooling):
-    r"""
-    visual_indicator_features (`torch.Tensor` of shape `(batch_size, visual_indicator_size)`):
-        Visual indicator features extracted from the model, which can be used for auxiliary tasks or further processing.
-    """
-
     visual_indicator_features: torch.Tensor | None = None
 
 
-@auto_docstring
-@dataclass
 class Ovis2ModelOutputWithPast(MultimodalBaseModelOutputWithPast):
-    @property
-    def image_hidden_states(self):
-        logger.warning_once(
-            "`image_hidden_states` is deprecated and will return a list of all hidden "
-            "states per layer from v5.30; Use `out.image_outputs.pooler_output` to obtain pooled features."
-        )
-        return self.image_outputs.pooler_output
+    pass
 
 
-@auto_docstring
-@dataclass
 class Ovis2CausalLMOutputWithPast(MultimodalCausalLMOutputWithPast):
-    @property
-    def image_hidden_states(self):
-        logger.warning_once(
-            "`image_hidden_states` is deprecated and will return a list of all hidden "
-            "states per layer from v5.30; Use `out.image_outputs.pooler_output` to obtain pooled features."
-        )
-        return self.image_outputs.pooler_output
-
-
-@use_kernel_forward_from_hub("RMSNorm")
-class Ovis2RMSNorm(nn.Module):
-    def __init__(self, hidden_size, eps: float = 1e-6) -> None:
-        """
-        Ovis2RMSNorm is equivalent to T5LayerNorm
-        """
-        super().__init__()
-        self.weight = nn.Parameter(torch.ones(hidden_size))
-        self.variance_epsilon = eps
-
-    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        input_dtype = hidden_states.dtype
-        hidden_states = hidden_states.to(torch.float32)
-        variance = hidden_states.pow(2).mean(-1, keepdim=True)
-        hidden_states = hidden_states * torch.rsqrt(variance + self.variance_epsilon)
-        return self.weight * hidden_states.to(input_dtype)
-
-    def extra_repr(self):
-        return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
-
-
-class Ovis2VisionMLP(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        self.config = config
-        self.hidden_size = config.hidden_size
-        self.intermediate_size = config.intermediate_size
-        self.gate_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=config.mlp_bias)
-        self.up_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=config.mlp_bias)
-        self.down_proj = nn.Linear(self.intermediate_size, self.hidden_size, bias=config.mlp_bias)
-        self.act_fn = ACT2FN[config.hidden_act]
-
-    def forward(self, x):
-        down_proj = self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
-        return down_proj
+    pass
 
 
 class Ovis2VisionEmbeddings(nn.Module):
-    def __init__(self, config: Ovis2VisionConfig):
+    def __init__(self, config):
         super().__init__()
-        self.config = config
-        self.embed_dim = config.hidden_size
-        self.image_size = config.image_size
-        self.patch_size = config.patch_size
+        d = config.hidden_size
+        p = config.patch_size
+        n = (config.image_size // p) ** 2
+        self.patch_embedding = nn.Conv2d(config.num_channels, d, p, stride=p)
+        self.position_embedding = nn.Embedding(n, d)
+        self.rms_norm = LlamaRMSNorm(d, config.rms_norm_eps)
+        self.register_buffer("position_ids", torch.arange(n)[None], persistent=False)
 
-        self.patch_embedding = nn.Conv2d(
-            in_channels=config.num_channels,
-            out_channels=self.embed_dim,
-            kernel_size=self.patch_size,
-            stride=self.patch_size,
-            padding="valid",
-        )
-
-        self.num_patches = (self.image_size // self.patch_size) ** 2
-        self.num_positions = self.num_patches
-        self.position_embedding = nn.Embedding(self.num_positions, self.embed_dim)
-        self.position_ids = nn.Buffer(torch.arange(self.num_positions).expand((1, -1)), persistent=False)
-        self.rms_norm = Ovis2RMSNorm(config.hidden_size, config.rms_norm_eps)
-
-    def forward(self, pixel_values: torch.Tensor) -> torch.Tensor:
-        target_dtype = self.patch_embedding.weight.dtype
-        patch_embeds = self.patch_embedding(pixel_values.to(dtype=target_dtype))
-        embeddings = patch_embeds.flatten(2).transpose(1, 2)
-        embeddings = self.rms_norm(embeddings)
-
-        embeddings = embeddings + self.position_embedding(self.position_ids)
-
-        return embeddings
-
-
-def eager_attention_forward(
-    module: nn.Module,
-    query: torch.Tensor,
-    key: torch.Tensor,
-    value: torch.Tensor,
-    attention_mask: torch.Tensor | None,
-    scaling: float,
-    dropout: float = 0.0,
-    **kwargs,
-):
-    attn_weights = torch.matmul(query, key.transpose(-1, -2)) * scaling
-    if attention_mask is not None:
-        attn_weights = attn_weights + attention_mask
-
-    attn_weights = nn.functional.softmax(attn_weights, dim=-1, dtype=torch.float32).to(query.dtype)
-    attn_weights = nn.functional.dropout(attn_weights, p=dropout, training=module.training)
-
-    attn_output = torch.matmul(attn_weights, value)
-    attn_output = attn_output.transpose(1, 2).contiguous()
-
-    return attn_output, attn_weights
+    def forward(self, pixel_values):
+        x = self.patch_embedding(pixel_values).flatten(2).transpose(1, 2)
+        return self.rms_norm(x) + self.position_embedding(self.position_ids)
 
 
 class Ovis2VisionAttention(nn.Module):
-    """Multi-headed attention from 'Attention Is All You Need' paper"""
-
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.embed_dim = config.hidden_size
-        self.num_heads = config.num_attention_heads
-        self.head_dim = self.embed_dim // self.num_heads
-        if self.head_dim * self.num_heads != self.embed_dim:
-            raise ValueError(
-                f"embed_dim must be divisible by num_heads (got `embed_dim`: {self.embed_dim} and `num_heads`:"
-                f" {self.num_heads})."
-            )
-        self.scale = self.head_dim**-0.5
-        self.dropout = config.attention_dropout
+        d = config.hidden_size
+        self.head_dim = d // config.num_attention_heads
+        self.num_key_value_groups = 1
         self.is_causal = False
-        self.k_proj = nn.Linear(self.embed_dim, self.embed_dim, bias=config.qkv_bias)
-        self.v_proj = nn.Linear(self.embed_dim, self.embed_dim, bias=config.qkv_bias)
-        self.q_proj = nn.Linear(self.embed_dim, self.embed_dim, bias=config.qkv_bias)
-        self.out_proj = nn.Linear(self.embed_dim, self.embed_dim, bias=config.qkv_bias)
+        self.k_proj = nn.Linear(d, d, bias=config.qkv_bias)
+        self.v_proj = nn.Linear(d, d, bias=config.qkv_bias)
+        self.q_proj = nn.Linear(d, d, bias=config.qkv_bias)
+        self.out_proj = nn.Linear(d, d, bias=False)
 
-    def forward(
-        self,
-        hidden_states: torch.Tensor,
-        attention_mask: torch.Tensor | None = None,
-        **kwargs,
-    ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        """Input shape: Batch x Time x Channel"""
+    def forward(self, hidden_states, attention_mask=None, **kwargs):
+        def split(proj):
+            return proj(hidden_states).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
 
-        input_shape = hidden_states.shape[:-1]
-
-        hidden_shape = (*input_shape, -1, self.head_dim)
-        queries = self.q_proj(hidden_states).view(hidden_shape).transpose(1, 2)
-        keys = self.k_proj(hidden_states).view(hidden_shape).transpose(1, 2)
-        values = self.v_proj(hidden_states).view(hidden_shape).transpose(1, 2)
-
-        attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
-        )
-
-        attn_output, attn_weights = attention_interface(
+        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        x, w = fn(
             self,
-            queries,
-            keys,
-            values,
+            split(self.q_proj),
+            split(self.k_proj),
+            split(self.v_proj),
             attention_mask,
-            is_causal=self.is_causal,
-            scaling=self.scale,
-            dropout=0.0 if not self.training else self.dropout,
+            scaling=self.head_dim**-0.5,
+            dropout=self.config.attention_dropout if self.training else 0.0,
+            **kwargs,
         )
-
-        attn_output = attn_output.reshape(*input_shape, -1).contiguous()
-        attn_output = self.out_proj(attn_output)
-
-        return attn_output, attn_weights
-
-
-class Ovis2MLP(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        self.config = config
-        self.hidden_size = config.hidden_size
-        self.intermediate_size = config.intermediate_size
-        self.gate_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=config.mlp_bias)
-        self.up_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=config.mlp_bias)
-        self.down_proj = nn.Linear(self.intermediate_size, self.hidden_size, bias=config.mlp_bias)
-        self.act_fn = ACT2FN[config.hidden_act]
-
-    def forward(self, x):
-        down_proj = self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
-        return down_proj
+        return self.out_proj(x.flatten(2)), w
 
 
 class Ovis2VisionEncoderLayer(GradientCheckpointingLayer):
-    def __init__(self, config: Ovis2VisionConfig):
+    def __init__(self, config):
         super().__init__()
         self.attention = Ovis2VisionAttention(config)
-        self.ffn = Ovis2MLP(config)
-        self.rms_norm1 = Ovis2RMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.rms_norm2 = Ovis2RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.ffn = LlamaMLP(config)
+        self.rms_norm1 = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.rms_norm2 = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
 
-    def forward(
-        self,
-        hidden_states: torch.Tensor,
-        attention_mask: torch.Tensor | None = None,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> torch.Tensor:
-        norm_hidden_states = self.rms_norm1(hidden_states)
-        attn_output, _ = self.attention(hidden_states=norm_hidden_states, attention_mask=attention_mask, **kwargs)
-
-        hidden_states = hidden_states + attn_output
-        norm_hidden_states = self.rms_norm2(hidden_states)
-        mlp_output = self.ffn(norm_hidden_states)
-
-        hidden_states = hidden_states + mlp_output
-        return hidden_states
+    def forward(self, hidden_states, attention_mask=None, **kwargs):
+        attn, _ = self.attention(self.rms_norm1(hidden_states), attention_mask, **kwargs)
+        x = hidden_states + attn
+        return x + self.ffn(self.rms_norm2(x))
 
 
 class Ovis2VisionEncoder(nn.Module):
-    """
-    Transformer encoder consisting of `config.num_hidden_layers` self attention layers. Each layer is a
-    [`Ovis2VisionEncoderLayer`].
-
-    Args:
-        config: Ovis2VisionConfig
-    """
-
-    def __init__(self, config: Ovis2VisionConfig):
+    def __init__(self, config):
         super().__init__()
-        self.config = config
-        self.layers = nn.ModuleList([Ovis2VisionEncoderLayer(config) for _ in range(config.num_hidden_layers)])
-        self.gradient_checkpointing = False
+        self.layers = nn.ModuleList(Ovis2VisionEncoderLayer(config) for _ in range(config.num_hidden_layers))
 
-    # Ignore copy
-    @can_return_tuple
-    @auto_docstring
-    def forward(
-        self,
-        inputs_embeds,
-        attention_mask: torch.Tensor | None = None,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> BaseModelOutput:
-        hidden_states = inputs_embeds
-        for encoder_layer in self.layers:
-            hidden_states = encoder_layer(hidden_states, attention_mask, **kwargs)
-
-        return BaseModelOutput(last_hidden_state=hidden_states)
+    def forward(self, inputs_embeds, attention_mask=None, **kwargs):
+        for layer in self.layers:
+            inputs_embeds = layer(inputs_embeds, attention_mask, **kwargs)
+        return BaseModelOutput(last_hidden_state=inputs_embeds)
 
 
 class Ovis2VisionTransformer(nn.Module):
-    def __init__(self, config: Ovis2VisionConfig):
+    def __init__(self, config):
         super().__init__()
-        self.config = config
         self.embeddings = Ovis2VisionEmbeddings(config)
         self.encoder = Ovis2VisionEncoder(config)
-        self.rms_norm = Ovis2RMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.gradient_checkpointing = False
+        self.rms_norm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
 
-    @can_return_tuple
-    def forward(
-        self,
-        pixel_values,
-        attention_mask: torch.Tensor | None = None,
-        **kwargs,
-    ):
-        hidden_states = self.embeddings(pixel_values)
-
-        encoder_outputs: BaseModelOutput = self.encoder(
-            inputs_embeds=hidden_states,
-            attention_mask=attention_mask,
-            **kwargs,
-        )
-
-        last_hidden_state = encoder_outputs.last_hidden_state
-        last_hidden_state = self.rms_norm(last_hidden_state)
-
-        return BaseModelOutput(last_hidden_state=last_hidden_state)
+    def forward(self, pixel_values, attention_mask=None, **kwargs):
+        x = self.encoder(self.embeddings(pixel_values), attention_mask, **kwargs)
+        return BaseModelOutput(last_hidden_state=self.rms_norm(x.last_hidden_state))
 
 
-class Ovis2VisualEmbeddingTable(nn.Embedding):
-    def forward(self, visual_tokens: torch.Tensor) -> torch.Tensor:
-        if visual_tokens.dtype in [torch.int8, torch.int16, torch.int32, torch.int64, torch.long]:
-            return super().forward(visual_tokens)
-        return torch.matmul(visual_tokens, self.weight)
+class Ovis2PreTrainedModel(DeepseekVLPreTrainedModel):
+    config_class = Ovis2Config
 
 
-class Ovis2PreTrainedModel(NativePreTrainedModel):
-    config: Ovis2Config
-    base_model_prefix = "model"
-    input_modalities = ("image", "text")
-    supports_gradient_checkpointing = True
-    _no_split_modules = ["Ovis2VisionAttention"]
-    _skip_keys_device_placement = ["cache"]
-    _supports_flash_attn = True
-    _supports_flex_attn = True
-    _supports_sdpa = True
+class Ovis2VisionModel(Ovis2PreTrainedModel):
+    config_class = Ovis2VisionConfig
+    _can_record_outputs = {"hidden_states": Ovis2VisionEncoderLayer, "attentions": Ovis2VisionAttention}
 
-    _can_compile_fullgraph = True
-    _supports_attention_backend = True
+    def __init__(self, config):
+        super().__init__(config)
+        self.transformer = Ovis2VisionTransformer(config)
+        tokens = config.vocab_size - config.num_visual_indicator_tokens
+        self.head_linear = nn.Linear(config.hidden_size * config.hidden_stride**2, tokens, bias=False)
+        self.head_norm = nn.LayerNorm(tokens)
+        self.post_init()
 
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, Ovis2VisionEmbeddings):
-            init.copy_(module.position_ids, torch.arange(module.position_ids.shape[-1]).expand((1, -1)))
-
-
-def hard_softmax(logits: torch.Tensor, dim: int):
-    y_soft = logits.softmax(dim)
-    # Straight through.
-    index = y_soft.max(dim, keepdim=True)[1]
-    y_hard = torch.zeros_like(logits, memory_format=torch.legacy_contiguous_format).scatter_(dim, index, 1.0)
-    ret = y_hard - y_soft.detach() + y_soft
-
-    return ret
-
-
-class Ovis2VisionModel(Ovis2PreTrainedModel):
-    config: Ovis2VisionConfig
-    _can_record_outputs = {
-        "hidden_states": Ovis2VisionEncoderLayer,
-        "attentions": Ovis2VisionAttention,
-    }
-
-    def __init__(self, config: Ovis2VisionConfig):
-        super().__init__(config)
-        self.config = config
-        self.transformer = Ovis2VisionTransformer(config)
-        self.num_visual_indicator_tokens = config.num_visual_indicator_tokens
-        self.vocab_size = config.vocab_size
-        self.head_linear = nn.Linear(
-            config.hidden_size * config.hidden_stride * config.hidden_stride,
-            self.vocab_size - self.num_visual_indicator_tokens,
-            bias=False,
-        )
-        self.head_norm = nn.LayerNorm(self.vocab_size - self.num_visual_indicator_tokens)
-
-        self.post_init()
+            init.copy_(
+                module.position_ids, torch.arange(module.position_ids.size(1), device=module.position_ids.device)[None]
+            )
 
     @merge_with_config_defaults
-    @capture_outputs
-    def forward(
-        self, pixel_values: torch.Tensor, **kwargs: Unpack[TransformersKwargs]
-    ) -> tuple | BaseModelOutputWithVisualIndicatorFeatures:
-        outputs = self.transformer(pixel_values, **kwargs)
-        last_hidden_state = outputs[0]
-        if self.config.hidden_stride > 1:
-            num_images, seq_len, hidden_dim = last_hidden_state.shape
-            hidden_stride = self.config.hidden_stride
-
-            sqrt_l = int(math.sqrt(seq_len))
-            if sqrt_l * sqrt_l != seq_len:
-                raise ValueError("Token sequence length must be a perfect square")
-
-            pad_size = (hidden_stride - (sqrt_l % hidden_stride)) % hidden_stride
-            last_hidden_state = nn.functional.pad(last_hidden_state, (0, 0, 0, pad_size, 0, pad_size), "constant", 0)
-            sqrt_l += pad_size
-
-            last_hidden_state = last_hidden_state.reshape(
-                num_images, sqrt_l // hidden_stride, hidden_stride, sqrt_l // hidden_stride, hidden_stride, hidden_dim
-            )
-            last_hidden_state = last_hidden_state.permute(0, 1, 3, 2, 4, 5)
-            last_hidden_state = last_hidden_state.reshape(
-                num_images, -1, hidden_stride * hidden_stride * hidden_dim
-            )  # (n, (sqrt_l//hs)^2, hs^2*d)
-
-        logits = self.head_linear(last_hidden_state)
-        logits = self.head_norm(logits)
-
+    @capture_outputs(tie_last_hidden_states=False)
+    def forward(self, pixel_values, **kwargs):
+        x = self.transformer(pixel_values, **kwargs).last_hidden_state
+        b, n, d = x.shape
+        s = isqrt(n)
+        stride = self.config.hidden_stride
+        grid = x.reshape(b, s, s, d)
+        pad = (-s) % stride
+        if pad:
+            grid = F.pad(grid, (0, 0, 0, pad, 0, pad))
+        side = (s + pad) // stride
+        blocks = grid.reshape(b, side, stride, side, stride, d).transpose(2, 3).reshape(b, side**2, -1)
+        logits = self.head_norm(self.head_linear(blocks))
         if self.config.tokenize_function == "gumbel_argmax":
-            prob_token = nn.functional.gumbel_softmax(logits, dim=-1, hard=True)
-        elif self.config.tokenize_function == "st_argmax":
-            prob_token = hard_softmax(logits, dim=-1)
-        elif self.config.tokenize_function == "softmax":
-            prob_token = nn.functional.softmax(logits, dim=-1)
-
-        return BaseModelOutputWithVisualIndicatorFeatures(
-            last_hidden_state=last_hidden_state,
-            pooler_output=prob_token,
-        )
+            probs = F.gumbel_softmax(logits, hard=True)
+        else:
+            probs = logits.softmax(-1)
+            if self.config.tokenize_function == "st_argmax":
+                onehot = F.one_hot(probs.argmax(-1), probs.shape[-1]).to(probs.dtype)
+                probs = (onehot - probs).detach() + probs
+        return BaseModelOutputWithVisualIndicatorFeatures(last_hidden_state=blocks, pooler_output=probs)
 
 
-@auto_docstring(
-    custom_intro="""
-    The Ovis2 model which consists of a vision backbone and a language model, without a language modeling head.
-    """
-)
-class Ovis2Model(Ovis2PreTrainedModel):
-    def __init__(self, config: Ovis2Config):
+class Ovis2VisualEmbeddingTable(nn.Embedding):
+    def forward(self, visual_tokens):
+        if visual_tokens.is_floating_point():
+            return visual_tokens @ self.weight
+        return super().forward(visual_tokens)
+
+
+class Ovis2Model(ImageTokenDecoder, Ovis2PreTrainedModel):
+    output_type = Ovis2ModelOutputWithPast
+
+    def __init__(self, config):
         super().__init__(config)
         self.vision_tower = Ovis2VisionModel(config.vision_config)
         self.language_model = AutoModel.from_config(config.text_config)
-        self.visual_embeddings_table = Ovis2VisualEmbeddingTable(config.vision_config.vocab_size, config.hidden_size)
-
-        self.visual_vocab_size = config.vision_config.vocab_size
-        self.vocab_size = config.vocab_size
-        self.visual_indicator_token_ids = config.visual_indicator_token_ids
+        self.visual_embeddings_table = Ovis2VisualEmbeddingTable(
+            config.vision_config.vocab_size, config.text_config.hidden_size
+        )
         self.post_init()
 
     @can_return_tuple
-    @auto_docstring(
-        custom_intro="Obtains image last hidden states from the vision tower and apply multimodal projection."
-    )
-    def get_image_features(
-        self,
-        pixel_values: torch.Tensor,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> tuple | BaseModelOutputWithVisualIndicatorFeatures:
-        image_outputs = self.vision_tower(pixel_values, return_dict=True, **kwargs)
-        image_features = image_outputs.pooler_output
-        batch_size, img_seq_len, _ = image_features.shape
-        padding_tensor = torch.zeros(
-            (batch_size, img_seq_len, self.vision_tower.num_visual_indicator_tokens),
-            dtype=image_features.dtype,
-            device=image_features.device,
-            requires_grad=False,
-            layout=image_features.layout,
+    def get_image_features(self, pixel_values, **kwargs):
+        out = self.vision_tower(pixel_values, return_dict=True, **kwargs)
+        n = self.config.vision_config.num_visual_indicator_tokens
+        out.pooler_output = self.visual_embeddings_table(F.pad(out.pooler_output, (0, n)))
+        size = self.visual_embeddings_table.num_embeddings
+        out.visual_indicator_features = self.visual_embeddings_table(
+            torch.arange(size - n, size, device=pixel_values.device)
         )
-        image_features = torch.cat([image_features, padding_tensor], dim=2)
-        image_features = self.visual_embeddings_table(image_features)
-
-        visual_indicator = torch.arange(
-            self.visual_vocab_size - self.vision_tower.num_visual_indicator_tokens,
-            self.visual_vocab_size,
-            dtype=torch.long,
-        ).to(image_features.device)
-        image_outputs.pooler_output = image_features
-        image_outputs.visual_indicator_features = self.visual_embeddings_table(visual_indicator)
-
-        return image_outputs
-
-    def get_placeholder_mask(
-        self, input_ids: torch.LongTensor, inputs_embeds: torch.Tensor, image_features: torch.Tensor
-    ):
-        """
-        Obtains multimodal placeholder mask from `input_ids` or `inputs_embeds`, and checks that the placeholder token count is
-        equal to the length of multimodal features. If the lengths are different, an error is raised.
-        """
-        if input_ids is None:
-            special_image_mask = inputs_embeds == self.get_input_embeddings()(
-                torch.full((), self.config.image_token_id, dtype=torch.long, device=inputs_embeds.device)
-            )
-            special_image_mask = special_image_mask.all(-1)
-        else:
-            special_image_mask = input_ids == self.config.image_token_id
-
-        n_image_tokens = special_image_mask.sum()
-        n_image_features = image_features.shape[0] * image_features.shape[1]
-        special_image_mask = special_image_mask.unsqueeze(-1).to(inputs_embeds.device)
-        torch_compilable_check(
-            n_image_tokens * inputs_embeds.shape[-1] == image_features.numel(),
-            f"Image features and image tokens do not match, tokens: {n_image_tokens}, features: {n_image_features}",
-        )
-        return special_image_mask
+        return out
 
     @can_return_tuple
-    @auto_docstring
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
-        input_ids: torch.LongTensor | None = None,
-        pixel_values: torch.Tensor | None = None,
-        attention_mask: torch.Tensor | None = None,
-        position_ids: torch.LongTensor | None = None,
-        cache: Cache | None = None,
-        inputs_embeds: torch.Tensor | None = None,
-        labels: torch.LongTensor | None = None,
-        use_cache: bool | None = None,
-        mm_encoder_outputs: dict[str, BaseModelOutputWithPooling] | None = None,
+        input_ids=None,
+        pixel_values=None,
+        attention_mask=None,
+        position_ids=None,
+        cache=None,
+        inputs_embeds=None,
+        labels=None,
+        use_cache=None,
+        mm_encoder_outputs=None,
         **kwargs,
-    ) -> tuple | Ovis2ModelOutputWithPast:
-        if (input_ids is None) ^ (inputs_embeds is not None):
-            raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
-
-        if pixel_values is not None and mm_encoder_outputs is not None:
-            raise ValueError("You cannot specify both pixel_values and mm_encoder_outputs at the same time")
-
+    ):
+        image = (mm_encoder_outputs or {}).get("image")
+        if pixel_values is not None:
+            if image is not None:
+                raise ValueError("Supply one image representation")
+            image = self.get_image_features(pixel_values)
+        if (input_ids is None) == (inputs_embeds is None):
+            raise ValueError("Supply exactly one text input")
         if inputs_embeds is None:
             inputs_embeds = self.get_input_embeddings()(input_ids)
-
-        mm_encoder_outputs = mm_encoder_outputs if mm_encoder_outputs is not None else {}
-        if mm_encoder_outputs.get("image") is None and pixel_values is not None:
-            mm_encoder_outputs["image"] = self.get_image_features(pixel_values=pixel_values, return_dict=True)
-
-        if mm_encoder_outputs.get("image") is not None:
-            image_features = mm_encoder_outputs["image"].pooler_output
-            visual_indicator_features = mm_encoder_outputs["image"].visual_indicator_features
-
-            special_image_mask = self.get_placeholder_mask(
-                input_ids,
-                inputs_embeds=inputs_embeds,
-                image_features=image_features,
-            )
-            image_features = image_features.to(inputs_embeds.device, inputs_embeds.dtype)
-            inputs_embeds = inputs_embeds.masked_scatter(special_image_mask, image_features)
-
-            for i, visual_indicator_id in enumerate(self.visual_indicator_token_ids):
-                if input_ids is None:
-                    mask = inputs_embeds == self.get_input_embeddings()(
-                        torch.tensor(visual_indicator_id, dtype=torch.long, device=inputs_embeds.device)
-                    )
-                    mask = mask.all(-1)
-                else:
-                    mask = (input_ids == visual_indicator_id).to(inputs_embeds.device)
-
-                if mask.any():
-                    inputs_embeds[mask] = visual_indicator_features[i].to(inputs_embeds.device, inputs_embeds.dtype)
-
-        outputs = self.language_model(
+        if image is not None:
+            patches = image.pooler_output.to(inputs_embeds)
+            mask = self.get_placeholder_mask(input_ids, inputs_embeds, patches)
+            for token, feature in zip(self.config.visual_indicator_token_ids, image.visual_indicator_features):
+                indicator = (
+                    input_ids == token
+                    if input_ids is not None
+                    else (inputs_embeds == self.get_input_embeddings().weight[token]).all(-1)
+                )
+                inputs_embeds = torch.where(indicator.unsqueeze(-1), feature.to(inputs_embeds), inputs_embeds)
+            inputs_embeds = inputs_embeds.masked_scatter(mask, patches)
+        out = self.language_model(
+            inputs_embeds=inputs_embeds,
             attention_mask=attention_mask,
             position_ids=position_ids,
             cache=cache,
-            inputs_embeds=inputs_embeds,
             use_cache=use_cache,
+            return_dict=True,
             **kwargs,
         )
+        return self.output_type(**out, image_outputs=image)
 
-        return Ovis2ModelOutputWithPast(**outputs, image_outputs=mm_encoder_outputs.get("image"))
 
+class Ovis2ForConditionalGeneration(ImageTokenGeneration, Ovis2PreTrainedModel, GenerationMixin):
+    decoder_type = Ovis2Model
+    output_type = Ovis2CausalLMOutputWithPast
 
-@auto_docstring
-class Ovis2ForConditionalGeneration(Ovis2PreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
-    _tp_plan = {"lm_head": "colwise_gather_output"}
-
-    def __init__(self, config: Ovis2Config):
-        super().__init__(config)
-        self.model = Ovis2Model(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
-        self.post_init()
-
-    def get_output_embeddings(self) -> nn.Module:
-        return self.lm_head
-
-    @auto_docstring
-    def get_image_features(
-        self, pixel_values: torch.Tensor, **kwargs: Unpack[TransformersKwargs]
-    ) -> tuple | BaseModelOutputWithVisualIndicatorFeatures:
-        return self.model.get_image_features(pixel_values=pixel_values, **kwargs)
-
-    @can_return_tuple
-    @auto_docstring
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
-    def forward(
-        self,
-        input_ids: torch.LongTensor | None = None,
-        pixel_values: torch.Tensor | None = None,
-        attention_mask: torch.Tensor | None = None,
-        position_ids: torch.LongTensor | None = None,
-        cache: Cache | None = None,
-        inputs_embeds: torch.Tensor | None = None,
-        labels: torch.LongTensor | None = None,
-        use_cache: bool | None = None,
-        logits_to_keep: int | torch.Tensor = 0,
-        mm_encoder_outputs: dict[str, BaseModelOutputWithPooling] | None = None,
-        **kwargs,
-    ) -> tuple | Ovis2CausalLMOutputWithPast:
-        r"""
-        Example:
-
-        ```python
-        >>> from PIL import Image
-        >>> from huggingface_hub.utils import httpx
-        >>> from io import BytesIO
-        >>> from transformers import AutoProcessor, Ovis2ForConditionalGeneration
-
-        >>> model = Ovis2ForConditionalGeneration.from_pretrained("thisisiron/Ovis2-2B-hf")
-        >>> processor = AutoProcessor.from_pretrained("thisisiron/Ovis2-2B-hf")
-
-        >>> prompt = "<|im_start|>user\n<image>\nDescribe the image.<|im_end|>\n<|im_start|>assistant\n"
-        >>> url = "http://images.cocodataset.org/val2014/COCO_val2014_000000537955.jpg"
-        >>> with httpx.stream("GET", url) as response:
-        ...     image = Image.open(BytesIO(response.read()))
-
-        >>> inputs = processor(images=image, text=prompt, return_tensors="pt")
-
-        >>> # Generate
-        >>> generate_ids = model.generate(**inputs, max_new_tokens=15)
-        >>> processor.batch_decode(generate_ids, skip_special_tokens=True)[0]
-        "user\n\nDescribe the image.\nassistant\nThe image features a brown dog standing on a wooden floor, looking up with"
-        ```"""
-        outputs = self.model(
-            input_ids=input_ids,
-            pixel_values=pixel_values,
-            attention_mask=attention_mask,
-            position_ids=position_ids,
-            cache=cache,
-            inputs_embeds=inputs_embeds,
-            use_cache=use_cache,
-            mm_encoder_outputs=mm_encoder_outputs,
-            **kwargs,
-        )
-
-        hidden_states = outputs[0]
-        hidden_states = slice_logits_to_keep(hidden_states, logits_to_keep)
-        logits = self.lm_head(hidden_states)
-
-        loss = None
-        if labels is not None:
-            loss = self.loss_function(
-                logits=logits, labels=labels, vocab_size=self.config.text_config.vocab_size, **kwargs
-            )
-
-        return Ovis2CausalLMOutputWithPast(
-            loss=loss,
-            logits=logits,
-            cache=outputs.cache,
-            hidden_states=outputs.hidden_states,
-            attentions=outputs.attentions,
-            image_outputs=outputs.image_outputs,
-        )
+    def get_image_features(self, pixel_values, **kwargs):
+        return self.model.get_image_features(pixel_values, **kwargs)
 
 
 __all__ = ["Ovis2PreTrainedModel", "Ovis2Model", "Ovis2ForConditionalGeneration"]

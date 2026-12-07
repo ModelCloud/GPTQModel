@@ -16,8 +16,7 @@ from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
-from ..native.qwen3_5.modeling_qwen3_5 import Qwen3_5ForConditionalGeneration, Qwen3_5Model
-from ..native.qwen4_exp.modeling_qwen4_exp import (
+from ..native._qwen4_components import (
     Qwen4ExpPreTrainedModel,
     Qwen4ExpTextGatedDeltaNet,
     Qwen4ExpTextGatedResidual,
@@ -32,6 +31,7 @@ from ..native.qwen4_exp.modeling_qwen4_exp import (
     eager_attention_forward,
     load_balancing_loss_func,
 )
+from ..native.qwen3_5.modeling_qwen3_5 import Qwen3_5ForConditionalGeneration, Qwen3_5Model
 from .configuration_qwen4 import Qwen4Config, Qwen4TextConfig, Qwen4VisionConfig
 
 
@@ -48,7 +48,7 @@ class Qwen4Indexer(nn.Module):
         self.q_layernorm = Qwen4ExpTextRMSNorm(self.head_dim, eps=config.rms_norm_eps)
         self.k_layernorm = Qwen4ExpTextRMSNorm(self.head_dim, eps=config.rms_norm_eps)
 
-    def _row_mask(self, queries, history, valid, packed_bounds):
+    def _row_mask(self, queries, history, valid, packed_bounds, centers=None):
         query_length = queries.shape[0]
         mask = torch.zeros((query_length, valid.numel()), dtype=torch.bool, device=valid.device)
         if packed_bounds is not None:
@@ -66,10 +66,13 @@ class Qwen4Indexer(nn.Module):
         if group_count and self.group_budget:
             # Pool before normalization and apply the rotary phase of each group's first token.
             members = physical_positions[:group_count * self.group_size].view(group_count, self.group_size)
-            keys = history[members, :self.head_dim].float().mean(dim=1).to(history.dtype)
-            phase = history[members[:, 0], self.head_dim:]
-            cos, sin = phase.chunk(2, dim=-1)
-            centers = apply_rotary_pos_emb(self.k_layernorm(keys).unsqueeze(1), cos=cos, sin=sin).squeeze(1)
+            if centers is None:
+                keys = history[members, :self.head_dim].float().mean(dim=1).to(history.dtype)
+                phase = history[members[:, 0], self.head_dim:]
+                cos, sin = phase.chunk(2, dim=-1)
+                centers = apply_rotary_pos_emb(self.k_layernorm(keys).unsqueeze(1), cos=cos, sin=sin).squeeze(1)
+            else:
+                centers = centers[:group_count]
             scores = (queries.float() @ centers.float().T).relu().sum(dim=1) / math.sqrt(self.head_dim)
             # The reference ranks a uniform number of candidate slots. Retain
             # those masked slots so tied scores use the same top-k ordering.
@@ -94,7 +97,32 @@ class Qwen4Indexer(nn.Module):
         queries = apply_rotary_pos_emb(self.q_layernorm(query), cos=cos, sin=sin, unsqueeze_dim=2)
         history = torch.cat((key, cos, sin), dim=-1)
         if cache is not None:
-            history = cache.update_indexer(history, self.layer_idx)
+            length = history.size(1)
+            size = self.group_size
+            counts = nn.functional.pad(compression_mask.long().cumsum(1), (1, 0))
+            tail = cache.get_compression_tail(self.layer_idx)
+            capacity = (length + size - 1) // size
+            groups = history.new_zeros(history.size(0), capacity, size, history.size(-1))
+            next_tail = history.new_zeros(history.size(0), size, history.size(-1))
+            for row in range(history.size(0)):
+                tokens = history[row, compression_mask[row, -length:]]
+                if tail is not None:
+                    prefix = counts[row, -length-1].item() % size
+                    tokens = torch.cat((tail[row, :prefix], tokens))
+                complete, leftover = divmod(tokens.size(0), size)
+                if complete:
+                    groups[row, :complete] = tokens[:complete*size].reshape(complete, size, -1)
+                if leftover:
+                    next_tail[row, :leftover] = tokens[-leftover:]
+                    if complete < capacity:
+                        groups[row, complete] = next_tail[row]
+            means = groups[..., :self.head_dim].float().mean(2).to(history.dtype)
+            pooled_cos, pooled_sin = groups[:, :, 0, self.head_dim:].chunk(2, -1)
+            centers = apply_rotary_pos_emb(self.k_layernorm(means)[:, None], cos=pooled_cos, sin=pooled_sin).squeeze(1)
+            centers = cache.update_compressed_states(centers, self.layer_idx, counts, length, group_size=size,
+                                                     tail=next_tail, groups=groups)
+            return torch.stack([self._row_mask(q, None, valid, None, k)
+                                for q, k, valid in zip(queries, centers, compression_mask)])[:, None]
         return torch.stack([
             self._row_mask(query_row, key_row, valid, packed_bounds)
             for query_row, key_row, valid in zip(queries, history, compression_mask)
@@ -102,6 +130,8 @@ class Qwen4Indexer(nn.Module):
 
 
 class Qwen4IndexedAttention(nn.Module):
+    indexer_class = Qwen4Indexer
+
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config, self.layer_idx = config, layer_idx
@@ -116,7 +146,7 @@ class Qwen4IndexedAttention(nn.Module):
         self.o_proj = nn.Linear(q_width, config.hidden_size, bias=config.attention_bias)
         self.q_norm = Qwen4ExpTextRMSNorm(self.head_dim, eps=config.rms_norm_eps)
         self.k_norm = Qwen4ExpTextRMSNorm(self.head_dim, eps=config.rms_norm_eps)
-        self.indexer = Qwen4Indexer(config, layer_idx)
+        self.indexer = self.indexer_class(config, layer_idx)
 
     def forward(self, hidden_states, position_embeddings, compression_mask, cache=None, packed_bounds=None, **kwargs):
         query, gate = self.q_proj(hidden_states).unflatten(-1, (-1, 2 * self.head_dim)).chunk(2, dim=-1)
@@ -141,13 +171,15 @@ class Qwen4IndexedAttention(nn.Module):
 
 
 class Qwen4DecoderLayer(GradientCheckpointingLayer):
+    attention_class = Qwen4IndexedAttention
+
     def __init__(self, config, layer_idx):
         super().__init__()
         self.layer_type = config.layer_types[layer_idx]
         self.attn_hyper_connection = Qwen4ExpTextGatedResidual(config)
         self.mlp_hyper_connection = Qwen4ExpTextGatedResidual(config)
         if self.layer_type == "indexed_attention":
-            self.self_attn = Qwen4IndexedAttention(config, layer_idx)
+            self.self_attn = self.attention_class(config, layer_idx)
         else:
             self.linear_attn = Qwen4ExpTextGatedDeltaNet(config, layer_idx)
         if hasattr(config, "num_experts"):
@@ -183,6 +215,7 @@ class Qwen4DecoderLayer(GradientCheckpointingLayer):
 
 class Qwen4TextModel(Qwen4ExpPreTrainedModel):
     config_class = Qwen4TextConfig
+    layer_class = Qwen4DecoderLayer
     _no_split_modules = ["Qwen4DecoderLayer"]
     _can_compile_fullgraph = False
     _can_record_outputs = {
@@ -194,7 +227,7 @@ class Qwen4TextModel(Qwen4ExpPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList(Qwen4DecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(self.layer_class(config, i) for i in range(config.num_hidden_layers))
         self.rotary_emb = Qwen4ExpTextRotaryEmbedding(config)
         self.hyper_connection_mixer = Qwen4ExpTextGatedResidual(config, use_combine=False)
         self.gradient_checkpointing = False
@@ -266,6 +299,7 @@ class Qwen4MultimodalOutput(MoeModelOutputWithPast):
 
 class Qwen4Model(Qwen3_5Model):
     config_class = Qwen4Config
+    multimodal_output_class = Qwen4MultimodalOutput
     text_model_class = Qwen4TextModel
     vision_model_class = Qwen4VisionModel
     _no_split_modules = ["Qwen4DecoderLayer", "Qwen4ExpVisionBlock"]
@@ -309,7 +343,7 @@ class Qwen4Model(Qwen3_5Model):
             inputs_embeds=embeddings, position_ids=position_ids, attention_mask=attention_mask,
             cache=cache, ple_input_ids=ple_input_ids, **kwargs,
         )
-        return Qwen4MultimodalOutput(**decoder, image_outputs=media.get("image"), video_outputs=media.get("video"))
+        return self.multimodal_output_class(**decoder, image_outputs=media.get("image"), video_outputs=media.get("video"))
 
 
 @dataclass
@@ -319,6 +353,7 @@ class Qwen4GenerationOutput(MoeCausalLMOutputWithPast):
 
 
 class Qwen4Head(Qwen4ExpPreTrainedModel):
+    generation_output_class = Qwen4GenerationOutput
     _can_compile_fullgraph = False
     _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
     _no_split_modules = ["Qwen4DecoderLayer", "Qwen4ExpVisionBlock"]
@@ -350,7 +385,7 @@ class Qwen4Head(Qwen4ExpPreTrainedModel):
             aux_loss = load_balancing_loss_func(result.router_logits, text.num_experts, text.num_experts_per_tok, attention_mask)
             if loss is not None:
                 loss = loss + text.router_aux_loss_coef * aux_loss.to(loss.device)
-        return Qwen4GenerationOutput(
+        return self.generation_output_class(
             loss=loss, aux_loss=aux_loss, logits=logits, cache=result.cache, hidden_states=result.hidden_states,
             attentions=result.attentions, router_logits=result.router_logits,
             image_outputs=getattr(result, "image_outputs", None), video_outputs=getattr(result, "video_outputs", None),
