@@ -1,0 +1,264 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Local safetensors I/O and streaming conversion of dense Llama checkpoints."""
+
+import ctypes
+import json
+import os
+import shutil
+import sys
+from collections import defaultdict
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import torch
+from datashoal import SafeTensors
+from datashoal.torch_ranges import CheckpointIndex
+
+from .awq_quantize import quantize_awq_weight
+from .checkpoint_paths import assert_source_read_allowed, resolve_checkpoint_path
+
+
+_SHARD_BYTES = 256 * 1024**2
+_TILE_BYTES = 16 * 1024**2
+_FLOAT_TYPES = {torch.float16, torch.bfloat16, torch.float32}
+_EMBEDDING = "model.embed_tokens.weight"
+_HEAD = "lm_head.weight"
+_AUXILIARY = (
+    "generation_config.json",
+    "tokenizer.json",
+    "tokenizer.model",
+    "tokenizer_config.json",
+    "special_tokens_map.json",
+    "added_tokens.json",
+    "chat_template.jinja",
+    "vocab.json",
+    "merges.txt",
+)
+
+
+def _source_file(directory, name):
+    path = resolve_checkpoint_path(directory, name, follow_symlinks=False)
+    assert_source_read_allowed(os.fspath(directory), path)
+    return Path(path)
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate checkpoint metadata key: {key}")
+        result[key] = value
+    return result
+
+
+def checkpoint_config(directory, filename="config.json", *, optional=False):
+    """Read a local config using the same symlink policy as checkpoint tensors."""
+    path = _source_file(directory, filename)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if optional and not path.is_symlink():
+            return None
+        raise
+    config = json.loads(text, object_pairs_hook=_unique_object)
+    if not isinstance(config, dict):
+        raise ValueError(f"Expected {filename} to contain an object")
+    return config
+
+
+def _checkpoint_index(directory):
+    directory = Path(directory)
+    index_file = _source_file(directory, "model.safetensors.index.json")
+    if not index_file.is_file():
+        return CheckpointIndex([os.fspath(_source_file(directory, "model.safetensors"))])
+    data = json.loads(index_file.read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
+    weight_map = data.get("weight_map") if isinstance(data, dict) else None
+    if not isinstance(weight_map, dict) or not weight_map:
+        raise ValueError("Expected a nonempty safetensors weight_map")
+    members = defaultdict(set)
+    for name, filename in weight_map.items():
+        if not name or not isinstance(filename, str) or not filename.endswith(".safetensors"):
+            raise ValueError("Invalid name or shard in safetensors weight_map")
+        members[os.fspath(_source_file(directory, filename))].add(name)
+    index = CheckpointIndex(sorted(members))
+    if set(index.keys()) != set(weight_map) or any(ref.name not in members[ref.path] for ref in index.refs.values()):
+        raise ValueError("Safetensors shard contents do not match the index weight_map")
+    return index
+
+
+def checkpoint_tensors(directory):
+    """Yield (name, CPU tensor) from a local single-file or indexed checkpoint."""
+    index = _checkpoint_index(directory)
+    for ref, tensor in index.load(granularity="tensor"):
+        yield ref.name, tensor
+
+
+def _source_shapes(config):
+    from .llama import StandaloneLlama
+
+    with torch.device("meta"):
+        packed = StandaloneLlama(config).state_dict()
+    shapes = {}
+    projections = set()
+    for name, value in packed.items():
+        prefix, _, suffix = name.rpartition(".")
+        if suffix == "qweight":
+            key = prefix + ".weight"
+            shapes[key] = (packed[prefix + ".scales"].shape[1], value.shape[0])
+            projections.add(key)
+        elif suffix not in {"qzeros", "scales"}:
+            shapes[name] = tuple(value.shape)
+    return shapes, projections
+
+
+def _pack_projection(ref, group_size):
+    # Eight consecutive output channels share a packed int32. Tiling this axis
+    # preserves intact groups and does not split any packed word.
+    outputs, inputs = ref.shape
+    step = max(8, (_TILE_BYTES // (ref.wire.nbytes // outputs) // 8) * 8)
+    if outputs <= step:
+        return quantize_awq_weight(ref.load(), group_size=group_size)
+    groups = 1 if group_size == -1 else inputs // group_size
+    packed = {
+        "qweight": torch.empty(inputs, outputs // 8, dtype=torch.int32),
+        "qzeros": torch.empty(groups, outputs // 8, dtype=torch.int32),
+        "scales": torch.empty(groups, outputs, dtype=ref.dtype),
+    }
+    for lo in range(0, outputs, step):
+        hi = min(lo + step, outputs)
+        tile = quantize_awq_weight(ref.load(rows=(lo, hi)), group_size=group_size)
+        for key, values in tile.items():
+            stride = 1 if key == "scales" else 8
+            packed[key][:, lo // stride : hi // stride].copy_(values)
+    return packed
+
+
+def _write_shards(directory, tensors):
+    weight_map = {}
+    pending = {}
+    size = total = count = 0
+
+    def flush():
+        nonlocal count, size
+        count += 1
+        filename = f"model-{count:05d}.safetensors"
+        SafeTensors.save(directory / filename, pending, metadata={"format": "pt"})
+        weight_map.update(dict.fromkeys(pending, filename))
+        pending.clear()
+        size = 0
+
+    for name, tensor in tensors:
+        if pending and size + tensor.nbytes > _SHARD_BYTES:
+            flush()
+        pending[name] = tensor
+        size += tensor.nbytes
+        total += tensor.nbytes
+    flush()
+    if count == 1:
+        (directory / "model-00001.safetensors").rename(directory / "model.safetensors")
+    else:
+        index = {"metadata": {"total_size": total}, "weight_map": weight_map}
+        (directory / "model.safetensors.index.json").write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
+
+
+def _converted_tensors(index, projections, tied, group_size):
+    names = set(index.keys())
+    if tied and {_HEAD, _EMBEDDING} <= names:
+        embed, head = index.refs[_EMBEDDING], index.refs[_HEAD]
+        step = max(1, _TILE_BYTES // (embed.wire.nbytes // embed.shape[0]))
+        for lo in range(0, embed.shape[0], step):
+            rows = lo, min(lo + step, embed.shape[0])
+            if embed.dtype != head.dtype or not torch.equal(embed.load(rows=rows), head.load(rows=rows)):
+                raise ValueError("Tied embedding and language head contain different weights")
+        names.remove(_HEAD)
+    for name in sorted(names):
+        ref = index.refs[name]
+        if name in projections:
+            values = _pack_projection(ref, group_size)
+            for suffix, value in values.items():
+                yield name.removesuffix("weight") + suffix, value
+        else:
+            tensor = ref.load()
+            # The head may be the sole source name for tied weights.
+            for tile in tensor.reshape(-1).split(max(1, _TILE_BYTES // tensor.element_size())):
+                if not torch.isfinite(tile).all():
+                    raise ValueError(f"Non-finite dense checkpoint tensor: {ref.name}")
+            yield (_EMBEDDING if tied and ref.name == _HEAD else ref.name), tensor
+
+
+def _publish(stage, destination):
+    """Atomically rename a completed directory without replacing any destination."""
+    if os.name == "nt":
+        os.rename(stage, destination)  # Windows rename always fails if the destination exists.
+        return
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
+        at_fdcwd, rename_noreplace = -100, 1
+        result = libc.renameat2(at_fdcwd, os.fsencode(stage), at_fdcwd, os.fsencode(destination), rename_noreplace)
+    elif sys.platform == "darwin" and hasattr(libc, "renamex_np"):
+        rename_excl = 4
+        result = libc.renamex_np(os.fsencode(stage), os.fsencode(destination), rename_excl)
+    else:
+        raise NotImplementedError("This platform lacks atomic no-replace directory publication")
+    if result != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), os.fspath(destination))
+
+
+@torch.no_grad()
+def quantize_llama_checkpoint(source, destination, *, group_size=128):
+    """Convert a dense LlamaForCausalLM directory to a new asymmetric INT4 AWQ GEMM checkpoint."""
+    source = Path(source)
+    destination = Path(destination)
+    if os.path.lexists(destination):
+        raise FileExistsError(destination)
+    if type(group_size) is not int or group_size not in (-1, 16, 32, 64, 128):
+        raise ValueError("group_size must be one of -1, 16, 32, 64 or 128 for the AWQ Torch backend")
+    config = checkpoint_config(source)
+    if config.get("quantization_config") is not None or any(
+        _source_file(source, name).exists() for name in ("quantize_config.json", "quant_config.json")
+    ):
+        raise ValueError("Expected a dense Llama source checkpoint")
+    quant = {
+        "bits": 4,
+        "group_size": group_size,
+        "quant_method": "awq",
+        "method": "awq",
+        "version": "gemm",
+        "format": "gemm",
+        "checkpoint_format": "gemm",
+        "zero_point": True,
+        "sym": False,
+        "desc_act": False,
+        "pack_dtype": "int32",
+        "lm_head": False,
+    }
+    config["quantization_config"] = quant
+    shapes, projections = _source_shapes(config)
+    index = _checkpoint_index(source)
+    keys = set(index.keys())
+    tied = config.get("tie_word_embeddings", False)
+    expected = set(shapes)
+    if tied and keys.intersection({_EMBEDDING, _HEAD}):
+        expected -= {_EMBEDDING, _HEAD} - keys
+    if keys != expected:
+        raise ValueError(
+            f"Invalid dense state: missing {sorted(expected - keys)}, unexpected {sorted(keys - expected)}"
+        )
+    for name, ref in index.refs.items():
+        if ref.shape != shapes[name] or ref.dtype not in _FLOAT_TYPES:
+            raise ValueError(f"Invalid dense checkpoint tensor {name}: shape {ref.shape}, dtype {ref.dtype}")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=destination.parent) as temp:
+        stage = Path(temp) / "checkpoint"
+        stage.mkdir()
+        _write_shards(stage, _converted_tensors(index, projections, tied, group_size))
+        (stage / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+        (stage / "quantize_config.json").write_text(json.dumps(quant, indent=2) + "\n", encoding="utf-8")
+        for name in _AUXILIARY:
+            path = _source_file(source, name)
+            if path.is_file():
+                shutil.copyfile(path, stage / name)
+        _publish(stage, destination)
+    return destination

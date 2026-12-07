@@ -1,0 +1,169 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Exercise converted checkpoints through independent production and Torch-only processes."""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+
+
+_ROOT = Path(__file__).resolve().parents[1]
+_PROMPTS = {"first": [1, 11, 9, 22, 7], "second": [1, 11, 9, 22, 18, 6, 17]}
+_NEW_TOKENS = 5
+
+
+def _worker(mode, checkpoint, device, destination):
+    subprocess.run(
+        [sys.executable, "-m", "tests.test_standalone_llama", mode, str(checkpoint), device, str(destination)],
+        cwd=_ROOT,
+        check=True,
+        timeout=180,
+    )
+
+
+@pytest.fixture(scope="module", params=["default", "llama3_tied"])
+def packed_checkpoint(request, tmp_path_factory):
+    from tokenizers import Tokenizer, models
+    from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+
+    folder = tmp_path_factory.mktemp(request.param)
+    tied = request.param == "llama3_tied"
+    rope = {"rope_type": "default", "rope_theta": 10000.0}
+    if tied:
+        rope.update(
+            rope_type="llama3",
+            factor=8.0,
+            low_freq_factor=1.0,
+            high_freq_factor=4.0,
+            original_max_position_embeddings=16,
+        )
+    config = LlamaConfig(
+        vocab_size=96,
+        hidden_size=64,
+        intermediate_size=128,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        max_position_embeddings=128,
+        tie_word_embeddings=tied,
+        rope_parameters=rope,
+        bos_token_id=1,
+        eos_token_id=2,
+        pad_token_id=0,
+    )
+    torch.manual_seed(412)
+    LlamaForCausalLM(config).half().save_pretrained(folder / "dense", max_shard_size="40KB")
+    vocab = {str(i): i for i in range(config.vocab_size)}
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(models.WordLevel(vocab, unk_token="0")),
+        unk_token="0",
+        pad_token="0",
+        bos_token="1",
+        eos_token="2",
+    )
+    tokenizer.save_pretrained(folder / "dense")
+    _worker("convert", folder / "dense", "cpu", folder / "packed")
+    return folder / "packed"
+
+
+def _block_model_dependencies():
+    forbidden = {"transformers", "gptqmodel"}
+    assert forbidden.isdisjoint(name.partition(".")[0] for name in sys.modules)
+
+    class BlockModelDependencies:
+        def find_spec(self, fullname, path=None, target=None):
+            if fullname.partition(".")[0] in forbidden:
+                raise AssertionError(f"Torch-only execution attempted to import {fullname}")
+            return None
+
+    sys.meta_path.insert(0, BlockModelDependencies())
+
+
+@torch.inference_mode()
+def _run(mode, checkpoint, device, destination):
+    from safetensors.torch import save_file
+
+    torch.set_num_threads(1)
+    if mode in {"convert", "standalone"}:
+        _block_model_dependencies()
+    if mode == "convert":
+        from gptqmodel_torch.checkpoint import quantize_llama_checkpoint
+
+        quantize_llama_checkpoint(checkpoint, destination, group_size=32)
+        return
+    if mode == "reference":
+        from gptqmodel import BACKEND, GPTQModel
+        from gptqmodel.nn_modules.qlinear import BaseQuantLinear
+
+        model = GPTQModel.load(
+            str(checkpoint), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn_implementation="eager"
+        ).model.eval()
+        assert sum(isinstance(module, BaseQuantLinear) for module in model.modules()) == 14
+    else:
+        from gptqmodel_torch import load_llama_checkpoint
+
+        model = load_llama_checkpoint(checkpoint, device=device, dtype=torch.float16).eval()
+
+    # A longer distinct prompt exercises the scaled frequencies past the original
+    # context of the Llama 3 fixture. Retain logits at every position and token.
+    direct = torch.tensor([[1] + [(7 * i + 13) % 95 for i in range(37)]], device=device)
+    logits = model(input_ids=direct).logits.float().cpu().contiguous()
+    assert torch.isfinite(logits).all()
+    save_file({"logits": logits}, str(destination.with_suffix(".safetensors")))
+    tokens = {key: [] for key in _PROMPTS}
+    if mode == "reference":
+        for key, prompt in _PROMPTS.items():
+            ids = torch.tensor([prompt], device=device)
+            for _ in range(_NEW_TOKENS):
+                new = model(input_ids=ids, use_cache=False).logits[:, -1].argmax(-1, keepdim=True)
+                tokens[key].append(new.item())
+                ids = torch.cat((ids, new), dim=-1)
+    else:
+        dispatch = model.continuous_dispatch(page_size=2, max_batch_size=2)
+        dispatch.submit("first", _PROMPTS["first"], max_new_tokens=_NEW_TOKENS)
+        events = []
+        for _ in range(64):
+            step = dispatch.step()
+            for key, token, done in step:
+                tokens[key].append(token)
+                assert done == (len(tokens[key]) == _NEW_TOKENS)
+                events.append(key)
+                if key == "first" and len(tokens[key]) == 1:
+                    # A live continuation and a new prefill share two prefix pages.
+                    dispatch.submit("second", _PROMPTS["second"], max_new_tokens=_NEW_TOKENS)
+            if all(len(row) == _NEW_TOKENS for row in tokens.values()):
+                break
+        assert set(events) == set(_PROMPTS) and len(events) == 2 * _NEW_TOKENS
+        assert events.index("second") < max(i for i, key in enumerate(events) if key == "first")
+        assert dispatch.step() == []
+    destination.write_text(json.dumps(tokens))
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda:0", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device unavailable")
+        ),
+    ],
+)
+def test_standalone_logits_and_interleaved_greedy(packed_checkpoint, device, tmp_path):
+    from safetensors.torch import load_file
+
+    reference, actual = tmp_path / "reference.json", tmp_path / "actual.json"
+    _worker("reference", packed_checkpoint, device, reference)
+    _worker("standalone", packed_checkpoint, device, actual)
+    expected_logits = load_file(reference.with_suffix(".safetensors"))["logits"]
+    actual_logits = load_file(actual.with_suffix(".safetensors"))["logits"]
+    torch.testing.assert_close(actual_logits, expected_logits, atol=1e-3, rtol=2e-3)
+    assert json.loads(actual.read_text()) == json.loads(reference.read_text())
+
+
+if __name__ == "__main__":
+    mode, checkpoint, device, destination = sys.argv[1:]
+    _run(mode, Path(checkpoint), device, Path(destination))

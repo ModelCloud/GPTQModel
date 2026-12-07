@@ -1,0 +1,84 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Check boundary conditions when assigning safetensors to a meta-device decoder."""
+
+import json
+
+import pytest
+import torch
+from safetensors.torch import save_file
+
+from gptqmodel_torch import load_llama_checkpoint
+
+
+@pytest.fixture
+def tied_checkpoint(tmp_path):
+    from gptqmodel_torch.llama import StandaloneLlama
+
+    config = {
+        "model_type": "llama",
+        "architectures": ["LlamaForCausalLM"],
+        "vocab_size": 48,
+        "hidden_size": 32,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 2,
+        "num_hidden_layers": 1,
+        "intermediate_size": 64,
+        "max_position_embeddings": 64,
+        "rms_norm_eps": 1e-6,
+        "hidden_act": "silu",
+        "tie_word_embeddings": True,
+        "quantization_config": {
+            "bits": 4, "group_size": 16, "quant_method": "awq", "version": "gemm", "zero_point": True,
+        },
+    }
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    with torch.device("meta"):
+        template = StandaloneLlama(config).state_dict()
+    return tmp_path, {key: torch.ones(t.shape, dtype=t.dtype) for key, t in template.items()}
+
+
+@pytest.mark.parametrize("omit", ["lm_head.weight", "model.embed_tokens.weight", None])
+def test_shared_weight_can_be_stored_under_either_name(tied_checkpoint, omit):
+    folder, tensors = tied_checkpoint
+    if omit:
+        del tensors[omit]
+    save_file(tensors, folder / "model.safetensors")
+    model = load_llama_checkpoint(folder, dtype=torch.bfloat16)
+    assert model.lm_head.weight is model.model.embed_tokens.weight
+    assert model.lm_head.weight.dtype == torch.bfloat16
+    assert model.model.layers[0].self_attn.q_proj.qweight.dtype == torch.int32
+
+
+@pytest.mark.parametrize(("change", "message"), [
+    ("missing", "Missing checkpoint tensors"), ("extra", "Unexpected"),
+    ("shape", "expected shape"), ("packed_dtype", "expected torch.int32"),
+    ("tie", "different weights"),
+])
+def test_invalid_checkpoint_is_rejected(tied_checkpoint, change, message):
+    folder, tensors = tied_checkpoint
+    key = "model.layers.0.self_attn.q_proj.qweight"
+    if change == "missing":
+        del tensors[key]
+    elif change == "extra":
+        tensors["unrecognized"] = torch.ones(1)
+    elif change == "shape":
+        tensors[key] = tensors[key][:-1]
+    elif change == "packed_dtype":
+        tensors[key] = tensors[key].float()
+    else:
+        tensors["lm_head.weight"].zero_()
+    save_file(tensors, folder / "model.safetensors")
+    with pytest.raises(ValueError, match=message):
+        load_llama_checkpoint(folder)
+
+
+@torch.no_grad()
+def test_external_awq_checkpoint_with_dense_down_projection(tmp_path):
+    from tests.test_checkpoint_interop_4053 import _build_awq_checkpoint
+
+    oracle = _build_awq_checkpoint(str(tmp_path))
+    model = load_llama_checkpoint(tmp_path)
+    assert isinstance(model.model.layers[0].mlp.down_proj, torch.nn.Linear)
+    ids = torch.tensor([[1, 11, 13, 9], [5, 8, 7, 12]])
+    torch.testing.assert_close(model(ids).logits, oracle(ids).logits, atol=6e-4, rtol=3e-3)
