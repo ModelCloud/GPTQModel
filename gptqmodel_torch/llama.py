@@ -662,6 +662,7 @@ _DECODERS = {
     "bloom": (".bloom", "StandaloneBloom"),
     "deepseek_v2": (".deepseek", "StandaloneDeepseekV2"),
     "deepseek_v3": (".deepseek", "StandaloneDeepseekV3"),
+    "deepseek_v41": (".deepseek_v41.model", "StandaloneDeepseekV41"),
     "kimi_k2": (".deepseek", "StandaloneKimiK2"),
     "codegen": (".classic_gpt", "StandaloneCodeGen"),
     "cohere": (".cohere", "StandaloneCohere"),

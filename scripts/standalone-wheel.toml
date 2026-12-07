@@ -13,6 +13,9 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = ["torch>=2.15.0", "datashoal==0.1.2"]
 
+[project.optional-dependencies]
+engram = ["tokenizers>=0.20"]
+
 [project.urls]
 Homepage = "https://github.com/ModelCloud/GPTQModel"
 

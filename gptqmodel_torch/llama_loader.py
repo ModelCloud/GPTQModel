@@ -53,6 +53,10 @@ def load_checkpoint(directory, *, device, dtype, required_family=None):
     config = read_config(directory).config
     cls = decoder_class(config, required_family=required_family)
     index = _checkpoint_index(directory)
+    if config["model_type"] == "deepseek_v41":
+        from .deepseek_v41.checkpoint import load
+
+        return load(config, directory, index, device, dtype)
     construct = getattr(cls, "from_packed_index", None)
     with torch.device("meta"):
         model = cls(config) if construct is None else construct(config, index)
