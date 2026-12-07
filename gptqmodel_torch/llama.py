@@ -791,6 +791,7 @@ _DECODERS = {
     "roberta-prelayernorm": (".bert", "StandaloneBert"),
     "electra": (".bert", "StandaloneBert"),
     "roformer": (".bert", "StandaloneBert"),
+    "roc_bert": (".bert", "StandaloneBert"),
     "camembert": (".bert", "StandaloneBert"),
     "data2vec-text": (".bert", "StandaloneBert"),
     "roberta": (".bert", "StandaloneBert"),

@@ -8,13 +8,14 @@ from torch.nn import functional as F
 
 from .activations import ACT2FN
 from .bart import _SelfCache, _SourceAdapter
-from .bert_layers import BertPredictionTransform, RemBertPredictionHead
+from .bert_layers import BertPredictionTransform, CharacterEmbeddings, RemBertPredictionHead
 from .checkpoint import CheckpointIndexView
 from .dispatch import ContinuousDispatch
 from .encoder_decoder import _CrossAttentionCache, _EncoderDecoderCache
 from .llama import _positive_float, _positive_int, _StandaloneDecoder, packed_group_size, packed_linear
 from .nn import positions_from_nonpadding_ids, rotate_pairs
 from .outputs import DecoderOutput
+from .roc_bert import CharacterAdapter
 
 
 _ROBERTA_HEADS = {
@@ -33,6 +34,7 @@ _HEADS = {
     "megatron-bert": "MegatronBertForCausalLM",
     "rembert": "RemBertForCausalLM",
     "roformer": "RoFormerForCausalLM",
+    "roc_bert": "RoCBertForCausalLM",
     **_ROBERTA_HEADS,
 }
 
@@ -191,11 +193,13 @@ class StandaloneBert(_StandaloneDecoder):
                 "data2vec-text": "data2vec_text", "roberta-prelayernorm": "roberta_prelayernorm",
             }.get(family, "roberta")
         else:
-            self.prefix = family if family in {"ernie", "roformer", "electra", "rembert"} else "bert"
+            self.prefix = family if family in {"ernie", "roformer", "electra", "rembert", "roc_bert"} else "bert"
         backbone = nn.Module()
         setattr(self, self.prefix, backbone)
-        emb = backbone.embeddings = nn.Module()
         self.pad_id = config.get("pad_token_id", 1 if self.relative_to_pad else 0)
+        emb = backbone.embeddings = CharacterEmbeddings() if family == "roc_bert" else nn.Module()
+        if family == "roc_bert":
+            emb.configure_character_features(config)
         emb.word_embeddings = nn.Embedding(config["vocab_size"], embedding_width, padding_idx=self.pad_id)
         if not roformer:
             emb.position_embeddings = nn.Embedding(
@@ -298,6 +302,8 @@ class StandaloneBert(_StandaloneDecoder):
         inputs_embeds=None,
         token_type_ids=None,
         task_type_ids=None,
+        input_shape_ids=None,
+        input_pronunciation_ids=None,
         encoder_hidden_states=None,
         encoder_attention_mask=None,
     ):
@@ -328,6 +334,9 @@ class StandaloneBert(_StandaloneDecoder):
                 position_ids = torch.arange(x.size(1), device=x.device)[None] + self.pad_id + 1
             else:
                 position_ids = timeline[None]
+        character_features = ()
+        if self.family == "roc_bert":
+            x, character_features = emb.character_features(x, input_shape_ids, input_pronunciation_ids)
         for name, ids in (("token_type_embeddings", token_type_ids), ("task_type_embeddings", task_type_ids)):
             bank = getattr(emb, name, None)
             if bank is not None:
@@ -338,6 +347,8 @@ class StandaloneBert(_StandaloneDecoder):
         else:
             x = x + emb.position_embeddings(position_ids)
         x = emb.LayerNorm(x)
+        if character_features:
+            x = emb.combine_character_features(x, character_features)
         if hasattr(self.backbone, "embeddings_project"):
             x = self.backbone.embeddings_project(x)
         if self.family == "rembert":
@@ -373,7 +384,7 @@ class StandaloneBert(_StandaloneDecoder):
             max_prefix_pages=max_prefix_pages,
             layer_count=len(self.layer_windows),
             vocab_size=self.config["vocab_size"],
-            conditional=_SourceAdapter(self),
+            conditional=CharacterAdapter(self) if self.family == "roc_bert" else _SourceAdapter(self),
             model_masks=self.relative_to_pad,
             full_prefill=self.relative_to_pad,
         )

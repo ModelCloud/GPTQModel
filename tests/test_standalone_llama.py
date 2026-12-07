@@ -248,7 +248,7 @@ def _run(mode, checkpoint, device, destination):
     lfm2 = family in {"lfm2", "lfm2_moe"}
     conv_hybrid = lfm2 or family in {"falcon_h1", "bamba", "nemotron_h", "granitemoehybrid"}
     stream_reference = qwen4 or cached_reference or conv_hybrid or family in {
-        "mamba2", "modernbert-decoder", "roformer", "electra", "megatron-bert", "rembert",
+        "mamba2", "modernbert-decoder", "roformer", "electra", "megatron-bert", "rembert", "roc_bert",
     }
     if (family != "llama" and mode == "standalone") or (stream_reference and mode == "reference"):
         # Decode past multiple windows with chunks both wider and narrower
@@ -287,6 +287,10 @@ def _run(mode, checkpoint, device, destination):
         ))
         if mode == "standalone":
             compare_request_state(model, device)
+    if family == "roc_bert":
+        from tests.test_standalone_bert import conditioned_rocbert_probe
+
+        outputs.update(conditioned_rocbert_probe(model, mode, device))
     save_file(outputs, str(destination.with_suffix(".safetensors")))
     tokens = {key: [] for key in _PROMPTS}
     if mode == "reference":
