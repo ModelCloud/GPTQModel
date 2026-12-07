@@ -114,6 +114,15 @@ zero scales, verify the all-positive case skips unpacking, then put a zero in
 one group and record the largest slice decoded. Increasing the number of
 untouched groups should leave that slice bounded.
 
+For factored scales, vary one factor across the rounding boundary of the
+stored ratio while holding the group weights and raw scale fixed. In grouped
+QQQ, a raw scale of `2^-20` divided by channel scale 16 stores exactly
+`2^-24` in FP16. Changing only the channel scale to 32 puts the ratio at
+the halfway point, which rounds to zero. Use a group with a nonzero code
+relative to its midpoint. Assert the stored ratio on the accepted pack and
+the pack-time error on the other. A finiteness check passes for both ratios.
+See the [grouped QQQ storage tests](../../../tests/test_qqq_group_scale_storage_6825.py).
+
 ### Stateful execution
 
 - For partial failure, inject the error after the first state change. Retry on
