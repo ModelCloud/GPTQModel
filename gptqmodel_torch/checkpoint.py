@@ -213,7 +213,7 @@ def quantize_llama_checkpoint(source, destination, *, group_size=128):
 
 
 def quantize_checkpoint(source, destination, *, group_size=128):
-    """Convert a local Llama or Mistral causal decoder to 4-bit AWQ GEMM."""
+    """Convert a local Llama, Mistral, or Qwen2 causal decoder to 4-bit AWQ GEMM."""
     return _quantize_checkpoint(source, destination, group_size=group_size, required_family=None)
 
 
