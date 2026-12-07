@@ -38,13 +38,15 @@ class TwoProjectionMLP(nn.Module):
     """Bias-configurable up/down projections with a caller-owned activation."""
 
     act_fn: nn.Module
+    up_name = "up_proj"
+    down_name = "down_proj"
 
     def __init__(self, hidden_size, intermediate_size, *, bias, linear):
         super().__init__()
         self.hidden_size = hidden_size
         self.intermediate_size = intermediate_size
-        self.up_proj = linear(hidden_size, intermediate_size, bias=bias)
-        self.down_proj = linear(intermediate_size, hidden_size, bias=bias)
+        self.add_module(self.up_name, linear(hidden_size, intermediate_size, bias=bias))
+        self.add_module(self.down_name, linear(intermediate_size, hidden_size, bias=bias))
 
     def forward(self, x):
-        return self.down_proj(self.act_fn(self.up_proj(x)))
+        return getattr(self, self.down_name)(self.act_fn(getattr(self, self.up_name)(x)))

@@ -1,16 +1,12 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 import json
-import subprocess
-import sys
-from pathlib import Path
 
 import pytest
 import torch
-from safetensors.torch import load_file
 
 from tests.test_standalone_bart import check_masked_source_decoding
-from tests.test_standalone_llama import _block_model_dependencies, _worker
+from tests.test_standalone_llama import compare_decoding, convert_sharded
 
 
 @pytest.fixture(scope="module", params=["xglm", "biogpt", "xglm_source"])
@@ -60,16 +56,8 @@ def packed(request, tmp_path_factory):
         eos_token="2",
         pad_token="0",
     ).save_pretrained(dense)
-    fmt = {"xglm": "gemm", "biogpt": "gptq_v2", "xglm_source": "gptq"}[variant]
-    subprocess.run(
-        [sys.executable, "-m", "tests.test_standalone_xglm_biogpt", str(dense), str(folder / "packed"), fmt],
-        cwd=Path(__file__).resolve().parents[1],
-        check=True,
-        timeout=120,
-    )
-    assert (dense / "model.safetensors.index.json").is_file()
-    assert (folder / "packed" / "model.safetensors.index.json").is_file()
-    return folder / "packed"
+    mode = {"xglm": "convert", "biogpt": "convert_gptq_v2", "xglm_source": "convert_gptq"}[variant]
+    return convert_sharded(dense, folder / "packed", mode)
 
 
 @pytest.mark.parametrize(
@@ -80,13 +68,7 @@ def packed(request, tmp_path_factory):
     ],
 )
 def test_absolute_decoder_parity(packed, device, tmp_path):
-    ref, out = tmp_path / "ref.json", tmp_path / "actual.json"
-    _worker("reference", packed, device, ref)
-    _worker("standalone", packed, device, out)
-    expected = load_file(ref.with_suffix(".safetensors"))["logits"]
-    for result in load_file(out.with_suffix(".safetensors")).values():
-        torch.testing.assert_close(result, expected, atol=1e-3, rtol=2e-3)
-    assert json.loads(ref.read_text()) == json.loads(out.read_text())
+    compare_decoding(packed, tmp_path, device)
     if json.loads((packed / "config.json").read_text()).get("add_cross_attention"):
         check_masked_source_decoding(packed, device, tmp_path)
 
@@ -123,11 +105,3 @@ def test_absolute_positions_and_inputs_embeds(packed):
         actual = model(**inputs, attention_mask=padding, position_ids=positions).logits
         visible = padding.bool()
         torch.testing.assert_close(actual[visible], expected[visible], atol=1e-3, rtol=2e-3)
-
-
-if __name__ == "__main__":
-    _block_model_dependencies()
-    from gptqmodel_torch import checkpoint
-
-    checkpoint._SHARD_BYTES = 16 * 1024
-    checkpoint.quantize_checkpoint(Path(sys.argv[1]), Path(sys.argv[2]), group_size=32, checkpoint_format=sys.argv[3])

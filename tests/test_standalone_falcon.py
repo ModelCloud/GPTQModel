@@ -3,14 +3,11 @@
 """Packed Falcon/RW projection layouts, positional encodings and generation."""
 
 import json
-import subprocess
-import sys
-from pathlib import Path
 
 import pytest
 import torch
 
-from tests.test_standalone_llama import _block_model_dependencies, compare_decoding
+from tests.test_standalone_llama import compare_decoding, convert_sharded
 
 
 _LAYOUTS = [
@@ -83,16 +80,7 @@ def packed_falcon(request, tmp_path_factory):
         eos_token="2",
         pad_token="0",
     ).save_pretrained(dense)
-    format_name = {"convert": "gemm", "convert_gptq": "gptq", "convert_gptq_v2": "gptq_v2"}[conversion]
-    subprocess.run(
-        [sys.executable, "-m", "tests.test_standalone_falcon", str(dense), str(folder / "packed"), format_name],
-        cwd=Path(__file__).resolve().parents[1],
-        check=True,
-        timeout=120,
-    )
-    assert (dense / "model.safetensors.index.json").is_file()
-    assert (folder / "packed" / "model.safetensors.index.json").is_file()
-    return folder / "packed"
+    return convert_sharded(dense, folder / "packed", conversion)
 
 
 @pytest.mark.parametrize(
@@ -140,14 +128,6 @@ def test_falcon_padding_and_cached_key_geometry(packed_falcon):
         torch.testing.assert_close(out.logits[visible], expected[:, start:end][visible], atol=1e-3, rtol=2e-3)
         cache = out.cache
     assert cache.layers[0][0].shape == (2, model.config["kv_heads"], ids.size(1), model.head_dim)
-
-
-if __name__ == "__main__":
-    _block_model_dependencies()
-    from gptqmodel_torch import checkpoint
-
-    checkpoint._SHARD_BYTES = 16 * 1024
-    checkpoint.quantize_checkpoint(Path(sys.argv[1]), Path(sys.argv[2]), group_size=32, checkpoint_format=sys.argv[3])
 
 
 @pytest.mark.parametrize(
