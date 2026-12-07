@@ -190,8 +190,10 @@ def _run(mode, checkpoint, device, destination):
         from gptqmodel import BACKEND, GPTQModel
         from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
+        # Youtu's tied head amplifies FP16 eager-attention rounding differences.
+        attention = "sdpa" if family == "youtu" else "eager"
         wrapped = GPTQModel.load(
-            str(checkpoint), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn_implementation="eager"
+            str(checkpoint), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn_implementation=attention
         )
         model = wrapped.model.eval()
         from safetensors import safe_open
@@ -248,7 +250,7 @@ def _run(mode, checkpoint, device, destination):
     lfm2 = family in {"lfm2", "lfm2_moe"}
     conv_hybrid = lfm2 or family in {"falcon_h1", "bamba", "jamba", "nemotron_h", "granitemoehybrid"}
     stream_reference = qwen4 or cached_reference or conv_hybrid or family in {
-        "mamba2", "modernbert-decoder", "roformer", "electra", "megatron-bert", "rembert", "roc_bert",
+        "mamba2", "modernbert-decoder", "roformer", "electra", "megatron-bert", "rembert", "roc_bert", "youtu",
     }
     if (family != "llama" and mode == "standalone") or (stream_reference and mode == "reference"):
         # Decode past multiple windows with chunks both wider and narrower

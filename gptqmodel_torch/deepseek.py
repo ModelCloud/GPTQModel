@@ -233,6 +233,24 @@ class StandaloneKimiK2(StandaloneDeepseekV3):
     family = "kimi_k2"
 
 
+class StandaloneYoutu(StandaloneDeepseekV3):
+    """Youtu uses dense feed-forward blocks and low-rank MLA projections."""
+
+    family = "youtu"
+
+    def __init__(self, config):
+        if config.get("num_mtp_layers") or config.get("num_nextn_predict_layers") or config.get("n_routed_experts"):
+            raise ValueError("Youtu requires dense decoder layers without auxiliary prediction blocks")
+        count = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+        _positive_int(config.get("q_lora_rank", 1536), "q_lora_rank")
+        super().__init__({
+            "tie_word_embeddings": True,
+            **config,
+            "n_routed_experts": None,
+            "first_k_dense_replace": count,
+        })
+
+
 class StandaloneSarvamMLA(StandaloneDeepseekV3):
     """Sarvam-105B uses DeepSeek V3 with direct queries and a single routing group."""
 

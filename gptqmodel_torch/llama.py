@@ -972,6 +972,7 @@ _DECODERS = {
     "starcoder2": (".starcoder2", "StandaloneStarcoder2"),
     "vaultgemma": (".decoder_variants", "StandaloneVaultGemma"),
     "xlstm": (".xlstm", "StandaloneXLSTM"),
+    "youtu": (".deepseek", "StandaloneYoutu"),
     "yi": (".yi", "StandaloneYi"),
     "deepseek_v41": (".deepseek_v41.model", "StandaloneDeepseekV41"),
 }

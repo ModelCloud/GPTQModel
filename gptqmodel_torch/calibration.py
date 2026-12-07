@@ -202,6 +202,12 @@ _CALIBRATION_PLANS.update({
     "internlm2": CalibrationPlan((("attention.wqkv",), ("attention.wo",), ("feed_forward.w1", "feed_forward.w3"), ("feed_forward.w2",))),
     "phi3": CalibrationPlan((("self_attn.qkv_proj",), *_GROUPS[1:])),
     "starcoder2": CalibrationPlan((*_GROUPS[:2], ("mlp.c_fc",), ("mlp.c_proj",))),
+    "youtu": CalibrationPlan((
+        ("self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa"),
+        ("self_attn.q_b_proj",),
+        ("self_attn.kv_b_proj",),
+        *_GROUPS[1:],
+    )),
 })
 
 
