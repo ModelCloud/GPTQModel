@@ -19,7 +19,10 @@ def test_standalone_wheel_contains_shared_runtime_and_minimal_dependencies(tmp_p
         metadata = BytesParser().parsebytes(archive.read(metadata_path))
         assert metadata["Name"] == "gptqmodel-torch"
         assert metadata["Version"] == runpy.run_path(str(repo / "gptqmodel/version.py"))["__version__"]
-        assert set(metadata.get_all("Requires-Dist")) == {"torch>=2.15.0", "datashoal==0.1.2"}
+        assert set(metadata.get_all("Requires-Dist")) == {
+            "torch>=2.15.0", "datashoal==0.1.2", 'tokenizers>=0.20; extra == "engram"',
+        }
+        assert metadata.get_all("Provides-Extra") == ["engram"]
         assert {name.split("/")[0] for name in files} == {"gptqmodel_torch", metadata_path.split("/")[0]}
         sources = {path.relative_to(repo).as_posix(): path for path in (repo / "gptqmodel_torch").rglob("*.py")}
         assert {name for name in files if name.startswith("gptqmodel_torch/")} == sources.keys()

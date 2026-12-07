@@ -728,6 +728,7 @@ _DECODERS = {
     "vaultgemma": (".decoder_variants", "StandaloneVaultGemma"),
     "xlstm": (".xlstm", "StandaloneXLSTM"),
     "yi": (".yi", "StandaloneYi"),
+    "deepseek_v41": (".deepseek_v41.model", "StandaloneDeepseekV41"),
 }
 
 
