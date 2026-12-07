@@ -72,6 +72,9 @@ reconstruction error.
 
 Two kernels read the same checkpoint. `TetraLinear` is the portable Torch
 decoder; `TetraTritonLinear` (`BACKEND.TETRA_TRITON`) is the fused Triton
+decoder. On Apple silicon, `MlxTetraLinear` (`BACKEND.MLX`) decodes the same
+packed words with Metal trellis/rank tables and fuses the block dot product for
+short token batches.
 kernel. The fused path is explicit-only: AUTO keeps the portable kernel until
 the fused kernel has a measured model-level decode win.
 

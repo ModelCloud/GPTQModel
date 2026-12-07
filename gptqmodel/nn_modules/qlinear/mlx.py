@@ -36,10 +36,12 @@ from .fitq import FITQLinear
 from .gemv_awq import AwqGEMVLinear
 from .gemv_fast_awq import AwqGEMVFastLinear, LLMAwqLinear
 from .gguf import GGUFTorchLinear
+from .llvq_torch import LLVQLinear
 from .macaq import MacaqLinear
 from .nf12 import NF12Linear
 from .paro import ParoLinear
 from .qqq import QQQTorchLinear
+from .tetra_torch import TetraLinear
 from .torch import TorchLinear
 from .torch_awq import AwqTorchLinear
 
@@ -1272,6 +1274,146 @@ class FITQMlxQuantLinear(_MlxDenseContract, FITQLinear):
             "rot_out": int(rot_out),
             "unit": float(unit),
             "bias": None if module.bias is None else module.bias.detach().to("cpu", torch.float32).numpy(),
+            "in_features": module.in_features,
+            "out_features": module.out_features,
+        }
+
+
+class LLVQMlxQuantLinear(_MlxDenseContract, LLVQLinear):
+    """LLVQ shell-index holder decoded by the MLX Metal kernels.
+
+    The six-byte shell words, row scales, gain centroids and the Tetra-style
+    rotation state move across unchanged. Metal unranks each word with the
+    shared Leech-lattice suffix tables and fuses the block dot product for
+    short token batches.
+    """
+
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
+    SUPPORTS_GRAPH_CAPTURE = False
+
+    SUPPORTS_BACKENDS = [BACKEND.MLX]
+    SUPPORTS_METHODS = [METHOD.LLVQ]
+    SUPPORTS_FORMATS = {FORMAT.LLVQ: 0}
+    SUPPORTS_BITS = [2]
+    SUPPORTS_SHARDS = True
+    SUPPORTS_TRAINING = False
+    SUPPORTS_AUTO_PADDING = True
+    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_DEVICES = [DEVICE.MPS]
+    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
+    SUPPORTS_PACK_DTYPES = [torch.int32]
+    SUPPORTS_ADAPTERS = []
+    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    REQUIRES_FORMAT_V2 = False
+
+    SOURCE_LINEAR = LLVQLinear
+
+    @classmethod
+    def source_compatible(cls, module):
+        if not super().source_compatible(module):
+            return False
+        tail = getattr(module, "tail", None)
+        return (
+            tuple(module.shell_codes.shape) == (module.out_features, module.nblocks, 6)
+            and module.shell_codes.dtype == torch.uint8
+            and tuple(module.row_scales.shape) == (module.out_features,)
+            and tuple(module.gain_centroids.shape) == (2,)
+            and tuple(module.rotation_signs.shape) == (module.in_features,)
+            and tuple(module.rotation_small.shape) == (module.rotation_k, module.rotation_k)
+            and module.rotation_m * module.rotation_k == module.in_features
+            and (module.tail_len == 0 or (
+                tail is not None
+                and tuple(tail.shape) == (module.out_features, module.tail_len)
+            ))
+        )
+
+    @classmethod
+    def native_payload(cls, module):
+        """Return packed shell words and the rotation/gain metadata."""
+        if not cls.source_compatible(module):
+            raise ValueError(f"LLVQ layer {module.name} cannot be transferred to MLX")
+        return {
+            "codes": module.shell_codes.detach().to("cpu").numpy(),
+            "row_scales": module.row_scales.detach().to("cpu", torch.float32).numpy(),
+            "gain_centroids": module.gain_centroids.detach().to("cpu", torch.float32).numpy(),
+            "rotation_signs": module.rotation_signs.detach().to("cpu", torch.float32).numpy(),
+            "rotation_small": module.rotation_small.detach().to("cpu", torch.float32).numpy(),
+            "tail": (
+                module.tail.detach().to("cpu", torch.float32).numpy()
+                if module.tail_len else None
+            ),
+            "bias": (
+                None if module.bias is None
+                else module.bias.detach().to("cpu", torch.float32).numpy()
+            ),
+            "in_features": module.in_features,
+            "out_features": module.out_features,
+        }
+
+
+class TetraMlxQuantLinear(_MlxDenseContract, TetraLinear):
+    """Tetra 24-coordinate codebook holder decoded by MLX Metal."""
+
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
+    SUPPORTS_GRAPH_CAPTURE = False
+
+    SUPPORTS_BACKENDS = [BACKEND.MLX]
+    SUPPORTS_METHODS = [METHOD.TETRA]
+    SUPPORTS_FORMATS = {FORMAT.TETRA: 0}
+    SUPPORTS_BITS = [2]
+    SUPPORTS_SHARDS = True
+    SUPPORTS_TRAINING = False
+    SUPPORTS_AUTO_PADDING = True
+    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_DEVICES = [DEVICE.MPS]
+    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
+    SUPPORTS_PACK_DTYPES = [torch.int32]
+    SUPPORTS_ADAPTERS = []
+    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    REQUIRES_FORMAT_V2 = False
+
+    SOURCE_LINEAR = TetraLinear
+
+    @classmethod
+    def source_compatible(cls, module):
+        if not super().source_compatible(module):
+            return False
+        tail = getattr(module, "tail", None)
+        return (
+            tuple(module.codes.shape) == (module.out_features, module.nblocks, 6)
+            and module.codes.dtype == torch.uint8
+            and tuple(module.row_scales.shape) == (module.out_features,)
+            and tuple(module.gain_centroids.shape) == (2,)
+            and tuple(module.rotation_signs.shape) == (module.in_features,)
+            and tuple(module.rotation_small.shape) == (module.rotation_k, module.rotation_k)
+            and module.rotation_m * module.rotation_k == module.in_features
+            and (module.tail_len == 0 or (
+                tail is not None
+                and tuple(tail.shape) == (module.out_features, module.tail_len)
+            ))
+        )
+
+    @classmethod
+    def native_payload(cls, module):
+        """Return packed Tetra words and the rotation/gain metadata."""
+        if not cls.source_compatible(module):
+            raise ValueError(f"Tetra layer {module.name} cannot be transferred to MLX")
+        return {
+            "codes": module.codes.detach().to("cpu").numpy(),
+            "row_scales": module.row_scales.detach().to("cpu", torch.float32).numpy(),
+            "gain_centroids": module.gain_centroids.detach().to("cpu", torch.float32).numpy(),
+            "rotation_signs": module.rotation_signs.detach().to("cpu", torch.float32).numpy(),
+            "rotation_small": module.rotation_small.detach().to("cpu", torch.float32).numpy(),
+            "tail": (
+                module.tail.detach().to("cpu", torch.float32).numpy()
+                if module.tail_len else None
+            ),
+            "bias": (
+                None if module.bias is None
+                else module.bias.detach().to("cpu", torch.float32).numpy()
+            ),
             "in_features": module.in_features,
             "out_features": module.out_features,
         }
