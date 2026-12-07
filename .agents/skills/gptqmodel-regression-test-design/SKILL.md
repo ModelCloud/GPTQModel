@@ -84,17 +84,6 @@ pass for the target path.
 
 ### Checkpoint layout, dtype, and model ownership
 
-When a base class validates checkpoints in `post_init()`, load the same valid
-state and run that hook on each concrete backend that inherits it. A portable
-subclass can supply helpers absent on the native class. If initialization is
-device-independent, exercise the native class on CPU with only its hardware
-gate isolated, and report kernel execution separately.
-
-For packed weights with coupled scales, vary each stored factor independently
-at load time. Include both a valid zero-weight group and a neighboring active
-group. Verify that every input the writer accepts can pass the reader's checks
-and that the stored codes decode to the intended values.
-
 For changed serialization/load/offload paths, exercise the applicable sequence:
 `pack -> forward -> save -> load -> forward -> re-save -> reload -> forward`.
 Also test direct `state_dict()` copies into **fresh and already initialized**
@@ -209,6 +198,34 @@ tokenizer as the override control and inspect the saved generation policy.
 Follow [checkpoint serialization](../gptqmodel-checkpoint-serialization/SKILL.md),
 [model plans](../gptqmodel-model-plan-tests/SKILL.md), and
 [lazy loading](../gptqmodel-lazy-load-smoke-testing/SKILL.md) as applicable.
+
+### Packed checkpoint validation
+
+When a base class validates checkpoints in `post_init()`, load the same valid
+state and run that hook on each concrete backend that inherits it. A portable
+subclass can supply helpers absent on the native class. If initialization is
+device-independent, exercise the native class on CPU with only its hardware
+gate isolated, and report kernel execution separately.
+
+Exercise the writer and reader independently. For the reader, clone a valid
+checkpoint, corrupt one stored factor, and load it into a fresh instance through
+the production initialization path. Passing an invalid argument to the packer
+only exercises the writer. Calling a private validator directly can also pass
+when the loader never calls it.
+
+For a zero scale, check the format's encoded zero (the midpoint for biased
+unsigned codes). Pack an all-zero group and a distinguishable active neighbor,
+then check their stored codes and decoded values at their logical coordinates.
+Repeat with one nonzero weight in the zero-scale group and verify rejection.
+A fixture that clears every scale at once cannot detect a swapped group or
+channel. For per-output factors, also try a singleton where one value per
+output is required. Broadcasting can hide a malformed shape.
+
+Account for temporary storage during load validation. A small fixture can pass
+while every layer expands its packed weights. If codes are needed only for
+zero scales, verify the all-positive case skips unpacking, then put a zero in
+one group and record the largest slice decoded. Increasing the number of
+untouched groups should leave that slice bounded.
 
 ### Failure, cancellation, and retry after partial progress
 
