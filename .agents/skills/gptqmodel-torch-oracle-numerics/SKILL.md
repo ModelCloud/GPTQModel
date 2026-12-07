@@ -118,6 +118,12 @@ decoded-weight oracle. When the unscaled bound can overflow, move an exact
 power-of-two part of the scale before the multiply-add, or take the
 scale-before-multiply path, and keep the residual in the wide epilogue.
 
+Test a row containing both large and small activations with an output that
+selects the small term. A power-of-two shift can push that term into the
+subnormal range or to zero. Also test a finite bias that cancels a product
+outside the accumulator's range. Keep enough range through magnitude
+restoration, weight scaling, and bias addition to round only the final result.
+
 ## Acceptance limits
 
 - **Quantization:** Packed codes, indices, and other discrete outputs must match

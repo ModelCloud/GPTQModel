@@ -41,7 +41,7 @@ from ...utils.rocm import IS_ROCM
 from ...utils.torch import TORCH_HAS_COMPILE, dynamo_is_compiling, torch_compile
 from . import WeightOnlyQuantLinear
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import autocast_active, matmul_fp32_reduce, tensor_device_context
+from ._numerics import autocast_active, matmul_fp32_reduce
 
 
 log = setup_logger()
@@ -64,6 +64,9 @@ _FUSED_DECODE_WIDE_OUT_FEATURES = 2048
 #: decoded-weight result; a BF16 activation near its maximum can then overflow
 #: FP32 before the epilogue divides it back into range.
 _LEAN_UNSCALED_HEADROOM = 0.25
+
+#: Keep even a BF16 subnormal times the smallest FP8 code normal in FP32.
+_LEAN_SMALL_ACTIVATION_BOOST = 2.0**32
 
 
 #: ``(hip?, device index, output dtype) -> bool`` answers for the row-wise
@@ -1404,82 +1407,64 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                 blocks.div_(scale[:, None, :, None])
             return matmul_fp32_reduce(x_flat, codes.t(), bias=bias)
 
-        x_unscaled, lean_exponent = self._prescale_lean_activations(x_flat)
-        output = torch.mm(
-            x_unscaled.reshape(-1, x_unscaled.shape[-1]),
-            codes.t(),
-            out_dtype=torch.float32,
-        )
+        activations, restore = self._prescale_lean_activations(x_flat)
+        output = torch.mm(activations, codes.t(), out_dtype=torch.float32)
+        if restore is not None:
+            output, small_output = output.chunk(2, dim=0)
         scale = self.weight_scale_inv
         if scale.device != device or scale.dtype != torch.float32:
             scale = scale.to(device=device, dtype=torch.float32)
         if self.weight_scale_method == "row":
             scale = scale.view(-1)
-        if self.weight_scale_semantics == "multiplier":
-            output = output * scale
-        else:
-            output = output / scale
-        if lean_exponent is not None:
-            # ``x_unscaled`` divided the reduction by a power of two; restore
-            # the row's original magnitude before the bias and the output cast.
-            output = output * torch.exp2(lean_exponent)
+        scale_output = torch.mul if self.weight_scale_semantics == "multiplier" else torch.div
+        scaled = scale_output(output, scale)
         if bias is not None:
-            if bias.device != device:
-                bias = bias.to(device=device)
-            output = output + bias.to(dtype=torch.float32)
-        return output.to(x_flat.dtype)
+            bias = bias.to(device=device, dtype=torch.float32)
+            scaled = scaled + bias
+        if restore is None:
+            return scaled.to(x_flat.dtype)
+
+        # Restoring the magnitude or applying the weight scale in FP32 could
+        # overflow before bias cancellation or underflow before a later gain.
+        restored = output.double() * restore + small_output.double() / _LEAN_SMALL_ACTIVATION_BOOST
+        restored = scale_output(restored, scale)
+        if bias is not None:
+            restored = restored + bias
+        return torch.where(restore > 1, restored.to(x_flat.dtype), scaled.to(x_flat.dtype))
 
     def _prescale_lean_activations(
         self, x_flat: torch.Tensor
     ) -> tuple[torch.Tensor, Optional[torch.Tensor]]:
-        """Keep the unscaled FP8 reduction inside the FP32 range.
+        """Prepare two BF16 operands whose contributions are restored separately.
 
-        The lean epilogue multiplies the unscaled FP8 codes and applies the
-        weight scale afterwards, so the stored scale never bounds the
-        reduction. A row of BF16 activations near the top of the dtype's range
-        can therefore overflow FP32 before the epilogue divides the result back
-        into range. Scaling each row by a power of two bounds the reduction
-        without changing the decoded weight: the power of two is exact, and the
-        epilogue multiplies it back.
-
-        Returns the activation to feed the GEMM and the per-row exponent to
-        apply after the weight scale. The exponent is ``None`` when the
-        activation dtype cannot overflow the FP32 reduction.
+        Feed both parts to one GEMM so no device value controls launch or
+        allocation. The second part keeps small activations from vanishing
+        when an outlier in the same row forces the first part to shrink.
         """
-
         if x_flat.dtype != torch.bfloat16 or x_flat.numel() == 0:
             return x_flat, None
-        try:
-            code_max = float(torch.finfo(self.fp8_dtype).max)
-        except (TypeError, ValueError):
-            return x_flat, None
-        # The reduction is bounded by ``|x|max * code_max * K``. Pick the
-        # largest exponent whose worst-case sum still leaves headroom in FP32.
+
+        fp8 = torch.finfo(self.fp8_dtype)
+        fp32 = torch.finfo(torch.float32)
+        # Bound |x|max * |code|max * K, leaving headroom for the FP32 sum.
         safe_exponent = math.floor(
-            math.log2(
-                torch.finfo(torch.float32).max
-                * _LEAN_UNSCALED_HEADROOM
-                / (code_max * max(self.in_features, 1))
-            )
+            math.log2(fp32.max * _LEAN_UNSCALED_HEADROOM / (fp8.max * max(self.in_features, 1)))
         )
-        row_max = x_flat.detach().abs().amax(dim=1, keepdim=True).to(torch.float32)
-        exponent = torch.ceil(torch.log2(row_max)) - safe_exponent
-        # A zero row needs no rescaling, and a non-finite row must keep its
-        # ``inf``/``NaN`` so the reduction propagates it; the ``where`` also
-        # replaces the ``-inf`` that ``log2(0)`` produces. ``clamp_min`` keeps
-        # ordinary activations on the exact pre-fix expression.
-        exponent = torch.where(
-            torch.isfinite(row_max) & (row_max > 0),
-            exponent,
-            torch.zeros_like(exponent),
-        )
-        exponent = exponent.clamp_min(0)
-        # ``ldexp`` is an exact power-of-two rescale in the activation dtype,
-        # so the common case (exponent zero) is bitwise unchanged and no FP32
-        # activation copy is created.
-        with tensor_device_context(x_flat):
-            scaled = torch.ldexp(x_flat, (-exponent).to(torch.int32))
-        return scaled, exponent
+        magnitude = x_flat.detach().abs()
+        row_max = magnitude.amax(dim=1, keepdim=True).float()
+        exponent = (torch.ceil(torch.log2(row_max)) - safe_exponent).clamp_min(0)
+        # Preserve ordinary, zero, and non-finite rows in the main operand.
+        exponent = torch.where(torch.isfinite(row_max), exponent, 0.0)
+        restore = torch.exp2(exponent)
+
+        # Keep products with the smallest nonzero FP8 code out of the FP32
+        # subnormal range whenever a row needs shifting. The low-magnitude
+        # part uses a positive shift so even the smallest BF16 input survives.
+        min_activation = fp32.tiny / (fp8.tiny * fp8.eps)
+        small = (restore > 1) & (magnitude < restore * min_activation)
+        large_part = x_flat.masked_fill(small, 0.0).mul_(restore.reciprocal().to(x_flat.dtype))
+        small_part = x_flat.masked_fill(~small, 0.0).mul_(_LEAN_SMALL_ACTIVATION_BOOST)
+        return torch.cat((large_part, small_part), dim=0), restore
 
     def _forward_dequant_matmul(
         self, x_flat: torch.Tensor, bias: torch.Tensor | None = None

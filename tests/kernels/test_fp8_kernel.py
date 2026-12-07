@@ -6,6 +6,7 @@ import weakref
 import pytest
 import torch
 import torch.nn as nn
+from torch.utils._python_dispatch import TorchDispatchMode
 
 import gptqmodel.nn_modules.qlinear.fp8 as fp8_module
 from gptqmodel.quantization.dtype import available_float8_dtype_names
@@ -337,25 +338,30 @@ def test_fp8_default_forward_is_w8a16(fmt: str, weight_scale_method: str, dtype:
     torch.testing.assert_close(out, oracle.to(dtype), rtol=2e-3, atol=2e-3)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
+class _CPUWideMatmul(TorchDispatchMode):
+    """Use the CPU FP32 GEMM for the accelerator-only wide-output overload."""
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        if func is torch.ops.aten.mm.dtype:
+            left, right, out_dtype = args
+            return torch.mm(left.to(out_dtype), right.to(out_dtype))
+        return func(*args, **(kwargs or {}))
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required"))],
+)
 @pytest.mark.parametrize(
     "weight_scale_method,weight_scale_semantics,scale",
-    [
-        ("row", "inverse", 512.0),
-        ("tensor", "multiplier", 2.0**-9),
-    ],
+    [("row", "inverse", 512.0), ("tensor", "multiplier", 2.0**-9)],
     ids=["row-inverse", "tensor-multiplier"],
 )
+@pytest.mark.parametrize("with_bias", [False, True], ids=["mixed-range", "bias-cancellation"])
 def test_fp8_w8a16_bf16_extreme_activation_does_not_overflow_unscaled_gemm(
-    weight_scale_method: str, weight_scale_semantics: str, scale: float
+    device: str, weight_scale_method: str, weight_scale_semantics: str, scale: float, with_bias: bool
 ):
-    """The unscaled FP8 reduction must not overflow FP32 before the weight scale.
-
-    A row inverse scale of 512 (or a tensor multiplier of 2^-9) decodes the
-    E4M3FN code 256 to the weight 0.5. The lean W8A16 epilogue multiplies the
-    unscaled code first, so a BF16 activation of 2^120 reaches 2^128 in FP32
-    and becomes ``inf`` even though the decoded-weight result 2^119 is finite.
-    """
+    """Keep tiny terms and add bias before the final rounding on extreme BF16 rows."""
     kernel = fp8_module.TorchFP8Linear(
         bits=8,
         group_size=-1,
@@ -363,44 +369,54 @@ def test_fp8_w8a16_bf16_extreme_activation_does_not_overflow_unscaled_gemm(
         sym=True,
         in_features=128,
         out_features=32,
-        bias=False,
+        bias=with_bias,
         format="float8_e4m3fn",
         weight_scale_method=weight_scale_method,
         weight_scale_semantics=weight_scale_semantics,
     )
+    large_columns = 4 if with_bias else 1
     kernel.weight.zero_()
-    # One valid E4M3FN code per output feature; every other weight is zero.
-    kernel.weight[:, 0] = 256.0
+    kernel.weight[:16, :large_columns] = 256.0
+    kernel.weight[16:, large_columns] = 256.0
     kernel.weight_scale_inv.fill_(scale)
-    kernel = kernel.to("cuda").eval()
+    if with_bias:
+        kernel.bias.zero_()
+        kernel.bias[:16] = -(2.0**127)
+    kernel = kernel.to(device).eval()
     kernel._invalidate_compiled()
 
-    probe = torch.zeros((1, 128), dtype=torch.bfloat16, device="cuda")
-    if not kernel._lean_epilogue_eligible(probe):
-        pytest.skip("the lean W8A16 epilogue is unavailable on this device")
+    x = torch.zeros((7, 128), dtype=torch.bfloat16)
+    x[:, :large_columns] = torch.tensor(
+        [2.0**119, 2.0**120, -(2.0**120), 0.0, 2.0**127, 2.0**125, 3.0], dtype=x.dtype
+    ).unsqueeze(1)
+    # These terms remain normal BF16 after applying the decoded weight of 0.5,
+    # but round to zero if the large lanes choose one BF16 shift for the row.
+    x[4:, large_columns] = torch.tensor([2.0**-125, -(2.0**-125), 4.0], dtype=x.dtype)
 
-    x = torch.tensor(
-        [[2.0**119], [2.0**120], [-(2.0**119)], [-(2.0**120)], [0.0]],
-        dtype=torch.bfloat16,
-        device="cuda",
-    ).expand(5, 128).contiguous()
-
-    # The defect is reachable: the unscaled product really leaves FP32.
-    unscaled = torch.mm(x.float(), kernel.weight.float().t())
-    assert not torch.isfinite(unscaled).all()
-
-    # Independent reference: the decoded weight is 0.5 in the first column.
     decoded = torch.zeros((32, 128), dtype=torch.float64)
-    decoded[:, 0] = 0.5
-    expected = (x.cpu().double() @ decoded.t()).to(torch.bfloat16)
+    decoded[:16, :large_columns] = 0.5
+    decoded[16:, large_columns] = 0.5
+    expected = x.double() @ decoded.t()
+    if with_bias:
+        # The first 16 outputs on row 4 have a product of 2^128 and a bias
+        # of -2^127. The result is finite even though the product overflows FP32.
+        expected[:, :16] -= 2.0**127
+    expected = expected.to(torch.bfloat16)
+    assert torch.isfinite(expected).all()
 
     with torch.inference_mode():
-        out = kernel(x)
+        if device == "cpu":
+            with _CPUWideMatmul():
+                out = kernel._forward_lean_scaled_matmul(x, bias=kernel.bias)
+        else:
+            x = x.to(device)
+            if not kernel._lean_epilogue_eligible(x):
+                pytest.skip("the lean W8A16 epilogue is unavailable on this device")
+            out = kernel(x)
 
     assert out.dtype == torch.bfloat16
     assert torch.isfinite(out).all()
     torch.testing.assert_close(out.cpu(), expected, rtol=0, atol=0)
-    assert torch.equal(out[-1], torch.zeros(32, dtype=torch.bfloat16, device="cuda"))
 
 
 def test_hip_dequant_path_selects_the_narrowed_weight_oracle(monkeypatch):
