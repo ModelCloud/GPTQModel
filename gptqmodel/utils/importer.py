@@ -2299,11 +2299,14 @@ def hf_select_quant_linear_v2(
     pack_dtype_override = None
     if meta is not None:
         pack_dtype_override = meta.get("pack_dtype", None)
-    # GEMV_FAST checkpoints are packed as int16; default to int32 otherwise.
-    default_pack_dtype = torch.int16 if method == METHOD.AWQ and fmt == FORMAT.GEMV_FAST else torch.int32
-    pack_dtype = _normalize_dtype(pack_dtype_override, "pack_dtype") if pack_dtype_override is not None else default_pack_dtype
+    pack_dtype = (
+        _normalize_dtype(pack_dtype_override, "pack_dtype")
+        if pack_dtype_override is not None
+        else _default_pack_dtype(method, fmt)
+    )
     if fmt == FORMAT.LLM_AWQ:
-        # llm-awq uses torch.int16 to pack qweight
+        # llm-awq always stores int16 `qweight`, so a stale meta value must not
+        # select a kernel that cannot read the layout.
         pack_dtype = torch.int16
 
     device = hf_normalize_device_device_map(None, device_map) if device_map is not None else DEVICE.CPU
@@ -2384,6 +2387,20 @@ def _dynamic_bits_supported(kernel: Type[BaseQuantLinear], bits: int, dynamic) -
     return True
 
 
+def _default_pack_dtype(quant_method: METHOD, format: FORMAT) -> torch.dtype:
+    """Return the packed-word dtype a method/format pair stores on disk.
+
+    AutoAWQ's GEMV_FAST layout and llm-awq checkpoints pack int16 words; every
+    other layout packs int32. The public selector and the HF bridge share this
+    so an omitted ``pack_dtype`` is resolved to the layout default instead of
+    reaching kernel validation as ``None``.
+    """
+
+    if quant_method == METHOD.AWQ and format in (FORMAT.GEMV_FAST, FORMAT.LLM_AWQ):
+        return torch.int16
+    return torch.int32
+
+
 def select_quant_linear(
         bits,
         group_size: int,
@@ -2396,7 +2413,7 @@ def select_quant_linear(
         pack: bool = False,
         allow_marlin: bool = True,  # TODO: remove this after marlin padding is fixed
         dynamic=None,
-        pack_dtype: torch.dtype = None,
+        pack_dtype: Optional[torch.dtype] = None,
         dtype: Optional[torch.dtype] = None,
         multi_select: bool = False, # return all valid kernels
         adapter: Optional[Adapter] = None,
@@ -2409,6 +2426,8 @@ def select_quant_linear(
         format = FORMAT(format.lower())
     if isinstance(quant_method, str):
         quant_method = METHOD(quant_method.lower())
+    if pack_dtype is None:
+        pack_dtype = _default_pack_dtype(quant_method, format)
     backend = normalize_backend(backend, quant_method=quant_method)
     if device is not None:
         if isinstance(device, int):
