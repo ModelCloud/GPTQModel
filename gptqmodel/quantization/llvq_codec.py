@@ -93,6 +93,21 @@ def llvq_tables(device):
     return Tables(*(x.to(device) for x in _cpu_tables()))
 
 
+@lru_cache(maxsize=1)
+def _cuda_kernels():
+    try:
+        from . import llvq_triton
+    except ImportError:
+        return None
+    return llvq_triton
+
+
+def _kernels(tensor):
+    if tensor.is_cuda and torch.version.cuda:
+        return _cuda_kernels()
+    return None
+
+
 def _walk(t, coset, *, points=None, rank=None):
     """Rank or unrank a coordinate sequence using exact integer suffix counts."""
     group = t.group[coset]
@@ -128,12 +143,17 @@ def llvq_decode_words(words, scales, gains, tables):
     # Keep the 24-coordinate permutations and suffix-count scratch bounded
     # on full-width layers, including the Hessian replay path.
     gain = words >> 47
+    kernels = _kernels(words)
+    batch = 262144 if kernels is not None else 8192
     decoded = scales.new_empty((words.numel(), 24), dtype=torch.float32)
-    for start in range(0, words.numel(), 8192):
-        stop = start + 8192
-        shape = words[start:stop] & (GAIN_BIT - 1)
-        coset = torch.searchsorted(tables.offsets[1:], shape, right=True)
-        points = _walk(tables, coset, rank=shape - tables.offsets[coset]).float()
+    for start in range(0, words.numel(), batch):
+        stop = start + batch
+        if kernels is not None:
+            points = kernels.walk(words[start:stop], None, tables)
+        else:
+            shape = words[start:stop] & (GAIN_BIT - 1)
+            coset = torch.searchsorted(tables.offsets[1:], shape, right=True)
+            points = _walk(tables, coset, rank=shape - tables.offsets[coset]).float()
         direction = torch.nn.functional.normalize(points, dim=1)
         decoded[start:stop] = direction * (scales[start:stop] * gains[gain[start:stop]])[:, None]
     return decoded, gain
@@ -146,7 +166,10 @@ def _candidates(target, parity, t, count):
     b = ((target - parity - 2) / 4).round() * 4 + parity + 2
     difference = (target - b).square() - (target - a).square()
     costs = difference @ t.golay.T
-    if count == 1:
+    kernels = _kernels(costs)
+    if kernels is not None and count > 1:
+        code = kernels.shortlist(costs, count)
+    elif count == 1:
         code = costs.argmin(1, keepdim=True)
     else:
         _, code = deterministic_topk(costs, count, largest=False)
@@ -162,7 +185,8 @@ def _candidates(target, parity, t, count):
 
 def llvq_encode_blocks(blocks, scales, gains, tables, *, shells, candidates):
     words = []
-    for block, scale in zip(blocks.split(256), scales.split(256)):
+    batch = 2048 if _kernels(blocks) is not None else 256
+    for block, scale in zip(blocks.split(batch), scales.split(batch)):
         normalized = block / scale[:, None]
         direction = torch.nn.functional.normalize(normalized, dim=1)
         best = torch.zeros_like(block)
@@ -185,7 +209,9 @@ def llvq_encode_blocks(blocks, scales, gains, tables, *, shells, candidates):
         gain = (score[:, None] - gains).abs().argmin(1)
         # The origin is a valid shell point and reconstructs zero at either gain.
         zero = 2 * score <= gains[gain]
-        best[zero] = 0
-        coset[zero] = 0
-        words.append(_walk(tables, coset, points=best.long()) | (gain << 47))
+        best = best.masked_fill(zero[:, None], 0)
+        coset = coset.masked_fill(zero, 0)
+        kernels = _kernels(best)
+        rank = kernels.walk(best, coset, tables) if kernels is not None else _walk(tables, coset, points=best.long())
+        words.append(rank | (gain << 47))
     return torch.cat(words), None, None

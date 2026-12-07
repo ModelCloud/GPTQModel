@@ -206,3 +206,34 @@ def test_sparse_input_column_survives_rotation_pack_and_reload():
     new_output = reload(new)(x)
     torch.testing.assert_close(new_output, x @ new.quantized_weight.T, atol=1e-4, rtol=1e-5)
     assert (new_output - reference).square().sum() < 0.5 * (old_output - reference).square().sum()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or not torch.version.cuda, reason="NVIDIA CUDA required")
+def test_cuda_indexing_and_shortlist_match_reference(monkeypatch):
+    pytest.importorskip("triton")
+    from gptqmodel.quantization import llvq_codec as codec
+
+    tables = llvq_tables(torch.device("cuda"))
+    kernels = codec._kernels(tables.offsets)
+    # Cover both boundaries of every coset and a partial final GPU warp.
+    words = torch.cat([tables.offsets[:-1], tables.offsets[1:] - 1, tables.offsets[:1]])
+    cosets = torch.searchsorted(tables.offsets[1:], words, right=True)
+    points = _walk(tables, cosets, rank=words - tables.offsets[cosets])
+    assert torch.equal(kernels.walk(words | GAIN_BIT, None, tables), points)
+    assert torch.equal(kernels.walk(points, cosets, tables), words)
+
+    # Many ties cross the shortlist boundary, including a row of equal costs.
+    rng = torch.Generator(device="cuda").manual_seed(6851)
+    costs = torch.randint(-3, 4, (17, 4096), generator=rng, device="cuda").float()
+    costs[0].zero_()
+    expected = costs.argsort(dim=-1, stable=True)[:, :8]
+    assert torch.equal(kernels.shortlist(costs, 8), expected)
+
+    blocks = torch.randn(259, 24, generator=rng, device="cuda")
+    blocks[0].zero_()
+    scales = blocks.norm(dim=1).clamp_min(1e-12)
+    gains = blocks.new_tensor([0.8, 1.2])
+    optimized = [llvq_encode_blocks(blocks, scales, gains, tables, **search)[0] for search in LLVQ_SEARCH.values()]
+    monkeypatch.setattr(codec, "_kernels", lambda _: None)
+    for result, search in zip(optimized, LLVQ_SEARCH.values()):
+        assert torch.equal(result, llvq_encode_blocks(blocks, scales, gains, tables, **search)[0])

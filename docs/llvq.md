@@ -2,8 +2,11 @@
 
 Select `QuantizeConfig(method="llvq")` to quantize with the native 2-bit
 shape–gain codec. Save and reload with `GPTQModel.save` and `GPTQModel.load`.
-The serialized method and checkpoint format are both `llvq`. The portable
-Torch backend decodes the indices during inference.
+The serialized method and checkpoint format are both `llvq`. On NVIDIA GPUs with Triton installed, quantization uses CUDA kernels for
+deterministic Golay shortlisting and integer ranking. Inference and Hessian
+feedback use a CUDA kernel to reconstruct all 24 coordinates of each packed
+index. The portable Torch implementation handles CPU and installations
+without Triton.
 
 The codec searches directions on the union of Leech lattice shells using
 the extended binary Golay code. Each group of 24 rotated weights occupies
