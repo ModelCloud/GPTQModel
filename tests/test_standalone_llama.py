@@ -14,6 +14,7 @@ import torch
 _ROOT = Path(__file__).resolve().parents[1]
 _PROMPTS = {"first": [1, 11, 9, 22, 7], "second": [1, 11, 9, 22, 18, 6, 17]}
 _NEW_TOKENS = 5
+_CALIBRATION_IDS = [[1, 7, 4, 6], [1, 9, 6, 3, 7, 5], [2, 5, 9, 8, 7]]
 
 
 def _worker(mode, checkpoint, device, destination):
@@ -180,7 +181,7 @@ def _run(mode, checkpoint, device, destination):
             from gptqmodel_torch.checkpoint import quantize_checkpoint
 
             calibration = (
-                {"calibration_data": [[1, 7, 4, 6], [1, 9, 6, 3, 7, 5], [2, 5, 9, 8, 7]], "desc_act": True}
+                {"calibration_data": _CALIBRATION_IDS, "desc_act": True}
                 if mode == "calibrate_gptq_v2" else {}
             )
             quantize_checkpoint(checkpoint, destination, group_size=32, checkpoint_format=conversions[mode], **calibration)
