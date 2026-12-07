@@ -55,3 +55,20 @@ perplexity on 103 held-out predictions. These figures describe the four
 short passages in the test. To reproduce, cache the test's pinned snapshot
 or point `GPTQMODEL_LLVQ_TEST_MODEL` at its local directory and run
 `pytest tests/models/test_llvq_pretrained.py tests/test_llvq_codec.py`.
+
+### Llama 3.2 1B base with attention-sink exclusion
+
+A BF16 run on the base model (`unsloth/Llama-3.2-1B`, revision
+`9535bd9b1d1dea6acafbdc4813b728796aeb28da`) measured **9.919 dense
+perplexity and 1,017.544 reloaded LLVQ perplexity**. This is a severe
+quality loss with the default balanced 2-bit encoder. Evaluation used the
+first sixteen nonoverlapping 2,048-token windows of the WikiText-2 raw test
+split, with 32,752 next-token predictions across windows.
+
+Calibration used 128 training windows of 512 tokens. With
+`CalibrationConfig(exclude_attention_sinks=True)`, all tokens participated
+in the forward pass. The Hessian excluded 128 leading BOS tokens and 25
+article-boundary BOS tokens inside windows. Each of the 112 projection logs
+recorded 65,383 samples. Pre-save and reloaded logits matched exactly on the
+32-token verification prompt. This run measures performance with exclusion
+enabled; isolating its effect requires a matched LLVQ run with exclusion off.
