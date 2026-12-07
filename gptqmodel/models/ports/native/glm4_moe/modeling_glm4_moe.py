@@ -44,7 +44,7 @@ class Glm4MoeAttention(nn.Module):
             return projected.reshape(batch, length, -1, self.head_dim).transpose(1, 2)
 
         query, key = project(self.q_proj), project(self.k_proj)
-        if self.config.use_qk_norm:
+        if getattr(self.config, "use_qk_norm", False):
             query, key = self.q_norm(query), self.k_norm(key)
         query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
         value = project(self.v_proj)

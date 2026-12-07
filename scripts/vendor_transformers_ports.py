@@ -59,6 +59,7 @@ INDEPENDENT_FAMILIES = {
     "deepseek_vl",
     "diffusion_gemma",
     "dots1",
+    "dots3_note",
     "ernie4_5",
     "ernie4_5_moe",
     "exaone4",

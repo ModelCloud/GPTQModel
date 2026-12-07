@@ -263,10 +263,6 @@
   "sha256": "9f3a1ae4b8dd45c34bf36a0c9e0544198e0c97f1f3243ab7e39aff2964a88908",
   "status": "verbatim"
  },
- "dots3_note/modeling_dots3_note.py": {
-  "sha256": "03e1835f598d795833a1de41edf7328ce0c87886f93aaeee5b1d1e2886cefac8",
-  "status": "patched"
- },
  "dots3_note/processing_dots3_note.py": {
   "sha256": "bae62bf72eeea5102e6607bb4603ce854d164d43df601e0538a9c86adde8bfcc",
   "status": "verbatim"
