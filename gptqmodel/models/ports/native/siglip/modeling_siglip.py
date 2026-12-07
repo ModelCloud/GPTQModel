@@ -14,6 +14,7 @@ from transformers.modeling_outputs import BaseModelOutputWithPooling, ImageClass
 from transformers.utils.generic import can_return_tuple
 from transformers.utils.output_capturing import capture_outputs
 
+from ..clip.modeling_clip import eager_attention_forward as eager_attention_forward
 from ..clip.modeling_clip import (
     CLIPAttention, CLIPEncoder, CLIPMLP, CLIPOutput, CLIPTextEmbeddings, CLIPTextModelOutput, CLIPVisionModelOutput,
 )

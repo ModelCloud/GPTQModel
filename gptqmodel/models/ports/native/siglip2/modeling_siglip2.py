@@ -10,6 +10,7 @@ from torch import nn
 from transformers.utils.generic import can_return_tuple
 from transformers.utils.output_capturing import capture_outputs
 
+from ..clip.modeling_clip import eager_attention_forward as eager_attention_forward
 from ..siglip.modeling_siglip import (
     SiglipAttention, SiglipEncoder, SiglipEncoderLayer, SiglipForImageClassification, SiglipMLP, SiglipModel,
     SiglipMultiheadAttentionPoolingHead, SiglipOutput, SiglipPreTrainedModel, SiglipTextEmbeddings,

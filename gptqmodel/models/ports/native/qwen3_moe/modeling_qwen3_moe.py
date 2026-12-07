@@ -59,7 +59,11 @@ def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
 
 
 def repeat_kv(hidden_states, n_rep):
-    return hidden_states.repeat_interleave(n_rep, dim=1) if n_rep != 1 else hidden_states
+    if n_rep == 1:
+        return hidden_states
+    if hidden_states.size(1) == 1:
+        return hidden_states.expand(-1, n_rep, -1, -1)
+    return hidden_states.repeat_interleave(n_rep, dim=1)
 
 
 def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
