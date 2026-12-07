@@ -8,23 +8,10 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .gemma import GemmaScaledRMSNorm as _Norm
 from .gemma import _gemma_attention, _GemmaEmbedding, _GemmaMLP
 from .llama import _StandaloneDecoder, packed_group_size, packed_linear
 from .nn import apply_rotary, rotary_cos_sin, scaled_embedding_ids
-
-
-class _Norm(nn.Module):
-    def __init__(self, width, eps, scaled=True):
-        super().__init__()
-        self.weight = nn.Parameter(torch.ones(width)) if scaled else None
-        self.eps = eps
-
-    def forward(self, x):
-        y = x.float()
-        y = y * (y.square().mean(-1, keepdim=True) + self.eps).rsqrt()
-        if self.weight is not None:
-            y = y * self.weight.float()
-        return y.to(x.dtype)
 
 
 class _Attention(nn.Module):
@@ -115,6 +102,9 @@ class _Layer(nn.Module):
 class StandaloneGemma4Text(_StandaloneDecoder):
     family = "gemma4_text"
     architecture = "Gemma4ForCausalLM"
+    block_class = _Layer
+    final_full_attention = True
+    uses_per_layer_inputs = True
 
     def __init__(self, config):
         nn.Module.__init__(self)
@@ -144,7 +134,8 @@ class StandaloneGemma4Text(_StandaloneDecoder):
         )
         if len(schedule) != n or not n or any(t not in ("sliding_attention", "full_attention") for t in schedule):
             raise ValueError("Invalid Gemma 4 attention layer schedule")
-        schedule[-1] = "full_attention"
+        if self.final_full_attention:
+            schedule[-1] = "full_attention"
         window = cfg.get("sliding_window", 1024 if self.family == "gemma4_unified_text" else 512)
         self.layer_windows = tuple(window if kind == "sliding_attention" else None for kind in schedule)
         self.mixed_windows = len(set(self.layer_windows)) > 1
@@ -160,7 +151,7 @@ class StandaloneGemma4Text(_StandaloneDecoder):
         group = packed_group_size(cfg)
         self.model = nn.Module()
         self.model.embed_tokens = _GemmaEmbedding(cfg["vocab_size"], width)
-        self.ple_width = cfg.get("hidden_size_per_layer_input", 256) if self.family == "gemma4_text" else 0
+        self.ple_width = cfg.get("hidden_size_per_layer_input", 256) if self.uses_per_layer_inputs else 0
         if self.ple_width:
             self.model.embed_tokens_per_layer = nn.Embedding(
                 cfg.get("vocab_size_per_layer_input", 262144), n * self.ple_width
@@ -188,7 +179,7 @@ class StandaloneGemma4Text(_StandaloneDecoder):
                 producer_heads[kind] = layer["num_key_value_heads"]
             if shared and producer_heads[kind] != layer["num_key_value_heads"]:
                 raise ValueError("Shared Gemma 4 KV heads must match their producer")
-            self.model.layers.append(_Layer(cfg, layer, index, kind, shared, source, group, self.ple_width))
+            self.model.layers.append(self.block_class(cfg, layer, index, kind, shared, source, group, self.ple_width))
         self.rotary = cfg.get("rope_parameters") or {
             "sliding_attention": {"rope_type": "default", "rope_theta": 10000.0},
             "full_attention": {"rope_type": "proportional", "partial_rotary_factor": 0.25, "rope_theta": 1000000.0},
@@ -227,9 +218,11 @@ class StandaloneGemma4Text(_StandaloneDecoder):
             terms = self.lookup_per_layer_inputs(ids)
         elif terms.shape != (*x.shape[:2], len(self.model.layers), self.ple_width):
             raise ValueError("per_layer_inputs must match batch, sequence, layer count and per-layer input width")
+        return (self.project_per_layer_inputs(x) + terms) * 2**-0.5
+
+    def project_per_layer_inputs(self, x):
         projected = self.model.per_layer_model_projection(x) * self.config["hidden_size"] ** -0.5
-        projected = self.model.per_layer_projection_norm(projected.unflatten(-1, (-1, self.ple_width)))
-        return (projected + terms) * 2**-0.5
+        return self.model.per_layer_projection_norm(projected.unflatten(-1, (-1, self.ple_width)))
 
     def run_layers(self, x, input_ids, rotations, masks, cache, *, per_layer_inputs=None):
         if per_layer_inputs is not None and not self.ple_width:
@@ -247,5 +240,6 @@ class StandaloneGemma4Text(_StandaloneDecoder):
 
 
 class StandaloneGemma4UnifiedText(StandaloneGemma4Text):
+    uses_per_layer_inputs = False
     family = "gemma4_unified_text"
     architecture = "Gemma4UnifiedForCausalLM"

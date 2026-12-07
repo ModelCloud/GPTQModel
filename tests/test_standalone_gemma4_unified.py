@@ -10,12 +10,45 @@ import pytest
 import torch
 
 
+def _media_tokenizer():
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast
+
+    names = [
+        "<pad>",
+        "<unk>",
+        "<bos>",
+        "<image>",
+        "<|video|>",
+        "<audio>",
+        "<boi>",
+        "<eoi>",
+        "<boa>",
+        "<eoa>",
+        "read",
+        "here",
+        "hello",
+        "world",
+    ]
+    vocab = {name: i for i, name in enumerate(names)}
+    vocab.update({str(i): i for i in range(len(vocab), 96)})
+    tok = Tokenizer(models.WordLevel(vocab, unk_token="<unk>"))
+    tok.pre_tokenizer = pre_tokenizers.Whitespace()
+    return PreTrainedTokenizerFast(
+        tokenizer_object=tok,
+        pad_token="<pad>",
+        unk_token="<unk>",
+        bos_token="<bos>",
+        extra_special_tokens={
+            name + "_token": "<" + name + ">" for name in ("image", "audio", "boi", "eoi", "boa", "eoa")
+        },
+    )
+
+
 def _source(root, regular=False):
     import numpy as np
     import transformers
     from safetensors.torch import save_file
-    from tokenizers import Tokenizer, models, pre_tokenizers
-    from transformers import PreTrainedTokenizerFast
 
     prefix = "Gemma4" if regular else "Gemma4Unified"
 
@@ -90,35 +123,7 @@ def _source(root, regular=False):
     torch.manual_seed(682)
     model = component("ForConditionalGeneration")(config).half().eval()
     model.save_pretrained(root / "source", max_shard_size="128KB")
-    names = [
-        "<pad>",
-        "<unk>",
-        "<bos>",
-        "<image>",
-        "<|video|>",
-        "<audio>",
-        "<boi>",
-        "<eoi>",
-        "<boa>",
-        "<eoa>",
-        "read",
-        "here",
-        "hello",
-        "world",
-    ]
-    vocab = {name: i for i, name in enumerate(names)}
-    vocab.update({str(i): i for i in range(len(vocab), 96)})
-    tok = Tokenizer(models.WordLevel(vocab, unk_token="<unk>"))
-    tok.pre_tokenizer = pre_tokenizers.Whitespace()
-    tokenizer = PreTrainedTokenizerFast(
-        tokenizer_object=tok,
-        pad_token="<pad>",
-        unk_token="<unk>",
-        bos_token="<bos>",
-        extra_special_tokens={
-            name + "_token": "<" + name + ">" for name in ("image", "audio", "boi", "eoi", "boa", "eoa")
-        },
-    )
+    tokenizer = _media_tokenizer()
     opts = {"patch_size": 2, "pooling_kernel_size": 2, "max_soft_tokens": 70}
     processor = component("Processor")(
         feature_extractor=component("AudioFeatureExtractor")(
