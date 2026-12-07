@@ -1,0 +1,155 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""GPT-QModel LLVQ shape-gain format. See docs/llvq.md for index ordering."""
+
+from functools import lru_cache
+from typing import NamedTuple
+
+import numpy as np
+import torch
+
+from .tetra_codec import _golay_words
+
+
+RADIUS_SQUARED = 192
+SHAPE_COUNT = 111043117458001
+GAIN_BIT = 1 << 47
+WEIGHTS = (0, 8, 12, 16, 24)
+
+
+class Tables(NamedTuple):
+    golay: torch.Tensor
+    order: torch.Tensor
+    group: torch.Tensor
+    offsets: torch.Tensor
+    values: torch.Tensor
+    cumulative: torch.Tensor
+
+
+@lru_cache(maxsize=1)
+def _cpu_tables():
+    # For a fixed coset and Golay weight, permuting the one positions
+    # first makes suffix counts independent of the actual Golay codeword.
+    golay = np.array([[(word >> i) & 1 for i in range(24)] for word in _golay_words()])
+    weights = golay.sum(axis=1)
+    groups = np.searchsorted(WEIGHTS, weights)
+    order = np.argsort(-golay, axis=1, kind="stable")
+    cumulative = np.zeros((10, 24, RADIUS_SQUARED + 1, 2, 7), dtype=np.int64)
+    values = np.zeros((10, 24, 7), dtype=np.int64)
+    sizes = []
+    for group in range(10):
+        parity, wi = divmod(group, 5)
+        suffix = np.zeros((RADIUS_SQUARED + 1, 2), dtype=np.int64)
+        suffix[:, 0] = 1
+        for i in reversed(range(24)):
+            residue = parity + 2 * (i < WEIGHTS[wi])
+            symbols = [x for x in range(-13, 14) if (x - residue) % 4 == 0]
+            counts = cumulative[group, i]
+            for j, x in enumerate(symbols):
+                values[group, i, j] = x
+                parity_flip = ((x - residue) // 4) & 1
+                energy = x * x
+                legal = suffix[:RADIUS_SQUARED + 1 - energy]
+                counts[energy:, :, j] = legal[:, ::-1] if parity_flip else legal
+            np.cumsum(counts, axis=-1, out=counts)
+            suffix = counts[:, :, -1]
+        sizes.append(suffix[RADIUS_SQUARED, parity])
+    groups = np.concatenate((groups, groups + 5))
+    offsets = np.concatenate(([0], np.cumsum(np.asarray(sizes)[groups])))
+    assert offsets[-1] == SHAPE_COUNT
+    return Tables(*(torch.from_numpy(x) for x in (golay.astype(np.float32), order, groups, offsets, values, cumulative)))
+
+
+@lru_cache(maxsize=8)
+def llvq_tables(device):
+    return Tables(*(x.to(device) for x in _cpu_tables()))
+
+
+def _walk(t, coset, *, points=None, rank=None):
+    """Rank or unrank a coordinate sequence using exact integer suffix counts."""
+    group = t.group[coset]
+    parity = coset // 4096
+    remaining = torch.full_like(group, RADIUS_SQUARED)
+    order = t.order[coset % 4096]
+    coordinates = []
+    if points is not None:
+        ordered = points.gather(1, order)
+        rank = torch.zeros_like(group)
+    for i in range(24):
+        cumulative = t.cumulative[group, i, remaining, parity]
+        values = t.values[group, i]
+        if points is None:
+            j = (rank[:, None] >= cumulative).sum(1, keepdim=True)
+            x = values.gather(1, j).squeeze(1)
+            coordinates.append(x)
+        else:
+            x = ordered[:, i]
+            j = (values == x[:, None]).int().argmax(1, keepdim=True)
+        offset = cumulative.gather(1, (j - 1).clamp_min(0)).squeeze(1) * (j.squeeze(1) > 0)
+        rank = rank - offset if points is None else rank + offset
+        residue = coset // 4096 + 2 * t.golay[coset % 4096, order[:, i]].long()
+        parity = parity ^ (((x - residue) // 4) & 1)
+        remaining = remaining - x.square()
+    if points is not None:
+        return rank + t.offsets[coset]
+    ordered = torch.stack(coordinates, dim=1)
+    return torch.empty_like(ordered).scatter_(1, order, ordered)
+
+
+def llvq_decode_words(words, scales, gains, tables):
+    # Keep the 24-coordinate permutations and suffix-count scratch bounded
+    # on full-width layers, including the Hessian replay path.
+    gain = words >> 47
+    decoded = scales.new_empty((words.numel(), 24), dtype=torch.float32)
+    for start in range(0, words.numel(), 8192):
+        stop = start + 8192
+        shape = words[start:stop] & (GAIN_BIT - 1)
+        coset = torch.searchsorted(tables.offsets[1:], shape, right=True)
+        points = _walk(tables, coset, rank=shape - tables.offsets[coset]).float()
+        direction = torch.nn.functional.normalize(points, dim=1)
+        decoded[start:stop] = direction * (scales[start:stop] * gains[gain[start:stop]])[:, None]
+    return decoded, gain
+
+
+def _candidate(target, parity, t):
+    # Compare the separable distance costs of all 4096 Golay residues.
+    # Repair the sum constraint at the cheapest coordinate of the winner.
+    a = ((target - parity) / 4).round() * 4 + parity
+    b = ((target - parity - 2) / 4).round() * 4 + parity + 2
+    difference = (target - b).square() - (target - a).square()
+    code = (difference @ t.golay.T).argmin(1)
+    mask = t.golay[code].bool()
+    point = torch.where(mask, b, a)
+    flips = (((point.long() - parity - 2 * mask.long()) // 4).sum(1) - parity) & 1
+    residual = target - point
+    pos = residual.abs().argmax(1, keepdim=True)
+    step = torch.where(residual.gather(1, pos) >= 0, 4., -4.)
+    point.scatter_add_(1, pos, step * flips[:, None])
+    return point, code + 4096 * parity
+
+
+def llvq_encode_blocks(blocks, scales, gains, tables, *, scale_ratios, shrinks):
+    words = []
+    for block, scale in zip(blocks.split(256), scales.split(256)):
+        normalized = block / scale[:, None]
+        direction = torch.nn.functional.normalize(normalized, dim=1)
+        best = torch.zeros_like(block)
+        coset = torch.zeros_like(scale, dtype=torch.long)
+        score = torch.zeros_like(scale)
+        for radius in sorted({min(1., r * s) for r in scale_ratios for s in shrinks}, reverse=True):
+            target = direction * (RADIUS_SQUARED ** 0.5 * radius)
+            for parity in (0, 1):
+                point, candidate = _candidate(target, parity, tables)
+                energy = point.square().sum(1)
+                dot = (point * normalized).sum(1) / energy.clamp_min(1).sqrt()
+                take = (energy <= RADIUS_SQUARED) & (dot > score)
+                best = torch.where(take[:, None], point, best)
+                coset = torch.where(take, candidate, coset)
+                score = torch.where(take, dot, score)
+        gain = (score[:, None] - gains).abs().argmin(1)
+        # The origin is a valid shell point and reconstructs zero at either gain.
+        zero = 2 * score <= gains[gain]
+        best[zero] = 0
+        coset[zero] = 0
+        words.append(_walk(tables, coset, points=best.long()) | (gain << 47))
+    return torch.cat(words), None, None

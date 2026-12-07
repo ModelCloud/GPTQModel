@@ -333,7 +333,7 @@ def fitq_tensor_rules(module_config) -> dict[str, TensorRule]:
     return rules
 
 
-def tetra_tensor_rules(module_config) -> dict[str, TensorRule]:
+def tetra_tensor_rules(module_config, *, code_buffer="codes") -> dict[str, TensorRule]:
     """Layout declared by the Tetra 24-weight block module."""
 
     from ...quantization.tetra_codec import DIM, validate_tetra_rotation_width
@@ -343,7 +343,7 @@ def tetra_tensor_rules(module_config) -> dict[str, TensorRule]:
     _, rotation_k = validate_tetra_rotation_width(in_features)
     nblocks, tail_len = divmod(in_features, DIM)
     rules = {
-        "codes": TensorRule.fixed((out_features, nblocks, 6), (torch.uint8,)),
+        code_buffer: TensorRule.fixed((out_features, nblocks, 6), (torch.uint8,)),
         "row_scales": TensorRule.fixed((out_features,), (torch.float32,)),
         "gain_centroids": TensorRule.fixed((2,), (torch.float32,)),
         "rotation_signs": TensorRule.fixed((in_features,), (torch.float32,)),

@@ -202,8 +202,13 @@ def _pack_codes(words: torch.Tensor) -> torch.Tensor:
 class Tetra:
     """Torch Tetra quantizer for one ``nn.Linear`` or ``transformers.Conv1D``."""
 
+    config_cls = TetraConfig
+    codec_tables = staticmethod(tetra_tables)
+    encode_blocks = staticmethod(tetra_encode_blocks)
+    decode_words = staticmethod(tetra_decode_words)
+
     def __init__(self, module: nn.Module, qcfg: Optional[TetraConfig] = None):
-        self.qcfg = qcfg if qcfg is not None else TetraConfig()
+        self.qcfg = qcfg if qcfg is not None else self.config_cls()
         if isinstance(module, NamedModule):
             self._named_module = module
             self.layer = module.module
@@ -483,7 +488,7 @@ class Tetra:
                     "increase `percdamp` or provide more calibration data."
                 )
 
-        tables = tetra_tables(device)
+        tables = self.codec_tables(device)
         search = _TETRA_SEARCH.get(qcfg.search_effort, _TETRA_SEARCH["balanced"])
         working = weight_rot.clone()
         words = torch.zeros((rows, nblocks), dtype=torch.int64, device=device)
@@ -493,7 +498,7 @@ class Tetra:
             start = block_index * DIM
             end = start + DIM
             block = working[:, start:end]
-            block_words, _, _ = tetra_encode_blocks(
+            block_words, _, _ = self.encode_blocks(
                 block,
                 row_scales,
                 centroids,
@@ -502,7 +507,7 @@ class Tetra:
                 shrinks=search["shrinks"],
             )
             words[:, block_index] = block_words
-            decoded, _ = tetra_decode_words(
+            decoded, _ = self.decode_words(
                 block_words, row_scales, centroids, tables
             )
             error = block - decoded
@@ -515,7 +520,7 @@ class Tetra:
                 ).t()
                 working[:, end:] -= scaled @ factor[start:end, end:]
 
-        decoded_blocks, _ = tetra_decode_words(
+        decoded_blocks, _ = self.decode_words(
             words.reshape(-1), row_scales_flat, centroids, tables
         )
         weight_rot_recon = torch.cat(

@@ -12,6 +12,7 @@ The pretrained test runs when a checkpoint is available locally through
 Face cache, so it never adds a download to CI.
 """
 
+import json
 import os
 from pathlib import Path
 
@@ -22,7 +23,7 @@ from safetensors.torch import load_file, save_file
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear.tetra_torch import TetraLinear
-from gptqmodel.quantization.config import FORMAT, METHOD, TetraConfig
+from gptqmodel.quantization.config import FORMAT, METHOD, LLVQConfig, QuantizeConfig, TetraConfig
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
@@ -80,6 +81,7 @@ def _packed_state(model):
             if key
             in (
                 "codes",
+                "shell_codes",
                 "row_scales",
                 "gain_centroids",
                 "tail",
@@ -92,8 +94,8 @@ def _packed_state(model):
     }
 
 
-@pytest.mark.parametrize("buffer", ["tail", "bias"])
-def test_tiny_qwen_tetra_checkpoint_requires_payload(tmp_path, buffer):
+@pytest.mark.parametrize(("method", "buffer"), [("tetra", "tail"), ("tetra", "bias"), ("llvq", "shell_codes")])
+def test_tiny_qwen_tetra_checkpoint_requires_payload(tmp_path, method, buffer):
     from gptqmodel.models.ports.native.qwen2.configuration_qwen2 import Qwen2Config
     from gptqmodel.models.ports.native.qwen2.modeling_qwen2 import Qwen2ForCausalLM
 
@@ -109,7 +111,7 @@ def test_tiny_qwen_tetra_checkpoint_requires_payload(tmp_path, buffer):
     dense.save_pretrained(source)
     write_tiny_tokenizer(source, vocab_size=config.vocab_size)
 
-    qcfg = TetraConfig(search_effort="fast", percdamp=0.05, device="cpu", offload_to_disk=False)
+    qcfg = QuantizeConfig(method=method, search_effort="fast", percdamp=0.05, device="cpu", offload_to_disk=False)
     load_kwargs = {"device": "cpu", "dtype": torch.bfloat16}
     model = GPTQModel.load(str(source), qcfg, dtype=load_kwargs["dtype"])
     ids = torch.randint(3, config.vocab_size, (4, 32), generator=torch.Generator().manual_seed(7))
@@ -118,15 +120,21 @@ def test_tiny_qwen_tetra_checkpoint_requires_payload(tmp_path, buffer):
     before = _packed_state(model)
     assert len(before) == 7
     projection = "model.layers.0.self_attn.q_proj"
+    assert ("shell_codes" if method == "llvq" else "codes") in before[projection]
     assert before[projection]["tail"].shape == (32, 8)
     assert before[projection]["bias"].dtype == torch.float32
     inputs = ids[:1, :5]
     with torch.inference_mode():
         expected = model.model(input_ids=inputs, use_cache=False).logits
     assert torch.isfinite(expected).all()
-    saved = tmp_path / "tetra"
+    saved = tmp_path / method
     model.save(str(saved))
+    descriptor = json.loads((saved / "config.json").read_text())["quantization_config"]
+    assert descriptor["quant_method"] == descriptor["checkpoint_format"] == method
     restored = GPTQModel.load(str(saved), **load_kwargs)
+    assert type(restored.quantize_config) is (LLVQConfig if method == "llvq" else TetraConfig)
+    assert restored.quantize_config.format.value == method
+    assert {m.QUANT_TYPE for _, m in _packed_modules(restored)} == {method}
     torch.testing.assert_close(_packed_state(restored), before, rtol=0, atol=0)
     with torch.inference_mode():
         actual = restored.model(input_ids=inputs, use_cache=False).logits

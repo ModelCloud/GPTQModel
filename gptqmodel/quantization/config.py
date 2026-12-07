@@ -171,6 +171,7 @@ class FORMAT(str, Enum):
     EXL3 = "exl3"
     VPTQ = "vptq"
     TETRA = "tetra"
+    LLVQ = "llvq"
     NF12 = "nf12"
     CPTC = "cptc"
     # FITQ trellis tiles (https://github.com/Morrowmake/fitq), stored per module.
@@ -229,6 +230,7 @@ class METHOD(str, Enum):
     PARO = "paro"
     VPTQ = "vptq"
     TETRA = "tetra"
+    LLVQ = "llvq"
     FITQ = "fitq"
     MACAQ = "macaq"
     # NVFP4 weight-only: GPTQ's sequential error-feedback solve with
@@ -310,6 +312,7 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     METHOD.VPTQ: (1, 2, 3, 4, 5, 6, 7, 8),
     # Tetra is a fixed 48-bit / 24-weight codebook: exactly 2 bits/weight.
     METHOD.TETRA: (2,),
+    METHOD.LLVQ: (2,),
     # FITQ code types t2, t2p5, t3, t3p5, t4, t5, t6.
     METHOD.FITQ: (2, 2.5, 3, 3.5, 4, 5, 6),
     # MACaQ packs OCP MXFP4: E2M1 values plus one E8M0 scale per 32 values.
@@ -3250,6 +3253,9 @@ QUANT_METHOD_FORMAT_MAPPING = {
     METHOD.TETRA: {
         FORMAT.TETRA,
     },
+    METHOD.LLVQ: {
+        FORMAT.LLVQ,
+    },
     METHOD.FITQ: {
         FORMAT.FITQ,
     },
@@ -3381,6 +3387,7 @@ _UNAMBIGUOUS_EXPORT_METHOD_BY_FORMAT = {
     FORMAT.TWLA: METHOD.TWLA,
     FORMAT.VPTQ: METHOD.VPTQ,
     FORMAT.TETRA: METHOD.TETRA,
+    FORMAT.LLVQ: METHOD.LLVQ,
     FORMAT.FITQ: METHOD.FITQ,
     FORMAT.MXFP4_MACAQ: METHOD.MACAQ,
     FORMAT.MXFP4: METHOD.MACAQ,
@@ -4904,8 +4911,6 @@ def resolve_module_config_snapshot(config: "BaseQuantizeConfig", module_name: st
 def _normalize_quant_method(value: Union[str, METHOD]) -> METHOD:
     if isinstance(value, str):
         value = value.lower()
-        if value == "llvq":
-            return METHOD.TETRA
         if value == LEGACY_PARO_QUANT_METHOD:
             return METHOD.PARO
         if value == LEGACY_FP8_QUANT_METHOD:
@@ -6511,6 +6516,7 @@ _CALIBRATED_METHODS = frozenset(
         METHOD.PARO,
         METHOD.VPTQ,
         METHOD.TETRA,
+        METHOD.LLVQ,
         METHOD.MACAQ,
         METHOD.TWLA,
         METHOD.EXL3,
@@ -7036,7 +7042,7 @@ def _drop_unapplied_options(payload: Dict[str, Any], target_cls: type) -> Dict[s
         changed = False
         for pattern, override in dynamic.items():
             if isinstance(override, Mapping):
-                if method is METHOD.TETRA and override:
+                if method in (METHOD.TETRA, METHOD.LLVQ) and override:
                     # Keep the original rule match while discarding its unused values.
                     cleaned[pattern] = {}
                     changed = True
@@ -10374,6 +10380,17 @@ class TetraConfig(GPTQConfig):
         }
 
 
+@dataclass
+class LLVQConfig(TetraConfig):
+    """Two-bit Leech lattice shell shape-gain quantization."""
+
+    method: METHOD = field(default=METHOD.LLVQ)
+    format: FORMAT = field(default=FORMAT.LLVQ)
+    _METHOD = METHOD.LLVQ
+    _EXPORT_FORMATS = (FORMAT.LLVQ,)
+    _FACTORY_FORMATS = (FORMAT.LLVQ,)
+
+
 FITQ_VALID_BITS: Tuple[int | float, ...] = (2, 2.5, 3, 3.5, 4, 5, 6)
 FITQ_CODE_BY_BITS: Dict[float, str] = {
     2.0: "t2", 2.5: "t2p5", 3.0: "t3", 3.5: "t3p5", 4.0: "t4", 5.0: "t5", 6.0: "t6",
@@ -12293,6 +12310,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.PARO, FORMAT.PARO, ParoConfig),
     (METHOD.VPTQ, FORMAT.VPTQ, VPTQConfig),
     (METHOD.TETRA, FORMAT.TETRA, TetraConfig),
+    (METHOD.LLVQ, FORMAT.LLVQ, LLVQConfig),
     (METHOD.FITQ, FORMAT.FITQ, FITQConfig),
     (None, FORMAT.MXFP4_MACAQ, MacaqConfig),
     (METHOD.NVFP4, FORMAT.NVFP4, NVFP4Config),
@@ -12397,7 +12415,7 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
     GPTQConfig, ADMMQConfig, OstQuantConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
-    TetraConfig, FITQConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config, TTBlockfloatConfig,
+    TetraConfig, LLVQConfig, FITQConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config, TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,
 )
 

@@ -13,11 +13,6 @@ This page documents how GPT-QModel builds the tables, quantizes, stores and
 executes a Tetra checkpoint. The implementation is derived from the paper; no
 reference source was copied.
 
-Select the Tetra variant of [Leech lattice vector quantization (LLVQ)](https://arxiv.org/abs/2603.11021)
-with `QuantizeConfig(method="llvq")`. This selects the same encoder and
-configuration defaults as `TetraConfig()`. Saved GPT-QModel checkpoints use
-the canonical `tetra` method and format.
-
 ## Quantization flow
 
 ```mermaid
