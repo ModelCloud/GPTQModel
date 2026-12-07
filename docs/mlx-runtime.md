@@ -185,7 +185,7 @@ The after column is an exact packed transfer: the converted affine words are the
 source layer's own codes, with the source scales cast to float16 as MLX
 requires.
 
-## MACaQ, NF12, FITQ, LLVQ, Tetra, CPTC and NVFP4 Metal kernels
+## MACaQ, NF12, FITQ, LLVQ, Tetra, CPTC, NVFP4 and SINQ Metal kernels
 
 These additional formats transfer their packed checkpoint state unchanged and
 run on dedicated Metal kernels.
@@ -276,6 +276,24 @@ decoder remain as a fallback for MLX builds without native NVFP4 support.
 The one-token path matches the Torch FP32 reference at relative L2
 `1.6e-7`; wider batches use MLX's matrix units and stay at relative L2
 `4.1e-4`. See [NVFP4](nvfp4.md#apple-silicon-mlxmetal).
+
+### SINQ linear dispatch
+
+`MlxSINQLinear` reuses the GPTQ affine repack for SINQ's
+`qweight`/`qzeros`/`scales` payload and wraps the stock MLX
+`QuantizedLinear` with the input-column `sinq_scale`. The scale is applied to
+the activation before the matmul, so the packed weight is never expanded.
+Only uniform 1D tiling with 32-aligned input and output widths transfers;
+2D tiling and the NF4/NF3 codebooks keep the Torch path.
+
+| Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 4.62 ms | 2.25 ms | **0.17 ms** | **13x** |
+| 8 | 5.65 ms | 2.23 ms | **0.21 ms** | **11x** |
+| 128 | 6.59 ms | 2.42 ms | **0.27 ms** | **9x** |
+
+The MLX path stays within relative L2 `7.3e-4` of the Torch FP32 reference.
+See [SINQ](sinq.md#apple-silicon-mlxmetal).
 
 ### SealKV codec on Metal
 

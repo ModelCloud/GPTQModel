@@ -17,7 +17,7 @@ import numpy as np
 import torch
 
 from ...models._const import DEVICE, PLATFORM
-from ...quantization import FORMAT, METHOD
+from ...quantization import FORMAT, METHOD, SINQ_SUPPORTED_GROUP_SIZES
 from ...quantization import fitq_codec as codec
 from ...utils.backend import BACKEND
 from ...utils.mlx_packing import (
@@ -43,6 +43,7 @@ from .nf12 import NF12Linear
 from .nvfp4 import NVFP4Linear
 from .paro import ParoLinear
 from .qqq import QQQTorchLinear
+from .sinq import SinqLinear
 from .tetra_torch import TetraLinear
 from .torch import TorchLinear
 from .torch_awq import AwqTorchLinear
@@ -1541,3 +1542,75 @@ class NVFP4MlxQuantLinear(_MlxDenseContract, NVFP4Linear):
             "in_features": module.in_features,
             "out_features": module.out_features,
         }
+
+
+class SINQMlxQuantLinear(_MlxLinearContract, SinqLinear):
+    """SINQ's GPTQ-shaped payload transferred to an MLX affine matmul."""
+
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
+    SUPPORTS_GRAPH_CAPTURE = False
+
+    SUPPORTS_BACKENDS = [BACKEND.MLX]
+    SUPPORTS_METHODS = [METHOD.SINQ]
+    SUPPORTS_FORMATS = {FORMAT.SINQ: 0}
+    SUPPORTS_BITS = [2, 3, 4, 8]
+    SUPPORTS_GROUP_SIZE = list(SINQ_SUPPORTED_GROUP_SIZES)
+    SUPPORTS_DESC_ACT = [False]
+    SUPPORTS_SYM = [False]
+    SUPPORTS_SHARDS = True
+    SUPPORTS_TRAINING = False
+    SUPPORTS_AUTO_PADDING = False
+    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [32]
+    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [32]
+    SUPPORTS_DEVICES = [DEVICE.MPS]
+    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
+    SUPPORTS_PACK_DTYPES = [torch.int32]
+    SUPPORTS_ADAPTERS = []
+    SUPPORTS_DTYPES = [torch.float16]
+    REQUIRES_FORMAT_V2 = True
+
+    SOURCE_LINEAR = SinqLinear
+
+    @classmethod
+    def _source_layout_compatible(cls, module):
+        if module.codebook != "uniform" or module.sinq_scale.ndim != 1:
+            return False
+        if module.in_features % 32 or module.out_features % 32:
+            return False
+        groups = module.in_features // module.group_size
+        expected_gidx = (
+            torch.arange(module.in_features, dtype=module.g_idx.dtype)
+            // module.group_size
+        )
+        return (
+            tuple(module.qweight.shape)
+            == (module.in_features * module.bits // 32, module.out_features)
+            and tuple(module.qzeros.shape)
+            == (groups, module.out_features * module.bits // 32)
+            and tuple(module.scales.shape) == (groups, module.out_features)
+            and tuple(module.g_idx.shape) == (module.in_features,)
+            and tuple(module.sinq_scale.shape) == (module.in_features,)
+            and torch.equal(module.g_idx.detach().cpu(), expected_gidx.cpu())
+        )
+
+    @classmethod
+    def pack_source(cls, module):
+        """Return MLX affine words plus the separate input-column scale."""
+        if not cls.source_compatible(module):
+            raise ValueError("SINQ layer cannot be transferred to MLX")
+        weight, scales, biases = repack_gptq(
+            module.qweight.detach().to("cpu").numpy(),
+            module.qzeros.detach().to("cpu").numpy(),
+            module.scales.detach().to("cpu", torch.float16).numpy(),
+            module.in_features,
+            module.out_features,
+            module.bits,
+            False,
+        )
+        params = cls.mlx_params(module)
+        group_size = params["group_size"]
+        if module.group_size > group_size:
+            repeats = module.group_size // group_size
+            scales = scales.repeat(repeats, axis=1)
+            biases = biases.repeat(repeats, axis=1)
+        return weight, scales, biases, params

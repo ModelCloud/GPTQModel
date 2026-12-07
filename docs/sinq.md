@@ -321,6 +321,27 @@ flowchart LR
     H --> I["round once to the activation dtype"]
 ```
 
+#### Apple Silicon MLX/Metal
+
+`MlxSINQLinear` transfers the GPTQ-shaped `qweight`/`qzeros`/`scales` payload
+to MLX affine words and wraps the stock `mlx.nn.QuantizedLinear` with the
+`sinq_scale` applied to the activation before the matmul. The packed weight
+is never expanded to a dense tensor. Only the uniform 1D tiling with
+32-aligned input and output widths is transferable; 2D tiling and the NF4/NF3
+codebooks keep the Torch path.
+
+On an M5 Ultra with a synthetic `K=N=4096`, 4-bit, group-128 layer:
+
+| Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 4.62 ms | 2.25 ms | **0.17 ms** | **13x** |
+| 8 | 5.65 ms | 2.23 ms | **0.21 ms** | **11x** |
+| 128 | 6.59 ms | 2.42 ms | **0.27 ms** | **9x** |
+
+The MLX path stays within relative L2 `7.3e-4` of the Torch FP32 reference
+across the three token counts. See
+[MLX runtime](mlx-runtime.md#sinq-linear-dispatch).
+
 ### 6. A-SINQ calibration (optional)
 
 `SINQConfig(awq=True, awq_samples=16, awq_grid=20, awq_search="two-stage", awq_topk=4)`
