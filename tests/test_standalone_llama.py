@@ -171,6 +171,10 @@ def _run(mode, checkpoint, device, destination):
         else:
             from gptqmodel_torch.checkpoint import quantize_checkpoint
 
+            if family == "mamba2":
+                from gptqmodel_torch import checkpoint as checkpoint_io
+
+                checkpoint_io._SHARD_BYTES = 16 * 1024
             calibration = (
                 {"calibration_data": [[1, 7, 4, 6], [1, 9, 6, 3, 7, 5], [2, 5, 9, 8, 7]], "desc_act": True}
                 if mode == "calibrate_gptq_v2" else {}
@@ -224,7 +228,8 @@ def _run(mode, checkpoint, device, destination):
     qwen4 = family in {"qwen4_text", "qwen4_dense_text", "qwen4_exp_text", "qwen4_moe_text"}
     # For RoBERTa the physical cache length affects position IDs following padding.
     padding_positions = family in {"roberta", "camembert", "xlm-roberta", "data2vec-text"}
-    if (family != "llama" and mode == "standalone") or ((qwen4 or padding_positions) and mode == "reference"):
+    stream_reference = qwen4 or padding_positions or family == "mamba2"
+    if (family != "llama" and mode == "standalone") or (stream_reference and mode == "reference"):
         # Decode past multiple windows with chunks both wider and narrower
         # than the short window, then compare every position to a dense prefix.
         streamed = []

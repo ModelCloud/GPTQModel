@@ -749,6 +749,7 @@ _DECODERS = {
     "llama4_text": (".llama4", "StandaloneLlama4Text"),
     "llava": (".llava", "StandaloneLlava"),
     "mamba": (".mamba", "StandaloneMamba"),
+    "mamba2": (".mamba2", "StandaloneMamba2"),
     "minicpm": (".minicpm", "StandaloneMiniCPM"),
     "ministral": (".ministral3", "StandaloneMinistral"),
     "ministral3": (".ministral3", "StandaloneMinistral3"),
