@@ -771,10 +771,6 @@
   "sha256": "7ba96be229fa66b88a8fa2a7f4759ef1e9ed88d443d9bc892aa43867c9e5157c",
   "status": "verbatim"
  },
- "granitemoehybrid/modeling_granitemoehybrid.py": {
-  "sha256": "a65131c0e9e047bd8463b6a6dff40de10758f83ea5a19c83ae6ed5a06e9ae91e",
-  "status": "verbatim"
- },
  "helium/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",
   "status": "verbatim"
@@ -1249,10 +1245,6 @@
  },
  "nemotron_h/configuration_nemotron_h.py": {
   "sha256": "f4ff8e2b50659d0a0dde00c43997e7230d697bf506cd40564a8aa252d1722d21",
-  "status": "patched"
- },
- "nemotron_h/modeling_nemotron_h.py": {
-  "sha256": "16b45b4e75fad8a11b483071586c8bee0f05f10dfb1e59622788fde888fe892d",
   "status": "patched"
  },
  "nemotron_h_omni/__init__.py": {

@@ -137,6 +137,10 @@ class Gemma4TextDecoderLayer(Gemma4UnifiedTextDecoderLayer):
 
 
 class Gemma4PreTrainedModel(Gemma4UnifiedPreTrainedModel):
+    @classmethod
+    def _can_set_experts_implementation(cls):
+        return True
+
     config_class = Gemma4Config
     _no_split_modules = ["Gemma4TextDecoderLayer", "Gemma4VisionEncoderLayer", "Gemma4AudioLayer"]
 

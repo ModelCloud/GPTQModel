@@ -4,18 +4,21 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
+from transformers.integrations.moe import use_experts_implementation
 from transformers.modeling_outputs import MoeModelOutputWithPast,MoeCausalLMOutputWithPast
 from transformers.utils.output_capturing import OutputRecorder
 from ..lfm2.modeling_lfm2 import Lfm2PreTrainedModel,Lfm2Model,Lfm2ForCausalLM,Lfm2DecoderLayer,Lfm2MLP,Lfm2Attention
 from .configuration_lfm2_moe import Lfm2MoeConfig
 
 
+@use_experts_implementation
 class Lfm2MoeExperts(nn.Module):
     def __init__(self,c):
         super().__init__()
         self.gate_up_proj=nn.Parameter(torch.empty(c.num_experts,2*c.moe_intermediate_size,c.hidden_size))
         self.down_proj=nn.Parameter(torch.empty(c.num_experts,c.hidden_size,c.moe_intermediate_size))
-        self.activation=F.silu
+        self.act_fn=F.silu
+        self.num_experts=c.num_experts
         self.weight_on_input=False
     def forward(self,x,indices,weights):
         out=torch.zeros_like(x)
@@ -24,7 +27,7 @@ class Lfm2MoeExperts(nn.Module):
             scale=weights[token,slot,None].to(x.dtype)
             features=x[token]*scale if self.weight_on_input else x[token]
             gate,up=F.linear(features,self.gate_up_proj[i]).chunk(2,-1)
-            result=F.linear(self.activation(gate)*up,self.down_proj[i])
+            result=F.linear(self.act_fn(gate)*up,self.down_proj[i])
             out.index_add_(0,token,result if self.weight_on_input else result*scale)
         return out
 
@@ -65,6 +68,10 @@ class Lfm2MoeDecoderLayer(Lfm2DecoderLayer):
 
 
 class Lfm2MoePreTrainedModel(Lfm2PreTrainedModel):
+    @classmethod
+    def _can_set_experts_implementation(cls):
+        return True
+
     config_class=Lfm2MoeConfig
     _can_record_outputs={"hidden_states":Lfm2MoeDecoderLayer,"attentions":Lfm2Attention,"router_logits":OutputRecorder(Lfm2MoeTopKRouter,index=0)}
     def _init_weights(self,module):
