@@ -270,9 +270,7 @@ class _ImageTokenDecoder(nn.Module):
         features = self.get_image_features(pixel_values, **vision_options)
         embeds = self.get_input_embeddings()(input_ids)
         mask = input_ids == self.image_token_id
-        if mask.sum().item() != features.shape[0] * features.shape[1]:
-            raise ValueError("The number of image placeholder tokens must match the projected visual features")
-        embeds = embeds.masked_scatter(mask.unsqueeze(-1), features.to(embeds))
+        embeds = self.merge_features(embeds, mask, features)
         return self._text_forward(
             inputs_embeds=embeds,
             position_ids=position_ids,
@@ -280,6 +278,12 @@ class _ImageTokenDecoder(nn.Module):
             cache=cache,
             use_cache=use_cache,
         )
+
+    @staticmethod
+    def merge_features(embeds, slots, features):
+        if features.size(-1) != embeds.size(-1) or features.numel() != slots.sum().item() * embeds.size(-1):
+            raise ValueError("The number of image placeholder tokens must match the projected visual features")
+        return embeds.masked_scatter(slots.unsqueeze(-1), features.to(embeds))
 
     def continuous_dispatch(self, **kwargs):
         if self.training:
