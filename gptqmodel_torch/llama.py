@@ -142,6 +142,7 @@ def _validate(config, family):
         "kimi_k2": "DeepseekV3",
         "qwen2_moe": "Qwen2Moe",
         "qwen3_moe": "Qwen3Moe",
+        "cohere2_moe": "Cohere2Moe",
         "hyperclovax": "HyperCLOVAX",
         "stablelm": "StableLm",
         "seed_oss": "SeedOss",
@@ -181,7 +182,7 @@ def _validate(config, family):
         config.get("is_encoder_decoder")
         or config.get("rope_interleaved")
         or config.get("add_cross_attention")
-        or (config.get("use_qk_norm") and family not in ("qwen3", "qwen3_moe", "cohere", "cohere2", "cohere_compass_text"))
+        or (config.get("use_qk_norm") and family not in ("qwen3", "qwen3_moe", "cohere", "cohere2", "cohere2_moe", "cohere_compass_text"))
         or config.get("attention_logit_softcapping")
         or config.get("final_logit_softcapping")
     ):
@@ -206,16 +207,17 @@ def _validate(config, family):
         raise ValueError("head_dim must be even for rotary embeddings")
     if (
         not is_qwen
-        and family not in ("cohere2", "cohere_compass_text")
+        and family not in ("cohere2", "cohere2_moe", "cohere_compass_text")
         and config.get("layer_types") is not None
         and config["layer_types"]
         != ["sliding_attention" if window else "full_attention"] * config["num_hidden_layers"]
     ):
         raise ValueError(f"Standalone{title} requires a uniform attention schedule matching sliding_window")
-    _positive_float(config.get("rms_norm_eps", 1e-6), "rms_norm_eps")
+    if family != "cohere2_moe" or config.get("rms_norm_eps") is not None:
+        _positive_float(config.get("rms_norm_eps", 1e-6), "rms_norm_eps")
     group = packed_group_size(config)
     windows = _qwen_windows(config) if is_qwen else (window,) * config["num_hidden_layers"]
-    if family in ("cohere2", "cohere_compass_text"):
+    if family in ("cohere2", "cohere2_moe", "cohere_compass_text"):
         windows = tuple(window if kind == "sliding_attention" else None for kind in config["layer_types"])
     return heads, kv_heads, head_dim, group, _rope_config(config), windows
 
@@ -666,6 +668,7 @@ _DECODERS = {
     "codegen": (".classic_gpt", "StandaloneCodeGen"),
     "cohere": (".cohere", "StandaloneCohere"),
     "cohere2": (".cohere2", "StandaloneCohere2"),
+    "cohere2_moe": (".cohere2_moe", "StandaloneCohere2Moe"),
     "cohere_compass_text": (".cohere_compass", "StandaloneCohereCompassText"),
     "dbrx": (".dbrx", "StandaloneDbrx"),
     "dbrx_converted": (".dbrx", "StandaloneDbrxConverted"),
