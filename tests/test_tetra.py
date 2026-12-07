@@ -14,6 +14,7 @@ from gptqmodel.quantization.config import (
     METHOD,
     TETRA_EXPORT_FORMATS,
     Fallback,
+    QuantizeConfig,
     TetraConfig,
 )
 from gptqmodel.quantization.tetra import (
@@ -353,6 +354,16 @@ def test_checkpoint_config_drops_legacy_tetra_overrides():
     assert keep.source_pattern == "+:keep_proj"
     assert keep.get("search_effort", None) is None
     assert config.resolve_module_config("skip_proj").excluded
+
+
+def test_llvq_method_dispatch_and_checkpoint_round_trip():
+    config = QuantizeConfig(method="llvq", rotation_seed=99)
+    assert type(config) is TetraConfig
+    payload = config.to_dict()
+    restored = QuantizeConfig.from_quant_config(payload)
+    assert type(restored) is TetraConfig
+    assert restored.method == METHOD.TETRA and restored.format == FORMAT.TETRA
+    assert restored.rotation_seed == 99
 
 
 def test_config_round_trip_preserves_fields():

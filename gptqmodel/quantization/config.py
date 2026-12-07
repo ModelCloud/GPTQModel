@@ -4904,6 +4904,8 @@ def resolve_module_config_snapshot(config: "BaseQuantizeConfig", module_name: st
 def _normalize_quant_method(value: Union[str, METHOD]) -> METHOD:
     if isinstance(value, str):
         value = value.lower()
+        if value == "llvq":
+            return METHOD.TETRA
         if value == LEGACY_PARO_QUANT_METHOD:
             return METHOD.PARO
         if value == LEGACY_FP8_QUANT_METHOD:
