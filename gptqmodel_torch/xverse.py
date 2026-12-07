@@ -94,7 +94,7 @@ class StandaloneXverse(_StandaloneDecoder):
         if config.get("sliding_window") is not None or config.get("mlp_bias"):
             raise ValueError("XVERSE requires full attention and bias-free feedforward projections")
 
-        self.original_length = _positive_int(config.get("max_position_embeddings", 4096), "max_position_embeddings")
+        self.original_length = _positive_int(config.get("max_position_embeddings", 8192), "max_position_embeddings")
         policy = config.get("xverse_rope_type")
         if policy is None:
             old_256k = not count and self.original_length == 32768 and config.get("max_tokenizer_truncation") == 262144
@@ -102,7 +102,11 @@ class StandaloneXverse(_StandaloneDecoder):
         if policy not in ("default", "dynamic_256k") or (count and policy == "dynamic_256k"):
             raise ValueError("Unsupported XVERSE rotary policy")
         self.dispatch_full_prefill = policy == "dynamic_256k"
-        rope = config.get("rope_parameters") or config.get("rope_scaling") or {}
+        rope = config.get("rope_parameters")
+        if rope is None:
+            rope = config.get("rope_scaling")
+        if rope is None:
+            rope = {}
         if not isinstance(rope, dict) or rope.keys() - {"rope_type", "type", "rope_theta", "factor"}:
             raise ValueError("Unsupported XVERSE rotary parameters")
         kind = rope.get("rope_type", rope.get("type", "default"))
@@ -114,7 +118,8 @@ class StandaloneXverse(_StandaloneDecoder):
             if self.rope_factor <= 1:
                 raise ValueError("XVERSE linear scaling requires factor > 1")
         default_theta = 500000.0 if self.dispatch_full_prefill else 10000.0
-        theta = rope.get("rope_theta", config.get("rope_theta", default_theta))
+        legacy_theta = config.get("rope_theta")
+        theta = rope.get("rope_theta", default_theta if legacy_theta is None else legacy_theta)
         persistent = config.get("xverse_rope_persistent")
         if persistent is None:
             persistent = not count

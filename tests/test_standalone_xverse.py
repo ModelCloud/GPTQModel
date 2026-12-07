@@ -90,3 +90,23 @@ def test_xverse_rejects_stateful_dynamic_moe_rotary():
               "rope_scaling": {"type": "dynamic", "factor": 2}}
     with pytest.raises(ValueError, match="rotary"):
         decoder_class(config)(config)
+
+
+def test_xverse_keeps_native_rotary_defaults():
+    from gptqmodel_torch.llama import decoder_class
+
+    config = {
+        "model_type": "xverse",
+        "xverse_rope_type": "dynamic_256k",
+        "rope_theta": None,
+        "hidden_size": 64,
+        "intermediate_size": 96,
+        "num_hidden_layers": 1,
+        "num_attention_heads": 4,
+        "vocab_size": 96,
+        "quantization_config": {"quant_method": "awq", "bits": 4, "group_size": 32},
+    }
+    with torch.device("meta"):
+        model = decoder_class(config)(config)
+    assert model.original_length == 8192
+    assert model.rope["theta"] == 500000.0
