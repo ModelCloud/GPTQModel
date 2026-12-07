@@ -10,19 +10,17 @@ import pytest
 import torch
 
 
-def _source(root):
+def _source(root, regular=False):
     import numpy as np
+    import transformers
     from safetensors.torch import save_file
     from tokenizers import Tokenizer, models, pre_tokenizers
-    from transformers import (
-        Gemma4UnifiedAudioFeatureExtractor,
-        Gemma4UnifiedConfig,
-        Gemma4UnifiedForConditionalGeneration,
-        Gemma4UnifiedImageProcessor,
-        Gemma4UnifiedProcessor,
-        Gemma4UnifiedVideoProcessor,
-        PreTrainedTokenizerFast,
-    )
+    from transformers import PreTrainedTokenizerFast
+
+    prefix = "Gemma4" if regular else "Gemma4Unified"
+
+    def component(name):
+        return getattr(transformers, prefix + name)
 
     text = {
         "vocab_size": 96,
@@ -41,16 +39,45 @@ def _source(root):
         "eos_token_id": None,
         "tie_word_embeddings": False,
     }
-    config = Gemma4UnifiedConfig(
+    if regular:
+        text.update(hidden_size_per_layer_input=32, vocab_size_per_layer_input=96)
+    config = component("Config")(
         text_config=text,
         vision_config={
             "patch_size": 2,
             "pooling_kernel_size": 2,
-            "mm_posemb_size": 64,
-            "mm_embed_dim": 32,
-            "output_proj_dims": 32,
+            **(
+                {
+                    "hidden_size": 32,
+                    "intermediate_size": 64,
+                    "num_hidden_layers": 2,
+                    "num_attention_heads": 4,
+                    "num_key_value_heads": 4,
+                    "head_dim": 8,
+                    "position_embedding_size": 96,
+                    "standardize": True,
+                }
+                if regular
+                else {
+                    "mm_posemb_size": 64,
+                    "mm_embed_dim": 32,
+                    "output_proj_dims": 32,
+                }
+            ),
         },
-        audio_config={"audio_embed_dim": 16},
+        audio_config=(
+            {
+                "hidden_size": 32,
+                "num_hidden_layers": 2,
+                "num_attention_heads": 4,
+                "subsampling_conv_channels": [16, 8],
+                "output_proj_dims": 32,
+                "gradient_clipping": 10000.0,
+                "attention_invalid_logits_value": -10000.0,
+            }
+            if regular
+            else {"audio_embed_dim": 16}
+        ),
         image_token_id=3,
         video_token_id=4,
         audio_token_id=5,
@@ -61,7 +88,7 @@ def _source(root):
         tie_word_embeddings=False,
     )
     torch.manual_seed(682)
-    model = Gemma4UnifiedForConditionalGeneration(config).half().eval()
+    model = component("ForConditionalGeneration")(config).half().eval()
     model.save_pretrained(root / "source", max_shard_size="128KB")
     names = [
         "<pad>",
@@ -93,10 +120,12 @@ def _source(root):
         },
     )
     opts = {"patch_size": 2, "pooling_kernel_size": 2, "max_soft_tokens": 70}
-    processor = Gemma4UnifiedProcessor(
-        feature_extractor=Gemma4UnifiedAudioFeatureExtractor(feature_size=16, audio_samples_per_token=16),
-        image_processor=Gemma4UnifiedImageProcessor(**opts),
-        video_processor=Gemma4UnifiedVideoProcessor(**opts),
+    processor = component("Processor")(
+        feature_extractor=component("AudioFeatureExtractor")(
+            feature_size=16, **({} if regular else {"audio_samples_per_token": 16})
+        ),
+        image_processor=component("ImageProcessor")(**opts),
+        video_processor=component("VideoProcessor")(**opts),
         tokenizer=tokenizer,
         image_seq_length=70,
     )
@@ -109,7 +138,7 @@ def _source(root):
         ),
         processor(
             text=["read <audio> here"],
-            audio=[np.sin(np.arange(128, dtype=np.float32) * 0.18)],
+            audio=[np.sin(np.arange(1600 if regular else 128, dtype=np.float32) * 0.18)],
             sampling_rate=16000,
             return_tensors="pt",
         ),
@@ -187,10 +216,11 @@ def _worker(mode, root, device):
     "device",
     ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
 )
-def test_unified_media_packed_runtime(tmp_path, device):
+@pytest.mark.parametrize("regular", [False, True], ids=["unified", "regular"])
+def test_media_packed_runtime(tmp_path, device, regular):
     from safetensors.torch import load_file
 
-    _source(tmp_path)
+    _source(tmp_path, regular)
     for mode in ("standalone", "reference"):
         subprocess.run(
             [sys.executable, "-m", "tests.test_standalone_gemma4_unified", mode, str(tmp_path), device],
@@ -207,20 +237,19 @@ def test_unified_media_packed_runtime(tmp_path, device):
         errors = [(source[f"prefill{i}"] - dense).square().mean().sqrt() for source in (got, want)]
         torch.testing.assert_close(*errors, atol=0.00025, rtol=0.004)
     if device == "cpu":
-        _compare_float32_oracle(tmp_path)
+        _compare_float32_oracle(tmp_path, regular)
 
 
 @torch.inference_mode()
-def _compare_float32_oracle(root):
+def _compare_float32_oracle(root, regular):
     from safetensors.torch import load_file
-    from transformers import Gemma4UnifiedForConditionalGeneration
+    from transformers import Gemma4ForConditionalGeneration, Gemma4UnifiedForConditionalGeneration
 
     from gptqmodel_torch import load_checkpoint
 
     packed = load_checkpoint(root / "packed", dtype=torch.float32)
-    reference = Gemma4UnifiedForConditionalGeneration.from_pretrained(
-        root / "source", dtype=torch.float32, attn_implementation="eager"
-    ).eval()
+    cls = Gemma4ForConditionalGeneration if regular else Gemma4UnifiedForConditionalGeneration
+    reference = cls.from_pretrained(root / "source", dtype=torch.float32, attn_implementation="eager").eval()
     for name, projection in packed.named_modules():
         if hasattr(projection, "qweight"):
             reference.get_submodule(name).weight.copy_(projection(torch.eye(projection.in_features)).T)

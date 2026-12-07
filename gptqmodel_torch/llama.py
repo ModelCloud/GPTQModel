@@ -734,6 +734,7 @@ _DECODERS = {
     "gemma3": (".gemma3_vision", "StandaloneGemma3"),
     "gemma3_text": (".gemma", "StandaloneGemma3Text"),
     "gemma4_text": (".gemma4", "StandaloneGemma4Text"),
+    "gemma4": (".gemma4_composite", "StandaloneGemma4"),
     "gemma4_unified": (".gemma4_unified", "StandaloneGemma4Unified"),
     "gemma4_unified_text": (".gemma4", "StandaloneGemma4UnifiedText"),
     "gpt-sw3": (".gpt2", "StandaloneGPT2"),

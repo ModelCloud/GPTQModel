@@ -54,6 +54,10 @@ logits = model(**inputs).logits
 
 This path supports generic `TokenizersBackend` and `PreTrainedTokenizerFast` checkpoints, plus the byte-fallback BPE `LlamaTokenizer` serialized with LLaVA 1.5 (`legacy=false`, BOS enabled and EOS disabled). The local `tokenizer.json` must encode the complete normalization, added tokens, and optional BOS/EOS postprocessor. Use `add_special_tokens=False` when the rendered string already includes them. The LLaVA processor settings must specify the CLIP patch size, one extra CLS token and the model’s feature selection strategy. Tokenizer subclasses with Python-specific behavior and message-to-chat-template rendering require their original processor.
 
+## Gemma 4 media inputs
+
+Standalone `gemma4` accepts regular Gemma 4 processor outputs for image, video and audio conditioning. Image and video inputs use flattened RGB patches with two-axis patch positions. Audio inputs use batched mel spectrograms and their time masks. Pass the expanded `input_ids`, `mm_token_type_ids`, and corresponding media tensors to the model or as `processor_inputs` to continuous dispatch. Use the checkpoint's processor to prepare raw images, videos, and waveforms. The regular and Unified checkpoints have distinct media encoders and preprocessing contracts. The regular route currently supports the dense Gemma 4 text decoder.
+
 ## Inspect checkpoint configs and packed tensors
 
 The standalone wheel can resolve a local config for every model type registered in GPT-QModel. Pass one or more checkpoint directories to inspect them in bulk. Each directory produces one JSON record. A failed inspection sets a nonzero exit status after the remaining directories have been inspected.

@@ -238,7 +238,7 @@ def _write_shards(directory, tensors):
         (directory / "model.safetensors.index.json").write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
 
 
-def _converted_tensors(index, projections, tied_keys, group_size, checkpoint_format, *, calibrated=False):
+def _converted_tensors(index, projections, tied_keys, group_size, checkpoint_format, *, calibrated=False, allow_nonfinite=None):
     names = set(index.keys())
     if tied_keys and set(tied_keys) <= names:
         embed, head = (index.refs[name] for name in tied_keys)
@@ -260,7 +260,7 @@ def _converted_tensors(index, projections, tied_keys, group_size, checkpoint_for
             tensor = ref.load()
             # The head may be the sole source name for tied weights.
             for tile in tensor.reshape(-1).split(max(1, _TILE_BYTES // tensor.element_size())):
-                if not torch.isfinite(tile).all():
+                if not torch.isfinite(tile).all() and not (allow_nonfinite and allow_nonfinite(name, tile)):
                     raise ValueError(f"Non-finite dense checkpoint tensor: {ref.name}")
             yield (tied_keys[0] if tied_keys and name == tied_keys[1] else name), tensor
 
@@ -396,7 +396,10 @@ def _quantize_checkpoint(
     with TemporaryDirectory(dir=destination.parent) as temp:
         stage = Path(temp) / "checkpoint"
         stage.mkdir()
-        tensors = _converted_tensors(index, projections, tied_keys, group_size, checkpoint_format, calibrated=calibrated)
+        tensors = _converted_tensors(
+            index, projections, tied_keys, group_size, checkpoint_format, calibrated=calibrated,
+            allow_nonfinite=getattr(model, "allows_nonfinite_dense", None),
+        )
         if calibrated:
             from .calibration import calibrated_decoder_tensors
 

@@ -137,4 +137,7 @@ def load_checkpoint(directory, *, device, dtype, required_family=None):
         raise ValueError(f"Missing checkpoint tensors: {', '.join(sorted(missing))}")
     if not any(key.endswith(".qweight") for key in seen):
         raise ValueError("Quantized checkpoint contains no packed projections")
+    initialize = getattr(model, "initialize_runtime_buffers", None)
+    if initialize is not None:
+        initialize(device)
     return model.eval()
