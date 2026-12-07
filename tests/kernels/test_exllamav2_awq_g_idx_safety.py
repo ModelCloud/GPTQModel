@@ -104,6 +104,11 @@ def test_make_q_matrix_awq_valid_act_order_and_large_group_prefix_sum():
     qweight, qzeros, scales, q_perm, q_invperm = _awq_tensors(
         in_features=in_features, out_features=out_features, groups=groups
     )
+    # A repeated nibble survives the kernel's within-word shuffle. Distinct
+    # packed rows still reveal whether each eight-row block moved as expected.
+    packed_rows = torch.arange(qweight.shape[0], dtype=torch.int32, device=qweight.device)
+    packed_rows = (packed_rows % 5 + 1) * 0x11111111
+    qweight.copy_(packed_rows[:, None].expand_as(qweight))
     g_idx = torch.cat(
         [
             torch.ones((in_features - 36864,), dtype=torch.int32),
@@ -123,6 +128,8 @@ def test_make_q_matrix_awq_valid_act_order_and_large_group_prefix_sum():
         expected = torch.argsort(g_idx, stable=True)
         assert torch.equal(q_perm.cpu().to(torch.int64) & 0xFFFF, expected)
         assert torch.equal(q_invperm.cpu().to(torch.int64) & 0xFFFF, expected.argsort())
+        expected_rows = packed_rows[expected[::8].to(qweight.device) // 8]
+        torch.testing.assert_close(qweight, expected_rows[:, None].expand_as(qweight))
     finally:
         exllamav2_free_q_matrix(handle, awq=True)
 
