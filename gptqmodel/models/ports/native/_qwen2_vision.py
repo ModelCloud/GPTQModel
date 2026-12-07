@@ -40,18 +40,20 @@ class AxialRotaryEmbedding(nn.Module):
         hidden = getattr(config, "embed_dim", config.hidden_size)
         width = hidden // config.num_heads // 2
         exponents = torch.arange(0, width, 2, dtype=torch.float32) / width
-        return 1 / config.rope_parameters["rope_theta"] ** exponents, 1.
+        return 1 / config.rope_parameters["rope_theta"] ** exponents, 1.0
 
     def forward(self, x, position_ids):
         phase = (position_ids.float().unsqueeze(-1) * self.inv_freq.float()).flatten(1)
         phase = torch.cat((phase, phase), dim=-1)
-        return phase.cos().to(x.dtype), phase.sin().to(x.dtype)
+        return phase.cos(), phase.sin()
 
 
 def apply_rotary_pos_emb_vision(q, k, cos, sin):
     cos, sin = cos.float().unsqueeze(-2), sin.float().unsqueeze(-2)
+
     def rotate(x):
         return (x.float() * cos + rotate_half(x.float()) * sin).to(x.dtype)
+
     return rotate(q), rotate(k)
 
 
@@ -74,8 +76,18 @@ class VisionAttention(nn.Module):
         q, k, v = [x.transpose(0, 1).unsqueeze(0) for x in (q, k, v)]
         options = dict(scaling=self.scaling, is_causal=False, **kwargs)
         if self.config._attn_implementation.startswith("flash_attention"):
-            values, _ = attention(self, q, k, v, None, cu_seq_lens_q=cu_seqlens, cu_seq_lens_k=cu_seqlens,
-                                  max_length_q=max_seqlen, max_length_k=max_seqlen, **options)
+            values, _ = attention(
+                self,
+                q,
+                k,
+                v,
+                None,
+                cu_seq_lens_q=cu_seqlens,
+                cu_seq_lens_k=cu_seqlens,
+                max_length_q=max_seqlen,
+                max_length_k=max_seqlen,
+                **options,
+            )
         else:
             lengths = cu_seqlens.diff().tolist()
             groups = zip(*(x.split(lengths, dim=2) for x in (q, k, v)))
@@ -121,7 +133,7 @@ class SpatialMerger(nn.Module):
         super().__init__()
         norm = Qwen2RMSNorm if gated else nn.LayerNorm
         self.ln_q = norm(width, eps=1e-6)
-        merged = width * config.spatial_merge_size ** 2
+        merged = width * config.spatial_merge_size**2
         output = config.out_hidden_size if gated else config.hidden_size
         self.mlp = nn.Sequential(nn.Linear(merged, merged), nn.GELU(), nn.Linear(merged, output))
 
@@ -159,17 +171,25 @@ class PackedVisionModel(Qwen2PreTrainedModel):
         rotary = self.rotary_emb(x, positions)
         lengths, maximum = get_vision_attention_seqlens(grid_thw, self.config, kwargs=kwargs)
         if self.windowed:
-            order, windows = get_vision_window_index(grid_thw, self.spatial_merge_size, self.config.window_size,
-                                                    self.config.patch_size, kwargs=kwargs)
-            group = self.spatial_merge_size ** 2
+            order, windows = get_vision_window_index(
+                grid_thw, self.spatial_merge_size, self.config.window_size, self.config.patch_size, kwargs=kwargs
+            )
+            group = self.spatial_merge_size**2
+
             def permute(tensor):
                 return tensor.reshape(-1, group, tensor.size(-1))[order].flatten(0, 1)
+
             x = permute(x)
             rotary = tuple(permute(part) for part in rotary)
         for index, block in enumerate(self.blocks):
             window = self.windowed and index not in self.config.fullatt_block_indexes
-            x = block(x, cu_seqlens=windows if window else lengths, position_embeddings=rotary,
-                      max_seqlen=windows.diff().max().item() if window else maximum, **kwargs)
+            x = block(
+                x,
+                cu_seqlens=windows if window else lengths,
+                position_embeddings=rotary,
+                max_seqlen=windows.diff().max().item() if window else maximum,
+                **kwargs,
+            )
         pooled = self.merger(x)
         if self.windowed:
             pooled = pooled[order.argsort()]
