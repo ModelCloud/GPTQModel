@@ -168,6 +168,10 @@ The standalone `lfm2` causal decoder uses the hybrid paged cache. Attention laye
 
 NanoChat uses the shared paged attention path with reversed rotary sine, unweighted RMS normalization, and capped output logits. Its calibrated GPTQ plan packs both feed-forward projections and all four attention projections. The standalone decoder accepts prepared token IDs.
 
+Zamba keeps one copy of its shared attention block, with separate KV and recurrent state for every layer that calls it. TeleChat retains per-head fused key and value weights and uses the same length-dependent rotary tables as the integrated model. A.X-K1 and GLM-4.7-Flash use the shared compressed MLA cache with their own expert routing and checkpoint layouts. BitNet keeps online activation quantization and accepts the floating-point latent-weight conversion route. BigBird causal checkpoints use the BERT runtime with `original_full` attention.
+
+North Micro Vision uses the Cohere Compass text decoder and shared DeepStack feature injection. Pass processor-prepared `pixel_values` and `image_grid_thw` with the expanded prompt IDs. Continuous dispatch keeps the image state request-local through prefill.
+
 MPT preserves fused QKV, ALiBi, and the checkpoint's optional projection clipping. InternLM2 and InternLM2.5 keep queries grouped with their corresponding key and value heads. Their calibrated GPTQ plans follow the checkpoint's fused projections. Dynamic rotary positions are calculated per request during continuous dispatch. LFM2 and InternLM2 share the packed feed-forward implementation for the `w1`, `w3`, and `w2` checkpoint projections.
 
 RoBERTa-PreLayerNorm keeps its pre-attention, pre-MLP, and final norms in the checkpoint's original locations. The ELECTRA causal generator keeps its factored embeddings and uses GELU in the prediction head even when the decoder blocks select another activation. Both reuse the standalone BERT decoder and cache.
