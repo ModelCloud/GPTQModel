@@ -64,6 +64,8 @@ def _make_checkpoint(tmp_path_factory, causal):
     processor.save_pretrained(source)
     for i, frequency in enumerate((370, 1230)):
         samples = np.sin(np.arange(9000 + i * 1300, dtype=np.float32) * 2 * np.pi * frequency / 16000)
+        if not causal:
+            save_file({"pcm": torch.from_numpy(samples)}, root / f"pcm{i}.safetensors")
         features = processor(audio=samples, sampling_rate=16000, return_attention_mask=True, return_tensors="pt")
         if causal:
             with torch.inference_mode():
@@ -112,6 +114,16 @@ def _run(mode, root, device):
         assert sum(isinstance(layer, BaseQuantLinear) for layer in model.modules()) == 12
     torch.set_num_threads(1)
     sources = [load_file(root / f"source{i}.safetensors", device=device) for i in range(2)]
+    if mode == "standalone" and not causal:
+        from gptqmodel_torch.whisper_audio import WhisperWaveformProcessor
+
+        processor = WhisperWaveformProcessor.from_checkpoint(root / "packed")
+        for i, reference in enumerate(sources):
+            pcm = load_file(root / f"pcm{i}.safetensors", device=device)["pcm"]
+            source = processor(pcm, sampling_rate=16000)
+            torch.testing.assert_close(source["input_features"], reference["input_features"], atol=3e-5, rtol=2e-5)
+            torch.testing.assert_close(source["attention_mask"], reference["attention_mask"])
+            sources[i] = source
     if causal:
         sources = [None, *({"encoder_outputs": (p["encoder_outputs"],)} for p in sources), None]
     prompts = [[1, 8, 9] for _ in sources]
