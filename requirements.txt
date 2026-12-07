@@ -11,6 +11,6 @@ tokenicer>=0.0.28
 logbar>=0.4.16
 ninja>=1.13.2
 # Pin DataShoal because its ABI can change between releases.
-datashoal==0.1.3
+datashoal==0.1.4
 torchao>=0.18.0
 defuser>=0.0.34
