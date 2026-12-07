@@ -1,6 +1,10 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 import torch
@@ -73,6 +77,36 @@ def test_checkpoint_aliases_keep_original_tensor_ranges(tmp_path):
     assert loaded == {"a": 2.0, "b": 1.0}
     with pytest.raises(ValueError, match="Conflicting test checkpoint keys for a"):
         checkpoint.rename_checkpoint_keys(index, lambda key: "a", "test")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX descriptor limits")
+def test_resident_cpu_models_fit_under_a_small_descriptor_limit(tmp_path):
+    source, weights = _dense(tmp_path, tied=False)
+    save_file(weights, source / "model.safetensors")
+    packed = checkpoint.quantize_llama_checkpoint(source, tmp_path / "packed", group_size=16)
+    subprocess.run(
+        [sys.executable, "-c", """
+import resource
+import sys
+
+import torch
+
+from gptqmodel_torch import load_checkpoint
+
+soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+limit = 64 if soft == resource.RLIM_INFINITY else min(soft, 64)
+resource.setrlimit(resource.RLIMIT_NOFILE, (limit, hard))
+models = [load_checkpoint(sys.argv[1], device='cpu', dtype=torch.float32) for _ in range(12)]
+ids = torch.tensor([[1, 4, 6]])
+with torch.inference_mode():
+    expected = models[0](ids).logits
+    for model in models[1:]:
+        torch.testing.assert_close(model(ids).logits, expected, atol=0, rtol=0)
+""", str(packed)],
+        cwd=Path(__file__).resolve().parents[1],
+        check=True,
+        timeout=60,
+    )
 
 
 @pytest.mark.parametrize("fault", ["missing", "extra", "nan", "shape", "integer", "already_quantized", "tied"])

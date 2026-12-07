@@ -112,11 +112,12 @@ class CheckpointIndexView:
     def keys(self):
         return self.refs.keys()
 
-    def load(self, *, granularity):
+    def load(self, *, granularity, zero_copy=True):
         for name, ref in self.refs.items():
             # Load under the original header name so datashoal can verify the
             # byte interval against that tensor even when this is an alias.
-            yield replace(ref, name=name), ref.load()
+            tensor = ref.load()
+            yield replace(ref, name=name), tensor if zero_copy else tensor.clone()
 
 
 def rename_checkpoint_keys(index, rename, family):
