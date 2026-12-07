@@ -40,6 +40,7 @@ from .gguf import GGUFTorchLinear
 from .llvq_torch import LLVQLinear
 from .macaq import MacaqLinear
 from .nf12 import NF12Linear
+from .nvfp4 import NVFP4Linear
 from .paro import ParoLinear
 from .qqq import QQQTorchLinear
 from .tetra_torch import TetraLinear
@@ -1472,6 +1473,67 @@ class CPTCMlxQuantLinear(_MlxDenseContract, CPTCLinear):
             "trellis_depth": module.spec.trellis_depth,
             "table_q": module.spec.table_q,
             "block_size": module.spec.block_size,
+            "bias": (
+                None if module.bias is None
+                else module.bias.detach().to("cpu", torch.float32).numpy()
+            ),
+            "in_features": module.in_features,
+            "out_features": module.out_features,
+        }
+
+
+class NVFP4MlxQuantLinear(_MlxDenseContract, NVFP4Linear):
+    """NVFP4 E2M1/E4M3 holder decoded by the MLX Metal kernels."""
+
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
+    SUPPORTS_GRAPH_CAPTURE = False
+
+    SUPPORTS_BACKENDS = [BACKEND.MLX]
+    SUPPORTS_METHODS = [METHOD.NVFP4]
+    SUPPORTS_FORMATS = {FORMAT.NVFP4: 0}
+    SUPPORTS_BITS = [4]
+    SUPPORTS_SHARDS = True
+    SUPPORTS_TRAINING = False
+    SUPPORTS_AUTO_PADDING = False
+    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [16]
+    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_DEVICES = [DEVICE.MPS]
+    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
+    SUPPORTS_PACK_DTYPES = [torch.uint8, torch.int32]
+    SUPPORTS_ADAPTERS = []
+    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    REQUIRES_FORMAT_V2 = False
+
+    SOURCE_LINEAR = NVFP4Linear
+
+    @classmethod
+    def source_compatible(cls, module):
+        if not super().source_compatible(module):
+            return False
+        return (
+            module.bits == 4
+            and module.in_features % 16 == 0
+            and module.weight.ndim == 2
+            and module.weight.dtype == torch.uint8
+            and tuple(module.weight.shape)
+            == (module.out_features, module.in_features // 2)
+            and module.weight_scale.dtype == torch.uint8
+            and tuple(module.weight_scale.shape)
+            == (module.out_features, module.in_features // 16)
+            and module.weight_scale_2.numel() == 1
+        )
+
+    @classmethod
+    def native_payload(cls, module):
+        """Return packed E2M1 nibbles, E4M3 block scales and the global scale."""
+        if not cls.source_compatible(module):
+            raise ValueError(f"NVFP4 layer {module.name} cannot be transferred to MLX")
+        return {
+            "weight": module.weight.detach().to("cpu").numpy(),
+            "weight_scale": module.weight_scale.detach().to("cpu").numpy(),
+            "weight_scale_2": float(
+                module.weight_scale_2.detach().to("cpu", torch.float32).reshape(-1)[0]
+            ),
             "bias": (
                 None if module.bias is None
                 else module.bias.detach().to("cpu", torch.float32).numpy()
