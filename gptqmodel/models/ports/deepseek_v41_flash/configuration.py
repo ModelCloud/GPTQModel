@@ -3,7 +3,10 @@
 
 from transformers import PreTrainedConfig
 
-from gptqmodel_torch.deepseek_v41.schedule import attention_schedule as attention_schedule
+from gptqmodel_torch.deepseek_v41.schedule import attention_schedule
+
+
+__all__ = ["DeepSeekV41FlashConfig", "DeepSeekV41TextConfig", "DeepSeekV41VisionConfig", "attention_schedule"]
 
 
 class DeepSeekV41TextConfig(PreTrainedConfig):
