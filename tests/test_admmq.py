@@ -10,6 +10,8 @@ weights, so it is independent of the solver's internal bookkeeping.
 import math
 import weakref
 from dataclasses import replace
+from time import time
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -1370,6 +1372,7 @@ def test_admmq_fallback_reports_retry_instead_of_discarded_attempt(monkeypatch):
     assert diagnostics["iterations"] == 0
     assert diagnostics["condition_number"] is None
     assert diagnostics["pairswap_ran"] is False
+    assert diagnostics["eigh_seconds"] > first_attempt["eigh_seconds"]
 
 
 @pytest.mark.parametrize(
@@ -1700,9 +1703,9 @@ def test_admmq_unqualified_device_restarts_the_solve_on_the_host(monkeypatch, de
     solve = solver._admm_weight_solve
     seen = []
 
-    def record_solve(weight, hessian):
+    def record_solve(weight, hessian, *, eigh_durations):
         seen.append((weight.device.type, hessian.device.type))
-        return solve(weight, hessian)
+        return solve(weight, hessian, eigh_durations=eigh_durations)
 
     monkeypatch.setattr(solver, "_admm_weight_solve", record_solve)
     actual = solver.quantize()
@@ -1756,7 +1759,7 @@ def _penalty_schedule_fixture(correlation: float, **overrides):
     )
     solver = ADMMQ(_make_layer(weight), qcfg=config)
     solver.quantizer.configure(perchannel=True)
-    solver._admm_weight_solve(weight, hessian)
+    solver._admm_weight_solve(weight, hessian, eigh_durations=[])
     return solver.admmq_diagnostics
 
 
@@ -1834,14 +1837,14 @@ def _float32_threshold_fixture(correlation_a: float, correlation_b: float):
         max_iter=3,
         update_iter=1,
         switch_iter=2,
-        pairswap_mode="off",
+        pairswap_mode="auto",
         mse=0,
         rho=0.1,
         rho_update=1.1,
     )
     solver = ADMMQ(_make_layer(weight), qcfg=config)
     solver.quantizer.configure(perchannel=True)
-    solver._admm_weight_solve(weight, hessian)
+    solver._admm_weight_solve(weight, hessian, eigh_durations=[])
     return solver.admmq_diagnostics
 
 
@@ -1881,18 +1884,56 @@ def test_admmq_condition_number_uses_the_float64_spectrum(
     assert diagnostics["ill_conditioned"] is True
     assert diagnostics["rho_initial"] == pytest.approx(expected_rho)
     assert diagnostics["rho_update"] == pytest.approx(1.05)
+    assert diagnostics["pairswap_ran"] is True
     assert diagnostics["fallback_to_rtn"] is False
 
 
-def test_admmq_diagnostics_report_the_float64_eigh_cost():
-    diagnostics = _penalty_schedule_fixture(0.0)
-    assert math.isfinite(diagnostics["eigh_seconds"])
-    assert diagnostics["eigh_seconds"] >= 0.0
+@pytest.mark.parametrize(
+    ("grid_search", "failed_starts", "durations"),
+    [
+        pytest.param("off", 0, [1.25], id="one-grid"),
+        pytest.param("always", 0, [1.25, 2.5], id="two-grids"),
+        pytest.param("always", 1, [1.25, 2.5], id="failed-primary"),
+        pytest.param("always", 2, [1.25, 2.5], id="all-failed"),
+    ],
+)
+def test_admmq_diagnostics_report_the_float64_eigh_cost(
+    monkeypatch, grid_search, failed_starts, durations
+):
+    elapsed = 0.0
+    attempts = 0
+    eigh = torch.linalg.eigh
 
-    summary = summarize_admmq_diagnostics({"proj": diagnostics})
-    assert summary["eigh_seconds"]["min"] == pytest.approx(diagnostics["eigh_seconds"])
-    assert summary["eigh_seconds"]["max"] == pytest.approx(diagnostics["eigh_seconds"])
-    assert summary["eigh_seconds_total"] == pytest.approx(diagnostics["eigh_seconds"], rel=1e-9)
+    def timed_eigh(matrix):
+        nonlocal elapsed, attempts
+        elapsed += durations[attempts]
+        attempts += 1
+        if attempts <= failed_starts:
+            raise torch._C._LinAlgError("injected factorization failure")
+        return eigh(matrix)
+
+    monkeypatch.setattr(
+        "gptqmodel.quantization.admmq.time",
+        SimpleNamespace(time=time, perf_counter=lambda: elapsed),
+    )
+    monkeypatch.setattr(torch.linalg, "eigh", timed_eigh)
+    config = _small_config(max_iter=1, grid_search=grid_search)
+    weight = torch.ones(OUT_FEATURES, IN_FEATURES)
+    solver, result = _run_solver(ADMMQ, _make_layer(weight), config, _calibration())
+    diagnostics = solver.admmq_diagnostics
+
+    assert attempts == len(durations)
+    assert len(diagnostics.get("grid_failed_starts", ())) == failed_starts
+    torch.testing.assert_close(result[0], weight, rtol=0, atol=0)
+    assert diagnostics["eigh_seconds"] == sum(durations)
+
+    summary = summarize_admmq_diagnostics({
+        "proj": diagnostics,
+        "untimed": {"eigh_seconds": None},
+        "nonfinite": {"eigh_seconds": float("nan")},
+    })
+    assert summary["eigh_seconds"] == dict.fromkeys(("min", "median", "max"), sum(durations))
+    assert summary["eigh_seconds_total"] == sum(durations)
 
 
 def test_admmq_auto_pairswap_refines_rank_deficient_calibration():

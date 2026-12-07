@@ -1248,14 +1248,12 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         summary = summarize_admmq_diagnostics(entries)
         model.admmq_diagnostics = {"layers": entries, "summary": summary}
 
-        eigh = summary.get("eigh_seconds") or {}
-        if eigh.get("max") is not None:
+        eigh = summary["eigh_seconds"]
+        if eigh["max"] is not None:
             log.info(
-                "ADMM-Q: float64 eigh %.2fs total across %d solved layers "
-                "(median %.3fs, max %.3fs).",
-                summary.get("eigh_seconds_total", 0.0),
-                summary.get("solved", 0),
-                eigh.get("median") or 0.0,
+                "ADMM-Q: float64 eigh %.2fs summed across layers (median %.3fs, max %.3fs).",
+                summary["eigh_seconds_total"],
+                eigh["median"],
                 eigh["max"],
             )
 

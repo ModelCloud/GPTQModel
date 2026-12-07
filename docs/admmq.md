@@ -67,7 +67,7 @@ its own Hessian for damping and activation ordering.
 
 1. Damp `H` once and precondition it by its diagonal:
    `Sigma = diag(H)^(-1/2)`, `H' = Sigma H Sigma`, `W' = W Sigma^(-1)`.
-2. Factorize `H'` once with a float64 symmetric eigendecomposition
+2. Factorize `H'` once per grid start with a float64 symmetric eigendecomposition
    (`H' = Q Lambda Q^T`). The adaptive-penalty and PairSwap gates read the
    float64 spectrum before it is cast to the weight dtype. The iteration runs
    in the weight dtype.
@@ -125,9 +125,11 @@ The solve factorizes the preconditioned Hessian with a float64
 not (MPS, XPU and NPU) run the solve on the host instead. The reconstruction
 returns to the source module device for replay.
 
-The factorization is `O(K^3)` for a layer with `K` columns and is the dominant
-per-layer cost on very wide layers. Each layer records its wall time as
-`eigh_seconds`, and the run summary reports the total, median and maximum.
+The factorization is `O(K^3)` for a layer with `K` columns and can dominate on
+wide layers. Each layer sums the wall times of all float64 factorization
+attempts, including failed attempts and CPU retries, as `eigh_seconds`.
+The timer starts after Hessian preparation. The run summary reports the sum,
+median and maximum of the per-layer timings.
 
 If activation ordering or the solve runs out of accelerator memory, retry the
 layer on CPU once using the original Hessian diagonal and source weights.
@@ -372,7 +374,7 @@ the grid refresh and PairSwap passes did.
 | `stop_reason` | `"early_stop"`, `"max_iter"`, `"skipped"`, or `"fallback"` when a numerical failure interrupted the solve or invalidated its loss. |
 | `iterations` / `max_iter` | Iterations actually run and the configured cap. |
 | `condition_number` | Preconditioned Hessian condition number; may be infinite. |
-| `eigh_seconds` | Wall time of the layer's float64 eigendecomposition. |
+| `eigh_seconds` | Sum of wall times for the layer's float64 eigendecomposition attempts, or `None` if none ran. |
 | `refresh_attempts`, `refresh_accepted`, `refresh_improvement` | The single guarded grid refresh. |
 | `pairswap_ran`, `pairswap_flips` | Whether PairSwap searched and how many improving row-pair moves survived the solver's objective check. |
 | `fallback_strategy`, `fallback_to_rtn` | The selected fallback strategy, if any, and whether it was RTN. |
