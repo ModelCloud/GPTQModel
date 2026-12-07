@@ -1018,19 +1018,22 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         return bound
 
     def _weights_fit_activation_dtype(self, dtype: torch.dtype) -> bool:
-        """Whether every decoded weight stays finite in *dtype* when narrowed."""
-        if dtype == torch.bfloat16:
-            # BF16 keeps the FP32 exponent range, so an FP32-decoded weight
-            # cannot overflow it.
-            return True
-        if dtype != torch.float16:
+        """Whether every decoded weight stays finite in *dtype* when narrowed.
+
+        An exponent range is not sufficient. BF16 spans the FP32 exponent
+        range but keeps only 8 significand bits, so a finite FP32 value just
+        above BF16's maximum rounds to ``inf`` when narrowed. Check the decoded
+        bound against the target dtype's own finite maximum, as FP16 already
+        does.
+        """
+        if dtype not in (torch.float16, torch.bfloat16):
             return False
         if not self._decoded_weight_bound_ready and _probe_must_wait():
             # Establishing the bound copies the scale to the host. While
             # capturing/tracing, keep the exact wide path instead (#5195).
             return False
         bound = self._decoded_weight_absmax_bound()
-        return bound is not None and bound <= float(torch.finfo(torch.float16).max)
+        return bound is not None and bound <= float(torch.finfo(dtype).max)
 
     def _native_gemm_eligible(
         self, x_flat: torch.Tensor, device_type: str | None = None
@@ -1234,16 +1237,18 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
 
         ``_forward_block_decode`` decodes into the activation dtype before the
         FP32-reduced GEMM, so it inherits the finite-range requirement of the
-        native GEMM. FP32 and BF16 keep the FP32 exponent range and cannot
-        overflow; only FP16 needs the decoded-weight bound that
-        ``_weights_fit_activation_dtype`` establishes. A payload above it keeps
-        the exact reference path, which decodes and multiplies in FP32 and
-        narrows only the result.
+        native GEMM. FP32 is the decode dtype itself, so it adds no narrowing.
+        FP16 and BF16 both need the decoded-weight bound that
+        ``_weights_fit_activation_dtype`` establishes: BF16 shares FP32's
+        exponent range but not its mantissa, so a finite FP32 value just above
+        BF16's maximum rounds to ``inf`` when narrowed. A payload above it
+        keeps the exact reference path, which decodes and multiplies in FP32
+        and narrows only the result.
         """
 
-        if dtype in (torch.float32, torch.bfloat16):
+        if dtype == torch.float32:
             return True
-        if dtype == torch.float16:
+        if dtype in (torch.float16, torch.bfloat16):
             return self._weights_fit_activation_dtype(dtype)
         return False
 
