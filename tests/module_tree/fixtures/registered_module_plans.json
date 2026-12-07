@@ -3548,7 +3548,9 @@
         ["mlp.gate:!"],
         ["mlp.shared_expert_gate:!"],
         ["mlp.shared_expert.gate_proj", "mlp.shared_expert.up_proj", "mlp.experts.{expert_index}.gate_proj", "mlp.experts.{expert_index}.up_proj"],
-        ["mlp.shared_expert.down_proj", "mlp.experts.{expert_index}.down_proj"]
+        ["mlp.shared_expert.down_proj", "mlp.experts.{expert_index}.down_proj"],
+        ["mlp.gate_proj", "mlp.up_proj"],
+        ["mlp.down_proj"]
       ]
     },
     "Qwen2VLQModel/gptq": {
