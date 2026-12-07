@@ -59,6 +59,10 @@ and link any corresponding repository issues.
 - Trace the violated invariant back to the code that owns it. Search for
   callers, sibling implementations, and shared helpers outside the diff before
   proposing a fix. A bad output can originate in an earlier stage.
+- For changes to packed checkpoint validation, check which concrete loader the
+  tests instantiate, where corrupt state enters, and how much weight data a
+  valid load expands. Use the [packed checkpoint regression guidance](../gptqmodel-regression-test-design/SKILL.md#packed-checkpoint-validation)
+  to select an independent control for each affected path.
 - Choose the smallest coherent fix at the owning layer. Reuse an existing
   contract or implementation where it fits and avoid duplicating conversions,
   guards, or state across consumers. Check the scope of a shared fix before
