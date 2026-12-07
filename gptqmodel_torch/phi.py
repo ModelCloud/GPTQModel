@@ -20,7 +20,7 @@ class _QKLayerNorm:
             self.q_layernorm = nn.LayerNorm(head_dim, eps=config["layer_norm_eps"])
             self.k_layernorm = nn.LayerNorm(head_dim, eps=config["layer_norm_eps"])
 
-    def normalize_qk(self, q, k):
+    def apply_qk_layernorm(self, q, k):
         if hasattr(self, "q_layernorm"):
             return self.q_layernorm(q), self.k_layernorm(k)
         return q, k
@@ -34,7 +34,7 @@ class _PhiAttention(_QKLayerNorm, _PartialRotaryAttention):
         self.init_qk_layernorm(config, head_dim)
 
     def position_qk(self, q, k, rotations):
-        q, k = self.normalize_qk(q, k)
+        q, k = self.apply_qk_layernorm(q, k)
         return super().position_qk(q, k, rotations)
 
 
@@ -128,6 +128,8 @@ class StandalonePhi(_StandaloneDecoder):
 
 
 class _PersimmonAttention(_QKLayerNorm, _NeoXAttention):
+    normalize_qk = _QKLayerNorm.apply_qk_layernorm
+
     def __init__(self, config, index, group):
         super().__init__(config, index, group)
         self.init_qk_layernorm(config, self.head_width)

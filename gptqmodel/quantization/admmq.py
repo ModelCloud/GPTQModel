@@ -425,6 +425,10 @@ class ADMMQ(GPTQ):
 
         cfg = self.qcfg
         rounds = int(cfg.pairswap_rounds)
+        count = min(max(1, int(cfg.pairswap_pairs)), self.columns // 2)
+        if rounds <= 0 or count < 1:
+            return quantized, 0
+
         device = quantized.device
         scale = torch.cat([grid.scale for grid in grids], dim=1)
         zero = torch.cat([grid.zero for grid in grids], dim=1)
@@ -463,21 +467,26 @@ class ADMMQ(GPTQ):
 
         generator = torch.Generator(device="cpu").manual_seed(int(cfg.pairswap_seed))
         gradient = (weight - quantized) @ hessian
-        pairs_per_batch = max(1, int(cfg.pairswap_pairs))
         batches_per_round = max(1, int(cfg.pairswap_batch))
-        flips = 0
+        # Include the pair ordinal so the selected row can be read back in one transfer.
+        host_orders = torch.empty((batches_per_round, count, 3), dtype=torch.int64, device="cpu")
+        host_orders[:, :, 0] = torch.arange(count, device="cpu")
+        host_columns = host_orders[:, :, 1:]
+        flips = torch.zeros((), dtype=torch.int64, device=device)
 
         for _ in range(rounds):
+            # Preserve the seeded per-batch draws and stage only the used
+            # prefixes. Each slice otherwise retains its full permutation.
+            for batch_index in range(batches_per_round):
+                host_columns[batch_index].copy_(
+                    torch.randperm(self.columns, generator=generator, device="cpu")[: 2 * count].view(count, 2)
+                )
+            orders = host_orders.to(device)
             applied_any = False
-            for _ in range(batches_per_round):
-                available = self.columns // 2
-                if available < 1:
-                    break
-                count = min(pairs_per_batch, available)
-                order = torch.randperm(self.columns, generator=generator)[: 2 * count]
-                pairs = order.reshape(count, 2).to(device)
-                first = pairs[:, 0]
-                second = pairs[:, 1]
+            for batch_index in range(batches_per_round):
+                pairs = orders[batch_index]
+                first = pairs[:, 1]
+                second = pairs[:, 2]
 
                 deltas = pairswap_delta(
                     gradient[:, first],
@@ -502,16 +511,21 @@ class ADMMQ(GPTQ):
                 masked = [torch.where(ok, delta, zero_delta) for ok, delta in zip(valid, deltas)]
                 best_delta, best_combo = torch.stack(masked, dim=0).min(dim=0)
                 gain = (-best_delta).relu().sum(dim=0)
-                chosen_pair = int(gain.argmax().item())
-                if float(gain[chosen_pair]) <= 0.0:
+                # max(dim=...) returns the first pair on ties. Keep the index
+                # on the device until the gain has been checked.
+                best_gain, pair_index = gain.max(dim=0)
+                if float(best_gain.item()) <= 0.0:
                     continue
+
+                # A 0-D tensor used as a Python index triggers a scalar read.
+                # Gather the columns on-device and read all three indices together.
+                selected = pairs.index_select(0, pair_index.view(1)).view(3)
+                chosen_pair, first_column, second_column = selected.tolist()
 
                 improving = best_delta[:, chosen_pair] < 0.0
                 combo = best_combo[:, chosen_pair]
                 sign_first = torch.where((combo == 0) | (combo == 1), 1.0, -1.0)
                 sign_second = torch.where((combo == 0) | (combo == 2), 1.0, -1.0)
-                first_column = int(first[chosen_pair].item())
-                second_column = int(second[chosen_pair].item())
                 # Decode the updated integer codes. Repeatedly adding the
                 # FP32 grid step would accumulate error in the replay weight.
                 code[:, first_column] += torch.where(improving, sign_first, 0.0)
@@ -524,12 +538,14 @@ class ADMMQ(GPTQ):
                 quantized[:, second_column] = new_second
                 gradient.addr_(shift_first, hessian[first_column], alpha=-1.0)
                 gradient.addr_(shift_second, hessian[second_column], alpha=-1.0)
-                flips += int(improving.sum().item())
+                # Accumulate on the device; one read at the end replaces one
+                # host round trip per applied pair.
+                flips += improving.sum()
                 applied_any = True
             if not applied_any:
                 break
 
-        return quantized, flips
+        return quantized, int(flips.item())
 
     # ------------------------------------------------------------------
     # solve
@@ -622,6 +638,8 @@ class ADMMQ(GPTQ):
         rho = rho_initial
         stop_reason = "max_iter"
         max_iter = int(cfg.max_iter)
+        # Reuse the fixed reference objective for stagnation and diagnostics.
+        initial_objective_value = float(initial_objective.item())
 
         for step in range(max_iter):
             rho = admm_rho_at(step, rho_initial, rho_update, int(cfg.update_iter))
@@ -651,7 +669,7 @@ class ADMMQ(GPTQ):
                             "refresh_attempted": refresh_attempted,
                             "refresh_accepted": refresh_accepted,
                             "refresh_improvement": refresh_improvement,
-                            "initial_objective": float(initial_objective.item()),
+                            "initial_objective": initial_objective_value,
                         },
                     )
                 continuous[start:end] = block
@@ -672,9 +690,11 @@ class ADMMQ(GPTQ):
             # Sample it once per penalty update to bound the extra matmul.
             if (step + 1) % int(cfg.update_iter) == 0:
                 current_error = self._objective(weight, projected, hessian)
-                error_scale = float(initial_objective.item())
+                current_error_value = float(current_error.item())
                 error_rel = (
-                    float(current_error.item()) / error_scale if error_scale > 0.0 else float(current_error.item())
+                    current_error_value / initial_objective_value
+                    if initial_objective_value > 0.0
+                    else current_error_value
                 )
                 error_history.append(error_rel)
 
@@ -707,11 +727,12 @@ class ADMMQ(GPTQ):
 
             # Measure convergence on the iterate that will carry into the
             # next solve, including any accepted grid refresh.
-            d_rel = float(((discrete - previous).square().sum() / denominator).item())
+            if int(cfg.switch_iter) <= iterations < max_iter:
+                d_rel = (discrete - previous).square().sum() / denominator
+                if float(d_rel.item()) < float(cfg.early_stop_tol):
+                    stop_reason = "early_stop"
+                    break
             previous = discrete
-            if int(cfg.switch_iter) <= iterations < max_iter and d_rel < float(cfg.early_stop_tol):
-                stop_reason = "early_stop"
-                break
 
         quantized = discrete * column_sigma
         # Land exactly on the final grid so packing recovers integer codes.
@@ -733,7 +754,7 @@ class ADMMQ(GPTQ):
                 "ADMM-Q: module `%s` did not improve on its RTN initialization "
                 "(initial=%s final=%s); keeping the RTN projection.",
                 self.name,
-                float(initial_objective.item()),
+                initial_objective_value,
                 float(final_objective.item()) if finite_final else "nan",
             )
             quantized = rtn
@@ -762,7 +783,7 @@ class ADMMQ(GPTQ):
             "fallback_to_rtn": fallback_to_rtn,
             "fallback_strategy": FallbackStrategy.RTN.value if fallback_to_rtn else None,
             "fallback_reason": fallback_reason,
-            "initial_objective": float(initial_objective.item()),
+            "initial_objective": initial_objective_value,
             "final_objective": float(final_objective.item()),
         }
         return quantized, grids

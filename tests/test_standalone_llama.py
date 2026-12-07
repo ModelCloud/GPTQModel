@@ -156,7 +156,12 @@ def _run(mode, checkpoint, device, destination):
     from safetensors.torch import save_file
 
     torch.set_num_threads(1)
-    conversions = {"convert": "gemm", "convert_gptq": "gptq", "convert_gptq_v2": "gptq_v2", "calibrate_gptq_v2": "gptq_v2"}
+    conversions = {
+        "convert": "gemm",
+        "convert_gptq": "gptq",
+        "convert_gptq_v2": "gptq_v2",
+        "calibrate_gptq_v2": "gptq_v2",
+    }
     sharded = mode.startswith("sharded_")
     mode = mode.removeprefix("sharded_")
     if mode in conversions or mode == "standalone":
@@ -225,7 +230,10 @@ def _run(mode, checkpoint, device, destination):
     # Indexed attention can rank tied groups differently when the query
     # chunk changes. Exercise the production cache with matching chunk widths.
     qwen4 = family in {"qwen4_text", "qwen4_dense_text", "qwen4_exp_text", "qwen4_moe_text"}
-    if (family != "llama" and mode == "standalone") or ((qwen4 or family == "mamba2") and mode == "reference"):
+    # For RoBERTa the physical cache length affects position IDs following padding.
+    padding_positions = family in {"roberta", "camembert", "xlm-roberta", "data2vec-text"}
+    stream_reference = qwen4 or padding_positions or family == "mamba2"
+    if (family != "llama" and mode == "standalone") or (stream_reference and mode == "reference"):
         # Decode past multiple windows with chunks both wider and narrower
         # than the short window, then compare every position to a dense prefix.
         streamed = []
@@ -242,8 +250,14 @@ def _run(mode, checkpoint, device, destination):
     if mode == "reference":
         for key, prompt in _PROMPTS.items():
             ids = torch.tensor([prompt], device=device)
+            cache = None
             for _ in range(_NEW_TOKENS):
-                new = model(input_ids=ids, use_cache=False).logits[:, -1].argmax(-1, keepdim=True)
+                if padding_positions:
+                    result = model(input_ids=ids if cache is None else ids[:, -1:], cache=cache, use_cache=True)
+                    cache = result.cache
+                else:
+                    result = model(input_ids=ids, use_cache=False)
+                new = result.logits[:, -1].argmax(-1, keepdim=True)
                 tokens[key].append(new.item())
                 ids = torch.cat((ids, new), dim=-1)
     else:

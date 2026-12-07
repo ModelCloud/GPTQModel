@@ -2,20 +2,22 @@
 # SPDX-License-Identifier: Apache-2.0
 """Check registered causal BERT heads against the production Torch kernel."""
 
-import json
-
 import pytest
 import torch
 
-from tests.test_standalone_llama import _worker
+from tests.test_standalone_llama import compare_decoding, convert_sharded
 
 
-@pytest.fixture(scope="module", params=["bert", "bert-generation", "ernie"])
+@pytest.fixture(
+    scope="module", params=["bert", "bert-generation", "ernie", "roberta", "camembert", "xlm-roberta", "data2vec-text"]
+)
 def packed_bert(request, tmp_path_factory):
     from tokenizers import Tokenizer, models, pre_tokenizers
     from transformers import AutoConfig, AutoModelForCausalLM, PreTrainedTokenizerFast
 
     root = tmp_path_factory.mktemp(request.param)
+    roberta = request.param in {"roberta", "camembert", "xlm-roberta", "data2vec-text"}
+    pad_id, bos_id = (1, 0) if roberta else (0, 1)
     config = AutoConfig.for_model(
         request.param,
         hidden_size=64,
@@ -26,9 +28,12 @@ def packed_bert(request, tmp_path_factory):
         max_position_embeddings=128,
         is_decoder=True,
         add_cross_attention=True,
-        bos_token_id=1,
+        type_vocab_size=2,
+        hidden_act="relu" if request.param == "data2vec-text" else "gelu",
+        tie_word_embeddings=request.param != "data2vec-text",
+        bos_token_id=bos_id,
         eos_token_id=2,
-        pad_token_id=0,
+        pad_token_id=pad_id,
         **({"use_task_id": True} if request.param == "ernie" else {}),
     )
     torch.manual_seed(654)
@@ -38,7 +43,7 @@ def packed_bert(request, tmp_path_factory):
             if isinstance(module, (torch.nn.Linear, torch.nn.LayerNorm)) and module.bias is not None:
                 module.bias.uniform_(-0.02, 0.02)
     model.half().save_pretrained(root / "src", max_shard_size="40KB")
-    vocab = {"[PAD]": 0, "[CLS]": 1, "[SEP]": 2, "[UNK]": 3}
+    vocab = {"[PAD]": pad_id, "[CLS]": bos_id, "[SEP]": 2, "[UNK]": 3}
     vocab.update({chr(32 + i): i for i in range(4, 96)})
     backend = Tokenizer(models.WordPiece(vocab=vocab, unk_token="[UNK]"))
     backend.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
@@ -46,8 +51,7 @@ def packed_bert(request, tmp_path_factory):
         tokenizer_object=backend, unk_token="[UNK]", pad_token="[PAD]", bos_token="[CLS]", eos_token="[SEP]"
     )
     tokenizer.save_pretrained(root / "src")
-    _worker("convert", root / "src", "cpu", root / "packed")
-    return root / "packed"
+    return convert_sharded(root / "src", root / "packed", "convert")
 
 
 @pytest.mark.parametrize(
@@ -60,17 +64,7 @@ def packed_bert(request, tmp_path_factory):
     ],
 )
 def test_bert_packed_logits_and_interleaved_generation(packed_bert, device, tmp_path):
-    from safetensors.torch import load_file
-
-    reference, actual = tmp_path / "ref.json", tmp_path / "actual.json"
-    _worker("reference", packed_bert, device, reference)
-    _worker("standalone", packed_bert, device, actual)
-    expected = load_file(reference.with_suffix(".safetensors"))["logits"]
-    outputs = load_file(actual.with_suffix(".safetensors"))
-    assert set(outputs) == {"logits", "streamed"}
-    for value in outputs.values():
-        torch.testing.assert_close(value, expected, atol=1e-3, rtol=2e-3)
-    assert json.loads(actual.read_text()) == json.loads(reference.read_text())
+    compare_decoding(packed_bert, tmp_path, device)
 
 
 @torch.inference_mode()
@@ -90,18 +84,46 @@ def test_source_cross_attention_and_type_embeddings(packed_bert):
         args["token_type_ids"] = torch.tensor([[0, 1, 1, 0]])
     if packed.family == "ernie":
         args["task_type_ids"] = torch.tensor([[1, 2, 2, 0]])
-    expected = reference(input_ids=ids, **args).logits
-    cache, pieces = None, []
+    if packed.relative_to_pad:
+        from tokenizers import Tokenizer
+
+        # Feed actual saved tokenizer IDs, including left and interior padding.
+        packed_tokenizer = Tokenizer.from_file(str(packed_bert / "tokenizer.json"))
+        dense_tokenizer = Tokenizer.from_file(str(packed_bert.parent / "src" / "tokenizer.json"))
+        encoded = packed_tokenizer.encode("A B", add_special_tokens=False).ids
+        assert encoded == dense_tokenizer.encode("A B", add_special_tokens=False).ids and len(encoded) == 2
+        ids = torch.tensor([[packed.pad_id, encoded[0], packed.pad_id, encoded[1]]])
+        positions = torch.tensor([[3, 7, 2, 9]])
+        for kwargs in (
+            {"input_ids": ids},
+            {"input_ids": ids, "position_ids": positions},
+            {"inputs_embeds": packed.backbone.embeddings.word_embeddings(ids)},
+        ):
+            torch.testing.assert_close(
+                packed(**kwargs, **args).logits, reference(**kwargs, **args).logits, atol=1e-3, rtol=2e-3
+            )
+        # A padded prefill uses nonpadding counts. Each cached continuation
+        # starts at the source checkpoint's physical cache length.
+        scheduler = packed.continuous_dispatch(page_size=2)
+        scheduler.submit("padded", ids[0].tolist(), max_new_tokens=3)
+        current, history = ids, None
+        for step in range(3):
+            native = reference(input_ids=current, cache=history, use_cache=True)
+            token = native.logits[:, -1].argmax(-1, keepdim=True)
+            assert scheduler.step() == [("padded", token.item(), step == 2)]
+            current, history = token, native.cache
+
+    cache, reference_cache = None, None
     calls = []
     for layer in packed.backbone.encoder.layer:
         layer.crossattention.self.key.register_forward_hook(lambda *args: calls.append(1))
     for start, end in [(0, 2), (2, 3), (3, 4)]:
         step = {k: v[:, start:end] if k.endswith("type_ids") else v for k, v in args.items()}
         out = packed(input_ids=ids[:, start:end], cache=cache, use_cache=True, **step)
-        pieces.append(out.logits)
-        cache = out.cache
+        native = reference(input_ids=ids[:, start:end], cache=reference_cache, use_cache=True, **step)
+        torch.testing.assert_close(out.logits, native.logits, atol=1e-3, rtol=2e-3)
+        cache, reference_cache = out.cache, native.cache
     assert len(calls) == 2
-    torch.testing.assert_close(torch.cat(pieces, dim=1), expected, atol=1e-3, rtol=2e-3)
 
 
 def test_reject_masked_lm():

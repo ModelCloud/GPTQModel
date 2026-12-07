@@ -8,19 +8,13 @@ from dataclasses import dataclass
 import torch
 
 
-@dataclass
-class DecoderOutput(Mapping):
-    """Decoder logits and optional KV cache, accessible by field or tuple index."""
-
-    logits: torch.Tensor
-    cache: object = None
-
+class _CachedOutput(Mapping):
     @property
     def past_key_values(self):
         return self.cache
 
     def __iter__(self):
-        yield "logits"
+        yield self.tensor_name
         if self.cache is not None:
             yield "cache"
 
@@ -30,11 +24,30 @@ class DecoderOutput(Mapping):
     def __getitem__(self, key):
         if isinstance(key, (int, slice)):
             return self.to_tuple()[key]
-        if key == "logits":
-            return self.logits
+        if key == self.tensor_name:
+            return getattr(self, key)
         if key == "cache" and self.cache is not None:
             return self.cache
         raise KeyError(key)
 
     def to_tuple(self):
-        return (self.logits,) if self.cache is None else (self.logits, self.cache)
+        tensor = getattr(self, self.tensor_name)
+        return (tensor,) if self.cache is None else (tensor, self.cache)
+
+
+@dataclass
+class DecoderOutput(_CachedOutput):
+    """Decoder logits and optional KV cache, accessible by field or tuple index."""
+
+    tensor_name = "logits"
+    logits: torch.Tensor
+    cache: object = None
+
+
+@dataclass
+class BackboneOutput(_CachedOutput):
+    """Normalized decoder features and optional KV cache."""
+
+    tensor_name = "last_hidden_state"
+    last_hidden_state: torch.Tensor
+    cache: object = None
