@@ -505,10 +505,10 @@ def _window_mask(attention_mask, cache, offset, length, window, x, layer_idx, *,
 
 
 class _StandaloneDecoder(nn.Module):
+    extra_input_tokens = 0
     family: str
     layer_class = _Layer
     chunked_attention = False
-    extra_input_tokens = 0
 
     def __init__(self, config: dict):
         super().__init__()
