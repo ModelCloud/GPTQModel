@@ -45,9 +45,38 @@ flowchart TD
 
 QSA attention projections, Gated DeltaNet projections, and dense or routed
 FFN weights are in the quantization plan. The indexer, routers, hyper-connections,
-PLE, and vision tower stay dense. AWQ uses plain quantization with empty fold
+PLE, and vision tower stay dense by default. AWQ uses plain quantization with empty fold
 declarations. The port uses a dynamic sparse KV cache. Auxiliary MTP tensors
 stay outside the generation graph.
 
 The tests compare tiny-model logits and cached generation against the pinned
 Transformers revision. `tools/qwen4_synth.py` produces experimental Qwen4 fixtures.
+
+
+## Full-checkpoint engram benchmark
+
+On the released Qwen4-35B-A3B BF16 checkpoint at revision
+`849378c8db0d4537b7c6731738147378729d8920`, `GPTQModel.load` packed the tagged
+PLE table at each width. The benchmark scored five fixed passages (131 next-token
+predictions in English, French and Chinese) with teacher forcing. Agreement counts
+positions where the model and BF16 picked the same most likely token.
+
+| Engram format | Model weights (GiB) | Sample perplexity ↓ | Top-1 agreement with BF16 | Cached decode (tokens/s) |
+| --- | ---: | ---: | ---: | ---: |
+| BF16 | 104.2 | 12.638 | 131/131 | 0.742 |
+| 2-bit | 71.2 | 12.729 | 119/131 | 0.744 |
+| 3-bit | 73.5 | 12.869 | 123/131 | 0.742 |
+| 4-bit | 75.9 | 12.987 | 122/131 | 0.726 |
+
+The CUDA encoder ran on an NVIDIA GB10. All four configurations ran inference
+on the host CPU using BF16, 12 OpenMP threads and batch size one. Decode timing
+excludes prefill and reports the median of three eight-step greedy runs after one
+warmup. The short text sample is a smoke test for language quality.
+
+Reproduce with [the benchmark script](../scripts/benchmark_qwen4_engrams.py).
+
+```bash
+for bits in 0 2 3 4; do
+    OMP_NUM_THREADS=12 python scripts/benchmark_qwen4_engrams.py "$CHECKPOINT" --device cpu --bits "$bits"
+done
+```
