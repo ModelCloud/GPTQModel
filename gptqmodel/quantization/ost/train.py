@@ -4,14 +4,16 @@
 
 from __future__ import annotations
 
-from itertools import islice
-from typing import Dict, Hashable, Iterable, List, Optional, Sequence, Tuple
+from heapq import nlargest
+from itertools import islice, repeat
+from typing import Dict, Iterable, Optional, Sequence, Tuple
 
 import torch
 import torch.nn.functional as F
 from torch.nn.utils.rnn import pad_sequence
 
 from ...utils.attn_mask import position_ids_from_mask
+from ...utils.deterministic_order import deterministic_topk
 from ...utils.logger import setup_logger
 from ..config import OST_TEACHER_CACHE_MODES
 from .optim import OstOptimizer, orthogonal_parameters, scaling_parameters
@@ -23,6 +25,8 @@ log = setup_logger()
 _TEACHER_CACHE_INDEX_DTYPE = torch.int32
 _TEACHER_CACHE_INDEX_BYTES = 4
 _TEACHER_CACHE_ROW_OVERHEAD_BYTES = 64
+# Boundary ties can require full-vocabulary integer keys for a chunk.
+_TEACHER_TOPK_CHUNK_ELEMENTS = 4 * 1024 * 1024
 
 
 def _extract_logits(outputs) -> torch.Tensor:
@@ -42,15 +46,27 @@ def _teacher_topk(
 
     vocab = teacher_logits.shape[-1]
     top_k = min(int(top_k), vocab)
-    return teacher_logits.topk(top_k, dim=-1, sorted=False)
+    if teacher_logits.element_size() > 4:
+        indices = teacher_logits.argsort(dim=-1, descending=True, stable=True)[..., :top_k].clone()
+        return teacher_logits.gather(-1, indices), indices
+    return deterministic_topk(teacher_logits, top_k)
+
+
+def _kl_chunk_size(chunk_size: int, vocab: int) -> int:
+    return min(chunk_size, max(1, _TEACHER_TOPK_CHUNK_ELEMENTS // max(1, vocab)))
 
 
 def _kl_top_chunk(
     student_chunk: torch.Tensor,
     top_teacher: torch.Tensor,
     indices: torch.Tensor,
+    positions: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
-    top_student = student_chunk.gather(-1, indices)
+    top_student = (
+        student_chunk.gather(-1, indices)
+        if positions is None
+        else student_chunk[positions[:, None], indices]
+    )
     return F.kl_div(
         F.log_softmax(top_student.float(), dim=-1),
         F.softmax(top_teacher.float(), dim=-1),
@@ -84,6 +100,7 @@ def kl_top_loss(
 
     vocab = teacher_logits.shape[-1]
     top_k = min(int(top_k), vocab)
+    chunk_size = _kl_chunk_size(chunk_size, vocab)
     student = student_logits.reshape(-1, vocab)
     teacher = teacher_logits.reshape(-1, vocab)
     mask = None
@@ -94,12 +111,9 @@ def kl_top_loss(
 
     total = student.new_zeros(())
     count = 0
-    for start in range(0, student.shape[0], chunk_size):
-        end = min(start + chunk_size, student.shape[0])
-        teacher_chunk = teacher[start:end]
-        student_chunk = student[start:end]
-        if mask is not None:
-            keep = mask[start:end]
+    mask_chunks = repeat(None) if mask is None else mask.split(chunk_size)
+    for teacher_chunk, student_chunk, keep in zip(teacher.split(chunk_size), student.split(chunk_size), mask_chunks):
+        if keep is not None:
             if not bool(keep.any()):
                 continue
             teacher_chunk = teacher_chunk[keep]
@@ -113,50 +127,61 @@ def kl_top_loss(
     return total / count
 
 
+def _cacheable_teacher_topk(
+    logits: torch.Tensor,
+    mask: torch.Tensor,
+    valid_tokens: int,
+    top_k: int,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Select valid-token top-k for one row without copying full-width logits."""
+
+    vocab = logits.shape[-1]
+    if logits.shape[:2] != mask.shape:
+        raise ValueError("OSTQuant: the attention mask does not match the logits.")
+    chunk_size = _kl_chunk_size(4096, vocab)
+    teacher_chunks = logits[0].split(chunk_size)
+    if valid_tokens == mask.numel():
+        chunks = [_teacher_topk(teacher, top_k) for teacher in teacher_chunks]
+    else:
+        chunks = [
+            _teacher_topk(teacher[keep], top_k)
+            for teacher, keep in zip(teacher_chunks, mask[0].split(chunk_size))
+        ]
+    if len(chunks) == 1:
+        return chunks[0]
+    values, indices = zip(*chunks)
+    return torch.cat(values), torch.cat(indices)
+
+
 def _kl_top_cached_loss(
     student_logits: torch.Tensor,
-    attention_mask: Optional[torch.Tensor],
-    teacher_rows: Sequence[Tuple[torch.Tensor, torch.Tensor]],
-    *,
-    chunk_size: int = 4096,
+    mask: torch.Tensor,
+    teacher_row: Tuple[torch.Tensor, torch.Tensor],
 ) -> torch.Tensor:
-    """KL over cached teacher top-k rows, aligned by the student's valid tokens."""
+    """KL over cached teacher top-k, gathering only selected student classes."""
 
-    if chunk_size < 1:
-        raise ValueError(f"OSTQuant: `chunk_size` must be >= 1, got {chunk_size!r}.")
-    if len(teacher_rows) != student_logits.shape[0]:
-        raise ValueError(
-            "OSTQuant: the teacher cache does not match the student batch "
-            f"({len(teacher_rows)} rows vs {student_logits.shape[0]})."
-        )
-
-    vocab = student_logits.shape[-1]
+    if student_logits.shape[:2] != mask.shape:
+        raise ValueError("OSTQuant: the attention mask does not match the logits.")
+    top_teacher, indices = teacher_row
+    chunk_size = _kl_chunk_size(4096, student_logits.shape[-1])
     total = student_logits.new_zeros(())
+    all_valid = top_teacher.shape[0] == mask.numel()
     count = 0
-    for row_index, (top_teacher, indices) in enumerate(teacher_rows):
-        student_row = student_logits[row_index]
-        if attention_mask is not None:
-            keep = attention_mask[row_index].to(dtype=torch.bool)
-            student_row = student_row[keep]
-        else:
-            student_row = student_row.reshape(-1, vocab)
-        if student_row.shape[0] != top_teacher.shape[0]:
-            raise ValueError(
-                "OSTQuant: the teacher cache does not match the student's valid tokens "
-                f"({top_teacher.shape[0]} vs {student_row.shape[0]})."
-            )
-        top_teacher = top_teacher.to(student_row.device)
-        indices = indices.to(student_row.device, dtype=torch.int64)
-        for start in range(0, student_row.shape[0], chunk_size):
-            end = min(start + chunk_size, student_row.shape[0])
-            total = total + _kl_top_chunk(
-                student_row[start:end],
-                top_teacher[start:end],
-                indices[start:end],
-            )
-            count += end - start
-    if count == 0:
-        return student_logits.float().sum() * 0.0
+    for student, keep in zip(student_logits[0].split(chunk_size), mask[0].split(chunk_size)):
+        positions = None if all_valid else keep.nonzero(as_tuple=True)[0]
+        tokens = student.shape[0] if positions is None else positions.numel()
+        if tokens == 0:
+            continue
+        end = count + tokens
+        total = total + _kl_top_chunk(
+            student,
+            top_teacher[count:end].to(student.device),
+            indices[count:end].to(student.device, dtype=torch.int64),
+            positions,
+        )
+        count = end
+    if count != top_teacher.shape[0]:
+        raise ValueError("OSTQuant: the teacher cache does not match the student's valid tokens.")
     return total / count
 
 
@@ -335,27 +360,25 @@ def _row_iter(
 
 def _calibration_row_counts(
     batches: Sequence[Dict[str, torch.Tensor]],
-) -> Tuple[Dict[Tuple[int, int], int], int]:
+) -> Dict[Tuple[int, int], int]:
     """Count valid tokens once per calibration row before training starts."""
 
     counts: Dict[Tuple[int, int], int] = {}
-    total_tokens = 0
     for key, row in _iter_keyed_batch_rows(batches):
-        count = _valid_token_count(row)
-        counts[key] = count
-        total_tokens += count
+        counts[key] = _valid_token_count(row)
     if not counts:
         raise ValueError("OSTQuant: no valid calibration tokens were found.")
-    return counts, total_tokens
+    return counts
 
 
 class _TeacherTopKCache:
     """Per-row teacher top-k storage that survives optimizer steps."""
 
-    def __init__(self, mode: str, device: torch.device):
+    def __init__(self, mode: str, device: torch.device, max_bytes: Optional[int]):
         self.mode = mode
         self.device = device
-        self.entries: Dict[Hashable, Tuple[torch.Tensor, torch.Tensor]] = {}
+        self.max_bytes = max_bytes
+        self.entries: Dict[Tuple[int, int], Tuple[torch.Tensor, torch.Tensor]] = {}
         self.teacher_forwards = 0
         self.teacher_rows = 0
         self.hits = 0
@@ -366,45 +389,44 @@ class _TeacherTopKCache:
     def enabled(self) -> bool:
         return self.mode != "none"
 
-    def lookup(self, key: Hashable) -> Optional[Tuple[torch.Tensor, torch.Tensor]]:
-        return self.entries.get(key)
+    def check_budget(self, row_bytes: int) -> bool:
+        if self.max_bytes is None:
+            return True
+        required = self.stored_bytes + row_bytes + (len(self.entries) + 1) * _TEACHER_CACHE_ROW_OVERHEAD_BYTES
+        if required <= self.max_bytes:
+            return True
+        self.entries.clear()
+        self.stored_bytes = 0
+        self.mode = "none"
+        log.warn("OSTQuant: the actual teacher top-k cache exceeds its budget and will be disabled.")
+        return False
 
     def store(
         self,
-        key: Hashable,
+        key: Tuple[int, int],
         values: torch.Tensor,
         indices: torch.Tensor,
-    ) -> None:
-        values = values.detach()
-        indices = indices.detach().to(dtype=_TEACHER_CACHE_INDEX_DTYPE)
-        if self.mode == "cpu":
-            values = values.to("cpu")
-            indices = indices.to("cpu")
-        elif self.mode == "device":
-            values = values.to(self.device)
-            indices = indices.to(self.device)
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        storage_device = torch.device("cpu") if self.mode == "cpu" else self.device
+        values = values.detach().to(storage_device)
+        indices = indices.detach().to(device=storage_device, dtype=_TEACHER_CACHE_INDEX_DTYPE)
         self.entries[key] = (values, indices)
-        self.teacher_rows += 1
         self.stored_bytes += (
             values.numel() * values.element_size()
             + indices.numel() * indices.element_size()
         )
+        return values, indices
 
 
 def _estimate_teacher_cache_bytes(
     *,
     top_k: int,
     value_size: int,
-    corpus_rows: int,
-    total_tokens: int,
+    row_counts: Sequence[int],
     max_rows: int,
 ) -> int:
-    if corpus_rows <= 0:
-        return 0
-    if max_rows >= corpus_rows:
-        tokens = total_tokens
-    else:
-        tokens = (total_tokens * max_rows + corpus_rows - 1) // corpus_rows
+    # A partial sweep can draw the longest rows first.
+    tokens = sum(row_counts) if max_rows >= len(row_counts) else sum(nlargest(max_rows, row_counts))
     per_token = top_k * (value_size + _TEACHER_CACHE_INDEX_BYTES)
     return tokens * per_token + max_rows * _TEACHER_CACHE_ROW_OVERHEAD_BYTES
 
@@ -415,19 +437,17 @@ def _resolve_teacher_cache(
     *,
     top_k: int,
     value_size: int,
-    corpus_rows: int,
-    total_tokens: int,
+    row_counts: Sequence[int],
     steps: int,
     batch_size: int,
 ) -> Tuple[str, int]:
     if mode == "none":
         return "none", 0
-    max_rows = min(corpus_rows, steps * batch_size)
+    max_rows = min(len(row_counts), steps * batch_size)
     estimated = _estimate_teacher_cache_bytes(
         top_k=top_k,
         value_size=value_size,
-        corpus_rows=corpus_rows,
-        total_tokens=total_tokens,
+        row_counts=row_counts,
         max_rows=max_rows,
     )
     budget = int(max_mb) * 1024 * 1024
@@ -452,6 +472,15 @@ def _resolve_teacher_cache(
             mode,
         )
     return mode, estimated
+
+
+def _has_stateful_rope(model: torch.nn.Module) -> bool:
+    for module in model.modules():
+        rope_type = getattr(module, "rope_type", None)
+        types = rope_type.values() if isinstance(rope_type, dict) else (rope_type,)
+        if any(isinstance(mode, str) and ("dynamic" in mode or mode == "longrope") for mode in types):
+            return True
+    return False
 
 
 def _move_batch(batch: Dict[str, torch.Tensor], device: torch.device) -> Dict[str, torch.Tensor]:
@@ -519,6 +548,8 @@ def train_ost_transforms(
         return {"steps": 0, "initial_loss": 0.0, "final_loss": 0.0, "orthogonality_error": 0.0}
     if not batches:
         raise ValueError("OSTQuant: at least one calibration batch is required.")
+    if top_k < 1:
+        raise ValueError(f"OSTQuant: `top_k` must be >= 1, got {top_k!r}.")
     for name, value in (("batch_size", batch_size), ("micro_batch_size", micro_batch_size)):
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise ValueError(f"OSTQuant: `{name}` must be an integer >= 1, got {value!r}.")
@@ -549,24 +580,30 @@ def train_ost_transforms(
         rotation_learning_rate=learning_rate,
         scaling_learning_rate=scaling_learning_rate,
     )
-    row_counts, total_tokens = _calibration_row_counts(batches)
-    value_size = torch.empty((), dtype=next(model.parameters()).dtype).element_size()
-    if teacher_cache != "none" and model.training:
-        log.warn(
-            "OSTQuant: the teacher cache requires evaluation mode; disabling it."
-        )
-        teacher_cache = "none"
+    row_counts = _calibration_row_counts(batches)
+    if teacher_cache != "none":
+        if model.training:
+            log.warn("OSTQuant: disabling the teacher cache because the model is in training mode.")
+            teacher_cache = "none"
+        elif micro_batch_size > 1 or _has_stateful_rope(model):
+            # Padding, batch shape or prior sequence lengths can change teacher logits.
+            log.warn("OSTQuant: disabling the teacher cache, which requires single-row micro-batches and fixed RoPE.")
+            teacher_cache = "none"
+
     cache_mode, cache_bytes = _resolve_teacher_cache(
         teacher_cache,
         teacher_cache_max_mb,
         top_k=top_k,
-        value_size=value_size,
-        corpus_rows=len(row_counts),
-        total_tokens=total_tokens,
+        value_size=next(model.parameters()).element_size(),
+        row_counts=tuple(row_counts.values()),
         steps=steps,
         batch_size=batch_size,
     )
-    cache = _TeacherTopKCache(cache_mode, device)
+    cache = _TeacherTopKCache(
+        cache_mode,
+        device,
+        max_bytes=teacher_cache_max_mb * 1024 * 1024 if teacher_cache == "auto" else None,
+    )
     if cache.enabled:
         log.info(
             "OSTQuant: teacher top-k cache=%s (estimated %.1f MiB).",
@@ -580,7 +617,6 @@ def train_ost_transforms(
 
     for step in range(steps):
         keyed_rows = [next(iterator) for _ in range(batch_size)]
-        rows = [row for _, row in keyed_rows]
         global_count = sum(row_counts[key] for key, _ in keyed_rows)
         optimizer.zero_grad()
         step_loss = 0.0
@@ -596,99 +632,50 @@ def train_ost_transforms(
                 ),
                 device,
             )
-            if cache.enabled:
-                cached_rows: List[Optional[Tuple[torch.Tensor, torch.Tensor]]] = []
-                missing: List[Tuple[int, Tuple[int, int], Dict[str, torch.Tensor]]] = []
-                for local_index, (key, row) in enumerate(chunk):
-                    entry = cache.lookup(key)
-                    if entry is None:
-                        missing.append((local_index, key, row))
-                        cached_rows.append(None)
-                    else:
-                        cached_rows.append(entry)
-                        cache.hits += 1
-                if missing:
-                    cache.misses += len(missing)
-                    teacher_batch = _move_batch(
-                        _collate_rows(
-                            [row for _, _, row in missing],
-                            padding_side=padding_side,
-                            pad_token_id=pad_token_id,
-                        ),
-                        device,
-                    )
-                    with torch.no_grad():
-                        teacher_logits = _extract_logits(model(**teacher_batch))
-                    cache.teacher_forwards += 1
-                    teacher_mask = teacher_batch.get("attention_mask")
-                    for local_index, key, _ in missing:
-                        teacher_row = teacher_logits[local_index]
-                        if teacher_mask is not None:
-                            teacher_row = teacher_row[
-                                teacher_mask[local_index].to(dtype=torch.bool)
-                            ]
-                        else:
-                            teacher_row = teacher_row.reshape(-1, teacher_row.shape[-1])
-                        top_teacher, indices = _teacher_topk(teacher_row, top_k)
-                        cache.store(key, top_teacher, indices)
-                        cached_rows[local_index] = cache.lookup(key)
-                    del teacher_batch, teacher_logits
-                teacher_rows = [entry for entry in cached_rows if entry is not None]
-                if len(teacher_rows) != len(chunk):
-                    raise RuntimeError("OSTQuant: the teacher cache did not fill every row.")
-                with torch.enable_grad(), streamed_layer_parameters(state, fake_quant=True):
-                    student_logits = _extract_logits(
-                        torch.func.functional_call(
-                            model,
-                            effective_outer_parameters(
-                                state, fake_quant=True, include_head=state.lm_head
-                            ),
-                            args=(),
-                            kwargs=batch,
-                        )
-                    )
-                    loss = _kl_top_cached_loss(
-                        student_logits,
-                        batch.get("attention_mask"),
-                        teacher_rows,
-                    )
-                    weight = micro_count / global_count
-                    (loss * weight).backward(inputs=transform_parameters)
-            else:
+            key = chunk[0][0]
+            teacher_row = cache.entries.get(key)
+            if teacher_row is None:
                 with torch.no_grad():
                     teacher_logits = _extract_logits(model(**batch))
                 cache.teacher_forwards += 1
                 cache.teacher_rows += len(chunk)
-                with torch.enable_grad(), streamed_layer_parameters(state, fake_quant=True):
-                    student_logits = _extract_logits(
-                        torch.func.functional_call(
-                            model,
-                            effective_outer_parameters(
-                                state, fake_quant=True, include_head=state.lm_head
-                            ),
-                            args=(),
-                            kwargs=batch,
+                if cache.enabled:
+                    cache.misses += 1
+                    k = min(top_k, teacher_logits.shape[-1])
+                    row_bytes = micro_count * k * (teacher_logits.element_size() + _TEACHER_CACHE_INDEX_BYTES)
+                    if cache.check_budget(row_bytes):
+                        teacher_row = cache.store(
+                            key, *_cacheable_teacher_topk(teacher_logits, batch["attention_mask"], micro_count, top_k)
                         )
+                        del teacher_logits
+            else:
+                cache.hits += 1
+
+            with torch.enable_grad(), streamed_layer_parameters(state, fake_quant=True):
+                student_logits = _extract_logits(
+                    torch.func.functional_call(
+                        model,
+                        effective_outer_parameters(state, fake_quant=True, include_head=state.lm_head),
+                        args=(),
+                        kwargs=batch,
                     )
-                    loss = kl_top_loss(
-                        student_logits,
-                        teacher_logits,
-                        batch.get("attention_mask"),
-                        top_k=top_k,
-                    )
-                    weight = micro_count / global_count
-                    (loss * weight).backward(inputs=transform_parameters)
+                )
+                if teacher_row is None:
+                    loss = kl_top_loss(student_logits, teacher_logits, batch["attention_mask"], top_k=top_k)
+                    del teacher_logits
+                else:
+                    loss = _kl_top_cached_loss(student_logits, batch["attention_mask"], teacher_row)
+                weight = micro_count / global_count
+                (loss * weight).backward(inputs=transform_parameters)
             step_loss += float(loss.detach()) * weight
-            del batch, student_logits, loss
-            if not cache.enabled:
-                del teacher_logits
+            del batch, student_logits, loss, teacher_row
         optimizer.step(steps)
         optimizer.zero_grad()
         value = step_loss
         if initial_loss is None:
             initial_loss = value
         final_loss = value
-        del keyed_rows, rows
+        del keyed_rows
 
         if step % log_every == 0 or step == steps - 1:
             log.info(

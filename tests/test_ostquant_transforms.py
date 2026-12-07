@@ -49,7 +49,7 @@ class _Owner:
         return torch.device("cpu")
 
 
-def _llama_model():
+def _llama_model(**config_overrides):
     from transformers import LlamaConfig, LlamaForCausalLM
 
     config = LlamaConfig(
@@ -62,6 +62,7 @@ def _llama_model():
         tie_word_embeddings=False,
         attention_bias=True,
         mlp_bias=True,
+        **config_overrides,
     )
     torch.manual_seed(0)
     model = LlamaForCausalLM(config).float().eval()
@@ -989,8 +990,8 @@ def test_streamed_layer_parameters_keep_one_layer_alive(monkeypatch):
     assert peak[0] <= 7
 
 
-def _accumulation_model():
-    model = _llama_model()
+def _accumulation_model(**config_overrides):
+    model = _llama_model(**config_overrides)
     with torch.no_grad():
         for name, parameter in model.named_parameters():
             if "proj" in name and name.endswith("weight"):
@@ -1001,8 +1002,8 @@ def _accumulation_model():
 def _accumulation_state(model):
     return build_ost_state(
         _Owner(model),
-        device=torch.device("cpu"),
-        dtype=torch.float32,
+        device=next(model.parameters()).device,
+        dtype=next(model.parameters()).dtype,
         seed=1,
         womi=True,
         bits=2,
@@ -1058,20 +1059,25 @@ def _run_teacher_cache(
     lengths=(2, 3, 4, 5),
     batch_size=4,
     micro_batch_size=1,
+    top_k=8,
+    model=None,
+    device="cpu",
+    batches=None,
 ):
-    torch.manual_seed(0)
-    model = _accumulation_model()
+    if model is None:
+        model = _accumulation_model()
+    model.to(device)
     state = _accumulation_state(model)
     stats = ost_train.train_ost_transforms(
         state,
         model,
-        _accumulation_batches(list(lengths)),
+        _accumulation_batches(lengths) if batches is None else batches,
         steps=steps,
         learning_rate=0.01,
         scaling_learning_rate=0.01,
-        top_k=8,
+        top_k=top_k,
         seed=7,
-        device=torch.device("cpu"),
+        device=torch.device(device),
         batch_size=batch_size,
         micro_batch_size=micro_batch_size,
         padding_side="right",
@@ -1135,12 +1141,26 @@ def test_ost_teacher_cache_none_runs_the_teacher_for_every_draw():
     assert stats["teacher_cache_misses"] == 0
 
 
-def test_ost_teacher_cache_device_mode_keeps_entries_on_the_compute_device():
-    stats, _ = _run_teacher_cache("device", steps=2)
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("mode", ["cpu", "device"])
+def test_ost_teacher_cache_placement(monkeypatch, device, mode):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("GPU runtime unavailable")
 
-    assert stats["teacher_cache"] == "device"
+    original = ost_train._kl_top_cached_loss
+    locations = []
+
+    def record(student_logits, mask, teacher_row):
+        locations.extend(tensor.device.type for tensor in teacher_row)
+        return original(student_logits, mask, teacher_row)
+
+    monkeypatch.setattr(ost_train, "_kl_top_cached_loss", record)
+    stats, _ = _run_teacher_cache(mode, steps=2, device=device)
+
+    assert stats["teacher_cache"] == mode
     assert stats["teacher_rows"] == 4
     assert stats["teacher_cache_hits"] == 4
+    assert locations == [device if mode == "device" else "cpu"] * 16
 
 
 def test_ost_teacher_cache_matches_uncached_training():
@@ -1153,23 +1173,124 @@ def test_ost_teacher_cache_matches_uncached_training():
         torch.testing.assert_close(cached[name], uncached[name], rtol=0, atol=0)
 
 
-def test_ost_teacher_cache_matches_uncached_training_with_micro_batches():
-    uncached_stats, uncached = _run_teacher_cache(
-        "none", steps=2, lengths=(2, 3, 4, 5, 6), batch_size=4, micro_batch_size=2
-    )
-    cached_stats, cached = _run_teacher_cache(
-        "cpu", steps=2, lengths=(2, 3, 4, 5, 6), batch_size=4, micro_batch_size=2
+def test_ost_teacher_cache_matches_uncached_with_masked_chunks(monkeypatch):
+    monkeypatch.setattr(ost_train, "_TEACHER_TOPK_CHUNK_ELEMENTS", 2 * 64)
+    batches = _accumulation_batches((7, 9))
+    batches[0]["attention_mask"][0, 1:5] = 0
+    batches[1]["attention_mask"][0, 4:8] = 0
+
+    uncached, reference = _run_teacher_cache("none", batches=batches)
+    cached, params = _run_teacher_cache("cpu", batches=batches)
+
+    assert cached["teacher_cache_hits"] == 10
+    assert cached["final_loss"] == uncached["final_loss"]
+    for name in reference:
+        torch.testing.assert_close(params[name], reference[name], rtol=0, atol=0)
+
+
+def test_ost_teacher_cache_preserves_batch_dependent_teacher_logits():
+    def train(mode):
+        model = _accumulation_model()
+        teacher_batch_sizes = []
+
+        def batch_sensitive_logits(module, args, kwargs, output):
+            size = kwargs["input_ids"].shape[0]
+            if not torch.is_grad_enabled():
+                teacher_batch_sizes.append(size)
+            output.logits = output.logits * size
+
+        model.register_forward_hook(batch_sensitive_logits, with_kwargs=True)
+        stats, params = _run_teacher_cache(
+            mode, steps=2, lengths=(2, 3, 4, 5, 6), batch_size=4, micro_batch_size=2, model=model
+        )
+        return stats, params, teacher_batch_sizes
+
+    uncached, uncached_params, reference_sizes = train("none")
+    cached, cached_params, teacher_sizes = train("cpu")
+
+    assert reference_sizes == [2, 2, 2, 2]
+    assert teacher_sizes == reference_sizes
+    assert cached["final_loss"] == uncached["final_loss"]
+    for name in uncached_params:
+        torch.testing.assert_close(cached_params[name], uncached_params[name], rtol=0, atol=0)
+
+
+def test_ost_teacher_cache_preserves_dynamic_rope_updates():
+    def train(mode):
+        model = _accumulation_model(
+            max_position_embeddings=4,
+            rope_parameters={"rope_type": "dynamic", "rope_theta": 100.0, "factor": 8.0},
+        )
+        return _run_teacher_cache(mode, model=model, lengths=(5, 8, 3, 7))
+
+    uncached, uncached_params = train("none")
+    cached, cached_params = train("auto")
+
+    assert cached["final_loss"] == uncached["final_loss"]
+    assert cached["teacher_forwards"] == uncached["teacher_forwards"]
+    for name in uncached_params:
+        torch.testing.assert_close(cached_params[name], uncached_params[name], rtol=0, atol=0)
+
+
+def _wide_logit_model(dtype):
+    model = _accumulation_model().to(dtype=dtype)
+
+    def widen(module, args, output):
+        return output.float().repeat(1, 1, 64)
+
+    model.lm_head.register_forward_hook(widen)
+    return model
+
+
+def test_ost_teacher_cache_budget_accounts_for_long_rows_in_partial_sweep():
+    stats, _ = _run_teacher_cache(
+        "auto",
+        steps=1,
+        batch_size=1,
+        lengths=(40, 1, 1, 1, 1),
+        top_k=4096,
+        teacher_cache_max_mb=1,
+        model=_wide_logit_model(torch.float32),
     )
 
-    # A five-row corpus with four-row steps produces a mixed hit/miss chunk on
-    # the second step, so the cache also exercises a partial teacher forward.
-    assert cached_stats["teacher_rows"] < uncached_stats["teacher_rows"]
-    assert cached_stats["teacher_cache_hits"] > 0
-    assert cached_stats["final_loss"] == pytest.approx(
-        uncached_stats["final_loss"], rel=1e-5, abs=1e-8
-    )
-    for name in uncached:
-        torch.testing.assert_close(cached[name], uncached[name], rtol=1e-4, atol=1e-6)
+    assert stats["teacher_cache_estimated_mb"] > 1
+    assert stats["teacher_cache_misses"] == 0
+    assert stats["teacher_cache"] == "none"
+    assert stats["teacher_cache_stored_mb"] == 0
+
+
+def test_ost_teacher_cache_budget_accounts_for_wider_logits():
+    options = {"lengths": (10, 24), "steps": 2, "batch_size": 2, "top_k": 4096, "teacher_cache_max_mb": 1}
+    uncached, _ = _run_teacher_cache("none", model=_wide_logit_model(torch.bfloat16), **options)
+    cached, _ = _run_teacher_cache("auto", model=_wide_logit_model(torch.bfloat16), **options)
+
+    assert cached["teacher_cache_estimated_mb"] < 1
+    assert cached["teacher_cache_stored_mb"] == 0
+    assert cached["teacher_cache"] == "none"
+    assert cached["teacher_cache_misses"] == 2
+    assert cached["final_loss"] == uncached["final_loss"]
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_ost_teacher_topk_ties_select_lower_class_indices(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("GPU runtime unavailable")
+
+    teacher = torch.tensor([[3.0, 5.0, 3.0, 3.0, 2.0], [1.0, 1.0, 1.0, 1.0, 1.0]], dtype=torch.bfloat16)
+    expected = torch.tensor([[1, 0], [0, 1]], dtype=torch.long)
+    values, indices = ost_train._teacher_topk(teacher.to(device), 2)
+
+    assert torch.equal(indices.cpu(), expected)
+    assert torch.equal(values.cpu(), teacher.gather(-1, expected))
+
+
+def test_ost_teacher_topk_preserves_float64_order():
+    teacher = torch.tensor([[1.0, 1.0 + 2.0**-45, 1.0, 0.0]], dtype=torch.float64)
+    expected = torch.tensor([[1, 0]], dtype=torch.long)
+    values, indices = ost_train._teacher_topk(teacher, 2)
+
+    assert torch.equal(indices, expected)
+    assert torch.equal(values, teacher.gather(-1, expected))
 
 
 def test_ost_teacher_cache_auto_disables_above_its_budget(monkeypatch):

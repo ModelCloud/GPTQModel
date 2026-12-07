@@ -9303,15 +9303,16 @@ class OstQuantConfig(GPTQConfig):
         default="auto",
         metadata={
             "help": "Where to cache the teacher's per-row top-k logits: 'auto' uses host "
-                    "memory while the estimated cache stays within `ost_teacher_cache_max_mb`, "
-                    "'cpu' and 'device' force that placement, and 'none' disables the cache."
+                    "memory within `ost_teacher_cache_max_mb`. Use 'cpu' or 'device' to select "
+                    "placement explicitly or 'none' to disable caching. Caching requires single-row "
+                    "micro-batches and fixed RoPE."
         },
     )
     ost_teacher_cache_max_mb: int = field(
         default=2048,
         metadata={
-            "help": "Estimated host-memory budget in MiB for `ost_teacher_cache='auto'`. "
-                    "Explicit modes still log an estimate but keep the requested placement."
+            "help": "Cache tensor budget in MiB for `ost_teacher_cache='auto'`. "
+                    "Explicit placement modes use this budget only for warnings."
         },
     )
     ost_seed: int = field(default=42, metadata={"help": "Seed for WOMI initialization and batch order"})
