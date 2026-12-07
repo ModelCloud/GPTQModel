@@ -10,6 +10,7 @@ import weakref
 import pytest
 import torch
 
+from gptqmodel.quantization.config import NVFP4Config
 from gptqmodel.quantization.nvfp4 import (
     NVFP4_BLOCK,
     NVFP4_MAX_HALF_WINDOW,
@@ -292,10 +293,11 @@ def _small_replay_inputs(rows: int = 4, seed: int = 0):
     return weight, u, old_scale, global_scale, grid
 
 
-@pytest.mark.parametrize(
-    "half_window", [-1, NVFP4_MAX_HALF_WINDOW + 1, 100000]
-)
-def test_half_window_is_bounded_at_public_entry_points(half_window):
+_INVALID_HALF_WINDOWS = [-1, NVFP4_MAX_HALF_WINDOW + 1, 100000, -0.5, 32.5, 4.0, True, "4", math.inf]
+
+
+@pytest.mark.parametrize("half_window", _INVALID_HALF_WINDOWS)
+def test_replay_rejects_invalid_half_window(half_window):
     weight, u, old_scale, global_scale, grid = _small_replay_inputs()
     with pytest.raises(ValueError, match="half_window"):
         schur_replay_group(
@@ -306,15 +308,33 @@ def test_half_window_is_bounded_at_public_entry_points(half_window):
             grid=grid,
             half_window=half_window,
         )
+
+
+@pytest.mark.parametrize("half_window", _INVALID_HALF_WINDOWS)
+def test_solver_rejects_invalid_half_window(half_window):
+    weight, _, _, _, _ = _small_replay_inputs()
     with pytest.raises(ValueError, match="half_window"):
-        gptq_nvfp4_quantize(
-            weight,
-            torch.eye(NVFP4_BLOCK) * 1.3,
-            half_window=half_window,
-        )
+        gptq_nvfp4_quantize(weight, torch.eye(NVFP4_BLOCK), half_window=half_window)
 
 
-def test_half_window_upper_bound_is_accepted():
+@pytest.mark.parametrize("half_window", _INVALID_HALF_WINDOWS)
+def test_config_rejects_invalid_half_window(half_window):
+    with pytest.raises(ValueError, match="half_window"):
+        NVFP4Config(half_window=half_window, offload_to_disk=False)
+
+
+def test_task_does_not_coerce_a_mutated_half_window():
+    cfg = NVFP4Config(offload_to_disk=False)
+    task = NVFP4Task(torch.nn.Linear(NVFP4_BLOCK, 4, bias=False), qcfg=cfg)
+    task.add_batch(torch.eye(NVFP4_BLOCK))
+    cfg.half_window = 32.5
+
+    with pytest.raises(ValueError, match="half_window"):
+        task.quantize()
+
+
+@pytest.mark.parametrize("half_window", [0, NVFP4_MAX_HALF_WINDOW])
+def test_half_window_bounds_are_accepted(half_window):
     weight, u, old_scale, global_scale, grid = _small_replay_inputs()
     selected, old_score, new_score = schur_replay_group(
         weight,
@@ -322,9 +342,13 @@ def test_half_window_upper_bound_is_accepted():
         old_scale,
         global_scale,
         grid=grid,
-        half_window=NVFP4_MAX_HALF_WINDOW,
+        half_window=half_window,
     )
+    cfg = NVFP4Config(half_window=half_window, offload_to_disk=False)
+    result = gptq_nvfp4_quantize(weight, torch.eye(NVFP4_BLOCK), half_window=cfg.half_window)
 
+    assert cfg.half_window == half_window
+    assert torch.isfinite(result.weight).all()
     assert torch.isfinite(selected).all()
     assert torch.all(selected > 0)
     assert torch.isfinite(old_score).all()
@@ -341,14 +365,3 @@ def test_candidate_count_is_two_half_window_plus_two(half_window):
     assert indices.shape == (weight.shape[0], 2 * half_window + 2)
     assert int(indices.min()) >= 0
     assert int(indices.max()) < grid.numel()
-
-
-def test_config_half_window_bound_matches_the_solver():
-    from gptqmodel.quantization.config import NVFP4Config
-
-    assert (
-        NVFP4Config(half_window=NVFP4_MAX_HALF_WINDOW).half_window
-        == NVFP4_MAX_HALF_WINDOW
-    )
-    with pytest.raises(ValueError, match="half_window"):
-        NVFP4Config(half_window=NVFP4_MAX_HALF_WINDOW + 1)

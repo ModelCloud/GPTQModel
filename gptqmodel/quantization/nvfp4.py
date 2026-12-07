@@ -19,6 +19,7 @@ import threading
 import time
 from dataclasses import dataclass
 from functools import lru_cache
+from numbers import Integral
 from typing import Optional
 
 import torch
@@ -426,9 +427,7 @@ def _candidate_indices(
 
     center = torch.searchsorted(grid, scale).clamp(0, grid.numel() - 1)
     old_index = _nearest_grid_index(old_scale, grid)
-    offsets = torch.arange(
-        -int(half_window), int(half_window) + 1, device=scale.device
-    )
+    offsets = torch.arange(-half_window, half_window + 1, device=scale.device)
     window = (center[..., None] + offsets).clamp_(0, grid.numel() - 1)
     return torch.cat((old_index[..., None], window), dim=-1)
 
@@ -443,19 +442,15 @@ def _validate_half_window(half_window: int) -> int:
     invalid argument.
     """
 
-    message = (
-        f"NVFP4: `half_window` must be an integer between 0 and "
-        f"{NVFP4_MAX_HALF_WINDOW}, got {half_window!r}."
-    )
-    if isinstance(half_window, bool):
-        raise ValueError(message)
-    try:
-        value = int(half_window)
-    except (TypeError, ValueError):
-        raise ValueError(message) from None
-    if not 0 <= value <= NVFP4_MAX_HALF_WINDOW:
-        raise ValueError(message)
-    return value
+    if (
+        isinstance(half_window, bool)
+        or not isinstance(half_window, Integral)
+        or not 0 <= half_window <= NVFP4_MAX_HALF_WINDOW
+    ):
+        raise ValueError(
+            f"NVFP4: `half_window` must be an integer between 0 and {NVFP4_MAX_HALF_WINDOW}."
+        )
+    return int(half_window)
 
 
 def _pow2_divisor(peak: torch.Tensor) -> torch.Tensor:
@@ -541,7 +536,7 @@ def schur_replay_group(
         grid = e4m3_positive_values(device=device) * global_scale
     else:
         grid = grid.to(device=device, dtype=torch.float32)
-    indices = _candidate_indices(scale, old_scale, grid, int(half_window))
+    indices = _candidate_indices(scale, old_scale, grid, half_window)
     candidate_scales = grid[indices]
 
     rows, candidates = candidate_scales.shape
@@ -900,7 +895,7 @@ class NVFP4Task:
             weight,
             hessian,
             selector="max" if fallback_used else str(self.qcfg.scale_selector),
-            half_window=int(self.qcfg.half_window),
+            half_window=self.qcfg.half_window,
             iterations=int(self.qcfg.iterations),
             damp_percent=float(self.qcfg.damp_percent),
         )

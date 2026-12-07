@@ -254,9 +254,8 @@ selected scales are unchanged by this optimization.
   checkpoint layout. `static_groups` is not offered for the same reason.
 * The format fixes `group_size=16` and `bits=4`. A group size of `-1` selects
   the format's fixed block width.
-* `half_window` must be between 0 and 32. `NVFP4Config` and the public solver
-  functions reject out-of-range values; a negative value previously surfaced
-  an unrelated `torch.arange` error.
+* `half_window` must be an integer from 0 to 32, inclusive. `NVFP4Config` and
+  the public solver functions raise `ValueError` for invalid values.
 * `in_features` must be divisible by 16.
 * The LM head is not quantized.
 * Load the checkpoint through `GPTQModel.load`. The writer warns about

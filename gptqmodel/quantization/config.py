@@ -42,7 +42,7 @@ from ..utils.p2p import P2PConfig
 from ..utils.vptq import vptq_index_bits
 from .cptc import CPTCSpec
 from .gsq_training_config import GSQTrainingConfig
-from .nvfp4 import NVFP4_MAX_HALF_WINDOW
+from .nvfp4 import _validate_half_window
 
 
 log = setup_logger()
@@ -10935,14 +10935,10 @@ class NVFP4Config(PreProcessorConfig):
                 f"{list(NVFP4_SCALE_SELECTORS)}, got {self.scale_selector!r}."
             )
         self.block_size = int(self.block_size)
-        self.half_window = int(self.half_window)
         self.iterations = int(self.iterations)
         if self.block_size != 16:
             raise ValueError("NVFP4Config: the format fixes `block_size=16`.")
-        if not 0 <= self.half_window <= NVFP4_MAX_HALF_WINDOW:
-            raise ValueError(
-                f"NVFP4Config: `half_window` must be between 0 and {NVFP4_MAX_HALF_WINDOW}."
-            )
+        self.half_window = _validate_half_window(self.half_window)
         if self.iterations < 1:
             raise ValueError("NVFP4Config: `iterations` must be at least 1.")
         self.damp_percent = _validate_finite_float(
