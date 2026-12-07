@@ -157,6 +157,7 @@ def _validate(config, family):
     title = {
         "apertus1p5_text": "Apertus1p5Text",
         "minicpm": "MiniCPM",
+        "bitnet": "BitNet",
         "diffllama": "DiffLlama",
         "nemotron_h": "NemotronH",
         "falcon_h1": "FalconH1",
@@ -188,7 +189,10 @@ def _validate(config, family):
         raise ValueError(f"Standalone{title} requires model_type='{family}'")
     if config.get("architectures") and config["architectures"] != [title + "ForCausalLM"]:
         raise ValueError(f"Standalone{title} requires a {title}ForCausalLM checkpoint")
-    if family not in ("zamba", "starcoder2", "ministral3", "phimoe", "jais2", "arcee", "nemotron", "apertus", "apertus1p5_text", "minicpm") and config.get("hidden_act", "silu") != "silu":
+    if family not in (
+        "bitnet", "zamba", "starcoder2", "ministral3", "phimoe", "jais2", "arcee", "nemotron",
+        "apertus", "apertus1p5_text", "minicpm",
+    ) and config.get("hidden_act", "silu") != "silu":
         raise ValueError(f"Standalone{title} requires SiLU")
     window = config.get("sliding_window", 4096 if family == "mistral" else None)
     if family in ("llama", "jais2", "glm", "glm4", "helium", "seed_oss", "stablelm", "apertus", "apertus1p5_text", "minicpm") and window is not None:
@@ -419,7 +423,10 @@ class _Attention(nn.Module):
         if cache is not None:
             k, v = self.update_kv(cache, k, v, rotations)
         y = self.attend(q, k, v, mask)
-        return getattr(self, self.output_projection_name)(y.transpose(1, 2).reshape(*x.shape[:2], -1))
+        return self.project_output(y.transpose(1, 2).reshape(*x.shape[:2], -1))
+
+    def project_output(self, context):
+        return getattr(self, self.output_projection_name)(context)
 
     def update_kv(self, cache, k, v, rotations):
         return cache.update(k, v, self.index)
@@ -831,6 +838,7 @@ _DECODERS = {
     "apertus": (".apertus", "StandaloneApertus"),
     "apertus1p5_text": (".apertus", "StandaloneApertus1p5Text"),
     "jais2": (".decoder_variants", "StandaloneJais2"),
+    "bitnet": (".bitnet", "StandaloneBitNet"),
     "arcee": (".decoder_variants", "StandaloneArcee"),
     "whisper": (".whisper", "whisper_decoder_class"),
     "bart": (".bart", "StandaloneBart"),

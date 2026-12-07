@@ -9,6 +9,7 @@ from transformers import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
+from gptqmodel_torch.bitnet_ops import bitnet_input, normalize_online_source, ternary_weights
 from gptqmodel_torch.diffllama_attention import DifferentialMaps
 
 from ..native.llama.configuration_llama import LlamaConfig
@@ -53,26 +54,9 @@ class BitNetConfig(LlamaConfig):
     def __post_init__(self, **kwargs):
         metadata = kwargs.get("quantization_config")
         if isinstance(metadata, dict) and metadata.get("quant_method") == "bitnet":
-            if (metadata.get("quantization_mode") != "online" or metadata.get("linear_class") != "autobitlinear"
-                    or metadata.get("modules_to_not_convert") or metadata.get("use_rms_norm")):
-                raise ValueError("PTQ of a BitNet source requires dense online AutoBitLinear weights.")
-            self.bitnet_online = True
-            kwargs.pop("quantization_config")
+            normalize_online_source(kwargs)
+            self.bitnet_online = kwargs.pop("bitnet_online")
         super().__post_init__(**kwargs)
-
-
-def ternary_weights(weight):
-    scale = weight.float().abs().mean().clamp_min(1e-5).reciprocal()
-    return ((weight.float() * scale).round().clamp(-1, 1) / scale).to(weight.dtype)
-
-
-def bitnet_input(x, online):
-    if not online:
-        return x
-    value = x.float()
-    scale = 127 / value.abs().amax(-1, keepdim=True).clamp_min(1e-5)
-    rounded = ((value * scale).round().clamp(-128, 127) / scale).to(x.dtype)
-    return x + (rounded - x).detach() if torch.is_grad_enabled() and x.requires_grad else rounded
 
 
 def bitnet_linear(layer, x, online):

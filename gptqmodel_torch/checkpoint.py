@@ -246,7 +246,7 @@ def _write_shards(directory, tensors):
         (directory / "model.safetensors.index.json").write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
 
 
-def _converted_tensors(index, projections, tied_keys, group_size, checkpoint_format, *, calibrated=False, allow_nonfinite=None):
+def _converted_tensors(index, projections, tied_keys, group_size, checkpoint_format, *, calibrated=False, allow_nonfinite=None, prepare_projection=None):
     names = set(index.keys())
     if tied_keys and set(tied_keys) <= names:
         embed, head = (index.refs[name] for name in tied_keys)
@@ -261,7 +261,7 @@ def _converted_tensors(index, projections, tied_keys, group_size, checkpoint_for
         if name in projections:
             if calibrated:
                 continue
-            values = _pack_projection(ref, group_size, checkpoint_format)
+            values = _pack_projection(prepare_projection(ref) if prepare_projection else ref, group_size, checkpoint_format)
             for suffix, value in values.items():
                 yield name.removesuffix("weight") + suffix, value
         else:
@@ -342,6 +342,10 @@ def _quantize_checkpoint(
         from .deepseek_v41.checkpoint import convert
 
         return convert(config, source, destination, group_size, checkpoint_format, calibration_data)
+    if config.get("model_type") == "bitnet" and config.get("quantization_config") is not None:
+        from .bitnet_ops import normalize_online_source
+
+        normalize_online_source(config)
     if config.get("quantization_config") is not None or any(
         _source_file(source, name).exists() for name in ("quantize_config.json", "quant_config.json")
     ):
@@ -410,6 +414,7 @@ def _quantize_checkpoint(
         tensors = _converted_tensors(
             index, projections, tied_keys, group_size, checkpoint_format, calibrated=calibrated,
             allow_nonfinite=getattr(model, "allows_nonfinite_dense", None),
+            prepare_projection=getattr(model, "prepare_dense_projection", None),
         )
         if calibrated:
             from .calibration import calibrated_decoder_tensors
