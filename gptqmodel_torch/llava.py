@@ -6,8 +6,8 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
-from torch.utils._pytree import tree_leaves, tree_map
 from torch.nn import functional as F
+from torch.utils._pytree import tree_leaves, tree_map
 
 from .checkpoint import rename_checkpoint_prefixes
 from .dispatch import ContinuousBatcher
