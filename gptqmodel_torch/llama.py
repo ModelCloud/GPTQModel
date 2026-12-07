@@ -65,7 +65,7 @@ def _rope_config(config):
     if scaling.keys() - fields:
         raise ValueError(f"Unsupported rotary fields {sorted(scaling.keys() - fields)}")
     if (
-        config["model_type"] not in ("nemotron", "stablelm", "glm", "glm4", "bamba")
+        config["model_type"] not in ("nemotron", "stablelm", "glm", "glm4", "glm4_moe", "bamba")
         and scaling.get("partial_rotary_factor", config.get("partial_rotary_factor", 1.0)) != 1
     ):
         raise ValueError("Llama requires full-head rotary embeddings")
@@ -164,6 +164,7 @@ def _validate(config, family):
         "llama4_text": "Llama4",
         "mllama_text_model": "Mllama",
         "deepseek_v2": "DeepseekV2",
+        "glm4_moe": "Glm4Moe",
         "deepseek_v3": "DeepseekV3",
         "deepseek_v32": "DeepseekV32",
         "kimi_k2": "DeepseekV3",
@@ -213,7 +214,7 @@ def _validate(config, family):
         or config.get("add_cross_attention")
         or (
             config.get("use_qk_norm")
-            and family not in ("llama4_text", "qwen3", "qwen3_moe", "cohere", "cohere2", "cohere2_moe", "cohere_compass_text")
+            and family not in ("glm4_moe", "llama4_text", "qwen3", "qwen3_moe", "cohere", "cohere2", "cohere2_moe", "cohere_compass_text")
         )
         or config.get("attention_logit_softcapping")
         or config.get("final_logit_softcapping")
@@ -388,10 +389,12 @@ class _Attention(nn.Module):
         self.k_proj = packed_linear(config, width, kv_heads * head_dim, group, bias)
         self.v_proj = packed_linear(config, width, kv_heads * head_dim, group, bias)
         out_bias = config.get("attention_out_bias", False) if config["model_type"] == "seed_oss" else (
-            bias and not qwen2 and config["model_type"] not in ("helium", "stablelm", "glm", "glm4")
+            bias and not qwen2 and config["model_type"] not in ("helium", "stablelm", "glm", "glm4", "glm4_moe")
         )
         self.add_module(self.output_projection_name, packed_linear(config, heads * head_dim, width, group, out_bias))
         self.per_head_qk_norm = config["model_type"] in ("qwen3", "qwen3_moe", "apertus", "apertus1p5_text")
+        if config["model_type"] == "glm4_moe":
+            self.per_head_qk_norm = config.get("use_qk_norm", False)
         if self.per_head_qk_norm:
             self.q_norm = _RMSNorm(head_dim, config.get("rms_norm_eps", 1e-6))
             self.k_norm = _RMSNorm(head_dim, config.get("rms_norm_eps", 1e-6))
@@ -854,6 +857,7 @@ _DECODERS = {
     "granitemoeshared": (".granitemoe", "StandaloneGraniteMoeShared"),
     "helium": (".native_dense", "StandaloneHelium"),
     "glm": (".glm", "StandaloneGlm"),
+    "glm4_moe": (".glm4_moe", "StandaloneGlm4Moe"),
     "glm4": (".glm", "StandaloneGlm4"),
     "hyperclovax": (".decoder_variants", "StandaloneHyperCLOVAX"),
     "internlm3": (".llama_variants", "StandaloneInternLM3"),

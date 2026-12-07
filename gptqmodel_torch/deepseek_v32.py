@@ -45,8 +45,8 @@ class _Indexer(nn.Module):
 
 
 class _IndexedAttention(_LatentAttention):
-    def __init__(self, config, index, heads, group):
-        super().__init__(config, index, heads, group)
+    def __init__(self, config, index, heads, kv_heads, head_dim, group):
+        super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.indexer = _Indexer(config, group)
 
 
