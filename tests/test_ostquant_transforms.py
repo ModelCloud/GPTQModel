@@ -1044,9 +1044,172 @@ def _run_accumulation(micro_batch_size, padding_side):
         micro_batch_size=micro_batch_size,
         padding_side=padding_side,
         pad_token_id=0,
+        teacher_cache="none",
     )
     final = {name: parameter.detach().clone() for name, parameter in state.parameters()}
     return stats, initial, final
+
+
+def _run_teacher_cache(
+    teacher_cache,
+    *,
+    steps=3,
+    teacher_cache_max_mb=2048,
+    lengths=(2, 3, 4, 5),
+    batch_size=4,
+    micro_batch_size=1,
+):
+    torch.manual_seed(0)
+    model = _accumulation_model()
+    state = _accumulation_state(model)
+    stats = ost_train.train_ost_transforms(
+        state,
+        model,
+        _accumulation_batches(list(lengths)),
+        steps=steps,
+        learning_rate=0.01,
+        scaling_learning_rate=0.01,
+        top_k=8,
+        seed=7,
+        device=torch.device("cpu"),
+        batch_size=batch_size,
+        micro_batch_size=micro_batch_size,
+        padding_side="right",
+        pad_token_id=0,
+        teacher_cache=teacher_cache,
+        teacher_cache_max_mb=teacher_cache_max_mb,
+    )
+    final = {name: parameter.detach().clone() for name, parameter in state.parameters()}
+    return stats, final
+
+
+def test_ost_teacher_cache_reuses_rows_across_steps():
+    stats, _ = _run_teacher_cache("cpu", steps=3)
+
+    # Four calibration rows are drawn three times each. The teacher runs once
+    # per row instead of once per draw.
+    assert stats["teacher_rows"] == 4
+    assert stats["teacher_forwards"] == 4
+    assert stats["teacher_cache_misses"] == 4
+    assert stats["teacher_cache_hits"] == 8
+    assert stats["teacher_cache"] == "cpu"
+
+
+def test_ost_teacher_forwards_reuse_rows_by_default():
+    torch.manual_seed(0)
+    model = _accumulation_model()
+    state = _accumulation_state(model)
+    calls = []
+    handle = model.register_forward_pre_hook(
+        lambda *args, **kwargs: calls.append(1), with_kwargs=True
+    )
+    try:
+        stats = ost_train.train_ost_transforms(
+            state,
+            model,
+            _accumulation_batches([2, 3, 4, 5]),
+            steps=3,
+            learning_rate=0.01,
+            scaling_learning_rate=0.01,
+            top_k=8,
+            seed=7,
+            device=torch.device("cpu"),
+            batch_size=4,
+            micro_batch_size=1,
+        )
+    finally:
+        handle.remove()
+
+    # Four unique rows are drawn three times. The teacher runs once per row;
+    # the student still runs once per draw.
+    assert len(calls) == 4 + 12, "the teacher must not rerun a cached calibration row"
+    assert stats["teacher_rows"] == 4
+
+
+def test_ost_teacher_cache_none_runs_the_teacher_for_every_draw():
+    stats, _ = _run_teacher_cache("none", steps=3)
+
+    assert stats["teacher_rows"] == 12
+    assert stats["teacher_forwards"] == 12
+    assert stats["teacher_cache_hits"] == 0
+    assert stats["teacher_cache_misses"] == 0
+
+
+def test_ost_teacher_cache_device_mode_keeps_entries_on_the_compute_device():
+    stats, _ = _run_teacher_cache("device", steps=2)
+
+    assert stats["teacher_cache"] == "device"
+    assert stats["teacher_rows"] == 4
+    assert stats["teacher_cache_hits"] == 4
+
+
+def test_ost_teacher_cache_matches_uncached_training():
+    uncached_stats, uncached = _run_teacher_cache("none")
+    cached_stats, cached = _run_teacher_cache("cpu")
+
+    assert cached_stats["teacher_rows"] < uncached_stats["teacher_rows"]
+    assert cached_stats["final_loss"] == uncached_stats["final_loss"]
+    for name in uncached:
+        torch.testing.assert_close(cached[name], uncached[name], rtol=0, atol=0)
+
+
+def test_ost_teacher_cache_matches_uncached_training_with_micro_batches():
+    uncached_stats, uncached = _run_teacher_cache(
+        "none", steps=2, lengths=(2, 3, 4, 5, 6), batch_size=4, micro_batch_size=2
+    )
+    cached_stats, cached = _run_teacher_cache(
+        "cpu", steps=2, lengths=(2, 3, 4, 5, 6), batch_size=4, micro_batch_size=2
+    )
+
+    # A five-row corpus with four-row steps produces a mixed hit/miss chunk on
+    # the second step, so the cache also exercises a partial teacher forward.
+    assert cached_stats["teacher_rows"] < uncached_stats["teacher_rows"]
+    assert cached_stats["teacher_cache_hits"] > 0
+    assert cached_stats["final_loss"] == pytest.approx(
+        uncached_stats["final_loss"], rel=1e-5, abs=1e-8
+    )
+    for name in uncached:
+        torch.testing.assert_close(cached[name], uncached[name], rtol=1e-4, atol=1e-6)
+
+
+def test_ost_teacher_cache_auto_disables_above_its_budget(monkeypatch):
+    monkeypatch.setattr(
+        ost_train,
+        "_estimate_teacher_cache_bytes",
+        lambda **kwargs: 2 * 1024 * 1024,
+    )
+    stats, _ = _run_teacher_cache("auto", steps=3, teacher_cache_max_mb=1)
+
+    assert stats["teacher_cache"] == "none"
+    assert stats["teacher_rows"] == 12
+
+
+def test_ost_valid_token_counts_are_computed_once_per_row(monkeypatch):
+    calls = []
+    original = ost_train._valid_token_count
+
+    def record(batch):
+        calls.append(1)
+        return original(batch)
+
+    monkeypatch.setattr(ost_train, "_valid_token_count", record)
+    stats, _ = _run_teacher_cache("none", steps=3)
+
+    assert stats["teacher_rows"] == 12
+    assert len(calls) == 4
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"teacher_cache": "gpu"},
+        {"teacher_cache_max_mb": 0},
+        {"teacher_cache_max_mb": True},
+    ],
+)
+def test_ost_teacher_cache_rejects_invalid_options(kwargs):
+    with pytest.raises(ValueError, match="teacher_cache"):
+        _run_teacher_cache(kwargs.pop("teacher_cache", "none"), **kwargs)
 
 
 @pytest.mark.parametrize("padding_side", ["right", "left"])
@@ -1116,6 +1279,7 @@ def test_gradient_accumulation_regroups_rows_across_prepared_batches(monkeypatch
         micro_batch_size=3,
         padding_side="right",
         pad_token_id=0,
+        teacher_cache="none",
     )
 
     # Each optimizer step consumes 8 rows and splits them into 3, 3 and 2

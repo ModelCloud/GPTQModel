@@ -204,6 +204,49 @@ memory. The default micro-batch of one row keeps each forward at the previous
 single-row calibration width, so an 8-row optimizer batch no longer requires 8
 full-length rows resident at once.
 
+### Teacher top-k cache
+
+The teacher runs in evaluation mode and its parameters are frozen, so a row's
+teacher top-k depends only on that row. The row stream cycles a small corpus,
+which means the same row is forwarded by the teacher many times across the
+150-step schedule. OSTQuant caches the teacher's top-k values and indices per
+calibration row and reuses them on later steps. The student forward and
+backward still run for every draw; only the repeated teacher forward is
+skipped.
+
+- `ost_teacher_cache` (default `"auto"`) selects `"auto"`, `"cpu"`, `"device"`,
+  or `"none"`.
+- `"auto"` keeps the cache in host memory when its estimated size fits
+  `ost_teacher_cache_max_mb` (default `2048`); otherwise it disables the cache
+  and logs the estimate.
+- `"cpu"` and `"device"` force that placement. `"none"` restores the previous
+  behavior and is useful when host or device memory is tight.
+- The cache stores only the teacher's top-k, not the full vocabulary logits:
+  `ost_kl_top` values and indices per valid token. Indices use int32, and
+  values keep the model dtype.
+- The cache is keyed by calibration row, so a row that appears in a later
+  optimizer step reuses the teacher result even when the micro-batch grouping
+  changes. A mixed micro-batch forwards the teacher only for the uncached
+  rows.
+- Valid-token counts are computed once per calibration row before training, so
+  the loop does not call `.item()` on every draw.
+
+The cache is a calibration-time optimization and is not written to the
+checkpoint. `ost_steps=0` does not build it.
+
+The training loop itself was measured on the ROCm backend with
+Qwen2.5-0.5B-Instruct in BF16, 8 calibration rows of 1024 tokens, 5 optimizer
+steps, `ost_batch_size=4`, `ost_micro_batch_size=1`, and `ost_kl_top=1000`:
+
+| Teacher cache | Teacher forwards | Total forwards | Wall time |
+| --- | --- | --- | --- |
+| `none` | 20 | 40 | 20.94 s |
+| `cpu` | 8 | 28 | 17.26 s |
+
+The CPU cache held 46.9 MiB, matching the estimate. The teacher share grows
+with sequence length and model size; the cache removes the repeated teacher
+work without changing the student forward or backward.
+
 ```mermaid
 flowchart TD
     A["Prepared calibration batches"] --> B["Row stream: trim to mask, seeded order"]
@@ -211,7 +254,12 @@ flowchart TD
     V -- no --> R["Raise a calibration error"]
     V -- yes --> C["Gather ost_batch_size rows"]
     C --> D["Split into ost_micro_batch_size chunks"]
-    D --> E["Teacher forward, student forward, KL-Top loss"]
+    D --> T{"Teacher top-k cached for every row?"}
+    T -- no --> U["Teacher forward for uncached rows"]
+    U --> S["Store per-row top-k"]
+    T -- yes --> K["Reuse per-row top-k"]
+    S --> E["Student forward, KL-Top loss"]
+    K --> E
     E --> F["Scale by valid tokens / batch valid tokens"]
     F --> G["Backward: accumulate transform gradients"]
     G --> H{"More micro-batches?"}
@@ -229,6 +277,9 @@ flowchart TD
 | Gradient | One backward per step | Token-weighted accumulation over micro-batches before one optimizer step |
 | Peak activation memory | Grew with the prepared batch size | Bounded by the micro-batch size |
 | Small corpus | Steps cycled over prepared batches | Steps cycle the row stream; partial micro-batches are kept |
+| Teacher forward | One full forward per micro-batch on every step | One forward per unique calibration row; cached top-k reused across steps |
+| Teacher memory | Activation memory only | Optional host or device top-k cache, bounded by `ost_teacher_cache_max_mb` in `auto` mode |
+| Valid-token counts | `.item()` per row per step | Computed once per calibration row before training |
 | Post-fusion neutrality | Compared the first prepared batch | Compares one micro-batch from the first prepared batch with usable rows |
 
 ## Fusion and neutrality
@@ -383,6 +434,7 @@ def quantize_ostquant(source, calibration, output_dir, *, device):
         ost_kl_top=1000,
         ost_batch_size=8,
         ost_micro_batch_size=1,
+        ost_teacher_cache="auto",
         ost_seed=42,
     )
     model = GPTQModel.load(source, quantize_config=qcfg, dtype=torch.bfloat16)

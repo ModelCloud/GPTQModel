@@ -184,6 +184,8 @@ def apply_ostquant(
                 micro_batch_size=config.ost_micro_batch_size,
                 padding_side=padding_side,
                 pad_token_id=pad_token_id,
+                teacher_cache=config.ost_teacher_cache,
+                teacher_cache_max_mb=config.ost_teacher_cache_max_mb,
             )
 
             verification = _verification_batch(

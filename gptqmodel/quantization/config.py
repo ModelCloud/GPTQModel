@@ -6218,6 +6218,9 @@ _ADMMQ_SOLVER_FIELDS = (
     "stagnation_window", "stagnation_tol", "refresh_on_stagnation", "refresh_accept_rel", "pairswap_mode",
     "pairswap_rounds", "pairswap_pairs", "pairswap_batch", "pairswap_seed", "pairswap_condition_threshold",
 )
+# OSTQuant teacher top-k cache placement. The cache only changes calibration
+# time and host/device memory, so it is runtime-only and is not serialized.
+OST_TEACHER_CACHE_MODES = ("auto", "cpu", "device", "none")
 # OSTQuant transformation schedule, written to `meta` in this order
 # (`_META_FIELDS`). The exported tensors are already fused, so these are
 # calibration settings that never change inference.
@@ -9296,6 +9299,21 @@ class OstQuantConfig(GPTQConfig):
                     "peak memory; must not exceed `ost_batch_size`."
         },
     )
+    ost_teacher_cache: str = field(
+        default="auto",
+        metadata={
+            "help": "Where to cache the teacher's per-row top-k logits: 'auto' uses host "
+                    "memory while the estimated cache stays within `ost_teacher_cache_max_mb`, "
+                    "'cpu' and 'device' force that placement, and 'none' disables the cache."
+        },
+    )
+    ost_teacher_cache_max_mb: int = field(
+        default=2048,
+        metadata={
+            "help": "Estimated host-memory budget in MiB for `ost_teacher_cache='auto'`. "
+                    "Explicit modes still log an estimate but keep the requested placement."
+        },
+    )
     ost_seed: int = field(default=42, metadata={"help": "Seed for WOMI initialization and batch order"})
     ost_womi: bool = field(
         default=True,
@@ -9439,6 +9457,20 @@ class OstQuantConfig(GPTQConfig):
             raise ValueError(
                 f"{owner}: `ost_micro_batch_size` ({self.ost_micro_batch_size}) must not exceed "
                 f"`ost_batch_size` ({self.ost_batch_size})."
+            )
+        if not isinstance(self.ost_teacher_cache, str) or self.ost_teacher_cache not in OST_TEACHER_CACHE_MODES:
+            raise ValueError(
+                f"{owner}: `ost_teacher_cache` must be one of {list(OST_TEACHER_CACHE_MODES)}, "
+                f"got {self.ost_teacher_cache!r}."
+            )
+        if (
+            isinstance(self.ost_teacher_cache_max_mb, bool)
+            or not isinstance(self.ost_teacher_cache_max_mb, int)
+            or self.ost_teacher_cache_max_mb < 1
+        ):
+            raise ValueError(
+                f"{owner}: `ost_teacher_cache_max_mb` must be an integer >= 1, "
+                f"got {self.ost_teacher_cache_max_mb!r}."
             )
         if isinstance(self.ost_seed, bool) or not isinstance(self.ost_seed, int) or self.ost_seed < 0:
             raise ValueError(f"{owner}: `ost_seed` must be an integer >= 0, got {self.ost_seed!r}.")
