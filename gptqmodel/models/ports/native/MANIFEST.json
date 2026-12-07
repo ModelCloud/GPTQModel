@@ -931,10 +931,6 @@
   "sha256": "1acfed5fa9d5b33c8404eaf872d3b105d2db234f6396b95f277cd3e2e6539f94",
   "status": "verbatim"
  },
- "laguna/modeling_laguna.py": {
-  "sha256": "5cd4528254fb1a8b4d23d8b874cbbd20c46850c33eecc868fababaa145dac231",
-  "status": "verbatim"
- },
  "lfm2/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",
   "status": "verbatim"
