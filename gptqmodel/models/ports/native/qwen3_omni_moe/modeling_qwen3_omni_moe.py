@@ -152,7 +152,7 @@ class Qwen3OmniMoeForConditionalGeneration(OmniGeneration, Qwen3OmniMoePreTraine
             if role == config.user_token_id:
                 parts.append(context[:, start:end])
                 id_parts.append(ids[:, start:end])
-            elif role == config.assistant_token_id:
+            elif role == config.assistant_token_id and start == starts[-1]:
                 prefix, prefix_ids, trailing = self._get_talker_assistant_parts(
                     start, end, voice, embed, pad, bos, eos
                 )

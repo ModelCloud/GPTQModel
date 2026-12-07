@@ -82,6 +82,10 @@ def _config():
 def test_qwen3_omni_generates_codec_groups_and_waveform(tmp_path, sample):
     torch.manual_seed(291)
     reference = ReferenceModel._from_config(ReferenceConfig(**_config()), attn_implementation="eager").eval()
+    # Fused expert tensors can be allocated empty when constructing synthetic configs.
+    for name, parameter in reference.named_parameters():
+        if ".experts." in name:
+            torch.nn.init.normal_(parameter, std=0.02)
     reference.save_pretrained(tmp_path)
     model = Qwen3OmniMoeForConditionalGeneration.from_pretrained(
         tmp_path, config=Qwen3OmniMoeConfig.from_pretrained(tmp_path), attn_implementation="eager"
