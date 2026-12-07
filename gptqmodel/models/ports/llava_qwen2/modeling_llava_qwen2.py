@@ -2,34 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # Transformers 5 adaptation by ModelCloud.ai, 2026; see NOTICE.
 
-import re
-
 import torch
 from torch import nn
 from transformers import initialization as init
 from transformers.utils.deprecation import deprecate_kwarg
 
+from gptqmodel_torch.fastvlm.vision import build_vision_projector
+
 from ..native.qwen2.modeling_qwen2 import Qwen2ForCausalLM, Qwen2Model
 from .configuration_llava_qwen2 import LlavaConfig
 from .multimodal import LlavaMultimodalMixin
 from .vision import build_vision_tower
-
-
-def build_vision_projector(config):
-    kind = config.mm_projector_type
-    if kind == "linear":
-        return nn.Linear(config.mm_hidden_size, config.hidden_size)
-    if kind == "identity":
-        if config.mm_hidden_size != config.hidden_size:
-            raise ValueError("Identity projector requires equal vision/text dimensions")
-        return nn.Identity()
-    match = re.fullmatch(r"mlp([1-9]\d*)x_gelu", kind)
-    if match is None:
-        raise ValueError(f"Unknown projector type: {kind}")
-    modules = [nn.Linear(config.mm_hidden_size, config.hidden_size)]
-    for _ in range(1, int(match[1])):
-        modules.extend((nn.GELU(), nn.Linear(config.hidden_size, config.hidden_size)))
-    return nn.Sequential(*modules)
 
 
 class LlavaQwen2Model(Qwen2Model):

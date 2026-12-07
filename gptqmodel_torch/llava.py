@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
+from torch.utils._pytree import tree_leaves, tree_map
 from torch.nn import functional as F
 
 from .checkpoint import rename_checkpoint_prefixes
@@ -165,11 +166,7 @@ class _ModalPrefill:
         if unknown:
             raise ValueError(f"Unsupported processor inputs {sorted(unknown)}")
         device = self.model.device
-        for name, value in inputs.items():
-            if torch.is_tensor(value):
-                inputs[name] = value.detach().to(device, copy=True)
-            elif isinstance(value, list):
-                inputs[name] = tuple(value)
+        inputs = tree_map(lambda value: value.detach().to(device, copy=True) if torch.is_tensor(value) else value, inputs)
         ready = torch.cuda.current_stream(device).record_event() if device.type == "cuda" else None
         return self.context_class(inputs, ready=ready)
 
@@ -178,7 +175,7 @@ class _ModalPrefill:
             if context.ready is not None:
                 stream = torch.cuda.current_stream(input_ids.device)
                 stream.wait_event(context.ready)
-                for value in context.inputs.values():
+                for value in tree_leaves(context.inputs):
                     if torch.is_tensor(value):
                         value.record_stream(stream)
                 context.ready = None
@@ -197,6 +194,9 @@ class _ModalPrefill:
         else:
             values = self.continuation_inputs(context)
             context.attention_mask = torch.cat((context.attention_mask, torch.ones_like(input_ids)), dim=1)
+        return self.decode_step(input_ids, cache, context, values)
+
+    def decode_step(self, input_ids, cache, context, values):
         mask = context.attention_mask
         positions = self.position_ids(mask, input_ids.size(1))
         return self.model(

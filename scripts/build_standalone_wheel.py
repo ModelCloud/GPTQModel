@@ -26,6 +26,11 @@ def build_wheel(destination):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(module, target)
         shutil.copyfile(_ROOT / "LICENSE", stage / "LICENSE")
+        notices = stage / "third_party/fastvlm"
+        notices.mkdir(parents=True)
+        source = _ROOT / "gptqmodel/models/ports/llava_qwen2"
+        for name in ("LICENSE-Apple", "LICENSE-S2", "ACKNOWLEDGEMENTS", "NOTICE"):
+            shutil.copyfile(source / name, notices / name)
         shutil.copyfile(_ROOT / "scripts" / "standalone-wheel.toml", stage / "pyproject.toml")
         (stage / "VERSION").write_text(version + "\n", encoding="utf-8")
         subprocess.run(

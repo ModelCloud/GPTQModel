@@ -9,12 +9,13 @@ name = "gptqmodel-torch"
 dynamic = ["version"]
 description = "Standalone PyTorch quantization and inference for supported GPT-QModel checkpoints"
 requires-python = ">=3.11"
-license = "Apache-2.0"
-license-files = ["LICENSE"]
+license = "Apache-2.0 AND MIT AND LicenseRef-Apple-FastVLM"
+license-files = ["LICENSE", "third_party/fastvlm/*"]
 dependencies = ["torch>=2.15.0", "datashoal==0.1.4"]
 
 [project.optional-dependencies]
 engram = ["tokenizers>=0.20"]
+fastvlm = ["timm>=1.0.22"]
 # The Gemma 3n composite builds its released MobileNetV5 image tower with timm.
 gemma3n = ["timm>=1.0.22"]
 
