@@ -160,6 +160,20 @@ The integrated and standalone Llama decoders share gated MLP, weighted RMS norma
 
 The standalone `lfm2` causal decoder uses the hybrid paged cache. Attention layers store KV pages. Short-convolution layers retain each request's last `conv_L_cache` projected inputs and share the causal depthwise operation with Mamba. The AWQ and GPTQ v2 checkpoint routes keep depthwise convolution weights dense.
 
+MPT preserves fused QKV, ALiBi, and the checkpoint's optional projection clipping. InternLM2 and InternLM2.5 keep queries grouped with their corresponding key and value heads. Their calibrated GPTQ plans follow the checkpoint's fused projections. Dynamic rotary positions are calculated per request during continuous dispatch. LFM2 and InternLM2 share the packed feed-forward implementation for the `w1`, `w3`, and `w2` checkpoint projections.
+
+RoBERTa-PreLayerNorm keeps its pre-attention, pre-MLP, and final norms in the checkpoint's original locations. The ELECTRA causal generator keeps its factored embeddings and uses GELU in the prediction head even when the decoder blocks select another activation. Both reuse the standalone BERT decoder and cache.
+
+Fuyu uses the standalone Persimmon text decoder with a linear projection of flattened image patches. Pass the prepared patch tensor as `pixel_values` or `image_patches` alongside token IDs containing one placeholder per patch. Continuous dispatch projects each request's patches at prefill. The `Emu3` and `emu3_text_model` routes accept discrete token IDs and generate text or image token IDs. The image codec and composite Emu3 checkpoints have a separate runtime contract.
+
+| Standalone entry point | Configuration selected by this expansion | Retained request state |
+| --- | --- | --- |
+| `load_checkpoint` for MPT, InternLM2, and Emu3 text | Fused QKV, grouped QKV, and Llama-style attention respectively | Paged KV |
+| `load_checkpoint` for RoBERTa-PreLayerNorm and ELECTRA | Registered causal head and checkpoint-owned normalization and embedding paths | Paged KV and optional cross-attention projections |
+| `load_checkpoint` for mBART and Pegasus | Registered causal decoder and prepared source states | Paged KV and request-local source projections |
+| `load_checkpoint` for Fuyu | Persimmon plus prepared image patches | Paged KV after media prefill |
+| `load_checkpoint` for LFM2 | Full-attention and short-convolution schedule | Paged KV and bounded convolution history |
+
 The production AWQ processor shares channel statistics, scale grid selection, and reconstruction-error reductions through `gptqmodel_torch.awq_search`. Model capture, replay, and folding still use the integrated processor. Registry coverage for standalone conversion continues to distinguish RTN and calibrated GPTQ.
 
 | Integration step | Framework dependencies to replace or isolate | Evidence required |

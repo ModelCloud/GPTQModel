@@ -5,7 +5,7 @@
 from torch import nn
 
 from .hybrid_decoder import HybridDecoder
-from .llama import _Attention, _positive_float, _positive_int, _RMSNorm, _W1W3W2MLP, packed_linear
+from .llama import _W1W3W2MLP, _Attention, _positive_float, _positive_int, _RMSNorm, packed_linear
 from .mamba import causal_depthwise
 
 

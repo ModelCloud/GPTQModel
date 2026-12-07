@@ -5,7 +5,7 @@
 import torch
 from torch import nn
 
-from .llama import _Attention, _positive_int, _RMSNorm, _StandaloneDecoder, _W1W3W2MLP, packed_linear
+from .llama import _W1W3W2MLP, _Attention, _positive_int, _RMSNorm, _StandaloneDecoder, packed_linear
 from .nn import rotary_cos_sin
 
 
