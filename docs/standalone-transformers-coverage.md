@@ -68,6 +68,10 @@ The standalone causal decoder heads for BART, mBART, Pegasus, Blenderbot, Blende
 
 For Marian checkpoints with separate vocabularies, both the target embedding and the output projection must have `decoder_vocab_size` rows. Blenderbot Small follows the registered decoder’s `scale_embedding` setting before embedding normalization. Its default is `false`.
 
+## Decode with ProphetNet prediction streams
+
+`ProphetNetForCausalLM` accepts decoder token IDs and optional prepared `encoder_hidden_states` and `encoder_attention_mask`. The forward output exposes next-token `logits` with shape `[batch, length, vocabulary]` and, for `ngram > 1`, `logits_ngram` with shape `[batch, ngram - 1, length, vocabulary]`. Request `output_attentions` or `output_hidden_states` to inspect the content and prediction streams separately. Continuous dispatch evaluates the full prefix, caches the content stream and uses the first prediction stream for greedy continuation. Pass prepared sources through `processor_inputs` for conditioned requests.
+
 ## Decode a Whisper segment
 
 Load a packed `WhisperForConditionalGeneration` checkpoint and pass one fixed-length log-Mel segment per request. The processor for that checkpoint determines the number of mel bins and frames. Supply the decoder prefix IDs, including the desired language, task and timestamp-control tokens. Continuous dispatch performs greedy decoding and accepts caller-provided EOS IDs.

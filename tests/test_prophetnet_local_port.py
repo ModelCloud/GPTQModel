@@ -12,7 +12,7 @@ from gptqmodel.models.ports.prophetnet import ProphetNetConfig, ProphetNetForCau
 @pytest.mark.parametrize("ngram", [1, 2, 3])
 def test_content_and_future_streams(cross, ngram):
     spec = {"vocab_size": 64, "hidden_size": 32, "num_decoder_layers": 2, "num_decoder_attention_heads": 4,
-            "decoder_ffn_dim": 64, "num_encoder_attention_heads": 4, "ngram": ngram, "add_cross_attention": cross}
+            "decoder_ffn_dim": 64, "num_encoder_attention_heads": 4, "tie_word_embeddings": ngram != 1, "ngram": ngram, "add_cross_attention": cross}
     torch.manual_seed(401)
     ref = Oracle(OracleConfig(**spec)).eval()
     model = ProphetNetForCausalLM(ProphetNetConfig(**spec)).eval()

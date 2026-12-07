@@ -846,6 +846,7 @@ _DECODERS = {
     "mvp": (".bart", "StandaloneMvp"),
     "trocr": (".bart", "StandaloneTrOCR"),
     "bigbird_pegasus": (".bart", "StandaloneBigBirdPegasus"),
+    "prophetnet": (".prophetnet", "StandaloneProphetNet"),
     "blenderbot": (".bart", "StandaloneBlenderbot"),
     "blenderbot-small": (".bart", "StandaloneBlenderbotSmall"),
     "marian": (".bart", "StandaloneMarian"),
