@@ -599,3 +599,33 @@ def test_vendored_opt_matches_transformers(model_name, projection, tmp_path):
     _assert_hand_family_parity(
         "opt", "OPTConfig", config, model_name, {"input_ids": input_ids, "attention_mask": attention_mask}, tmp_path
     )
+
+
+@pytest.mark.parametrize("family", ["qwen2", "qwen2_moe", "qwen3", "qwen3_moe"])
+def test_qwen_single_kv_head_with_sliding_attention(family):
+    spec = json.loads((FIXTURES / f"{family}.json").read_text())
+    options = dict(spec["config"], use_sliding_window=True, sliding_window=2, num_key_value_heads=1)
+    if family != "qwen3_moe":
+        options["layer_types"] = ["full_attention", "sliding_attention"]
+    if family.startswith("qwen3"):
+        options.update(head_dim=8, attention_bias=True)
+    if family.endswith("_moe"):
+        options.update(mlp_only_layers=[0], norm_topk_prob=True, output_router_logits=True)
+    configs = _classes(family, spec["config_module"], spec["config_class"])
+    lm_name = next(name for _, name in spec["model_classes"] if name.endswith("ForCausalLM"))
+    models = _classes(family, f"modeling_{family}", lm_name)
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(17)
+        reference, local = [
+            model(config.from_dict(options, attn_implementation="eager")).eval()
+            for model, config in zip(models, configs)
+        ]
+    local.load_state_dict(reference.state_dict())
+    ids = torch.tensor([[0, 2, 5, 6, 7], [3, 4, 5, 6, 7]])
+    inputs = dict(input_ids=ids, labels=ids, attention_mask=ids.ne(0), use_cache=False,
+                  output_hidden_states=True, output_attentions=True)
+    with torch.no_grad():
+        expected, actual = reference(**inputs), local(**inputs)
+    assert expected.keys() == actual.keys()
+    for want, got in zip(_flatten(expected), _flatten(actual), strict=True):
+        assert torch.equal(want, got)
