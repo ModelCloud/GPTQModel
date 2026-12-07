@@ -153,3 +153,19 @@ def test_refresh_and_patch_recording_leave_independent_modeling_alone(tmp_path, 
     assert "configuration_test_decoder.py" in statuses
     assert name not in statuses
     assert not list(generator.PATCHES.glob("*.patch"))
+
+
+
+def test_generator_routes_activation_bindings_to_standalone():
+    source = (
+        "from ...activations import ACT2FN\n"
+        "if enabled:\n"
+        "    from transformers.activations import GELUTanh as TanhGELU\n"
+        "from ...cache_utils import DynamicCache\n"
+    )
+    assert _generator().rewrite(source) == (
+        "from gptqmodel_torch.activations import ACT2FN\n"
+        "if enabled:\n"
+        "    from gptqmodel_torch.activations import GELUTanh as TanhGELU\n"
+        "from transformers.cache_utils import DynamicCache\n"
+    )
