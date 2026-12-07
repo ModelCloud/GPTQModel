@@ -2,13 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Qwen3-VL with learned spatial embeddings, DeepStack and interleaved M-RoPE."""
 
+from functools import partial
 from math import isqrt
 from types import SimpleNamespace
 
 import torch
 from torch import nn
 
-from .llama import StandaloneQwen3
+from .llama import _MLP, StandaloneQwen3
+from .mixtral import SparseExpertMLP, normalize_expert_index
 from .qwen2_vl import (
     StandaloneQwen2VL,
     _Attention,
@@ -18,6 +20,7 @@ from .qwen2_vl import (
     _vision_rotary,
 )
 from .qwen2_vl import _Block as _VisionBlock
+from .qwen3_moe import StandaloneQwen3Moe, _Qwen3MoeLayer
 from .qwen3_vl_ops import (
     Qwen3VLVisionMLP,
     Qwen3VLVisionPatchEmbed,
@@ -87,7 +90,7 @@ class Qwen3VisionTower(nn.Module):
         return self.merger(x), deep
 
 
-class _Text(_MultimodalPositions, StandaloneQwen3):
+class _DeepStackText(_MultimodalPositions):
     select_axes = staticmethod(interleaved_multimodal_rotary)
 
     def __init__(self, config):
@@ -115,9 +118,32 @@ class _Text(_MultimodalPositions, StandaloneQwen3):
         return x
 
 
+class _Text(_DeepStackText, StandaloneQwen3):
+    run_layers = _DeepStackText.run_layers
+
+
+class _MoeLayer(_Qwen3MoeLayer):
+    # The multimodal production plan packs routed experts and keeps dense-only MLPs floating.
+    dense_mlp_class = partial(_MLP, linear=nn.Linear)
+    sparse_mlp_class = partial(SparseExpertMLP, stable_routing=False)
+
+
+class _MoeText(_DeepStackText, StandaloneQwen3Moe):
+    layer_class = _MoeLayer
+    run_layers = _DeepStackText.run_layers
+
+    def __init__(self, config):
+        config = dict(config)
+        config.setdefault("num_experts", config.get("num_local_experts", 60))
+        super().__init__(config)
+
+
 class StandaloneQwen3VL(StandaloneQwen2VL):
     family = "qwen3_vl"
     architecture = "Qwen3VLForConditionalGeneration"
+    text_class = _Text
+    text_type = "qwen3"
+    text_defaults = {}
 
     def __init__(self, config):
         nn.Module.__init__(self)
@@ -126,7 +152,7 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
             [],
             [self.architecture],
         ):
-            raise ValueError("Expected Qwen3VLForConditionalGeneration")
+            raise ValueError(f"Expected {self.architecture}")
         self.config = dict(config)
         text = {
             "hidden_size": 4096,
@@ -137,20 +163,21 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
             "head_dim": 128,
             "vocab_size": 151936,
             "rms_norm_eps": 1e-6,
+            **self.text_defaults,
             **(config.get("text_config") or {}),
         }
         vision = dict(config.get("vision_config") or {})
-        if text.get("model_type") not in (None, "qwen3_vl_text") or vision.get("model_type") not in (
+        if text.get("model_type") not in (None, self.family + "_text") or vision.get("model_type") not in (
             None,
-            "qwen3_vl_vision",
+            self.family + "_vision",
         ):
             raise ValueError("Unexpected Qwen3-VL text or vision architecture")
         text.pop("architectures", None)
         if text["num_key_value_heads"] is None:
             text["num_key_value_heads"] = text["num_attention_heads"]
-        self.tied_weights = bool(config.get("tie_word_embeddings") or text.get("tie_word_embeddings"))
+        self.tied_weights = bool(config.get("tie_word_embeddings", False))
         text.update(
-            model_type="qwen3",
+            model_type=self.text_type,
             tie_word_embeddings=self.tied_weights,
             quantization_config=config.get("quantization_config"),
         )
@@ -181,7 +208,10 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
             raise ValueError("Qwen3-VL merged patch width must match the decoder width")
         self.model = nn.Module()
         self.model.visual = Qwen3VisionTower(vision)
-        self._attach_decoder(text, _Text)
+        if text["head_dim"] is None:
+            text["head_dim"] = text["hidden_size"] // text["num_attention_heads"]
+        decoder = self._attach_decoder(text, self.text_class)
+        self.text_config = decoder.config
 
     def _visual_features(self, pixels, grid):
         return self.model.visual(pixels, grid)
@@ -191,3 +221,33 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
             video_grid = video_grid.repeat_interleave(video_grid[:, 0], dim=0)
             video_grid[:, 0] = 1
         return super()._positions(ids, types, mask, image_grid, video_grid, seconds)
+
+
+class StandaloneQwen3VLMoe(StandaloneQwen3VL):
+    family = "qwen3_vl_moe"
+    architecture = "Qwen3VLMoeForConditionalGeneration"
+    text_class = _MoeText
+    text_type = "qwen3_moe"
+    text_defaults = {
+        "hidden_size": 2048,
+        "intermediate_size": 5632,
+        "num_hidden_layers": 24,
+        "num_attention_heads": 16,
+        "num_key_value_heads": 16,
+        "head_dim": None,
+        "moe_intermediate_size": 1408,
+        "num_experts_per_tok": 4,
+        "norm_topk_prob": True,
+    }
+
+    def normalize_checkpoint_index(self, index):
+        index = super().normalize_checkpoint_index(index)
+        config = self.text_config
+        return normalize_expert_index(
+            index,
+            config["num_local_experts"],
+            config["hidden_size"],
+            config["moe_intermediate_size"],
+            self.family,
+            layers="model.language_model.layers",
+        )

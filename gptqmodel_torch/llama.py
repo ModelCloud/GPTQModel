@@ -163,7 +163,7 @@ def _validate(config, family):
         raise ValueError(f"Standalone{title} requires model_type='{family}'")
     if config.get("architectures") and config["architectures"] != [title + "ForCausalLM"]:
         raise ValueError(f"Standalone{title} requires a {title}ForCausalLM checkpoint")
-    if family not in ("starcoder2", "ministral3", "arcee", "nemotron", "apertus", "apertus1p5_text", "minicpm") and config.get("hidden_act", "silu") != "silu":
+    if family not in ("starcoder2", "ministral3", "phimoe", "arcee", "nemotron", "apertus", "apertus1p5_text", "minicpm") and config.get("hidden_act", "silu") != "silu":
         raise ValueError(f"Standalone{title} requires SiLU")
     window = config.get("sliding_window", 4096 if family == "mistral" else None)
     if family in ("llama", "glm", "glm4", "helium", "seed_oss", "stablelm", "apertus", "apertus1p5_text", "minicpm") and window is not None:
@@ -385,20 +385,23 @@ class _Attention(nn.Module):
         v = v.transpose(1, 2)
         if cache is not None:
             k, v = cache.update(k, v, self.index)
+        y = self.attend(q, k, v, mask)
+        return getattr(self, self.output_projection_name)(y.transpose(1, 2).reshape(*x.shape[:2], -1))
+
+    def attend(self, q, k, v, mask):
         k = repeat_kv(k, self.repeats)
         v = repeat_kv(v, self.repeats)
-        y = F.scaled_dot_product_attention(
+        return F.scaled_dot_product_attention(
             q, k, v, attn_mask=mask, is_causal=mask is None and q.shape[2] > 1, scale=self.scale
         )
-        return getattr(self, self.output_projection_name)(y.transpose(1, 2).reshape(*x.shape[:2], -1))
 
 
 class _MLP(GatedMLP):
     activation = staticmethod(F.silu)
-    def __init__(self, config, group):
+    def __init__(self, config, group, *, linear=None):
         super().__init__(
             config["hidden_size"], config["intermediate_size"], bias=config.get("mlp_bias", False),
-            linear=partial(packed_linear, config, group_size=group),
+            linear=linear or partial(packed_linear, config, group_size=group),
         )
 
     def forward(self, x):
@@ -407,14 +410,16 @@ class _MLP(GatedMLP):
 
 class _Layer(nn.Module):
     attention_class = _Attention
+    mlp_class = _MLP
+    norm_class = _RMSNorm
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
         self.self_attn = self.attention_class(config, index, heads, kv_heads, head_dim, group)
-        self.mlp = _MLP(config, group)
+        self.mlp = self.mlp_class(config, group)
         width, epsilon = config["hidden_size"], config.get("rms_norm_eps", 1e-6)
-        self.input_layernorm = _RMSNorm(width, epsilon)
-        self.post_attention_layernorm = _RMSNorm(width, epsilon)
+        self.input_layernorm = self.norm_class(width, epsilon)
+        self.post_attention_layernorm = self.norm_class(width, epsilon)
 
     def forward(self, x, rotations, mask, cache):
         x = x + self.self_attn(self.input_layernorm(x), rotations, mask, cache)
@@ -513,6 +518,7 @@ class _StandaloneDecoder(nn.Module):
     dispatch_model_masks = False
     final_norm_name = "norm"
     layer_class = _Layer
+    norm_class = _RMSNorm
     chunked_attention = False
     backbone_only = False
 
@@ -529,7 +535,7 @@ class _StandaloneDecoder(nn.Module):
             self.layer_class(config, i, heads, kv_heads, self.head_dim, group)
             for i in range(config["num_hidden_layers"])
         )
-        backbone.add_module(self.final_norm_name, _RMSNorm(width, config.get("rms_norm_eps", 1e-6)))
+        backbone.add_module(self.final_norm_name, self.norm_class(width, config.get("rms_norm_eps", 1e-6)))
         if not self.backbone_only:
             self.add_module("model", backbone)
             self.lm_head = nn.Linear(width, config["vocab_size"], bias=False)
@@ -795,6 +801,7 @@ _DECODERS = {
     "persimmon": (".phi", "StandalonePersimmon"),
     "phi": (".phi", "StandalonePhi"),
     "phi3": (".phi3", "StandalonePhi3"),
+    "phimoe": (".phimoe", "StandalonePhimoe"),
     "qwen": (".qwen", "StandaloneQwen"),
     "qwen2": StandaloneQwen2,
     "qwen2_5_vl": (".qwen2_vl", "StandaloneQwen25VL"),
@@ -803,6 +810,7 @@ _DECODERS = {
     "qwen2_vl_text": (".qwen2_vl", "StandaloneQwenVLText"),
     "qwen2_5_vl_text": (".qwen2_vl", "StandaloneQwenVLText"),
     "qwen2_vl": (".qwen2_vl", "StandaloneQwen2VL"),
+    "qwen3_vl_moe": (".qwen3_vl", "StandaloneQwen3VLMoe"),
     "qwen3_vl": (".qwen3_vl", "StandaloneQwen3VL"),
     "qwen3": StandaloneQwen3,
     "qwen3_moe": (".qwen3_moe", "StandaloneQwen3Moe"),

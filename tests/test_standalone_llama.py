@@ -14,6 +14,7 @@ import torch
 _ROOT = Path(__file__).resolve().parents[1]
 _PROMPTS = {"first": [1, 11, 9, 22, 7], "second": [1, 11, 9, 22, 18, 6, 17]}
 _NEW_TOKENS = 5
+_CALIBRATION_IDS = [[1, 7, 4, 6], [1, 9, 6, 3, 7, 5], [2, 5, 9, 8, 7]]
 
 
 def _worker(mode, checkpoint, device, destination):
@@ -180,7 +181,7 @@ def _run(mode, checkpoint, device, destination):
             from gptqmodel_torch.checkpoint import quantize_checkpoint
 
             calibration = (
-                {"calibration_data": [[1, 7, 4, 6], [1, 9, 6, 3, 7, 5], [2, 5, 9, 8, 7]], "desc_act": True}
+                {"calibration_data": _CALIBRATION_IDS, "desc_act": True}
                 if mode == "calibrate_gptq_v2" else {}
             )
             quantize_checkpoint(checkpoint, destination, group_size=32, checkpoint_format=conversions[mode], **calibration)
@@ -236,7 +237,8 @@ def _run(mode, checkpoint, device, destination):
     qwen4 = family in {"qwen4_text", "qwen4_dense_text", "qwen4_exp_text", "qwen4_moe_text"}
     # For RoBERTa the physical cache length affects position IDs following padding.
     padding_positions = family in {"roberta", "camembert", "xlm-roberta", "data2vec-text"}
-    stream_reference = qwen4 or padding_positions or family in {"mamba2", "falcon_h1", "bamba", "modernbert-decoder", "roformer"}
+    cached_reference = padding_positions or family == "phimoe"
+    stream_reference = qwen4 or cached_reference or family in {"mamba2", "falcon_h1", "bamba", "modernbert-decoder", "roformer"}
     if (family != "llama" and mode == "standalone") or (stream_reference and mode == "reference"):
         # Decode past multiple windows with chunks both wider and narrower
         # than the short window, then compare every position to a dense prefix.
@@ -278,7 +280,7 @@ def _run(mode, checkpoint, device, destination):
             ids = torch.tensor([prompt], device=device)
             cache = None
             for _ in range(_NEW_TOKENS):
-                if padding_positions:
+                if cached_reference:
                     result = model(input_ids=ids if cache is None else ids[:, -1:], cache=cache, use_cache=True)
                     cache = result.cache
                 else:
