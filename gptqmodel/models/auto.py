@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+import warnings
 
 from .._accelerate_isolation import isolate as _isolate_from_accelerate
 from .._alloc_conf import apply_default_alloc_conf
@@ -1221,13 +1222,18 @@ class GPTQModel:
             state_quant: Optional["LeapQuantConfig"] = None,
             tokenizer: Optional[PreTrainedTokenizerBase] = None,
             *,
-            kv_quant: Optional[TurboQuantConfig | SealKVConfig] = None,
+            kv: Optional[TurboQuantConfig | SealKVConfig] = None,
             **kwargs,
     ):
         ensure_nofile_limit()
-        if state_quant is not None and kv_quant is not None:
+        if "kv_quant" in kwargs:
+            if kv is not None:
+                raise TypeError("Pass only one of kv and the deprecated kv_quant keyword.")
+            warnings.warn("kv_quant= is deprecated. Use kv= instead.", FutureWarning, stacklevel=2)
+            kv = kwargs.pop("kv_quant")
+        if state_quant is not None and kv is not None:
             raise ValueError(
-                "GPTQModel.load: `state_quant` (LeapQuant) and `kv_quant` "
+                "GPTQModel.load: `state_quant` (LeapQuant) and `kv` "
                 "cannot be combined yet."
             )
         if type(fuse) is not bool:
@@ -1391,8 +1397,8 @@ class GPTQModel:
 
         if state_quant is not None:
             m.enable_state_quant(state_quant)
-        if kv_quant is not None:
-            m.enable_kv_quant(kv_quant)
+        if kv is not None:
+            m.enable_kv_quant(kv)
 
         # Weight quantization does not change the cache, so state what context
         # costs as soon as a model is loaded for inference.

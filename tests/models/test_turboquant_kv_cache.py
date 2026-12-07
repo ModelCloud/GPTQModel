@@ -4,7 +4,7 @@
 """Public ``GPTQModel`` integration for the TurboQuant KV cache.
 
 The tiny Llama port is loaded twice from one checkpoint: once dense and once
-with ``kv_quant``.  That keeps the weights identical and isolates the cache
+with ``kv``.  That keeps the weights identical and isolates the cache
 policy in the comparison.
 """
 
@@ -64,7 +64,7 @@ def source(tmp_path_factory):
 @pytest.fixture(scope="module")
 def loaded_models(source):
     dense = GPTQModel.load(source, device="cpu", dtype=torch.float32)
-    quant = GPTQModel.load(source, device="cpu", dtype=torch.float32, kv_quant=_DEFAULT_KV)
+    quant = GPTQModel.load(source, device="cpu", dtype=torch.float32, kv=_DEFAULT_KV)
     return dense, quant
 
 
@@ -100,7 +100,7 @@ def bias_source(tmp_path_factory):
 @pytest.fixture(scope="module")
 def bias_models(bias_source):
     dense = GPTQModel.load(bias_source, device="cpu", dtype=torch.float32)
-    quant = GPTQModel.load(bias_source, device="cpu", dtype=torch.float32, kv_quant=_DEFAULT_KV)
+    quant = GPTQModel.load(bias_source, device="cpu", dtype=torch.float32, kv=_DEFAULT_KV)
     return dense, quant
 
 
@@ -134,7 +134,7 @@ def test_load_enables_runtime_policy(loaded_models):
 def test_sealkv_generate_across_seal_boundary(source, loaded_models, device, key_bits, value_bits):
     from gptqmodel import SealKVConfig
 
-    model = GPTQModel.load(source, device=device, dtype=torch.float32, kv_quant=SealKVConfig(key_bits, value_bits))
+    model = GPTQModel.load(source, device=device, dtype=torch.float32, kv=SealKVConfig(key_bits, value_bits))
     ids = _ids(batch=1, length=384)
     output = model.generate(ids.to(device), min_new_tokens=3, max_new_tokens=3, return_dict_in_generate=True)
     dense, _ = loaded_models
@@ -151,13 +151,21 @@ def test_sealkv_generate_across_seal_boundary(source, loaded_models, device, key
             assert block[name + "_codes"].shape == (1, 2, 16, 32 * bits // 8)
 
 
+def test_legacy_kv_keyword(source):
+    with pytest.warns(FutureWarning, match="Use kv="):
+        model = GPTQModel.load(source, device="cpu", kv_quant=_DEFAULT_KV)
+    assert model.kv_quant == _DEFAULT_KV
+    with pytest.raises(TypeError, match="only one"):
+        GPTQModel.load(source, kv=_DEFAULT_KV, kv_quant=_DEFAULT_KV)
+
+
 def test_load_rejects_combined_policy(source):
     with pytest.raises(ValueError, match="cannot be combined"):
         GPTQModel.load(
             source,
             device="cpu",
             dtype=torch.float32,
-            kv_quant=_DEFAULT_KV,
+            kv=_DEFAULT_KV,
             state_quant=LeapQuantConfig(bits=8),
         )
 

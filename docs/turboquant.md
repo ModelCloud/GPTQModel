@@ -83,7 +83,7 @@ from gptqmodel import GPTQModel, TurboQuantConfig
 
 model = GPTQModel.load(
     "meta-llama/Llama-3.1-8B-Instruct",
-    kv_quant=TurboQuantConfig(key_bits=4, value_bits=3),
+    kv=TurboQuantConfig(key_bits=4, value_bits=3),
 )
 out = model.generate("...", max_new_tokens=128)
 ```
@@ -141,7 +141,7 @@ When caching is enabled, a caller-provided cache must be a
 
 ```mermaid
 flowchart TD
-    A["GPTQModel.generate"] --> B{"kv_quant set"}
+    A["GPTQModel.generate"] --> B{"kv set"}
     B -->|no| C["model.generate with caller kwargs"]
     B -->|yes| K{"effective use_cache"}
     K -->|false| C
@@ -184,14 +184,14 @@ flowchart LR
 
 ### Before and after
 
-| Area | Before | After (`kv_quant` set) |
+| Area | Before | After (`kv` set) |
 | --- | --- | --- |
 | Generation cache | Transformers builds a dense `DynamicCache`. | `GPTQModel.generate()` builds or reuses a `TurboQuantDynamicCache` and consumes an explicit `dynamic` selector. |
 | Persistent cache | Dense FP16/BF16 keys and values. | Packed code indices, FP32 vector RMS values, and optional QJL residuals. |
 | Attention read | Reads the dense cache directly. | Materializes the current dense K/V from the packed chunks, then runs the same attention kernel. |
 | Key distribution | Raw keys, including any attention bias. | Keys minus a frozen per-channel mean; the mean is restored at readout. |
 | Prefill and decode | One dense path. | Both paths quantize every appended token, including generated tokens. |
-| Default | Dense cache. | Unchanged when `kv_quant=None`. |
+| Default | Dense cache. | Unchanged when `kv=None`. |
 
 ## Storage
 
@@ -342,13 +342,13 @@ at the timer boundaries.
 ## SealKV
 
 Select SealKV for native full-attention generation with the same runtime
-`kv_quant` option. Keys and values independently accept 2, 3, or 4 payload
+`kv` option. Keys and values independently accept 2, 3, or 4 payload
 bits per coordinate. Existing checkpoints require no conversion.
 
 ```python
 from gptqmodel import GPTQModel, SealKVConfig
 
-model = GPTQModel.load(model_path, kv_quant=SealKVConfig(key_bits=4, value_bits=2))
+model = GPTQModel.load(model_path, kv=SealKVConfig(key_bits=4, value_bits=2))
 output = model.generate("Describe the scene.", max_new_tokens=32)
 ```
 
@@ -376,3 +376,56 @@ The default CPTC codebook uses the published 10-bit-window coefficients and
 Gaussian conditional-mean initialization. Select `codebook="1mad"` for the
 QTIP variant. See the [SealKV paper](https://arxiv.org/abs/2612.02036) and
 [CPTC table construction](https://arxiv.org/abs/2611.22019).
+
+### SealKV quality versus BF16
+
+GPT-QModel scored the same 1,024 next tokens at each prompt length on WikiText-2
+raw test, using BF16 SmolLM2-135M weights on one NVIDIA GB10. Each batch held
+eight disjoint passages with 128 teacher-forced decode steps per passage. Both
+prompt lengths ended at the same positions. SealKV used the default CPTC
+codebook and fused attention in every layer.
+
+Accuracy is the fraction of predictions matching the next token in the text.
+Agreement measures how often SealKV and BF16 chose the same token.
+Lower perplexity and lower mean KL divergence from BF16 are better.
+
+| Prompt tokens | Cache | Perplexity | Top-1 accuracy | BF16 agreement | KL (nats/token) | Retained KV (MiB) |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 512 | BF16 | 14.829 | 47.66% | 100.00% | 0.00000 | 112.50 |
+| 512 | K2V2 | 15.060 | 46.68% | 94.73% | 0.01499 | 74.70 |
+| 512 | K3V3 | 14.871 | 47.75% | 96.19% | 0.00433 | 77.51 |
+| 512 | K4V2 | 14.846 | 47.95% | 96.78% | 0.00365 | 77.51 |
+| 512 | K4V4 | 14.848 | 47.46% | 98.05% | 0.00199 | 80.32 |
+| 2,048 | BF16 | 11.917 | 50.68% | 100.00% | 0.00000 | 382.50 |
+| 2,048 | K2V2 | 12.605 | 49.71% | 91.89% | 0.03841 | 117.15 |
+| 2,048 | K3V3 | 12.060 | 50.78% | 95.90% | 0.00814 | 136.84 |
+| 2,048 | K4V2 | 12.049 | 50.68% | 96.19% | 0.00716 | 136.84 |
+| 2,048 | K4V4 | 11.960 | 50.88% | 97.46% | 0.00307 | 156.53 |
+
+At 2,048 prompt tokens, K4V4 increased perplexity by 0.043 and agreed with BF16
+on 97.46% of predictions. K2V2 increased perplexity by 0.688 and agreed on
+91.89%. Each correct prediction moves accuracy by about 0.10 percentage points
+on this sample. The retained sizes above cover all 30 layers and all eight
+sequences after the final decode step (640 or 2,176 cached tokens).
+
+Reproduce with `python scripts/benchmark_sealkv_quality.py`. The measured model
+snapshot was `HuggingFaceTB/SmolLM2-135M@93efa2f097d58c2a74874c7e644dbc9b0cee75a2`.
+
+### KV-cache size reductions versus BF16
+
+These are live cache-tensor sizes for **one Qwen3-8B-shaped attention layer and
+one sequence** (8 KV heads, head width 128). Each measurement follows a prefill
+and one decode step. Counts include the dense sink and recent window, packed
+keys and values, means, scales, codebook, rotation signs and reserved packed
+capacity. Model weights, temporary attention buffers and CUDA allocator overhead
+are outside this metric.
+
+| Cache | 4,096 tokens | 16,384 tokens | 65,536 tokens | Reduction at 65,536 | Compression at 65,536 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| BF16 | 16.00 MiB | 64.00 MiB | 256.00 MiB | 0.00% | 1.00× |
+| K2V2 | 3.74 MiB | 10.89 MiB | 39.48 MiB | 84.58% | 6.48× |
+| K3V3 | 4.68 MiB | 14.82 MiB | 55.42 MiB | 78.35% | 4.62× |
+| K4V2 | 4.68 MiB | 14.82 MiB | 55.42 MiB | 78.35% | 4.62× |
+| K4V4 | 5.61 MiB | 18.76 MiB | 71.36 MiB | 72.13% | 3.59× |
+
+Reproduce with `python scripts/benchmark_sealkv_attention.py --cache-size --batch 1 --context 4096 16384 65536`.

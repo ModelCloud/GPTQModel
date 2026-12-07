@@ -70,18 +70,45 @@ def run(batch, length, kb, vb, repeats):
     print(f"{batch},{length},{kb},{vb},{dense_ms:.4f},{packed_ms:.4f},{dense_ms / packed_ms:.2f}", flush=True)
 
 
+@torch.inference_mode()
+def cache_size(batch, length, kb, vb):
+    """Measure a live Qwen3-8B-shaped layer after prefill and one fused decode."""
+    dim, heads = 128, 8
+    cfg = LlamaConfig(head_dim=dim, num_attention_heads=32, num_key_value_heads=heads, num_hidden_layers=1)
+    layer = make_kv_quant_cache(cfg, SealKVConfig(kb, vb)).layers[0]
+    keys, values = (torch.randn(batch, heads, length, dim, device="cuda", dtype=torch.bfloat16) for _ in range(2))
+    layer.update(keys[..., :-1, :], values[..., :-1, :])
+    q = torch.randn(batch, 32, 1, dim, device=keys.device, dtype=keys.dtype)
+    layer._decode_attention(q, keys[..., -1:, :], values[..., -1:, :], None, dim**-0.5)
+    dense_bytes = sum(t.numel() * t.element_size() for t in (keys, values))
+    packed_bytes = layer.storage_bytes() + sum(t.numel() * t.element_size() for t in (layer.signs, layer.book))
+    print(
+        f"{batch},{length},{kb},{vb},{dense_bytes},{packed_bytes},{100 * (1 - packed_bytes / dense_bytes):.2f}",
+        flush=True,
+    )
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--batch", type=int, nargs="+", default=[1, 8])
     parser.add_argument("--context", type=int, nargs="+", default=[16384, 65536])
     parser.add_argument("--bits", type=int, choices=[2, 3, 4], nargs="+", default=[2, 3, 4])
     parser.add_argument("--repeats", type=int, default=9)
+    parser.add_argument("--cache-size", action="store_true", help="measure live cache storage instead of latency")
     args = parser.parse_args()
     if min(args.batch) < 1 or args.repeats < 1 or any(n <= 384 or n % 16 for n in args.context):
         parser.error("use positive batches and repeats, and contexts divisible by 16 above 384")
     torch.manual_seed(42)
-    print("batch,context,key_bits,value_bits,bf16_ms,packed_ms,speedup")
+    if args.cache_size:
+        print("batch,context,key_bits,value_bits,bf16_bytes,sealkv_bytes,saved_pct")
+    else:
+        print("batch,context,key_bits,value_bits,bf16_ms,packed_ms,speedup")
     for batch in args.batch:
         for context in args.context:
             for bits in args.bits:
-                run(batch, context, bits, bits, args.repeats)
+                if args.cache_size:
+                    cache_size(batch, context, bits, bits)
+                else:
+                    run(batch, context, bits, bits, args.repeats)
+            if args.cache_size and 4 in args.bits and 2 in args.bits:
+                cache_size(batch, context, 4, 2)

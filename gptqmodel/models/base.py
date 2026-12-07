@@ -5850,7 +5850,7 @@ class BaseQModel(nn.Module):
 
         if config is not None and not isinstance(config, (TurboQuantConfig, SealKVConfig)):
             raise TypeError(
-                f"kv_quant must be a TurboQuantConfig, SealKVConfig or None, got {type(config).__name__}"
+                f"kv must be a TurboQuantConfig, SealKVConfig or None, got {type(config).__name__}"
             )
         if config is not None and getattr(self, "state_quant", None) is not None:
             raise ValueError(
