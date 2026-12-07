@@ -622,8 +622,8 @@ def test_qwen_single_kv_head_with_sliding_attention(family):
         ]
     local.load_state_dict(reference.state_dict())
     ids = torch.tensor([[0, 2, 5, 6, 7], [3, 4, 5, 6, 7]])
-    inputs = dict(input_ids=ids, labels=ids, attention_mask=ids.ne(0), use_cache=False,
-                  output_hidden_states=True, output_attentions=True)
+    inputs = {"input_ids": ids, "labels": ids, "attention_mask": ids.ne(0), "use_cache": False,
+                  "output_hidden_states": True, "output_attentions": True}
     with torch.no_grad():
         expected, actual = reference(**inputs), local(**inputs)
     assert expected.keys() == actual.keys()
