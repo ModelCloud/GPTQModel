@@ -274,6 +274,13 @@ def summarize_admmq_diagnostics(
         and not isinstance(value, bool)
         and not math.isfinite(float(value))
     )
+    grid_selected = []
+    for name in solved:
+        record = layers[name]
+        candidates = record.get("grid_candidates")
+        if candidates and "grid_selected" in record and record["grid_selected"] != candidates[0]:
+            grid_selected.append(name)
+    grid_gains = [layers[name].get("grid_selection_gain") for name in solved]
 
     return {
         "layers": len(names),
@@ -294,6 +301,8 @@ def summarize_admmq_diagnostics(
         "condition_number": _diagnostics_stats(condition_numbers),
         "condition_number_nonfinite": nonfinite_condition_numbers,
         "iterations": _diagnostics_stats(iterations),
+        "grid_selected_layers": grid_selected,
+        "grid_selection_gain": _diagnostics_stats(grid_gains),
     }
 
 
@@ -368,11 +377,18 @@ class ADMMQ(GPTQ):
             return [(0, self.columns)]
         return [(start, min(start + int(group_size), self.columns)) for start in range(0, self.columns, int(group_size))]
 
-    def _fit_grids(self, weight: torch.Tensor) -> List[_Grid]:
-        """Fit one ``(scale, zero)`` grid per quantization group on ``weight``."""
+    def _fit_grids(self, weight: torch.Tensor, mse_norm: Optional[float] = None) -> List[_Grid]:
+        """Fit one ``(scale, zero)`` grid per quantization group on ``weight``.
+
+        ``mse_norm`` overrides the configured MSE shrink-search exponent for
+        this fit. The initial-grid selector uses it to evaluate the amax and
+        standard MSE grids without mutating the solver's config.
+        """
 
         grids: List[_Grid] = []
         probe = copy.deepcopy(self.quantizer)
+        if mse_norm is not None:
+            probe.qcfg.mse.norm = mse_norm
         if int(getattr(probe, "_maxq_value", 0)) <= 0:
             probe.configure(perchannel=True)
         for start, end in self._group_ranges():
@@ -389,6 +405,62 @@ class ADMMQ(GPTQ):
                 )
             )
         return grids
+
+    def _admm_weight_solve(self, weight: torch.Tensor, hessian: torch.Tensor) -> Tuple[torch.Tensor, List[_Grid]]:
+        """Run the configured grid first, with an optional alternate standard grid."""
+
+        mode = self.qcfg.grid_search
+        primary_norm = self.qcfg.mse.norm
+        norms = [primary_norm]
+        if mode != "off" and primary_norm in (0.0, 2.0):
+            norms.append(2.0 - primary_norm)
+
+        # Both starts and the reported loss use the same damped Hessian.
+        diagonal = hessian.diagonal()
+        diagonal.add_(float(self.qcfg.damp_percent) * diagonal.mean())
+
+        evaluated = []
+        objectives = {}
+        failed_starts = []
+        best = None
+        last_failure = None
+        for norm in norms:
+            evaluated.append(norm)
+            try:
+                quantized, grids, diagnostics = self._admm_solve_with_norm(weight, hessian, norm)
+            except _AdmmNumericalFailure as exc:
+                failed_starts.append({"mse_norm": norm, "reason": exc.reason})
+                # Factorization and iteration frames hold large tensors.
+                # Keep the failure details without keeping that workspace alive.
+                exc.__traceback__ = None
+                exc.__cause__ = None
+                exc.__context__ = None
+                last_failure = exc
+                continue
+
+            objective = diagnostics["final_objective"]
+            objectives[norm] = objective
+            # A strict comparison keeps the configured start on an exact tie.
+            if best is None or objective < objectives[best[0]]:
+                best = norm, quantized, grids, diagnostics
+            if mode == "fallback" and not diagnostics["fallback_to_rtn"]:
+                break
+
+        grid_diagnostics = {"grid_candidates": evaluated, "grid_final_objectives": objectives}
+        if failed_starts:
+            grid_diagnostics["grid_failed_starts"] = failed_starts
+        if best is None:
+            last_failure.diagnostics = {**(last_failure.diagnostics or {}), **grid_diagnostics}
+            raise last_failure
+
+        best_norm, best_quantized, best_grids, best_diagnostics = best
+        primary_objective = objectives.get(primary_norm, 0.0)
+        gain = 0.0
+        if primary_objective > 0.0:
+            gain = (primary_objective - objectives[best_norm]) / primary_objective
+        best_diagnostics.update(grid_diagnostics, grid_selected=best_norm, grid_selection_gain=gain)
+        self.admmq_diagnostics = best_diagnostics
+        return best_quantized, best_grids
 
     @staticmethod
     def _project(weight: torch.Tensor, grids: Sequence[_Grid]) -> torch.Tensor:
@@ -573,17 +645,19 @@ class ADMMQ(GPTQ):
             return True
         return condition_number > float(cfg.pairswap_condition_threshold)
 
-    def _admm_weight_solve(self, weight: torch.Tensor, hessian: torch.Tensor) -> Tuple[torch.Tensor, List[_Grid]]:
-        """Run Algorithm 1 on one already-prepared ``[out, in]`` weight matrix."""
+    def _admm_solve_with_norm(
+        self,
+        weight: torch.Tensor,
+        hessian: torch.Tensor,
+        mse_norm: float,
+    ) -> Tuple[torch.Tensor, List[_Grid], dict]:
+        """Run Algorithm 1 from one fitted grid using the already-damped Hessian."""
 
         cfg = self.qcfg
         rows, columns = weight.shape
         dtype = weight.dtype
 
-        diagonal = torch.diagonal(hessian)
-        # Match the GPTQ family's damped objective: the solve owns this
-        # Hessian copy, so damp it in place exactly once.
-        diagonal.add_(float(cfg.damp_percent) * diagonal.mean())
+        diagonal = hessian.diagonal()
         safe_diagonal = torch.where(diagonal > 0, diagonal, torch.ones_like(diagonal))
         sigma = safe_diagonal.rsqrt()
         column_sigma = sigma.unsqueeze(0)
@@ -614,7 +688,7 @@ class ADMMQ(GPTQ):
             enabled=bool(cfg.adaptive_penalty),
         )
 
-        grids = self._fit_grids(weight)
+        grids = self._fit_grids(weight, mse_norm=mse_norm)
         rtn = self._project(weight, grids)
         rtn_grids = grids
         initial_objective = self._objective(weight, rtn, hessian)
@@ -670,6 +744,7 @@ class ADMMQ(GPTQ):
                             "refresh_accepted": refresh_accepted,
                             "refresh_improvement": refresh_improvement,
                             "initial_objective": initial_objective_value,
+                            "grid_mse_norm": mse_norm,
                         },
                     )
                 continuous[start:end] = block
@@ -711,7 +786,7 @@ class ADMMQ(GPTQ):
                 if flat:
                     refresh_attempted = True
                     continuous_weight = continuous * column_sigma
-                    refreshed = self._fit_grids(continuous_weight)
+                    refreshed = self._fit_grids(continuous_weight, mse_norm=mse_norm)
                     refreshed_projection = self._project(target_weight, refreshed)
                     old_value = float(projection_objective(target_scaled, discrete).item())
                     new_value = float(
@@ -751,9 +826,10 @@ class ADMMQ(GPTQ):
             finite_final = bool(torch.isfinite(final_objective))
             fallback_reason = "non_finite_objective" if not finite_final else "worse_than_rtn"
             log.warn(
-                "ADMM-Q: module `%s` did not improve on its RTN initialization "
-                "(initial=%s final=%s); keeping the RTN projection.",
+                "ADMM-Q: module `%s` start with mse=%s did not improve on its RTN initialization "
+                "(initial=%s final=%s); using its RTN projection as the candidate.",
                 self.name,
+                mse_norm,
                 initial_objective_value,
                 float(final_objective.item()) if finite_final else "nan",
             )
@@ -763,7 +839,8 @@ class ADMMQ(GPTQ):
             flips = 0
             fallback_to_rtn = True
 
-        self.admmq_diagnostics = {
+        final_value = float(final_objective.item())
+        diagnostics = {
             "status": "solved",
             "converged": stop_reason == "early_stop",
             "stop_reason": stop_reason,
@@ -784,9 +861,17 @@ class ADMMQ(GPTQ):
             "fallback_strategy": FallbackStrategy.RTN.value if fallback_to_rtn else None,
             "fallback_reason": fallback_reason,
             "initial_objective": initial_objective_value,
-            "final_objective": float(final_objective.item()),
+            "final_objective": final_value,
+            "grid_mse_norm": mse_norm,
         }
-        return quantized, grids
+        if not math.isfinite(final_value):
+            diagnostics.update(converged=False, stop_reason="fallback", fallback_reason="non_finite_loss")
+            raise _AdmmNumericalFailure(
+                "non_finite_loss",
+                iterations=iterations,
+                diagnostics=diagnostics,
+            )
+        return quantized, grids, diagnostics
 
     def _solve_device(self, source_device: torch.device) -> torch.device:
         """Return the device that runs one layer's ADMM-Q solve.
@@ -825,6 +910,9 @@ class ADMMQ(GPTQ):
             "fallback_reason": reason if reason == "insufficient_calibration" else None,
             "initial_objective": None,
             "final_objective": None,
+            "grid_mse_norm": None,
+            "grid_candidates": [],
+            "grid_selection_gain": 0.0,
         }
 
     def _fallback_quantize(
@@ -967,6 +1055,9 @@ class ADMMQ(GPTQ):
                         "fallback_reason": reason,
                         "initial_objective": None,
                         "final_objective": None,
+                        "grid_mse_norm": None,
+                        "grid_candidates": [],
+                        "grid_selection_gain": 0.0,
                     }
                     if isinstance(exc, _AdmmNumericalFailure) and exc.diagnostics is not None:
                         self.admmq_diagnostics.update(exc.diagnostics)

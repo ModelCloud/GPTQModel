@@ -5790,6 +5790,14 @@ _DYNAMIC_INTEGER_BOUNDS: Dict[str, Tuple[int, Optional[int], bool, bool, str]] =
 #: PairSwap activation policy accepted by ``ADMMQConfig``.
 _ADMMQ_PAIRSWAP_MODES = ("always", "auto", "off")
 
+#: Grid-start policy accepted by ``ADMMQConfig``.
+_ADMMQ_GRID_SEARCH_MODES = ("off", "fallback", "always")
+
+_ADMMQ_DYNAMIC_CHOICES = {
+    "pairswap_mode": _ADMMQ_PAIRSWAP_MODES,
+    "grid_search": _ADMMQ_GRID_SEARCH_MODES,
+}
+
 
 def _coerce_dynamic_integer(owner_name: str, label: str, value: Any, range_text: str) -> int:
     """Coerce one dynamic integer the way the top-level ``int()`` path does."""
@@ -5880,10 +5888,11 @@ def _validate_dynamic_numeric_overrides(owner, layer_name: str, layer_dict: Mapp
             if number not in (4, 8):
                 raise ValueError(f"{owner_name}: `{label}` must be 4 or 8, got {value!r}.")
             continue
-        if canonical == "pairswap_mode":
-            if not isinstance(value, str) or value not in _ADMMQ_PAIRSWAP_MODES:
+        choices = _ADMMQ_DYNAMIC_CHOICES.get(canonical)
+        if choices is not None:
+            if not isinstance(value, str) or value not in choices:
                 raise ValueError(
-                    f"{owner_name}: `{label}` must be one of {list(_ADMMQ_PAIRSWAP_MODES)}, got {value!r}."
+                    f"{owner_name}: `{label}` must be one of {list(choices)}, got {value!r}."
                 )
             continue
         integer_bounds = _DYNAMIC_INTEGER_BOUNDS.get(canonical)
@@ -6217,6 +6226,7 @@ _ADMMQ_SOLVER_FIELDS = (
     "max_iter", "rho", "rho_update", "update_iter", "switch_iter", "early_stop_tol", "adaptive_penalty",
     "stagnation_window", "stagnation_tol", "refresh_on_stagnation", "refresh_accept_rel", "pairswap_mode",
     "pairswap_rounds", "pairswap_pairs", "pairswap_batch", "pairswap_seed", "pairswap_condition_threshold",
+    "grid_search",
 )
 # OSTQuant teacher top-k cache placement. The cache only changes calibration
 # time and host/device memory, so it is runtime-only and is not serialized.
@@ -9111,7 +9121,9 @@ class ADMMQConfig(GPTQConfig):
     # measured 4-bit WikiText-2 rows are better with the search off, while the
     # paper and the low-bit measurement favor it. ``None`` therefore selects
     # the bit-adaptive default: on for 3 bits, off for 4-8 bits. Any explicit
-    # value, including 0, overrides it.
+    # value, including 0, overrides it as the primary grid. With
+    # ``grid_search`` enabled, the solver may still run from the other
+    # standard grid and keep the better result.
     mse: Optional[Union[MSEConfig, Dict[str, Any], int, float]] = field(
         default=None,
         metadata={
@@ -9136,6 +9148,14 @@ class ADMMQConfig(GPTQConfig):
     stagnation_tol: float = field(default=1e-3)
     refresh_on_stagnation: bool = field(default=True)
     refresh_accept_rel: float = field(default=0.0)
+
+    # Grid-start policy. ``"fallback"`` (the default) keeps the configured
+    # start and retries the other standard grid only when it falls back to RTN
+    # or fails numerically. ``"always"`` runs both standard starts and keeps
+    # the lower final objective; it improves the layer objective but can move
+    # model perplexity, so it is opt-in. ``"off"`` runs only the configured
+    # grid. An explicit non-standard `mse` is a single start.
+    grid_search: str = field(default="fallback")
 
     # PairSwap local search over adjacent grid cells.
     pairswap_mode: str = field(default="always")
@@ -9220,6 +9240,14 @@ class ADMMQConfig(GPTQConfig):
             raise ValueError(
                 f"{owner}: `pairswap_mode` must be one of {list(_ADMMQ_PAIRSWAP_MODES)}, "
                 f"got {self.pairswap_mode!r}."
+            )
+        if (
+            not isinstance(self.grid_search, str)
+            or self.grid_search not in _ADMMQ_GRID_SEARCH_MODES
+        ):
+            raise ValueError(
+                f"{owner}: `grid_search` must be one of {list(_ADMMQ_GRID_SEARCH_MODES)}, "
+                f"got {self.grid_search!r}."
             )
 
     def _update_meta_payload(self, meta_payload: Dict[str, Any]) -> None:
