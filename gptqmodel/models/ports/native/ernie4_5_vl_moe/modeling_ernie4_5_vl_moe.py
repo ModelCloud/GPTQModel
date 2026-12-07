@@ -1,11 +1,17 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 """ERNIE 4.5 multimodal decoder with modality-specific routed experts."""
+
 import copy
 import torch
 from torch import nn
-from transformers.activations import ACT2FN
-from transformers.modeling_outputs import BaseModelOutput, BaseModelOutputWithPooling, MoeModelOutputWithPast, MultimodalMoeBaseModelOutputWithPast, MultimodalMoeCausalLMOutputWithPast
+from transformers.modeling_outputs import (
+    BaseModelOutput,
+    BaseModelOutputWithPooling,
+    MoeModelOutputWithPast,
+    MultimodalMoeBaseModelOutputWithPast,
+    MultimodalMoeCausalLMOutputWithPast,
+)
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 from transformers.vision_utils import get_vision_attention_seqlens, get_vision_position_ids
@@ -79,8 +85,12 @@ class Ernie4_5_VLMoeVariableResolutionResamplerModel(nn.Module):
         super().__init__()
         v, t = config.vision_config, config.text_config
         self.spatial_merge_size, self.temporal_merge_size = v.spatial_merge_size, v.temporal_merge_size
-        self.spatial_linear = Ernie4_5_VLMoeVisionMLP(v.hidden_size * v.spatial_merge_size**2, t.hidden_size, v.rms_norm_eps)
-        self.temporal_linear = Ernie4_5_VLMoeVisionMLP(t.hidden_size * v.temporal_merge_size, t.hidden_size, v.rms_norm_eps)
+        self.spatial_linear = Ernie4_5_VLMoeVisionMLP(
+            v.hidden_size * v.spatial_merge_size**2, t.hidden_size, v.rms_norm_eps
+        )
+        self.temporal_linear = Ernie4_5_VLMoeVisionMLP(
+            t.hidden_size * v.temporal_merge_size, t.hidden_size, v.rms_norm_eps
+        )
         self.mlp = nn.Linear(t.hidden_size, t.hidden_size)
         self.after_norm = core.Ernie4_5_MoeRMSNorm(t.hidden_size, t.rms_norm_eps)
 
@@ -101,14 +111,26 @@ class Ernie4_5_VLMoeMoeBlock(nn.Module):
     def __init__(self, config):
         super().__init__()
         for i, name in enumerate(("text_moe", "vision_moe")):
-            settings = core.Ernie4_5_MoeConfig.from_dict({**config.to_dict(), "moe_intermediate_size": config.moe_intermediate_size[i], "moe_num_shared_experts": 0})
+            settings = core.Ernie4_5_MoeConfig.from_dict(
+                {
+                    **config.to_dict(),
+                    "moe_intermediate_size": config.moe_intermediate_size[i],
+                    "moe_num_shared_experts": 0,
+                }
+            )
             settings._experts_implementation = config._experts_implementation
             setattr(self, name, core.Ernie4_5_MoeSparseMoeBlock(settings))
-        self.shared_experts = core.Ernie4_5_MoeMLP(config, config.moe_intermediate_size[0] * config.moe_num_shared_experts)
+        self.shared_experts = core.Ernie4_5_MoeMLP(
+            config, config.moe_intermediate_size[0] * config.moe_num_shared_experts
+        )
 
     def forward(self, x, modality=None):
         flat = x.flatten(0, 1)
-        visual = torch.zeros(flat.size(0), dtype=torch.bool, device=x.device) if modality is None else modality.flatten().bool()
+        visual = (
+            torch.zeros(flat.size(0), dtype=torch.bool, device=x.device)
+            if modality is None
+            else modality.flatten().bool()
+        )
         y = torch.empty_like(flat)
         for mask, experts in ((visual, self.vision_moe), (~visual, self.text_moe)):
             if mask.any():
@@ -121,15 +143,35 @@ class Ernie4_5_VLMoeDecoderLayer(core.Ernie4_5_MoeDecoderLayer):
         nn.Module.__init__(self)
         self.self_attn = core.Ernie4_5_MoeAttention(config, layer_idx)
         self.self_attn.layer_type = "full_attention"
-        self.mlp = Ernie4_5_VLMoeMoeBlock(config) if config.mlp_layer_types[layer_idx] == "sparse" else core.Ernie4_5_MoeMLP(config)
+        self.mlp = (
+            Ernie4_5_VLMoeMoeBlock(config)
+            if config.mlp_layer_types[layer_idx] == "sparse"
+            else core.Ernie4_5_MoeMLP(config)
+        )
         self.input_layernorm = core.Ernie4_5_MoeRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = core.Ernie4_5_MoeRMSNorm(config.hidden_size, config.rms_norm_eps)
 
-    def forward(self, hidden_states, attention_mask=None, position_embeddings=None, cache=None, moe_mm_token_type_ids=None, **kwargs):
-        attn, _ = self.self_attn(self.input_layernorm(hidden_states), attention_mask=attention_mask, cache=cache, position_embeddings=position_embeddings, **kwargs)
+    def forward(
+        self,
+        hidden_states,
+        attention_mask=None,
+        position_embeddings=None,
+        cache=None,
+        moe_mm_token_type_ids=None,
+        **kwargs,
+    ):
+        attn, _ = self.self_attn(
+            self.input_layernorm(hidden_states),
+            attention_mask=attention_mask,
+            cache=cache,
+            position_embeddings=position_embeddings,
+            **kwargs,
+        )
         x = hidden_states + attn
         z = self.post_attention_layernorm(x)
-        return x + (self.mlp(z, moe_mm_token_type_ids) if isinstance(self.mlp, Ernie4_5_VLMoeMoeBlock) else self.mlp(z))
+        return x + (
+            self.mlp(z, moe_mm_token_type_ids) if isinstance(self.mlp, Ernie4_5_VLMoeMoeBlock) else self.mlp(z)
+        )
 
 
 class Ernie4_5_VLMoeTextRotaryEmbedding(core.Ernie4_5_MoeRotaryEmbedding):
@@ -137,18 +179,20 @@ class Ernie4_5_VLMoeTextRotaryEmbedding(core.Ernie4_5_MoeRotaryEmbedding):
     def compute_default_rope_parameters(config, **kwargs):
         freq, scale = core.Ernie4_5_MoeRotaryEmbedding.compute_default_rope_parameters(config, **kwargs)
         row, col, _ = config.rope_parameters["mrope_section"]
-        spatial = freq[:row + col]
-        return torch.cat((spatial[::2], spatial[1::2], freq[row + col:])), scale
+        spatial = freq[: row + col]
+        return torch.cat((spatial[::2], spatial[1::2], freq[row + col :])), scale
 
     def forward(self, x, position_ids):
         cos, sin = super().forward(x, position_ids)
         row, col, time = self.config.rope_parameters["mrope_section"]
+
         def select(value):
             rows = value[1, ..., :row]
-            cols = value[2, ..., row:row+col]
+            cols = value[2, ..., row : row + col]
             interleaved = torch.stack((rows, cols), dim=-1).flatten(-2)
-            half = torch.cat((interleaved, value[0, ..., row+col:row+col+time]), dim=-1)
+            half = torch.cat((interleaved, value[0, ..., row + col : row + col + time]), dim=-1)
             return torch.cat((half, half), -1)
+
         return select(cos), select(sin)
 
 
@@ -186,6 +230,7 @@ class Ernie4_5_VLMoeModel(CompositeModel, Ernie4_5_VLMoePreTrainedModel):
         output["pooler_output"] = pooled.split(sizes.tolist())
         return output
 
+
 class Ernie4_5_VLMoeForConditionalGeneration(ConditionalGeneration, Ernie4_5_VLMoePreTrainedModel):
     config_class = Ernie4_5_VLMoeConfig
     composite_class = Ernie4_5_VLMoeModel
@@ -198,4 +243,8 @@ Ernie4_5_VL_MoeTextModel = Ernie4_5_VLMoeTextModel
 Ernie4_5_VL_MoeForConditionalGeneration = Ernie4_5_VLMoeForConditionalGeneration
 Ernie4_5_VL_MoeVisionTransformerPretrainedModel = Ernie4_5_VLMoeVisionTransformerPretrainedModel
 Ernie4_5_VL_MoeVariableResolutionResamplerModel = Ernie4_5_VLMoeVariableResolutionResamplerModel
-__all__ = [name for name in globals() if name.startswith(("Ernie4_5_VLMoe", "Ernie4_5_VL_Moe")) and name.endswith(("Model","Generation"))]
+__all__ = [
+    name
+    for name in globals()
+    if name.startswith(("Ernie4_5_VLMoe", "Ernie4_5_VL_Moe")) and name.endswith(("Model", "Generation"))
+]

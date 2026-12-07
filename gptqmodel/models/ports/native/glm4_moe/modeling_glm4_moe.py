@@ -11,8 +11,12 @@ from transformers.utils.output_capturing import OutputRecorder
 from ..deepseek_v3 import modeling_deepseek_v3 as core
 from ..gpt_neox.modeling_gpt_neox import apply_rotary_pos_emb
 from ..llama.modeling_llama import eager_attention_forward
-from ..phi.modeling_phi import PhiRotaryEmbedding as Glm4MoeRotaryEmbedding
+from ..phi.modeling_phi import PhiRotaryEmbedding
 from .configuration_glm4_moe import Glm4MoeConfig
+
+
+class Glm4MoeRotaryEmbedding(PhiRotaryEmbedding):
+    pass
 
 
 class Glm4MoeAttention(nn.Module):
@@ -32,8 +36,8 @@ class Glm4MoeAttention(nn.Module):
         self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.o_proj = nn.Linear(query_width, config.hidden_size, bias=False)
         if config.use_qk_norm:
-            self.q_norm = core.DeepseekV3RMSNorm(self.head_dim, config.rms_norm_eps)
-            self.k_norm = core.DeepseekV3RMSNorm(self.head_dim, config.rms_norm_eps)
+            self.q_norm = Glm4MoeRMSNorm(self.head_dim, config.rms_norm_eps)
+            self.k_norm = Glm4MoeRMSNorm(self.head_dim, config.rms_norm_eps)
 
     @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
@@ -64,15 +68,33 @@ class Glm4MoeAttention(nn.Module):
         return self.o_proj(context.reshape(batch, length, -1)), weights
 
 
-Glm4MoeRMSNorm = core.DeepseekV3RMSNorm
-Glm4MoeTopkRouter = core.DeepseekV3TopkRouter
-Glm4MoeExperts = core.DeepseekV3Experts
-Glm4MoeMLP = core.DeepseekV3MLP
-Glm4MoeMoE = core.DeepseekV3MoE
+class Glm4MoeRMSNorm(core.DeepseekV3RMSNorm):
+    pass
+
+
+class Glm4MoeTopkRouter(core.DeepseekV3TopkRouter):
+    pass
+
+
+class Glm4MoeExperts(core.DeepseekV3Experts):
+    pass
+
+
+class Glm4MoeMLP(core.DeepseekV3MLP):
+    pass
+
+
+class Glm4MoeMoE(core.DeepseekV3MoE):
+    experts_class = Glm4MoeExperts
+    router_class = Glm4MoeTopkRouter
+    mlp_class = Glm4MoeMLP
 
 
 class Glm4MoeDecoderLayer(core.DeepseekV3DecoderLayer):
     attention_class = Glm4MoeAttention
+    norm_class = Glm4MoeRMSNorm
+    mlp_class = Glm4MoeMLP
+    moe_class = Glm4MoeMoE
 
 
 class Glm4MoePreTrainedModel(core.DeepseekV3PreTrainedModel):
@@ -88,6 +110,7 @@ class Glm4MoePreTrainedModel(core.DeepseekV3PreTrainedModel):
 
 
 class Glm4MoeModel(Glm4MoePreTrainedModel, core.DeepseekV3Model):
+    norm_class = Glm4MoeRMSNorm
     layer_class = Glm4MoeDecoderLayer
     rotary_class = Glm4MoeRotaryEmbedding
 

@@ -9,27 +9,49 @@ from ..deepseek_v32 import modeling_deepseek_v32 as indexed
 from .configuration_glm_moe_dsa import GlmMoeDsaConfig
 
 
+class GlmMoeDsaRMSNorm(core.DeepseekV3RMSNorm):
+    pass
+
+
 class GlmMoeDsaIndexer(indexed.DeepseekV32Indexer):
     rotate = staticmethod(core.apply_rotary_pos_emb_interleave)
 
 
 class GlmMoeDsaAttention(indexed.DeepseekV32Attention):
+    norm_class = GlmMoeDsaRMSNorm
+
     def __init__(self, config, layer_idx):
         core.DeepseekV3Attention.__init__(self, config, layer_idx)
         self.indexer = GlmMoeDsaIndexer(config, layer_idx)
 
 
-GlmMoeDsaRotaryEmbedding = core.DeepseekV3RotaryEmbedding
+class GlmMoeDsaRotaryEmbedding(core.DeepseekV3RotaryEmbedding):
+    pass
 
-GlmMoeDsaRMSNorm = core.DeepseekV3RMSNorm
-GlmMoeDsaTopkRouter = core.DeepseekV3TopkRouter
-GlmMoeDsaExperts = core.DeepseekV3Experts
-GlmMoeDsaMLP = core.DeepseekV3MLP
-GlmMoeDsaMoE = core.DeepseekV3MoE
+
+class GlmMoeDsaTopkRouter(core.DeepseekV3TopkRouter):
+    pass
+
+
+class GlmMoeDsaExperts(core.DeepseekV3Experts):
+    pass
+
+
+class GlmMoeDsaMLP(core.DeepseekV3MLP):
+    pass
+
+
+class GlmMoeDsaMoE(core.DeepseekV3MoE):
+    experts_class = GlmMoeDsaExperts
+    router_class = GlmMoeDsaTopkRouter
+    mlp_class = GlmMoeDsaMLP
 
 
 class GlmMoeDsaDecoderLayer(core.DeepseekV3DecoderLayer):
     attention_class = GlmMoeDsaAttention
+    norm_class = GlmMoeDsaRMSNorm
+    mlp_class = GlmMoeDsaMLP
+    moe_class = GlmMoeDsaMoE
 
 
 class GlmMoeDsaPreTrainedModel(core.DeepseekV3PreTrainedModel):
@@ -48,6 +70,7 @@ class GlmMoeDsaPreTrainedModel(core.DeepseekV3PreTrainedModel):
 
 
 class GlmMoeDsaModel(GlmMoeDsaPreTrainedModel, indexed.DeepseekV32Model):
+    norm_class = GlmMoeDsaRMSNorm
     layer_class = GlmMoeDsaDecoderLayer
     rotary_class = GlmMoeDsaRotaryEmbedding
 

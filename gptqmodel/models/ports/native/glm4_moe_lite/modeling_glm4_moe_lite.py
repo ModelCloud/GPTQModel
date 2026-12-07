@@ -8,18 +8,41 @@ from ..deepseek_v3 import modeling_deepseek_v3 as core
 from .configuration_glm4_moe_lite import Glm4MoeLiteConfig
 
 
-Glm4MoeLiteAttention = core.DeepseekV3Attention
-Glm4MoeLiteRotaryEmbedding = core.DeepseekV3RotaryEmbedding
+class Glm4MoeLiteRMSNorm(core.DeepseekV3RMSNorm):
+    pass
 
-Glm4MoeLiteRMSNorm = core.DeepseekV3RMSNorm
-Glm4MoeLiteTopkRouter = core.DeepseekV3TopkRouter
-Glm4MoeLiteExperts = core.DeepseekV3Experts
-Glm4MoeLiteMLP = core.DeepseekV3MLP
-Glm4MoeLiteMoE = core.DeepseekV3MoE
+
+class Glm4MoeLiteAttention(core.DeepseekV3Attention):
+    norm_class = Glm4MoeLiteRMSNorm
+
+
+class Glm4MoeLiteRotaryEmbedding(core.DeepseekV3RotaryEmbedding):
+    pass
+
+
+class Glm4MoeLiteTopkRouter(core.DeepseekV3TopkRouter):
+    pass
+
+
+class Glm4MoeLiteExperts(core.DeepseekV3Experts):
+    pass
+
+
+class Glm4MoeLiteMLP(core.DeepseekV3MLP):
+    pass
+
+
+class Glm4MoeLiteMoE(core.DeepseekV3MoE):
+    experts_class = Glm4MoeLiteExperts
+    router_class = Glm4MoeLiteTopkRouter
+    mlp_class = Glm4MoeLiteMLP
 
 
 class Glm4MoeLiteDecoderLayer(core.DeepseekV3DecoderLayer):
     attention_class = Glm4MoeLiteAttention
+    norm_class = Glm4MoeLiteRMSNorm
+    mlp_class = Glm4MoeLiteMLP
+    moe_class = Glm4MoeLiteMoE
 
 
 class Glm4MoeLitePreTrainedModel(core.DeepseekV3PreTrainedModel):
@@ -35,6 +58,7 @@ class Glm4MoeLitePreTrainedModel(core.DeepseekV3PreTrainedModel):
 
 
 class Glm4MoeLiteModel(Glm4MoeLitePreTrainedModel, core.DeepseekV3Model):
+    norm_class = Glm4MoeLiteRMSNorm
     layer_class = Glm4MoeLiteDecoderLayer
     rotary_class = Glm4MoeLiteRotaryEmbedding
 

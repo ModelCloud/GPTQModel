@@ -32,7 +32,24 @@ from ..qwen3_moe.modeling_qwen3_moe import load_balancing_loss_func
 from .configuration_glm5_next import Glm5NextConfig, Glm5NextTextConfig, Glm5NextVisionConfig
 
 
-Glm5NextTextRMSNorm = LlamaRMSNorm
+class Glm5NextTextRMSNorm(LlamaRMSNorm):
+    pass
+
+
+class Glm5NextRMSNorm(LlamaRMSNorm):
+    pass
+
+
+class Glm5NextVisionPatchEmbed(vision.PatchEmbedding):
+    pass
+
+
+class Glm5NextVisionRotaryEmbedding(vision.AxialRotaryEmbedding):
+    pass
+
+
+class Glm5NextTextTopkRouter(core.DeepseekV3TopkRouter):
+    pass
 
 
 class Glm5NextPreTrainedModel(core.DeepseekV3PreTrainedModel):
@@ -73,8 +90,8 @@ class Glm5NextVisionBlock(GradientCheckpointingLayer):
     def __init__(self, config):
         super().__init__()
         width = config.hidden_size
-        self.norm1 = LlamaRMSNorm(width, config.rms_norm_eps)
-        self.norm2 = LlamaRMSNorm(width, config.rms_norm_eps)
+        self.norm1 = Glm5NextRMSNorm(width, config.rms_norm_eps)
+        self.norm2 = Glm5NextRMSNorm(width, config.rms_norm_eps)
         self.attn = Glm5NextVisionAttention(config, width)
         self.mlp = Glm5NextVisionMLP(config)
 
@@ -86,8 +103,8 @@ class Glm5NextVisionBlock(GradientCheckpointingLayer):
 class Glm5NextVisionAttention(vision.VisionAttention):
     def __init__(self, config, width):
         super().__init__(config, width)
-        self.q_norm = LlamaRMSNorm(width // self.num_heads, config.rms_norm_eps)
-        self.k_norm = LlamaRMSNorm(width // self.num_heads, config.rms_norm_eps)
+        self.q_norm = Glm5NextRMSNorm(width // self.num_heads, config.rms_norm_eps)
+        self.k_norm = Glm5NextRMSNorm(width // self.num_heads, config.rms_norm_eps)
 
     def forward(self, hidden_states, cu_seqlens, position_embeddings, **kwargs):
         q, k, v = self.qkv(hidden_states).reshape(-1, 3, self.num_heads, self.q_norm.weight.numel()).unbind(1)
@@ -134,12 +151,12 @@ class Glm5NextVisionModel(Glm5NextPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         width, merge = config.hidden_size, config.spatial_merge_size
-        self.patch_embed = vision.PatchEmbedding(config, width, bias=True)
-        self.rotary_emb = vision.AxialRotaryEmbedding(config)
+        self.patch_embed = Glm5NextVisionPatchEmbed(config, width, bias=True)
+        self.rotary_emb = Glm5NextVisionRotaryEmbedding(config)
         self.blocks = nn.ModuleList(Glm5NextVisionBlock(config) for _ in range(config.depth))
         self.merger = Glm5NextVisionPatchMerger(config)
         self.downsample = nn.Conv2d(width, config.out_hidden_size, merge, stride=merge)
-        self.post_layernorm = LlamaRMSNorm(width, config.rms_norm_eps)
+        self.post_layernorm = Glm5NextRMSNorm(width, config.rms_norm_eps)
         self.spatial_merge_size = merge
         self.post_init()
 
@@ -393,10 +410,10 @@ class Glm5NextTextAttention(nn.Module):
         self.is_causal = False
         d, h = config.qk_head_dim, config.num_attention_heads
         self.q_a_proj = nn.Linear(config.hidden_size, config.q_lora_rank, bias=config.attention_bias)
-        self.q_a_layernorm = LlamaRMSNorm(config.q_lora_rank, config.rms_norm_eps)
+        self.q_a_layernorm = Glm5NextTextRMSNorm(config.q_lora_rank, config.rms_norm_eps)
         self.q_b_proj = nn.Linear(config.q_lora_rank, d * h, bias=False)
         self.kv_a_proj_with_mqa = nn.Linear(config.hidden_size, config.kv_lora_rank, bias=config.attention_bias)
-        self.kv_a_layernorm = LlamaRMSNorm(config.kv_lora_rank, config.rms_norm_eps)
+        self.kv_a_layernorm = Glm5NextTextRMSNorm(config.kv_lora_rank, config.rms_norm_eps)
         self.kv_b_proj = nn.Linear(config.kv_lora_rank, h * (d + config.v_head_dim), bias=False)
         self.o_proj = nn.Linear(config.v_head_dim * h, config.hidden_size, bias=config.attention_bias)
         if config.indexer_types[layer_idx] == "full":
@@ -464,6 +481,7 @@ class Glm5NextTextExperts(core.DeepseekV3Experts):
 
 
 class Glm5NextTextMoE(core.DeepseekV3MoE):
+    router_class = Glm5NextTextTopkRouter
     experts_class = Glm5NextTextExperts
     mlp_class = Glm5NextTextMLP
 
@@ -474,8 +492,8 @@ class Glm5NextTextDecoderLayer(GradientCheckpointingLayer):
         self.is_linear = config.layer_types[layer_idx] == "linear_attention"
         self.self_attn = (Glm5NextTextLinearAttention if self.is_linear else Glm5NextTextAttention)(config, layer_idx)
         self.mlp = Glm5NextTextMLP(config) if config.mlp_layer_types[layer_idx] == "dense" else Glm5NextTextMoE(config)
-        self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.input_layernorm = Glm5NextTextRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attention_layernorm = Glm5NextTextRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.attn_hc = Glm5NextTextHyperConnection(config)
         self.ffn_hc = Glm5NextTextHyperConnection(config)
 
@@ -516,7 +534,7 @@ class Glm5NextTextModel(Glm5NextPreTrainedModel):
         self.supports_state_quant = "linear_attention" in config.layer_types
         self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(Glm5NextTextDecoderLayer(config, i) for i in range(config.num_hidden_layers))
-        self.norm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.norm = Glm5NextTextRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.hc_head = Glm5NextTextHyperHead()
         self.post_init()
 
@@ -547,7 +565,7 @@ class Glm5NextTextModel(Glm5NextPreTrainedModel):
             linear_mask = None
         states = x.unsqueeze(-2).expand(-1, -1, self.config.hc_mult, -1)
         indices = None
-        for layer in self.layers:
+        for layer in self.layers[: self.config.num_hidden_layers]:
             states, indices = layer(
                 states,
                 attention_mask=linear_mask if layer.is_linear else mask,

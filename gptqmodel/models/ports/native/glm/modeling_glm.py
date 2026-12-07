@@ -22,10 +22,18 @@ from transformers.utils.output_capturing import capture_outputs
 
 from ..auto import NativePreTrainedModel
 from ..helium.modeling_helium import apply_rotary_pos_emb
-from ..llama.modeling_llama import LlamaRMSNorm as GlmRMSNorm
+from ..llama.modeling_llama import LlamaRMSNorm
 from ..llama.modeling_llama import eager_attention_forward
-from ..phi.modeling_phi import PhiRotaryEmbedding as GlmRotaryEmbedding
+from ..phi.modeling_phi import PhiRotaryEmbedding
 from .configuration_glm import GlmConfig
+
+
+class GlmRMSNorm(LlamaRMSNorm):
+    pass
+
+
+class GlmRotaryEmbedding(PhiRotaryEmbedding):
+    pass
 
 
 class GlmMLP(nn.Module):

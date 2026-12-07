@@ -43,6 +43,8 @@ class HunYuanDenseV1MLP(nn.Module):
 
 
 class HunYuanDenseV1Attention(nn.Module):
+    norm_class = HunYuanDenseV1RMSNorm
+
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -58,8 +60,8 @@ class HunYuanDenseV1Attention(nn.Module):
         self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.o_proj = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
-        self.query_layernorm = HunYuanDenseV1RMSNorm(self.head_dim, config.rms_norm_eps)
-        self.key_layernorm = HunYuanDenseV1RMSNorm(self.head_dim, config.rms_norm_eps)
+        self.query_layernorm = self.norm_class(self.head_dim, config.rms_norm_eps)
+        self.key_layernorm = self.norm_class(self.head_dim, config.rms_norm_eps)
 
     @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
@@ -89,13 +91,17 @@ class HunYuanDenseV1Attention(nn.Module):
 
 
 class HunYuanDenseV1DecoderLayer(GradientCheckpointingLayer):
+    attention_class = HunYuanDenseV1Attention
+    mlp_class = HunYuanDenseV1MLP
+    norm_class = HunYuanDenseV1RMSNorm
+
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.self_attn = HunYuanDenseV1Attention(config, layer_idx)
-        self.mlp = HunYuanDenseV1MLP(config)
-        self.input_layernorm = HunYuanDenseV1RMSNorm(self.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = HunYuanDenseV1RMSNorm(self.hidden_size, config.rms_norm_eps)
+        self.self_attn = self.attention_class(config, layer_idx)
+        self.mlp = self.mlp_class(config)
+        self.input_layernorm = self.norm_class(self.hidden_size, config.rms_norm_eps)
+        self.post_attention_layernorm = self.norm_class(self.hidden_size, config.rms_norm_eps)
 
     @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(

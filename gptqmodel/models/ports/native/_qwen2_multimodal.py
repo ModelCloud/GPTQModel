@@ -82,6 +82,7 @@ class MultimodalDecoderLayer(Qwen2DecoderLayer):
 
 class MultimodalTextModel(Qwen2PreTrainedModel):
     rotary_axes = 3
+    norm_class = Qwen2RMSNorm
     output_class = BaseModelOutputWithPast
     layer_class = MultimodalDecoderLayer
     rotary_class = MultimodalRotaryEmbedding
@@ -91,7 +92,7 @@ class MultimodalTextModel(Qwen2PreTrainedModel):
         super().__init__(config)
         self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(self.layer_class(config, layer) for layer in range(config.num_hidden_layers))
-        self.norm = Qwen2RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.norm = self.norm_class(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = self.rotary_class(config)
         self.gradient_checkpointing = False
         self.post_init()

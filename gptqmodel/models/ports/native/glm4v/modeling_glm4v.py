@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 """GLM-4V packed vision encoder and multimodal decoder."""
+
 import copy
 import torch
 from torch import nn
@@ -12,7 +13,7 @@ from transformers.vision_utils import get_vision_position_ids, get_vision_attent
 
 from .. import _qwen2_vision as vision
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration, MultimodalTextModel, MultimodalRotaryEmbedding
-from ..glm4.modeling_glm4 import Glm4DecoderLayer, Glm4RMSNorm, Glm4Attention, Glm4PreTrainedModel
+from ..glm4.modeling_glm4 import Glm4DecoderLayer, Glm4RMSNorm, Glm4Attention, Glm4MLP, Glm4PreTrainedModel
 from ..glm5_next.modeling_glm5_next import Glm5NextVisionPatchMerger, Glm5NextVisionBlock
 from .configuration_glm4v import Glm4vConfig, Glm4vTextConfig, Glm4vVisionConfig
 
@@ -25,15 +26,16 @@ class Glm4vVisionEmbeddings(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.side = config.image_size // config.patch_size
-        self.position_embedding = nn.Embedding(self.side ** 2, config.hidden_size)
+        self.position_embedding = nn.Embedding(self.side**2, config.hidden_size)
 
     def forward(self, x, lengths, grid, rows, cols):
         table = self.position_embedding.weight.T.reshape(1, -1, self.side, self.side)
         heights, widths = grid[:, 1:].repeat_interleave(lengths, dim=0).T
         points = torch.stack(((cols + 0.5) / widths, (rows + 0.5) / heights), dim=-1) * 2 - 1
-        positions = F.grid_sample(table.float(), points.view(1, 1, -1, 2), mode="bicubic", padding_mode="border", align_corners=False)
+        positions = F.grid_sample(
+            table.float(), points.view(1, 1, -1, 2), mode="bicubic", padding_mode="border", align_corners=False
+        )
         return x + positions[0, :, 0].T.to(x.dtype)
-
 
 
 class Glm4vVisionBlock(Glm5NextVisionBlock):
@@ -89,7 +91,13 @@ class Glm4vVisionModel(Glm4vPreTrainedModel):
         return BaseModelOutputWithPooling(last_hidden_state=x, pooler_output=self.merger(x))
 
 
+class Glm4vTextMLP(Glm4MLP):
+    pass
+
+
 class Glm4vTextDecoderLayer(Glm4DecoderLayer):
+    mlp_class = Glm4vTextMLP
+
     def __init__(self, config, layer_idx):
         attention_config = copy.copy(config)
         attention_config.attention_bias = getattr(config, "attention_bias", True)
