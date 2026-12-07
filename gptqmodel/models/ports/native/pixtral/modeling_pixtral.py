@@ -1,401 +1,150 @@
-# Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
-# Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
-# Copyright 2024 Mistral and the HuggingFace Inc. team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-"""PyTorch Pixtral model."""
-
-from collections.abc import Callable
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
 
 import torch
 from torch import nn
-
 from transformers.activations import ACT2FN
-from transformers.integrations import use_kernel_forward_from_hub, use_kernelized_func
+from transformers.masking_utils import create_bidirectional_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPooling
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
-from ..auto import NativePreTrainedModel  # GPT-QModel: vendored classes are library code, not custom code
-from transformers.processing_utils import Unpack
-from transformers.utils import TransformersKwargs, auto_docstring, logging
-from transformers.utils.generic import is_flash_attention_requested, merge_with_config_defaults
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
+
+from ..auto import NativePreTrainedModel
+from ..llama.modeling_llama import LlamaRMSNorm, eager_attention_forward
 from .configuration_pixtral import PixtralVisionConfig
 
 
-logger = logging.get_logger(__name__)
-
-
-# Adapted from gptqmodel.models.ports.native.gemma4.modeling_gemma4.Gemma4VisionRotaryEmbedding with interleaved freqs
 class PixtralVisionRotaryEmbedding(nn.Module):
-    """
-    Simple axial 2D rope with same freqs used for H and W grids. The freqs are
-    pre-computed using `head-dim//4` which is later used to concat H and W positions.
-    The final angles rotate over the whole head dim, no partial rotation involved.
-    """
-
-    def __init__(self, config: PixtralVisionConfig):
-        super().__init__()
-        self.config = config
-
-        self.rope_type = self.config.rope_parameters["rope_type"]
-        rope_init_fn: Callable = self.compute_axial_rope_parameters
-        if self.rope_type != "axial":
-            raise ValueError(f"{self.__class__.__name__} supports only axial rope, but requested {self.rope_type}")
-        inv_freq, self.attention_scaling = rope_init_fn(self.config)
-
-        self.inv_freq = nn.Buffer(inv_freq, persistent=False)
-        self.original_inv_freq = nn.Buffer(inv_freq.clone(), persistent=False)
-
-    @staticmethod
-    def compute_axial_rope_parameters(config: PixtralVisionConfig, **kwargs) -> tuple[torch.Tensor, float]:
-        """
-        Computes the inverse frequencies according to the axial RoPE implementation
-        Args:
-            config ([`~transformers.PreTrainedConfig`]):
-                The model configuration.
-        Returns:
-            Tuple of (`torch.Tensor`, `float`), containing the inverse frequencies for the RoPE embeddings and the
-            post-processing scaling factor applied to the computed cos/sin (unused in this type of RoPE).
-        """
-        base = config.rope_parameters["rope_theta"]
-        dim = getattr(config, "head_dim", None) or config.hidden_size // config.num_attention_heads
-
-        attention_factor = 1.0  # Unused in this type of RoPE
-
-        inv_freq = 1.0 / (base ** (torch.arange(0, dim, 2, dtype=torch.float) / dim))
-        inv_freq_2d = torch.cat([inv_freq[0::2], inv_freq[1::2]])
-
-        return inv_freq_2d, attention_factor
-
-    def forward(self, x, position_ids):
-        freqs = position_ids[..., None].float() * self.inv_freq.to(device=x.device, dtype=torch.float)
-        cos = freqs.cos() * self.attention_scaling
-        sin = freqs.sin() * self.attention_scaling
-
-        cos = self.recomposition_frequencies(cos)
-        sin = self.recomposition_frequencies(sin)
-        return cos.to(x.dtype), sin.to(x.dtype)
-
-    def recomposition_frequencies(self, freq):
-        """
-        Recompose the frequencies into the final spatial layout used per each grid.
-        """
-        # block-concat grids as H-W-H-W
-        freq_h, freq_w = (m[:, i % 2] for i, m in enumerate(freq.chunk(2, dim=-1)))
-        freq_hw = torch.cat([freq_h, freq_w], dim=-1)
-        return torch.cat([freq_hw, freq_hw], dim=-1)
-
-
-# Copied from gptqmodel.models.ports.native.llama.modeling_llama.rotate_half
-def rotate_half(x):
-    """Rotates half the hidden dims of the input."""
-    x1 = x[..., : x.shape[-1] // 2]
-    x2 = x[..., x.shape[-1] // 2 :]
-    return torch.cat((-x2, x1), dim=-1)
-
-
-@use_kernel_forward_from_hub("rotary_pos_emb")
-# Copied from gptqmodel.models.ports.native.llama.modeling_llama.apply_rotary_pos_emb
-def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
-    """Applies Rotary Position Embedding to the query and key tensors.
-
-    Args:
-        q (`torch.Tensor`): The query tensor.
-        k (`torch.Tensor`): The key tensor.
-        cos (`torch.Tensor`): The cosine part of the rotary embedding.
-        sin (`torch.Tensor`): The sine part of the rotary embedding.
-        unsqueeze_dim (`int`, *optional*, defaults to 1):
-            The 'unsqueeze_dim' argument specifies the dimension along which to unsqueeze cos[position_ids] and
-            sin[position_ids] so that they can be properly broadcasted to the dimensions of q and k. For example, note
-            that cos[position_ids] and sin[position_ids] have the shape [batch_size, seq_len, head_dim]. Then, if q and
-            k have the shape [batch_size, heads, seq_len, head_dim], then setting unsqueeze_dim=1 makes
-            cos[position_ids] and sin[position_ids] broadcastable to the shapes of q and k. Similarly, if q and k have
-            the shape [batch_size, seq_len, heads, head_dim], then set unsqueeze_dim=2.
-    Returns:
-        `tuple(torch.Tensor)` comprising of the query and key tensors rotated using the Rotary Position Embedding.
-    """
-    cos = cos.unsqueeze(unsqueeze_dim)
-    sin = sin.unsqueeze(unsqueeze_dim)
-    q_embed = (q * cos) + (rotate_half(q) * sin)
-    k_embed = (k * cos) + (rotate_half(k) * sin)
-    return q_embed, k_embed
-
-
-# Copied from gptqmodel.models.ports.native.siglip.modeling_siglip.eager_attention_forward
-def eager_attention_forward(
-    module: nn.Module,
-    query: torch.Tensor,
-    key: torch.Tensor,
-    value: torch.Tensor,
-    attention_mask: torch.Tensor | None,
-    scaling: float,
-    dropout: float = 0.0,
-    **kwargs,
-):
-    attn_weights = torch.matmul(query, key.transpose(-1, -2)) * scaling
-    if attention_mask is not None:
-        attn_weights = attn_weights + attention_mask
-
-    attn_weights = nn.functional.softmax(attn_weights, dim=-1, dtype=torch.float32).to(query.dtype)
-    attn_weights = nn.functional.dropout(attn_weights, p=dropout, training=module.training)
-
-    attn_output = torch.matmul(attn_weights, value)
-    attn_output = attn_output.transpose(1, 2).contiguous()
-
-    return attn_output, attn_weights
-
-
-@use_kernelized_func(apply_rotary_pos_emb)
-class PixtralAttention(nn.Module):
-    """
-    Multi-headed attention compatible with ALL_ATTENTION_FUNCTIONS.
-    """
-
     def __init__(self, config):
         super().__init__()
-        self.config = config
-        self.embed_dim = config.hidden_size
-        self.num_heads = config.num_attention_heads
-        self.head_dim = self.embed_dim // self.num_heads
-        self.is_causal = False
+        self.width = config.head_dim
+        self.theta = config.rope_parameters["rope_theta"]
+        freq = self.frequencies()
+        self.register_buffer("inv_freq", freq, persistent=False)
+        self.register_buffer("original_inv_freq", freq.clone(), persistent=False)
 
-        self.scaling = self.head_dim**-0.5
-        self.is_causal = False
+    def frequencies(self):
+        bins = torch.arange(0, self.width, 2, dtype=torch.float32)
+        frequencies = 1 / (self.theta ** (bins / self.width))
+        return torch.cat((frequencies[::2], frequencies[1::2]))
 
-        self.dropout = config.attention_dropout
-
-        self.k_proj = nn.Linear(self.embed_dim, self.embed_dim, bias=False)
-        self.v_proj = nn.Linear(self.embed_dim, self.embed_dim, bias=False)
-        self.q_proj = nn.Linear(self.embed_dim, self.embed_dim, bias=False)
-        self.o_proj = nn.Linear(self.embed_dim, self.embed_dim, bias=False)
-
-    def forward(
-        self,
-        hidden_states: torch.Tensor,
-        attention_mask: torch.Tensor | None = None,
-        position_embeddings: tuple[torch.Tensor, torch.Tensor] | None = None,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        """Input shape: Batch x Time x Channel"""
-
-        batch_size, patches, _ = hidden_states.size()
-
-        query_states = self.q_proj(hidden_states)
-        key_states = self.k_proj(hidden_states)
-        value_states = self.v_proj(hidden_states)
-
-        query_states = query_states.view(batch_size, patches, self.num_heads, self.head_dim).transpose(1, 2)
-        key_states = key_states.view(batch_size, patches, self.num_heads, self.head_dim).transpose(1, 2)
-        value_states = value_states.view(batch_size, patches, self.num_heads, self.head_dim).transpose(1, 2)
-
-        cos, sin = position_embeddings
-        query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin, unsqueeze_dim=0)
-
-        attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
-        )
-
-        attn_output, attn_weights = attention_interface(
-            self,
-            query_states,
-            key_states,
-            value_states,
-            attention_mask,
-            dropout=0.0 if not self.training else self.dropout,
-            scaling=self.scaling,
-            **kwargs,
-        )
-
-        attn_output = attn_output.reshape(batch_size, patches, -1).contiguous()
-        attn_output = self.o_proj(attn_output)
-
-        return attn_output, attn_weights
+    def forward(self, x, position_ids):
+        row_freq, col_freq = self.inv_freq.chunk(2)
+        rows, cols = position_ids.unbind(-1)
+        phase = torch.cat((rows[:, None] * row_freq, cols[:, None] * col_freq), dim=-1).repeat(1, 2)
+        return phase.cos().to(x.dtype), phase.sin().to(x.dtype)
 
 
-# Copied from gptqmodel.models.ports.native.mistral.modeling_mistral.MistralMLP with Mistral->Pixtral
 class PixtralMLP(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.config = config
-        self.hidden_size = config.hidden_size
-        self.intermediate_size = config.intermediate_size
-        self.gate_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.up_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.down_proj = nn.Linear(self.intermediate_size, self.hidden_size, bias=False)
+        dim = config.hidden_size
+        self.gate_proj = nn.Linear(dim, config.intermediate_size, bias=False)
+        self.up_proj = nn.Linear(dim, config.intermediate_size, bias=False)
+        self.down_proj = nn.Linear(config.intermediate_size, dim, bias=False)
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, x):
-        down_proj = self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
-        return down_proj
+        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
 
 
-# Copied from gptqmodel.models.ports.native.llama.modeling_llama.LlamaRMSNorm with Llama->Pixtral
-class PixtralRMSNorm(nn.Module):
-    def __init__(self, hidden_size, eps: float = 1e-6) -> None:
-        """
-        PixtralRMSNorm is equivalent to T5LayerNorm
-        """
+class PixtralAttention(nn.Module):
+    def __init__(self, config):
         super().__init__()
-        self.weight = nn.Parameter(torch.ones(hidden_size))
-        self.variance_epsilon = eps
+        self.config = config
+        self.head_dim = config.head_dim
+        self.num_key_value_groups = 1
+        self.is_causal = False
+        width = config.hidden_size
+        self.k_proj = nn.Linear(width, width, bias=False)
+        self.v_proj = nn.Linear(width, width, bias=False)
+        self.q_proj = nn.Linear(width, width, bias=False)
+        self.o_proj = nn.Linear(width, width, bias=False)
 
-    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        input_dtype = hidden_states.dtype
-        hidden_states = hidden_states.to(torch.float32)
-        variance = hidden_states.pow(2).mean(-1, keepdim=True)
-        hidden_states = hidden_states * torch.rsqrt(variance + self.variance_epsilon)
-        return self.weight * hidden_states.to(input_dtype)
+    def forward(self, hidden_states, attention_mask, position_embeddings, **kwargs):
+        shape = (*hidden_states.shape[:2], -1, self.head_dim)
+        cos, sin = position_embeddings
 
-    def extra_repr(self):
-        return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
+        def rotate(linear):
+            x = linear(hidden_states).reshape(shape).transpose(1, 2)
+            left, right = x.chunk(2, dim=-1)
+            return x * cos + torch.cat((-right, left), dim=-1) * sin
+
+        q, k = rotate(self.q_proj), rotate(self.k_proj)
+        v = self.v_proj(hidden_states).reshape(shape).transpose(1, 2)
+        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        result, weights = attention(
+            self,
+            q,
+            k,
+            v,
+            attention_mask,
+            scaling=self.head_dim**-0.5,
+            dropout=self.config.attention_dropout if self.training else 0.0,
+            **kwargs,
+        )
+        return self.o_proj(result.reshape_as(hidden_states)), weights
 
 
 class PixtralAttentionLayer(GradientCheckpointingLayer):
     def __init__(self, config):
         super().__init__()
-        self.attention_norm = PixtralRMSNorm(config.hidden_size, eps=1e-5)
+        self.attention_norm = LlamaRMSNorm(config.hidden_size, eps=1e-5)
         self.feed_forward = PixtralMLP(config)
         self.attention = PixtralAttention(config)
-        self.ffn_norm = PixtralRMSNorm(config.hidden_size, eps=1e-5)
+        self.ffn_norm = LlamaRMSNorm(config.hidden_size, eps=1e-5)
 
-    def forward(
-        self,
-        hidden_states: torch.Tensor,
-        attention_mask: torch.Tensor,
-        position_embeddings: tuple[torch.Tensor, torch.Tensor] | None = None,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> torch.Tensor:
-        """
-        Args:
-            hidden_states (`torch.Tensor`):
-                Input to the layer of shape `(batch, seq_len, embed_dim)`.
-            attention_mask (`torch.Tensor`):
-                Attention mask of shape `(batch, 1, q_len, k_v_seq_len)` where padding elements are indicated by very large negative values.
-        """
-        residual = hidden_states
-
-        hidden_states = self.attention_norm(hidden_states)
-        hidden_states, _ = self.attention(
-            hidden_states=hidden_states,
-            attention_mask=attention_mask,
-            position_embeddings=position_embeddings,
-            **kwargs,
-        )
-        hidden_states = residual + hidden_states
-
-        residual = hidden_states
-        hidden_states = self.ffn_norm(hidden_states)
-        hidden_states = self.feed_forward(hidden_states)
-        hidden_states = residual + hidden_states
-
-        return hidden_states
+    def forward(self, hidden_states, attention_mask, position_embeddings, **kwargs):
+        update, _ = self.attention(self.attention_norm(hidden_states), attention_mask, position_embeddings, **kwargs)
+        hidden_states = hidden_states + update
+        return hidden_states + self.feed_forward(self.ffn_norm(hidden_states))
 
 
 class PixtralTransformer(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.config = config
-        self.layers = torch.nn.ModuleList()
-        for _ in range(config.num_hidden_layers):
-            self.layers.append(PixtralAttentionLayer(config))
-        self.gradient_checkpointing = False
+        self.layers = nn.ModuleList(PixtralAttentionLayer(config) for _ in range(config.num_hidden_layers))
 
-    def forward(
-        self,
-        inputs_embeds,
-        attention_mask: torch.Tensor | None = None,
-        position_embeddings: tuple[torch.Tensor, torch.Tensor] | None = None,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> tuple | BaseModelOutputWithPooling:
-        r"""
-        Args:
-            inputs_embeds (`torch.Tensor` of shape `(batch_size, sequence_length, hidden_size)`):
-                Embeddings which serve as input to the Transformer.
-            attention_mask (`torch.Tensor` of shape `(batch_size, sequence_length)`, *optional*):
-                Mask to avoid performing attention on padding token indices. Mask values selected in `[0, 1]`:
-
-                - 1 for tokens that are **not masked**,
-                - 0 for tokens that are **masked**.
-
-                [What are attention masks?](../glossary#attention-mask)
-        """
-        hidden_states = inputs_embeds
-        for encoder_layer in self.layers:
-            hidden_states = encoder_layer(
-                hidden_states,
-                attention_mask,
-                position_embeddings=position_embeddings,
-                **kwargs,
-            )
-
-        return BaseModelOutputWithPooling(last_hidden_state=hidden_states)
+    def forward(self, inputs_embeds, attention_mask, position_embeddings, **kwargs):
+        for layer in self.layers:
+            inputs_embeds = layer(inputs_embeds, attention_mask, position_embeddings, **kwargs)
+        return BaseModelOutputWithPooling(last_hidden_state=inputs_embeds)
 
 
-@auto_docstring
 class PixtralPreTrainedModel(NativePreTrainedModel):
-    config: PixtralVisionConfig
-    base_model_prefix = "model"
-    main_input_name = "pixel_values"
+    config_class = PixtralVisionConfig
     input_modalities = ("image",)
-    supports_gradient_checkpointing = True
-    _supports_attention_backend = True
-    _supports_flash_attn = True
-    _supports_sdpa = True
-    _supports_flex_attn = True
-    _no_split_modules = ["PixtralAttentionLayer"]
-    _can_record_outputs = {
-        "hidden_states": PixtralAttentionLayer,
-        "attentions": PixtralAttention,
-    }
-
-
-def generate_block_attention_mask(patch_embeds_list, tensor):
-    dtype = tensor.dtype
-    device = tensor.device
-    seq_len = tensor.shape[1]
-    d_min = torch.finfo(dtype).min
-    causal_mask = torch.full((seq_len, seq_len), fill_value=d_min, dtype=dtype, device=device)
-
-    start = 0
-    for num_patches in patch_embeds_list:
-        end = start + num_patches
-        causal_mask[start:end, start:end] = 0
-        start = end
-
-    causal_mask = causal_mask[None, None, :, :].expand(tensor.shape[0], 1, -1, -1)
-    return causal_mask
-
-
-@auto_docstring
-class PixtralVisionModel(PixtralPreTrainedModel):
     base_model_prefix = "vision_encoder"
+    supports_gradient_checkpointing = True
+    _supports_flash_attn = True
+    _supports_flex_attn = True
+    _supports_attention_backend = True
+    _supports_sdpa = True
+    _no_split_modules = ["PixtralAttentionLayer"]
+    _can_record_outputs = {"hidden_states": PixtralAttentionLayer, "attentions": PixtralAttention}
 
-    def __init__(self, config: PixtralVisionConfig):
+    def _init_weights(self, module):
+        if isinstance(module, PixtralVisionRotaryEmbedding):
+            freq = module.frequencies()
+            module.inv_freq.copy_(freq)
+            module.original_inv_freq.copy_(freq)
+        else:
+            super()._init_weights(module)
+
+
+class PixtralVisionModel(PixtralPreTrainedModel):
+    main_input_name = "pixel_values"
+
+    def __init__(self, config):
         super().__init__(config)
-        self.config = config
         self.patch_conv = nn.Conv2d(
-            in_channels=config.num_channels,
-            out_channels=config.hidden_size,
-            kernel_size=config.patch_size,
-            stride=config.patch_size,
-            bias=False,
+            config.num_channels, config.hidden_size, config.patch_size, stride=config.patch_size, bias=False
         )
-        self.patch_size = config.patch_size
-        self.ln_pre = PixtralRMSNorm(config.hidden_size, eps=1e-5)
+        self.ln_pre = LlamaRMSNorm(config.hidden_size, eps=1e-5)
         self.transformer = PixtralTransformer(config)
         self.rotary_emb = PixtralVisionRotaryEmbedding(config)
-
         self.post_init()
 
     def get_input_embeddings(self):
@@ -403,65 +152,26 @@ class PixtralVisionModel(PixtralPreTrainedModel):
 
     @merge_with_config_defaults
     @capture_outputs
-    @auto_docstring
-    def forward(
-        self,
-        pixel_values: torch.Tensor,
-        image_sizes: torch.Tensor | None = None,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> tuple | BaseModelOutputWithPooling:
+    def forward(self, pixel_values, image_sizes=None, **kwargs):
+        patches = self.patch_conv(pixel_values.to(self.patch_conv.weight.dtype))
         if image_sizes is None:
-            batch_size, _, height, width = pixel_values.shape
-            image_sizes = [(height, width)] * batch_size
-
-        # pass images through initial convolution independently
-        target_dtype = self.patch_conv.weight.dtype
-        patch_embeds = self.patch_conv(pixel_values.to(dtype=target_dtype))
-        patch_embeds_list = [
-            embed[..., : (size[0] // self.patch_size), : (size[1] // self.patch_size)]
-            for embed, size in zip(patch_embeds, image_sizes)
-        ]
-
-        # flatten to a single sequence
-        patch_embeds = torch.cat([p.flatten(1).T for p in patch_embeds_list], dim=0).unsqueeze(0)
-        patch_embeds = self.ln_pre(patch_embeds)
-
-        # Create 2D positions for axial rotations
-        position_ids = []
-        for patch in patch_embeds_list:
-            hpos_ids, wpos_ids = torch.meshgrid(
-                torch.arange(patch.shape[-2], device=patch.device),
-                torch.arange(patch.shape[-1], device=patch.device),
-                indexing="ij",
-            )
-            position_ids.append(torch.stack([hpos_ids.flatten(), wpos_ids.flatten()], dim=-1))
-        position_ids = torch.cat(position_ids, dim=0)
-        position_embeddings = self.rotary_emb(patch_embeds, position_ids)
-
-        if is_flash_attention_requested(self.config):
-            # Axial RoPE positions have two coordinates per patch, so they cannot
-            # describe the packed image boundaries expected by Flash Attention.
-            sequence_lengths = [p.shape[-2] * p.shape[-1] for p in patch_embeds_list]
-            cu_seqlens = torch.tensor([0, *sequence_lengths], device=patch_embeds.device, dtype=torch.int32)
-            cu_seqlens = cu_seqlens.cumsum(dim=0, dtype=torch.int32)
-            kwargs.update(
-                cu_seq_lens_q=cu_seqlens,
-                cu_seq_lens_k=cu_seqlens,
-                max_length_q=max(sequence_lengths),
-                max_length_k=max(sequence_lengths),
-            )
-            attention_mask = None
+            grids = [patches.shape[-2:]] * patches.size(0)
         else:
-            attention_mask = generate_block_attention_mask(
-                [p.shape[-2] * p.shape[-1] for p in patch_embeds_list], patch_embeds
-            )
-
-        return self.transformer(
-            patch_embeds,
-            attention_mask=attention_mask,
-            position_embeddings=position_embeddings,
-            **kwargs,
-        )
+            patch_h, patch_w = self.patch_conv.kernel_size
+            sizes = image_sizes.tolist() if torch.is_tensor(image_sizes) else image_sizes
+            grids = [(h // patch_h, w // patch_w) for h, w in sizes]
+        tokens, positions, image_offsets = [], [], []
+        for index, (height, width) in enumerate(grids):
+            tokens.append(patches[index, :, :height, :width].flatten(1).T)
+            rows = torch.arange(height, device=patches.device)
+            cols = torch.arange(width, device=patches.device)
+            positions.append(torch.cartesian_prod(rows, cols))
+            image_offsets.append(torch.arange(height * width, device=patches.device))
+        hidden = self.ln_pre(torch.cat(tokens).unsqueeze(0))
+        rotation = self.rotary_emb(hidden, torch.cat(positions))
+        offsets = torch.cat(image_offsets).unsqueeze(0)
+        mask = create_bidirectional_mask(self.config, hidden, attention_mask=None, position_ids=offsets)
+        return self.transformer(hidden, mask, rotation, position_ids=offsets, **kwargs)
 
 
 __all__ = ["PixtralVisionModel", "PixtralPreTrainedModel"]

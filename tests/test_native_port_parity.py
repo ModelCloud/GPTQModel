@@ -663,7 +663,7 @@ def test_gpt2_upcast_eager_attention():
     torch.testing.assert_close(actual[1], expected[1], rtol=0, atol=0)
 
 
-@pytest.mark.parametrize("family", ["gpt2", "gpt_bigcode", "gptj", "gpt_neo", "gpt_neox"])
+@pytest.mark.parametrize("family", ["gpt2", "gpt_bigcode", "gptj", "gpt_neo", "gpt_neox", "falcon", "bloom", "mpt"])
 def test_decoder_classification_and_qa_heads(family):
     spec = json.loads((FIXTURES / f"{family}.json").read_text())
     reference_config, local_config = _classes(family, spec["config_module"], spec["config_class"])
