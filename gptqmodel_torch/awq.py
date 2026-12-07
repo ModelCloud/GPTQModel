@@ -289,3 +289,22 @@ def dequantize_gemm(qweight, qzeros, scales, bits, group_size, *, shifts=None, t
         del block, codes
 
     return weight
+
+
+def awq_linear(x, qweight, qzeros, scales, *, bits, group_size, bias=None):
+    """Apply one packed AWQ projection with the checkpoint's scale dtype."""
+    if type(bits) is not int or not 2 <= bits <= 8:
+        raise ValueError("bits must be an integer between 2 and 8")
+    if qweight.ndim != 2 or scales.ndim != 2 or not qweight.numel() or not scales.numel():
+        raise ValueError("Expected nonempty 2-D AWQ weights and scales")
+    rows, words = qweight.shape
+    groups, columns = scales.shape
+    group = rows if group_size == -1 else group_size
+    if type(group_size) is not int or group <= 0 or groups * group != rows:
+        raise ValueError("Scale group count does not match group_size and input width")
+    if (bits == 4 and columns % 8) or words != (columns * bits + 31) // 32 or qzeros.shape != (groups, words):
+        raise ValueError("Packed AWQ shapes do not match the bit width and scales")
+    if qweight.dtype != torch.int32 or qzeros.dtype != torch.int32:
+        raise ValueError("Expected packed int32 AWQ weights and zero points")
+    weight = dequantize_gemm(qweight, qzeros, scales, bits, group_size)
+    return torch.nn.functional.linear(x, weight.T, bias)
