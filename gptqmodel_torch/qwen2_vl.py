@@ -58,7 +58,12 @@ class _Text(StandaloneQwen2):
             raise ValueError("mrope_section must partition half of the text attention head into three axes")
 
     def validate_position_ids(self, position_ids, batch, length):
-        if position_ids.ndim == 3 and position_ids.shape == (3, batch, length):
+        if (
+            position_ids.ndim == 3
+            and position_ids.size(0) == 3
+            and position_ids.size(1) in (1, batch)
+            and position_ids.size(2) == length
+        ):
             return
         super().validate_position_ids(position_ids, batch, length)
 

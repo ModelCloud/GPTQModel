@@ -88,8 +88,12 @@ def run(mode, checkpoint, device, destination):
     features = {}
     for name, positions in (("text", pos), ("axes", axes), ("packed", packed_positions)):
         features[name] = model(input_ids=tokens, position_ids=positions, use_cache=False).last_hidden_state
+    paired = torch.cat((tokens, tokens.flip(-1)))
+    features["broadcast_axes"] = model(input_ids=paired, position_ids=axes, use_cache=False).last_hidden_state
     pad_mask = torch.tensor([[0, 0, 1, 1, 1, 1, 1]], device=device)
-    padded = model(inputs_embeds=model.embed_tokens(tokens), attention_mask=pad_mask, position_ids=axes, use_cache=False)
+    padded = model(
+        inputs_embeds=model.embed_tokens(tokens), attention_mask=pad_mask, position_ids=axes, use_cache=False
+    )
     features["padding"] = padded.last_hidden_state[:, 2:]
     if mode == "standalone":
         assert padded.last_hidden_state is padded[0] is padded["last_hidden_state"]
