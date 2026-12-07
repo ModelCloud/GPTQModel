@@ -494,9 +494,8 @@ def _local_search(
 
     rows = weight.shape[0]
     num_groups = plan.num_groups
-    # Keep one reconstruction for the whole pass. Rebuilding it for every
-    # group made dequantization O(groups * rows * columns); only the rows
-    # accepted by a group proposal need updating now.
+    # Keep one reconstruction across passes and update it as proposals
+    # change the current codes or scales.
     reconstruction = _dequantize(codes, scales, zero, plan)
     phi = _row_objectives(weight, reconstruction, hessian)
     active = torch.ones(rows, dtype=torch.bool, device=weight.device)
@@ -528,32 +527,31 @@ def _local_search(
                 changed = moved | (group_scale != scales[:, group_index])
                 changed_rows = changed.nonzero(as_tuple=False).squeeze(1)
                 updated = reconstruction.index_select(0, changed_rows)
-                updated[:, group_columns] = (
+                group_values = (
                     (group_codes.index_select(0, changed_rows).to(weight.dtype) - zero)
                     * group_scale.index_select(0, changed_rows).unsqueeze(1)
                 )
+                updated[:, group_columns] = group_values
                 updated_phi = _row_objectives(
                     weight.index_select(0, changed_rows), updated, hessian
                 )
                 # The curvature guard can return a zero scale for a
                 # nonzero group. Check the true objective before committing.
                 accept = updated_phi <= phi.index_select(0, changed_rows)
-                accepted_rows = changed_rows[accept]
-                codes[accepted_rows.unsqueeze(1), group_columns.unsqueeze(0)] = (
-                    group_codes.index_select(0, accepted_rows)
-                )
+                accepted_indices = accept.nonzero(as_tuple=False).squeeze(1)
+                accepted_rows = changed_rows.index_select(0, accepted_indices)
+                row_index = accepted_rows.unsqueeze(1)
+                column_index = group_columns.unsqueeze(0)
+                codes[row_index, column_index] = group_codes.index_select(0, accepted_rows)
                 scales[accepted_rows, group_index] = group_scale.index_select(0, accepted_rows)
                 mu[accepted_rows] += 1
-                phi[accepted_rows] = updated_phi[accept]
-                if accepted_rows.numel() != 0:
-                    # The accepted rows already carry the new group values in
-                    # ``updated``; all other columns are unchanged.
-                    accepted_index = accept.nonzero(as_tuple=False).squeeze(1)
-                    reconstruction[accepted_rows] = updated.index_select(0, accepted_index)
+                phi[accepted_rows] = updated_phi.index_select(0, accepted_indices)
+                reconstruction[row_index, column_index] = group_values.index_select(0, accepted_indices)
         selected = active & (
             (mu > re_solve_high * num_groups) | (mu < re_solve_low * num_groups)
         )
-        if bool(selected.any()):
+        has_selected_rows = bool(selected.any())
+        if has_selected_rows:
             selected_rows = selected.nonzero(as_tuple=False).squeeze(1)
             new_scales, new_phi = _joint_scale_solve(
                 weight.index_select(0, selected_rows),
@@ -566,17 +564,17 @@ def _local_search(
                 nsamples=nsamples,
                 scale_bound=scale_bound,
             )
-            previous_scales = scales.index_select(0, selected_rows)
             scales[selected_rows] = new_scales
             phi[selected_rows] = new_phi
-            # The integers are fixed here, so the reconstruction only moves by
-            # the scale change. Reuse that delta instead of re-dequantizing.
-            delta = plan.expand(new_scales) - plan.expand(previous_scales)
-            delta *= codes.index_select(0, selected_rows).to(weight.dtype) - zero
-            reconstruction[selected_rows] = reconstruction.index_select(0, selected_rows) + delta
         active = phi < previous_phi - nsamples * tolerance
-        if int(active.sum()) < active_fraction * rows:
+        if passes == max_passes or int(active.sum()) < active_fraction * rows:
             break
+        if has_selected_rows:
+            # Decode with the new scales so a large decrease cannot lose the
+            # refitted value through cancellation in a scale-delta update.
+            reconstruction[selected_rows] = _dequantize(
+                codes.index_select(0, selected_rows), new_scales, zero, plan
+            )
     return codes, scales, phi, passes
 
 

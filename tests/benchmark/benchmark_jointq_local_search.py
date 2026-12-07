@@ -3,10 +3,9 @@
 
 """Per-layer benchmark for the JointQ block-coordinate local search.
 
-The local search used to rebuild the whole-layer reconstruction for every
-group, so its dequantization traffic grew with the group count. This script
-times one layer pass and reports how many dequantized bytes the search moves,
-which should stay independent of the number of groups.
+This script times the layer search and counts the calls and output bytes
+of `_dequantize`. The timings include group proposal updates and residual
+calculations.
 
 Run on an accelerator (falls back to CPU):
 
@@ -26,7 +25,7 @@ import gptqmodel.quantization.jointq as jointq
 
 
 def _build_case(rows, columns, group_size, device, dtype):
-    groups = columns // group_size
+    groups = (columns + group_size - 1) // group_size
     g_idx = torch.arange(columns, device=device, dtype=torch.int32) // group_size
     plan = jointq._build_group_plan(g_idx, groups)
     torch.manual_seed(rows * 131 + columns * 17 + group_size)
@@ -71,8 +70,7 @@ def _measure(plan, weight, hessian, codes, scales, max_passes, iteration_cap, de
     try:
         for _ in range(warmup):
             _run(plan, weight, hessian, codes, scales, max_passes, iteration_cap)
-        # Dequantize traffic is deterministic, so profile one representative
-        # run instead of accumulating calls across the timing loop.
+        # Count calls in a separate run to keep the timing loop uninstrumented.
         jointq._dequantize = probe
         _run(plan, weight, hessian, codes, scales, max_passes, iteration_cap)
         jointq._dequantize = original
@@ -110,7 +108,7 @@ def main():
         f"device={device} dtype={args.dtype} rows={args.rows} columns={args.columns} "
         f"max_passes={args.max_passes}"
     )
-    header = f"{'group':>6} {'groups':>6} {'dequant':>8} {'full-layer':>10} {'MB':>9} {'ms/layer':>10}"
+    header = f"{'group':>6} {'groups':>6} {'dequant':>8} {'full-layer':>10} {'decode MB':>9} {'ms/layer':>10}"
     print(header)
     for group_size in args.group_sizes:
         plan, weight, hessian, codes, scales = _build_case(
