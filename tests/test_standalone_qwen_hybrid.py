@@ -133,7 +133,7 @@ def test_qwen35_gated_delta_state_and_rotary_axes(tmp_path):
         torch.testing.assert_close(out.logits[visible], reference[:, start:end][visible], atol=3e-5, rtol=1e-4)
         assert cache.get_seq_length() == end
         assert cache.get_recurrent_state(1).shape == (2, 4, 8, 8)
-        assert cache.convolution[1].size(-1) == 3
+        assert cache.get_conv_state(1).size(-1) == 3
         assert cache.kv[0][0].size(-2) == end
 
 
