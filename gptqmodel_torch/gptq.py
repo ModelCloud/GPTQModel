@@ -98,7 +98,11 @@ class GPTQLinear(nn.Module):
             bias = self.bias[start:end] if self.bias is not None else None
             if bias is not None:
                 bias = bias.to(operand_dtype)
-            outputs.append(nn.functional.linear(x.to(operand_dtype), weight, bias).to(x.dtype))
+            if operand_dtype == x.dtype:
+                outputs.append(nn.functional.linear(x, weight, bias))
+            else:
+                with torch.autocast(x.device.type, enabled=False):
+                    outputs.append(nn.functional.linear(x.to(operand_dtype), weight, bias).to(x.dtype))
         return outputs[0] if len(outputs) == 1 else torch.cat(outputs, dim=-1)
 
 
