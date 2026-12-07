@@ -158,16 +158,9 @@ class _ImagePrefill:
 
     def new_context(self, values):
         inputs = dict(values or {})
-        unknown = inputs.keys() - {
-            "input_ids",
-            "pixel_values",
-            "attention_mask",
-            "interpolate_pos_encoding",
-            "vision_feature_layer",
-            "vision_feature_select_strategy",
-        }
+        unknown = inputs.keys() - {"input_ids", "pixel_values", "attention_mask"} - self.model.vision_options
         if unknown:
-            raise ValueError(f"Unsupported LLaVA processor inputs {sorted(unknown)}")
+            raise ValueError(f"Unsupported image processor inputs {sorted(unknown)}")
         device = self.model.device
         for name, value in inputs.items():
             if torch.is_tensor(value):
@@ -191,12 +184,12 @@ class _ImagePrefill:
             if supplied is not None and not torch.equal(
                 torch.as_tensor(supplied, device=input_ids.device).reshape(1, -1), input_ids
             ):
-                raise ValueError("Processor input_ids differ from the submitted LLaVA prompt")
+                raise ValueError("Processor input_ids differ from the submitted prompt")
             context.attention_mask = torch.as_tensor(
                 values.pop("attention_mask", attention_mask), device=input_ids.device
             )
             if context.attention_mask.shape != input_ids.shape:
-                raise ValueError("The processor attention_mask must match the LLaVA prompt")
+                raise ValueError("The processor attention_mask must match the prompt")
             if values.get("pixel_values") is not None:
                 values["pixel_values"] = values["pixel_values"].to(input_ids.device)
             context.inputs.clear()
@@ -215,11 +208,81 @@ class _ImagePrefill:
         ).logits[:, -1]
 
 
-class StandaloneLlava(nn.Module):
-    """LLaVA CLIP/Llama decoder accepting processor-normalized pixel_values and expanded image tokens."""
-
+class _ImageTokenDecoder(nn.Module):
+    vision_options = frozenset()
     tied_embedding_key = "model.language_model.embed_tokens.weight"
     tied_head_key = "lm_head.weight"
+
+    def _attach_decoder(self, text):
+        decoder = StandaloneLlama(text)
+        # Expose the checkpoint hierarchy while using the existing text model's
+        # prefill, decoding and page-mask routines on these very same modules.
+        self.model.language_model = decoder.model
+        self.lm_head = decoder.lm_head
+        self._text_forward = decoder.forward
+        self._text_dispatch = decoder.continuous_dispatch
+        self.eval()
+
+    def get_input_embeddings(self):
+        return self.model.language_model.embed_tokens
+
+    @property
+    def device(self):
+        return self.get_input_embeddings().weight.device
+
+    @property
+    def dtype(self):
+        return self.get_input_embeddings().weight.dtype
+
+    def forward(
+        self,
+        input_ids,
+        position_ids=None,
+        attention_mask=None,
+        cache=None,
+        use_cache=False,
+        *,
+        pixel_values=None,
+        **vision_options,
+    ):
+        unsupported = vision_options.keys() - self.vision_options
+        if unsupported:
+            raise TypeError(f"Unsupported image arguments {sorted(unsupported)}")
+        if pixel_values is None:
+            return self._text_forward(
+                input_ids, position_ids=position_ids, attention_mask=attention_mask, cache=cache, use_cache=use_cache
+            )
+        if input_ids.ndim != 2:
+            raise ValueError("input_ids must have shape [batch, sequence]")
+        features = self.get_image_features(pixel_values, **vision_options)
+        embeds = self.get_input_embeddings()(input_ids)
+        mask = input_ids == self.image_token_id
+        if mask.sum().item() != features.shape[0] * features.shape[1]:
+            raise ValueError("The number of image placeholder tokens must match the projected visual features")
+        embeds = embeds.masked_scatter(mask.unsqueeze(-1), features.to(embeds))
+        return self._text_forward(
+            inputs_embeds=embeds,
+            position_ids=position_ids,
+            attention_mask=attention_mask,
+            cache=cache,
+            use_cache=use_cache,
+        )
+
+    def continuous_dispatch(self, **kwargs):
+        if self.training:
+            raise ValueError("Continuous dispatch requires evaluation mode")
+        dispatcher = self._text_dispatch(**kwargs)
+        dispatcher.conditional = _ImagePrefill(self)
+        return dispatcher
+
+    def continuous_batcher(self, **kwargs):
+        return ContinuousBatcher(self.continuous_dispatch(**kwargs))
+
+
+class StandaloneLlava(_ImageTokenDecoder):
+    """LLaVA CLIP/Llama decoder accepting normalized pixels and expanded image tokens."""
+
+    vision_options = frozenset({"interpolate_pos_encoding", "vision_feature_layer", "vision_feature_select_strategy"})
 
     def __init__(self, config):
         super().__init__()
@@ -283,14 +346,7 @@ class StandaloneLlava(nn.Module):
             config.get("multimodal_projector_bias", True),
             config.get("projector_hidden_act", "gelu"),
         )
-        decoder = StandaloneLlama(text)
-        # Expose the checkpoint hierarchy while using the existing text model's
-        # prefill, decoding and page-mask routines on these very same modules.
-        self.model.language_model = decoder.model
-        self.lm_head = decoder.lm_head
-        self._text_forward = decoder.forward
-        self._text_dispatch = decoder.continuous_dispatch
-        self.eval()
+        self._attach_decoder(text)
 
     @staticmethod
     def _indices(layers):
@@ -323,17 +379,6 @@ class StandaloneLlava(nn.Module):
             refs[target] = ref
         return CheckpointIndexView(refs) if refs.keys() != index.refs.keys() else index
 
-    def get_input_embeddings(self):
-        return self.model.language_model.embed_tokens
-
-    @property
-    def device(self):
-        return self.get_input_embeddings().weight.device
-
-    @property
-    def dtype(self):
-        return self.get_input_embeddings().weight.dtype
-
     def get_image_features(
         self,
         pixel_values,
@@ -351,48 +396,3 @@ class StandaloneLlava(nn.Module):
         elif strategy != "full":
             raise ValueError("vision_feature_select_strategy must be 'default' or 'full'")
         return self.model.multi_modal_projector(features)
-
-    def forward(
-        self,
-        input_ids,
-        position_ids=None,
-        attention_mask=None,
-        cache=None,
-        use_cache=False,
-        *,
-        pixel_values=None,
-        vision_feature_layer=None,
-        vision_feature_select_strategy=None,
-        interpolate_pos_encoding=False,
-    ):
-        if pixel_values is None:
-            return self._text_forward(
-                input_ids, position_ids=position_ids, attention_mask=attention_mask, cache=cache, use_cache=use_cache
-            )
-        if input_ids.ndim != 2:
-            raise ValueError("input_ids must have shape [batch, sequence]")
-        features = self.get_image_features(
-            pixel_values, vision_feature_layer, vision_feature_select_strategy, interpolate_pos_encoding
-        )
-        embeds = self.get_input_embeddings()(input_ids)
-        mask = input_ids == self.image_token_id
-        if mask.sum().item() != features.shape[0] * features.shape[1]:
-            raise ValueError("The number of image placeholder tokens must match the projected visual features")
-        embeds = embeds.masked_scatter(mask.unsqueeze(-1), features.to(embeds))
-        return self._text_forward(
-            inputs_embeds=embeds,
-            position_ids=position_ids,
-            attention_mask=attention_mask,
-            cache=cache,
-            use_cache=use_cache,
-        )
-
-    def continuous_dispatch(self, **kwargs):
-        if self.training:
-            raise ValueError("Continuous dispatch requires evaluation mode")
-        dispatcher = self._text_dispatch(**kwargs)
-        dispatcher.conditional = _ImagePrefill(self)
-        return dispatcher
-
-    def continuous_batcher(self, **kwargs):
-        return ContinuousBatcher(self.continuous_dispatch(**kwargs))

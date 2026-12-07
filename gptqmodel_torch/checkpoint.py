@@ -4,12 +4,14 @@
 
 import ctypes
 import json
+import math
 import os
 import shutil
 import sys
 from collections import defaultdict
 from dataclasses import replace
 from importlib.metadata import PackageNotFoundError, version
+from itertools import chain
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -202,7 +204,7 @@ def _write_shards(directory, tensors):
         (directory / "model.safetensors.index.json").write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
 
 
-def _converted_tensors(index, projections, tied_keys, group_size, checkpoint_format):
+def _converted_tensors(index, projections, tied_keys, group_size, checkpoint_format, *, calibrated=False):
     names = set(index.keys())
     if tied_keys and set(tied_keys) <= names:
         embed, head = (index.refs[name] for name in tied_keys)
@@ -215,6 +217,8 @@ def _converted_tensors(index, projections, tied_keys, group_size, checkpoint_for
     for name in sorted(names):
         ref = index.refs[name]
         if name in projections:
+            if calibrated:
+                continue
             values = _pack_projection(ref, group_size, checkpoint_format)
             for suffix, value in values.items():
                 yield name.removesuffix("weight") + suffix, value
@@ -253,15 +257,34 @@ def quantize_llama_checkpoint(source, destination, *, group_size=128):
     )
 
 
-def quantize_checkpoint(source, destination, *, group_size=128, checkpoint_format="gemm"):
-    """Round a local dense decoder to 4-bit weights in AWQ GEMM or GPTQ layout."""
+def quantize_checkpoint(
+    source, destination, *, group_size=128, checkpoint_format="gemm",
+    calibration_data=None, damp_percent=0.01, desc_act=False,
+):
+    """Convert local safetensors to 4-bit AWQ GEMM or GPTQ.
+
+    Supplying unpadded token ID sequences as calibration_data enables sequential
+    GPTQ for supported Llama checkpoints. Otherwise conversion uses RTN.
+    """
+    if type(desc_act) is not bool:
+        raise ValueError("desc_act must be a boolean")
+    if type(damp_percent) not in (int, float) or not math.isfinite(damp_percent) or not 0 < damp_percent <= 1:
+        raise ValueError("damp_percent must be finite and in (0, 1]")
+    if calibration_data is None and (desc_act or damp_percent != 0.01):
+        raise ValueError("desc_act and damp_percent require calibration_data")
+    if calibration_data is not None and checkpoint_format not in ("gptq", "gptq_v2"):
+        raise ValueError("Calibration requires a GPTQ checkpoint format")
     return _quantize_checkpoint(
-        source, destination, group_size=group_size, checkpoint_format=checkpoint_format, required_family=None
+        source, destination, group_size=group_size, checkpoint_format=checkpoint_format, required_family=None,
+        calibration_data=calibration_data, damp_percent=damp_percent, desc_act=desc_act,
     )
 
 
 @torch.no_grad()
-def _quantize_checkpoint(source, destination, *, group_size, checkpoint_format, required_family):
+def _quantize_checkpoint(
+    source, destination, *, group_size, checkpoint_format, required_family,
+    calibration_data=None, damp_percent=0.01, desc_act=False,
+):
     source = Path(source)
     destination = Path(destination)
     if os.path.lexists(destination):
@@ -296,6 +319,11 @@ def _quantize_checkpoint(source, destination, *, group_size, checkpoint_format, 
         except PackageNotFoundError:
             producer_version = "7.15.0"  # First source release of the standalone GPTQ writer.
         quant["meta"] = {"quantizer": [f"gptqmodel:{producer_version}"]}
+    calibrated = calibration_data is not None
+    if calibrated:
+        if config.get("model_type") != "llama":
+            raise ValueError("Standalone GPTQ calibration currently supports Llama checkpoints")
+        quant.update(desc_act=desc_act, damp_percent=damp_percent, true_sequential=True)
     config["quantization_config"] = quant
     from .llama import decoder_class
 
@@ -320,7 +348,16 @@ def _quantize_checkpoint(source, destination, *, group_size, checkpoint_format, 
     with TemporaryDirectory(dir=destination.parent) as temp:
         stage = Path(temp) / "checkpoint"
         stage.mkdir()
-        _write_shards(stage, _converted_tensors(index, projections, tied_keys, group_size, checkpoint_format))
+        tensors = _converted_tensors(index, projections, tied_keys, group_size, checkpoint_format, calibrated=calibrated)
+        if calibrated:
+            from .calibration import calibrated_llama_tensors
+
+            packed = calibrated_llama_tensors(
+                model, index, calibration_data, group_size=group_size, checkpoint_format=checkpoint_format,
+                damp_percent=damp_percent, desc_act=desc_act,
+            )
+            tensors = chain(tensors, packed)
+        _write_shards(stage, tensors)
         (stage / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
         (stage / "quantize_config.json").write_text(json.dumps(quant, indent=2) + "\n", encoding="utf-8")
         for name in _AUXILIARY:

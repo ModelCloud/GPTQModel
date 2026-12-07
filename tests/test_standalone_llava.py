@@ -118,7 +118,8 @@ def _worker(mode, root, device):
     values = load_file(root / "prompt.safetensors")
     ids, pixels = values["input_ids"].to(device), values["pixel_values"].to(device)
     results = {}
-    features = model.get_image_features(pixels)
+    vision_wrapper = model if mode == "standalone" else model.model
+    features = vision_wrapper.get_image_features(pixels)
     if mode == "reference":
         features = torch.stack(tuple(features.pooler_output))
     results["features"] = features.float()

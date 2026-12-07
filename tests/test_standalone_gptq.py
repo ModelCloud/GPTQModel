@@ -105,3 +105,49 @@ def test_bfloat16_extreme_affine_grid_survives_packing(fmt):
     assert (decoded[0] < -maximum / 2).all() and (decoded[2] > maximum / 2).all()
     assert decoded[1].count_nonzero() == 0
     assert layer.qweight.dtype == torch.int32
+
+
+@pytest.mark.parametrize("requested", [None, torch.bfloat16, torch.float16])
+def test_gptq_scale_rounding_after_load(tmp_path, requested):
+    from safetensors.torch import save_file
+
+    from gptqmodel_torch import load_checkpoint
+    from gptqmodel_torch.llama import StandaloneLlama
+
+    config = {
+        "model_type": "llama", "hidden_size": 16, "intermediate_size": 32, "num_hidden_layers": 1,
+        "num_attention_heads": 2, "vocab_size": 32,
+        "quantization_config": {"quant_method": "gptq", "bits": 4, "group_size": 8, "format": "gptq_v2"},
+    }
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    state = StandaloneLlama(config).state_dict()
+    target = "model.layers.0.self_attn.q_proj"
+    state["model.embed_tokens.weight"] = state["model.embed_tokens.weight"].half()
+    for key, tensor in state.items():
+        if key.endswith(".scales"):
+            tensor.fill_(0.100116)
+        elif key.endswith(".qweight"):
+            tensor.fill_(0x77777777)
+        elif key.endswith(".qzeros"):
+            tensor.zero_()
+    save_file(state, tmp_path / "model.safetensors")
+    with torch.inference_mode():
+        loaded = load_checkpoint(tmp_path, dtype=requested)
+        layer = loaded.get_submodule(target)
+        assert layer.scales.dtype == torch.float32
+        dtype = requested or torch.float16
+        assert loaded.dtype == dtype
+        expected = (layer.scales[0] * 7).to(dtype)
+        output = layer(torch.eye(16, dtype=dtype))
+        torch.testing.assert_close(output, expected.expand_as(output), atol=0, rtol=0)
+
+
+def test_gptq_range_safe_weight_and_scale_replacement():
+    layer = GPTQLinear(8, 8, 8, False, checkpoint_format="gptq_v2")
+    layer.qweight.fill_(0x11111111)
+    layer.qzeros.zero_()
+    layer.set_scales(torch.ones_like(layer.scales))
+    x = torch.tensor([[1., -1., 0., 0., 0., 0., 0., 0.]], dtype=torch.float16)
+    assert layer(x).count_nonzero() == 0
+    layer.scales.fill_(1e5)
+    torch.testing.assert_close(layer(x), torch.zeros_like(x), atol=0, rtol=0)

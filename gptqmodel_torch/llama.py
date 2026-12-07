@@ -40,7 +40,7 @@ def _rope_config(config):
     if "type" in scaling and scaling["type"] != kind:
         raise ValueError("Conflicting rotary type declarations")
     if kind not in ("default", "llama3") and not (
-        config["model_type"] in ("qwen2", "qwen3", "qwen3_moe") and kind == "yarn"
+        config["model_type"] in ("qwen2", "qwen3", "qwen3_moe", "ministral3", "olmo3") and kind == "yarn"
     ):
         raise ValueError(f"Unsupported rotary type {kind!r}")
     fields = {"type", "rope_type", "rope_theta", "partial_rotary_factor"}
@@ -50,6 +50,8 @@ def _rope_config(config):
         fields.update(
             ("factor", "original_max_position_embeddings", "attention_factor", "beta_fast", "beta_slow", "truncate")
         )
+    if kind == "yarn" and config["model_type"] == "ministral3":
+        fields.update(("mscale", "mscale_all_dim"))
     if scaling.keys() - fields:
         raise ValueError(f"Unsupported rotary fields {sorted(scaling.keys() - fields)}")
     if scaling.get("partial_rotary_factor", config.get("partial_rotary_factor", 1.0)) != 1:
@@ -74,7 +76,14 @@ def _rope_config(config):
         factor = _positive_float(factor, "factor")
         amplitude = scaling.get("attention_factor")
         if amplitude is None:
-            amplitude = 1 + 0.1 * math.log(factor)
+            correction = 0.1 * math.log(factor)
+            mscale, mscale_all = scaling.get("mscale"), scaling.get("mscale_all_dim")
+            if mscale is not None and mscale_all is not None:
+                numerator = 1 + correction * _positive_float(mscale, "mscale")
+                denominator = 1 + correction * _positive_float(mscale_all, "mscale_all_dim")
+                amplitude = numerator / denominator
+            else:
+                amplitude = 1 + correction
         rope.update(
             factor=factor,
             original=original,
@@ -125,7 +134,7 @@ def _validate(config, family):
         raise ValueError(f"Standalone{title} requires model_type='{family}'")
     if config.get("architectures") and config["architectures"] != [title + "ForCausalLM"]:
         raise ValueError(f"Standalone{title} requires a {title}ForCausalLM checkpoint")
-    if family != "starcoder2" and config.get("hidden_act", "silu") != "silu":
+    if family not in ("starcoder2", "ministral3") and config.get("hidden_act", "silu") != "silu":
         raise ValueError(f"Standalone{title} requires SiLU")
     window = config.get("sliding_window", 4096 if family == "mistral" else None)
     if family == "llama" and window is not None:
@@ -134,7 +143,7 @@ def _validate(config, family):
         _positive_int(window, "sliding_window")
     if is_qwen and any(config.get(key) for key in ("mlp_bias", "num_experts", "num_local_experts", "vision_config")):
         raise ValueError(f"Standalone{title} requires the dense text decoder")
-    if family == "mistral" and any(
+    if family in ("mistral", "ministral3") and any(
         config.get(k)
         for k in (
             "attention_bias",
@@ -145,12 +154,12 @@ def _validate(config, family):
             "interleaved_sliding_window",
         )
     ):
-        raise ValueError("StandaloneMistral requires the standard bias-free dense decoder")
+        raise ValueError(f"Standalone{title} requires the standard bias-free dense decoder")
     if (
         config.get("is_encoder_decoder")
         or config.get("rope_interleaved")
         or config.get("add_cross_attention")
-        or (config.get("use_qk_norm") and family not in ("qwen3", "qwen3_moe"))
+        or (config.get("use_qk_norm") and family not in ("qwen3", "qwen3_moe", "cohere"))
         or config.get("attention_logit_softcapping")
         or config.get("final_logit_softcapping")
     ):
@@ -300,19 +309,26 @@ class _Attention(nn.Module):
         self.k_proj = packed_linear(config, width, kv_heads * head_dim, group, bias)
         self.v_proj = packed_linear(config, width, kv_heads * head_dim, group, bias)
         self.o_proj = packed_linear(config, heads * head_dim, width, group, bias and not qwen2)
-        if config["model_type"] in ("qwen3", "qwen3_moe"):
+        self.per_head_qk_norm = config["model_type"] in ("qwen3", "qwen3_moe")
+        if self.per_head_qk_norm:
             self.q_norm = _RMSNorm(head_dim, config.get("rms_norm_eps", 1e-6))
             self.k_norm = _RMSNorm(head_dim, config.get("rms_norm_eps", 1e-6))
 
+    def project_qkv(self, x):
+        return self.q_proj(x), self.k_proj(x), self.v_proj(x)
+
+    def position_qk(self, q, k, rotations):
+        if rotations is None:
+            return q, k
+        return _rotate(q, *rotations), _rotate(k, *rotations)
+
     def forward(self, x, rotations, mask, cache):
         shape = (*x.shape[:2], -1, self.head_dim)
-        q = self.q_proj(x).reshape(shape)
-        k = self.k_proj(x).reshape(shape)
-        if hasattr(self, "q_norm"):
+        q, k, v = (projection.reshape(shape) for projection in self.project_qkv(x))
+        if self.per_head_qk_norm:
             q, k = self.q_norm(q), self.k_norm(k)
-        q = _rotate(q.transpose(1, 2), *rotations)
-        k = _rotate(k.transpose(1, 2), *rotations)
-        v = self.v_proj(x).reshape(shape).transpose(1, 2)
+        q, k = self.position_qk(q.transpose(1, 2), k.transpose(1, 2), rotations)
+        v = v.transpose(1, 2)
         if cache is not None:
             k, v = cache.update(k, v, self.index)
         if self.repeats != 1:
@@ -325,6 +341,8 @@ class _Attention(nn.Module):
 
 
 class _MLP(nn.Module):
+    activation = staticmethod(F.silu)
+
     def __init__(self, config, group):
         super().__init__()
         width, inner = config["hidden_size"], config["intermediate_size"]
@@ -334,13 +352,15 @@ class _MLP(nn.Module):
         self.down_proj = packed_linear(config, inner, width, group, bias)
 
     def forward(self, x):
-        return self.down_proj(F.silu(self.gate_proj(x)) * self.up_proj(x))
+        return self.down_proj(self.activation(self.gate_proj(x)) * self.up_proj(x))
 
 
 class _Layer(nn.Module):
+    attention_class = _Attention
+
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
-        self.self_attn = _Attention(config, index, heads, kv_heads, head_dim, group)
+        self.self_attn = self.attention_class(config, index, heads, kv_heads, head_dim, group)
         self.mlp = _MLP(config, group)
         width, epsilon = config["hidden_size"], config.get("rms_norm_eps", 1e-6)
         self.input_layernorm = _RMSNorm(width, epsilon)
@@ -471,6 +491,9 @@ class _StandaloneDecoder(nn.Module):
     def project_logits(self, hidden):
         return self.lm_head(hidden)
 
+    def rotary_embeddings(self, position_ids, dtype):
+        return _rotary(position_ids, self.head_dim, self.rope, dtype)
+
     def forward(
         self,
         input_ids=None,
@@ -509,7 +532,7 @@ class _StandaloneDecoder(nn.Module):
                 position_ids = timeline[None, :]
         if position_ids.ndim != 2 or position_ids.size(-1) != length or position_ids.size(0) not in (1, x.size(0)):
             raise ValueError("position_ids must match the input sequence and batch")
-        rotations = _rotary(position_ids, self.head_dim, self.rope, x.dtype)
+        rotations = self.rotary_embeddings(position_ids, x.dtype)
         masks = {}
         for i, window in enumerate(self.layer_windows):
             if window in masks:
@@ -575,20 +598,32 @@ class StandaloneQwen3(_StandaloneDecoder):
 
 
 _DECODERS = {
+    "cohere": (".cohere", "StandaloneCohere"),
+    "deepseek_vl": (".deepseek_vl", "StandaloneDeepseekVL"),
+    "gemma": (".gemma", "StandaloneGemma"),
+    "gemma2": (".gemma", "StandaloneGemma2"),
+    "gptj": (".gptj", "StandaloneGPTJ"),
     "gpt_neox": (".gpt_neox", "StandaloneGPTNeoX"),
     "granite": (".granite", "StandaloneGranite"),
     "internlm3": (".llama_variants", "StandaloneInternLM3"),
     "iquestcoder": (".llama_variants", "StandaloneIQuestCoder"),
     "llama": StandaloneLlama,
     "llava": (".llava", "StandaloneLlava"),
+    "ministral3": (".ministral3", "StandaloneMinistral3"),
     "mistral": StandaloneMistral,
     "mixtral": (".mixtral", "StandaloneMixtral"),
+    "olmo": (".olmo", "StandaloneOlmo"),
+    "olmo2": (".olmo2", "StandaloneOlmo2"),
+    "olmo3": (".olmo", "StandaloneOlmo3"),
+    "olmoe": (".olmoe", "StandaloneOlmoe"),
     "opt": (".opt", "StandaloneOPT"),
     "phi3": (".phi3", "StandalonePhi3"),
     "qwen2": StandaloneQwen2,
     "qwen3": StandaloneQwen3,
     "qwen3_moe": (".qwen3_moe", "StandaloneQwen3Moe"),
+    "smollm3": (".smollm3", "StandaloneSmolLM3"),
     "starcoder2": (".starcoder2", "StandaloneStarcoder2"),
+    "yi": (".yi", "StandaloneYi"),
 }
 
 
@@ -600,6 +635,8 @@ def supported_model_types():
 def decoder_class(config, *, required_family=None):
     """Resolve a trusted local implementation for the checkpoint model type."""
     family = config.get("model_type") if isinstance(config, dict) else None
+    if family == "Yi":
+        family = "yi"
     if required_family is not None and family != required_family:
         raise ValueError(f"Expected model_type={required_family!r}, found {family!r}")
     entry = _DECODERS.get(family) if isinstance(family, str) else None

@@ -7,7 +7,7 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from .checkpoint import checkpoint_config, checkpoint_tensors, checkpoint_tied_keys
+from .checkpoint import _model_index, checkpoint_config, checkpoint_tied_keys
 from .gptq import GPTQLinear
 from .llama import _AWQLinear, decoder_class
 
@@ -63,7 +63,17 @@ def load_checkpoint(directory, *, device, dtype, required_family=None):
     seen = set()
     tied = checkpoint_tied_keys(model)
     shared = None
-    for key, tensor in checkpoint_tensors(directory, model=model):
+    index = _model_index(directory, model)
+    if dtype is None:
+        embedding = getattr(model, "tied_embedding_key", "model.embed_tokens.weight")
+        for key in tied or (embedding,):
+            if key in index.refs:
+                dtype = index.refs[key].dtype
+                if dtype not in _FLOAT_TYPES:
+                    raise ValueError(f"{key}: expected a floating-point embedding tensor")
+                break
+    for ref, tensor in index.load(granularity="tensor"):
+        key = ref.name
         owner, _, name = key.rpartition(".")
         if key not in expected and name == "weight":
             _accept_dense_projection(model, owner, expected, seen)
@@ -89,6 +99,10 @@ def load_checkpoint(directory, *, device, dtype, required_family=None):
                     raise ValueError("Tied embedding and language head contain different weights")
                 continue
             shared = tensor
+        keep_scale = isinstance(module, GPTQLinear) and name == "scales"
+        if keep_scale:
+            module.set_scales(tensor, device=device)
+            continue
         value = tensor.to(device=device, dtype=dtype if slot.is_floating_point() else None)
         if isinstance(slot, nn.Parameter):
             value = nn.Parameter(value, requires_grad=False)
@@ -116,7 +130,4 @@ def load_checkpoint(directory, *, device, dtype, required_family=None):
         raise ValueError(f"Missing checkpoint tensors: {', '.join(sorted(missing))}")
     if not any(key.endswith(".qweight") for key in seen):
         raise ValueError("Quantized checkpoint contains no packed projections")
-    if dtype is None:
-        embedding = getattr(model, "tied_embedding_key", "model.embed_tokens.weight")
-        model.to(dtype=model.get_parameter(embedding).dtype)
     return model.eval()
