@@ -61,8 +61,8 @@ def _device(value: str) -> torch.device:
     return device
 
 
-def _load_windows(tokenizer, split: str, rows: int, seq_len: int) -> torch.Tensor:
-    dataset = load_dataset(WIKITEXT_DATASET, WIKITEXT_CONFIG, local_only=False, split=split)
+def _load_windows(tokenizer, split: str, rows: int, seq_len: int, local_only: bool = False) -> torch.Tensor:
+    dataset = load_dataset(WIKITEXT_DATASET, WIKITEXT_CONFIG, local_only=local_only, split=split)
     text = "\n\n".join(row["text"] for row in dataset)
     tokens = tokenizer(
         text,
@@ -92,7 +92,10 @@ def _build_config(name: str, args: argparse.Namespace):
     if name == "gptq":
         return GPTQConfig(**common)
     if name == "admmq" or name.startswith("admmq-"):
-        overrides = {"adaptive_penalty": args.admmq_adaptive_penalty == "on"}
+        overrides = {
+            "adaptive_penalty": args.admmq_adaptive_penalty == "on",
+            "grid_search": args.admmq_grid_search,
+        }
         if name != "admmq":
             overrides["max_iter"] = int(name.removeprefix("admmq-"))
         if args.mse_norm is not None:
@@ -177,6 +180,12 @@ def main() -> None:
         default="on",
         help="Use the paper's ill-conditioned penalty schedule for ADMM-Q configs.",
     )
+    parser.add_argument(
+        "--admmq-grid-search",
+        choices=("off", "fallback", "always"),
+        default="fallback",
+        help="ADMM-Q grid-start policy: off, fallback on a stuck start, or always compare both.",
+    )
     parser.add_argument("--output-dir", type=Path, default=Path("/tmp/admmq_ppl"))
     parser.add_argument("--local-files-only", action="store_true")
     args = parser.parse_args()
@@ -186,13 +195,19 @@ def main() -> None:
 
     tokenizer = AutoTokenizer.from_pretrained(args.model, local_files_only=args.local_files_only)
     calibration_ids = _load_windows(
-        tokenizer, "train", args.calibration_rows, args.calibration_seq_len
+        tokenizer,
+        "train",
+        args.calibration_rows,
+        args.calibration_seq_len,
+        local_only=args.local_files_only,
     )
     calibration = [
         tokenizer.decode(row.tolist())
         for row in calibration_ids.reshape(-1, args.calibration_seq_len)
     ]
-    eval_tokens = _load_windows(tokenizer, "test", args.eval_rows, args.eval_seq_len)
+    eval_tokens = _load_windows(
+        tokenizer, "test", args.eval_rows, args.eval_seq_len, local_only=args.local_files_only
+    )
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
     rows = []

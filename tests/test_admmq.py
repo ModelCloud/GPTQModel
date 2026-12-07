@@ -166,6 +166,21 @@ def test_admmq_config_defaults():
     assert cfg.pairswap_mode == "always"
     assert cfg.static_groups is False
     assert cfg.act_group_aware is False
+    assert cfg.grid_search == "fallback"
+
+
+def test_admmq_grid_search_config_roundtrip_and_validation():
+    cfg = ADMMQConfig(bits=4, group_size=128, grid_search="off")
+    assert cfg.grid_search == "off"
+
+    payload = cfg.to_dict()
+    assert payload["meta"]["grid_search"] == "off"
+    restored = QuantizeConfig(**payload)
+    assert isinstance(restored, ADMMQConfig)
+    assert restored.grid_search == "off"
+
+    with pytest.raises((TypeError, ValueError), match="grid_search"):
+        ADMMQConfig(bits=4, group_size=128, grid_search="sometimes")
 
 
 @pytest.mark.parametrize(
@@ -209,7 +224,7 @@ def test_admmq_three_bit_default_uses_the_mse_grid():
     weight = torch.randn(OUT_FEATURES, IN_FEATURES) * 0.2
     x = _calibration()
 
-    def solve(mse):
+    def solve(mse, grid_search):
         layer = _make_layer(weight)
         cfg = ADMMQConfig(
             bits=3,
@@ -219,13 +234,16 @@ def test_admmq_three_bit_default_uses_the_mse_grid():
             pairswap_mode="off",
             offload_to_disk=False,
             mse=mse,
+            grid_search=grid_search,
         )
         _, result = _run_solver(ADMMQ, layer, cfg, x)
         return result
 
-    default = solve(None)
-    disabled = solve(0.0)
-    enabled = solve(MSEConfig(norm=2.0))
+    # Isolate the bit-adaptive `mse` default from the grid selector, which
+    # intentionally compares both standard grids when it is enabled.
+    default = solve(None, grid_search="off")
+    disabled = solve(0.0, grid_search="off")
+    enabled = solve(MSEConfig(norm=2.0), grid_search="off")
 
     assert torch.equal(default[0], enabled[0])
     assert torch.equal(default[1], enabled[1])
@@ -572,6 +590,9 @@ def _small_config(**overrides):
         "max_iter": 40,
         "switch_iter": 10,
         "pairswap_mode": "off",
+        # Solver-mechanics fixtures run one grid so the refresh and failure
+        # paths stay deterministic; the grid selector has dedicated tests.
+        "grid_search": "off",
         # Solver-mechanics fixtures are tuned without the shrink grid; the
         # bit-adaptive default is covered separately.
         "mse": 0.0,
@@ -640,6 +661,141 @@ def test_admmq_projection_stays_exactly_on_the_fitted_grid():
 
     # The solver must not retain dense Hessian/workspace state after the solve.
     assert solver.H is None
+
+
+def test_admmq_grid_search_keeps_the_best_standard_start():
+    """A rounding-level amax shift must not lock the solve into a worse basin.
+
+    The fixture is a small deterministic layer whose amax grid lands in a
+    local solution more than three times worse than the standard MSE grid.
+    Running both standard starts and keeping the lower final objective must
+    recover the MSE result instead of returning the amax one.
+    """
+
+    x = _calibration()
+    generator = torch.Generator().manual_seed(107)
+    weight = torch.randn(OUT_FEATURES, IN_FEATURES, generator=generator) * 0.2
+
+    def solve(grid_search):
+        cfg = ADMMQConfig(
+            bits=3,
+            group_size=4,
+            sym=False,
+            max_iter=40,
+            switch_iter=10,
+            pairswap_mode="off",
+            offload_to_disk=False,
+            mse=MSEConfig(norm=0.0),
+            grid_search=grid_search,
+        )
+        solver, result = _run_solver(ADMMQ, _make_layer(weight), cfg, x)
+        return solver, result
+
+    amax_solver, amax_result = solve("off")
+    guard_solver, guard_result = solve("always")
+    amax = amax_solver.admmq_diagnostics
+    guard = guard_solver.admmq_diagnostics
+
+    assert amax["grid_candidates"] == [0.0]
+    assert guard["grid_candidates"] == [0.0, 2.0]
+    assert guard["grid_selected"] == 2.0
+    assert guard["grid_mse_norm"] == 2.0
+    assert guard["grid_final_objectives"][2.0] <= guard["grid_final_objectives"][0.0]
+    assert guard["final_objective"] == pytest.approx(guard["grid_final_objectives"][2.0])
+    assert guard["final_objective"] < amax["final_objective"] * 0.5
+    assert guard["grid_selection_gain"] > 0.5
+    assert not torch.equal(guard_result[0], amax_result[0])
+
+
+def test_admmq_grid_search_can_keep_the_amax_start():
+    """The selector is not an unconditional MSE switch."""
+
+    x = _calibration()
+    generator = torch.Generator().manual_seed(183)
+    weight = torch.randn(OUT_FEATURES, IN_FEATURES, generator=generator) * 0.2
+
+    cfg = ADMMQConfig(
+        bits=3,
+        group_size=4,
+        sym=False,
+        max_iter=40,
+        switch_iter=10,
+        pairswap_mode="off",
+        offload_to_disk=False,
+        mse=MSEConfig(norm=0.0),
+        grid_search="always",
+    )
+    solver, _ = _run_solver(ADMMQ, _make_layer(weight), cfg, x)
+    diagnostics = solver.admmq_diagnostics
+
+    assert diagnostics["grid_candidates"] == [0.0, 2.0]
+    assert diagnostics["grid_selected"] == 0.0
+    assert diagnostics["grid_final_objectives"][0.0] <= diagnostics["grid_final_objectives"][2.0]
+    assert diagnostics["grid_selection_gain"] == pytest.approx(0.0)
+
+
+def test_admmq_grid_search_fallback_retries_a_stuck_start():
+    """The default policy retries the alternate grid when the primary falls back."""
+
+    x = _calibration()
+    generator = torch.Generator().manual_seed(107)
+    weight = torch.randn(OUT_FEATURES, IN_FEATURES, generator=generator) * 0.2
+
+    def solve(grid_search):
+        cfg = ADMMQConfig(
+            bits=3,
+            group_size=4,
+            sym=False,
+            max_iter=40,
+            switch_iter=10,
+            pairswap_mode="off",
+            offload_to_disk=False,
+            mse=MSEConfig(norm=0.0),
+            grid_search=grid_search,
+        )
+        solver, result = _run_solver(ADMMQ, _make_layer(weight), cfg, x)
+        return solver, result
+
+    off_solver, off_result = solve("off")
+    fallback_solver, fallback_result = solve("fallback")
+    off = off_solver.admmq_diagnostics
+    fallback = fallback_solver.admmq_diagnostics
+
+    assert off["fallback_to_rtn"] is True
+    assert fallback["grid_candidates"] == [0.0, 2.0]
+    assert fallback["grid_selected"] == 2.0
+    assert fallback["final_objective"] < off["final_objective"] * 0.5
+    assert fallback["grid_selection_gain"] > 0.5
+    assert not torch.equal(fallback_result[0], off_result[0])
+
+
+def test_admmq_grid_search_fallback_leaves_a_healthy_start_alone():
+    """The default policy does not spend a second solve on a healthy primary."""
+
+    x = _calibration()
+    generator = torch.Generator().manual_seed(183)
+    weight = torch.randn(OUT_FEATURES, IN_FEATURES, generator=generator) * 0.2
+
+    cfg = ADMMQConfig(
+        bits=3,
+        group_size=4,
+        sym=False,
+        max_iter=40,
+        switch_iter=10,
+        pairswap_mode="off",
+        offload_to_disk=False,
+        mse=MSEConfig(norm=0.0),
+        grid_search="fallback",
+    )
+    solver, _ = _run_solver(ADMMQ, _make_layer(weight), cfg, x)
+    diagnostics = solver.admmq_diagnostics
+
+    assert diagnostics["fallback_to_rtn"] is False
+    assert diagnostics["grid_candidates"] == [0.0]
+    assert diagnostics["grid_selected"] == 0.0
+    assert diagnostics["grid_final_objectives"][0.0] == pytest.approx(
+        diagnostics["final_objective"]
+    )
 
 
 def test_admmq_beats_rtn_and_is_competitive_with_gptq_on_ill_conditioned_fixture():
@@ -1037,6 +1193,7 @@ def test_admmq_diagnostics_summary_names_stop_reasons_and_distributions():
             "pairswap_flips": 3,
             "fallback_to_rtn": False,
             "fallback_reason": None,
+            "grid_selection_gain": 0.1,
         },
         "b": {
             "status": "solved",
@@ -1102,6 +1259,8 @@ def test_admmq_diagnostics_summary_names_stop_reasons_and_distributions():
     assert summary["condition_number"] == {"min": 10.0, "median": 20.0, "max": 30.0}
     assert summary["condition_number_nonfinite"] == 1
     assert summary["iterations"] == {"min": 5.0, "median": 10.0, "max": 10.0}
+    assert summary["grid_selected_layers"] == ["a"]
+    assert summary["grid_selection_gain"] == {"min": 0.1, "median": 0.1, "max": 0.1}
 
     alert = admmq_diagnostics_alert(summary)
     assert alert is not None

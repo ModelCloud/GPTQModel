@@ -69,8 +69,11 @@ its own Hessian for damping and activation ordering.
    `Sigma = diag(H)^(-1/2)`, `H' = Sigma H Sigma`, `W' = W Sigma^(-1)`.
 2. Factorize `H'` once with a float64 symmetric eigendecomposition
    (`H' = Q Lambda Q^T`). The iteration runs in the weight dtype.
-3. Fit one grid per quantization group on `W` and initialize `D` with the RTN
-   projection.
+3. Fit the configured grid per quantization group and initialize `D` with its
+   RTN projection. With `grid_search="fallback"` (the default), retry the
+   other standard grid when this start falls back to RTN or fails
+   numerically. `grid_search="always"` runs both standard starts and keeps
+   the lower final objective. A non-standard explicit `mse` is a single start.
 4. Repeat for `max_iter` iterations:
    - Solve the continuous subproblem in closed form:
      `B' = (W' H' + rho D - V) Q (Lambda + rho I)^(-1) Q^T`.
@@ -86,9 +89,10 @@ its own Hessian for damping and activation ordering.
      below `early_stop_tol` before the iteration cap. Measure the change after
      any accepted grid refresh.
 5. When `D` stagnates over `stagnation_window` iterations, refit the grids on
-   the current continuous iterate and accept the refresh only when it lowers the
-   projection objective by `refresh_accept_rel`. The dual absorbs the accepted
-   change, and at most one refresh is attempted per layer.
+   the current continuous iterate using the selected start's grid family and
+   accept the refresh only when it lowers the projection objective by
+   `refresh_accept_rel`. The dual absorbs the accepted change, and at most one
+   refresh is attempted per layer.
 6. Project the final iterate onto the fitted grid. PairSwap is eligible with
    at least one configured round and two columns. For each sampled pair, score
    the four sign combinations of a one-cell move. Apply the best improving pair
@@ -122,6 +126,56 @@ layer on CPU once using the original Hessian diagonal and source weights.
 The solve returns the GPTQ eight-tuple `(quantized, scale, zero, g_idx,
 duration, avg_loss, damp, nsamples)`, so `GPTQProcessor` finalization, packing
 and writing are unchanged.
+
+## Grid start selection
+
+The amax grid divides each group maximum by the code count. A rounding-level
+change in one source weight, such as loading a checkpoint in FP16 instead of
+FP32, moves the scale and can flip the codes near a decision boundary. The ADMM
+iteration is non-convex, so two nearby starts can converge to local solutions
+with materially different reconstruction error.
+
+The standard MSE shrink grid is the argmin of a per-group scale search and is
+stable under that change, but it is not always the better final basin for model
+quality. On SmolLM2-135M (4-bit, group 128, 24 x 2048 calibration tokens,
+WikiText-2), always running both starts lowered the per-layer reconstruction
+objective but raised perplexity from 16.50 to 16.81 (+1.87%). The default
+policy therefore retries the alternate start only when the configured start
+fails to produce an ADMM result.
+
+| `grid_search` | Starts | When |
+| --- | --- | --- |
+| `"off"` | Configured grid only | Single-start behavior |
+| `"fallback"` (default) | Configured grid, then the other standard grid | The configured start falls back to RTN or raises a numerical failure |
+| `"always"` | Both standard grids | Every layer; keeps the lower final layer objective |
+
+The starts share the source weights, Hessian and objective; only the grid fit
+and the iteration repeat. Per-layer diagnostics record `grid_candidates`,
+`grid_selected`, `grid_mse_norm`, `grid_selection_gain` and
+`grid_final_objectives`.
+
+| Aspect | Before | After |
+| --- | --- | --- |
+| Initial grid | Configured `mse` only | Configured `mse`, with the other standard grid available |
+| Solve starts | One | One on healthy layers; two after a fallback (or always with `"always"`) |
+| Source-rounding sensitivity | A tiny amax change can select a worse local solution | A failed start retries the stable MSE grid |
+| Cost | One iteration | One iteration on healthy layers; two after a fallback |
+| Default model PPL | 16.50 on SmolLM2-135M | 16.50 on the measured run (no fallback) |
+
+```mermaid
+flowchart TD
+    A["_admm_weight_solve"] --> B["run the configured grid start"]
+    B --> C{"grid_search mode"}
+    C -->|off| D["publish the configured result"]
+    C -->|fallback| E{"fell back to RTN or failed?"}
+    E -->|no| D
+    E -->|yes| F["run the other standard grid"]
+    C -->|always| F
+    F --> G{"all starts failed?"}
+    G -->|yes| H["raise the last numerical failure"]
+    G -->|no| I["keep the lowest final objective"]
+    I --> J["publish grid diagnostics"]
+```
 
 ## Flow
 
@@ -157,11 +211,12 @@ flowchart TD
     V -->|yes| F["Order Hessian and solve"]
     V -->|no| S["Move Hessian to host"]
     S --> F
-    F -->|accelerator allocation failure| R["Retry on CPU from original inputs"]
-    F -->|eigh failure| Y["RTN fallback for this layer"]
-    F -->|other error| X["Propagate error"]
+    F --> G2["Fit standard grids; run each start"]
+    G2 -->|accelerator allocation failure| R["Retry on CPU from original inputs"]
+    G2 -->|eigh failure| Y["RTN fallback for this layer"]
+    G2 -->|other error| X["Propagate error"]
     Y --> M
-    F --> H["ADMM iterations"]
+    G2 --> H["ADMM iterations"]
     H -->|non-finite iterate| Y
     R --> H
     H --> I{"stagnation"}
@@ -177,6 +232,10 @@ flowchart TD
 ```
 
 ### Solver loop and failure exits
+
+The state machine below runs once per selected grid start. The
+`_admm_weight_solve` wrapper keeps the start with the lower final objective
+and publishes that start's diagnostics.
 
 ```mermaid
 stateDiagram-v2
@@ -288,6 +347,7 @@ model.save("qwen-admmq-4bit")
 | `stagnation_tol` | `1e-3` | Relative flatness that triggers the grid refresh. |
 | `refresh_on_stagnation` | `True` | Enables the single guarded grid refresh. |
 | `refresh_accept_rel` | `0.0` | Required relative projection improvement to accept it. |
+| `grid_search` | `"fallback"` | Grid-start policy: `"off"`, `"fallback"` (retry the other standard grid after an RTN fallback or numerical failure), or `"always"` (compare both starts on every layer). |
 | `pairswap_mode` | `"always"` | `"always"`, `"auto"` (condition-number gate) or `"off"`. |
 | `pairswap_rounds` | `5` | PairSwap rounds. |
 | `pairswap_pairs` | `64` | Disjoint pairs scored per batch. |
@@ -320,6 +380,10 @@ the grid refresh and PairSwap passes did.
 | `fallback_strategy`, `fallback_to_rtn` | The selected fallback strategy, if any, and whether it was RTN. |
 | `fallback_reason` | The trigger for fallback, such as a numerical failure, an objective worse than RTN, or insufficient calibration. |
 | `initial_objective`, `final_objective` | Reconstruction objective before and after the solve. |
+| `grid_candidates` | Standard MSE exponents evaluated for this layer. |
+| `grid_selected`, `grid_mse_norm` | The selected start's MSE exponent. |
+| `grid_selection_gain` | Relative final-objective improvement over the configured grid's start. |
+| `grid_final_objectives` | Final objective per evaluated start. |
 
 `GPTQProcessor` aggregates the per-module records and publishes them on the
 model after `quantize()`:
@@ -333,6 +397,7 @@ print(summary["early_stop_layers"])   # modules that converged early
 print(summary["max_iter_layers"])     # modules that hit max_iter
 print(summary["rtn_fallback_layers"]) # modules that kept the RTN projection
 print(summary["condition_number"])    # finite min/median/max
+print(summary["grid_selected_layers"]) # modules where the alternate start won
 ```
 
 `summary` also reports `refresh_attempted`, `refresh_accepted`,
@@ -463,6 +528,9 @@ by Transformers, vLLM and SGLang as a standard GPTQ artifact.
 - Each iteration is two dense matrix products per chunked row block. The default
   `max_iter=300` trades time for quality; lower it for large models or quick
   experiments.
+- `grid_search="fallback"` adds one alternate start only when the configured
+  start falls back to RTN or fails numerically. `grid_search="always"` runs
+  both standard starts on every layer, so the solve time roughly doubles.
 - On MPS, XPU and NPU the float64 factorization and the solve run on the host,
   so quantization is much slower than on a qualified accelerator.
 - PairSwap evaluates four sign combinations per sampled pair; `pairswap_mode`
