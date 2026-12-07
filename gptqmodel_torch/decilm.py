@@ -46,3 +46,11 @@ class StandaloneDeciLM(_ScaledRotaryDecoder):
 
     def project_logits(self, hidden):
         return super().project_logits(hidden).float()
+
+
+def deci_decoder(config):
+    if config.get("block_configs") is not None:
+        from .decilm_nas import StandaloneDeciNAS
+
+        return StandaloneDeciNAS
+    return StandaloneDeciLM

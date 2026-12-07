@@ -30,6 +30,8 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.deci_sink import nas_attention_mask, rerotate
+from gptqmodel_torch.attention import eager_gqa
 
 from ...dispatch import is_dispatch_cache
 from .configuration_decilm import DeciLMConfig
@@ -110,13 +112,7 @@ class DeciLMSinkLayer(DynamicLayer):
         # Pinned SinkCache uses the first window's RoPE table to shift retained
         # keys back by the incoming chunk width. Preserve this even when the
         # caller supplies absolute positions after the first eviction.
-        old_cos = self.sink_cos[sinks + count:window].float()[None]
-        old_sin = self.sink_sin[sinks + count:window].float()[None]
-        new_cos = self.sink_cos[sinks:window - count].float()[None]
-        new_sin = self.sink_sin[sinks:window - count].float()[None]
-        cos = old_cos * new_cos + old_sin * new_sin
-        sin = -old_sin * new_cos + old_cos * new_sin
-        keys = keys * cos[:, None].to(keys.dtype) + rotate_half(keys) * sin[:, None].to(keys.dtype)
+        keys = rerotate(keys, self.sink_cos, self.sink_sin, sinks, window, count)
         self.keys = torch.cat((self.keys[..., :sinks, :], keys, key_states), dim=-2)
         self.values = torch.cat((self.values[..., :sinks, :], values, value_states), dim=-2)
         self.cumulative_length += count
@@ -224,14 +220,7 @@ class _PagedDeciLMCache:
 
 
 def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    key = key.repeat_interleave(module.num_key_value_groups, dim=1)
-    value = value.repeat_interleave(module.num_key_value_groups, dim=1)
-    weights = torch.matmul(query, key.transpose(-2, -1)) * scaling
-    if attention_mask is not None:
-        weights = weights + attention_mask
-    weights = F.softmax(weights, dim=-1, dtype=torch.float32).to(query.dtype)
-    weights = F.dropout(weights, p=dropout, training=module.training)
-    return torch.matmul(weights, value).transpose(1, 2).contiguous(), weights
+    return eager_gqa(query, key, value, attention_mask, scaling, module.num_key_value_groups, dropout, module.training)
 
 
 class DeciLMRMSNorm(nn.Module):
@@ -305,41 +294,10 @@ class DeciLMAttention(nn.Module):
         k = k * cos[:, None] + rotate_half(k) * sin[:, None]
         if past_key_values is not None:
             k, v = past_key_values.update(k, v, self.layer_idx, {"cos": cos, "sin": sin})
-        key_length = k.shape[-2]
-        # The heterogeneous window/sink masks (including shifted-sink re-indexing
-        # and unmasked unshifted sinks) are block-specific, so this block builds
-        # its own additive mask instead of using masking_utils. Construct it from physical sequence positions,
-        # independently of RoPE's per-example positions (left padding).
-        query_pos = torch.arange(seen, seen + length, device=q.device)
-        key_pos = torch.arange(key_length, device=q.device)
-        shifted = self.part.get("num_sink_tokens") is not None and not self.part.get("unshifted_sink")
-        if shifted and past_key_values is not None and seen + length > key_length:
-            query_pos = torch.arange(key_length - length, key_length, device=q.device)
-        allowed = key_pos[None] <= query_pos[:, None]
-        window = self.part.get("window_length")
-        unshifted = self.part.get("unshifted_sink", False)
-        sinks = self.part.get("num_sink_tokens")
-        if window is not None and (sinks is None or unshifted
-                                   or self.part.get("use_prefill_window_in_sink_attention")):
-            allowed = allowed & (key_pos[None] > query_pos[:, None] - window)
-        if unshifted and sinks is not None:
-            # Upstream _unshifted_sink_mask explicitly unmasks all sink
-            # columns, including padding/future sinks; preserve that behavior.
-            allowed = allowed | (key_pos[None] < sinks)
-        mask = torch.zeros((batch, 1, length, key_length), dtype=q.dtype, device=q.device)
-        mask = mask.masked_fill(~allowed[None, None], torch.finfo(q.dtype).min)
-        if attention_mask is not None:
-            if attention_mask.ndim == 4:
-                mask = mask + attention_mask[..., :length, :key_length]
-            elif attention_mask.ndim == 2:
-                keep = attention_mask
-                if shifted and keep.shape[-1] > key_length:
-                    keep = torch.cat((keep[:, :sinks], keep[:, -(key_length - sinks):]), dim=-1)
-                mask = mask.masked_fill(~keep[:, None, None, :key_length].bool(), torch.finfo(q.dtype).min)
-            else:
-                raise ValueError("attention_mask must be 2D keep mask or 4D additive mask")
-            if unshifted and sinks is not None:
-                mask[..., :sinks] = 0
+        mask = nas_attention_mask(
+            q, k, attention_mask, self.part.get("window_length"), self.part.get("num_sink_tokens"),
+            self.part.get("unshifted_sink", False), self.part.get("use_prefill_window_in_sink_attention", False),
+        )
         attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation,
                                                                     eager_attention_forward)
         output, weights = attention_interface(

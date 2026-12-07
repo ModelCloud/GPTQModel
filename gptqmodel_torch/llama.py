@@ -46,7 +46,7 @@ def _rope_config(config):
     if config["model_type"] == "instella" and kind != "default" and not linear:
         raise ValueError(f"Unsupported Instella rotary type {kind!r}")
     mla = config["model_type"] in ("deepseek_v2", "deepseek_v3", "deepseek_v32", "kimi_k2")
-    scaled_rotary = config["model_type"] in ("internlm2", "deci") and kind in ("linear", "dynamic")
+    scaled_rotary = config["model_type"] in ("internlm2", "deci", "nemotron-nas") and kind in ("linear", "dynamic")
     if kind not in ("default", "llama3") and not (scaled_rotary or linear) and not (
         kind == "yarn" and (mla or config["model_type"] in ("qwen2", "qwen3", "qwen3_moe", "ministral3", "olmo3", "exaone", "exaone4"))
     ):
@@ -163,6 +163,7 @@ def _validate(config, family):
         "internlm2": "InternLM2",
         "lfm2_moe": "Lfm2Moe",
         "deci": "DeciLM",
+        "nemotron-nas": "DeciLM",
         "llama4_text": "Llama4",
         "mllama_text_model": "Mllama",
         "deepseek_v2": "DeepseekV2",
@@ -416,9 +417,12 @@ class _Attention(nn.Module):
         q, k = self.position_qk(q.transpose(1, 2), k.transpose(1, 2), rotations)
         v = v.transpose(1, 2)
         if cache is not None:
-            k, v = cache.update(k, v, self.index)
+            k, v = self.update_kv(cache, k, v, rotations)
         y = self.attend(q, k, v, mask)
         return getattr(self, self.output_projection_name)(y.transpose(1, 2).reshape(*x.shape[:2], -1))
+
+    def update_kv(self, cache, k, v, rotations):
+        return cache.update(k, v, self.index)
 
     def attend(self, q, k, v, mask):
         k = repeat_kv(k, self.repeats)
@@ -906,7 +910,8 @@ _DECODERS = {
     "hyperclovax": (".decoder_variants", "StandaloneHyperCLOVAX"),
     "internlm3": (".llama_variants", "StandaloneInternLM3"),
     "internlm2": (".internlm2", "StandaloneInternLM2"),
-    "deci": (".decilm", "StandaloneDeciLM"),
+    "deci": (".decilm", "deci_decoder"),
+    "nemotron-nas": (".decilm_nas", "StandaloneNemotronNAS"),
     "Emu3": (".llama_variants", "StandaloneEmu3"),
     "emu3_text_model": (".llama_variants", "StandaloneEmu3"),
     "instella": (".instella", "StandaloneInstella"),
