@@ -4,32 +4,37 @@
 
 from __future__ import annotations
 
+from types import ModuleType
+
 from packaging.version import InvalidVersion, Version
 
 
-def require_timm_version(minimum: str = "1.0.22") -> None:
-    """Reject ``timm`` releases that cannot build a ViT on the meta device.
+_MIN_TIMM_VERSION = Version("1.0.22")
 
-    ``timm`` 1.0.20 and older compute the drop-path rates with ``Tensor.item()``
-    while constructing a vision transformer. Under ``build_shell_model``'s
-    ``init_empty_weights`` that raises ``RuntimeError: Tensor.item() cannot be
-    called on meta tensors`` before any checkpoint tensor is read. 1.0.21 moved
-    the calculation to ``calculate_drop_path_rates``. The ``media`` extra
-    already declares 1.0.22 as its floor; this guard enforces it.
-    """
 
-    import timm
+def require_timm_version() -> ModuleType:
+    """Load timm and enforce the media extra's floor before using its vision APIs."""
+
+    requirement = f"timm>={_MIN_TIMM_VERSION}"
+    try:
+        import timm
+    except ImportError as exc:
+        raise ImportError(
+            f"GPT-QModel media ports require {requirement}. "
+            "Install with `pip install 'gptqmodel[media]'` using a torchvision build "
+            "compatible with your PyTorch installation."
+        ) from exc
 
     installed = getattr(timm, "__version__", None)
-    if installed is None:
-        return
     try:
-        if Version(installed) >= Version(minimum):
-            return
+        if Version(str(installed)) >= _MIN_TIMM_VERSION:
+            return timm
     except InvalidVersion:
-        return
+        found = f"the imported timm reports an invalid or missing version ({installed!r})"
+    else:
+        found = f"timm {installed} is installed"
     raise ImportError(
-        f"GPT-QModel media ports require timm>={minimum}, but timm {installed} is installed. "
-        f"Upgrade with `pip install --upgrade 'timm>={minimum}'` or reinstall "
+        f"GPT-QModel media ports require {requirement}, but {found}. "
+        f"Upgrade with `pip install --upgrade '{requirement}'` or reinstall with "
         "`pip install --upgrade 'gptqmodel[media]'`."
     )

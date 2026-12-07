@@ -8,6 +8,7 @@ import sys
 import textwrap
 import tomllib
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 from packaging.requirements import Requirement
@@ -125,31 +126,27 @@ def test_missing_timm_at_dependent_vision_boundary(name, source):
     _missing_boundary(source, "timm")
 
 
-TIMM_FLOOR = "1.0.22"
-OLD_TIMM = "1.0.16"
+@pytest.fixture
+def timm_module(monkeypatch):
+    module = ModuleType("timm")
+    monkeypatch.setitem(sys.modules, "timm", module)
+    return module
 
 
-def _run_with_timm_version(source, version):
-    result = subprocess.run(
-        [sys.executable, "-s", "-c", f"import timm\ntimm.__version__ = {version!r}\n" + textwrap.dedent(source)],
-        cwd=ROOT, env={**os.environ, "HF_HUB_OFFLINE": "1"}, capture_output=True, text=True, timeout=120,
-    )
-    return result
+@pytest.mark.parametrize("version", ["1.0.16", "1.0.21", None, "unknown"])
+def test_timm_version_guard_rejects_unsupported_version(timm_module, version):
+    if version is not None:
+        timm_module.__version__ = version
 
-
-def test_timm_version_guard_rejects_older(monkeypatch):
-    timm = pytest.importorskip("timm")
-    monkeypatch.setattr(timm, "__version__", OLD_TIMM)
-
-    with pytest.raises(ImportError, match=r"timm>=1\.0\.22"):
+    with pytest.raises(ImportError, match=r"timm>=1\.0\.22") as exc:
         require_timm_version()
+    assert "gptqmodel[media]" in str(exc.value)
 
 
-def test_timm_version_guard_accepts_declared_floor(monkeypatch):
-    timm = pytest.importorskip("timm")
-    monkeypatch.setattr(timm, "__version__", TIMM_FLOOR)
+def test_timm_version_guard_accepts_declared_floor(timm_module):
+    timm_module.__version__ = "1.0.22"
 
-    require_timm_version()
+    assert require_timm_version() is timm_module
 
 
 TIMM_FLOOR_BOUNDARIES = [
@@ -159,17 +156,29 @@ TIMM_FLOOR_BOUNDARIES = [
 
 @pytest.mark.parametrize("name,source", TIMM_FLOOR_BOUNDARIES, ids=[item[0] for item in TIMM_FLOOR_BOUNDARIES])
 def test_outdated_timm_reports_the_declared_floor(name, source):
-    result = _run_with_timm_version(
-        "try:\n" + textwrap.indent(source, "    ") + """
+    # Model the old import surface as well as the version. The port must report
+    # the floor before importing APIs that were missing in this release.
+    _run(
+        """
+from importlib.machinery import ModuleSpec
+from types import ModuleType
+
+timm = ModuleType('timm')
+timm.__spec__ = ModuleSpec('timm', loader=None, is_package=True)
+timm.__path__ = []
+timm.__version__ = '0.6.13'
+sys.modules['timm'] = timm
+
+try:
+""" + textwrap.indent(source, "    ") + """
 except ImportError as exc:
     assert "timm>=1.0.22" in str(exc), str(exc)
     assert "gptqmodel[media]" in str(exc), str(exc)
 else:
     raise AssertionError('outdated timm was accepted')
 """,
-        OLD_TIMM,
+        blocked="",
     )
-    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def _missing_boundary(source, blocked):

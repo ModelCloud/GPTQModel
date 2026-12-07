@@ -154,9 +154,9 @@ backend raises `ImportError` naming the extra.
 `timm` 1.0.20 and older compute vision-transformer drop-path rates with
 `Tensor.item()`, which raises `RuntimeError: Tensor.item() cannot be called on
 meta tensors` while the loader builds the checkpoint shell. 1.0.21 introduced
-`calculate_drop_path_rates`; the `media` extra already declares 1.0.22 as its
-floor, and the media ports now enforce it with an `ImportError` that names the
-floor.
+`calculate_drop_path_rates`. The `media` extra declares 1.0.22 as its floor.
+Legacy MiniCPM-V, OpenVLA and ZDTaichu5 check that floor before using
+version-specific vision APIs and report how to upgrade.
 SGLang 0.5.10.post1 pins `timm==1.0.16`; an environment that also installs
 SGLang cannot satisfy the media floor until SGLang relaxes that pin, so use a
 separate environment for these vision ports.
