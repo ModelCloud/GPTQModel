@@ -7,7 +7,7 @@ from torch import nn
 from .._qwen2_multimodal import MultimodalTextModel
 from .._qwen2_vision import PackedVisionModel, VisionAttention
 from .._qwen_omni_audio import OmniAudioEncoder
-from .._qwen_omni_thinker import OmniThinkerHead, OmniThinkerModel
+from .._qwen_omni_thinker import OmniThinkerHead, OmniThinkerModel, OmniVisionRotaryAlias
 from .base import Qwen2_5OmniPreTrainedModel, Qwen2_5OmniPreTrainedModelForConditionalGeneration
 from .configuration_qwen2_5_omni import (
     Qwen2_5OmniTextConfig,
@@ -37,14 +37,7 @@ class Qwen2_5OmniVisionAttention(VisionAttention):
         )
 
 
-class Qwen2_5OmniVisionEncoder(PackedVisionModel, Qwen2_5OmniPreTrainedModel):
-    @property
-    def rotary_pos_emb(self):
-        return self.rotary_emb
-
-    def __setattr__(self, name, value):
-        super().__setattr__("rotary_emb" if name == "rotary_pos_emb" else name, value)
-
+class Qwen2_5OmniVisionEncoder(OmniVisionRotaryAlias, PackedVisionModel, Qwen2_5OmniPreTrainedModel):
     config_class = Qwen2_5OmniVisionEncoderConfig
 
     def __init__(self, config):

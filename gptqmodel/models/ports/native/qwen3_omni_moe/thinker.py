@@ -6,7 +6,7 @@ from torch import nn
 from transformers.modeling_outputs import MultimodalMoeBaseModelOutputWithPast, MultimodalMoeCausalLMOutputWithPast
 
 from .._qwen_omni_audio import OmniAudioEncoder
-from .._qwen_omni_thinker import OmniThinkerHead, OmniThinkerModel
+from .._qwen_omni_thinker import OmniThinkerHead, OmniThinkerModel, OmniVisionRotaryAlias
 from ..qwen3_vl.modeling_qwen3_vl import Qwen3VLVisionModel
 from ..qwen3_vl_moe.modeling_qwen3_vl_moe import Qwen3VLMoeTextModel
 from .base import Qwen3OmniMoePreTrainedModel, Qwen3OmniMoePreTrainedModelForConditionalGeneration
@@ -30,7 +30,7 @@ class Qwen3OmniMoeVisionPatchMerger(nn.Module):
         return self.mlp(x.reshape(-1, self.mlp[0].in_features))
 
 
-class Qwen3OmniMoeVisionEncoder(Qwen3VLVisionModel, Qwen3OmniMoePreTrainedModel):
+class Qwen3OmniMoeVisionEncoder(OmniVisionRotaryAlias, Qwen3VLVisionModel, Qwen3OmniMoePreTrainedModel):
     config_class = Qwen3OmniMoeVisionEncoderConfig
 
     merger_class = Qwen3OmniMoeVisionPatchMerger

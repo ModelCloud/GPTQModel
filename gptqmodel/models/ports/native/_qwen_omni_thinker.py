@@ -10,6 +10,15 @@ from ._qwen2_multimodal import CompositeModel, ConditionalGeneration
 from .qwen2.modeling_qwen2 import Qwen2PreTrainedModel
 
 
+class OmniVisionRotaryAlias:
+    @property
+    def rotary_pos_emb(self):
+        return self.rotary_emb
+
+    def __setattr__(self, name, value):
+        super().__setattr__("rotary_emb" if name == "rotary_pos_emb" else name, value)
+
+
 class OmniRotaryPositions:
     newer = False
 
