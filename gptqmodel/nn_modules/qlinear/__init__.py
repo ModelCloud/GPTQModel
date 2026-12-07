@@ -1918,6 +1918,22 @@ def _scales_for_storage(scales: t.Tensor, *, name: str) -> t.Tensor:
     return stored
 
 
+def _validate_pack_affine(scales: t.Tensor, zeros: Optional[t.Tensor]) -> None:
+    """Reject affine tables a packer cannot divide by.
+
+    ``_scales_for_storage`` owns the FP16 rounding checks, but exact zero and
+    negative scales are representable in FP16 and still invalid: the packer
+    divides by them, which erases a whole group or flips its sign. Zero points
+    must be finite for the same reason. Validate before any buffer is written
+    so a rejected call cannot publish a corrupted layer.
+    """
+
+    if not bool(t.isfinite(scales).all()) or bool((scales <= 0).any()):
+        raise ValueError("pack requires finite, strictly positive scales")
+    if zeros is not None and not bool(t.isfinite(zeros).all()):
+        raise ValueError("pack requires finite zero points")
+
+
 def _own_float_dtype(module: nn.Module) -> Optional[t.dtype]:
     """Return the dtype of ``module``'s own floating parameters/persistent buffers."""
 
@@ -3064,6 +3080,8 @@ class PackableQuantLinear(GPTQQuantLinear):
           workers:  number of worker threads (1 -> single-thread).
         """
 
+        _validate_pack_affine(scales, zeros)
+
         # Embeddings pack along their vocabulary axis, which is the transpose of
         # this packer's layout. Reject them before touching ``.bias`` so callers
         # take their documented ValueError fallback instead of dying on an
@@ -3321,6 +3339,8 @@ class PackableQuantLinear(GPTQQuantLinear):
 
         if not t.cuda.is_available():
             raise RuntimeError("pack_gpu requires CUDA availability but none was detected.")
+
+        _validate_pack_affine(scales, zeros)
 
         # Embeddings use a different (non-transposed) packing layout; keep them on
         # the CPU packers so callers can fall back safely.
@@ -3608,6 +3628,7 @@ class PackableQuantLinear(GPTQQuantLinear):
     @t.no_grad()
     @t.inference_mode(False)
     def pack_original(self, linear: nn.Module, scales: t.Tensor, zeros: t.Tensor, g_idx: t.Tensor=None):
+        _validate_pack_affine(scales, zeros)
         with threadpool_limits(limits=1):
             # TODO why did we need to clone? at packing, the original weight is no longer used by other processors?
             # W = linear.weight.data.clone()

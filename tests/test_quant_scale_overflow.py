@@ -256,3 +256,82 @@ def test_activation_scale_is_not_floored_by_weight_storage(device):
         quantizer.configure(perchannel=True)
         quantizer.find_params(torch.full((128, 4), 1e-7, device=device), weight=False)
         assert torch.all(quantizer.scale < 2.0**-24)
+
+
+@pytest.mark.parametrize("method", ["pack_block", "pack_original", "pack_gpu"])
+@pytest.mark.parametrize("scale", [0.0, -1.0])
+def test_packer_rejects_zero_and_negative_scales(method, scale):
+    if method == "pack_gpu" and not torch.cuda.is_available():
+        pytest.skip("pack_gpu requires a CUDA or ROCm device")
+    device = "cuda" if method == "pack_gpu" else "cpu"
+    source = torch.nn.Linear(32, 32, bias=False, device=device)
+    with torch.no_grad():
+        source.weight.fill_(1.0)
+    module = TorchLinear(
+        bits=4, group_size=32, sym=True, desc_act=False,
+        in_features=32, out_features=32, bias=False, name="layer.q_proj",
+    )
+    scales = torch.ones((32, 1), dtype=torch.float32, device=device)
+    scales[0, 0] = scale
+    zeros = torch.full((32, 1), 8.0, dtype=torch.float32, device=device)
+    g_idx = torch.zeros(32, dtype=torch.int32, device=device)
+    with pytest.raises(ValueError, match="strictly positive scales"):
+        getattr(module, method)(source, scales, zeros, g_idx)
+
+
+@pytest.mark.parametrize("method", ["pack_block", "pack_original", "pack_gpu"])
+@pytest.mark.parametrize("scale", [float("nan"), float("inf")])
+def test_packer_rejects_nonfinite_scales(method, scale):
+    if method == "pack_gpu" and not torch.cuda.is_available():
+        pytest.skip("pack_gpu requires a CUDA or ROCm device")
+    device = "cuda" if method == "pack_gpu" else "cpu"
+    source = torch.nn.Linear(32, 32, bias=False, device=device)
+    module = TorchLinear(
+        bits=4, group_size=32, sym=True, desc_act=False,
+        in_features=32, out_features=32, bias=False, name="layer.q_proj",
+    )
+    scales = torch.ones((32, 1), dtype=torch.float32, device=device)
+    scales[0, 0] = scale
+    zeros = torch.full((32, 1), 8.0, dtype=torch.float32, device=device)
+    g_idx = torch.zeros(32, dtype=torch.int32, device=device)
+    with pytest.raises(ValueError, match="strictly positive scales"):
+        getattr(module, method)(source, scales, zeros, g_idx)
+
+
+@pytest.mark.parametrize("method", ["pack_block", "pack_original", "pack_gpu"])
+def test_packer_rejects_nonfinite_zero_points(method):
+    if method == "pack_gpu" and not torch.cuda.is_available():
+        pytest.skip("pack_gpu requires a CUDA or ROCm device")
+    device = "cuda" if method == "pack_gpu" else "cpu"
+    source = torch.nn.Linear(32, 32, bias=False, device=device)
+    module = TorchLinear(
+        bits=4, group_size=32, sym=True, desc_act=False,
+        in_features=32, out_features=32, bias=False, name="layer.q_proj",
+    )
+    scales = torch.ones((32, 1), dtype=torch.float32, device=device)
+    zeros = torch.full((32, 1), 8.0, dtype=torch.float32, device=device)
+    zeros[0, 0] = float("nan")
+    g_idx = torch.zeros(32, dtype=torch.int32, device=device)
+    with pytest.raises(ValueError, match="finite zero points"):
+        getattr(module, method)(source, scales, zeros, g_idx)
+
+
+@pytest.mark.parametrize("method", ["pack_block", "pack_original"])
+def test_packer_rejects_bad_scales_before_writing_buffers(method):
+    source = torch.nn.Linear(32, 32, bias=False)
+    module = TorchLinear(
+        bits=4, group_size=16, sym=True, desc_act=False,
+        in_features=32, out_features=32, bias=False, name="layer.q_proj",
+    )
+    scales = torch.ones((32, 2), dtype=torch.float32)
+    scales[0, 0] = 0.0
+    zeros = torch.full((32, 2), 8.0, dtype=torch.float32)
+    # A group index that differs from the constructor default would be visible
+    # if the packer registered it before validating the affine tables.
+    g_idx = torch.ones(32, dtype=torch.int32)
+    before_scales = module.scales.clone()
+    before_g_idx = module.g_idx.clone()
+    with pytest.raises(ValueError, match="strictly positive scales"):
+        getattr(module, method)(source, scales, zeros, g_idx)
+    assert torch.equal(module.scales, before_scales)
+    assert torch.equal(module.g_idx, before_g_idx)
