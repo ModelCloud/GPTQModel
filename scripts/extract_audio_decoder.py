@@ -17,7 +17,7 @@ from gptqmodel.models.ports.musicgen import (
     MusicgenMelodyDecoderConfig,
     MusicgenMelodyForCausalLM,
 )
-from gptqmodel.weight_loader.reader import CheckpointIndex, read_tensors
+from gptqmodel.weight_loader.reader import CheckpointIndex
 
 
 _ARCHITECTURES = {
@@ -79,7 +79,10 @@ def extract(source: Path, destination: Path):
         mapping = {}
         for i, group in enumerate(groups, start=1):
             file = "model.safetensors" if len(groups) == 1 else f"model-{i:05d}-of-{len(groups):05d}.safetensors"
-            tensors = {ref.name.removeprefix("decoder."): tensor for ref, tensor in read_tensors(group)}
+            tensors = {
+                ref.name.removeprefix("decoder."): tensor
+                for ref, tensor in index.load(ref.name for ref in group)
+            }
             save_file(tensors, output / file, metadata={"format": "pt"})
             mapping.update(dict.fromkeys(tensors, file))
             del tensors

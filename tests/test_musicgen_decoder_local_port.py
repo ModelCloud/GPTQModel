@@ -83,7 +83,8 @@ def test_conditioned_public_4bit_round_trip(melody, awq, tmp_path):
 
 
 @pytest.mark.parametrize("family", ["musicgen", "musicgen_melody", "moshi"])
-def test_extract_decoder_from_composite_archive(tmp_path, family):
+@pytest.mark.parametrize("sharded", [False, True])
+def test_extract_decoder_from_composite_archive(tmp_path, family, sharded):
     import json
 
     from safetensors.torch import save_file
@@ -109,7 +110,16 @@ def test_extract_decoder_from_composite_archive(tmp_path, family):
     weights["audio_encoder.layer.weight"] = torch.rand(3, 5)
     if family != "moshi":
         weights["decoder.model.decoder.embed_positions.weights"] = reference.model.decoder.embed_positions.weights
-    save_file(weights, src / "model.safetensors")
+    if sharded:
+        weight_map = {}
+        for i in range(2):
+            names = sorted(weights)[i::2]
+            shard = f"model-{i + 1:05d}-of-00002.safetensors"
+            save_file({name: weights[name] for name in names}, src / shard)
+            weight_map.update(dict.fromkeys(names, shard))
+        (src / "model.safetensors.index.json").write_text(json.dumps({"weight_map": weight_map}))
+    else:
+        save_file(weights, src / "model.safetensors")
     dst = tmp_path / "standalone"
     extract(src, dst)
     local = port.from_pretrained(dst)
