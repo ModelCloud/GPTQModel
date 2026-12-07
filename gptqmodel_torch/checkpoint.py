@@ -33,6 +33,7 @@ _HEAD = "lm_head.weight"
 _AUXILIARY = (
     "generation_config.json",
     "preprocessor_config.json",
+    "video_preprocessor_config.json",
     "processor_config.json",
     "tokenizer.json",
     "tokenizer.model",
@@ -417,10 +418,12 @@ def _quantize_checkpoint(
         _write_shards(stage, tensors)
         (stage / "config.json").write_text(json.dumps(getattr(model, "packed_config", config), indent=2) + "\n", encoding="utf-8")
         (stage / "quantize_config.json").write_text(json.dumps(quant, indent=2) + "\n", encoding="utf-8")
-        for name in _AUXILIARY:
+        for name in (*_AUXILIARY, *getattr(model, "auxiliary_files", ())):
             path = _source_file(source, name)
             if path.is_file():
-                shutil.copyfile(path, stage / name)
+                target = stage / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, target)
         _publish(stage, destination)
     return destination
 

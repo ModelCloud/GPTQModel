@@ -902,6 +902,7 @@ _DECODERS = {
     "qwen3_moe": (".qwen3_moe", "StandaloneQwen3Moe"),
     "qwen3_next": (".qwen_hybrid", "StandaloneQwenHybrid"),
     "qwen3_5_text": (".qwen_hybrid", "StandaloneQwenHybrid"),
+    "qwen4_moe": (".qwen3_vl", "StandaloneQwen4VLMoe"),
     "qwen4_moe_text": (".qwen4", "StandaloneQwen4"),
     "qwen4_exp_text": (".qwen4", "StandaloneQwen4"),
     "qwen4_text": (".qwen4", "StandaloneQwen4"),

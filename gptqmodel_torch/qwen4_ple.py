@@ -173,14 +173,14 @@ class _JoinedEmbedding:
         return result
 
 
-def normalize_ple_index(index, layer_ids, model):
+def normalize_ple_index(index, layer_ids, model, *, backbone="model", split_parts):
     if not layer_ids:
         return index
     refs = dict(index.refs)
     # Legacy text checkpoints can keep a single PLE table and its hash
     # metadata at the model root, independently of the expert weight layout.
     if len(layer_ids) == 1:
-        prefix = f"model.layers.{layer_ids[0] - 1}.ple.ple_embedding."
+        prefix = f"{backbone}.layers.{layer_ids[0] - 1}.ple.ple_embedding."
         for key in list(refs):
             if key.startswith("model.ngram_embedding."):
                 canonical = prefix + key.removeprefix("model.")
@@ -192,7 +192,7 @@ def normalize_ple_index(index, layer_ids, model):
                 raise ValueError(f"Conflicting Qwen4 PLE aliases for {canonical}")
             refs[canonical] = refs.pop(key)
     for layer_idx in layer_ids:
-        prefix = f"model.layers.{layer_idx - 1}.ple.ple_embedding."
+        prefix = f"{backbone}.layers.{layer_idx - 1}.ple.ple_embedding."
         table = prefix + "ngram_embedding"
         name = table + ".weight"
         shape = tuple(model.get_submodule(table).weight.shape)
@@ -207,7 +207,7 @@ def normalize_ple_index(index, layer_ids, model):
         if shards:
             if name in refs or sorted(shards) != list(range(len(shards))):
                 raise ValueError(f"Conflicting or nonconsecutive Qwen4 PLE shards for {name}")
-            if len(shards) != model.config["split_ngram_parts"]:
+            if len(shards) != split_parts:
                 raise ValueError(f"Incomplete Qwen4 PLE shards for {name}")
             parts = tuple(shards[i] for i in range(len(shards)))
         elif name in refs and refs[name].shape != shape:
