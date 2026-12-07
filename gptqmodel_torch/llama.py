@@ -504,6 +504,7 @@ class _StandaloneDecoder(nn.Module):
     family: str
     layer_class = _Layer
     chunked_attention = False
+    backbone_only = False
 
     def __init__(self, config: dict):
         super().__init__()
@@ -511,7 +512,7 @@ class _StandaloneDecoder(nn.Module):
         self.mixed_windows = len(set(self.layer_windows)) > 1
         self.window = None if self.mixed_windows else self.layer_windows[0]
         self.config = config.copy()
-        backbone = nn.Module()
+        backbone = self if self.backbone_only else nn.Module()
         width = config["hidden_size"]
         backbone.embed_tokens = nn.Embedding(config["vocab_size"], width)
         backbone.layers = nn.ModuleList(
@@ -519,25 +520,30 @@ class _StandaloneDecoder(nn.Module):
             for i in range(config["num_hidden_layers"])
         )
         backbone.norm = _RMSNorm(width, config.get("rms_norm_eps", 1e-6))
-        self.add_module("model", backbone)
-        self.lm_head = nn.Linear(width, config["vocab_size"], bias=False)
-        self.tie_weights()
+        if not self.backbone_only:
+            self.add_module("model", backbone)
+            self.lm_head = nn.Linear(width, config["vocab_size"], bias=False)
+            self.tie_weights()
         self.eval()
 
+    @property
+    def text_backbone(self):
+        return self if self.backbone_only else self.model
+
     def tie_weights(self):
-        if self.config.get("tie_word_embeddings", False):
-            self.lm_head.weight = self.model.embed_tokens.weight
+        if not self.backbone_only and self.config.get("tie_word_embeddings", False):
+            self.lm_head.weight = self.text_backbone.embed_tokens.weight
 
     @property
     def device(self):
-        return self.model.embed_tokens.weight.device
+        return self.text_backbone.embed_tokens.weight.device
 
     @property
     def dtype(self):
-        return self.model.embed_tokens.weight.dtype
+        return self.text_backbone.embed_tokens.weight.dtype
 
     def embed(self, input_ids):
-        return self.model.embed_tokens(input_ids)
+        return self.text_backbone.embed_tokens(input_ids)
 
     def prepare_embeddings(self, hidden):
         return hidden
@@ -638,10 +644,13 @@ class _StandaloneDecoder(nn.Module):
                 raise ValueError("attention_mask must be a 2-D padding mask or 4-D attention mask")
             masks[window] = mask
         x = self.run_layers(x, input_ids, rotations, masks, cache, **layer_inputs)
-        return DecoderOutput(self.project_logits(self.model.norm(x)), cache)
+        return self.decoder_output(self.text_backbone.norm(x), cache)
+
+    def decoder_output(self, hidden, cache):
+        return DecoderOutput(self.project_logits(hidden), cache)
 
     def run_layers(self, x, input_ids, rotations, masks, cache):
-        for layer, window in zip(self.model.layers, self.layer_windows):
+        for layer, window in zip(self.text_backbone.layers, self.layer_windows):
             x = layer(x, rotations, masks[window], cache)
         return x
 
@@ -766,6 +775,8 @@ _DECODERS = {
     "qwen2_5_vl": (".qwen2_vl", "StandaloneQwen25VL"),
     "qwen2_audio": (".qwen2_audio", "StandaloneQwen2Audio"),
     "qwen2_moe": (".qwen2_moe", "StandaloneQwen2Moe"),
+    "qwen2_vl_text": (".qwen2_vl", "StandaloneQwenVLText"),
+    "qwen2_5_vl_text": (".qwen2_vl", "StandaloneQwenVLText"),
     "qwen2_vl": (".qwen2_vl", "StandaloneQwen2VL"),
     "qwen3": StandaloneQwen3,
     "qwen3_moe": (".qwen3_moe", "StandaloneQwen3Moe"),

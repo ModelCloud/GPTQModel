@@ -10,6 +10,37 @@ from .checkpoint import rename_checkpoint_prefixes
 from .llama import StandaloneQwen2, _RMSNorm
 from .llava import _activation, _ImageTokenDecoder, _ModalPrefill
 from .nn import apply_rotary, select_multimodal_rotary
+from .outputs import BackboneOutput
+
+
+def _text_config(config, family):
+    text = {
+        "hidden_size": 8192,
+        "intermediate_size": 29568,
+        "num_hidden_layers": 80,
+        "num_attention_heads": 64,
+        "num_key_value_heads": 8,
+        "rms_norm_eps": 1e-5,
+        "vocab_size": 152064,
+    }
+    # Original Qwen2-VL configs stored text fields on the composite.
+    text.update(
+        {k: v for k, v in config.items() if k not in {"model_type", "vision_config", "architectures", "text_config"}}
+    )
+    text.update(config.get("text_config") or {})
+    if text.get("model_type") not in (None, family, family + "_text", "qwen2"):
+        raise ValueError(f"Unexpected text backbone in {family}")
+    text["model_type"] = "qwen2"
+    text["quantization_config"] = config.get("quantization_config")
+    text.pop("architectures", None)
+    rotary = dict(text.get("rope_parameters") or text.get("rope_scaling") or {})
+    rotary.setdefault("rope_theta", text.get("rope_theta", 1000000.0))
+    rotary.setdefault("mrope_section", [16, 24, 24])
+    if rotary.get("type") == "mrope" or rotary.get("rope_type") == "mrope":
+        rotary.pop("type", None)
+        rotary["rope_type"] = "default"
+    text["rope_parameters"] = rotary
+    return text
 
 
 class _Text(StandaloneQwen2):
@@ -27,7 +58,12 @@ class _Text(StandaloneQwen2):
             raise ValueError("mrope_section must partition half of the text attention head into three axes")
 
     def validate_position_ids(self, position_ids, batch, length):
-        if position_ids.ndim == 3 and position_ids.shape == (3, batch, length):
+        if (
+            position_ids.ndim == 3
+            and position_ids.size(0) == 3
+            and position_ids.size(1) in (1, batch)
+            and position_ids.size(2) == length
+        ):
             return
         super().validate_position_ids(position_ids, batch, length)
 
@@ -40,6 +76,49 @@ class _Text(StandaloneQwen2):
         return tuple(
             select_multimodal_rotary(table.reshape(axes, batch, 1, length, -1), self.sections) for table in tables
         )
+
+
+class StandaloneQwenVLText(_Text):
+    """Headless Qwen2-VL text tower with checkpoint-root layers and embeddings."""
+
+    backbone_only = True
+    tied_weights = False
+    tied_embedding_key = "embed_tokens.weight"
+
+    def __init__(self, config):
+        families = {"qwen2_vl_text": "Qwen2VLTextModel", "qwen2_5_vl_text": "Qwen2_5_VLTextModel"}
+        family = config["model_type"]
+        if family not in families or config.get("architectures") not in (None, [], [families[family]]):
+            raise ValueError("Expected a headless Qwen2-VL text checkpoint")
+        if "vision_config" in config or "text_config" in config:
+            raise ValueError("Expected a flat Qwen2-VL text config")
+        super().__init__(_text_config(config, family.removesuffix("_text")))
+        self.config["model_type"] = family
+
+    def forward(
+        self, input_ids=None, position_ids=None, attention_mask=None, cache=None, use_cache=None, *, inputs_embeds=None
+    ):
+        use_cache = self.config.get("use_cache", True) if use_cache is None else use_cache
+        if position_ids is not None and position_ids.ndim == 3 and position_ids.size(0) == 4:
+            text_positions = position_ids[0]
+            position_ids = position_ids[1:]
+            if attention_mask is None and cache is None and not use_cache:
+                # The optional text axis defines packed sequence boundaries. The
+                # remaining axes describe temporal, height and width coordinates.
+                boundaries = torch.diff(text_positions, dim=-1, prepend=text_positions[:, :1] - 1) != 1
+                documents = boundaries.cumsum(-1)
+                mask = (documents[:, None, :] == documents[:, :, None]).tril()
+                attention_mask = {"full_attention": mask[:, None]}
+                if self.window is not None or self.mixed_windows:
+                    window = next(width for width in self.layer_windows if width is not None)
+                    attention_mask["sliding_attention"] = mask.triu(1 - window)[:, None]
+        return super().forward(input_ids, position_ids, attention_mask, cache, use_cache, inputs_embeds=inputs_embeds)
+
+    def decoder_output(self, hidden, cache):
+        return BackboneOutput(hidden, cache)
+
+    def continuous_dispatch(self, **kwargs):
+        raise NotImplementedError("Headless Qwen2-VL returns features. Token generation requires a trained LM head.")
 
 
 def _patch_coordinates(height, width, merge, device):
@@ -209,36 +288,7 @@ class StandaloneQwen2VL(_ImageTokenDecoder):
             raise ValueError(f"Expected a {self.architecture} checkpoint")
         self.config = config.copy()
         windowed = self.family == "qwen2_5_vl"
-        text = {
-            "hidden_size": 8192,
-            "intermediate_size": 29568,
-            "num_hidden_layers": 80,
-            "num_attention_heads": 64,
-            "num_key_value_heads": 8,
-            "rms_norm_eps": 1e-5,
-            "vocab_size": 152064,
-        }
-        # Original Qwen2-VL configs stored text fields on the composite.
-        text.update(
-            {
-                k: v
-                for k, v in config.items()
-                if k not in {"model_type", "vision_config", "architectures", "text_config"}
-            }
-        )
-        text.update(config.get("text_config") or {})
-        if text.get("model_type") not in (None, self.family, self.family + "_text", "qwen2"):
-            raise ValueError(f"Unexpected text backbone in {self.family}")
-        text["model_type"] = "qwen2"
-        text["quantization_config"] = config.get("quantization_config")
-        text.pop("architectures", None)
-        rotary = dict(text.get("rope_parameters") or text.get("rope_scaling") or {})
-        rotary.setdefault("rope_theta", text.get("rope_theta", 1000000.0))
-        rotary.setdefault("mrope_section", [16, 24, 24])
-        if rotary.get("type") == "mrope" or rotary.get("rope_type") == "mrope":
-            rotary.pop("type", None)
-            rotary["rope_type"] = "default"
-        text["rope_parameters"] = rotary
+        text = _text_config(config, self.family)
         self.tied_weights = bool(config.get("tie_word_embeddings") or text.get("tie_word_embeddings"))
         text["tie_word_embeddings"] = self.tied_weights
         self.image_token_id = config.get("image_token_id", 151655)
