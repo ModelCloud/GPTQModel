@@ -28,6 +28,7 @@ _ROBERTA_HEADS = {
 }
 _HEADS = {
     "bert": "BertLMHeadModel",
+    "big_bird": "BigBirdForCausalLM",
     "bert-generation": "BertGenerationDecoder",
     "ernie": "ErnieForCausalLM",
     "electra": "ElectraForCausalLM",
@@ -48,12 +49,13 @@ class _Attention(nn.Module):
         self.cross = cross
         self.rotary_value = config.get("rotary_value", False)
 
-        def projection():
-            return nn.Linear(width, width) if cross else packed_linear(config, width, width, group, True)
+        def projection(bias=True):
+            return nn.Linear(width, width, bias=bias) if cross else packed_linear(config, width, width, group, bias)
 
         self.self = nn.Module()
+        qkv_bias = config["model_type"] != "big_bird" or config.get("use_bias", True)
         for name in ("query", "key", "value"):
-            setattr(self.self, name, projection())
+            setattr(self.self, name, projection(qkv_bias))
         self.output = nn.Module()
         self.output.dense = projection()
         norm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
@@ -158,6 +160,8 @@ class StandaloneBert(_StandaloneDecoder):
             or (architectures and _HEADS[family] not in architectures)
         ):
             raise ValueError("Expected a registered BERT-family causal LM with is_decoder=true")
+        if family == "big_bird" and config.get("attention_type", "block_sparse") != "original_full":
+            raise ValueError("BigBird causal inference requires original_full attention")
         if config.get("position_embedding_type", "absolute") != "absolute":
             raise ValueError("BERT-family decoder requires absolute position embeddings")
         config = config.copy()
@@ -175,8 +179,8 @@ class StandaloneBert(_StandaloneDecoder):
         if width % config["num_attention_heads"]:
             raise ValueError("hidden_size must be divisible by num_attention_heads")
         eps = _positive_float(config.setdefault("layer_norm_eps", 1e-5 if family == "xlm-roberta-xl" else 1e-12), "layer_norm_eps")
-        act = config.get("hidden_act", "gelu")
-        if act not in ("gelu", "relu", "silu", "gelu_pytorch_tanh"):
+        act = config.get("hidden_act", "gelu_new" if family == "big_bird" else "gelu")
+        if act not in ("gelu", "gelu_new", "relu", "silu", "gelu_pytorch_tanh"):
             raise ValueError(f"Unsupported BERT activation {act!r}")
         activation = ACT2FN[act]
         self.config = config
@@ -196,6 +200,11 @@ class StandaloneBert(_StandaloneDecoder):
             self.prefix = family if family in {"ernie", "roformer", "electra", "rembert", "roc_bert"} else "bert"
         backbone = nn.Module()
         setattr(self, self.prefix, backbone)
+        self.embedding_scale = 1.0
+        if family == "big_bird":
+            backbone.pooler = nn.Linear(width, width)
+            if config.get("rescale_embeddings", False):
+                self.embedding_scale = width**0.5
         self.pad_id = config.get("pad_token_id", 1 if self.relative_to_pad else 0)
         emb = backbone.embeddings = CharacterEmbeddings() if family == "roc_bert" else nn.Module()
         if family == "roc_bert":
@@ -337,6 +346,8 @@ class StandaloneBert(_StandaloneDecoder):
         character_features = ()
         if self.family == "roc_bert":
             x, character_features = emb.character_features(x, input_shape_ids, input_pronunciation_ids)
+        if self.embedding_scale != 1.0:
+            x = x * self.embedding_scale
         for name, ids in (("token_type_embeddings", token_type_ids), ("task_type_embeddings", task_type_ids)):
             bank = getattr(emb, name, None)
             if bank is not None:

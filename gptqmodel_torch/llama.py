@@ -844,6 +844,7 @@ _DECODERS = {
     "mbart": (".bart", "StandaloneMBart"),
     "pegasus": (".bart", "StandalonePegasus"),
     "bert": (".bert", "StandaloneBert"),
+    "big_bird": (".bert", "StandaloneBert"),
     "megatron-bert": (".bert", "StandaloneBert"),
     "rembert": (".bert", "StandaloneBert"),
     "roberta-prelayernorm": (".bert", "StandaloneBert"),
