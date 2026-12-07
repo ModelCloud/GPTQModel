@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 # CPU cases run without an accelerator; pack_gpu cases run when CUDA/ROCm is available.
-"""The GPTQ packers must reject scales lost by FP16 checkpoint storage."""
+"""Validate GPTQ affine tables and FP16 scale storage."""
 
 import pytest
 import torch
@@ -10,6 +10,7 @@ from gptqmodel.nn_modules.qlinear import _scales_for_storage
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.quantization.quantizer import SCALE_STORAGE_FLOOR, Quantizer
+from gptqmodel.utils.packing import hf_pack_layer
 
 
 def test_representable_scales_are_cast_to_fp16():
@@ -259,79 +260,71 @@ def test_activation_scale_is_not_floored_by_weight_storage(device):
 
 
 @pytest.mark.parametrize("method", ["pack_block", "pack_original", "pack_gpu"])
-@pytest.mark.parametrize("scale", [0.0, -1.0])
-def test_packer_rejects_zero_and_negative_scales(method, scale):
+@pytest.mark.parametrize(
+    ("table", "value", "error"),
+    [
+        pytest.param("scales", 0.0, "strictly positive scales", id="zero-scale"),
+        pytest.param("scales", -1.0, "strictly positive scales", id="negative-scale"),
+        pytest.param("scales", float("nan"), "strictly positive scales", id="nan-scale"),
+        pytest.param("scales", float("inf"), "strictly positive scales", id="inf-scale"),
+        pytest.param("scales", 1e-50, "scale", id="fp32-underflow"),
+        pytest.param("scales", 2.0**-25, "cast underflow", id="fp16-underflow"),
+        pytest.param("scales", 65520.0, "cast overflow", id="fp16-overflow"),
+        pytest.param("zeros", float("nan"), "finite zero points", id="nan-zero-point"),
+        pytest.param("zeros", 1e100, "finite zero points", id="fp32-overflow-zero-point"),
+        pytest.param("zeros", -1.0, "finite zero points", id="negative-zero-point"),
+        pytest.param("zeros", 16.0, "finite zero points", id="out-of-range-zero-point"),
+        pytest.param("zeros", 8.75, "finite zero points", id="fractional-zero-point"),
+    ],
+)
+def test_packer_rejects_invalid_affine_without_writing_buffers(method, table, value, error):
     if method == "pack_gpu" and not torch.cuda.is_available():
         pytest.skip("pack_gpu requires a CUDA or ROCm device")
     device = "cuda" if method == "pack_gpu" else "cpu"
     source = torch.nn.Linear(32, 32, bias=False, device=device)
     with torch.no_grad():
-        source.weight.fill_(1.0)
+        source.weight.fill_(0.5)
     module = TorchLinear(
-        bits=4, group_size=32, sym=True, desc_act=False,
+        bits=4, group_size=16, sym=False, desc_act=False,
         in_features=32, out_features=32, bias=False, name="layer.q_proj",
     )
-    scales = torch.ones((32, 1), dtype=torch.float32, device=device)
-    scales[0, 0] = scale
-    zeros = torch.full((32, 1), 8.0, dtype=torch.float32, device=device)
-    g_idx = torch.zeros(32, dtype=torch.int32, device=device)
-    with pytest.raises(ValueError, match="strictly positive scales"):
-        getattr(module, method)(source, scales, zeros, g_idx)
+    scales = torch.full((32, 2), 0.5, dtype=torch.float64, device=device)
+    scales[1, 0] = 1 + 2.0**-11 + 2.0**-30
+    zeros = torch.full_like(scales, 8.0)
+    zeros[1, 0] = 0
+    zeros[2, 0] = 15
+    g_idx = torch.arange(32, dtype=torch.int32, device=device) // 16
+    pack = getattr(module, method)
+
+    pack(source, scales, zeros, g_idx)
+    expected_scales = scales if method == "pack_gpu" else scales.float()
+    assert torch.equal(module.scales, expected_scales.T.half().cpu())
+    assert torch.equal(module.qzeros.cpu(), _packed_words(zeros.long().T, bits=4))
+    before = {name: buffer.clone() for name, buffer in module.state_dict().items()}
+
+    tables = {"scales": scales, "zeros": zeros}
+    tables[table][0, 0] = value
+    # A different valid group layout exposes partial writes on rejection.
+    with pytest.raises(ValueError, match=error):
+        pack(source, **tables, g_idx=1 - g_idx)
+    torch.testing.assert_close(module.state_dict(), before, rtol=0, atol=0)
 
 
-@pytest.mark.parametrize("method", ["pack_block", "pack_original", "pack_gpu"])
-@pytest.mark.parametrize("scale", [float("nan"), float("inf")])
-def test_packer_rejects_nonfinite_scales(method, scale):
-    if method == "pack_gpu" and not torch.cuda.is_available():
-        pytest.skip("pack_gpu requires a CUDA or ROCm device")
-    device = "cuda" if method == "pack_gpu" else "cpu"
-    source = torch.nn.Linear(32, 32, bias=False, device=device)
-    module = TorchLinear(
-        bits=4, group_size=32, sym=True, desc_act=False,
-        in_features=32, out_features=32, bias=False, name="layer.q_proj",
-    )
-    scales = torch.ones((32, 1), dtype=torch.float32, device=device)
-    scales[0, 0] = scale
-    zeros = torch.full((32, 1), 8.0, dtype=torch.float32, device=device)
-    g_idx = torch.zeros(32, dtype=torch.int32, device=device)
-    with pytest.raises(ValueError, match="strictly positive scales"):
-        getattr(module, method)(source, scales, zeros, g_idx)
-
-
-@pytest.mark.parametrize("method", ["pack_block", "pack_original", "pack_gpu"])
-def test_packer_rejects_nonfinite_zero_points(method):
-    if method == "pack_gpu" and not torch.cuda.is_available():
-        pytest.skip("pack_gpu requires a CUDA or ROCm device")
-    device = "cuda" if method == "pack_gpu" else "cpu"
-    source = torch.nn.Linear(32, 32, bias=False, device=device)
-    module = TorchLinear(
-        bits=4, group_size=32, sym=True, desc_act=False,
-        in_features=32, out_features=32, bias=False, name="layer.q_proj",
-    )
-    scales = torch.ones((32, 1), dtype=torch.float32, device=device)
-    zeros = torch.full((32, 1), 8.0, dtype=torch.float32, device=device)
-    zeros[0, 0] = float("nan")
-    g_idx = torch.zeros(32, dtype=torch.int32, device=device)
-    with pytest.raises(ValueError, match="finite zero points"):
-        getattr(module, method)(source, scales, zeros, g_idx)
-
-
-@pytest.mark.parametrize("method", ["pack_block", "pack_original"])
-def test_packer_rejects_bad_scales_before_writing_buffers(method):
+def test_hf_pack_layer_rejects_affine_underflow_on_original_fallback():
     source = torch.nn.Linear(32, 32, bias=False)
     module = TorchLinear(
-        bits=4, group_size=16, sym=True, desc_act=False,
-        in_features=32, out_features=32, bias=False, name="layer.q_proj",
+        bits=4, group_size=32, sym=True, desc_act=False,
+        in_features=32, out_features=32, bias=False, pack_dtype=torch.int16,
     )
-    scales = torch.ones((32, 2), dtype=torch.float32)
-    scales[0, 0] = 0.0
-    zeros = torch.full((32, 2), 8.0, dtype=torch.float32)
-    # A group index that differs from the constructor default would be visible
-    # if the packer registered it before validating the affine tables.
-    g_idx = torch.ones(32, dtype=torch.int32)
-    before_scales = module.scales.clone()
-    before_g_idx = module.g_idx.clone()
-    with pytest.raises(ValueError, match="strictly positive scales"):
-        getattr(module, method)(source, scales, zeros, g_idx)
-    assert torch.equal(module.scales, before_scales)
-    assert torch.equal(module.g_idx, before_g_idx)
+    scales = torch.ones((32, 1), dtype=torch.float64)
+    g_idx = torch.zeros(32, dtype=torch.int32)
+
+    scales[0, 0] = 1e-50
+    with pytest.raises(ValueError, match="scale"):
+        hf_pack_layer(module, source, scales, g_idx=g_idx, pack_impl="block")
+
+    # Narrow packing words still take the supported original fallback.
+    scales[0, 0] = 1.0
+    hf_pack_layer(module, source, scales, g_idx=g_idx, pack_impl="block")
+    assert module.qweight.dtype == torch.int16
+    assert torch.equal(module.scales, scales.T.half())
