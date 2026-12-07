@@ -121,3 +121,28 @@ def test_patches_apply_strictly():
 def test_vendored_modules_omit_upstream_modular_editing_instructions():
     for path in NATIVE.rglob("*.py"):
         assert "This file was automatically generated from src/transformers/" not in path.read_text(), path
+
+def test_refresh_and_patch_recording_leave_independent_modeling_alone(tmp_path, monkeypatch):
+    generator = _generator()
+    source = tmp_path / "reference"
+    repo = tmp_path / "checkout"
+    family = "test_decoder"
+    name = "modeling_test_decoder.py"
+    reference = source / "models" / family
+    reference.mkdir(parents=True)
+    (reference / name).write_text("raise RuntimeError('reference only')\n")
+    (reference / "configuration_test_decoder.py").write_text("VERSION = 1\n")
+
+    generator._configure(source, repo)
+    local = generator.DEST / family / name
+    local.parent.mkdir(parents=True)
+    local.write_text("IMPLEMENTATION = 'local'\n")
+    monkeypatch.setattr(generator, "HAND_WRITTEN", generator.HAND_WRITTEN | {f"{family}/{name}"})
+    monkeypatch.setattr(generator, "PATCHES", tmp_path / "patches")
+
+    statuses = generator.vendor(family)
+    generator.record_patches([family])
+    assert local.read_text() == "IMPLEMENTATION = 'local'\n"
+    assert "configuration_test_decoder.py" in statuses
+    assert name not in statuses
+    assert not list(generator.PATCHES.glob("*.patch"))

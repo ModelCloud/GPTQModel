@@ -117,9 +117,13 @@ flowchart TD
 Independent ports record their behavioral references in `NOTICE` files.
 The existing generated bundle retains its upstream notices and licenses.
 
+## Independent modeling in the native package
+
+Independent implementations retain their existing native module paths so checkpoint class lookup and downstream imports continue to work. The port generator lists these families in `INDEPENDENT_FAMILIES` and excludes their modeling files from both refresh and patch recording. The [native notice](../gptqmodel/models/ports/native/NOTICE) identifies the behavioral reference. Configuration and processor provenance is tracked separately from the modeling implementation.
+
 ## Vendored Transformers families
 
-`gptqmodel/models/ports/native/<family>` is generated from the Transformers
+The generated files in `gptqmodel/models/ports/native/<family>` come from the Transformers
 5.26.0 sources by `scripts/vendor_transformers_ports.py`; the generator is the
 source of truth. GPT-QModel's hand edits (5.23-convention rewrites such as
 `capture_outputs`/`can_return_tuple` instead of legacy return paths) are
