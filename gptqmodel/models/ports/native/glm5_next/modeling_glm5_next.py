@@ -128,14 +128,16 @@ class Glm5NextVisionMLP(vision.VisionMLP):
 
 
 class Glm5NextVisionPatchMerger(nn.Module):
-    def __init__(self, config):
+    def __init__(self, config, intermediate_size=None):
         super().__init__()
         width = config.out_hidden_size
+        if intermediate_size is None:
+            intermediate_size = config.projection_intermediate_size
         self.proj = nn.Linear(width, width, bias=False)
         self.post_projection_norm = nn.LayerNorm(width)
-        self.gate_proj = nn.Linear(width, config.projection_intermediate_size, bias=False)
-        self.up_proj = nn.Linear(width, config.projection_intermediate_size, bias=False)
-        self.down_proj = nn.Linear(config.projection_intermediate_size, width, bias=False)
+        self.gate_proj = nn.Linear(width, intermediate_size, bias=False)
+        self.up_proj = nn.Linear(width, intermediate_size, bias=False)
+        self.down_proj = nn.Linear(intermediate_size, width, bias=False)
         self.act1 = nn.GELU()
         self.act_fn = ACT2FN[config.hidden_act]
 
@@ -145,6 +147,8 @@ class Glm5NextVisionPatchMerger(nn.Module):
 
 
 class Glm5NextVisionModel(Glm5NextPreTrainedModel):
+    block_class = Glm5NextVisionBlock
+    merger_class = Glm5NextVisionPatchMerger
     config_class = Glm5NextVisionConfig
     _can_record_outputs = {"hidden_states": Glm5NextVisionBlock, "attentions": Glm5NextVisionAttention}
 
@@ -153,8 +157,8 @@ class Glm5NextVisionModel(Glm5NextPreTrainedModel):
         width, merge = config.hidden_size, config.spatial_merge_size
         self.patch_embed = Glm5NextVisionPatchEmbed(config, width, bias=True)
         self.rotary_emb = Glm5NextVisionRotaryEmbedding(config)
-        self.blocks = nn.ModuleList(Glm5NextVisionBlock(config) for _ in range(config.depth))
-        self.merger = Glm5NextVisionPatchMerger(config)
+        self.blocks = nn.ModuleList(self.block_class(config) for _ in range(config.depth))
+        self.merger = self.merger_class(config)
         self.downsample = nn.Conv2d(width, config.out_hidden_size, merge, stride=merge)
         self.post_layernorm = Glm5NextRMSNorm(width, config.rms_norm_eps)
         self.spatial_merge_size = merge

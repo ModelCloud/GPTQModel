@@ -60,6 +60,10 @@ class DeepseekOcr2SamVisionProj(nn.Module):
 
 class DeepseekOcr2SamVisionEncoder(GotOcr2VisionEncoder):
     @classmethod
+    def _can_set_experts_implementation(cls):
+        return True
+
+    @classmethod
     def _can_set_attn_implementation(cls):
         return True
 
@@ -79,6 +83,10 @@ class DeepseekOcr2SamVisionEncoder(GotOcr2VisionEncoder):
 
 
 class DeepseekOcr2VisionEncoder(NativePreTrainedModel):
+    @classmethod
+    def _can_set_experts_implementation(cls):
+        return True
+
     config_class = DeepseekOcr2VisionEncoderConfig
     _supports_sdpa = True
     _can_record_outputs = {"hidden_states": Qwen2DecoderLayer, "attentions": Qwen2Attention}
@@ -111,6 +119,10 @@ class DeepseekOcr2VisionEncoder(NativePreTrainedModel):
 
 
 class DeepseekOcr2VisionModel(NativePreTrainedModel):
+    @classmethod
+    def _can_set_experts_implementation(cls):
+        return True
+
     config_class = DeepseekOcr2VisionConfig
     _supports_sdpa = True
 
@@ -160,6 +172,10 @@ class DeepseekOcr2TextModel(DeepseekOcr2TextPreTrainedModel, DeepseekV3Model):
 
 
 class DeepseekOcr2PreTrainedModel(NativePreTrainedModel):
+    @classmethod
+    def _can_set_experts_implementation(cls):
+        return True
+
     config_class = DeepseekOcr2Config
     input_modalities = ("image", "text")
     base_model_prefix = "model"

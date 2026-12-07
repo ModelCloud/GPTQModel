@@ -82,6 +82,10 @@ class UnlimitedOcrVisionEmbeddings(nn.Module):
 
 
 class UnlimitedOcrVisionEncoder(NativePreTrainedModel):
+    @classmethod
+    def _can_set_experts_implementation(cls):
+        return True
+
     config_class = UnlimitedOcrVisionEncoderConfig
     _supports_sdpa = True
     _can_record_outputs = {"hidden_states": CLIPEncoderLayer, "attentions": CLIPAttention}
@@ -110,6 +114,10 @@ class UnlimitedOcrVisionEncoder(NativePreTrainedModel):
 
 
 class UnlimitedOcrVisionModel(NativePreTrainedModel):
+    @classmethod
+    def _can_set_experts_implementation(cls):
+        return True
+
     config_class = UnlimitedOcrVisionConfig
     _supports_sdpa = True
 

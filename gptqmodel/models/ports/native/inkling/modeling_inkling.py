@@ -522,7 +522,7 @@ class InklingModel(InklingPreTrainedModel):
         **kwargs,
     ):
         x = self.get_input_embeddings()(input_ids) if inputs_embeds is None else inputs_embeds
-        media = dict(mm_encoder_outputs or {})
+        media = {k: v for k, v in (mm_encoder_outputs or {}).items() if k in ("image", "audio")}
         if pixel_values is not None and "image" not in media:
             media["image"] = self.get_image_features(pixel_values)
         if audio_input_ids is not None and "audio" not in media:
@@ -540,7 +540,7 @@ class InklingModel(InklingPreTrainedModel):
             return_dict=True,
             **kwargs,
         )
-        return InklingModelOutputWithPast(**out)
+        return InklingModelOutputWithPast(**out, image_outputs=media.get("image"))
 
 
 class InklingForCausalLM(InklingPreTrainedModel, GenerationMixin):
@@ -590,6 +590,7 @@ class InklingForCausalLM(InklingPreTrainedModel, GenerationMixin):
         return InklingCausalLMOutputWithPast(
             loss=loss,
             logits=logits,
+            image_outputs=getattr(out, "image_outputs", None),
             cache=out.cache,
             hidden_states=out.hidden_states,
             attentions=out.attentions,

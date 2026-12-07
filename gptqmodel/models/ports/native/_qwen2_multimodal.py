@@ -348,6 +348,8 @@ class CompositeModel(Qwen2PreTrainedModel):
 
 
 class ConditionalGeneration(Qwen2PreTrainedModel, GenerationMixin):
+    expert_count_key = "num_experts"
+    experts_per_token_key = "num_experts_per_tok"
     output_class = MultimodalCausalLMOutputWithPast
     input_modalities = ("image", "video", "text")
     _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
@@ -429,7 +431,7 @@ class ConditionalGeneration(Qwen2PreTrainedModel, GenerationMixin):
 
             text_config = self.config.text_config
             auxiliary_loss = load_balancing_loss_func(
-                output.router_logits, text_config.num_experts, text_config.num_experts_per_tok, attention_mask
+                output.router_logits, getattr(text_config, self.expert_count_key), getattr(text_config, self.experts_per_token_key), attention_mask
             )
             if loss is not None:
                 loss = loss + text_config.router_aux_loss_coef * auxiliary_loss.to(loss.device)

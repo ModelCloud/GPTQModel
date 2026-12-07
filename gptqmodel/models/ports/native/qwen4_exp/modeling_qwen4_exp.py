@@ -87,6 +87,10 @@ class Qwen4ExpCausalLMOutputWithPast(Qwen4GenerationOutput):
 
 
 class Qwen4ExpModel(Qwen4Model):
+    @classmethod
+    def _can_set_experts_implementation(cls):
+        return True
+
     multimodal_output_class = Qwen4ExpBaseModelOutputWithPast
     config_class = Qwen4ExpConfig
     text_model_class = Qwen4ExpTextModel
@@ -94,6 +98,10 @@ class Qwen4ExpModel(Qwen4Model):
 
 
 class Qwen4ExpForConditionalGeneration(Qwen4ForConditionalGeneration):
+    @classmethod
+    def _can_set_experts_implementation(cls):
+        return True
+
     config_class = Qwen4ExpConfig
     model_class = Qwen4ExpModel
     generation_output_class = Qwen4ExpCausalLMOutputWithPast

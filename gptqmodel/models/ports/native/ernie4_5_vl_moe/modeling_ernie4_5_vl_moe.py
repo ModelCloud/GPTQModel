@@ -13,7 +13,7 @@ from transformers.modeling_outputs import (
     MultimodalMoeCausalLMOutputWithPast,
 )
 from transformers.utils.generic import merge_with_config_defaults
-from transformers.utils.output_capturing import capture_outputs
+from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 from transformers.vision_utils import get_vision_attention_seqlens, get_vision_position_ids
 
 from .. import _qwen2_vision as vision
@@ -23,6 +23,10 @@ from .configuration_ernie4_5_vl_moe import Ernie4_5_VLMoeConfig, Ernie4_5_VLMoeV
 
 
 class Ernie4_5_VLMoePreTrainedModel(core.Ernie4_5_MoePreTrainedModel):
+    @classmethod
+    def _can_set_experts_implementation(cls):
+        return True
+
     config_class = Ernie4_5_VLMoeConfig
 
 
@@ -107,6 +111,12 @@ class Ernie4_5_VLMoeVariableResolutionResamplerModel(nn.Module):
         return self.after_norm(self.mlp(self.temporal_linear(torch.cat(chunks))))
 
 
+class Ernie4_5_VLMoeSparseMoeBlock(core.Ernie4_5_MoeSparseMoeBlock):
+    def forward(self, x):
+        logits, weights, indices = self.gate(x)
+        return self.experts(x, indices, weights), logits
+
+
 class Ernie4_5_VLMoeMoeBlock(nn.Module):
     def __init__(self, config):
         super().__init__()
@@ -119,23 +129,25 @@ class Ernie4_5_VLMoeMoeBlock(nn.Module):
                 }
             )
             settings._experts_implementation = config._experts_implementation
-            setattr(self, name, core.Ernie4_5_MoeSparseMoeBlock(settings))
+            setattr(self, name, Ernie4_5_VLMoeSparseMoeBlock(settings))
         self.shared_experts = core.Ernie4_5_MoeMLP(
             config, config.moe_intermediate_size[0] * config.moe_num_shared_experts
         )
 
     def forward(self, x, modality=None):
         flat = x.flatten(0, 1)
-        visual = (
-            torch.zeros(flat.size(0), dtype=torch.bool, device=x.device)
-            if modality is None
-            else modality.flatten().bool()
-        )
-        y = torch.empty_like(flat)
-        for mask, experts in ((visual, self.vision_moe), (~visual, self.text_moe)):
-            if mask.any():
-                y[mask] = experts(flat[mask])
-        return (y + self.shared_experts(flat)).reshape_as(x)
+        if modality is None:
+            routed, logits = self.text_moe(flat)
+        else:
+            visual = modality.flatten().bool()
+            routed = torch.empty_like(flat)
+            logits = flat.new_empty((flat.size(0), self.text_moe.num_experts), dtype=torch.float32)
+            for mask, experts in ((~visual, self.text_moe), (visual, self.vision_moe)):
+                if mask.any():
+                    updates, scores = experts(flat[mask])
+                    routed[mask] = updates
+                    logits[mask] = scores
+        return routed.reshape_as(x) + self.shared_experts(x), logits
 
 
 class Ernie4_5_VLMoeDecoderLayer(core.Ernie4_5_MoeDecoderLayer):
@@ -170,7 +182,7 @@ class Ernie4_5_VLMoeDecoderLayer(core.Ernie4_5_MoeDecoderLayer):
         x = hidden_states + attn
         z = self.post_attention_layernorm(x)
         return x + (
-            self.mlp(z, moe_mm_token_type_ids) if isinstance(self.mlp, Ernie4_5_VLMoeMoeBlock) else self.mlp(z)
+            self.mlp(z, moe_mm_token_type_ids)[0] if isinstance(self.mlp, Ernie4_5_VLMoeMoeBlock) else self.mlp(z)
         )
 
 
@@ -201,7 +213,11 @@ class Ernie4_5_VLMoeTextModel(MultimodalTextModel, Ernie4_5_VLMoePreTrainedModel
     layer_class = Ernie4_5_VLMoeDecoderLayer
     rotary_class = Ernie4_5_VLMoeTextRotaryEmbedding
     output_class = MoeModelOutputWithPast
-    _can_record_outputs = {"hidden_states": Ernie4_5_VLMoeDecoderLayer, "attentions": core.Ernie4_5_MoeAttention}
+    _can_record_outputs = {
+        "hidden_states": Ernie4_5_VLMoeDecoderLayer,
+        "attentions": core.Ernie4_5_MoeAttention,
+        "router_logits": OutputRecorder(Ernie4_5_VLMoeMoeBlock, index=1),
+    }
 
 
 class Ernie4_5_VLMoeModel(CompositeModel, Ernie4_5_VLMoePreTrainedModel):
@@ -232,6 +248,8 @@ class Ernie4_5_VLMoeModel(CompositeModel, Ernie4_5_VLMoePreTrainedModel):
 
 
 class Ernie4_5_VLMoeForConditionalGeneration(ConditionalGeneration, Ernie4_5_VLMoePreTrainedModel):
+    expert_count_key = "moe_num_experts"
+    experts_per_token_key = "moe_k"
     config_class = Ernie4_5_VLMoeConfig
     composite_class = Ernie4_5_VLMoeModel
     output_class = MultimodalMoeCausalLMOutputWithPast

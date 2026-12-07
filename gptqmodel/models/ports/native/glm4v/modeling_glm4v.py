@@ -66,9 +66,7 @@ class Glm4vVisionModel(Glm4vPreTrainedModel):
         self.patch_embed = vision.PatchEmbedding(config, width, bias=True)
         self.rotary_emb = vision.AxialRotaryEmbedding(config)
         self.blocks = nn.ModuleList(Glm4vVisionBlock(config) for _ in range(config.depth))
-        merger_config = copy.copy(config)
-        merger_config.projection_intermediate_size = config.intermediate_size
-        self.merger = Glm5NextVisionPatchMerger(merger_config)
+        self.merger = Glm5NextVisionPatchMerger(config, config.intermediate_size)
         self.post_conv_layernorm = Glm4RMSNorm(width, config.rms_norm_eps)
         self.downsample = nn.Conv2d(width, config.out_hidden_size, merge, stride=merge)
         self.post_layernorm = Glm4RMSNorm(width, config.rms_norm_eps)

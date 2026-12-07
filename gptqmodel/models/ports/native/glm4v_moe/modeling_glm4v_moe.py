@@ -23,6 +23,10 @@ class Glm4vMoePreTrainedModel(Glm4MoePreTrainedModel):
 
 
 class Glm4vMoeVisionModel(Glm4vVisionModel):
+    @classmethod
+    def _can_set_experts_implementation(cls):
+        return True
+
     config_class = Glm4vMoeVisionConfig
 
 
@@ -57,6 +61,7 @@ class Glm4vMoeModel(Glm4vModel, Glm4vMoePreTrainedModel):
 
 
 class Glm4vMoeForConditionalGeneration(ConditionalGeneration, Glm4vMoePreTrainedModel):
+    expert_count_key = "n_routed_experts"
     _can_set_experts_implementation_cached_value = True
     config_class = Glm4vMoeConfig
     composite_class = Glm4vMoeModel
