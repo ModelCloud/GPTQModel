@@ -37,6 +37,9 @@ from .rtn import RTN
 #: The tile axis is independent, so chunking changes no result.
 _SINKHORN_CHUNK_ELEMENTS = 4 << 20
 
+#: Bound the temporary NormalFloat distance matrix, including its codebook axis.
+_CODEBOOK_CHUNK_ELEMENTS = 4 << 20
+
 
 class SinqTiles(NamedTuple):
     """One quantized weight tensor and its packing metadata."""
@@ -505,7 +508,17 @@ class SINQ(RTN):
                 f"SINQ {codebook.upper()} codebook fit produced a non-finite "
                 "step or zero point; the weight tile is not finite."
             )
-        codes = (centered / step).unsqueeze(-1).sub(levels).abs().argmin(dim=-1)
+        coordinates = centered.div_(step).reshape(-1)
+        codes = torch.empty_like(coordinates, dtype=torch.int64)
+        weights_per_chunk = max(1, _CODEBOOK_CHUNK_ELEMENTS // levels.numel())
+        for start in range(0, coordinates.numel(), weights_per_chunk):
+            stop = min(start + weights_per_chunk, coordinates.numel())
+            distances = (coordinates[start:stop, None] - levels).abs_()
+            # Each weight still sees all levels in order. argmin keeps the
+            # first level when two computed distances are equal.
+            torch.argmin(distances, dim=-1, out=codes[start:stop])
+            del distances
+        codes = codes.view_as(centered)
         dequant = (levels[codes] - zero) * step * unit * row_scale
         stored_scale = step * unit * row_scale
         if not bool(
@@ -714,7 +727,7 @@ class SINQ(RTN):
         def fit(
             blocks: torch.Tensor,
             block_awq_scale: torch.Tensor | None = None,
-        ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, bool | torch.Tensor]:
+        ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
             nonlocal applied_tiles, total_tiles
             dequant, stored_scale, zeros, col_scale, gate = self._fit_tile_batch(
                 blocks,
@@ -736,10 +749,9 @@ class SINQ(RTN):
 
         # Full square tiles, batched across output-row tiles so one call fills
         # the temporary budget instead of launching once per row block. Each
-        # chunk is a contiguous tile rectangle, so the fitted batch maps back
-        # to the output with a reshape/permute rather than per-tile writes.
-        # Every tile is fitted independently, so the batching only changes the
-        # kernel-launch granularity, not the result.
+        # chunk is a tile rectangle. Copy each fitted batch directly into
+        # the destination views after restoring the row/column order.
+        # Every tile is fitted independently.
         col_tiles_per_chunk = (
             min(full_col_tiles, tiles_per_chunk) if full_col_tiles else 1
         )
@@ -773,79 +785,71 @@ class SINQ(RTN):
                         else None
                     ),
                 )
-                quantized[row_start:row_stop, col_start:col_stop] = (
-                    dequant.reshape(n_row, n_col, tile, tile)
-                    .permute(0, 2, 1, 3)
-                    .reshape(n_row * tile, n_col * tile)
-                )
-                scale[col_start_tile:col_stop_tile, row_start:row_stop] = (
-                    stored_scale.squeeze(-1)
-                    .reshape(n_row, n_col, tile)
-                    .permute(1, 0, 2)
-                    .reshape(n_col, n_row * tile)
-                )
-                zero[col_start_tile:col_stop_tile, row_start:row_stop] = (
-                    zeros.squeeze(-1)
-                    .reshape(n_row, n_col, tile)
-                    .permute(1, 0, 2)
-                    .reshape(n_col, n_row * tile)
-                )
+                quantized[row_start:row_stop, col_start:col_stop].view(
+                    n_row, tile, n_col, tile
+                ).copy_(dequant.view(n_row, n_col, tile, tile).transpose(1, 2))
+                scale[col_start_tile:col_stop_tile, row_start:row_stop].view(
+                    n_col, n_row, tile
+                ).copy_(stored_scale.view(n_row, n_col, tile).transpose(0, 1))
+                zero[col_start_tile:col_stop_tile, row_start:row_stop].view(
+                    n_col, n_row, tile
+                ).copy_(zeros.view(n_row, n_col, tile).transpose(0, 1))
                 sinq_scale[row_start_tile:row_stop_tile, col_start:col_stop] = (
                     col_scale.reshape(n_row, n_col * tile)
                 )
+                # Drop the fitted scratch before materializing the next batch.
+                del blocks, dequant, stored_scale, zeros, col_scale
 
         row_remainder = out_features - full_rows
         col_remainder = valid_cols - full_cols
 
         # Partial output-row block against the full input columns.
         if row_remainder and full_col_tiles:
-            row_tile = full_row_tiles
-            blocks = (
-                weights[full_rows:, :full_cols]
-                .reshape(row_remainder, full_col_tiles, tile)
-                .permute(1, 0, 2)
-                .contiguous()
-            )
-            for col_start_tile in range(0, full_col_tiles, tiles_per_chunk):
-                col_stop_tile = min(col_start_tile + tiles_per_chunk, full_col_tiles)
+            edge_chunk = max(1, _SINKHORN_CHUNK_ELEMENTS // (row_remainder * tile))
+            for col_start_tile in range(0, full_col_tiles, edge_chunk):
+                col_stop_tile = min(col_start_tile + edge_chunk, full_col_tiles)
+                n_col = col_stop_tile - col_start_tile
+                col_start = col_start_tile * tile
+                col_stop = col_stop_tile * tile
+                blocks = (
+                    weights[full_rows:, col_start:col_stop]
+                    .reshape(row_remainder, n_col, tile)
+                    .transpose(0, 1)
+                    .contiguous()
+                )
                 dequant, stored_scale, zeros, col_scale = fit(
-                    blocks[col_start_tile:col_stop_tile],
-                    (
-                        awq_scale[col_start_tile * tile:col_stop_tile * tile].reshape(
-                            col_stop_tile - col_start_tile, 1, tile
-                        )
-                        if awq_scale is not None
-                        else None
-                    ),
+                    blocks,
+                    awq_scale[col_start:col_stop].reshape(n_col, 1, tile)
+                    if awq_scale is not None
+                    else None,
                 )
-                quantized[
-                    full_rows:,
-                    col_start_tile * tile:col_stop_tile * tile,
-                ] = dequant.permute(1, 0, 2).reshape(
-                    row_remainder, (col_stop_tile - col_start_tile) * tile
-                )
+                quantized[full_rows:, col_start:col_stop].view(
+                    row_remainder, n_col, tile
+                ).copy_(dequant.transpose(0, 1))
                 scale[col_start_tile:col_stop_tile, full_rows:] = stored_scale.squeeze(-1)
                 zero[col_start_tile:col_stop_tile, full_rows:] = zeros.squeeze(-1)
-                sinq_scale[
-                    row_tile, col_start_tile * tile:col_stop_tile * tile
-                ] = col_scale.reshape(-1)
+                sinq_scale[full_row_tiles, col_start:col_stop] = col_scale.reshape(-1)
+                del blocks, dequant, stored_scale, zeros, col_scale
 
         # Partial input-column block against the full output rows.
         if col_remainder and full_row_tiles:
-            col_tile = full_col_tiles
-            blocks = weights[:full_rows, full_cols:].reshape(
-                full_row_tiles, tile, col_remainder
-            )
-            dequant, stored_scale, zeros, col_scale = fit(
-                blocks,
-                awq_scale[full_cols:] if awq_scale is not None else None,
-            )
-            quantized[:full_rows, full_cols:] = dequant.reshape(
-                full_rows, col_remainder
-            )
-            scale[col_tile, :full_rows] = stored_scale.squeeze(-1).reshape(full_rows)
-            zero[col_tile, :full_rows] = zeros.squeeze(-1).reshape(full_rows)
-            sinq_scale[:full_row_tiles, full_cols:] = col_scale.squeeze(1)
+            edge_chunk = max(1, _SINKHORN_CHUNK_ELEMENTS // (tile * col_remainder))
+            edge_awq_scale = awq_scale[full_cols:] if awq_scale is not None else None
+            for row_start_tile in range(0, full_row_tiles, edge_chunk):
+                row_stop_tile = min(row_start_tile + edge_chunk, full_row_tiles)
+                row_start = row_start_tile * tile
+                row_stop = row_stop_tile * tile
+                blocks = weights[row_start:row_stop, full_cols:].reshape(
+                    row_stop_tile - row_start_tile, tile, col_remainder
+                )
+                dequant, stored_scale, zeros, col_scale = fit(blocks, edge_awq_scale)
+                quantized[row_start:row_stop, full_cols:] = dequant.reshape(
+                    row_stop - row_start, col_remainder
+                )
+                scale[full_col_tiles, row_start:row_stop] = stored_scale.reshape(-1)
+                zero[full_col_tiles, row_start:row_stop] = zeros.reshape(-1)
+                sinq_scale[row_start_tile:row_stop_tile, full_cols:] = col_scale.squeeze(1)
+                del blocks, dequant, stored_scale, zeros, col_scale
 
         # Bottom-right partial corner.
         if row_remainder and col_remainder:

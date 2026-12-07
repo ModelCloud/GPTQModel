@@ -8,12 +8,14 @@ from __future__ import annotations
 import copy
 import json
 import time
+import weakref
 from types import SimpleNamespace
 
 import pytest
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel import CalibrationConfig, GPTQModel
 from gptqmodel._quant_methods import (
@@ -950,6 +952,119 @@ def test_sinq_2d_full_tiles_batch_across_output_row_blocks(monkeypatch):
     actual = SINQ(linear, qcfg).quantize()
     for expected_tensor, actual_tensor in zip(expected[:4], actual[:4]):
         torch.testing.assert_close(actual_tensor, expected_tensor, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("activation_aware", [False, True])
+def test_sinq_2d_partial_edges_respect_chunk_budget(monkeypatch, activation_aware):
+    tile = 16
+    budget = 2 * tile * tile
+    width, height = 5 * tile + 15, 7 * tile + 13
+    linear = _make_linear(width, height, dtype=torch.float32)
+    qcfg = SINQConfig(bits=4, group_size=tile, tiling_mode="2d", kurtosis_threshold=None)
+    awq_scale = torch.linspace(0.5, 2.0, width) if activation_aware else None
+
+    monkeypatch.setattr("gptqmodel.quantization.sinq._SINKHORN_CHUNK_ELEMENTS", 1)
+    oracle = SINQ(linear, qcfg, awq_scale=awq_scale)
+    expected = oracle.quantize()
+
+    monkeypatch.setattr("gptqmodel.quantization.sinq._SINKHORN_CHUNK_ELEMENTS", budget)
+    task = SINQ(linear, qcfg, awq_scale=awq_scale)
+    fit_batch = task._fit_tile_batch
+    batches = []
+
+    def recording_fit(blocks, **kwargs):
+        storage_elements = blocks.untyped_storage().nbytes() // blocks.element_size()
+        batches.append((blocks.shape, storage_elements))
+        return fit_batch(blocks, **kwargs)
+
+    monkeypatch.setattr(task, "_fit_tile_batch", recording_fit)
+    actual = task.quantize()
+
+    assert sum(shape[0] for shape, _ in batches) == 8 * 6
+    assert any(shape == (2, tile, tile) for shape, _ in batches)
+    # The partial row uses packed scratch. Each batch must materialize only
+    # its own tiles, even when the complete edge is wider than the budget.
+    row_edge_storage = [
+        size for shape, size in batches if shape[1:] == (13, tile)
+    ]
+    assert len(row_edge_storage) > 1
+    largest_fit = max(shape.numel() for shape, _ in batches)
+    largest_row_copy = max(row_edge_storage)
+    assert max(largest_fit, largest_row_copy) <= budget, (largest_fit, largest_row_copy)
+    for actual_tensor, expected_tensor in zip(actual[:4], expected[:4]):
+        torch.testing.assert_close(actual_tensor, expected_tensor, rtol=0, atol=0)
+    torch.testing.assert_close(task.sinq_scale, oracle.sinq_scale, rtol=0, atol=0)
+    assert task.sinkhorn_stats == oracle.sinkhorn_stats
+
+
+def test_sinq_2d_releases_replay_scratch_before_next_fit(monkeypatch):
+    monkeypatch.setattr(
+        "gptqmodel.quantization.sinq._SINKHORN_CHUNK_ELEMENTS", 2 * 16 * 16
+    )
+    linear = _make_linear(64, 32, dtype=torch.float32)
+    task = SINQ(linear, SINQConfig(bits=4, group_size=16, tiling_mode="2d"))
+    fit_batch = task._fit_tile_batch
+    replay_refs = []
+
+    def recording_fit(blocks, **kwargs):
+        assert all(ref() is None for ref in replay_refs)
+        result = fit_batch(blocks, **kwargs)
+        replay_refs.append(weakref.ref(result[0]))
+        return result
+
+    monkeypatch.setattr(task, "_fit_tile_batch", recording_fit)
+    task.quantize()
+    assert len(replay_refs) == 4
+
+
+@pytest.mark.parametrize(("codebook", "bits", "levels"), [("nf3", 3, 8), ("nf4", 4, 16)])
+def test_sinq_2d_bounds_codebook_distance_workspace(monkeypatch, codebook, bits, levels):
+    linear = _make_linear(64, 32, dtype=torch.float32)
+    # A zero-mean row with unit peak makes the midpoint between zero and
+    # the first positive level an exact distance tie. Its neighbors split.
+    first_positive = NF3_CODEBOOK[4] if codebook == "nf3" else NF4_CODEBOOK[8]
+    midpoint = torch.tensor(first_positive) / 2
+    below = torch.nextafter(midpoint, torch.tensor(0.0))
+    above = torch.nextafter(midpoint, torch.tensor(1.0))
+    with torch.no_grad():
+        linear.weight[0, :16].zero_()
+        linear.weight[0, :6] = torch.stack((below, -below, midpoint, -midpoint, above, -above))
+        linear.weight[0, 6:8] = torch.tensor([1.0, -1.0])
+    config = SINQConfig(
+        bits=bits, group_size=16, tiling_mode="2d", codebook=codebook,
+        kurtosis_threshold=0.1, gate_scope="module",
+    )
+    oracle = SINQ(linear, config)
+    expected = oracle.quantize()
+    task = SINQ(linear, config)
+    budget = 512
+    # raising=False lets the test replay against the previous unbounded fit.
+    monkeypatch.setattr("gptqmodel.quantization.sinq._CODEBOOK_CHUNK_ELEMENTS", budget, raising=False)
+
+    class RecordDistances(TorchDispatchMode):
+        def __init__(self):
+            self.sizes = []
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            if func in (torch.ops.aten.argmin.default, torch.ops.aten.argmin.out):
+                distances = args[0]
+                if distances.shape[-1] == levels:
+                    self.sizes.append(distances.numel())
+            return func(*args, **(kwargs or {}))
+
+    with RecordDistances() as distances:
+        actual = task.quantize()
+
+    assert sum(distances.sizes) == linear.weight.numel() * levels
+    assert max(distances.sizes) <= budget
+    assert task.sinkhorn_stats["applied_tiles"] == 0
+    torch.testing.assert_close(
+        actual[0][0, [0, 2, 4]], torch.tensor([0.0, 0.0, first_positive]),
+        rtol=0, atol=0,
+    )
+    for actual_tensor, expected_tensor in zip(actual[:4], expected[:4]):
+        torch.testing.assert_close(actual_tensor, expected_tensor, rtol=0, atol=0)
+    torch.testing.assert_close(task.sinq_scale, oracle.sinq_scale, rtol=0, atol=0)
 
 
 def test_sinq_2d_group_gate_applies_only_low_kurtosis_tiles():
