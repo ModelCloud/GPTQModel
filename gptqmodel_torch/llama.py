@@ -795,6 +795,8 @@ _DECODERS = {
     "hyperclovax": (".decoder_variants", "StandaloneHyperCLOVAX"),
     "internlm3": (".llama_variants", "StandaloneInternLM3"),
     "internlm2": (".internlm2", "StandaloneInternLM2"),
+    "Emu3": (".llama_variants", "StandaloneEmu3"),
+    "emu3_text_model": (".llama_variants", "StandaloneEmu3"),
     "iquestcoder": (".llama_variants", "StandaloneIQuestCoder"),
     "lfm2": (".lfm2", "StandaloneLfm2"),
     "llama": StandaloneLlama,

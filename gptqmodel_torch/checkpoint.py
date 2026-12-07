@@ -37,6 +37,8 @@ _AUXILIARY = (
     "tokenizer.json",
     "tokenizer.model",
     "qwen.tiktoken",
+    "emu3.tiktoken",
+    "emu3_vision_tokens.txt",
     "tiktoken.model",
     "tokenizer_config.json",
     "special_tokens_map.json",
