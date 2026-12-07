@@ -678,6 +678,8 @@ _DECODERS = {
     "bart": (".bart", "StandaloneBart"),
     "bert": (".bert", "StandaloneBert"),
     "bert-generation": (".bert", "StandaloneBert"),
+    "biogpt": (".xglm", "StandaloneBioGPT"),
+    "xglm": (".xglm","StandaloneXGLM"),
     "bloom": (".bloom", "StandaloneBloom"),
     "deepseek_v2": (".deepseek", "StandaloneDeepseekV2"),
     "deepseek_v3": (".deepseek", "StandaloneDeepseekV3"),

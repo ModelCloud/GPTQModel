@@ -66,7 +66,8 @@ def _conditioned(mode, path, device, output):
         model = GPTQModel.load(
             str(path), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn_implementation="eager"
         ).model.eval()
-        assert type(model).__name__ == "BartForCausalLM"
+        expected_head = json.loads((path / "config.json").read_text())["architectures"][0]
+        assert type(model).__name__ == expected_head
         assert sum(isinstance(module, BaseQuantLinear) for module in model.modules()) == 12
     torch.manual_seed(33)
     sources = [
@@ -100,7 +101,7 @@ def _conditioned(mode, path, device, output):
         torch.testing.assert_close(torch.cat(streamed, dim=1), scores["prompt0"], atol=1e-3, rtol=2e-3)
     if mode == "standalone":
         calls = Counter()
-        for i, layer in enumerate(model.model.decoder.layers):
+        for i, layer in enumerate(model.decoder.layers):
 
             def count(_module, _inputs, _output, index=i):
                 calls[index] += 1
@@ -131,13 +132,17 @@ def _conditioned(mode, path, device, output):
     ],
 )
 def test_bart_masked_source_decoding(packed_bart, device, tmp_path):
+    check_masked_source_decoding(packed_bart, device, tmp_path)
+
+
+def check_masked_source_decoding(checkpoint, device, tmp_path):
     from safetensors.torch import load_file
 
     outputs = []
     for mode in ("reference", "standalone"):
         output = tmp_path / (mode + ".safetensors")
         subprocess.run(
-            [sys.executable, "-m", "tests.test_standalone_bart", mode, str(packed_bart), device, str(output)],
+            [sys.executable, "-m", "tests.test_standalone_bart", mode, str(checkpoint), device, str(output)],
             cwd=Path(__file__).resolve().parents[1],
             check=True,
             timeout=180,
