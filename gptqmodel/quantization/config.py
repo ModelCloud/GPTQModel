@@ -10326,6 +10326,11 @@ class TetraConfig(GPTQConfig):
     percdamp: float = field(default=0.01)
     damp_auto_increment: float = field(default=0.0)
 
+    @property
+    def _search_preset(self):
+        return self.search_effort
+
+    _SEARCH_EFFORTS = TETRA_SEARCH_EFFORTS
     _METHOD = METHOD.TETRA
     _EXPORT_FORMATS = TETRA_EXPORT_FORMATS
     _FACTORY_FORMATS = TETRA_EXPORT_FORMATS
@@ -10342,9 +10347,9 @@ class TetraConfig(GPTQConfig):
             raise ValueError("TetraConfig: `desc_act` is not supported.")
         if not bool(self.sym):
             raise ValueError("TetraConfig: Tetra is symmetric; `sym` must be True.")
-        if self.search_effort not in TETRA_SEARCH_EFFORTS:
+        if self._search_preset not in self._SEARCH_EFFORTS:
             raise ValueError(
-                f"TetraConfig: `search_effort` must be one of {TETRA_SEARCH_EFFORTS}, "
+                f"{type(self).__name__}: `search_effort` must be one of {self._SEARCH_EFFORTS}, "
                 f"got {self.search_effort!r}."
             )
         self.rotation_seed = _validate_smooth_int(
@@ -10375,9 +10380,20 @@ class TetraConfig(GPTQConfig):
         return {
             "kernel": resolve_kernel_config(self),
             "rotation_seed": int(self.rotation_seed),
-            "search_effort": self.search_effort,
+            "search_effort": self._search_preset,
             "percdamp": float(self.percdamp),
         }
+
+
+@dataclass(frozen=True)
+class SearchConfig:
+    """LLVQ codebook direction search over Leech-lattice shells."""
+
+    preset: str = "balanced"
+
+    def __post_init__(self):
+        if self.preset not in ("fast", "balanced", "all_shells"):
+            raise ValueError(f"Unknown LLVQ search preset {self.preset!r}. Choose fast, balanced, or all_shells.")
 
 
 @dataclass
@@ -10386,9 +10402,36 @@ class LLVQConfig(TetraConfig):
 
     method: METHOD = field(default=METHOD.LLVQ)
     format: FORMAT = field(default=FORMAT.LLVQ)
+    search: Optional[SearchConfig] = field(default=None)
+    search_effort: Optional[str] = field(default=None, repr=False)
     _METHOD = METHOD.LLVQ
     _EXPORT_FORMATS = (FORMAT.LLVQ,)
     _FACTORY_FORMATS = (FORMAT.LLVQ,)
+    _SEARCH_EFFORTS = ("fast", "balanced", "all_shells")
+    _OUTPUT_FIELDS = ("rotation_seed", "percdamp", "damp_auto_increment")
+
+    @property
+    def _search_preset(self):
+        return self.search.preset
+
+    def __post_init__(self):
+        if isinstance(self.search, dict):
+            self.search = SearchConfig(**self.search)
+        if self.search_effort is not None:
+            legacy = SearchConfig("all_shells" if self.search_effort == "paper" else self.search_effort)
+            if self.search is not None and self.search != legacy:
+                raise ValueError("Conflicting LLVQ search and legacy search_effort settings.")
+            self.search = legacy
+            self.search_effort = None
+        if self.search is None:
+            self.search = SearchConfig()
+        if not isinstance(self.search, SearchConfig):
+            raise TypeError("LLVQConfig.search requires a SearchConfig or its serialized dictionary.")
+        super().__post_init__()
+
+    def _update_output_payload(self, out: Dict[str, Any]) -> None:
+        super()._update_output_payload(out)
+        out["search"] = {"preset": self.search.preset}
 
 
 FITQ_VALID_BITS: Tuple[int | float, ...] = (2, 2.5, 3, 3.5, 4, 5, 6)

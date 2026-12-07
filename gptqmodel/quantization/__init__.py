@@ -53,6 +53,7 @@ from .config import (
                      QuantizeEmbed,
                      QuantizeEmbedConfig,
                      RTNConfig,
+                     SearchConfig,
                      SINQConfig,
                      SINQ_SUPPORTED_GROUP_SIZES,
                      SmootherConfig,

@@ -4,6 +4,7 @@
 import pytest
 import torch
 
+from gptqmodel import SearchConfig
 from gptqmodel.nn_modules.qlinear.llvq_torch import LLVQLinear
 from gptqmodel.quantization.llvq_codec import (
     GAIN_BIT,
@@ -77,7 +78,7 @@ def test_shell_counts_match_leech_theta_series():
     assert int(shells.sum()) == sum(expected) == SHAPE_COUNT
 
 
-@pytest.mark.parametrize("effort", ["balanced", "paper"])
+@pytest.mark.parametrize("effort", ["balanced", "all_shells"])
 @pytest.mark.parametrize("device", DEVICES)
 def test_gaussian_rate_distortion_against_table_8(device, effort, record_property):
     import math
@@ -116,7 +117,7 @@ def test_block_hessian_feedback_solves_tail_normal_equations():
     weight[:, 7] *= 0.04
     samples = torch.randn(width * 2, width, generator=rng)
     hessian = samples.T @ samples / len(samples) + torch.eye(width)
-    config = LLVQConfig(search_effort="fast", percdamp=0.0)
+    config = LLVQConfig(search=SearchConfig("fast"), percdamp=0.0)
     task = LLVQ(layer, config)
     task.nsamples = len(samples)
     result, _ = task.quantize_weight(weight, hessian, target_dtype=torch.float32)
@@ -154,7 +155,7 @@ def test_exact_directions_on_every_supported_shell(device):
     scales = targets.new_ones(len(points))
     gains = targets.new_tensor([1., 2.])
     tables = llvq_tables(targets.device)
-    words, _, _ = llvq_encode_blocks(targets, scales, gains, tables, **LLVQ_SEARCH["paper"])
+    words, _, _ = llvq_encode_blocks(targets, scales, gains, tables, **LLVQ_SEARCH["all_shells"])
     actual, _ = llvq_decode_words(words, scales, gains, tables)
     torch.testing.assert_close(actual, targets, atol=1e-6, rtol=0)
 
@@ -172,7 +173,7 @@ def test_sparse_input_column_survives_rotation_pack_and_reload():
     weight[:, 37] *= 0.015
     weight[:4, 37] = torch.tensor([0.2, -0.17, 0.19, -0.14])
     layer = torch.nn.Linear(256, 128, bias=False)
-    config = LLVQConfig(search_effort="balanced")
+    config = LLVQConfig(search=SearchConfig())
     hessian = torch.eye(256)
 
     class UnequalizedLLVQ(LLVQ):
@@ -237,3 +238,20 @@ def test_cuda_indexing_and_shortlist_match_reference(monkeypatch):
     monkeypatch.setattr(codec, "_kernels", lambda _: None)
     for result, search in zip(optimized, LLVQ_SEARCH.values()):
         assert torch.equal(result, llvq_encode_blocks(blocks, scales, gains, tables, **search)[0])
+
+
+def test_all_shells_config_round_trip():
+    from gptqmodel.quantization.config import LLVQConfig, QuantizeConfig
+
+    assert QuantizeConfig(method="llvq").search == SearchConfig()
+    with pytest.raises(ValueError, match="Conflicting"):
+        LLVQConfig(search=SearchConfig(), search_effort="fast")
+    config = QuantizeConfig(method="llvq", search=SearchConfig("all_shells"))
+    payload = config.to_dict()
+    assert payload.pop("search") == {"preset": "all_shells"}
+    assert "search_effort" not in payload
+    for spelling in ("all_shells", "paper"):
+        payload["search_effort"] = spelling
+        restored = QuantizeConfig.from_quant_config(payload)
+        assert restored.search == config.search
+        assert QuantizeConfig.from_quant_config(restored.to_dict()).search == config.search
