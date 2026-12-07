@@ -65,10 +65,7 @@ from .configuration import (
 class _TwoProjectionMLP(TwoProjectionMLP):
     def __init__(self, config):
         super().__init__(config.hidden_size, config.intermediate_size, bias=config.mlp_bias, linear=nn.Linear)
-        self.activation = ACT2FN[config.hidden_act]
-
-    def forward(self, x):
-        return super().forward(x, self.activation)
+        self.act_fn = ACT2FN[config.hidden_act]
 
 
 class _LayerNorm1P(nn.LayerNorm):
