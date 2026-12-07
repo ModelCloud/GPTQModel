@@ -14,7 +14,8 @@ from tests.tiny_tokenizer import write_tiny_tokenizer
     (True, "convert"),
     (False, "convert"),
     (True, "convert_gptq_v2"),
-], ids=["explicit-tied", "periodic-untied", "explicit-tied-gptq"])
+    (True, "calibrate_gptq_v2"),
+], ids=["explicit-tied", "periodic-untied", "explicit-tied-gptq", "explicit-tied-calibrated"])
 def packed(request, tmp_path_factory):
     from transformers import AutoConfig, AutoModelForCausalLM
 

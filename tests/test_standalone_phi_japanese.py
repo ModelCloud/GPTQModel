@@ -7,12 +7,18 @@ import torch
 from tests.test_standalone_llama import compare_decoding, convert_sharded
 
 
-@pytest.fixture(scope="module", params=["phi", "phi_gqa", "gpt_neox_japanese", "japanese_partial", "persimmon"])
+@pytest.fixture(scope="module", params=[
+    ("phi", "convert"), ("phi_gqa", "convert_gptq_v2"), ("gpt_neox_japanese", "convert_gptq"),
+    ("japanese_partial", "convert"), ("persimmon", "convert_gptq_v2"),
+    ("phi_gqa", "calibrate_gptq_v2"), ("japanese_partial", "calibrate_gptq_v2"),
+    ("persimmon", "calibrate_gptq_v2"),
+], ids=["phi", "phi-gqa", "japanese", "japanese-partial", "persimmon",
+        "phi-gqa-calibrated", "japanese-partial-calibrated", "persimmon-calibrated"])
 def packed(request, tmp_path_factory):
     from tokenizers import Tokenizer, models
     from transformers import AutoConfig, AutoModelForCausalLM, PreTrainedTokenizerFast
 
-    variant = request.param
+    variant, mode = request.param
     folder = tmp_path_factory.mktemp(variant)
     dense = folder / "dense"
     common = {
@@ -60,13 +66,6 @@ def packed(request, tmp_path_factory):
         eos_token="2",
         pad_token="0",
     ).save_pretrained(dense)
-    mode = {
-        "phi": "convert",
-        "phi_gqa": "convert_gptq_v2",
-        "gpt_neox_japanese": "convert_gptq",
-        "japanese_partial": "convert",
-        "persimmon": "convert_gptq_v2",
-    }[variant]
     return convert_sharded(dense, folder / "packed", mode)
 
 
