@@ -9,22 +9,15 @@ from torch import nn
 
 from .deepseek_vl import _SiglipEncoder
 from .llava import _ImageTokenDecoder
+from .vision_patches import merge_square_patches, patch_position_ids
 
 
 class _VisionEncoder(_SiglipEncoder):
     def forward(self, pixels, patch_mask):
         proj = self.embeddings.patch_embedding
         tokens = proj(pixels.to(dtype=proj.weight.dtype)).flatten(2).transpose(1, 2)
-        height = patch_mask[:, :, 0].sum(-1).clamp_min(1)
-        width = patch_mask[:, 0, :].sum(-1).clamp_min(1)
         side = math.isqrt(self.embeddings.position_embedding.num_embeddings)
-        buckets = torch.arange(1, side, device=pixels.device).float() / side
-        rows = torch.arange(patch_mask.size(1), device=pixels.device)[None] / height[:, None]
-        cols = torch.arange(patch_mask.size(2), device=pixels.device)[None] / width[:, None]
-        y = torch.bucketize(rows.contiguous(), buckets, right=True)
-        x = torch.bucketize(cols.contiguous(), buckets, right=True)
-        positions = (y[:, :, None] * side + x[:, None]).masked_fill(~patch_mask, 0)
-        tokens = tokens + self.embeddings.position_embedding(positions.flatten(1))
+        tokens = tokens + self.embeddings.position_embedding(patch_position_ids(patch_mask, side))
         return self.encode_tokens(tokens, patch_mask.flatten(1)[:, None, None, :])
 
 
@@ -36,14 +29,7 @@ class _Connector(nn.Module):
         self.modality_projection.proj = nn.Linear(width * scale**2, text_width, bias=False)
 
     def forward(self, patches):
-        images, count, width = patches.shape
-        side = math.isqrt(count)
-        if side * side != count or side % self.scale:
-            raise ValueError("SmolVLM requires a square patch grid divisible by scale_factor")
-        merged = side // self.scale
-        patches = patches.reshape(images, merged, self.scale, merged, self.scale, width)
-        packed = patches.transpose(2, 3).reshape(images, merged * merged, -1)
-        return self.modality_projection.proj(packed)
+        return self.modality_projection.proj(merge_square_patches(patches, self.scale))
 
 
 class StandaloneSmolVLM(_ImageTokenDecoder):

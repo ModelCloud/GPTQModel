@@ -4,12 +4,12 @@
 
 import math
 
-import torch
 from torch import nn
 from torch.nn import functional as F
 
 from .gemma import StandaloneGemma2, _Gemma2Layer, _GemmaLayer
 from .llama import _Attention, _Layer, _positive_float, _RMSNorm, _rotary, _StandaloneDecoder, packed_linear
+from .nn import apply_rotary_prefix
 
 
 def _squared_relu(x):
@@ -66,9 +66,7 @@ def _partial_rotary_width(config, head_dim, default_factor):
 
 class _PartialRotaryAttention(_Attention):
     def position_qk(self, q, k, rotations):
-        width = rotations[0].size(-1)
-        q_rot, k_rot = super().position_qk(q[..., :width], k[..., :width], rotations)
-        return torch.cat((q_rot, q[..., width:]), -1), torch.cat((k_rot, k[..., width:]), -1)
+        return apply_rotary_prefix(q, *rotations), apply_rotary_prefix(k, *rotations)
 
 
 class _NemotronLayer(_TwoProjectionLayer):

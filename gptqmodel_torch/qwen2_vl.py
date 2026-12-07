@@ -6,7 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .checkpoint import CheckpointIndexView
+from .checkpoint import rename_checkpoint_prefixes
 from .llama import StandaloneQwen2, _RMSNorm
 from .llava import _activation, _ImageTokenDecoder, _ModalPrefill
 from .nn import apply_rotary, select_multimodal_rotary
@@ -269,16 +269,13 @@ class StandaloneQwen2VL(_ImageTokenDecoder):
 
     @staticmethod
     def normalize_checkpoint_index(index):
-        refs = {}
-        for key, ref in index.refs.items():
-            if key.startswith("visual."):
-                key = "model." + key
-            elif key.startswith(("model.layers.", "model.embed_tokens.", "model.norm.")):
-                key = "model.language_model." + key[len("model.") :]
-            if key in refs:
-                raise ValueError(f"Duplicate checkpoint key {key}")
-            refs[key] = ref
-        return CheckpointIndexView(refs) if refs.keys() != index.refs.keys() else index
+        aliases = (
+            ("visual.", "model.visual."),
+            ("model.layers.", "model.language_model.layers."),
+            ("model.embed_tokens.", "model.language_model.embed_tokens."),
+            ("model.norm.", "model.language_model.norm."),
+        )
+        return rename_checkpoint_prefixes(index, aliases, "Qwen2-VL")
 
     def get_image_features(self, pixel_values, image_grid_thw):
         return self.model.visual(pixel_values, image_grid_thw)

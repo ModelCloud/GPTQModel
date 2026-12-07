@@ -1,12 +1,9 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-import json
-
 import pytest
 import torch
-from safetensors.torch import load_file
 
-from tests.test_standalone_llama import _worker
+from tests.test_standalone_llama import _worker, compare_decoding
 
 
 def write_tokenizer(source):
@@ -54,13 +51,3 @@ def packed_rwkv(rwkv_source, request, tmp_path_factory):
 )
 def test_rwkv_checkpoint_and_request_state(packed_rwkv, tmp_path, device):
     compare_decoding(packed_rwkv, tmp_path, device)
-
-
-def compare_decoding(checkpoint, tmp_path, device, *, atol=1e-3):
-    expected, actual = tmp_path / "reference.json", tmp_path / "actual.json"
-    _worker("reference", checkpoint, device, expected)
-    _worker("standalone", checkpoint, device, actual)
-    reference = load_file(expected.with_suffix(".safetensors"))["logits"]
-    for logits in load_file(actual.with_suffix(".safetensors")).values():
-        torch.testing.assert_close(logits, reference, rtol=2e-3, atol=atol)
-    assert json.loads(expected.read_text()) == json.loads(actual.read_text())

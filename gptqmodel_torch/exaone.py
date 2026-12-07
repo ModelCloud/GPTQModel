@@ -8,7 +8,7 @@ import re
 import torch
 from torch import nn
 
-from .checkpoint import CheckpointIndexView
+from .checkpoint import rename_checkpoint_keys
 from .exaone_keys import checkpoint_key_mapping
 from .gpt2 import _Transformer
 from .llama import (
@@ -170,16 +170,14 @@ class StandaloneExaone(_StandaloneDecoder):
     @staticmethod
     def normalize_checkpoint_index(index):
         rules = [(re.compile(pattern), replacement) for pattern, replacement in checkpoint_key_mapping(True).items()]
-        refs = {}
-        for name, ref in index.refs.items():
+        def rename(name):
             for pattern, replacement in rules:
-                name, count = pattern.subn(replacement, name)
+                key, count = pattern.subn(replacement, name)
                 if count:
-                    break
-            if name in refs:
-                raise ValueError(f"Conflicting EXAONE checkpoint keys for {name}")
-            refs[name] = ref
-        return CheckpointIndexView(refs) if refs.keys() != index.refs.keys() else index
+                    return key
+            return name
+
+        return rename_checkpoint_keys(index, rename, "EXAONE")
 
 
 class _Exaone4Attention(_Attention):

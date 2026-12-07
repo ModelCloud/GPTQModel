@@ -8,9 +8,10 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .attention import repeat_kv
 from .llama import _MLP, _positive_float, _positive_int, packed_group_size, packed_linear
 from .mixtral import normalize_expert_index
-from .nn import apply_rotary, rotary_cos_sin
+from .nn import apply_rotary_prefix, rotary_cos_sin
 from .outputs import DecoderOutput
 from .qwen2_moe import _SharedExpertMLP
 from .qwen_delta import GatedDeltaNet, OffsetRMSNorm
@@ -64,13 +65,10 @@ class _Attention(nn.Module):
         k = self.k_norm(self.k_proj(x).reshape(*x.shape[:2], -1, self.dim)).transpose(1, 2)
         v = self.v_proj(x).reshape(*x.shape[:2], -1, self.dim).transpose(1, 2)
         cos, sin = rotary
-        dim = cos.size(-1)
-        q = torch.cat((apply_rotary(q[..., :dim], cos, sin), q[..., dim:]), -1)
-        k = torch.cat((apply_rotary(k[..., :dim], cos, sin), k[..., dim:]), -1)
+        q, k = apply_rotary_prefix(q, cos, sin), apply_rotary_prefix(k, cos, sin)
         if cache is not None:
             k, v = cache.update(k, v, self.index)
-        k = k.repeat_interleave(self.repeats, dim=1)
-        v = v.repeat_interleave(self.repeats, dim=1)
+        k, v = repeat_kv(k, self.repeats), repeat_kv(v, self.repeats)
         scores = (q @ k.transpose(-1, -2)) * self.dim**-0.5
         if mask.dtype == torch.bool:
             scores = scores.masked_fill(~mask, torch.finfo(scores.dtype).min)

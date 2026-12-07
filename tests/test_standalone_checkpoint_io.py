@@ -63,6 +63,18 @@ def test_sharded_checkpoint_must_match_index_names_and_paths(tmp_path):
         list(checkpoint.checkpoint_tensors(source))
 
 
+def test_checkpoint_aliases_keep_original_tensor_ranges(tmp_path):
+    save_file({"a": torch.tensor([1.0]), "b": torch.tensor([2.0])}, tmp_path / "model.safetensors")
+    index = checkpoint._checkpoint_index(tmp_path)
+    assert checkpoint.rename_checkpoint_keys(index, lambda key: key, "test") is index
+
+    swapped = checkpoint.rename_checkpoint_keys(index, {"a": "b", "b": "a"}.__getitem__, "test")
+    loaded = {ref.name: value.item() for ref, value in swapped.load(granularity="tensor")}
+    assert loaded == {"a": 2.0, "b": 1.0}
+    with pytest.raises(ValueError, match="Conflicting test checkpoint keys for a"):
+        checkpoint.rename_checkpoint_keys(index, lambda key: "a", "test")
+
+
 @pytest.mark.parametrize("fault", ["missing", "extra", "nan", "shape", "integer", "already_quantized", "tied"])
 def test_bad_dense_source_leaves_no_published_checkpoint(tmp_path, monkeypatch, fault):
     monkeypatch.setattr(checkpoint, "_SHARD_BYTES", 128)

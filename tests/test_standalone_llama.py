@@ -260,14 +260,18 @@ def _run(mode, checkpoint, device, destination):
     ],
 )
 def test_standalone_logits_and_interleaved_greedy(packed_checkpoint, device, tmp_path):
+    compare_decoding(packed_checkpoint, tmp_path, device)
+
+
+def compare_decoding(checkpoint, tmp_path, device, *, atol=1e-3):
     from safetensors.torch import load_file
 
     reference, actual = tmp_path / "reference.json", tmp_path / "actual.json"
-    _worker("reference", packed_checkpoint, device, reference)
-    _worker("standalone", packed_checkpoint, device, actual)
+    _worker("reference", checkpoint, device, reference)
+    _worker("standalone", checkpoint, device, actual)
     expected_logits = load_file(reference.with_suffix(".safetensors"))["logits"]
     for actual_logits in load_file(actual.with_suffix(".safetensors")).values():
-        torch.testing.assert_close(actual_logits, expected_logits, atol=1e-3, rtol=2e-3)
+        torch.testing.assert_close(actual_logits, expected_logits, atol=atol, rtol=2e-3)
     assert json.loads(actual.read_text()) == json.loads(reference.read_text())
 
 

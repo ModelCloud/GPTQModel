@@ -111,6 +111,29 @@ class CheckpointIndexView:
             yield replace(ref, name=name), ref.load()
 
 
+def rename_checkpoint_keys(index, rename, family):
+    """Apply a one-to-one name mapping while retaining the original tensor ranges."""
+    refs = {}
+    changed = False
+    for name, ref in index.refs.items():
+        key = rename(name)
+        if key in refs:
+            raise ValueError(f"Conflicting {family} checkpoint keys for {key}")
+        refs[key] = ref
+        changed |= key != name
+    return CheckpointIndexView(refs) if changed else index
+
+
+def rename_checkpoint_prefixes(index, aliases, family):
+    def rename(name):
+        for old, new in aliases:
+            if name.startswith(old):
+                return new + name[len(old):]
+        return name
+
+    return rename_checkpoint_keys(index, rename, family)
+
+
 def _model_index(directory, model):
     index = _checkpoint_index(directory)
     normalize = getattr(model, "normalize_checkpoint_index", None)

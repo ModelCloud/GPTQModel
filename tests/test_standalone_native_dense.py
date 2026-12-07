@@ -5,8 +5,8 @@ from importlib import import_module
 import pytest
 import torch
 
-from tests.test_standalone_llama import _worker
-from tests.test_standalone_rwkv import compare_decoding, write_tokenizer
+from tests.test_standalone_llama import _worker, compare_decoding
+from tests.test_standalone_rwkv import write_tokenizer
 
 
 @pytest.fixture(scope="module", params=[

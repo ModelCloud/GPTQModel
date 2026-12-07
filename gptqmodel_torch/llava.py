@@ -8,7 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .checkpoint import CheckpointIndexView
+from .checkpoint import rename_checkpoint_prefixes
 from .dispatch import ContinuousBatcher
 from .llama import StandaloneLlama
 
@@ -296,17 +296,7 @@ def _normalize_image_checkpoint_index(index):
         ("vision_tower.", "model.vision_tower."),
         ("multi_modal_projector.", "model.multi_modal_projector."),
     )
-    refs = {}
-    for key, ref in index.refs.items():
-        target = key
-        for old, new in aliases:
-            if key.startswith(old):
-                target = new + key[len(old) :]
-                break
-        if target in refs:
-            raise ValueError(f"Conflicting image checkpoint keys for {target}")
-        refs[target] = ref
-    return CheckpointIndexView(refs) if refs.keys() != index.refs.keys() else index
+    return rename_checkpoint_prefixes(index, aliases, "image")
 
 
 class StandaloneLlava(_ImageTokenDecoder):

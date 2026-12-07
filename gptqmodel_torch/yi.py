@@ -4,7 +4,7 @@
 
 import re
 
-from .checkpoint import CheckpointIndexView
+from .checkpoint import rename_checkpoint_keys
 from .llama import StandaloneLlama
 from .llama_variants import _llama_config
 
@@ -34,13 +34,11 @@ class StandaloneYi(StandaloneLlama):
 
     @staticmethod
     def normalize_checkpoint_index(index):
-        refs = {}
-        for key, ref in index.refs.items():
+        def rename(key):
             match = re.fullmatch(r"(model\.layers\.\d+\.)ln([12])\.weight", key)
             if match:
                 norm = "input_layernorm" if match[2] == "1" else "post_attention_layernorm"
-                key = match[1] + norm + ".weight"
-            if key in refs:
-                raise ValueError(f"Conflicting Yi checkpoint keys for {key}")
-            refs[key] = ref
-        return CheckpointIndexView(refs) if refs.keys() != index.refs.keys() else index
+                return match[1] + norm + ".weight"
+            return key
+
+        return rename_checkpoint_keys(index, rename, "Yi")

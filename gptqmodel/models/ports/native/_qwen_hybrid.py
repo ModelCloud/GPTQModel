@@ -14,9 +14,10 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel.utils.leapquant import make_leapquant_cache, validate_leapquant_inputs
+from gptqmodel_torch.nn import apply_rotary_prefix
 
 from ._qwen_delta import GatedDeltaNet, OffsetRMSNorm
-from .qwen2.modeling_qwen2 import Qwen2RotaryEmbedding, eager_attention_forward, rotate_half
+from .qwen2.modeling_qwen2 import Qwen2RotaryEmbedding, eager_attention_forward
 from .qwen2_moe.modeling_qwen2_moe import Qwen2MoeMLP
 from .qwen3_moe.modeling_qwen3_moe import Qwen3MoeExperts, Qwen3MoePreTrainedModel, Qwen3MoeTopKRouter
 from .qwen3_vl.modeling_qwen3_vl import Qwen3VLTextRotaryEmbedding
@@ -38,10 +39,7 @@ class HybridMultimodalRotaryEmbedding(Qwen3VLTextRotaryEmbedding):
 
 def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
     cos, sin = cos.unsqueeze(unsqueeze_dim), sin.unsqueeze(unsqueeze_dim)
-    def rotate(x):
-        prefix = x[..., :cos.size(-1)]
-        return torch.cat([prefix * cos + rotate_half(prefix) * sin, x[..., cos.size(-1):]], dim=-1)
-    return rotate(q), rotate(k)
+    return apply_rotary_prefix(q, cos, sin), apply_rotary_prefix(k, cos, sin)
 
 
 class HybridAttention(nn.Module):
