@@ -50,7 +50,7 @@ theta series and the compensated tail against the Hessian normal equations.
 
 The pretrained CPU smoke test quantizes all 56 projections in the pinned
 eight-layer TinyStories Llama and checks greedy generation and next-token
-loss after reload. It scored 30.93 dense perplexity and 47.63 LLVQ
+loss after reload. It scored 30.93 dense perplexity and 52.15 LLVQ
 perplexity on 103 held-out predictions. These figures describe the four
 short passages in the test. To reproduce, cache the test's pinned snapshot
 or point `GPTQMODEL_LLVQ_TEST_MODEL` at its local directory and run
@@ -58,17 +58,22 @@ or point `GPTQMODEL_LLVQ_TEST_MODEL` at its local directory and run
 
 ### Llama 3.2 1B base with attention-sink exclusion
 
-A BF16 run on the base model (`unsloth/Llama-3.2-1B`, revision
-`9535bd9b1d1dea6acafbdc4813b728796aeb28da`) measured **9.919 dense
-perplexity and 1,017.544 reloaded LLVQ perplexity**. This is a severe
-quality loss with the default balanced 2-bit encoder. Evaluation used the
-first sixteen nonoverlapping 2,048-token windows of the WikiText-2 raw test
-split, with 32,752 next-token predictions across windows.
+On the first sixteen nonoverlapping 2,048-token WikiText-2 raw test windows
+(32,752 predictions), the base model scored **9.92 BF16 perplexity**.
+Before column scaling, the reloaded LLVQ checkpoint scored **1,017.54**.
+With column scaling it scored **15.76**. Both runs used the same balanced
+2-bit encoder, source revision `9535bd9b1d1dea6acafbdc4813b728796aeb28da`
+of `unsloth/Llama-3.2-1B`, and 128 calibration windows of 512 tokens.
+Each of the 112 Hessians retained 65,383 positions after excluding 153 BOS
+tokens. Reloaded logits matched the packed model exactly on a 32-token prompt.
 
-Calibration used 128 training windows of 512 tokens. With
-`CalibrationConfig(exclude_attention_sinks=True)`, all tokens participated
-in the forward pass. The Hessian excluded 128 leading BOS tokens and 25
-article-boundary BOS tokens inside windows. Each of the 112 projection logs
-recorded 65,383 samples. Pre-save and reloaded logits matched exactly on the
-32-token verification prompt. This run measures performance with exclusion
-enabled; isolating its effect requires a matched LLVQ run with exclusion off.
+On two diagnostic windows, restoring just input column 1417 of the second
+block's MLP down projection in the original decoded model reduced perplexity
+from 1,051.24 to 37.44. Most rows have very small weights in that column.
+Rotation spread quantization error into those entries, and large sink
+activations amplified that error. LLVQ now scales unusually small columns
+before rotation, using row-normalized median weight magnitudes. The matching
+inverse scales enter the Hessian and runtime input transform. The existing
+`rotation_signs` tensor stores the signed inverse scales with magnitudes from
+1/32 through 1. Older checkpoints with unit magnitudes remain readable.
+Regenerating a checkpoint from the source weights applies the correction.
