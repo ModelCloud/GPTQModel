@@ -12,6 +12,7 @@ from .llama import _MLP, _positive_float, _positive_int, packed_group_size, pack
 from .mixtral import normalize_expert_index
 from .outputs import DecoderOutput
 from .qwen2_moe import _SharedExpertMLP
+from .qwen4_metadata import is_qwen4_35b_config
 from .qwen4_ops import Qwen4ExpTextGatedDeltaNet, Qwen4ExpTextGatedResidual, Qwen4Indexer
 from .qwen4_ple import TorchPLELayer, normalize_ple_index, recover_embedding_ids
 from .qwen_hybrid import _Attention, _HybridCache, _QwenHybridDecoder
@@ -32,6 +33,7 @@ def qwen4_text_only(config):
     family = QWEN4_TEXT_TYPES.get(config.get("model_type"))
     return family is not None and (
         config.get("language_model_only") is True
+        or (family == "qwen4_exp_text" and is_qwen4_35b_config(config))
         or config.get("architectures") == [_MOE_ARCHITECTURES.get(family, "Qwen4ForCausalLM")]
     )
 
@@ -104,7 +106,7 @@ class StandaloneQwen4(_QwenHybridDecoder):
             family = QWEN4_TEXT_TYPES[family]
             causal = _MOE_ARCHITECTURES.get(family, "Qwen4ForCausalLM")
             if architectures == [causal.removesuffix("ForCausalLM") + "ForConditionalGeneration"]:
-                # An explicit text-only export can retain the composite head name.
+                # A text-only export can retain the composite head name.
                 architectures = [causal]
             text = config.pop("text_config", None)
             if text is not None:

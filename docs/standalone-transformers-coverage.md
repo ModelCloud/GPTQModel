@@ -253,7 +253,7 @@ The Qwen4 dense, released MoE and Qwen4-Exp conditional generators use the same 
 ```mermaid
 flowchart TD
     A[decoder_class] --> B[qwen4_decoder_class]
-    B --> C{Causal head or language_model_only}
+    B --> C{Text-only checkpoint metadata}
     C -->|Yes| D[StandaloneQwen4]
     C -->|No| E[Qwen4 conditional generator]
     E --> F[Qwen3VisionTower]
@@ -261,6 +261,6 @@ flowchart TD
     D --> G[Request-local compressed KV and recurrent state]
 ```
 
-A causal architecture or `language_model_only: true` selects the standalone text layout and requires decoder tensors directly under `model`. The conditional generator checks the outer and nested architecture types and expects decoder tensors under `model.language_model`. The packed loader verifies the selected tensor keys and shapes in both cases. Qwen4 cases in `tests/test_standalone_qwen2_vl.py` compare mixed-media logits, independent cached continuations and interleaved generation for reduced INT4 checkpoints.
+A causal architecture, `language_model_only: true`, or the exact legacy Qwen4-Exp 35B text geometry selects the standalone text layout and requires decoder tensors directly under `model`. The conditional generator checks the outer and nested architecture types and expects decoder tensors under `model.language_model`. The packed loader verifies the selected tensor keys and shapes in both cases. Qwen4 cases in `tests/test_standalone_qwen2_vl.py` compare mixed-media logits, independent cached continuations and interleaved generation for reduced INT4 checkpoints.
 
 The original Qwen3.8-Flash-Next config and 131 safetensors headers resolve to 75,132 standalone source tensors after expert and PLE normalization. Their canonical name and shape inventory has SHA-256 `2dab288125205578b53f0ce86d35e4d990e50da9de651cc35264878ccb1ffb62`. [Pinned Qwen3.8-Flash-Next checkpoint](https://huggingface.co/Qwen/Qwen3.8-Flash-Next/tree/21a7c3ca68484a9987d62fd51b78130d9b9a11f8)

@@ -179,6 +179,29 @@ def test_experimental_composite_type_selects_text_head(experimental_packed, tmp_
     _assert_composite_text_heads(experimental_packed, ("qwen4_exp",), tmp_path)
 
 
+def test_legacy_35b_composite_label_selects_packed_text_layout():
+    from gptqmodel.models.definitions.qwen4 import qwen4_35b_text_config
+    from gptqmodel_torch.llama import decoder_class
+    from gptqmodel_torch.qwen3_vl import StandaloneQwen4VLExp
+    from gptqmodel_torch.qwen4 import StandaloneQwen4
+
+    config = {
+        "model_type": "qwen4_exp",
+        "architectures": ["Qwen4ExpForConditionalGeneration"],
+        "text_config": qwen4_35b_text_config().to_dict(),
+        "quantization_config": {"bits": 4, "group_size": 32, "quant_method": "gptq", "format": "gptq_v2"},
+    }
+    cls = decoder_class(config)
+    assert cls is StandaloneQwen4
+    with torch.device("meta"):
+        model = cls(config)
+    assert model.config["architectures"] == ["Qwen4ExpForCausalLM"]
+    assert "model.layers.3.self_attn.q_proj.qweight" in model.state_dict()
+    assert not hasattr(model.model, "visual")
+    config["text_config"]["max_position_embeddings"] -= 1
+    assert decoder_class(config) is StandaloneQwen4VLExp
+
+
 def test_experimental_root_ple_shards_and_hash_types(experimental_packed, tmp_path):
     from safetensors.torch import save_file
 
