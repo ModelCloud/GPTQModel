@@ -113,16 +113,25 @@ def load_balancing_loss_func(gate_logits, num_experts=None, top_k=2, attention_m
     if not isinstance(gate_logits, tuple):
         return 0
     device = gate_logits[0].device
-    probs = torch.cat([layer.to(device) for layer in gate_logits]).softmax(dim=-1)
-    assigned = nn.functional.one_hot(probs.topk(top_k).indices, num_classes=num_experts).float()
-    if attention_mask is None:
-        fraction = assigned.mean(dim=0)
-        probability = probs.mean(dim=0)
-    else:
-        mask = attention_mask.to(device).reshape(-1).repeat(len(gate_logits))
-        fraction = (assigned * mask[:, None, None]).sum(dim=0) / mask.sum()
-        probability = (probs * mask[:, None]).sum(dim=0) / mask.sum()
-    return num_experts * (fraction * probability).sum()
+    routes = torch.zeros(num_experts, device=device)
+    mass = torch.zeros_like(routes)
+    token_count = 0
+    for logits in gate_logits:
+        probabilities = logits.softmax(dim=-1)
+        selected = probabilities.topk(top_k).indices
+        probabilities = probabilities.float()
+        if attention_mask is None:
+            counts = torch.bincount(selected.flatten(), minlength=num_experts)
+            token_count += logits.shape[0]
+        else:
+            mask = attention_mask.to(device=logits.device, dtype=torch.float32).reshape(-1)
+            counts = mask.new_zeros(num_experts)
+            counts.scatter_add_(0, selected.flatten(), mask[:, None].expand_as(selected).reshape(-1))
+            probabilities = probabilities * mask[:, None]
+            token_count += mask.sum().to(device)
+        routes = routes + counts.to(device)
+        mass = mass + probabilities.sum(dim=0).to(device)
+    return num_experts * ((routes / token_count) * (mass / token_count)).sum()
 
 
 class MixtralForCausalLM(MixtralPreTrainedModel, mistral.MistralForCausalLM):
