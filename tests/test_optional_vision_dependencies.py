@@ -12,6 +12,8 @@ from pathlib import Path
 import pytest
 from packaging.requirements import Requirement
 
+from gptqmodel.utils.dependency import require_timm_version
+
 
 ROOT = Path(__file__).resolve().parents[1]
 ABSENT_VISION = """
@@ -121,6 +123,53 @@ MiniCPMV(config)
 @pytest.mark.parametrize("name,source", BOUNDARIES, ids=[item[0] for item in BOUNDARIES])
 def test_missing_timm_at_dependent_vision_boundary(name, source):
     _missing_boundary(source, "timm")
+
+
+TIMM_FLOOR = "1.0.22"
+OLD_TIMM = "1.0.16"
+
+
+def _run_with_timm_version(source, version):
+    result = subprocess.run(
+        [sys.executable, "-s", "-c", f"import timm\ntimm.__version__ = {version!r}\n" + textwrap.dedent(source)],
+        cwd=ROOT, env={**os.environ, "HF_HUB_OFFLINE": "1"}, capture_output=True, text=True, timeout=120,
+    )
+    return result
+
+
+def test_timm_version_guard_rejects_older(monkeypatch):
+    timm = pytest.importorskip("timm")
+    monkeypatch.setattr(timm, "__version__", OLD_TIMM)
+
+    with pytest.raises(ImportError, match=r"timm>=1\.0\.22"):
+        require_timm_version()
+
+
+def test_timm_version_guard_accepts_declared_floor(monkeypatch):
+    timm = pytest.importorskip("timm")
+    monkeypatch.setattr(timm, "__version__", TIMM_FLOOR)
+
+    require_timm_version()
+
+
+TIMM_FLOOR_BOUNDARIES = [
+    item for item in BOUNDARIES if item[0] in {"openvla.backbone", "zdtaichu5.cradio", "minicpmv.legacy"}
+]
+
+
+@pytest.mark.parametrize("name,source", TIMM_FLOOR_BOUNDARIES, ids=[item[0] for item in TIMM_FLOOR_BOUNDARIES])
+def test_outdated_timm_reports_the_declared_floor(name, source):
+    result = _run_with_timm_version(
+        "try:\n" + textwrap.indent(source, "    ") + """
+except ImportError as exc:
+    assert "timm>=1.0.22" in str(exc), str(exc)
+    assert "gptqmodel[media]" in str(exc), str(exc)
+else:
+    raise AssertionError('outdated timm was accepted')
+""",
+        OLD_TIMM,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def _missing_boundary(source, blocked):

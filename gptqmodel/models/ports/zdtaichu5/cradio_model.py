@@ -33,6 +33,8 @@ import torch.nn.functional as F
 from torch import nn
 from transformers import PreTrainedModel
 
+from ....utils.dependency import require_timm_version
+
 
 try:
     from timm.models import VisionTransformer, checkpoint_seq
@@ -41,6 +43,7 @@ except ImportError as exc:
         "ZDTaichu C-RADIO vision requires timm; install with `pip install 'gptqmodel[media]'` "
         "using a torchvision build compatible with your PyTorch installation."
     ) from exc
+require_timm_version()
 
 from .cradio_config import RADIOConfig
 
