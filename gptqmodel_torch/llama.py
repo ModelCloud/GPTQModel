@@ -869,6 +869,7 @@ _DECODERS = {
     "ministral": (".ministral3", "StandaloneMinistral"),
     "ministral3": (".ministral3", "StandaloneMinistral3"),
     "mistral": StandaloneMistral,
+    "mistral3": (".mistral3", "StandaloneMistral3"),
     "mpt": (".mpt", "StandaloneMpt"),
     "mixtral": (".mixtral", "StandaloneMixtral"),
     "mllama": (".mllama", "StandaloneMllama"),
