@@ -78,7 +78,7 @@ class StandaloneMixtral(_StandaloneDecoder):
         )
 
 
-def normalize_expert_index(index, count, width, inner, family, *, module="mlp", layers="model.layers"):
+def normalize_expert_index(index, count, width, inner, family, *, module="mlp", layers="model.layers", gated=True):
     """Resolve split and fused expert tensors using bounded safetensors byte ranges."""
     refs = {}
 
@@ -87,6 +87,8 @@ def normalize_expert_index(index, count, width, inner, family, *, module="mlp", 
             raise ValueError(f"Conflicting {family} checkpoint aliases for {name}")
         refs[name] = ref
 
+    up_name = "gate_up_proj" if gated else "up_proj"
+    bank_pattern = re.compile(rf"({re.escape(layers)}\.\d+\.{re.escape(module)}\.experts)\.({up_name}|down_proj)")
     for source, ref in index.refs.items():
         name = source
         if family in ("Mixtral", "Phimoe"):
@@ -98,13 +100,13 @@ def normalize_expert_index(index, count, width, inner, family, *, module="mlp", 
                 lambda match: match[1] + "." + {"1": "gate_proj", "2": "down_proj", "3": "up_proj"}[match[2]] + ".",
                 name,
             )
-        bank = re.fullmatch(rf"({re.escape(layers)}\.\d+\.{re.escape(module)}\.experts)\.(gate_up_proj|down_proj)", name)
+        bank = bank_pattern.fullmatch(name)
         if bank is None:
             insert(name, ref)
             continue
         is_gate_up = bank[2] == "gate_up_proj"
-        parts = ("gate_proj", "up_proj") if is_gate_up else ("down_proj",)
-        rows, columns = (inner, width) if is_gate_up else (width, inner)
+        parts = ("gate_proj", "up_proj") if is_gate_up else (bank[2],)
+        rows, columns = (inner, width) if bank[2] != "down_proj" else (width, inner)
         if ref.shape != (count, len(parts) * rows, columns) or ref.dtype not in (
             torch.float16,
             torch.float32,

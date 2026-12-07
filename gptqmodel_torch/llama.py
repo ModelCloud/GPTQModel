@@ -148,6 +148,7 @@ def _validate(config, family):
     title = {
         "apertus1p5_text": "Apertus1p5Text",
         "minicpm": "MiniCPM",
+        "nemotron_h": "NemotronH",
         "falcon_h1": "FalconH1",
         "internlm2": "InternLM2",
         "llama4_text": "Llama4",
@@ -562,20 +563,24 @@ class _StandaloneDecoder(nn.Module):
     def text_backbone(self):
         return self if self.backbone_only else self.model
 
+    @property
+    def token_embedding(self):
+        return getattr(self.text_backbone, self.token_embedding_name)
+
     def tie_weights(self):
         if not self.backbone_only and self.config.get("tie_word_embeddings", False):
-            getattr(self, self.lm_projection_name).weight = getattr(self.text_backbone, self.token_embedding_name).weight
+            getattr(self, self.lm_projection_name).weight = self.token_embedding.weight
 
     @property
     def device(self):
-        return getattr(self.text_backbone, self.token_embedding_name).weight.device
+        return self.token_embedding.weight.device
 
     @property
     def dtype(self):
-        return getattr(self.text_backbone, self.token_embedding_name).weight.dtype
+        return self.token_embedding.weight.dtype
 
     def embed(self, input_ids):
-        return getattr(self.text_backbone, self.token_embedding_name)(input_ids)
+        return self.token_embedding(input_ids)
 
     def prepare_embeddings(self, hidden):
         return hidden
@@ -787,6 +792,7 @@ _DECODERS = {
     "falcon": (".falcon", "StandaloneFalcon"),
     "refinedWeb": (".falcon", "StandaloneFalcon"),
     "refinedWebModel": (".falcon", "StandaloneFalcon"),
+    "nemotron_h": (".nemotron_h", "StandaloneNemotronH"),
     "bamba": (".bamba", "StandaloneBamba"),
     "falcon_h1": (".falcon_h1", "StandaloneFalconH1"),
     "falcon_mamba": (".mamba", "StandaloneFalconMamba"),
