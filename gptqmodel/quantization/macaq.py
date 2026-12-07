@@ -703,6 +703,14 @@ def macaq_quantize_weight(
         rotated_weight = weight
         rotated_hessian = hessian
 
+    # A finite source can still overflow to Inf through the D1 pre-scale divide
+    # or the Hadamard sums near the float max. Reject it here too, so no
+    # non-finite block reaches the packer and becomes an E8M0 0xFF scale.
+    if not bool(torch.isfinite(rotated_weight).all()):
+        raise ValueError(
+            "MACaQ: transformed weight contains non-finite values (pre-scale or rotation overflow)"
+        )
+
     # `weight` and `hessian` are only read above: the rotated copies are what
     # the rest of the recipe consumes. Drop the pre-scaled temporaries now so
     # they do not overlap the flip sweep (one C^2 fp32 Hessian copy per module,
@@ -936,6 +944,9 @@ class Macaq:
         start = time.time()
         hessian = self.materialize_hessian(self.dev)
         weight = self._layer_weight().to(self.dev)
+        # Checked before the Hessian/fallback handling so a NaN/Inf weight gets
+        # this error rather than an unrelated "no usable calibration" one;
+        # macaq_quantize_weight repeats it for direct callers.
         if not bool(torch.isfinite(weight).all()):
             raise ValueError("MACaQ: source weight contains non-finite values")
         if hessian.shape != (self.columns, self.columns):
