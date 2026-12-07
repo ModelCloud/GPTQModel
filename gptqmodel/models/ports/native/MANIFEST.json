@@ -1059,10 +1059,6 @@
   "sha256": "e8d1aaa8fe9300b8664cdc6d06a9872e6d26f296f625294bc406bca6cd11785c",
   "status": "verbatim"
  },
- "minimax_m3_vl/modeling_minimax_m3_vl.py": {
-  "sha256": "59e5bfaf5d37ba4f6c11412256de54ba2eb1df14ca9e04e3747ac3e985f0a2f2",
-  "status": "patched"
- },
  "minimax_m3_vl/processing_minimax_m3_vl.py": {
   "sha256": "a1cf616489801e562998d0336f4a184dd74309f8085afe31bd048eb189b66da7",
   "status": "verbatim"

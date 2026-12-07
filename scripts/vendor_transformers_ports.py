@@ -125,6 +125,7 @@ INDEPENDENT_FAMILIES = {
     "minicpmv4_6",
     "minimax",
     "minimax_m2",
+    "minimax_m3_vl",
     "ministral3",
     "mistral",
     "mistral3",
