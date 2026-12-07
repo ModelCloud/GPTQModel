@@ -43,6 +43,19 @@ def select_multimodal_rotary(table, sections):
     return torch.cat([chunk[i % 3] for i, chunk in enumerate(table.split(tuple(sections) * 2, dim=-1))], dim=-1)
 
 
+def softmax_expert_topk(logits, top_k, renormalize, *, stable=False):
+    """Route tokens in FP32 with the architecture's expert tie ordering."""
+    scores = logits.softmax(dim=-1, dtype=torch.float32)
+    if stable:
+        indices = scores.argsort(dim=-1, descending=True, stable=True)[..., :top_k]
+        weights = scores.gather(-1, indices)
+    else:
+        weights, indices = scores.topk(top_k, dim=-1)
+    if renormalize:
+        weights = weights / weights.sum(dim=-1, keepdim=True)
+    return weights.to(logits.dtype), indices
+
+
 def dbrx_topk(probabilities, top_k, norm_order, uniform=False):
     """Select DBRX expert weights and apply the configured p-norm."""
     weights, indices = probabilities.topk(top_k, dim=-1)

@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Qwen4 dense and experimental text decoders with compressed indexed attention."""
+"""Qwen4 dense and routed text decoders with compressed indexed attention."""
 
 from types import SimpleNamespace
 
@@ -15,6 +15,9 @@ from .qwen2_moe import _SharedExpertMLP
 from .qwen4_ops import Qwen4ExpTextGatedDeltaNet, Qwen4ExpTextGatedResidual, Qwen4Indexer
 from .qwen4_ple import TorchPLELayer, normalize_ple_index, recover_embedding_ids
 from .qwen_hybrid import _Attention, _HybridCache, _QwenHybridDecoder
+
+
+_MOE_ARCHITECTURES = {"qwen4_exp_text": "Qwen4ExpForCausalLM", "qwen4_moe_text": "Qwen4MoeForCausalLM"}
 
 
 class _DenseCache(_HybridCache):
@@ -38,11 +41,13 @@ class _Layer(nn.Module):
         super().__init__()
         self.attn_hyper_connection = Qwen4ExpTextGatedResidual(options)
         self.mlp_hyper_connection = Qwen4ExpTextGatedResidual(options)
-        if config["model_type"] == "qwen4_exp_text":
+        if config["model_type"] in _MOE_ARCHITECTURES:
             expert = dict(
                 config, intermediate_size=options.moe_intermediate_size, num_local_experts=options.num_experts
             )
-            self.mlp = _SharedExpertMLP(expert, group, renormalize=config.get("norm_topk_prob", True))
+            self.mlp = _SharedExpertMLP(
+                expert, group, renormalize=config.get("norm_topk_prob", True), stable_routing=False
+            )
         else:
             self.mlp = _MLP(config, group)
         ple = config.get("ple_layer_ids") or []
@@ -78,15 +83,17 @@ class StandaloneQwen4(_QwenHybridDecoder):
         super().__init__()
         config = dict(config)
         family = config.get("model_type")
-        experimental = family == "qwen4_exp_text"
-        architecture = "Qwen4ExpForCausalLM" if experimental else "Qwen4ForCausalLM"
-        if family not in {"qwen4_text", "qwen4_dense_text", "qwen4_exp_text"} or config.get("architectures") not in (
+        routed = family in _MOE_ARCHITECTURES
+        architecture = _MOE_ARCHITECTURES.get(family, "Qwen4ForCausalLM")
+        if family not in {"qwen4_text", "qwen4_dense_text", *_MOE_ARCHITECTURES} or config.get(
+            "architectures"
+        ) not in (
             None,
             [],
             [architecture],
         ):
             raise ValueError("Expected a Qwen4 text causal LM")
-        if experimental:
+        if routed:
             for key in (
                 "num_experts",
                 "num_experts_per_tok",
@@ -97,7 +104,7 @@ class StandaloneQwen4(_QwenHybridDecoder):
             if config["num_experts_per_tok"] > config["num_experts"]:
                 raise ValueError("num_experts_per_tok exceeds num_experts")
             if not config.get("indexer_n_heads"):
-                raise ValueError("Qwen4-Exp requires indexed attention")
+                raise ValueError("Qwen4 routed text requires indexed attention")
             if config.get("engram_bits") is not None:
                 raise ValueError("Expected floating-point Qwen4 PLE embeddings")
             if config.get("ple_layer_ids"):
@@ -145,7 +152,7 @@ class StandaloneQwen4(_QwenHybridDecoder):
             "num_key_value_heads",
         ):
             _positive_int(config.get(name), name)
-        if not experimental:
+        if not routed:
             _positive_int(config.get("intermediate_size"), "intermediate_size")
         _positive_float(config.setdefault("rms_norm_eps", 1e-6), "rms_norm_eps")
         if (
@@ -199,7 +206,7 @@ class StandaloneQwen4(_QwenHybridDecoder):
         self.eval()
 
     def normalize_checkpoint_index(self, index):
-        if self.config["model_type"] != "qwen4_exp_text":
+        if self.config["model_type"] not in _MOE_ARCHITECTURES:
             return index
         index = normalize_expert_index(
             index,
