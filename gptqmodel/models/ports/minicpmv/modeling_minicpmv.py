@@ -14,6 +14,7 @@ from torch import nn
 from transformers import PreTrainedModel
 from transformers.generation import GenerationMixin
 
+from ....utils.dependency import require_timm_version
 from ..native.llama.modeling_llama import LlamaForCausalLM
 from ..native.qwen2.modeling_qwen2 import Qwen2ForCausalLM
 from ..native.qwen3.modeling_qwen3 import Qwen3ForCausalLM
@@ -46,13 +47,8 @@ class MiniCPMV(PreTrainedModel, GenerationMixin):
         else:
             # A fixed, inspected timm constructor; checkpoint strings cannot
             # select a Hub model, external registry, or downloaded implementation.
-            try:
-                from timm.models.vision_transformer import vit_so400m_patch14_siglip_384
-            except ImportError as exc:
-                raise ImportError(
-                    "Legacy MiniCPM-V vision requires timm; install with `pip install 'gptqmodel[media]'` "
-                    "using a torchvision build compatible with your PyTorch installation."
-                ) from exc
+            require_timm_version()
+            from timm.models.vision_transformer import vit_so400m_patch14_siglip_384
 
             if config.vision_encoder != "vit_so400m_patch14_siglip_384.webli":
                 raise ValueError(f"Unqualified MiniCPM-V vision encoder: {config.vision_encoder}")
