@@ -19,6 +19,7 @@ class LLVQ(Tetra):
 
 
 class LLVQProcessor(TetraProcessor):
+    supports_attention_sink_exclusion = True
     task_cls = LLVQ
     linear_cls = LLVQLinear
     method = METHOD.LLVQ

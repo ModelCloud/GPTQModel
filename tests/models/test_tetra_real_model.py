@@ -110,12 +110,24 @@ def test_tiny_qwen_tetra_checkpoint_requires_payload(tmp_path, method, buffer):
     dense.model.layers[0].self_attn.q_proj.bias.data.copy_(torch.linspace(-0.25, 0.25, 32))
     dense.save_pretrained(source)
     write_tiny_tokenizer(source, vocab_size=config.vocab_size)
+    if method == "llvq":
+        # This fixture's Qwen config shares BOS and EOS id 2.
+        tokenizer_config = source / "tokenizer_config.json"
+        payload = json.loads(tokenizer_config.read_text())
+        payload["bos_token"] = payload["eos_token"]
+        tokenizer_config.write_text(json.dumps(payload))
 
     qcfg = QuantizeConfig(method=method, search_effort="fast", percdamp=0.05, device="cpu", offload_to_disk=False)
     load_kwargs = {"device": "cpu", "dtype": torch.bfloat16}
     model = GPTQModel.load(str(source), qcfg, dtype=load_kwargs["dtype"])
     ids = torch.randint(3, config.vocab_size, (4, 32), generator=torch.Generator().manual_seed(7))
-    model.quantize(CalibrationConfig(dataset=[{"input_ids": row} for row in ids], min_length=1))
+    exclude_sinks = method == "llvq"
+    if exclude_sinks:
+        ids[:, 0] = model.tokenizer.bos_token_id
+        ids[0, 12] = model.tokenizer.bos_token_id
+    model.quantize(CalibrationConfig(
+        dataset=[{"input_ids": row} for row in ids], min_length=1, exclude_attention_sinks=exclude_sinks,
+    ))
 
     before = _packed_state(model)
     assert len(before) == 7
@@ -133,6 +145,8 @@ def test_tiny_qwen_tetra_checkpoint_requires_payload(tmp_path, method, buffer):
     model.save(str(saved))
     descriptor = json.loads((saved / "config.json").read_text())["quantization_config"]
     assert descriptor["quant_method"] == descriptor["checkpoint_format"] == method
+    if exclude_sinks:
+        assert descriptor["meta"]["calibration_exclude_attention_sinks"] is True
     restored = GPTQModel.load(str(saved), **load_kwargs)
     assert type(restored.quantize_config) is (LLVQConfig if method == "llvq" else TetraConfig)
     assert restored.quantize_config.format.value == method

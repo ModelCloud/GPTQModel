@@ -34,6 +34,7 @@ log = setup_logger()
 class TetraProcessor(SharedInputCaptureProcessor):
     """Captures activations and quantizes modules with the Tetra workflow."""
 
+    supports_attention_sink_exclusion = False
     task_cls = Tetra
     linear_cls = TetraLinear
     method = METHOD.TETRA
@@ -52,7 +53,7 @@ class TetraProcessor(SharedInputCaptureProcessor):
         forward: Optional[ForwardConfig] = None,
         calculate_w_wq_diff: bool = False,
     ):
-        if calibration is not None and calibration.exclude_attention_sinks:
+        if calibration is not None and calibration.exclude_attention_sinks and not self.supports_attention_sink_exclusion:
             raise ValueError(
                 "Tetra does not support `CalibrationConfig.exclude_attention_sinks`; leave it False."
             )
