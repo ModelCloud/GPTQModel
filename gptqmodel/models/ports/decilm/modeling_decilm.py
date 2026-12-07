@@ -30,8 +30,8 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.deci_sink import nas_attention_mask, rerotate
 from gptqmodel_torch.attention import eager_gqa
+from gptqmodel_torch.deci_sink import nas_attention_mask, rerotate
 
 from ...dispatch import is_dispatch_cache
 from .configuration_decilm import DeciLMConfig
