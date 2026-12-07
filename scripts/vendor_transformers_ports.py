@@ -144,6 +144,7 @@ INDEPENDENT_FAMILIES = {
     "parakeet",
     "phi",
     "phi3",
+    "phi4_multimodal",
     "phimoe",
     "pixtral",
     "qwen2",
@@ -176,7 +177,7 @@ INDEPENDENT_FAMILIES = {
     "zamba",
     "zamba2",
 }
-HAND_WRITTEN = {f"{family}/modeling_{family}.py" for family in INDEPENDENT_FAMILIES} | frozenset({"NOTICE", "__init__.py", "_qwen2_multimodal.py", "_qwen2_vision.py", "_qwen4_components.py", "_qwen_delta.py", "_qwen_hybrid.py", "auto/__init__.py", "auto/_local_registry.py", "MANIFEST.json"})
+HAND_WRITTEN = {f"{family}/modeling_{family}.py" for family in INDEPENDENT_FAMILIES} | frozenset({"NOTICE", "phi4_multimodal/audio_encoder.py", "__init__.py", "_qwen2_multimodal.py", "_qwen2_vision.py", "_qwen4_components.py", "_qwen_delta.py", "_qwen_hybrid.py", "auto/__init__.py", "auto/_local_registry.py", "MANIFEST.json"})
 SRC = MODELS = DEST = None
 
 

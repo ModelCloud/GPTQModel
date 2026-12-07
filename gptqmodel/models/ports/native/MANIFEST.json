@@ -1303,10 +1303,6 @@
   "sha256": "80c9bcf5596dc841a63281f61f51a3d5381f16b55bbe41a38730a9821dc2fc2d",
   "status": "verbatim"
  },
- "phi4_multimodal/modeling_phi4_multimodal.py": {
-  "sha256": "d5202a386c598d81ee4f0a606cfe17b7b6942bcae586104dd982872a0f1437ff",
-  "status": "verbatim"
- },
  "phi4_multimodal/processing_phi4_multimodal.py": {
   "sha256": "4b7829d2e45c1f418404b267ef0d16cd817690ed7882379c6ec6f6c103487e4d",
   "status": "verbatim"

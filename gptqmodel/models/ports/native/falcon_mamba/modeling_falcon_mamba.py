@@ -6,6 +6,7 @@ import math
 from dataclasses import dataclass
 
 import torch
+from transformers import initialization as init
 from torch import nn
 from torch.nn import functional as F
 from transformers.activations import ACT2FN
@@ -159,16 +160,14 @@ class FalconMambaPreTrainedModel(NativePreTrainedModel):
         if isinstance(module, FalconMambaMixer):
             nn.init.ones_(module.D)
             with torch.no_grad():
-                module.A_log.copy_(
-                    torch.arange(1, module.ssm_state_size + 1, device=module.A_log.device).float().log()
-                )
+                init.copy_(module.A_log,torch.arange(1, module.ssm_state_size + 1, device=module.A_log.device).float().log())
                 dt = (
                     torch.empty_like(module.dt_proj.bias)
                     .uniform_(math.log(self.config.time_step_min), math.log(self.config.time_step_max))
                     .exp_()
                     .clamp_min_(self.config.time_step_floor)
                 )
-                module.dt_proj.bias.copy_(dt + (-dt).expm1().neg().log())
+                init.copy_(module.dt_proj.bias,dt + (-dt).expm1().neg().log())
                 scale = self.config.time_step_scale * self.config.time_step_rank**-0.5
                 if self.config.time_step_init_scheme == "constant":
                     nn.init.constant_(module.dt_proj.weight, scale)
