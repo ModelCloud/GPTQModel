@@ -124,6 +124,20 @@ subnormal range or to zero. Also test a finite bias that cancels a product
 outside the accumulator's range. Keep enough range through magnitude
 restoration, weight scaling, and bias addition to round only the final result.
 
+## Kernel scale operands
+
+Check that every scale handed to a native kernel is representable in the dtype
+the kernel reads, not only that the source scale is finite. Converting a stored
+inverse scale to a multiplier can overflow the kernel's FP32 operand: a finite
+`2**-128` inverse scale has no finite FP32 reciprocal, so the kernel returns
+`inf`/`NaN` even when the decoded weight and the final output are representable.
+When the transformed multiplier is not representable, keep the activation
+quantization contract and decode the weight wide by dividing by the stored
+inverse scale, or redistribute an exact factor between the activation and
+weight scales and restore it in a wide epilogue. Cover the representable
+control on the native path, the first unrepresentable value, and a zero row
+that must stay zero.
+
 ## Acceptance limits
 
 - **Quantization:** Packed codes, indices, and other discrete outputs must match

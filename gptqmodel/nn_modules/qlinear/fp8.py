@@ -513,6 +513,12 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         # (#5592). ``post_init`` warms it, so a captured/traced forward only
         # reads it (#5195).
         self._decoded_weight_cache: Optional[tuple] = None
+        # Whether the FP32 multiplier handed to ``_scaled_mm`` is finite for the
+        # current scale payload. An inverse scale below ``2**-127`` has no
+        # finite FP32 reciprocal, even when every decoded weight and output is
+        # representable. Keyed on the payload so an in-place edit recomputes it,
+        # and warmed eagerly for capture/trace safety.
+        self._scaled_mm_weight_scale_cache: Optional[tuple] = None
 
         super().__init__(
             bits=bits,
@@ -550,11 +556,12 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         self._warm_runtime_decisions()
 
     def _warm_runtime_decisions(self) -> None:
-        """Measure the two device-to-host decisions ``forward`` must not make.
+        """Measure the device-to-host decisions ``forward`` must not make.
 
-        The rowwise ``_scaled_mm`` contract probe and the decoded-weight FP16
-        range bound both read device memory on the host. Doing that from
-        ``forward`` broke a first-call CUDA-graph capture and a
+        The rowwise ``_scaled_mm`` contract probe, the decoded-weight FP16
+        range bound and the FP32 weight-multiplier representability all read
+        device memory on the host. Doing that from ``forward`` broke a
+        first-call CUDA-graph capture and a
         ``torch.compile(fullgraph=True)`` trace (#5195), so both are resolved
         here, in plain eager code. A capture/trace context is left untouched:
         it falls back for that call and asks again eagerly.
@@ -572,6 +579,10 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
 
         if self.activation_quant_method != "per_token" or weight.device.type != "cuda":
             return
+        if self.weight_scale_method in {"tensor", "row"}:
+            # Resolve the multiplier's representability now: ``forward`` must
+            # not synchronise the device to answer it (#5195).
+            self._scaled_mm_weight_scale_is_finite(device=weight.device)
         for out_dtype in self._scaled_mm_out_dtypes():
             _scaled_mm_row_scale_supported(weight.device, out_dtype)
 
@@ -840,13 +851,19 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             weight = weight.to(device=target_device)
         return weight.transpose(0, 1).contiguous()
 
-    def _scaled_mm_weight_scale(self, *, device: torch.device) -> torch.Tensor:
+    def _scaled_mm_weight_multiplier(self, *, device: torch.device) -> torch.Tensor:
+        """The per-column weight multiplier in FP32, before layout expansion."""
+
         scale_inv = self.weight_scale_inv
         if scale_inv.device != device:
             scale_inv = scale_inv.to(device=device)
         scale = scale_inv.to(torch.float32)
         if self.weight_scale_semantics == "inverse":
             scale = torch.reciprocal(scale)
+        return scale
+
+    def _scaled_mm_weight_scale(self, *, device: torch.device) -> torch.Tensor:
+        scale = self._scaled_mm_weight_multiplier(device=device)
         if self.weight_scale_method == "tensor":
             # Rowwise ``_scaled_mm`` scaling requires a per-column scale_b even
             # when the weight scale itself is per-tensor.
@@ -854,6 +871,29 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         if self.weight_scale_method == "row":
             return scale.view(1, -1).contiguous()
         raise NotImplementedError("scaled_mm is only used for tensorwise or rowwise FP8 scales.")
+
+    def _scaled_mm_weight_scale_is_finite(self, *, device: torch.device) -> bool:
+        """Whether the FP32 weight multiplier handed to ``_scaled_mm`` is finite.
+
+        ``torch.reciprocal`` of a finite inverse scale below ``2**-127``
+        overflows FP32, and the native kernel then returns ``inf``/``NaN`` even
+        when the decoded weight and the output are representable. The answer is
+        cached on the scale payload, so an eager forward does not synchronise
+        the device once ``post_init`` has warmed it.
+        """
+
+        cache = self._scaled_mm_weight_scale_cache
+        if _probe_must_wait():
+            # Comparing the payload key reads ``data_ptr()``, which dynamo
+            # rejects. The eager warm-up published this payload's answer; a
+            # cold cache must take the safe path without synchronising.
+            return cache is not None and cache[1]
+        key = self._scale_payload_key()
+        if cache is not None and cache[0] == key:
+            return cache[1]
+        finite = bool(torch.isfinite(self._scaled_mm_weight_multiplier(device=device)).all())
+        self._scaled_mm_weight_scale_cache = (key, finite)
+        return finite
 
     def _quantize_input_for_scaled_mm(self, x_flat: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         fp8_max = torch.finfo(self.fp8_dtype).max
@@ -1531,6 +1571,7 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         # whole reset: the value can never outlive its key (#5592).
         self._fp8_block_plan = None
         self._decoded_weight_cache = None
+        self._scaled_mm_weight_scale_cache = None
 
     def _apply(self, fn, recurse=True):
         # Module.to()/half()/bfloat16() normally cast every floating buffer.
@@ -1565,7 +1606,28 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         super()._load_from_state_dict(*args, **kwargs)
         self._invalidate_compiled()
 
+    def _forward_quantized_wide_matmul(self, x_flat: torch.Tensor) -> torch.Tensor:
+        """W8A8 product for an inverse scale whose FP32 reciprocal overflows.
+
+        Per-token activation quantization is unchanged; only the weight is
+        decoded differently. Dividing out the stored inverse scale keeps the
+        multiplier in range, and the product accumulates in FP32. The dense
+        weight exists only for this call and is never retained.
+        """
+
+        x_q, scale_a = self._quantize_input_for_scaled_mm(x_flat)
+        weight = self.dequantize_weight(device=x_flat.device, dtype=torch.float32)
+        output = torch.matmul(x_q.to(torch.float32) * scale_a, weight)
+        if self.bias is None:
+            output = output.to(x_flat.dtype)
+        return output
+
     def _forward_scaled_mm(self, x_flat: torch.Tensor) -> torch.Tensor:
+        # ``torch.reciprocal`` of a finite inverse scale below ``2**-127`` is
+        # not representable in FP32, and ``_scaled_mm`` then returns
+        # ``inf``/``NaN`` even when the decoded weight and output are finite.
+        if not self._scaled_mm_weight_scale_is_finite(device=x_flat.device):
+            return self._forward_quantized_wide_matmul(x_flat)
         weight = self.weight if self.weight.device == x_flat.device else self.weight.to(device=x_flat.device)
         x_q, scale_a = self._quantize_input_for_scaled_mm(x_flat)
         scale_b = self._scaled_mm_weight_scale(device=x_flat.device)

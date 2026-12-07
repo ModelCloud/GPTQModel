@@ -482,6 +482,80 @@ def test_fp8_per_token_forward_matches_the_dense_contract(dtype, weight_scale_me
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
+@pytest.mark.parametrize("weight_scale_method", ["tensor", "row"])
+@pytest.mark.parametrize(
+    "inverse_scale", [2.0**-127, 2.0**-128, 2.0**-130], ids=["2^-127", "2^-128", "2^-130"]
+)
+def test_fp8_w8a8_inverse_scale_reciprocal_overflow(weight_scale_method, inverse_scale):
+    """W8A8 must not hand ``_scaled_mm`` an infinite FP32 multiplier.
+
+    A finite inverse scale below ``2**-127`` has no finite FP32 reciprocal,
+    even when every decoded weight and the output are representable. The
+    native kernel then returns ``inf``/``NaN``. The module keeps per-token
+    activation quantization and returns the finite product. The
+    ``2**-127`` control still takes the native path.
+    """
+
+    code = 2.0**-9
+    in_features, out_features = 128, 32
+    kernel = fp8_module.TorchFP8Linear(
+        bits=8,
+        group_size=-1,
+        desc_act=False,
+        sym=True,
+        in_features=in_features,
+        out_features=out_features,
+        bias=False,
+        format="float8_e4m3fn",
+        weight_scale_method=weight_scale_method,
+        weight_scale_semantics="inverse",
+        activation_quant_method="per_token",
+    )
+    weight = torch.zeros((out_features, in_features), dtype=torch.float32)
+    weight[:, 0] = code
+    scale_shape = (out_features,) if weight_scale_method == "row" else ()
+    kernel.load_state_dict(
+        {
+            "weight": weight.to(torch.float8_e4m3fn),
+            "weight_scale_inv": torch.full(scale_shape, inverse_scale, dtype=torch.float32),
+        }
+    )
+    kernel = kernel.to("cuda").eval()
+    kernel.post_init()
+
+    levels = [2.0**-16, -2.0**-16, 0.0]
+    x_cpu = torch.zeros((len(levels), in_features), dtype=torch.bfloat16)
+    x_cpu[:, 0] = torch.tensor(levels, dtype=torch.bfloat16)
+    x = x_cpu.to("cuda")
+
+    # The trigger: the stored scale is finite, but its FP32 reciprocal is not.
+    stored = torch.tensor(inverse_scale, dtype=torch.float32)
+    assert torch.isfinite(stored)
+    assert bool(torch.isfinite(torch.reciprocal(stored))) == (inverse_scale == 2.0**-127)
+
+    if not kernel._can_use_scaled_mm(x):
+        pytest.skip("Native FP8 rowwise scaled matmul unavailable on this GPU")
+    # The decision is warmed eagerly, so ``forward`` need not synchronise.
+    assert kernel._scaled_mm_weight_scale_is_finite(device=x.device) == (inverse_scale == 2.0**-127)
+
+    decoded = weight.double()
+    if weight_scale_method == "row":
+        decoded = decoded / torch.full((out_features, 1), inverse_scale, dtype=torch.double)
+    else:
+        decoded = decoded / inverse_scale
+    expected = (x_cpu.double() @ decoded.t()).to(x_cpu.dtype).to(x.device)
+
+    with torch.inference_mode():
+        out = kernel(x)
+
+    assert not kernel._scaled_mm_hard_disabled
+    assert torch.isfinite(out).all()
+    torch.testing.assert_close(out, expected, rtol=0, atol=0)
+    # The zero token stays zero instead of inheriting ``0 * inf``.
+    assert torch.equal(out[2], torch.zeros_like(out[2]))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
 @pytest.mark.parametrize("fmt", ["float8_e4m3fn", "float8_e5m2"])
 def test_fp8_default_forward_is_batch_invariant(fmt: str):
     """Rows must not depend on the largest activation batched beside them."""
