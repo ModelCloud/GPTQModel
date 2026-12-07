@@ -3,6 +3,7 @@
 """Standalone PyTorch decoder inference with asymmetric AWQ GEMM projection weights."""
 
 import math
+from functools import partial
 from importlib import import_module
 
 import torch
@@ -11,8 +12,9 @@ from torch.nn import functional as F
 
 from .awq import awq_linear
 from .dispatch import ContinuousBatcher, ContinuousDispatch
+from .llama_layers import GatedMLP, LlamaRMSNorm
 from .nn import apply_rotary as _rotate
-from .nn import rms_norm, rotary_cos_sin
+from .nn import rotary_cos_sin
 from .outputs import DecoderOutput
 
 
@@ -277,14 +279,20 @@ class _AWQLinear(nn.Module):
         )
 
 
-class _RMSNorm(nn.Module):
+class _RMSNorm(LlamaRMSNorm):
     def __init__(self, width, eps):
-        super().__init__()
-        self.weight = nn.Parameter(torch.ones(width))
-        self.eps = eps
+        super().__init__(width, eps)
+
+    @property
+    def eps(self):
+        return self.variance_epsilon
+
+    @eps.setter
+    def eps(self, value):
+        self.variance_epsilon = value
 
     def forward(self, hidden):
-        return self.weight * rms_norm(hidden, self.eps)
+        return super().forward(hidden)
 
 
 def _rotary(position_ids, head_dim, rope, dtype):
@@ -360,19 +368,16 @@ class _Attention(nn.Module):
         return self.o_proj(y.transpose(1, 2).reshape(*x.shape[:2], -1))
 
 
-class _MLP(nn.Module):
+class _MLP(GatedMLP):
     activation = staticmethod(F.silu)
-
     def __init__(self, config, group):
-        super().__init__()
-        width, inner = config["hidden_size"], config["intermediate_size"]
-        bias = config.get("mlp_bias", False)
-        self.gate_proj = packed_linear(config, width, inner, group, bias)
-        self.up_proj = packed_linear(config, width, inner, group, bias)
-        self.down_proj = packed_linear(config, inner, width, group, bias)
+        super().__init__(
+            config["hidden_size"], config["intermediate_size"], bias=config.get("mlp_bias", False),
+            linear=partial(packed_linear, config, group_size=group),
+        )
 
     def forward(self, x):
-        return self.down_proj(self.activation(self.gate_proj(x)) * self.up_proj(x))
+        return super().forward(x, self.activation)
 
 
 class _Layer(nn.Module):
