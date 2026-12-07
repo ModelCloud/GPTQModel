@@ -740,6 +740,7 @@ _DECODERS = {
     "gemma2": (".gemma", "StandaloneGemma2"),
     "gemma3": (".gemma3_vision", "StandaloneGemma3"),
     "gemma3_text": (".gemma", "StandaloneGemma3Text"),
+    "gemma3n": (".gemma3n_composite", "StandaloneGemma3n"),
     "gemma3n_text": (".gemma3n", "StandaloneGemma3nText"),
     "gemma4_text": (".gemma4", "StandaloneGemma4Text"),
     "gemma4": (".gemma4_composite", "StandaloneGemma4"),
