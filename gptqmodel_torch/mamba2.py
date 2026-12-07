@@ -43,10 +43,16 @@ class _Mixer(nn.Module):
         self.D = nn.Parameter(torch.empty(self.heads))
         self.norm = nn.Module()
         self.norm.weight = nn.Parameter(torch.empty(width))
-        self.out_proj = packed_linear(config, width, hidden, group, config["use_bias"])
+        self.out_proj = packed_linear(config, width, hidden, group, config.get("out_proj_bias", config["use_bias"]))
+
+    def project_input(self, hidden):
+        return self.in_proj(hidden)
+
+    def gate_output(self, y, gate):
+        return gated_rms_norm(y, gate, self.norm.weight, self.width // self.groups, self.epsilon)
 
     def forward(self, hidden, mask, cache):
-        gate, signal, dt = self.in_proj(hidden if mask is None else hidden * mask).split(
+        gate, signal, dt = self.project_input(hidden if mask is None else hidden * mask).split(
             (self.width, self.conv1d.in_channels, self.heads), dim=-1
         )
         signal = _convolve(self.conv1d, signal, mask, cache, self.index)
@@ -70,7 +76,7 @@ class _Mixer(nn.Module):
         if cache is not None:
             cache.update_recurrent_state(state, self.index)
         y = y.flatten(-2).to(hidden.dtype)
-        return self.out_proj(gated_rms_norm(y, gate, self.norm.weight, self.width // self.groups, self.epsilon))
+        return self.out_proj(self.gate_output(y, gate))
 
 
 class StandaloneMamba2(StandaloneMamba):

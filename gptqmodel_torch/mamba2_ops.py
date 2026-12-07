@@ -6,13 +6,16 @@ import torch
 from torch.nn import functional as F
 
 
-def gated_rms_norm(hidden_states, gate, weight, group_size, epsilon):
+def gated_rms_norm(hidden_states, gate, weight, group_size, epsilon, *, norm_before_gate=False):
     x = hidden_states.float()
-    if gate is not None:
+    if gate is not None and not norm_before_gate:
         x = x * F.silu(gate.float())
     grouped = x.unflatten(-1, (-1, group_size))
     normalized = grouped * torch.rsqrt(grouped.square().mean(-1, keepdim=True) + epsilon)
-    return (weight * normalized.flatten(-2)).to(hidden_states.dtype)
+    result = weight * normalized.flatten(-2)
+    if gate is not None and norm_before_gate:
+        result = result * F.silu(gate.float())
+    return result.to(hidden_states.dtype)
 
 
 def segment_sum(x):

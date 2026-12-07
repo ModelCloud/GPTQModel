@@ -11,6 +11,7 @@ from .llama import StandaloneQwen2, _RMSNorm
 from .llava import _activation, _ImageTokenDecoder, _ModalPrefill
 from .nn import apply_rotary, select_multimodal_rotary
 from .outputs import BackboneOutput
+from .qwen3_vl_ops import merge_deepstack
 
 
 def _text_config(config, family):
@@ -43,19 +44,8 @@ def _text_config(config, family):
     return text
 
 
-class _Text(StandaloneQwen2):
-    def __init__(self, config):
-        config = dict(config)
-        rotary = dict(config["rope_parameters"])
-        self.sections = tuple(rotary.pop("mrope_section"))
-        config["rope_parameters"] = rotary
-        super().__init__(config)
-        if (
-            len(self.sections) != 3
-            or any(type(s) is not int or s < 0 for s in self.sections)
-            or sum(self.sections) * 2 != self.head_dim
-        ):
-            raise ValueError("mrope_section must partition half of the text attention head into three axes")
+class _MultimodalPositions:
+    select_axes = staticmethod(select_multimodal_rotary)
 
     def validate_position_ids(self, position_ids, batch, length):
         if (
@@ -74,8 +64,40 @@ class _Text(StandaloneQwen2):
         tables = super().rotary_embeddings(position_ids.reshape(-1, length), dtype)
 
         return tuple(
-            select_multimodal_rotary(table.reshape(axes, batch, 1, length, -1), self.sections) for table in tables
+            self.select_axes(table.reshape(axes, batch, length, -1), self.sections)[:, None] for table in tables
         )
+
+
+class _Text(_MultimodalPositions, StandaloneQwen2):
+    def __init__(self, config):
+        config = dict(config)
+        rotary = dict(config["rope_parameters"])
+        self.sections = tuple(rotary.pop("mrope_section"))
+        config["rope_parameters"] = rotary
+        super().__init__(config)
+        if (
+            len(self.sections) != 3
+            or any(type(s) is not int or s < 0 for s in self.sections)
+            or sum(self.sections) * 2 != self.head_dim
+        ):
+            raise ValueError("mrope_section must partition half of the text attention head into three axes")
+
+
+def _packed_positions(position_ids, attention_mask, cache, use_cache, layer_windows):
+    if position_ids is not None and position_ids.ndim == 3 and position_ids.size(0) == 4:
+        text_positions = position_ids[0]
+        position_ids = position_ids[1:]
+        if attention_mask is None and cache is None and not use_cache:
+            # The optional text axis defines packed sequence boundaries. The
+            # remaining axes describe temporal, height and width coordinates.
+            boundaries = torch.diff(text_positions, dim=-1, prepend=text_positions[:, :1] - 1) != 1
+            documents = boundaries.cumsum(-1)
+            mask = (documents[:, None, :] == documents[:, :, None]).tril()
+            attention_mask = {"full_attention": mask[:, None]}
+            if any(width is not None for width in layer_windows):
+                window = next(width for width in layer_windows if width is not None)
+                attention_mask["sliding_attention"] = mask.triu(1 - window)[:, None]
+    return position_ids, attention_mask
 
 
 class StandaloneQwenVLText(_Text):
@@ -99,19 +121,9 @@ class StandaloneQwenVLText(_Text):
         self, input_ids=None, position_ids=None, attention_mask=None, cache=None, use_cache=None, *, inputs_embeds=None
     ):
         use_cache = self.config.get("use_cache", True) if use_cache is None else use_cache
-        if position_ids is not None and position_ids.ndim == 3 and position_ids.size(0) == 4:
-            text_positions = position_ids[0]
-            position_ids = position_ids[1:]
-            if attention_mask is None and cache is None and not use_cache:
-                # The optional text axis defines packed sequence boundaries. The
-                # remaining axes describe temporal, height and width coordinates.
-                boundaries = torch.diff(text_positions, dim=-1, prepend=text_positions[:, :1] - 1) != 1
-                documents = boundaries.cumsum(-1)
-                mask = (documents[:, None, :] == documents[:, :, None]).tril()
-                attention_mask = {"full_attention": mask[:, None]}
-                if self.window is not None or self.mixed_windows:
-                    window = next(width for width in self.layer_windows if width is not None)
-                    attention_mask["sliding_attention"] = mask.triu(1 - window)[:, None]
+        position_ids, attention_mask = _packed_positions(
+            position_ids, attention_mask, cache, use_cache, self.layer_windows
+        )
         return super().forward(input_ids, position_ids, attention_mask, cache, use_cache, inputs_embeds=inputs_embeds)
 
     def decoder_output(self, hidden, cache):
@@ -119,6 +131,22 @@ class StandaloneQwenVLText(_Text):
 
     def continuous_dispatch(self, **kwargs):
         raise NotImplementedError("Headless Qwen2-VL returns features. Token generation requires a trained LM head.")
+
+
+def _vision_grid(grid, merge, device):
+    if grid is None or grid.ndim != 2 or grid.size(1) != 3 or not grid.size(0):
+        raise ValueError("Vision grid must have shape [media, 3]")
+    for t, h, w in grid.tolist():
+        if min(t, h, w) < 1 or h % merge or w % merge:
+            raise ValueError("Vision grids must contain complete spatial merge blocks")
+        yield t, h, w, _patch_coordinates(h, w, merge, device)
+
+
+def _vision_rotary(coords, head_dim, theta):
+    half = head_dim // 2
+    inv = theta ** (-torch.arange(0, half, 2, device=coords.device, dtype=torch.float32) / half)
+    phase = (coords.float().unsqueeze(-1) * inv).flatten(1).repeat(1, 2).unsqueeze(1)
+    return phase.cos(), phase.sin()
 
 
 def _patch_coordinates(height, width, merge, device):
@@ -208,8 +236,6 @@ class _Vision(nn.Module):
         self.merger.mlp = nn.Sequential(nn.Linear(merged, merged), nn.GELU(), nn.Linear(merged, out))
 
     def forward(self, pixels, grid):
-        if grid is None or grid.ndim != 2 or grid.shape[-1] != 3 or not len(grid):
-            raise ValueError("Vision grid must have shape [media, 3]")
         proj = self.patch_embed.proj
         expected = proj.weight[0].numel()
         if pixels.ndim != 2 or pixels.shape[-1] != expected:
@@ -221,10 +247,8 @@ class _Vision(nn.Module):
         order = []
         offset = 0
         group = self.merge**2
-        for t, h, w in grid.tolist():
-            if min(t, h, w) < 1 or h % self.merge or w % self.merge:
-                raise ValueError("Vision grids must contain complete spatial merge blocks")
-            coords.append(_patch_coordinates(h, w, self.merge, x.device).repeat(t, 1))
+        for t, h, w, spatial in _vision_grid(grid, self.merge, x.device):
+            coords.append(spatial.repeat(t, 1))
             lengths.extend([h * w] * t)
             if self.window:
                 mh, mw = h // self.merge, w // self.merge
@@ -247,11 +271,7 @@ class _Vision(nn.Module):
 
             x = reorder(x)
             coords = reorder(coords)
-        inv = self.theta ** (
-            -torch.arange(0, self.head_dim // 2, 2, device=x.device, dtype=torch.float32) / (self.head_dim // 2)
-        )
-        phase = (coords.float().unsqueeze(-1) * inv).flatten(1).repeat(1, 2).unsqueeze(1)
-        tables = (phase.cos(), phase.sin())
+        tables = _vision_rotary(coords, self.head_dim, self.theta)
         for idx, block in enumerate(self.blocks):
             x = block(x, tables, windows if self.window and idx not in self.full else lengths)
         pooled = self.merger.mlp(self.merger.ln_q(x).reshape(-1, self.merger.mlp[0].in_features))
@@ -327,11 +347,14 @@ class StandaloneQwen2VL(_ImageTokenDecoder):
         )
         return rename_checkpoint_prefixes(index, aliases, "Qwen2-VL")
 
+    def _visual_features(self, pixels, grid):
+        return self.model.visual(pixels, grid), ()
+
     def get_image_features(self, pixel_values, image_grid_thw):
-        return self.model.visual(pixel_values, image_grid_thw)
+        return self._visual_features(pixel_values, image_grid_thw)[0]
 
     def get_video_features(self, pixel_values_videos, video_grid_thw):
-        return self.model.visual(pixel_values_videos, video_grid_thw)
+        return self._visual_features(pixel_values_videos, video_grid_thw)[0]
 
     def _positions(self, ids, types, mask, image_grid, video_grid, seconds):
         if types is None or types.shape != ids.shape:
@@ -405,16 +428,19 @@ class StandaloneQwen2VL(_ImageTokenDecoder):
         second_per_grid_ts=None,
     ):
         x = self.get_input_embeddings()(input_ids)
+        deepstack = {}
         for pixels, grid, token in (
             (pixel_values, image_grid_thw, self.image_token_id),
             (pixel_values_videos, video_grid_thw, self.video_token_id),
         ):
             if pixels is not None:
-                features = self.model.visual(pixels, grid)
+                features, levels = self._visual_features(pixels, grid)
                 mask = input_ids == token
                 if int(mask.sum()) != features.size(0):
                     raise ValueError("Visual placeholder count must match merged patches")
                 x = x.masked_scatter(mask.unsqueeze(-1), features.to(x))
+                if levels:
+                    deepstack[token] = (mask, levels)
         delta = None
         if position_ids is None:
             if image_grid_thw is not None or video_grid_thw is not None:
@@ -424,8 +450,17 @@ class StandaloneQwen2VL(_ImageTokenDecoder):
             elif cache is not None and (delta := self._cached_delta(cache)) is not None:
                 start = cache.get_seq_length()
                 position_ids = start + torch.arange(input_ids.size(1), device=x.device) + delta
+        layer_inputs = {}
+        if deepstack:
+            active, levels = merge_deepstack(x, deepstack)
+            layer_inputs.update(visual_pos_masks=active, deepstack_visual_embeds=levels)
         result = self._text_forward(
-            inputs_embeds=x, position_ids=position_ids, attention_mask=attention_mask, cache=cache, use_cache=use_cache
+            **layer_inputs,
+            inputs_embeds=x,
+            position_ids=position_ids,
+            attention_mask=attention_mask,
+            cache=cache,
+            use_cache=use_cache,
         )
         if result.cache is not None and delta is not None:
             if getattr(result.cache, "is_paged_dispatch_cache", False):
