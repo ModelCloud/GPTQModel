@@ -414,3 +414,25 @@ def _quantize_checkpoint(
                 shutil.copyfile(path, stage / name)
         _publish(stage, destination)
     return destination
+
+
+def split_gate_up_index(index, config, *, fused_layers=()):
+    """Expose packed-model gate and up operands as ranges of fused dense weights."""
+    refs = dict(index.refs)
+    inner, width = config["intermediate_size"], config["hidden_size"]
+    for i in range(config["num_hidden_layers"]):
+        prefix = f"model.layers.{i}.mlp."
+        ref = refs.pop(prefix + "gate_up_proj.weight", None)
+        if ref is None:
+            continue
+        if ref.shape != (2 * inner, width):
+            raise ValueError(f"Invalid fused gate/up shape {ref.shape}")
+        half = ref.wire.nbytes // 2
+        for part, projection in enumerate(("gate_proj", "up_proj")):
+            name = prefix + projection + ".weight"
+            if name in refs or i in fused_layers:
+                raise ValueError(f"Conflicting projection layout for {prefix}gate_up_proj")
+            begin = ref.wire.begin + part * half
+            wire = ref.wire._replace(shape=(inner, width), begin=begin, end=begin + half)
+            refs[name] = replace(ref, wire=wire)
+    return index if refs.keys() == index.refs.keys() else CheckpointIndexView(refs)
