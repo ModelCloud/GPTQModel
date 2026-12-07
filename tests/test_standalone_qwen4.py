@@ -178,6 +178,8 @@ def test_experimental_root_ple_shards_and_hash_types(experimental_packed, tmp_pa
 
 @pytest.fixture(scope="module", params=["convert_gptq_v2", "native_awq"])
 def released_moe_packed(tmp_path_factory, request):
+    from safetensors import safe_open
+
     from gptqmodel.models.ports.qwen4_moe import Qwen4MoeForCausalLM, Qwen4MoeTextConfig
     from tests.test_llama_local_port import save_tokenizer
 
@@ -226,6 +228,13 @@ def released_moe_packed(tmp_path_factory, request):
     model.save_pretrained(root / "source")
     save_tokenizer(root / "source")
     publish_checkpoint(root, request.param)
+    keys = set()
+    for file in (root / "packed").glob("*.safetensors"):
+        with safe_open(file, framework="pt") as packed_file:
+            keys.update(packed_file.keys())
+    assert any(".mlp.experts." in key and key.endswith(".qweight") for key in keys)
+    assert "model.layers.0.mlp.shared_expert.gate_proj.qweight" in keys
+    assert "model.layers.0.ple.ple_embedding.ngram_embedding.weight" in keys
     return root / "packed"
 
 
