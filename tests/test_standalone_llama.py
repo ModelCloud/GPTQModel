@@ -238,7 +238,8 @@ def _run(mode, checkpoint, device, destination):
     # For RoBERTa the physical cache length affects position IDs following padding.
     padding_positions = family in {"roberta", "camembert", "xlm-roberta", "data2vec-text"}
     cached_reference = padding_positions or family == "phimoe"
-    stream_reference = qwen4 or cached_reference or family in {"mamba2", "falcon_h1", "bamba", "modernbert-decoder", "roformer"}
+    conv_hybrid = family in {"falcon_h1", "bamba", "lfm2"}
+    stream_reference = qwen4 or cached_reference or conv_hybrid or family in {"mamba2", "modernbert-decoder", "roformer"}
     if (family != "llama" and mode == "standalone") or (stream_reference and mode == "reference"):
         # Decode past multiple windows with chunks both wider and narrower
         # than the short window, then compare every position to a dense prefix.
@@ -256,7 +257,7 @@ def _run(mode, checkpoint, device, destination):
             streamed.append(result.logits.float().cpu())
             cache = result.cache
         outputs["streamed"] = torch.cat(streamed, dim=1)
-        if family in ("falcon_h1", "bamba"):
+        if conv_hybrid:
             for i, layer in enumerate(model.model.layers):
                 if hasattr(layer, "self_attn"):
                     k, v = cache.layers[i] if mode == "standalone" else (cache.layers[i].keys, cache.layers[i].values)
@@ -265,11 +266,14 @@ def _run(mode, checkpoint, device, destination):
                 if hasattr(layer, "mamba"):
                     outputs[f"conv{i}"] = cache.get_conv_state(i).float().cpu().contiguous()
                     outputs[f"ssm{i}"] = cache.get_recurrent_state(i).float().cpu().contiguous()
-    if family in ("falcon_h1", "bamba"):
+                if family == "lfm2" and hasattr(layer, "conv"):
+                    outputs[f"conv{i}"] = cache.get_conv_state(i).float().cpu().contiguous()
+    if conv_hybrid:
         from tests.test_standalone_falcon_h1 import compare_request_state, padding_probe
 
         outputs.update(padding_probe(
-            model, device, absolute_positions=family == "bamba" and mode == "reference", recurrent_only=recurrent_only
+            model, device, absolute_positions=family == "bamba" and mode == "reference", recurrent_only=recurrent_only,
+            prefix=1 if family == "lfm2" else 3,
         ))
         if mode == "standalone":
             compare_request_state(model, device)

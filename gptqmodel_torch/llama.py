@@ -221,7 +221,7 @@ def _validate(config, family):
         uniform_attention = "indexed_attention"
     if (
         not is_qwen
-        and family not in ("cohere2", "cohere2_moe", "cohere_compass_text")
+        and family not in ("cohere2", "cohere2_moe", "cohere_compass_text", "lfm2")
         and config.get("layer_types") is not None
         and config["layer_types"]
         != [uniform_attention] * config["num_hidden_layers"]
@@ -780,6 +780,7 @@ _DECODERS = {
     "hyperclovax": (".decoder_variants", "StandaloneHyperCLOVAX"),
     "internlm3": (".llama_variants", "StandaloneInternLM3"),
     "iquestcoder": (".llama_variants", "StandaloneIQuestCoder"),
+    "lfm2": (".lfm2", "StandaloneLfm2"),
     "llama": StandaloneLlama,
     "llama4": (".llama4", "StandaloneLlama4"),
     "llama4_text": (".llama4", "StandaloneLlama4Text"),
