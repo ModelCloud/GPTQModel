@@ -8,6 +8,10 @@ Release highlights from 7.8.0 onward.
 
 Unreleased.
 
+  * **LLVQ** adds native 2-bit Leech-lattice shape–gain checkpoints, attention-sink exclusion during calibration, and accelerated CUDA encoding and inference. On NVIDIA GB10, balanced quantization of Llama 3.2 1B fell from 42m07s to 9m30s with identical checkpoint tensors. [LLVQ](../llvq.md) · [Benchmark](https://github.com/ModelCloud/GPTQModel/pull/6869)
+  * **Standalone PyTorch** supports checkpoint conversion, packed inference, and calibrated GPTQ across supported model families without installing Transformers. Coverage varies by architecture and operation. [Coverage matrix](../standalone-transformers-coverage.md)
+  * **Generation** adds continuous batching with native paged KV prefix sharing on supported decoders. [Continuous decoding](../../README.md#continuous-decoding-with-a-native-kv-cache)
+  * **Qwen4 MoE** supports separate quantization of tagged n-gram embedding tables through `EngramConfig`. [Implementation and usage](https://github.com/ModelCloud/GPTQModel/pull/6849)
   * **SealKV** adds 2-, 3-, and 4-bit KV-cache compression with fused CUDA decode for native Llama and Qwen3. [Usage](../turboquant.md#sealkv) · [Lijie Yang et al., *SealKV: Accurate Low-Bit KV Compression for Faster LLM Inference*](https://arxiv.org/abs/2612.02036)
   * **Models** gain independent Qwen4 dense, Qwen4 MoE, and Molmo3 ports, alongside broader Transformers 5.23–5.25 coverage. Transformers 5.26.0 is the new minimum. [Qwen4](../qwen4.md) · [Model ports](../transformers5-model-ports.md)
   * **FITQ** adds seven trellis formats from 2 to 6 bits, with native CPU encoding and decoding, CUDA and RDNA4 inference, and Apple silicon tuning. [FITQ](../fitq.md)
