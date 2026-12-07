@@ -101,7 +101,7 @@ INDEPENDENT_FAMILIES = {
     "timm_wrapper",
     "whisper",
 }
-HAND_WRITTEN = {f"{family}/modeling_{family}.py" for family in INDEPENDENT_FAMILIES} | frozenset({"NOTICE", "__init__.py", "auto/__init__.py", "auto/_local_registry.py", "MANIFEST.json"})
+HAND_WRITTEN = {f"{family}/modeling_{family}.py" for family in INDEPENDENT_FAMILIES} | frozenset({"NOTICE", "__init__.py", "_qwen2_multimodal.py", "_qwen2_vision.py", "auto/__init__.py", "auto/_local_registry.py", "MANIFEST.json"})
 SRC = MODELS = DEST = None
 
 
