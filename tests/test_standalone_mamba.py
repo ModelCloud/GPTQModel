@@ -6,7 +6,7 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
-from tests.test_standalone_llama import _worker
+from tests.test_standalone_llama import _worker, convert_sharded
 
 
 @pytest.fixture(scope="module", params=["mamba", "falcon_mamba", "mamba2"])
@@ -47,9 +47,9 @@ def packed_mamba(request, tmp_path_factory):
         bos_token="1",
         eos_token="2",
     ).save_pretrained(folder / "dense")
-    _worker("convert", folder / "dense", "cpu", folder / "packed")
     if request.param == "mamba2":
-        assert len(list((folder / "packed").glob("*.safetensors"))) > 1
+        return convert_sharded(folder / "dense", folder / "packed", "convert")
+    _worker("convert", folder / "dense", "cpu", folder / "packed")
     return folder / "packed"
 
 

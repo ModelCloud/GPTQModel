@@ -25,6 +25,13 @@ def _worker(mode, checkpoint, device, destination):
     )
 
 
+def convert_sharded(dense, packed, mode):
+    _worker(f"sharded_{mode}", dense, "cpu", packed)
+    assert (dense / "model.safetensors.index.json").is_file()
+    assert (packed / "model.safetensors.index.json").is_file()
+    return packed
+
+
 @pytest.fixture(
     scope="module",
     params=[
@@ -151,16 +158,17 @@ def _run(mode, checkpoint, device, destination):
     torch.set_num_threads(1)
     conversions = {
         "convert": "gemm",
-        "convert_sharded": "gemm",
         "convert_gptq": "gptq",
         "convert_gptq_v2": "gptq_v2",
         "calibrate_gptq_v2": "gptq_v2",
     }
+    sharded = mode.startswith("sharded_")
+    mode = mode.removeprefix("sharded_")
     if mode in conversions or mode == "standalone":
         _block_model_dependencies()
     family = json.loads((checkpoint / "config.json").read_text())["model_type"]
     if mode in conversions:
-        if mode == "convert_sharded":
+        if sharded:
             from gptqmodel_torch import checkpoint as checkpoint_io
 
             checkpoint_io._SHARD_BYTES = 16 * 1024
@@ -171,10 +179,6 @@ def _run(mode, checkpoint, device, destination):
         else:
             from gptqmodel_torch.checkpoint import quantize_checkpoint
 
-            if family == "mamba2":
-                from gptqmodel_torch import checkpoint as checkpoint_io
-
-                checkpoint_io._SHARD_BYTES = 16 * 1024
             calibration = (
                 {"calibration_data": [[1, 7, 4, 6], [1, 9, 6, 3, 7, 5], [2, 5, 9, 8, 7]], "desc_act": True}
                 if mode == "calibrate_gptq_v2" else {}

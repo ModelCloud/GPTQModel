@@ -5,7 +5,7 @@
 import pytest
 import torch
 
-from tests.test_standalone_llama import _worker, compare_decoding
+from tests.test_standalone_llama import compare_decoding, convert_sharded
 
 
 @pytest.fixture(
@@ -51,9 +51,7 @@ def packed_bert(request, tmp_path_factory):
         tokenizer_object=backend, unk_token="[UNK]", pad_token="[PAD]", bos_token="[CLS]", eos_token="[SEP]"
     )
     tokenizer.save_pretrained(root / "src")
-    _worker("convert_sharded", root / "src", "cpu", root / "packed")
-    assert (root / "packed" / "model.safetensors.index.json").is_file()
-    return root / "packed"
+    return convert_sharded(root / "src", root / "packed", "convert")
 
 
 @pytest.mark.parametrize(

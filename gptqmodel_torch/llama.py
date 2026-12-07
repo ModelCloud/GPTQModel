@@ -345,6 +345,8 @@ def _rotary(position_ids, head_dim, rope, dtype, *, interleaved=False):
 
 
 class _Attention(nn.Module):
+    output_projection_name = "o_proj"
+
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
         self.index = index
@@ -360,7 +362,7 @@ class _Attention(nn.Module):
         out_bias = config.get("attention_out_bias", False) if config["model_type"] == "seed_oss" else (
             bias and not qwen2 and config["model_type"] not in ("helium", "stablelm", "glm", "glm4")
         )
-        self.o_proj = packed_linear(config, heads * head_dim, width, group, out_bias)
+        self.add_module(self.output_projection_name, packed_linear(config, heads * head_dim, width, group, out_bias))
         self.per_head_qk_norm = config["model_type"] in ("qwen3", "qwen3_moe", "apertus", "apertus1p5_text")
         if self.per_head_qk_norm:
             self.q_norm = _RMSNorm(head_dim, config.get("rms_norm_eps", 1e-6))
@@ -387,7 +389,7 @@ class _Attention(nn.Module):
         y = F.scaled_dot_product_attention(
             q, k, v, attn_mask=mask, is_causal=mask is None and q.shape[2] > 1, scale=self.scale
         )
-        return self.o_proj(y.transpose(1, 2).reshape(*x.shape[:2], -1))
+        return getattr(self, self.output_projection_name)(y.transpose(1, 2).reshape(*x.shape[:2], -1))
 
 
 class _MLP(GatedMLP):
@@ -752,6 +754,7 @@ _DECODERS = {
     "refinedWebModel": (".falcon", "StandaloneFalcon"),
     "falcon_mamba": (".mamba", "StandaloneFalconMamba"),
     "gpt_neox": (".gpt_neox", "StandaloneGPTNeoX"),
+    "gpt_neox_japanese": (".gpt_neox", "StandaloneGPTNeoXJapanese"),
     "granite": (".granite", "StandaloneGranite"),
     "granitemoe": (".granitemoe", "StandaloneGraniteMoe"),
     "granitemoeshared": (".granitemoe", "StandaloneGraniteMoeShared"),
@@ -781,6 +784,8 @@ _DECODERS = {
     "olmoe": (".olmoe", "StandaloneOlmoe"),
     "openai-gpt": (".classic_gpt", "StandaloneOpenAIGPT"),
     "opt": (".opt", "StandaloneOPT"),
+    "persimmon": (".phi", "StandalonePersimmon"),
+    "phi": (".phi", "StandalonePhi"),
     "phi3": (".phi3", "StandalonePhi3"),
     "qwen": (".qwen", "StandaloneQwen"),
     "qwen2": StandaloneQwen2,
