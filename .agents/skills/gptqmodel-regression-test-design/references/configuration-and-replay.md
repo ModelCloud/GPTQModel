@@ -1,0 +1,160 @@
+<!-- SPDX-FileCopyrightText: 2026 ModelCloud.ai
+SPDX-License-Identifier: Apache-2.0 -->
+
+## Configuration reaches the actual consumer
+
+Test non-default values through the public API, resolution, actual dispatch,
+and serialization/reload, not only construction or `to_dict()`. Cover enum and
+typed backend forms, inherited load policy versus explicit quantize override,
+and the default/AUTO control where applicable. Reuse the same config for two
+operations; derived runtime policy must not contaminate caller-owned settings.
+
+For Hessian-based solvers with low-coverage fallback, supply a usable Hessian
+and a **positive** sample count. Zero samples or a failed inverse can
+select recovery even when the threshold is ignored. With 10,000 expected
+tokens and the default 0.5% threshold, 49 should take the low-coverage path
+and exactly 50 the calibrated path. Hold weights and Hessian fixed. Observe
+factorization on the covered run and its absence on the low-coverage run.
+Check the reported decision and pack the fallback result for a fixed-input
+forward against its reconstructed weight. When changing processor wiring,
+pass a per-module override that reverses the global decision through
+`preprocess`. FITQ overrides Tetra's solve, so run both
+[FITQ](../../../../tests/test_fitq.py) and [Tetra](../../../../tests/test_tetra.py)
+threshold fixtures.
+
+For a new checkpoint-capable processor, build the run plan from its real config
+and assert the selected steps and public `checkpoint_supported` result. A
+successful model save/reload never asks whether an interrupted quantization
+can resume. Exercise the processor lifecycle's role at adapter admission too.
+Include a method-level veto such as OSTQuant, whose GPTQ step supports resume
+but whose preceding fusion is absent from layer checkpoints. See the
+[Tetra admission test](../../../../tests/test_tetra.py) and
+[OSTQuant plan control](../../../../tests/test_ostquant_config.py).
+
+Warm caches before mutating a nested typed leaf in place, replacing it, and
+clearing an override. A fresh resolution must see the new content while an
+already-issued immutable snapshot keeps its old value. Construct module A
+under policy P1, change the process policy to P2, construct B, then forward A
+again: assert each module uses its documented snapshot. Test every setting
+that participates in cache/pool identity, not only the most obvious field.
+
+Unknown options, unsupported targets, and conflicting forms need explicit
+rejection tests before mutation. Do not silently accept an option the consumer
+ignores. Select runtime behavior through config/API arguments, never retired
+environment switches.
+
+For public signature or config migrations, search for the retired spelling in
+scripts, README/docs and skill examples as well as Python callers. Exercise
+the replacement through the documented public import and call; parsing a
+snippet cannot catch a removed keyword. Check the old form against the stated
+compatibility policy. Extend the [docs contract tests](../../../../tests/test_docs_contract_refs.py)
+for affected examples.
+
+For loader placement, feed the same checkpoint and explicit map through native
+load and the supported Transformers bridge. Include integer ordinal `0` (valid
+but falsey), a nonzero control, and an absent target when exercising map
+resolution. For mixed CPU/accelerator maps, check AUTO selects an offload-safe
+kernel without silently overriding an explicit backend. Inspect the **packed
+buffer's actual device** and run a first forward against a reference; a
+plausible device map or correct logits alone can hide a copy on every call.
+
+For whole-model offload, run a **root-only** placement through both
+`WeightLoader.dispatch` and the quantized load path (`simple_dispatch_model`).
+Use a tiny multi-block model and a resident reference. With `disk>cpu`,
+store a tied embedding and head under one key and read both in two successive
+forwards. Check logits and the return to disk-backed meta slots between calls.
+With `cpu>accel:0`, observe a middle block's execution device and the caller's
+output device. Check live weight and packed-buffer residency after dispatch
+and after each return, including the final block. A whole-model copy can give
+correct logits twice. Compare synchronized live accelerator bytes with the
+resident control when testing that leak. See the [loader fixtures](../../../../tests/test_weight_loader.py)
+and [quantized residency check](../../../../tests/test_cpu_offload_whole_model_residency_6592.py).
+
+**Optional dependency isolation.** Import order and call scope are independent.
+Run each order in a fresh interpreter with Accelerate installed. Load a tiny
+local packed checkpoint through plain Transformers with `device_map="cpu"`
+both after importing GPT-QModel and with Optimum importing it during the load.
+Assert the packed layers survive and run a forward. Pair this with a native
+`GPTQModel.load` using `placement` and check which loader owns placement.
+For a lazy Transformers module, assert it is absent from `sys.modules`,
+import it inside the isolated scope, then exercise its Accelerate binding
+outside the scope. For hook changes, resize a hooked embedding and forward
+through it. Check the replacement hook's owner and the new token's logits.
+Run a Trainer step when training is affected. See the
+[scope contract](../../../../docs/weight-loader.md#accelerate-scope) and
+[subprocess fixtures](../../../../tests/test_accelerate_isolation.py).
+
+For packer selection, vary supported global widths through the public quantize
+entry point and check the actual packed class. Pair shape-free backend selection
+with concrete per-layer validation. Carry an inference-only backend from a
+dense load into an AUTO quantize call, then repeat with that backend explicitly
+requested at quantize time. Assert the inherited choice permits a capable
+packer, the explicit unsupported choice raises before calibration, and a
+packable inherited choice survives. For replacement placement, give a packed
+module a CPU metadata buffer and accelerator payload, then inspect the payload
+after rehoming. Exercise resident dispatch hooks that own execution placement.
+
+When multiple processors share a source module, drive their real sequence.
+A planning processor that performs no forward must leave the source dense.
+Check the temporary capture representation during the statistics forward and
+the restored dense source at quantizer preprocessing, followed by final packing.
+Use a fused expert fixture with distinct gate/up rows, scales and bias to check
+the checkpoint-to-defused-source handoff.
+
+## Calibration representations and repeated replay
+
+Represent the same explicit token rows as each affected supported input form:
+row lists, row/column mappings (including non-`dict` Mapping/column objects),
+tensors, and one-shot generators. Compare exact prepared IDs, masks, row count,
+and row order through the real consumer. A generator test must reach all passes
+that consume it (native plus EoRA/GPTAQ when enabled); do not replace it with a
+list in the test. Keep re-iterable streams lazy where that is the contract.
+
+Include empty/malformed rows, left/right padding, concatenation, the final
+partial batch, and unequal per-sample masks/positions where relevant. Boolean
+keep masks and additive causal masks have different semantics: an all-zero
+additive mask is not an all-padding boolean mask. Test BOS-present and BOS-less
+tokenizers, not the assumption that position zero is always a special token.
+Run consecutive batches/layers/parallel branches with distinct context and
+assert no stale mask or KV state leaks between them.
+
+Keep actual processor containers through capture and replay. Use `BatchFeature`
+with mixed sliding/full attention layers, padding and unequal conversations at
+batch size two. Compare every replay mask and layer output with a native forward.
+
+For recurrent decoders, capture a native full forward with multiple core visits
+and post-loop layers. Compare every invocation's hidden input, positional state,
+mask and output. Assert later-visit inputs differ from the first visit. Include
+the architecture's complete head-input transform. Replay distinguishable batches
+in scheduler order (for example `0, 4, 1, 5, 2, 6, 3, 7`) and repeat subset replay.
+Require each batch's native head input and one final-state entry per batch.
+Use both unequal lengths and equal-shaped distinct values. Verify a new run
+releases old state.
+
+When splitting a float mask into rows, put a `1.0` in one row and only zeros
+in another: the second row is padding in that 0/1 column. As a control, an
+entirely zero additive column keeps every token. Pass both fixtures through
+each affected container, including an actual HF Dataset, without converting
+it to a dict first. Assert hand-listed token IDs and masks after preparation.
+
+For packed token replay, make row **identity** observable, not just row count.
+For example, use a padded grid `[[11, 12, PAD], [21, 22, 23]]`: kept row 2
+must carry token 21, not PAD. Give each hidden row a distinct marker and assert
+its token-aligned kwargs at the replay consumer against hand-listed pairs.
+Include excluded sinks when applicable and an all-kept control. Do not use the
+production row-index helper to build the expected pairs.
+
+For bounded AWQ capture, route one expert through a plan match, a routed
+mismatch, then another match with a partial quota (e.g. local rows 0 and 2).
+With spare capacity, enumerate every expected row and its replay position.
+At capacity, check which sources survive across early and late batches.
+Exercise both one-row and partial multi-row quotas across enough batches to
+observe a full sink-selection period. Assert which batches include position
+zero and its share of **retained rows**. Include empty and fully retained
+batches as controls. Test explicit sink exclusion separately
+with a sparse boolean mask and check the surviving rows.
+
+Follow [tokenizer ownership](../../gptqmodel-tokenizer-normalization/SKILL.md) for
+reusable normalization and [AWQ safety](../../gptqmodel-awq-model-onboarding/SKILL.md)
+for native replay, routing, and source/consumer qualification. Do not duplicate
+those architecture gates with tree-generated fake models.

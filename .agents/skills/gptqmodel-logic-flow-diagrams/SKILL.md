@@ -76,6 +76,4 @@ math, kernel or format changes, use the corresponding `docs/<topic>.md`
 
 Title the page for the mechanism, not the PR. Open with what the flow does
 and why, then diagrams, failure contracts and extension points. Link it from
-the related section of `README.md` and cite the introducing PR in one line;
-the page is not a changelog. Worked example: [PR #3565](https://github.com/ModelCloud/GPTQModel/pull/3565)
-and [model tree resolution](../../../docs/model-tree-resolution.md).
+the related section of `README.md`. See the [model tree resolution guide](../../../docs/model-tree-resolution.md).
