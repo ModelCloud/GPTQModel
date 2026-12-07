@@ -23,7 +23,7 @@
  
  
  @use_kernel_forward_from_hub("RMSNorm")
-@@ -737,6 +742,10 @@
+@@ -735,6 +740,10 @@
  
          # Set up dimensions for reshapes later
          batch_size, seq_len = hidden_states.shape[:2]
@@ -34,7 +34,7 @@
          hidden_shape = (batch_size, seq_len, -1, self.head_dim)
  
          mixed_qkv = torch.cat(
-@@ -778,7 +787,39 @@
+@@ -776,7 +785,39 @@
          beta = torch.sigmoid(self.b_proj(hidden_states))
  
          # KDA
@@ -75,7 +75,7 @@
              core_attn_out, last_recurrent_state = recurrent_kimi_delta_attention(
                  query,
                  key,
-@@ -850,8 +891,8 @@
+@@ -851,8 +892,8 @@
                  else chunked_last_recurrent_state
              )
  
@@ -86,7 +86,7 @@
  
          # Final gated norm and proj
          gate = self.g_b_proj(self.g_a_proj(hidden_states)).view(hidden_shape)
-@@ -1523,6 +1564,9 @@
+@@ -1439,6 +1480,9 @@
  @auto_docstring
  class Glm5NextTextModel(Glm5NextPreTrainedModel):
      config: Glm5NextTextConfig
@@ -96,7 +96,7 @@
  
      def __init__(self, config: Glm5NextTextConfig):
          super().__init__(config)
-@@ -1558,7 +1602,12 @@
+@@ -1474,7 +1518,12 @@
              raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
  
          if use_cache and cache is None:
@@ -110,7 +110,7 @@
  
          if inputs_embeds is None:
              inputs_embeds = self.embed_tokens(input_ids)
-@@ -2230,7 +2279,7 @@
+@@ -2134,7 +2183,7 @@
  
  
  @auto_docstring

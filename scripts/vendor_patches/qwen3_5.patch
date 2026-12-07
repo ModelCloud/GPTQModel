@@ -23,7 +23,7 @@
  
  
  class Qwen3_5VisionRotaryEmbedding(nn.Module):
-@@ -613,8 +618,13 @@
+@@ -610,8 +615,13 @@
  
          # Set up dimensions for reshapes later
          batch_size, seq_len, _ = hidden_states.shape
@@ -38,7 +38,7 @@
              recurrent_state = cache.get_recurrent_state(self.layer_idx, state_idx=0)
          else:
              recurrent_state = None
-@@ -656,7 +666,42 @@
+@@ -653,7 +663,42 @@
          # If the model is loaded in fp16, without the .float() here, A might be -inf
          g = -self.A_log.float().exp() * F.softplus(a.float() + self.dt_bias)
  

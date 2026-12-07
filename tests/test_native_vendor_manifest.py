@@ -3,7 +3,7 @@
 """The vendored Transformers tree is exactly what scripts/vendor_transformers_ports.py generates.
 
 GPT-QModel's hand edits to vendored files are recorded as scripts/vendor_patches/<family>.patch and
-applied by the generator, so regenerating from Transformers 5.25 reproduces the committed tree byte for
+applied by the generator, so regenerating from Transformers 5.26 reproduces the committed tree byte for
 byte. native/MANIFEST.json pins every generated file (sha256, verbatim/patched/generated).
 """
 
@@ -68,14 +68,14 @@ def test_manifest_pins_every_vendored_file():
 
 
 def _transformers_source():
-    """The Transformers 5.25 package sources: $GPTQMODEL_TRANSFORMERS_SRC or the installed 5.25.1 wheel."""
+    """The Transformers 5.26 package sources: $GPTQMODEL_TRANSFORMERS_SRC or the installed 5.26.0 wheel."""
 
     explicit = os.environ.get("GPTQMODEL_TRANSFORMERS_SRC")
     if explicit:
         return Path(explicit)
     import transformers
 
-    if transformers.__version__ != "5.25.1":
+    if transformers.__version__ != "5.26.0":
         return None
     source = Path(transformers.__file__).resolve().parent
     return source if (source / "models").is_dir() else None
@@ -84,7 +84,7 @@ def _transformers_source():
 def test_generator_reproduces_the_committed_tree(tmp_path):
     source = _transformers_source()
     if source is None or not (source / "models").is_dir():
-        pytest.skip("Transformers 5.25 source tree not available")
+        pytest.skip("Transformers 5.26 source tree not available")
     generator = _generator()
     families = sorted(p.name for p in NATIVE.iterdir() if p.is_dir() and p.name not in {"auto", "__pycache__"})
     result = subprocess.run(

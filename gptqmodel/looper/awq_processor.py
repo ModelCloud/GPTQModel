@@ -85,6 +85,7 @@ from ..quantization.quantizer import narrowing_loses_codes
 from ..utils.attn_mask import (
     align_single_head_capture,
     exclude_attention_sinks,
+    is_compression_count_mask,
     normalize_seq_mask,
 )
 from ..utils.ctx import ctx
@@ -3576,6 +3577,9 @@ class AWQProcessor(LoopProcessor):
 
         if row_count <= 0:
             return None
+        if isinstance(mask, dict) and "sliding_attention" in mask:
+            sliding = mask["sliding_attention"]
+            mask = sliding if sliding is not None else normalize_seq_mask(mask)
         if mask is None and exclude_sinks:
             if not torch.is_tensor(sink_positions) or sink_positions.dim() != 2:
                 return None
@@ -3720,6 +3724,11 @@ class AWQProcessor(LoopProcessor):
             mask = mask_overrides[int(batch_index)]
         elif 0 <= int(batch_index) < len(masks):
             mask = masks[int(batch_index)]
+        positions = getattr(cache, "position_ids", None) or []
+        if 0 <= batch_index < len(positions) and torch.is_tensor(positions[batch_index]):
+            seq_len = positions[batch_index].shape[-1]
+            if is_compression_count_mask(mask, seq_len):
+                mask = normalize_seq_mask(mask, seq_len)
         structure = self._token_row_source_structure(
             mask,
             row_count,
@@ -3882,6 +3891,8 @@ class AWQProcessor(LoopProcessor):
         positions = torch.zeros((packed_count,), dtype=torch.long)
         # A captured mask that described an [S, S] attention grid, as opposed
         # to a planar [batch, seq] keep mask.
+        compression_documents = None
+        sliding_compression = False
         grid_mask = False
         form = None
         mask_dtype = None
@@ -3908,6 +3919,23 @@ class AWQProcessor(LoopProcessor):
                     mask = mask_overrides[int(batch_index)]
                 elif 0 <= int(batch_index) < len(masks):
                     mask = masks[int(batch_index)]
+            source_length = None
+            if batch_index is not None and 0 <= batch_index < len(cached_position_ids):
+                cached_positions = cached_position_ids[batch_index]
+                if torch.is_tensor(cached_positions):
+                    source_length = cached_positions.shape[-1]
+            sliding_compression = isinstance(mask, dict) and "sliding_attention" in mask
+            if sliding_compression or is_compression_count_mask(mask, source_length):
+                if compression_documents is None:
+                    compression_documents = torch.zeros((packed_count, 2), dtype=torch.long)
+                if sliding_compression:
+                    sliding = mask["sliding_attention"]
+                    if sliding is None:
+                        grid_mask = True
+                        form = self._MASK_FORM_ADDITIVE
+                    mask = sliding if sliding is not None else normalize_seq_mask(mask)
+                else:
+                    mask = normalize_seq_mask(mask, seq_len=source_length)
             if torch.is_tensor(mask):
                 if mask.dim() >= 3:
                     grid_mask = True
@@ -3940,6 +3968,9 @@ class AWQProcessor(LoopProcessor):
                 if form is None:
                     form = structure_form
 
+            if compression_documents is not None:
+                compression_documents[packed_indices, 0] = source_index
+                compression_documents[packed_indices, 1] = documents
             same_document = documents.unsqueeze(1) == documents.unsqueeze(0)
             allowed[
                 packed_indices.unsqueeze(1), packed_indices.unsqueeze(0)
@@ -4000,6 +4031,14 @@ class AWQProcessor(LoopProcessor):
             additive = torch.zeros((packed_count, packed_count), dtype=dtype)
             additive.masked_fill_(~allowed, torch.finfo(dtype).min)
             attention_mask = additive.unsqueeze(0).unsqueeze(0)
+        if compression_documents is not None:
+            # A compression group cannot span two calibration documents. Preserve
+            # their boundaries so each compressor sees only its own packed rows.
+            _, lengths = compression_documents.unique_consecutive(dim=0, return_counts=True)
+            replay_mask = {"awq_document_lengths": lengths.tolist()}
+            if sliding_compression:
+                replay_mask["sliding_attention"] = attention_mask
+            attention_mask = replay_mask
         return {
             **token_aligned,
             "attention_mask": attention_mask,
@@ -6831,6 +6870,35 @@ class AWQProcessor(LoopProcessor):
         processor's own assertions keep propagating, and the configured
         plain-quantization fallback still handles a group that cannot be scored.
         """
+
+        mask = module_kwargs.get("attention_mask")
+        if isinstance(mask, dict) and "awq_document_lengths" in mask:
+            outputs = []
+            start = 0
+            for length in mask["awq_document_lengths"]:
+                end = start + length
+                counts = torch.arange(length + 1, device=x.device).unsqueeze(0)
+                document_mask = counts
+                if "sliding_attention" in mask:
+                    document_mask = {
+                        "sliding_attention": mask["sliding_attention"][..., start:end, start:end].to(x.device),
+                        "compression": counts,
+                    }
+                kwargs = dict(module_kwargs, attention_mask=document_mask)
+                for key in ("position_ids", *_AWQ_TOKEN_ALIGNED_KWARGS):
+                    if torch.is_tensor(kwargs.get(key)):
+                        kwargs[key] = kwargs[key][..., start:end]
+                embeddings = kwargs.get("position_embeddings")
+                if isinstance(embeddings, dict):
+                    kwargs["position_embeddings"] = {
+                        kind: tuple(t[..., start:end, :] for t in pair) for kind, pair in embeddings.items()
+                    }
+                elif isinstance(embeddings, tuple):
+                    kwargs["position_embeddings"] = tuple(t[..., start:end, :] for t in embeddings)
+                result = self._invoke_replay_module(module, x[:, start:end], kwargs)
+                outputs.append(result[0] if isinstance(result, tuple) else result)
+                start = end
+            return torch.cat(outputs, dim=1)
 
         try:
             return module(x, **module_kwargs)

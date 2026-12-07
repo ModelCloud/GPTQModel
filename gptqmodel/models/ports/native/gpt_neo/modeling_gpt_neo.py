@@ -1,6 +1,6 @@
-# Vendored from huggingface/transformers v5.25.1 (Apache-2.0) by GPT-QModel.
+# Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
 # GPT-QModel: modernized to Transformers 5.25 conventions (no legacy return paths).
-# Do not edit by hand except to keep it on the 5.25 ABI; see docs/transformers5-model-ports.md.
+# Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
 # Copyright 2021 The Eleuther AI and HuggingFace Inc. team. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");

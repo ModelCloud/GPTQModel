@@ -35,7 +35,7 @@
 
 **7.15.0** · Unreleased
 
-- **Models** now include Qwen4 dense, Qwen4 MoE (including 35B-A3B), and Molmo3. Transformers 5.25.1 is the new minimum. [Model ports](docs/transformers5-model-ports.md)
+- **Models** now include Qwen4 dense, Qwen4 MoE (including 35B-A3B), and Molmo3. Transformers 5.26.0 is the new minimum. [Model ports](docs/transformers5-model-ports.md)
 - **FITQ** adds 2–6-bit trellis quantization with CPU encoding and accelerated inference. [FITQ](docs/fitq.md)
 - **Kernels** gain fused FP16/BF16 NVFP4 inference and native EXL3 R4NX encoding on CUDA and ROCm. [NVFP4](docs/nvfp4.md) · [EXL3](docs/exl3-native-decode.md)
 - **EXL3 quantization** uses a persistent Viterbi encoder with smaller scratch buffers for integer bit rates and speeds up LDLQ. It fixes tail-biting state selection and keeps tensors alive across CUDA streams. ReLU² layers use bounded output scales and input-scale-weighted Hessians, and workers can finalize their private Hessians concurrently. [Kernel scratch lifecycle](docs/kernel-scratch-lifecycle.md) · [EXL3 numerical diagnostics](docs/exl3-numerical-diagnostics.md)
@@ -524,7 +524,7 @@ print(model.tokenizer.decode(tokens))
 
 [Loading and inference](https://github.com/ModelCloud/GPTQModel/wiki/Loading-and-Inference)
 covers backend selection, generation, and adapters. GPT-QModel requires
-Transformers 5.25 (`transformers>=5.25.1`) and Python 3.11+. Model definitions use native Transformers
+Transformers 5.26 (`transformers>=5.26.0`) and Python 3.11+. Model definitions use native Transformers
 implementations or model ports shipped with GPT-QModel; ports ignore checkpoint
 `auto_map`. Running unsupported checkpoint Python requires both
 `trust_remote_code=True` and `GPTQ_BYPASS_SAFETY_CHECKS=1`. See the

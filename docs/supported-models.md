@@ -2,7 +2,7 @@
 
 [Project overview](../README.md) · [Hardware and backend support](support-matrix.md)
 
-The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MAP`, including text-model and backward-compatibility aliases. GPT-QModel requires Transformers 5.25.1 or newer. Some model types have both encoder and decoder checkpoints. The checkpoint’s architecture determines which quantization path is available.
+The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MAP`, including text-model and backward-compatibility aliases. GPT-QModel requires Transformers 5.26.0 or newer. Some model types have both encoder and decoder checkpoints. The checkpoint’s architecture determines which quantization path is available.
 
 <!-- model-types:start -->
 | Model family | Registered Transformers `model_type` values |

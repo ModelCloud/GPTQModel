@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Vendor Transformers 5.25 model families into gptqmodel/models/ports/native.
+"""Vendor Transformers 5.26 model families into gptqmodel/models/ports/native.
 
 Usage:
     python scripts/vendor_transformers_ports.py <transformers_src_pkg_dir> <repo_root> <family> [<family> ...] [--refresh]
@@ -130,8 +130,8 @@ def rewrite(text):
 
 
 HEADER = (
-    "# Vendored from huggingface/transformers v5.25.1 (Apache-2.0) by GPT-QModel.\n"
-    "# Do not edit by hand except to keep it on the 5.25 ABI; see docs/transformers5-model-ports.md.\n"
+    "# Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.\n"
+    "# Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.\n"
 )
 
 
@@ -292,7 +292,7 @@ def _table(module, name):
 def _video_processor_mapping_names():
     """The video-processor table before Transformers nulls torchvision names.
 
-    Transformers 5.25 replaces every ``torchvision`` entry with ``None`` when
+    Transformers 5.26 replaces every ``torchvision`` entry with ``None`` when
     torchvision is not importable. The committed registry records the backend
     names, so regenerate from the pristine generated table plus the same
     non-standard overrides Transformers merges at import time.
@@ -411,7 +411,7 @@ def registry(families):
 
 
 def tokenizer_selection(families):
-    """Data Transformers 5.25 ``AutoTokenizer`` selects classes with, for NativeTokenizer.
+    """Data Transformers 5.26 ``AutoTokenizer`` selects classes with, for NativeTokenizer.
 
     ``TOKENIZER_CLASSES``: every vendored tokenizer class name -> module (a
     checkpoint may declare any of them, not only the ones a model_type maps to).

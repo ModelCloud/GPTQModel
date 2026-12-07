@@ -23,7 +23,7 @@
  
  
  # NOTE: the FLA package does not re-cast to `input_dtype` in its implementation, maybe we should do the same
-@@ -731,8 +736,13 @@
+@@ -733,8 +738,13 @@
  
          # Set up dimensions for reshapes later
          seq_len = hidden_states.shape[1]
@@ -38,7 +38,7 @@
              recurrent_state = cache.get_recurrent_state(self.layer_idx, state_idx=0)
          else:
              recurrent_state = None
-@@ -772,7 +782,42 @@
+@@ -774,7 +784,42 @@
          # If the model is loaded in fp16, without the .float() here, A might be -inf
          g = -self.A_log.float().exp() * F.softplus(a.float() + self.dt_bias)
  
@@ -82,7 +82,7 @@
              core_attn_out, last_recurrent_state = torch_recurrent_gated_delta_rule(
                  query,
                  key,
-@@ -844,7 +889,7 @@
+@@ -849,7 +894,7 @@
              )
  
          # Update cache
@@ -91,7 +91,7 @@
              cache.update_recurrent_state(last_recurrent_state, self.layer_idx)
  
          z_shape_og = z.shape
-@@ -1062,6 +1107,10 @@
+@@ -1067,6 +1112,10 @@
  
  
  class Qwen3NextModel(Qwen3NextPreTrainedModel):
@@ -102,7 +102,7 @@
      def __init__(self, config: Qwen3NextConfig):
          super().__init__(config)
          self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-@@ -1095,7 +1144,12 @@
+@@ -1100,7 +1149,12 @@
              inputs_embeds = self.embed_tokens(input_ids)
  
          if use_cache and cache is None:
@@ -116,7 +116,7 @@
  
          if position_ids is None:
              past_seen_tokens = cache.get_seq_length() if cache is not None else 0
-@@ -1212,7 +1266,7 @@
+@@ -1217,7 +1271,7 @@
  
  
  @auto_docstring
