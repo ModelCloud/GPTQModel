@@ -757,20 +757,20 @@ Autoregressive decoding currently requires a resident single-device CPU or GPU m
 
 Enable the same worker for OpenAI-compatible chat requests with `model.serve(continuous_batching=True)`. This serving mode accepts single-choice greedy text requests with an EOS token or token limit.
 
-### Standalone 4-bit Llama inference
+### Standalone 4-bit Llama and Mistral inference
 
-For a local Llama causal-language-model checkpoint, the PyTorch API accepts token IDs and runs without importing Transformers. Start with a dense safetensors directory or load an existing compatible 4-bit AWQ GEMM checkpoint directly.
+For a local Llama or Mistral causal-language-model checkpoint, the PyTorch API accepts token IDs and runs without importing Transformers. Start with a dense safetensors directory or load an existing compatible 4-bit AWQ GEMM checkpoint directly.
 
 ```python
-from gptqmodel_torch import load_llama_checkpoint
-from gptqmodel_torch.checkpoint import quantize_llama_checkpoint
+from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch.checkpoint import quantize_checkpoint
 
-quantize_llama_checkpoint("dense-llama", "llama-int4", group_size=128)
-model = load_llama_checkpoint("llama-int4", device="cpu")
+quantize_checkpoint("dense-model", "model-int4", group_size=128)
+model = load_checkpoint("model-int4", device="cpu")
 with model.continuous_batcher(page_size=16) as batcher:
     first = batcher.submit([1, 42, 17], max_new_tokens=12)
     second = batcher.submit([1, 42, 31], max_new_tokens=8)
     print(first.result(), second.result())
 ```
 
-The converter applies asymmetric groupwise round-to-nearest to each layer’s attention and MLP projections and writes AWQ GEMM safetensors. Embeddings, norms, and the language head keep their floating-point weights. This path supports single-device CPU or CUDA inference and standard or Llama 3 rotary embeddings. Use the checkpoint’s tokenizer separately to turn text into IDs and generated IDs into text.
+The converter applies asymmetric groupwise round-to-nearest to each layer’s attention and MLP projections and writes AWQ GEMM safetensors. Embeddings, norms, and the language head keep their floating-point weights. This path supports single-device CPU or CUDA inference and standard or Llama 3 rotary embeddings. Mistral uses the sliding window declared in its config. Continuous decoding releases active KV pages that fall outside the window, with reusable prefix pages bounded separately by `max_prefix_pages`. Use the checkpoint’s tokenizer separately to turn text into IDs and generated IDs into text.

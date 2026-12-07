@@ -13,4 +13,11 @@ def load_llama_checkpoint(directory, *, device="cpu", dtype=None):
     """
     from .llama_loader import load_checkpoint
 
-    return load_checkpoint(directory, device=device, dtype=dtype)
+    return load_checkpoint(directory, device=device, dtype=dtype, required_family="llama")
+
+
+def load_checkpoint(directory, *, device="cpu", dtype=None):
+    """Load a local Llama or Mistral 4-bit AWQ GEMM checkpoint for token-ID inference."""
+    from .llama_loader import load_checkpoint as load
+
+    return load(directory, device=device, dtype=dtype)

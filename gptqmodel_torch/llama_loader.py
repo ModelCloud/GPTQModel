@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Materialize a standalone Llama decoder directly from safetensors."""
+"""Materialize a standalone decoder directly from safetensors."""
 
 from pathlib import Path
 
@@ -8,7 +8,7 @@ import torch
 from torch import nn
 
 from .checkpoint import checkpoint_config, checkpoint_tensors
-from .llama import StandaloneLlama, _AWQLinear
+from .llama import _AWQLinear, decoder_class
 
 
 _FLOAT_TYPES = (torch.float16, torch.bfloat16, torch.float32)
@@ -40,11 +40,11 @@ def _accept_dense_projection(model, owner, expected, seen):
 
 
 @torch.no_grad()
-def load_checkpoint(directory, *, device, dtype):
+def load_checkpoint(directory, *, device, dtype, required_family=None):
     directory = Path(directory)
     device = torch.device(device)
     if device.type not in {"cpu", "cuda"}:
-        raise ValueError("Standalone Llama requires a CPU or CUDA device")
+        raise ValueError("Standalone decoding requires a CPU or CUDA device")
     if dtype is not None and dtype not in _FLOAT_TYPES:
         raise ValueError("dtype must be float16, bfloat16, or float32")
 
@@ -56,7 +56,8 @@ def load_checkpoint(directory, *, device, dtype):
                 config["quantization_config"] = sidecar
                 break
     with torch.device("meta"):
-        model = StandaloneLlama(config)
+        cls = decoder_class(config, required_family=required_family)
+        model = cls(config)
     expected = model.state_dict(keep_vars=True)
     seen = set()
     tied = config.get("tie_word_embeddings", False)

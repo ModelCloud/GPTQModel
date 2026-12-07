@@ -30,6 +30,7 @@ class _Request:
     model_state: dict = field(default_factory=dict)
     pages: list = field(default_factory=list)
     position: int = 0
+    first_page: int = 0
 
 
 class _LayerView:
@@ -48,18 +49,28 @@ class _LayerView:
     @property
     def is_initialized(self):
         req = self.cache.requests[0]
-        return req.position > 0 and (self.index, 0) in req.pages[0].layers
+        return req.position > 0 and any((self.index, 0) in page.layers for page in req.pages)
 
     def _history(self, slot):
         rows = []
-        for req in self.cache.requests:
+        max_history = max(req.position - offset for req, offset in zip(self.cache.requests, self.cache.key_offsets))
+        for req, offset in zip(self.cache.requests, self.cache.key_offsets):
             parts = []
-            for i, page in enumerate(req.pages):
-                count = min(self.cache.page_size, req.position - i * self.cache.page_size)
-                if count <= 0:
-                    break
-                parts.append(page.layers[self.index, slot][:, :count])
-            rows.append(torch.cat(parts, dim=1))
+            first_page = req.first_page if self.cache.sliding_window is not None else 0
+            for i, page in enumerate(req.pages, start=first_page):
+                start = i * self.cache.page_size
+                lo = max(offset - start, 0)
+                hi = min(self.cache.page_size, req.position - start)
+                if lo < hi:
+                    parts.append(page.layers[self.index, slot][:, lo:hi])
+            if parts:
+                history = torch.cat(parts, dim=1)
+            else:
+                tensor = next(page.layers[self.index, slot] for page in req.pages if (self.index, slot) in page.layers)
+                history = tensor[:, :0]
+            if history.size(1) < max_history:
+                history = torch.nn.functional.pad(history, (0, 0, 0, max_history - history.size(1)))
+            rows.append(history)
         return torch.stack(rows)
 
     @property
@@ -91,10 +102,15 @@ class _Layers:
 class _BatchCache(CompressedCacheMixin):
     """Gather each sequence's pages into a masked attention operand for this step."""
 
-    def __init__(self, requests, page_size, layer_count=0):
+    def __init__(self, requests, page_size, layer_count=0, sliding_window=None):
         self.layers = _Layers(self, layer_count)
         self.requests = requests
         self.page_size = page_size
+        self.sliding_window = sliding_window
+        self.key_offsets = (
+            [max(0, req.position - sliding_window + 1) for req in requests] if sliding_window is not None
+            else [0] * len(requests)
+        )
 
     is_paged_dispatch_cache = True
     offloading = False
@@ -107,7 +123,8 @@ class _BatchCache(CompressedCacheMixin):
     get_query_offset = get_seq_length
 
     def get_mask_sizes(self, query_length, layer_idx=0):
-        return self.get_seq_length() + query_length, 0
+        offset = self.key_offsets[0]
+        return self.get_seq_length() + query_length - offset, offset
 
     def for_expanded_prompt(self, extra_prompt_tokens, query_length):
         """Address visual patch KV in physical token space for a private prompt."""
@@ -176,10 +193,13 @@ class _BatchCache(CompressedCacheMixin):
 
         def gather(tensor, slot):
             batch, heads, _, width = tensor.shape
-            output = tensor.new_zeros(batch, heads, max(lengths), width)
+            visible = max(end - start for end, start in zip(lengths, self.key_offsets))
+            output = tensor.new_zeros(batch, heads, visible, width)
             for row, req in enumerate(self.requests):
                 name = (layer_idx, slot)
-                for page_index, stored in enumerate(req.pages):
+                first_key = self.key_offsets[row]
+                first_page = req.first_page if self.sliding_window is not None else 0
+                for page_index, stored in enumerate(req.pages, start=first_page):
                     start = page_index * self.page_size
                     stop = min(lengths[row], start + self.page_size)
                     if stop > req.position:
@@ -189,7 +209,9 @@ class _BatchCache(CompressedCacheMixin):
                         stored.layers[name][:, begin - start : stop - start].copy_(
                             tensor[row, :, begin - req.position : stop - req.position]
                         )
-                    output[row, :, start:stop].copy_(stored.layers[name][:, : stop - start])
+                    lo = max(first_key, start)
+                    if lo < stop:
+                        output[row, :, lo - first_key : stop - first_key].copy_(stored.layers[name][:, lo - start : stop - start])
             return output
 
         return gather(key, 0), gather(value, 1)
@@ -220,9 +242,15 @@ class ContinuousDispatch:
         page_size=16,
         max_batch_size=8,
         max_prefix_pages=256,
+        sliding_window=None,
     ):
         if page_size < 1 or max_batch_size < 1 or max_prefix_pages < 0:
             raise ValueError("invalid page size, batch size or prefix cache capacity")
+        if sliding_window is not None and (type(sliding_window) is not int or sliding_window < 1):
+            raise ValueError("sliding_window must be a positive integer")
+        if sliding_window is not None and conditional is not None:
+            raise ValueError("sliding_window requires a text-only dispatcher")
+        self.sliding_window = sliding_window
         self.conditional = conditional
         self.requires_source = requires_source
         self.replay_prefix = replay_prefix
@@ -304,6 +332,7 @@ class ContinuousDispatch:
                 self._prefix.move_to_end((parent, chunk))
                 req.pages.append(page)
                 req.position += self.page_size
+                self._release_old_pages(req)
                 parent = page
 
     @torch.no_grad()
@@ -335,9 +364,9 @@ class ContinuousDispatch:
             return logits[:, -1].argmax(-1).tolist()
         for req in requests:
             total = req.position + length
-            pages = (total + self.page_size - 1) // self.page_size
+            pages = (total + self.page_size - 1) // self.page_size - req.first_page
             req.pages.extend(_Page() for _ in range(pages - len(req.pages)))
-        cache = _BatchCache(requests, self.page_size, self.layer_count)
+        cache = _BatchCache(requests, self.page_size, self.layer_count, self.sliding_window)
         if self.model_masks or requests[0].context is not None:
             mask = ids.new_ones(len(requests), positions[0] + length)
             if requests[0].context is not None:
@@ -348,11 +377,21 @@ class ContinuousDispatch:
             logits = self.forward(input_ids=ids, attention_mask=mask, cache=cache, use_cache=True).logits
         else:
             pos = torch.tensor(positions, device=device)[:, None]
-            valid = torch.arange(max(positions) + 1, device=device) <= pos
-            mask = torch.zeros(valid.shape, device=device, dtype=self.dtype)
-            mask.masked_fill_(~valid, torch.finfo(mask.dtype).min)
+            if self.sliding_window is None:
+                valid = torch.arange(max(positions) + 1, device=device) <= pos
+                mask = torch.zeros(valid.shape, device=device, dtype=self.dtype)
+                mask.masked_fill_(~valid, torch.finfo(mask.dtype).min)
+                mask = mask[:, None, None, :]
+            else:
+                pos = pos + torch.arange(length, device=device)
+                visible = max(p + length - k for p, k in zip(positions, cache.key_offsets))
+                keys = torch.tensor(cache.key_offsets, device=device)[:, None] + torch.arange(visible, device=device)
+                distance = pos[:, :, None] - keys[:, None, :]
+                valid = (distance >= 0) & (distance < self.sliding_window)
+                mask = torch.zeros_like(valid, dtype=self.dtype).masked_fill_(~valid, torch.finfo(self.dtype).min)
+                mask = mask[:, None]
             logits = self.forward(
-                input_ids=ids, position_ids=pos, attention_mask=mask[:, None, None, :], cache=cache, use_cache=True
+                input_ids=ids, position_ids=pos, attention_mask=mask, cache=cache, use_cache=True
             ).logits
         return logits[:, -1].argmax(-1).tolist()
 
@@ -404,6 +443,7 @@ class ContinuousDispatch:
                 and req.position % self.page_size == 0
             ):
                 self._publish_page(req)
+            self._release_old_pages(req)
             if req.position == len(req.tokens):
                 req.tokens.append(token)
                 req.remaining -= 1
@@ -413,6 +453,20 @@ class ContinuousDispatch:
                     del self._active[ident]
                     self._ids.remove(ident)
         return output
+
+    def _release_old_pages(self, req):
+        if self.sliding_window is None:
+            return
+        # Drop full pages before the next query's earliest visible key.
+        first_page = max(0, req.position - self.sliding_window + 1) // self.page_size
+        if self.max_prefix_pages and req.context is None and not self.replay_prefix and not self.full_prefill:
+            # A partial page needs its immediately preceding full page as its
+            # radix parent. Older ancestors are owned solely by the bounded index.
+            first_page = min(first_page, max(0, req.position // self.page_size - 1))
+        count = first_page - req.first_page
+        if count > 0:
+            del req.pages[:count]
+            req.first_page = first_page
 
     def _publish_page(self, req):
         parent = req.pages[-2] if len(req.pages) > 1 else None

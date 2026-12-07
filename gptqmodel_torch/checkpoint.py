@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Local safetensors I/O and streaming conversion of dense Llama checkpoints."""
+"""Local safetensors I/O and streaming conversion of dense decoder checkpoints."""
 
 import ctypes
 import json
@@ -94,11 +94,12 @@ def checkpoint_tensors(directory):
         yield ref.name, tensor
 
 
-def _source_shapes(config):
-    from .llama import StandaloneLlama
+def _source_shapes(config, required_family):
+    from .llama import decoder_class
 
     with torch.device("meta"):
-        packed = StandaloneLlama(config).state_dict()
+        cls = decoder_class(config, required_family=required_family)
+        packed = cls(config).state_dict()
     shapes = {}
     projections = set()
     for name, value in packed.items():
@@ -206,9 +207,18 @@ def _publish(stage, destination):
         raise OSError(error, os.strerror(error), os.fspath(destination))
 
 
-@torch.no_grad()
 def quantize_llama_checkpoint(source, destination, *, group_size=128):
     """Convert a dense LlamaForCausalLM directory to a new asymmetric INT4 AWQ GEMM checkpoint."""
+    return _quantize_checkpoint(source, destination, group_size=group_size, required_family="llama")
+
+
+def quantize_checkpoint(source, destination, *, group_size=128):
+    """Convert a local Llama or Mistral causal decoder to 4-bit AWQ GEMM."""
+    return _quantize_checkpoint(source, destination, group_size=group_size, required_family=None)
+
+
+@torch.no_grad()
+def _quantize_checkpoint(source, destination, *, group_size, required_family):
     source = Path(source)
     destination = Path(destination)
     if os.path.lexists(destination):
@@ -219,7 +229,7 @@ def quantize_llama_checkpoint(source, destination, *, group_size=128):
     if config.get("quantization_config") is not None or any(
         _source_file(source, name).exists() for name in ("quantize_config.json", "quant_config.json")
     ):
-        raise ValueError("Expected a dense Llama source checkpoint")
+        raise ValueError("Expected a dense source checkpoint")
     quant = {
         "bits": 4,
         "group_size": group_size,
@@ -235,7 +245,7 @@ def quantize_llama_checkpoint(source, destination, *, group_size=128):
         "lm_head": False,
     }
     config["quantization_config"] = quant
-    shapes, projections = _source_shapes(config)
+    shapes, projections = _source_shapes(config, required_family)
     index = _checkpoint_index(source)
     keys = set(index.keys())
     tied = config.get("tie_word_embeddings", False)
