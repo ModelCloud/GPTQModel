@@ -246,6 +246,23 @@ The MoE cases in `tests/test_standalone_qwen2_vl.py` cover a tied router, a dens
 
 The full `qwen3_5` and `qwen3_5_moe` generators reuse the Qwen3-VL patch tower and spatial merger, without DeepStack layers. The same request-local media positions feed the hybrid text decoder’s gated delta and full-attention layers. MoE checkpoints use the shared fused expert index reader under `model.language_model.layers`. Conversion preserves indexed `mtp.*` draft tensors for both families. Ordinary decoding reads only the main model. The Qwen3.5 tests in `tests/test_standalone_qwen2_vl.py` compare image, video and mixed-media features, cached logits, and interleaved generation.
 
+The `exaone4_5` standalone route loads the composite safetensors layout for ordinary image, video, or text generation. It uses the packed EXAONE 4 text decoder and the windowed vision tower also used by Qwen2.5-VL. EXAONE configures grouped key/value heads in the tower and uses sequential text positions for all prompt tokens, including visual placeholders. Supply flattened patches and grid tensors from a compatible processor. Weight-only conversion packs the language projections and preserves the floating-point vision tower and `mtp.*` payloads.
+
+| Checkpoint | Previous standalone route | Current standalone route |
+| --- | --- | --- |
+| `exaone4_5` | Unsupported | `StandaloneExaone45` image, video, and text generation |
+
+```mermaid
+flowchart LR
+    A[Prepared patches and grids] --> B[Windowed vision attention]
+    B --> C[Merge features into placeholder positions]
+    D[Prompt token IDs] --> C
+    C --> E[StandaloneExaone4]
+    E --> F[Request-local paged decode]
+```
+
+The 33B release's safetensors headers match 1,049 main tensor names and shapes, with 15 auxiliary tensors under `mtp.*`. The canonical main name and shape inventory has SHA-256 `24748407c52b13572552abbe77a88e07ffef90804223109335bfbb74bb25a23e`. [Pinned EXAONE 4.5 checkpoint](https://huggingface.co/LGAI-EXAONE/EXAONE-4.5-33B/tree/04a56cce97bc69861bd8120bad4ebf9f03c1856d)
+
 The Qwen4 dense, released MoE and Qwen4-Exp conditional generators use the same Qwen3.5 vision tower, image and video positions, and request-local media prefill. Both routed variants retain the original placeholder IDs for n-gram embeddings and reconstruct sharded PLE tables under `model.language_model.layers`. Conversion preserves the released `tokenizer-compat` assets when present. All three variants use the Qwen4 decoder's compressed attention and recurrent state across decoding steps.
 
 | Checkpoint model type | Previous standalone route | Current standalone route |

@@ -932,6 +932,7 @@ _DECODERS = {
     "ernie": (".bert", "StandaloneBert"),
     "exaone": (".exaone", "StandaloneExaone"),
     "exaone4": (".exaone", "StandaloneExaone4"),
+    "exaone4_5": (".exaone_vision", "StandaloneExaone45"),
     "exaone4_5_text": (".exaone", "StandaloneExaone4"),
     "gemma": (".gemma", "StandaloneGemma"),
     "gemma2": (".gemma", "StandaloneGemma2"),

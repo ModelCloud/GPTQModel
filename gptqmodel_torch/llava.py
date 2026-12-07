@@ -218,6 +218,7 @@ class _ModalPrefill:
 class _ImageTokenDecoder(nn.Module):
     text_backbone_name = "language_model"
     vision_options = frozenset()
+    prefill_class = _ModalPrefill
     tied_embedding_key = "model.language_model.embed_tokens.weight"
     tied_head_key = "lm_head.weight"
 
@@ -289,7 +290,7 @@ class _ImageTokenDecoder(nn.Module):
         if self.training:
             raise ValueError("Continuous dispatch requires evaluation mode")
         dispatcher = self._text_dispatch(**kwargs)
-        dispatcher.conditional = _ModalPrefill(self)
+        dispatcher.conditional = self.prefill_class(self)
         return dispatcher
 
     def continuous_batcher(self, **kwargs):

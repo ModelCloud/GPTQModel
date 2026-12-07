@@ -14,6 +14,22 @@ from .outputs import BackboneOutput
 from .qwen3_vl_ops import merge_deepstack
 
 
+_WINDOWED_VISION_DEFAULTS = {
+    "hidden_size": 3584,
+    "out_hidden_size": 3584,
+    "intermediate_size": 3420,
+    "num_heads": 16,
+    "depth": 32,
+    "patch_size": 14,
+    "temporal_patch_size": 2,
+    "spatial_merge_size": 2,
+    "in_channels": 3,
+    "hidden_act": "silu",
+    "window_size": 112,
+    "fullatt_block_indexes": (7, 15, 23, 31),
+}
+
+
 def _text_config(config, family):
     text = {
         "hidden_size": 8192,
@@ -162,17 +178,26 @@ def _patch_coordinates(height, width, merge, device):
 
 
 class _Attention(nn.Module):
-    def __init__(self, width, heads):
+    def __init__(self, width, heads, kv_heads=None):
         super().__init__()
         self.heads = heads
-        self.qkv = nn.Linear(width, 3 * width)
+        self.kv_heads = heads if kv_heads is None else kv_heads
+        if type(self.kv_heads) is not int or self.kv_heads < 1 or heads % self.kv_heads:
+            raise ValueError("Vision attention heads must divide evenly into key/value groups")
+        self.head_dim = width // heads
+        self.qkv = nn.Linear(width, self.head_dim * (heads + 2 * self.kv_heads))
         self.proj = nn.Linear(width, width)
 
     def forward(self, x, tables, lengths):
-        q, k, v = self.qkv(x).reshape(x.size(0), 3, self.heads, -1).unbind(1)
+        q, k, v = self.qkv(x).reshape(x.size(0), -1, self.head_dim).split(
+            (self.heads, self.kv_heads, self.kv_heads), dim=1,
+        )
         q, k = (apply_rotary(z.float(), *tables).to(z.dtype) for z in (q, k))
         partitions = [z.transpose(0, 1).split(lengths, dim=1) for z in (q, k, v)]
-        attended = torch.cat([F.scaled_dot_product_attention(*group) for group in zip(*partitions)], dim=1)
+        attended = torch.cat(
+            [F.scaled_dot_product_attention(*group, enable_gqa=self.heads != self.kv_heads) for group in zip(*partitions)],
+            dim=1,
+        )
         return self.proj(attended.transpose(0, 1).reshape_as(x))
 
 
@@ -198,12 +223,12 @@ class _VisionMLP(nn.Module):
 
 
 class _Block(nn.Module):
-    def __init__(self, config, width, windowed):
+    def __init__(self, config, width, windowed, kv_heads=None):
         super().__init__()
         norm = _RMSNorm if windowed else nn.LayerNorm
         self.norm1 = norm(width, eps=1e-6)
         self.norm2 = norm(width, eps=1e-6)
-        self.attn = _Attention(width, config["num_heads"])
+        self.attn = _Attention(width, config["num_heads"], kv_heads)
         self.mlp = _VisionMLP(config, width, windowed)
 
     def forward(self, x, tables, lengths):
@@ -212,7 +237,7 @@ class _Block(nn.Module):
 
 
 class _Vision(nn.Module):
-    def __init__(self, config, windowed):
+    def __init__(self, config, windowed, *, kv_heads=None):
         super().__init__()
         width = config["hidden_size"] if windowed else config["embed_dim"]
         self.merge = config["spatial_merge_size"]
@@ -228,7 +253,7 @@ class _Vision(nn.Module):
         if windowed and self.window < 1:
             raise ValueError("Vision window must cover at least one merge block")
         self.full = config.get("fullatt_block_indexes", ())
-        self.blocks = nn.ModuleList(_Block(config, width, windowed) for _ in range(config["depth"]))
+        self.blocks = nn.ModuleList(_Block(config, width, windowed, kv_heads) for _ in range(config["depth"]))
         self.merger = nn.Module()
         self.merger.ln_q = (_RMSNorm if windowed else nn.LayerNorm)(width, eps=1e-6)
         merged = width * self.merge**2
@@ -287,6 +312,7 @@ class _VisualPrefill(_ModalPrefill):
 class StandaloneQwen2VL(_ImageTokenDecoder):
     family = "qwen2_vl"
     architecture = "Qwen2VLForConditionalGeneration"
+    prefill_class = _VisualPrefill
     processor_options = frozenset(
         {
             "pixel_values",
@@ -314,20 +340,10 @@ class StandaloneQwen2VL(_ImageTokenDecoder):
         self.image_token_id = config.get("image_token_id", 151655)
         self.video_token_id = config.get("video_token_id", 151656)
         vision = {
+            **_WINDOWED_VISION_DEFAULTS,
             "embed_dim": 1280,
-            "hidden_size": 3584,
-            "out_hidden_size": 3584,
-            "intermediate_size": 3420,
-            "num_heads": 16,
-            "depth": 32,
-            "patch_size": 14,
-            "temporal_patch_size": 2,
-            "spatial_merge_size": 2,
-            "in_channels": 3,
             "mlp_ratio": 4,
             "hidden_act": "silu" if windowed else "quick_gelu",
-            "window_size": 112,
-            "fullatt_block_indexes": [7, 15, 23, 31],
             **(config.get("vision_config") or {}),
         }
         if vision.get("model_type") not in (None, self.family, self.family + "_vision"):
@@ -471,14 +487,6 @@ class StandaloneQwen2VL(_ImageTokenDecoder):
             else:
                 result.cache.qwen_vl_rope_delta = delta
         return result
-
-    def continuous_dispatch(self, **kwargs):
-        if self.training:
-            raise ValueError("Continuous dispatch requires evaluation mode")
-        engine = self._text_dispatch(**kwargs)
-        engine.conditional = _VisualPrefill(self)
-        return engine
-
 
 class StandaloneQwen25VL(StandaloneQwen2VL):
     family = "qwen2_5_vl"
