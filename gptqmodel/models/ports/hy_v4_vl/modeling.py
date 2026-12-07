@@ -103,7 +103,9 @@ class _Indexer(DeepseekV32Indexer):
         query = torch.cat([qr, q0], -1)
         keys = torch.cat([kr, k0], -1).squeeze(1)
         if cache is not None:
-            keys = cache.update_indexer(keys, self.layer_idx)
+            # HY4 selects physical KV positions, including slots excluded by the causal mask.
+            boundaries = torch.arange(mask.shape[-1] + 1, device=keys.device).expand(b, -1)
+            keys = cache.update_compressed_states(keys, self.layer_idx, boundaries, t)
         dot = (query.float() @ keys.float().transpose(-2, -1).unsqueeze(1)).relu()
         scores = (
             dot * self.weights_proj(hidden_states.to(self.weights_proj.weight.dtype)).transpose(1, 2).unsqueeze(-1)

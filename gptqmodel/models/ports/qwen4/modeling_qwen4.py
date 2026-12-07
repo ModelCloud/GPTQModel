@@ -94,7 +94,11 @@ class Qwen4Indexer(nn.Module):
         queries = apply_rotary_pos_emb(self.q_layernorm(query), cos=cos, sin=sin, unsqueeze_dim=2)
         history = torch.cat((key, cos, sin), dim=-1)
         if cache is not None:
-            history = cache.update_indexer(history, self.layer_idx)
+            # The row mask indexes physical positions, including padding. Store
+            # one candidate per position and leave validity filtering to _row_mask.
+            positions = torch.arange(compression_mask.size(1) + 1, device=history.device)
+            counts = positions.expand(history.size(0), -1)
+            history = cache.update_compressed_states(history, self.layer_idx, counts, history.size(1))
         return torch.stack([
             self._row_mask(query_row, key_row, valid, packed_bounds)
             for query_row, key_row, valid in zip(queries, history, compression_mask)

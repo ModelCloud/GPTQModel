@@ -1,0 +1,185 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Torch implementation of the chunked gated delta rule and stateful decoding."""
+
+import torch
+from torch import nn
+
+
+def l2norm(x, dim=-1, eps=1e-6):
+    return x * torch.rsqrt(x.square().sum(dim=dim, keepdim=True) + eps)
+
+
+def _head_major(q, k, v, g, beta, normalize):
+    if normalize:
+        q, k = l2norm(q), l2norm(k)
+    return [x.transpose(1, 2).contiguous().float() for x in (q, k, v, g, beta)]
+
+
+def torch_chunk_gated_delta_rule(query, key, value, g, beta, chunk_size=64, initial_state=None,
+                                output_final_state=False, use_qk_l2norm_in_kernel=False, **kwargs):
+    q, k, v, gate, rate = _head_major(query, key, value, g, beta, use_qk_l2norm_in_kernel)
+    batch, heads, length, width = q.shape
+    pad = (-length) % chunk_size
+    def blocks(x):
+        return nn.functional.pad(x, (0, 0, 0, pad)).reshape(batch, heads, -1, chunk_size, x.size(-1))
+    q, k, v = map(blocks, (q, k, v))
+    q = q * (width ** -0.5)
+    gate = blocks(gate[..., None]).squeeze(-1).cumsum(-1)
+    rate = blocks(rate[..., None])
+    weighted_key = k * rate
+    decay = (gate[..., :, None] - gate[..., None, :]).tril().exp().tril()
+    # Solve the within-chunk lower triangular delta-rule recurrence.
+    lower = ((weighted_key @ k.transpose(-1, -2)) * decay).tril(-1)
+    system = lower + torch.eye(chunk_size, device=q.device)
+    corrections = torch.linalg.solve_triangular(system, v * rate, upper=False, unitriangular=True)
+    history_keys = torch.linalg.solve_triangular(
+        system, weighted_key * gate.exp().unsqueeze(-1), upper=False, unitriangular=True,
+    )
+    state = initial_state
+    if state is None:
+        state = q.new_zeros(batch, heads, width, v.size(-1))
+    outputs = []
+    for block in range(q.size(2)):
+        kb, qb, log_decay = k[:, :, block], q[:, :, block], gate[:, :, block]
+        delta = corrections[:, :, block] - history_keys[:, :, block] @ state
+        weights = ((qb @ kb.transpose(-1, -2)) * decay[:, :, block]).tril()
+        outputs.append((qb * log_decay.exp()[..., None]) @ state + weights @ delta)
+        last = log_decay[..., -1:]
+        tail_keys = kb * (last - log_decay).exp()[..., None]
+        state = state * last.exp()[..., None] + tail_keys.transpose(-1, -2) @ delta
+    result = torch.cat(outputs, dim=2)[:, :, :length].transpose(1, 2).contiguous().to(query.dtype)
+    return result, state if output_final_state else None
+
+
+def torch_recurrent_gated_delta_rule(query, key, value, g, beta, initial_state=None, output_final_state=False,
+                                    use_qk_l2norm_in_kernel=False, **kwargs):
+    q, k, v, gate, rate = _head_major(query, key, value, g, beta, use_qk_l2norm_in_kernel)
+    state = initial_state
+    if state is None:
+        state = q.new_zeros(q.size(0), q.size(1), q.size(-1), v.size(-1))
+    q = q / (q.size(-1) ** 0.5)
+    outputs = []
+    for index in range(q.size(2)):
+        key_column = k[:, :, index, :, None]
+        state = state * gate[:, :, index, None, None].exp()
+        residual = v[:, :, index] - (state * key_column).sum(-2)
+        state = state + key_column * (residual * rate[:, :, index, None]).unsqueeze(-2)
+        outputs.append((state * q[:, :, index, :, None]).sum(-2))
+    return torch.stack(outputs, dim=2).transpose(1, 2).contiguous().to(query.dtype), state if output_final_state else None
+
+
+class OffsetRMSNorm(nn.Module):
+    def __init__(self, hidden_size, eps=1e-6):
+        super().__init__()
+        self.weight = nn.Parameter(torch.zeros(hidden_size))
+        self.eps = eps
+
+    def forward(self, x):
+        values = x.float()
+        normalized = values * torch.rsqrt(values.square().mean(-1, keepdim=True) + self.eps)
+        return (normalized * (1. + self.weight.float())).to(x.dtype)
+
+
+class GatedRMSNorm(nn.Module):
+    def __init__(self, hidden_size, eps=1e-6, **kwargs):
+        super().__init__()
+        self.weight = nn.Parameter(torch.ones(hidden_size))
+        self.variance_epsilon = eps
+
+    def forward(self, hidden_states, gate):
+        x = hidden_states.float()
+        x = x * torch.rsqrt(x.square().mean(-1, keepdim=True) + self.variance_epsilon)
+        return (x * self.weight * nn.functional.silu(gate.float())).to(hidden_states.dtype)
+
+
+def apply_mask_to_padding_states(hidden_states, attention_mask):
+    if attention_mask is None:
+        return hidden_states
+    return hidden_states * attention_mask[..., None].to(hidden_states)
+
+
+class GatedDeltaNet(nn.Module):
+    combined_projections = False
+
+    def __init__(self, config, layer_idx):
+        super().__init__()
+        self.layer_idx = layer_idx
+        self.hidden_size = config.hidden_size
+        self.num_k_heads = config.linear_num_key_heads
+        self.num_v_heads = config.linear_num_value_heads
+        self.head_k_dim = config.linear_key_head_dim
+        self.head_v_dim = config.linear_value_head_dim
+        self.key_dim = self.num_k_heads * self.head_k_dim
+        self.value_dim = self.num_v_heads * self.head_v_dim
+        self.conv_dim = 2 * self.key_dim + self.value_dim
+        self.conv_kernel_size = config.linear_conv_kernel_dim
+        self.conv1d = nn.Conv1d(self.conv_dim, self.conv_dim, self.conv_kernel_size, padding=self.conv_kernel_size - 1,
+                                groups=self.conv_dim, bias=False)
+        self.dt_bias = nn.Parameter(torch.ones(self.num_v_heads))
+        self.A_log = nn.Parameter(torch.empty(self.num_v_heads).uniform_(0, 16).log())
+        if self.combined_projections:
+            self.in_proj_qkvz = nn.Linear(self.hidden_size, self.conv_dim + self.value_dim, bias=False)
+            self.in_proj_ba = nn.Linear(self.hidden_size, self.num_v_heads * 2, bias=False)
+        self.norm = GatedRMSNorm(self.head_v_dim, config.rms_norm_eps)
+        self.out_proj = nn.Linear(self.value_dim, self.hidden_size, bias=False)
+        if not self.combined_projections:
+            self.in_proj_qkv = nn.Linear(self.hidden_size, self.conv_dim, bias=False)
+            self.in_proj_z = nn.Linear(self.hidden_size, self.value_dim, bias=False)
+            self.in_proj_b = nn.Linear(self.hidden_size, self.num_v_heads, bias=False)
+            self.in_proj_a = nn.Linear(self.hidden_size, self.num_v_heads, bias=False)
+
+    def _project(self, x):
+        shape = x.shape[:2]
+        if self.combined_projections:
+            group = self.num_v_heads // self.num_k_heads
+            v_size = self.head_v_dim * group
+            q, k, v, z = self.in_proj_qkvz(x).view(*shape, self.num_k_heads, -1).split(
+                [self.head_k_dim, self.head_k_dim, v_size, v_size], dim=-1)
+            b, a = self.in_proj_ba(x).reshape(*shape, self.num_k_heads, -1).chunk(2, dim=-1)
+            return torch.cat([item.flatten(-2) for item in (q, k, v)], dim=-1), z.reshape(*shape, self.num_v_heads, -1), b.flatten(-2), a.flatten(-2)
+        return self.in_proj_qkv(x), self.in_proj_z(x).view(*shape, self.num_v_heads, -1), self.in_proj_b(x), self.in_proj_a(x)
+
+    def forward(self, hidden_states, cache=None, attention_mask=None, **kwargs):
+        if cache is None:
+            cache = kwargs.pop("cache_params", None)
+        batch, length = hidden_states.shape[:2]
+        quant = cache is not None and getattr(cache.layers[self.layer_idx], "state_quant", None) is not None
+        if quant:
+            from gptqmodel.utils.leapquant import validate_leapquant_inputs
+
+            validate_leapquant_inputs(attention_mask, kwargs)
+        x = apply_mask_to_padding_states(hidden_states, attention_mask)
+        mixed, z, beta_logits, gate_logits = self._project(x)
+        history = cache is not None and cache.has_previous_state(self.layer_idx)
+        state = cache.get_recurrent_state(self.layer_idx) if history and not quant else None
+        conv_input = mixed.transpose(1, 2)
+        if cache is not None:
+            conv_input = cache.update_conv_state(conv_input, self.layer_idx, conv_kernel_size=self.conv_kernel_size)
+        if history and length == 1:
+            conv = nn.functional.conv1d(conv_input, self.conv1d.weight, groups=self.conv_dim)
+            conv = nn.functional.silu(conv[..., -length:])
+        else:
+            conv = nn.functional.silu(self.conv1d(conv_input)[..., :conv_input.size(-1)])[..., -length:]
+        q, k, v = conv.transpose(1, 2).split([self.key_dim, self.key_dim, self.value_dim], -1)
+        q, k = [t.reshape(batch, length, self.num_k_heads, self.head_k_dim) for t in (q, k)]
+        v = v.reshape(batch, length, self.num_v_heads, self.head_v_dim)
+        repeat = self.num_v_heads // self.num_k_heads
+        if repeat != 1:
+            q, k = q.repeat_interleave(repeat, dim=2), k.repeat_interleave(repeat, dim=2)
+        beta = beta_logits.sigmoid()
+        g = -self.A_log.float().exp() * nn.functional.softplus(gate_logits.float() + self.dt_bias.float())
+        packed = None
+        if quant:
+            packed = cache.layers[self.layer_idx].leapquant_state(batch, self.num_v_heads, self.head_k_dim,
+                                                                  self.head_v_dim, gate_dim=1, device=x.device)
+        if packed is not None and history:
+            normal_q = l2norm(q.float()) * self.head_k_dim ** -0.5
+            values = packed.prefill(normal_q, l2norm(k.float()), v, g.exp(), beta).to(q.dtype)
+        else:
+            kernel = torch_recurrent_gated_delta_rule if history and length == 1 else torch_chunk_gated_delta_rule
+            values, next_state = kernel(q, k, v, g=g, beta=beta, initial_state=state,
+                                        use_qk_l2norm_in_kernel=True, output_final_state=cache is not None)
+            if cache is not None:
+                cache.update_recurrent_state(next_state, self.layer_idx)
+        return self.out_proj(self.norm(values.reshape(-1, self.head_v_dim), z.reshape(-1, self.head_v_dim)).reshape(batch, length, -1))
