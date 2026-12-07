@@ -23,8 +23,9 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
-from gptqmodel_torch.mpt_layers import MptAttention, MptMLP, build_mpt_alibi_tensor
+from gptqmodel_torch.mpt_layers import MptAttention, build_mpt_alibi_tensor
 from gptqmodel_torch.mpt_layers import MptBlock as _MptBlock
+from gptqmodel_torch.mpt_layers import MptMLP as MptMLP
 
 from ..auto import NativePreTrainedModel
 from .configuration_mpt import MptConfig
