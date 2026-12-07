@@ -64,7 +64,9 @@ The `gemma3n_text` decoder uses the base standalone wheel. Install the wheel wit
 
 ## Condition a BART-family decoder on prepared encoder states
 
-Standalone `BartForCausalLM`, `MBartForCausalLM`, and `PegasusForCausalLM` accept a decoder prefix as `input_ids`. To condition generation on a source, pass `encoder_hidden_states` with shape `[batch, source_length, d_model]` and an optional `encoder_attention_mask` with shape `[batch, source_length]`. A mask value of zero excludes that source position. Continuous dispatch takes one source per request through `processor_inputs` with the same field names and reuses its cross-attention projections during decoding. These registered checkpoint heads contain the decoder only. Use the matching encoder to prepare source states.
+The standalone causal decoder heads for BART, mBART, Pegasus, Blenderbot, Blenderbot Small, PLBART and Marian accept a decoder prefix as `input_ids`. To condition generation on a source, pass `encoder_hidden_states` with shape `[batch, source_length, d_model]` and an optional `encoder_attention_mask` with shape `[batch, source_length]`. A mask value of zero excludes that source position. Continuous dispatch takes one source per request through `processor_inputs` with the same field names and reuses its cross-attention projections during decoding. These registered checkpoint heads contain the decoder only. Use the matching encoder to prepare source states.
+
+For Marian checkpoints with separate vocabularies, both the target embedding and the output projection must have `decoder_vocab_size` rows. Blenderbot Small follows the registered decoder’s `scale_embedding` setting before embedding normalization. Its default is `false`.
 
 ## Decode a Whisper segment
 
@@ -166,6 +168,12 @@ RoBERTa-PreLayerNorm keeps its pre-attention, pre-MLP, and final norms in the ch
 
 Fuyu uses the standalone Persimmon text decoder with a linear projection of flattened image patches. Pass the prepared patch tensor as `pixel_values` or `image_patches` alongside token IDs containing one placeholder per patch. Continuous dispatch projects each request's patches at prefill. The `Emu3` and `emu3_text_model` routes accept discrete token IDs and generate text or image token IDs. The image codec and composite Emu3 checkpoints have a separate runtime contract.
 
+The `llava_qwen2` route supports FastVLM and CLIP-based visual towers with a Qwen2 decoder. Install the `fastvlm` extra for the FastViTHD tower. It supplies timm for the image backbone. Pass the processor's image tensors and image sizes with the token IDs. The prefill adapter expands image placeholders and supplies only the resulting request-local text states and position metadata to paged decoding.
+
+Nemotron-H text uses separate recurrent, attention, dense MLP, and expert blocks in the order specified by the checkpoint. Requests retain Mamba2 state and KV pages only for the layers that use them. The 8B dense-text and sparse Nano checkpoint schemas were checked. The standalone route serves the causal language model without auxiliary MTP blocks.
+
+CWM uses Llama decoder blocks with full or sliding attention according to each layer's schedule. Sarvam-105B reuses DeepSeek's compressed latent cache and normalizes released expert tensor names during load. JAIS 2 uses affine LayerNorm and squared ReLU with the shared dense projection layer. Megatron-BERT and RemBERT use the same causal checkpoint and request-cache path as the other BERT variants, with their own checkpoint names and embedding widths.
+
 | Standalone entry point | Configuration selected by this expansion | Retained request state |
 | --- | --- | --- |
 | `load_checkpoint` for MPT, InternLM2, and Emu3 text | Fused QKV, grouped QKV, and Llama-style attention respectively | Paged KV |
@@ -201,3 +209,5 @@ The Qwen3-VL cases in `tests/test_standalone_qwen2_vl.py` use processor-produced
 The `qwen3_vl_moe` conditional generator shares the dense Qwen3-VL vision tower, DeepStack injection, multimodal rotary positions, and paged request handling. Its language model uses the Qwen3-MoE layer selection, packed expert projections, and native top-k tie ordering. The loader splits fused expert banks under `model.language_model.layers` using the same checked safetensors byte ranges as the text-only MoE routes. Dense-only MLP layers retain their floating-point production layout.
 
 The MoE cases in `tests/test_standalone_qwen2_vl.py` cover a tied router, a dense-only layer, and sharded fused source experts. They compare processor-produced images, timestamped video, mixed media, independent cached continuations and interleaved generation across CPU and CUDA for both converted and production-calibrated packed checkpoints.
+
+The full `qwen3_5` and `qwen3_5_moe` generators reuse the Qwen3-VL patch tower and spatial merger, without DeepStack layers. The same request-local media positions feed the hybrid text decoder’s gated delta and full-attention layers. MoE checkpoints use the shared fused expert index reader under `model.language_model.layers`. Conversion preserves indexed `mtp.*` draft tensors for both families. Ordinary decoding reads only the main model. The Qwen3.5 tests in `tests/test_standalone_qwen2_vl.py` compare image, video and mixed-media features, cached logits, and interleaved generation.

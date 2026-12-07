@@ -133,21 +133,24 @@ def _qwen_windows(config):
         if type(start) is not int or start < 0:
             raise ValueError("max_window_layers must be a nonnegative integer")
         return tuple(window if i >= start else None for i in range(count))
-    if (
-        not isinstance(types, list)
-        or len(types) != count
-        or any(t not in ("sliding_attention", "full_attention") for t in types)
+    return _explicit_layer_windows(types, count, window, "Qwen")
+
+
+def _explicit_layer_windows(types, count, window, title):
+    if not isinstance(types, list) or len(types) != count or any(
+        kind not in ("full_attention", "sliding_attention") for kind in types
     ):
-        raise ValueError("layer_types must declare full or sliding attention for each Qwen layer")
+        raise ValueError(f"layer_types must declare full or sliding attention for each {title} layer")
     if "sliding_attention" in types and window is None:
-        raise ValueError("Qwen sliding layers require use_sliding_window and a positive sliding_window")
-    return tuple(window if t == "sliding_attention" else None for t in types)
+        raise ValueError(f"{title} sliding layers require an enabled, positive sliding_window")
+    return tuple(window if kind == "sliding_attention" else None for kind in types)
 
 
 def _validate(config, family):
     title = {
         "apertus1p5_text": "Apertus1p5Text",
         "minicpm": "MiniCPM",
+        "nemotron_h": "NemotronH",
         "falcon_h1": "FalconH1",
         "internlm2": "InternLM2",
         "llama4_text": "Llama4",
@@ -166,15 +169,16 @@ def _validate(config, family):
         "granitemoe": "GraniteMoe",
         "granitemoeshared": "GraniteMoeShared",
     }.get(family, family.capitalize())
+    mixed_schedule = family in ("cohere2", "cohere2_moe", "cohere_compass_text", "cwm")
     is_qwen = family in ("qwen2", "qwen2_moe", "qwen3")
     if not isinstance(config, dict) or config.get("model_type") != family:
         raise ValueError(f"Standalone{title} requires model_type='{family}'")
     if config.get("architectures") and config["architectures"] != [title + "ForCausalLM"]:
         raise ValueError(f"Standalone{title} requires a {title}ForCausalLM checkpoint")
-    if family not in ("starcoder2", "ministral3", "phimoe", "arcee", "nemotron", "apertus", "apertus1p5_text", "minicpm") and config.get("hidden_act", "silu") != "silu":
+    if family not in ("starcoder2", "ministral3", "phimoe", "jais2", "arcee", "nemotron", "apertus", "apertus1p5_text", "minicpm") and config.get("hidden_act", "silu") != "silu":
         raise ValueError(f"Standalone{title} requires SiLU")
     window = config.get("sliding_window", 4096 if family == "mistral" else None)
-    if family in ("llama", "glm", "glm4", "helium", "seed_oss", "stablelm", "apertus", "apertus1p5_text", "minicpm") and window is not None:
+    if family in ("llama", "jais2", "glm", "glm4", "helium", "seed_oss", "stablelm", "apertus", "apertus1p5_text", "minicpm") and window is not None:
         raise ValueError(f"Standalone{title} requires full causal attention")
     if not is_qwen and window is not None:
         _positive_int(window, "sliding_window")
@@ -229,7 +233,8 @@ def _validate(config, family):
         uniform_attention = "indexed_attention"
     if (
         not is_qwen
-        and family not in ("cohere2", "cohere2_moe", "cohere_compass_text", "lfm2")
+        and not mixed_schedule
+        and family != "lfm2"
         and config.get("layer_types") is not None
         and config["layer_types"]
         != [uniform_attention] * config["num_hidden_layers"]
@@ -238,9 +243,12 @@ def _validate(config, family):
     if family != "cohere2_moe" or config.get("rms_norm_eps") is not None:
         _positive_float(config.get("rms_norm_eps", 1e-6), "rms_norm_eps")
     group = packed_group_size(config)
-    windows = _qwen_windows(config) if is_qwen else (window,) * config["num_hidden_layers"]
-    if family in ("cohere2", "cohere2_moe", "cohere_compass_text"):
-        windows = tuple(window if kind == "sliding_attention" else None for kind in config["layer_types"])
+    if is_qwen:
+        windows = _qwen_windows(config)
+    elif mixed_schedule:
+        windows = _explicit_layer_windows(config["layer_types"], config["num_hidden_layers"], window, title)
+    else:
+        windows = (window,) * config["num_hidden_layers"]
     return heads, kv_heads, head_dim, group, _rope_config(config), windows
 
 
@@ -562,20 +570,24 @@ class _StandaloneDecoder(nn.Module):
     def text_backbone(self):
         return self if self.backbone_only else self.model
 
+    @property
+    def token_embedding(self):
+        return getattr(self.text_backbone, self.token_embedding_name)
+
     def tie_weights(self):
         if not self.backbone_only and self.config.get("tie_word_embeddings", False):
-            getattr(self, self.lm_projection_name).weight = getattr(self.text_backbone, self.token_embedding_name).weight
+            getattr(self, self.lm_projection_name).weight = self.token_embedding.weight
 
     @property
     def device(self):
-        return getattr(self.text_backbone, self.token_embedding_name).weight.device
+        return self.token_embedding.weight.device
 
     @property
     def dtype(self):
-        return getattr(self.text_backbone, self.token_embedding_name).weight.dtype
+        return self.token_embedding.weight.dtype
 
     def embed(self, input_ids):
-        return getattr(self.text_backbone, self.token_embedding_name)(input_ids)
+        return self.token_embedding(input_ids)
 
     def prepare_embeddings(self, hidden):
         return hidden
@@ -732,15 +744,23 @@ class StandaloneQwen3(_StandaloneDecoder):
 
 
 _DECODERS = {
+    "llava_qwen2": (".fastvlm.model", "StandaloneLlavaQwen2"),
     "fuyu": (".fuyu", "StandaloneFuyu"),
     "apertus": (".apertus", "StandaloneApertus"),
     "apertus1p5_text": (".apertus", "StandaloneApertus1p5Text"),
+    "jais2": (".decoder_variants", "StandaloneJais2"),
     "arcee": (".decoder_variants", "StandaloneArcee"),
     "whisper": (".whisper", "whisper_decoder_class"),
     "bart": (".bart", "StandaloneBart"),
+    "blenderbot": (".bart", "StandaloneBlenderbot"),
+    "blenderbot-small": (".bart", "StandaloneBlenderbotSmall"),
+    "marian": (".bart", "StandaloneMarian"),
+    "plbart": (".bart", "StandalonePLBart"),
     "mbart": (".bart", "StandaloneMBart"),
     "pegasus": (".bart", "StandalonePegasus"),
     "bert": (".bert", "StandaloneBert"),
+    "megatron-bert": (".bert", "StandaloneBert"),
+    "rembert": (".bert", "StandaloneBert"),
     "roberta-prelayernorm": (".bert", "StandaloneBert"),
     "electra": (".bert", "StandaloneBert"),
     "roformer": (".bert", "StandaloneBert"),
@@ -756,9 +776,11 @@ _DECODERS = {
     "deepseek_v3": (".deepseek", "StandaloneDeepseekV3"),
     "deepseek_v32": (".deepseek_v32", "StandaloneDeepseekV32"),
     "deepseek_v4": (".deepseek_v4", "StandaloneDeepseekV4"),
+    "sarvam_mla": (".deepseek", "StandaloneSarvamMLA"),
     "kimi_k2": (".deepseek", "StandaloneKimiK2"),
     "codegen": (".classic_gpt", "StandaloneCodeGen"),
     "cohere": (".cohere", "StandaloneCohere"),
+    "cwm": (".llama_variants", "StandaloneCwm"),
     "cohere2": (".cohere2", "StandaloneCohere2"),
     "cohere2_moe": (".cohere2_moe", "StandaloneCohere2Moe"),
     "cohere_compass_text": (".cohere_compass", "StandaloneCohereCompassText"),
@@ -787,6 +809,7 @@ _DECODERS = {
     "falcon": (".falcon", "StandaloneFalcon"),
     "refinedWeb": (".falcon", "StandaloneFalcon"),
     "refinedWebModel": (".falcon", "StandaloneFalcon"),
+    "nemotron_h": (".nemotron_h", "StandaloneNemotronH"),
     "bamba": (".bamba", "StandaloneBamba"),
     "falcon_h1": (".falcon_h1", "StandaloneFalconH1"),
     "falcon_mamba": (".mamba", "StandaloneFalconMamba"),
@@ -839,6 +862,8 @@ _DECODERS = {
     "qwen2_vl_text": (".qwen2_vl", "StandaloneQwenVLText"),
     "qwen2_5_vl_text": (".qwen2_vl", "StandaloneQwenVLText"),
     "qwen2_vl": (".qwen2_vl", "StandaloneQwen2VL"),
+    "qwen3_5": (".qwen3_vl", "StandaloneQwen35VL"),
+    "qwen3_5_moe": (".qwen3_vl", "StandaloneQwen35VLMoe"),
     "qwen3_vl_moe": (".qwen3_vl", "StandaloneQwen3VLMoe"),
     "qwen3_vl": (".qwen3_vl", "StandaloneQwen3VL"),
     "qwen3": StandaloneQwen3,

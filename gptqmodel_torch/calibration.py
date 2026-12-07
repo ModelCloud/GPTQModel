@@ -158,13 +158,13 @@ _GPT2 = CalibrationPlan(
 _FALCON = CalibrationPlan((*_FUSED_ATTENTION, *_FUSED_MLP), "transformer.h")
 _CALIBRATION_PLANS = dict.fromkeys((
     "emu3", "emu3_text_model", "glm", "glm4",
-    "cohere", "cohere2", "cohere_compass_text", "gemma", "gemma2", "gemma3_text", "granite", "helium",
+    "cohere", "cohere2", "cohere_compass_text", "cwm", "gemma", "gemma2", "gemma3_text", "granite", "helium",
     "exaone4", "exaone4_5_text", "minicpm",
     "hyperclovax", "internlm3", "iquestcoder", "llama", "ministral", "ministral3", "mistral", "olmo",
     "olmo2", "olmo3", "qwen2", "qwen3", "seed_oss", "smollm3", "stablelm", "stablelm_epoch", "vaultgemma", "yi",
 ), _GATED)
 _CALIBRATION_PLANS.update(dict.fromkeys(("qwen2_vl_text", "qwen2_5_vl_text"), CalibrationPlan(layers="layers")))
-_CALIBRATION_PLANS.update(dict.fromkeys(("apertus", "apertus1p5_text", "arcee", "nemotron"), _TWO_PROJECTION))
+_CALIBRATION_PLANS.update(dict.fromkeys(("apertus", "apertus1p5_text", "arcee", "jais2", "nemotron"), _TWO_PROJECTION))
 _CALIBRATION_PLANS.update(dict.fromkeys(("falcon", "refinedweb", "refinedwebmodel"), _FALCON))
 _CALIBRATION_PLANS.update(dict.fromkeys(("gpt2", "gpt-sw3", "gpt_bigcode"), _GPT2))
 _CALIBRATION_PLANS.update({

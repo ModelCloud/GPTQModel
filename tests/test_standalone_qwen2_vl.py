@@ -33,7 +33,8 @@ def _source(path, family):
         if newer
         else (Qwen2VLConfig, Qwen2VLForConditionalGeneration, Qwen2VLProcessor)
     )
-    third = family in {"qwen3_vl", "qwen3_vl_moe"}
+    hybrid = family.startswith("qwen3_5")
+    third = hybrid or family in {"qwen3_vl", "qwen3_vl_moe"}
     if third:
         from transformers import (
             Qwen3VLConfig,
@@ -47,6 +48,12 @@ def _source(path, family):
         from transformers import Qwen3VLMoeConfig, Qwen3VLMoeForConditionalGeneration
 
         config_cls, model_cls = Qwen3VLMoeConfig, Qwen3VLMoeForConditionalGeneration
+    if hybrid:
+        import transformers
+
+        prefix = "Qwen3_5Moe" if family.endswith("_moe") else "Qwen3_5"
+        config_cls = getattr(transformers, prefix + "Config")
+        model_cls = getattr(transformers, prefix + "ForConditionalGeneration")
     vision = {
         "patch_size": 2,
         "temporal_patch_size": 2,
@@ -64,6 +71,8 @@ def _source(path, family):
         vision.update(
             out_hidden_size=32, intermediate_size=64, num_position_embeddings=36, deepstack_visual_indexes=[0, 1]
         )
+    if hybrid:
+        vision.pop("deepstack_visual_indexes")
     config = config_cls(
         vision_config=vision,
         text_config={
@@ -73,7 +82,7 @@ def _source(path, family):
             "num_hidden_layers": 2,
             "num_attention_heads": 4,
             "num_key_value_heads": 2,
-            **({"head_dim": 8} if third else {}),
+            **({"head_dim": 16 if hybrid else 8} if third else {}),
             **(
                 {
                     "num_experts": 4,
@@ -85,21 +94,54 @@ def _source(path, family):
                 if family == "qwen3_vl_moe"
                 else {}
             ),
+            **(
+                {
+                    "layer_types": ["linear_attention", "full_attention"],
+                    "linear_num_key_heads": 2,
+                    "linear_num_value_heads": 4,
+                    "linear_key_head_dim": 8,
+                    "linear_value_head_dim": 8,
+                }
+                if hybrid
+                else {}
+            ),
+            **(
+                {
+                    "num_experts": 4,
+                    "num_experts_per_tok": 2,
+                    "moe_intermediate_size": 32,
+                    "shared_expert_intermediate_size": 32,
+                }
+                if family == "qwen3_5_moe"
+                else {}
+            ),
             "pad_token_id": 0,
             "bos_token_id": 1,
             "eos_token_id": None,
-            "rope_parameters": {"rope_type": "default", "rope_theta": 10000.0, "mrope_section": [1, 1, 2]},
+            "rope_parameters": {
+                "rope_type": "default",
+                "rope_theta": 10000.0,
+                "mrope_section": [1, 1, 2],
+                **({"partial_rotary_factor": 0.5} if hybrid else {}),
+            },
         },
+        **({"tie_word_embeddings": True} if family == "qwen3_5" else {}),
         image_token_id=3,
         video_token_id=4,
         vision_start_token_id=5,
         vision_end_token_id=6,
     )
     model = model_cls(config).half().eval()
-    if family == "qwen3_vl_moe":
+    if family.endswith("_moe"):
         with torch.no_grad():
             model.model.language_model.layers[0].mlp.gate.weight.zero_()
     model.save_pretrained(path / "source", max_shard_size="64KB", save_original_format=not newer)
+    if hybrid:
+        # Original Qwen3.5 releases use the outer family for the nested vision fingerprint.
+        config_path = path / "source/config.json"
+        saved = json.loads(config_path.read_text())
+        saved["vision_config"]["model_type"] = family
+        config_path.write_text(json.dumps(saved))
     if family == "qwen3_vl_moe":
         manifest = json.loads((path / "source/model.safetensors.index.json").read_text())["weight_map"]
         assert "model.language_model.layers.0.mlp.experts.gate_up_proj" in manifest
@@ -192,6 +234,7 @@ def _worker(mode, root, device):
     from safetensors.torch import load_file, save_file
 
     torch.set_num_threads(1)
+    family = json.loads((root / "source/config.json").read_text())["model_type"]
     if mode == "standalone":
         from tests.test_standalone_llama import _block_model_dependencies
 
@@ -200,8 +243,7 @@ def _worker(mode, root, device):
         from gptqmodel_torch.checkpoint import quantize_checkpoint
 
         if not (root / "packed").exists():
-            family = json.loads((root / "source/config.json").read_text())["model_type"]
-            fmt = "gptq_v2" if family == "qwen3_vl_moe" else "gemm"
+            fmt = "gptq_v2" if family.endswith("_moe") else "gemm"
             quantize_checkpoint(root / "source", root / "packed", group_size=16, checkpoint_format=fmt)
         model = load_checkpoint(root / "packed", dtype=torch.float16, device=device)
     else:
@@ -223,7 +265,7 @@ def _worker(mode, root, device):
             if video
             else (prompt["pixel_values"], prompt["image_grid_thw"])
         )
-        if model.__class__.__name__.startswith(("StandaloneQwen3", "Qwen3VL")):
+        if family in {"qwen3_vl", "qwen3_vl_moe"}:
             if mode == "standalone":
                 _, levels = model.model.visual(pixels, grid)
             else:
@@ -285,7 +327,7 @@ def _worker(mode, root, device):
     save_file({k: v.cpu().contiguous() for k, v in results.items()}, root / f"{mode}.safetensors")
 
 
-@pytest.mark.parametrize("family", ["qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe"])
+@pytest.mark.parametrize("family", ["qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe"])
 @pytest.mark.parametrize(
     "device",
     ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
@@ -293,6 +335,30 @@ def _worker(mode, root, device):
 def test_packed_vl_processor_and_interleaved_decode(tmp_path, family, device):
     _source(tmp_path, family)
     _compare_packed(tmp_path, device)
+
+
+def test_qwen3_5_preserves_auxiliary_mtp(tmp_path):
+    from safetensors.torch import load_file, save_file
+
+    from gptqmodel_torch import load_checkpoint
+    from gptqmodel_torch.checkpoint import quantize_checkpoint
+
+    _source(tmp_path, "qwen3_5")
+    source = tmp_path / "source"
+    manifest = source / "model.safetensors.index.json"
+    index = json.loads(manifest.read_text())
+    name = "mtp.fc.weight"
+    tensor = torch.arange(32, dtype=torch.bfloat16).reshape(4, 8)
+    save_file({name: tensor}, source / "mtp.safetensors")
+    index["weight_map"][name] = "mtp.safetensors"
+    index["metadata"]["total_size"] += tensor.numel() * tensor.element_size()
+    manifest.write_text(json.dumps(index))
+    dest = tmp_path / "packed"
+    quantize_checkpoint(source, dest, group_size=16, checkpoint_format="gemm")
+    stored = next(weights[name] for file in dest.glob("*.safetensors") if name in (weights := load_file(file)))
+    torch.testing.assert_close(stored, tensor, atol=0, rtol=0)
+    model = load_checkpoint(dest)
+    assert name not in model.state_dict()
 
 
 def _compare_packed(tmp_path, device):
@@ -314,7 +380,7 @@ def _compare_packed(tmp_path, device):
         assert (got[f"prefill{i}"] - dense).square().mean().sqrt() < 0.025
 
 
-@pytest.fixture(scope="module", params=["qwen3_vl", "qwen3_vl_moe"])
+@pytest.fixture(scope="module", params=["qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe"])
 def production_qwen3_vl(tmp_path_factory, request):
     from safetensors import safe_open
 
@@ -340,10 +406,15 @@ def production_qwen3_vl(tmp_path_factory, request):
         with safe_open(file, framework="pt") as f:
             keys.update(f.keys())
     assert any(k.endswith(".self_attn.q_proj.qweight") for k in keys)
-    assert any("deepstack_merger_list" in k for k in keys)
-    if request.param == "qwen3_vl_moe":
+    assert any("deepstack_merger_list" in k for k in keys) == (not request.param.startswith("qwen3_5"))
+    if request.param.startswith("qwen3_5"):
+        assert any(k.endswith(".linear_attn.in_proj_qkv.qweight") for k in keys)
+    if request.param.endswith("_moe"):
         assert any(".mlp.experts." in k and k.endswith(".qweight") for k in keys)
         assert "model.language_model.layers.0.mlp.gate.weight" in keys
+    if request.param == "qwen3_5_moe":
+        assert any(k.endswith(".mlp.shared_expert.gate_proj.qweight") for k in keys)
+    if request.param == "qwen3_vl_moe":
         assert "model.language_model.layers.1.mlp.gate_proj.weight" in keys
     return root
 

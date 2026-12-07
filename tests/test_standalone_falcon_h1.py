@@ -69,7 +69,7 @@ def test_hybrid_packed_state_and_interleaved_generation(packed, device, tmp_path
     compare_hybrid_checkpoint(packed, device, tmp_path)
 
 
-def compare_hybrid_checkpoint(packed, device, tmp_path):
+def compare_hybrid_checkpoint(packed, device, tmp_path, *, atol=1e-3):
     for mode in ("reference", "standalone"):
         _worker(mode, packed, device, tmp_path / f"{mode}.json")
     reference = load_file(tmp_path / "reference.safetensors")
@@ -77,7 +77,7 @@ def compare_hybrid_checkpoint(packed, device, tmp_path):
     assert actual.keys() == reference.keys()
     for key in reference:
         torch.testing.assert_close(
-            actual[key], reference[key], rtol=3e-3, atol=1e-3, msg=lambda detail: f"{key}: {detail}"
+            actual[key], reference[key], rtol=3e-3, atol=atol, msg=lambda detail: f"{key}: {detail}"
         )
     assert json.loads((tmp_path / "reference.json").read_text()) == json.loads(
         (tmp_path / "standalone.json").read_text()
@@ -114,10 +114,10 @@ def compare_request_state(model, device):
             paged = _BatchCache([request], 2, len(model.model.layers))
             for layer, block in enumerate(model.model.layers):
                 pairs = []
-                if hasattr(block, "self_attn"):
+                if hasattr(block, "self_attn") or getattr(block, "block_type", None) == "full_attention":
                     pairs.extend(((paged.layers[layer].keys, ref.layers[layer][0]),
                                   (paged.layers[layer].values, ref.layers[layer][1])))
-                if hasattr(block, "mamba"):
+                if hasattr(block, "mamba") or getattr(block, "block_type", None) == "linear_attention":
                     pairs.extend(((paged.get_conv_state(layer), ref.get_conv_state(layer)),
                                   (paged.get_recurrent_state(layer), ref.get_recurrent_state(layer))))
                 if hasattr(block, "conv"):

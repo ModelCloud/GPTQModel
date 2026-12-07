@@ -219,6 +219,7 @@ class StandaloneBart(_SourceDecoder):
     pre_norm = False
     position_offset = 2
     normalize_embeddings = True
+    config_defaults = {}
     tied_embedding_key = "model.decoder.embed_tokens.weight"
 
     def __init__(self, config):
@@ -228,7 +229,7 @@ class StandaloneBart(_SourceDecoder):
         supported_head = self.architecture in architectures if architectures else decoder_only
         if config.get("model_type") != self.family or not supported_head:
             raise ValueError(f"Expected a standalone {self.architecture} checkpoint")
-        config = config.copy()
+        config = {**self.config_defaults, **config}
         for name, default in (
             ("d_model", 1024),
             ("vocab_size", 50265),
@@ -302,3 +303,55 @@ class StandalonePegasus(StandaloneBart):
     # Pegasus serializes its sinusoidal table directly in embed_positions.weight.
     position_offset = 0
     normalize_embeddings = False
+
+
+class StandaloneBlenderbot(StandaloneBart):
+    family = "blenderbot"
+    architecture = "BlenderbotForCausalLM"
+    pre_norm = True
+    position_offset = 0
+    normalize_embeddings = False
+    config_defaults = {
+        "d_model": 2560,
+        "vocab_size": 8008,
+        "decoder_layers": 24,
+        "decoder_attention_heads": 32,
+        "decoder_ffn_dim": 10240,
+        "max_position_embeddings": 128,
+    }
+
+
+class StandaloneBlenderbotSmall(StandaloneBart):
+    family = "blenderbot-small"
+    architecture = "BlenderbotSmallForCausalLM"
+    position_offset = 0
+    config_defaults = {"d_model": 512, "decoder_layers": 8, "decoder_ffn_dim": 2048, "max_position_embeddings": 512}
+
+    def position_embeddings(self, hidden, position_ids):
+        return self.decoder.layernorm_embedding(hidden) + self.decoder.embed_positions(position_ids)
+
+
+class StandalonePLBart(StandaloneBart):
+    family = "plbart"
+    architecture = "PLBartForCausalLM"
+    config_defaults = {
+        "d_model": 768,
+        "vocab_size": 50005,
+        "decoder_layers": 6,
+        "decoder_attention_heads": 12,
+        "decoder_ffn_dim": 3072,
+        "scale_embedding": True,
+    }
+
+
+class StandaloneMarian(StandaloneBart):
+    family = "marian"
+    architecture = "MarianForCausalLM"
+    position_offset = 0
+    normalize_embeddings = False
+    config_defaults = {"vocab_size": 58101}
+
+    def __init__(self, config):
+        if config.get("decoder_vocab_size") is not None:
+            config = {**config, "vocab_size": config["decoder_vocab_size"]}
+        super().__init__(config)

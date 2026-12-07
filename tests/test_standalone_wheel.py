@@ -21,12 +21,15 @@ def test_standalone_wheel_contains_shared_runtime_and_minimal_dependencies(tmp_p
         assert metadata["Version"] == runpy.run_path(str(repo / "gptqmodel/version.py"))["__version__"]
         assert set(metadata.get_all("Requires-Dist")) == {
             "torch>=2.15.0", "datashoal==0.1.4", 'tokenizers>=0.20; extra == "engram"',
-            'timm>=1.0.22; extra == "gemma3n"',
+            'timm>=1.0.22; extra == "gemma3n"', 'timm>=1.0.22; extra == "fastvlm"',
         }
-        assert metadata.get_all("Provides-Extra") == ["engram", "gemma3n"]
+        assert metadata.get_all("Provides-Extra") == ["engram", "fastvlm", "gemma3n"]
         assert {name.split("/")[0] for name in files} == {"gptqmodel_torch", metadata_path.split("/")[0]}
         sources = {path.relative_to(repo).as_posix(): path for path in (repo / "gptqmodel_torch").rglob("*.py")}
         assert {name for name in files if name.startswith("gptqmodel_torch/")} == sources.keys()
         for name, path in sources.items():
             assert archive.read(name) == path.read_bytes()
         assert archive.read(metadata_path.rsplit("/", 1)[0] + "/licenses/LICENSE") == (repo / "LICENSE").read_bytes()
+        for name in ("LICENSE-Apple", "LICENSE-S2", "ACKNOWLEDGEMENTS", "NOTICE"):
+            source = repo / "gptqmodel/models/ports/llava_qwen2" / name
+            assert archive.read(metadata_path.rsplit("/", 1)[0] + "/licenses/third_party/fastvlm/" + name) == source.read_bytes()

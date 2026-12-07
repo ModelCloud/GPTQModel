@@ -112,7 +112,12 @@ class _Layer(nn.Module):
             expert = dict(
                 config, intermediate_size=config["moe_intermediate_size"], num_local_experts=config["num_experts"]
             )
-            self.mlp = _SharedExpertMLP(expert, group, renormalize=config.get("norm_topk_prob", True))
+            self.mlp = _SharedExpertMLP(
+                expert,
+                group,
+                renormalize=config.get("norm_topk_prob", True),
+                stable_routing=config["model_type"] != "qwen3_5_moe_text",
+            )
         else:
             self.mlp = _MLP(config, group)
 

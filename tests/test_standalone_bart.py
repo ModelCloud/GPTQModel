@@ -14,7 +14,7 @@ import torch
 from tests.test_standalone_llama import _block_model_dependencies, _worker
 
 
-@pytest.fixture(scope="module", params=["Bart", "MBart", "Pegasus"])
+@pytest.fixture(scope="module", params=["Bart", "MBart", "Pegasus", "Blenderbot", "BlenderbotSmall", "PLBart", "Marian"])
 def packed_bart(tmp_path_factory, request):
     import transformers
     from tokenizers import Tokenizer, models
@@ -30,11 +30,12 @@ def packed_bart(tmp_path_factory, request):
         decoder_attention_heads=4,
         decoder_ffn_dim=128,
         max_position_embeddings=128,
-        scale_embedding=True,
+        scale_embedding=family != "BlenderbotSmall",
         tie_word_embeddings=False,
         bos_token_id=1,
         eos_token_id=2,
         pad_token_id=0,
+        decoder_start_token_id=1,
     )
     torch.manual_seed(918)
     getattr(transformers, family + "ForCausalLM")(config).half().save_pretrained(source, max_shard_size="40KB")
@@ -180,6 +181,23 @@ def test_decoder_against_external_oracle(packed_bart):
         args = dict(input_ids=ids, attention_mask=mask, **conditioning)
         logits = oracle(**args, use_cache=False).logits
         torch.testing.assert_close(model(**args).logits, logits, atol=2e-5, rtol=2e-5)
+
+
+def test_native_marian_decoder_vocabulary(tmp_path):
+    from gptqmodel.models.ports.seq_decoders import MarianConfig, MarianForCausalLM
+    from gptqmodel_torch import load_checkpoint
+
+    config = MarianConfig(
+        vocab_size=64, decoder_vocab_size=96, d_model=64, decoder_layers=1,
+        decoder_attention_heads=4, decoder_ffn_dim=128, max_position_embeddings=32,
+        pad_token_id=0, bos_token_id=1, eos_token_id=2, decoder_start_token_id=1,
+    )
+    source, packed = tmp_path / "source", tmp_path / "packed"
+    MarianForCausalLM(config).half().save_pretrained(source)
+    _worker("convert", source, "cpu", packed)
+    model = load_checkpoint(packed, dtype=torch.float32)
+    # The native checkpoint stores a decoder-sized target embedding and head.
+    assert model(torch.tensor([[2, 84]])).logits.shape == (1, 2, 96)
 
 
 def test_full_encoder_decoder_checkpoint_rejected():

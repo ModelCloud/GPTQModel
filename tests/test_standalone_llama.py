@@ -238,9 +238,9 @@ def _run(mode, checkpoint, device, destination):
     # For RoBERTa the physical cache length affects position IDs following padding.
     padding_positions = family in {"roberta-prelayernorm", "roberta", "camembert", "xlm-roberta", "data2vec-text"}
     cached_reference = padding_positions or family in ("phimoe", "internlm2")
-    conv_hybrid = family in {"falcon_h1", "bamba", "lfm2"}
+    conv_hybrid = family in {"falcon_h1", "bamba", "lfm2", "nemotron_h"}
     stream_reference = qwen4 or cached_reference or conv_hybrid or family in {
-        "mamba2", "modernbert-decoder", "roformer", "electra",
+        "mamba2", "modernbert-decoder", "roformer", "electra", "megatron-bert", "rembert",
     }
     if (family != "llama" and mode == "standalone") or (stream_reference and mode == "reference"):
         # Decode past multiple windows with chunks both wider and narrower
@@ -261,11 +261,11 @@ def _run(mode, checkpoint, device, destination):
         outputs["streamed"] = torch.cat(streamed, dim=1)
         if conv_hybrid:
             for i, layer in enumerate(model.model.layers):
-                if hasattr(layer, "self_attn"):
+                if hasattr(layer, "self_attn") or getattr(layer, "block_type", None) == "full_attention":
                     k, v = cache.layers[i] if mode == "standalone" else (cache.layers[i].keys, cache.layers[i].values)
                     outputs[f"k{i}"] = k.float().cpu().contiguous()
                     outputs[f"v{i}"] = v.float().cpu().contiguous()
-                if hasattr(layer, "mamba"):
+                if hasattr(layer, "mamba") or getattr(layer, "block_type", None) == "linear_attention":
                     outputs[f"conv{i}"] = cache.get_conv_state(i).float().cpu().contiguous()
                     outputs[f"ssm{i}"] = cache.get_recurrent_state(i).float().cpu().contiguous()
                 if family == "lfm2" and hasattr(layer, "conv"):

@@ -9,7 +9,7 @@ from tests.test_standalone_rwkv import write_tokenizer
 
 @pytest.fixture(scope="module", params=[
     pytest.param((name, mode), id=f"{name}-{mode}")
-    for name in ("Arcee", "Nemotron", "HyperCLOVAX", "VaultGemma")
+    for name in ("Arcee", "Nemotron", "HyperCLOVAX", "VaultGemma", "Jais2")
     for mode in ("calibrate_gptq_v2", "convert_gptq_v2" if name == "Nemotron" else "convert")
 ])
 def packed_decoder(request, tmp_path_factory):
@@ -25,6 +25,7 @@ def packed_decoder(request, tmp_path_factory):
             "attn_logit_softcapping": 2.0,
             "final_logit_softcapping": 3.0,
         },
+        "Jais2": {"layer_norm_eps": 0.00075},
         "Arcee": {"attention_bias": True, "mlp_bias": True},
         "Nemotron": {"partial_rotary_factor": 0.5, "norm_eps": 1e-4},
         "HyperCLOVAX": {
@@ -34,7 +35,14 @@ def packed_decoder(request, tmp_path_factory):
             "logits_scaling": 1.25,
         },
     }[name]
-    config = getattr(configuration, name + "Config")(
+    if name == "Jais2":
+        from transformers import Jais2Config, Jais2ForCausalLM
+
+        config_class, model_class = Jais2Config, Jais2ForCausalLM
+    else:
+        config_class = getattr(configuration, name + "Config")
+        model_class = getattr(modeling, name + "ForCausalLM")
+    config = config_class(
         vocab_size=96,
         hidden_size=64,
         intermediate_size=128,
@@ -46,7 +54,7 @@ def packed_decoder(request, tmp_path_factory):
         **options,
     )
     torch.manual_seed(1887)
-    model = getattr(modeling, name + "ForCausalLM")(config).half().eval()
+    model = model_class(config).half().eval()
     # Exercise checkpoint-specific scaling in norms and biases rather than initializer constants.
     with torch.no_grad():
         for key, weight in model.named_parameters():
@@ -72,3 +80,22 @@ def test_decoding_matches_production(packed_decoder, device, tmp_path):
     # calibrated projections through HyperCLOVAX's post-sublayer norms.
     atol = 1.5e-3 if name == "HyperCLOVAX" and mode == "calibrate_gptq_v2" else 1e-3
     compare_decoding(target, tmp_path, device, atol=atol)
+
+
+def test_jais2_defaults_match_reference_schema():
+    from transformers import Jais2Config, Jais2ForCausalLM
+
+    from gptqmodel_torch.llama import _AWQLinear, decoder_class
+
+    config = {"model_type": "jais2", "quantization_config": {
+        "quant_method": "awq", "version": "gemm", "bits": 4, "group_size": 128,
+    }}
+    with torch.device("meta"):
+        reference = Jais2ForCausalLM(Jais2Config())
+        model = decoder_class(config)(config)
+    schema = {key: tensor.shape for key, tensor in model.named_parameters()}
+    for name, projection in model.named_modules():
+        if isinstance(projection, _AWQLinear):
+            schema[name + ".weight"] = (projection.out_features, projection.in_features)
+    assert schema == {key: tensor.shape for key, tensor in reference.named_parameters()}
+    assert model.model.norm.eps == reference.model.norm.eps

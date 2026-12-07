@@ -27,6 +27,7 @@ from .qwen3_vl_ops import (
     Qwen3VLVisionPatchMerger,
     interleaved_multimodal_rotary,
 )
+from .qwen_hybrid import StandaloneQwenHybrid
 
 
 class _Block(_VisionBlock):
@@ -144,6 +145,11 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
     text_class = _Text
     text_type = "qwen3"
     text_defaults = {}
+    default_theta = 500000.0
+    media_token_ids = (151655, 151656)
+    vision_uses_family_type = False
+    has_deepstack = True
+    expert_count_key = None
 
     def __init__(self, config):
         nn.Module.__init__(self)
@@ -170,6 +176,7 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
         if text.get("model_type") not in (None, self.family + "_text") or vision.get("model_type") not in (
             None,
             self.family + "_vision",
+            self.family if self.vision_uses_family_type else None,
         ):
             raise ValueError("Unexpected Qwen3-VL text or vision architecture")
         text.pop("architectures", None)
@@ -182,10 +189,10 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
             quantization_config=config.get("quantization_config"),
         )
         rope = dict(text.get("rope_parameters") or text.get("rope_scaling") or {})
-        rope.setdefault("rope_theta", text.get("rope_theta", 500000.0))
+        rope.setdefault("rope_theta", text.get("rope_theta", self.default_theta))
         text["rope_parameters"] = rope
-        self.image_token_id = config.get("image_token_id", 151655)
-        self.video_token_id = config.get("video_token_id", 151656)
+        self.image_token_id = config.get("image_token_id", self.media_token_ids[0])
+        self.video_token_id = config.get("video_token_id", self.media_token_ids[1])
         self.tokens_per_second = None
         vision = dict(
             {
@@ -204,6 +211,8 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
             },
             **vision,
         )
+        if not self.has_deepstack:
+            vision["deepstack_visual_indexes"] = ()
         if vision["out_hidden_size"] != text["hidden_size"]:
             raise ValueError("Qwen3-VL merged patch width must match the decoder width")
         self.model = nn.Module()
@@ -212,6 +221,20 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
             text["head_dim"] = text["hidden_size"] // text["num_attention_heads"]
         decoder = self._attach_decoder(text, self.text_class)
         self.text_config = decoder.config
+
+    def normalize_checkpoint_index(self, index):
+        index = super().normalize_checkpoint_index(index)
+        if self.expert_count_key is None:
+            return index
+        config = self.text_config
+        return normalize_expert_index(
+            index,
+            config[self.expert_count_key],
+            config["hidden_size"],
+            config["moe_intermediate_size"],
+            self.family,
+            layers="model.language_model.layers",
+        )
 
     def _visual_features(self, pixels, grid):
         return self.model.visual(pixels, grid)
@@ -240,14 +263,38 @@ class StandaloneQwen3VLMoe(StandaloneQwen3VL):
         "norm_topk_prob": True,
     }
 
-    def normalize_checkpoint_index(self, index):
-        index = super().normalize_checkpoint_index(index)
-        config = self.text_config
-        return normalize_expert_index(
-            index,
-            config["num_local_experts"],
-            config["hidden_size"],
-            config["moe_intermediate_size"],
-            self.family,
-            layers="model.language_model.layers",
-        )
+    expert_count_key = "num_local_experts"
+
+
+class StandaloneQwen35VL(StandaloneQwen3VL):
+    family = "qwen3_5"
+    architecture = "Qwen3_5ForConditionalGeneration"
+    text_class = StandaloneQwenHybrid
+    text_type = "qwen3_5_text"
+    default_theta = 10000.0
+    media_token_ids = (248056, 248057)
+    auxiliary_tensor_prefixes = ("mtp.",)
+    vision_uses_family_type = True
+    has_deepstack = False
+    text_defaults = {
+        "vocab_size": 248320,
+        "intermediate_size": 12288,
+        "num_attention_heads": 16,
+        "num_key_value_heads": 4,
+        "head_dim": 256,
+    }
+
+
+class StandaloneQwen35VLMoe(StandaloneQwen35VL):
+    family = "qwen3_5_moe"
+    architecture = "Qwen3_5MoeForConditionalGeneration"
+    text_type = "qwen3_5_moe_text"
+    expert_count_key = "num_experts"
+    text_defaults = dict(
+        StandaloneQwen35VL.text_defaults,
+        hidden_size=2048,
+        num_hidden_layers=40,
+        num_key_value_heads=2,
+        moe_intermediate_size=512,
+        shared_expert_intermediate_size=512,
+    )

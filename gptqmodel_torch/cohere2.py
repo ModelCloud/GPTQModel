@@ -33,11 +33,5 @@ class StandaloneCohere2(StandaloneCohere):
         if kinds is None:
             pattern = _positive_int(config.get("sliding_window_pattern", 4), "sliding_window_pattern")
             kinds = ["sliding_attention" if (i + 1) % pattern else "full_attention" for i in range(count)]
-        if not isinstance(kinds, list) or len(kinds) != count or any(
-            kind not in ("full_attention", "sliding_attention") for kind in kinds
-        ):
-            raise ValueError("layer_types must declare full or sliding attention for each Cohere2 layer")
-        if "sliding_attention" in kinds and config["sliding_window"] is None:
-            raise ValueError("Cohere2 sliding layers require a positive sliding_window")
         config["layer_types"] = kinds
         super().__init__(config)

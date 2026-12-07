@@ -27,6 +27,25 @@ class _TwoProjectionMLP(TwoProjectionMLP):
         self.act_fn = ACT2FN[name]
 
 
+class _Jais2Layer(_Layer):
+    mlp_class = _TwoProjectionMLP
+    norm_class = nn.LayerNorm
+
+
+class StandaloneJais2(_StandaloneDecoder):
+    family = "jais2"
+    layer_class = _Jais2Layer
+    norm_class = nn.LayerNorm
+
+    def __init__(self, config):
+        super().__init__({
+            "hidden_size": 3328, "num_attention_heads": 26, "num_hidden_layers": 32,
+            "intermediate_size": 26624, "vocab_size": 150272, "hidden_act": "relu2",
+            "mlp_bias": True, "attention_bias": True, **config,
+            "rms_norm_eps": config.get("layer_norm_eps", 1e-5),
+        })
+
+
 class _LayerNorm1P(nn.LayerNorm):
     def forward(self, x):
         return F.layer_norm(x, self.normalized_shape, 1 + self.weight, self.bias, self.eps)

@@ -15,7 +15,7 @@ from tests.test_standalone_llama import _block_model_dependencies
 from tests.test_standalone_mixtral import check_packed_moe
 
 
-@pytest.fixture(scope="module", params=["deepseek_v2", "deepseek_v3", "kimi_k2"])
+@pytest.fixture(scope="module", params=["deepseek_v2", "deepseek_v3", "kimi_k2", "sarvam_mla"])
 def packed(request, tmp_path_factory):
     from gptqmodel.models.ports.deepseek_v2.configuration_deepseek_v2 import DeepseekV2Config
     from gptqmodel.models.ports.deepseek_v2.modeling_deepseek_v2 import DeepseekV2ForCausalLM
@@ -25,6 +25,7 @@ def packed(request, tmp_path_factory):
     family = request.param
     v2 = family == "deepseek_v2"
     kimi = family == "kimi_k2"
+    sarvam = family == "sarvam_mla"
     path = tmp_path_factory.mktemp(family)
     cfg = (DeepseekV2Config if v2 else DeepseekV3Config)(
         vocab_size=512 if kimi else 96,
@@ -35,14 +36,14 @@ def packed(request, tmp_path_factory):
         num_key_value_heads=4,
         first_k_dense_replace=1,
         kv_lora_rank=32,
-        q_lora_rank=None if v2 else 32,
+        q_lora_rank=None if v2 or sarvam else 32,
         qk_nope_head_dim=16,
         qk_rope_head_dim=8,
         v_head_dim=16,
         moe_intermediate_size=32,
         n_routed_experts=4,
         n_shared_experts=1,
-        n_group=2,
+        n_group=1 if sarvam else 2,
         topk_group=2 if kimi else 1,
         num_experts_per_tok=2,
         topk_method="group_limited_greedy" if v2 else "noaux_tc",
@@ -101,6 +102,19 @@ def packed(request, tmp_path_factory):
             additional_special_tokens=[],
         ).save_pretrained(source)
     else:
+        if sarvam:
+            file = source / "config.json"
+            config = json.loads(file.read_text())
+            scaling = config.pop("rope_parameters")
+            scaling.pop("rope_type")
+            config.update(
+                model_type=family, architectures=["SarvamMLAForCausalLM"],
+                num_experts=config.pop("n_routed_experts"), num_shared_experts=config.pop("n_shared_experts"),
+                rope_scaling={**scaling, "type": "deepseek_yarn"}, head_dim=576, use_qk_norm=True,
+            )
+            for name in ("q_lora_rank", "n_group", "topk_group", "first_k_dense_replace", "num_nextn_predict_layers", "num_mtp_layers"):
+                config.pop(name, None)
+            file.write_text(json.dumps(config))
         save_tokenizer(source)
     output = path / "packed"
     subprocess.run(
@@ -110,7 +124,7 @@ def packed(request, tmp_path_factory):
         timeout=90,
     )
     assert (output / "model.safetensors.index.json").exists()
-    return output, 26 if v2 else 28
+    return output, 26 if v2 or sarvam else 28
 
 
 @pytest.mark.parametrize(
@@ -145,6 +159,18 @@ def test_latent_cache_payload(packed):
             assert position_key.shape == (2, 1, length, 8)
             torch.testing.assert_close(latent, production_cache.layers[layer].keys, atol=3e-3, rtol=3e-3)
             torch.testing.assert_close(position_key, production_cache.layers[layer].values, atol=1e-3, rtol=2e-3)
+
+
+@pytest.mark.parametrize("extra", [
+    {"num_experts": 128, "n_routed_experts": 32},
+    {"num_mtp_layers": 1},
+    {"moe_router_enable_expert_bias": False},
+])
+def test_sarvam_mla_rejects_incompatible_metadata(extra):
+    from gptqmodel_torch.deepseek import StandaloneSarvamMLA
+
+    with pytest.raises(ValueError, match="Sarvam MLA"):
+        StandaloneSarvamMLA({"model_type": "sarvam_mla", **extra})
 
 
 def test_auxiliary_mtp_checkpoint_boundaries():

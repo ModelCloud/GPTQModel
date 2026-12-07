@@ -14,3 +14,12 @@ class BertPredictionTransform(nn.Module):
 
     def forward(self, x):
         return self.LayerNorm(self.activation(self.dense(x)))
+
+
+class RemBertPredictionHead(BertPredictionTransform):
+    def __init__(self, hidden_size, output_width, eps, activation, vocab_size):
+        super().__init__(hidden_size, output_width, eps, activation)
+        self.decoder = nn.Linear(output_width, vocab_size)
+
+    def forward(self, hidden):
+        return self.decoder(super().forward(hidden))
