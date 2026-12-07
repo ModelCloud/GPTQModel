@@ -154,6 +154,8 @@ class _ModalRequest:
 
 
 class _ModalPrefill:
+    context_class = _ModalRequest
+
     def __init__(self, model):
         self.model = model
 
@@ -169,7 +171,7 @@ class _ModalPrefill:
             elif isinstance(value, list):
                 inputs[name] = tuple(value)
         ready = torch.cuda.current_stream(device).record_event() if device.type == "cuda" else None
-        return _ModalRequest(inputs, ready=ready)
+        return self.context_class(inputs, ready=ready)
 
     def forward_step(self, *, input_ids, attention_mask, cache, context, position):
         if position == 0:
@@ -193,7 +195,7 @@ class _ModalPrefill:
                 raise ValueError("The processor attention_mask must match the prompt")
             context.inputs.clear()
         else:
-            values = {}
+            values = self.continuation_inputs(context)
             context.attention_mask = torch.cat((context.attention_mask, torch.ones_like(input_ids)), dim=1)
         mask = context.attention_mask
         positions = self.position_ids(mask, input_ids.size(1))
@@ -205,6 +207,9 @@ class _ModalPrefill:
             use_cache=True,
             **values,
         ).logits[:, -1]
+
+    def continuation_inputs(self, context):
+        return {}
 
     def position_ids(self, mask, length):
         return (mask.long().cumsum(-1) - 1).masked_fill(mask == 0, 1)[:, -length:]
