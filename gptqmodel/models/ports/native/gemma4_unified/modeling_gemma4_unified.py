@@ -534,6 +534,18 @@ def _multimodal_masks(config, inputs_embeds, attention_mask, cache, position_ids
         vision = (mm_token_type_ids == 1) | (mm_token_type_ids == 2)
         starts = vision & ~nn.functional.pad(vision[:, :-1], (1, 0))
         groups = (starts.long().cumsum(-1) - 1).masked_fill(~vision, -1)
+        if config.model_type == "gemma4":
+            # Regular Gemma 4 permits future vision tokens only in local layers;
+            # past tokens, including other tokens in that image, obey the window.
+            size = groups.size(-1)
+            def local_group(batch, head, query, key):
+                q = groups[batch, query.clamp_max(size - 1)]
+                k = groups[batch, key.clamp_max(size - 1)]
+                return (query < size) & (key < size) & (q >= 0) & (q == k) & (query - key < config.text_config.sliding_window)
+
+            args = (config.text_config, inputs_embeds, attention_mask, cache, position_ids)
+            return {"full_attention": create_causal_mask(*args),
+                    "sliding_attention": create_sliding_window_causal_mask(*args, or_mask_function=local_group)}
     return create_masks_for_generate(
         config.text_config, inputs_embeds, attention_mask, cache, position_ids, block_sequence_ids=groups
     )

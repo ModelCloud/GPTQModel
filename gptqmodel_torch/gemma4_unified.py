@@ -52,6 +52,13 @@ class _Prefill(_ModalPrefill):
 
 
 class StandaloneGemma4Unified(_ImageTokenDecoder):
+    family = "gemma4_unified"
+    architecture = "Gemma4UnifiedForConditionalGeneration"
+    decoder_class = StandaloneGemma4UnifiedText
+    local_vision_only = False
+    default_window = 1024
+    default_bidirectional = "vision"
+
     processor_options = frozenset(
         {
             "pixel_values",
@@ -67,17 +74,17 @@ class StandaloneGemma4Unified(_ImageTokenDecoder):
 
     def __init__(self, config):
         super().__init__()
-        if config.get("model_type") != "gemma4_unified" or config.get("architectures") not in (
+        if config.get("model_type") != self.family or config.get("architectures") not in (
             None,
             [],
-            ["Gemma4UnifiedForConditionalGeneration"],
+            [self.architecture],
         ):
-            raise ValueError("Expected Gemma4UnifiedForConditionalGeneration")
+            raise ValueError(f"Expected {self.architecture}")
         self.config = config.copy()
-        text = {"model_type": "gemma4_unified_text", **(config.get("text_config") or {})}
+        text = {"model_type": self.family + "_text", **(config.get("text_config") or {})}
         width = text.get("hidden_size", 2304)
-        self.window = text.get("sliding_window", 1024)
-        self.bidirectional = text.get("use_bidirectional_attention", "vision") == "vision"
+        self.window = text.get("sliding_window", self.default_window)
+        self.bidirectional = text.get("use_bidirectional_attention", self.default_bidirectional) == "vision"
         self.tied_weights = bool(config.get("tie_word_embeddings", True))
         text["tie_word_embeddings"] = self.tied_weights
         text["quantization_config"] = config.get("quantization_config")
@@ -87,6 +94,10 @@ class StandaloneGemma4Unified(_ImageTokenDecoder):
             config.get("audio_token_id", 258881),
         )
         self.model = nn.Module()
+        self._build_media(config, width)
+        self._attach_decoder(text, self.decoder_class)
+
+    def _build_media(self, config, width):
         vision = config.get("vision_config")
         if vision is not None:
             self.model.embed_vision = _Vision(vision, width)
@@ -95,7 +106,6 @@ class StandaloneGemma4Unified(_ImageTokenDecoder):
             self.model.embed_audio = _Projection(
                 audio.get("audio_embed_dim", 640), width, audio.get("rms_norm_eps", 1e-6)
             )
-        self._attach_decoder(text, StandaloneGemma4UnifiedText)
 
     @staticmethod
     def normalize_checkpoint_index(index):
@@ -149,10 +159,14 @@ class StandaloneGemma4Unified(_ImageTokenDecoder):
                 x = x.masked_scatter(mask.unsqueeze(-1), features.to(x))
         if self.bidirectional and mm_token_type_ids is not None and not isinstance(attention_mask, dict):
             vision = (mm_token_type_ids == 1) | (mm_token_type_ids == 2)
-            attention_mask = vision_block_masks(vision, attention_mask, input_ids.size(1), cache, self.window)
+            attention_mask = vision_block_masks(vision, attention_mask, input_ids.size(1), cache, self.window, local_vision_only=self.local_vision_only)
         return self._text_forward(
-            inputs_embeds=x, position_ids=position_ids, attention_mask=attention_mask, cache=cache, use_cache=use_cache
+            inputs_embeds=x, position_ids=position_ids, attention_mask=attention_mask, cache=cache, use_cache=use_cache,
+            **self._token_inputs(ids),
         )
+
+    def _token_inputs(self, ids):
+        return {}
 
     def continuous_dispatch(self, **kwargs):
         dispatcher = super().continuous_dispatch(**kwargs)

@@ -229,6 +229,7 @@ class _ImageTokenDecoder(nn.Module):
         self._text_forward = decoder.forward
         self._text_dispatch = decoder.continuous_dispatch
         self.eval()
+        return decoder
 
     def get_input_embeddings(self):
         return getattr(self.model, self.text_backbone_name).embed_tokens

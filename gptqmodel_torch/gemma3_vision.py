@@ -36,7 +36,7 @@ class _Projector(nn.Module):
         return self.mm_soft_emb_norm(patches) @ self.mm_input_projection_weight
 
 
-def vision_block_masks(image, padding, length, cache, window):
+def vision_block_masks(image, padding, length, cache, window, *, local_vision_only=False):
     past = cache.get_seq_length() if cache is not None else 0
     end = past + length
     if image.ndim != 2 or image.size(1) not in (length, end):
@@ -52,10 +52,11 @@ def vision_block_masks(image, padding, length, cache, window):
         padding = torch.ones_like(image)
     if padding.shape != image.shape:
         raise ValueError("The padding mask must cover the attention prefix")
-    full = (same | (distance >= 0)) & padding[:, None, :].bool()
+    causal = distance >= 0
+    full = (causal if local_vision_only else same | causal) & padding[:, None, :].bool()
     masks = {"full_attention": full[:, None]}
     if window is not None:
-        local = same | ((distance >= 0) & (distance < window))
+        local = (same | causal) & (distance < window) if local_vision_only else same | (causal & (distance < window))
         first = max(0, past - window + 1)
         masks["sliding_attention"] = (local & padding[:, None, :].bool())[:, None, :, first:]
     return masks

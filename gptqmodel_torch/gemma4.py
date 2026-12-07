@@ -215,13 +215,16 @@ class StandaloneGemma4Text(_StandaloneDecoder):
             out[kind] = tuple(t.unsqueeze(1) for t in rotary_cos_sin(position_ids, freq, dtype))
         return out
 
+    def lookup_per_layer_inputs(self, ids):
+        terms = self.model.embed_tokens_per_layer(ids).unflatten(-1, (-1, self.ple_width))
+        return terms * terms.new_tensor(math.sqrt(self.ple_width))
+
     def _per_layer_inputs(self, x, ids, terms):
         if terms is None:
             if ids is None:
                 weight = self.model.embed_tokens.weight
                 ids = scaled_embedding_ids(weight, math.sqrt(weight.size(1)), x)
-            terms = self.model.embed_tokens_per_layer(ids).unflatten(-1, (-1, self.ple_width))
-            terms = terms * terms.new_tensor(math.sqrt(self.ple_width))
+            terms = self.lookup_per_layer_inputs(ids)
         elif terms.shape != (*x.shape[:2], len(self.model.layers), self.ple_width):
             raise ValueError("per_layer_inputs must match batch, sequence, layer count and per-layer input width")
         projected = self.model.per_layer_model_projection(x) * self.config["hidden_size"] ** -0.5
