@@ -46,6 +46,13 @@ _E2M1_MIDPOINTS = (0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0, float("inf"))
 # Exact-midpoint ties select the even encoded mantissa (codes 0, 2, 4, 6).
 _E2M1_TIE_CODES = (0, 2, 2, 4, 4, 6, 6, 7)
 _DEFAULT_HALF_WINDOW = 4
+# The E4M3 positive grid has 126 points.  A half-window of 32 expands a group
+# to at most ``2 * 32 + 2 = 66`` candidates (the incoming scale plus a
+# 65-point window), which caps the transient ``rows x candidates x 16`` replay
+# tensor.  ``NVFP4Config`` enforces the same bound for configured runs; the
+# public solver entry points validate it too because they can be called
+# directly.
+NVFP4_MAX_HALF_WINDOW = 32
 _DEFAULT_ITERATIONS = 3
 _DEFAULT_DAMP_PERCENT = 0.01
 _SCORE_FLOOR = 1e-30
@@ -426,6 +433,31 @@ def _candidate_indices(
     return torch.cat((old_index[..., None], window), dim=-1)
 
 
+def _validate_half_window(half_window: int) -> int:
+    """Return ``half_window`` after checking the candidate-window bound.
+
+    The replay tensor and the 16 sequential column steps both scale with
+    ``2 * half_window + 2`` candidates, so the bound keeps a direct caller
+    from allocating an arbitrarily large transient.  A negative value used to
+    fail inside ``torch.arange`` with an unrelated error instead of naming the
+    invalid argument.
+    """
+
+    message = (
+        f"NVFP4: `half_window` must be an integer between 0 and "
+        f"{NVFP4_MAX_HALF_WINDOW}, got {half_window!r}."
+    )
+    if isinstance(half_window, bool):
+        raise ValueError(message)
+    try:
+        value = int(half_window)
+    except (TypeError, ValueError):
+        raise ValueError(message) from None
+    if not 0 <= value <= NVFP4_MAX_HALF_WINDOW:
+        raise ValueError(message)
+    return value
+
+
 def _pow2_divisor(peak: torch.Tensor) -> torch.Tensor:
     """Return an exact power-of-two divisor at or above each finite peak.
 
@@ -473,6 +505,7 @@ def schur_replay_group(
         raise ValueError(f"Schur Replay expects a {NVFP4_BLOCK}x{NVFP4_BLOCK} U block.")
     if old_scale.shape != (w0.shape[0],):
         raise ValueError("Schur Replay expects one incoming scale per output row.")
+    half_window = _validate_half_window(half_window)
 
     device = w0.device
     w0 = w0.to(torch.float32)
@@ -601,6 +634,7 @@ def gptq_nvfp4_quantize(
 
     if selector not in {"schur_replay", "max"}:
         raise ValueError(f"Unknown NVFP4 scale selector {selector!r}.")
+    half_window = _validate_half_window(half_window)
     if weight.ndim != 2:
         raise ValueError("NVFP4 quantization expects a 2-D weight matrix.")
     if hessian.shape != (weight.shape[1], weight.shape[1]):
@@ -882,6 +916,7 @@ class NVFP4Task:
 
 __all__ = [
     "NVFP4_BLOCK",
+    "NVFP4_MAX_HALF_WINDOW",
     "NVFP4PackedWeights",
     "NVFP4QuantResult",
     "NVFP4Task",
