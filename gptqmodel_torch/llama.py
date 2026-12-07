@@ -48,7 +48,7 @@ def _rope_config(config):
     mla = config["model_type"] in ("axk1", "deepseek_v2", "deepseek_v3", "deepseek_v32", "kimi_k2")
     scaled_rotary = config["model_type"] in ("internlm2", "deci", "nemotron-nas") and kind in ("linear", "dynamic")
     if kind not in ("default", "llama3") and not (scaled_rotary or linear) and not (
-        kind == "yarn" and (mla or config["model_type"] in ("qwen2", "qwen3", "qwen3_moe", "ministral3", "olmo3", "exaone", "exaone4"))
+        kind == "yarn" and (mla or config["model_type"] in ("qwen2", "qwen3", "qwen3_moe", "mellum", "ministral3", "olmo3", "exaone", "exaone4"))
     ):
         raise ValueError(f"Unsupported rotary type {kind!r}")
     fields = {"type", "rope_type", "rope_theta", "partial_rotary_factor"}
@@ -185,7 +185,7 @@ def _validate(config, family):
         "granitemoehybrid": "GraniteMoeHybrid",
         "granitemoeshared": "GraniteMoeShared",
     }.get(family, family.capitalize())
-    mixed_schedule = family in ("cohere2", "cohere2_moe", "cohere_compass_text", "cwm")
+    mixed_schedule = family in ("cohere2", "cohere2_moe", "cohere_compass_text", "cwm", "mellum")
     is_qwen = family in ("qwen2", "qwen2_moe", "qwen3")
     if not isinstance(config, dict) or config.get("model_type") != family:
         raise ValueError(f"Standalone{title} requires model_type='{family}'")
@@ -223,7 +223,7 @@ def _validate(config, family):
         or config.get("add_cross_attention")
         or (
             config.get("use_qk_norm")
-            and family not in ("glm4_moe", "llama4_text", "qwen3", "qwen3_moe", "cohere", "cohere2", "cohere2_moe", "cohere_compass_text")
+            and family not in ("glm4_moe", "llama4_text", "qwen3", "qwen3_moe", "mellum", "cohere", "cohere2", "cohere2_moe", "cohere_compass_text")
         )
         or config.get("attention_logit_softcapping")
         or (family != "nanochat" and config.get("final_logit_softcapping"))
@@ -268,7 +268,17 @@ def _validate(config, family):
         windows = _explicit_layer_windows(config["layer_types"], config["num_hidden_layers"], window, title)
     else:
         windows = (window,) * config["num_hidden_layers"]
-    return heads, kv_heads, head_dim, group, _rope_config(config), windows
+    if family == "mellum":
+        parameters = config["rope_parameters"]
+        if not isinstance(parameters, dict) or not set(config["layer_types"]).issubset(parameters):
+            raise ValueError("Mellum requires rotary parameters for each attention type")
+        rope = {
+            window: _rope_config(dict(config, rope_parameters=parameters[kind]))
+            for window, kind in dict(zip(windows, config["layer_types"], strict=True)).items()
+        }
+    else:
+        rope = _rope_config(config)
+    return heads, kv_heads, head_dim, group, rope, windows
 
 
 def packed_group_size(config):
@@ -401,7 +411,7 @@ class _Attention(nn.Module):
             bias and not qwen2 and config["model_type"] not in ("helium", "stablelm", "glm", "glm4", "glm4_moe")
         )
         self.add_module(self.output_projection_name, packed_linear(config, heads * head_dim, width, group, out_bias))
-        self.per_head_qk_norm = config["model_type"] in ("qwen3", "qwen3_moe", "apertus", "apertus1p5_text")
+        self.per_head_qk_norm = config["model_type"] in ("qwen3", "qwen3_moe", "mellum", "apertus", "apertus1p5_text")
         if config["model_type"] == "glm4_moe":
             self.per_head_qk_norm = config.get("use_qk_norm", False)
         if self.per_head_qk_norm:
@@ -985,6 +995,7 @@ _DECODERS = {
     "qwen3_vl": (".qwen3_vl", "StandaloneQwen3VL"),
     "qwen3": StandaloneQwen3,
     "qwen3_moe": (".qwen3_moe", "StandaloneQwen3Moe"),
+    "mellum": (".qwen3_moe", "StandaloneMellum"),
     "qwen3_next": (".qwen_hybrid", "StandaloneQwenHybrid"),
     "qwen3_5_text": (".qwen_hybrid", "StandaloneQwenHybrid"),
     "qwen4_moe": (".qwen3_vl", "StandaloneQwen4VLMoe"),

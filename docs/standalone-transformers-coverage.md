@@ -170,6 +170,8 @@ NanoChat uses the shared paged attention path with reversed rotary sine, unweigh
 
 Zamba keeps one copy of its shared attention block, with separate KV and recurrent state for every layer that calls it. TeleChat retains per-head fused key and value weights and uses the same length-dependent rotary tables as the integrated model. A.X-K1 and GLM-4.7-Flash use the shared compressed MLA cache with their own expert routing and checkpoint layouts. BitNet keeps online activation quantization and accepts the floating-point latent-weight conversion route. BigBird causal checkpoints use the BERT runtime with `original_full` attention.
 
+Mellum reuses Qwen3MoE projections and expert loading for both dense and sparse layers. The declared full and sliding layers use separate rotary tables, including YaRN on full layers in the released Mellum2 Instruct config. Packed conversion supports weight-only INT4 AWQ and GPTQ, and dispatch retains the configured cache window for each layer. The existing Qwen3 route serves released Marin-32B checkpoints that declare `qwen3`.
+
 North Micro Vision uses the Cohere Compass text decoder and shared DeepStack feature injection. Pass processor-prepared `pixel_values` and `image_grid_thw` with the expanded prompt IDs. Continuous dispatch keeps the image state request-local through prefill.
 
 MPT preserves fused QKV, ALiBi, and the checkpoint's optional projection clipping. InternLM2 and InternLM2.5 keep queries grouped with their corresponding key and value heads. Their calibrated GPTQ plans follow the checkpoint's fused projections. Dynamic rotary positions are calculated per request during continuous dispatch. LFM2 and InternLM2 share the packed feed-forward implementation for the `w1`, `w3`, and `w2` checkpoint projections.
