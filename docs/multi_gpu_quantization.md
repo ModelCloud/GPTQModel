@@ -19,11 +19,11 @@ Inside `quantize_deepseek.py`, configure the pool using the logical CUDA
 indices visible to that process (`cuda:0` and `cuda:1` in this example):
 
 ```python
-from gptqmodel import CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import CalibrationConfig, GPTQModel, GPTQConfig
 from gptqmodel.quantization.config import VramStrategy
 
 model_id = "MODEL_REPO_OR_LOCAL_PATH"
-quant_config = QuantizeConfig(
+quant_config = GPTQConfig(
     bits=4,
     group_size=128,
     device="cuda:0",
@@ -914,10 +914,10 @@ environment variables:
 
 ```python
 from gptqmodel import GPTQModel
-from gptqmodel.quantization.config import QuantizeConfig
+from gptqmodel.quantization.config import GPTQConfig
 from gptqmodel.utils.p2p import P2PConfig
 
-config = QuantizeConfig(
+config = GPTQConfig(
     bits=4,
     p2p=P2PConfig(
         mode="auto",       # "auto" | "on" (force) | "off" (skip pre-enablement)

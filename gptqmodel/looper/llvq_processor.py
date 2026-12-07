@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from ..nn_modules.qlinear.llvq_torch import LLVQLinear
-from ..quantization.config import FORMAT, METHOD, LLVQQuantConfig
+from ..quantization.config import FORMAT, METHOD, LLVQConfig
 from ..quantization.llvq_codec import (
     LLVQ_SEARCH,
     llvq_column_scales,
@@ -18,7 +18,7 @@ class LLVQ(Tetra):
     """Share block Hessian compensation and rotation, with LLVQ shape indices."""
 
     search_options = LLVQ_SEARCH
-    config_cls = LLVQQuantConfig
+    config_cls = LLVQConfig
     codec_tables = staticmethod(llvq_tables)
     encode_blocks = staticmethod(llvq_encode_blocks)
     decode_words = staticmethod(llvq_decode_words)

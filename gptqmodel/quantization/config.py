@@ -10406,7 +10406,7 @@ class CodeBookSearchConfig:
 
 
 @dataclass
-class LLVQQuantConfig(_LatticeConfig):
+class LLVQConfig(_LatticeConfig):
     """Two-bit Leech lattice shell shape-gain quantization."""
 
     method: METHOD = field(default=METHOD.LLVQ)
@@ -10425,7 +10425,7 @@ class LLVQQuantConfig(_LatticeConfig):
         if isinstance(self.codebook_search, dict):
             self.codebook_search = CodeBookSearchConfig(**self.codebook_search)
         if not isinstance(self.codebook_search, CodeBookSearchConfig):
-            raise TypeError("LLVQQuantConfig.codebook_search requires a CodeBookSearchConfig or its serialized dictionary.")
+            raise TypeError("LLVQConfig.codebook_search requires a CodeBookSearchConfig or its serialized dictionary.")
         super().__post_init__()
 
     def _update_output_payload(self, out: Dict[str, Any]) -> None:
@@ -12352,7 +12352,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.PARO, FORMAT.PARO, ParoConfig),
     (METHOD.VPTQ, FORMAT.VPTQ, VPTQConfig),
     (METHOD.TETRA, FORMAT.TETRA, TetraConfig),
-    (METHOD.LLVQ, FORMAT.LLVQ, LLVQQuantConfig),
+    (METHOD.LLVQ, FORMAT.LLVQ, LLVQConfig),
     (METHOD.FITQ, FORMAT.FITQ, FITQConfig),
     (None, FORMAT.MXFP4_MACAQ, MacaqConfig),
     (METHOD.NVFP4, FORMAT.NVFP4, NVFP4Config),
@@ -12457,7 +12457,7 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
     GPTQConfig, ADMMQConfig, OstQuantConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
-    TetraConfig, LLVQQuantConfig, FITQConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config, TTBlockfloatConfig,
+    TetraConfig, LLVQConfig, FITQConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config, TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,
 )
 

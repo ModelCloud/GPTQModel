@@ -24,7 +24,7 @@ os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
 # from models.model_test import ModelTest  # noqa: E402
 from eora_calibration_data_construction import construct_c4, construct_mmlu
 
-from gptqmodel import CalibrationConfig, GPTQModel, QuantizeConfig  # noqa: E402
+from gptqmodel import CalibrationConfig, GPTQConfig, GPTQModel  # noqa: E402
 from gptqmodel.adapter.adapter import Lora
 from gptqmodel.utils.torch import torch_empty_cache  # noqa: E402
 
@@ -96,7 +96,7 @@ if __name__ == '__main__':
         rank=rank,
     )
 
-    quant_config = QuantizeConfig(
+    quant_config = GPTQConfig(
         bits=bits,
         group_size=group_size,
         desc_act=desc_act,  # bitblas only supports DESC_ACT=False

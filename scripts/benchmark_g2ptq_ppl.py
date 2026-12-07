@@ -25,7 +25,7 @@ from datashoal.hf_compat import load_dataset
 from transformers import AutoTokenizer
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
-from gptqmodel.quantization.config import G2PTQConfig, QuantizeConfig
+from gptqmodel.quantization.config import G2PTQConfig, GPTQConfig
 
 
 def token_chunks(tokenizer, split, seqlen, limit):
@@ -122,7 +122,7 @@ def main():
         }
         if alpha is not None:
             kwargs["g2ptq"] = G2PTQConfig(alpha_mse=alpha, alpha_kl=alpha)
-        qcfg = QuantizeConfig(**kwargs)
+        qcfg = GPTQConfig(**kwargs)
 
         if cuda:
             torch.cuda.empty_cache()

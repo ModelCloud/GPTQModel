@@ -246,9 +246,9 @@ The head is `thinker.lm_head`; GPTQ defaults it to 8-bit, group size 32.
 To use a 4-bit head, configure an explicit dynamic override:
 
 ```python
-from gptqmodel import QuantizeConfig
+from gptqmodel import GPTQConfig
 
-quantize_config = QuantizeConfig(
+quantize_config = GPTQConfig(
     bits=4,
     group_size=128,
     lm_head=True,

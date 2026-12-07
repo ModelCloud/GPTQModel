@@ -159,24 +159,12 @@ def _blas_report() -> dict[str, Any]:
 
 
 def _quant_config(method: str, bits: int, group_size: int):
-    """Build the method-specific quantize config through the public factory."""
-    from gptqmodel.quantization.config import FORMAT, METHOD, QuantizeConfig
+    from gptqmodel import AWQConfig, GPTQConfig, ParoConfig, QQQConfig
 
-    method_format = {
-        "gptq": (METHOD.GPTQ, FORMAT.GPTQ),
-        "awq": (METHOD.AWQ, FORMAT.GEMM),
-        "qqq": (METHOD.QQQ, FORMAT.QQQ),
-        "paro": (METHOD.PARO, FORMAT.PARO),
-    }[method]
-    kwargs: dict[str, Any] = {
-        "method": method_format[0],
-        "format": method_format[1],
-        "bits": bits,
-        "group_size": group_size,
-    }
     if method == "paro":
-        kwargs["krot"] = 8
-    return QuantizeConfig(**kwargs)
+        return ParoConfig(bits=bits, group_size=group_size, krot=8)
+    config_cls = {"gptq": GPTQConfig, "awq": AWQConfig, "qqq": QQQConfig}[method]
+    return config_cls(bits=bits, group_size=group_size)
 
 
 def _load_calibration(tokenizer, rows: int, seq_len: int) -> list[list[int]]:

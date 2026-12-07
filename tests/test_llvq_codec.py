@@ -4,7 +4,7 @@
 import pytest
 import torch
 
-from gptqmodel import CodeBookSearchConfig, LLVQQuantConfig
+from gptqmodel import CodeBookSearchConfig, LLVQConfig
 from gptqmodel.nn_modules.qlinear.llvq_torch import LLVQLinear
 from gptqmodel.quantization.llvq_codec import (
     GAIN_BIT,
@@ -116,7 +116,7 @@ def test_block_hessian_feedback_solves_tail_normal_equations():
     weight[:, 7] *= 0.04
     samples = torch.randn(width * 2, width, generator=rng)
     hessian = samples.T @ samples / len(samples) + torch.eye(width)
-    config = LLVQQuantConfig(codebook_search=CodeBookSearchConfig("fast"), percdamp=0.0)
+    config = LLVQConfig(codebook_search=CodeBookSearchConfig("fast"), percdamp=0.0)
     task = LLVQ(layer, config)
     task.nsamples = len(samples)
     result, _ = task.quantize_weight(weight, hessian, target_dtype=torch.float32)
@@ -171,7 +171,7 @@ def test_sparse_input_column_survives_rotation_pack_and_reload():
     weight[:, 37] *= 0.015
     weight[:4, 37] = torch.tensor([0.2, -0.17, 0.19, -0.14])
     layer = torch.nn.Linear(256, 128, bias=False)
-    config = LLVQQuantConfig(codebook_search=CodeBookSearchConfig())
+    config = LLVQConfig(codebook_search=CodeBookSearchConfig())
     hessian = torch.eye(256)
 
     class UnequalizedLLVQ(LLVQ):
@@ -241,13 +241,13 @@ def test_cuda_indexing_and_shortlist_match_reference(monkeypatch):
 def test_all_shells_config_round_trip():
     from gptqmodel import QuantizeConfig
 
-    assert LLVQQuantConfig().codebook_search == CodeBookSearchConfig()
+    assert LLVQConfig().codebook_search == CodeBookSearchConfig()
     with pytest.raises(TypeError, match="search_effort"):
-        LLVQQuantConfig(codebook_search=CodeBookSearchConfig(), search_effort="fast")
-    config = LLVQQuantConfig(codebook_search=CodeBookSearchConfig("all_shells"))
+        LLVQConfig(codebook_search=CodeBookSearchConfig(), search_effort="fast")
+    config = LLVQConfig(codebook_search=CodeBookSearchConfig("all_shells"))
     payload = config.to_dict()
     assert payload["codebook_search"] == {"preset": "all_shells"}
     assert "search_effort" not in payload
     restored = QuantizeConfig.from_quant_config(payload)
-    assert type(restored) is LLVQQuantConfig
+    assert type(restored) is LLVQConfig
     assert restored.codebook_search == config.codebook_search

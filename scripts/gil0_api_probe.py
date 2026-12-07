@@ -928,7 +928,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
 
     def gptq_weight_scale_floor() -> bool:
         """Check bounded MSE scales and normalized-domain floors concurrently."""
-        from gptqmodel.quantization.config import QuantizeConfig
+        from gptqmodel.quantization.config import GPTQConfig
         from gptqmodel.quantization.quantizer import Quantizer, _floor_scale_for_storage
 
         with scale_floor_lock:
@@ -946,7 +946,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             for factor in (1.0, 8.0):
                 scale_min = torch.full((8,), 2.0**-24 * factor, device="cuda")
                 weight = unit * scale_min.unsqueeze(1)
-                qcfg = QuantizeConfig(bits=4, group_size=128, sym=sym, mse=2.4, offload_to_disk=False)
+                qcfg = GPTQConfig(bits=4, group_size=128, sym=sym, mse=2.4, offload_to_disk=False)
                 quantizer = Quantizer(qcfg)
                 quantizer.configure(perchannel=True)
                 quantizer.find_params(weight, weight=True, scale_min=scale_min)

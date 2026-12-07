@@ -73,12 +73,12 @@ Projection names identify the matrices to calibrate and pack.
 
 ```python
 from gptqmodel import GPTQModel
-from gptqmodel.quantization.config import CalibrationConfig, QuantizeConfig
+from gptqmodel.quantization.config import CalibrationConfig, GPTQConfig
 
 model = GPTQModel.load(
     "deepseek-ai/DeepSeek-V4.1-Flash-1017",
     placement="accel",
-    quantize_config=QuantizeConfig(bits=4, group_size=128),
+    quantize_config=GPTQConfig(bits=4, group_size=128),
 )
 model.quantize(
     CalibrationConfig(dataset=calibration_rows),

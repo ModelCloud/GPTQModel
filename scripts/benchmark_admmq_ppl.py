@@ -38,10 +38,9 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 from gptqmodel import CalibrationConfig, GPTQModel
 from gptqmodel.quantization.config import (
     FORMAT,
-    METHOD,
     ADMMQConfig,
+    GPTQConfig,
     MSEConfig,
-    QuantizeConfig,
     RTNConfig,
 )
 from gptqmodel.utils.backend import BACKEND
@@ -91,7 +90,7 @@ def _build_config(name: str, args: argparse.Namespace):
     if name == "rtn":
         return RTNConfig(**common)
     if name == "gptq":
-        return QuantizeConfig(method=METHOD.GPTQ, **common)
+        return GPTQConfig(**common)
     if name == "admmq" or name.startswith("admmq-"):
         overrides = {"adaptive_penalty": args.admmq_adaptive_penalty == "on"}
         if name != "admmq":

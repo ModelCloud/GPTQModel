@@ -722,7 +722,7 @@ def _run_model_cell(
     import torch
 
     from gptqmodel import CalibrationConfig, GPTQModel
-    from gptqmodel.quantization.config import FORMAT, METHOD, QuantizeConfig
+    from gptqmodel.quantization.config import AWQConfig, GPTQConfig
 
     cell = str(config["cell"])
     calibration_multimodal = config["calibration_modality"] == "multimodal"
@@ -735,10 +735,8 @@ def _run_model_cell(
         kwargs["revision"] = config["revision"]
     qcfg = None
     if config["method"]:
-        method = METHOD.GPTQ if config["method"] == "gptq" else METHOD.AWQ
-        qcfg = QuantizeConfig(
-            method=method,
-            format=FORMAT.GPTQ if method == METHOD.GPTQ else FORMAT.GEMM,
+        config_cls = GPTQConfig if config["method"] == "gptq" else AWQConfig
+        qcfg = config_cls(
             bits=config["quant"]["bits"],
             group_size=config["quant"]["group_size"],
             sym=config["quant"]["sym"],

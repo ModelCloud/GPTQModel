@@ -272,11 +272,11 @@ flowchart TD
 Unregistered model with concurrent text and vision stacks:
 
 ```python
-from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, GPTQModel, GPTQConfig
 
 model = GPTQModel.load(
     "path-or-repo",
-    quantize_config=QuantizeConfig(bits=4, group_size=128, device="cuda:0"),
+    quantize_config=GPTQConfig(bits=4, group_size=128, device="cuda:0"),
     backend=BACKEND.AUTO,
     module_tree="auto",
 )

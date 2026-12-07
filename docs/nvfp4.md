@@ -22,7 +22,7 @@ weight. Neither path could produce NVFP4 **weights**.
 | Solver | — | GPTQ recursion with a per-group scale selector (`schur_replay` or `max`) |
 | Checkpoint | — | GPT-QModel NVFP4 `weight` / `weight_scale` / `weight_scale_2` |
 | Kernel | `TorchFP4Linear` (load-only) | `NVFP4Linear` packs, runs, and re-saves; fused W4A16 Triton GEMM on accelerators, portable FP32 tile decoder elsewhere |
-| Config | — | `QuantizeConfig(method="nvfp4")` → `NVFP4Config` |
+| Config | — | `NVFP4Config()` |
 
 ## Quantization flow
 
