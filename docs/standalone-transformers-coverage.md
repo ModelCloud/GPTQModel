@@ -64,7 +64,9 @@ The `gemma3n_text` decoder uses the base standalone wheel. Install the wheel wit
 
 ## Condition a BART-family decoder on prepared encoder states
 
-Standalone `BartForCausalLM`, `MBartForCausalLM`, and `PegasusForCausalLM` accept a decoder prefix as `input_ids`. To condition generation on a source, pass `encoder_hidden_states` with shape `[batch, source_length, d_model]` and an optional `encoder_attention_mask` with shape `[batch, source_length]`. A mask value of zero excludes that source position. Continuous dispatch takes one source per request through `processor_inputs` with the same field names and reuses its cross-attention projections during decoding. These registered checkpoint heads contain the decoder only. Use the matching encoder to prepare source states.
+The standalone causal decoder heads for BART, mBART, Pegasus, Blenderbot, Blenderbot Small, PLBART and Marian accept a decoder prefix as `input_ids`. To condition generation on a source, pass `encoder_hidden_states` with shape `[batch, source_length, d_model]` and an optional `encoder_attention_mask` with shape `[batch, source_length]`. A mask value of zero excludes that source position. Continuous dispatch takes one source per request through `processor_inputs` with the same field names and reuses its cross-attention projections during decoding. These registered checkpoint heads contain the decoder only. Use the matching encoder to prepare source states.
+
+For Marian checkpoints with separate vocabularies, both the target embedding and the output projection must have `decoder_vocab_size` rows. Blenderbot Small follows the registered decoder’s `scale_embedding` setting before embedding normalization. Its default is `false`.
 
 ## Decode a Whisper segment
 
