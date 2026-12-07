@@ -222,7 +222,8 @@ def summarize_admmq_diagnostics(
     fell back to RTN, or accepted a grid refresh. Condition numbers and
     iteration counts are reported as finite min/median/max distributions; an
     infinite condition number is counted separately instead of poisoning the
-    statistics.
+    statistics. The float64 factorization wall time is summarized the same way,
+    with a run total.
     """
 
     names = sorted(layers)
@@ -281,6 +282,10 @@ def summarize_admmq_diagnostics(
         if candidates and "grid_selected" in record and record["grid_selected"] != candidates[0]:
             grid_selected.append(name)
     grid_gains = [layers[name].get("grid_selection_gain") for name in solved]
+    eigh_seconds = [layers[name].get("eigh_seconds") for name in solved]
+    eigh_seconds_total = sum(
+        float(layers[name].get("eigh_seconds") or 0.0) for name in solved
+    )
 
     return {
         "layers": len(names),
@@ -303,6 +308,8 @@ def summarize_admmq_diagnostics(
         "iterations": _diagnostics_stats(iterations),
         "grid_selected_layers": grid_selected,
         "grid_selection_gain": _diagnostics_stats(grid_gains),
+        "eigh_seconds": _diagnostics_stats(eigh_seconds),
+        "eigh_seconds_total": eigh_seconds_total,
     }
 
 
@@ -670,17 +677,24 @@ class ADMMQ(GPTQ):
         # One factorization for the whole solve.  Float64 keeps the
         # preconditioned spectrum accurate; the iteration runs in the weight
         # dtype, like the reference schedule.
+        eigh_start = time.perf_counter()
         try:
             eigenvalues64, eigenvectors64 = torch.linalg.eigh(hessian_scaled.to(torch.float64))
         except torch._C._LinAlgError as exc:
             raise _AdmmNumericalFailure("eigh_failure", str(exc), iterations=0) from exc
+        eigh_seconds = time.perf_counter() - eigh_start
         del hessian_scaled
         if not bool(torch.isfinite(eigenvalues64).all()):
             raise _AdmmNumericalFailure("non_finite_eigenvalues", iterations=0)
-        eigenvalues = eigenvalues64.clamp_min(0).to(dtype)
+        # Select the adaptive penalty and the PairSwap gate from the float64
+        # spectrum. Casting the eigenvalues to the working dtype first rounds
+        # them, which can move the condition number across the 5e4/3e5
+        # thresholds and change the schedule or PairSwap decision.
+        eigenvalues64 = eigenvalues64.clamp_min(0)
+        condition_number = self._condition_number(eigenvalues64)
+        eigenvalues = eigenvalues64.to(dtype)
         eigenvectors = eigenvectors64.to(dtype)
         del eigenvalues64, eigenvectors64
-        condition_number = self._condition_number(eigenvalues)
         rho_initial, rho_update = admm_penalty_schedule(
             condition_number,
             float(cfg.rho),
@@ -744,6 +758,7 @@ class ADMMQ(GPTQ):
                             "refresh_accepted": refresh_accepted,
                             "refresh_improvement": refresh_improvement,
                             "initial_objective": initial_objective_value,
+                            "eigh_seconds": eigh_seconds,
                             "grid_mse_norm": mse_norm,
                         },
                     )
@@ -862,6 +877,7 @@ class ADMMQ(GPTQ):
             "fallback_reason": fallback_reason,
             "initial_objective": initial_objective_value,
             "final_objective": final_value,
+            "eigh_seconds": eigh_seconds,
             "grid_mse_norm": mse_norm,
         }
         if not math.isfinite(final_value):
@@ -898,6 +914,7 @@ class ADMMQ(GPTQ):
             "iterations": 0,
             "max_iter": int(self.qcfg.max_iter),
             "condition_number": None,
+            "eigh_seconds": None,
             "rho_final": None,
             "refresh_attempts": 0,
             "refresh_attempted": False,
@@ -1045,6 +1062,7 @@ class ADMMQ(GPTQ):
                         ),
                         "max_iter": int(self.qcfg.max_iter),
                         "condition_number": None,
+                        "eigh_seconds": None,
                         "rho_final": None,
                         "refresh_attempts": 0,
                         "refresh_attempted": False,

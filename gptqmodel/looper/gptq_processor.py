@@ -1235,9 +1235,9 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         layer is packed. Aggregating here preserves the run's early-stop,
         max-iteration, RTN-fallback and refinement history for the caller. The
         payload is runtime-only: it is never written to the checkpoint config.
-        One warning is logged only when a layer was skipped, fell back to RTN,
-        or produced a non-finite condition number; clean runs stay silent so
-        the normal quantization log is unchanged.
+        One info line reports the float64 factorization cost, and one warning
+        is logged only when a layer was skipped, fell back to RTN, or produced
+        a non-finite condition number.
         """
 
         with self.lock:
@@ -1247,6 +1247,17 @@ class GPTQProcessor(SharedInputCaptureProcessor):
 
         summary = summarize_admmq_diagnostics(entries)
         model.admmq_diagnostics = {"layers": entries, "summary": summary}
+
+        eigh = summary.get("eigh_seconds") or {}
+        if eigh.get("max") is not None:
+            log.info(
+                "ADMM-Q: float64 eigh %.2fs total across %d solved layers "
+                "(median %.3fs, max %.3fs).",
+                summary.get("eigh_seconds_total", 0.0),
+                summary.get("solved", 0),
+                eigh.get("median") or 0.0,
+                eigh["max"],
+            )
 
         alert = admmq_diagnostics_alert(summary)
         if alert is not None:

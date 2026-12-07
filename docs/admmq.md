@@ -68,7 +68,9 @@ its own Hessian for damping and activation ordering.
 1. Damp `H` once and precondition it by its diagonal:
    `Sigma = diag(H)^(-1/2)`, `H' = Sigma H Sigma`, `W' = W Sigma^(-1)`.
 2. Factorize `H'` once with a float64 symmetric eigendecomposition
-   (`H' = Q Lambda Q^T`). The iteration runs in the weight dtype.
+   (`H' = Q Lambda Q^T`). The adaptive-penalty and PairSwap gates read the
+   float64 spectrum before it is cast to the weight dtype. The iteration runs
+   in the weight dtype.
 3. Fit the configured grid per quantization group and initialize `D` with its
    RTN projection. With `grid_search="fallback"` (the default), retry the
    other standard grid when this start falls back to RTN or fails
@@ -109,7 +111,10 @@ its own Hessian for damping and activation ordering.
 With `pairswap_mode="auto"`, the condition number uses the full preconditioned
 spectrum. A zero eigenvalue gives an infinite condition number and enables
 PairSwap; a positive eigenvalue is used without a floor. This also covers
-rank-deficient calibration when a small damping increment rounds away.
+rank-deficient calibration when a small damping increment rounds away. The
+condition number is computed from the float64 eigenvalues, before the cast to
+the working dtype, so rounding cannot move a layer across the `5e4` or `3e5`
+gate.
 
 The adaptive penalty schedule is enabled by default and applies independently
 of `pairswap_mode`. Set `adaptive_penalty=False` to keep the configured
@@ -119,6 +124,10 @@ The solve factorizes the preconditioned Hessian with a float64
 `torch.linalg.eigh`. CPU and CUDA/HIP provide that op; device families that do
 not (MPS, XPU and NPU) run the solve on the host instead. The reconstruction
 returns to the source module device for replay.
+
+The factorization is `O(K^3)` for a layer with `K` columns and is the dominant
+per-layer cost on very wide layers. Each layer records its wall time as
+`eigh_seconds`, and the run summary reports the total, median and maximum.
 
 If activation ordering or the solve runs out of accelerator memory, retry the
 layer on CPU once using the original Hessian diagonal and source weights.
@@ -363,6 +372,7 @@ the grid refresh and PairSwap passes did.
 | `stop_reason` | `"early_stop"`, `"max_iter"`, `"skipped"`, or `"fallback"` when a numerical failure interrupted the solve or invalidated its loss. |
 | `iterations` / `max_iter` | Iterations actually run and the configured cap. |
 | `condition_number` | Preconditioned Hessian condition number; may be infinite. |
+| `eigh_seconds` | Wall time of the layer's float64 eigendecomposition. |
 | `refresh_attempts`, `refresh_accepted`, `refresh_improvement` | The single guarded grid refresh. |
 | `pairswap_ran`, `pairswap_flips` | Whether PairSwap searched and how many improving row-pair moves survived the solver's objective check. |
 | `fallback_strategy`, `fallback_to_rtn` | The selected fallback strategy, if any, and whether it was RTN. |
@@ -386,12 +396,14 @@ print(summary["early_stop_layers"])   # modules that converged early
 print(summary["max_iter_layers"])     # modules that hit max_iter
 print(summary["rtn_fallback_layers"]) # modules that kept the RTN projection
 print(summary["condition_number"])    # finite min/median/max
+print(summary["eigh_seconds"])        # finite min/median/max
 print(summary["grid_selected_layers"]) # modules where the alternate start won
 ```
 
 `summary` also reports `refresh_attempted`, `refresh_accepted`,
-`pairswap_layers`, `pairswap_flips` and the finite min/median/max
-`iterations`. Non-finite condition numbers are counted under
+`pairswap_layers`, `pairswap_flips`, the finite min/median/max `iterations`,
+and the finite min/median/max and total `eigh_seconds`. Non-finite condition
+numbers are counted under
 `summary["condition_number_nonfinite"]` instead of poisoning the statistics.
 If an iteration fails, the summary includes the condition number measured before
 the failure and any grid refresh already performed.
@@ -404,10 +416,10 @@ count. A reloaded checkpoint starts with `model.admmq_diagnostics = None`.
 For a resumed quantization, the mapping covers modules processed during the
 current invocation. A fully restored run has no new diagnostics.
 
-Logging stays quiet. `GPTQProcessor` emits one aggregate warning only when at
-least one module was skipped, fell back to RTN, or produced a non-finite
-condition number. Clean runs add no ADMM-Q lines, so the normal quantization
-progress log is unchanged.
+`GPTQProcessor` emits one info line with the total, median and maximum float64
+`eigh` time for the run, so the factorization cost is visible without a
+profiler. It emits one aggregate warning only when at least one module was
+skipped, fell back to RTN, or produced a non-finite condition number.
 
 ## Measured quality
 
