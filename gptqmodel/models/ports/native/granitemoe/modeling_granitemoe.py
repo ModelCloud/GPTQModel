@@ -110,6 +110,7 @@ class GraniteMoeDecoderLayer(GradientCheckpointingLayer):
 
 
 class GraniteMoePreTrainedModel(GranitePreTrainedModel):
+    _can_set_experts_implementation_cached_value = True
     config_class = GraniteMoeConfig
     _no_split_modules = ["GraniteMoeDecoderLayer"]
     _can_record_outputs = {
@@ -129,6 +130,7 @@ class GraniteMoePreTrainedModel(GranitePreTrainedModel):
 
 
 class GraniteMoeModel(GraniteModel, GraniteMoePreTrainedModel):
+    _can_set_experts_implementation_cached_value = True
     config_class = GraniteMoeConfig
     decoder_class = GraniteMoeDecoderLayer
     norm_class = GraniteMoeRMSNorm
@@ -154,6 +156,7 @@ def load_balancing_loss_func(gate_logits, num_experts=None, top_k=2, attention_m
 
 
 class GraniteMoeForCausalLM(GraniteForCausalLM, GraniteMoePreTrainedModel):
+    _can_set_experts_implementation_cached_value = True
     config_class = GraniteMoeConfig
     model_class = GraniteMoeModel
 
