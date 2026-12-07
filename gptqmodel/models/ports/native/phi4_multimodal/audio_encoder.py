@@ -263,7 +263,7 @@ class Phi4MultimodalAudioEmbedding(nn.Module):
         audio_attention_mask=None,
         audio_projection_mode="speech",
     ):
-        content = self.encoder(audio_input_features, audio_attention_mask)
+        content = self.encoder(audio_input_features.to(self.encoder.embed.conv[0].weight), audio_attention_mask)
         if audio_projection_mode == "speech":
             up, down = self.up_proj_for_speech, self.down_proj_for_speech
         else:

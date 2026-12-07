@@ -150,6 +150,7 @@ class Qwen3VLVisionModel(Qwen3VLPreTrainedModel):
     rotary_class = Qwen3VLVisionRotaryEmbedding
     merger_class = Qwen3VLVisionPatchMerger
     has_deepstack = True
+    deepstack_name = "deepstack_merger_list"
     block_class = Qwen3VLVisionBlock
     config_class = Qwen3VLVisionConfig
     input_modalities = ("image", "video")
@@ -165,9 +166,8 @@ class Qwen3VLVisionModel(Qwen3VLPreTrainedModel):
         self.merger = self.merger_class(config)
         self.deepstack_visual_indexes = getattr(config, "deepstack_visual_indexes", ())
         if self.has_deepstack:
-            self.deepstack_merger_list = nn.ModuleList(
-                self.merger_class(config, True) for _ in self.deepstack_visual_indexes
-            )
+            mergers = nn.ModuleList(self.merger_class(config, True) for _ in self.deepstack_visual_indexes)
+            self.add_module(self.deepstack_name, mergers)
         self.post_init()
 
     @merge_with_config_defaults
@@ -189,9 +189,13 @@ class Qwen3VLVisionModel(Qwen3VLPreTrainedModel):
         for index, block in enumerate(self.blocks):
             x = block(x, cu_seqlens=lengths, position_embeddings=rotary, max_seqlen=maximum, **kwargs)
             if index in self.deepstack_visual_indexes:
-                merge = self.deepstack_merger_list[self.deepstack_visual_indexes.index(index)]
+                merge = self.get_submodule(self.deepstack_name)[self.deepstack_visual_indexes.index(index)]
                 deepstack.append(merge(x))
-        features = {"deepstack_features": deepstack} if self.vision_output_class is BaseModelOutputWithDeepstackFeatures else {}
+        features = (
+            {"deepstack_features": deepstack}
+            if self.vision_output_class is BaseModelOutputWithDeepstackFeatures
+            else {}
+        )
         return self.vision_output_class(last_hidden_state=x, pooler_output=self.merger(x), **features)
 
 
