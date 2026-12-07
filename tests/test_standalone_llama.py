@@ -241,7 +241,7 @@ def _run(mode, checkpoint, device, destination):
     logits = result.logits.float().cpu().contiguous()
     assert torch.isfinite(logits).all()
     outputs = {"logits": logits}
-    if family == "ctrl":
+    if family in ("ctrl", "gpt_pangu"):
         typed = model(input_ids=direct, token_type_ids=direct.roll(2, dims=1), use_cache=False).logits
         assert not torch.equal(typed, result.logits)
         outputs["typed"] = typed.float().cpu().contiguous()
@@ -254,7 +254,7 @@ def _run(mode, checkpoint, device, destination):
     }
     cached_reference = padding_positions or family in (
         "phimoe", "internlm", "internlm2", "baichuan", "deci", "nemotron-nas", "telechat", "mobilellm",
-        "nanbeige", "xverse", "doge",
+        "nanbeige", "xverse", "doge", "gpt_pangu",
     )
     lfm2 = family in {"lfm2", "lfm2_moe"}
     conv_hybrid = lfm2 or family in {"falcon_h1", "bamba", "jamba", "zamba", "nemotron_h", "granitemoehybrid"}
@@ -278,6 +278,8 @@ def _run(mode, checkpoint, device, destination):
             if family == "xverse":
                 # The 256K variant scales by cache length, independently of explicit positions.
                 positions["position_ids"] = torch.arange(31 + offset, 31 + offset + chunk.size(1), device=device)[None]
+            if family == "gpt_pangu":
+                positions["position_ids"] = torch.arange(11 + offset, 11 + offset + chunk.size(1), device=device)[None]
             result = model(input_ids=chunk, cache=cache, use_cache=True, **positions, **native_masks)
             offset += chunk.size(1)
             if mode == "standalone":
