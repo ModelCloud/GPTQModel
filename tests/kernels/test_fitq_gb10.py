@@ -84,7 +84,7 @@ def test_fitq_adds_native_sm121_for_gb10(monkeypatch):
 @pytest.mark.skipif(not _gb10_available(), reason="GB10 (SM 12.1) device required")
 @pytest.mark.parametrize("m", (9, 16, 32, 64))
 def test_gb10_mma_token_tiles_match_torch(m):
-    """The MT-specialized MMA path must stay within the bf16-x tolerance."""
+    """The MT-specialized bf16 MMA path must stay within its activation tolerance."""
 
     n, k = 1024, 2048
     res = _result("t3", n, k)
@@ -94,7 +94,8 @@ def test_gb10_mma_token_tiles_match_torch(m):
     ref.pack(lin, fitq_result=res)
     nat.pack(lin, fitq_result=res)
     ref, nat = ref.cuda(), nat.cuda()
-    x = torch.randn(m, k, device="cuda")
+    # fp32 activations use the fp32 GEMM path, so exercise the bf16 MMA tiles.
+    x = torch.randn(m, k, device="cuda", dtype=torch.bfloat16)
     y_ref, y_nat = ref(x), nat(x)
-    rel = ((y_nat - y_ref).norm() / y_ref.norm()).item()
+    rel = ((y_nat.float() - y_ref.float()).norm() / y_ref.float().norm()).item()
     assert rel < 1e-2, (m, rel)
