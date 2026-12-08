@@ -310,19 +310,23 @@ See [SINQ](sinq.md#apple-silicon-mlxmetal).
 
 `MlxTWLALinear` keeps the packed INT32 ternary words, per-group scales and
 shifts, and the two Kronecker factors. The optional rotation and per-group
-activation quantizer run as MLX ops; the contraction decodes one group at a
-time and multiplies it on Metal. Each group tile is released after its
-matmul, so the packed weight is never expanded to a dense layer.
+activation quantizer run as MLX ops. One to eight tokens use a fused Metal
+GEMV: a SIMD group shares an output column, each lane decodes a strided slice
+of the packed trits, and the group reduces the per-group partials. Wider
+batches decode one group at a time and multiply it on Metal, so the packed
+weight is never expanded to a dense layer.
 
 | Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch |
 | ---: | ---: | ---: | ---: | ---: |
-| 1 | 10.94 ms | 3.54 ms | **1.22 ms** | **2.9x** |
-| 8 | 12.11 ms | 3.93 ms | **1.31 ms** | **3.0x** |
-| 128 | 16.07 ms | 4.17 ms | **1.50 ms** | **2.8x** |
+| 1 | 11.05 ms | 3.59 ms | **0.24 ms** | **14.7x** |
+| 8 | 12.34 ms | 4.13 ms | **0.30 ms** | **13.8x** |
+| 128 | 15.94 ms | 4.48 ms | **1.48 ms** | **3.0x** |
 
-The weight-only path matches the Torch FP32 reference at relative L2
-`7.1e-4`; KOTMS rotation stays at `1.9e-3` and 4-bit activation quantization
-at `1.7e-2`. See [TWLA](twla.md#apple-silicon-mlxmetal).
+The fused path is 5.0x faster than the former group loop at one token and
+4.3x at eight; it matches the Torch FP32 reference at relative L2 `2.2e-7`
+and `2.9e-7`. The 128-token dense path stays at `7.1e-4`; KOTMS rotation
+stays at `1.9e-3` and 4-bit activation quantization at `1.7e-2`. See
+[TWLA](twla.md#apple-silicon-mlxmetal).
 
 ### VPTQ linear dispatch
 

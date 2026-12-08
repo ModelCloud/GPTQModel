@@ -246,22 +246,26 @@ the output to the activation dtype.
 
 `MlxTWLALinear` transfers the packed INT32 ternary words, per-group scales
 and shifts, and the two Kronecker factors unchanged. It applies the optional
-rotation and per-group activation quantizer with MLX ops, then decodes one
-group at a time and multiplies it on Metal. The packed weight is never
-expanded to a dense layer; each group tile is released after its matmul.
+rotation and per-group activation quantizer with MLX ops. One to eight tokens
+then run a fused Metal GEMV: a SIMD group shares an output column, each lane
+decodes a strided slice of the packed trits, and the group reduces the
+per-group partials. Wider batches decode one group at a time and multiply it on
+Metal. The packed weight is never expanded to a dense layer.
 
 On an M5 Ultra with a synthetic `K=N=4096`, 2-bit ternary, group-128 layer
-without rotation and `act_bits=16`:
+without rotation and `act_bits=16`, median of 30:
 
 | Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch |
 | ---: | ---: | ---: | ---: | ---: |
-| 1 | 10.94 ms | 3.54 ms | **1.22 ms** | **2.9x** |
-| 8 | 12.11 ms | 3.93 ms | **1.31 ms** | **3.0x** |
-| 128 | 16.07 ms | 4.17 ms | **1.50 ms** | **2.8x** |
+| 1 | 11.05 ms | 3.59 ms | **0.24 ms** | **14.7x** |
+| 8 | 12.34 ms | 4.13 ms | **0.30 ms** | **13.8x** |
+| 128 | 15.94 ms | 4.48 ms | **1.48 ms** | **3.0x** |
 
-The weight-only path matches the Torch FP32 reference at relative L2
-`7.1e-4`. With KOTMS rotation the path stays at relative L2 `1.9e-3`; with
-4-bit activation quantization it stays at `1.7e-2`. See
+The fused path is 5.0x faster than the former group loop at one token and
+4.3x at eight. It matches the Torch FP32 reference at relative L2 `2.2e-7`
+(one token) and `2.9e-7` (eight); the 128-token dense path stays at `7.1e-4`.
+With KOTMS rotation the path stays at relative L2 `1.9e-3`; with 4-bit
+activation quantization it stays at `1.7e-2`. See
 [MLX runtime](mlx-runtime.md#twla-linear-dispatch).
 
 ## Measured results
