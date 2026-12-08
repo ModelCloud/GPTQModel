@@ -30,7 +30,11 @@ class GlmMoeDsaRotaryEmbedding(core.DeepseekV3RotaryEmbedding):
 
 
 class GlmMoeDsaTopkRouter(core.DeepseekV3TopkRouter):
-    pass
+    def __init__(self, config):
+        super().__init__(config)
+        self.top_k = config.num_experts_per_tok
+        self.num_group = config.n_group
+        self.topk_group = config.topk_group
 
 
 class GlmMoeDsaExperts(core.DeepseekV3Experts):

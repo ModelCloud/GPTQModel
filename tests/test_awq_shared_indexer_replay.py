@@ -28,6 +28,7 @@ import torch
 from gptqmodel import GPTQModel
 from gptqmodel.looper.input_cache import InputCache
 from gptqmodel.quantization.config import FORMAT, AWQConfig, CalibrationConfig
+from gptqmodel.utils.exl3_router_candidates import RECOVERY_GROUP_POLICY_ATTR, RECOVERY_GROUP_POLICY_CONTRACT
 from tests.tiny_remote_models import build_wordlevel_tokenizer
 
 
@@ -44,7 +45,7 @@ def _awq_config():
     )
 
 
-def _tiny_glm_moe_dsa_checkpoint(tmp_path):
+def _tiny_glm_moe_dsa_checkpoint(tmp_path, *, n_group=1):
     from transformers.models.glm_moe_dsa.configuration_glm_moe_dsa import (
         GlmMoeDsaConfig,
     )
@@ -71,6 +72,8 @@ def _tiny_glm_moe_dsa_checkpoint(tmp_path):
         n_routed_experts=4,
         n_shared_experts=1,
         num_experts_per_tok=2,
+        n_group=n_group,
+        topk_group=1,
         vocab_size=128,
         max_position_embeddings=64,
         first_k_dense_replace=1,
@@ -88,7 +91,7 @@ def _tiny_glm_moe_dsa_checkpoint(tmp_path):
     return model_dir
 
 
-def _tiny_glm5_next_checkpoint(tmp_path):
+def _tiny_glm5_next_checkpoint(tmp_path, *, n_group=1):
     from gptqmodel.models.definitions.glm5_next import _attach_glm5_next_mtp
     from gptqmodel.models.ports.native.glm5_next.configuration_glm5_next import (
         Glm5NextConfig,
@@ -112,6 +115,8 @@ def _tiny_glm5_next_checkpoint(tmp_path):
         n_routed_experts=4,
         n_shared_experts=1,
         num_experts_per_tok=2,
+        n_group=n_group,
+        topk_group=1,
         q_lora_rank=16,
         kv_lora_rank=16,
         qk_nope_head_dim=16,
@@ -301,6 +306,23 @@ def _reference_attention_output(consumer, capture):
         with torch.inference_mode():
             outputs.append(consumer.self_attn(x, **replay_kwargs)[0])
     return torch.cat(outputs, dim=0)
+
+
+@pytest.mark.parametrize(("builder", "router_path"), [
+    (_tiny_glm_moe_dsa_checkpoint, "model.layers.1.mlp.gate"),
+    (_tiny_glm5_next_checkpoint, "model.language_model.layers.3.mlp.gate"),
+], ids=["glm-moe-dsa", "glm5-next"])
+def test_glm_checkpoint_load_binds_router_geometry(tmp_path, builder, router_path):
+    model = _load(builder(tmp_path, n_group=2)).model
+    router = model.get_submodule(router_path)
+    config = model.config.get_text_config()
+    assert router.top_k == config.num_experts_per_tok
+    assert (router.num_group, router.topk_group) == (2, 1)
+    assert getattr(router, RECOVERY_GROUP_POLICY_ATTR) == {
+        "contract": RECOVERY_GROUP_POLICY_CONTRACT,
+        "num_groups": 2,
+        "topk_groups": 1,
+    }
 
 
 def test_glm_moe_dsa_shared_indexer_replay_is_per_batch(tmp_path):
