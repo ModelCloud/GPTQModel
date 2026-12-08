@@ -275,6 +275,15 @@ class InklingNormedEmbedding(nn.Embedding):
 
 
 class InklingPreTrainedModel(LlamaPreTrainedModel):
+    _keep_in_fp32_modules_strict = [
+        "attn_sconv",
+        "mlp_sconv",
+        "k_sconv",
+        "v_sconv",
+        "e_score_correction_bias",
+        "gate.global_scale",
+    ]
+
     config_class = InklingConfig
     _can_set_experts_implementation_cached_value = True
     _can_record_outputs = {

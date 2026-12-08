@@ -340,6 +340,29 @@ def test_real_mamba_padding_and_future_tokens_cannot_affect_valid_prefix():
         torch.testing.assert_close(actual[mask[:, :-2].bool()], padded[:, :-2][mask[:, :-2].bool()], atol=5e-8, rtol=2e-6)
 
 
+def test_half_load_restores_the_declared_fp32_router_tensors(tmp_path):
+    """#6973: the fp32 router policy survives a half-precision load.
+
+    The checkpoint stores ``gate.weight`` and ``e_score_correction_bias`` in
+    FP32. A FP16 load must restore exactly those tensors to FP32 through
+    ``_keep_in_fp32_modules_strict``; every other checkpoint tensor narrows.
+    """
+
+    from gptqmodel import GPTQModel
+
+    checkpoint(tmp_path)
+    loaded = GPTQModel.load(
+        str(tmp_path), device="cpu", dtype=torch.float16, attn_implementation="eager"
+    )
+
+    assert type(loaded.model) is NemotronHForCausalLM
+    moe = loaded.model.model.layers[3].mixer
+    assert moe.gate.weight.dtype is torch.float32
+    assert moe.gate.e_score_correction_bias.dtype is torch.float32
+    assert moe.experts.up_proj.dtype is torch.float16
+    assert loaded.model.model.embeddings.weight.dtype is torch.float16
+
+
 @pytest.mark.parametrize("offload", [False, True])
 @pytest.mark.parametrize("layout", ["hybrid", "dense", "moe", "latent"])
 def test_public_awq_packs_every_decoder_linear_and_reload_is_exact(tmp_path, offload, layout):

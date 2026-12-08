@@ -180,6 +180,10 @@ class ZambaHybridLayer(GradientCheckpointingLayer):
 
 
 class ZambaPreTrainedModel(mistral.MistralPreTrainedModel):
+    # ``ZambaMambaMixer`` builds ``A_log`` from an explicit fp32 ``A`` and reads
+    # it back as fp32; keep it fp32 under every half dtype (issue #6136).
+    _keep_in_fp32_modules_strict = ["A_log"]
+
     config_class = ZambaConfig
     _no_split_modules = ["ZambaMambaDecoderLayer", "ZambaHybridLayer"]
     _can_record_outputs = {"hidden_states": ZambaMambaDecoderLayer, "attentions": ZambaAttention}

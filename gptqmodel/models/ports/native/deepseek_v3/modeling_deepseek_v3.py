@@ -170,8 +170,8 @@ class DeepseekV3TopkRouter(nn.Module):
         super().__init__()
         self.config = config
         self.num_experts = config.n_routed_experts if hasattr(config, "n_routed_experts") else config.num_experts
-        self.weight = nn.Parameter(torch.empty(self.num_experts, config.hidden_size))
-        self.register_buffer("e_score_correction_bias", torch.zeros(self.num_experts))
+        self.weight = nn.Parameter(torch.empty(self.num_experts, config.hidden_size, dtype=torch.float32))
+        self.register_buffer("e_score_correction_bias", torch.zeros(self.num_experts, dtype=torch.float32))
 
     def forward(self, hidden_states):
         cfg = self.config
@@ -218,6 +218,8 @@ class DeepseekV3DecoderLayer(mistral.MistralDecoderLayer):
 
 
 class DeepseekV3PreTrainedModel(mistral.MistralPreTrainedModel):
+    _keep_in_fp32_modules_strict = ["e_score_correction_bias", "gate.weight"]
+
     config_class = DeepseekV3Config
     _no_split_modules = ["DeepseekV3DecoderLayer"]
     _can_set_experts_implementation_cached_value = True
