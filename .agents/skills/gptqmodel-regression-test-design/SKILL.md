@@ -238,6 +238,32 @@ calibration objectives and candidate ranking, use the
   fusion, compare with the unfused reference before and after storage rounding
   and verify rollback on rejection.
 
+#### When batch size changes where a weight rounds
+
+Keep the packed module and activation dtype fixed. Repeat one input row across
+the batch sizes that select GEMV, GEMM or a fallback. Compare every output row
+with the same independent wide dot product, rounded to the promised output
+dtype. On the target device, observe which implementation ran. Include an
+ordinary scale that still takes the fast path so that forcing every call
+through the fallback fails the test.
+
+Choose scales from the operand each path narrows. In uniform SINQ, an affine
+weight of `2**-24` times a column scale of `0.5` folds to `2**-25`, which
+rounds to zero in FP16. With 2048 such terms and an activation of 512, the
+expected output is exactly `1/32`. Moving the scale one FP32 step above 0.5
+makes premature narrowing round *up* to the smallest FP16 subnormal. Both
+wrong answers are finite. Check exact values for this fixture and exercise
+the separate lower bound used by the dispatcher.
+See the [SINQ CPU fixtures](../../../tests/test_sinq.py) and
+[device batch comparison](../../../tests/test_sinq_gpu.py).
+
+At the upper end, pair the target dtype's overflow midpoint with the preceding
+value in the source dtype. Multiply by a small activation so both correct
+outputs fit, and include a zero row to expose `0 * inf`. A conservative
+payload bound can send both boundary cases to the wide path. Use a separate
+in-range payload for the fast-path control, as in the
+[BF16 block-decode tests](../../../tests/test_fp8_block_bf16_range.py).
+
 ## Make coverage executable and report it honestly
 
 The PR's validation table must name: invariant/trigger, test node, red evidence,
