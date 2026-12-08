@@ -151,3 +151,71 @@ def test_gptq_range_safe_weight_and_scale_replacement():
     assert layer(x).count_nonzero() == 0
     layer.scales.fill_(1e5)
     torch.testing.assert_close(layer(x), torch.zeros_like(x), atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("fmt", ["gptq", "gptq_v2"])
+def test_standalone_gptq_cuda_rounds_once_after_reduction(fmt):
+    from gptqmodel_torch.gptq import _unpack_last, quantize_gptq_weight
+
+    if not torch.cuda.is_available() or torch.version.hip is not None or not torch.cuda.is_bf16_supported():
+        pytest.skip("NVIDIA CUDA BF16 required")
+    generator = torch.Generator(device="cuda").manual_seed(402)
+    width, outputs, group = 3072, 256, 128
+    source = (torch.randn(outputs, width, generator=generator, device="cuda") / 64).to(torch.bfloat16)
+    packed = quantize_gptq_weight(source, group_size=group, checkpoint_format=fmt)
+    bias = torch.randn(outputs, generator=generator, device="cuda", dtype=torch.float32)
+    values = torch.randn(9, width, generator=generator, device="cuda", dtype=torch.bfloat16)
+
+    layer_no_bias = GPTQLinear(width, outputs, group, False, checkpoint_format=fmt).to("cuda")
+    layer_no_bias.load_state_dict(packed)
+    layer_with_bias = GPTQLinear(width, outputs, group, True, checkpoint_format=fmt).to("cuda")
+    layer_with_bias.load_state_dict({**packed, "bias": bias})
+
+    groups = layer_no_bias.g_idx.long()
+    codes = _unpack_last(layer_no_bias.qweight.T)
+    zeros = _unpack_last(layer_no_bias.qzeros)
+    if fmt == "gptq":
+        zeros = (zeros + 1) & 15
+    weight = ((codes - zeros[groups].T).float() * layer_no_bias.scales[groups].T).to(torch.bfloat16)
+
+    with torch.inference_mode():
+        expected_no_bias = torch.mm(values, weight.T, out_dtype=torch.float32).to(values.dtype)
+        expected_with_bias = torch.addmm(bias, values, weight.T, out_dtype=torch.float32).to(values.dtype)
+        torch.testing.assert_close(layer_no_bias(values), expected_no_bias, atol=0, rtol=0)
+        torch.testing.assert_close(layer_with_bias(values), expected_with_bias, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable"))],
+)
+def test_standalone_gptq_keeps_wide_bias_in_fp32_epilogue(device):
+    # FP32 bias -65536.0 overflows to -inf if narrowed to FP16 before canceling +65536.0.
+    layer = GPTQLinear(16, 8, 16, True, checkpoint_format="gptq_v2").to(device)
+    layer.qweight.fill_(0x11111111)
+    layer.qzeros.zero_()
+    layer.scales.fill_(4096.0)
+    with torch.no_grad():
+        layer.bias.fill_(-65536.0)
+    x = torch.ones(2, 16, device=device, dtype=torch.float16)
+    with torch.inference_mode():
+        torch.testing.assert_close(layer(x), torch.zeros(2, 8, device=device, dtype=torch.float16), atol=0, rtol=0)
+
+    # Autograd path must remain differentiable and keep the wide bias in FP32.
+    x_grad = x.clone().requires_grad_(True)
+    out = layer(x_grad)
+    torch.testing.assert_close(out, torch.zeros_like(out), atol=0, rtol=0)
+    out.sum().backward()
+    assert x_grad.grad is not None and layer.bias.grad is not None
+
+    # FP32 bias precision below BF16 ULP participates in the FP32 epilogue before rounding once.
+    bf16_layer = GPTQLinear(16, 8, 16, True, checkpoint_format="gptq_v2").to(device)
+    bf16_layer.qweight.fill_(0x11111111)
+    bf16_layer.qzeros.zero_()
+    bf16_layer.scales.fill_(0.004 / 16.0)
+    with torch.no_grad():
+        bf16_layer.bias.fill_(1.0009765625)
+    x_bf16 = torch.ones(2, 16, device=device, dtype=torch.bfloat16)
+    expected = torch.full((2, 8), 0.004 + 1.0009765625, device=device, dtype=torch.float32).to(torch.bfloat16)
+    with torch.inference_mode():
+        torch.testing.assert_close(bf16_layer(x_bf16), expected, atol=0, rtol=0)

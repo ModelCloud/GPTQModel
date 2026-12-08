@@ -86,6 +86,20 @@ class GPTQLinear(nn.Module):
         )
         # Overflowing individual weights can still have a finite dot product.
         operand_dtype = decode_dtype if bound > torch.finfo(x.dtype).max else x.dtype
+        wide_bias = (
+            self.bias is not None
+            and self.bias.dtype != x.dtype
+            and torch.finfo(self.bias.dtype).bits >= torch.finfo(x.dtype).bits
+        )
+        cuda_fp32_reduce = (
+            operand_dtype == x.dtype
+            and x.device.type == "cuda"
+            and torch.version.hip is None
+            and x.dtype in (torch.float16, torch.bfloat16)
+            and not torch.is_autocast_enabled("cuda")
+            and (self.bias is None or self.bias.dtype != torch.float64)
+        )
+        flat = x.reshape(-1, self.in_features) if cuda_fp32_reduce else None
         outputs = []
         for start in range(0, self.out_features, tile):
             end = min(start + tile, self.out_features)
@@ -96,13 +110,36 @@ class GPTQLinear(nn.Module):
             weight = (codes - zeros[groups].T).to(decode_dtype) * self.scales[:, start:end][groups].T
             weight = weight.to(operand_dtype)
             bias = self.bias[start:end] if self.bias is not None else None
-            if bias is not None:
-                bias = bias.to(operand_dtype)
-            if operand_dtype == x.dtype:
+            if cuda_fp32_reduce:
+                # CUDA can split the reduction and round each partial sum in the output dtype.
+                # The FP32-output operators have no autograd formula, so keep the linear
+                # path when a caller differentiates through an operand.
+                needs_grad = torch.is_grad_enabled() and (
+                    x.requires_grad or weight.requires_grad or (bias is not None and bias.requires_grad)
+                )
+                if not needs_grad:
+                    if bias is None:
+                        output = torch.mm(flat, weight.T, out_dtype=torch.float32)
+                    elif torch.compiler.is_compiling():
+                        output = torch.mm(flat, weight.T, out_dtype=torch.float32) + bias.float()
+                    else:
+                        output = torch.addmm(bias.float(), flat, weight.T, out_dtype=torch.float32)
+                    outputs.append(output.to(x.dtype).reshape(*x.shape[:-1], end - start))
+                    continue
+            if operand_dtype == x.dtype and not wide_bias:
+                if bias is not None:
+                    bias = bias.to(operand_dtype)
                 outputs.append(nn.functional.linear(x, weight, bias))
             else:
+                wide_dtype = (
+                    torch.float64
+                    if decode_dtype == torch.float64 or (bias is not None and bias.dtype == torch.float64)
+                    else torch.float32
+                )
+                if bias is not None:
+                    bias = bias.to(wide_dtype)
                 with torch.autocast(x.device.type, enabled=False):
-                    outputs.append(nn.functional.linear(x.to(operand_dtype), weight, bias).to(x.dtype))
+                    outputs.append(nn.functional.linear(x.to(wide_dtype), weight.to(wide_dtype), bias).to(x.dtype))
         return outputs[0] if len(outputs) == 1 else torch.cat(outputs, dim=-1)
 
 
