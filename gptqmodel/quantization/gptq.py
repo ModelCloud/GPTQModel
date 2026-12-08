@@ -3268,8 +3268,7 @@ class GPTQ:
 
         diag = self.finalize_hessian(target_device=target_device)
         self._release_deferred_hessian_sources()
-        original_weight = self.clone_module(device=target_device)
-        weight = original_weight
+        weight = self.clone_module(device=target_device)
         inverse_permutation = None
         group_permutation = None
 
@@ -3314,8 +3313,14 @@ class GPTQ:
         else:
             g_idx = base_group_index
 
+        # The column error is the same sum in either frame, so it is taken
+        # here and scattered back: that lets the un-permutation run in place
+        # and keeps the unpermuted source table out of the peak.
+        column_error = (weight - quantized).square().sum(dim=0)
         if inverse_permutation is not None:
             quantized = quantized[:, inverse_permutation]
+            column_error = column_error[inverse_permutation]
+        del weight
 
         if group_permutation is not None:
             full_group_count = self.columns // group_size
@@ -3335,7 +3340,6 @@ class GPTQ:
         # from the former double-precision product by at most one ULP.
         floor = torch.clamp(diag.max() * 1e-6, min=1e-6)
         effective_diag = torch.clamp(diag, min=floor) + self.qcfg.damp_percent * diag.mean()
-        column_error = (original_weight - quantized).square().sum(dim=0)
         if self.nsamples:
             avg_loss = (0.5 * torch.sum(effective_diag * column_error) / self.nsamples).item()
         else:
