@@ -717,6 +717,82 @@ def test_oversized_copy_is_streamed_in_small_windows(tmp_path):
     torch.testing.assert_close(value, load_file(shard)["layers.0.proj.weight"].half())
 
 
+def _shrink_archive_default(monkeypatch, max_materialized_bytes=64):
+    """Make DataShoal's archive default smaller than the fixture tensor.
+
+    Model-weight reads must not inherit that default, and the regression needs
+    no >1 GiB fixture to observe it.
+    """
+
+    from dataclasses import replace
+
+    from datashoal.safetensors import TensorLimits
+    from datashoal.torch_ranges import CheckpointIndex as DataShoalIndex
+
+    small = replace(TensorLimits(), max_materialized_bytes=max_materialized_bytes)
+    monkeypatch.setattr(DataShoalIndex.__init__, "__kwdefaults__", {"limits": small})
+    # `SafeTensorsHandle` keeps its own copy of the default, so shrink it too;
+    # otherwise the handle would still read with the 1 GiB archive budget.
+    from datashoal import _compat_safetensors
+
+    monkeypatch.setattr(_compat_safetensors, "_DEFAULT_LIMITS", small)
+    return small
+
+
+def test_checkpoint_index_uses_the_model_weight_materialization_budget(tmp_path, monkeypatch):
+    """A model weight above the 1 GiB archive default must still materialize.
+
+    Apertus 1.5 stores a 266752 x 4096 bf16 embedding (2.04 GiB). The lazy
+    shell could not read it, so `model.language_model.embed_tokens` stayed on
+    `meta` and the post-quantization offload raised.
+    """
+
+    from gptqmodel.weight_loader import reader
+
+    value = torch.arange(64, dtype=torch.float32).reshape(8, 8)
+    save_file({"embed.weight": value}, str(tmp_path / "model.safetensors"))
+    _shrink_archive_default(monkeypatch)
+
+    index = reader.CheckpointIndex([str(tmp_path / "model.safetensors")])
+    # `dtype` forces an owning copy, the path that enforced the old budget.
+    [(ref, tensor)] = index.load(["embed.weight"], dtype=torch.float16, zero_copy=False)
+    assert ref.wire.nbytes == value.numel() * value.element_size() == 256
+    torch.testing.assert_close(tensor, value.half())
+
+    assert index.limits.max_materialized_bytes == reader.MODEL_WEIGHT_MATERIALIZATION_BYTES
+    assert ref.limits.max_materialized_bytes == index.limits.max_materialized_bytes
+
+
+def test_explicit_materialization_limit_is_not_overridden(tmp_path):
+    from dataclasses import replace
+
+    from datashoal.safetensors import TensorLimits
+
+    from gptqmodel.weight_loader import reader
+
+    value = torch.arange(64, dtype=torch.float32).reshape(8, 8)
+    save_file({"embed.weight": value}, str(tmp_path / "model.safetensors"))
+    index = reader.CheckpointIndex(
+        [str(tmp_path / "model.safetensors")],
+        limits=replace(TensorLimits(), max_materialized_bytes=64),
+    )
+    assert index.limits.max_materialized_bytes == 64
+    with pytest.raises(ValueError, match="max_materialized_bytes"):
+        list(index.load(["embed.weight"], dtype=torch.float16, zero_copy=False))
+
+
+def test_safe_open_uses_the_model_weight_materialization_budget(tmp_path, monkeypatch):
+    from gptqmodel.weight_loader import safe_open
+
+    value = torch.arange(64, dtype=torch.float32).reshape(8, 8)
+    save_file({"embed.weight": value}, str(tmp_path / "model.safetensors"))
+    _shrink_archive_default(monkeypatch)
+
+    with safe_open(str(tmp_path / "model.safetensors")) as handle:
+        tensor = handle.get_tensor("embed.weight")
+    torch.testing.assert_close(tensor, value)
+
+
 def test_misaligned_tensor_offsets_are_read_correctly(tmp_path):
     state = {"a.odd": torch.arange(3, dtype=torch.uint8), "b.weight": torch.randn(5, 3), "c.bias": torch.randn(7).double()}
     save_file(state, str(tmp_path / "m.safetensors"))
