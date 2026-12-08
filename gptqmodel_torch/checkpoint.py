@@ -396,13 +396,16 @@ def _quantize_checkpoint(
     from .llama import decoder_class
 
     cls = decoder_class(config, required_family=required_family)
-    index = _checkpoint_index(source)
     construct = getattr(cls, "from_dense_index", None)
+    # Open weight shards early only when the decoder needs them to determine its layout.
+    index = _checkpoint_index(source) if construct is not None else None
     with torch.device("meta"):
         model = cls(config) if construct is None else construct(config, index)
     shapes, projections = _source_shapes(model)
     if calibrated and plan.projection_keys(model) != projections:
         raise ValueError("Calibration groups do not cover the checkpoint's packed projections")
+    if index is None:
+        index = _checkpoint_index(source)
     index = _model_index(index, model)
     keys = set(index.keys())
     tied_keys = checkpoint_tied_keys(model)
