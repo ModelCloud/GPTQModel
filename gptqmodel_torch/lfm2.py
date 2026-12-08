@@ -44,6 +44,8 @@ class _ShortConv(nn.Module):
 
 
 class _Lfm2Block(nn.Module):
+    attention_class = _Lfm2Attention
+
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
         width = config["hidden_size"]
@@ -51,10 +53,13 @@ class _Lfm2Block(nn.Module):
         if config["layer_types"][index] == "conv":
             self.conv = _ShortConv(config, index, group)
         else:
-            self.self_attn = _Lfm2Attention(config, index, heads, kv_heads, head_dim, group)
+            self.self_attn = self.attention_class(config, index, heads, kv_heads, head_dim, group)
         self.operator_norm = _RMSNorm(width, eps)
         self.ffn_norm = _RMSNorm(width, eps)
         self.feed_forward = self.make_feed_forward(config, index, group)
+        if config.get("use_sandwich_norm", False):
+            self.post_operator_norm = _RMSNorm(width, eps)
+            self.post_ffn_norm = _RMSNorm(width, eps)
 
     def make_feed_forward(self, config, index, group):
         return _W1W3W2MLP(config, group)
@@ -66,15 +71,23 @@ class _Lfm2Block(nn.Module):
             if hasattr(self, "conv")
             else self.self_attn(normalized, rotations, mask, cache)
         )
+        if hasattr(self, "post_operator_norm"):
+            residual = self.post_operator_norm(residual)
         hidden = hidden + residual
-        return hidden + self.feed_forward(self.ffn_norm(hidden))
+        output = self.feed_forward(self.ffn_norm(hidden))
+        if hasattr(self, "post_ffn_norm"):
+            output = self.post_ffn_norm(output)
+        return hidden + output
 
 
-class StandaloneLfm2(HybridDecoder):
-    family = "lfm2"
-    layer_class = _Lfm2Block
+class _LfmDecoder(HybridDecoder):
     final_norm_name = "embedding_norm"
     mask_single_recurrent_token = True
+
+
+class StandaloneLfm2(_LfmDecoder):
+    family = "lfm2"
+    layer_class = _Lfm2Block
 
     def __init__(self, config):
         count = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")

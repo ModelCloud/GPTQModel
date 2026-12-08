@@ -69,15 +69,16 @@ def test_hybrid_packed_state_and_interleaved_generation(packed, device, tmp_path
     compare_hybrid_checkpoint(packed, device, tmp_path)
 
 
-def compare_hybrid_checkpoint(packed, device, tmp_path, *, atol=1e-3):
+def compare_hybrid_checkpoint(packed, device, tmp_path, *, atol=1e-3, state_atol=None):
     for mode in ("reference", "standalone"):
         _worker(mode, packed, device, tmp_path / f"{mode}.json")
     reference = load_file(tmp_path / "reference.safetensors")
     actual = load_file(tmp_path / "standalone.safetensors")
     assert actual.keys() == reference.keys()
     for key in reference:
+        tolerance = state_atol if state_atol is not None and key.startswith(("k", "v", "conv", "ssm")) else atol
         torch.testing.assert_close(
-            actual[key], reference[key], rtol=3e-3, atol=atol, msg=lambda detail: f"{key}: {detail}"
+            actual[key], reference[key], rtol=3e-3, atol=tolerance, msg=lambda detail: f"{key}: {detail}",
         )
     assert json.loads((tmp_path / "reference.json").read_text()) == json.loads(
         (tmp_path / "standalone.json").read_text()
@@ -95,7 +96,7 @@ def padding_probe(model, device, *, absolute_positions=False, recurrent_only=Fal
     return {"padded": torch.cat([a.logits, b.logits], 1)[mask].float().cpu()}
 
 
-def compare_request_state(model, device):
+def compare_request_state(model, device, *, atol=1e-3, rtol=3e-3):
     from gptqmodel_torch.dispatch import _BatchCache
 
     dispatch = model.continuous_dispatch(page_size=2)
@@ -111,7 +112,9 @@ def compare_request_state(model, device):
                 continue
             ids = torch.tensor([request.tokens[:request.position]], device=device)
             ref = model(ids, use_cache=True).cache
-            paged = _BatchCache([request], 2, len(model.model.layers))
+            paged = _BatchCache(
+                [request], 2, len(model.model.layers), dispatch.sliding_window, dispatch.layer_windows,
+            )
             for layer, block in enumerate(model.model.layers):
                 pairs = []
                 if hasattr(block, "self_attn") or hasattr(block, "mamba_decoder") or getattr(block, "block_type", None) == "full_attention":
@@ -123,6 +126,6 @@ def compare_request_state(model, device):
                 if hasattr(block, "conv"):
                     pairs.append((paged.get_conv_state(layer), ref.get_conv_state(layer)))
                 for actual, expected in pairs:
-                    torch.testing.assert_close(actual.float(), expected.float(), rtol=3e-3, atol=1e-3)
+                    torch.testing.assert_close(actual.float(), expected.float(), rtol=rtol, atol=atol)
             inspected.add(name)
     assert inspected == {"first", "second"}

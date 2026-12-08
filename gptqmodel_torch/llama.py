@@ -278,7 +278,7 @@ def _validate(config, family):
     if (
         not is_qwen
         and not mixed_schedule
-        and family not in ("lfm2", "lfm2_moe")
+        and family not in ("lfm2", "lfm2_moe", "lfm3")
         and config.get("layer_types") is not None
         and config["layer_types"]
         != [uniform_attention] * config["num_hidden_layers"]
@@ -291,6 +291,8 @@ def _validate(config, family):
         windows = _qwen_windows(config)
     elif family == "exaone_moe" and config.get("sliding_windows") is not None:
         windows = tuple(window or None for window in config["sliding_windows"])
+    elif family == "lfm3":
+        windows = tuple(window if kind == "sliding_attention" else None for kind in config["layer_types"])
     elif mixed_schedule:
         windows = _explicit_layer_windows(config["layer_types"], config["num_hidden_layers"], window, title)
     else:
@@ -439,7 +441,7 @@ class _Attention(nn.Module):
         )
         self.add_module(self.output_projection_name, packed_linear(config, heads * head_dim, width, group, out_bias))
         self.per_head_qk_norm = config["model_type"] in (
-            "qwen3", "qwen3_moe", "mellum", "apertus", "apertus1p5_text", "doge", "dots1",
+            "qwen3", "qwen3_moe", "mellum", "apertus", "apertus1p5_text", "doge", "dots1", "lfm3",
         )
         if config["model_type"] == "glm4_moe":
             self.per_head_qk_norm = config.get("use_qk_norm", False)
@@ -462,8 +464,11 @@ class _Attention(nn.Module):
         q, k, v = self.position_and_cache(
             q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2), rotations, cache, cache_slot=cache_slot,
         )
-        y = self.attend(q, k, v, mask)
+        y = self.attention_context(x, q, k, v, mask)
         return self.project_output(y.transpose(1, 2).reshape(*x.shape[:2], -1))
+
+    def attention_context(self, x, q, k, v, mask):
+        return self.attend(q, k, v, mask)
 
     def position_and_cache(self, q, k, v, rotations, cache, *, cache_slot=None):
         q, k = self.position_qk(q, k, rotations)
@@ -1028,6 +1033,7 @@ _DECODERS = {
     "lfm2_vl": (".lfm2_vl", "StandaloneLfm2Vl"),
     "lfm2": (".lfm2", "StandaloneLfm2"),
     "lfm2_moe": (".lfm2_moe", "StandaloneLfm2Moe"),
+    "lfm3": (".lfm3", "StandaloneLfm3"),
     "llama": StandaloneLlama,
     "llama4": (".llama4", "StandaloneLlama4"),
     "llama4_text": (".llama4", "StandaloneLlama4Text"),

@@ -65,8 +65,8 @@ class HybridDecoder(_StandaloneDecoder):
             recurrent_mask = padding[:, -x.size(1) :, None].to(x.dtype)
         start = cache.get_seq_length() if isinstance(cache, _HybridCache) else None
         context = self.layer_context(x, rotations)
-        for layer in self.model.layers:
-            x = layer(x, context, masks[None], recurrent_mask, cache)
+        for layer, window in zip(self.model.layers, self.layer_windows, strict=True):
+            x = layer(x, context, masks[window], recurrent_mask, cache)
         if start is not None:
             # Sequential hybrids may have a recurrent layer at index zero, or no attention layers.
             cache.seen = start + x.size(1)

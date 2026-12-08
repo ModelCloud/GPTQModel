@@ -202,7 +202,23 @@ flowchart LR
 
 The published 7B checkpoint matches 354 tensors and 224 packable projections. The A13B checkpoint matches 6,530 tensors and 6,368 packable projections. [7B release](https://huggingface.co/tencent/Hunyuan-7B-Instruct/tree/6fd6ecb05e76589bc43b79f49e3619445c6b4593), [A13B release](https://huggingface.co/tencent/Hunyuan-A13B-Instruct/tree/290ddb9a56ed23c2c83a1c8081533e58925df952)
 
-The standalone `lfm2` causal decoder uses the hybrid paged cache. Attention layers store KV pages. Short-convolution layers retain each request's last `conv_L_cache` projected inputs and share the causal depthwise operation with Mamba. The AWQ and GPTQ v2 checkpoint routes keep depthwise convolution weights dense.
+The standalone `lfm2` causal decoder uses the hybrid paged cache. Attention layers store KV pages. Short-convolution layers retain each request's last `conv_L_cache` projected inputs and share the causal depthwise operation with Mamba. The AWQ and GPTQ v2 checkpoint routes keep depthwise convolution weights dense. Dense LFM2 text supports activation-calibrated GPTQ using the same per-layer replay plan as LFM3 text.
+
+The `lfm3` route adds LFM3-1.7B text and Base to the same hybrid cache. It uses the rotary table selected by each layer, including partial rotation for full attention and the local rotary base for sliding attention. INT4 AWQ GEMM and GPTQ v2 conversion retain the per-head sigmoid gates, depthwise convolution, sandwich norms, and tied embedding in floating point. Calibration replays each convolution or attention block with its original mask and rotary table.
+
+| Checkpoint type | Previous standalone route | Current standalone route |
+| --- | --- | --- |
+| `lfm3` | Unsupported | INT4 conversion, packed reload, and continuous text generation |
+
+```mermaid
+flowchart LR
+    A[Packed LFM3 text checkpoint] --> B[Hybrid decoder]
+    B --> C[Full attention KV pages]
+    B --> D[Sliding attention KV pages]
+    B --> E[Request-local convolution history]
+```
+
+Both published checkpoint inventories match 286 tensors and 142 quantizable projections. The canonical name and shape inventory has SHA-256 `4bccf5691a8ad1b533f1d437b1d1bcc06676c0ef0f9a2add75284d088f332336`. [Pinned LFM3-1.7B release](https://huggingface.co/LiquidAI/LFM3-1.7B/tree/f382538cba9c99c6706a608e91c567c7b530b751) · [Pinned Base release](https://huggingface.co/LiquidAI/LFM3-1.7B-Base/tree/52affabf8b04f9e77dda82287582feff984472a0)
 
 Granite SWASH uses the Granite multipliers and shared grouped-query attention with one learned sink per head. Each layer selects its own window and rotary base. A base of zero skips rotation. The standalone dispatcher retains full history for full-attention layers and gathers only the visible history for each sliding layer.
 
