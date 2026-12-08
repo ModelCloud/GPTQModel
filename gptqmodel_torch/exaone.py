@@ -254,8 +254,9 @@ class _ExaoneClampedMLP(_MLP):
         super().__init__(config, group)
         self.limit = config["layer_swiglu_limit"]
 
-    def forward(self, x):
-        return self.down_proj(clamped_glu(self.gate_proj(x), self.up_proj(x), self.activation, self.limit))
+    def forward(self, x, activation=None):
+        activate = self.activation if activation is None else activation
+        return self.down_proj(clamped_glu(self.gate_proj(x), self.up_proj(x), activate, self.limit))
 
 
 class _ExaoneClampedExperts(_RoutedMLP):

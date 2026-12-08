@@ -200,8 +200,8 @@ def _validate(config, family):
         "granitemoehybrid": "GraniteMoeHybrid",
         "granitemoeshared": "GraniteMoeShared",
     }.get(family, family.capitalize())
-    mixed_schedule = family in (
-        "cohere2", "cohere2_moe", "cohere_compass_text", "cwm", "exaone_moe", "granite_swa", "granitemoe_swa", "mellum",
+    mixed_schedule = family in ("exaone_moe",) or family in (
+        "cohere2", "cohere2_moe", "cohere_compass_text", "cwm", "granite_swa", "granitemoe_swa", "mellum",
     )
     is_qwen = family in ("mimo", "qwen2", "qwen2_moe", "qwen3")
     if not isinstance(config, dict) or config.get("model_type") != family:
