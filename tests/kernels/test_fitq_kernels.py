@@ -70,3 +70,26 @@ def test_native_encoder_streams_decode_to_reported_values(name):
     _, q_ref = codec.encode_rings_reference(codec.q_targets(x[:16], code, code.default_unit), code)
     reference = ((q_ref.float() - code.centre) * code.default_unit - x[:16]).square().mean()
     assert native < 1.1 * reference
+
+
+@pytest.mark.parametrize("shape", ((0, 80), (0, 3, 80)))
+def test_native_empty_input(shape):
+    """An empty batch must return an empty Linear output instead of crashing."""
+    _ops()
+    n, k = 48, 80
+    res = _result("t3", n, k)
+    lin = torch.nn.Linear(k, n, bias=True)
+    nat = FITQCudaLinear(bits=codec.get_code("t3").bits, in_features=k, out_features=n, bias=True)
+    nat.pack(lin, fitq_result=res)
+    nat = nat.cuda()
+
+    # A non-empty call first proves the module serves through the native kernel,
+    # so the empty call below cannot pass by falling back to the Torch path.
+    assert nat(torch.randn(1, k, device="cuda", dtype=torch.float16)).shape == (1, n)
+    assert nat._native_state is not None
+
+    x = torch.empty(shape, device="cuda", dtype=torch.float16)
+    y = nat(x)
+    assert y.shape == shape[:-1] + (n,)
+    assert y.dtype == x.dtype
+    assert y.device == x.device
