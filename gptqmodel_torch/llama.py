@@ -164,6 +164,7 @@ def _validate(config, family):
         "ernie4_5_moe": "Ernie4_5_Moe",
         "hunyuan_v1_dense": "HunYuanDenseV1",
         "hunyuan_v1_moe": "HunYuanMoEV1",
+        "exaone_moe": "ExaoneMoe",
         "mobilellm": "MobileLLM",
         "bitnet": "BitNet",
         "diffllama": "DiffLlama",
@@ -199,7 +200,7 @@ def _validate(config, family):
         "granitemoehybrid": "GraniteMoeHybrid",
         "granitemoeshared": "GraniteMoeShared",
     }.get(family, family.capitalize())
-    mixed_schedule = family in (
+    mixed_schedule = family in ("exaone_moe",) or family in (
         "cohere2", "cohere2_moe", "cohere_compass_text", "cwm", "granite_swa", "granitemoe_swa", "mellum",
         "dots1",
     )
@@ -288,6 +289,8 @@ def _validate(config, family):
     group = packed_group_size(config)
     if is_qwen:
         windows = _qwen_windows(config)
+    elif family == "exaone_moe" and config.get("sliding_windows") is not None:
+        windows = tuple(window or None for window in config["sliding_windows"])
     elif mixed_schedule:
         windows = _explicit_layer_windows(config["layer_types"], config["num_hidden_layers"], window, title)
     else:
@@ -901,6 +904,7 @@ class StandaloneMiMo(StandaloneQwen2):
 
 
 _DECODERS = {
+    "exaone_moe": (".exaone", "StandaloneExaoneMoe"),
     "hunyuan_v1_dense": (".hunyuan", "StandaloneHunyuan"),
     "hunyuan_v1_moe": (".hunyuan", "StandaloneHunyuanMoe"),
     "ernie4_5": (".ernie45", "StandaloneErnie45"),
