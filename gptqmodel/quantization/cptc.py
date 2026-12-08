@@ -28,6 +28,13 @@ _TRELLIS_COEFFS = (
 
 _SCRATCH_BYTES = 128 << 20
 _TABLE_STORAGE_SCALE = 2.0
+CPTC_CODEBOOK_BF16 = "fitted_bf16"
+CPTC_CODEBOOK_E2M5 = "e2m5"
+
+
+def validate_codebook_format(codebook_format: str) -> None:
+    if codebook_format not in (CPTC_CODEBOOK_BF16, CPTC_CODEBOOK_E2M5):
+        raise ValueError("CPTC codebook_format must be 'fitted_bf16' or 'e2m5'")
 
 # Positive finite E2M5 levels, in units of 1/32. The subnormal and first
 # normal ranges have the same spacing. The following ranges double it.
@@ -159,10 +166,18 @@ def pack_states(states: torch.Tensor, spec: CPTCSpec) -> torch.Tensor:
     return (words >> byte_shifts).to(torch.uint8).flatten(-2)
 
 
+def decode_codebook(table: torch.Tensor) -> torch.Tensor:
+    if table.dtype == torch.int16:
+        return table.view(torch.bfloat16).float()
+    return decode_e2m5(table)
+
+
 def decode_weight(packed, table, coeffs, scales, spec: CPTCSpec, in_features: int) -> torch.Tensor:
     states = unpack_states(packed, spec)
     indices = state_indices(states, coeffs, spec.shift)
-    values = _lookup(indices, decode_e2m5(table)) * scales.float().unsqueeze(-1)
+    values = _lookup(indices, decode_codebook(table))
+    if scales is not None:
+        values = values * scales.float().unsqueeze(-1)
     return values.flatten(-2)[..., :in_features].contiguous()
 
 
@@ -301,6 +316,101 @@ def gaussian_table(spec: CPTCSpec, device) -> torch.Tensor:
     return snap_e2m5(_starting_table(spec, _indices(spec, "cpu"))).to(device)
 
 
+def _projection_rms(weight):
+    dtype = torch.float64 if weight.dtype == torch.float64 else torch.float32
+    rms = (torch.linalg.vector_norm(weight, dtype=dtype) / math.sqrt(weight.numel())).float()
+    if bool(torch.isfinite(rms) & (rms > 0)):
+        return rms
+    low, high = torch.aminmax(weight)
+    peak = torch.maximum(low.abs(), high.abs()).float()
+    if not bool(torch.isfinite(peak)):
+        raise ValueError("CPTC cannot encode non-finite weights")
+    if not bool(peak):
+        return peak
+    energy = sum((rows.float() / peak).square().sum() for rows in weight.split(128))
+    return (energy / weight.numel()).sqrt() * peak
+
+
+def _sample_projection_blocks(weight, spec, tile_rows, seed):
+    group_width = spec.block_size // tile_rows
+    groups = (weight.shape[1] + group_width - 1) // group_width
+    count = weight.shape[0] // tile_rows * groups
+    generator = torch.Generator(device="cpu").manual_seed(seed)
+    ids = torch.randperm(count, generator=generator)[:144].to(weight.device)
+    rows = (ids // groups)[:, None] * tile_rows + torch.arange(tile_rows, device=weight.device)
+    cols = (ids % groups)[:, None] * group_width + torch.arange(group_width, device=weight.device)
+    valid = cols < weight.shape[1]
+    samples = weight[rows[:, :, None], cols.clamp_max(weight.shape[1] - 1)[:, None, :]]
+    return samples.float().masked_fill(~valid[:, None, :], 0).flatten(1)
+
+
+def absolute_search_units(table):
+    # A power of two conditions FP32 path costs without changing the
+    # stored codebook. Typical LLM weight tables use 256.
+    peak = float(table.float().abs().amax())
+    if 2**-8 <= peak <= 1.0 or peak == 0.0:
+        return 256.0
+    _, exponent = math.frexp(peak)
+    return math.ldexp(1.0, max(-127, min(127, 6 - exponent)))
+
+
+def absolute_search_table(table, indices, spec, native, units):
+    decoded = _lookup(indices, table.float() * units)
+    if native is not None and decoded.is_cuda and spec.trellis_depth == 16:
+        half = decoded.half()
+        if torch.equal(half.float(), decoded):
+            return half
+    return decoded
+
+
+def fit_projection_codebook(weight, spec, *, device, native, tile_rows=1, seed=0, loading=0.9):
+    """Fit absolute BF16 levels by alternating trellis assignment and Lloyd updates."""
+    indices = _indices(spec, device)
+    base = decode_e2m5(gaussian_table(spec, device))
+    rms = _projection_rms(weight).to(device)
+    table_rms = _lookup(indices, base).square().mean().sqrt() * loading
+    limit = torch.finfo(torch.bfloat16).max
+    table = ((base / table_rms) * rms).clamp(-limit, limit).bfloat16()
+    if not bool(rms):
+        return table
+    samples = _sample_projection_blocks(weight, spec, tile_rows, seed).to(device)
+    count = min(96, max(1, samples.shape[0] * 2 // 3))
+    units = absolute_search_units(table)
+    samples = (samples * units).clamp(-2048, 2048)
+    train = samples[:count]
+    validation = samples[count:] if count < samples.shape[0] else train
+    entries = torch.arange(spec.table_size, device=device)
+    accumulator_dtype = torch.float64 if device.type in ("cpu", "cuda") else torch.float32
+    best, best_loss = table, math.inf
+    for step in range(7):
+        decoded = absolute_search_table(table, indices, spec, native, units)
+        paths = viterbi_encode(validation, decoded, spec, native=native)
+        loss = (validation - decoded[paths.long()].float()).square().mean().item()
+        if loss < best_loss:
+            best, best_loss = table, loss
+        if step == 6:
+            break
+        paths = viterbi_encode(train, decoded, spec, native=native)
+        cells = indices[paths.long()].flatten()
+        mirrored = cells >= spec.table_size
+        cells = torch.where(mirrored, 2 * (spec.table_size - 1) - cells, cells)
+        targets = torch.where(mirrored, -train.flatten(), train.flatten())
+        assigned = cells[:, None] == entries
+        counts = assigned.sum(0)
+        sums = (targets[:, None] * assigned).sum(0, dtype=accumulator_dtype)
+        means = ((sums / counts.clamp_min(1)).float() / units).clamp(-limit, limit)
+        means = torch.where(counts > 0, means, table.float())
+        if spec.trellis_depth > 6:
+            means[-1] = 0
+        table = (table.float() * 0.5 + means * 0.5).bfloat16()
+    return best.contiguous()
+
+
+def encode_absolute_blocks(blocks, decoded, spec, native, units):
+    targets = torch.nan_to_num(blocks * units, nan=0.0, posinf=2048.0, neginf=-2048.0)
+    return viterbi_encode(targets.clamp(-2048, 2048), decoded, spec, native=native)
+
+
 def _block_scales(blocks, count, loading, limits):
     low, high = torch.aminmax(blocks, dim=-1)
     maximum = torch.maximum(low.abs(), high.abs())
@@ -374,8 +484,9 @@ def quantize_weight(
     device: torch.device,
     storage_device: torch.device | str | None = None,
     table=None,
+    codebook_format: str = CPTC_CODEBOOK_E2M5,
 ):
-    """Encode a weight matrix and return row-major packed blocks and FP32 scales.
+    """Encode weights into row-major packed blocks, with optional FP32 scales.
 
     ``device`` runs the trellis search. The returned packed blocks, table,
     coefficients and scales live on ``storage_device``, which defaults to
@@ -397,45 +508,53 @@ def quantize_weight(
         device,
         None if storage_device is None else as_torch_device(storage_device),
     )
+    validate_codebook_format(codebook_format)
+    fitted = codebook_format == CPTC_CODEBOOK_BF16
     out_features, in_features = weight.shape
     blocks_per_row = spec.blocks(in_features)
     coeffs = torch.tensor(spec.coefficients(), dtype=torch.int32, device=storage_device)
-    # The checkpoint must keep the codebook used for this search even if the
-    # caller later refits its table in place.
-    table = gaussian_table(spec, device) if table is None else table.to(device, copy=True)
-    if table.dtype != torch.uint8 or table.shape != (spec.table_size,) or bool(((table & 127) == 127).any()):
-        raise ValueError("CPTC requires a finite E2M5 table with 2**table_q entries")
-    decoded = _lookup(_indices(spec, device), decode_e2m5(table))
-    limits = _codebook_limits(decoded)
     native = encoder_ops(device, bits=spec.bits, trellis_depth=spec.trellis_depth)
-    if native is not None and device.type != "cpu" and spec.trellis_depth == 16:
-        decoded = decoded.half()  # Exact E2M5 values for the register-cached GPU encoder.
+    indices = _indices(spec, device)
+    if fitted:
+        if table is not None:
+            raise ValueError("CPTC fitted_bf16 computes its own projection codebook")
+        table = fit_projection_codebook(weight, spec, device=device, native=native)
+        units = absolute_search_units(table)
+        decoded = absolute_search_table(table, indices, spec, native, units)
+        table = table.view(torch.int16)
+        scales = None
+    else:
+        # Keep the codebook independent of a caller that refits it in place.
+        table = gaussian_table(spec, device) if table is None else table.to(device, copy=True)
+        if table.dtype != torch.uint8 or table.shape != (spec.table_size,) or bool(((table & 127) == 127).any()):
+            raise ValueError("CPTC requires a finite E2M5 table with 2**table_q entries")
+        decoded = _lookup(indices, decode_e2m5(table))
+        limits = _codebook_limits(decoded)
+        if native is not None and device.type != "cpu" and spec.trellis_depth == 16:
+            decoded = decoded.half()
+        scales = torch.empty((out_features, blocks_per_row), dtype=torch.float32, device=storage_device)
     packed = torch.empty((out_features, blocks_per_row, spec.block_bytes), dtype=torch.uint8, device=storage_device)
-    scales = torch.empty((out_features, blocks_per_row), dtype=torch.float32, device=storage_device)
     batch_size = _encode_batch_size(spec)
     padding = blocks_per_row * spec.block_size - in_features
-    counts = torch.full((blocks_per_row,), spec.block_size, device=device, dtype=torch.float32)
-    counts[-1] -= padding
+    if not fitted:
+        counts = torch.full((blocks_per_row,), spec.block_size, device=device, dtype=torch.float32)
+        counts[-1] -= padding
     invalid = torch.zeros((), device=device, dtype=torch.bool)
     rows_per_batch = max(1, batch_size // blocks_per_row)
     for start in range(0, out_features, rows_per_batch):
         end = min(start + rows_per_batch, out_features)
         rows = weight[start:end].to(device=device, dtype=torch.float32)
-        blocks = torch.nn.functional.pad(rows, (0, padding)).view(-1, blocks_per_row, spec.block_size)
-        # Gaussian RMS loading can put an outlier beyond every reachable
-        # trellis value. Reserve its range before running the path search.
-        scale, path, finite = _encode_block_batch(
-            blocks.flatten(0, 1),
-            counts.repeat(end - start),
-            _TABLE_STORAGE_SCALE,
-            limits,
-            decoded,
-            spec,
-            native,
-        )
-        invalid |= ~finite
+        blocks = torch.nn.functional.pad(rows, (0, padding)).view(-1, spec.block_size)
+        if fitted:
+            invalid |= ~torch.isfinite(blocks).all()
+            path = encode_absolute_blocks(blocks, decoded, spec, native, units)
+        else:
+            scale, path, finite = _encode_block_batch(
+                blocks, counts.repeat(end - start), _TABLE_STORAGE_SCALE, limits, decoded, spec, native,
+            )
+            invalid |= ~finite
+            scales[start:end].copy_(scale.view(end - start, blocks_per_row))
         packed[start:end].copy_(pack_states(path, spec).view(end - start, blocks_per_row, spec.block_bytes))
-        scales[start:end].copy_(scale.view(end - start, blocks_per_row))
     if bool(invalid):
         raise ValueError("CPTC cannot encode non-finite weights")
     return packed, table.to(storage_device).contiguous(), coeffs, scales

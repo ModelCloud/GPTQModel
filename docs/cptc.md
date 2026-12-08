@@ -7,7 +7,7 @@ CPTC, introduced by Muhammed Fatih Balın, quantizes blocks of weights
 jointly. A two-pass Viterbi search picks a tail-biting bitstream for each
 block. During inference, the decoder multiplies each overlapping state by
 two fixed coefficients and adds the top bits of their 16-bit products to
-index a small E2M5 codebook. [CPTC paper](https://arxiv.org/abs/2611.22019)
+index a small codebook. [CPTC paper](https://arxiv.org/abs/2611.22019)
 
 The encoder uses the tail-biting bitshift trellis construction from QTIP by
 Albert Tseng, Qingyao Sun, David Hou, and Christopher De Sa. [QTIP paper](https://arxiv.org/abs/2406.11235)
@@ -38,6 +38,19 @@ FP32 Torch search remains the fallback when the extension cannot build.
 
 Load CPTC safetensors checkpoints with `GPTQModel.load`.
 
+## Codebook and scale storage
+
+`CPTCConfig` defaults to `codebook_format="fitted_bf16"`. GPT-QModel fits
+one absolute BF16 codebook per projection. It starts with the Gaussian table
+at the projection's RMS, then alternates tail-biting Viterbi assignments
+with centroid updates on sampled weight blocks. A separate subset of weight
+blocks selects the final table. The packer encodes the projection using
+those exact BF16 levels and saves no scale tensor.
+
+Set `codebook_format="e2m5"` to use the legacy Gaussian E2M5 lookup and
+FP32 block scales for a new quantization. Older checkpoints that omit
+`codebook_format` load with the E2M5 layout.
+
 ## YAQA calibration
 
 The calibrated path uses Sketch B and two-sided adaptive rounding from Yet
@@ -58,24 +71,24 @@ dense model, using next-token samples drawn from its own distribution.
 It rotates the weights and sketches with signed Hadamard transforms, damps
 each sketch by 0.01 of its mean diagonal, and uses two-sided block LDL error
 feedback to form the tile targets for Viterbi. The tiles are 8 × 16 with
-128-weight blocks and 16 × 16 with 256-weight blocks. The Gaussian
-codebook uses 0.9 loading and the packer applies the E2M5 range bound per tile.
+128-weight blocks and 16 × 16 with 256-weight blocks. The default codebook
+fit uses the rotated projection before the two-sided feedback pass.
+The legacy E2M5 path uses 0.9 loading and applies a range bound per tile.
 Calibration holds the complete teacher and its FP32 sketch pairs on the
 quantization device. Both projection dimensions need a supported Hadamard
 width and must be divisible by their tile dimensions.
 
 The CPTC paper's LLM experiment uses these transforms and two-sided rounding
-with a larger Sketch B corpus. GPT-QModel uses its E2M5 tables and traverses each
-tile in row-major order. The CUDA and RDNA4 kernels consume both checkpoint
-layouts. [CPTC paper](https://arxiv.org/abs/2611.22019)
+with a larger Sketch B corpus. GPT-QModel traverses each tile in row-major
+order. Both codebook formats use the same packed trellis layout. [CPTC paper](https://arxiv.org/abs/2611.22019)
 
 ```mermaid
 flowchart TD
     A["GPTQModel.quantize"] --> B{"CPTCConfig.yaqa"}
-    B -->|False| C["Encode source rows"]
+    B -->|False| C["Choose codebook and encode source rows"]
     B -->|True| D["collect_hessian_sketches"]
     D --> E["Rotate weights and both sketches"]
-    E --> F["Two-sided LDL feedback and tile encoding"]
+    E --> F["Choose codebook and encode tiles with two-sided LDL feedback"]
     C --> G["Save packed CPTC checkpoint"]
     F --> G
 ```
@@ -109,7 +122,7 @@ flowchart TD
     A["CPTCConfig validates bits, depth, taps and block size"] -->|Valid| B["WeightOnlyProcessor.submodule_finalize"]
     A -->|Invalid| E["Raise ValueError"]
     B --> C["CPTCLinear.pack_original on assigned quantization device"]
-    C --> D["quantize_weight normalizes blocks and calls viterbi_encode"]
+    C --> D["Fit a BF16 codebook or compute E2M5 block scales, then run Viterbi"]
     D -->|Finite weights| Q{"Decoded block values finite?"}
     D -->|Nonfinite weights| E
     Q -->|Yes| P["pack_states and save_quantized write the CPTC payload"]
@@ -127,17 +140,16 @@ flowchart TD
 | --- | --- | --- |
 | Format resolution | `gptqmodel/quantization/config.py:10013` resolves supported checkpoint methods. | `METHOD.CPTC` resolves to `CPTCConfig` and `FORMAT.CPTC`. |
 | Weight-only packing | `gptqmodel/looper/weight_only_processor.py:110` selects direct pack for GGUF, BitsAndBytes, and NF12. | CPTC joins direct pack and encodes on the selected worker device. |
-| Checkpoint load | The native loader verifies the buffers declared by each quantized kernel. | CPTC declares `.cptc_packed`, `.cptc_table`, `.cptc_coeffs`, and `.cptc_scale_bits` as required. |
+| Checkpoint load | The native loader verifies the buffers declared by each quantized kernel. | CPTC requires the packed stream, table and coefficients. E2M5 also requires `.cptc_scale_bits`. |
 
 For each output row, the input axis is divided into contiguous blocks and
 the last block is padded with zeros. Each block stores `block_size * bits / 8`
 bytes, little-endian, with its final windows wrapping to its own first bytes.
 The two Viterbi passes search in FP32 and pin the shared boundary bits in
 the second pass.
-The default depth and tap width use fitted Gaussian E2M5 tables from
-`fit_gaussian_table`. Other geometries initialize their tables from Gaussian
-conditional means. Direct weight encoding starts from a per-block RMS
-scale. Before Viterbi, it raises the scale as needed to bring the block's
+The default depth and tap width initialize from fitted Gaussian E2M5 tables.
+Other geometries initialize from Gaussian conditional means. Legacy E2M5
+encoding starts from a per-block RMS scale and raises it to bring the block's
 positive and negative extremes into the reachable codebook range. If the RMS
 scale would make a decoded code overflow FP32, the block is rejected instead of
 silently clamping the scale below the codebook range.
@@ -145,9 +157,9 @@ silently clamping the scale below the codebook range.
 | Tensor | Checkpoint representation |
 | --- | --- |
 | `cptc_packed` | `uint8`, `[out_features, blocks, block_bytes]` |
-| `cptc_table` | `uint8`, E2M5 codes, `2**table_q` entries. The upper indices use a mirrored lookup and sign flip. |
+| `cptc_table` | `2**table_q` entries. The default stores BF16 bit patterns in `int16`. E2M5 stores codes in `uint8`. Upper indices use a mirrored lookup and sign flip. |
 | `cptc_coeffs` | `int32`, two 16-bit multiplication constants |
-| `cptc_scale_bits` | `int32`, IEEE FP32 scale bits, `[out_features, blocks]` |
+| `cptc_scale_bits` | E2M5 only. `int32` IEEE FP32 scale bits, `[out_features, blocks]`. |
 | `bias` | Optional stored bias in its original dtype |
 
 With YAQA calibration, `cptc_packed` and `cptc_scale_bits` are indexed by
@@ -156,9 +168,10 @@ sign vectors, `cptc_input_signs` and `cptc_output_signs`. Inference applies
 the input transform before the packed multiplication and inverts the
 output transform before bias and final rounding.
 
-The scale bit pattern survives model dtype conversion. FP32 scales add 0.25
-bits per weight with 128-value blocks and 0.125 with 256-value blocks, before
-padding and per-layer metadata. See the [forward dtype contract](../contracts/kernel/forward-dtype.md)
+Integer storage preserves the table and scale bit patterns during model dtype
+conversion. A Q6 BF16 table takes 128 bytes per projection. Legacy FP32 scales
+add 0.25 bits per weight for 128-value blocks or 0.125 for 256-value blocks,
+before padding and per-layer metadata. See the [forward dtype contract](../contracts/kernel/forward-dtype.md)
 for the module's activation dtype policy.
 
 ## Storage device contract

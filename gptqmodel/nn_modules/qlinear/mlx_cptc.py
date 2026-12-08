@@ -27,7 +27,7 @@ _FULL_DECODE_VALUES = 72 * 1024 * 1024
 
 
 class MlxCPTCLinear(nn.Module):
-    """Decode CPTC E2M5 trellis blocks inside Metal."""
+    """Decode packed CPTC trellis blocks inside Metal."""
 
     def __init__(
         self,
@@ -69,9 +69,9 @@ class MlxCPTCLinear(nn.Module):
             self.input_signs = mx.array(input_signs).astype(mx.float32)
             self.output_signs = mx.array(output_signs).astype(mx.float32)
         self.packed = mx.array(packed).astype(mx.uint8)
-        self.table = mx.array(table).astype(mx.uint8)
+        self.table = mx.array(table).astype(mx.int16 if scales is None else mx.uint8)
         self.coefficients = mx.array(coefficients).astype(mx.int32)
-        self.scales = mx.array(scales).astype(mx.float32)
+        self.scales = None if scales is None else mx.array(scales).astype(mx.float32)
         if bias is not None:
             if bias.shape != (out_features,):
                 raise ValueError("CPTC bias does not match the output width")
@@ -136,7 +136,7 @@ class MlxCPTCLinear(nn.Module):
                 self.packed[start:end],
                 self.table,
                 self.coefficients,
-                self.scales[start:end],
+                self.scales[start:end] if self.scales is not None else None,
                 bits=self.bits,
                 trellis_depth=self.trellis_depth,
                 table_q=self.table_q,

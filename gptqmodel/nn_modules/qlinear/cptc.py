@@ -8,7 +8,15 @@ import torch
 from ...adapter.adapter import Lora
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
-from ...quantization.cptc import CPTCSpec, decode_e2m5, decode_weight, quantize_weight
+from ...quantization.cptc import (
+    CPTC_CODEBOOK_BF16,
+    CPTC_CODEBOOK_E2M5,
+    CPTCSpec,
+    decode_codebook,
+    decode_weight,
+    quantize_weight,
+    validate_codebook_format,
+)
 from ...quantization.cptc_yaqa import (
     TILE_COLUMNS,
     hadamard,
@@ -26,7 +34,7 @@ from ._numerics import linear_wide_bias
 
 
 class CPTCLinear(WeightOnlyQuantLinear):
-    """Linear layer over row-major tail-biting CPTC blocks and an E2M5 table."""
+    """Linear layer over packed tail-biting CPTC blocks."""
 
     QUANT_TYPE = "cptc"
     SUPPORTS_BACKENDS = [BACKEND.CPTC]
@@ -71,6 +79,7 @@ class CPTCLinear(WeightOnlyQuantLinear):
         sym: bool = True,
         trellis_depth: int = 16,
         table_q: int = 6,
+        codebook_format: str = CPTC_CODEBOOK_E2M5,
         block_size: int = 128,
         yaqa: bool = False,
         yaqa_seed: int = 0,
@@ -88,6 +97,9 @@ class CPTCLinear(WeightOnlyQuantLinear):
             dtype=dtype, bias_dtype=bias_dtype or dtype or torch.float32, **kwargs,
         )
         self.spec = CPTCSpec(bits, trellis_depth, table_q, block_size)
+        validate_codebook_format(codebook_format)
+        self.codebook_format = codebook_format
+        self._fp16_table_exact = codebook_format == CPTC_CODEBOOK_E2M5
         self.yaqa = yaqa
         self.yaqa_seed = yaqa_seed
         self.tile_rows = validate_tile_shape(in_features, out_features, block_size) if yaqa else 1
@@ -106,18 +118,19 @@ class CPTCLinear(WeightOnlyQuantLinear):
             shape = (self.out_features, self.spec.blocks(self.in_features))
         layout = {
             "cptc_packed": ((*shape, self.spec.block_bytes), torch.uint8),
-            "cptc_table": ((self.spec.table_size,), torch.uint8),
+            "cptc_table": ((self.spec.table_size,),
+                           torch.int16 if self.codebook_format == CPTC_CODEBOOK_BF16 else torch.uint8),
             "cptc_coeffs": ((2,), torch.int32),
-            # IEEE FP32 scale bits survive loader/model dtype conversion.
-            "cptc_scale_bits": (shape, torch.int32),
         }
+        if self.codebook_format == CPTC_CODEBOOK_E2M5:
+            layout["cptc_scale_bits"] = (shape, torch.int32)
         if self.yaqa:
             layout[self.YAQA_BUFFERS[0]] = ((self.in_features,), torch.int8)
             layout[self.YAQA_BUFFERS[1]] = ((self.out_features,), torch.int8)
         return layout
 
     def checkpoint_required_buffers(self):
-        return self.CHECKPOINT_REQUIRED_BUFFERS + (self.YAQA_BUFFERS if self.yaqa else ())
+        return tuple(self._payload_layout())
 
     def post_init(self):
         for name, (shape, dtype) in self._payload_layout().items():
@@ -128,21 +141,23 @@ class CPTCLinear(WeightOnlyQuantLinear):
         super().post_init()
 
     def _validate_loaded_state(self) -> None:
-        scales = self.cptc_scale_bits.view(torch.float32)
-        valid = torch.isfinite(scales) & (scales >= 0)
-        if not bool(valid.all()):
-            index = tuple(int(value) for value in (~valid).nonzero()[0].tolist())
-            raise ValueError(
-                f"{type(self).__name__} `{self.name}`: buffer `cptc_scale_bits` must contain "
-                f"finite non-negative scales (first invalid at {index})."
-            )
-        table = decode_e2m5(self.cptc_table)
+        if self.codebook_format == CPTC_CODEBOOK_E2M5:
+            scales = self.cptc_scale_bits.view(torch.float32)
+            valid = torch.isfinite(scales) & (scales >= 0)
+            if not bool(valid.all()):
+                index = tuple(int(value) for value in (~valid).nonzero()[0].tolist())
+                raise ValueError(
+                    f"{type(self).__name__} `{self.name}`: buffer `cptc_scale_bits` must contain "
+                    f"finite non-negative scales (first invalid at {index})."
+                )
+        table = decode_codebook(self.cptc_table)
         if not bool(torch.isfinite(table).all()):
             index = int((~torch.isfinite(table)).nonzero()[0].item())
             raise ValueError(
                 f"{type(self).__name__} `{self.name}`: buffer `cptc_table` contains the "
-                f"reserved non-finite E2M5 code at index {index}."
+                f"non-finite codebook entry at index {index}."
             )
+        self._fp16_table_exact = torch.equal(table, table.half().float())
         expected = self.spec.coefficients()
         actual = tuple(int(value) for value in self.cptc_coeffs.tolist())
         if actual != expected:
@@ -183,22 +198,27 @@ class CPTCLinear(WeightOnlyQuantLinear):
                 raise ValueError("CPTC YAQA packing requires a two-sided Hessian sketch")
             packed, table, coeffs, scale, *signs = quantize_calibrated_weight(
                 weight, self.spec, sketch, device=device, seed=self.yaqa_seed, name=self.name or "",
+                codebook_format=self.codebook_format,
             )
         else:
             # Allocate regular checkpoint tensors so registration can reuse their storage
             # when the caller is in inference mode.
             with torch.inference_mode(False):
                 packed, table, coeffs, scale = quantize_weight(
-                    weight, self.spec, device=device, storage_device=target
+                    weight, self.spec, device=device, storage_device=target, codebook_format=self.codebook_format,
                 )
             signs = ()
         # Direct-pack may be called inside the looper's inference_mode scope.
         # Keep checkpoint buffers usable by ordinary state_dict and move APIs.
         with torch.inference_mode(False):
-            tensors = (packed, table, coeffs, scale.view(torch.int32), *signs)
+            scales = () if scale is None else (scale.view(torch.int32),)
+            tensors = (packed, table, coeffs, *scales, *signs)
             for name, tensor in zip(self.checkpoint_required_buffers(), tensors, strict=True):
                 value = tensor.to(target, copy=tensor.is_inference()).contiguous()
                 self.register_buffer(name, value)
+            if self.codebook_format == CPTC_CODEBOOK_BF16:
+                values = decode_codebook(self.cptc_table)
+                self._fp16_table_exact = torch.equal(values, values.half().float())
             bias = getattr(linear, "bias", None)
             if bias is not None:
                 if "bias" not in self._buffers:
@@ -212,7 +232,9 @@ class CPTCLinear(WeightOnlyQuantLinear):
         packed = self.cptc_packed[tiles].to(device)
         table = self.cptc_table.to(device)
         coefficients = self.cptc_coeffs.to(device)
-        scales = self.cptc_scale_bits[tiles].to(device).view(torch.float32)
+        scales = self._scale_values(tiles)
+        if scales is not None:
+            scales = scales.to(device)
         if ops is not None:
             return ops.decode(
                 packed, table, coefficients, scales, self.bits, self.spec.trellis_depth,
@@ -223,6 +245,11 @@ class CPTCLinear(WeightOnlyQuantLinear):
         n, k, _ = packed.shape
         decoded = decode_weight(packed, table, coefficients, scales, self.spec, k * self.spec.block_size)
         return decoded.reshape(n, k, self.tile_rows, TILE_COLUMNS).transpose(1, 2).reshape(end - start, self.in_features)
+
+    def _scale_values(self, tiles=slice(None)):
+        if self.codebook_format == CPTC_CODEBOOK_E2M5:
+            return self.cptc_scale_bits[tiles].view(torch.float32)
+        return None
 
     @torch.no_grad()
     def dequantize_weight(self, *, device=None, dtype=torch.float32):
@@ -250,10 +277,11 @@ class CPTCLinear(WeightOnlyQuantLinear):
         ops = native_ops(x.device)
         if (ops is not None and self.cptc_packed.device == x.device and rows <= 16
                 and x.dtype in (torch.float16, torch.bfloat16)
+                and (x.dtype == torch.bfloat16 or self._fp16_table_exact)
                 and not (torch.is_grad_enabled() and x.requires_grad)):
             output = ops.mma(
                 activations.reshape(rows, self.in_features).contiguous(), self.cptc_packed, self.cptc_table,
-                self.cptc_coeffs, self.cptc_scale_bits.view(torch.float32), self.bits,
+                self.cptc_coeffs, self._scale_values(), self.bits,
                 self.spec.trellis_depth, self.spec.shift, self.tile_rows,
             )
             if bias is not None:
@@ -286,5 +314,5 @@ class CPTCLinear(WeightOnlyQuantLinear):
         return (
             f"in_features={self.in_features}, out_features={self.out_features}, bias={self.bias is not None}, "
             f"bits={self.bits}, depth={self.spec.trellis_depth}, table_q={self.spec.table_q}, "
-            f"block_size={self.spec.block_size}"
+            f"block_size={self.spec.block_size}, codebook_format={self.codebook_format}"
         )

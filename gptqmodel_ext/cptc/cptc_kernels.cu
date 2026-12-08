@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 
 namespace {
 
@@ -34,6 +35,7 @@ struct Geometry {
   int half_table;
   int tile_shift;
   int group_width;
+  bool table_bf16;
 };
 
 void check_tensor(const at::Tensor& value, const at::Tensor& anchor,
@@ -43,17 +45,20 @@ void check_tensor(const at::Tensor& value, const at::Tensor& anchor,
 }
 
 Geometry geometry(const at::Tensor& packed, const at::Tensor& table, const at::Tensor& coeffs,
-                  const at::Tensor& scales, int64_t bits, int64_t depth, int64_t shift, int64_t k,
+                  const std::optional<at::Tensor>& scales, int64_t bits, int64_t depth, int64_t shift, int64_t k,
                   int64_t tile_rows) {
   check_tensor(packed, packed, at::kByte, "packed bytes");
-  check_tensor(table, packed, at::kByte, "E2M5 table");
+  const bool table_bf16 = table.scalar_type() == at::kShort;
+  check_tensor(table, packed, table_bf16 ? at::kShort : at::kByte, "codebook");
   check_tensor(coeffs, packed, at::kInt, "coefficients");
-  check_tensor(scales, packed, at::kFloat, "scales");
+  TORCH_CHECK(table_bf16 == !scales.has_value(), "CPTC: E2M5 requires scales and BF16 has no scales");
+  if (scales) check_tensor(*scales, packed, at::kFloat, "scales");
   TORCH_CHECK(bits >= 1 && bits <= 6 && depth >= bits && depth <= 16,
               "CPTC: invalid bit width or depth");
   TORCH_CHECK(packed.dim() == 3 && packed.size(0) > 0 && packed.size(1) > 0 &&
               packed.size(0) <= std::numeric_limits<int>::max() / 2 &&
-              scales.dim() == 2 && scales.size(0) == packed.size(0) && scales.size(1) == packed.size(1),
+              (!scales || (scales->dim() == 2 && scales->size(0) == packed.size(0) &&
+                            scales->size(1) == packed.size(1))),
               "CPTC: invalid packed bytes or scales shape");
   const int64_t block_bytes = packed.size(2);
   TORCH_CHECK(block_bytes == 128 * bits / 8 || block_bytes == 256 * bits / 8,
@@ -73,7 +78,7 @@ Geometry geometry(const at::Tensor& packed, const at::Tensor& table, const at::T
               "CPTC: invalid coefficient or table geometry");
   return {int(bits), (1 << depth) - 1, int(shift), int(block_size), int(block_bytes),
           int(packed.size(1)), int(packed.size(0) * tile_rows), int(half_table),
-          tile_rows == 16 ? 4 : tile_rows == 8 ? 3 : 0, int(group_width)};
+          tile_rows == 16 ? 4 : tile_rows == 8 ? 3 : 0, int(group_width), table_bf16};
 }
 
 __device__ __forceinline__ int64_t group_index(const Geometry& g, int row, int group) {
@@ -92,6 +97,17 @@ __device__ __forceinline__ float e2m5(uint8_t code) {
   return code & 128 ? -value : value;
 }
 
+__device__ __forceinline__ float table_value(const void* table, int index, const Geometry& g) {
+  if (g.table_bf16) {
+    return __uint_as_float(uint32_t(static_cast<const uint16_t*>(table)[index]) << 16);
+  }
+  return e2m5(static_cast<const uint8_t*>(table)[index]);
+}
+
+__device__ __forceinline__ float group_scale(const float* scales, int64_t group) {
+  return scales ? scales[group] : 1.0f;
+}
+
 __device__ __forceinline__ int cptc_index(const uint8_t* block, int position, const Geometry& g,
                                           uint32_t a0, uint32_t a1) {
   const int bit = position * g.bits;
@@ -106,12 +122,12 @@ __device__ __forceinline__ int cptc_index(const uint8_t* block, int position, co
   return (((state * a0) & 0xffff) >> g.shift) + (((state * a1) & 0xffff) >> g.shift);
 }
 
-__global__ void decode_kernel(float* output, const uint8_t* packed, const uint8_t* table,
+__global__ void decode_kernel(float* output, const uint8_t* packed, const void* table,
                               const int32_t* coeffs, const float* scales, Geometry g, int k) {
   __shared__ float lookup[127];
   if (threadIdx.x < 2 * g.half_table - 1) {
     int i = threadIdx.x;
-    lookup[i] = i < g.half_table ? e2m5(table[i]) : -e2m5(table[2 * (g.half_table - 1) - i]);
+    lookup[i] = i < g.half_table ? table_value(table, i, g) : -table_value(table, 2 * (g.half_table - 1) - i, g);
   }
   __syncthreads();
   const uint32_t a0 = coeffs[0], a1 = coeffs[1];
@@ -123,14 +139,14 @@ __global__ void decode_kernel(float* output, const uint8_t* packed, const uint8_
     const int64_t group = group_index(g, row, col / g.group_width);
     const int pos = tile_offset(g, row) + col % g.group_width;
     const int index = cptc_index(packed + group * g.block_bytes, pos, g, a0, a1);
-    output[i] = lookup[index] * scales[group];
+    output[i] = lookup[index] * group_scale(scales, group);
   }
 }
 
 template <bool Bf16>
 __device__ __forceinline__ uint16_t operand(float value) {
   if constexpr (Bf16) {
-    // All finite E2M5 values are exactly representable in BF16.
+    // Both E2M5 and BF16 table entries are exactly representable in BF16.
     return __float_as_uint(value) >> 16;
   } else {
     return __half_as_ushort(__float2half_rn(value));
@@ -206,7 +222,7 @@ __device__ void mma_tile(float* partial, const uint16_t* x, const uint8_t* packe
     for (int j = 0; j < 8; ++j) {
       const int out = n + half + j;
       if (out < g.n) {
-        sum[j] = add_group<Bf16>(dot[j], scales[group_index(g, out, group)], sum[j],
+        sum[j] = add_group<Bf16>(dot[j], group_scale(scales, group_index(g, out, group)), sum[j],
                                  x, packed, lookup, g, group, out, load_m, rows, k, a0, a1);
       }
     }
@@ -275,15 +291,15 @@ __device__ void mma_tile(float* partial, const uint16_t* x, const uint8_t* packe
       #undef CPTC_MMA
     }
     if (n0 < g.n) {
-      sum[0] = add_group<Bf16>(dot[0], scales[g0], sum[0], x, packed, lookup, g,
+      sum[0] = add_group<Bf16>(dot[0], group_scale(scales, g0), sum[0], x, packed, lookup, g,
                                group, n0, store_m, rows, k, a0, a1);
-      sum[1] = add_group<Bf16>(dot[1], scales[g0], sum[1], x, packed, lookup, g,
+      sum[1] = add_group<Bf16>(dot[1], group_scale(scales, g0), sum[1], x, packed, lookup, g,
                                group, n0, store_m + 1, rows, k, a0, a1);
     }
     if (n1 < g.n) {
-      sum[2] = add_group<Bf16>(dot[2], scales[g1], sum[2], x, packed, lookup, g,
+      sum[2] = add_group<Bf16>(dot[2], group_scale(scales, g1), sum[2], x, packed, lookup, g,
                                group, n1, store_m, rows, k, a0, a1);
-      sum[3] = add_group<Bf16>(dot[3], scales[g1], sum[3], x, packed, lookup, g,
+      sum[3] = add_group<Bf16>(dot[3], group_scale(scales, g1), sum[3], x, packed, lookup, g,
                                group, n1, store_m + 1, rows, k, a0, a1);
     }
   }
@@ -304,13 +320,13 @@ __device__ void mma_tile(float* partial, const uint16_t* x, const uint8_t* packe
 
 template <bool Bf16>
 __global__ void mma_kernel(float* partial, const uint16_t* input, const uint8_t* packed,
-                           const uint8_t* table, const int32_t* coeffs, const float* scales,
+                           const void* table, const int32_t* coeffs, const float* scales,
                            Geometry g, int rows, int k, int groups_per_split) {
   __shared__ uint16_t lookup[127];
   if (threadIdx.x < 2 * g.half_table - 1) {
     int i = threadIdx.x;
-    lookup[i] = i < g.half_table ? operand<Bf16>(e2m5(table[i])) :
-                operand<Bf16>(-e2m5(table[2 * (g.half_table - 1) - i]));
+    lookup[i] = i < g.half_table ? operand<Bf16>(table_value(table, i, g)) :
+                operand<Bf16>(-table_value(table, 2 * (g.half_table - 1) - i, g));
   }
   __syncthreads();
   const int n = (blockIdx.x * (kThreads / kWarp) + threadIdx.x / kWarp) * kOutTile;
@@ -487,21 +503,21 @@ void encode_kernel(const float* input, const void* decoded, int32_t* path,
 }  // namespace
 
 at::Tensor cptc_decode(const at::Tensor& packed, const at::Tensor& table, const at::Tensor& coeffs,
-                       const at::Tensor& scales, int64_t bits, int64_t depth, int64_t shift, int64_t k,
+                       const std::optional<at::Tensor>& scales, int64_t bits, int64_t depth, int64_t shift, int64_t k,
                        int64_t tile_rows) {
   const auto g = geometry(packed, table, coeffs, scales, bits, depth, shift, k, tile_rows);
   const c10::cuda::CUDAGuard guard(packed.device());
-  auto output = at::empty({g.n, k}, scales.options());
+  auto output = at::empty({g.n, k}, packed.options().dtype(at::kFloat));
   const auto ctas = std::min<int64_t>((output.numel() + kThreads - 1) / kThreads, 65535);
   decode_kernel<<<ctas, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
-      output.data_ptr<float>(), packed.data_ptr<uint8_t>(), table.data_ptr<uint8_t>(),
-      coeffs.data_ptr<int32_t>(), scales.data_ptr<float>(), g, k);
+      output.data_ptr<float>(), packed.data_ptr<uint8_t>(), table.const_data_ptr(),
+      coeffs.data_ptr<int32_t>(), scales ? scales->data_ptr<float>() : nullptr, g, k);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
   return output;
 }
 
 at::Tensor cptc_mma(const at::Tensor& input, const at::Tensor& packed, const at::Tensor& table,
-                    const at::Tensor& coeffs, const at::Tensor& scales,
+                    const at::Tensor& coeffs, const std::optional<at::Tensor>& scales,
                     int64_t bits, int64_t depth, int64_t shift, int64_t tile_rows) {
   TORCH_CHECK(input.dim() == 2 && input.size(0) > 0 && input.size(0) <= 16 &&
               (input.scalar_type() == at::kHalf || input.scalar_type() == at::kBFloat16),
@@ -512,14 +528,14 @@ at::Tensor cptc_mma(const at::Tensor& input, const at::Tensor& packed, const at:
   const int rows = input.size(0), k = input.size(1);
   const int groups_per_split = (g.groups + 15) / 16;
   const int splits = (g.groups + groups_per_split - 1) / groups_per_split;
-  auto output = at::empty({splits, rows, g.n}, scales.options());
+  auto output = at::empty({splits, rows, g.n}, packed.options().dtype(at::kFloat));
   const int n_tile = kOutTile * (kThreads / kWarp);
   const dim3 grid((g.n + n_tile - 1) / n_tile, (rows + kInputTile - 1) / kInputTile, splits);
   const auto kernel = input.scalar_type() == at::kBFloat16 ? mma_kernel<true> : mma_kernel<false>;
   kernel<<<grid, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
       output.data_ptr<float>(), reinterpret_cast<const uint16_t*>(input.const_data_ptr()),
-      packed.data_ptr<uint8_t>(), table.data_ptr<uint8_t>(), coeffs.data_ptr<int32_t>(),
-      scales.data_ptr<float>(), g, rows, k, groups_per_split);
+      packed.data_ptr<uint8_t>(), table.const_data_ptr(), coeffs.data_ptr<int32_t>(),
+      scales ? scales->data_ptr<float>() : nullptr, g, rows, k, groups_per_split);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
   return splits == 1 ? output.squeeze(0) : output.sum(0);
 }
