@@ -68,7 +68,7 @@ class _SpatialAttention(nn.Module):
         v = split_heads(self.v_proj(x), self.head_dim)
         parts = [
             states.transpose(0, 1).unsqueeze(0).split(sizes, dim=2)
-            for states in (apply_rotary(q, *positions), apply_rotary(k, *positions), v)
+            for states in (apply_rotary(q, *positions).to(q.dtype), apply_rotary(k, *positions).to(k.dtype), v)
         ]
         contexts = [
             F.scaled_dot_product_attention(q, repeat_kv(k, self.repeats), repeat_kv(v, self.repeats))
@@ -96,13 +96,14 @@ class _VisionLayer(nn.Module):
 
 
 class _VisionTower(nn.Module):
-    def __init__(self, config):
+    def __init__(self, config, *, rotary_fp32=False):
         super().__init__()
         width = _positive_int(config.get("hidden_size", 1024), "vision hidden_size")
         heads = _positive_int(config.get("num_attention_heads", 16), "vision num_attention_heads")
         kv_heads = _positive_int(config.get("num_key_value_heads", 8), "vision num_key_value_heads")
         self.merge = _positive_int(config.get("spatial_merge_size", 2), "vision spatial_merge_size")
         self.head_dim = width // heads
+        self.rotary_fp32 = rotary_fp32
         if width % (4 * heads) or heads % kv_heads:
             raise ValueError("LFM3-VL vision attention requires a head width divisible by four and complete KV groups")
         kernel = _positive_int(config.get("conv_kernel_size", 3), "vision conv_kernel_size")
@@ -137,7 +138,8 @@ class _VisionTower(nn.Module):
             raise ValueError("LFM3-VL patch rows do not match the media grids or patch dimensions")
         x = self.embedding_norm(self.patch_embed(pixels.to(self.patch_embed.weight)))
         coordinates = torch.cat([ij.repeat(frames, 1) for frames, _, _, ij in patches])
-        positions = tuple(table.to(x.dtype) for table in _vision_rotary(coordinates, self.head_dim, self.theta))
+        table_dtype = torch.float32 if self.rotary_fp32 else x.dtype
+        positions = tuple(table.to(table_dtype) for table in _vision_rotary(coordinates, self.head_dim, self.theta))
         for layer in self.layers:
             x = layer(x, grids, positions)
         return x
@@ -160,6 +162,7 @@ class _MediaProjector(nn.Module):
 
 class StandaloneLfm3Vl(_ImageTokenDecoder):
     text_decoder_class = StandaloneLfm3
+    vision_rotary_fp32 = False
     vision_options = frozenset({"image_grid_thw", "pixel_values_videos", "video_grid_thw"})
 
     def __init__(self, config):
@@ -174,7 +177,7 @@ class StandaloneLfm3Vl(_ImageTokenDecoder):
         text.update(model_type="lfm3", tie_word_embeddings=self.tied_weights,
                     quantization_config=config.get("quantization_config"))
         self.model = nn.Module()
-        self.model.vision_tower = _VisionTower(config["vision_config"])
+        self.model.vision_tower = _VisionTower(config["vision_config"], rotary_fp32=self.vision_rotary_fp32)
         self.model.multi_modal_projector = _MediaProjector(config, self.model.vision_tower, text["hidden_size"])
         self._attach_decoder(text, self.text_decoder_class)
 

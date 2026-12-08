@@ -93,6 +93,7 @@ class StandaloneLfm3Omni(StandaloneLfm3Vl):
     """Omni inference on expanded text tokens, log-mel features and vision patches."""
 
     text_decoder_class = _OmniTextDecoder
+    vision_rotary_fp32 = True
     vision_options = StandaloneLfm3Vl.vision_options | {"input_features", "feature_attention_mask", "audio_out_codes"}
     auxiliary_files = ("audio_tokenizer/config.json", "audio_tokenizer/model.safetensors")
 
