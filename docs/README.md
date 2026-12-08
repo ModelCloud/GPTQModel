@@ -66,6 +66,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [GPTQ fused decode with a mixed scale/activation dtype](gptq-bf16-fused-gate.md)
 - [GPTQ Hessian accumulation](gptq-hessian-accumulation.md)
 - [GPTQ mock quantization group flow](gptq-mock-group-flow.md)
+- [GPTQ quantizer grid cache](gptq-quantizer-grid-cache.md)
 - [GPTQ scale storage range](gptq-scale-storage-range.md)
 - [GPTQ static-group ordering](gptq-static-group-ordering.md)
 - [W4A accuracy campaign notes (appendix)](gptq-w4a-accuracy-notes.md)
