@@ -313,6 +313,24 @@ The weight-only path matches the Torch FP32 reference at relative L2
 `7.1e-4`; KOTMS rotation stays at `1.9e-3` and 4-bit activation quantization
 at `1.7e-2`. See [TWLA](twla.md#apple-silicon-mlxmetal).
 
+### VPTQ linear dispatch
+
+`MlxVPTQLinear` transfers the packed 32-bit index stream and every codebook the
+checkpoint carries: the main centroids, the residual codebook, the outlier
+codebook and its indices, the optional per-channel norm, and the input
+permutation. The decode is a Metal gather that rebuilds the dense weight,
+followed by MLX's matrix multiply. The decoded weight is bit-exact against
+`VPTQLinear.dequantize` for every combination of those features.
+
+| Tokens | Torch CPU | MLX Metal | Speedup | Relative L2 |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 5.92 ms | **1.88 ms** | **3.2x** | 2.5e-07 |
+| 8 | 6.45 ms | **1.93 ms** | **3.3x** | 4.1e-04 |
+| 128 | 7.25 ms | **0.96 ms** | **7.6x** | 4.1e-04 |
+
+Torch MPS cannot serve as a baseline because VPTQ's range check calls
+`double()`, which MPS does not support. See [VPTQ](vptq.md#apple-silicon-mlxmetal).
+
 ### EXL3 Q4NX and R4NX dispatch
 
 `MlxEXL3Linear` already ran the `3inst`, `mcg` and `mul1` codebooks on Metal.

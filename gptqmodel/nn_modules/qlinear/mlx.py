@@ -48,6 +48,7 @@ from .tetra_torch import TetraLinear
 from .torch import TorchLinear
 from .torch_awq import AwqTorchLinear
 from .twla import TwlaTorchLinear
+from .vptq_torch import VPTQLinear
 
 
 class _MlxLinearContract:
@@ -1709,3 +1710,119 @@ class TWLAMlxQuantLinear(_MlxDenseContract, TwlaTorchLinear):
             "in_features": module.in_features,
             "out_features": module.out_features,
         }
+
+
+class VPTQMlxQuantLinear(_MlxDenseContract, VPTQLinear):
+    """VPTQ codebook holder decoded by the MLX Metal gather path."""
+
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
+    SUPPORTS_GRAPH_CAPTURE = False
+    SUPPORTS_COMPILE = False
+
+    SUPPORTS_BACKENDS = [BACKEND.MLX]
+    SUPPORTS_METHODS = [METHOD.VPTQ]
+    SUPPORTS_FORMATS = {FORMAT.VPTQ: 0}
+    SUPPORTS_BITS = [1, 2, 3, 4, 5, 6, 7, 8]
+    SUPPORTS_SHARDS = True
+    SUPPORTS_TRAINING = False
+    SUPPORTS_AUTO_PADDING = True
+    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_DEVICES = [DEVICE.MPS]
+    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
+    SUPPORTS_PACK_DTYPES = [torch.int32]
+    SUPPORTS_ADAPTERS = []
+    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    REQUIRES_FORMAT_V2 = False
+
+    SOURCE_LINEAR = VPTQLinear
+
+    @classmethod
+    def source_compatible(cls, module):
+        if not isinstance(module, cls.SOURCE_LINEAR) or module.adapter is not None:
+            return False
+        if module.bits not in cls.SUPPORTS_BITS:
+            return False
+        if module.in_features <= 0 or module.out_features <= 0:
+            return False
+        if tuple(module.indices.shape) != (
+            module.group_num, module.num_indices, module.packed_words,
+        ):
+            return False
+        if module.indices.dtype != torch.int32:
+            return False
+        if module.centroids.weight.numel() < (
+            module.group_num * module.num_centroids * module.vector_len
+        ):
+            return False
+        if module.enable_residual and module.res_centroids.weight.numel() < (
+            module.group_num * module.num_res_centroids * module.vector_len
+        ):
+            return False
+        if module.enable_outlier and module.outlier_centroids.weight.numel() < (
+            module.outlier_num_centroids * module.outlier_vector_len
+        ):
+            return False
+        if module.enable_norm:
+            size = module.in_features if module.norm_dim == 0 else module.out_features
+            if module.weight_scale.shape != (size,) or module.weight_bias.shape != (size,):
+                return False
+        if module.enable_perm and module.inverse_perm.shape != (module.in_features,):
+            return False
+        return True
+
+    @classmethod
+    def native_payload(cls, module):
+        """Return the packed indices, codebooks, norm and permutation state."""
+        if not cls.source_compatible(module):
+            raise ValueError(f"VPTQ layer {module.name} cannot be transferred to MLX")
+        payload = {
+            "indices": module.indices.detach().to("cpu").numpy(),
+            "centroids": module.centroids.weight.detach().to("cpu").numpy(),
+            "group_num": module.group_num,
+            "num_centroids": module.num_centroids,
+            "num_indices": module.num_indices,
+            "group_size": module.group_size,
+            "vector_len": module.vector_len,
+            "index_bits": module.index_bits,
+            "row_padding": module.row_padding,
+            "num_res_centroids": module.num_res_centroids,
+            "res_index_bits": module.res_index_bits,
+            "outlier_num_centroids": module.outlier_num_centroids,
+            "outlier_num_indices": module.outlier_num_indices,
+            "outlier_size": module.outlier_size,
+            "outlier_vector_len": module.outlier_vector_len,
+            "outlier_row_padding": module.outlier_row_padding,
+            "norm_dim": module.norm_dim,
+            "bias": (
+                None if module.bias is None
+                else module.bias.detach().to("cpu", torch.float32).numpy()
+            ),
+            "in_features": module.in_features,
+            "out_features": module.out_features,
+        }
+        payload["res_centroids"] = (
+            None if not module.enable_residual
+            else module.res_centroids.weight.detach().to("cpu").numpy()
+        )
+        payload["outlier_centroids"] = (
+            None if not module.enable_outlier
+            else module.outlier_centroids.weight.detach().to("cpu").numpy()
+        )
+        payload["outlier_indices"] = (
+            None if not module.enable_outlier
+            else module.outlier_indices.detach().to("cpu").numpy()
+        )
+        payload["inverse_perm"] = (
+            None if not module.enable_perm
+            else module.inverse_perm.detach().to("cpu").numpy()
+        )
+        payload["weight_scale"] = (
+            None if not module.enable_norm
+            else module.weight_scale.detach().to("cpu").numpy()
+        )
+        payload["weight_bias"] = (
+            None if not module.enable_norm
+            else module.weight_bias.detach().to("cpu", torch.float32).numpy()
+        )
+        return payload
