@@ -702,14 +702,31 @@ inverse), median of 15 warm runs on M5 Ultra:
 
 | Hessian | Torch MPS | Metal | Speedup |
 | --- | ---: | ---: | ---: |
-| 1024x1024 | 4.13 ms | **2.82 ms** | **1.46x** |
-| 2048x2048 | 8.68 ms | **5.14 ms** | **1.69x** |
-| 4096x4096 | 24.25 ms | **12.62 ms** | **1.92x** |
+| 1024x1024 | 4.13 ms | **2.74 ms** | **1.51x** |
+| 2048x2048 | 8.68 ms | **4.80 ms** | **1.81x** |
+| 4096x4096 | 24.25 ms | **12.38 ms** | **1.96x** |
 
-The triangular inverse on its own takes 5.5 ms at 4096 rows, against a 2.5 ms
+The triangular inverse on its own takes 5.2 ms at 4096 rows, against a 2.5 ms
 floor for the exact-FP32 GEMMs it issues (46 GFLOP at the 18 TF the kernel
 reaches on a 4096-wide product). The remainder is block assembly, which
 overlaps the GEMMs rather than adding to them.
+
+### Memory
+
+The inverse is one lazy graph, so every recursion level's assembled block
+stays alive until the final evaluation and the assembly dominates the peak
+footprint. Each node now writes `[[left, 0], [corner, right]]` with a single
+fused kernel instead of a zero block plus two concatenations, and the Hessian
+is permuted with one two-axis flip instead of two single-axis copies:
+
+| Hessian | Metal peak before | after | Torch pool growth before | after |
+| --- | ---: | ---: | ---: | ---: |
+| 4096x4096 | 352 MB | **216 MB** | 383 MB | **230 MB** |
+| 8192x8192 | 1444 MB | **843 MB** | 2524 MB | **892 MB** |
+
+The fused assembly also removes 126 launches, so the inverse got faster with
+it: 5.5 -> 5.2 ms at 4096 rows and 1.9 -> 1.5 ms at 2048. A full 4096x4096
+GPTQ layer peaks 137 MB lower.
 
 Reproduce with `.venv/bin/python -m tests.benchmark_mlx_linalg_mps --verify`.
 The float64 reference goes through

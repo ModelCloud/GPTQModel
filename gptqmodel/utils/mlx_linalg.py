@@ -146,6 +146,26 @@ _BLOCK_INVERSE_SOURCE = r"""
     }
 """
 
+_ASSEMBLE_SOURCE = r"""
+    // Write the [[left, 0], [corner, right]] block matrix in one pass.  Two
+    // concatenations plus a zero block would hold three full-size buffers
+    // alive per recursion node, and the whole inverse graph is evaluated at
+    // once, so those copies dominate the peak footprint.
+    uint index = thread_position_in_grid.x;
+    if (index >= W * W) return;
+    uint row = index / W;
+    uint col = index % W;
+    float value = 0.0f;
+    if (row < H1) {
+        if (col < H1) value = Left[row * H1 + col];
+    } else if (col < H1) {
+        value = Corner[(row - H1) * H1 + col];
+    } else {
+        value = Right[(row - H1) * H2 + (col - H1)];
+    }
+    Out[index] = value;
+"""
+
 
 def _require_mlx():
     if mx is None:  # pragma: no cover - non-Apple installs
@@ -173,6 +193,35 @@ def _block_inverse_kernel():
         output_names=["Out"],
         source=_BLOCK_INVERSE_SOURCE,
     )
+
+
+@lru_cache(maxsize=1)
+def _assemble_kernel():
+    _require_mlx()
+    return mx.fast.metal_kernel(
+        name="gptqmodel_mlx_linalg_assemble",
+        input_names=["Left", "Corner", "Right"],
+        output_names=["Out"],
+        source=_ASSEMBLE_SOURCE,
+    )
+
+
+def _assemble_blocks(left, corner, right):
+    """Assemble ``[[left, 0], [corner, right]]`` in a single launch."""
+
+    width = left.shape[0] + right.shape[0]
+    return _assemble_kernel()(
+        inputs=[left, corner, right],
+        template=[
+            ("W", int(width)),
+            ("H1", int(left.shape[0])),
+            ("H2", int(right.shape[0])),
+        ],
+        grid=((width * width + 255) // 256 * 256, 1, 1),
+        threadgroup=(256, 1, 1),
+        output_shapes=[(width, width)],
+        output_dtypes=[mx.float32],
+    )[0]
 
 
 def fp32_gemm(a, b, *, transpose_b: bool = False):
@@ -246,7 +295,6 @@ def inverse_lower(lower):
         raise ValueError(f"matrix size must be a multiple of {BLOCK}, got {n}")
     base = INVERSE_BLOCK if n % INVERSE_BLOCK == 0 else BLOCK
     diag = inverse_diagonal_blocks(lower, width=base)
-    zero_dtype = mx.float32
 
     def recurse(lo: int, hi: int):
         width = hi - lo
@@ -257,11 +305,7 @@ def inverse_lower(lower):
         right = recurse(lo + half, hi)
         cross = mx.contiguous(lower[lo + half:hi, lo:lo + half])
         corner = -fp32_gemm(fp32_gemm(right, cross), left)
-        top = mx.concatenate(
-            [left, mx.zeros((half, width - half), dtype=zero_dtype)], axis=1,
-        )
-        bottom = mx.concatenate([corner, right], axis=1)
-        return mx.concatenate([top, bottom], axis=0)
+        return _assemble_blocks(left, corner, right)
 
     return recurse(0, n)
 
@@ -312,7 +356,9 @@ def reversed_cholesky(H):
 
     import torch
 
-    return torch.linalg.cholesky(_staged(H).flip(0).flip(1))
+    # One two-axis flip, not two single-axis copies: at 8192 rows the pair
+    # doubled the Hessian's footprint (268 MB) for the same permutation.
+    return torch.linalg.cholesky(_staged(H).flip((0, 1)))
 
 
 def reversed_cholesky_ex(H):
@@ -321,7 +367,7 @@ def reversed_cholesky_ex(H):
     import torch
 
     factor, info = torch.linalg.cholesky_ex(
-        _staged(H).flip(0).flip(1), check_errors=False
+        _staged(H).flip((0, 1)), check_errors=False
     )
     return factor, info
 
@@ -352,16 +398,10 @@ def inverse_from_reversed_cholesky(factor, like):
     alive for the duration of the call: the MPS hand-off is zero-copy.
     """
 
-    import os as _os
-    _t = _os.environ.get("MX_LINALG_TRACE") == "1"
-    if _t: print("TRACE to_mx", flush=True)
     source = _to_mx(factor)
-    if _t: print("TRACE eval", flush=True)
     # Evaluate while ``factor`` still owns the buffer backing ``source``.
     mx.eval(source)
-    if _t: print("TRACE inverse_lower", flush=True)
     inverse = inverse_lower(source)
-    if _t: print("TRACE to_torch", flush=True)
     # ``P @ X @ P`` is a single two-axis flip, never a pair of dense products.
     return _to_torch(inverse, like).flip((0, 1))
 
@@ -421,18 +461,16 @@ def inverse_cholesky_factor(H):
     symmetric positive definite FP32; the caller keeps ownership of ``H``.
     """
 
-    import os as _os
+    import math
 
     import torch
-    _t = _os.environ.get("MX_LINALG_TRACE") == "1"
-    if _t: print("TRACE pad", flush=True)
     padded, n = _pad_to_block(H)
-    if _t: print("TRACE chol", flush=True)
     factor = reversed_cholesky(padded)
-    if _t: print("TRACE inv-begin", flush=True)
     result = inverse_from_reversed_cholesky(factor, H)[:n, :n]
-    if _t: print("TRACE inv-done", flush=True)
-    if not bool(torch.isfinite(result).all().item()):
+    # ``aminmax`` propagates NaN and inf, so two scalars replace the n**2-byte
+    # bool mask that ``isfinite`` would materialise just to reduce it.
+    low, high = result.aminmax()
+    if not (math.isfinite(low.item()) and math.isfinite(high.item())):
         # ``cholesky_inverse`` raises on a singular factor; the Metal kernel
         # propagates inf/nan, so keep the failure mode identical for callers
         # that use it to drive a damp retry.
