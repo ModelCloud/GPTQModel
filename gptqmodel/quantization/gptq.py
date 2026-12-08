@@ -3397,6 +3397,97 @@ class GPTQ:
             samples,
         )
 
+    def _mlx_block_update_supported(self, W, Hinv, blocksize) -> bool:
+        """Whether the row-parallel Metal block pass reproduces the eager loop.
+
+        The kernel mirrors the eager arithmetic operation for operation, so it
+        is only offered for the plain affine grid this module owns. Static
+        groups, bounded code ranges, QQQ's groupwise grid and the mock retry
+        keep the eager path.
+        """
+
+        if Hinv is None or W.device.type != "mps" or W.dtype is not torch.float32:
+            return False
+        if self.qcfg.mock_quantization or self.qcfg.static_groups:
+            return False
+        group_size = self.qcfg.group_size
+        if group_size <= 0:
+            return False
+        if blocksize % group_size and group_size % blocksize:
+            return False
+        quantizer = self.quantizer
+        if type(quantizer) is not Quantizer:
+            return False
+        if quantizer.code_lo is not None or quantizer.code_hi is not None:
+            return False
+        if quantizer._maxq_value != (1 << self.qcfg.bits) - 1:
+            return False
+
+        from .mlx_gptq_block import block_update_available
+
+        return block_update_available()
+
+    def _quantize_blocks_mlx(self, W, Q, Hinv, blocksize):
+        """Run the GPTQ block pass with the row-parallel Metal kernel.
+
+        Mirrors the eager loop's ordering exactly: a group is fitted from ``W``
+        (which only the trailing propagation writes), the fitted grid is
+        appended at the same column, and the loss is reduced over the same
+        ``[rows, block]`` shape so ``avg_loss`` stays bit-identical.
+        """
+
+        from .mlx_gptq_block import gptq_block_update_mlx
+
+        scale, zero = [], []
+        loss_total = torch.zeros((), dtype=torch.float32, device=W.device)
+        group_size = self.qcfg.group_size
+        now_idx = 1
+        current_group = None
+        maxq = self.quantizer._maxq_value
+
+        for i1 in range(0, self.columns, blocksize):
+            i2 = min(i1 + blocksize, self.columns)
+            block = W[:, i1:i2].contiguous()
+            factor = Hinv[i1:i2, i1:i2]
+            quantized = torch.zeros_like(block)
+            raw = torch.empty_like(block)
+            scaled = torch.empty_like(block)
+
+            position = i1
+            while position < i2:
+                group = position // group_size
+                if group != current_group:
+                    self._fit_weight_params(W[:, position : position + group_size])
+                    if group - now_idx == -1:
+                        scale.append(self.quantizer.scale)
+                        zero.append(self.quantizer.zero)
+                        now_idx += 1
+                    current_group = group
+
+                stop = min((group + 1) * group_size, i2)
+                lo, hi = position - i1, stop - i1
+                q, block, raw_segment, scaled_segment = gptq_block_update_mlx(
+                    block,
+                    factor,
+                    self.quantizer.scale,
+                    self.quantizer.zero,
+                    start=lo,
+                    stop=hi,
+                    maxq=maxq,
+                )
+                quantized[:, lo:hi] = q[:, lo:hi]
+                raw[:, lo:hi] = raw_segment[:, lo:hi]
+                scaled[:, lo:hi] = scaled_segment[:, lo:hi]
+                position = stop
+
+            Q[:, i1:i2] = quantized
+            losses = raw.square() / factor.diagonal().square().unsqueeze(0)
+            losses.div_(2)
+            loss_total.add_(losses.sum())
+            _propagate_block_error(W[:, i2:], scaled, Hinv[i1:i2, i2:])
+
+        return scale, zero, loss_total
+
     @torch.inference_mode()
     def _quantize_impl(
             self,
@@ -3751,6 +3842,17 @@ class GPTQ:
 
                     if block_update_available():
                         fused_block_update = gptq_block_update
+
+                # Apple silicon has no fused column kernel, and the eager loop
+                # is dispatch-bound there: ~13 launches per column. The Metal
+                # pass runs the whole block with one threadgroup per row.
+                if Hinv is not None and self._mlx_block_update_supported(
+                    W, Hinv, blocksize
+                ):
+                    scale, zero, loss_total = self._quantize_blocks_mlx(
+                        W, Q, Hinv, blocksize
+                    )
+                    break
 
                 # Use simplified loop when mock_quantization is active
                 if self.qcfg.mock_quantization:

@@ -46,8 +46,8 @@ Ultra. Only the grid rebuild differs between the two columns.
 The gain scales with how dispatch-bound the device is, which is why MPS gains
 far more than the CPU. Reproduce with
 `.venv/bin/python -m tests.benchmark_gptq_layer_mps`, which monkeypatches the
-cache back to the per-column call for the baseline so both runs execute the
-same quantization path.
+cache back to the per-column call for the baseline and forces the eager column
+loop, so both runs execute the same quantization path.
 
 ## Accuracy
 
@@ -55,3 +55,9 @@ The change is bit-identical, so there is nothing to trade. `GPTQ.quantize()`
 produces the same weight tensor and the same `avg_loss` with the cache and
 without it, for 2-, 3-, 4- and 8-bit group-32 solves
 (`test_gptq_layer_is_bit_identical_without_the_cache`).
+
+On Apple silicon the GPTQ column loop itself is now replaced by a
+single-dispatch Metal kernel, which bypasses `Quantizer.quantize()`; the cache
+still serves the eager loop that CUDA configurations without the fused kernel,
+the CPU, and the QQQ, G²PTQ, FOEM and GPTAQ loops run. See
+[GPTQ Metal block update](gptq-metal-block-update.md).
