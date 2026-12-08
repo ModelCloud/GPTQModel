@@ -210,9 +210,15 @@ class CohereCompassTextModel(CohereModel, CohereCompassPreTrainedModel):
                 **kwargs,
             )
             if deepstack_visual_embeds is not None and i < len(deepstack_visual_embeds):
-                x = x.clone()
-                x[visual_pos_masks] = x[visual_pos_masks] + deepstack_visual_embeds[i].to(x)
+                x = self._deepstack_process(x, visual_pos_masks, deepstack_visual_embeds[i])
         return BaseModelOutputWithPast(last_hidden_state=self.norm(x), cache=cache)
+
+    def _deepstack_process(self, hidden_states, visual_pos_masks, visual_embeds):
+        visual_pos_masks = visual_pos_masks.to(hidden_states.device)
+        visual_embeds = visual_embeds.to(hidden_states.device, hidden_states.dtype)
+        hidden_states = hidden_states.clone()
+        hidden_states[visual_pos_masks, :] = hidden_states[visual_pos_masks, :] + visual_embeds
+        return hidden_states
 
 
 class CohereCompassForCausalLM(CohereForCausalLM, CohereCompassPreTrainedModel):
