@@ -145,6 +145,19 @@ def test_mlx_q4nx_gemv_prefill_matches_full_decode(monkeypatch):
     assert rel < 2e-3
 
 
+def test_mlx_q4nx_wide_tiled_prefill_matches_full(monkeypatch):
+    from gptqmodel.nn_modules.qlinear import mlx_exl3
+
+    # 4224 outputs span two 2048-column tiles plus a 128-column remainder.
+    linear = _linear("q4nx", 40, in_features=256, out_features=4224)
+    module = _mlx_linear(linear, "q4nx", 40, 2.5)
+    x = mx.array(torch.randn(96, 256).numpy())
+    full = np.array(module(x))
+    monkeypatch.setattr(mlx_exl3, "_Q4NX_FULL_DECODE_VALUES", 0)
+    tiled = np.array(module(x))
+    np.testing.assert_allclose(tiled, full, rtol=0, atol=1e-5)
+
+
 def test_mlx_q4nx_rejects_unsupported_rate():
     with pytest.raises(ValueError):
         MlxEXL3Linear(256, 128, 4.5, "q4nx")

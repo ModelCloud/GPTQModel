@@ -305,12 +305,13 @@ projection-fusion inventory classifies CPTC as a separate format.
 `MlxCPTCLinear` transfers the four packed checkpoint tensors unchanged and
 decodes them with `mx.fast.metal_kernel`. Up to 64 tokens use a fused GEMV:
 four lanes cooperate on each output row, decode a 128- or 256-value window per
-lane and reduce the partial dot products in SIMD. A layer up to 16 Mi values
-(64 MB FP32) decodes its weight in one call for prefill; larger layers decode
-output-row tiles into FP32. Both paths guard columns past `in_features` when
+lane and reduce the partial dot products in SIMD. A layer up to 72 Mi values
+(288 MB FP32) decodes its weight in one call for prefill; larger layers decode
+2048 output rows at a time. Both paths guard columns past `in_features` when
 the block width does not divide it. The one-shot prefill measured 0.40 ms and
-0.52 ms at 128 and 512 tokens against 2.16 ms and 2.19 ms for the tile loop,
-with unchanged prefill accuracy.
+0.52 ms at 128 and 512 tokens against 2.16 ms and 2.19 ms for the 512-row tile
+loop, with unchanged prefill accuracy. On a 4096 x 14336 MLP layer the shipped
+path runs at 1.01 ms and 1.26 ms, against 7.16 ms and 7.29 ms before.
 
 Both CPTC layouts are transferable. A YAQA checkpoint keeps its tile-packed
 weights and the input/output sign vectors; the forward applies the normalized

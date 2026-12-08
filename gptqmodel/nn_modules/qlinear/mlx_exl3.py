@@ -16,7 +16,10 @@ _CODEBOOK_IDS = {"3inst": 0, "mcg": 1, "mul1": 2}
 _Q4NX_CODEBOOKS = ("q4nx", "r4nx")
 _Q4NX_RATES = (2.5, 3, 3.5)
 _R4NX_RATES = (2.5, 3, 3.5, 4.0)
-_Q4NX_TILE_COLUMNS = 512
+# Every tile costs one forced evaluation. A 11008-column layer drops from
+# 12.0 ms to 7.9 ms at 128 tokens when the tile grows from 512 to 2048
+# columns, while a full decode of the same layer peaks near 1.9 GB.
+_Q4NX_TILE_COLUMNS = 2048
 # A dense inner weight at or below this size (16 Mi values, 64 MB FP32)
 # is cheaper to decode in one call than through the tiled loop, which forces an
 # evaluation per output tile.

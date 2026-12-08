@@ -15,11 +15,14 @@ from ...quantization.mlx_tetra import (
 )
 
 
-_PREFILL_ROWS = 512
-# A decoded weight at or below this size (16 Mi values, 64 MB FP32) is cheaper
+# Each tile costs one forced evaluation, so wide layers want wide tiles: a
+# 4096-column MLP layer drops from 6.9 ms to 2.6 ms at 128 tokens when the
+# tile grows from 512 to 2048 rows. A 2048-row tile holds at most 33 MB.
+_PREFILL_ROWS = 2048
+# A decoded weight at or below this size (72 Mi values, 288 MB FP32) is cheaper
 # to rebuild in one call than through the tiled loop, which evaluates every
-# output tile.
-_FULL_DECODE_VALUES = 16 * 1024 * 1024
+# output tile. The cap covers the 56-65 Mi MLP layers of 7-8B models.
+_FULL_DECODE_VALUES = 72 * 1024 * 1024
 
 
 class MlxTetraLinear(nn.Module):

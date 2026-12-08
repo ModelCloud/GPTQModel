@@ -170,6 +170,19 @@ def test_mlx_llvq_full_and_tiled_prefill_match(monkeypatch):
     np.testing.assert_allclose(tiled, full, rtol=0, atol=1e-6)
 
 
+def test_mlx_llvq_wide_tiled_prefill_matches_full(monkeypatch):
+    from gptqmodel.nn_modules.qlinear import mlx_llvq
+
+    # 4160 outputs span two 2048-row tiles plus a remainder tile.
+    linear = _torch_linear(128, 4160, tail=False, bias=False, seed=23)
+    module = _mlx_linear(linear)
+    x = mx.array(torch.randn(64, 128).numpy())
+    full = np.array(module(x))
+    monkeypatch.setattr(mlx_llvq, "_FULL_DECODE_VALUES", 0)
+    tiled = np.array(module(x))
+    np.testing.assert_allclose(tiled, full, rtol=0, atol=1e-5)
+
+
 def test_mlx_llvq_empty_input_preserves_shape_and_dtype():
     linear = _torch_linear(96, 7)
     mlx_linear = _mlx_linear(linear)
