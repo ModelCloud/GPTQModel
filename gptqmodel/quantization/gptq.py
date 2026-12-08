@@ -3450,7 +3450,7 @@ class GPTQ:
             block = W[:, i1:i2].contiguous()
             factor = Hinv[i1:i2, i1:i2]
             quantized = torch.zeros_like(block)
-            raw = torch.empty_like(block)
+            losses = torch.empty_like(block)
             scaled = torch.empty_like(block)
 
             position = i1
@@ -3466,7 +3466,7 @@ class GPTQ:
 
                 stop = min((group + 1) * group_size, i2)
                 lo, hi = position - i1, stop - i1
-                q, block, raw_segment, scaled_segment = gptq_block_update_mlx(
+                q, block, loss_segment, scaled_segment = gptq_block_update_mlx(
                     block,
                     factor,
                     self.quantizer.scale,
@@ -3476,13 +3476,11 @@ class GPTQ:
                     maxq=maxq,
                 )
                 quantized[:, lo:hi] = q[:, lo:hi]
-                raw[:, lo:hi] = raw_segment[:, lo:hi]
+                losses[:, lo:hi] = loss_segment[:, lo:hi]
                 scaled[:, lo:hi] = scaled_segment[:, lo:hi]
                 position = stop
 
             Q[:, i1:i2] = quantized
-            losses = raw.square() / factor.diagonal().square().unsqueeze(0)
-            losses.div_(2)
             loss_total.add_(losses.sum())
             _propagate_block_error(W[:, i2:], scaled, Hinv[i1:i2, i2:])
 
