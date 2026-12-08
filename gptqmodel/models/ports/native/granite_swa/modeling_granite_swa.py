@@ -6,8 +6,9 @@ from copy import deepcopy
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 from transformers.masking_utils import create_masks_for_generate
+
+from gptqmodel_torch.attention import eager_gqa
 
 from ..granite.modeling_granite import (
     GraniteAttention, GraniteDecoderLayer, GraniteForCausalLM, GraniteMLP, GraniteModel,
@@ -17,17 +18,10 @@ from .configuration_granite_swa import GraniteSWAConfig
 
 
 def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    groups = module.num_key_value_groups
-    scores = (query @ repeat_kv(key, groups).transpose(-2, -1)) * scaling
-    if attention_mask is not None:
-        scores = scores + attention_mask
-    weights = scores.softmax(dim=-1, dtype=torch.float32).to(query.dtype)
-    weights = F.dropout(weights, p=dropout, training=module.training)
-    context = weights @ repeat_kv(value, groups)
-    # A learned sink contributes to the denominator and has a zero value vector.
-    evidence = scores.float().logsumexp(dim=-1, keepdim=True)
-    share = (evidence - module.sinks.view(1, -1, 1, 1)).sigmoid().to(context.dtype)
-    return (context * share).transpose(1, 2).contiguous(), weights
+    return eager_gqa(
+        query, key, value, attention_mask, scaling, module.num_key_value_groups, dropout, module.training,
+        sinks=module.sinks,
+    )
 
 
 class GraniteSWAAttention(GraniteAttention):

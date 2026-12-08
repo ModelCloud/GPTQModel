@@ -187,11 +187,15 @@ def _validate(config, family):
         "stablelm": "StableLm",
         "seed_oss": "SeedOss",
         "cohere_compass_text": "CohereCompass",
+        "granite_swa": "GraniteSWA",
         "granitemoe": "GraniteMoe",
+        "granitemoe_swa": "GraniteMoeSWA",
         "granitemoehybrid": "GraniteMoeHybrid",
         "granitemoeshared": "GraniteMoeShared",
     }.get(family, family.capitalize())
-    mixed_schedule = family in ("cohere2", "cohere2_moe", "cohere_compass_text", "cwm", "mellum")
+    mixed_schedule = family in (
+        "cohere2", "cohere2_moe", "cohere_compass_text", "cwm", "granite_swa", "granitemoe_swa", "mellum",
+    )
     is_qwen = family in ("qwen2", "qwen2_moe", "qwen3")
     if not isinstance(config, dict) or config.get("model_type") != family:
         raise ValueError(f"Standalone{title} requires model_type='{family}'")
@@ -963,8 +967,10 @@ _DECODERS = {
     "gpt_neox": (".gpt_neox", "StandaloneGPTNeoX"),
     "gpt_neox_japanese": (".gpt_neox", "StandaloneGPTNeoXJapanese"),
     "granite": (".granite", "StandaloneGranite"),
+    "granite_swa": (".granite", "StandaloneGraniteSWA"),
     "granitemoehybrid": (".granitemoehybrid", "StandaloneGraniteMoeHybrid"),
     "granitemoe": (".granitemoe", "StandaloneGraniteMoe"),
+    "granitemoe_swa": (".granitemoe", "StandaloneGraniteMoeSWA"),
     "granitemoeshared": (".granitemoe", "StandaloneGraniteMoeShared"),
     "helium": (".native_dense", "StandaloneHelium"),
     "glm": (".glm", "StandaloneGlm"),

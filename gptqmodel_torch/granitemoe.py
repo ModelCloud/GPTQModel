@@ -7,7 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from .checkpoint import CheckpointIndexView
-from .granite import StandaloneGranite
+from .granite import StandaloneGranite, _GraniteSWAAttention
 from .llama import _MLP, _Attention, _positive_int, _RMSNorm, packed_linear
 from .mixtral import apply_experts, normalize_expert_index
 
@@ -46,9 +46,11 @@ class _SharedMLP(nn.Module):
 
 
 class _GraniteMoeLayer(nn.Module):
+    attention_class = _Attention
+
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
-        self.self_attn = _Attention(config, index, heads, kv_heads, head_dim, group)
+        self.self_attn = self.attention_class(config, index, heads, kv_heads, head_dim, group)
         self.self_attn.scale = config.get("attention_multiplier", 1.0)
         self.residual_multiplier = config.get("residual_multiplier", 1.0)
         self.block_sparse_moe = _GraniteExperts(config, group)
@@ -68,6 +70,7 @@ class _GraniteMoeLayer(nn.Module):
 class StandaloneGraniteMoe(StandaloneGranite):
     family = "granitemoe"
     layer_class = _GraniteMoeLayer
+    supports_shared_mlp = False
 
     def __init__(self, config):
         config = dict(config)
@@ -75,7 +78,7 @@ class StandaloneGraniteMoe(StandaloneGranite):
         if _positive_int(config.setdefault("num_experts_per_tok", 2), "num_experts_per_tok") > count:
             raise ValueError("num_experts_per_tok exceeds num_local_experts")
         shared = config.get("shared_intermediate_size", 0)
-        if type(shared) is not int or shared < 0 or (shared and self.family != "granitemoeshared"):
+        if type(shared) is not int or shared < 0 or (shared and not self.supports_shared_mlp):
             raise ValueError("Invalid shared_intermediate_size for Granite MoE")
         if config.get("mlp_bias"):
             raise ValueError("Granite MoE uses bias-free feed-forward projections")
@@ -114,3 +117,14 @@ def normalize_granite_expert_index(index, config):
 
 class StandaloneGraniteMoeShared(StandaloneGraniteMoe):
     family = "granitemoeshared"
+    supports_shared_mlp = True
+
+
+class _GraniteMoeSWALayer(_GraniteMoeLayer):
+    attention_class = _GraniteSWAAttention
+
+
+class StandaloneGraniteMoeSWA(StandaloneGraniteMoeShared):
+    family = "granitemoe_swa"
+    layer_class = _GraniteMoeSWALayer
+    uses_swa_schedule = True
