@@ -80,7 +80,12 @@ def test_packed_gpt_neox_matches_production(neox_checkpoint, device, tmp_path):
     assert_greedy_decoding(actual, reference)
 
 
-def test_gpt_neox_rejects_unaligned_fused_projection(tmp_path):
+@pytest.mark.parametrize(("checkpoint_format", "message"), [
+    ("gemm", "Projection 30 x 90"),
+    ("gptq", "Standard INT4 GPTQ requires input and output widths divisible by eight"),
+    ("gptq_v2", "Standard INT4 GPTQ requires input and output widths divisible by eight"),
+])
+def test_gpt_neox_rejects_unaligned_fused_projection(tmp_path, checkpoint_format, message):
     from gptqmodel_torch.checkpoint import quantize_checkpoint
 
     source, packed = tmp_path / "dense", tmp_path / "packed"
@@ -95,6 +100,6 @@ def test_gpt_neox_rejects_unaligned_fused_projection(tmp_path):
         "rotary_pct": 0.4,
     }
     (source / "config.json").write_text(json.dumps(config))
-    with pytest.raises(ValueError, match="Projection 30 x 90"):
-        quantize_checkpoint(source, packed, group_size=-1)
+    with pytest.raises(ValueError, match=message):
+        quantize_checkpoint(source, packed, group_size=-1, checkpoint_format=checkpoint_format)
     assert not packed.exists()
