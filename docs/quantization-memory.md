@@ -321,6 +321,31 @@ permutation was never their high-water mark.
 Checkpoints stay bitwise identical: GPTQ with `desc_act`, `act_group_aware` and
 no ordering produce the same `qweight` SHA-256 before and after.
 
+## 8. An embedding table keeps two copies, not four
+
+`_quantize_embedding` needs the permuted table to quantize and the unpermuted
+one to report the per-column error. It used to hold both, plus the quantized
+buffer in both frames: a large vocabulary paid for four table-sized buffers at
+the peak.
+
+The error is the same sum in either frame -- `(W[:, p] - Q[:, p])` is
+`(W - Q)[:, p]` elementwise -- so it is now measured in the permuted frame and
+scattered back with the inverse permutation. That lets the unpermuted clone go
+before the quantized buffer is un-permuted, which drops one full table.
+
+Isolated measurement, one `nn.Embedding` on M5 Ultra (4-bit, group 128,
+`desc_act`):
+
+| Table | Before | After | Peak |
+| --- | ---: | ---: | ---: |
+| 65536 x 2048 (512 MiB) | 2059 MiB | **1547 MiB** | -25% |
+| 131072 x 2048 (1 GiB) | 4118 MiB | **3094 MiB** | -25% |
+
+Wall time is unchanged (the scatter is one vector). Checkpoints stay bitwise
+identical: `qweight`, `scales`, `qzeros`, `g_idx` and `avg_loss` match the
+previous implementation exactly for `desc_act`, `act_group_aware` and natural
+order.
+
 ## Related reading
 
 * [Calibration layer replay](calibration-replay.md) - the replay contract the
