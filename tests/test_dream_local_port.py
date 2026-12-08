@@ -3,6 +3,7 @@
 """Dream must select packaged diffusion code without executing checkpoint Python."""
 
 import json
+import sys
 
 import pytest
 import torch
@@ -14,7 +15,7 @@ from gptqmodel.models.ports.dream.configuration_dream import DreamConfig
 from gptqmodel.models.ports.dream.generation_utils import DreamGenerationConfig, sample_tokens
 from gptqmodel.models.ports.dream.modeling_dream import DreamModel
 from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config, resolve_trust_remote_code
-from gptqmodel.utils.security import BYPASS_ENV, RemoteCodeSecurityError
+from gptqmodel.utils.security import BYPASS_ENV
 
 
 @pytest.mark.parametrize("model_type", ["dream", "Dream"])
@@ -68,22 +69,43 @@ def _write_remote_tokenizer_checkpoint(path):
     return load_model_config(path)
 
 
-@pytest.mark.parametrize("trust", [False, True])
-@pytest.mark.parametrize("bypass", [False, True])
-def test_remote_dream_tokenizer_requires_both_flags(tmp_path, monkeypatch, trust, bypass):
-    """Dream's tokenizer is checkpoint Python; the documented opt-in must reach it."""
+def test_package_owned_dream_tokenizer_ignores_checkpoint_python(tmp_path, monkeypatch):
+    """A serialized Dream tokenizer loads without importing checkpoint Python."""
 
     config = _write_remote_tokenizer_checkpoint(tmp_path)
     monkeypatch.delenv(BYPASS_ENV, raising=False)
-    if bypass:
-        monkeypatch.setenv(BYPASS_ENV, "1")
-    if not (trust and bypass):
-        with pytest.raises(RemoteCodeSecurityError):
-            load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=trust)
-        return
-    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=trust)
-    assert type(tokenizer).__name__ == "DreamTokenizer"
+
+    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=False)
+
     assert tokenizer("a b", add_special_tokens=False).input_ids == [4, 7]
+    assert not any(name == "tokenization_dream" for name in sys.modules)
+
+
+def test_package_owned_dream_bpe_tokenizer_loads_without_auto_map(tmp_path, monkeypatch):
+    """Released Dream-v0 checkpoints ship a slow BPE tokenizer and an ``auto_map``."""
+
+    payload = {"model_type": "Dream", "vocab_size": 8, "hidden_size": 16, "intermediate_size": 24,
+               "num_hidden_layers": 2, "num_attention_heads": 4, "num_key_value_heads": 2,
+               "pad_token_id": 0, "mask_token_id": 7, "max_position_embeddings": 32}
+    (tmp_path / "config.json").write_text(json.dumps(payload))
+    (tmp_path / "vocab.json").write_text(json.dumps({"<|endoftext|>": 0, "a": 1, "b": 2, "ab": 4}))
+    (tmp_path / "merges.txt").write_text("#version: 0.2\n")
+    (tmp_path / "tokenization_dream.py").write_text("raise RuntimeError('checkpoint Python must not run')\n")
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps({
+        "tokenizer_class": "DreamTokenizer",
+        "auto_map": {"AutoTokenizer": ["tokenization_dream.DreamTokenizer", None]},
+        "pad_token": "<|endoftext|>",
+        "eos_token": "<|endoftext|>",
+        "unk_token": None,
+    }))
+    monkeypatch.delenv(BYPASS_ENV, raising=False)
+    load_model_config(tmp_path)
+
+    tokenizer = DreamQModel.loader.load_tokenizer(tmp_path)
+
+    assert type(tokenizer).__name__ == "DreamBPETokenizer"
+    assert tokenizer("ab", add_special_tokens=False).input_ids == [4]
+    assert not any(name == "tokenization_dream" for name in sys.modules)
 
 
 def tiny_config(**kwargs):
