@@ -92,3 +92,53 @@ def test_full_released_checkpoint_keys_shapes_and_alias_ownership_on_meta():
         else:
             assert name.startswith(("vision_model.", "mlp1.", "language_model.model.embed_tokens.",
                                     "language_model.model.norm.", "language_model.lm_head.")), name
+
+
+def test_capture_stages_the_decoder_modules_executed_before_layer_zero(monkeypatch):
+    """The capture forward computes RoPE before layer 0, so its buffers must be staged.
+
+    ``run_input_capture`` calls ``language_model`` directly; that path builds
+    the rotary embedding and the final norm from the live module tree before
+    the first decoder layer's pre-hook can stop the forward.  A meta/disk
+    checkpoint therefore has to materialize both modules for the capture
+    window, not only ``embed_tokens``.
+    """
+
+    from gptqmodel.models import base as base_module
+    from gptqmodel.models._const import CPU
+    from gptqmodel.models.base import BaseQModel
+    from gptqmodel.utils.model import get_module_name
+
+    with torch.device("meta"):
+        model = LocateAnythingQModel.loader.from_config(tiny_config())
+    wrapper = LocateAnythingQModel(
+        model=model,
+        quantized=False,
+        quantize_config=QuantizeConfig(device=None, offload_to_disk=False),
+    )
+    started, released = [], []
+
+    def materialize(self, target_submodule, device, module_path=None, **kwargs):
+        started.append(get_module_name(model, target_submodule, allow_root=False))
+        return target_submodule
+
+    def move(module, device):
+        released.append(get_module_name(model, module, allow_root=False))
+        assert device == CPU
+        return module
+
+    monkeypatch.setattr(BaseQModel, "shell_module_materialize", materialize)
+    monkeypatch.setattr(base_module, "move_to", move)
+
+    wrapper.pre_quantize_generate_hook_start()
+    wrapper.pre_quantize_generate_hook_end()
+
+    expected = [
+        "language_model.model.embed_tokens",
+        "language_model.model.norm",
+        "language_model.model.rotary_emb",
+        "vision_model",
+        "mlp1",
+    ]
+    assert started == expected
+    assert released == expected
