@@ -108,7 +108,15 @@ class OlmoHybridModel(OlmoHybridPreTrainedModel):
         self.layers = nn.ModuleList((OlmoHybridLinearAttentionDecoderLayer if kind == "linear_attention" else OlmoHybridAttentionDecoderLayer)(config, i)
                                     for i, kind in enumerate(config.layer_types))
         self.norm = OlmoHybridRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.rotary_emb = OlmoHybridRotaryEmbedding(config)
+        # Released OLMo Hybrid checkpoints declare ``rope_parameters`` with a
+        # null ``rope_theta`` and no RoPE at all; Transformers leaves
+        # ``rotary_emb`` unset for them.
+        self.rotary_emb = (
+            OlmoHybridRotaryEmbedding(config)
+            if getattr(config, "rope_parameters", None) is not None
+            and config.rope_parameters.get("rope_theta") is not None
+            else None
+        )
         self.gradient_checkpointing = False
         self.post_init()
 

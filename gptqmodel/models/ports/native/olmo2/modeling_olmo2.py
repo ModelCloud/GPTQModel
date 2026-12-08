@@ -97,7 +97,8 @@ class Olmo2Attention(nn.Module):
         q = self.q_norm(self.q_proj(hidden_states)).reshape(shape).transpose(1, 2)
         k = self.k_norm(self.k_proj(hidden_states)).reshape(shape).transpose(1, 2)
         v = self.v_proj(hidden_states).reshape(shape).transpose(1, 2)
-        q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
+        if position_embeddings is not None:
+            q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
