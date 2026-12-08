@@ -151,6 +151,15 @@ def test_timm_version_guard_accepts_declared_floor(timm_module):
 
 TIMM_FLOOR_BOUNDARIES = [
     item for item in BOUNDARIES if item[0] in {"openvla.backbone", "zdtaichu5.cradio", "minicpmv.legacy"}
+] + [
+    ("gemma3n.imagenet_labels", """
+from gptqmodel.models.ports.native.gemma3n.configuration_gemma3n import Gemma3nVisionConfig
+Gemma3nVisionConfig.from_dict({})
+"""),
+    ("timm_wrapper.imagenet_labels", """
+from gptqmodel.models.ports.native.timm_wrapper.configuration_timm_wrapper import TimmWrapperConfig
+TimmWrapperConfig.from_dict({})
+"""),
 ]
 
 
@@ -168,6 +177,8 @@ timm.__spec__ = ModuleSpec('timm', loader=None, is_package=True)
 timm.__path__ = []
 timm.__version__ = '0.6.13'
 sys.modules['timm'] = timm
+
+import gptqmodel
 
 try:
 """ + textwrap.indent(source, "    ") + """
