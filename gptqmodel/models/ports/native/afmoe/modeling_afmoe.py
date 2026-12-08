@@ -141,6 +141,8 @@ class AfmoeDecoderLayer(mistral.GradientCheckpointingLayer):
 
 
 class AfmoePreTrainedModel(mla.DeepseekV3PreTrainedModel):
+    _keep_in_fp32_modules_strict = ["expert_bias"]
+
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, AfmoeTokenChoiceRouter):

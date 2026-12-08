@@ -49,7 +49,7 @@ class DeepseekV2TopkRouter(mla.DeepseekV3TopkRouter):
         self.num_group = config.n_group
         self.topk_group = config.topk_group
         self.routed_scaling_factor = config.routed_scaling_factor
-        self.weight = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim))
+        self.weight = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, dtype=torch.float32))
 
     def forward(self, hidden_states):
         tokens = hidden_states.reshape(-1, self.hidden_dim)
@@ -83,6 +83,8 @@ class DeepseekV2DecoderLayer(mla.DeepseekV3DecoderLayer):
 
 
 class DeepseekV2PreTrainedModel(mla.DeepseekV3PreTrainedModel):
+    _keep_in_fp32_modules_strict = ["gate.weight"]
+
     config_class = DeepseekV2Config
 
     @classmethod
