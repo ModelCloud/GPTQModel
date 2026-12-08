@@ -376,7 +376,12 @@ class DiffusionGemmaQModel(BaseQModel):
         mask_mapping = additional_inputs.pop(_DIFFUSION_GEMMA_MASKS, None)
         layer_type = getattr(getattr(layer, "self_attn", None), "layer_type", None)
         if isinstance(mask_mapping, dict) and layer_type in mask_mapping:
-            additional_inputs["attention_mask"] = move_to(mask_mapping[layer_type], device=target_device)
+            mask = mask_mapping[layer_type]
+            # A layer type without padding needs no mask; keep the model's
+            # ``None`` instead of passing it through ``move_to``.
+            additional_inputs["attention_mask"] = (
+                None if mask is None else move_to(mask, device=target_device)
+            )
 
         rotary, _ = get_module_by_name_prefix(self.model, [self.rotary_embedding])
         if rotary is None or layer_type is None:

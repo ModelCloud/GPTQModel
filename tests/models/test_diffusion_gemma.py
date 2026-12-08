@@ -3,13 +3,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 import os
+from types import SimpleNamespace
 
 import pytest
 import torch
 from model_test import ModelTest
 
 from gptqmodel import BACKEND, GPTQModel
-from gptqmodel.models.definitions.diffusion_gemma import DiffusionGemmaQModel
+from gptqmodel.models.definitions.diffusion_gemma import (
+    _DIFFUSION_GEMMA_MASKS,
+    DiffusionGemmaQModel,
+)
 from gptqmodel.models.ports.native.diffusion_gemma.configuration_diffusion_gemma import DiffusionGemmaConfig
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import CalibrationConfig, GPTQConfig
@@ -113,6 +117,30 @@ def _tiny_diffusion_gemma_config():
         boi_token_id=61,
         eoi_token_id=62,
     )
+
+
+def test_replay_keeps_none_mask_for_layer_without_padding_mask():
+    """A layer type without a padding mask must not reach ``move_to(None)``."""
+
+    wrapper = DiffusionGemmaQModel.__new__(DiffusionGemmaQModel)
+    torch.nn.Module.__init__(wrapper)
+    wrapper.model = torch.nn.Module()
+    wrapper.rotary_embedding = "rotary"
+
+    layer = SimpleNamespace(self_attn=SimpleNamespace(layer_type="full_attention"))
+    additional_inputs = {
+        _DIFFUSION_GEMMA_MASKS: {"full_attention": None},
+        "attention_mask": torch.ones(1, 1, 1, 1),
+    }
+
+    replay_kwargs = wrapper.prepare_layer_replay_kwargs(
+        layer=layer,
+        layer_input=[torch.zeros(1, 4, 8)],
+        additional_inputs=additional_inputs,
+        target_device=torch.device("cpu"),
+    )
+
+    assert replay_kwargs["attention_mask"] is None
 
 
 def _assert_tied_decoder_is_quantized(loaded, source):
