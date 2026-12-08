@@ -48,6 +48,7 @@ from ..nn_modules.qlinear.mlx import (
     QQQMlxQuantLinear,
     SINQMlxQuantLinear,
     TetraMlxQuantLinear,
+    TTBlockfloatMlxQuantLinear,
     TWLAMlxQuantLinear,
     VPTQMlxQuantLinear,
 )
@@ -59,6 +60,10 @@ from ..nn_modules.qlinear.sinq import SinqLinear
 from ..nn_modules.qlinear.tetra_torch import TetraLinear
 from ..nn_modules.qlinear.torch import TorchLinear
 from ..nn_modules.qlinear.torch_awq import AwqTorchLinear
+from ..nn_modules.qlinear.tt_blockfloat import (
+    TTBlockfloatEmbedding,
+    TTBlockfloatLinear,
+)
 from ..nn_modules.qlinear.twla import TwlaTorchLinear
 from ..nn_modules.qlinear.vptq_torch import VPTQLinear
 from ..quantization import FORMAT
@@ -93,6 +98,10 @@ try:
     from ..nn_modules.qlinear.mlx_qqq import MlxQQQLinear
     from ..nn_modules.qlinear.mlx_sinq import MlxSINQLinear
     from ..nn_modules.qlinear.mlx_tetra import MlxTetraLinear
+    from ..nn_modules.qlinear.mlx_tt_blockfloat import (
+        MlxTTBlockfloatEmbedding,
+        MlxTTBlockfloatLinear,
+    )
     from ..nn_modules.qlinear.mlx_twla import MlxTWLALinear
     from ..nn_modules.qlinear.mlx_vptq import MlxVPTQLinear
     MLX_AVAILABLE = True
@@ -162,6 +171,8 @@ def _mlx_holder_class(module):
         return TWLAMlxQuantLinear
     if isinstance(module, VPTQLinear):
         return VPTQMlxQuantLinear
+    if isinstance(module, TTBlockfloatLinear):
+        return TTBlockfloatMlxQuantLinear
     if isinstance(module, ParoLinear):
         return ParoMlxQuantLinear
     if isinstance(module, QQQTorchLinear):
@@ -220,8 +231,14 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
                                         AwqGEMVFastLinear, MacaqLinear, NF12Linear,
                                         FITQLinear, LLVQLinear, TetraLinear,
                                         CPTCLinear, NVFP4Linear, SinqLinear,
-                                        TwlaTorchLinear, VPTQLinear))]
-    if not quantized:
+                                        TwlaTorchLinear, VPTQLinear,
+                                        TTBlockfloatLinear))]
+    tt_blockfloat_embedding = {
+        name: TTBlockfloatMlxQuantLinear.embedding_payload(module)
+        for name, module in model.named_modules()
+        if isinstance(module, TTBlockfloatEmbedding)
+    }
+    if not quantized and not tt_blockfloat_embedding:
         return None
 
     layer_params = {}
@@ -246,6 +263,7 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
     sinq_native = {}
     twla_native = {}
     vptq_native = {}
+    tt_blockfloat_native = {}
     for name, module in quantized:
         if isinstance(module, ExllamaV3TorchLinear):
             if module.in_features <= 0 or module.out_features <= 0 or getattr(module, "trellis", None) is None:
@@ -273,13 +291,17 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
         if isinstance(module, VPTQLinear):
             vptq_native[name] = VPTQMlxQuantLinear.native_payload(module)
             continue
+        if isinstance(module, TTBlockfloatLinear):
+            tt_blockfloat_native[name] = TTBlockfloatMlxQuantLinear.native_payload(module)
+            continue
         mlx_linear = _mlx_holder_class(module)
         if not mlx_linear.source_compatible(module):
             if isinstance(module, (ParoLinear, QQQTorchLinear, GGUFTorchLinear,
                                    BitsAndBytesLinear, AwqGEMVLinear,
                                    AwqGEMVFastLinear, MacaqLinear, NF12Linear,
                                    LLVQLinear, TetraLinear, CPTCLinear,
-                                   NVFP4Linear, SinqLinear, TwlaTorchLinear)):
+                                   NVFP4Linear, SinqLinear, TwlaTorchLinear,
+                                   TTBlockfloatLinear)):
                 raise ValueError(f"{type(module).__name__} layer {name} cannot be transferred to MLX")
             return None
         elif isinstance(module, BitsAndBytesLinear):
@@ -331,6 +353,7 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
             | set(fitq_native) | set(llvq_native) | set(tetra_native)
             | set(cptc_native) | set(nvfp4_native) | set(sinq_native)
             | set(twla_native) | set(vptq_native)
+            | set(tt_blockfloat_native) | set(tt_blockfloat_embedding)
         )
         if custom_layers:
             log.info(
@@ -470,6 +493,18 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
                 mx.zeros((module.out_features,), dtype=mx.float32)
                 if payload["bias"] is None else mx.array(payload["bias"]).astype(mx.float32)
             )
+        elif name in tt_blockfloat_native:
+            payload = tt_blockfloat_native[name]
+            weights[f"{name}.codes"] = mx.array(payload["codes"]).astype(mx.uint8)
+            weights[f"{name}.exponents"] = mx.array(payload["exponents"]).astype(mx.int8)
+            weights[f"{name}.bias"] = (
+                mx.zeros((module.out_features,), dtype=mx.float32)
+                if payload["bias"] is None else mx.array(payload["bias"]).astype(mx.float32)
+            )
+        elif name in tt_blockfloat_embedding:
+            payload = tt_blockfloat_embedding[name]
+            weights[f"{name}.codes"] = mx.array(payload["codes"]).astype(mx.uint8)
+            weights[f"{name}.exponents"] = mx.array(payload["exponents"]).astype(mx.int8)
         elif name in vptq_native:
             payload = vptq_native[name]
             weights[f"{name}.indices"] = mx.array(payload["indices"]).astype(mx.int32)
@@ -538,7 +573,8 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
                 and name not in fitq_native and name not in llvq_native
                 and name not in tetra_native and name not in cptc_native
                 and name not in nvfp4_native and name not in twla_native
-                and name not in vptq_native):
+                and name not in vptq_native and name not in tt_blockfloat_native
+                and name not in tt_blockfloat_embedding):
             prefix = f"{name}.linear" if name in paro or name in gptq_dtype or name in awq_dtype or name in gguf_dtype else name
             weights[f"{prefix}.bias"] = mx.array(
                 module.bias.detach().to("cpu", torch.float16).numpy()
@@ -603,7 +639,8 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
     if (paro or qqq or gptq_dtype or awq_dtype or gguf_dtype
             or bitsandbytes_native or exl3_native or macaq_native or nf12_native
             or fitq_native or llvq_native or tetra_native or cptc_native
-            or nvfp4_native or sinq_native or twla_native or vptq_native):
+            or nvfp4_native or sinq_native or twla_native or vptq_native
+            or tt_blockfloat_native or tt_blockfloat_embedding):
         def replace_custom(path, module):
             if path in paro:
                 source = paro[path]
@@ -712,6 +749,32 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
                     act_clip=payload["act_clip"],
                     bias=payload["bias"],
                 )
+            if path in tt_blockfloat_native:
+                payload = tt_blockfloat_native[path]
+                return MlxTTBlockfloatLinear(
+                    payload["in_features"],
+                    payload["out_features"],
+                    payload["codes"],
+                    payload["exponents"],
+                    payload["code_shape"],
+                    bits=payload["bits"],
+                    block=payload["block"],
+                    block_axis=payload["block_axis"],
+                    bias=payload["bias"],
+                )
+            if path in tt_blockfloat_embedding:
+                payload = tt_blockfloat_embedding[path]
+                return MlxTTBlockfloatEmbedding(
+                    payload["num_embeddings"],
+                    payload["embedding_dim"],
+                    payload["codes"],
+                    payload["exponents"],
+                    payload["code_shape"],
+                    bits=payload["bits"],
+                    block=payload["block"],
+                    block_axis=payload["block_axis"],
+                    dtype=_MLX_DTYPES.get(payload["dtype"], mx.float32),
+                )
             if path in vptq_native:
                 payload = vptq_native[path]
                 return MlxVPTQLinear(
@@ -774,7 +837,8 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
     if (group16 or paro or qqq or gptq_dtype or awq_dtype
             or gguf_dtype or bitsandbytes_native or exl3_native or macaq_native or nf12_native
             or fitq_native or llvq_native or tetra_native or cptc_native
-            or nvfp4_native or sinq_native or twla_native or vptq_native):
+            or nvfp4_native or sinq_native or twla_native or vptq_native
+            or tt_blockfloat_native or tt_blockfloat_embedding):
         # MLX-LM's standard loader reconstructs only native QuantizedLinear.
         # Keep this runtime model instead of round-tripping through that loader.
         mlx_config["_gptqmodel_group16_runtime" if group16 and not paro and not qqq

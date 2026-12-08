@@ -47,6 +47,12 @@ from .sinq import SinqLinear
 from .tetra_torch import TetraLinear
 from .torch import TorchLinear
 from .torch_awq import AwqTorchLinear
+from .tt_blockfloat import (
+    BLOCKFLOAT_BLOCK,
+    TTBlockfloatEmbedding,
+    TTBlockfloatLinear,
+    packed_code_bytes,
+)
 from .twla import TwlaTorchLinear
 from .vptq_torch import VPTQLinear
 
@@ -1826,3 +1832,91 @@ class VPTQMlxQuantLinear(_MlxDenseContract, VPTQLinear):
             else module.weight_bias.detach().to("cpu", torch.float32).numpy()
         )
         return payload
+
+
+class TTBlockfloatMlxQuantLinear(_MlxDenseContract, TTBlockfloatLinear):
+    """Tenstorrent block-float holder decoded by the MLX Metal kernels."""
+
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
+    SUPPORTS_GRAPH_CAPTURE = False
+    SUPPORTS_COMPILE = False
+
+    SUPPORTS_BACKENDS = [BACKEND.MLX]
+    SUPPORTS_METHODS = [METHOD.TT_BLOCKFLOAT]
+    SUPPORTS_FORMATS = {FORMAT.TT_BLOCKFLOAT: 0}
+    SUPPORTS_BITS = [2, 4, 8]
+    SUPPORTS_SHARDS = True
+    SUPPORTS_TRAINING = False
+    SUPPORTS_AUTO_PADDING = False
+    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_DEVICES = [DEVICE.MPS]
+    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
+    SUPPORTS_PACK_DTYPES = [torch.uint8]
+    SUPPORTS_ADAPTERS = []
+    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    REQUIRES_FORMAT_V2 = False
+
+    SOURCE_LINEAR = TTBlockfloatLinear
+
+    @classmethod
+    def source_compatible(cls, module):
+        if not isinstance(module, cls.SOURCE_LINEAR) or module.adapter is not None:
+            return False
+        if module.bits not in cls.SUPPORTS_BITS:
+            return False
+        if module.block != BLOCKFLOAT_BLOCK:
+            return False
+        if module.block_axis not in ("in", "out"):
+            return False
+        rows, columns = (
+            (module.out_features, module.in_features)
+            if module.block_axis == "in"
+            else (module.in_features, module.out_features)
+        )
+        if columns % module.block:
+            return False
+        if tuple(module.codes.shape) != (
+            packed_code_bytes(rows * columns, module.bits),
+        ):
+            return False
+        if tuple(module.exponents.shape) != (rows, columns // module.block):
+            return False
+        return True
+
+    @classmethod
+    def native_payload(cls, module):
+        """Return packed codes, exponents, geometry and the dense bias."""
+        if not cls.source_compatible(module):
+            raise ValueError(f"TT block-float layer {module.name} cannot be transferred to MLX")
+        return {
+            "codes": module.codes.detach().to("cpu").numpy(),
+            "exponents": module.exponents.detach().to("cpu").numpy(),
+            "code_shape": tuple(int(v) for v in module.code_shape),
+            "bits": int(module.bits),
+            "block": int(module.block),
+            "block_axis": module.block_axis,
+            "bias": (
+                None if module.bias is None
+                else module.bias.detach().to("cpu", torch.float32).numpy()
+            ),
+            "in_features": int(module.in_features),
+            "out_features": int(module.out_features),
+        }
+
+    @classmethod
+    def embedding_payload(cls, module):
+        """Return the storage buffers of a block-float embedding table."""
+        if not isinstance(module, TTBlockfloatEmbedding):
+            raise ValueError("not a TT block-float embedding")
+        return {
+            "codes": module.codes.detach().to("cpu").numpy(),
+            "exponents": module.exponents.detach().to("cpu").numpy(),
+            "code_shape": tuple(int(v) for v in module.code_shape),
+            "bits": int(module.bits),
+            "block": int(module.block),
+            "block_axis": module.block_axis,
+            "num_embeddings": int(module.num_embeddings),
+            "embedding_dim": int(module.embedding_dim),
+            "dtype": module.output_dtype,
+        }

@@ -354,6 +354,29 @@ prefill stays at `8.4e-4` for Q4NX and `4.2e-4` for R4NX. `AUTO` keeps EXL3 on
 the Torch backend on Apple Silicon, so select `backend="mlx"` explicitly. See
 [EXL3 native decode](exl3-native-decode.md#apple-silicon-mlxmetal).
 
+### TT block-float linear and embedding dispatch
+
+`MlxTTBlockfloatLinear` and `MlxTTBlockfloatEmbedding` read the Tenstorrent
+`bf4_b`/`bf8_b` storage directly: packed mantissa codes plus one int8 exponent
+per 16 values. One to eight tokens use a fused Metal GEMV that expands each
+code inside the kernel; wider batches decode FP32 and use MLX's matrix
+multiply. Embeddings gather only the requested packed rows, and a tied head
+uses `embed_tokens.as_linear()`. Both layouts are supported: `block_axis="in"`
+stores `[out, in]` blocked along inputs, while `block_axis="out"` stores
+`W^T [in, out]` blocked along outputs.
+
+| Format | Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch | Relative L2 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bf4_b` | 1 | 4.89 ms | 2.76 ms | **0.25 ms** | **11.0x** | 5.6e-07 |
+| `bf4_b` | 8 | 5.39 ms | 1.84 ms | **0.36 ms** | **5.1x** | 1.2e-06 |
+| `bf4_b` | 128 | 6.01 ms | 1.68 ms | **1.34 ms** | **1.25x** | 4.2e-04 |
+| `bf8_b` | 1 | 3.39 ms | 1.42 ms | **0.25 ms** | **5.6x** | 5.9e-07 |
+| `bf8_b` | 8 | 3.95 ms | 1.50 ms | **0.34 ms** | **4.4x** | 1.3e-06 |
+| `bf8_b` | 128 | 4.78 ms | 1.30 ms | **0.67 ms** | **1.9x** | 4.2e-04 |
+
+Decode is bit-exact against `TTBlockfloatLinear.dequantize`. See
+[Tenstorrent block-float](tenstorrent.md#apple-silicon-mlxmetal).
+
 ### SealKV codec on Metal
 
 The Torch `SealKVLayer` uses the MLX codec when its device is MPS. Encoding is
