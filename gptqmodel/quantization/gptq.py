@@ -3427,13 +3427,17 @@ class GPTQ:
 
         return block_update_available()
 
-    def _quantize_blocks_mlx(self, W, Q, Hinv, blocksize):
+    def _quantize_blocks_mlx(self, W, Q, Hinv, blocksize, correction=None):
         """Run the GPTQ block pass with the row-parallel Metal kernel.
 
         Mirrors the eager loop's ordering exactly: a group is fitted from ``W``
         (which only the trailing propagation writes), the fitted grid is
         appended at the same column, and the loss is reduced over the same
         ``[rows, block]`` shape so ``avg_loss`` stays bit-identical.
+
+        ``correction`` is GPTAQ's activation-correction matrix. Passing it runs
+        the GPTAQ update (``delta * Hinv - value * correction``) and adds the
+        matching ``W1_pre @ correction`` term to the trailing propagation.
         """
 
         from .mlx_gptq_block import gptq_block_update_mlx
@@ -3449,9 +3453,13 @@ class GPTQ:
             i2 = min(i1 + blocksize, self.columns)
             block = W[:, i1:i2].contiguous()
             factor = Hinv[i1:i2, i1:i2]
+            correction_block = (
+                None if correction is None else correction[i1:i2, i1:i2]
+            )
             quantized = torch.zeros_like(block)
             losses = torch.empty_like(block)
             scaled = torch.empty_like(block)
+            pre_update = torch.empty_like(block) if correction is not None else None
 
             position = i1
             while position < i2:
@@ -3466,7 +3474,7 @@ class GPTQ:
 
                 stop = min((group + 1) * group_size, i2)
                 lo, hi = position - i1, stop - i1
-                q, block, loss_segment, scaled_segment = gptq_block_update_mlx(
+                q, block, loss_segment, scaled_segment, pre_segment = gptq_block_update_mlx(
                     block,
                     factor,
                     self.quantizer.scale,
@@ -3474,15 +3482,23 @@ class GPTQ:
                     start=lo,
                     stop=hi,
                     maxq=maxq,
+                    correction=correction_block,
                 )
                 quantized[:, lo:hi] = q[:, lo:hi]
                 losses[:, lo:hi] = loss_segment[:, lo:hi]
                 scaled[:, lo:hi] = scaled_segment[:, lo:hi]
+                if pre_update is not None:
+                    pre_update[:, lo:hi] = pre_segment[:, lo:hi]
                 position = stop
 
             Q[:, i1:i2] = quantized
             loss_total.add_(losses.sum())
-            _propagate_block_error(W[:, i2:], scaled, Hinv[i1:i2, i2:])
+            if correction is None:
+                _propagate_block_error(W[:, i2:], scaled, Hinv[i1:i2, i2:])
+            elif i2 < self.columns:
+                W[:, i2:] -= scaled.matmul(
+                    Hinv[i1:i2, i2:]
+                ) - pre_update.matmul(correction[i1:i2, i2:])
 
         return scale, zero, loss_total
 

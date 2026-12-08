@@ -73,7 +73,7 @@ def test_block_kernel_matches_the_eager_loop(block, bits, segment):
     zero = torch.full_like(scale, float(1 << (bits - 1)))
     start, stop = (block // 2, block) if segment else (0, block)
 
-    quantized, updated, losses, scaled = gptq_block_update_mlx(
+    quantized, updated, losses, scaled, _pre = gptq_block_update_mlx(
         weight, hinv, scale, zero, start=start, stop=stop, maxq=maxq
     )
     eager_q, eager_w, eager_losses, eager_scaled = _eager_block(
@@ -172,6 +172,61 @@ def test_halving_after_the_division_is_exact():
     assert torch.equal(raw.square(), raw * raw)
 
 
+def _eager_corrected_block(weight, hinv, correction, scale, zero, maxq):
+    """The eager GPTAQ in-block loop, including the ``P`` term."""
+
+    block = weight.clone()
+    columns = block.shape[1]
+    quantized = torch.zeros_like(block)
+    scaled = torch.zeros_like(block)
+    pre_update = torch.empty_like(block)
+    for i in range(columns):
+        w = block[:, i]
+        pre_update[:, i] = w
+        q = torch.clamp(torch.round(w / scale) + zero, 0, maxq)
+        q = scale * (q - zero)
+        quantized[:, i] = q
+        error = (w - q) / hinv[i, i]
+        scaled[:, i] = error
+        block[:, i:] -= error.unsqueeze(1) * hinv[i, i:].unsqueeze(
+            0
+        ) - w.unsqueeze(1) * correction[i, i:].unsqueeze(0)
+    return quantized, block, scaled, pre_update
+
+
+@pytest.mark.parametrize(("block", "bits"), ((128, 4), (64, 3), (128, 2)))
+def test_block_kernel_matches_the_eager_gptaq_loop(block, bits):
+    torch.manual_seed(0)
+    rows = 300
+    weight = (torch.randn(rows, block) * 0.02).to("mps")
+    hinv = _spd(block, seed=4)
+    # Strictly upper triangular, like GPTAQ's correction matrix.
+    correction = torch.triu(torch.randn(block, block, generator=torch.Generator().manual_seed(1)) * 0.01, diagonal=1)
+    correction = correction.to("mps")
+    maxq = 2**bits - 1
+    scale = (weight.abs().amax(dim=1) / maxq).clamp_min(torch.finfo(torch.float32).tiny)
+    zero = torch.full_like(scale, float(1 << (bits - 1)))
+
+    quantized, updated, _losses, scaled, pre_update = gptq_block_update_mlx(
+        weight,
+        hinv,
+        scale,
+        zero,
+        start=0,
+        stop=block,
+        maxq=maxq,
+        correction=correction,
+    )
+    eager_q, eager_w, eager_scaled, eager_pre = _eager_corrected_block(
+        weight.cpu(), hinv.cpu(), correction.cpu(), scale.cpu(), zero.cpu(), maxq
+    )
+
+    assert torch.equal(quantized.cpu(), eager_q)
+    assert torch.equal(updated.cpu(), eager_w)
+    assert torch.equal(scaled.cpu(), eager_scaled)
+    assert torch.equal(pre_update.cpu(), eager_pre)
+
+
 def test_returned_tensors_survive_later_launches():
     """The results alias MLX storage; a later launch must not rewrite them."""
 
@@ -180,7 +235,7 @@ def test_returned_tensors_survive_later_launches():
     hinv = _spd(block, seed=3)
     generator = torch.Generator().manual_seed(0)
 
-    def run(seed):
+    def run():
         weight = (torch.randn(256, block, generator=generator) * 0.02).to("mps")
         scale = (weight.abs().amax(dim=1) / maxq).clamp_min(1e-30)
         zero = torch.full_like(scale, float(1 << (bits - 1)))
@@ -188,10 +243,12 @@ def test_returned_tensors_survive_later_launches():
             weight, hinv, scale, zero, start=0, stop=block, maxq=maxq
         )
 
-    first = run(0)
+    # ``pre_update`` is only written for GPTAQ, so compare the four outputs the
+    # plain path fills in.
+    first = run()[:4]
     snapshot = [tensor.clone() for tensor in first]
     for _ in range(4):
-        run(1)
+        run()
 
     for kept, expected in zip(first, snapshot):
         assert torch.equal(kept, expected)
@@ -202,3 +259,74 @@ def test_disable_switch_forces_the_eager_path(monkeypatch):
     assert block_update_available() is False
     monkeypatch.setenv(DISABLE_ENV, "0")
     assert block_update_available() is True
+
+
+def _gptaq_solver(size, *, alpha=0.25, samples=32):
+    import copy
+
+    from gptqmodel.looper.named_module import NamedModule
+    from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY
+    from gptqmodel.quantization.config import GPTAQConfig
+    from gptqmodel.quantization.gptaq import GPTAQ
+
+    torch.manual_seed(0)
+    layer = nn.Linear(size, size, bias=False, dtype=torch.float16, device="mps").eval()
+    layer.weight.data.copy_(
+        torch.randn(
+            size, size, dtype=torch.float16, generator=torch.Generator().manual_seed(1)
+        )
+    )
+    x = torch.randn(
+        samples, size, dtype=torch.float16, generator=torch.Generator().manual_seed(2)
+    ).to("mps")
+    x[:, 0] *= 30.0
+    named = NamedModule(
+        copy.deepcopy(layer), name="proj", full_name="model.layers.0.proj", layer_index=0
+    )
+    named.state[NATIVE_INPUTS_STATE_KEY] = []
+    solver = GPTAQ(
+        named,
+        qcfg=QuantizeConfig(
+            bits=4, group_size=128, sym=True, fallback=None, gptaq=GPTAQConfig(alpha=alpha)
+        ),
+    )
+    solver.quantizer.configure(perchannel=True)
+    solver.H = 2.0 / samples * (x.T.float() @ x.float())
+    solver.nsamples = samples
+    # Stand in for the captured native delta so the correction term is live.
+    solver.dXXT = (
+        torch.randn(size, size, generator=torch.Generator().manual_seed(7)) * 0.01
+    ).to("mps")
+    return solver
+
+
+def _solve_gptaq(size, *, disable):
+    os.environ[DISABLE_ENV] = "1" if disable else "0"
+    try:
+        solver = _gptaq_solver(size)
+        weight, _scale, _zero, _g_idx, _elapsed, avg_loss, *_ = solver.quantize(
+            blocksize=128
+        )
+    finally:
+        os.environ.pop(DISABLE_ENV, None)
+    return weight.clone(), avg_loss
+
+
+@pytest.mark.parametrize("size", (256, 512))
+def test_gptaq_layer_is_bit_identical_without_the_kernel(size):
+    """The correction term must not change the stored weights or the loss."""
+
+    eager = _solve_gptaq(size, disable=True)
+    metal = _solve_gptaq(size, disable=False)
+
+    assert torch.equal(metal[0], eager[0])
+    assert metal[1] == eager[1]
+
+
+def test_gptaq_gate_rejects_a_block_that_differs_from_the_group():
+    solver = _gptaq_solver(256)
+    weight = torch.randn(256, 256, device="mps")
+    hinv = torch.eye(256, device="mps")
+
+    assert solver._mlx_gptaq_block_supported(weight, hinv, 128) is True
+    assert solver._mlx_gptaq_block_supported(weight, hinv, 64) is False

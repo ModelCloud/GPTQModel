@@ -1,13 +1,16 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Measure one GPTQ layer on MPS under two toggles.
+"""Measure one GPTQ-family layer on MPS under two toggles.
 
 Default mode compares the cached quantizer grid with the per-column rebuild.
 ``--kernels`` compares the row-parallel Metal block update with the eager
-column loop. Both modes share every other op, so the difference is the toggle.
+column loop, and ``--gptaq`` runs that comparison through GPTAQ'"'"'s
+activation-correction loop. Both modes share every other op, so the difference
+is the toggle.
 
     .venv/bin/python -m tests.benchmark_gptq_layer_mps
     .venv/bin/python -m tests.benchmark_gptq_layer_mps --kernels
+    .venv/bin/python -m tests.benchmark_gptq_layer_mps --gptaq
 """
 
 from __future__ import annotations
@@ -68,6 +71,68 @@ def _grid_cache_rows(size: int, samples: int, iterations: int):
     return rows, None
 
 
+def _gptaq_solver(size: int, samples: int):
+    import copy
+
+    from gptqmodel.looper.named_module import NamedModule
+    from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY
+    from gptqmodel.quantization.config import GPTAQConfig
+    from gptqmodel.quantization.gptaq import GPTAQ
+
+    device = torch.device("mps")
+    generator = torch.Generator().manual_seed(0)
+    layer = nn.Linear(size, size, bias=False, dtype=torch.float16, device=device).eval()
+    layer.weight.data.copy_(
+        torch.randn(size, size, generator=generator, dtype=torch.float16)
+    )
+    x = torch.randn(samples, size, generator=generator, dtype=torch.float16).to(device)
+    x[:, 0] *= 30.0
+    named = NamedModule(
+        copy.deepcopy(layer), name="proj", full_name="model.layers.0.proj", layer_index=0
+    )
+    named.state[NATIVE_INPUTS_STATE_KEY] = []
+    solver = GPTAQ(
+        named,
+        qcfg=QuantizeConfig(
+            bits=4,
+            group_size=128,
+            sym=True,
+            fallback=None,
+            gptaq=GPTAQConfig(alpha=0.25),
+        ),
+    )
+    solver.quantizer.configure(perchannel=True)
+    solver.H = 2.0 / samples * (x.T.float() @ x.float())
+    solver.nsamples = samples
+    solver.dXXT = (
+        torch.randn(size, size, generator=torch.Generator().manual_seed(7)) * 0.01
+    ).to(device)
+    return solver
+
+
+def _gptaq_rows(size: int, samples: int, iterations: int):
+    rows = []
+    results = []
+    try:
+        for label, disabled in (("Metal block update", False), ("eager column loop", True)):
+            os.environ[DISABLE_ENV] = "1" if disabled else "0"
+            runs = []
+            for _ in range(iterations):
+                solver = _gptaq_solver(size, samples)
+                torch.mps.synchronize()
+                started = time.perf_counter()
+                result = solver.quantize(blocksize=128)
+                torch.mps.synchronize()
+                runs.append((time.perf_counter() - started) * 1e3)
+                last = result
+            rows.append((label, statistics.median(runs)))
+            results.append((last[0].clone(), last[5]))
+    finally:
+        os.environ.pop(DISABLE_ENV, None)
+    identical = bool(torch.equal(results[0][0], results[1][0]))
+    return rows, (identical, results[0][1] == results[1][1])
+
+
 def _kernel_rows(size: int, samples: int, iterations: int, bits: int):
     rows = []
     results = []
@@ -94,6 +159,11 @@ def main() -> None:
     parser.add_argument("--iterations", type=int, default=3)
     parser.add_argument("--bits", type=int, default=4)
     parser.add_argument(
+        "--gptaq",
+        action="store_true",
+        help="compare the Metal block update with the eager loop through GPTAQ",
+    )
+    parser.add_argument(
         "--kernels",
         action="store_true",
         help="compare the Metal block update with the eager column loop",
@@ -103,7 +173,9 @@ def main() -> None:
     if not torch.backends.mps.is_available():
         raise SystemExit("MPS is required")
 
-    if args.kernels:
+    if args.gptaq:
+        rows, verdict = _gptaq_rows(args.size, args.samples, args.iterations)
+    elif args.kernels:
         rows, verdict = _kernel_rows(args.size, args.samples, args.iterations, args.bits)
     else:
         rows, verdict = _grid_cache_rows(args.size, args.samples, args.iterations)
