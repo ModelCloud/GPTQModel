@@ -21,11 +21,9 @@ from typing import Any
 from huggingface_hub.dataclasses import strict
 
 from transformers.configuration_utils import PreTrainedConfig
-from transformers.utils import auto_docstring, is_timm_available, requires_backends
+from transformers.utils import auto_docstring
 
-
-if is_timm_available():
-    from timm.data import ImageNetInfo, infer_imagenet_subset
+from gptqmodel.utils.dependency import require_timm_version
 
 
 @auto_docstring(checkpoint="resnet50")
@@ -69,7 +67,9 @@ class TimmWrapperConfig(PreTrainedConfig):
 
         # if no labels added to config, use imagenet labeller in timm
         if label_names is None and not is_custom_model:
-            requires_backends(cls, ["timm"])
+            require_timm_version()
+            from timm.data import ImageNetInfo, infer_imagenet_subset
+
             imagenet_subset = infer_imagenet_subset(config_dict)
             if imagenet_subset:
                 dataset_info = ImageNetInfo(imagenet_subset)
