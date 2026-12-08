@@ -597,6 +597,8 @@ class FITQCudaLinear(FITQLinear):
         return splits
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self.input_rows(x) == 0:
+            return self.empty_linear_output(x)
         st = self._native_state
         if st is None or st["device"] != x.device or "ops" not in st:
             if x.device.type != "cuda" or self.adapter is not None or x.device != self.fitq_streams.device:
