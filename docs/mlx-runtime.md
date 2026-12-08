@@ -702,9 +702,9 @@ inverse), median of 15 warm runs on M5 Ultra:
 
 | Hessian | Torch MPS | Metal | Speedup |
 | --- | ---: | ---: | ---: |
-| 1024x1024 | 4.13 ms | **2.74 ms** | **1.51x** |
-| 2048x2048 | 8.68 ms | **4.80 ms** | **1.81x** |
-| 4096x4096 | 24.25 ms | **12.38 ms** | **1.96x** |
+| 1024x1024 | 4.13 ms | **2.71 ms** | **1.52x** |
+| 2048x2048 | 8.68 ms | **4.79 ms** | **1.81x** |
+| 4096x4096 | 24.29 ms | **12.51 ms** | **1.94x** |
 
 The triangular inverse on its own takes 5.2 ms at 4096 rows, against a 2.5 ms
 floor for the exact-FP32 GEMMs it issues (46 GFLOP at the 18 TF the kernel
@@ -714,19 +714,30 @@ overlaps the GEMMs rather than adding to them.
 ### Memory
 
 The inverse is one lazy graph, so every recursion level's assembled block
-stays alive until the final evaluation and the assembly dominates the peak
-footprint. Each node now writes `[[left, 0], [corner, right]]` with a single
-fused kernel instead of a zero block plus two concatenations, and the Hessian
-is permuted with one two-axis flip instead of two single-axis copies:
+stays alive until the final evaluation and the assembly, not the GEMMs, sets
+the peak footprint. Three things keep that graph small:
 
-| Hessian | Metal peak before | after | Torch pool growth before | after |
+* Each node writes `[[left, 0], [corner, right]]` with one fused kernel
+  instead of a zero block plus two concatenations.
+* From 4096 rows the root evaluates its two halves before the corner GEMM.
+  That retires every level below it for the price of one sync; it is a loss
+  below 4096, so smaller factors keep the fully lazy graph.
+* The anti-diagonal permutation `P @ X @ P` is folded into the last assembly
+  launch, so the factor arrives already reversed and never costs a second
+  full-size buffer on the torch side.
+
+| Hessian | Metal peak before | after | Torch live peak before | after |
 | --- | ---: | ---: | ---: | ---: |
-| 4096x4096 | 352 MB | **216 MB** | 383 MB | **230 MB** |
-| 8192x8192 | 1444 MB | **843 MB** | 2524 MB | **892 MB** |
+| 4096x4096 | 198 MB | **145 MB** | 256 MB | **192 MB** |
+| 8192x8192 | 843 MB | **578 MB** | 1024 MB | **768 MB** |
 
-The fused assembly also removes 126 launches, so the inverse got faster with
-it: 5.5 -> 5.2 ms at 4096 rows and 1.9 -> 1.5 ms at 2048. A full 4096x4096
-GPTQ layer peaks 137 MB lower.
+A full 4096x4096 GPTQ layer peaks 55 MB lower on the torch side (349 ->
+295 MB). The remaining torch peak is the Cholesky input permutation --
+`chol_lower(P @ H @ P)` needs a reversed copy of the Hessian, and it is live
+at the same time as the factorization, so it cannot be folded away.
+
+The fused assembly also removes 126 launches. The root evaluation costs about
+1% at 4096 rows and nothing below that.
 
 Reproduce with `.venv/bin/python -m tests.benchmark_mlx_linalg_mps --verify`.
 The float64 reference goes through
