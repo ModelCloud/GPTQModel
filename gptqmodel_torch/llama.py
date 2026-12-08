@@ -16,7 +16,7 @@ from .dispatch import ContinuousBatcher, ContinuousDispatch
 from .llama_layers import GatedMLP, LlamaRMSNorm
 from .nn import apply_rotary as _rotate
 from .nn import rotary_cos_sin
-from .outputs import DecoderOutput
+from .outputs import BackboneOutput, DecoderOutput
 
 
 def _positive_int(value, name):
@@ -689,12 +689,18 @@ class _StandaloneDecoder(nn.Module):
             getattr(self, self.lm_projection_name).weight = self.token_embedding.weight
 
     @property
+    def _runtime_weight(self):
+        if self.accepts_input_ids:
+            return self.token_embedding.weight
+        return getattr(self.text_backbone, self.final_norm_name).weight
+
+    @property
     def device(self):
-        return self.token_embedding.weight.device
+        return self._runtime_weight.device
 
     @property
     def dtype(self):
-        return self.token_embedding.weight.dtype
+        return self._runtime_weight.dtype
 
     def embed(self, input_ids):
         return self.token_embedding(input_ids)
@@ -804,6 +810,8 @@ class _StandaloneDecoder(nn.Module):
         return causal & padding[:, None, None, :].bool()
 
     def decoder_output(self, hidden, cache):
+        if self.backbone_only:
+            return BackboneOutput(hidden, cache)
         return DecoderOutput(self.project_logits(hidden), cache)
 
     def run_layers(self, x, input_ids, rotations, masks, cache):

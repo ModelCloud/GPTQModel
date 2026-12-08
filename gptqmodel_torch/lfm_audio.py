@@ -11,7 +11,6 @@ from torch.nn import functional as F
 from .lfm2 import StandaloneLfm2
 from .lfm3 import StandaloneLfm3
 from .llama import _positive_int
-from .outputs import BackboneOutput
 
 
 class _DenseBackbone:
@@ -32,14 +31,6 @@ class _DenseBackbone:
         if bidirectional and any(self.layer_windows):
             raise ValueError("The bidirectional LFM backbone requires full attention")
 
-    @property
-    def device(self):
-        return self.embedding_norm.weight.device
-
-    @property
-    def dtype(self):
-        return self.embedding_norm.weight.dtype
-
     def forward(self, *, inputs_embeds, cache=None, use_cache=False, position_ids=None):
         mask = None
         if self.bidirectional:
@@ -51,9 +42,6 @@ class _DenseBackbone:
             inputs_embeds=inputs_embeds, attention_mask=mask, cache=cache,
             use_cache=use_cache, position_ids=position_ids,
         )
-
-    def decoder_output(self, hidden, cache):
-        return BackboneOutput(hidden, cache)
 
 
 class _DenseLfm2(_DenseBackbone, StandaloneLfm2):
