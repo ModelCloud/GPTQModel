@@ -147,6 +147,29 @@ def test_mlx_llvq_wide_gemv_matches_torch():
     )
 
 
+def test_mlx_llvq_prefill_matches_torch():
+    linear = _torch_linear(384, 33, tail=False, bias=False, seed=17)
+    x = torch.randn(128, 384)
+    expected = linear(x)
+    actual = _mlx_linear(linear)(mx.array(x.numpy()))
+    mx.eval(actual)
+    np.testing.assert_allclose(
+        np.array(actual), expected.detach().numpy(), rtol=0, atol=2e-2,
+    )
+
+
+def test_mlx_llvq_full_and_tiled_prefill_match(monkeypatch):
+    from gptqmodel.nn_modules.qlinear import mlx_llvq
+
+    linear = _torch_linear(384, 33, tail=False, bias=False, seed=19)
+    module = _mlx_linear(linear)
+    x = mx.array(torch.randn(96, 384).numpy())
+    full = np.array(module(x))
+    monkeypatch.setattr(mlx_llvq, "_FULL_DECODE_VALUES", 0)
+    tiled = np.array(module(x))
+    np.testing.assert_allclose(tiled, full, rtol=0, atol=1e-6)
+
+
 def test_mlx_llvq_empty_input_preserves_shape_and_dtype():
     linear = _torch_linear(96, 7)
     mlx_linear = _mlx_linear(linear)
