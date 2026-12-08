@@ -192,7 +192,7 @@ _PARO_META_TAIL = (
 _ADMMQ_META_TAIL = (
     "max_iter rho rho_update update_iter switch_iter early_stop_tol adaptive_penalty stagnation_window stagnation_tol "
     "refresh_on_stagnation refresh_accept_rel pairswap_mode pairswap_rounds pairswap_pairs pairswap_batch "
-    "pairswap_seed pairswap_condition_threshold"
+    "pairswap_seed pairswap_condition_threshold grid_search"
 ).split()
 
 
@@ -233,7 +233,18 @@ def test_to_dict_declared_top_level_key_order(cls, kwargs, tail):
 def test_to_dict_declared_meta_fields_follow_method_meta():
     paro = ParoConfig(preprocessors=[AutoModuleDecoderConfig(target_dtype=torch.bfloat16)])
     assert list(paro.to_dict()["meta"])[-31:] == ["preprocessors"] + _PARO_META_TAIL
-    assert list(ADMMQConfig().to_dict()["meta"])[-18:] == ["hessian"] + _ADMMQ_META_TAIL
+    admmq_tail = ["hessian", *_ADMMQ_META_TAIL]
+    assert list(ADMMQConfig().to_dict()["meta"])[-len(admmq_tail):] == admmq_tail
+
+
+def test_admmq_grid_search_round_trips():
+    payload = ADMMQConfig(grid_search="always").to_dict()
+    assert payload["meta"]["grid_search"] == "always"
+
+    reloaded = QuantizeConfig.from_quant_config(payload)
+    assert isinstance(reloaded, ADMMQConfig)
+    assert reloaded.grid_search == "always"
+    assert reloaded.to_dict() == payload
 
 
 def test_to_dict_declared_list_fields_are_fresh_lists():
