@@ -160,6 +160,10 @@ def _lane_aligned(value):
     return value
 
 
+#: Smallest weight group whose grid fit is worth one Metal dispatch.
+_MLX_GRID_FIT_MIN_ELEMENTS = 256 * 1024
+
+
 def _floor_scale_for_storage(
     scale: torch.Tensor,
     minimum: float | torch.Tensor = SCALE_STORAGE_FLOOR,
@@ -849,6 +853,42 @@ class Quantizer(nn.Module):
         self._last_grid = grid
         return grid
 
+    def _mlx_grid_fit_supported(self, x: torch.Tensor, weight: bool) -> bool:
+        """Whether the fused Metal grid fit reproduces the torch sequence.
+
+        Only the weight path is fused: activation fits transpose the input and
+        reshape the result differently, and they are not the dispatch-bound
+        case this exists for.
+        """
+
+        if not weight or not self.perchannel or self._maxq_value <= 0:
+            return False
+        if x.dim() != 2 or x.dtype is not torch.float32 or x.device.type != "mps":
+            return False
+        if x.numel() < _MLX_GRID_FIT_MIN_ELEMENTS or x.shape[1] > 1024:
+            return False
+        from .mlx_grid_fit import grid_fit_available
+
+        return grid_fit_available()
+
+    def _fit_grid_mlx(self, x: torch.Tensor, scale_min, value_limit) -> None:
+        """Fit ``scale``/``zero``/``code_lo``/``code_hi`` with the Metal kernel."""
+
+        from .mlx_grid_fit import fit_grid_mlx
+
+        scale, zero, code_lo, code_hi = fit_grid_mlx(
+            x,
+            scale_min=scale_min,
+            value_limit=value_limit,
+            maxq=self._maxq_value,
+            sym=bool(self.qcfg.sym),
+            groupwise=self.requires_groupwise_processing(),
+        )
+        self.scale = scale
+        self.zero = zero
+        self.code_lo = code_lo
+        self.code_hi = code_hi
+
     def find_params(
         self,
         x,
@@ -892,6 +932,16 @@ class Quantizer(nn.Module):
                     x = x.t()
         else:
             x = x.flatten().unsqueeze(0)
+
+        if self._mlx_grid_fit_supported(x, weight):
+            self._fit_grid_mlx(x, scale_min, value_limit)
+            shape = [-1] + [1] * (len(shape) - 1)
+            self.scale = self.scale.reshape(shape)
+            self.zero = self.zero.reshape(shape)
+            if self.code_lo is not None:
+                self.code_lo = self.code_lo.reshape(shape)
+                self.code_hi = self.code_hi.reshape(shape)
+            return
 
         tmp = torch.zeros(x.shape[0], device=dev)
         # ``aminmax`` returns both extremes from a single reduction pass; the
