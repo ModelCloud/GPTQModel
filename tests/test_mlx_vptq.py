@@ -146,6 +146,50 @@ def test_mlx_vptq_forward_matches_torch(config, rows):
     )
 
 
+@pytest.mark.parametrize("config", [
+    {},
+    {"res": (16, 16)},
+    {"norm": True},
+    {"norm": True, "norm_dim": 1},
+    {"perm": True},
+    {"vec": (4, 8), "cents": (16, 256), "npercent": 0.1},
+    {
+        "vec": (4, 8), "cents": (16, 256), "res": (16, 16),
+        "npercent": 0.1, "norm": True, "perm": True,
+    },
+], ids=["plain", "residual", "norm0", "norm1", "perm", "outlier", "all"])
+@pytest.mark.parametrize("rows", [1, 2, 5, 8])
+def test_mlx_vptq_gemv_matches_dense(config, rows):
+    module = _linear(**config)
+    linear = _mlx_linear(module)
+    x = torch.randn(rows, module.in_features)
+    flat = mx.array(x.numpy()).astype(mx.float32)
+    expected = mx.matmul(flat, linear._weight().transpose())
+    if "bias" in linear:
+        expected = expected + linear.bias
+    actual = linear(mx.array(x.numpy()))
+    mx.eval(expected, actual)
+    np.testing.assert_allclose(
+        np.array(actual), np.array(expected), rtol=2e-3, atol=5e-2,
+    )
+
+
+def test_mlx_vptq_gemv_falls_back_for_float32_codebooks():
+    module = _linear()
+    linear = _mlx_linear(module)
+    linear.centroids = linear.centroids.astype(mx.float32)
+    x = torch.randn(1, module.in_features)
+    expected = (mx.matmul(
+        mx.array(x.numpy()).astype(mx.float32),
+        linear._weight().transpose(),
+    ) + linear.bias)
+    actual = linear(mx.array(x.numpy()))
+    mx.eval(expected, actual)
+    np.testing.assert_allclose(
+        np.array(actual), np.array(expected), rtol=2e-3, atol=5e-2,
+    )
+
+
 def test_mlx_vptq_registry_and_auto_selection():
     selected = select_quant_linear(
         bits=2, group_size=-1, desc_act=False, sym=True,

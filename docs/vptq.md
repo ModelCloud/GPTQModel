@@ -415,24 +415,29 @@ target GPU.
 `MlxVPTQLinear` transfers the packed 32-bit index stream and every codebook
 the checkpoint carries: the main centroids, the residual codebook, the
 outlier codebook and its indices, the optional per-channel norm, and the
-input permutation. The decode is a Metal gather that rebuilds the dense weight
-from those buffers, followed by MLX's matrix multiply.
+input permutation. One to eight tokens use a fused Metal GEMV: a SIMD group
+shares an output row, each lane unpacks a strided slice of the 32-bit index
+stream and reads only the codebook lane that row needs, and the group reduces
+the partial sums. The dense weight is never materialized. Wider batches
+rebuild it from the same buffers and use MLX's matrix multiply.
 
 The decoded weight is bit-exact against `VPTQLinear.dequantize` for every
 combination of residual, outlier, norm and permutation state. On an M5 Ultra
 with a synthetic `K=N=4096` 2-bit layer (vector length 8, 4096 centroids,
-group 128):
+group 128, median of 30):
 
 | Tokens | Torch CPU | MLX Metal | Speedup | Relative L2 |
 | ---: | ---: | ---: | ---: | ---: |
-| 1 | 5.92 ms | **1.88 ms** | **3.2x** | 2.5e-07 |
-| 8 | 6.45 ms | **1.93 ms** | **3.3x** | 4.1e-04 |
-| 128 | 7.25 ms | **0.96 ms** | **7.6x** | 4.1e-04 |
+| 1 | 5.85 ms | **0.22 ms** | **26.6x** | 2.4e-07 |
+| 8 | 6.52 ms | **0.25 ms** | **26.1x** | 1.2e-06 |
+| 128 | 7.24 ms | **0.94 ms** | **7.7x** | 4.2e-04 |
 
 Torch MPS is not usable as a baseline: the VPTQ range check in
 `_refresh_codebook_range_fits` calls `double()`, which MPS does not support.
-The MLX path is decode-bound; the gather rebuilds the dense weight each
-forward rather than caching it.
+The fused path accumulates in FP32 rather than on the matrix units, so the
+eight-token error also drops from `4.1e-4` to `1.2e-6`. With residual,
+outlier, norm and permutation enabled, the same layer drops from 2.08 ms to
+0.31 ms at one token and 2.20 ms to 0.35 ms at eight.
 
 ### Bias epilogue precision
 
