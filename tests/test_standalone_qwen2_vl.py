@@ -658,5 +658,38 @@ def test_production_qwen3_vl_multimodal_decode(production_qwen3_vl, device, tmp_
     _compare_packed(tmp_path, device)
 
 
+def test_qwen3_vl_moe_layer_partial_factories_are_unbound():
+    from torch import nn
+
+    from gptqmodel_torch.mixtral import SparseExpertMLP
+    from gptqmodel_torch.qwen3_vl import _MoeLayer, _MoeText
+
+    assert isinstance(_MoeLayer.__dict__["dense_mlp_class"], staticmethod)
+    assert isinstance(_MoeLayer.__dict__["sparse_mlp_class"], staticmethod)
+
+    config = {
+        "model_type": "qwen3_moe",
+        "vocab_size": 64,
+        "hidden_size": 32,
+        "intermediate_size": 64,
+        "moe_intermediate_size": 32,
+        "num_hidden_layers": 2,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 2,
+        "head_dim": 8,
+        "num_experts": 4,
+        "num_experts_per_tok": 2,
+        "decoder_sparse_step": 1,
+        "mlp_only_layers": [1],
+        "norm_topk_prob": True,
+        "rope_parameters": {"mrope_section": [1, 1, 2], "rope_theta": 10000.0},
+        "quantization_config": {"quant_method": "awq", "bits": 4, "group_size": 16, "version": "gemm"},
+    }
+    text = _MoeText(config)
+    assert isinstance(text.model.layers[0].mlp, SparseExpertMLP)
+    assert text.model.layers[0].mlp.stable_routing is False
+    assert isinstance(text.model.layers[1].mlp.gate_proj, nn.Linear)
+
+
 if __name__ == "__main__":
     _worker(sys.argv[1], Path(sys.argv[2]), sys.argv[3])
