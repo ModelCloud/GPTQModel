@@ -115,6 +115,11 @@ changed instructions or examples.
 - **Upstream confirmed ModelCloud dependency bugs immediately.** Use the
   [dependency ownership and submission guide](.agents/skills/gptqmodel-agent-workflow/SKILL.md#contribute-fixes-and-features-upstream)
   whenever implementation or review exposes a defect in a dependency.
+- **Match paper-backed quantizers in math and storage.** Trace the encoder,
+  decoder, and packed layout against the paper and released reference. Measure
+  stored bits per weight (BPW), including metadata, and explain deviations
+  before claiming parity. Follow the
+  [paper and reference fidelity procedure](.agents/skills/gptqmodel-quantization-quality/SKILL.md#paper-and-reference-fidelity).
 - **Weights load through `gptqmodel.weight_loader` only.** GPT-QModel does not
   depend on Accelerate and never passes `device_map` to Transformers'
   `from_pretrained` (Transformers requires Accelerate for any `device_map`).
@@ -148,7 +153,7 @@ for the procedure.
 | An audit or review confirms a high-priority bug: update the owning skill so the bug class cannot recur, when applicable | [Prevent the bug class from recurring](.agents/skills/gptqmodel-audit-and-review/SKILL.md#prevent-the-bug-class-from-recurring) |
 | Quantization math, packers, kernels, dispatch, fusion or MLX: no dense, dequantized or expanded weight copy (including INT4 → INT8) may outlive its operation, even on fallback or compiled paths | [gptqmodel-torch-oracle-numerics](.agents/skills/gptqmodel-torch-oracle-numerics/SKILL.md) |
 | Sorting, ranking, permutations or top-k selection in quantization code: ties resolve by position on every device (`stable=True`, `deterministic_topk`) | [Deterministic ordering in the Torch oracle skill](.agents/skills/gptqmodel-torch-oracle-numerics/SKILL.md#deterministic-ordering) |
-| Calibration, transforms, scale selection, shared Hessians, or quantization quality metrics | [gptqmodel-quantization-quality](.agents/skills/gptqmodel-quantization-quality/SKILL.md) |
+| Paper-backed quantizer implementation or review, calibration, transforms, scale selection, shared Hessians, or quality and storage metrics | [gptqmodel-quantization-quality](.agents/skills/gptqmodel-quantization-quality/SKILL.md) |
 | Kernel, dispatch, or pack/load/fusion changes that can affect linear bias. Preserve the canonical checkpoint bias and add it once to the wide reduction before output rounding. | [Linear bias in the Torch oracle skill](.agents/skills/gptqmodel-torch-oracle-numerics/SKILL.md#linear-bias) |
 | Device selection, placement and kernel support: declare actual families (`DEVICE.CUDA` = NVIDIA, `DEVICE.ROCM` = AMD); preserve ordinals, never infer capability from a fixed index | [gptqmodel-device-families](.agents/skills/gptqmodel-device-families/SKILL.md) |
 | Threaded PyTorch, streams or P2P: multi-GPU runs with `PYTHON_GIL=0`; APIs absent from `pytorch_gil_0_compat.md` are unverified. Never call `torch.cuda.comm.*` on worker threads | [gptqmodel-pytorch-gil0](.agents/skills/gptqmodel-pytorch-gil0/SKILL.md) |

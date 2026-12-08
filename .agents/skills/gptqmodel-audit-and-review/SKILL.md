@@ -23,6 +23,11 @@ Use the [Torch oracle skill](../gptqmodel-torch-oracle-numerics/SKILL.md) for
 independent numerical references, tolerance and tie rules, and target-device
 evidence. State which paths were exercised and what remains unverified.
 
+For a paper-backed format, review the encoder and decoder math and the saved
+payload against the pinned paper and reference. Recompute BPW from the
+checkpoint with the stated denominator before accepting a quality-at-size
+claim. Use the [paper and reference fidelity procedure](../gptqmodel-quantization-quality/SKILL.md#paper-and-reference-fidelity).
+
 ## File findings as they are verified
 
 Open a new GitHub issue in `ModelCloud/GPTQModel` for each distinct defect as
