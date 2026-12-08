@@ -140,7 +140,13 @@ _BLOCK_INVERSE_SOURCE = r"""
     for (uint k = lane; k < B * B; k += B) {
         uint r = k / B;
         uint c = k % B;
-        Lm[r][c] = A[(origin + r) * STRIDE + (origin + c)];
+        // ``T`` reads the factor through its transpose.  ATen returns the
+        // Cholesky factor as a transposed view on MPS, so the contiguous
+        // buffer holds the *upper* factor and this is what keeps the hand-off
+        // to MLX zero-copy.
+        uint ar = T ? (origin + c) : (origin + r);
+        uint ac = T ? (origin + r) : (origin + c);
+        Lm[r][c] = A[ar * STRIDE + ac];
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint i = 0; i < B; ++i) {
@@ -203,7 +209,7 @@ def _gemm_kernel():
 def _block_inverse_kernel():
     _require_mlx()
     return mx.fast.metal_kernel(
-        name="gptqmodel_mlx_linalg_block_inverse_v2",
+        name="gptqmodel_mlx_linalg_block_inverse_v3",
         input_names=["A"],
         output_names=["Out"],
         source=_BLOCK_INVERSE_SOURCE,
@@ -277,12 +283,16 @@ def fp32_gemm(a, b, *, transpose_b: bool = False):
     )[0]
 
 
-def inverse_diagonal_blocks(lower, *, width: int = BLOCK):
+def inverse_diagonal_blocks(lower, *, width: int = BLOCK, transposed: bool = False):
     """Invert every ``width``-wide diagonal block of a lower factor in one launch.
 
     Returns the packed ``(n // width, width, width)`` inverses.  Keeping them
     packed avoids materializing an ``n x n`` block-diagonal matrix that is
     almost entirely zeros.
+
+    ``transposed`` means ``lower`` holds the transpose of that factor, which is
+    how the Cholesky hand-off avoids a full-size copy: ATen returns the factor
+    as a transposed view, so its contiguous buffer is the upper factor.
     """
 
     n = lower.shape[0]
@@ -293,7 +303,12 @@ def inverse_diagonal_blocks(lower, *, width: int = BLOCK):
     blocks = n // width
     packed = _block_inverse_kernel()(
         inputs=[lower],
-        template=[("B", int(width)), ("BP", int(width) + 1), ("STRIDE", int(n))],
+        template=[
+            ("B", int(width)),
+            ("BP", int(width) + 1),
+            ("STRIDE", int(n)),
+            ("T", bool(transposed)),
+        ],
         grid=(blocks * width, 1, 1),
         threadgroup=(width, 1, 1),
         output_shapes=[(blocks, width, width)],
@@ -302,7 +317,7 @@ def inverse_diagonal_blocks(lower, *, width: int = BLOCK):
     return packed
 
 
-def inverse_lower(lower, *, reverse: bool = False):
+def inverse_lower(lower, *, reverse: bool = False, transposed: bool = False):
     """Return ``lower``-inverse for a lower-triangular FP32 factor.
 
     Uses the divide-and-conquer identity
@@ -312,19 +327,28 @@ def inverse_lower(lower, *, reverse: bool = False):
     ``reverse`` returns the anti-diagonal permutation ``P @ X @ P`` of that
     inverse.  It is folded into the outermost assembly, so the reversal costs
     no buffer and no extra launch.
+
+    ``transposed`` means ``lower`` holds the transpose of the factor, which is
+    the orientation ATen's Cholesky hands back.  Every read is transposed, so
+    the result is the inverse of the factor itself and the call needs no
+    full-size copy of it.
     """
 
     n = lower.shape[0]
     if n % BLOCK:
         raise ValueError(f"matrix size must be a multiple of {BLOCK}, got {n}")
     base = INVERSE_BLOCK if n % INVERSE_BLOCK == 0 else BLOCK
-    diag = inverse_diagonal_blocks(lower, width=base)
+    diag = inverse_diagonal_blocks(lower, width=base, transposed=transposed)
 
     def recurse(lo: int, hi: int, *, root: bool = False):
         width = hi - lo
         if width <= base:
             block = mx.contiguous(diag[lo // base])
-            return block[::-1, ::-1] if root and reverse else block
+            if root and reverse:
+                # ``_to_torch`` cannot export a negative-stride view, so the
+                # reversed block has to be materialized.
+                return mx.contiguous(block[::-1, ::-1])
+            return block
         half = (width // 2 + base - 1) // base * base
         left = recurse(lo, lo + half)
         right = recurse(lo + half, hi)
@@ -333,7 +357,12 @@ def inverse_lower(lower, *, reverse: bool = False):
             # one would stay resident until the final evaluation.  Evaluating
             # the two halves here retires all of those blocks for one sync.
             mx.eval(left, right)
-        cross = mx.contiguous(lower[lo + half:hi, lo:lo + half])
+        if transposed:
+            # The sub-diagonal block of the factor is the transpose of this
+            # block of its transpose; a quarter-size copy either way.
+            cross = mx.contiguous(lower[lo:lo + half, lo + half:hi].T)
+        else:
+            cross = mx.contiguous(lower[lo + half:hi, lo:lo + half])
         corner = -fp32_gemm(fp32_gemm(right, cross), left)
         return _assemble_blocks(left, corner, right, reverse=root and reverse)
 
@@ -428,13 +457,16 @@ def inverse_from_reversed_cholesky(factor, like):
     alive for the duration of the call: the MPS hand-off is zero-copy.
     """
 
-    source = _to_mx(factor)
+    # ATen hands back the Cholesky factor as a transposed view, so ``factor.mT``
+    # is the contiguous one and the hand-off copies nothing.  The kernels read
+    # it transposed, which recovers the factor they invert.
+    source = _to_mx(factor.mT)
     # Evaluate while ``factor`` still owns the buffer backing ``source``.
     mx.eval(source)
     # ``P @ X @ P`` is folded into the last assembly launch, so the result
     # arrives already reversed: a torch-side flip would be a second
     # full-size buffer on top of the one MLX just produced.
-    inverse = inverse_lower(source, reverse=True)
+    inverse = inverse_lower(source, reverse=True, transposed=True)
     return _to_torch(inverse, like)
 
 
