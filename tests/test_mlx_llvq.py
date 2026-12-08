@@ -126,7 +126,7 @@ def test_mlx_llvq_dense_prefill_path_matches_torch(monkeypatch):
     linear = _torch_linear(384, 33, tail=False, bias=False, seed=11)
     x = torch.randn(17, 384)
     expected = linear(x)
-    monkeypatch.setattr(mlx_llvq, "GEMV_MAX_TOKENS", 0)
+    monkeypatch.setattr(mlx_llvq, "gemv_applies", lambda *a, **k: False)
     actual = _mlx_linear(linear)(mx.array(x.numpy()))
     mx.eval(actual)
     # MLX's matrix units reduce FP32 products; compare the dense path with the
@@ -137,14 +137,32 @@ def test_mlx_llvq_dense_prefill_path_matches_torch(monkeypatch):
 
 
 def test_mlx_llvq_wide_gemv_matches_torch():
-    linear = _torch_linear(384, 33, tail=False, bias=False, seed=13)
-    x = torch.randn(64, 384)
+    # A layer twice as wide as it is deep keeps the fused GEMV in play.
+    linear = _torch_linear(192, 384, tail=False, bias=False, seed=13)
+    x = torch.randn(8, 192)
     expected = linear(x)
     actual = _mlx_linear(linear)(mx.array(x.numpy()))
     mx.eval(actual)
     np.testing.assert_allclose(
         np.array(actual), expected.detach().numpy(), rtol=0, atol=2e-5,
     )
+
+
+def test_mlx_llvq_square_layer_skips_gemv(monkeypatch):
+    from gptqmodel.nn_modules.qlinear import mlx_llvq
+
+    linear = _torch_linear(192, 192, tail=False, bias=False, seed=29)
+    module = _mlx_linear(linear)
+    calls = []
+    gemv = mlx_llvq.llvq_gemv_mlx
+
+    def counted(*args, **kwargs):
+        calls.append(args[0].shape[0])
+        return gemv(*args, **kwargs)
+
+    monkeypatch.setattr(mlx_llvq, "llvq_gemv_mlx", counted)
+    mx.eval(module(mx.array(torch.randn(32, 192).numpy())))
+    assert calls == []
 
 
 def test_mlx_llvq_prefill_matches_torch():

@@ -7,9 +7,26 @@ from __future__ import annotations
 from functools import lru_cache
 
 
-# The fused kernel decodes codes in registers, so it stays ahead of a decoded
-# weight multiply up to these row counts on an M5 Ultra.
-GEMV_MAX_TOKENS = 64
+# The fused GEMV accumulates in FP32, so it is the exact path and stays in use
+# for the single-token decode step on every layer shape. Above eight rows the
+# one-shot decode plus matmul is faster on a square layer, but it runs on the
+# reduced-precision matrix units; a layer at least twice as wide as it is deep
+# fills the GPU with the GEMV's four lanes per column and keeps the exact path
+# to sixteen rows.
+GEMV_MAX_TOKENS = 8
+GEMV_MAX_TOKENS_WIDE = 16
+GEMV_MIN_OUT_RATIO = 2
+
+
+def gemv_applies(rows, in_features, out_features):
+    if rows <= GEMV_MAX_TOKENS:
+        return True
+    return (
+        rows <= GEMV_MAX_TOKENS_WIDE
+        and out_features >= GEMV_MIN_OUT_RATIO * in_features
+    )
+
+
 _GEMV_ROWS = 16
 _GEMV_LANES = 4
 _DECODE_THREADS = 256
@@ -62,6 +79,55 @@ inline void cptc_decode_block(
         point[position] = value * scale;
     }
 }
+
+// GEMV variant: the decoded value goes straight into the dot product, so a
+// 128- or 256-value block never has to live in registers. Materializing
+// ``float point[BLOCK]`` spills a thread's whole budget to local memory.
+template <uint BLOCK, uint BITS, uint BLOCK_BYTES, uint STATE_MASK,
+          uint SHIFT, uint TABLE_SIZE,
+          typename Packed, typename Table, typename Coeffs, typename X>
+inline void cptc_decode_dot(
+    Packed packed,
+    Table table,
+    Coeffs coeffs,
+    ulong block_base,
+    float scale,
+    uint k_base,
+    uint K,
+    X x,
+    uint M,
+    thread float* acc
+) {
+    const uint coeff0 = uint(coeffs[0]);
+    const uint coeff1 = uint(coeffs[1]);
+    for (uint position = 0u; position < BLOCK; ++position) {
+        const uint bit = position * BITS;
+        const uint byte = bit >> 3;
+        const uint shift = bit & 7u;
+        const uint next = (byte + 1u) % BLOCK_BYTES;
+        const uint after = (byte + 2u) % BLOCK_BYTES;
+        uint window = uint(packed[block_base + byte]);
+        window |= uint(packed[block_base + next]) << 8;
+        window |= uint(packed[block_base + after]) << 16;
+        const uint state = (window >> shift) & STATE_MASK;
+        uint index = ((state * coeff0) & 0xFFFFu) >> SHIFT;
+        index += ((state * coeff1) & 0xFFFFu) >> SHIFT;
+        float value;
+        if (index >= TABLE_SIZE) {
+            const uint mirrored = 2u * (TABLE_SIZE - 1u) - index;
+            value = -cptc_e2m5(uint(table[mirrored]));
+        } else {
+            value = cptc_e2m5(uint(table[index]));
+        }
+        const uint col = k_base + position;
+        if (col < K) {
+            value *= scale;
+            for (uint m = 0u; m < M; ++m) {
+                acc[m] = metal::fma(value, x[ulong(m) * K + col], acc[m]);
+            }
+        }
+    }
+}
 """
 
 
@@ -80,23 +146,13 @@ def _gemv_kernel():
             uint row = tid >> 2u;
             if (row >= N) return;
             float acc[M] = {};
-            float point[BLOCK];
             for (uint block = lane; block < NB; block += 4u) {
                 ulong block_base = (ulong(row) * NB + block) * BLOCK_BYTES;
                 float scale = scales[row * NB + block];
-                cptc_decode_block<BLOCK, BITS, BLOCK_BYTES, STATE_MASK,
-                                  SHIFT, TABLE_SIZE>(
-                    packed, table, coeffs, block_base, scale, point);
-                for (uint m = 0u; m < M; ++m) {
-                    float sum = 0.0f;
-                    for (uint i = 0u; i < BLOCK; ++i) {
-                        uint col = block * BLOCK + i;
-                        if (col < K) {
-                            sum = metal::fma(point[i], x[m * K + col], sum);
-                        }
-                    }
-                    acc[m] += sum;
-                }
+                cptc_decode_dot<BLOCK, BITS, BLOCK_BYTES, STATE_MASK,
+                                SHIFT, TABLE_SIZE>(
+                    packed, table, coeffs, block_base, scale,
+                    block * BLOCK, K, x, M, acc);
             }
             for (uint stride = 1u; stride < 4u; stride <<= 1u) {
                 for (uint m = 0u; m < M; ++m) {
@@ -265,6 +321,9 @@ def cptc_decode_yaqa_mlx(
 
 __all__ = [
     "GEMV_MAX_TOKENS",
+    "GEMV_MAX_TOKENS_WIDE",
+    "GEMV_MIN_OUT_RATIO",
+    "gemv_applies",
     "cptc_decode_mlx",
     "cptc_decode_yaqa_mlx",
     "cptc_gemv_mlx",

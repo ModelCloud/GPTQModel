@@ -303,9 +303,13 @@ projection-fusion inventory classifies CPTC as a separate format.
 ### Apple Silicon MLX/Metal
 
 `MlxCPTCLinear` transfers the four packed checkpoint tensors unchanged and
-decodes them with `mx.fast.metal_kernel`. Up to 64 tokens use a fused GEMV:
+decodes them with `mx.fast.metal_kernel`. The fused GEMV is the exact path:
 four lanes cooperate on each output row, decode a 128- or 256-value window per
-lane and reduce the partial dot products in SIMD. A layer up to 72 Mi values
+lane and reduce the partial dot products in FP32 SIMD. It covers eight tokens
+on any shape and sixteen on a layer at least twice as wide as it is deep;
+wider batches use the decoded weight. Each decoded value goes straight into the
+dot product, so a 128- or 256-value block never occupies registers. A layer up
+to 72 Mi values
 (288 MB FP32) decodes its weight in one call for prefill; larger layers decode
 2048 output rows at a time. Both paths guard columns past `in_features` when
 the block width does not divide it. The one-shot prefill measured 0.40 ms and
@@ -321,11 +325,11 @@ applies the inverse output rotation and bias. The Hadamard port uses the same
 such as 3072.
 
 On an M5 Ultra with a synthetic `K=N=4096`, 4-bit, block-128 layer, MLX
-measured 0.39 ms, 0.53 ms, 1.15 ms and 1.46 ms at 1, 8, 32 and 48 tokens for
-the direct layout, against 1.84 ms at 64 tokens; the portable Torch MPS
-fallback measured 21.1 ms, 22.2 ms and 22.8 ms across that range. The wider
-fused window is 1.9x faster than the decoded path at 32 tokens and 1.5x at
-48, at relative L2 `1.2e-6` instead of `7.7e-4`.
+measured 0.45 ms, 0.65 ms, 0.45 ms, 0.69 ms and 0.39 ms at 1, 8, 16, 32 and 64
+tokens for the direct layout; the portable Torch MPS fallback measured 21.1 ms
+to 22.8 ms across that range. The first two are the exact GEMV at relative L2
+`1.2e-6`; the rest use the decoded weight at `7.7e-4` and are 1.8-4.7x faster
+than the GEMV would be.
 For YAQA the same geometry measured 0.85 ms, 0.82 ms and 0.99 ms against
 6.67 ms, 7.46 ms and 7.43 ms on Torch MPS. The fused GEMV matches the Torch CPU
 reference at FP32 rounding scale, and prefill stays at relative L2 `7.6e-4`.

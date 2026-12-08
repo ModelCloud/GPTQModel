@@ -8,10 +8,10 @@ import mlx.core as mx
 from mlx import nn
 
 from ...quantization.mlx_cptc import (
-    GEMV_MAX_TOKENS,
     cptc_decode_mlx,
     cptc_decode_yaqa_mlx,
     cptc_gemv_mlx,
+    gemv_applies,
     hadamard_mlx,
 )
 
@@ -168,7 +168,7 @@ class MlxCPTCLinear(nn.Module):
             if "bias" in self:
                 output = output + self.bias
             return output.reshape(output_shape).astype(original_dtype)
-        if rows <= GEMV_MAX_TOKENS:
+        if gemv_applies(rows, self.in_features, self.out_features):
             output = cptc_gemv_mlx(
                 main,
                 self.packed,

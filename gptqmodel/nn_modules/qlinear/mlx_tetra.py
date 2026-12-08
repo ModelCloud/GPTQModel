@@ -9,7 +9,7 @@ from mlx import nn
 
 from ...quantization.mlx_llvq import llvq_rotate_mlx
 from ...quantization.mlx_tetra import (
-    GEMV_MAX_TOKENS,
+    gemv_applies,
     tetra_decode_mlx,
     tetra_gemv_mlx,
 )
@@ -120,9 +120,12 @@ class MlxTetraLinear(nn.Module):
         original_dtype = x.dtype
         rows = x.size // self.in_features
         rotated = self._rotate(x.reshape(rows, self.in_features).astype(mx.float32))
+        used_gemv = bool(self.nblocks) and gemv_applies(
+            rows, self.in_features, self.out_features,
+        )
         if self.nblocks:
             main = rotated[:, : self.nblocks * 24]
-            if rows <= GEMV_MAX_TOKENS:
+            if used_gemv:
                 output = tetra_gemv_mlx(
                     main,
                     self.codes,
@@ -139,7 +142,7 @@ class MlxTetraLinear(nn.Module):
                 rotated[:, self.nblocks * 24 :][:, None, :]
                 * self.tail[None, :, :]
             ).sum(axis=-1)
-        if "bias" in self and (self.nblocks == 0 or rows > GEMV_MAX_TOKENS):
+        if "bias" in self and not used_gemv:
             output = output + self.bias
         return output.reshape(output_shape).astype(original_dtype)
 
