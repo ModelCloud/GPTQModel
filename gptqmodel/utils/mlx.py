@@ -1228,18 +1228,24 @@ def mlx_generate(model, tokenizer, **kwargs,):
     if kv is not None:
         from .sealkv import SealKVConfig
         from .sealkv_mlx_cache import make_sealkv_mlx_cache
+        from .turboquant import TurboQuantConfig
+        from .turboquant_mlx import make_turboquant_mlx_cache
 
-        if not isinstance(kv, SealKVConfig):
-            raise ValueError(
-                "MLX KV-cache quantization supports only SealKVConfig"
-            )
         if sampling_params.get("prompt_cache") is not None:
             raise ValueError("Pass either kv= or prompt_cache=, not both")
         if sampling_params.get("max_kv_size") is not None:
             raise ValueError(
-                "SealKV MLX generation does not support max_kv_size"
+                "MLX KV-cache quantization does not support max_kv_size"
             )
-        sampling_params["prompt_cache"] = make_sealkv_mlx_cache(model, kv)
+        if isinstance(kv, SealKVConfig):
+            sampling_params["prompt_cache"] = make_sealkv_mlx_cache(model, kv)
+        elif isinstance(kv, TurboQuantConfig):
+            sampling_params["prompt_cache"] = make_turboquant_mlx_cache(model, kv)
+        else:
+            raise ValueError(
+                "MLX KV-cache quantization requires SealKVConfig or "
+                f"TurboQuantConfig, got {type(kv).__name__}"
+            )
 
     sampling_params["prefill_step_size"] = kwargs.pop("prefill_step_size", 512)
 

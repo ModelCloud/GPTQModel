@@ -184,5 +184,9 @@ def test_enable_kv_quant_accepts_sealkv_on_mlx_runtime():
 
     from gptqmodel.utils.turboquant import TurboQuantConfig
 
-    with pytest.raises(ValueError, match="SealKVConfig"):
-        BaseQModel.enable_kv_quant(holder, TurboQuantConfig())
+    turbo = TurboQuantConfig()
+    BaseQModel.enable_kv_quant(holder, turbo)
+    assert holder.kv_quant is turbo
+
+    with pytest.raises(TypeError):
+        BaseQModel.enable_kv_quant(holder, object())

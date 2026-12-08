@@ -388,6 +388,25 @@ Gaussian conditional-mean initialization. Select `codebook="1mad"` for the
 QTIP variant. See the [SealKV paper](https://arxiv.org/abs/2612.02036) and
 [CPTC table construction](https://arxiv.org/abs/2611.22019).
 
+### TurboQuant on Apple Silicon
+
+With `backend="mlx"`, `kv=TurboQuantConfig(...)` installs
+`TurboQuantMlxCache` into `mlx_lm` generation. The codebooks and rotation signs
+are solved once on the CPU and moved to MLX; quantization, bit packing and
+readout run on Metal. The cache follows the Torch layout exactly: per-token
+packed indices, FP32 vector RMS, optional frozen key centering, and the
+one-bit QJL residual for keys. Materialized keys and values match the Torch
+`TurboQuantLayer` within `1e-6` for 2-, 3- and 4-bit payloads, both
+codebooks, QJL on/off and key centering on/off.
+
+| Cache step | Context | Torch CPU | MLX Metal | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Append + materialize 400 tokens | 128-token prefix | 11.7 ms | **3.3 ms** | **3.5x** |
+| Decode 1 token | 528 | 4.36 ms | **0.86 ms** | **5.1x** |
+
+Measured at head width 128, 2 KV heads, 4-bit keys and values with QJL. See
+[MLX runtime](mlx-runtime.md#turboquant-cache-on-metal).
+
 ### SealKV quality versus BF16
 
 GPT-QModel scored the same 1,024 next tokens at each prompt length on WikiText-2

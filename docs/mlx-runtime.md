@@ -413,6 +413,24 @@ model's own cache policy.
 Measured at head width 128, 2 KV heads, 4-bit keys and values. Sealing batches
 all 16-token blocks into one MLX encode pass instead of one launch per block.
 
+### TurboQuant cache on Metal
+
+`TurboQuantMlxCache` implements the runtime TurboQuant KV policy on the MLX
+backend. Codebooks and Hadamard signs are solved once on the CPU; the per-token
+MSE quantization, QJL residual, bit packing and readout run on Metal. The cache
+keeps the Torch layout (packed indices, FP32 RMS, optional frozen key mean) and
+materializes keys and values for the stock `mlx_lm` attention path.
+
+| Cache step | Context | Torch CPU | MLX Metal | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Append + materialize 400 tokens | 128-token prefix | 11.7 ms | **3.3 ms** | **3.5x** |
+| Decode 1 token | 528 | 4.36 ms | **0.86 ms** | **5.1x** |
+
+Materialized K/V matches the Torch `TurboQuantLayer` within `1e-6` for 2/3/4-bit
+payloads, `beta`/`gaussian` codebooks, QJL on/off and key centering on/off.
+Sliding-window models are rejected. See
+[TurboQuant](turboquant.md#turboquant-on-apple-silicon).
+
 ### NF12 linear dispatch
 
 `MlxNF12Linear` runs packed inference through `mx.fast.metal_kernel`, with

@@ -5918,7 +5918,9 @@ class BaseQModel(nn.Module):
         restore the dense cache.  The policy is runtime-only: it is never
         written into a checkpoint and does not change ``quant_method``.  Call
         this before the first generation; an already-created cache keeps the
-        policy it was built with.
+        policy it was built with. The MLX runtime installs both policies into
+        ``mlx_lm`` generation through ``SealKVMlxCache`` and
+        ``TurboQuantMlxCache``.
         """
 
         from ..utils.sealkv import SealKVConfig
@@ -5934,10 +5936,14 @@ class BaseQModel(nn.Module):
                 "quantization cannot be combined yet."
             )
         if getattr(self, "_mlx_runtime", False):
-            if config is not None and not isinstance(config, SealKVConfig):
+            from ..utils.turboquant import TurboQuantConfig
+
+            if config is not None and not isinstance(
+                config, (SealKVConfig, TurboQuantConfig)
+            ):
                 raise ValueError(
-                    "MLX runtime generation supports only SealKVConfig KV-cache "
-                    "quantization"
+                    "MLX runtime generation supports SealKVConfig and "
+                    "TurboQuantConfig KV-cache quantization"
                 )
             self.kv_quant = config
             return
