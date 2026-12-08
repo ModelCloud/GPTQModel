@@ -700,6 +700,42 @@ def _move_static_groups(groups, device: torch.device):
     )
 
 
+#: Largest scratch a column permutation may allocate.  The gather is chunked by
+#: rows, so a wide projection permutes through a bounded buffer instead of a
+#: second full-size copy of its FP32 weight.
+_PERMUTE_CHUNK_VALUES = 8 * 1024 * 1024
+
+
+def _permutation_scratch(weight):
+    """Allocate the bounded scratch one column permutation writes through.
+
+    Kept separate from :func:`_apply_column_permutation` so the only allocation
+    happens before anything is mutated: a failure here leaves ``weight``
+    untouched for the caller's CPU fallback (issue #4464).
+    """
+
+    rows, columns = weight.shape
+    chunk = max(1, min(rows, _PERMUTE_CHUNK_VALUES // max(1, columns)))
+    return torch.empty((chunk, columns), dtype=weight.dtype, device=weight.device), chunk
+
+
+def _apply_column_permutation(weight, perm, scratch, chunk):
+    """Apply ``weight = weight[:, perm]`` in place through ``scratch``.
+
+    A column permutation never moves a value between rows, so each row chunk
+    can be gathered into the scratch and written back.  That bounds the
+    transient by ``_PERMUTE_CHUNK_VALUES`` instead of doubling the weight, and
+    the result is bit-identical to the full gather.
+    """
+
+    rows = weight.shape[0]
+    for start in range(0, rows, chunk):
+        stop = min(start + chunk, rows)
+        view = scratch[: stop - start]
+        torch.index_select(weight[start:stop], 1, perm, out=view)
+        weight[start:stop].copy_(view)
+
+
 def recover_damped_hessian_factor(
     H: torch.Tensor,
     *,
@@ -3648,15 +3684,13 @@ class GPTQ:
         if self.qcfg.desc_act and use_hessian:
             perm = torch.argsort(torch.diag(self.H), descending=True, stable=True)
             try:
-                # Gather H before W: H needs two ``cols x cols`` temporaries
-                # and is the allocation most likely to exhaust the device.
-                # Both results stay in locals until both gathers succeed, so
-                # the fallback below always sees an unpermuted ``W`` and
-                # ``self.H``.  Assigning ``W`` first would leave it permuted
-                # when the H gather raises and make the fallback permute it
-                # a second time.
+                # Gather H first: it needs two ``cols x cols`` temporaries and
+                # is the allocation most likely to exhaust the device.  The
+                # weight permutation then runs in place through a bounded
+                # scratch, so it never doubles ``W`` and the fallback below
+                # still sees an unpermuted ``W`` when either step fails.
                 H_permuted = self.H[perm][:, perm]
-                W_permuted = W[:, perm]
+                W_scratch, W_chunk = _permutation_scratch(W)
             except RuntimeError as exc:
                 if self.H.device.type != "cuda" or not _is_memory_allocation_failure(exc):
                     raise
@@ -3672,12 +3706,13 @@ class GPTQ:
                 if self.qcfg.static_groups:
                     scale, zero = _move_static_groups(groups, cpu_device)
             else:
-                W = W_permuted
+                _apply_column_permutation(W, perm, W_scratch, W_chunk)
+                del W_scratch
                 self.H = H_permuted
-                # ``self.H`` owns the tensor now; the locals would otherwise
+                # ``self.H`` owns the tensor now; the local would otherwise
                 # keep the full fp32 Hessian resident through the block pass
                 # (#5717).
-                del H_permuted, W_permuted
+                del H_permuted
             invperm = torch.argsort(perm, stable=True)
 
         elif self.qcfg.act_group_aware and use_hessian:
@@ -3694,11 +3729,11 @@ class GPTQ:
             final_perm = compose_final_perm(local_perms, global_perm, self.qcfg.group_size)
             final_perm = extend_perm_with_tail(final_perm, self.columns)
             try:
-                # See the desc_act branch above: keep both permutations in
-                # locals so a failed H gather leaves W unpermuted for the
-                # CPU fallback.
+                # See the desc_act branch above: a failed H gather or scratch
+                # allocation still leaves ``W`` unpermuted for the CPU
+                # fallback.
                 H_permuted = self.H[final_perm][:, final_perm]
-                W_permuted = W[:, final_perm]
+                W_scratch, W_chunk = _permutation_scratch(W)
             except RuntimeError as exc:
                 if self.H.device.type != "cuda" or not _is_memory_allocation_failure(exc):
                     raise
@@ -3714,11 +3749,12 @@ class GPTQ:
                 if self.qcfg.static_groups:
                     scale, zero = _move_static_groups(groups, cpu_device)
             else:
-                W = W_permuted
+                _apply_column_permutation(W, final_perm, W_scratch, W_chunk)
+                del W_scratch
                 self.H = H_permuted
-                # See the desc_act branch: drop the locals so only ``self.H``
+                # See the desc_act branch: drop the local so only ``self.H``
                 # references the Hessian (#5717).
-                del H_permuted, W_permuted
+                del H_permuted
 
         # Column order the block pass sees, for rebuilding ``W`` on retry.
         block_column_perm = None
