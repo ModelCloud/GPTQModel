@@ -286,6 +286,41 @@ width: 784 MiB on an 8B `down_proj` (C = 14336) and 1.25 GiB at C = 18432.
 Checkpoints stay bitwise identical (GPTQ, GPTAQ and FOEM `state_dict` SHA-256
 equal before and after on the same tiny model).
 
+## 7. The activation-order permutation is not a second weight copy
+
+`W = W[:, perm]` is how `desc_act` and `act_group_aware` reorder the block pass.
+The gather allocated a copy the size of the FP32 working weight, and the
+original stayed referenced until the block pass began, so the duplicate was
+still resident when the Hessian inverse ran. For a projection whose input width
+dwarfs its output -- `down_proj` is the canonical case -- that duplicate is not
+free: the inverse is already the largest transient, and it was holding
+`W` twice.
+
+The gather is now chunked by rows into one bounded scratch
+(`_PERMUTE_CHUNK_VALUES`, 8 Mi values) and written back in place. A column
+permutation never moves a value between rows, so each row chunk can be
+gathered independently; the scratch is allocated before anything is mutated, so
+a failure still leaves the weight unpermuted for the existing CPU fallback
+(issue #4464).
+
+Isolated measurement on M5 Ultra (fp16 weight, 4-bit, group 128, `desc_act`),
+peak live MPS allocation for `quantize()`:
+
+| Projection | Before | After | Peak | Wall time |
+| --- | ---: | ---: | ---: | ---: |
+| 11008 -> 4096 | 1768 MiB | **1652 MiB** | -6.6% | 404 -> 402 ms |
+| 16384 -> 8192 | 5122 MiB | **3842 MiB** | -25% | 1135 -> 957 ms |
+
+The saving grows with the weight: the duplicate is what the Hessian inverse no
+longer shares the device with, and dropping it also removes the large
+allocation the MPS allocator had to grow around, which is why the wider shape
+gets faster as well. Layers where the block pass already dominates (square
+`8192 -> 8192`, and `4096 -> 11008` where `out > in`) keep the same peak -- the
+permutation was never their high-water mark.
+
+Checkpoints stay bitwise identical: GPTQ with `desc_act`, `act_group_aware` and
+no ordering produce the same `qweight` SHA-256 before and after.
+
 ## Related reading
 
 * [Calibration layer replay](calibration-replay.md) - the replay contract the
