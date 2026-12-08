@@ -233,7 +233,6 @@ def test_dequantize_model_awq_checkpoint_reloads(tmp_path):
         ("gguf", "q4_k_m"),
         ("qqq", "qqq"),
         ("nf12", "nf12"),
-        ("vptq", "vptq"),
         ("exl3", "exl3"),
     ],
 )

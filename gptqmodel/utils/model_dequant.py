@@ -66,7 +66,6 @@ _UNDECODABLE_METHODS = frozenset(
         "gptqmodel_gguf",
         "qqq",
         "nf12",
-        "vptq",
         "tetra",
         "fitq",
         "exl3",
@@ -839,6 +838,9 @@ def detect_format(model_path: Path, config: dict) -> str:
         if not any(key.endswith(".qweight") for key in keys):
             raise ValueError("SINQ dense export requires a GPT-QModel SINQ checkpoint with qweight tensors.")
         return FORMAT.SINQ.value
+
+    if method == FORMAT.VPTQ.value or format_name == FORMAT.VPTQ.value:
+        return FORMAT.VPTQ.value
 
     if method in _UNDECODABLE_METHODS:
         # A GPT-QModel method owns its packed layout, and its `format` is a
@@ -2082,6 +2084,156 @@ def convert_awq_file(
     return tensors
 
 
+VPTQ_WEIGHT_SHAPES_FILE = "vptq_weight_shapes.json"
+
+
+def read_vptq_weight_shapes(model_path: Path) -> dict:
+    """Read the per-module ``[out_features, in_features]`` sidecar.
+
+    VPTQ packs indices up to ``ceil(out_features / vector_len)`` and pads the
+    final vector, so the exact output width is not recoverable from the
+    checkpoint tensors. New saves carry this sidecar; a checkpoint written
+    before it existed cannot be exported safely.
+    """
+
+    path = Path(model_path) / VPTQ_WEIGHT_SHAPES_FILE
+    if not path.exists():
+        raise ValueError(
+            f"VPTQ dense export requires `{VPTQ_WEIGHT_SHAPES_FILE}` next to the "
+            "checkpoint (the packed indices only describe a padded output width). "
+            "Re-save the model with this version to record the module shapes."
+        )
+    return load_json(path)
+
+
+def convert_vptq_file(
+    path: Path,
+    target_dtype: torch.dtype,
+    config: dict,
+    device: str,
+    *,
+    ignored_layers: Iterable[str] = (),
+    tensor_lookup: Optional["_ShardTensorLookup"] = None,
+    shapes: Optional[dict] = None,
+) -> Dict[str, torch.Tensor]:
+    """Decode a VPTQ shard with the packed kernel's own codebook decoder."""
+
+    from ..nn_modules.qlinear.vptq_torch import VPTQLinear
+
+    fields = (
+        "indices",
+        "centroids.weight",
+        "res_centroids.weight",
+        "outlier_centroids.weight",
+        "outlier_indices",
+        "weight_scale",
+        "weight_bias",
+        "perm",
+        "bias",
+    )
+    tensors: Dict[str, torch.Tensor] = {}
+    module_buffers: Dict[str, Dict[str, torch.Tensor]] = defaultdict(dict)
+    with safe_open(path, framework="pt", device=device) as reader:
+        for key in reader.keys():
+            tensor = reader.get_tensor(key)
+            ignored_tensor = _handle_ignored_tensor(key, tensor, target_dtype, ignored_layers)
+            if ignored_tensor is not None:
+                tensors[key] = ignored_tensor
+                continue
+            if _tensor_key_matches_ignored_layer(key, ignored_layers):
+                continue
+            matched = False
+            for field in fields:
+                suffix = "." + field
+                if key.endswith(suffix):
+                    prefix = key[:-len(suffix)]
+                    module_buffers[prefix][field] = tensor
+                    if field == "bias":
+                        tensors[key] = finalize_for_save(tensor, target_dtype)
+                    matched = True
+                    break
+            if not matched:
+                tensors[key] = finalize_for_save(tensor, target_dtype)
+
+    defaults = config or {}
+    bits = int(defaults.get("bits", 4))
+    vector_lens = defaults.get("vector_lens", [8, 8])
+    num_centroids = defaults.get("num_centroids", [4096, 4096])
+    num_res_centroids = defaults.get("num_res_centroids", [-1, -1])
+    npercent = float(defaults.get("npercent", 0.0) or 0.0)
+    group_size = int(defaults.get("group_size", -1))
+    group_num = int(defaults.get("group_num", -1))
+    enable_norm = bool(defaults.get("enable_norm", False))
+    norm_dim = int(defaults.get("norm_dim", 0))
+    enable_perm = bool(defaults.get("enable_perm", False))
+
+    shapes = shapes or {}
+    for prefix, buf in module_buffers.items():
+        owns_module = "indices" in buf
+        buf = _complete_module_buffers(prefix, buf, fields, tensor_lookup)
+        if not owns_module:
+            continue
+        shape = shapes.get(prefix)
+        if shape is None:
+            raise KeyError(
+                f"VPTQ dense export: `{VPTQ_WEIGHT_SHAPES_FILE}` has no entry for `{prefix}`."
+            )
+        out_features, in_features = int(shape[0]), int(shape[1])
+        required = {"indices", "centroids.weight"}
+        missing = required.difference(buf)
+        if missing:
+            raise KeyError(f"Incomplete VPTQ buffers for module {prefix}: missing {missing}")
+
+        module = VPTQLinear(
+            bits=bits,
+            in_features=in_features,
+            out_features=out_features,
+            bias="bias" in buf,
+            register_buffers=True,
+            vector_lens=vector_lens,
+            num_centroids=num_centroids,
+            num_res_centroids=num_res_centroids,
+            npercent=npercent,
+            group_size=group_size,
+            group_num=group_num,
+            enable_norm=enable_norm,
+            norm_dim=norm_dim,
+            enable_perm=enable_perm,
+            dtype=buf["centroids.weight"].dtype,
+        )
+        module.indices.copy_(buf["indices"])
+        module.centroids.weight.copy_(buf["centroids.weight"])
+        if module.enable_residual:
+            module.res_centroids.weight.copy_(buf["res_centroids.weight"])
+        if module.enable_outlier:
+            module.outlier_centroids.weight.copy_(buf["outlier_centroids.weight"])
+            module.outlier_indices.copy_(buf["outlier_indices"])
+        if module.enable_norm:
+            module.weight_scale.copy_(buf["weight_scale"])
+            module.weight_bias.copy_(buf["weight_bias"])
+        if module.enable_perm:
+            module.perm.copy_(buf["perm"])
+        if "bias" in buf:
+            module.bias.copy_(buf["bias"].to(module.bias.dtype))
+        module._validate_loaded_state()
+
+        weight = module.dequantize(dtype=torch.float32)
+        if tuple(weight.shape) != (out_features, in_features):
+            raise ValueError(
+                f"VPTQ module {prefix} decoded {tuple(weight.shape)}; expected "
+                f"{(out_features, in_features)}."
+            )
+        tensors[prefix + ".weight"] = finalize_for_save(
+            weight.contiguous().to(target_dtype), target_dtype
+        )
+        if "bias" in buf:
+            tensors[prefix + ".bias"] = finalize_for_save(
+                buf["bias"].to(target_dtype), target_dtype
+            )
+
+    return tensors
+
+
 def convert_gptq_file(
     path: Path,
     target_dtype: torch.dtype,
@@ -2437,6 +2589,7 @@ def dequantize_model(
             quant_cfg = {**legacy_quant_cfg, **quant_cfg}
         config["quantization_config"] = quant_cfg
     fmt = detect_format(model_path, config)
+    vptq_shapes = read_vptq_weight_shapes(model_path) if fmt == FORMAT.VPTQ.value else None
     raw_e4m3_scales = (
         str(quant_cfg.get("method") or quant_cfg.get("quant_method") or "").lower()
         == METHOD.NVFP4.value
@@ -2510,7 +2663,7 @@ def dequantize_model(
             device=open_device,
             weight_map=index.get("weight_map", {}) if isinstance(index, dict) else None,
         )
-        if fmt in {"fp8", "nvfp8", "nvfp4", "mxfp4", "mxfp8", "mixed-mx", "gptq", "awq", "sinq"}
+        if fmt in {"fp8", "nvfp8", "nvfp4", "mxfp4", "mxfp8", "mixed-mx", "gptq", "awq", "sinq", "vptq"}
         else None
     )
 
@@ -2611,6 +2764,16 @@ def dequantize_model(
                         tensor_lookup=tensor_lookup,
                         ignored_layers=ignored_layers,
                     )
+            elif fmt == "vptq":
+                tensors = convert_vptq_file(
+                    path,
+                    target_dtype,
+                    quant_cfg,
+                    open_device,
+                    ignored_layers=ignored_layers,
+                    tensor_lookup=tensor_lookup,
+                    shapes=vptq_shapes,
+                )
             elif fmt == "awq":
                 tensors = convert_awq_file(
                     path,

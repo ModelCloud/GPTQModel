@@ -2732,6 +2732,20 @@ def ModelWriter(cls):
             resolve_excluded_modules(model_for_save)
         quantize_config.save_pretrained(save_dir)
 
+        # VPTQ's packed indices stop at `ceil(out_features / vector_len)`, so a
+        # checkpoint cannot recover the exact output width from its tensors.
+        # Record the live shapes for the dense decoder; older checkpoints lack
+        # this file and the decoder reports that explicitly.
+        if getattr(quantize_config, "method", None) == METHOD.VPTQ:
+            shapes = {
+                name: [int(module.out_features), int(module.in_features)]
+                for name, module in self.model.named_modules()
+                if getattr(module, "QUANT_TYPE", None) == "vptq"
+            }
+            if shapes:
+                with open(os.path.join(save_dir, "vptq_weight_shapes.json"), "w", encoding="utf-8") as handle:
+                    handle.write(json.dumps(shapes, indent=2, sort_keys=True) + "\n")
+
         if quantize_config.dynamic:
             # Transformers sorts nested keys, but dynamic rules use first-match order.
             saved_quant_config = _read_json_object(os.path.join(save_dir, "quantize_config.json"))
