@@ -396,10 +396,22 @@ before the copy.
 Encode reproduces the Torch Viterbi codes bit-for-bit for 2-, 3- and 4-bit
 payloads at widths 8, 32 and 64 (the codec accepts any power-of-two width from
 8 through 256). Replay matches the Torch decode within `2.4e-7` absolute
-error. The MPS `SealKVLayer` materializes keys and values
-identical to the portable Torch path. This wires the codec into the Torch MPS
-cache; the `GPTQModel.load(backend="mlx", kv=...)` `mlx_lm` generation path
-does not yet install the SealKV cache.
+error. `GPTQModel.load(backend="mlx", kv=SealKVConfig(...))` now installs
+`SealKVMlxCache` into `mlx_lm` generation. The cache mirrors the Torch layout
+(128-token dense sink, 16-token packed blocks, 256-token dense tail) and
+materializes keys and values for the stock `mlx_lm` attention path, so no
+model port changes are needed. Its materialized output is bit-identical to the
+Torch `SealKVLayer` for 2-, 3- and 4-bit payloads and both codebooks. Sliding
+window models are rejected because the SealKV window would conflict with the
+model's own cache policy.
+
+| Cache step | Context | Torch CPU | MLX Metal | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Seal + materialize 400 tokens | 128 sink | 128.2 ms | **44.4 ms** | **2.9x** |
+| Decode 1 token | 528 | 17.0 ms | **0.25 ms** | **68x** |
+
+Measured at head width 128, 2 KV heads, 4-bit keys and values. Sealing batches
+all 16-token blocks into one MLX encode pass instead of one launch per block.
 
 ### NF12 linear dispatch
 

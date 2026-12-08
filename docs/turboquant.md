@@ -364,7 +364,10 @@ configurations use the PyTorch codec. On Apple Silicon, an MPS cache uses the
 MLX/Metal codec: the Viterbi encode runs on MLX and replay is a single fused
 Metal kernel that unpacks the codes, applies the block mean and token scale,
 and performs the signed Walsh-Hadamard rotation. Encoding matches the Torch
-codec bit-for-bit; replay matches within `2.4e-7`. See
+codec bit-for-bit; replay matches within `2.4e-7`. With `backend="mlx"`, the
+same `kv=SealKVConfig(...)` option installs `SealKVMlxCache` into `mlx_lm`
+generation; the cache keeps the sink, packed blocks and dense tail, and
+materializes keys and values for the stock attention path. See
 [MLX runtime](mlx-runtime.md#sealkv-codec-on-metal).
 
 Native Llama and Qwen3 use fused packed attention for single-token CUDA decode

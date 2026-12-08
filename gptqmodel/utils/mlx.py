@@ -1155,6 +1155,7 @@ def mlx_generate(model, tokenizer, **kwargs,):
         kwargs.pop("input_ids", None)
     if prompt is None:
         raise ValueError("MLX requires prompts or input_ids to be provided")
+    kv = kwargs.pop("kv", None)
     prompts = _mlx_prompt_list(prompt)
     attention_mask = kwargs.pop("attention_mask", None)
     pad_token_id = kwargs.pop("pad_token_id", None)
@@ -1223,6 +1224,22 @@ def mlx_generate(model, tokenizer, **kwargs,):
 
     if "prompt_cache" in kwargs:
         sampling_params["prompt_cache"] = kwargs.pop("prompt_cache", None)
+
+    if kv is not None:
+        from .sealkv import SealKVConfig
+        from .sealkv_mlx_cache import make_sealkv_mlx_cache
+
+        if not isinstance(kv, SealKVConfig):
+            raise ValueError(
+                "MLX KV-cache quantization supports only SealKVConfig"
+            )
+        if sampling_params.get("prompt_cache") is not None:
+            raise ValueError("Pass either kv= or prompt_cache=, not both")
+        if sampling_params.get("max_kv_size") is not None:
+            raise ValueError(
+                "SealKV MLX generation does not support max_kv_size"
+            )
+        sampling_params["prompt_cache"] = make_sealkv_mlx_cache(model, kv)
 
     sampling_params["prefill_step_size"] = kwargs.pop("prefill_step_size", 512)
 
