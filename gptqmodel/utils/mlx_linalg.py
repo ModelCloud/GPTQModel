@@ -70,6 +70,13 @@ BLOCK = 32
 #: 64 is where the wider base case stops paying for itself.
 INVERSE_BLOCK = 64
 
+#: Smallest factor where retiring the recursion's sub-levels early pays.  The
+#: inverse is one lazy graph, so every level below the root stays resident
+#: until the final evaluation, and those levels add up to about one more copy
+#: of the result.  Forcing the two halves costs one sync: worth it once the
+#: factor is this wide, a loss below it.
+ROOT_EVAL_MIN_DIM = 4096
+
 _GEMM_SOURCE = r"""
     uint tid = thread_position_in_threadgroup.x;
     uint sg = tid >> 5;
@@ -151,6 +158,10 @@ _ASSEMBLE_SOURCE = r"""
     // concatenations plus a zero block would hold three full-size buffers
     // alive per recursion node, and the whole inverse graph is evaluated at
     // once, so those copies dominate the peak footprint.
+    //
+    // ``REV`` writes the same values reversed on both axes, which is the
+    // anti-diagonal permutation the caller would otherwise apply with a
+    // full-size copy after the inverse has been handed back to torch.
     uint index = thread_position_in_grid.x;
     if (index >= W * W) return;
     uint row = index / W;
@@ -163,7 +174,11 @@ _ASSEMBLE_SOURCE = r"""
     } else {
         value = Right[(row - H1) * H2 + (col - H1)];
     }
-    Out[index] = value;
+    if (REV) {
+        Out[(W - 1u - row) * W + (W - 1u - col)] = value;
+    } else {
+        Out[index] = value;
+    }
 """
 
 
@@ -199,15 +214,19 @@ def _block_inverse_kernel():
 def _assemble_kernel():
     _require_mlx()
     return mx.fast.metal_kernel(
-        name="gptqmodel_mlx_linalg_assemble",
+        name="gptqmodel_mlx_linalg_assemble_v2",
         input_names=["Left", "Corner", "Right"],
         output_names=["Out"],
         source=_ASSEMBLE_SOURCE,
     )
 
 
-def _assemble_blocks(left, corner, right):
-    """Assemble ``[[left, 0], [corner, right]]`` in a single launch."""
+def _assemble_blocks(left, corner, right, *, reverse: bool = False):
+    """Assemble ``[[left, 0], [corner, right]]`` in a single launch.
+
+    ``reverse`` writes the result mirrored on both axes, so the caller never
+    has to materialise the anti-diagonal permutation as a second buffer.
+    """
 
     width = left.shape[0] + right.shape[0]
     return _assemble_kernel()(
@@ -216,6 +235,7 @@ def _assemble_blocks(left, corner, right):
             ("W", int(width)),
             ("H1", int(left.shape[0])),
             ("H2", int(right.shape[0])),
+            ("REV", bool(reverse)),
         ],
         grid=((width * width + 255) // 256 * 256, 1, 1),
         threadgroup=(256, 1, 1),
@@ -282,12 +302,16 @@ def inverse_diagonal_blocks(lower, *, width: int = BLOCK):
     return packed
 
 
-def inverse_lower(lower):
+def inverse_lower(lower, *, reverse: bool = False):
     """Return ``lower``-inverse for a lower-triangular FP32 factor.
 
     Uses the divide-and-conquer identity
     ``[[A,0],[B,C]]^-1 = [[A^-1,0],[-C^-1 B A^-1, C^-1]]`` so every step is a
     dense exact-FP32 GEMM; the diagonal blocks come from one batched launch.
+
+    ``reverse`` returns the anti-diagonal permutation ``P @ X @ P`` of that
+    inverse.  It is folded into the outermost assembly, so the reversal costs
+    no buffer and no extra launch.
     """
 
     n = lower.shape[0]
@@ -296,18 +320,24 @@ def inverse_lower(lower):
     base = INVERSE_BLOCK if n % INVERSE_BLOCK == 0 else BLOCK
     diag = inverse_diagonal_blocks(lower, width=base)
 
-    def recurse(lo: int, hi: int):
+    def recurse(lo: int, hi: int, *, root: bool = False):
         width = hi - lo
         if width <= base:
-            return mx.contiguous(diag[lo // base])
+            block = mx.contiguous(diag[lo // base])
+            return block[::-1, ::-1] if root and reverse else block
         half = (width // 2 + base - 1) // base * base
         left = recurse(lo, lo + half)
         right = recurse(lo + half, hi)
+        if root and n >= ROOT_EVAL_MIN_DIM:
+            # The whole inverse is one lazy graph, so every level below this
+            # one would stay resident until the final evaluation.  Evaluating
+            # the two halves here retires all of those blocks for one sync.
+            mx.eval(left, right)
         cross = mx.contiguous(lower[lo + half:hi, lo:lo + half])
         corner = -fp32_gemm(fp32_gemm(right, cross), left)
-        return _assemble_blocks(left, corner, right)
+        return _assemble_blocks(left, corner, right, reverse=root and reverse)
 
-    return recurse(0, n)
+    return recurse(0, n, root=True)
 
 
 # ---------------------------------------------------------------------------
@@ -401,9 +431,11 @@ def inverse_from_reversed_cholesky(factor, like):
     source = _to_mx(factor)
     # Evaluate while ``factor`` still owns the buffer backing ``source``.
     mx.eval(source)
-    inverse = inverse_lower(source)
-    # ``P @ X @ P`` is a single two-axis flip, never a pair of dense products.
-    return _to_torch(inverse, like).flip((0, 1))
+    # ``P @ X @ P`` is folded into the last assembly launch, so the result
+    # arrives already reversed: a torch-side flip would be a second
+    # full-size buffer on top of the one MLX just produced.
+    inverse = inverse_lower(source, reverse=True)
+    return _to_torch(inverse, like)
 
 
 def metal_factor_supported(H, *, min_dim: int = MIN_METAL_DIM) -> bool:
@@ -484,6 +516,7 @@ __all__ = [
     "INVERSE_BLOCK",
     "MIN_METAL_DIM",
     "MIN_HOST_METAL_DIM",
+    "ROOT_EVAL_MIN_DIM",
     "fp32_gemm",
     "inverse_cholesky_factor",
     "inverse_diagonal_blocks",

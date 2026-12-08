@@ -171,6 +171,28 @@ def test_assemble_blocks_matches_the_block_matrix():
     np.testing.assert_array_equal(np.array(_assemble_blocks(left, corner, right)), expected)
 
 
+def test_assemble_blocks_reverse_is_the_anti_diagonal_permutation():
+    """``reverse=True`` must equal ``P @ X @ P`` without a second buffer."""
+
+    from gptqmodel.utils.mlx_linalg import _assemble_blocks
+
+    left = mx.array(np.arange(9, dtype=np.float32).reshape(3, 3))
+    corner = mx.array(np.arange(15, dtype=np.float32).reshape(5, 3)) + 100.0
+    right = mx.array(np.arange(25, dtype=np.float32).reshape(5, 5)) + 200.0
+    straight = np.array(_assemble_blocks(left, corner, right))
+    reversed_ = np.array(_assemble_blocks(left, corner, right, reverse=True))
+    np.testing.assert_array_equal(reversed_, straight[::-1, ::-1])
+
+
+@pytest.mark.parametrize("n", [64, 512])
+def test_inverse_lower_reverse_matches_the_permuted_inverse(n):
+    lower = torch.linalg.cholesky(_spd(n, seed=6))
+    source = mx.array(lower.float().numpy())
+    straight = np.array(inverse_lower(source))
+    reversed_ = np.array(inverse_lower(source, reverse=True))
+    np.testing.assert_array_equal(reversed_, straight[::-1, ::-1])
+
+
 # ---------------------------------------------------------------------------
 # The quantizer's inverse-Cholesky factor
 # ---------------------------------------------------------------------------
