@@ -77,7 +77,16 @@ INVERSE_BLOCK = 64
 #: factor is this wide, a loss below it.
 ROOT_EVAL_MIN_DIM = 4096
 
-_GEMM_SOURCE = r"""
+#: Widest level merged into batched launches.  The recursion's node count
+#: doubles as it narrows, so this covers the levels that hold nearly all of the
+#: launches (56 of 63 nodes at 4096 rows) while every block in them stays small
+#: -- a quarter of the factor at the widest, 1/8th below that -- which is what
+#: lets the batching replace dispatches without holding a full level of
+#: workspace.  The wide levels above it have one or two nodes, where a batch
+#: saves a launch and costs a full-size copy, so they stay depth-first.
+BATCH_SWITCH = 512
+
+_GEMM_BODY = r"""
     uint tid = thread_position_in_threadgroup.x;
     uint sg = tid >> 5;
     uint ar = sg >> 1;
@@ -94,14 +103,14 @@ _GEMM_SOURCE = r"""
         for (uint i = tid; i < 512u; i += 128u) {
             uint r = i >> 4;
             uint c = i & 15u;
-            As[r][c] = A[(row0 + r) * LDA + k0 + c];
+            As[r][c] = %(aload)s;
         }
         for (uint i = tid; i < 512u; i += 128u) {
             uint r = i >> 5;
             uint c = i & 31u;
             uint kk = k0 + r;
             uint nn = col0 + c;
-            Bs[r][c] = BTRANS ? B[nn * LDB + kk] : B[kk * LDB + nn];
+            Bs[r][c] = BTRANS ? %(b)s[nn * LDB + kk] : %(b)s[kk * LDB + nn];
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint kk = 0; kk < 16u; kk += 8u) {
@@ -119,10 +128,63 @@ _GEMM_SOURCE = r"""
     }
     uint r0 = row0 + ar * 16u;
     uint c0 = col0 + ac * 16u;
-    simdgroup_store(c00, &C[r0 * N + c0], N);
-    simdgroup_store(c01, &C[r0 * N + c0 + 8u], N);
-    simdgroup_store(c10, &C[(r0 + 8u) * N + c0], N);
-    simdgroup_store(c11, &C[(r0 + 8u) * N + c0 + 8u], N);
+    simdgroup_store(c00, &%(c)s[r0 * N + c0], N);
+    simdgroup_store(c01, &%(c)s[r0 * N + c0 + 8u], N);
+    simdgroup_store(c10, &%(c)s[(r0 + 8u) * N + c0], N);
+    simdgroup_store(c11, &%(c)s[(r0 + 8u) * N + c0 + 8u], N);
+"""
+
+_GEMM_SOURCE = _GEMM_BODY % {
+    "aload": "A[(row0 + r) * LDA + k0 + c]",
+    "b": "B",
+    "c": "C",
+}
+
+# The batched kernel is the same inner loop with one grid slice per recursion
+# node, so each node's tiles accumulate in exactly the order (and therefore to
+# exactly the same bits) as the single-matrix GEMM the recursion used to issue
+# once per node.  ``NEG`` folds the ``-1`` of ``corner = -(right @ cross) @ left``
+# into the operand staging: a sign flip is exact, so negating the left factor
+# produces the identical result to negating the product.
+_BATCHED_GEMM_SOURCE = (
+    r"""
+    uint batch = threadgroup_position_in_grid.z;
+    const device float* Ab = A + IA[batch];
+    const device float* Bb = B + IB[batch];
+    device float* Cb = C + ulong(batch) * M * N;
+"""
+    + _GEMM_BODY
+    % {
+        "aload": (
+            "NEG ? -Ab[(row0 + r) * LDA + k0 + c]"
+            " : Ab[(row0 + r) * LDA + k0 + c]"
+        ),
+        "b": "Bb",
+        "c": "Cb",
+    }
+)
+
+_BATCHED_ASSEMBLE_SOURCE = r"""
+    // One grid slice per recursion node, so a whole level of the recursion
+    // assembles in a single launch instead of one launch per node.
+    uint batch = threadgroup_position_in_grid.z;
+    uint index = thread_position_in_grid.x;
+    if (index >= W * W) return;
+    const device float* Lb = Left + IL[batch];
+    const device float* Cb = Corner + ulong(batch) * H2 * H1;
+    const device float* Rb = Right + IR[batch];
+    device float* Outb = Out + ulong(batch) * W * W;
+    uint row = index / W;
+    uint col = index % W;
+    float value = 0.0f;
+    if (row < H1) {
+        if (col < H1) value = Lb[row * H1 + col];
+    } else if (col < H1) {
+        value = Cb[(row - H1) * H1 + col];
+    } else {
+        value = Rb[(row - H1) * H2 + (col - H1)];
+    }
+    Outb[index] = value;
 """
 
 _BLOCK_INVERSE_SOURCE = r"""
@@ -206,6 +268,28 @@ def _gemm_kernel():
 
 
 @lru_cache(maxsize=1)
+def _batched_gemm_kernel():
+    _require_mlx()
+    return mx.fast.metal_kernel(
+        name="gptqmodel_mlx_linalg_gemm_batch_v1",
+        input_names=["A", "B", "IA", "IB"],
+        output_names=["C"],
+        source=_BATCHED_GEMM_SOURCE,
+    )
+
+
+@lru_cache(maxsize=1)
+def _batched_assemble_kernel():
+    _require_mlx()
+    return mx.fast.metal_kernel(
+        name="gptqmodel_mlx_linalg_assemble_batch_v1",
+        input_names=["Left", "Corner", "Right", "IL", "IR"],
+        output_names=["Out"],
+        source=_BATCHED_ASSEMBLE_SOURCE,
+    )
+
+
+@lru_cache(maxsize=1)
 def _block_inverse_kernel():
     _require_mlx()
     return mx.fast.metal_kernel(
@@ -246,6 +330,67 @@ def _assemble_blocks(left, corner, right, *, reverse: bool = False):
         grid=((width * width + 255) // 256 * 256, 1, 1),
         threadgroup=(256, 1, 1),
         output_shapes=[(width, width)],
+        output_dtypes=[mx.float32],
+    )[0]
+
+
+def _index(offsets):
+    """Pack element offsets for a batched launch.
+
+    The offsets are absolute element indices into the operand buffer, which
+    lets one launch read a level's blocks out of the stacked arrays they
+    already live in: gathering them into fresh contiguous operands would cost
+    exactly the copies the batching is there to remove.
+    """
+
+    return mx.array([int(offset) for offset in offsets], dtype=mx.uint32)
+
+
+def _batched_gemm(
+    a,
+    b,
+    ia,
+    ib,
+    *,
+    m: int,
+    n: int,
+    k: int,
+    lda: int,
+    ldb: int,
+    batch: int,
+    transpose_b: bool = False,
+    negate: bool = False,
+):
+    """One launch for ``batch`` independent ``m x k @ k x n`` products."""
+
+    return _batched_gemm_kernel()(
+        inputs=[a, b, ia, ib],
+        template=[
+            ("K", int(k)),
+            ("N", int(n)),
+            ("M", int(m)),
+            ("LDA", int(lda)),
+            ("LDB", int(ldb)),
+            ("BTRANS", bool(transpose_b)),
+            ("NEG", bool(negate)),
+        ],
+        grid=((n // 32) * 128, m // 32, batch),
+        threadgroup=(128, 1, 1),
+        output_shapes=[(batch, m, n)],
+        output_dtypes=[mx.float32],
+    )[0]
+
+
+def _assemble_batched(left, corner, right, il, ir, *, h1: int, h2: int, batch: int):
+    """One launch for ``batch`` copies of ``[[left, 0], [corner, right]]``."""
+
+    width = h1 + h2
+    return _batched_assemble_kernel()(
+        inputs=[left, corner, right, il, ir],
+        template=[("W", int(width)), ("H1", int(h1)), ("H2", int(h2))],
+        grid=((width * width + 255) // 256 * 256, 1, batch),
+        threadgroup=(256, 1, 1),
+        output_shapes=[(batch, width, width)],
         output_dtypes=[mx.float32],
     )[0]
 
@@ -324,6 +469,15 @@ def inverse_lower(lower, *, reverse: bool = False, transposed: bool = False):
     ``[[A,0],[B,C]]^-1 = [[A^-1,0],[-C^-1 B A^-1, C^-1]]`` so every step is a
     dense exact-FP32 GEMM; the diagonal blocks come from one batched launch.
 
+    The bottom of the recursion runs *level by level*.  A depth-first walk
+    issues three launches per node -- 190 at 4096 rows -- and the bottom levels
+    hold almost all of the nodes (64 of the 127 sit at 128 wide), so merging
+    the nodes of a level into one batched GEMM pair plus one batched assembly
+    removes most of the dispatches.  Above :data:`BATCH_SWITCH` the walk stays
+    depth-first, which is what keeps the peak at a single level of workspace:
+    the widths where a level would cost a full-size buffer are the ones with
+    one or two nodes, where batching saves a launch and costs a copy.
+
     ``reverse`` returns the anti-diagonal permutation ``P @ X @ P`` of that
     inverse.  It is folded into the outermost assembly, so the reversal costs
     no buffer and no extra launch.
@@ -340,30 +494,141 @@ def inverse_lower(lower, *, reverse: bool = False, transposed: bool = False):
     base = INVERSE_BLOCK if n % INVERSE_BLOCK == 0 else BLOCK
     diag = inverse_diagonal_blocks(lower, width=base, transposed=transposed)
 
-    def recurse(lo: int, hi: int, *, root: bool = False):
+    if n == base:
+        block = mx.contiguous(diag[0])
+        if reverse:
+            # ``_to_torch`` cannot export a negative-stride view, so the
+            # reversed block has to be materialized.
+            return mx.contiguous(block[::-1, ::-1])
+        return block
+
+    # Every node's split point depends only on its width, so the tree can be
+    # enumerated up front and the narrow levels merged in ascending width
+    # order: a node's children are always narrower, which is all the ordering
+    # the depth-first walk was providing.
+    levels = {}
+    pending = [(0, n)]
+    while pending:
+        lo, hi = pending.pop()
         width = hi - lo
         if width <= base:
-            block = mx.contiguous(diag[lo // base])
-            if root and reverse:
-                # ``_to_torch`` cannot export a negative-stride view, so the
-                # reversed block has to be materialized.
-                return mx.contiguous(block[::-1, ::-1])
-            return block
+            continue
         half = (width // 2 + base - 1) // base * base
-        left = recurse(lo, lo + half)
-        right = recurse(lo + half, hi)
-        if root and n >= ROOT_EVAL_MIN_DIM:
-            # The whole inverse is one lazy graph, so every level below this
-            # one would stay resident until the final evaluation.  Evaluating
-            # the two halves here retires all of those blocks for one sync.
-            mx.eval(left, right)
-        if transposed:
-            # The sub-diagonal block of the factor is the transpose of this
-            # block of its transpose; a quarter-size copy either way.
-            cross = mx.contiguous(lower[lo:lo + half, lo + half:hi].T)
+        levels.setdefault(width, []).append(lo)
+        pending.append((lo, lo + half))
+        pending.append((lo + half, hi))
+    switch = max(BATCH_SWITCH, base)
+    batched = sorted(width for width in levels if width <= switch)
+
+    # ``blocks[width]`` stacks that width's finished inverses and ``slot``
+    # names the stack entry that holds the inversion of the span at ``lo``.
+    blocks = {base: diag}
+    slot = {(base, lo): lo // base for lo in range(0, n, base)}
+    for width in batched:
+        spans = sorted(levels[width])
+        half = (width // 2 + base - 1) // base * base
+        tail = width - half
+        if len(spans) == 1:
+            # A single node has nothing to batch: issue its two GEMMs and its
+            # assembly directly, which for the widest node also keeps each
+            # full-width product on a launch of its own.
+            lo = spans[0]
+            lo2 = lo + half
+            sub = mx.contiguous(lower[lo:lo + half, lo2:lo2 + tail].T) if transposed \
+                else mx.contiguous(lower[lo2:lo2 + tail, lo:lo + half])
+            corner = -fp32_gemm(
+                fp32_gemm(blocks[tail][slot[(tail, lo2)]], sub),
+                blocks[half][slot[(half, lo)]],
+            )
+            merged = _assemble_blocks(
+                blocks[half][slot[(half, lo)]], corner, blocks[tail][slot[(tail, lo2)]],
+                reverse=reverse and width == n,
+            )
+            del sub, corner
         else:
-            cross = mx.contiguous(lower[lo + half:hi, lo:lo + half])
-        corner = -fp32_gemm(fp32_gemm(right, cross), left)
+            # The sub-diagonal block already lives inside ``lower`` and each
+            # operand stack is contiguous per batch, so a whole level reads in
+            # place: gathering the blocks would undo the batching.
+            if transposed:
+                cross_at = [lo * n + lo + half for lo in spans]
+            else:
+                cross_at = [(lo + half) * n + lo for lo in spans]
+            at_left = [slot[(half, lo)] * half * half for lo in spans]
+            at_right = [slot[(tail, lo + half)] * tail * tail for lo in spans]
+            batch = len(spans)
+            scaled = _batched_gemm(
+                blocks[tail],
+                lower,
+                _index(at_right),
+                _index(cross_at),
+                m=tail,
+                n=half,
+                k=tail,
+                lda=tail,
+                ldb=n,
+                batch=batch,
+                transpose_b=transposed,
+            )
+            corner = _batched_gemm(
+                scaled,
+                blocks[half],
+                _index([entry * tail * half for entry in range(batch)]),
+                _index(at_left),
+                m=tail,
+                n=half,
+                k=half,
+                lda=half,
+                ldb=half,
+                batch=batch,
+                negate=True,
+            )
+            merged = _assemble_batched(
+                blocks[half],
+                corner,
+                blocks[tail],
+                _index(at_left),
+                _index(at_right),
+                h1=half,
+                h2=tail,
+                batch=batch,
+            )
+            del scaled, corner
+        # The stacked form is uniform: one slot per node whether the level ran
+        # batched or as a single node.
+        blocks[width] = merged if len(spans) > 1 else merged[None]
+        for entry, lo in enumerate(spans):
+            slot[(width, lo)] = entry
+
+    # The depth-first walk only ever reads the stacks that hold the inverses
+    # of its own children, so every level below those would just keep the
+    # bottom of the tree resident next to the result.
+    needed = {n}
+    for width in levels:
+        if width > switch:
+            half = (width // 2 + base - 1) // base * base
+            needed.update((half, width - half))
+    for width in [w for w in blocks if w != base and w not in needed]:
+        del blocks[width]
+
+    def recurse(lo: int, hi: int, *, root: bool = False):
+        width = hi - lo
+        if width <= switch:
+            # A bottom level, already inverted by the batched pass -- including
+            # the reversal, which the top level of a small factor folds into
+            # its own assembly there.
+            return mx.contiguous(blocks[width][slot[(width, lo)]])
+        half = (width // 2 + base - 1) // base * base
+        lo2 = lo + half
+        left = recurse(lo, lo2)
+        right = recurse(lo2, hi)
+        if root and n >= ROOT_EVAL_MIN_DIM:
+            # The inverse is one lazy graph, so every level below the root
+            # stays resident until the final evaluation.  Retiring the two
+            # halves here keeps the peak at one level of workspace for one sync.
+            mx.eval(left, right)
+        sub = mx.contiguous(lower[lo:lo + half, lo2:lo + width].T) if transposed \
+            else mx.contiguous(lower[lo2:lo + width, lo:lo + half])
+        corner = -fp32_gemm(fp32_gemm(right, sub), left)
         return _assemble_blocks(left, corner, right, reverse=root and reverse)
 
     return recurse(0, n, root=True)
@@ -548,6 +813,7 @@ __all__ = [
     "INVERSE_BLOCK",
     "MIN_METAL_DIM",
     "MIN_HOST_METAL_DIM",
+    "BATCH_SWITCH",
     "ROOT_EVAL_MIN_DIM",
     "fp32_gemm",
     "inverse_cholesky_factor",
