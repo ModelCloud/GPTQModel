@@ -19,11 +19,11 @@ Q4NX_MULTIPLIER = 0x83DCD12D
 R4NX_MULTIPLIER = 0xBC707477
 Q4NX_ALPHA = 1.0 / math.sqrt(42.5)
 R4NX_ALPHA = 7.0 / 512.0
-_UINT32_MASK = 0xFFFFFFFF
 _STEPS = 64
 # The fused GEMV walks the trellis directly, so it beats a decoded weight
-# multiply up to roughly 56 rows on an M5 Ultra; 48 keeps a margin.
-GEMV_MAX_TOKENS = 48
+# multiply up to roughly 32 rows on an M5 Ultra for a square layer and 48 for a
+# wide one; 32 keeps a margin and stays exact.
+GEMV_MAX_TOKENS = 32
 _GEMV_LANES = 4
 _GEMV_THREADS = 256
 
@@ -57,55 +57,88 @@ def _inverse_perm(perm):
 
 def unpack_states(packed, kv):
     """Read the 64 zero-prefixed trellis states from each packed tile."""
-    halves = packed.astype(mx.int64) & 0xFFFF
+    halves = packed.astype(mx.uint32) & 0xFFFF
     words = halves[..., 0::2] | (halves[..., 1::2] << 16)
-    end = kv * mx.arange(1, _STEPS + 1, dtype=mx.int64)
-    index = (end - 1) // 32
+    end = kv * mx.arange(1, _STEPS + 1, dtype=mx.uint32)
+    index = (end - 1) >> 5
     shift = 32 * (index + 1) - end
     previous = mx.where(
         index > 0,
-        mx.take(words, mx.maximum(index - 1, 0), axis=-1),
-        0,
+        mx.take(words, mx.maximum(index, 1) - 1, axis=-1),
+        mx.array(0, dtype=mx.uint32),
     )
-    window = (previous << 32) | mx.take(words, index, axis=-1)
-    return (window >> shift) & ((1 << (32 - kv)) - 1)
+    # ``shift`` is below 32, so the window never has to leave 32 bits: the low
+    # half comes from the word at ``index`` and the high half from the word
+    # before it.
+    low = mx.take(words, index, axis=-1)
+    high = mx.where(
+        shift == 0, mx.array(0, dtype=mx.uint32), previous << (32 - shift),
+    )
+    window = (low >> shift) | high
+    return window & mx.array((1 << (32 - kv)) - 1, dtype=mx.uint32)
+
+
+@lru_cache(maxsize=2)
+def _value_lut(codebook):
+    """Map one product byte to its decoded weight, alpha scale included."""
+
+    import numpy as np
+
+    if codebook == "r4nx":
+        alpha = np.float32(R4NX_ALPHA)
+        values = [
+            float(np.float32(byte if byte < 128 else byte - 256) * alpha)
+            for byte in range(256)
+        ]
+    elif codebook == "q4nx":
+        alpha = np.float32(Q4NX_ALPHA)
+        values = [
+            float(np.float32(((byte >> 4) & 15) + (byte & 15) - 15) * alpha)
+            for byte in range(256)
+        ]
+    else:
+        raise ValueError(f"Unsupported Q4NX-family codebook: {codebook}")
+    return mx.array(values, dtype=mx.float32)
+
+
+def _decode_states(states, codebook):
+    """Decode four weights per state through the byte lookup table.
+
+    The four octets of ``state * multiplier`` are the four weights, so the
+    product is reinterpreted as bytes and gathered through a 256-entry table.
+    That replaces four shifts plus an int64 multiply per state.
+    """
+
+    multiplier = R4NX_MULTIPLIER if codebook == "r4nx" else Q4NX_MULTIPLIER
+    product = states.astype(mx.uint32) * mx.array(multiplier, dtype=mx.uint32)
+    return mx.take(_value_lut(codebook), product.view(mx.uint8))
 
 
 def decode_q4nx_states(states):
     """Decode each Q4NX state to four normalized weights in fragment order."""
-    product = states.astype(mx.int64) * Q4NX_MULTIPLIER
-    shifts = mx.arange(0, 32, 8, dtype=mx.int64)
-    octets = product[..., None] >> shifts
-    values = ((octets >> 4) & 15) + (octets & 15) - 15
-    return values.reshape(*values.shape[:-2], -1).astype(mx.float32) * Q4NX_ALPHA
+    values = _decode_states(states, "q4nx")
+    return values.reshape(*values.shape[:-1], -1)
 
 
 def decode_r4nx_states(states):
     """Decode each R4NX state to four signed-byte weights in fragment order."""
-    product = (states.astype(mx.int64) * R4NX_MULTIPLIER) & _UINT32_MASK
-    shifts = mx.arange(0, 32, 8, dtype=mx.int64)
-    octets = (product[..., None] >> shifts) & 0xFF
-    levels = mx.where(octets < 128, octets, octets - 256)
-    return levels.astype(mx.float32) * R4NX_ALPHA
+    return _decode_states(states, "r4nx")
 
 
 def decode_inner_weight(trellis, kv, *, codebook):
     """Return the FP32 inner weight for a whole packed trellis."""
     states = unpack_states(trellis, kv)
-    if codebook == "r4nx":
-        decoded = decode_r4nx_states(states)
-        decoded = decoded.reshape(*decoded.shape[:-2], -1)
-    elif codebook == "q4nx":
-        decoded = decode_q4nx_states(states)
-    else:
-        raise ValueError(f"Unsupported Q4NX-family codebook: {codebook}")
-
-    inverse = mx.array(_inverse_perm(_perm_values()), dtype=mx.int32)
-    decoded = mx.take(decoded, inverse, axis=-1)
+    # Permute the packed bytes before the float gather: the table lookup is
+    # elementwise, so this keeps the reordered copy at one byte per weight
+    # instead of four.
+    multiplier = R4NX_MULTIPLIER if codebook == "r4nx" else Q4NX_MULTIPLIER
+    product = states.astype(mx.uint32) * mx.array(multiplier, dtype=mx.uint32)
+    bytes_ = mx.take(product.view(mx.uint8), _perm_table(), axis=-1)
+    decoded = mx.take(_value_lut(codebook), bytes_)
     tiles_k, tiles_n = decoded.shape[:2]
     inner = decoded.reshape(tiles_k, tiles_n, 16, 16)
     inner = inner.transpose(0, 2, 1, 3).reshape(tiles_k * 16, tiles_n * 16)
-    return inner.astype(mx.float32)
+    return inner
 
 
 _GEMV_HEADER = r"""
