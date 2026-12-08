@@ -239,8 +239,11 @@ output-row tiles into FP32 before MLX's matrix multiply. Tetra keeps its
 three-plane shell/trellis words and gain centroids. CPTC keeps the packed
 tail-biting trellis bytes, the 64-entry E2M5 table, the two 16-bit permutation
 coefficients and the per-block scales, and reconstructs each 128- or 256-value
-window inside the kernel. CPTC's YAQA transforms are not part of this path;
-YAQA checkpoints keep the Torch backend.
+window inside the kernel. CPTC YAQA checkpoints transfer their tile-packed
+weights and the input/output sign vectors; the forward applies the normalized
+Hadamard input rotation, the tiled decode and matmul, then the inverse output
+rotation and bias. The Hadamard port uses the same `get_hadK` factorization as
+the Torch path, so non-power-of-two widths such as 3072 are supported.
 
 Measured on the same M5 Ultra host with a synthetic `K=N=4096` CPTC layer
 (4 bits, block 128, FP32 activations, median of 20 warm forwards):
@@ -253,9 +256,17 @@ Measured on the same M5 Ultra host with a synthetic `K=N=4096` CPTC layer
 
 `*` Torch MPS runs the portable decode and matmul fallback; CPTC's declared
 Torch devices do not include MPS. Against the Torch CPU reference the fused
-GEMV matches at FP32 rounding scale (relative L2 `2.5e-7` at one token,
-`1.1e-6` at eight tokens); the 128-token prefill path uses the matrix units and
-stays at relative L2 `7.6e-4`.
+path matches at FP32 rounding scale and prefill stays at relative L2 `7.6e-4`.
+
+CPTC YAQA on the same host with a synthetic `K=N=4096` layer (4 bits, block 128,
+FP32 activations):
+
+| Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch | rel-L2 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 78.4 ms | 6.67 ms | **0.85 ms** | **7.8x** | 2.9e-07 |
+| 8 | 80.1 ms | 7.46 ms | **0.82 ms** | **9.1x** | 7.6e-04 |
+| 128 | 87.2 ms | 7.43 ms | **0.99 ms** | **7.5x** | 7.5e-04 |
+
 
 ### NVFP4 linear dispatch
 

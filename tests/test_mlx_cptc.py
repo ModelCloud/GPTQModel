@@ -10,12 +10,15 @@ import torch
 
 
 mx = pytest.importorskip("mlx.core")
+nn = pytest.importorskip("mlx.nn")
 
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear.cptc import CPTCLinear
+from gptqmodel.nn_modules.qlinear.mlx import CPTCMlxQuantLinear
 from gptqmodel.nn_modules.qlinear.mlx_cptc import MlxCPTCLinear
 from gptqmodel.quantization.config import FORMAT, METHOD
 from gptqmodel.quantization.cptc import CPTCSpec
+from gptqmodel.quantization.cptc_hessian import HessianSketch
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import select_quant_linear
 
@@ -43,18 +46,24 @@ def _linear(in_features, out_features, *, bits=4, block_size=128, bias=True, see
 
 
 def _mlx_linear(linear):
+    payload = CPTCMlxQuantLinear.native_payload(linear)
     return MlxCPTCLinear(
-        linear.in_features,
-        linear.out_features,
-        linear.cptc_packed.numpy(),
-        linear.cptc_table.numpy(),
-        linear.cptc_coeffs.numpy(),
-        linear.cptc_scale_bits.view(torch.float32).numpy(),
-        bits=linear.bits,
-        trellis_depth=linear.spec.trellis_depth,
-        table_q=linear.spec.table_q,
-        block_size=linear.spec.block_size,
-        bias=linear.bias.numpy() if linear.bias is not None else None,
+        payload["in_features"],
+        payload["out_features"],
+        payload["packed"],
+        payload["table"],
+        payload["coefficients"],
+        payload["scales"],
+        bits=payload["bits"],
+        trellis_depth=payload["trellis_depth"],
+        table_q=payload["table_q"],
+        block_size=payload["block_size"],
+        bias=payload["bias"],
+        yaqa=payload["yaqa"],
+        input_signs=payload["input_signs"],
+        output_signs=payload["output_signs"],
+        tile_rows=payload["tile_rows"],
+        tile_columns=payload["tile_columns"],
     )
 
 
@@ -112,3 +121,84 @@ def test_mlx_cptc_registry_and_auto_selection():
         BACKEND.AUTO, DEVICE.MPS, Config(), qcfg,
         METHOD.CPTC, FORMAT.CPTC, None,
     ) == BACKEND.MLX
+
+
+def _yaqa_linear(in_features=64, out_features=32, *, bits=4, block_size=128, seed=0):
+    torch.manual_seed(seed)
+    source = torch.nn.Linear(in_features, out_features, bias=True, dtype=torch.float32)
+    sketch = HessianSketch.empty(in_features, out_features, "cpu")
+    generator = torch.Generator().manual_seed(seed + 1)
+    sketch.add(
+        torch.randn((2, 23, in_features), generator=generator),
+        torch.randn((2, 23, out_features), generator=generator),
+    )
+    linear = CPTCLinear(
+        bits, in_features, out_features, bias=True, backend=BACKEND.CPTC,
+        block_size=block_size, yaqa=True,
+    )
+    linear.pack_original(source, sketch=sketch, device=torch.device("cpu"))
+    linear.post_init()
+    return linear
+
+
+@pytest.mark.parametrize("bits,block_size", [(3, 128), (4, 128), (4, 256)])
+def test_mlx_cptc_yaqa_weight_matches_torch(bits, block_size):
+    linear = _yaqa_linear(bits=bits, block_size=block_size)
+    expected = linear.dequantize_weight(dtype=torch.float32).numpy()
+    actual = _mlx_linear(linear)._weight()
+    mx.eval(actual)
+    np.testing.assert_array_equal(np.array(actual), expected)
+
+
+@pytest.mark.parametrize("bits,block_size", [(3, 128), (4, 128), (4, 256)])
+@pytest.mark.parametrize("rows", [1, 4, 17])
+def test_mlx_cptc_yaqa_forward_matches_torch(bits, block_size, rows):
+    linear = _yaqa_linear(bits=bits, block_size=block_size)
+    x = torch.randn(rows, linear.in_features)
+    expected = linear(x).detach().numpy()
+    actual = _mlx_linear(linear)(mx.array(x.numpy()))
+    mx.eval(actual)
+    np.testing.assert_allclose(np.array(actual), expected, rtol=0, atol=3e-3)
+
+
+def test_mlx_cptc_yaqa_source_compatibility_and_payload():
+    linear = _yaqa_linear()
+    assert CPTCMlxQuantLinear.source_compatible(linear)
+    payload = CPTCMlxQuantLinear.native_payload(linear)
+    assert payload["yaqa"] is True
+    assert payload["input_signs"].shape == (linear.in_features,)
+    assert payload["output_signs"].shape == (linear.out_features,)
+    assert payload["tile_rows"] == linear.tile_rows
+
+
+def test_mlx_cptc_yaqa_loader_builds_custom_linear(monkeypatch):
+    from gptqmodel.utils import mlx as mlx_utils
+
+    linear = _yaqa_linear()
+
+    class Args:
+        @classmethod
+        def from_dict(cls, _config):
+            return cls()
+
+    class Tiny(nn.Module):
+        def __init__(self, _args):
+            super().__init__()
+            self.linear = nn.Linear(linear.in_features, linear.out_features, bias=True)
+
+        def __call__(self, x):
+            return self.linear(x)
+
+    monkeypatch.setattr(mlx_utils, "_get_classes", lambda config: (Tiny, Args))
+    holder = torch.nn.Module()
+    holder.linear = linear
+    model, config = mlx_utils._packed_mlx_weights(holder, {}, "lm_head")
+    assert isinstance(model.linear, MlxCPTCLinear)
+    assert model.linear.yaqa
+    assert config["_gptqmodel_custom_mlx_runtime"]
+
+    x = torch.randn(2, linear.in_features)
+    expected = linear(x).detach().numpy()
+    actual = model(mx.array(x.numpy()))
+    mx.eval(actual)
+    np.testing.assert_allclose(np.array(actual), expected, rtol=0, atol=3e-3)
