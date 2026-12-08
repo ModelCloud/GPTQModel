@@ -152,9 +152,12 @@ The checkpoint's two-nibbles-per-byte storage is already the little-endian
 prefix of MLX's eight-nibbles-per-`uint32` NVFP4 layout, so the weight is a
 plain `uint8 -> uint32` reinterpretation. The per-tensor `weight_scale_2`
 folds into the activation, and MLX's fused NVFP4 Metal matmul decodes each
-E2M1 nibble and E4M3 block scale inside the kernel. A custom Metal GEMV and
-tiled decoder remain as a fallback for MLX builds without the native NVFP4
-mode.
+E2M1 nibble and E4M3 block scale inside the kernel. A custom Metal GEMV and a
+decoded-weight path remain as a fallback for MLX builds without the native
+NVFP4 mode. The fallback decodes the inner weight in one call when it fits
+72 Mi values (288 MB FP32) and tiles at 2048 rows otherwise, which takes a
+`4096 x 14336` layer from 6.09 ms to 0.94 ms at 128 tokens and from 6.30 ms to
+1.19 ms at 512.
 
 On an M5 Ultra with a synthetic `K=N=4096` layer, FP32 activations, medians
 of 20 warm forwards:

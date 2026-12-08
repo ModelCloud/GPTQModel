@@ -71,6 +71,32 @@ def test_mlx_nvfp4_forward_matches_torch(in_features, out_features, bias, rows):
     )
 
 
+def test_mlx_nvfp4_fallback_prefill_matches_torch():
+    linear = _linear(512, 640, bias=True)
+    module = _mlx_linear(linear)
+    module._native_nvfp4 = False
+    x = torch.randn(128, 512)
+    expected = linear(x)
+    actual = module(mx.array(x.numpy()))
+    mx.eval(actual)
+    np.testing.assert_allclose(
+        np.array(actual), expected.detach().numpy(), rtol=0, atol=5e-1,
+    )
+
+
+def test_mlx_nvfp4_fallback_full_and_tiled_prefill_match(monkeypatch):
+    from gptqmodel.nn_modules.qlinear import mlx_nvfp4
+
+    linear = _linear(512, 640, bias=True)
+    module = _mlx_linear(linear)
+    module._native_nvfp4 = False
+    x = mx.array(torch.randn(96, 512).numpy())
+    full = np.array(module(x))
+    monkeypatch.setattr(mlx_nvfp4, "_FULL_DECODE_VALUES", 0)
+    tiled = np.array(module(x))
+    np.testing.assert_allclose(tiled, full, rtol=0, atol=1e-6)
+
+
 def test_mlx_nvfp4_registry_and_auto_selection():
     selected = select_quant_linear(
         bits=4, group_size=-1, desc_act=False, sym=True,
