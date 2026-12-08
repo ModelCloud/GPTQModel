@@ -442,6 +442,9 @@ def _quantize_checkpoint(
                 damp_percent=damp_percent, desc_act=desc_act,
             )
             tensors = chain(tensors, packed)
+        export_key = getattr(model, "checkpoint_export_key", None)
+        if export_key is not None:
+            tensors = ((export_key(name), tensor) for name, tensor in tensors)
         _write_shards(stage, tensors)
         (stage / "config.json").write_text(json.dumps(getattr(model, "packed_config", config), indent=2) + "\n", encoding="utf-8")
         (stage / "quantize_config.json").write_text(json.dumps(quant, indent=2) + "\n", encoding="utf-8")
