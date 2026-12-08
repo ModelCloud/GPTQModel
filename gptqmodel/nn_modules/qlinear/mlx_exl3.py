@@ -17,6 +17,10 @@ _Q4NX_CODEBOOKS = ("q4nx", "r4nx")
 _Q4NX_RATES = (2.5, 3, 3.5)
 _R4NX_RATES = (2.5, 3, 3.5, 4.0)
 _Q4NX_TILE_COLUMNS = 512
+# A dense inner weight at or below this size (16 Mi values, 64 MB FP32)
+# is cheaper to decode in one call than through the tiled loop, which forces an
+# evaluation per output tile.
+_Q4NX_FULL_DECODE_VALUES = 16 * 1024 * 1024
 _ROW_THREADS = 64
 _FUSED_ROW_THREADS = 128
 _PREFILL_THREADS = 128
@@ -328,6 +332,15 @@ class MlxEXL3Linear(nn.Module):
                 out_features=self.stored_out_features,
             )
             output = _hadamard_128(output) * self.svh[None, :]
+            output = output[:, : self.out_features]
+            if "bias" in self:
+                output = output + self.bias
+            return output
+        if self.in_features * self.stored_out_features <= _Q4NX_FULL_DECODE_VALUES:
+            inner = _q4nx.decode_inner_weight(
+                self.trellis, self.kv, codebook=self.codebook,
+            )
+            output = _hadamard_128(mx.matmul(flat, inner)) * self.svh[None, :]
             output = output[:, : self.out_features]
             if "bias" in self:
                 output = output + self.bias

@@ -86,6 +86,65 @@ def test_mlx_q4nx_forward_matches_torch(codebook, words, bits, rows):
     )
 
 
+@pytest.mark.parametrize("codebook,words,bits", _CASES)
+@pytest.mark.parametrize("rows", [48, 128])
+def test_mlx_q4nx_prefill_matches_torch(codebook, words, bits, rows):
+    linear = _linear(codebook, words)
+    x = torch.randn(rows, linear.in_features)
+    with torch.no_grad():
+        expected = linear(x).float().numpy()
+    actual = _mlx_linear(linear, codebook, words, bits)(mx.array(x.numpy()))
+    mx.eval(actual)
+    np.testing.assert_allclose(
+        np.array(actual), expected, rtol=0, atol=2e-1,
+    )
+
+
+def test_mlx_q4nx_full_and_tiled_prefill_match(monkeypatch):
+    from gptqmodel.nn_modules.qlinear import mlx_exl3
+
+    linear = _linear("q4nx", 40, in_features=256, out_features=640)
+    x = torch.randn(96, linear.in_features)
+    module = _mlx_linear(linear, "q4nx", 40, 2.5)
+    full = np.array(module(mx.array(x.numpy())))
+    monkeypatch.setattr(mlx_exl3, "_Q4NX_FULL_DECODE_VALUES", 0)
+    tiled = np.array(module(mx.array(x.numpy())))
+    np.testing.assert_allclose(tiled, full, rtol=0, atol=1e-6)
+
+
+def test_mlx_q4nx_gemv_covers_short_prefill(monkeypatch):
+    from gptqmodel.quantization import mlx_exl3_q4nx
+
+    linear = _linear("q4nx", 40, in_features=256, out_features=640)
+    module = _mlx_linear(linear, "q4nx", 40, 2.5)
+    calls = []
+    gemv = mlx_exl3_q4nx.q4nx_gemv_mlx
+
+    def counted(*args, **kwargs):
+        calls.append(args[0].shape[0])
+        return gemv(*args, **kwargs)
+
+    monkeypatch.setattr(mlx_exl3_q4nx, "q4nx_gemv_mlx", counted)
+    for rows in (48, 64):
+        calls.clear()
+        mx.eval(module(mx.array(torch.randn(rows, 256).numpy())))
+        assert calls == ([48] if rows == 48 else [])
+
+
+def test_mlx_q4nx_gemv_prefill_matches_full_decode(monkeypatch):
+    from gptqmodel.nn_modules.qlinear import mlx_exl3
+
+    linear = _linear("r4nx", 64, in_features=256, out_features=640)
+    x = torch.randn(48, linear.in_features)
+    module = _mlx_linear(linear, "r4nx", 64, 4.0)
+    fused = np.array(module(mx.array(x.numpy())))
+    monkeypatch.setattr(mlx_exl3._q4nx, "GEMV_MAX_TOKENS", 0)
+    decoded = np.array(module(mx.array(x.numpy())))
+    reference = np.linalg.norm(decoded)
+    rel = np.linalg.norm(fused - decoded) / reference
+    assert rel < 2e-3
+
+
 def test_mlx_q4nx_rejects_unsupported_rate():
     with pytest.raises(ValueError):
         MlxEXL3Linear(256, 128, 4.5, "q4nx")

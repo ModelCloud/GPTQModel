@@ -222,28 +222,37 @@ signed-byte map, and reorders the 256 tile weights with the tensor-core
 permutation. The output-side Hadamard and `svh` scaling are applied by a
 separate Metal kernel, as on CUDA.
 
-One to eight tokens use a fused GEMV: four lanes share an output column, walk
-the input tiles, decode each needed state inside the kernel and reduce the
-partial dot products in SIMD. Wider batches decode output tiles into FP32 and
-call MLX's matrix multiply.
+Up to 48 tokens use a fused GEMV: four lanes share an output column, walk the
+input tiles, decode each needed state inside the kernel and reduce the partial
+dot products in SIMD. Wider batches decode the inner weight; layers up to 16 Mi
+values (64 MB FP32) decode it in one call, while larger layers keep the tiled
+path that frees each output tile.
 
 Synthetic `K=N=4096` layers on an M5 Ultra, FP32 activations, medians of 20
 warm forwards:
 
-| Codebook | Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Q4NX 2.5 bpw | 1 | 18.9 ms | 3.86 ms | **0.38 ms** | **10.2x** |
-| Q4NX 2.5 bpw | 8 | 19.5 ms | 4.19 ms | **0.44 ms** | **9.5x** |
-| Q4NX 2.5 bpw | 128 | 22.5 ms | 4.68 ms | **4.54 ms** | **1.03x** |
-| R4NX 4.0 bpw | 1 | 18.4 ms | 3.80 ms | **0.30 ms** | **12.8x** |
-| R4NX 4.0 bpw | 8 | 19.0 ms | 4.09 ms | **0.42 ms** | **9.8x** |
-| R4NX 4.0 bpw | 128 | 21.9 ms | 4.65 ms | **4.42 ms** | **1.05x** |
+| Codebook | Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch | Relative L2 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Q4NX 2.5 bpw | 1 | 18.9 ms | 3.83 ms | **0.32 ms** | **12.0x** | 6.5e-07 |
+| Q4NX 2.5 bpw | 8 | 19.4 ms | 3.96 ms | **0.44 ms** | **9.1x** | 6.6e-07 |
+| Q4NX 2.5 bpw | 32 | 20.1 ms | 4.03 ms | **0.91 ms** | **4.4x** | 8.2e-07 |
+| Q4NX 2.5 bpw | 48 | 21.1 ms | 4.13 ms | **1.44 ms** | **2.9x** | 9.8e-07 |
+| Q4NX 2.5 bpw | 128 | 22.3 ms | 4.45 ms | **2.78 ms** | **1.60x** | 8.4e-04 |
+| Q4NX 2.5 bpw | 512 | 27.8 ms | 4.72 ms | **2.93 ms** | **1.61x** | 8.4e-04 |
+| R4NX 4.0 bpw | 1 | 18.4 ms | 3.68 ms | **0.29 ms** | **12.5x** | 6.3e-07 |
+| R4NX 4.0 bpw | 8 | 18.8 ms | 3.92 ms | **0.42 ms** | **9.4x** | 6.8e-07 |
+| R4NX 4.0 bpw | 32 | 19.5 ms | 3.95 ms | **0.89 ms** | **4.5x** | 8.5e-07 |
+| R4NX 4.0 bpw | 48 | 20.4 ms | 4.08 ms | **1.39 ms** | **2.9x** | 1.0e-06 |
+| R4NX 4.0 bpw | 128 | 21.8 ms | 4.39 ms | **2.51 ms** | **1.75x** | 4.2e-04 |
+| R4NX 4.0 bpw | 512 | 27.2 ms | 4.67 ms | **2.66 ms** | **1.76x** | 4.2e-04 |
 
-The fused GEMV matches the Torch FP32 reference at relative L2 `1.3e-6`.
-Prefill decodes the dense weight tile once and stays at relative L2 `8.4e-4`
-for Q4NX and `4.2e-4` for R4NX, so it is decode-bound and lands at Torch MPS
-parity. `AUTO` still routes EXL3 to the Torch backend on Apple Silicon; select
-`backend="mlx"` explicitly to use these kernels.
+The fused GEMV matches the Torch FP32 reference at relative L2 `1e-6`;
+extending it from 8 to 48 tokens makes 16-48-token prompts 1.8-4.7x faster
+than the decoded-weight path and 1e-6 accurate there instead of `8e-4`. The
+one-shot prefill decode is 1.6-1.8x faster than the tiled loop and keeps the
+same relative L2, `8.4e-4` for Q4NX and `4.2e-4` for R4NX. `AUTO` still
+routes EXL3 to the Torch backend on Apple Silicon; select `backend="mlx"`
+explicitly to use these kernels.
 
 ## Runtime policy
 
