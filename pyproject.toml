@@ -120,7 +120,7 @@ hf = [
     "optimum>=2.3.0",
 ]
 eval = [
-    "Evalution>=0.0.17",
+    "Evalution>=0.0.21",
 ]
 triton = [
     "triton>=3.8.0; python_version < \"3.15\"",
