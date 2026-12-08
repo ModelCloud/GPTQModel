@@ -725,6 +725,10 @@ the peak footprint. Three things keep that graph small:
 * The anti-diagonal permutation `P @ X @ P` is folded into the last assembly
   launch, so the factor arrives already reversed and never costs a second
   full-size buffer on the torch side.
+* ATen returns the Cholesky factor as a transposed view, so its contiguous
+  buffer holds the *upper* factor. The hand-off takes `factor.mT` (which is
+  contiguous) and the kernels read it transposed, which removes a full-size
+  copy of the factor that used to sit between torch and MLX.
 
 | Hessian | Metal peak before | after | Torch live peak before | after |
 | --- | ---: | ---: | ---: | ---: |
@@ -735,6 +739,18 @@ A full 4096x4096 GPTQ layer peaks 55 MB lower on the torch side (349 ->
 295 MB). The remaining torch peak is the Cholesky input permutation --
 `chol_lower(P @ H @ P)` needs a reversed copy of the Hessian, and it is live
 at the same time as the factorization, so it cannot be folded away.
+
+The zero-copy hand-off matters most where the Hessian is wide. Peak allocation
+for `quantize()` on a projection whose input width dwarfs its output:
+
+| Projection | Live peak before | after | Driver peak before | after |
+| --- | ---: | ---: | ---: | ---: |
+| 8192 -> 4096 | 961 MB | **737 MB** | 2960 MB | 2959 MB |
+| 11008 -> 8192 | 1910 MB | **1598 MB** | 4721 MB | 4718 MB |
+| 16384 -> 8192 | 4098 MB | **3842 MB** | 10206 MB | **9174 MB** |
+
+The driver figure is the allocator's high-water mark, so the 1 GB copy that a
+16384-wide factor used to make is the 1 GB that disappears from it.
 
 The fused assembly also removes 126 launches. The root evaluation costs about
 1% at 4096 rows and nothing below that.

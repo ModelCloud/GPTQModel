@@ -185,6 +185,30 @@ def test_assemble_blocks_reverse_is_the_anti_diagonal_permutation():
 
 
 @pytest.mark.parametrize("n", [64, 512])
+def test_inverse_lower_transposed_matches_the_explicit_transpose(n):
+    """Reading the factor through its transpose must equal transposing first."""
+
+    lower = torch.linalg.cholesky(_spd(n, seed=7))
+    straight = inverse_lower(mx.array(lower.float().numpy()))
+    # ``upper`` holds the transpose of the factor, which is the orientation
+    # ATen's Cholesky hands back.
+    upper = mx.array(lower.float().numpy().T)
+    transposed = inverse_lower(upper, transposed=True)
+    np.testing.assert_array_equal(np.array(transposed), np.array(straight))
+
+
+@pytest.mark.parametrize("n", [64, 256])
+def test_inverse_diagonal_blocks_transposed_matches_the_explicit_transpose(n):
+    lower = torch.linalg.cholesky(_spd(n, seed=8))
+    width = mlx_linalg.INVERSE_BLOCK
+    straight = inverse_diagonal_blocks(mx.array(lower.float().numpy()), width=width)
+    transposed = inverse_diagonal_blocks(
+        mx.array(lower.float().numpy().T), width=width, transposed=True,
+    )
+    np.testing.assert_array_equal(np.array(transposed), np.array(straight))
+
+
+@pytest.mark.parametrize("n", [64, 512])
 def test_inverse_lower_reverse_matches_the_permuted_inverse(n):
     lower = torch.linalg.cholesky(_spd(n, seed=6))
     source = mx.array(lower.float().numpy())
