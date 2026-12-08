@@ -5,6 +5,7 @@
 import torch
 from torch import nn
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.ernie45_layers import Ernie4_5_MoeStatics, Ernie4_5_MoeTopKRouter
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.integrations.moe import use_experts_implementation
@@ -19,6 +20,7 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from ..auto import NativePreTrainedModel
+from ..ernie4_5.modeling_ernie4_5 import apply_rotary_pos_emb, eager_attention_forward
 from .configuration_ernie4_5_moe import Ernie4_5_MoeConfig
 
 
@@ -44,32 +46,6 @@ class Ernie4_5_MoeRotaryEmbedding(nn.Module):
         angles = position_ids.float().unsqueeze(-1) * self.inv_freq.float()
         phase = torch.cat((angles, angles), dim=-1)
         return (phase.cos() * self.attention_scaling).to(x.dtype), (phase.sin() * self.attention_scaling).to(x.dtype)
-
-
-def rotate_half(x):
-    return torch.stack((-x[..., 1::2], x[..., ::2]), dim=-1).flatten(-2)
-
-
-def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
-    width = cos.shape[-1] // 2
-    cos = cos[..., :width].repeat_interleave(2, dim=-1).unsqueeze(unsqueeze_dim)
-    sin = sin[..., :width].repeat_interleave(2, dim=-1).unsqueeze(unsqueeze_dim)
-    return q * cos + rotate_half(q) * sin, k * cos + rotate_half(k) * sin
-
-
-def repeat_kv(hidden_states, n_rep):
-    return hidden_states.repeat_interleave(n_rep, dim=1) if n_rep != 1 else hidden_states
-
-
-def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    key = repeat_kv(key, module.num_key_value_groups)
-    value = repeat_kv(value, module.num_key_value_groups)
-    scores = (query @ key.transpose(-2, -1)) * scaling
-    if attention_mask is not None:
-        scores = scores + attention_mask
-    weights = scores.softmax(dim=-1, dtype=torch.float32).to(query.dtype)
-    weights = nn.functional.dropout(weights, dropout, training=module.training)
-    return (weights @ value).transpose(1, 2).contiguous(), weights
 
 
 class Ernie4_5_MoeAttention(nn.Module):
@@ -131,33 +107,6 @@ class Ernie4_5_MoeRMSNorm(nn.Module):
 
     def extra_repr(self):
         return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
-
-
-class Ernie4_5_MoeStatics(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        self.e_score_correction_bias = nn.Parameter(torch.zeros(1, config.moe_num_experts), requires_grad=False)
-
-    def forward(self, hidden_states):
-        return hidden_states + self.e_score_correction_bias
-
-
-class Ernie4_5_MoeTopKRouter(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        self.top_k = config.moe_k
-        self.num_experts = config.moe_num_experts
-        self.norm_min = config.moe_norm_min
-        self.weight = nn.Parameter(torch.empty(self.num_experts, config.hidden_size))
-        self.moe_statics = Ernie4_5_MoeStatics(config)
-
-    def forward(self, hidden_states):
-        logits = nn.functional.linear(hidden_states.float(), self.weight.float())
-        scores = logits.softmax(dim=-1)
-        indices = self.moe_statics(scores).topk(self.top_k, dim=-1).indices
-        weights = scores.gather(-1, indices)
-        weights = weights / weights.sum(-1, keepdim=True).clamp_min(self.norm_min)
-        return logits, weights, indices
 
 
 @use_experts_implementation

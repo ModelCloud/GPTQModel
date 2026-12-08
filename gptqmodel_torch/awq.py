@@ -365,4 +365,24 @@ def awq_linear(x, qweight, qzeros, scales, *, bits, group_size, bias=None):
     if qweight.dtype != torch.int32 or qzeros.dtype != torch.int32:
         raise ValueError("Expected packed int32 AWQ weights and zero points")
     weight = dequantize_gemm(qweight, qzeros, scales, bits, group_size)
+    if (
+        x.device.type == "cuda" and torch.version.hip is None
+        and x.dtype == weight.dtype and x.dtype in (torch.float16, torch.bfloat16)
+        and not torch.is_autocast_enabled("cuda")
+    ):
+        # CUDA can split the reduction and round each partial sum in the output dtype.
+        # The FP32-output operators have no autograd formula, so keep the existing
+        # linear path when a caller differentiates through an operand.
+        needs_grad = torch.is_grad_enabled() and (
+            x.requires_grad or weight.requires_grad or (bias is not None and bias.requires_grad)
+        )
+        if not needs_grad:
+            flat = x.reshape(-1, rows)
+            if bias is None:
+                output = torch.mm(flat, weight, out_dtype=torch.float32)
+            elif torch.compiler.is_compiling():
+                output = torch.mm(flat, weight, out_dtype=torch.float32) + bias.float()
+            else:
+                output = torch.addmm(bias.float(), flat, weight, out_dtype=torch.float32)
+            return output.to(x.dtype).reshape(*x.shape[:-1], columns)
     return torch.nn.functional.linear(x, weight.T, bias)
