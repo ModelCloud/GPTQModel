@@ -16,6 +16,10 @@ from ...quantization.mlx_tetra import (
 
 
 _PREFILL_ROWS = 512
+# A decoded weight at or below this size (16 Mi values, 64 MB FP32) is cheaper
+# to rebuild in one call than through the tiled loop, which evaluates every
+# output tile.
+_FULL_DECODE_VALUES = 16 * 1024 * 1024
 
 
 class MlxTetraLinear(nn.Module):
@@ -82,6 +86,11 @@ class MlxTetraLinear(nn.Module):
         return rotated
 
     def _prefill(self, x):
+        if self.in_features * self.out_features <= _FULL_DECODE_VALUES:
+            weight = tetra_decode_mlx(
+                self.codes, self.row_scales, self.gain_centroids,
+            )
+            return mx.matmul(x, weight.transpose())
         output = mx.zeros((x.shape[0], self.out_features), dtype=mx.float32)
         for start in range(0, self.out_features, _PREFILL_ROWS):
             end = min(start + _PREFILL_ROWS, self.out_features)

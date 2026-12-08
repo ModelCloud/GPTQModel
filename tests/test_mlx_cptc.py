@@ -110,6 +110,17 @@ def test_mlx_cptc_wide_gemv_matches_torch():
     )
 
 
+def test_mlx_cptc_prefill_matches_torch():
+    linear = _linear(512, 33, bits=4, block_size=128, bias=False)
+    x = torch.randn(128, 512)
+    expected = linear(x)
+    actual = _mlx_linear(linear)(mx.array(x.numpy()))
+    mx.eval(actual)
+    np.testing.assert_allclose(
+        np.array(actual), expected.detach().numpy(), rtol=0, atol=1e-1,
+    )
+
+
 def test_mlx_cptc_dense_prefill_path_matches_torch(monkeypatch):
     from gptqmodel.nn_modules.qlinear import mlx_cptc
 
@@ -122,6 +133,18 @@ def test_mlx_cptc_dense_prefill_path_matches_torch(monkeypatch):
     np.testing.assert_allclose(
         np.array(actual), expected.detach().numpy(), rtol=0, atol=1e-1,
     )
+
+
+def test_mlx_cptc_full_and_tiled_prefill_match(monkeypatch):
+    from gptqmodel.nn_modules.qlinear import mlx_cptc
+
+    linear = _linear(512, 33, bits=4, block_size=128, bias=False)
+    module = _mlx_linear(linear)
+    x = mx.array(torch.randn(96, 512).numpy())
+    full = np.array(module(x))
+    monkeypatch.setattr(mlx_cptc, "_FULL_DECODE_VALUES", 0)
+    tiled = np.array(module(x))
+    np.testing.assert_allclose(tiled, full, rtol=0, atol=1e-6)
 
 
 def test_mlx_cptc_registry_and_auto_selection():

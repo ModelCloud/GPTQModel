@@ -224,11 +224,13 @@ path measured 0.644 ms and 9.655 ms on the same shapes. See
 `MlxLLVQLinear` keeps the six-byte shell words, row scales, gain centroids and
 Tetra-style rotation state from the checkpoint. The Metal decoder walks the
 same Leech-lattice suffix tables as the portable codec and unranks each 47-bit
-shape index on the GPU. Up to 64 tokens use a fused GEMV: four lanes cooperate on each output
-row, decode a block per lane and reduce the partial dot products in SIMD.
-Wider batches decode output-row tiles into FP32 and call MLX's matrix multiply.
-On an M5 Ultra a 4096 x 4096 layer runs 2.0x/1.4x/1.2x faster than the decoded
-path at 16/32/48 tokens, at relative L2 `1.1e-6` instead of `7.7e-4`. The signed Walsh-Hadamard input rotation is a
+shape index on the GPU. Up to 64 tokens use a fused GEMV: four lanes cooperate
+on each output row, decode a block per lane and reduce the partial dot products
+in SIMD. Wider batches decode the inner weight; layers up to 16 Mi values
+(64 MB FP32) decode it in one call, while larger layers keep the tile loop that
+frees each output tile. On an M5 Ultra a 4096 x 4096 layer runs 2.0x/1.4x/1.2x
+faster than the decoded path at 16/32/48 tokens, at relative L2 `1.1e-6`
+instead of `7.7e-4`. The signed Walsh-Hadamard input rotation is a
 separate Metal kernel; the small odd rotation factor is contracted explicitly
 in FP32 so it stays bit-comparable to the Torch path.
 
@@ -236,9 +238,13 @@ in FP32 so it stays bit-comparable to the Torch path.
 
 `MlxTetraQuantLinear` and `MlxCPTCLinear` follow the same split as LLVQ:
 calls up to 64 tokens fuse block decode into a four-lane GEMV, and wider
-batches decode output-row tiles into FP32 before MLX's matrix multiply. At 32
-tokens the fused path is 2.3x (Tetra) and 1.9x (CPTC) faster than the decoded
-path, at relative L2 `1.1e-6` instead of `7.7e-4`. Tetra keeps its
+batches decode the inner weight. Layers up to 16 Mi values (64 MB FP32) decode
+it in one call; larger layers decode output-row tiles into FP32 before MLX's
+matrix multiply. At 32 tokens the fused path is 2.3x (Tetra) and 1.9x (CPTC)
+faster than the decoded path, at relative L2 `1.1e-6` instead of `7.7e-4`; the
+one-shot prefill is 3.0x (LLVQ), 3.9x (Tetra) and 5.4x (CPTC) faster than the
+tile loop at 128 tokens, and 1.8x, 1.8x and 4.2x at 512, with prefill accuracy
+unchanged. Tetra keeps its
 three-plane shell/trellis words and gain centroids. CPTC keeps the packed
 tail-biting trellis bytes, the 64-entry E2M5 table, the two 16-bit permutation
 coefficients and the per-block scales, and reconstructs each 128- or 256-value
