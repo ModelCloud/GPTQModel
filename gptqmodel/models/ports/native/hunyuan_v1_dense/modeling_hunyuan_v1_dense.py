@@ -19,10 +19,12 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
+from gptqmodel_torch.hunyuan_layers import hunyuan_position_qk
+
 from ..auto import NativePreTrainedModel
 from ..llama.modeling_llama import LlamaRMSNorm as HunYuanDenseV1RMSNorm
 from ..llama.modeling_llama import LlamaRotaryEmbedding as HunYuanDenseV1RotaryEmbedding
-from ..llama.modeling_llama import apply_rotary_pos_emb, eager_attention_forward
+from ..llama.modeling_llama import eager_attention_forward
 from .configuration_hunyuan_v1_dense import HunYuanDenseV1Config
 
 
@@ -71,8 +73,10 @@ class HunYuanDenseV1Attention(nn.Module):
             projected = linear(hidden_states)
             return projected.reshape(batch, length, -1, self.head_dim).transpose(1, 2)
 
-        query, key = apply_rotary_pos_emb(project(self.q_proj), project(self.k_proj), *position_embeddings)
-        query, key = self.query_layernorm(query), self.key_layernorm(key)
+        rotations = tuple(table.unsqueeze(1) for table in position_embeddings)
+        query, key = hunyuan_position_qk(
+            project(self.q_proj), project(self.k_proj), rotations, self.query_layernorm, self.key_layernorm,
+        )
         value = project(self.v_proj)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)

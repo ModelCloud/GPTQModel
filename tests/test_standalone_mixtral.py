@@ -49,14 +49,14 @@ def test_blocked_mixtral_matches_production(mixtral_sources, tmp_path, device):
 
 
 @torch.inference_mode()
-def check_packed_moe(packed, tmp_path, device, projection_count):
+def check_packed_moe(packed, tmp_path, device, projection_count, *, attention="eager"):
     from gptqmodel import BACKEND, GPTQModel
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
     path = tmp_path / "outputs"
     _worker("standalone", packed, device, path)
     model = GPTQModel.load(
-        str(packed), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn_implementation="eager"
+        str(packed), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn_implementation=attention
     ).model.eval()
     assert sum(isinstance(module, BaseQuantLinear) for module in model.modules()) == projection_count
     ids = torch.tensor([[1] + [(7 * i + 13) % 95 for i in range(37)]], device=device)

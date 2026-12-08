@@ -14,79 +14,26 @@ from transformers.modeling_layers import (
     GradientCheckpointingLayer,
 )
 from transformers.modeling_outputs import MoeCausalLMOutputWithPast, MoeModelOutputWithPast
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
+from gptqmodel_torch.hunyuan_layers import hunyuan_route
+
 from ..auto import NativePreTrainedModel
+from ..hunyuan_v1_dense.modeling_hunyuan_v1_dense import HunYuanDenseV1Attention, HunYuanDenseV1MLP
 from ..llama.modeling_llama import LlamaRMSNorm as HunYuanMoEV1RMSNorm
 from ..llama.modeling_llama import LlamaRotaryEmbedding as HunYuanMoEV1RotaryEmbedding
-from ..llama.modeling_llama import apply_rotary_pos_emb, eager_attention_forward
 from .configuration_hunyuan_v1_moe import HunYuanMoEV1Config
 
 
-class HunYuanMoEV1MLP(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        self.config = config
-        self.hidden_size = config.hidden_size
-        self.intermediate_size = config.intermediate_size
-        self.gate_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.up_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.down_proj = nn.Linear(self.intermediate_size, self.hidden_size, bias=False)
-        self.act_fn = ACT2FN[config.hidden_act]
-
-    def forward(self, x):
-        gate = self.act_fn(self.gate_proj(x))
-        return self.down_proj(gate * self.up_proj(x))
+class HunYuanMoEV1MLP(HunYuanDenseV1MLP):
+    pass
 
 
-class HunYuanMoEV1Attention(nn.Module):
-    def __init__(self, config, layer_idx):
-        super().__init__()
-        self.config = config
-        self.layer_idx = layer_idx
-        self.head_dim = getattr(config, "head_dim", config.hidden_size // config.num_attention_heads)
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
-        self.scaling = self.head_dim**-0.5
-        self.attention_dropout = config.attention_dropout
-        self.is_causal = True
-        query_width = self.head_dim * config.num_attention_heads
-        kv_width = self.head_dim * config.num_key_value_heads
-        self.q_proj = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.o_proj = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
-        self.query_layernorm = HunYuanMoEV1RMSNorm(self.head_dim, config.rms_norm_eps)
-        self.key_layernorm = HunYuanMoEV1RMSNorm(self.head_dim, config.rms_norm_eps)
-
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
-    def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
-        batch, length = hidden_states.shape[:2]
-
-        def project(linear):
-            projected = linear(hidden_states)
-            return projected.reshape(batch, length, -1, self.head_dim).transpose(1, 2)
-
-        query, key = apply_rotary_pos_emb(project(self.q_proj), project(self.k_proj), *position_embeddings)
-        query, key = self.query_layernorm(query), self.key_layernorm(key)
-        value = project(self.v_proj)
-        if cache is not None:
-            key, value = cache.update(key, value, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        context, weights = attention(
-            self,
-            query,
-            key,
-            value,
-            attention_mask,
-            scaling=self.scaling,
-            dropout=self.attention_dropout if self.training else 0.0,
-            **kwargs,
-        )
-        return self.o_proj(context.reshape(batch, length, -1)), weights
+class HunYuanMoEV1Attention(HunYuanDenseV1Attention):
+    norm_class = HunYuanMoEV1RMSNorm
 
 
 @use_experts_implementation
@@ -118,14 +65,11 @@ class HunYuanMoEV1Experts(nn.Module):
 class HunYuanMoEV1Gate(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.wg = nn.Linear(config.hidden_size, config.num_experts, bias=False)
+        self.wg = nn.Linear(config.hidden_size, config.num_experts, bias=False, dtype=torch.float32)
         self.top_k = config.moe_topk[layer_idx] if isinstance(config.moe_topk, list) else config.moe_topk
 
     def forward(self, x):
-        logits = self.wg(x)
-        scores, indices = logits.softmax(-1, dtype=torch.float32).topk(self.top_k, dim=-1)
-        weights = scores / scores.sum(-1, keepdim=True)
-        return logits, weights, indices
+        return hunyuan_route(self.wg, x, self.top_k)
 
 
 class HunYuanMoEV1Moe(nn.Module):
@@ -184,6 +128,7 @@ class HunYuanMoEV1PreTrainedModel(NativePreTrainedModel):
     _supports_flex_attn = True
     _can_compile_fullgraph = True
     _supports_attention_backend = True
+    _keep_in_fp32_modules_strict = ["gate.wg"]
 
     def _init_weights(self, module):
         super()._init_weights(module)

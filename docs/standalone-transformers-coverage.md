@@ -185,6 +185,23 @@ The published 0.3B dense checkpoint matches 164 decoder tensors with 126 packabl
 
 The installed standalone wheel converted the released 0.3B checkpoint to INT4 AWQ. Its BF16 prefill and cached chunk logits matched the integrated eager route bitwise on CPU and NVIDIA GB10. The CUDA AWQ projection keeps split reductions and any stored bias in FP32 before rounding to the activation dtype.
 
+Hunyuan v1 text rotates query and key channels before applying their respective per-head RMS norms. The released checkpoints use a fixed NTK alpha that defines one rotary base for all requests and positions. The A13B model keeps the router weights in FP32 and uses the configured top-k per layer.
+
+| Model type | Previous standalone route | Current standalone route |
+| --- | --- | --- |
+| `hunyuan_v1_dense` | Unsupported | AWQ GEMM and GPTQ loading, weight-only conversion, and calibrated GPTQ |
+| `hunyuan_v1_moe` | Unsupported | AWQ GEMM and GPTQ loading and weight-only conversion for routed and shared experts |
+
+```mermaid
+flowchart LR
+    A[Checkpoint config] --> B[Resolve rotary base]
+    B --> C[Rotate and normalize Q and K]
+    C --> D[Paged KV and grouped attention]
+    D --> E[Dense MLP or routed and shared experts]
+```
+
+The published 7B checkpoint matches 354 tensors and 224 packable projections. The A13B checkpoint matches 6,530 tensors and 6,368 packable projections. [7B release](https://huggingface.co/tencent/Hunyuan-7B-Instruct/tree/6fd6ecb05e76589bc43b79f49e3619445c6b4593), [A13B release](https://huggingface.co/tencent/Hunyuan-A13B-Instruct/tree/290ddb9a56ed23c2c83a1c8081533e58925df952)
+
 The standalone `lfm2` causal decoder uses the hybrid paged cache. Attention layers store KV pages. Short-convolution layers retain each request's last `conv_L_cache` projected inputs and share the causal depthwise operation with Mamba. The AWQ and GPTQ v2 checkpoint routes keep depthwise convolution weights dense.
 
 Granite SWASH uses the Granite multipliers and shared grouped-query attention with one learned sink per head. Each layer selects its own window and rotary base. A base of zero skips rotation. The standalone dispatcher retains full history for full-attention layers and gathers only the visible history for each sliding layer.

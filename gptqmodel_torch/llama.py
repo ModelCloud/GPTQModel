@@ -48,6 +48,7 @@ def _rope_config(config):
     mla = config["model_type"] in ("axk1", "deepseek_v2", "deepseek_v3", "deepseek_v32", "kimi_k2")
     scaled_rotary = config["model_type"] in (
         "internlm2", "deci", "nemotron-nas", "mobilellm", "nanbeige",
+        "hunyuan_v1_dense", "hunyuan_v1_moe",
     ) and kind in ("linear", "dynamic")
     if kind not in ("default", "llama3") and not (scaled_rotary or linear) and not (
         kind == "yarn" and (mla or config["model_type"] in ("qwen2", "qwen3", "qwen3_moe", "mellum", "ministral3", "olmo3", "exaone", "exaone4"))
@@ -161,6 +162,8 @@ def _validate(config, family):
         "minicpm": "MiniCPM",
         "ernie4_5": "Ernie4_5",
         "ernie4_5_moe": "Ernie4_5_Moe",
+        "hunyuan_v1_dense": "HunYuanDenseV1",
+        "hunyuan_v1_moe": "HunYuanMoEV1",
         "mobilellm": "MobileLLM",
         "bitnet": "BitNet",
         "diffllama": "DiffLlama",
@@ -205,7 +208,7 @@ def _validate(config, family):
         raise ValueError(f"Standalone{title} requires a {title}ForCausalLM checkpoint")
     if family not in (
         "bitnet", "zamba", "starcoder2", "ministral3", "phimoe", "jais2", "nanochat", "arcee", "nemotron",
-        "apertus", "apertus1p5_text", "minicpm",
+        "apertus", "apertus1p5_text", "minicpm", "hunyuan_v1_dense", "hunyuan_v1_moe",
     ) and config.get("hidden_act", "silu") != "silu":
         raise ValueError(f"Standalone{title} requires SiLU")
     window = config.get("sliding_window", 4096 if family == "mistral" else None)
@@ -238,7 +241,10 @@ def _validate(config, family):
         or config.get("add_cross_attention")
         or (
             config.get("use_qk_norm")
-            and family not in ("glm4_moe", "llama4_text", "qwen3", "qwen3_moe", "mellum", "cohere", "cohere2", "cohere2_moe", "cohere_compass_text")
+            and family not in (
+                "glm4_moe", "llama4_text", "qwen3", "qwen3_moe", "mellum", "cohere", "cohere2",
+                "cohere2_moe", "cohere_compass_text", "hunyuan_v1_dense", "hunyuan_v1_moe",
+            )
         )
         or config.get("attention_logit_softcapping")
         or (family != "nanochat" and config.get("final_logit_softcapping"))
@@ -875,6 +881,8 @@ class StandaloneQwen3(_StandaloneDecoder):
 
 
 _DECODERS = {
+    "hunyuan_v1_dense": (".hunyuan", "StandaloneHunyuan"),
+    "hunyuan_v1_moe": (".hunyuan", "StandaloneHunyuanMoe"),
     "ernie4_5": (".ernie45", "StandaloneErnie45"),
     "ernie4_5_moe": (".ernie45", "StandaloneErnie45Moe"),
     "llava_qwen2": (".fastvlm.model", "StandaloneLlavaQwen2"),
