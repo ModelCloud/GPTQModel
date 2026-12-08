@@ -71,7 +71,7 @@ All three are the same heap corruption, detected at different points
   earlier write. The corruption is in malloc metadata, and it needs the
   torch/Python heap state to surface.
 * The failing library is Accelerate's
-  `libLAPACK.dylib` (UUID `8A02E4DB-01CA-32D3-9384-DC2AF9FAE7C0`).
+  `libLAPACK.dylib`.
 
 Conclusion: an **Apple Accelerate `potrf(uplo='U')` defect**, triggered by
 PyTorch's `upper=True` route. It is not an ATen argument bug, and there is no
@@ -140,6 +140,6 @@ which documents that Accelerate's `potrf` also writes the unreferenced
 triangle).
 
 An upstream report should include: the one-call repro above, the row-count
-table, the three crash signatures, `torch.__config__.show()`, the libLAPACK
-UUID, and the interposition experiment as proof the defect is inside
-Accelerate's `'U'` path.
+table, the three crash signatures, `torch.__config__.show()`, and the
+interposition experiment as proof the defect is inside Accelerate's `'U'`
+path.
