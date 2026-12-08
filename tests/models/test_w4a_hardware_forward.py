@@ -96,7 +96,7 @@ def test_producer_capture_covers_boundaries_without_nvfp4_quantizers():
 def test_bound_replay_forward_preserves_checkpointing_contract():
     """A bound replay forward must keep Transformers' checkpointing contract.
 
-    ``GradientCheckpointingLayer`` drops ``use_cache``/``past_key_values``
+    ``GradientCheckpointingLayer`` drops ``use_cache``/``cache``
     before calling the checkpoint function: otherwise the backward replay
     appends to the KV cache the forward pass already mutated, and
     ``torch.utils.checkpoint`` rejects the differently shaped saved tensors.
@@ -127,7 +127,7 @@ def test_bound_replay_forward_preserves_checkpointing_contract():
     hidden_states = model.model.embed_tokens(ids)
     position_ids = torch.arange(ids.shape[1])[None]
     position_embeddings = model.model.rotary_emb(hidden_states, position_ids=position_ids)
-    past_key_values = DynamicCache(config=config)
+    cache = DynamicCache(config=config)
 
     checkpoint_calls = []
     for layer in model.model.layers:
@@ -141,7 +141,7 @@ def test_bound_replay_forward_preserves_checkpointing_contract():
 
     for layer in model.model.layers:
         hidden_states = layer(
-            hidden_states, position_ids=position_ids, past_key_values=past_key_values,
+            hidden_states, position_ids=position_ids, cache=cache,
             use_cache=True, position_embeddings=position_embeddings,
         )
     hidden_states.float().square().mean().backward()
@@ -153,16 +153,16 @@ def test_bound_replay_forward_preserves_checkpointing_contract():
     assert checkpoint_calls, "_gradient_checkpointing_func was never invoked"
     # The checkpointed call itself must not carry the caller's cache.
     assert all(not call.get("use_cache") for call in checkpoint_calls)
-    assert all(call.get("past_key_values") is None for call in checkpoint_calls)
+    assert all(call.get("cache") is None for call in checkpoint_calls)
     # The checkpointed forward must not have written the caller's cache.
-    assert past_key_values.get_seq_length() == 0
+    assert cache.get_seq_length() == 0
 
     # Transformers raises when checkpointing is enabled without a checkpoint
     # function; the bound forward must not silently run uncheckpointed.
     model.model.layers[0]._gradient_checkpointing_func = None
     with pytest.raises(TypeError):
         model.model.layers[0](
-            hidden_states, position_ids=position_ids, past_key_values=past_key_values,
+            hidden_states, position_ids=position_ids, cache=cache,
             use_cache=True, position_embeddings=position_embeddings,
         )
 

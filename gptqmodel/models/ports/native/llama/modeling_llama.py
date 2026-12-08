@@ -47,7 +47,7 @@ class LlamaMLP(GatedMLP):
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, x):
-        return super().forward(x, self.act_fn)
+        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
 
 
 class LlamaRotaryEmbedding(nn.Module):
@@ -100,16 +100,12 @@ class LlamaAttention(nn.Module):
         self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.o_proj = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
-
-        def project(linear):
-            projected = linear(hidden_states)
-            return split_heads(projected, self.head_dim).transpose(1, 2)
-
-        query, key = apply_rotary_pos_emb(project(self.q_proj), project(self.k_proj), *position_embeddings)
-        value = project(self.v_proj)
+        query = split_heads(self.q_proj(hidden_states), self.head_dim).transpose(1, 2)
+        key = split_heads(self.k_proj(hidden_states), self.head_dim).transpose(1, 2)
+        value = split_heads(self.v_proj(hidden_states), self.head_dim).transpose(1, 2)
+        query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
         if length == 1 and (decode := getattr(cache, "sealkv_decode", None)) is not None:
             context = decode(self, query, key, value, attention_mask, kwargs)
             if context is not None:
