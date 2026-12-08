@@ -7,7 +7,7 @@ from __future__ import annotations
 import mlx.core as mx
 from mlx import nn
 
-from ...quantization.mlx_vptq import decode_weight
+from ...quantization.mlx_vptq import VPTQ_GEMV_MAX_TOKENS, decode_weight, vptq_gemv_mlx
 
 
 class MlxVPTQLinear(nn.Module):
@@ -122,9 +122,40 @@ class MlxVPTQLinear(nn.Module):
         original_dtype = x.dtype
         rows = x.size // self.in_features
         flat = x.reshape(rows, self.in_features).astype(mx.float32)
-        output = mx.matmul(flat, self._weight().transpose())
-        if "bias" in self:
-            output = output + self.bias
+        if rows <= VPTQ_GEMV_MAX_TOKENS and self.centroids.dtype == mx.float16:
+            output = vptq_gemv_mlx(
+                flat,
+                self.indices,
+                self.centroids,
+                group_num=self.group_num,
+                num_centroids=self.num_centroids,
+                num_indices=self.num_indices,
+                group_size=self.group_size,
+                vector_len=self.vector_len,
+                index_bits=self.index_bits,
+                in_features=self.in_features,
+                out_features=self.out_features,
+                row_padding=self.row_padding,
+                res_centroids=getattr(self, "res_centroids", None),
+                num_res_centroids=self.num_res_centroids,
+                res_index_bits=self.res_index_bits,
+                outlier_centroids=getattr(self, "outlier_centroids", None),
+                outlier_indices=getattr(self, "outlier_indices", None),
+                outlier_num_centroids=self.outlier_num_centroids,
+                outlier_num_indices=self.outlier_num_indices,
+                outlier_size=self.outlier_size,
+                outlier_vector_len=self.outlier_vector_len,
+                outlier_row_padding=self.outlier_row_padding,
+                inverse_perm=getattr(self, "inverse_perm", None),
+                weight_scale=getattr(self, "weight_scale", None),
+                weight_bias=getattr(self, "weight_bias", None),
+                norm_dim=self.norm_dim,
+                bias=self.bias if "bias" in self else None,
+            )
+        else:
+            output = mx.matmul(flat, self._weight().transpose())
+            if "bias" in self:
+                output = output + self.bias
         return output.reshape(output_shape).astype(original_dtype)
 
 

@@ -329,18 +329,23 @@ at `1.7e-2`. See [TWLA](twla.md#apple-silicon-mlxmetal).
 `MlxVPTQLinear` transfers the packed 32-bit index stream and every codebook the
 checkpoint carries: the main centroids, the residual codebook, the outlier
 codebook and its indices, the optional per-channel norm, and the input
-permutation. The decode is a Metal gather that rebuilds the dense weight,
-followed by MLX's matrix multiply. The decoded weight is bit-exact against
-`VPTQLinear.dequantize` for every combination of those features.
+permutation. One to eight tokens use a fused Metal GEMV: a SIMD group shares
+an output row, each lane unpacks a strided slice of the index stream and reads
+only the codebook lane that row needs, and the group reduces the partial sums.
+Wider batches rebuild the dense weight and use MLX's matrix multiply. The
+decoded weight is bit-exact against `VPTQLinear.dequantize` for every
+combination of those features.
 
 | Tokens | Torch CPU | MLX Metal | Speedup | Relative L2 |
 | ---: | ---: | ---: | ---: | ---: |
-| 1 | 5.92 ms | **1.88 ms** | **3.2x** | 2.5e-07 |
-| 8 | 6.45 ms | **1.93 ms** | **3.3x** | 4.1e-04 |
-| 128 | 7.25 ms | **0.96 ms** | **7.6x** | 4.1e-04 |
+| 1 | 5.85 ms | **0.22 ms** | **26.6x** | 2.4e-07 |
+| 8 | 6.52 ms | **0.25 ms** | **26.1x** | 1.2e-06 |
+| 128 | 7.24 ms | **0.94 ms** | **7.7x** | 4.2e-04 |
 
 Torch MPS cannot serve as a baseline because VPTQ's range check calls
-`double()`, which MPS does not support. See [VPTQ](vptq.md#apple-silicon-mlxmetal).
+`double()`, which MPS does not support. The fused path removes the matrix-unit
+rounding at eight tokens (`4.1e-4` to `1.2e-6`). See
+[VPTQ](vptq.md#apple-silicon-mlxmetal).
 
 ### EXL3 Q4NX and R4NX dispatch
 
