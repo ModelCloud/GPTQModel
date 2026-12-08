@@ -2,13 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Gemma 3 local/global rotary and per-head normalization parity."""
 
-import json
 
 import pytest
 import torch
 from safetensors.torch import load_file
 
-from tests.test_standalone_llama import _worker
+from tests.test_standalone_llama import _worker, assert_greedy_decoding
 
 
 @pytest.fixture(scope="module")
@@ -59,7 +58,7 @@ def test_gemma3_text_blocked_quantized_generation(gemma3_text_checkpoint, tmp_pa
     logits = load_file(expected.with_suffix(".safetensors"))["logits"]
     for output in load_file(actual.with_suffix(".safetensors")).values():
         torch.testing.assert_close(output, logits, atol=2e-3, rtol=2e-3)
-    assert json.loads(expected.read_text()) == json.loads(actual.read_text())
+    assert_greedy_decoding(actual, expected, atol=2e-3, rtol=2e-3)
 
 
 @pytest.fixture(scope="module")

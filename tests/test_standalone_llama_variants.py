@@ -6,7 +6,7 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
-from tests.test_standalone_llama import _worker
+from tests.test_standalone_llama import _worker, assert_greedy_decoding
 
 
 @pytest.fixture(scope="module", params=["internlm3", "iquestcoder"])
@@ -74,7 +74,7 @@ def test_llama_variant_matches_production(packed_variant, device, tmp_path):
     logits = load_file(reference.with_suffix(".safetensors"))["logits"]
     for result in load_file(standalone.with_suffix(".safetensors")).values():
         torch.testing.assert_close(result, logits, atol=1e-3, rtol=2e-3)
-    assert json.loads(standalone.read_text()) == json.loads(reference.read_text())
+    assert_greedy_decoding(standalone, reference)
 
 
 def test_internlm3_rejects_disagreeing_bias_configuration():

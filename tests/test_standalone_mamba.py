@@ -1,12 +1,11 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-import json
 
 import pytest
 import torch
 from safetensors.torch import load_file
 
-from tests.test_standalone_llama import _worker, convert_sharded
+from tests.test_standalone_llama import _worker, assert_greedy_decoding, convert_sharded
 
 
 @pytest.fixture(scope="module", params=["mamba", "falcon_mamba", "mamba2"])
@@ -74,7 +73,7 @@ def test_packed_mamba_state_matches_production(packed_mamba, device, tmp_path):
         torch.testing.assert_close(result, logits, atol=atol, rtol=2e-3)
         if name in reference:
             torch.testing.assert_close(result, reference[name], atol=atol, rtol=2e-3)
-    assert json.loads(oracle.read_text()) == json.loads(actual.read_text())
+    assert_greedy_decoding(actual, oracle, atol=atol, rtol=2e-3)
 
 
 def test_mamba_rejects_unaligned_packed_state_projection():
