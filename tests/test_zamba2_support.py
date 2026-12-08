@@ -9,6 +9,8 @@ from gptqmodel.models import auto
 from gptqmodel.models.definitions.zamba2 import Zamba2QModel
 from gptqmodel.models.ports.native.zamba2.configuration_zamba2 import Zamba2Config
 from gptqmodel.models.ports.native.zamba2.modeling_zamba2 import Zamba2ForCausalLM
+from gptqmodel.utils.offload import materialize_remaining_meta_modules
+from gptqmodel.utils.tied_weights import snapshot_tied_weights_keys
 
 
 def _tiny_zamba2_config() -> Zamba2Config:
@@ -88,7 +90,7 @@ def test_zamba2_capture_and_replay_kwargs_preserve_original_hidden_states_and_la
         layer_input_kwargs={},
     )
 
-    layer = SimpleNamespace(mamba_decoder=SimpleNamespace(layer_idx=7))
+    layer = SimpleNamespace(mamba_decoder=SimpleNamespace(mamba=SimpleNamespace(layer_idx=7)))
     replay_kwargs = model_def.prepare_layer_replay_kwargs(
         layer=layer,
         layer_input=[hidden_states],
@@ -100,3 +102,87 @@ def test_zamba2_capture_and_replay_kwargs_preserve_original_hidden_states_and_la
     assert torch.equal(replay_kwargs["attention_mask"], attention_mask)
     assert torch.equal(replay_kwargs["causal_mask"], causal_mask)
     assert replay_kwargs["layer_idx"] == 7
+
+    mamba_layer = SimpleNamespace(mamba=SimpleNamespace(layer_idx=3))
+    mamba_kwargs = model_def.prepare_layer_replay_kwargs(
+        layer=mamba_layer,
+        layer_input=[hidden_states],
+        additional_inputs=dict(captured_kwargs),
+        target_device=torch.device("cpu"),
+    )
+    assert mamba_kwargs["layer_idx"] == 3
+
+
+def _tiny_zamba2_shared_config() -> Zamba2Config:
+    return Zamba2Config(
+        vocab_size=128,
+        hidden_size=64,
+        num_hidden_layers=4,
+        num_attention_heads=4,
+        num_key_value_heads=4,
+        mamba_d_state=8,
+        mamba_d_conv=4,
+        mamba_expand=2,
+        n_mamba_heads=4,
+        chunk_size=16,
+        max_position_embeddings=128,
+        layers_block_type=["mamba", "hybrid", "mamba", "hybrid"],
+        num_mem_blocks=1,
+        use_shared_attention_adapter=False,
+        use_mem_rope=False,
+        use_mamba_kernels=False,
+        pad_token_id=0,
+        bos_token_id=1,
+        eos_token_id=2,
+        tie_word_embeddings=True,
+    )
+
+
+def test_zamba2_tied_shared_blocks_retie_split_gate_up_after_meta():
+    """Defuser's fused-MLP split must not leave a tied shared block on meta.
+
+    ``all_tied_weights_keys`` is expanded at construction time, before Defuser
+    replaces ``gate_up_proj`` with ``gate_proj``/``up_proj``. A snapshot taken
+    from that cache names a module the live model no longer owns, so the lazy
+    shell cannot re-tie the shared blocks after materialization.
+    """
+
+    from defuser.modeling.runtime_defusion import patch_split_gate_up_mlp
+
+    model = Zamba2ForCausalLM(_tiny_zamba2_shared_config()).eval()
+    # The construction-time cache is deliberately left stale, matching the
+    # loader's shell before Defuser splits the MLP.
+    stale = dict(model.all_tied_weights_keys)
+    assert any(
+        key.endswith("layers.3.shared_transformer.feed_forward.gate_up_proj.weight")
+        for key in stale
+    )
+
+    for layer in model.model.layers:
+        shared = getattr(layer, "shared_transformer", None)
+        if shared is not None:
+            assert patch_split_gate_up_mlp(shared.feed_forward, variant="zamba2")
+
+    snapshot = snapshot_tied_weights_keys(model)
+    target = "model.layers.3.shared_transformer.feed_forward."
+    source = "model.layers.1.shared_transformer.feed_forward."
+    assert snapshot[target + "gate_proj.weight"] == source + "gate_proj.weight"
+    assert snapshot[target + "up_proj.weight"] == source + "up_proj.weight"
+    assert not any(key.endswith(".gate_up_proj.weight") for key in snapshot)
+
+    source_module = model.model.layers[1].shared_transformer
+    target_module = model.model.layers[3].shared_transformer
+    target_module.to_empty(device="meta")
+    assert any(parameter.is_meta for parameter in target_module.parameters())
+
+    class _QModel:
+        pass
+
+    qmodel = _QModel()
+    qmodel.model = model
+    qmodel.shell_direct_meta_materialize = lambda **_: None
+
+    assert materialize_remaining_meta_modules(qmodel, device=torch.device("cpu")) == []
+    assert target_module.feed_forward.gate_proj.weight is source_module.feed_forward.gate_proj.weight
+    assert target_module.feed_forward.up_proj.weight is source_module.feed_forward.up_proj.weight
+    assert not target_module.feed_forward.gate_proj.weight.is_meta
