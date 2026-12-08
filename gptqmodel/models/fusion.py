@@ -455,6 +455,7 @@ class _FusionGroup:
         self._published = None
         self.parent_state = vars(parent)
         self.active = False
+        self.installed_forward = None
         self.installed_clears = []
         self.calls = 0
 
@@ -787,6 +788,8 @@ class _FusionGroup:
     def install(self):
         original = self.native_forward.__func__
         code = _parent_template(original, self.names)
+        if code is None:
+            return False
         namespace = original.__globals__.copy()
         namespace.update(__gptq_execute=self.execute, __gptq_fallback=self._fallback,
                          __gptq_group_state=vars(self), __gptq_native_forward=self.native_forward)
@@ -834,6 +837,7 @@ class _FusionGroup:
         # Build before serving tokens. Training/offloaded/partial models keep
         # the original path until their operands become eligible.
         self._refresh()
+        return True
 
     def remove(self):
         with self._lock:
@@ -841,8 +845,10 @@ class _FusionGroup:
 
     def _remove_locked(self):
         self.active = False
-        if self.parent.forward is self.installed_forward:
+        was_installed = self.installed_forward is not None
+        if was_installed and self.parent.forward is self.installed_forward:
             self.parent.forward = self.native_forward
+        self.installed_forward = None
         for module, clear, installed in zip(self.modules, self.original_clears, self.installed_clears):
             if vars(module).get("clear_weight_cache") is not installed:
                 continue
@@ -850,6 +856,9 @@ class _FusionGroup:
                 module.__dict__.pop("clear_weight_cache", None)
             else:
                 module.clear_weight_cache = clear
+        self.installed_clears = []
+        if not was_installed and self._published is None:
+            return
         # Separate kernels regain independent contiguous checkpoint operands.
         # Cloning also releases an entire fused allocation held by small views.
         with torch.inference_mode(False), torch.no_grad():
