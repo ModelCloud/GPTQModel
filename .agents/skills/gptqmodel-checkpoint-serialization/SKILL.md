@@ -47,6 +47,16 @@ Writer examples: `gptqmodel/models/writer.py`, `gptqmodel/utils/model_dequant.py
 `gptqmodel/looper/input_cache.py`, and `save_blockfloat_checkpoint` /
 `save_blockfloat_model` in `gptqmodel/utils/tt_blockfloat_quant.py`.
 
+## Verify packed size
+
+When a packed layout or its size claim changes, sum the payload byte ranges
+from the saved safetensors headers and reconcile them with the declared
+shapes and dtypes. Count shared or tied data according to the bytes actually
+written. Include the physical padding of partial groups and tiles. Confirm
+the reader preserves the format and scale precision after reload. Use the
+[paper and reference fidelity procedure](../gptqmodel-quantization-quality/SKILL.md#paper-and-reference-fidelity)
+to define the comparison's BPW denominator and account for metadata.
+
 ## Legacy reads and explicit overrides
 
 - Route readers through one resolver: prefer safetensors, fall back to the
