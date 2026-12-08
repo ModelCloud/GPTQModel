@@ -57,12 +57,20 @@ def main() -> None:
     parser.add_argument("--sizes", type=int, nargs="+", default=[1024, 2048, 4096])
     parser.add_argument("--iterations", type=int, default=15)
     parser.add_argument("--verify", action="store_true", help="abort when accuracy regresses")
+    parser.add_argument(
+        "--host",
+        action="store_true",
+        help="keep the Hessian on the CPU and let the Metal path stage it",
+    )
     args = parser.parse_args()
 
     if not torch.backends.mps.is_available():
         raise SystemExit("MPS is required")
 
     from gptqmodel.quantization.gptq import recover_damped_hessian_factor
+
+    device = "cpu" if args.host else "mps"
+    baseline = "Torch CPU" if args.host else "Torch MPS"
 
     accuracy_rows = []
     speed_rows = []
@@ -75,7 +83,7 @@ def main() -> None:
         damped = base.clone()
         damped.diagonal().add_(0.01 * damped.diagonal().mean())
         reference = _reference_factor(damped)
-        H = base.float().to("mps")
+        H = base.float().to(device)
 
         os.environ["GPTQMODEL_DISABLE_MLX_LINALG"] = "1"
         torch_factor = recover_damped_hessian_factor(H, damp_percent=0.01, damp_auto_increment=0.0, name="bench")[0]
@@ -98,13 +106,13 @@ def main() -> None:
             raise SystemExit(f"accuracy regressed at n={n}: {metal_error:.2e} vs {torch_error:.2e}")
         speed_rows.append((n, torch_ms, metal_ms, torch_ms / metal_ms))
 
-    print("| Hessian | Torch MPS vs FP64 | Metal vs FP64 | Metal vs Torch MPS |")
+    print(f"| Hessian | {baseline} vs FP64 | Metal vs FP64 | Metal vs {baseline} |")
     print("| --- | ---: | ---: | ---: |")
     for n, torch_error, metal_error, cross in accuracy_rows:
         print(f"| {n}x{n} | {torch_error:.1e} | {metal_error:.1e} | {cross:.1e} |")
 
     print()
-    print("| Hessian | Torch MPS | Metal | Speedup |")
+    print(f"| Hessian | {baseline} | Metal | Speedup |")
     print("| --- | ---: | ---: | ---: |")
     for n, torch_ms, metal_ms, speedup in speed_rows:
         print(f"| {n}x{n} | {torch_ms:.2f} ms | {metal_ms:.2f} ms | {speedup:.2f}x |")

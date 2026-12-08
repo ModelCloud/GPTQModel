@@ -722,8 +722,10 @@ def recover_damped_hessian_factor(
     ``chol_upper(H^-1) = P inv(chol_lower(P H P)) P`` collapses the classic
     ``cholesky -> cholesky_inverse -> cholesky`` triple into one Cholesky plus
     an exact-FP32 triangular inverse. It is both faster and measurably closer
-    to the FP64 reference than the torch MPS sequence, and it falls back to
-    that sequence whenever the matrix is not exactly symmetric FP32.
+    to the FP64 reference than the torch MPS sequence. A host Hessian is
+    staged to MPS for the factorization, so a CPU-only calibration run picks
+    the same path up. Anything that is not an exactly symmetric FP32 matrix
+    falls back to the torch sequence.
 
     Returns ``(factor, used_damp)``; ``(None, 1.0)`` when no candidate works.
     ``H`` is mutated in place, ending on the last diagonal floor tried.
