@@ -24,10 +24,26 @@ from torch import nn
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 from gptqmodel.models.base import BaseQModel
+from gptqmodel.quantization.awq.fold_rules import DROP, planned_group
 
 
 WIDTH = 8
 TOKENS = 4
+
+
+def test_planned_group_rejects_a_zero_size_source():
+    """A config-disabled projection cannot be a fold source (#6657 follow-up)."""
+
+    layer = nn.Module()
+    layer.source = nn.Linear(WIDTH, 0, bias=False)
+    layer.target = nn.Linear(0, WIDTH, bias=False)
+    verdict = planned_group(
+        layer,
+        SimpleNamespace(find=lambda name: None),
+        {"prev_op": layer.source, "layers": [layer.target]},
+    )
+    assert verdict.kind == DROP
+    assert "no weight elements" in verdict.reason
 
 
 class _BranchLayer(nn.Module):
@@ -115,9 +131,12 @@ class _PlainBranchQModel(_DeclaredBranchQModel):
         return []
 
 
-class _GenericBranchQModel(_DeclaredBranchQModel):
-    def awq_fold_declarations(self, layer):
-        return None
+class _DefaultBranchQModel(BaseQModel):
+    module_tree = _TREE
+
+
+class _TreeOrderBranchQModel(_DefaultBranchQModel):
+    awq_groups_from_tree_order = True
 
 
 class _MissingTargetQModel(_DeclaredBranchQModel):
@@ -210,6 +229,27 @@ def test_declaration_api_exports_and_normalizes_paths():
     assert fold.consumers == ("mixer.router",)
 
 
+def test_merge_keeps_the_group_boundary_when_a_fold_adds_only_consumers():
+    """phi4mm's data adds the `lora_A` adapters to the derived norm fold of the same target."""
+
+    from gptqmodel.models.awq_folds import AWQFoldDeclaration, merge_by_source
+
+    derived = AWQFoldDeclaration("input_layernorm", "self_attn.qkv_proj.base_layer")
+    data = AWQFoldDeclaration(
+        "input_layernorm", "self_attn.qkv_proj.base_layer", consumers="self_attn.qkv_proj.lora_A.vision",
+        partial_replay=True,
+    )
+    assert merge_by_source([derived, data]) == [
+        AWQFoldDeclaration(
+            "input_layernorm", "self_attn.qkv_proj.base_layer", consumers="self_attn.qkv_proj.lora_A.vision",
+            boundary="self_attn", partial_replay=True,
+        )
+    ]
+    # A fold that adds a target still re-anchors the group to its targets.
+    (merged,) = merge_by_source([derived, AWQFoldDeclaration("input_layernorm", "mlp.up_proj")])
+    assert (merged.boundary, merged.span_roots, merged.partial_replay) == ("self_attn", True, False)
+
+
 def test_declared_fold_ignores_same_width_sibling_branch():
     """The declaration wins over a same-width wrong-branch generic source."""
 
@@ -256,26 +296,42 @@ def test_plain_only_declaration_returns_no_fold_and_does_not_mutate():
         torch.testing.assert_close(layer.state_dict()[name], value, rtol=0, atol=0)
 
 
-def test_no_declaration_keeps_the_generic_planner():
-    """``None`` is the default: the generic planner owns selection unchanged."""
+def test_default_declaration_is_the_role_derived_fold_set():
+    """Without an override the folds come from module-plan roles, not tree order.
 
-    layer, _model, wrapper = _case(_GenericBranchQModel)
+    The layer computes ``out(left(norm(x))) + right(norm(x))``. The tree tracker
+    takes each block's predecessor in tree order and folds ``left`` into
+    ``right`` and ``right`` into ``out``; neither reads that output. The
+    role-derived default folds only the norm into the block after it, and
+    ``right`` (a sibling the tree does not tag ``:in=``) stays unscaled.
+    ``awq_groups_from_tree_order`` keeps the tracker.
+    """
+
+    layer, model, wrapper = _case(_DefaultBranchQModel)
+    tracker = _wrapper(_TreeOrderBranchQModel, model, _TreeOrderBranchQModel.module_tree)
     features = _features()
-    declared = wrapper.awq_get_modules_for_scaling(layer, features, {})
-    generic = BaseQModel._awq_generic_get_modules_for_scaling(
-        wrapper, layer, features, {}
-    )
 
-    assert _edges(layer, declared) == _edges(layer, generic)
-    assert len(declared) == len(generic)
-    for node, original in zip(declared, generic):
-        assert node["prev_op"] is original["prev_op"]
-        assert node["inp"] is original["inp"]
-        assert node["_input_feature_name"] == original["_input_feature_name"]
+    nodes = wrapper.awq_get_modules_for_scaling(layer, features, {})
+    assert _edges(layer, nodes) == [("norm", ("mixer.left",))]
+    assert nodes[0]["inp"] is features["mixer.left"]
+    assert nodes[0]["module2inspect"] is layer.mixer
+    generic = BaseQModel._awq_generic_get_modules_for_scaling(wrapper, layer, features, {})
+    assert _edges(layer, generic) == [
+        ("norm", ("mixer.left",)),
+        ("mixer.left", ("mixer.right",)),
+        ("mixer.right", ("out",)),
+    ]
+    assert _edges(layer, tracker.awq_get_modules_for_scaling(layer, features, {})) == _edges(layer, generic)
 
 
-def test_declared_fold_without_captured_target_warns_and_skips(caplog):
-    """A declaration with no captured target is a warning, not a silent skip."""
+def test_declared_fold_without_captured_target_is_kept_without_a_search_input(caplog):
+    """A declaration with no captured target stays planned but has no search input.
+
+    Keeping the node (instead of dropping the whole fold) is what lets the
+    processor see that every reader is starved and fall the group back to plain
+    quantization; an excluded reader must not be folded away from its source
+    (#6630).
+    """
 
     layer, _model, wrapper = _case(_DeclaredBranchQModel)
     features = {"out": torch.randn(TOKENS, WIDTH)}
@@ -283,14 +339,19 @@ def test_declared_fold_without_captured_target_warns_and_skips(caplog):
     with caplog.at_level(logging.WARNING):
         nodes = wrapper.awq_get_modules_for_scaling(layer, features, {})
 
-    assert nodes == []
+    assert len(nodes) == 1
+    node = nodes[0]
+    assert node["prev_op"] is layer.norm
+    assert node["layers"] == [layer.mixer.left, layer.mixer.right]
+    assert node["inp"] is None
+    assert node["_input_feature_name"] is None
     messages = [
         record.getMessage()
         for record in caplog.records
         if record.levelno >= logging.WARNING
     ]
     assert any(
-        "declared fold `norm`" in message
+        "keeping declared fold `norm`" in message
         and type(layer).__name__ in message
         and "mixer.left" in message
         and "mixer.right" in message

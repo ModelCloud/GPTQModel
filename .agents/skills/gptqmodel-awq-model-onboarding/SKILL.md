@@ -68,10 +68,10 @@ or add increasingly broad global name/width guesses to admit a new model.
   filtering low-sample/missing-feature groups or choosing fallback. Filtering
   one side must not hide an unsafe surviving fold.
 
-Keep `BaseQModel.awq_get_modules_for_scaling`,
-`AWQProcessor._validate_scale_group_conflicts`, and
-`AWQProcessor._validate_scale_group` consistent. Passing these guards is not a
-substitute for the native execution evidence above.
+Fold legality lives in one place, `gptqmodel/quantization/awq/fold_rules.py`,
+shared by the planner filter, declared folds, and the processor's conflict
+and replay checks; extend it there, not at a call site. Passing these guards
+is not a substitute for the native execution evidence above.
 
 ## 3. Preserve candidate coordinates and native replay
 
@@ -130,12 +130,28 @@ does not replace them; checkpoint smoke tests are complementary evidence.
 Useful working references (extend the relevant patterns, not their expected
 outputs):
 
+- Vary capture coverage independently of fold membership. On a tiny shared
+  source, hand-list its live readers and the projections selected for packing.
+  Omit a dynamic-excluded reader's key, then exercise an eligible reader with
+  zero captured rows. Include a seeded-empty MoE root with a captured sibling
+  when testing expert groups. Check the affected planner's search input and
+  the full compensation set for any surviving fold. Use the full-capture case
+  as a positive control and a config-disabled zero-element source as a
+  structural drop. See the [excluded-reader](../../../tests/module_tree/test_awq_dynamic_excluded_reader.py)
+  and [empty-root](../../../tests/test_awq_declaration_empty_capture.py) fixtures.
+- Carry the sparse capture into clipping and packing. Keep an independent
+  fully covered group active so a whole-layer fallback cannot hide a missing
+  clip input. With clipping enabled and fallback permitted, check which
+  weights were clipped, that the excluded reader stays dense, and that every
+  selected projection has its format's packed payload and runs a forward.
+  Test a missing key and a present zero-row tensor at the clip boundary.
+  See the [clip-search fixtures](../../../tests/test_awq_clip_empty_feature_4679.py).
 - When narrowing a generic group, assert the exact surviving producers and
   consumers on each affected variant. A loop that checks neutrality for every
   emitted group also passes for an empty plan. Run a known unsafe group on a
   disposable layer with nonuniform scales and check that the full output
   changes. PanGu's top query and Inkling's post-attention norm are
-  [worked examples](../gptqmodel-regression-test-design/references/2026-11-23-regressions.md).
+  worked examples.
 - `tests/module_tree/test_awq_relationships.py`: native full-output neutral
   folds, parallel branches, nonlinear boundaries, nested/shared consumers.
 - `tests/test_awq_scale_search_safety.py`: identity candidates, independent

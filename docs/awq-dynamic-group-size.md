@@ -25,7 +25,7 @@ flowchart TD
     K -- No --> X{"per-channel -1 validates?"}
     X -- Yes --> Y["record per-channel group_size -1"]
     X -- No --> Z["leave configured size, no override"]
-    I --> M["_search_best_scale uses _compute_awq_weight_mean and _pseudo_quantize_tensor_into"]
+    I --> M["_search_best_scale uses weight_mean and _pseudo_quantize_tensor_into"]
     L --> M
     Y --> M
     Z --> M

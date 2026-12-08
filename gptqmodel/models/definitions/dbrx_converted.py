@@ -8,6 +8,8 @@ from ..local import LocalModelLoader
 
 
 class DbrxConvertedQModel(BaseQModel):
+    awq_groups_from_tree_order = True
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.dbrx_converted.configuration_dbrx.DbrxConfig",
         model_class="gptqmodel.models.ports.dbrx_converted.modeling_dbrx.DbrxForCausalLM",

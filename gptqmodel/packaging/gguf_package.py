@@ -29,7 +29,9 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 import numpy as np
 import torch
 
+from .._build_info import resolve_commit
 from ..utils.logger import setup_logger
+from ..version import __version__
 from .arch import (
     DERIVED_BUFFER_SUFFIXES,
     ArchSpec,
@@ -54,6 +56,14 @@ from .tokenizer import TokenizerMetadata, build_tokenizer_metadata, tokenizer_ki
 log = setup_logger()
 
 GGUF_QUANTIZATION_VERSION = 2
+
+#: Provenance keys written into every file. ``general.quantized_by`` is the
+#: GGUF spec key llama.cpp displays; the ``gptqmodel.*`` keys are ignored by
+#: llama.cpp and only read back by GPT-QModel tooling.
+GGUF_QUANTIZED_BY = "GPT-QModel"
+FINGERPRINT_VERSION_KEY = "gptqmodel.version"
+FINGERPRINT_COMMIT_KEY = "gptqmodel.commit"
+FINGERPRINT_QUANTIZER_KEY = "gptqmodel.quantizer"
 
 # These ggml types hold dot-product activations and have no weight dot kernel.
 _ACTIVATION_ONLY_QTYPES = {"Q8_1", "Q8_K"}
@@ -152,10 +162,7 @@ class _ShardReader:
 
     @classmethod
     def open(cls, model_dir: str) -> "_ShardReader":
-        try:
-            from safetensors import safe_open
-        except Exception as exc:  # pragma: no cover - safetensors is a base dependency
-            raise MissingDependencyError("package(): reading a checkpoint needs `safetensors`.") from exc
+        from ..weight_loader import safe_open
 
         weight_map = _read_weight_map(model_dir)
         stack = ExitStack()
@@ -249,6 +256,7 @@ def _package_gguf(config: GGUFPackageConfig) -> Path:
             name=_model_name(config, model_config, model_dir),
             file_type=_file_type(gguf, quantize_config, config.file_type),
             generation_config=_load_generation_config(model_dir, model_config),
+            quantize_config=quantize_config,
         )
     log.info(
         "package: wrote %s (%d tensors, %d derived buffers skipped)",
@@ -367,9 +375,9 @@ def _read_weight_map(model_dir: str) -> Dict[str, str]:
 
     single = os.path.join(model_dir, "model.safetensors")
     if os.path.isfile(single):
-        from safetensors import safe_open
+        from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
 
-        with safe_open(single, framework="np", device="cpu") as handle:
+        with safe_open(single, framework="pt", device="cpu") as handle:
             names = list(handle.keys())
         if not names:
             raise CheckpointFormatError(f"package(): {single!r} contains no tensors.")
@@ -579,7 +587,17 @@ def _plan_tensors(
                     f"{qtype} block size {info['type_size']}."
                 )
             logical = (storage_shape[0], storage_shape[1] // info["type_size"] * info["block_size"])
-            _check_shape(gguf_name, logical, graph, spec, model_config)
+            try:
+                _check_shape(gguf_name, logical, graph, spec, model_config)
+            except UnsafeTransformError as exc:
+                if info["block_size"] <= 32:
+                    raise
+                raise UnsafeTransformError(
+                    f"{exc} These `{qtype}` rows are padded to the "
+                    f"{info['block_size']}-element block size, which only checkpoints "
+                    "written before the block-size fallback have. Re-quantize the model "
+                    "with the current version, which records a compatible type per module."
+                ) from exc
             record(
                 _PlannedTensor(
                     name=gguf_name,
@@ -729,6 +747,7 @@ def _write_gguf(
     name: str,
     file_type: int,
     generation_config: Mapping[str, Any],
+    quantize_config: Any,
 ) -> None:
     parent = os.path.dirname(out) or "."
     handle, temp_name = tempfile.mkstemp(prefix=".gguf-package-", suffix=".gguf", dir=parent)
@@ -748,6 +767,7 @@ def _write_gguf(
                 name=name,
                 file_type=file_type,
                 generation_config=generation_config,
+                quantize_config=quantize_config,
             )
             for tensor in plan.tensors:
                 _add_tensor_info(writer, gguf, tensor)
@@ -791,12 +811,16 @@ def _add_metadata(
     name: str,
     file_type: int,
     generation_config: Mapping[str, Any],
+    quantize_config: Any,
 ) -> None:
     writer.add_name(name)
     if file_type >= 0:
         writer.add_file_type(file_type)
     writer.add_quantization_version(GGUF_QUANTIZATION_VERSION)
     writer.add_custom_alignment(config.alignment)
+    # Generated provenance, written before the duplicate check below so a
+    # caller's ``metadata`` cannot replace what produced the file.
+    _add_gptqmodel_fingerprint(writer, quantize_config)
 
     writer.add_block_count(n_blocks)
     if graph is not None:
@@ -848,6 +872,33 @@ def _add_metadata(
         raise PackageError(f"package(): metadata cannot replace generated keys: {sorted(duplicates)}.")
     for key, value in config.metadata.items():
         _add_scalar(writer, key, value)
+
+
+def _add_gptqmodel_fingerprint(writer: Any, quantize_config: Any) -> None:
+    """Write the GPT-QModel provenance keys llama.cpp ignores.
+
+    ``gptqmodel.version`` is the packaging version, while
+    ``gptqmodel.quantizer`` copies the checkpoint's ``meta.quantizer`` tags:
+    the tooling that quantized the weights can differ from the version that
+    packaged the file. The commit identifies the packager and is omitted when
+    it cannot be resolved (never a placeholder). A string array keeps every
+    producer tag, e.g. a checkpoint that Optimum also tagged.
+    """
+    from ..quantization.config import META_FIELD_QUANTIZER
+
+    writer.add_quantized_by(GGUF_QUANTIZED_BY)
+    writer.add_string(FINGERPRINT_VERSION_KEY, __version__)
+
+    commit = resolve_commit()
+    if commit:
+        writer.add_string(FINGERPRINT_COMMIT_KEY, commit)
+
+    quantizers = quantize_config.meta_get(META_FIELD_QUANTIZER)
+    if isinstance(quantizers, str):
+        quantizers = [quantizers]
+    quantizers = [entry for entry in (quantizers or ()) if isinstance(entry, str) and entry]
+    if quantizers:
+        writer.add_array(FINGERPRINT_QUANTIZER_KEY, quantizers)
 
 
 def _add_sampling_metadata(
@@ -997,7 +1048,11 @@ def _materialize(reader: _ShardReader, tensor: _PlannedTensor) -> np.ndarray:
 def _verify_written(path: Path, plan: _Plan) -> None:
     from ..utils.internal_gguf import GGUFReader
 
-    reader = GGUFReader(path)
+    # The read-back consumes only tensor names, types and shapes. Decoding every
+    # element of the metadata arrays (the tokenizer vocabulary is by far the
+    # largest) costs seconds on a real vocabulary and cannot affect this check,
+    # so take the reader's inspect-only view of those arrays.
+    reader = GGUFReader(path, _inspect_only=True)
     written: Dict[str, Tuple[str, Tuple[int, ...]]] = {}
     for tensor in reader.tensors:
         logical = tuple(int(value) for value in reversed(tensor.shape.tolist()))

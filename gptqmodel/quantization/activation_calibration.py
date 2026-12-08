@@ -68,7 +68,7 @@ def _capture_inputs(core, samples):
         hidden = args[0] if args else kwargs.pop("hidden_states")
         if len(args) > 1:
             raise ValueError("Unexpected positional decoder arguments during calibration")
-        if kwargs.get("past_key_values") is not None:
+        if kwargs.get("past_key_values") is not None or kwargs.get("cache") is not None:
             raise ValueError("Calibration must run without KV cache")
         cached.append(_LayerSample(_move(hidden, "cpu"), _move(kwargs, "cpu")))
         raise _CaptureComplete

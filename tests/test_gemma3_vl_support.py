@@ -5,6 +5,7 @@ import json
 import os
 from types import SimpleNamespace
 
+import pytest
 import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
@@ -12,9 +13,13 @@ from torch import nn
 from transformers import BatchEncoding
 
 from gptqmodel.models import auto
-from gptqmodel.models.definitions import gemma3 as gemma3_def
+from gptqmodel.models import base as base_module
 from gptqmodel.models.definitions.gemma3 import Gemma3ForConditionalGenerationGPTQ, Gemma3QModel
-from gptqmodel.models.writer import _convert_checkpoint_state_dict_keys
+from gptqmodel.models.writer import (
+    _convert_checkpoint_state_dict_keys,
+    _copy_declared_checkpoint_auxiliary_files,
+)
+from gptqmodel.utils.checkpoint_paths import CheckpointPathError
 from gptqmodel.utils.model import (
     MODALITY,
     TensorSource,
@@ -22,6 +27,7 @@ from gptqmodel.utils.model import (
     _remap_safetensors_checkpoint_keys,
     load_checkpoint_in_model_then_tie_weights,
 )
+from gptqmodel.weight_loader import Placement
 
 
 class _FakeProcessor:
@@ -61,6 +67,7 @@ def _fake_vl_model(offload_to_disk):
     language_model.embed_tokens = nn.Embedding(4, 4)
     language_model.rotary_emb = nn.Identity()
     language_model.norm = nn.LayerNorm(4)
+    language_model.layers = nn.ModuleList()
 
     core_model = nn.Module()
     core_model.language_model = language_model
@@ -269,7 +276,7 @@ def test_gemma3_sharded_checkpoint_load_restores_vision_weights(tmp_path):
         load_checkpoint_in_model_then_tie_weights(
             model,
             checkpoint=str(checkpoint),
-            device_map={"": "cpu"},
+            placement=Placement.single("cpu"),
             key_converter=Gemma3ForConditionalGenerationGPTQ.checkpoint_key_for_load,
         )
         assert torch.equal(model.model.vision_tower.encoder.weight, torch.ones((2, 2)))
@@ -338,7 +345,7 @@ def test_gemma3_tiny_checkpoint_roundtrip_restores_language_and_vision(tmp_path)
         load_checkpoint_in_model_then_tie_weights(
             target,
             checkpoint=str(checkpoint),
-            device_map={"": "cpu"},
+            placement=Placement.single("cpu"),
             key_converter=Gemma3ForConditionalGenerationGPTQ.checkpoint_key_for_load,
         )
         assert target.model.language_model.norm.weight.sum().item() == 8.0
@@ -357,6 +364,15 @@ def test_gemma3_save_config_excludes_unquantized_multimodal_modules():
     }
 
 
+def _gemma3_save_owner(source):
+    definition = Gemma3ForConditionalGenerationGPTQ
+    return SimpleNamespace(
+        model_local_path=str(source),
+        checkpoint_auxiliary_files=definition.checkpoint_auxiliary_files,
+        warn_missing_checkpoint_auxiliary_files=definition.warn_missing_checkpoint_auxiliary_files,
+    )
+
+
 def test_gemma3_save_copies_legacy_processor_assets(tmp_path):
     import os
 
@@ -369,14 +385,53 @@ def test_gemma3_save_copies_legacy_processor_assets(tmp_path):
     (source / "tokenizer_config.json").write_text("{}")
     (source / "tokenizer.model").write_bytes(b"unused")
 
-    model = SimpleNamespace(model_local_path=str(source))
-    Gemma3ForConditionalGenerationGPTQ.copy_checkpoint_auxiliary_files_for_save(model, str(target))
+    model = _gemma3_save_owner(source)
+    _copy_declared_checkpoint_auxiliary_files(model, str(target))
 
     assert (target / "preprocessor_config.json").read_text() == "{}"
     assert (target / "processor_config.json").read_text() == "{}"
     assert (target / "tokenizer_config.json").read_text() == "{}"
     assert not os.path.exists(target / "tokenizer.model")
     assert not os.path.exists(target / "chat_template.json")
+
+
+def test_gemma3_save_rejects_legacy_processor_asset_symlink_escape(tmp_path):
+    source = tmp_path / "source"
+    target = tmp_path / "target"
+    source.mkdir()
+    target.mkdir()
+    outside_file = tmp_path / "outside.json"
+    outside_file.write_text('{"outside": true}')
+    (source / "preprocessor_config.json").write_text("{}")
+    os.symlink(outside_file, source / "processor_config.json")
+
+    model = _gemma3_save_owner(source)
+    with pytest.raises(CheckpointPathError, match="resolves outside the checkpoint tree"):
+        _copy_declared_checkpoint_auxiliary_files(model, str(target))
+
+    assert not (target / "processor_config.json").exists()
+
+
+def test_gemma3_save_copies_hf_cache_snapshot_processor_assets(tmp_path):
+    repo_dir = tmp_path / "hub" / "models--org--gemma3"
+    snapshot = repo_dir / "snapshots" / "rev"
+    blobs = repo_dir / "blobs"
+    snapshot.mkdir(parents=True)
+    blobs.mkdir(parents=True)
+    filenames = ("preprocessor_config.json", "processor_config.json", "tokenizer_config.json")
+    for index, filename in enumerate(filenames):
+        (blobs / f"blob{index}").write_text(json.dumps({"name": filename}))
+        os.symlink(os.path.join("..", "..", "blobs", f"blob{index}"), snapshot / filename)
+    target = tmp_path / "target"
+    target.mkdir()
+
+    model = _gemma3_save_owner(snapshot)
+    _copy_declared_checkpoint_auxiliary_files(model, str(target))
+
+    for filename in filenames:
+        copied = target / filename
+        assert not copied.is_symlink()
+        assert json.loads(copied.read_text()) == {"name": filename}
 
 
 def test_gemma3_vl_calibration_dataset_resolves_to_image_conversations(monkeypatch):
@@ -408,7 +463,8 @@ def test_gemma3_vl_hooks_materialize_multimodal_modules(monkeypatch):
     monkeypatch.setattr(
         Gemma3ForConditionalGenerationGPTQ,
         "shell_module_materialize",
-        lambda self, target_submodule, device: materialized.append((target_submodule, device)),
+        lambda self, target_submodule, device, module_path=None: materialized.append((target_submodule, device))
+        or target_submodule,
     )
     model = _fake_vl_model(offload_to_disk=False)
     core_model = model.model.model
@@ -429,7 +485,7 @@ def test_gemma3_vl_hooks_materialize_multimodal_modules(monkeypatch):
 def test_gemma3_vl_hooks_offload_multimodal_modules(monkeypatch):
     offloaded = []
     monkeypatch.setattr(
-        gemma3_def,
+        base_module,
         "offload_to_disk",
         lambda module, model, disk_path: offloaded.append((module, model, disk_path)),
     )
@@ -451,7 +507,7 @@ def test_gemma3_vl_hooks_offload_multimodal_modules(monkeypatch):
 def test_gemma3_vl_hooks_release_multimodal_modules_to_cpu(monkeypatch):
     moved = []
     monkeypatch.setattr(
-        gemma3_def,
+        base_module,
         "move_to",
         lambda module, device: moved.append((module, device)) or module,
     )
@@ -468,4 +524,4 @@ def test_gemma3_vl_hooks_release_multimodal_modules_to_cpu(monkeypatch):
         core_model.vision_tower,
         core_model.multi_modal_projector,
     ]
-    assert [device for _, device in moved] == [gemma3_def.CPU] * 5
+    assert [device for _, device in moved] == [base_module.CPU] * 5

@@ -18,7 +18,6 @@ import json
 import os
 import re
 import shutil
-import struct
 import tempfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -26,9 +25,11 @@ from enum import Enum
 from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 from .models._const import DEFAULT_MAX_SHARD_SIZE
+from .utils.artifact_security import validate_safetensors_file
 from .utils.checkpoint_paths import (
     CheckpointPathError,
     assert_auxiliary_copy_allowed,
+    assert_source_read_allowed,
     validate_relative_checkpoint_path,
 )
 from .utils.logger import setup_logger
@@ -55,7 +56,6 @@ _INDEXED_TENSOR_RE = re.compile(r"^(?P<prefix>.+?)\.(?P<index>\d+)(?:\.|$)")
 
 # Small enough to keep peak host RAM bounded on very large checkpoints, large
 # enough to keep sequential I/O efficient.
-_STREAM_CHUNK_SIZE = 8 * 1024 * 1024
 
 # Name of the single root shard that holds every non-layer tensor. It must not
 # be ``model.safetensors``: ``transformers.from_pretrained`` prefers a root
@@ -260,25 +260,10 @@ class _TensorRef:
 
 
 def _read_safetensors_header(path: str) -> Tuple[Dict[str, object], int]:
-    file_size = os.path.getsize(path)
-    with open(path, "rb") as handle:
-        raw_size = handle.read(8)
-        if len(raw_size) != 8:
-            raise ValueError(f"Invalid safetensors file (truncated header): {path}")
-        header_size = struct.unpack("<Q", raw_size)[0]
-        if header_size == 0 or header_size > file_size - 8:
-            raise ValueError(f"Invalid safetensors file (bad header size {header_size}): {path}")
-        header_bytes = handle.read(header_size)
-        if len(header_bytes) != header_size:
-            raise ValueError(f"Invalid safetensors file (truncated header): {path}")
-        data_start = 8 + header_size
-    try:
-        header = json.loads(header_bytes)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"Invalid safetensors header in {path}: {exc}") from exc
-    if not isinstance(header, dict):
-        raise ValueError(f"Invalid safetensors header in {path}")
-    return header, data_start
+    from datashoal import SafeTensors
+
+    layout = SafeTensors.wire.layout(path)
+    return layout.wire.header(), layout.wire.data_start
 
 
 def _resolve_source_input(from_model) -> Tuple[str, Optional[str]]:
@@ -374,6 +359,7 @@ def _merge_metadata(metadata: Dict[str, str], shard_metadata: object, source_pat
 
 
 def _scan_indexed_checkpoint(source_dir: str, index_path: str) -> Tuple[Dict[str, _TensorRef], Dict[str, str]]:
+    assert_source_read_allowed(source_dir, index_path, kind="checkpoint index")
     with open(index_path, encoding="utf-8") as handle:
         index = json.load(handle)
     weight_map = index.get("weight_map")
@@ -389,6 +375,7 @@ def _scan_indexed_checkpoint(source_dir: str, index_path: str) -> Tuple[Dict[str
     for source_path in sorted(shard_to_names):
         if not os.path.isfile(source_path):
             raise FileNotFoundError(f"Checkpoint shard listed in the index is missing: {source_path}")
+        validate_safetensors_file(source_dir, source_path)
         header, data_start = _read_safetensors_header(source_path)
         shard_metadata = header.pop("__metadata__", None)
         header_tensors = header
@@ -431,6 +418,7 @@ def _scan_unindexed_checkpoint(
     refs: Dict[str, _TensorRef] = {}
     metadata: Dict[str, str] = {}
     for source_path in paths:
+        validate_safetensors_file(source_dir, source_path)
         header, data_start = _read_safetensors_header(source_path)
         for name, info in header.items():
             if name == "__metadata__":
@@ -669,59 +657,11 @@ def _plan_shards(entries: List[_TensorRef], max_shard_size: Optional[int]) -> Li
     return shards
 
 
-def _copy_exact(source, target, length: int, buffer: bytearray) -> None:
-    remaining = length
-    while remaining > 0:
-        chunk_size = min(len(buffer), remaining)
-        view = memoryview(buffer)[:chunk_size]
-        read = source.readinto(view)
-        if not read:
-            raise OSError(f"Unexpected EOF while copying from {source.name}")
-        target.write(view[:read])
-        remaining -= read
+def _write_safetensors(path: str, entries: List[_TensorRef], metadata: Dict[str, str]) -> int:
+    from datashoal import SafeTensors
 
-
-def _write_safetensors(path: str, entries: List[_TensorRef], metadata: Dict[str, str], buffer: bytearray) -> int:
-    # Copy in source-file order so each source shard is opened at most once per
-    # output file. Header order is independent from payload order.
-    entries = sorted(entries, key=lambda entry: (entry.source_path, entry.data_offset, entry.name))
-
-    header: Dict[str, object] = {}
-    if metadata:
-        header["__metadata__"] = metadata
-
-    offset = 0
-    for entry in entries:
-        header[entry.name] = {
-            "dtype": entry.dtype,
-            "shape": list(entry.shape),
-            "data_offsets": [offset, offset + entry.num_bytes],
-        }
-        offset += entry.num_bytes
-
-    header_bytes = json.dumps(header, separators=(",", ":")).encode("utf-8")
-    # Safetensors pads the JSON header to an 8-byte boundary.
-    header_bytes += b" " * ((-len(header_bytes)) % 8)
-
-    with open(path, "wb") as target:
-        target.write(struct.pack("<Q", len(header_bytes)))
-        target.write(header_bytes)
-
-        current_path = None
-        source = None
-        try:
-            for entry in entries:
-                if entry.source_path != current_path:
-                    if source is not None:
-                        source.close()
-                    source = open(entry.source_path, "rb", buffering=0)
-                    current_path = entry.source_path
-                source.seek(entry.data_offset)
-                _copy_exact(source, target, entry.num_bytes, buffer)
-        finally:
-            if source is not None:
-                source.close()
-
+    tensors = {entry.name: SafeTensors.wire.layout(entry.source_path).select(entry.name) for entry in entries}
+    SafeTensors.save(path, tensors, metadata=metadata or None)
     return os.path.getsize(path)
 
 
@@ -732,7 +672,6 @@ def _write_group(
     single_file_name: str,
     metadata: Dict[str, str],
     max_shard_size: Optional[int],
-    buffer: bytearray,
 ) -> Tuple[List[str], Dict[str, str], int]:
     os.makedirs(directory, exist_ok=True)
     shards = _plan_shards(entries, max_shard_size)
@@ -747,7 +686,7 @@ def _write_group(
             filename = single_file_name
         else:
             filename = f"{base_name}-{index:05d}-of-{num_shards:05d}.safetensors"
-        total_size += _write_safetensors(os.path.join(directory, filename), shard, metadata, buffer)
+        total_size += _write_safetensors(os.path.join(directory, filename), shard, metadata)
         filenames.append(filename)
         for entry in shard:
             tensor_to_filename[entry.name] = filename
@@ -980,7 +919,6 @@ def reshard(
         log.debug("reshard: could not mirror source directory mode", exc_info=True)
     backup_path: Optional[str] = None
     committed = False
-    buffer = bytearray(_STREAM_CHUNK_SIZE)
 
     try:
         _copy_auxiliary_files(source_dir, staging_dir, _referenced_local_adapters(source_dir))
@@ -1014,7 +952,6 @@ def reshard(
                 single_file_name,
                 metadata,
                 max_shard_size,
-                buffer,
             )
             total_size += group_size
             relative_prefix = f"{group_name}/" if group_name else ""

@@ -13,8 +13,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import torch as t  # conflict with torch.py
 import torch.nn as nn
-import transformers
 from torch.nn.modules.conv import _ConvNd
+
+from gptqmodel_torch.layout import is_transformers_conv1d
 
 from ...adapter.adapter import LORA_MERGED_WEIGHT_PATHS, Adapter
 from ...models._const import DEVICE, PLATFORM, normalize_device
@@ -22,6 +23,7 @@ from ...quantization import FORMAT, METHOD
 from ...utils.backend import BACKEND
 from ...utils.backend_config import resolve_backend_config
 from ...utils.checkpoint_state import is_checkpoint_serialization
+from ...utils.host import to_cpu
 from ...utils.kernel import snapshot_kernel_config
 from ...utils.logger import setup_logger
 from ...utils.planar_packing import (
@@ -44,6 +46,8 @@ from ..forward_dtype_lock import (  # noqa: F401 - re-exported
 from ._compile_support import COMPILE_LEVEL
 from ._decode_dtype import decode_dtype_for_scales
 from ._fused_train_state import QZEROS_FORMAT_BUFFER, _materialize_snapshot_entry
+from ._g_idx import canonical_g_idx
+from ._numerics import preserve_checkpoint_buffers
 from ._runtime_cache import tensor_cache_key
 
 
@@ -447,16 +451,160 @@ def checkpoint_qzeros_layout(format_code) -> int | None:
     """Checkpoint qzero word layout for a GPTQ-family checkpoint format.
 
     ``gptq`` (and its ``gemm`` alias) store the v1 ``zero_point - 1``
-    convention. ``gptq_v2`` and the planar ``gptq_p`` layout store logical
+    convention. ``gptq_v2``, planar ``gptq_p``, and native ``sinq`` store logical
     zero points on disk. Other formats have no GPTQ qzero layout, so callers
     keep their runtime or unknown-layout behavior.
     """
 
     if format_code in (FORMAT.GPTQ, "gptq", FORMAT.GEMM, "gemm"):
         return 1
-    if format_code in (FORMAT.GPTQ_V2, "gptq_v2", FORMAT.GPTQ_P, "gptq_p"):
+    if format_code in (FORMAT.GPTQ_V2, FORMAT.GPTQ_P, FORMAT.SINQ):
         return 2
     return None
+
+
+def legacy_qzeros_columns(out_features: int, bits: int) -> int:
+    """Packed ``qzeros`` width written before PR #2983.
+
+    The legacy writer sized ``qzeros`` as ``out_features // 32 * bits``: whole
+    32-bit words only, rounding down to the last complete word. PR #2983
+    changed the width to ``ceil(out_features * bits / 32)``, which adds the
+    partial tail word(s) whenever ``out_features % 32 != 0``. The two widths
+    are identical for every projection whose width is 32-aligned.
+    """
+
+    return out_features // 32 * bits
+
+
+def qzeros_standard_shape(
+    in_features: int,
+    out_features: int,
+    group_size: int,
+    bits: int,
+    pack_dtype_bits: int,
+) -> tuple[int, int]:
+    """Shape of the packed ``qzeros`` buffer in the current GPTQ layout.
+
+    Kernels with a private runtime layout (the int4pack affine offsets of
+    ``TorchAtenLinear``/``TorchFusedLinear``, for example) rebind ``qzeros`` to
+    that layout, so the packed width only describes a module that still holds
+    checkpoint words.
+    """
+
+    return (
+        math.ceil(in_features / group_size),
+        math.ceil(out_features * bits / pack_dtype_bits),
+    )
+
+
+def qzeros_symmetric_word(bits: int, pack_dtype_bits: int, *, stored: bool) -> int:
+    """Packed word holding the symmetric zero point in every lane.
+
+    ``stored=True`` is the v1 checkpoint convention (``zero_point - 1``);
+    ``stored=False`` is the v2/logical convention. Only the continuous
+    2/4/8-bit layouts have one word per ``pack_dtype_bits // bits`` lanes, so
+    other widths have no single constant word to pad with.
+    """
+
+    if bits not in (2, 4, 8):
+        raise ValueError(
+            f"legacy GPTQ qzeros padding is only defined for 2/4/8-bit continuous packing, got bits={bits}"
+        )
+    if pack_dtype_bits % bits != 0:
+        raise ValueError(
+            f"legacy GPTQ qzeros padding needs a pack word divisible by bits, got "
+            f"pack_dtype_bits={pack_dtype_bits}, bits={bits}"
+        )
+    pack_factor = pack_dtype_bits // bits
+    zero = 1 << (bits - 1)
+    if stored:
+        zero -= 1
+    maxq = (1 << bits) - 1
+    return sum(((zero & maxq) << (bits * lane)) for lane in range(pack_factor))
+
+
+def qzeros_word_for_dtype(word: int, dtype: t.dtype) -> int:
+    """Return ``word`` as the signed value ``torch.full`` accepts for ``dtype``."""
+
+    width = {
+        t.int8: 8,
+        t.int16: 16,
+        t.int32: 32,
+        t.int64: 64,
+    }.get(dtype)
+    if width is None:
+        return word
+    word &= (1 << width) - 1
+    if word >= (1 << (width - 1)):
+        word -= 1 << width
+    return word
+
+
+def qzeros_bytes_already_v2_under_a_v1_label(module) -> Optional[int]:
+    """Return the observed word when a v1 label contradicts v2 ``qzeros`` bytes.
+
+    ``checkpoint_format`` / the ``qzeros_format`` marker is a *trusted* label:
+    nothing compares it with the tensors it describes. A checkpoint that
+    declares the v1 convention (``zero_point - 1``) while its ``qzeros``
+    already hold the v2/logical words is therefore converted a second time on
+    load, so every zero point lands one step high. The shift is small enough
+    to read as ordinary quantization error, which is why it goes unnoticed.
+
+    The evidence is unambiguous only when all of these hold:
+
+    * the module is symmetric, so the only correct uniform zero point is the
+      midpoint ``1 << (bits - 1)``;
+    * the width is a continuous 2/4/8-bit layout -- the only ones where a
+      single packed word covers ``pack_dtype_bits // bits`` lanes;
+    * ``qzeros`` is a packed integer buffer; a float buffer holds a kernel's
+      private affine offsets, never checkpoint words;
+    * the whole tensor is one uniform word, and that word is exactly the v2
+      midpoint. A uniform *v1* word is the correct input to the conversion,
+      and a uniform non-midpoint word is the corrupt-artifact case
+      ``_normalize_sym_qzeros_to_midpoint`` already repairs.
+
+    Returns the observed word masked to 32 bits, or ``None`` when the label
+    cannot be shown to be wrong.
+    """
+
+    if not getattr(module, "sym", False):
+        return None
+    bits = getattr(module, "bits", None)
+    if bits not in (2, 4, 8):
+        return None
+    # Planar (``gptq_p``) words are logical for every kernel and are spread
+    # across bit planes, so there is no single midpoint word to compare with.
+    if getattr(module, "format", None) == FORMAT.GPTQ_P:
+        return None
+    qzeros = getattr(module, "qzeros", None)
+    if not isinstance(qzeros, t.Tensor) or qzeros.numel() == 0:
+        return None
+    if qzeros.device.type == "meta":
+        return None
+    if qzeros.dtype.is_floating_point or qzeros.dtype.is_complex or qzeros.dtype == t.bool:
+        return None
+    pack_dtype_bits = getattr(module, "pack_dtype_bits", None)
+    if not isinstance(pack_dtype_bits, int) or pack_dtype_bits <= 0:
+        return None
+    try:
+        logical = qzeros_symmetric_word(bits, pack_dtype_bits, stored=False)
+    except ValueError:
+        return None
+    flat = qzeros.detach().reshape(-1)
+    # A data-dependent table has more than one distinct word, so only a
+    # uniform tensor carries a verdict about the *label*.
+    if int(flat.min()) != int(flat.max()):
+        return None
+    # Compare the *stored* signed value. An int8/int16 buffer holds the packed
+    # word sign-extended (``0x8888`` is stored as ``-30584``), so widening a
+    # copy to int64 and masking it to 32 bits yields ``0xFFFF8888`` and can
+    # never equal the expected ``0x8888``. Casting the expected word to the
+    # buffer's dtype makes the comparison width-correct for every pack dtype
+    # the portable kernels accept (int8/int16/int32, plus uint8).
+    observed = int(flat[0].item())
+    if observed != qzeros_word_for_dtype(logical, qzeros.dtype):
+        return None
+    return logical & 0xFFFFFFFF
 
 
 class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
@@ -534,6 +682,10 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
     # omitted that key. Non-empty buffers stay required.
     CHECKPOINT_OPTIONAL_EMPTY_BUFFERS: Tuple[str, ...] = ()
 
+    # Buffers whose shape only the checkpoint knows. The loader resizes them to
+    # the stored header shape before the checkpoint loader assigns them directly.
+    VARIABLE_SHAPE_BUFFERS: Tuple[str, ...] = ()
+
     SUPPORTS_AUTO_PADDING: bool = None
     SUPPORTS_IN_FEATURES_DIVISIBLE_BY: List[int] = None
     SUPPORTS_OUT_FEATURES_DIVISIBLE_BY: List[int] = None
@@ -544,11 +696,26 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
     SUPPORTS_PLATFORM: List[PLATFORM] = None
 
     # Whether `post_init()` can run while the layer is CPU-offloaded.
-    # Accelerate moves a CPU-mapped layer to the execution device only for
+    # The offload hook moves a CPU-mapped layer to the execution device only for
     # `forward`, so a kernel that needs CUDA during `post_init` must stay
     # False. Kernels that declare DEVICE.CPU are implicitly safe; a CUDA-only
     # kernel with a CPU-safe `post_init` sets this explicitly.
     SUPPORTS_CPU_OFFLOAD: bool = False
+
+    # `post_init(scratch_space=...)` takes the model-wide ExLlamaV2
+    # `ScratchSpace` that `gptqmodel_post_init` sizes from `scratch_space_fixed`.
+    POST_INIT_SCRATCH_SPACE: bool = False
+    # `post_init` repacks the checkpoint tensors, so a CPU-offload
+    # snapshot is refreshed with the repacked layout (#5022).
+    POST_INIT_REFRESHES_OFFLOAD_SNAPSHOT: bool = False
+    # How to reinterpret an offloaded layer whose `post_init` cannot run there
+    # with an offload-safe kernel reading the same buffers (#5194): `(method,
+    # live buffer format, accepted module.format values, CPU backend, accepted
+    # kernels)`. A non-CPU execution device selects AUTO. None: never reselected.
+    OFFLOAD_REPLACEMENT: Optional[Tuple[METHOD, FORMAT, tuple, BACKEND, tuple]] = None
+    # Tensors `pack_module` passes to this kernel's own `pack(linear, ...)`.
+    # Empty: pack through the `pack_impl` choice (pack_gpu/pack_block/pack_original).
+    PACK_ARGS: Tuple[str, ...] = ()
 
     SUPPORTS_DTYPES: List[t.dtype] = None
 
@@ -608,7 +775,7 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
         self.online_partial_had = False
         self.had_dim = -1
         self.K = 1
-        # Not a registered buffer while None: accelerate's offload hooks cannot
+        # Not a registered buffer while None: the offload hooks cannot
         # handle None-valued buffers. `set_had_K` promotes it to a real buffer
         # when rotation assigns a tensor.
         self.had_K = None
@@ -639,7 +806,7 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
             if adapter.path in LORA_MERGED_WEIGHT_PATHS:
                 print(f"Adapter (merged weights) lazy init: {self.adapter.name()}: {self.adapter}, module: {self.name}")
 
-                # pre allocate buffers so accelerate can auto-bind merged weights in same tensor file as model
+                # pre allocate buffers so the checkpoint loader can auto-bind merged weights in same tensor file as model
                 self.register_buffer(
                     "lora_A",
                     t.zeros((in_features, adapter.rank), dtype=t.float16),
@@ -688,6 +855,18 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
 
         return None
 
+    def effective_weight(self, *args, **kwargs):
+        """Return the dense weight this module actually multiplies by.
+
+        Most kernels have no inference-side scaling outside their packed
+        operands, so the raw decode is already the effective weight. Kernels
+        that apply an activation or column transform (SINQ) override this.
+        Export and dequantization paths use this method instead of
+        ``dequantize_weight`` so they cannot silently drop that transform.
+        """
+
+        return self.dequantize_weight(*args, **kwargs)
+
     def list_buffers(self) -> List:
         tensors = []
         seen = set()
@@ -728,9 +907,9 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
     def checkpoint_payload_is_meta(self) -> bool:
         """Whether this module's checkpoint payload is an offloaded placeholder.
 
-        A disk-offloaded layer owns no resident checkpoint tensors: Accelerate
+        A disk-offloaded layer owns no resident checkpoint tensors: the offload hook
         replaces them with meta placeholders and replays the real values from
-        its offload map. ``gptqmodel_post_init`` uses this to route such a
+        its weights map. ``gptqmodel_post_init`` uses this to route such a
         layer through ``_post_init_offloaded`` instead of running
         ``post_init`` on meta. A module with no payload tensors is resident by
         definition.
@@ -914,7 +1093,9 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
             self._clear_runtime_weight_cache()
 
     def _apply(self, fn, recurse=True):
-        result = super()._apply(fn, recurse=recurse)
+        result = super()._apply(
+            preserve_checkpoint_buffers(self, fn), recurse=recurse
+        )
         self._clear_runtime_weight_cache()
         return result
 
@@ -996,40 +1177,31 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
                              dtype=dtype, dynamic=dynamic, device=device, trainable=trainable, adapter=adapter)
 
     @classmethod
-    # internal method and should not be overriden
+    @lru_cache(maxsize=None)
     def verify_supports_params(cls):
+        """Raise unless ``cls`` declares every ``SUPPORTS_*`` a template base leaves ``None``.
+
+        The templates are ``BaseQuantLinear`` and, for grouped kernels,
+        ``GroupedQuantLinear``; ``None`` there means "every concrete kernel
+        must declare this in its own class body". Declarations are class
+        constants, so a class that passes is verified once.
         """
-        Validate that SUPPORTS parameters are not None or empty lists, raising an exception if the validation fails.
-        """
-        base_supports_variables = [
-            (name, value) for name, value in BaseQuantLinear.__dict__.items()
-            if name.startswith("SUPPORTS") and not callable(value) and value is None
-        ]
-        child_supports_variables = [
-            (name, value) for name, value in cls.__dict__.items()
+        declared = {
+            name: value for name, value in vars(cls).items()
             if name.startswith("SUPPORTS") and not callable(value)
-        ]
-
-        base_supports_variables.sort(key=lambda x: x[0])
-        child_supports_variables.sort(key=lambda x: x[0])
-
-        base_variable_names = {name for name, value in base_supports_variables}
-        child_variable_names = {name for name, value in child_supports_variables}
-
-        missing_variables = base_variable_names - child_variable_names
-
-        if missing_variables:
-            raise ValueError(
-                f"{cls.__name__} these SUPPORTS variables are not overridden: {', '.join(sorted(missing_variables))}")
-
-        for name, value in child_supports_variables:
-            if not name.startswith("SUPPORTS") or callable(value):
+        }
+        for template, label in ((BaseQuantLinear, "SUPPORTS"), (GroupedQuantLinear, "grouped SUPPORTS")):
+            if not issubclass(cls, template):
                 continue
-            if value is None:
-                raise ValueError(f"{cls.__name__}.{name} cannot be None.")
-
-            # if isinstance(value, list) and not value:
-            #     raise ValueError(f"{cls.__name__}.{name} cannot be an empty list.")
+            missing = sorted(
+                name for name, value in vars(template).items()
+                if name.startswith("SUPPORTS") and value is None and name not in declared
+            )
+            if missing:
+                raise ValueError(f"{cls.__name__} these {label} variables are not overridden: {', '.join(missing)}")
+            none_declared = sorted(name for name, value in declared.items() if value is None)
+            if none_declared:
+                raise ValueError(f"{cls.__name__}.{none_declared[0]} cannot be None.")
 
     @classmethod
     def supports_dtype(cls, dtype: Optional[t.dtype]) -> bool:
@@ -1285,7 +1457,7 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
         """Assign the rotation Hadamard tensor, registering it as a buffer.
 
         `had_K` starts life as a plain None attribute (None-valued buffers break
-        accelerate's offload hooks), so a real tensor must be promoted to a
+        the offload hooks), so a real tensor must be promoted to a
         registered buffer to follow module device/dtype moves.
         """
         if "had_K" in self._buffers:
@@ -1320,33 +1492,11 @@ class GroupedQuantLinear(BaseQuantLinear):
     SUPPORTS_GROUP_SIZE: List[int] = None
     SUPPORTS_DESC_ACT: List[bool] = None
     SUPPORTS_SYM: List[bool] = None
-
-    @classmethod
-    def verify_supports_params(cls):
-        super().verify_supports_params()
-
-        grouped_supports_variables = [
-            (name, value) for name, value in GroupedQuantLinear.__dict__.items()
-            if name.startswith("SUPPORTS") and not callable(value) and value is None
-        ]
-        child_supports_variables = [
-            (name, value) for name, value in cls.__dict__.items()
-            if name.startswith("SUPPORTS") and not callable(value)
-        ]
-
-        grouped_variable_names = {name for name, _ in grouped_supports_variables}
-        child_variable_names = {name for name, _ in child_supports_variables}
-        missing_variables = grouped_variable_names - child_variable_names
-
-        if missing_variables:
-            raise ValueError(
-                f"{cls.__name__} these grouped SUPPORTS variables are not overridden: "
-                f"{', '.join(sorted(missing_variables))}"
-            )
-
-        for name, value in child_supports_variables:
-            if name in grouped_variable_names and value is None:
-                raise ValueError(f"{cls.__name__}.{name} cannot be None.")
+    # A kernel that stores one group row per ``ceil(in_features / group_size)``
+    # may accept a partial final group. GPTQ-style layouts already allocate
+    # that row and ``g_idx`` addresses it; kernels that cannot decode the tail
+    # leave this False.
+    SUPPORTS_PARTIAL_GROUPS: bool = False
 
     def __init__(self,
                  bits: int,
@@ -1429,32 +1579,24 @@ class GroupedQuantLinear(BaseQuantLinear):
             return False, NotImplementedError(err)
 
         if dynamic is not None:
-            dynamic_group_size = {}
-            for pattern, pattern_dict in dynamic.items():
-                dynamic_group_size[pattern] = pattern_dict.get("group_size", group_size)
-            for layer, layer_group_size in dynamic_group_size.items():
-                if layer_group_size not in cls.SUPPORTS_GROUP_SIZE:
-                    err = f"{cls} only supports `{cls.SUPPORTS_GROUP_SIZE}` group_size: actual group_size = `{layer_group_size}` for layer `{layer}`"
-                    return False, NotImplementedError(err)
-
-            dynamic_sym = {}
-            for pattern, pattern_dict in dynamic.items():
-                dynamic_sym[pattern] = pattern_dict.get("sym", sym)
-            for layer, layer_sym in dynamic_sym.items():
-                if layer_sym not in cls.SUPPORTS_SYM:
-                    err = f"{cls} only supports sym `{cls.SUPPORTS_SYM}`: actual sym = `{layer_sym}` for layer `{layer}`"
-                    return False, NotImplementedError(err)
-
-            dynamic_desc_act = {}
-            for pattern, pattern_dict in dynamic.items():
-                dynamic_desc_act[pattern] = pattern_dict.get("desc_act", desc_act)
-            for layer, layer_desc_act in dynamic_desc_act.items():
-                if layer_desc_act not in cls.SUPPORTS_DESC_ACT:
-                    err = f"{cls} only supports desc_act `{cls.SUPPORTS_DESC_ACT}`: actual desc_act = `{layer_desc_act}` for layer `{layer}`"
-                    return False, NotImplementedError(err)
+            for field, supported, default in (
+                    ("group_size", cls.SUPPORTS_GROUP_SIZE, group_size),
+                    ("sym", cls.SUPPORTS_SYM, sym),
+                    ("desc_act", cls.SUPPORTS_DESC_ACT, desc_act),
+            ):
+                for layer, rule in dynamic.items():
+                    value = rule.get(field, default)
+                    if value not in supported:
+                        what = f"`{supported}` {field}" if field == "group_size" else f"{field} `{supported}`"
+                        err = f"{cls} only supports {what}: actual {field} = `{value}` for layer `{layer}`"
+                        return False, NotImplementedError(err)
 
         if in_features is not None:
-            validate = in_features % group_size == 0 or cls.SUPPORTS_AUTO_PADDING
+            validate = (
+                in_features % group_size == 0
+                or cls.SUPPORTS_AUTO_PADDING
+                or cls.SUPPORTS_PARTIAL_GROUPS
+            )
             if not validate:
                 err = f"{cls}: `in_features`: {in_features} must be divisible by `group_size: {group_size}`."
                 return False, NotImplementedError(err)
@@ -1496,7 +1638,7 @@ class PackedGroupedQuantLinear(GroupedQuantLinear):
         # tensor, so safetensors and plain dict copies drop it; this buffer
         # keeps the v1/v2 (or runtime-layout) code inside the payload.
         # The initial value must be a valid checkpoint code: an export shell is
-        # built and then filled by accelerate, which round-trips the module's
+        # built and then filled by the checkpoint loader, which round-trips the module's
         # own ``state_dict()`` before any save hook runs. ``0`` is reserved for
         # "kernel-private runtime layout", so a placeholder ``0`` would make
         # that internal load look like a corrupt payload.
@@ -1505,6 +1647,15 @@ class PackedGroupedQuantLinear(GroupedQuantLinear):
             t.ones((), dtype=t.int64),
             persistent=True,
         )
+
+    def _prepare_legacy_qzeros_state_dict(self, state_dict, prefix, local_metadata):
+        """Translate a legacy checkpoint ``qzeros`` tensor before the copy.
+
+        GPTQ kernels override this; other packed formats (AWQ) have no legacy
+        GPTQ floor-width layout to translate.
+        """
+
+        return None
 
     def _emitted_layout_code(self) -> int:
         """Value written to the ``qzeros_format`` buffer for this state dict.
@@ -1698,7 +1849,18 @@ class PackedGroupedQuantLinear(GroupedQuantLinear):
     def _load_from_state_dict_locked(self, *args, **kwargs):
         state_dict = args[0] if args else kwargs.get("state_dict")
         prefix = args[1] if len(args) > 1 else kwargs.get("prefix", "")
+        local_metadata = args[2] if len(args) > 2 else kwargs.get("local_metadata", {})
         missing_keys = args[4] if len(args) > 4 else kwargs.get("missing_keys")
+
+        translated = self._prepare_legacy_qzeros_state_dict(
+            state_dict, prefix, local_metadata,
+        )
+        if translated is not None:
+            state_dict = translated
+            if args:
+                args = (state_dict, *args[1:])
+            else:
+                kwargs["state_dict"] = state_dict
 
         if state_dict is not None:
             marker = state_dict.get(prefix + QZEROS_FORMAT_BUFFER)
@@ -1755,6 +1917,19 @@ def _scales_for_storage(scales: t.Tensor, *, name: str) -> t.Tensor:
             f"{magnitude}."
         )
     return stored
+
+
+def _validate_pack_affine(scales: t.Tensor, zeros: t.Tensor, *, maxq: int) -> None:
+    """Validate the FP32 affine operands before packing or registering buffers."""
+
+    if not bool((t.isfinite(scales) & (scales > 0)).all()):
+        raise ValueError("pack requires finite, strictly positive scales in FP32")
+
+    # The affine calculation and the unsigned packed fields need the same
+    # integer zero point. An out-of-range value can spill into adjacent fields.
+    valid_zeros = (zeros >= 0) & (zeros <= maxq) & (zeros == zeros.trunc())
+    if not bool(valid_zeros.all()):
+        raise ValueError(f"pack requires finite zero points that are integers in [0, {maxq}]")
 
 
 def _own_float_dtype(module: nn.Module) -> Optional[t.dtype]:
@@ -1855,6 +2030,14 @@ class WeightOnlyQuantLinear(BaseQuantLinear):
 
 
 class GPTQQuantLinear(PackedGroupedQuantLinear):
+    # The HF bridge may not know the checkpoint's ``qzeros`` width before the
+    # model is constructed. These markers let ``hf_select_quant_linear`` choose
+    # a legacy-aware subclass; GPT-QModel's own loader uses the checkpoint
+    # shapes directly instead.
+    _HF_LEGACY_QZEROS = False
+    _HF_CHECKPOINT_SYM = None
+    _HF_DEFER_SYM_QZEROS = False
+
     def __init__(self,
                  bits: int,
                  group_size: int,
@@ -1913,6 +2096,27 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
                     raise NotImplementedError(
                         f"planar {self.bits}-bit requires `{dim_name}` divisible by 32, got {dim_name}={dim}."
                     )
+
+        if getattr(self, "_HF_LEGACY_QZEROS", False):
+            if self.out_features % 32 == 0:
+                # The pre-#2983 writer only dropped the partial 32-wide tail,
+                # so a 32-aligned projection's ``qzeros`` has exactly the
+                # current width. Deferring it hides the buffer from the core
+                # loader and leaves it on the meta device until
+                # ``hf_gptqmodel_post_init``, which Optimum runs *after*
+                # a multi-device dispatch: a mixed GPU/CPU map then
+                # raises "qzeros is on the meta device" (#6396). Keep the
+                # checkpoint tensor instead; only a real floor-width mismatch
+                # needs the deferral.
+                self._HF_DEFER_SYM_QZEROS = False
+            elif not bool(getattr(self, "_HF_CHECKPOINT_SYM", True)):
+                raise ValueError(
+                    f"{self.__class__.__name__}: the checkpoint uses the legacy pre-#2983 GPTQ "
+                    f"qzeros layout (out_features={self.out_features} is not 32-aligned). "
+                    "Asymmetric (sym=False) checkpoints never stored the truncated tail zero "
+                    "points, so they cannot be recovered. Re-quantize with a current GPT-QModel "
+                    "release, or load a sym=True checkpoint."
+                )
 
         # GPTQ v1/v2 conversions only apply to GPTQ-style qzero storage.
         self._qzeros_format = 1
@@ -2022,12 +2226,101 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
         )
         self.register_buffer(
             "g_idx",
-            t.tensor([i // self.group_size for i in range(in_features)], dtype=t.int32),
+            canonical_g_idx(in_features, self.group_size),
         )
         if bias:
             self.register_buffer("bias", t.zeros(out_features, dtype=bias_dtype or t.float16))
         else:
             self.bias = None
+
+    def _prepare_legacy_qzeros_state_dict(self, state_dict, prefix, local_metadata):
+        """Translate a pre-#2983 floor-width ``qzeros`` to the current layout.
+
+        The legacy writer stored ``out_features // 32 * bits`` words, dropping
+        the final partial 32-bit group whenever ``out_features % 32 != 0``.
+        For symmetric GPTQ that tail is constant (``0x77777777`` in v1,
+        ``0x88888888`` in v2 for 4-bit), so the missing words are restored
+        exactly. Asymmetric checkpoints never wrote that tail, so they are
+        rejected with an explicit error instead of a shape mismatch.
+        """
+
+        if state_dict is None:
+            return None
+        key = prefix + "qzeros"
+        incoming = state_dict.get(key)
+        live = getattr(self, "qzeros", None)
+        if (
+            not isinstance(incoming, t.Tensor)
+            or incoming.dim() != 2
+            or not isinstance(live, t.Tensor)
+            or live.dim() != 2
+        ):
+            return None
+        expected_shape = tuple(live.shape)
+        if tuple(incoming.shape) == expected_shape:
+            return None
+        if expected_shape != qzeros_standard_shape(
+            self.in_features,
+            self.out_features,
+            self.group_size,
+            self.bits,
+            self.pack_dtype_bits,
+        ):
+            # The live buffer is a kernel-private runtime layout (for example
+            # the int4pack affine offsets), not the packed checkpoint words.
+            # That kernel's own load path converts the incoming tensor, so the
+            # legacy packed-width translation does not apply.
+            return None
+
+        legacy_cols = legacy_qzeros_columns(self.out_features, self.bits)
+        if legacy_cols == expected_shape[1]:
+            # The projection is 32-aligned; the legacy and current widths agree.
+            return None
+        if tuple(incoming.shape) != (expected_shape[0], legacy_cols):
+            # Not the legacy layout. Let the normal strict load report it.
+            return None
+
+        if not getattr(self, "sym", False):
+            raise ValueError(
+                f"{self.__class__.__name__}: checkpoint uses the legacy pre-#2983 GPTQ "
+                f"qzeros layout (shape {tuple(incoming.shape)} instead of {expected_shape}). "
+                "Asymmetric (sym=False) checkpoints never stored the truncated tail zero "
+                "points, so the missing words cannot be recovered. Re-quantize with a "
+                "current GPT-QModel release, or load a sym=True checkpoint."
+            )
+        if self.bits not in (2, 4, 8) or getattr(self, "planar", False):
+            raise ValueError(
+                f"{self.__class__.__name__}: checkpoint uses the legacy pre-#2983 GPTQ "
+                f"qzeros layout (shape {tuple(incoming.shape)} instead of {expected_shape}), "
+                f"which cannot be padded for bits={self.bits}, planar={getattr(self, 'planar', False)}. "
+                "Re-quantize with a current GPT-QModel release."
+            )
+
+        incoming_format = self._incoming_qzeros_format(local_metadata)
+        if incoming_format not in (1, 2):
+            incoming_format = 1
+        word = qzeros_symmetric_word(
+            self.bits, self.pack_dtype_bits, stored=incoming_format == 1,
+        )
+        signed_word = qzeros_word_for_dtype(word, incoming.dtype)
+        if incoming.numel() and not bool((incoming == signed_word).all()):
+            raise ValueError(
+                f"{self.__class__.__name__}: checkpoint uses the legacy pre-#2983 GPTQ "
+                f"qzeros layout (shape {tuple(incoming.shape)} instead of {expected_shape}) "
+                "but its stored words are not the symmetric zero point. The truncated tail "
+                "cannot be reconstructed. Re-quantize with a current GPT-QModel release."
+            )
+
+        missing = expected_shape[1] - legacy_cols
+        padding = t.full(
+            (incoming.shape[0], missing),
+            signed_word,
+            dtype=incoming.dtype,
+            device=incoming.device,
+        )
+        translated = dict(state_dict)
+        translated[key] = t.cat((incoming, padding), dim=1)
+        return translated
 
     def _runtime_qzeros_format(self) -> int:
         """Return the live qzero word layout, defaulting to the v1 convention.
@@ -2079,8 +2372,8 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
         self._qzeros_format = format
         self._qzeros_format_established = True
         # Keep the persistent marker in sync with the words actually held by the
-        # live buffers. ``accelerate`` builds a shard's load dict from these
-        # buffers, so a stale placeholder would label v2 words as v1 and make
+        # live buffers. a sharded ``load_state_dict`` builds its load dict from
+        # these buffers, so a stale placeholder would label v2 words as v1 and make
         # ``_load_from_state_dict`` convert them a second time.
         marker = self._buffers.get(QZEROS_FORMAT_BUFFER)
         if isinstance(marker, t.Tensor) and marker.numel() == 1:
@@ -2166,6 +2459,15 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
         super()._save_to_state_dict(destination, prefix, keep_vars)
         self._write_checkpoint_layout_qzeros(destination, prefix)
         self._write_state_dict_layout_metadata(destination, prefix)
+        if getattr(self, "_HF_DEFER_SYM_QZEROS", False):
+            # The HF bridge regenerates a symmetric ``qzeros`` from its
+            # constant after loading (the checkpoint tensor is redundant and
+            # may use the legacy floor width). Hide it from the expected-key
+            # set so Transformers' core loader does not compare shapes.
+            from ...utils.checkpoint_state import is_checkpoint_serialization
+
+            if not is_checkpoint_serialization():
+                destination.pop(prefix + "qzeros", None)
 
     def checkpoint_layout_qzeros(self, qzeros=None) -> t.Tensor | None:
         """Return qzeros converted to the checkpoint layout, or ``None``.
@@ -2256,7 +2558,7 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
             return layout
         layout = checkpoint_qzeros_layout(getattr(self, "format", None))
         if layout is not None:
-            # An export shell being filled by accelerate, or a directly
+            # An export shell being filled by the checkpoint loader, or a directly
             # constructed module. Keep the historical restore from the format
             # the module was built for; the caller owns any word conversion.
             return layout
@@ -2265,8 +2567,8 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
     def _incoming_qzeros_is_live(self, state_dict, prefix: str) -> bool:
         """Whether the incoming words are the module's own live buffer.
 
-        ``accelerate`` with ``device_map=None`` loads a sharded checkpoint by
-        handing the module a dict in which every key missing from the current
+        A sharded ``load_state_dict`` (Accelerate's former in-place
+        load path) loads a sharded checkpoint by handing the module a dict in which every key missing from the current
         shard has been refilled from the module's own state. Those entries are
         the live tensors (or a view sharing their storage), not checkpoint
         words, so converting them again would shift every zero point once per
@@ -2318,7 +2620,9 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
         elif isinstance(qzeros, t.Tensor):
             self.qzeros = qzeros.clone()
 
-    def _restore_qzeros_format(self, incoming_format: int, *, assign: bool = False) -> None:
+    def _restore_qzeros_format(
+        self, incoming_format: int, *, assign: bool = False, module_name: Optional[str] = None,
+    ) -> None:
         """Convert the copied qzeros words to this kernel's runtime layout."""
 
         logical_layout = getattr(self, "REQUIRES_FORMAT_V2", False) or (
@@ -2336,7 +2640,10 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
                 from ...utils.model import convert_gptq_v1_to_v2_format_module
 
                 convert_gptq_v1_to_v2_format_module(
-                    self, bits=self.bits, pack_dtype=self.pack_dtype,
+                    self,
+                    bits=self.bits,
+                    pack_dtype=self.pack_dtype,
+                    module_name=module_name,
                 )
             else:
                 self._qzeros_format = 1
@@ -2374,7 +2681,7 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
         # Decide before the copy whether the incoming words are the module's own
         # live buffer. ``assign=True`` rebinds ``self.qzeros`` to the incoming
         # tensor, so asking afterwards would label every genuine checkpoint
-        # load as an accelerate refill and skip the v1->v2 conversion (#4304).
+        # load as a loader refill and skip the v1->v2 conversion (#4304).
         incoming_qzeros_is_live = self._incoming_qzeros_is_live(state_dict, prefix)
         # ``PackedGroupedQuantLinear`` rejects a runtime-layout payload and
         # tolerates a missing layout marker before the copy.
@@ -2404,7 +2711,9 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
                     layout_code != self._load_target_qzeros_format()
                     or not getattr(self, "_qzeros_format_established", False)
                 ):
-                    self._restore_qzeros_format(layout_code, assign=assign)
+                    self._restore_qzeros_format(
+                        layout_code, assign=assign, module_name=prefix.rstrip("."),
+                    )
             elif layout_code == 0:
                 # A runtime-layout payload; the receiver is in the same layout
                 # or ``PackedGroupedQuantLinear`` already refused it above.
@@ -2412,7 +2721,9 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
             elif not incoming_qzeros_is_live:
                 incoming_format = self._incoming_qzeros_format(local_metadata)
                 if incoming_format is not None:
-                    self._restore_qzeros_format(incoming_format, assign=assign)
+                    self._restore_qzeros_format(
+                        incoming_format, assign=assign, module_name=prefix.rstrip("."),
+                    )
         # Derived packed layouts depend on both the loaded words and the
         # checkpoint format. Invalidate only after the format has been restored.
         self._clear_runtime_weight_cache()
@@ -2513,7 +2824,7 @@ class PackableQuantLinear(GPTQQuantLinear):
             # A disk offload replaces the packed leaves with meta placeholders
             # (#5788). Keep the live tables (or leave them absent) until the
             # operands are materialized; rebuilding them here would put the
-            # derived metadata on meta, where accelerate's detach hook cannot
+            # derived metadata on meta, where the offload hook's detach cannot
             # restore it.
             return
 
@@ -2562,7 +2873,7 @@ class PackableQuantLinear(GPTQQuantLinear):
                 self._init_wf_unsqueeze_buffers()
             else:
                 # A disk offload replaces the packed leaves with meta
-                # placeholders (#5788). Accelerate records the buffer names
+                # placeholders (#5788). The offload hook records the buffer names
                 # when it attaches its hook and looks them up when detaching,
                 # so keep the last live tables instead of rebuilding them from
                 # the placeholder device; the decode path rebuilds them once
@@ -2632,12 +2943,23 @@ class PackableQuantLinear(GPTQQuantLinear):
             dim=2,
         ).reshape(self.scales.shape)
 
-    def dequantize_weight(self, num_itr: int = 1, dtype: t.dtype | None = None):
-        zeros = self.unpack_zero_points()
-        if self.planar:
-            weight = planar_unpack_rows(self.qweight, self.bits)
-            return self._dequantize_from_codes(weight, zeros, num_itr=num_itr, dtype=dtype)
+    def _unpack_weight_codes(
+        self,
+        columns: tuple[int, int] | None = None,
+    ) -> t.Tensor:
+        """Unpack the integer weight codes without applying scales or zeros.
 
+        ``columns`` restricts the unpack to ``qweight[:, start:stop]`` so a
+        tiled decoder only materializes the output columns it is about to
+        consume. Rows still cover every input feature; the caller slices them
+        when a partial final packing word overhangs ``in_features``.
+        """
+
+        if self.planar:
+            packed = self.qweight if columns is None else self.qweight[:, columns[0]:columns[1]]
+            return planar_unpack_rows(packed, self.bits)
+
+        qweight = self.qweight if columns is None else self.qweight[:, columns[0]:columns[1]]
         wf_neg_one = getattr(self, "wf_unsqueeze_neg_one", None)
         if wf_neg_one is None:
             raise RuntimeError(
@@ -2648,13 +2970,13 @@ class PackableQuantLinear(GPTQQuantLinear):
         if self.bits in [2, 4, 8]:
             weight = t.bitwise_and(
                 _torch_right_shift(
-                    t.unsqueeze(self.qweight, 1).expand(-1, self.pack_factor, -1),
+                    t.unsqueeze(qweight, 1).expand(-1, self.pack_factor, -1),
                     wf_neg_one  # self.wf.unsqueeze(-1)
                 ).to(self.dequant_dtype),
                 self.maxq
             )
         elif self.bits == 3:
-            weight = self.qweight.reshape(self.qweight.shape[0] // 3, 3, 1, self.qweight.shape[1]).expand(
+            weight = qweight.reshape(qweight.shape[0] // 3, 3, 1, qweight.shape[1]).expand(
                 -1, -1, 12, -1
             )
             weight = _torch_right_shift(weight, wf_neg_one) & 0x7  # self.wf.unsqueeze(-1)
@@ -2666,8 +2988,11 @@ class PackableQuantLinear(GPTQQuantLinear):
             raise NotImplementedError(
                 f"{self.__class__.__name__} does not unpack {self.bits}-bit weights."
             )
-        weight = weight.reshape(weight.shape[0] * weight.shape[1], weight.shape[2])
+        return weight.reshape(weight.shape[0] * weight.shape[1], weight.shape[2])
 
+    def dequantize_weight(self, num_itr: int = 1, dtype: t.dtype | None = None):
+        zeros = self.unpack_zero_points()
+        weight = self._unpack_weight_codes()
         return self._dequantize_from_codes(weight, zeros, num_itr=num_itr, dtype=dtype)
 
     def _dequantize_from_codes(
@@ -2715,6 +3040,10 @@ class PackableQuantLinear(GPTQQuantLinear):
             weights = t.cat(weights, dim=1)
 
         return weights
+
+    def _register_pack_g_idx(self, g_idx: t.Tensor) -> None:
+        """Register the group map as the first buffer written by a packer."""
+        self.register_buffer("g_idx", g_idx)
 
     # FIXME, optimum needs call pack(), we need to remove it
     def pack(
@@ -2770,13 +3099,21 @@ class PackableQuantLinear(GPTQQuantLinear):
                 f"got {word_bits}-bit words. Use pack_original for narrower words."
             )
 
+        # Validate the FP32 operands and FP16 storage before publishing either.
+        scales = scales.T.to(t.float32).contiguous()  # [G, out]
+        zeros = zeros.T.to(t.float32).contiguous()  # [G, out]
+        _validate_pack_affine(scales, zeros, maxq=self.maxq)
+        stored_scales = _scales_for_storage(scales, name=f"{self.name}.scales")
+        scale_zeros = zeros * scales
+        num_groups = scales.shape[0]
+
         # ---------- normalize weight to [out, in] (same as your code) ----------
         W = linear.weight.detach()
         if isinstance(linear, _ConvNd):
             W = W.flatten(1)
-        if isinstance(linear, transformers.pytorch_utils.Conv1D):
+        if is_transformers_conv1d(linear):
             W = W.T
-        W = W.to("cpu", copy=False)
+        W = to_cpu(W)
         try:
             # A loader can hand us a weight whose storage was created under
             # ``inference_mode()`` (so it has no version counter) while the
@@ -2791,22 +3128,14 @@ class PackableQuantLinear(GPTQQuantLinear):
         # ---------- g_idx buffer ----------
         if g_idx.numel() != in_features:
             raise ValueError(f"g_idx length {g_idx.numel()} != in_features {in_features}")
-        g_idx = g_idx.to("cpu")
-        self.register_buffer("g_idx", g_idx)
-
-        # ---------- affine parameters ----------
-        # Match the native/GPU packers: affine intermediates can overflow FP16
-        # even when the original and reconstructed weights are finite.
-        scales = scales.T.to(t.float32).contiguous()  # [G, out]
-        zeros = zeros.T.to(t.float32).contiguous()  # [G, out]
-        scale_zeros = zeros * scales  # [G, out]
-        num_groups = scales.shape[0]
+        g_idx = to_cpu(g_idx)
+        self._register_pack_g_idx(g_idx)
 
         # small buffers
-        self.register_buffer("scales", _scales_for_storage(scales, name=f"{self.name}.scales"))
+        self.register_buffer("scales", stored_scales)
         bias = getattr(linear, "bias", None)
         if bias is not None:
-            self.register_buffer("bias", bias.detach().to("cpu"))
+            self.register_buffer("bias", to_cpu(bias.detach()))
         elif not hasattr(self, "bias"):
             self.bias = None
 
@@ -2937,7 +3266,7 @@ class PackableQuantLinear(GPTQQuantLinear):
         # Pack directly in int32 words. A left shift of a signed int32 wraps
         # exactly like the NumPy uint32 path this replaces, so no wider
         # intermediate (and no extra copy) is needed.
-        zeros_cpu = zeros.detach().to(device="cpu", dtype=t.int32)  # [G, out]
+        zeros_cpu = to_cpu(zeros.detach(), dtype=t.int32)  # [G, out]
 
         if bits in [2, 4, 8]:
             pf = (32 // bits)  # compute locally to avoid relying on attribute
@@ -3025,6 +3354,16 @@ class PackableQuantLinear(GPTQQuantLinear):
         if word_bits != 32:
             raise ValueError("pack_gpu currently supports 32-bit packing words only.")
 
+        scales_g = scales.T.contiguous()  # [G, out]
+        zeros_g = zeros.T.to(t.float32).contiguous()  # [G, out]
+        scales_fp32 = scales_g.to(t.float32)
+        _validate_pack_affine(scales_fp32, zeros_g, maxq=self.maxq)
+        # The FP16 checkpoint cast uses the supplied scale dtype. The affine
+        # multiplication uses FP32, matching the CPU packer.
+        stored_scales = _scales_for_storage(scales_g, name=f"{self.name}.scales")
+        scale_zeros_g = zeros_g * scales_fp32
+        del scales_fp32
+
         MASK32 = (1 << 32) - 1
         mask_tensor = t.tensor(MASK32, dtype=t.int64, device=target_device)
 
@@ -3032,7 +3371,7 @@ class PackableQuantLinear(GPTQQuantLinear):
         # weight = linear.weight.detach()
         if isinstance(linear, _ConvNd):
             weight = weight.flatten(1)
-        if isinstance(linear, transformers.pytorch_utils.Conv1D):
+        if is_transformers_conv1d(linear):
             weight = weight.T
         # weight = weight.to(device=target_device, copy=True)
         out_features, in_features = weight.shape
@@ -3042,26 +3381,18 @@ class PackableQuantLinear(GPTQQuantLinear):
         if g_idx.numel() != in_features:
             raise ValueError(f"g_idx length {g_idx.numel()} != in_features {in_features}")
 
-        g_idx_cpu = g_idx.to(device="cpu", dtype=t.long, copy=False)
+        g_idx_cpu = to_cpu(g_idx, dtype=t.long)
         g_idx_dev = g_idx_cpu.to(device=target_device)
-        self.register_buffer("g_idx", g_idx_cpu.to(dtype=t.int32))
-
-        # Align layout with CPU paths: expect [groups, out_features]
-        scales_g = scales.T.contiguous()
-        zeros_g = zeros.T.contiguous()
-        # Match the reference CPU packer (pack_block_cpu.cpp), which performs the
-        # quant math in float32 (`zeros.to(float) * scales.to(float)`). Keeping the
-        # same precision here is required for bit-exact qweight/qzeros output.
-        scale_zeros_g = zeros_g.to(t.float32) * scales_g.to(t.float32)
+        self._register_pack_g_idx(g_idx_cpu.to(dtype=t.int32))
 
         scales_dev = scales_g.to(device=target_device)
         zeros_dev = zeros_g.to(device=target_device)
         scale_zeros_dev = scale_zeros_g.to(device=target_device)
 
-        self.register_buffer("scales", _scales_for_storage(scales_g, name=f"{self.name}.scales").to(device="cpu"))
+        self.register_buffer("scales", to_cpu(stored_scales))
         bias = getattr(linear, "bias", None)
         if bias is not None:
-            self.register_buffer("bias", bias.detach().to(device="cpu"))
+            self.register_buffer("bias", to_cpu(bias.detach()))
         else:
             self.bias = None
 
@@ -3163,8 +3494,24 @@ class PackableQuantLinear(GPTQQuantLinear):
 
         t.cuda.synchronize(device=target_device)
 
-        self.register_buffer("qweight", qweight_dev.to(device="cpu", dtype=self.pack_dtype))
-        self.register_buffer("qzeros", qzeros_dev.to(device="cpu", dtype=self.pack_dtype))
+        # Reuse the GB10 staging buffer for both packed outputs.
+        staging = {}
+        self.register_buffer(
+            "qweight",
+            to_cpu(
+                qweight_dev,
+                dtype=self.pack_dtype,
+                staging=staging,
+            ),
+        )
+        self.register_buffer(
+            "qzeros",
+            to_cpu(
+                qzeros_dev,
+                dtype=self.pack_dtype,
+                staging=staging,
+            ),
+        )
         self.qzero_format(format=2)
 
         del weight, scales_dev, zeros_dev, scale_zeros_dev, qweight_dev, qzeros_dev
@@ -3236,7 +3583,7 @@ class PackableQuantLinear(GPTQQuantLinear):
             # Bit-packing an unchecked value wraps it modulo 2**bits and turns
             # a small reconstruction error into a full-range weight error.
             block.clamp_(0, self.maxq)
-            return block.to(device="cpu", dtype=t.int32)
+            return to_cpu(block, dtype=t.int32)
 
         def _pack_rows(codes: t.Tensor, i0: int):
             """Pack one block's codes; return ``(words, first_dst_row)``."""
@@ -3282,34 +3629,34 @@ class PackableQuantLinear(GPTQQuantLinear):
     @t.inference_mode(False)
     def pack_original(self, linear: nn.Module, scales: t.Tensor, zeros: t.Tensor, g_idx: t.Tensor=None):
         with threadpool_limits(limits=1):
+            # Widen the affine operands before checking them and multiplying.
+            scales = scales.T.to(t.float32).contiguous()
+            zeros = zeros.T.to(t.float32).contiguous()
+            _validate_pack_affine(scales, zeros, maxq=self.maxq)
+            stored_scales = _scales_for_storage(scales, name=f"{self.name}.scales")
+            scale_zeros = zeros * scales
+
             # TODO why did we need to clone? at packing, the original weight is no longer used by other processors?
             # W = linear.weight.data.clone()
             W = linear.weight.data
             is_embedding = isinstance(linear, nn.Embedding)
             if isinstance(linear, _ConvNd):
                 W = W.flatten(1)
-            if isinstance(linear, transformers.pytorch_utils.Conv1D):
+            if is_transformers_conv1d(linear):
                 W = W.T
 
-            # TODO why clone?
-            # self.g_idx = g_idx.clone() if g_idx is not None else self.g_idx
-            self.register_buffer("g_idx", g_idx if g_idx is not None else self.g_idx )
+            self._register_pack_g_idx(g_idx if g_idx is not None else self.g_idx)
 
-            # Widen before multiplying/adding, not after a low-precision
-            # intermediate has already overflowed or rounded an endpoint. The
-            # affine tables are small: they are per group, not per weight.
-            scales = scales.T.to(t.float32).contiguous()
-            zeros = zeros.T.to(t.float32).contiguous()
-            scale_zeros = zeros * scales
+            # The caller may have staged the affine tables on CPU while the
+            # source layer is still on its quantization device.
+            W = W.to(device=scales.device)
 
-            # TODO why clone?
-            # self.scales = scales.clone().to(dtype=t.float16)
-            self.register_buffer("scales", _scales_for_storage(scales, name=f"{self.name}.scales"))
+            self.register_buffer("scales", stored_scales)
 
             if hasattr(linear, "bias") and linear.bias is not None:
                 # TODO why clone?
                 # self.bias = linear.bias.clone().to(dtype=t.float16)
-                self.register_buffer("bias", linear.bias.detach())
+                self.register_buffer("bias", linear.bias.detach().to(device=scales.device))
             elif not hasattr(self, "bias"):
                 self.bias = None
 
@@ -3328,7 +3675,7 @@ class PackableQuantLinear(GPTQQuantLinear):
 
             self.register_buffer("qweight", qweight.to(dtype=self.pack_dtype))
 
-            zeros = zeros.to(device="cpu", dtype=t.int32)
+            zeros = to_cpu(zeros, dtype=t.int32)
             if self.bits in [2, 4, 8]:
                 if zeros.shape[1] % self.pack_factor == 0:
                     qzeros = _pack_code_cols_2_4_8(zeros, self.bits, self.pack_factor)
@@ -3399,6 +3746,8 @@ class PackableQuantLinear(GPTQQuantLinear):
             # print("self qw", self.qweight, self.scales, self.qzeros)
 
 class AWQuantLinear(PackedGroupedQuantLinear):
+    PACK_ARGS = ("scales", "zeros", "g_idx")
+
     def __init__(self,
                  bias: bool = False,
                  register_buffers: bool = False,

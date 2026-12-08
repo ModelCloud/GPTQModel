@@ -98,12 +98,14 @@ def test_gemv_cdna_values_unchanged():
     assert cfg == (512, 8, 8)
 
 
-def _oracle_fp64(x: torch.Tensor, module: TorchLinear) -> torch.Tensor:
+def _oracle_fp64(
+    x: torch.Tensor, module: TorchLinear, input_scale: torch.Tensor | None = None
+) -> torch.Tensor:
     """Independent oracle.
 
     Decodes the packed codes with Torch integer shifts and accumulates in FP64.
-    The dequantized weights are rounded to the activation dtype first, which is
-    the arithmetic the reference Torch and Triton dequant paths both specify.
+    Plain GPTQ rounds the affine weight to the activation dtype. SINQ folds
+    the column scale into the weight and consumes the wide product.
     The returned tensor excludes bias; the caller applies the module's fused
     bias epilogue at FP64 before comparing visible outputs.
     """
@@ -115,10 +117,12 @@ def _oracle_fp64(x: torch.Tensor, module: TorchLinear) -> torch.Tensor:
     codes = codes.reshape(module.in_features, module.out_features)
     zeros = ((module.qzeros.to(torch.int64).unsqueeze(-1) >> shifts[None, None, :]) & maxq)
     zeros = zeros.reshape(module.scales.shape[0], module.out_features)
-    weights = ((codes - zeros[group_index]).float() * module.scales[group_index].float()).to(x.dtype)
-    weights = weights.double()
-    output = x.double() @ weights
-    return output
+    weights = (codes - zeros[group_index]).double() * module.scales[group_index].double()
+    if input_scale is not None:
+        weights = weights * input_scale.double().unsqueeze(1)
+    else:
+        weights = weights.to(x.dtype).double()
+    return x.double() @ weights
 
 
 def _make_module(in_features: int, out_features: int, dtype: torch.dtype,
@@ -216,6 +220,46 @@ def _assert_gemv_case(dtype, shape, group_size, desc_act, bias, bits):
             f"{int(unexplained.sum())} visible element(s) differ without the FP32 accumulation "
             f"error crossing the rounding boundary; max raw-vs-fp64 drift={drift.max().item():.3e}"
         )
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize(
+    ("dtype", "extreme_activation"),
+    [
+        (torch.float16, False),
+        (torch.bfloat16, False),
+        (torch.bfloat16, True),
+    ],
+)
+def test_gptq_gemv_applies_input_channel_scale(dtype, extreme_activation):
+    arch_name = _device_arch()
+    if arch_name not in ("gfx950", "gfx1201"):
+        pytest.skip(f"registered fused ROCm GPU required (found {arch_name or 'none'})")
+    torch.manual_seed(812)
+    module = _make_module(2048, 1024, dtype, 128, False, False)
+    x = torch.randn(1, 2048, device="cuda", dtype=dtype)
+    scale = torch.rand(2048, device="cuda", dtype=torch.float32) + 0.5
+
+    if extreme_activation:
+        x.zero_()
+        x[0, 0] = torch.finfo(dtype).max
+        scale.fill_(2.0)
+        module.scales.fill_(2.0**-12)
+        assert torch.isinf(x[0, 0].float() * scale[0])
+
+    with torch.inference_mode():
+        expected = _oracle_fp64(x, module, input_scale=scale)
+        raw = gptq_gemv(
+            x, module.qweight, module.scales, module.qzeros, module.g_idx,
+            out_dtype=torch.float32, bits=module.bits, input_scale=scale,
+        )
+    torch.cuda.synchronize()
+    drift = (raw.double() - expected).abs().max().item()
+    reference = max(expected.abs().max().item(), 1.0)
+    assert drift <= 2e-3 * reference, (
+        f"FP32 accumulation drift {drift:.3e} exceeds {2e-3 * reference:.3e} "
+        f"(reference max |out|={reference:.3e})"
+    )
 
 
 _SHAPES = [

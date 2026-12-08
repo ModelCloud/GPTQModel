@@ -1,6 +1,6 @@
-# Vendored from huggingface/transformers v5.23.0 (Apache-2.0) by GPT-QModel.
-# GPT-QModel: modernized to Transformers 5.23 conventions (no legacy return paths).
-# Do not edit by hand except to keep it on the 5.23 ABI; see docs/transformers5-model-ports.md.
+# Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
+# GPT-QModel: modernized to Transformers 5.25 conventions (no legacy return paths).
+# Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
 # Copyright 2025 TII and the HuggingFace Inc. team. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -57,8 +57,8 @@ class FalconH1Config(PreTrainedConfig):
     """
 
     model_type = "falcon_h1"
+    base_model_tp_plan = {"embed_tokens": "embedding_rowwise"}
     attribute_map = {"layer_types": "layers_block_type"}
-    keys_to_ignore_at_inference = ["past_key_values"]
 
     vocab_size: int = 128000
     tie_word_embeddings: bool = False

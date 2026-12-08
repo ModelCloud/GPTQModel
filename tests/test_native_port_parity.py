@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Vendored Transformers 5.23 families must equal Transformers 5.23 exactly.
+"""Vendored Transformers 5.26 families must equal Transformers 5.26 exactly.
 
 Each fixture under tests/fixtures/ports/native_parity was dumped from
 Transformers' own model tester by scripts/generate_native_port_parity_fixtures.py.
@@ -143,12 +143,12 @@ def test_vendored_family_matches_transformers(family, tmp_path):
 def test_every_vendored_family_has_parity_coverage():
     native = Path(__file__).resolve().parents[1] / "gptqmodel" / "models" / "ports" / "native"
     families = {p.name for p in native.iterdir() if p.is_dir() and p.name not in {"auto", "__pycache__"}}
-    # No importable Transformers 5.23 model tester for these; hand-written parity tests below.
-    without_tester = {"bart", "llama4", "opt"}
+    # No importable Transformers 5.26 model tester for these; hand-written parity tests below.
+    without_tester = {"bart", "opt"}
     assert families - without_tester <= set(CASES), sorted(families - without_tester - set(CASES))
 
 
-# Llama4 has no Transformers 5.23 model tester, so its parity check is hand-written: tiny text-only and
+# Also exercise Llama4 with tiny text-only and
 # conditional-generation (vision + MoE text) configs, default dict outputs plus every optional output path.
 LLAMA4_TEXT = {
     "vocab_size": 99, "hidden_size": 32, "intermediate_size": 37, "intermediate_size_mlp": 64,
@@ -208,16 +208,6 @@ def test_vendored_llama4_matches_transformers(model_name, tmp_path):
 
     inputs = _llama4_inputs(model_name)
     _assert_hand_variants("llama4", native, vendored, model_name, inputs)
-    if model_name == "Llama4VisionModel":
-        # Native crashes on output_attentions alone (NATIVE_BUGS); its attentions with both flags set
-        # are the oracle for the vendored output_attentions-only call.
-        with torch.no_grad():
-            expected = native(**inputs, output_attentions=True, output_hidden_states=True)
-            actual = vendored(**inputs, output_attentions=True)
-        assert list(actual.keys()) == ["last_hidden_state", "attentions"]
-        _assert_same(expected.last_hidden_state, actual.last_hidden_state, "last_hidden_state")
-        _assert_same(expected.attentions, actual.attentions, "attentions")
-
     # A Transformers-saved checkpoint must load into the vendored class with identical outputs.
     checkpoint = tmp_path / model_name
     native.save_pretrained(checkpoint)
@@ -251,25 +241,17 @@ FORWARD_VARIANTS = {
     "return_dict_false": {"return_dict": False},
     "return_dict_false_all_outputs": {"return_dict": False, "output_hidden_states": True, "output_attentions": True},
 }
-# Variants native Transformers 5.23 itself raises on (the vendored class must raise the same type,
-# except for the NATIVE_BUGS where the vendored class must work and is checked separately).
+# Variants native Transformers 5.26 itself raises on (the vendored class must raise the same type,
+# including each unsupported output variant).
 # Absent capabilities (no `labels` argument, no cache returned, not a GenerationMixin) are not
 # listed: those variants do not exist for the class.
 NATIVE_UNSUPPORTED = {
-    "llama4": {
-        "Llama4VisionModel/output_attentions": (
-            "native 5.23 bug: with output_attentions alone Llama4VisionModel reads output[2] of a 2-tuple "
-            "(IndexError); the vendored class returns the attentions, checked against native's "
-            "output_hidden_states+output_attentions call"
-        ),
-    },
     "timm_wrapper": {
         f"{name}/{variant}": "timm models do not expose attention weights (native raises ValueError)"
         for name in ("TimmWrapperModel", "TimmWrapperForImageClassification")
         for variant in ("output_attentions", "return_dict_false_all_outputs")
     },
 }
-NATIVE_BUGS = {"llama4": frozenset({"Llama4VisionModel/output_attentions"})}
 CLASSIFICATION_SUFFIXES = ("ForSequenceClassification", "ForImageClassification", "ForAudioClassification", "ForMultipleChoice")
 # Step-2 inputs keep only text inputs: like generation, media inputs are consumed by the prefill.
 STEP_KEEP = {"input_ids", "attention_mask"}
@@ -327,8 +309,7 @@ def _describe(exc):
 class _Checker:
     """Collects mismatches (all of them, not just the first) and natively unsupported variants."""
 
-    def __init__(self, native_bugs=frozenset()):
-        self.native_bugs = native_bugs
+    def __init__(self):
         self.failures = []
         self.unsupported = {}
         self.compared = []
@@ -340,10 +321,7 @@ class _Checker:
         if native_error is not None:
             self.unsupported[label] = _describe(native_error)
             self.raised.append(label)
-            if label in self.native_bugs:
-                if vendored_error is not None:
-                    self.failures.append(f"{label}: documented native bug, but vendored raised {_describe(vendored_error)}")
-            elif vendored_error is None or type(vendored_error) is not type(native_error):
+            if vendored_error is None or type(vendored_error) is not type(native_error):
                 self.failures.append(f"{label}: native raised {_describe(native_error)}; vendored gave {vendored_error!r}")
             return None, None
         if vendored_error is not None:
@@ -380,7 +358,7 @@ def _label_kwargs(name, model_class, config, inputs):
     return None
 
 
-CACHE_KEYS = ("past_key_values", "cache_params")  # cache_params: Mamba-style families
+CACHE_KEYS = ("cache",)
 
 
 def _next_steps(inputs, output, config, cache_key, keep_mask=True):
@@ -437,14 +415,14 @@ def _build_pair(native_class, vendored_class, native_config, vendored_config, at
     return native, vendored
 
 
-def assert_variants_match(native, vendored, name, inputs, native_bugs=frozenset()):
+def assert_variants_match(native, vendored, name, inputs):
     """Run every call variant on an identically initialized (eager) native/vendored pair.
 
     Returns ({variant label: reason} for variants that do not apply or that Transformers itself
     does not support, the mismatches, the compared labels, the labels native raised on).
     """
 
-    check = _Checker(native_bugs)
+    check = _Checker()
     config = native.config
     for variant, kwargs in FORWARD_VARIANTS.items():
         check.compare(native, vendored, "forward", {**inputs, **kwargs}, f"{name}/{variant}")
@@ -526,7 +504,7 @@ def test_vendored_family_call_variants_match_transformers(family):
 
 def _assert_hand_variants(family, native, vendored, model_name, inputs):
     unsupported, failures, compared, raised = assert_variants_match(
-        native, vendored, model_name, inputs, NATIVE_BUGS.get(family, frozenset())
+        native, vendored, model_name, inputs
     )
     _record_report(family, unsupported, failures, compared)
     assert not failures, "\n".join(failures)
@@ -575,7 +553,7 @@ def _text_inputs(batch=2, length=9, eos=None, vocab=90, seed=0):
     return input_ids, attention_mask
 
 
-# BART and OPT: the Transformers 5.23 testers exist but cannot be imported here (they need the
+# BART and OPT: the Transformers 5.26 testers exist but cannot be imported here (they need the
 # `timeout_decorator` test dependency), so these tiny configs are hand-written.
 BART_CONFIG = {
     "vocab_size": 99, "d_model": 16, "encoder_layers": 2, "decoder_layers": 2, "encoder_attention_heads": 4,
@@ -621,3 +599,159 @@ def test_vendored_opt_matches_transformers(model_name, projection, tmp_path):
     _assert_hand_family_parity(
         "opt", "OPTConfig", config, model_name, {"input_ids": input_ids, "attention_mask": attention_mask}, tmp_path
     )
+
+
+@pytest.mark.parametrize("family", ["qwen2", "qwen2_moe", "qwen3", "qwen3_moe"])
+def test_qwen_single_kv_head_with_sliding_attention(family):
+    spec = json.loads((FIXTURES / f"{family}.json").read_text())
+    options = dict(spec["config"], use_sliding_window=True, sliding_window=2, num_key_value_heads=1)
+    if family != "qwen3_moe":
+        options["layer_types"] = ["full_attention", "sliding_attention"]
+    if family.startswith("qwen3"):
+        options.update(head_dim=8, attention_bias=True)
+    if family.endswith("_moe"):
+        options.update(mlp_only_layers=[0], norm_topk_prob=True, output_router_logits=True)
+    configs = _classes(family, spec["config_module"], spec["config_class"])
+    lm_name = next(name for _, name in spec["model_classes"] if name.endswith("ForCausalLM"))
+    models = _classes(family, f"modeling_{family}", lm_name)
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(17)
+        reference, local = [
+            model(config.from_dict(options, attn_implementation="eager")).eval()
+            for model, config in zip(models, configs)
+        ]
+    local.load_state_dict(reference.state_dict())
+    ids = torch.tensor([[0, 2, 5, 6, 7], [3, 4, 5, 6, 7]])
+    inputs = {"input_ids": ids, "labels": ids, "attention_mask": ids.ne(0), "use_cache": False,
+                  "output_hidden_states": True, "output_attentions": True}
+    with torch.no_grad():
+        expected, actual = reference(**inputs), local(**inputs)
+    assert expected.keys() == actual.keys()
+    for want, got in zip(_flatten(expected), _flatten(actual), strict=True):
+        assert torch.equal(want, got)
+
+
+def test_gpt2_multiple_choice_token_types():
+    reference_config, local_config = _classes("gpt2", "configuration_gpt2", "GPT2Config")
+    reference_class, local_class = _classes("gpt2", "modeling_gpt2", "GPT2DoubleHeadsModel")
+    options = {"vocab_size": 32, "n_positions": 16, "n_embd": 16, "n_layer": 1, "n_head": 2, "bos_token_id": 1, "eos_token_id": 2}
+    reference = reference_class(reference_config(**options)).eval()
+    local = local_class(local_config(**options)).eval()
+    local.load_state_dict(reference.state_dict())
+    tokens = torch.arange(24).reshape(2, 3, 4)
+    inputs = {"input_ids": tokens, "token_type_ids": tokens % 2, "mc_token_ids": tokens[..., -1] % 4}
+    with torch.no_grad():
+        expected = reference(**inputs)
+        actual = local(**inputs)
+    torch.testing.assert_close(actual.logits, expected.logits, rtol=0, atol=0)
+    torch.testing.assert_close(actual.mc_logits, expected.mc_logits, rtol=0, atol=0)
+
+
+def test_gpt2_upcast_eager_attention():
+    reference_config, local_config = _classes("gpt2", "configuration_gpt2", "GPT2Config")
+    reference_class, local_class = _classes("gpt2", "modeling_gpt2", "GPT2Attention")
+    options = {"n_embd": 24, "n_head": 2, "reorder_and_upcast_attn": True, "attn_implementation": "eager"}
+    reference = reference_class(reference_config(**options), layer_idx=0).eval().bfloat16()
+    local = local_class(local_config(**options), layer_idx=0).eval().bfloat16()
+    rng = torch.Generator().manual_seed(42)
+    with torch.no_grad():
+        reference.c_attn.weight.copy_(torch.randn(reference.c_attn.weight.shape, generator=rng) * 0.25)
+        local.load_state_dict(reference.state_dict())
+        hidden = torch.randn(2, 8, 24, generator=rng).bfloat16()
+        expected = reference(hidden)
+        actual = local(hidden)
+    torch.testing.assert_close(actual[1], expected[1], rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("family", ["gpt2", "gpt_bigcode", "gptj", "gpt_neo", "gpt_neox", "falcon", "bloom", "mpt"])
+def test_decoder_classification_and_qa_heads(family):
+    spec = json.loads((FIXTURES / f"{family}.json").read_text())
+    reference_config, local_config = _classes(family, spec["config_module"], spec["config_class"])
+    name = spec["config_class"].removesuffix("Config")
+    module = "modeling_" + family
+    reference_module = importlib.import_module(f"transformers.models.{family}.{module}")
+    tokens = torch.tensor([[1, 2, 3, 4]])
+    for suffix in ("ForSequenceClassification", "ForTokenClassification", "ForQuestionAnswering"):
+        if not hasattr(reference_module, name + suffix):
+            continue
+        reference_class, local_class = _classes(family, module, name + suffix)
+        expected, actual = _build_pair(reference_class, local_class, reference_config.from_dict(dict(spec["config"])),
+                                       local_config.from_dict(dict(spec["config"])))
+        with torch.no_grad():
+            reference = expected(tokens)
+            local = actual(tokens)
+        _assert_same(reference, local, name + suffix)
+
+
+@pytest.mark.parametrize("family", ["qwen2_vl", "qwen2_5_vl", "qwen3_vl"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_qwen_visual_merge_multiple_modalities(family, dtype):
+    spec = json.loads((FIXTURES / f"{family}.json").read_text())
+    options = spec["config"]
+    options["vision_config"].update(patch_size=2, spatial_merge_size=2)
+    if family == "qwen2_5_vl":
+        options["vision_config"].update(window_size=8, fullatt_block_indexes=[1])
+    configs = _classes(family, spec["config_module"], spec["config_class"])
+    module, name = next(item for item in spec["model_classes"] if item[1].endswith("ForConditionalGeneration"))
+    classes = _classes(family, module, name)
+    reference, local = _build_pair(*classes, *(config.from_dict(options) for config in configs), attn_implementation="eager")
+    reference, local = reference.to(dtype), local.to(dtype)
+    image, video, start = [options[key] for key in ("image_token_id", "video_token_id", "vision_start_token_id")]
+    ids = torch.tensor([[8, start] + [image] * 6 + [7, start] + [video] * 2 + [9]])
+    generator = torch.Generator().manual_seed(44)
+    inputs = {
+        "input_ids": ids,
+        "attention_mask": torch.ones_like(ids),
+        "image_grid_thw": torch.tensor([[1, 4, 6]]),
+        "video_grid_thw": torch.tensor([[1, 2, 4]]),
+        "pixel_values": torch.randn(24, 24, generator=generator),
+        "pixel_values_videos": torch.randn(8, 24, generator=generator),
+        "mm_token_type_ids": (ids == image).long() + 2 * (ids == video),
+        "use_cache": False,
+    }
+    with torch.no_grad():
+        _assert_same(reference(**inputs), local(**inputs), family)
+
+
+@pytest.mark.parametrize(("family", "dense"), [("cohere2_moe", "cohere2"), ("granitemoe", "granite"),
+                                              ("granitemoe_swa", "granite_swa"), ("gemma4", "gemma4_unified"),
+                                              ("lfm2_moe", "lfm2")])
+def test_dense_parent_expert_cache_keeps_moe_dispatch(family, dense, monkeypatch):
+    spec = json.loads((FIXTURES / f"{family}.json").read_text())
+    for module, name in spec["model_classes"]:
+        reference, local = _classes(family, module, name)
+        for base in local.__mro__[1:]:
+            if base.__module__.endswith(f".modeling_{dense}"):
+                monkeypatch.setattr(base, "_can_set_experts_implementation_cached_value", False, raising=False)
+        assert local._can_set_experts_implementation() == reference._can_set_experts_implementation()
+
+
+@pytest.mark.parametrize("families", [("granite", "granitemoe"), ("granitemoe", "granite"),
+                                      ("cohere2", "cohere2_moe"), ("cohere2_moe", "cohere2")])
+@torch.no_grad()
+def test_interleaved_dense_and_moe_cached_decode(families):
+    pending = []
+    for family in families:
+        spec = json.loads((FIXTURES / f"{family}.json").read_text())
+        module, name = next(pair for pair in spec["model_classes"] if pair[1].endswith("ForCausalLM"))
+        configs = _classes(family, spec["config_module"], spec["config_class"])
+        reference, local = _build_pair(*_classes(family, module, name),
+                                       *(config.from_dict(spec["config"]) for config in configs))
+        inputs = _class_inputs(name, _inputs(family, spec))
+        ref_output = reference(**inputs, use_cache=True)
+        local_output = local(**inputs, use_cache=True)
+        torch.testing.assert_close(local_output.logits, ref_output.logits, rtol=0, atol=0)
+        pending.append((reference, local, _next_steps(inputs, ref_output, reference.config, "past_key_values"),
+                        _next_steps(inputs, local_output, local.config, "past_key_values")))
+    for reference, local, ref_step, local_step in pending:
+        torch.testing.assert_close(local(**local_step).logits, reference(**ref_step).logits, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(("family", "backend"), [("qwen3_5", "experts"), ("qwen3_5_moe", "experts"),
+                                                 ("gpt_neo", "attn"), ("deepseek_v4", "attn")])
+def test_native_backend_switching_capability(family, backend):
+    spec = json.loads((FIXTURES / f"{family}.json").read_text())
+    for module, name in spec["model_classes"]:
+        reference, local = _classes(family, module, name)
+        method = f"_can_set_{backend}_implementation"
+        assert getattr(local, method)() == getattr(reference, method)()

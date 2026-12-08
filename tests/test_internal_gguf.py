@@ -341,3 +341,64 @@ def test_internal_gguf_inspect_quantized_checkpoint_detects_qwen3_spec(tensor_qt
     assert spec.bits_alias == bits_alias
     assert spec.tensor_qtype == tensor_qtype
     assert spec.lm_head_quantized is True
+
+
+@pytest.mark.parametrize("tail", [b"", bytes(28), b"marker", bytes(32), bytes(27) + b"x"])
+def test_gguf_accepts_only_tensor_data_and_final_alignment(tmp_path, tail):
+    path = _write_minimal_gguf_tensor(
+        tmp_path, tensor_type=internal_gguf.GGMLQuantizationType.F32,
+        shape=(1,), data=struct.pack("<f", 1.25) + tail,
+    )
+    if tail in (b"", bytes(28)):
+        assert internal_gguf.GGUFReader(path).get_tensor(0).data.item() == 1.25
+    else:
+        with pytest.raises(ValueError, match="Unsafe GGUF"):
+            internal_gguf.GGUFReader(path)
+
+
+@pytest.mark.parametrize("policy", [True, False])
+def test_public_gguf_refuses_overlay_before_transformers(tmp_path, monkeypatch, policy):
+    from transformers import PreTrainedConfig
+
+    from gptqmodel import GPTQModel
+
+    path = _write_minimal_gguf_tensor(
+        tmp_path, tensor_type=internal_gguf.GGMLQuantizationType.F32, shape=(1,), data=bytes(4),
+    )
+    internal_gguf.validate_gguf_file(path)
+    with path.open("ab") as stream:
+        stream.write(b"marker")
+    monkeypatch.setattr(PreTrainedConfig, "get_config_dict", lambda *a, **kw: pytest.fail("read unsafe GGUF"))
+    with pytest.raises(ValueError, match="Unsafe GGUF"):
+        GPTQModel.load(str(path), device="cpu", kernel=KernelConfig(gguf_native_quantized_loader=policy))
+
+
+@pytest.mark.parametrize("key", ["tokenizer.chat_template", "tokenizer.chat_template.tool_use"])
+def test_gguf_template_checked_even_without_tensors(tmp_path, key):
+    template = "{{ messages[0].content }}\u2063"
+    field = _encode_gguf_string(key) + struct.pack("<I", 8) + _encode_gguf_string(template)
+    path = tmp_path / "metadata.gguf"
+    path.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, 1) + field)
+    with pytest.raises(ValueError, match="Unsafe chat template"):
+        internal_gguf.validate_gguf_file(path)
+
+
+def test_gguf_padding_and_extents_follow_physical_order(tmp_path):
+    # Independent two-tensor file with the descriptor order reversed.
+    path = tmp_path / "layout.gguf"
+    def descriptor(name, offset):
+        return _encode_gguf_string(name) + struct.pack("<IQIQ", 1, 1, 0, offset)
+
+    header = b"GGUF" + struct.pack("<IQQ", 3, 2, 0)
+    def write(second, *, metadata_pad=0, tensor_pad=0, truncate=False):
+        directory = header + descriptor("b", second) + descriptor("a", 0)
+        payload = struct.pack("<f", 2) + bytes([tensor_pad]) * 28 + struct.pack("<f", 3)
+        path.write_bytes(directory + bytes([metadata_pad]) * (-len(directory) % 32) + (payload[:-1] if truncate else payload))
+
+    write(32)
+    assert [t.data.item() for t in internal_gguf.GGUFReader(path).tensors] == [3, 2]
+    for offset, options in [(0, {}), (4, {}), (64, {}), (32, {"metadata_pad": 1}),
+                            (32, {"tensor_pad": 1}), (32, {"truncate": True})]:
+        write(offset, **options)
+        with pytest.raises(ValueError, match="Unsafe GGUF"):
+            internal_gguf.validate_gguf_file(path)

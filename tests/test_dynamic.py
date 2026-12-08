@@ -58,7 +58,8 @@ class TestDynamic(ModelTest):
 
         if prompt is None:
             prompt = self.INFERENCE_PROMPT
-        inputs = tokenizer(prompt, return_tensors="pt")
+        device = model.model.get_input_embeddings().weight.device
+        inputs = tokenizer(prompt, return_tensors="pt").to(device)
         with torch.inference_mode():
             logits = model(**inputs).logits.detach().clone()
             generated = model.generate(
@@ -142,7 +143,9 @@ class TestDynamic(ModelTest):
             save_file(tensors, os.path.join(corrupt_dir, shard.name), metadata=metadata)
             del tensors
 
-            corrupted_model = GPTQModel.load(corrupt_dir, backend=BACKEND.TORCH)
+            corrupted_model = GPTQModel.load(
+                corrupt_dir, backend=BACKEND.TORCH, device=ref_logits.device
+            )
             try:
                 _, _, corrupted_logits, _ = self._capture_reload_reference(
                     corrupted_model, self.tokenizer, prompt
@@ -257,7 +260,13 @@ class TestDynamic(ModelTest):
             model.save(tmp_dir)
             del model
 
-            q_model = GPTQModel.load(tmp_dir, backend=BACKEND.TORCH)
+            # Reload on the in-session model's device: a bitwise comparison
+            # across devices measures kernel numerics, not the round trip.
+            # Quantization leaves the model on CPU, while a plain reload
+            # targets the default accelerator on a CUDA host.
+            q_model = GPTQModel.load(
+                tmp_dir, backend=BACKEND.TORCH, device=reference[2].device
+            )
             self._assert_reload_matches_in_session(q_model, self.tokenizer, reference)
             self._assert_corrupted_checkpoint_is_detected(tmp_dir, reference)
 

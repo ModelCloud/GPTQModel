@@ -24,7 +24,7 @@ try:
     from timm.models._manipulate import checkpoint_seq, named_apply
 except ImportError as exc:
     raise ImportError(
-        "DeepSeek-VL2 vision requires timm and torchvision; install with `pip install 'gptqmodel[vision]'` "
+        "DeepSeek-VL2 vision requires timm and torchvision; install with `pip install 'gptqmodel[media]'` "
         "using a torchvision build compatible with your PyTorch installation."
     ) from exc
 

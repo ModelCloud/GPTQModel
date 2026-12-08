@@ -99,6 +99,23 @@ _EXTENSION_SPECS = (
         ),
     ),
     _ExtensionSpec(
+        name="fitq",
+        aliases=(),
+        resolve=lambda: _resolve_extension_attr("gptqmodel.utils.fitq", "_EXTENSION"),
+        supported=lambda: _resolve_attr("gptqmodel.utils.fitq", "host_supported")(),
+        unsupported_error=lambda: "FITQ native kernels require CUDA SM80+ or ROCm gfx1200/gfx1201.",
+    ),
+    _ExtensionSpec(
+        name="fitq_cpu",
+        aliases=(),
+        resolve=lambda: _resolve_extension_attr("gptqmodel.utils.fitq_cpu", "_EXTENSION"),
+    ),
+    _ExtensionSpec(
+        name="cptc_cpu",
+        aliases=(),
+        resolve=lambda: _resolve_extension_attr("gptqmodel.utils.cptc_cpu", "_EXTENSION"),
+    ),
+    _ExtensionSpec(
         name="cptc",
         aliases=(),
         resolve=lambda: _resolve_extension_attr("gptqmodel.utils.cptc", "_EXTENSION"),

@@ -1,0 +1,6 @@
+Independent implementations of the MusicGen codec language model decoders.
+Based on “Simple and Controllable Music Generation,” the released checkpoint
+schemas and the published MusicGen and MusicGen Melody API documentation.
+https://arxiv.org/abs/2306.05284
+https://huggingface.co/facebook/musicgen-small
+https://huggingface.co/facebook/musicgen-melody

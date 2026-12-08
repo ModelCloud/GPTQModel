@@ -17,7 +17,9 @@ import numpy as np
 import torch
 
 from ...models._const import DEVICE, PLATFORM
-from ...quantization import FORMAT, METHOD
+from ...quantization import FORMAT, METHOD, SINQ_SUPPORTED_GROUP_SIZES
+from ...quantization import fitq_codec as codec
+from ...quantization.cptc_yaqa import TILE_COLUMNS
 from ...utils.backend import BACKEND
 from ...utils.mlx_packing import (
     repack_awq,
@@ -31,15 +33,29 @@ from ...utils.mlx_packing import (
 from . import AWQuantLinear, BaseQuantLinear, GPTQQuantLinear
 from ._compile_support import COMPILE_LEVEL
 from .bitsandbytes import BitsAndBytesLinear
+from .cptc import CPTCLinear
+from .fitq import FITQLinear
 from .gemv_awq import AwqGEMVLinear
 from .gemv_fast_awq import AwqGEMVFastLinear, LLMAwqLinear
 from .gguf import GGUFTorchLinear
+from .llvq_torch import LLVQLinear
 from .macaq import MacaqLinear
 from .nf12 import NF12Linear
+from .nvfp4 import NVFP4Linear
 from .paro import ParoLinear
 from .qqq import QQQTorchLinear
+from .sinq import SinqLinear
+from .tetra_torch import TetraLinear
 from .torch import TorchLinear
 from .torch_awq import AwqTorchLinear
+from .tt_blockfloat import (
+    BLOCKFLOAT_BLOCK,
+    TTBlockfloatEmbedding,
+    TTBlockfloatLinear,
+    packed_code_bytes,
+)
+from .twla import TwlaTorchLinear
+from .vptq_torch import VPTQLinear
 
 
 class _MlxLinearContract:
@@ -105,7 +121,7 @@ class _MlxLinearContract:
             sym=module.sym,
             in_features=module.in_features,
             out_features=module.out_features,
-            pack_dtype=module.pack_dtype,
+            pack_dtype=getattr(module, "pack_dtype", torch.int32),
             dtype=None,
             device=DEVICE.MPS,
             adapter=module.adapter,
@@ -783,7 +799,7 @@ class ParoMlxQuantLinear(_MlxLinearContract, ParoLinear):
             return False
         pairs = module.pairs.detach().to("cpu", torch.int64).reshape(module.krot, groups, module.group_size)
         expected = torch.arange(module.group_size).expand(module.krot, groups, -1)
-        return torch.equal(pairs.sort(dim=-1).values, expected)
+        return torch.equal(pairs.sort(dim=-1, stable=True).values, expected)
 
 
 class QQQMlxQuantLinear(_MlxLinearContract, QQQTorchLinear):
@@ -1203,4 +1219,732 @@ class NF12MlxQuantLinear(_MlxDenseContract, NF12Linear):
             "bias": None if module.bias is None else module.bias.detach().to("cpu", torch.float32).numpy(),
             "in_features": module.in_features,
             "out_features": module.out_features,
+        }
+
+
+class FITQMlxQuantLinear(_MlxDenseContract, FITQLinear):
+    """FITQ trellis holder decoded by the MLX Metal kernels.
+
+    The 16x16 tile streams, fp16 row scales and packed rotation signs move
+    across unchanged. Metal decodes the tiles in the GEMV kernel for token
+    decode and into a rotated-basis workspace for larger batches.
+    """
+
+    # MLX arrays; mx.compile owns the graph
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
+    SUPPORTS_GRAPH_CAPTURE = False
+
+    SUPPORTS_BACKENDS = [BACKEND.MLX]
+    SUPPORTS_METHODS = [METHOD.FITQ]
+    SUPPORTS_FORMATS = {FORMAT.FITQ: 0}
+    SUPPORTS_BITS = [2, 2.5, 3, 3.5, 4, 5, 6]
+    SUPPORTS_SHARDS = True
+    SUPPORTS_TRAINING = False
+    SUPPORTS_AUTO_PADDING = False
+    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [16]
+    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [16]
+    SUPPORTS_DEVICES = [DEVICE.MPS]
+    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
+    SUPPORTS_PACK_DTYPES = [torch.int32]
+    SUPPORTS_ADAPTERS = []
+    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    REQUIRES_FORMAT_V2 = False
+
+    SOURCE_LINEAR = FITQLinear
+
+    @classmethod
+    def source_compatible(cls, module):
+        if not super().source_compatible(module):
+            return False
+        code = codec.get_code(module.fitq_code)
+        tiles = (module.out_features // codec.TILE) * (module.in_features // codec.TILE)
+        return (
+            tuple(module.fitq_streams.shape) == (tiles, code.W)
+            and module.fitq_streams.dtype == torch.int32
+            and tuple(module.fitq_s_row.shape) == (module.out_features,)
+            and module.fitq_s_row.dtype == torch.int16
+            and tuple(module.fitq_sign_in.shape) == ((module.in_features + 31) // 32,)
+            and module.fitq_sign_in.dtype == torch.int32
+            and tuple(module.fitq_sign_out.shape) == ((module.out_features + 31) // 32,)
+            and module.fitq_sign_out.dtype == torch.int32
+        )
+
+    @classmethod
+    def native_payload(cls, module):
+        """Return the packed streams, row scales, signs and rotation metadata."""
+        if not cls.source_compatible(module):
+            raise ValueError(f"FITQ layer {module.name} cannot be transferred to MLX")
+        module.validate_meta()
+        _, rot_in, rot_out, unit = module._host_meta()
+        return {
+            "streams": module.fitq_streams.detach().to("cpu").numpy(),
+            "s_row": module.fitq_s_row.view(torch.float16).detach().to("cpu").numpy(),
+            "sign_in": module.fitq_sign_in.detach().to("cpu").numpy(),
+            "sign_out": module.fitq_sign_out.detach().to("cpu").numpy(),
+            "code": module.fitq_code,
+            "rot_in": int(rot_in),
+            "rot_out": int(rot_out),
+            "unit": float(unit),
+            "bias": None if module.bias is None else module.bias.detach().to("cpu", torch.float32).numpy(),
+            "in_features": module.in_features,
+            "out_features": module.out_features,
+        }
+
+
+class LLVQMlxQuantLinear(_MlxDenseContract, LLVQLinear):
+    """LLVQ shell-index holder decoded by the MLX Metal kernels.
+
+    The six-byte shell words, row scales, gain centroids and the Tetra-style
+    rotation state move across unchanged. Metal unranks each word with the
+    shared Leech-lattice suffix tables and fuses the block dot product for
+    short token batches.
+    """
+
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
+    SUPPORTS_GRAPH_CAPTURE = False
+
+    SUPPORTS_BACKENDS = [BACKEND.MLX]
+    SUPPORTS_METHODS = [METHOD.LLVQ]
+    SUPPORTS_FORMATS = {FORMAT.LLVQ: 0}
+    SUPPORTS_BITS = [2]
+    SUPPORTS_SHARDS = True
+    SUPPORTS_TRAINING = False
+    SUPPORTS_AUTO_PADDING = True
+    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_DEVICES = [DEVICE.MPS]
+    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
+    SUPPORTS_PACK_DTYPES = [torch.int32]
+    SUPPORTS_ADAPTERS = []
+    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    REQUIRES_FORMAT_V2 = False
+
+    SOURCE_LINEAR = LLVQLinear
+
+    @classmethod
+    def source_compatible(cls, module):
+        if not super().source_compatible(module):
+            return False
+        tail = getattr(module, "tail", None)
+        return (
+            tuple(module.shell_codes.shape) == (module.out_features, module.nblocks, 6)
+            and module.shell_codes.dtype == torch.uint8
+            and tuple(module.row_scales.shape) == (module.out_features,)
+            and tuple(module.gain_centroids.shape) == (2,)
+            and tuple(module.rotation_signs.shape) == (module.in_features,)
+            and tuple(module.rotation_small.shape) == (module.rotation_k, module.rotation_k)
+            and module.rotation_m * module.rotation_k == module.in_features
+            and (module.tail_len == 0 or (
+                tail is not None
+                and tuple(tail.shape) == (module.out_features, module.tail_len)
+            ))
+        )
+
+    @classmethod
+    def native_payload(cls, module):
+        """Return packed shell words and the rotation/gain metadata."""
+        if not cls.source_compatible(module):
+            raise ValueError(f"LLVQ layer {module.name} cannot be transferred to MLX")
+        return {
+            "codes": module.shell_codes.detach().to("cpu").numpy(),
+            "row_scales": module.row_scales.detach().to("cpu", torch.float32).numpy(),
+            "gain_centroids": module.gain_centroids.detach().to("cpu", torch.float32).numpy(),
+            "rotation_signs": module.rotation_signs.detach().to("cpu", torch.float32).numpy(),
+            "rotation_small": module.rotation_small.detach().to("cpu", torch.float32).numpy(),
+            "tail": (
+                module.tail.detach().to("cpu", torch.float32).numpy()
+                if module.tail_len else None
+            ),
+            "bias": (
+                None if module.bias is None
+                else module.bias.detach().to("cpu", torch.float32).numpy()
+            ),
+            "in_features": module.in_features,
+            "out_features": module.out_features,
+        }
+
+
+class TetraMlxQuantLinear(_MlxDenseContract, TetraLinear):
+    """Tetra 24-coordinate codebook holder decoded by MLX Metal."""
+
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
+    SUPPORTS_GRAPH_CAPTURE = False
+
+    SUPPORTS_BACKENDS = [BACKEND.MLX]
+    SUPPORTS_METHODS = [METHOD.TETRA]
+    SUPPORTS_FORMATS = {FORMAT.TETRA: 0}
+    SUPPORTS_BITS = [2]
+    SUPPORTS_SHARDS = True
+    SUPPORTS_TRAINING = False
+    SUPPORTS_AUTO_PADDING = True
+    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_DEVICES = [DEVICE.MPS]
+    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
+    SUPPORTS_PACK_DTYPES = [torch.int32]
+    SUPPORTS_ADAPTERS = []
+    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    REQUIRES_FORMAT_V2 = False
+
+    SOURCE_LINEAR = TetraLinear
+
+    @classmethod
+    def source_compatible(cls, module):
+        if not super().source_compatible(module):
+            return False
+        tail = getattr(module, "tail", None)
+        return (
+            tuple(module.codes.shape) == (module.out_features, module.nblocks, 6)
+            and module.codes.dtype == torch.uint8
+            and tuple(module.row_scales.shape) == (module.out_features,)
+            and tuple(module.gain_centroids.shape) == (2,)
+            and tuple(module.rotation_signs.shape) == (module.in_features,)
+            and tuple(module.rotation_small.shape) == (module.rotation_k, module.rotation_k)
+            and module.rotation_m * module.rotation_k == module.in_features
+            and (module.tail_len == 0 or (
+                tail is not None
+                and tuple(tail.shape) == (module.out_features, module.tail_len)
+            ))
+        )
+
+    @classmethod
+    def native_payload(cls, module):
+        """Return packed Tetra words and the rotation/gain metadata."""
+        if not cls.source_compatible(module):
+            raise ValueError(f"Tetra layer {module.name} cannot be transferred to MLX")
+        return {
+            "codes": module.codes.detach().to("cpu").numpy(),
+            "row_scales": module.row_scales.detach().to("cpu", torch.float32).numpy(),
+            "gain_centroids": module.gain_centroids.detach().to("cpu", torch.float32).numpy(),
+            "rotation_signs": module.rotation_signs.detach().to("cpu", torch.float32).numpy(),
+            "rotation_small": module.rotation_small.detach().to("cpu", torch.float32).numpy(),
+            "tail": (
+                module.tail.detach().to("cpu", torch.float32).numpy()
+                if module.tail_len else None
+            ),
+            "bias": (
+                None if module.bias is None
+                else module.bias.detach().to("cpu", torch.float32).numpy()
+            ),
+            "in_features": module.in_features,
+            "out_features": module.out_features,
+        }
+
+
+class CPTCMlxQuantLinear(_MlxDenseContract, CPTCLinear):
+    """CPTC E2M5 trellis holder decoded by the MLX Metal kernels."""
+
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
+    SUPPORTS_GRAPH_CAPTURE = False
+
+    SUPPORTS_BACKENDS = [BACKEND.MLX]
+    SUPPORTS_METHODS = [METHOD.CPTC]
+    SUPPORTS_FORMATS = {FORMAT.CPTC: 0}
+    SUPPORTS_BITS = [1, 2, 3, 4, 5, 6]
+    SUPPORTS_SHARDS = True
+    SUPPORTS_TRAINING = False
+    SUPPORTS_AUTO_PADDING = False
+    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_DEVICES = [DEVICE.MPS]
+    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
+    SUPPORTS_PACK_DTYPES = [torch.int8, torch.int16, torch.int32, torch.int64]
+    SUPPORTS_ADAPTERS = []
+    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    REQUIRES_FORMAT_V2 = False
+
+    SOURCE_LINEAR = CPTCLinear
+
+    @classmethod
+    def source_compatible(cls, module):
+        if not super().source_compatible(module):
+            return False
+        if (
+            module.cptc_packed.ndim != 3
+            or module.cptc_packed.dtype != torch.uint8
+            or tuple(module.cptc_table.shape) != (module.spec.table_size,)
+            or module.cptc_table.dtype != torch.uint8
+            or tuple(module.cptc_coeffs.shape) != (2,)
+            or tuple(module.cptc_scale_bits.shape) != module.cptc_packed.shape[:2]
+        ):
+            return False
+        if not module.yaqa:
+            return True
+        if module.tile_rows < 1 or module.in_features % TILE_COLUMNS:
+            return False
+        if module.out_features % module.tile_rows:
+            return False
+        expected = (
+            module.out_features // module.tile_rows,
+            module.in_features // TILE_COLUMNS,
+            module.spec.block_bytes,
+        )
+        return (
+            tuple(module.cptc_packed.shape) == expected
+            and tuple(module.cptc_input_signs.shape) == (module.in_features,)
+            and tuple(module.cptc_output_signs.shape) == (module.out_features,)
+        )
+
+    @classmethod
+    def native_payload(cls, module):
+        """Return packed trellis bytes, E2M5 table, coefficients and scales."""
+        if not cls.source_compatible(module):
+            raise ValueError(f"CPTC layer {module.name} cannot be transferred to MLX")
+        return {
+            "packed": module.cptc_packed.detach().to("cpu").numpy(),
+            "table": module.cptc_table.detach().to("cpu").numpy(),
+            "coefficients": module.cptc_coeffs.detach().to("cpu").numpy(),
+            "scales": module.cptc_scale_bits.view(torch.float32).detach().to("cpu").numpy(),
+            "bits": module.bits,
+            "trellis_depth": module.spec.trellis_depth,
+            "table_q": module.spec.table_q,
+            "block_size": module.spec.block_size,
+            "yaqa": bool(module.yaqa),
+            "input_signs": (
+                module.cptc_input_signs.detach().to("cpu", torch.float32).numpy()
+                if module.yaqa else None
+            ),
+            "output_signs": (
+                module.cptc_output_signs.detach().to("cpu", torch.float32).numpy()
+                if module.yaqa else None
+            ),
+            "tile_rows": int(module.tile_rows),
+            "tile_columns": TILE_COLUMNS,
+            "bias": (
+                None if module.bias is None
+                else module.bias.detach().to("cpu", torch.float32).numpy()
+            ),
+            "in_features": module.in_features,
+            "out_features": module.out_features,
+        }
+
+
+class NVFP4MlxQuantLinear(_MlxDenseContract, NVFP4Linear):
+    """NVFP4 E2M1/E4M3 holder decoded by the MLX Metal kernels."""
+
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
+    SUPPORTS_GRAPH_CAPTURE = False
+
+    SUPPORTS_BACKENDS = [BACKEND.MLX]
+    SUPPORTS_METHODS = [METHOD.NVFP4]
+    SUPPORTS_FORMATS = {FORMAT.NVFP4: 0}
+    SUPPORTS_BITS = [4]
+    SUPPORTS_SHARDS = True
+    SUPPORTS_TRAINING = False
+    SUPPORTS_AUTO_PADDING = False
+    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [16]
+    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_DEVICES = [DEVICE.MPS]
+    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
+    SUPPORTS_PACK_DTYPES = [torch.uint8, torch.int32]
+    SUPPORTS_ADAPTERS = []
+    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    REQUIRES_FORMAT_V2 = False
+
+    SOURCE_LINEAR = NVFP4Linear
+
+    @classmethod
+    def source_compatible(cls, module):
+        if not super().source_compatible(module):
+            return False
+        return (
+            module.bits == 4
+            and module.in_features % 16 == 0
+            and module.weight.ndim == 2
+            and module.weight.dtype == torch.uint8
+            and tuple(module.weight.shape)
+            == (module.out_features, module.in_features // 2)
+            and module.weight_scale.dtype == torch.uint8
+            and tuple(module.weight_scale.shape)
+            == (module.out_features, module.in_features // 16)
+            and module.weight_scale_2.numel() == 1
+        )
+
+    @classmethod
+    def native_payload(cls, module):
+        """Return packed E2M1 nibbles, E4M3 block scales and the global scale."""
+        if not cls.source_compatible(module):
+            raise ValueError(f"NVFP4 layer {module.name} cannot be transferred to MLX")
+        return {
+            "weight": module.weight.detach().to("cpu").numpy(),
+            "weight_scale": module.weight_scale.detach().to("cpu").numpy(),
+            "weight_scale_2": float(
+                module.weight_scale_2.detach().to("cpu", torch.float32).reshape(-1)[0]
+            ),
+            "bias": (
+                None if module.bias is None
+                else module.bias.detach().to("cpu", torch.float32).numpy()
+            ),
+            "in_features": module.in_features,
+            "out_features": module.out_features,
+        }
+
+
+class SINQMlxQuantLinear(_MlxLinearContract, SinqLinear):
+    """SINQ's GPTQ-shaped payload transferred to an MLX affine matmul."""
+
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
+    SUPPORTS_GRAPH_CAPTURE = False
+
+    SUPPORTS_BACKENDS = [BACKEND.MLX]
+    SUPPORTS_METHODS = [METHOD.SINQ]
+    SUPPORTS_FORMATS = {FORMAT.SINQ: 0}
+    SUPPORTS_BITS = [2, 3, 4, 8]
+    SUPPORTS_GROUP_SIZE = list(SINQ_SUPPORTED_GROUP_SIZES)
+    SUPPORTS_DESC_ACT = [False]
+    SUPPORTS_SYM = [False]
+    SUPPORTS_SHARDS = True
+    SUPPORTS_TRAINING = False
+    SUPPORTS_AUTO_PADDING = False
+    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [32]
+    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [32]
+    SUPPORTS_DEVICES = [DEVICE.MPS]
+    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
+    SUPPORTS_PACK_DTYPES = [torch.int32]
+    SUPPORTS_ADAPTERS = []
+    SUPPORTS_DTYPES = [torch.float16]
+    REQUIRES_FORMAT_V2 = True
+
+    SOURCE_LINEAR = SinqLinear
+
+    @classmethod
+    def _source_layout_compatible(cls, module):
+        if module.codebook != "uniform" or module.sinq_scale.ndim != 1:
+            return False
+        if module.in_features % 32 or module.out_features % 32:
+            return False
+        groups = module.in_features // module.group_size
+        expected_gidx = (
+            torch.arange(module.in_features, dtype=module.g_idx.dtype)
+            // module.group_size
+        )
+        return (
+            tuple(module.qweight.shape)
+            == (module.in_features * module.bits // 32, module.out_features)
+            and tuple(module.qzeros.shape)
+            == (groups, module.out_features * module.bits // 32)
+            and tuple(module.scales.shape) == (groups, module.out_features)
+            and tuple(module.g_idx.shape) == (module.in_features,)
+            and tuple(module.sinq_scale.shape) == (module.in_features,)
+            and torch.equal(module.g_idx.detach().cpu(), expected_gidx.cpu())
+        )
+
+    @classmethod
+    def pack_source(cls, module):
+        """Return MLX affine words plus the separate input-column scale."""
+        if not cls.source_compatible(module):
+            raise ValueError("SINQ layer cannot be transferred to MLX")
+        weight, scales, biases = repack_gptq(
+            module.qweight.detach().to("cpu").numpy(),
+            module.qzeros.detach().to("cpu").numpy(),
+            module.scales.detach().to("cpu", torch.float16).numpy(),
+            module.in_features,
+            module.out_features,
+            module.bits,
+            False,
+        )
+        params = cls.mlx_params(module)
+        group_size = params["group_size"]
+        if module.group_size > group_size:
+            repeats = module.group_size // group_size
+            scales = scales.repeat(repeats, axis=1)
+            biases = biases.repeat(repeats, axis=1)
+        return weight, scales, biases, params
+
+
+class TWLAMlxQuantLinear(_MlxDenseContract, TwlaTorchLinear):
+    """TWLA ternary holder decoded by the MLX Metal group kernels."""
+
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
+    SUPPORTS_GRAPH_CAPTURE = False
+
+    SUPPORTS_BACKENDS = [BACKEND.MLX]
+    SUPPORTS_METHODS = [METHOD.TWLA]
+    SUPPORTS_FORMATS = {FORMAT.TWLA: 0}
+    SUPPORTS_BITS = [2]
+    SUPPORTS_GROUP_SIZE = [-1, 16, 32, 64, 128, 256, 512, 1024]
+    SUPPORTS_DESC_ACT = [False]
+    SUPPORTS_SYM = [False]
+    SUPPORTS_SHARDS = True
+    SUPPORTS_TRAINING = False
+    SUPPORTS_AUTO_PADDING = False
+    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [16]
+    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_DEVICES = [DEVICE.MPS]
+    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
+    SUPPORTS_PACK_DTYPES = [torch.int32]
+    SUPPORTS_ADAPTERS = []
+    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    REQUIRES_FORMAT_V2 = False
+
+    SOURCE_LINEAR = TwlaTorchLinear
+
+    @classmethod
+    def source_compatible(cls, module):
+        if not isinstance(module, cls.SOURCE_LINEAR) or module.adapter is not None:
+            return False
+        ok, _ = cls._validate_source(
+            bits=module.bits,
+            group_size=module.group_size,
+            desc_act=module.desc_act,
+            sym=module.sym,
+            in_features=module.in_features,
+            out_features=module.out_features,
+            pack_dtype=getattr(module, "pack_dtype", torch.int32),
+            dtype=None,
+            device=DEVICE.MPS,
+            adapter=module.adapter,
+        )
+        if not ok:
+            return False
+        groups = (
+            1 if module.group_size == -1
+            else (module.in_features + module.group_size - 1) // module.group_size
+        )
+        dim_l, dim_r = module.twla_l.shape[0], module.twla_r.shape[0]
+        g_idx = getattr(module, "g_idx", None)
+        return (
+            module.bits == 2
+            and module.in_features % 16 == 0
+            and tuple(module.qweight.shape)
+            == (module.in_features // 16, module.out_features)
+            and module.qweight.dtype == torch.int32
+            and tuple(module.scales.shape) == (groups, module.out_features)
+            and tuple(module.shifts.shape) == (groups, module.out_features)
+            and (
+                g_idx is None
+                or tuple(g_idx.shape) == (module.in_features,)
+            )
+            and tuple(module.twla_l.shape) == (dim_l, dim_l)
+            and tuple(module.twla_r.shape) == (dim_r, dim_r)
+            and dim_l * dim_r == module.in_features
+            and 2 <= int(module.act_bits) <= 16
+            and 0.0 < float(module.act_clip) <= 1.0
+        )
+
+    @classmethod
+    def native_payload(cls, module):
+        """Return ternary words, group scales/shifts, rotations and bias."""
+        if not cls.source_compatible(module):
+            raise ValueError(f"TWLA layer {module.name} cannot be transferred to MLX")
+        return {
+            "qweight": module.qweight.detach().to("cpu").numpy(),
+            "scales": module.scales.detach().to("cpu", torch.float32).numpy(),
+            "shifts": module.shifts.detach().to("cpu", torch.float32).numpy(),
+            "twla_l": module.twla_l.detach().to("cpu", torch.float32).numpy(),
+            "twla_r": module.twla_r.detach().to("cpu", torch.float32).numpy(),
+            "group_size": module.group_size,
+            "twla_enabled": bool(module.twla_enabled),
+            "act_bits": int(module.act_bits),
+            "act_clip": float(module.act_clip),
+            "bias": (
+                None if module.bias is None
+                else module.bias.detach().to("cpu", torch.float32).numpy()
+            ),
+            "in_features": module.in_features,
+            "out_features": module.out_features,
+        }
+
+
+class VPTQMlxQuantLinear(_MlxDenseContract, VPTQLinear):
+    """VPTQ codebook holder decoded by the MLX Metal gather path."""
+
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
+    SUPPORTS_GRAPH_CAPTURE = False
+    SUPPORTS_COMPILE = False
+
+    SUPPORTS_BACKENDS = [BACKEND.MLX]
+    SUPPORTS_METHODS = [METHOD.VPTQ]
+    SUPPORTS_FORMATS = {FORMAT.VPTQ: 0}
+    SUPPORTS_BITS = [1, 2, 3, 4, 5, 6, 7, 8]
+    SUPPORTS_SHARDS = True
+    SUPPORTS_TRAINING = False
+    SUPPORTS_AUTO_PADDING = True
+    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_DEVICES = [DEVICE.MPS]
+    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
+    SUPPORTS_PACK_DTYPES = [torch.int32]
+    SUPPORTS_ADAPTERS = []
+    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    REQUIRES_FORMAT_V2 = False
+
+    SOURCE_LINEAR = VPTQLinear
+
+    @classmethod
+    def source_compatible(cls, module):
+        if not isinstance(module, cls.SOURCE_LINEAR) or module.adapter is not None:
+            return False
+        if module.bits not in cls.SUPPORTS_BITS:
+            return False
+        if module.in_features <= 0 or module.out_features <= 0:
+            return False
+        if tuple(module.indices.shape) != (
+            module.group_num, module.num_indices, module.packed_words,
+        ):
+            return False
+        if module.indices.dtype != torch.int32:
+            return False
+        if module.centroids.weight.numel() < (
+            module.group_num * module.num_centroids * module.vector_len
+        ):
+            return False
+        if module.enable_residual and module.res_centroids.weight.numel() < (
+            module.group_num * module.num_res_centroids * module.vector_len
+        ):
+            return False
+        if module.enable_outlier and module.outlier_centroids.weight.numel() < (
+            module.outlier_num_centroids * module.outlier_vector_len
+        ):
+            return False
+        if module.enable_norm:
+            size = module.in_features if module.norm_dim == 0 else module.out_features
+            if module.weight_scale.shape != (size,) or module.weight_bias.shape != (size,):
+                return False
+        if module.enable_perm and module.inverse_perm.shape != (module.in_features,):
+            return False
+        return True
+
+    @classmethod
+    def native_payload(cls, module):
+        """Return the packed indices, codebooks, norm and permutation state."""
+        if not cls.source_compatible(module):
+            raise ValueError(f"VPTQ layer {module.name} cannot be transferred to MLX")
+        payload = {
+            "indices": module.indices.detach().to("cpu").numpy(),
+            "centroids": module.centroids.weight.detach().to("cpu").numpy(),
+            "group_num": module.group_num,
+            "num_centroids": module.num_centroids,
+            "num_indices": module.num_indices,
+            "group_size": module.group_size,
+            "vector_len": module.vector_len,
+            "index_bits": module.index_bits,
+            "row_padding": module.row_padding,
+            "num_res_centroids": module.num_res_centroids,
+            "res_index_bits": module.res_index_bits,
+            "outlier_num_centroids": module.outlier_num_centroids,
+            "outlier_num_indices": module.outlier_num_indices,
+            "outlier_size": module.outlier_size,
+            "outlier_vector_len": module.outlier_vector_len,
+            "outlier_row_padding": module.outlier_row_padding,
+            "norm_dim": module.norm_dim,
+            "bias": (
+                None if module.bias is None
+                else module.bias.detach().to("cpu", torch.float32).numpy()
+            ),
+            "in_features": module.in_features,
+            "out_features": module.out_features,
+        }
+        payload["res_centroids"] = (
+            None if not module.enable_residual
+            else module.res_centroids.weight.detach().to("cpu").numpy()
+        )
+        payload["outlier_centroids"] = (
+            None if not module.enable_outlier
+            else module.outlier_centroids.weight.detach().to("cpu").numpy()
+        )
+        payload["outlier_indices"] = (
+            None if not module.enable_outlier
+            else module.outlier_indices.detach().to("cpu").numpy()
+        )
+        payload["inverse_perm"] = (
+            None if not module.enable_perm
+            else module.inverse_perm.detach().to("cpu").numpy()
+        )
+        payload["weight_scale"] = (
+            None if not module.enable_norm
+            else module.weight_scale.detach().to("cpu").numpy()
+        )
+        payload["weight_bias"] = (
+            None if not module.enable_norm
+            else module.weight_bias.detach().to("cpu", torch.float32).numpy()
+        )
+        return payload
+
+
+class TTBlockfloatMlxQuantLinear(_MlxDenseContract, TTBlockfloatLinear):
+    """Tenstorrent block-float holder decoded by the MLX Metal kernels."""
+
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
+    SUPPORTS_GRAPH_CAPTURE = False
+    SUPPORTS_COMPILE = False
+
+    SUPPORTS_BACKENDS = [BACKEND.MLX]
+    SUPPORTS_METHODS = [METHOD.TT_BLOCKFLOAT]
+    SUPPORTS_FORMATS = {FORMAT.TT_BLOCKFLOAT: 0}
+    SUPPORTS_BITS = [2, 4, 8]
+    SUPPORTS_SHARDS = True
+    SUPPORTS_TRAINING = False
+    SUPPORTS_AUTO_PADDING = False
+    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_DEVICES = [DEVICE.MPS]
+    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
+    SUPPORTS_PACK_DTYPES = [torch.uint8]
+    SUPPORTS_ADAPTERS = []
+    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    REQUIRES_FORMAT_V2 = False
+
+    SOURCE_LINEAR = TTBlockfloatLinear
+
+    @classmethod
+    def source_compatible(cls, module):
+        if not isinstance(module, cls.SOURCE_LINEAR) or module.adapter is not None:
+            return False
+        if module.bits not in cls.SUPPORTS_BITS:
+            return False
+        if module.block != BLOCKFLOAT_BLOCK:
+            return False
+        if module.block_axis not in ("in", "out"):
+            return False
+        rows, columns = (
+            (module.out_features, module.in_features)
+            if module.block_axis == "in"
+            else (module.in_features, module.out_features)
+        )
+        if columns % module.block:
+            return False
+        if tuple(module.codes.shape) != (
+            packed_code_bytes(rows * columns, module.bits),
+        ):
+            return False
+        if tuple(module.exponents.shape) != (rows, columns // module.block):
+            return False
+        return True
+
+    @classmethod
+    def native_payload(cls, module):
+        """Return packed codes, exponents, geometry and the dense bias."""
+        if not cls.source_compatible(module):
+            raise ValueError(f"TT block-float layer {module.name} cannot be transferred to MLX")
+        return {
+            "codes": module.codes.detach().to("cpu").numpy(),
+            "exponents": module.exponents.detach().to("cpu").numpy(),
+            "code_shape": tuple(int(v) for v in module.code_shape),
+            "bits": int(module.bits),
+            "block": int(module.block),
+            "block_axis": module.block_axis,
+            "bias": (
+                None if module.bias is None
+                else module.bias.detach().to("cpu", torch.float32).numpy()
+            ),
+            "in_features": int(module.in_features),
+            "out_features": int(module.out_features),
+        }
+
+    @classmethod
+    def embedding_payload(cls, module):
+        """Return the storage buffers of a block-float embedding table."""
+        if not isinstance(module, TTBlockfloatEmbedding):
+            raise ValueError("not a TT block-float embedding")
+        return {
+            "codes": module.codes.detach().to("cpu").numpy(),
+            "exponents": module.exponents.detach().to("cpu").numpy(),
+            "code_shape": tuple(int(v) for v in module.code_shape),
+            "bits": int(module.bits),
+            "block": int(module.block),
+            "block_axis": module.block_axis,
+            "num_embeddings": int(module.num_embeddings),
+            "embedding_dim": int(module.embedding_dim),
+            "dtype": module.output_dtype,
         }

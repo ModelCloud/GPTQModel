@@ -47,11 +47,11 @@ _LAYERS = 2
 # one back to CPU before the forward, and the decode step moves it out again:
 # that second materialization is what stripped the buffers' version counters.
 _OFFLOAD_MAP = {
-    "model.embed_tokens": 0,
-    "model.layers.0": "cpu",
-    "model.layers.1": "cpu",
-    "model.norm": 0,
-    "lm_head": 0,
+    "model.embed_tokens": "cuda:0",
+    "model.layers.0": "cpu>cuda:0",
+    "model.layers.1": "cpu>cuda:0",
+    "model.norm": "cuda:0",
+    "lm_head": "cuda:0",
 }
 
 requires_cuda = pytest.mark.skipif(
@@ -96,7 +96,7 @@ def _tensors_without_version_counter(model) -> list[str]:
 def _offloaded_model(checkpoint):
     model = GPTQModel.load(
         checkpoint,
-        device_map=dict(_OFFLOAD_MAP),
+        placement=dict(_OFFLOAD_MAP),
         backend=BACKEND.GPTQ_TORCH,
         dtype=torch.float16,
         attn_implementation="eager",

@@ -29,7 +29,7 @@ class InternLMTokenizer(PreTrainedTokenizer):
         add_eos_token=False, decode_with_prefix_space=False,
         clean_up_tokenization_spaces=False, **kwargs,
     ):
-        import sentencepiece as spm
+        from gptqmodel._tokenicer_import import SentencePieceProcessor
 
         if vocab_file is None:
             raise ValueError(f"{type(self).__name__} requires tokenizer.model")
@@ -38,7 +38,7 @@ class InternLMTokenizer(PreTrainedTokenizer):
         self.add_bos_token = add_bos_token
         self.add_eos_token = add_eos_token
         self.decode_with_prefix_space = decode_with_prefix_space
-        self.sp_model = spm.SentencePieceProcessor(**self.sp_model_kwargs)
+        self.sp_model = SentencePieceProcessor(**self.sp_model_kwargs)
         with open(self.vocab_file, "rb") as file:
             self._vocab_bytes = file.read()
         try:

@@ -13,7 +13,7 @@ from gptqmodel.looper.exllamav3_processor import (
     _router_recovery_candidates,
 )
 from gptqmodel.quantization.gptq import GPTQ
-from gptqmodel.utils.exl3_error_ledger import ROUTE_EVIDENCE_SCHEMA
+from gptqmodel.utils.exl3_router_candidates import ROUTE_EVIDENCE_SCHEMA
 from gptqmodel.utils.kernel import KernelConfig, configure_kernel
 
 

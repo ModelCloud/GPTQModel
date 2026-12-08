@@ -16,6 +16,7 @@ from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 from transformers.modeling_utils import PreTrainedModel
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.output_capturing import capture_outputs
 
 from ..native.ministral3.modeling_ministral3 import Ministral3MLP, Ministral3RMSNorm
@@ -213,18 +214,19 @@ class Ministral3Model(Ministral3PreTrainedModel):
     # `use_cache` here means "append this call's K/V to the cache"; denoising calls read the prefix only,
     # so it deliberately does not default from config.use_cache.
     @capture_outputs
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, inputs_embeds=None, attention_mask=None, position_ids=None,
-                past_key_values=None, use_cache=False, diffusion_lm=None,
+                cache=None, use_cache=False, diffusion_lm=None,
                 use_causal_mask=False, is_training=False, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids or inputs_embeds")
-        if past_key_values is not None and type(past_key_values) is not DynamicCache:
+        if cache is not None and type(cache) is not DynamicCache and not getattr(cache, "is_full_block_cache", False):
             raise ValueError("Only a full DynamicCache is qualified for diffusion prefix reads")
-        if use_cache and past_key_values is None:
-            past_key_values = DynamicCache()
+        if use_cache and cache is None:
+            cache = DynamicCache()
         if inputs_embeds is None:
             inputs_embeds = self.embed_tokens(input_ids)
-        prefix = past_key_values.get_seq_length() if past_key_values is not None else 0
+        prefix = cache.get_seq_length() if cache is not None else 0
         block_training = self.config.dlm_paradigm == "block_diff" and is_training
         if block_training and (prefix or use_cache or inputs_embeds.shape[1] % 2):
             raise ValueError("Block-diff training requires equal noisy/clean halves without a cache")
@@ -247,9 +249,9 @@ class Ministral3Model(Ministral3PreTrainedModel):
         hidden = inputs_embeds
         for layer in self.layers:
             hidden = layer(hidden, position_embeddings=position_embeddings, attention_mask=attention_mask,
-                           past_key_values=past_key_values, use_cache=use_cache,
+                           past_key_values=cache, use_cache=use_cache,
                            scale_position_ids=scale_position_ids, diffusion_lm=diffusion_lm,
                            block_training=block_training, **kwargs)
         hidden = self.norm(hidden)
         return BaseModelOutputWithPast(last_hidden_state=hidden,
-                                       past_key_values=past_key_values if use_cache else None)
+                                       past_key_values=cache if use_cache else None)

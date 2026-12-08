@@ -1,5 +1,5 @@
-# Vendored from huggingface/transformers v5.23.0 (Apache-2.0) by GPT-QModel.
-# Do not edit by hand except to keep it on the 5.23 ABI; see docs/transformers5-model-ports.md.
+# Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
+# Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
 # Generated: model_type -> (module, class) for vendored families only.
 CONFIG = {
     "afmoe": [
@@ -3627,7 +3627,6 @@ TOKENIZER_CLASSES = {
 }
 TOKENIZER_HUB_CLASS_OVERRIDES = [
     "arctic",
-    "camembertv2-base",
     "chatlm",
     "cohere_asr",
     "ernie4_5",

@@ -1,0 +1,7 @@
+PI0.5 is a vision-language-action model by Physical Intelligence.
+https://arxiv.org/abs/2504.16054
+
+This implementation uses GPT-QModel's Gemma and SigLIP components.
+Architecture and checkpoint references:
+https://huggingface.co/docs/transformers/v5.25.1/model_doc/pi05
+https://huggingface.co/lerobot/pi05_base/tree/22c30e5b34f9e7ab738b1b34fc2fc5ecfe2d28f0

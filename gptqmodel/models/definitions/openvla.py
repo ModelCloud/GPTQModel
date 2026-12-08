@@ -10,13 +10,10 @@ from __future__ import annotations
 from typing import Any, Dict
 
 import torch
-from transformers import ProcessorMixin
 
 from ...utils.calibration import batched_conversations
 from ...utils.image import fetch_image
-from ...utils.model import MODALITY, get_module, move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
+from ...utils.model import MODALITY, get_module
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ._vlm_calibration import prepare_vlm_calibration_dataset
@@ -30,6 +27,9 @@ class OpenVLAQModel(BaseQModel):
     root. Only the language decoder is quantized; the vision stack keeps its
     native dtype, matching the reference OpenVLA inference path.
     """
+
+    awq_groups_from_tree_order = True
+    base_modules_include_root_siblings = True
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.openvla.configuration_prismatic.OpenVLAConfig",
@@ -68,63 +68,15 @@ class OpenVLAQModel(BaseQModel):
     def extract_layers_node(cls):
         return ["language_model.model.layers"]
 
-    @classmethod
-    def get_base_modules(cls, model):
-        base_modules = super().get_base_modules(model)
-        seen = set(base_modules)
-        for module_name in ("vision_backbone", "projector"):
-            if get_module(model, module_name) is not None and module_name not in seen:
-                base_modules.append(module_name)
-                seen.add(module_name)
-        return base_modules
-
-    def _materialize_module(self, parent, name: str, module_path: str) -> None:
-        module = getattr(parent, name)
-        setattr(
-            parent,
-            name,
-            self.shell_module_materialize(
-                module,
-                self.quantize_config.device,
-                module_path=module_path,
-            ),
+    def calibration_device_module_paths(self):
+        norm_name = "norm" if hasattr(self.model.language_model.model, "norm") else "final_layernorm"
+        return (
+            "language_model.model.embed_tokens",
+            f"language_model.model.{norm_name}",
+            "language_model.model.rotary_emb",
+            "vision_backbone",
+            "projector",
         )
-
-    def pre_quantize_generate_hook_start(self):
-        language_model = self.model.language_model.model
-        self._materialize_module(
-            language_model, "embed_tokens", "language_model.model.embed_tokens"
-        )
-        norm_name = "norm" if hasattr(language_model, "norm") else "final_layernorm"
-        self._materialize_module(language_model, norm_name, f"language_model.model.{norm_name}")
-        self._materialize_module(
-            language_model, "rotary_emb", "language_model.model.rotary_emb"
-        )
-        self._materialize_module(self.model, "vision_backbone", "vision_backbone")
-        self._materialize_module(self.model, "projector", "projector")
-
-    def pre_quantize_generate_hook_end(self):
-        language_model = self.model.language_model.model
-        norm_name = "norm" if hasattr(language_model, "norm") else "final_layernorm"
-        modules = (
-            (language_model, "embed_tokens"),
-            (language_model, norm_name),
-            (language_model, "rotary_emb"),
-            (self.model, "vision_backbone"),
-            (self.model, "projector"),
-        )
-
-        if self.quantize_config.offload_to_disk:
-            for parent, name in modules:
-                offload_to_disk(
-                    model=parent,
-                    module=getattr(parent, name),
-                    disk_path=self.quantize_config.offload_to_disk_path,
-                )
-            return
-
-        for parent, name in modules:
-            setattr(parent, name, move_to(getattr(parent, name), device=CPU))
 
     def _vision_backbone_dtype(self) -> torch.dtype | None:
         vision_backbone = get_module(self.model, "vision_backbone")
@@ -177,19 +129,6 @@ class OpenVLAQModel(BaseQModel):
         if not prompt.endswith(" "):
             prompt += " "
         return prompt, image
-
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
-
-    def load_processor(self) -> ProcessorMixin:
-        if getattr(self, "processor", None) is not None:
-            return self.processor
-        tokenizer = getattr(self.tokenizer, "tokenizer", self.tokenizer)
-        return self.loader.load_processor(
-            self.model_local_path,
-            config=self.model.config,
-            tokenizer=tokenizer,
-        )
 
     def _prepare_calibration_batches(self, conversations, batch_size):
         processor = self.load_processor()

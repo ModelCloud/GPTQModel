@@ -12,6 +12,11 @@
    (``getattr(transformers, <non-literal>)``, ``import_module("transformers.models...")``),
    except the commented ``DYNAMIC_TRANSFORMERS_LOOKUP_EXCEPTIONS``. The runtime
    counterpart is tests/test_no_transformers_family_imports.py.
+6. Nothing in ``gptqmodel/`` imports the upstream ``safetensors`` package.
+   Checkpoints are read through ``gptqmodel.weight_loader``, which validates the
+   shard and maps only the bytes in use. ``safetensors`` is not a declared
+   dependency (DataShoal owns SafeTensors I/O), so a direct import would also
+   make ``import gptqmodel`` depend on a transitive package.
 
 The ``PENDING_*`` sets list today's violators. They may only shrink: an entry
 that no longer violates fails the test so it gets removed. They must be empty
@@ -123,16 +128,9 @@ def _model_import_ports():
     return {_port_name(path) for path in _port_files() if any(_model_family_imports(path))}
 
 
-# Exact (file -> idioms) exemptions from STALE_PATTERNS. Only for verbatim Transformers 5.23 code whose
-# observable behavior the 5.23 output-capturing conventions cannot reproduce; each needs a reason.
-STALE_PATTERN_EXCEPTIONS = {
-    # Transformers 5.23's DecisionTransformerModel returns the 3-tuple (state_preds, action_preds,
-    # return_preds) for return_dict=False while its dict output has six fields (hidden_states,
-    # attentions, last_hidden_state too). `can_return_tuple` would return every non-None field, so
-    # the verbatim `if not return_dict:` branch is the only way to keep native tuple semantics
-    # (enforced by tests/test_native_port_parity.py).
-    "native/decision_transformer/modeling_decision_transformer.py": frozenset({"if not return_dict"}),
-}
+# Exact (file -> idioms) exemptions from STALE_PATTERNS. Only for verbatim Transformers code whose
+# observable behavior the framework requires; each needs a reason.
+STALE_PATTERN_EXCEPTIONS = {}
 
 
 # A released config.json may still spell a field the old way; configuration
@@ -203,7 +201,7 @@ def test_stale_pattern_exceptions_are_exact_and_used():
         assert path.is_file(), f"exception for a missing file: {relative}"
         found = set(STALE_PATTERNS.findall(path.read_text(encoding="utf-8")))
         assert idioms <= found, f"exception no longer used; remove it: {relative}: {sorted(idioms - found)}"
-        # Only idioms Transformers 5.23 itself still ships in that file may be exempted.
+        # Only idioms Transformers itself still ships in that file may be exempted.
         upstream = Path(transformers.__file__).parent / "models" / Path(relative).relative_to("native")
         assert idioms <= set(STALE_PATTERNS.findall(upstream.read_text(encoding="utf-8"))), relative
 
@@ -374,8 +372,8 @@ def test_dynamic_lookup_guard_detects_violations(tmp_path):
     assert [hit.split(":")[0] for hit in hits] == ["4", "5", "6", "7", "8"], hits
 
 
-def test_transformers_requirement_is_pinned_to_the_vendored_minor():
-    """The vendored ABI is pinned per Transformers minor: bumping means re-vendoring."""
+def test_transformers_requirement_starts_at_the_vendored_release():
+    """Use the vendored source release as the minimum supported framework version."""
 
     from packaging.requirements import Requirement
     from packaging.version import Version
@@ -384,5 +382,74 @@ def test_transformers_requirement_is_pinned_to_the_vendored_minor():
     vendored = Version(re.search(r"transformers v(\d+\.\d+\.\d+)", header).group(1))
     lines = (PACKAGE.parent / "requirements.txt").read_text(encoding="utf-8").splitlines()
     (requirement,) = [Requirement(line) for line in lines if re.match(r"transformers\b", line.strip())]
-    assert str(requirement.specifier) == f"<{vendored.major}.{vendored.minor + 1},>={vendored}", requirement
+    assert str(requirement.specifier) == f">={vendored}", requirement
     assert Version(transformers.__version__) in requirement.specifier, transformers.__version__
+
+
+# Upstream SafeTensors package. `gptqmodel/` reads checkpoints through
+# `gptqmodel.weight_loader` only (see docs/weight-loader.md).
+SAFETENSORS_MODULE = "safetensors"
+
+
+def _upstream_safetensors_imports(path):
+    """Return the upstream ``safetensors`` import statements in ``path``.
+
+    Relative imports are skipped: ``from . import safetensors_free`` is package
+    code, not the upstream package.
+    """
+
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except SyntaxError:
+        return set()
+    found = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == SAFETENSORS_MODULE or alias.name.startswith(f"{SAFETENSORS_MODULE}."):
+                    found.add(f"import {alias.name}")
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if node.level == 0 and (
+                module == SAFETENSORS_MODULE or module.startswith(f"{SAFETENSORS_MODULE}.")
+            ):
+                names = ", ".join(sorted(alias.name for alias in node.names))
+                found.add(f"from {module} import {names}")
+    return found
+
+
+def _package_safetensors_imports():
+    found = {}
+    for path in sorted(PACKAGE.rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        hits = sorted(_upstream_safetensors_imports(path))
+        if hits:
+            found[path.relative_to(PACKAGE).as_posix()] = hits
+    return found
+
+
+def test_package_never_imports_upstream_safetensors():
+    found = _package_safetensors_imports()
+    assert not found, (
+        "gptqmodel/ must read checkpoints through gptqmodel.weight_loader "
+        f"(targeted, validated reads), not upstream safetensors: {found}"
+    )
+
+
+def test_safetensors_import_guard_detects_violations(tmp_path):
+    sample = tmp_path / "sample.py"
+    sample.write_text(
+        "from safetensors import safe_open\n"
+        "from safetensors.torch import load_file\n"
+        "import safetensors\n"
+        "import safetensors.torch\n"
+        "from . import safetensors_free\n"
+        "from .safetensors_free import helper\n"
+    )
+    assert _upstream_safetensors_imports(sample) == {
+        "from safetensors import safe_open",
+        "from safetensors.torch import load_file",
+        "import safetensors",
+        "import safetensors.torch",
+    }

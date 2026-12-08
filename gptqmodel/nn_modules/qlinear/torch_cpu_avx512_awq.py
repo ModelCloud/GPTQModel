@@ -69,6 +69,7 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
     REQUIRES_FORMAT_V2 = False
 
     QUANT_TYPE = "torch_cpu_avx512_awq"
+    PACK_ARGS = ()  # its QUANT_TYPE never routed pack_module to pack()
 
     # Measured on an x86-64 AVX512-BF16 host, torch 2.16.0.dev20261021+cpu:
     # eager=True, graph_breaks=0, dynamo/aot_eager/inductor all reach it. The

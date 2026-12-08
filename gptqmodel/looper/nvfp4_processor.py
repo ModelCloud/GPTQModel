@@ -1,0 +1,224 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""NVFP4 calibration/quantization processor.
+
+The processor owns the per-layer lifecycle only: Hessian capture is delegated
+to :class:`gptqmodel.quantization.nvfp4.NVFP4Task`, the solve to the NVFP4
+quantizer, and the packed storage to
+:class:`gptqmodel.nn_modules.qlinear.nvfp4.NVFP4Linear`.
+"""
+
+from __future__ import annotations
+
+import copy
+from typing import Callable, Dict, Optional, Tuple
+
+import torch
+import transformers
+from torch.nn import Module
+
+from ..looper.loop_processor import (
+    CalibrationTypes,
+    CheckpointSupport,
+    ForwardConfig,
+    ProcessorLifecycleConfig,
+    bind_resolved_module_config,
+)
+from ..looper.named_module import NamedModule
+from ..looper.shared_input import SharedInputCaptureProcessor
+from ..models import BaseQModel
+from ..models._const import CPU
+from ..nn_modules.qlinear.nvfp4 import NVFP4Linear
+from ..quantization.config import METHOD
+from ..quantization.nvfp4 import NVFP4PackedWeights, NVFP4Task
+from ..utils.backend import BACKEND
+from ..utils.fallback import normalize_fallback
+from ..utils.logger import log_time_block, setup_logger
+from ..utils.model import move_to
+
+
+log = setup_logger()
+
+
+class NVFP4Processor(SharedInputCaptureProcessor):
+    """Captures Hessians and quantizes Linear modules to NVFP4."""
+
+    lifecycle = ProcessorLifecycleConfig(
+        forward=ForwardConfig(
+            required=True,
+            replay_after_process=True,
+            all_modules_in_single_pass=True,
+            subset_early_stop=True,
+        ),
+        calibration=CalibrationTypes.EACH_MODULE_NEEDS_INPUT,
+        checkpointing=CheckpointSupport.PRIMARY,
+    )
+
+    def __init__(
+        self,
+        tokenizer,
+        qcfg,
+        calibration,
+        forward: Optional[ForwardConfig] = None,
+        calculate_w_wq_diff: bool = False,
+        backend: BACKEND = BACKEND.NVFP4_TORCH,
+    ):
+        super().__init__(
+            tokenizer=tokenizer,
+            qcfg=qcfg,
+            calibration=calibration,
+            forward=forward,
+        )
+        self._init_shared_input_capture()
+        self.calculate_w_wq_diff = calculate_w_wq_diff
+        self.avg_losses = []
+        if backend != BACKEND.NVFP4_TORCH:
+            raise ValueError(
+                f"NVFP4 requires the portable Torch pack backend, got {backend!r}."
+            )
+        self.pack_backend = backend
+
+    def set_calibration_dataset(self, calibration_dataset):
+        raise NotImplementedError("NVFP4Processor's calibration_dataset cannot be modified")
+
+    def preprocess(self, module: NamedModule, fallback=None, **kwargs):
+        del kwargs
+        resolved_cfg = self.qcfg.resolve_module_config(module.full_name)
+        if resolved_cfg.excluded:
+            return
+        bind_resolved_module_config(module, resolved_cfg)
+
+        qcfg_clone = copy.deepcopy(self.qcfg)
+        overrides = resolved_cfg.overrides
+        for key, value in overrides.items():
+            setattr(qcfg_clone, key, value)
+        if overrides:
+            qcfg_clone.__post_init__()
+        task = NVFP4Task(module=module, qcfg=qcfg_clone)
+        task.fallback = normalize_fallback(
+            resolved_cfg.get("fallback", None),
+            normalize_fallback(fallback, self.qcfg.fallback),
+        )
+        task.expected_nsamples = getattr(self, "total_calibration_tokens", None)
+        self.tasks[module.name] = task
+
+    def is_skipped(self, module: NamedModule) -> bool:
+        return self.tasks.get(module.name, False) == False  # noqa: E712
+
+    def pre_process_fwd_hook(self, name: str) -> Callable[[Module, Tuple[torch.Tensor, ...], torch.Tensor], None]:
+        if self.shared_input_leader(name) is not None:
+            def skip(_, inp: Tuple[torch.Tensor, ...], out: torch.Tensor):
+                """Follower of a shared-input group: the leader collects this Hessian."""
+
+                del inp, out
+
+            return skip
+
+        def hook(_, inp: Tuple[torch.Tensor, ...], out: torch.Tensor):
+            self.tasks[name].add_batch(self.calibration_rows(inp[0].data), out.data)
+
+        return hook
+
+    def process(
+        self,
+        module: NamedModule,
+        device: torch.device = None,
+        subset: Optional[Dict[str, NamedModule]] = None,
+        previous_subset: Optional[Dict[str, NamedModule]] = None,
+        subset_index: Optional[int] = None,
+        subset_total: Optional[int] = None,
+    ):
+        del device, subset, previous_subset, subset_index, subset_total
+
+        self.draw_progress(f"Quantizing {module.name} in layer")
+
+        task = self.tasks[module.name]
+        try:
+            result, duration, avg_loss = task.quantize()
+            nsamples = task.nsamples
+        finally:
+            task.free()
+
+        replay_weight = result.weight.to(
+            dtype=module.weight.dtype, device=module.weight.device
+        )
+        if isinstance(module.module, transformers.Conv1D):
+            replay_weight = replay_weight.T.contiguous()
+        if self.calculate_w_wq_diff:
+            w_wq_diff = module.weight.data.to(torch.float32) - replay_weight.to(torch.float32)
+        else:
+            w_wq_diff = None
+
+        packed = NVFP4PackedWeights(
+            packed=move_to(result.packed, device=CPU),
+            scale_codes=move_to(result.scale_codes, device=CPU),
+            global_scale=move_to(result.global_scale, device=CPU),
+        )
+        with self.lock:
+            module.state["nvfp4_result"] = packed
+            if self.calculate_w_wq_diff:
+                module.state["w_wq_diff"] = w_wq_diff
+                module.state["wq"] = replay_weight.detach().to(device=CPU, copy=True)
+
+        self.record_stat_row(
+            module,
+            loss=avg_loss,
+            nsamples=nsamples,
+            damp=f"{float(task.qcfg.damp_percent):.5f}",
+            duration=duration,
+        )
+        module.weight.data = replay_weight
+
+    def submodule_finalize(self, module: NamedModule, model: BaseQModel, **kwargs):
+        del kwargs
+
+        if self.calculate_w_wq_diff:
+            module.weight.data = module.state.pop("wq").to(CPU)
+        else:
+            module.weight.data = move_to(module.weight.data, device=CPU)
+
+        with self.lock:
+            module.state.pop("w", None)
+            module.state.pop("w_wq_diff", None)
+            result = module.state.pop("nvfp4_result")
+
+        layers = {module.full_name: model.model.get_submodule(module.full_name)}
+        module_label = getattr(module, "full_name", getattr(module, "name", ""))
+
+        qmodule = self.build_quant_module(
+            module,
+            model,
+            NVFP4Linear,
+            format=self.qcfg.format,
+            backend=BACKEND.NVFP4_TORCH,
+            init_kwargs=self.qcfg.quant_linear_init_kwargs(),
+            dtype=module.module_dtype,
+        )
+        if qmodule is None:
+            raise RuntimeError(
+                f"NVFP4Processor: module `{module.full_name}` resolved to an excluded "
+                "quant config but still reached packing."
+            )
+
+        with log_time_block("module.pack", logger=log, module_name=module_label):
+            qmodule.pack(linear=layers[module.full_name], nvfp4_result=result)
+
+        self.publish_quant_module(module, model, qmodule)
+
+    def finalize(self, model: BaseQModel, **kwargs):
+        model.quantized = True
+        model.quantize_config.method = METHOD.NVFP4
+        model.quantize_config.format = model.quantize_config.checkpoint_format_for_settings()
+        super().finalize(model=model, **kwargs)
+
+    calibration_dataset_owner = "NVFP4Processor"
+
+    @classmethod
+    def name(cls) -> str:
+        return "nvfp4"
+
+    def has_captured_input_ids(self, name: str) -> bool:
+        return self.tasks[name].fwd_counter > 0
+
+
+__all__ = ["NVFP4Processor"]

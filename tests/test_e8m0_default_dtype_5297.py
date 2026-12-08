@@ -21,7 +21,6 @@ import torch
 from gptqmodel.nn_modules.exllamav3 import ExllamaV3Linear
 from gptqmodel.nn_modules.exllamav3_bf16_kernels import FP16_SAFE_AMAX
 from gptqmodel.quantization.dtype import decode_e8m0_scale
-from gptqmodel.utils.kimi_k3 import decode_mxfp4
 
 
 DEFAULT_DTYPES = [torch.float32, torch.bfloat16, torch.float16, torch.float64]
@@ -70,28 +69,6 @@ def test_e8m0_decode_ignores_the_default_dtype(default_dtype, dtype, device):
     # The two ends the fp16 default used to collapse to 0 / inf.
     assert decoded[0].item() == 2.0**-127
     assert decoded[254].item() == 2.0**127
-
-
-@pytest.mark.parametrize("device", ["cpu", "cuda"])
-@pytest.mark.parametrize("dtype", DEFAULT_DTYPES)
-def test_mxfp4_decode_ignores_the_default_dtype(default_dtype, dtype, device):
-    if device == "cuda" and not HAS_CUDA:
-        pytest.skip("CUDA device required")
-
-    scales = torch.tensor([[0], [100], [127], [150], [254]], dtype=torch.uint8, device=device)
-    # 0x22 is two 1.0 codes, so every decoded value is the block scale itself.
-    packed = torch.full((len(scales), 16), 0x22, dtype=torch.uint8, device=device)
-
-    torch.set_default_dtype(torch.float32)
-    baseline = decode_mxfp4(packed, scales, dtype=torch.float32)
-
-    default_dtype(dtype)
-    decoded = decode_mxfp4(packed, scales, dtype=torch.float32)
-
-    assert decoded.dtype == torch.float32
-    assert torch.equal(decoded, baseline)
-    # Scale 150 is 2**23: representable, but inf under an fp16 default before.
-    assert decoded[3, 0].item() == 2.0**23
 
 
 @pytest.mark.parametrize("dtype", DEFAULT_DTYPES)

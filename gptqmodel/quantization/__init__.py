@@ -7,6 +7,8 @@
 # importing it first re-enters a partially initialized config module.
 # ruff: noqa: I001
 from .config import (
+                     NVFP4Config,
+                     TTBlockfloatConfig,
                      FORMAT,
                      FORMAT_FIELD_CHECKPOINT,
                      FORMAT_FIELD_CODE,
@@ -43,6 +45,7 @@ from .config import (
                      NF12Config,
                      NormConfig,
                      NormType,
+                     OstQuantConfig,
                      ParoConfig,
                      PreProcessorCode,
                      PreProcessorConfig,
@@ -52,6 +55,9 @@ from .config import (
                      QuantizeEmbed,
                      QuantizeEmbedConfig,
                      RTNConfig,
+                     CodeBookSearchConfig,
+                     SINQConfig,
+                     SINQ_SUPPORTED_GROUP_SIZES,
                      SmootherConfig,
                      SmoothLog,
                      SmoothMAD,
@@ -64,7 +70,11 @@ from .config import (
                      SmoothSoftNorm,
                      TelemetryConfig,
                      TensorParallelPadderConfig,
+                     TWLAConfig,
                      VPTQConfig,
+                     TetraConfig,
+                     LLVQConfig,
+                     FITQConfig,
                      WeightOnlyConfig,
                      WeightOnlyMethod,
 )
@@ -76,6 +86,7 @@ from .foem import FOEM
 from .g2ptq import G2PTQ
 from .gptaq import GPTAQ
 from .gptq import GPTQ
+from .twla import TWLA
 from .gsq_training_config import GSQTrainingConfig
 from .jointq import JointQ
 from .protocol import (
@@ -106,3 +117,4 @@ from .protocol import (
 )
 from .quantizer import Quantizer, quantize
 from .rtn import RTN
+from .sinq import SINQ

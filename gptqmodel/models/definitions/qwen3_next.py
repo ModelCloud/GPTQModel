@@ -17,6 +17,7 @@ class Qwen3NextGPTQ(BaseQModel):
       - Dense MLP (Qwen3NextMLP) and Sparse MoE (Qwen3NextSparseMoeBlock)
       - Dynamic expert indexing via config.num_experts
     """
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
@@ -60,6 +61,7 @@ class Qwen3NextGPTQ(BaseQModel):
                 "experts:0": {
                     "#": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
                 },
+                "": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
             },
         },
     ]

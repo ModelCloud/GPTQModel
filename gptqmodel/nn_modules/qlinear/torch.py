@@ -13,7 +13,6 @@ from typing import Optional
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from transformers import PreTrainedModel
 
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, HAS_CUDA, PLATFORM
@@ -38,7 +37,14 @@ from ...utils.rocm import IS_ROCM
 from ...utils.torch import dynamo_is_compiling, model_execution_device_scope, model_global_state_lock, torch_compile
 from ._checkpoint_layout import gptq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
-from ._decode_dtype import _HALF_DTYPES, decode_dtype_for_scales, scales_fit_dtype
+from ._decode_dtype import (
+    _HALF_DTYPES,
+    decode_dtype_for_extremes,
+    decode_dtype_for_scales,
+    extremes_fit_dtype,
+    scale_magnitude_extremes,
+    scales_fit_dtype,
+)
 from ._g_idx import validate_g_idx_bounds
 from ._numerics import (
     _wants_fp32_reduce,
@@ -47,7 +53,7 @@ from ._numerics import (
     linear_wide_bias,
     matmul_fp32_reduce,
 )
-from ._runtime_cache import tensor_cache_key
+from ._runtime_cache import carry_decode_ranges, tensor_cache_key
 
 
 try:
@@ -414,6 +420,10 @@ class TorchLinear(PackableQuantLinear):
     SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
 
     SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS]
+    # `post_init` only builds derived non-persistent decode tables; the
+    # persistent packed tensors stay exactly as loaded, so the offload hook may keep
+    # them in an offload map while the layer is materialized for `post_init`.
+    SUPPORTS_CPU_OFFLOAD = True
     SUPPORTS_PLATFORM = [PLATFORM.ALL]
     SUPPORTS_PACK_DTYPES = [torch.int8, torch.int16, torch.int32]
     SUPPORTS_ADAPTERS = [Lora]
@@ -455,8 +465,8 @@ class TorchLinear(PackableQuantLinear):
         self,
         bits: int,
         group_size: int,
-        sym: bool,
         desc_act: bool,
+        sym: bool,
         in_features: int,
         out_features: int,
         bias: bool = False,
@@ -488,49 +498,61 @@ class TorchLinear(PackableQuantLinear):
             format=format,
             **kwargs)
 
-        self.dequant_dtype = torch.int16 if self.bits == 8 else torch.int8
-        kernel = resolve_kernel_config(self)
-        self._streaming_enabled = kernel.torch_streaming
-        self._stream_tile_cols = kernel.torch_stream_tile
-        self._stream_double_buffers = 2
-        self._g_idx_long_cache = None
-        self._g_idx_long_cache_state = None
-        self._zeros_cache = None
-        self._zeros_cache_state = None
-        self._embedding_zeros = None
-        self._embedding_zeros_key = None
-        self._embedding_row_state = None
-        self._stream_dequant_streams = {}
-        self._cache_enabled = False
+        self._init_runtime_state(self)
+
+    @classmethod
+    def _init_runtime_state(cls, module) -> None:
+        """Install the per-instance state ``__init__`` normally builds.
+
+        ``_switch_quant_linear_class`` assigns ``__class__`` without running
+        ``__init__``, so a module reinterpreted from another packed layout
+        (Marlin) must install every attribute its decode path reads. Keeping
+        this in one hook means a new attribute here is also installed by the
+        swap instead of raising ``AttributeError`` later (#4940).
+        """
+
+        module._compile_enabled = getattr(module, "_compile_enabled", True)
+        # Marlin does not inherit ``PackableQuantLinear``, so the swap target
+        # supplies the packed-word decode default here.
+        module.enable_wf_unsqueeze = getattr(module, "enable_wf_unsqueeze", True)
+        module.dequant_dtype = torch.int16 if module.bits == 8 else torch.int8
+        kernel = resolve_kernel_config(module)
+        module._streaming_enabled = kernel.torch_streaming
+        module._stream_tile_cols = kernel.torch_stream_tile
+        module._stream_double_buffers = 2
+        module._g_idx_long_cache = None
+        module._g_idx_long_cache_state = None
+        module._zeros_cache = None
+        module._zeros_cache_state = None
+        module._embedding_zeros = None
+        module._embedding_zeros_key = None
+        module._embedding_row_state = None
+        module._stream_dequant_streams = {}
+        module._cache_enabled = False
         # Range-safe decode dtypes, refreshed eagerly by ``clear_weight_cache``
         # so a traced graph can read them as constants (#5606).
-        self._decode_dtype_cache = None
-        self._decode_fit_cache = None
-        self._decode_dtype_cache_key = None
+        module._decode_dtype_cache = None
+        module._decode_fit_cache = None
+        module._decode_dtype_cache_key = None
         triton_flag = kernel.torch_triton_dequant
         if triton_flag is None:
-            self._triton_dequant_enabled = _TRITON_DEQUANT_AVAILABLE
+            module._triton_dequant_enabled = _TRITON_DEQUANT_AVAILABLE
         else:
-            self._triton_dequant_enabled = triton_flag and _TRITON_DEQUANT_AVAILABLE
-        self._lookahead_enabled = False
-        self._rocm_gemv_enabled = kernel.torch_rocm_gemv
-        self._rocm_gemm_enabled = kernel.torch_rocm_gemm
+            module._triton_dequant_enabled = triton_flag and _TRITON_DEQUANT_AVAILABLE
+        module._lookahead_enabled = False
+        module._rocm_gemv_enabled = kernel.torch_rocm_gemv
+        module._rocm_gemm_enabled = kernel.torch_rocm_gemm
         # Keyed by g_idx identity and version so a checkpoint load, move,
         # deepcopy, or in-place write cannot leave a stale dispatch choice.
-        self._gptq_gemm_uniform_value = False
-        self._gptq_gemm_uniform_id = None
-        self._gptq_gemm_uniform_version = None
-        self._lookahead_next = None
-        self._weight_metadata = _LinearWeightMetadata(self)
+        module._gptq_gemm_uniform_value = False
+        module._gptq_gemm_uniform_id = None
+        module._gptq_gemm_uniform_version = None
+        module._lookahead_next = None
+        module._weight_metadata = _LinearWeightMetadata(module)
         if kernel.torch_cache_weights:
-            self.enable_weight_cache(True)
+            module.enable_weight_cache(True)
         if kernel.torch_lookahead:
-            self.enable_lookahead(True)
-
-        # if self.group_size != self.in_features:
-        #     self.padded_infeatures = self.in_features + (-self.in_features % self.group_size)
-        # else:
-        #     self.padded_infeatures = self.in_features
+            module.enable_lookahead(True)
 
     @classmethod
     def _validate(cls, **args) -> tuple[bool, Optional[Exception]]:
@@ -613,14 +635,16 @@ class TorchLinear(PackableQuantLinear):
             and self._triton_dequant_enabled
             and self._can_use_triton_dequant()
         ):
-            return self._dequantize_weight_triton(dtype=dtype)
+            decode_dtype = self._resolve_decode_dtype(dtype)
+            if decode_dtype != torch.float64:
+                return self._dequantize_weight_triton(decode_dtype)
 
         # Eval-time fast path for 2/4/8-bit torch dequant.
         # This is also the fallback when Triton is enabled but not eligible.
         if not self.training and self.bits in (2, 4, 8):
             return self._dequantize_weight_cached_248(num_itr=num_itr, dtype=dtype)
 
-        return super().dequantize_weight(num_itr=num_itr, dtype=dtype)
+        return super().dequantize_weight(num_itr=num_itr, dtype=self._resolve_decode_dtype(dtype))
 
     def optimize(self, backend: str = None, mode: str = None, fullgraph: bool = False):
         if self.optimized:
@@ -714,8 +738,18 @@ class TorchLinear(PackableQuantLinear):
                     self.qzero_format(format=1)
                     self._stream_reset_cache()
 
-        self.clear_weight_cache()
+        # A training transition rewrites qzeros, never the scales: keep the
+        # range answers of the unchanged scale tensor (#6605).
+        with carry_decode_ranges(self, self._decode_range_snapshot()):
+            self.clear_weight_cache()
         return super().train(mode=mode)
+
+    def _apply(self, fn, recurse=True):
+        # A move or same-dtype ``to()`` copies the scale values exactly, so the
+        # range answers carry over instead of re-reducing the scales on every
+        # ``Module.to`` (an offloaded layer moves twice per forward) (#6605).
+        with carry_decode_ranges(self, self._decode_range_snapshot()):
+            return super()._apply(fn, recurse=recurse)
 
     def forward(self, x: torch.Tensor):
         # if x.size(-1) != self.padded_infeatures:
@@ -735,14 +769,25 @@ class TorchLinear(PackableQuantLinear):
 
         return out
 
+    def _input_channel_scale(self) -> Optional[torch.Tensor]:
+        """Optional per-input-channel factor folded into the reduction.
+
+        SINQ stores a Sinkhorn input-column scale beside the GPTQ-shaped
+        tensors. Returning it here lets the fused GEMV/GEMM kernels, the
+        streaming decoder and the dense fallback apply the factor exactly
+        once, instead of reconstructing a dense weight in the forward.
+        """
+        return None
+
     def _forward_eager(self, x: torch.Tensor, out_shape):
+        input_scale = self._input_channel_scale()
         if self._can_use_rocm_gemv(x):
             from ..triton_utils.gptq_gemv import gptq_gemv
 
             out_dtype = self._fused_bias_out_dtype(x)
             out = gptq_gemv(
                 x, self.qweight, self.scales, self.qzeros, self.g_idx,
-                out_dtype=out_dtype, bits=self.bits,
+                out_dtype=out_dtype, bits=self.bits, input_scale=input_scale,
             )
             out = self._apply_fused_bias(out, x, wide=out_dtype is not None).reshape(out_shape)
             if self.adapter:
@@ -757,6 +802,7 @@ class TorchLinear(PackableQuantLinear):
                 x, self.qweight, self.scales, self.qzeros, self.g_idx,
                 out_dtype=out_dtype, bits=self.bits,
                 uniform_group=self._gptq_gemm_uniform_group_for_current_g_idx(),
+                input_scale=input_scale,
             )
             out = self._apply_fused_bias(out, x, wide=out_dtype is not None).reshape(out_shape)
             if self.adapter:
@@ -764,12 +810,29 @@ class TorchLinear(PackableQuantLinear):
             return out
 
         num_itr = self.g_idx.shape[0] // x.shape[-1]
-        # Decode into the forward's activation dtype when every weight fits it:
-        # the fallback narrows the weight to that dtype anyway, and decoding in
-        # a different half dtype first rounds it twice (#5740).
-        weights = self.dequantize_weight(
-            num_itr=num_itr, dtype=self._forward_decode_dtype(x.dtype)
-        )
+        if input_scale is not None:
+            # Fold the column factor before narrowing. Either factor can be
+            # outside the activation dtype's range while their product fits.
+            decode_dtype = (
+                torch.float64
+                if x.dtype == torch.float64 or not self._decoded_weight_fits(torch.float32)
+                else torch.float32
+            )
+            weights = self.dequantize_weight(num_itr=num_itr, dtype=decode_dtype)
+            if weights.device != x.device:
+                weights = weights.to(device=x.device)
+            weights.mul_(
+                input_scale.to(device=x.device, dtype=weights.dtype).unsqueeze(-1)
+            )
+            if self._decoded_weight_fits(x.dtype):
+                weights = weights.to(x.dtype)
+        else:
+            # Decode into the forward's activation dtype when every weight fits it:
+            # the fallback narrows the weight to that dtype anyway, and decoding in
+            # a different half dtype first rounds it twice (#5740).
+            weights = self.dequantize_weight(
+                num_itr=num_itr, dtype=self._forward_decode_dtype(x.dtype)
+            )
         bias = self.bias
         if weights.dtype != x.dtype and not self._decoded_weight_fits(x.dtype):
             # The reconstructed weight is outside the activation dtype's finite
@@ -894,10 +957,12 @@ class TorchLinear(PackableQuantLinear):
             and in_features_supported
             and self._rocm_gemm_out_features_supported(x)
             and self._rocm_gemm_dtype_supported(x)
-            and self._can_use_rocm_fused(x)
+            and self._can_use_rocm_fused(x, for_gemm=True)
         )
 
-    def _can_use_rocm_fused(self, x: torch.Tensor) -> bool:
+    def _can_use_rocm_fused(
+        self, x: torch.Tensor, *, for_gemm: bool = False
+    ) -> bool:
         """Preconditions shared by the fused GPTQ GEMV / small-M GEMM kernels.
 
         Enabled on ROCm for the registered ``gfx*`` families and on Ada
@@ -927,13 +992,15 @@ class TorchLinear(PackableQuantLinear):
             and x.is_contiguous()
             and not x.requires_grad
             and fused_scale_pair_supported(self.scales.dtype, x.dtype)
-            # The fused kernels stage the decoded weight in the activation
-            # dtype, so they are only range-safe when every decoded weight fits
-            # it; otherwise the dense path keeps the reduction wide (#5606).
-            and self._decoded_weight_fits(x.dtype)
+            and self._fused_weight_fits(x.dtype, for_gemm=for_gemm)
             and self.qweight.device == x.device
             and self._rocm_arch_is_fused(x)
         )
+
+    def _fused_weight_fits(self, activation_dtype: torch.dtype, *, for_gemm: bool) -> bool:
+        """Whether the decoded weight fits the fused kernel's operand dtype."""
+
+        return self._decoded_weight_fits(activation_dtype)
 
     def _rocm_arch_is_fused(self, x: torch.Tensor) -> bool:
         """Architecture gate for the fused kernels, with a one-shot debug reason.
@@ -972,6 +1039,7 @@ class TorchLinear(PackableQuantLinear):
         tile = max(64, min(self._stream_tile_cols, self.out_features))
         total_tiles = math.ceil(self.out_features / tile)
         device = x.device
+        input_scale = self._input_channel_scale()
 
         out = torch.empty((x.shape[0], self.out_features), dtype=x.dtype, device=device)
         buffers = self._stream_get_workspace(device=device, dtype=x.dtype, tile=tile)
@@ -997,7 +1065,13 @@ class TorchLinear(PackableQuantLinear):
         zeros = self._stream_decode_qzeros()
         g_idx = self._stream_g_idx_long()
         stream_dequant.wait_stream(compute_stream)
-        for tensor in (*buffers, zeros, g_idx, self.qweight, self.scales, self.wf_unsqueeze_neg_one):
+        stream_tensors = (
+            *buffers, zeros, g_idx, self.qweight, self.scales,
+            self.wf_unsqueeze_neg_one,
+        )
+        if input_scale is not None:
+            stream_tensors = (*stream_tensors, input_scale)
+        for tensor in stream_tensors:
             tensor.record_stream(stream_dequant)
         consumed = [None for _ in buffers]
 
@@ -1014,6 +1088,7 @@ class TorchLinear(PackableQuantLinear):
                     start=start,
                     end=end,
                     dtype=x.dtype,
+                    input_scale=input_scale,
                 )
 
         schedule(0, 0)
@@ -1063,6 +1138,7 @@ class TorchLinear(PackableQuantLinear):
         start: int,
         end: int,
         dtype: torch.dtype,
+        input_scale: torch.Tensor | None = None,
     ) -> int:
         width = end - start
         qweight_tile = self.qweight.narrow(1, start, width)
@@ -1080,11 +1156,17 @@ class TorchLinear(PackableQuantLinear):
 
         # Keep the multiply in a dtype that holds every decoded weight; the
         # stored half-precision scale would otherwise overflow here (#5606).
-        decode_dtype = self._decode_dtype()
+        decode_dtype = torch.float32 if input_scale is not None else self._decode_dtype()
         if decode_dtype != self.scales.dtype:
             scales_tile = scales_tile.to(decode_dtype)
             zeros_tile = zeros_tile.to(decode_dtype)
         dequant = scales_tile[g_idx] * (weight - zeros_tile[g_idx])
+        if input_scale is not None:
+            # Fold the per-input-channel scale into the tile before the single
+            # cast to the activation dtype. The multiplier can be far outside
+            # that dtype's range, so the product stays wide until this copy.
+            column_scale = input_scale.to(device=dequant.device, dtype=dequant.dtype)
+            dequant.mul_(column_scale.unsqueeze(1))
         buffer.narrow(1, 0, width).copy_(dequant.to(dtype))
         return width
 
@@ -1352,11 +1434,8 @@ class TorchLinear(PackableQuantLinear):
             return False
         return True
 
-    def _dequantize_weight_triton(self, dtype: torch.dtype | None = None) -> torch.Tensor:
-        # Use the Triton helper to decode weights directly on device. The
-        # kernel accumulates in FP32 but stores the requested dtype, so a half
-        # scale that overflows must ask for the range-safe decode (#5606).
-        dtype = self._resolve_decode_dtype(dtype)
+    def _dequantize_weight_triton(self, dtype: torch.dtype) -> torch.Tensor:
+        # The Triton helper computes in FP32 and stores in the resolved dtype.
         weights = triton_dequant(
             dtype,
             self.qweight,
@@ -1375,20 +1454,61 @@ class TorchLinear(PackableQuantLinear):
     def _refresh_decode_dtypes(self) -> None:
         """Precompute the range-safe decode dtypes for the live scales.
 
-        ``scales_fit_dtype`` runs a host reduction, which a traced graph cannot
-        execute, so the answers are computed here and read back as plain Python
-        constants (dynamo guards on them). ``clear_weight_cache()`` refreshes
-        them on every checkpoint load, device/dtype move and training
-        transition. ``None`` is the decoder's own dtype; the fit entries say
-        whether the decoded weights are representable in an activation dtype.
+        The range check reduces the whole scale tensor on its device, which a
+        traced graph cannot execute, so the answers are computed here and read
+        back as plain Python constants (dynamo guards on them).
+        ``clear_weight_cache()`` refreshes them on every checkpoint load,
+        device/dtype move and training transition. ``None`` is the decoder's
+        own dtype; the fit entries say whether the decoded weights are
+        representable in an activation dtype.
+
+        The answers depend only on the scale values, dtype and ``bits``. A
+        device move or training transition carries them over
+        (:func:`carry_decode_ranges`); anything else reduces the scales once
+        (:func:`scale_magnitude_extremes`) and answers every dtype from that.
         """
         scales = getattr(self, "scales", None)
-        self._decode_dtype_cache = decode_dtype_for_scales(scales, self.bits)
-        self._decode_fit_cache = {
-            dtype: scales_fit_dtype(scales, self.bits, dtype)
-            for dtype in self._DECODE_FIT_ACTIVATIONS
-        }
+        carried = self.__dict__.get("_decode_range_carry")
+        if (
+            carried is not None
+            and isinstance(scales, torch.Tensor)
+            and scales.device.type != "meta"
+            and carried[0] == (scales.dtype, tuple(scales.shape))
+        ):
+            self._decode_dtype_cache, decode_fit = carried[1]
+            self._decode_fit_cache = dict(decode_fit)
+        elif (
+            isinstance(scales, torch.Tensor)
+            and scales.device.type != "meta"
+            and not dynamo_is_compiling()
+        ):
+            extremes = scale_magnitude_extremes(scales)
+            self._decode_dtype_cache = decode_dtype_for_extremes(extremes, scales.dtype, self.bits)
+            self._decode_fit_cache = {
+                dtype: extremes_fit_dtype(extremes, self.bits, dtype)
+                for dtype in self._DECODE_FIT_ACTIVATIONS
+            }
+        else:
+            self._decode_dtype_cache = decode_dtype_for_scales(scales, self.bits)
+            self._decode_fit_cache = {
+                dtype: scales_fit_dtype(scales, self.bits, dtype)
+                for dtype in self._DECODE_FIT_ACTIVATIONS
+            }
         self._decode_dtype_cache_key = tensor_cache_key(scales)
+
+    def _decode_range_snapshot(self):
+        """The range answers, if they describe the live scales; else ``None``."""
+
+        scales = getattr(self, "scales", None)
+        cached = getattr(self, "_decode_dtype_cache", None)
+        if (
+            cached is None
+            or not isinstance(scales, torch.Tensor)
+            or scales.device.type == "meta"
+            or self._decode_dtype_cache_key != tensor_cache_key(scales)
+        ):
+            return None
+        return (scales.dtype, tuple(scales.shape)), (cached, dict(self._decode_fit_cache))
 
     def _ensure_decode_caches(self) -> None:
         """Refresh the eager-built range answers after a scales change."""
@@ -1430,7 +1550,9 @@ class TorchLinear(PackableQuantLinear):
         safe = self._decode_dtype()
         if dtype is None or dtype == safe:
             return safe
-        if not self._decoded_weight_fits(dtype):
+        # This decode reconstructs affine weights before a format can fold
+        # its input-channel scale. Only the affine range constrains it.
+        if not TorchLinear._decoded_weight_fits(self, dtype):
             return safe
         return dtype
 
@@ -1506,7 +1628,7 @@ class TorchLinear(PackableQuantLinear):
             num_itr=num_itr,
         )
 
-def dequantize_model(model: PreTrainedModel, dtype: Optional[torch.dtype] = None):
+def dequantize_model(model: nn.Module, dtype: Optional[torch.dtype] = None):
     # Use the model's compute dtype, not the checkpoint storage dtype: GPTQ
     # restores fp16 scales even for a bf16 model, so ``scales.dtype`` would
     # turn a bf16 model into fp16 dense layers that fail in forward.
@@ -1532,7 +1654,7 @@ def dequantize_model(model: PreTrainedModel, dtype: Optional[torch.dtype] = None
                 bias=module.bias is not None,
                 device="meta",
             )
-            new_module.weight = nn.Parameter(module.dequantize_weight().T.detach().to(device, target_dtype))
+            new_module.weight = nn.Parameter(module.effective_weight().T.detach().to(device, target_dtype))
             new_module.bias = (
                 nn.Parameter(module.bias.detach().to(device, target_dtype))
                 if module.bias is not None else None
@@ -1548,7 +1670,8 @@ def dequantize_model(model: PreTrainedModel, dtype: Optional[torch.dtype] = None
 
             setattr(parent, module_name, new_module)
 
-    del model.config.quantization_config
+    if hasattr(getattr(model, "config", None), "quantization_config"):
+        del model.config.quantization_config
     return model
 
 

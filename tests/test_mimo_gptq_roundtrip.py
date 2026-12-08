@@ -295,7 +295,7 @@ def test_mimo_cpu_gptq_roundtrip(
     ]
     assert len(decoders) == 1
     assert decoders[0].target_dtype == execution_dtype
-    assert model.turtle_model is not None
+    assert model.checkpoint_source is not None
     model.pre_quantize_generate_hook_start()
     for name, module in model.model.named_children():
         model.shell_module_materialize(

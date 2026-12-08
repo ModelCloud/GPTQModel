@@ -1,0 +1,4 @@
+Architecture and public checkpoint schema:
+https://huggingface.co/Zyphra/ZAYA1-8B
+https://huggingface.co/docs/transformers/model_doc/zaya
+GPT-QModel independently implements the decoder using its local components.

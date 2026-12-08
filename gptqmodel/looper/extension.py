@@ -56,8 +56,11 @@ class LoopContext:
 
 
 class LoopBoundary:
-    def __init__(self, step: LoopStep, futures: tuple[Future, ...]):
+    def __init__(self, step: LoopStep, futures: tuple[Future, ...], pending=None):
         self.step = step
+        # Modules of the running layer that are processed but not finalized yet
+        # (subset steps only), keyed by full module name.
+        self.pending = pending or {}
         self._futures = futures
         self._owner = get_ident()
         self._active = True
@@ -112,11 +115,23 @@ class LoopExtensions:
             raise ValueError("extensions returned conflicting execution cursors")
         return cursors[0] if cursors else 0
 
-    def publish(self, step: LoopStep, futures=()) -> None:
+    @property
+    def subset_steps(self) -> bool:
+        """Whether an extension needs one planned step per module subset."""
+        return any(getattr(e, "subset_steps", False) for e in self._extensions)
+
+    @property
+    def module_results(self):
+        """The extension that stores per-module results, or None."""
+        return next(
+            (e for e in self._extensions if hasattr(e, "restored_result")), None
+        )
+
+    def publish(self, step: LoopStep, futures=(), pending=None) -> None:
         if not self:
             return
         self._pending.extend(futures)
-        boundary = LoopBoundary(step, tuple(self._pending))
+        boundary = LoopBoundary(step, tuple(self._pending), pending)
         try:
             for extension in self._extensions:
                 extension.on_boundary(boundary)

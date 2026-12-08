@@ -12,7 +12,8 @@ try:
             # Defaults to the quantization config's offload_to_disk_path.
             path="auto",
             resume="auto",  # also "required" or "never"
-            interval="layer:1",
+            interval="layer:1",  # or "subset:<n>"
+            module_results=False,  # True requires interval="subset:1"
             keep_last=2,
         ),
     )
@@ -44,9 +45,11 @@ corrupt. `required` rejects a missing checkpoint; `never` requires a new
 directory. Legacy `GPTQMODEL_RESUME` is retired: old marker/offload files cannot
 provide a complete continuation and are not migrated or replayed.
 
-`interval` currently uses the form `"layer:<positive integer>"`; for example,
-`"layer:2"` publishes after every two completed layers. Checkpointing requires
-`QuantizeConfig(offload_to_disk=True)`. Each attempt receives a private
+`interval` uses the form `"layer:<positive integer>"` or
+`"subset:<positive integer>"`; for example, `"layer:2"` publishes after every
+two completed layers. See [subset steps and module results](#subset-steps-and-module-results)
+for the subset form. Checkpointing requires
+`GPTQConfig(offload_to_disk=True)`. Each attempt receives a private
 offload directory under the checkpoint path, and those durable offload bundles
 are the artifacts used by resume and final model saving.
 The default `path="auto"` uses `QuantizeConfig.offload_to_disk_path`; provide an
@@ -54,6 +57,117 @@ explicit path when the checkpoint must survive recreation of an automatically
 managed offload directory. The resolved checkpoint root is retained separately
 from each attempt's private offload directory, so rerunning with the same
 `CheckpointConfig` continues to use the original `CURRENT` file.
+
+### Subset steps and module results
+
+`interval="subset:<n>"` adds one `LoopStep("subset", layer, "<layer>:subset<g>")`
+per module group of `layer_module_groups()` before each layer step, and commits
+every `n` planned steps. A crash then loses at most one subset instead of one
+layer. Empty groups (structure or dynamic exclusions) publish together with the
+next group. `module_results=True` (only with `"subset:1"`) also stores each
+module's result inside the running subset as soon as `process()` returns, so a
+resume re-runs that subset's forward but solves only the modules without a
+stored result. The default `interval="layer:1"`, `module_results=False` plans
+exactly the layer steps and runs none of this.
+
+A processor opts in through `LoopProcessor` defaults: the
+`checkpoint_subset_boundaries` flag, `module_result_statistic()`,
+`module_result_state_dict()` and `load_module_result_state_dict()`. Plain
+GPTQ and RTN (weight-only) opt in. Subset steps require a single-processor
+chain; anything else is rejected in `on_start`, before restore.
+
+```mermaid
+flowchart TD
+    A["ModuleLooper builds LoopPlan"] -->|"interval subset:n"| B["subset steps, then layer step, per layer"]
+    A -->|"interval layer:n"| C["layer steps only, unchanged"]
+    B --> D["CheckpointExtension.on_start"]
+    D -->|"processor chain lacks checkpoint_subset_boundaries"| X["NotImplementedError"]
+    D --> E["run_layer_stage from cursor"]
+    E -->|"subset committed before this run"| F["restored_result per module<br/>load_module_result_state_dict"]
+    E -->|"subset to run"| G["forward, then per module"]
+    G -->|"module_results and result_key hits"| H["load_result, skip process"]
+    G -->|"miss"| I["process, then save_result"]
+    F --> J["publish subset step with pending modules"]
+    H --> J
+    I --> J
+    J --> K["adapter.capture stores module_result_state_dict of pending"]
+    K -->|"commit"| L["drop_results"]
+    F -->|"no stored result"| Y["RuntimeError"]
+    style X fill:#fee,stroke:#b22
+    style Y fill:#fee,stroke:#b22
+```
+
+| Situation | `interval="layer:1"` (before and after) | `interval="subset:1"` |
+| --- | --- | --- |
+| Crash in layer `L`, subset `s` | resume replays layer `L` from its inputs | resume restores subsets before `s` from the continuation's `pending` results and replays only `s` onward |
+| Crash after `k` of `m` modules of subset `s` solved | all `m` solved again | with `module_results=True`, `m - k` solved again |
+| Changed calibration, weight or earlier subset | identity mismatch rejects resume | identity mismatch rejects resume; a result key covers identity, module, weight and statistic sha256, so a changed Hessian misses |
+
+The result cache lives in `<checkpoint>/results/<key>`, each entry naming a
+content-addressed object. `collect()` keeps those objects reachable until the
+next commit drops the entries. Each subset commit rewrites the full
+continuation, including the running layer's materialized tensors and the layer
+inputs, so `subset:1` costs one continuation write per subset.
+
+### Retired ds4rt switches
+
+The EXL3-only ds4rt features are being folded into generic, method-agnostic
+code or deleted. Their `QuantizeConfig.meta` switches are listed in
+`_RETIRED_META_KEYS` (`gptqmodel/quantization/config.py`). Nothing reads them.
+Constructing or loading a config that sets one logs a warning once per key,
+and `to_dict()` leaves the key out, so re-saving cleans the config. A dotted
+key names a nested entry.
+
+```mermaid
+flowchart LR
+    A["GPTQConfig(meta=...)<br/>or from_quant_config"] --> B["_normalize_meta"]
+    B -->|"not a dict or non-str key"| X["ValueError"]
+    B --> C{"_retired_meta_keys"}
+    C -->|"present, first time"| W["log.warn once<br/>is retired and has no effect"]
+    C -->|"none or already warned"| D["meta kept as passed"]
+    W --> D
+    D --> E["quantize: no reader"]
+    D --> F["to_dict: _without_meta_key"]
+    style X fill:#fee,stroke:#b22
+    style W fill:#ffd,stroke:#b80
+```
+
+| `meta` key | Replacement |
+| --- | --- |
+| `ds4rt_error_ledger.run.remote_workers` | none: the HTTP remote-worker dispatch had no in-tree worker server and was removed |
+| `ds4rt_error_ledger.run.projection_checkpoint_seed` | none: it was only compacted into the EXL3 error ledger, which was removed |
+| `ds4rt_inline_mixed`, `ds4rt_inline_mixed_by_namespace` | none: inline mixed-tier upgrades were removed; use per-module `dynamic` bits |
+
+### Retired `quantization_layer_boundary_checkpoint`
+
+Resume and durable commits go through `LoopExtensions` only. The model
+attribute `quantization_layer_boundary_checkpoint` was a second, layer-indexed
+protocol with no in-tree implementer. `ModuleLooper` now raises `TypeError`
+when a model sets it.
+
+```mermaid
+flowchart TD
+    A["ModuleLooper.__init__"] -->|"model sets quantization_layer_boundary_checkpoint"| X["TypeError: pass a LoopExtension"]
+    A --> B["_loop_impl builds LoopPlan"]
+    B --> C["LoopExtensions.start: on_start returns cursor"]
+    C --> D["run_layer_stage runs plan.steps from cursor"]
+    D --> E["layer finalizers submitted"]
+    E --> F["LoopExtensions.publish: on_boundary"]
+    F --> G["boundary.quiesce"]
+    G -->|"a finalizer failed"| Y["original error re-raised, step not committed"]
+    G --> H["extension commits the step"]
+    H --> D
+    style X fill:#fee,stroke:#b22
+    style Y fill:#fee,stroke:#b22
+```
+
+| Old attribute method | Extension equivalent |
+| --- | --- |
+| `restore(model, processors)` returned a layer index | `on_start(context)` returns a `LoopPlan` cursor |
+| `commit_layer(model, processor, layer_index, layer_name)` after successful finalizers | `on_boundary(boundary)`; `boundary.quiesce()` drains the step's finalizers and re-raises a failure |
+| attribute presence forced synchronous finalizers and a layer-output replay for the last processor | the extension quiesces at the boundary it commits; layer outputs are replayed only when a processor or the model needs them |
+| `materialize_deferred_prefix(model, processors)` after the last layer | install restored state in `on_start` or the final `on_boundary` |
+| `is_catchup_layer` / `prepare_catchup_layer` / `finalize_catchup_layer` packed replay | removed: `CheckpointExtension` stores the layer inputs with each boundary, so a resumed layer never needs a packed catch-up forward |
 
 ## Responsibilities
 
@@ -127,6 +241,9 @@ or topology migration is supported.
 
 Serials are queried through `nvidia-smi` and joined by GPU UUID, never by the
 physical ordering returned by that tool (which may differ from CUDA visibility).
+The query allows `NVIDIA_SMI_SERIAL_TIMEOUT_S` (30 s), because a probe that only
+runs slow on a busy host must not be recorded as "no serials" and then refuse
+resume. A failed query is logged as a warning.
 When serials are unavailable, UUID matching remains mandatory. If a serial was
 recorded but cannot be verified on resume, strict resume fails closed.
 Topology schema version 2 includes serial availability; older topology schemas
@@ -161,7 +278,7 @@ state. Mismatch raises before the layer loop resumes, even if telemetry is off.
 GPU tensor verification copies the restored tensor back to CPU for bytewise
 comparison; this deliberately adds resume-time transfer cost for safety.
 
-Enable lifecycle telemetry with `QuantizeConfig(telemetry=TelemetryConfig(device=True))`
+Enable lifecycle telemetry with `GPTQConfig(telemetry=TelemetryConfig(device=True))`
 (`TelemetryConfig` is exported from `gptqmodel`). The default is disabled.
 The old environment switch is no longer read. This nested configuration is
 serialized in quantization metadata, but excluded from checkpoint algorithm

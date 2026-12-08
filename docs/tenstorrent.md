@@ -631,7 +631,8 @@ The current implementation removes that silent path.
 | No TT kernel backend | `BACKEND.GPTQ_TT_XLA` maps only to `XLALinear` | `gptqmodel/utils/backend.py:26`, `gptqmodel/nn_modules/qlinear/tt_xla.py:41` |
 
 `torch_xla` itself initializes PJRT on import, and an installed `accelerate`
-imports it by default during GPT-QModel startup. GPT-QModel does not cache an
+imports it by default when transformers loads it (GPT-QModel itself no
+longer depends on or imports Accelerate). GPT-QModel does not cache an
 import-time device list and does not make its own availability probe at module
 scope; callers that require hardware use the explicit XLA path. A host that
 must start the process before claiming cards can set `USE_TORCH_XLA=0`, which
@@ -670,12 +671,14 @@ which now take `backend` and count over PCIe for the native path.
 ### 2. Placement is not the same as residency
 
 The native kernel uploads a layer's packed weights on demand in `forward`, so
-its parameters belong on the **host**. A layer-wise `xla:N` device map would
+its parameters belong on the **host**. A layer-wise `xla:N` placement would
 send them through PJRT instead, which claims every chip and then collides with
 the mesh `post_init` opens. For every backend in `NATIVE_TTNN_BACKENDS` the
-loader therefore pins `device_map = {"": "cpu"}`.
+loader therefore stages the checkpoint with a CPU placement (`{"": "cpu"}`,
+i.e. `Placement.single("cpu")`; see `_resolve_native_ttnn_placement` and the
+layer-wise builder in `gptqmodel/models/loader.py`).
 
-This is also why `{"": "xla"}` is **not** a substitute: `simple_dispatch_model`
+This is also why a `{"": "xla"}` placement is **not** a substitute: placing it
 would call `.to("xla")` and initialize PJRT anyway.
 
 An indexed request is therefore read as the **chip**, not as checkpoint
@@ -931,8 +934,7 @@ compatible base GPT-QModel dependencies plus the TT tools. After installing
 that complete set, the script installs the local GPT-QModel checkout with
 `--no-deps` so pip does not re-resolve and replace the validated Torch ABI.
 
-The Transformers 5 migration raises this manifest to Transformers 5.23.0 and
-Tokenicer 0.0.17 so that isolated installs retain package-owned model dispatch
+The manifest pins Transformers 5.26.0 and Tokenicer 0.0.26 so that isolated installs retain package-owned model dispatch
 and the tokenizer trust policy. Dependency compatibility is checked by
 `tests/test_require_pkgs.py`; this update has not been requalified on TT hardware.
 
@@ -1176,3 +1178,48 @@ The following remain future work and are not claimed here:
 - On-device GPTQ quantization and calibration.
 - Promoting `TTNNLinear` into `AUTO`. It stays explicit-only until model-level
   token parity is measured, matching the standard set by `XLALinear`.
+
+## Apple Silicon MLX/Metal
+
+`GPTQModel.load(..., backend="mlx")` runs `bf4_b` and `bf8_b` checkpoints on
+Apple Silicon without converting them back to a dense weight. The loader moves
+the packed `codes` and `exponents` buffers across unchanged and replaces each
+`TTBlockfloatLinear` with `MlxTTBlockfloatLinear`; embedding tables become
+`MlxTTBlockfloatEmbedding`, and a tied output head reuses the table through
+`as_linear()`.
+
+The decode is the same grid arithmetic as the Torch path:
+
+```
+value = (code - (2 * levels - 1)) / levels * 2 ** exponent
+```
+
+where `levels` is 4 for `bf4_b` and 64 for `bf8_b`. Up to 48 tokens
+(`bf4_b`) or 16 tokens (`bf8_b`) use a fused Metal GEMV that expands each code
+inside the kernel and reduces four lanes per output column; wider batches
+decode FP32 tiles and multiply them on Metal. The 8-bit window is narrower
+because its decode is already cheap. Both storage layouts are supported. `block_axis="in"` stores
+`[out, in]` with one exponent per 16 inputs; `block_axis="out"` stores
+`W^T [in, out]` with one exponent per 16 outputs and is decoded and transposed
+once per forward.
+
+Measured on an M5 Ultra at `K = N = 4096`, FP32, relative to the fastest Torch
+baseline:
+
+| Format | Tokens | Torch CPU | Torch MPS | MLX Metal | Speedup | Relative L2 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bf4_b` | 1 | 4.89 ms | 2.76 ms | 0.25 ms | 11.0x | 5.6e-07 |
+| `bf4_b` | 8 | 5.39 ms | 1.84 ms | 0.36 ms | 5.1x | 1.2e-06 |
+| `bf4_b` | 16 | 5.50 ms | 1.81 ms | 0.39 ms | 4.7x | 1.3e-06 |
+| `bf4_b` | 32 | 5.47 ms | 1.82 ms | 0.59 ms | 3.1x | 1.2e-06 |
+| `bf4_b` | 48 | 5.66 ms | 1.82 ms | 0.78 ms | 2.3x | 1.2e-06 |
+| `bf4_b` | 128 | 6.01 ms | 1.68 ms | 1.34 ms | 1.25x | 4.2e-04 |
+| `bf8_b` | 1 | 3.39 ms | 1.42 ms | 0.25 ms | 5.6x | 5.9e-07 |
+| `bf8_b` | 8 | 3.95 ms | 1.50 ms | 0.34 ms | 4.4x | 1.3e-06 |
+| `bf8_b` | 16 | 4.00 ms | 1.39 ms | 0.37 ms | 3.7x | 1.2e-06 |
+| `bf8_b` | 128 | 4.78 ms | 1.30 ms | 0.67 ms | 1.9x | 4.2e-04 |
+
+Decode is bit-exact against `TTBlockfloatLinear.dequantize`; the small
+short-token error is the FP32 GEMV rounding difference, and prefill follows
+MLX's reduced-precision matrix multiply. See
+[MLX runtime](mlx-runtime.md#tt-block-float-linear-and-embedding-dispatch).

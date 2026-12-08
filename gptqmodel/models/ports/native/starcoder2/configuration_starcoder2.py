@@ -1,5 +1,5 @@
-# Vendored from huggingface/transformers v5.23.0 (Apache-2.0) by GPT-QModel.
-# Do not edit by hand except to keep it on the 5.23 ABI; see docs/transformers5-model-ports.md.
+# Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
+# Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
 # Copyright 2024 BigCode and the HuggingFace Inc. team. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -44,7 +44,6 @@ class Starcoder2Config(PreTrainedConfig):
     """
 
     model_type = "starcoder2"
-    keys_to_ignore_at_inference = ["past_key_values"]
     # Default tensor parallel plan for base model `Starcoder2`
     base_model_tp_plan = {
         "layers.*.self_attn.q_proj": "colwise",

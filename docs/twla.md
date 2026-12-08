@@ -1,0 +1,364 @@
+# TWLA ternary weights with low-bit activations
+
+TWLA is a calibrated post-training quantizer that stores every linear weight as
+a ternary code `{-1, 0, +1}` with a per-group scale and shift, and can also
+quantize the layer input to 2/4/6/8 bits. It targets the W1.58A16 and W1.58A4
+regimes, where ordinary 2-bit GPTQ collapses.
+
+- Paper: [TWLA: Achieving Ternary Weights and Low-Bit Activations for LLMs via
+  Post-Training Quantization](https://arxiv.org/abs/2606.13054) by Zhixiong
+  Zhao, Zukang Xu, Zhixuan Chen, Xing Hu, Zhe Jiang, and Dawei Yang
+  (ICML 2026).
+- Reference implementation: [Kishon-zzx/TWLA](https://github.com/Kishon-zzx/TWLA).
+- GPT-QModel implementation: `gptqmodel/quantization/twla.py`,
+  `gptqmodel/nn_modules/qlinear/twla.py`, and
+  `gptqmodel/looper/twla_processor.py` (clean-room implementation from the
+  paper's algorithms; no reference code is copied).
+
+TWLA is a native GPT-QModel method. Its checkpoint stores the packed ternary
+payload, the two Kronecker rotation factors, and the per-group metadata, so it
+loads only through `GPTQModel.load`.
+
+## Method
+
+TWLA has three parts. The first two run per linear layer during calibration;
+the third runs once over the whole model.
+
+### E2M-ATQ: Euclidean warm start then manifold relocation
+
+One layer's weight is modeled as `W = mu * 1^T + diag(alpha) * T` with
+`T in {-1, 0, +1}` and one `mu`, `alpha` per output row (per quantization
+group).
+
+Stage I minimizes the Frobenius objective with coordinate descent:
+
+```
+mu    <- mu + mean(W - mu * 1^T - diag(alpha) * T)     # residual-mean correction
+alpha <- sum(T * (W - mu)) / sum(|T|)                  # support-aware least squares
+T     <- argmin_{t in {-1,0,+1}} (W - mu - alpha * t)^2 # per-entry ternary step
+```
+
+The initial pattern uses the TWN threshold `0.75 * mean(|W - mu|)`; every later
+pattern uses the element-wise argmin above, which makes the loop a monotone
+coordinate descent (paper appendix B.1).
+
+Stage II freezes `T` and solves, per row, the two-by-two system induced by the
+calibration second moment `S = X^T X`:
+
+```
+[ t^T S t   t^T S 1 ] [alpha]   [ t^T S w ]
+[ 1^T S t   1^T S 1 ] [ mu  ] = [ 1^T S w ]
+```
+
+The system is solved in float64 after the paper's moment regularization
+`S <- S + lambda * Tr(S)/m * I`, with a conservative fallback to the Stage I
+values when the Gram determinant is numerically degenerate.
+
+### KOTMS: Kronecker orthogonal tri-modal shaping
+
+KOTMS rotates the weight into a coordinate system whose distribution matches
+the ternary codebook. The rotation is a Kronecker product of two small
+orthogonal factors, `R = R1 (x) R2`, parameterized by the Cayley transform
+`R_k = (I + A_k)^-1 (I - A_k)` of a skew generator `A_k = S_k - S_k^T`, so both
+factors stay exactly orthogonal during optimization.
+
+The shaping objective is a symmetric three-component Gaussian mixture over the
+rotated rows, with anchors `{-c_i, 0, +c_i}` and a zero-mass regularizer:
+
+```
+L_TriGMM = -mean_{i,j} log[ pi+ N(z; +c_i, s_i^2) + pi0 N(z; 0, s_i^2) + pi- N(z; -c_i, s_i^2) ]
+L_shape  = L_TriGMM + beta * mean_i (mean_j r_ij0 - rho)^2
+```
+
+where `r_ij0` is the posterior responsibility of the central component. The
+factors are optimized with Adam for `kotms_iters` steps at `kotms_lr`.
+
+The same rotation is applied to the layer input at inference. Because a
+Kronecker product of orthogonal factors is orthogonal, the full-precision
+function is preserved:
+
+```
+<L X R, L W R> = <X, W>
+```
+
+The calibration second moment is rotated analytically,
+`S' = K S K^T` with `K = L (x) R^T`, so the ternary solve sees the metric of the
+deployed activation path. `kotms_guard` compares the E2M objective with and
+without the learned rotation and keeps the identity when the shaped rotation is
+worse for that layer; `kotms_guard=False` runs the unguarded paper schedule.
+
+### ILA-AMP: inter-layer aware activation mixed precision
+
+Activation quantization is per-token and per-group: each row is split into
+groups that mirror the weight groups (`group_size`), and every group resolves
+its own asymmetric range `[min, max] * act_clip`.  A whole-row range collapses
+the small groups as soon as one outlier shares the row, which is why the
+deployed kernel keeps the resolved step local to a group.
+
+ILA-AMP assigns each decoder layer an activation width from `{2, 4, 6, 8}`
+under a global average-bit budget. It measures the validation NLL of one layer
+at a time (unary cost) and of adjacent layer pairs (interaction cost) relative
+to an 8-bit baseline, then solves the chain-structured objective exactly with
+dynamic programming over the cumulative budget.  The validation forward scores
+one sequence at a time so the logits of a long batch never materialize at once.
+
+## Control flow
+
+The diagram shows how a TWLA quantization run differs from the shared GPTQ
+run. Steps marked **TWLA** are the new paths.
+
+```mermaid
+flowchart TD
+    A[Calibration capture] --> B[Per-module preprocess]
+    B --> C{shapes and config valid?}
+    C -- no --> X[raise before solving]
+    C -- yes --> D[TWLA solver: finalize Hessian]
+    D --> E[E2M-ATQ: Stage I Euclidean warm start]
+    E --> F[E2M-ATQ: Stage II float64 metric relocation]
+    F --> G{KOTMS enabled?}
+    G -- no --> H[identity rotation]
+    G -- yes --> I[learn L and R by TriGMM shaping]
+    I --> J[rotate S analytically]
+    J --> K{guard: rotated E2M objective better?}
+    K -- no --> H
+    K -- yes --> L[keep rotated weight and S]
+    H --> M[GPTQ error feedback across blocks]
+    L --> M
+    M --> N[pack ternary words and FP16 scales/shifts]
+    N --> O[rotate the replay reconstruction back to the model frame]
+    O --> P[install replay weight for the next layer's capture]
+    N --> Q[pack TwlaTorchLinear]
+    Q --> R{ila_amp?}
+    R -- no --> S[finalize]
+    R -- yes --> T[NLL search plus DP over layer bit widths]
+    T --> S
+```
+
+The replay step matters: calibration replay feeds a plain `F.linear` with the
+*unrotated* activation, while the deployed kernel rotates its input. The replay
+weight is therefore the inverse rotation of the packed weight. Leaving it in
+the rotated frame silently corrupts every later layer's calibration input.
+
+## Checkpoint layout
+
+Per quantized linear, stored in safetensors:
+
+| Tensor | Shape | Dtype | Meaning |
+| --- | --- | --- | --- |
+| `qweight` | `[in_features // 16, out_features]` | int32 | 16 two-bit ternary lanes per word |
+| `scales` | `[num_groups, out_features]` | float16 | per-group scale `alpha` |
+| `shifts` | `[num_groups, out_features]` | float16 | per-group shift `mu` |
+| `g_idx` | `[in_features]` | int32 | group index per input channel |
+| `twla_l` | `[dim_l, dim_l]` | float32 | left Kronecker factor |
+| `twla_r` | `[dim_r, dim_r]` | float32 | right Kronecker factor |
+| `twla_enabled` | scalar | int32 | `1` when the rotation is not identity |
+| `act_bits` | scalar | int32 | per-module activation width |
+| `act_clip` | scalar | float32 | per-group activation range multiplier |
+
+The effective weight rate is `log2(3) ~= 1.58` bits plus the group metadata
+(`2 * 16` bits per `group_size` weights) and the rotation overhead
+(`dim_l^2 + dim_r^2` FP32 values per layer).
+
+## Configuration
+
+```python
+from gptqmodel.quantization.config import TWLAConfig
+
+config = TWLAConfig(
+    bits=2,
+    group_size=128,          # or -1 for one group per output row
+    sym=False,
+    desc_act=False,
+    e2m_iters=15,
+    kotms=True,
+    kotms_iters=100,
+    kotms_lr=0.01,
+    kotms_guard=True,
+    act_bits=16,             # 16, 2, 4, 6 or 8
+    act_clip=1.0,
+    ila_amp=False,
+    ila_amp_rows=4,          # validation sequences for the NLL search
+    ila_amp_seq_len=1024,    # tokens per validation sequence
+)
+```
+
+`TWLAConfig` rejects `activation`, `gptaq`, `foem`, `g2ptq`, `jointq`,
+`moequant`, enabled `gsq`, `static_groups`, `act_group_aware`, and
+`mock_quantization`; those are separate pipelines that do not compose with the
+ternary solve. `ila_amp=True` forces `offload_to_disk=False` because the NLL
+search needs the live quantized model.
+
+`group_size=-1` uses one group per output row. The packed layout requires
+`in_features % 16 == 0` and `group_size` to be `-1` or a positive multiple of
+16.
+
+## Device support
+
+`TwlaTorchLinear` is a portable Torch kernel declared for `DEVICE.CPU`,
+`DEVICE.CUDA` (NVIDIA) and `DEVICE.ROCM` (AMD). The same checkpoint loads on
+either GPU family. On a measured GPU family the forward uses a fused Triton
+ternary GEMM; CPU, unmeasured GPU families and compiled traces keep the
+portable Torch loop. Neither path keeps a dense weight copy.
+
+## Forward dispatch
+
+The fused kernel decodes the packed words, applies the per-group scale and
+shift, and runs the contraction in one launch. The portable loop stays as the
+control path and as the fallback for targets whose launch has not been
+measured.
+
+```mermaid
+flowchart TD
+    A[forward] --> B[flatten rows]
+    B --> C{KOTMS enabled?}
+    C -- yes --> D[rotate activation]
+    C -- no --> E[activation unchanged]
+    D --> F{act_bits < 16?}
+    E --> F
+    F -- yes --> G[quantize activation per group]
+    F -- no --> H[keep activation]
+    G --> I{fused GPU path available?}
+    H --> I
+    I -- yes --> J[fused ternary GEMM<br/>decode + scale/shift + GEMM]
+    I -- no --> K[portable per-group loop]
+    J --> L[bias once in the accumulator dtype<br/>single output cast]
+    K --> L
+```
+
+The fused path requires a CUDA/ROCm activation in FP16, BF16 or FP32, Triton,
+a measured tuning family, and no active Dynamo trace. The portable path
+remains the control and the CPU path.
+
+| Stage | Portable loop | Fused path |
+| --- | --- | --- |
+| Decode | one `unpack_trits` per group (32 for `group_size=128`, `in_features=4096`) | inside the GEMM, one bounded K tile at a time |
+| Product | one matmul per group | one launch with scale and shift applied to each decoded weight tile before multiplication |
+| Output | one FP32 `add_` per group | FP32 accumulation for FP16 activations, FP64 accumulation for BF16 and FP32 activations |
+| Weight storage | packed INT32 words + FP16 scales/shifts | unchanged; no dense weight |
+
+The fused kernel uses narrow weight components for the FP16 and BF16
+tensor-core products. Before a BF16 or FP32 tile could overflow an FP32
+reduction, it computes that tile in FP64 directly from the packed words.
+Each K tile stays within one group, and the bias is added once before casting
+the output to the activation dtype.
+
+### Apple Silicon MLX/Metal
+
+`MlxTWLALinear` transfers the packed INT32 ternary words, per-group scales
+and shifts, and the two Kronecker factors unchanged. It applies the optional
+rotation and per-group activation quantizer with MLX ops. A single-group
+layer (`group_size` -1) runs a fused Metal GEMV up to 48 tokens; a grouped
+layer runs it up to 16, where the per-group loop starts to lose to decoding. A
+SIMD group shares an output column, each lane decodes a strided slice of the
+packed trits, and the group reduces the per-group partials. Wider batches
+decode one group at a time and multiply it on Metal. The packed weight is
+never expanded to a dense layer.
+
+On an M5 Ultra with a synthetic `K=N=4096`, 2-bit ternary, group-128 layer
+without rotation and `act_bits=16`, median of 30:
+
+| Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 11.05 ms | 3.59 ms | **0.24 ms** | **14.7x** |
+| 8 | 12.34 ms | 4.13 ms | **0.30 ms** | **13.8x** |
+| 16 | 13.25 ms | 3.94 ms | **0.56 ms** | **7.0x** |
+| 48 | 14.09 ms | 4.03 ms | **1.35 ms** | **3.0x** |
+| 128 | 15.94 ms | 4.48 ms | **1.48 ms** | **3.0x** |
+
+The fused path is 5.0x faster than the former group loop at one token, 4.3x
+at eight and 2.3x at sixteen. It matches the Torch FP32 reference at relative
+L2 `2.2e-7`, `2.9e-7` and `2.9e-7`; the 48-token and 128-token dense paths
+stay at `7.1e-4`.
+With KOTMS rotation the path stays at relative L2 `1.9e-3`; with 4-bit
+activation quantization it stays at `1.7e-2`. See
+[MLX runtime](mlx-runtime.md#twla-linear-dispatch).
+
+## Measured results
+
+WikiText-2 perplexity on `Qwen/Qwen2.5-1.5B-Instruct`, 16 x 1024 calibration
+tokens and 4 x 2048 evaluation tokens. Every quantized row is reloaded from
+the saved safetensors checkpoint before scoring. `gptq` is 2-bit asymmetric
+GPTQ read through the portable Torch kernel; `twla-*` rows use
+`group_size=128`, 15 E2M iterations and 100 KOTMS iterations.
+
+| Configuration | PPL | vs GPTQ W2A16 |
+| --- | ---: | ---: |
+| FP16 | 10.74 | -99.93% |
+| GPTQ W2A16 | 15610.15 | — |
+| TWLA W1.58A16, no KOTMS | 384.54 | -97.54% |
+| TWLA W1.58A16 | 123.22 | -99.21% |
+| TWLA W1.58A4, uniform | 358.84 | -97.70% |
+| TWLA W1.58A4-MP (ILA-AMP) | 176.83 | -98.87% |
+
+ILA-AMP assigned 6 bits to the first two layers, 2 bits to layers 14 and 17,
+and 4 bits to the remaining 24 layers (budget 112, average 4). At the same
+average activation budget it halves the uniform-A4 perplexity (176.83 vs
+358.84).
+
+Cross-device check of the same recipe on ROCm:
+
+| Configuration | PPL |
+| --- | ---: |
+| FP16 | 10.74 |
+| TWLA W1.58A16 | 213.26 |
+| TWLA W1.58A4, uniform | 322.17 |
+
+The unquantized score matches the CUDA run to 0.006%, which is the
+device-support signal. The ternary checkpoints differ because the calibration
+Hessian is accumulated by a different BLAS implementation, and a 1.58-bit
+solve is sensitive to its rounding; the ROCm run also spread quantization
+across four devices.
+
+These are small-calibration numbers: 16k calibration tokens on a 1.5B model is
+well below the paper's budget, so absolute values are not comparable to the
+paper's tables. The equal-calibration comparison is the signal: TWLA W1.58A16
+is about 127x lower perplexity than 2-bit GPTQ, KOTMS contributes a 3.1x
+improvement over the same solver without it, and ILA-AMP halves the
+uniform-A4 loss at the same average budget.
+
+### Per-shape throughput
+
+Synthetic packed checkpoints, `group_size=128`, FP16, median of 30 iterations
+after 10 warmup calls. `portable` is the per-group Torch loop; `fused` is the
+single-launch ternary GEMM. Decode rows are 1 and 16 tokens; prefill rows are
+512 and 2048 tokens.
+
+| in_features | out_features | rows | portable ms | fused ms | speedup |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 4096 | 4096 | 1 | 4.783 | 0.091 | 52.5x |
+| 4096 | 4096 | 16 | 4.782 | 0.086 | 55.9x |
+| 4096 | 4096 | 512 | 6.300 | 0.479 | 13.2x |
+| 4096 | 4096 | 2048 | 13.569 | 1.748 | 7.8x |
+| 4096 | 11008 | 1 | 5.614 | 0.123 | 45.6x |
+| 4096 | 11008 | 16 | 5.711 | 0.124 | 46.2x |
+| 4096 | 11008 | 512 | 10.577 | 1.201 | 8.8x |
+| 4096 | 11008 | 2048 | 33.101 | 4.495 | 7.4x |
+
+Reproduce with:
+
+```bash
+python scripts/benchmark_twla_gemm.py --device cuda:0 --dtype float16
+```
+
+The fused kernel is not a full dense GEMM: the packed weight is read once per
+output tile and decoded in registers. The portable loop remains the reference
+for numerical tests and the fallback when Triton or a measured launch is
+unavailable.
+
+## Deviations and limits
+
+- Stage I's ternary step uses the appendix's element-wise argmin rather than
+  the TWN threshold the main-text pseudocode repeats. Both start from the same
+  pattern; the argmin makes each iteration monotone.
+- The TriGMM anchors are computed from the centered row (`c = mean|z - mean z|`)
+  with a shared outer-component width proportional to `c`, following the
+  reference implementation's behavior. The paper's appendix writes `c` from the
+  raw row and a single `std` width; that variant measured slightly worse on
+  every probed layer, so the centered form is the default.
+- The reference implementation additionally splits each block into a salient
+  column set quantized with a two-basis (nine-level) ternary code and the rest
+  with plain ternary. That structural search is not part of the paper's
+  Algorithm 3 and is not implemented here; every weight uses one ternary code.
+- `desc_act` (activation-order permutation) and group-aware activation
+  reordering are rejected: both permute columns, which breaks the fixed
+  Kronecker reshape.

@@ -5,11 +5,13 @@
 
 import os
 
+import pytest
 import torch
 from model_test import ModelTest
 
 from gptqmodel import BACKEND
 from gptqmodel.quantization import FORMAT, METHOD
+from tests.accelerator_gates import requires_nvidia_cuda
 
 
 # QQQ equivalent of tests/models/test_llama3_2.py.
@@ -19,6 +21,13 @@ from gptqmodel.quantization import FORMAT, METHOD
 #   arc_challenge        :: acc            0.3225
 #   arc_challenge        :: acc_norm       0.3541
 class TestLlama3_2_QQQ(ModelTest):
+    # BACKEND.QQQ is the Marlin-derived CUDA kernel. ROCm has no equivalent,
+    # and `torch.cuda.is_available()` is also true on HIP.
+    pytestmark = pytest.mark.skipif(
+        not requires_nvidia_cuda(),
+        reason="QQQ (BACKEND.QQQ) has no ROCm kernel",
+    )
+
     NATIVE_MODEL_ID = "/monster/data/model/Llama-3.2-1B-Instruct"
     SAVE_PATH = os.environ.get(
         "GPTQMODEL_LLAMA3_2_QQQ_SAVE_PATH",
@@ -28,8 +37,8 @@ class TestLlama3_2_QQQ(ModelTest):
     EVAL_BATCH_SIZE = 64
     DATASET_CONCAT_SIZE = 2048
     USE_FLASH_ATTN = False
-    # QQQ's Marlin-derived kernel is FP16-only (SUPPORTS_DTYPES = [torch.float16]);
-    # Llama-3.2-1B's config dtype is BF16, so pin the test to FP16.
+    # QQQ's Marlin-derived kernel serves both FP16 and BF16; pin FP16 so this
+    # accuracy baseline stays on the dtype it was recorded with.
     TORCH_DTYPE = torch.float16
 
     METHOD = METHOD.QQQ

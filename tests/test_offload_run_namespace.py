@@ -12,10 +12,10 @@ agree on.
 import gc
 import os
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 import torch
+from module_tree.looper_doubles import ModelDouble, ProcessorDouble
 from safetensors import safe_open
 from torch import nn
 
@@ -25,10 +25,12 @@ from gptqmodel.looper.module_looper import ModuleLooper
 from gptqmodel.quantization import QuantizeConfig
 from gptqmodel.utils.model import OffloadTensorRef, get_state_dict_for_save
 from gptqmodel.utils.offload import (
+    FILE_BACKED_NAME,
     bind_private_offload_root,
     offload_to_disk,
     release_private_offload_root,
 )
+from gptqmodel.weight_loader.filebacked import FILE_BACKED_ATTR
 
 
 class _TinyModel(nn.Module):
@@ -42,7 +44,7 @@ class _TinyModel(nn.Module):
 
 
 def _dummy_qmodel(config):
-    return SimpleNamespace(
+    return ModelDouble(
         support_batch_quantize=False,
         quantize_config=config,
         layer_callback=None,
@@ -60,13 +62,27 @@ def _shared_config(tmp_path) -> QuantizeConfig:
 
 
 def _resolved_weight(model, config) -> torch.Tensor:
+    """What the save path reads for the offloaded linear, plus where it lives.
+
+    The offloaded module is file-backed: its backing file must live in this
+    model's own run namespace, and the save state must read the same values.
+    """
+
+    linear = model.get_submodule("model.layers.0.linear")
+    backing = getattr(linear, FILE_BACKED_ATTR, None)
+    assert backing is not None, "the linear was not offloaded"
+    assert Path(backing).is_relative_to(Path(config.offload_to_disk_path))
+    with safe_open(backing, framework="pt", device="cpu") as handle:
+        on_disk = handle.get_tensor("weight")
     state = get_state_dict_for_save(
         model, offload_root=config.offload_to_disk_path
     )
     source = state["model.layers.0.linear.weight"].source
-    assert isinstance(source, OffloadTensorRef)
-    with safe_open(source.path, framework="pt", device="cpu") as handle:
-        return handle.get_tensor(source.weight_name)
+    if isinstance(source, OffloadTensorRef):
+        with safe_open(source.path, framework="pt", device="cpu") as handle:
+            source = handle.get_tensor(source.weight_name)
+    assert torch.equal(source, on_disk)
+    return on_disk
 
 
 def test_bind_private_offload_root_isolates_shared_config(tmp_path):
@@ -129,7 +145,7 @@ def test_checkpoint_session_keeps_shared_config_offload_root(tmp_path):
 def test_module_looper_rebinds_processor_to_private_config(tmp_path):
     shared = _shared_config(tmp_path)
     model = _dummy_qmodel(shared)
-    processor = SimpleNamespace(qcfg=shared)
+    processor = ProcessorDouble(qcfg=shared)
 
     ModuleLooper(model, processors=[processor])
 
@@ -143,7 +159,7 @@ def test_checkpoint_looper_binds_processor_inside_attempt(tmp_path):
 
     shared = _shared_config(tmp_path)
     model = _dummy_qmodel(shared)
-    processor = SimpleNamespace(qcfg=shared)
+    processor = ProcessorDouble(qcfg=shared)
 
     with checkpoint_session(CheckpointConfig(path=tmp_path / "first"), model):
         ModuleLooper(model, processors=[processor])
@@ -175,7 +191,7 @@ def test_offload_bundles_do_not_cross_run_namespaces(tmp_path):
             os.path.join(
                 holder.quantize_config.offload_to_disk_path,
                 "model.layers.0.linear",
-                "module.safetensors",
+                FILE_BACKED_NAME,
             )
         )
 
@@ -256,7 +272,7 @@ def test_module_looper_failure_releases_private_run_dir(tmp_path, monkeypatch):
     released = []
     # ``loop()`` releases every processor's run workspace on failure too
     # (``LoopProcessor.release_run_workspace``), so the stub needs the hook.
-    processor = SimpleNamespace(qcfg=shared, release_run_workspace=lambda: released.append(True))
+    processor = ProcessorDouble(qcfg=shared, release_run_workspace=lambda: released.append(True))
     looper = ModuleLooper(model, processors=[processor])
     run_root = Path(model.quantize_config.offload_to_disk_path)
     assert run_root.is_dir()
@@ -282,7 +298,6 @@ def test_base_model_save_keeps_private_run_dir_for_in_session_use(tmp_path):
             nn.Module.__init__(self)
             self.quantized = True
             self.quantize_config = config
-            self.quant_override_files = {}
             self._model_free_weight_only_replacements_only = False
 
         def _warn_fused_unit_dynamic_overrides(self):
@@ -299,8 +314,8 @@ def test_base_model_save_keeps_private_run_dir_for_in_session_use(tmp_path):
 
     model.save(str(tmp_path / "saved"))
 
-    # The quantized modules stay meta-backed by this directory, so an in-session
-    # forward (and a second save) still resolves its bundles.
+    # The quantized modules stay file-backed by this directory, so an in-session
+    # forward (and a second save) still reads it.
     assert run_root.is_dir()
     assert (run_root / "model.layers.0.linear").is_dir()
 

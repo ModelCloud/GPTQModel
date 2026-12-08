@@ -201,6 +201,7 @@ class _DummyQModel:
     capture_first_layer_input_kwargs = BaseQModel.capture_first_layer_input_kwargs
     prepare_layer_replay_kwargs = BaseQModel.prepare_layer_replay_kwargs
     prepare_layer_replay_keep_mask = BaseQModel.prepare_layer_replay_keep_mask
+    dynamic_expert_index = None
 
     def __init__(self, lifecycle_hooks):
         self.quantize_config = types.SimpleNamespace(

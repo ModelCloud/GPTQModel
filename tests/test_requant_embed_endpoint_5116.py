@@ -381,9 +381,7 @@ def test_requantize_keeps_a_resident_dispatch_hook_module_in_place():
     split that forward across two devices (#6132).
     """
 
-    from accelerate.hooks import add_hook_to_module, remove_hook_from_module
-
-    from gptqmodel.utils.offload_hooks import GPTQModelAlignDevicesHook
+    from gptqmodel.weight_loader import AlignDevicesHook, add_hook_to_module, remove_hook_from_module
 
     checkpoint = _quantized_checkpoint()
     model = GPTQModel.load(checkpoint)
@@ -391,7 +389,7 @@ def test_requantize_keeps_a_resident_dispatch_hook_module_in_place():
     execution_device = embedding.weight.device
     add_hook_to_module(
         embedding,
-        GPTQModelAlignDevicesHook(
+        AlignDevicesHook(
             execution_device,
             io_same_device=True,
             place_submodules=False,
@@ -462,7 +460,7 @@ def test_requantize_restores_the_endpoint_device():
     """The requantized endpoint runs on the device the loaded model occupies."""
 
     checkpoint = _quantized_checkpoint()
-    model = GPTQModel.load(checkpoint, device_map={"": "cuda:0"}, dtype=torch.bfloat16)
+    model = GPTQModel.load(checkpoint, placement="cuda:0", dtype=torch.bfloat16)
     ids = _requantize_input(model, device="cuda:0")
 
     embedding = model.get_input_embeddings()

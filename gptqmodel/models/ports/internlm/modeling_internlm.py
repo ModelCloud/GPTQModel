@@ -16,7 +16,9 @@ from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils import can_return_tuple
+from transformers.utils.deprecation import deprecate_kwarg
 
+from ...dispatch import is_dispatch_cache
 from ..native.qwen2.modeling_qwen2 import Qwen2MLP as InternLMMLP
 from .configuration_internlm import InternLMConfig
 
@@ -108,6 +110,30 @@ class InternLMCache(DynamicCache):
         self.positions.clear()
 
 
+class _PagedInternLMCache:
+    """Page raw keys alongside absolute positions so NTK can re-rotate all keys."""
+
+    def __init__(self, cache):
+        self.cache = cache
+        self.positions = None
+
+    def _join(self, key, value, layer_idx, update):
+        if update:
+            return self.cache.update(key, value, layer_idx)
+        if self.cache.get_seq_length():
+            history = self.cache.layers[layer_idx]
+            return torch.cat((history.keys, key), dim=-2), torch.cat((history.values, value), dim=-2)
+        return key, value
+
+    def append(self, keys, values, positions, layer_idx, update):
+        if self.positions is None:
+            table = positions.expand(keys.shape[0], -1)[:, None, :, None]
+            table, _ = self._join(table, table[..., :0], "internlm_positions", update)
+            self.positions = table[:, 0, :, 0]
+        keys, values = self._join(keys, values, layer_idx, update)
+        return keys, values, self.positions
+
+
 class InternLMAttention(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
@@ -177,7 +203,7 @@ class InternLMPreTrainedModel(PreTrainedModel):
     supports_gradient_checkpointing = True
     _supports_sdpa = True
     _no_split_modules = ["InternLMDecoderLayer"]
-    _skip_keys_device_placement = ["past_key_values"]
+    _skip_keys_device_placement = ["cache"]
 
     def _init_weights(self, module):
         if isinstance(module, InternLMRotaryEmbedding):
@@ -203,8 +229,9 @@ class InternLMModel(InternLMPreTrainedModel):
         self.embed_tokens = value
 
     @can_return_tuple
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, position_ids=None,
-                past_key_values=None, inputs_embeds=None, use_cache=None,
+                cache=None, inputs_embeds=None, use_cache=None,
                 output_attentions=None, output_hidden_states=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids or inputs_embeds")
@@ -215,16 +242,17 @@ class InternLMModel(InternLMPreTrainedModel):
         output_hidden_states = self.config.output_hidden_states if output_hidden_states is None else output_hidden_states
         if inputs_embeds is None:
             inputs_embeds = self.embed_tokens(input_ids)
-        if past_key_values is not None and not isinstance(past_key_values, InternLMCache):
-            if type(past_key_values) is DynamicCache and past_key_values.get_seq_length() == 0:
+        paged = is_dispatch_cache(cache)
+        if cache is not None and not paged and not isinstance(cache, InternLMCache):
+            if type(cache) is DynamicCache and cache.get_seq_length() == 0:
                 # generate() allocates an empty standard cache; no keys are lost.
-                past_key_values = None
+                cache = None
             else:
                 raise ValueError("InternLM requires its raw-key InternLMCache; static/quantized/foreign caches are unsupported")
-        if use_cache and past_key_values is None:
-            past_key_values = InternLMCache(self.config)
+        if use_cache and cache is None:
+            cache = InternLMCache(self.config)
         batch, length = inputs_embeds.shape[:2]
-        past_length = past_key_values.get_seq_length() if past_key_values is not None else 0
+        past_length = cache.get_seq_length() if cache is not None else 0
         total_length = past_length + length
         if position_ids is None:
             position_ids = torch.arange(past_length, total_length, device=inputs_embeds.device).unsqueeze(0)
@@ -243,6 +271,7 @@ class InternLMModel(InternLMPreTrainedModel):
                 mask = (mask + attention_mask.to(mask)).clamp_min(torch.finfo(mask.dtype).min)
             else:
                 raise ValueError("InternLM attention_mask must cover the complete key sequence")
+        layer_cache = _PagedInternLMCache(cache) if paged else cache
         hidden_states = inputs_embeds
         all_hidden = () if output_hidden_states else None
         all_attn = () if output_attentions else None
@@ -250,7 +279,7 @@ class InternLMModel(InternLMPreTrainedModel):
             if output_hidden_states:
                 all_hidden += (hidden_states,)
             hidden_states, weights = layer(hidden_states, attention_mask=mask, position_ids=position_ids,
-                                           past_key_values=past_key_values,
+                                           past_key_values=layer_cache,
                                            use_cache=use_cache, output_attentions=output_attentions)
             if output_attentions:
                 all_attn += (weights,)
@@ -258,7 +287,7 @@ class InternLMModel(InternLMPreTrainedModel):
         if output_hidden_states:
             all_hidden += (hidden_states,)
         return BaseModelOutputWithPast(last_hidden_state=hidden_states,
-                                       past_key_values=past_key_values if use_cache else None,
+                                       past_key_values=cache if use_cache else None,
                                        hidden_states=all_hidden, attentions=all_attn)
 
 
@@ -272,11 +301,12 @@ class InternLMForCausalLM(InternLMPreTrainedModel, GenerationMixin):
         self.post_init()
 
     @can_return_tuple
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, position_ids=None,
-                past_key_values=None, inputs_embeds=None, labels=None, use_cache=None,
+                cache=None, inputs_embeds=None, labels=None, use_cache=None,
                 logits_to_keep=0, output_attentions=None, output_hidden_states=None, **kwargs):
         outputs = self.model(input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
-                             past_key_values=past_key_values, inputs_embeds=inputs_embeds, use_cache=use_cache,
+                             past_key_values=cache, inputs_embeds=inputs_embeds, use_cache=use_cache,
                              output_attentions=output_attentions, output_hidden_states=output_hidden_states,
                              return_dict=True)
         selection = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep

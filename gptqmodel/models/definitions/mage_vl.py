@@ -10,6 +10,8 @@ from .base_qwen3_vl import BaseQwen3VLGPTQ
 class MageVLQModel(BaseQwen3VLGPTQ):
     """Quantize Mage-VL's Qwen3 decoder while keeping the custom vision tower dense."""
 
+    awq_groups_from_tree_order = True
+
     pre_lm_head_norm_module = "model.language_model.norm"
     rotary_embedding = "model.language_model.rotary_emb"
 

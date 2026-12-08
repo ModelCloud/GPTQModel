@@ -13,8 +13,6 @@ from torch.nn import Module
 from ..adapter.adapter import Lora
 from ..eora.eora import eora_compute_lora, eora_process_input
 from ..looper.loop_processor import (
-    DTYPE_SIZE_COLUMN,
-    MODULE_FEATURE_COLUMN,
     CheckpointSupport,
     ForwardConfig,
     LoopProcessor,
@@ -24,11 +22,6 @@ from ..looper.loop_processor import (
 from ..looper.named_module import NamedModule
 from ..models import BaseQModel
 from ..models.writer import (
-    PROCESS_LOG_FWD_TIME,
-    PROCESS_LOG_LAYER,
-    PROCESS_LOG_MODULE,
-    PROCESS_LOG_NAME,
-    PROCESS_LOG_TIME,
     PROCESS_USED_MEMORY,
 )
 from ..quantization.config import CalibrationConfig, QuantizeConfig
@@ -48,6 +41,9 @@ class EoraProcessor(LoopProcessor):
     owns_quant_log = False
 
     lifecycle = ProcessorLifecycleConfig(
+        # EoRA runs after quantization: its forward consumes the quantized module
+        # in the model tree, not a freshly packed copy of the dense source.
+        forward=ForwardConfig(allow_auto_dtype_cast=False),
         checkpointing=CheckpointSupport.SECONDARY,
     )
 
@@ -111,6 +107,16 @@ class EoraProcessor(LoopProcessor):
 
         self.calibration_dataset = calibration_dataset
         self.num_batches = len(calibration_dataset)
+
+    def adopt_previous_calibration(self, previous: LoopProcessor) -> None:
+        """Reuses the previous processor's dataset and input cache."""
+
+        self.set_calibration_dataset(previous.calibration_dataset)
+        # If calibration_dataset is None or Empty, the input_cache of the previous processor is used.
+        self.receive_input_cache(previous.inputs_cache)
+
+    def on_named_module_created(self, named_module: NamedModule) -> None:
+        named_module.state["wq"] = self.quantized_weights[named_module.full_name]
 
     def preprocess(self, module: NamedModule, **kwargs):
         """Clones adapter config, applies rank overrides, and initializes accumulators."""
@@ -359,9 +365,6 @@ class EoraProcessor(LoopProcessor):
         # lowrank_dict[f'{layer_name}.lora_B.weight'] = B.cpu().to(dtype=torch.float16)
 
         duration = time.time() - start
-        with self.lock:
-            self.durations.append(duration)
-            self.module_names.append(f"layer-{module.layer_index}-{module.name}")
 
         stats_0 = memory_stats_for_device(DEVICE_0)
         peak_active_0 = stats_0.get("active_bytes.all.peak", 0) / 1024 ** 2
@@ -374,25 +377,12 @@ class EoraProcessor(LoopProcessor):
         else:
             max_memory = f"{peak_active_0:.2f}MB"
 
-        stat = {
-            PROCESS_LOG_NAME: self.name(),
-            PROCESS_LOG_LAYER: module.layer_index,
-            PROCESS_LOG_MODULE: module.name,
-            MODULE_FEATURE_COLUMN: self.module_feature_summary(module),
-            DTYPE_SIZE_COLUMN: self.module_dtype_size_summary(module),
-            PROCESS_LOG_TIME: f"{duration:.3f}",
-            PROCESS_LOG_FWD_TIME: self.formatted_fwd_time(),
-            PROCESS_USED_MEMORY: max_memory,
-        }
-
-        if self.qcfg.dynamic is not None:
-            stat["dynamic"] = self.qcfg.dynamic_get(layer_name=module.full_name)
-
-        with self.lock:
-            self.log.append(stat)
-
-        # log.info(stat)
-        self.log_new_row(stat)
+        self.record_stat_row(
+            module,
+            duration=duration,
+            extra={PROCESS_USED_MEMORY: max_memory},
+            include_loss=False,
+        )
 
         eora = Lora(
                 rank=module.adapter_cfg.rank,

@@ -22,6 +22,10 @@ class Qwen2QModel(LlamaQModel):
     # `gptqmodel.models.base.rotation_supported`.
     supports_rotation = frozenset({"qwen2"})
 
+    # OSTQuant uses the same per-model-type opt-in as rotation; Qwen2 keeps
+    # the plain Llama decoder layout this stage requires.
+    supports_ost = frozenset({"qwen2"})
+
     fusable = FusableConfig("qwen2").merge(LlamaFusableConfig())
 
     shared_input_verified_model_types = frozenset({"qwen2"})

@@ -20,8 +20,10 @@ unquantized modules add storage beyond the nominal weight bit width.
 | Method / recipe | Stored weights | Activation / compute path | Calibration |
 | --- | --- | --- | --- |
 | GPTQ | Integer 2, 3, 4, 5, 6, 7, or 8 bits | Normally FP16/BF16; kernel support varies by bit width | Required |
+| [OSTQuant](ostquant.md) | Integer weights in the GPTQ layout; start with 4 bits | Normally FP16/BF16; uses the GPTQ kernels | Required; includes transform optimization |
 | AWQ | Integer weights; start with 4 bits | Normally FP16/BF16; optimized kernels commonly require 4-bit weights | Required |
 | RTN | Rounded integer weights exported in GPTQ or AWQ layout | Normally FP16/BF16, according to the destination kernel | Not required |
+| SINQ | Sinkhorn-normalized uniform affine or NF4/NF3 codebook weights | FP16/BF16 with column scaling in the FP32 reconstruction | Not required |
 | Paro | INT4 with learned rotations | FP16/BF16 | Required; includes optimization |
 | QQQ | Symmetric INT4, group size 128 or -1 | Dynamic INT8 activation quantization inside the linear operation; FP16/BF16 inputs and outputs | Required |
 | GGUF | Format-specific blocks, e.g. Q4_0 or Q4_K_M | Native kernels consume floating-point activations | Not required |
@@ -51,7 +53,7 @@ with one of the blocks in the next section; keep the rest of the workflow.
 import gc
 
 import torch
-from datasets import load_dataset
+from datashoal.hf_compat import load_dataset
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.quantization import GPTQConfig
 
@@ -68,6 +70,7 @@ if qcfg.requires_calibration_dataset():
     dataset = load_dataset(
         "allenai/c4",
         data_files="en/c4-train.00001-of-01024.json.gz",
+        local_only=False,
         split="train",
         streaming=True,
     )
@@ -96,6 +99,32 @@ print(loaded.tokenizer.decode(tokens, skip_special_tokens=True))
 
 Give each recipe a different `quant_path`. After validating the saved model,
 try `backend=BACKEND.AUTO` when reloading to select a faster installed kernel.
+
+`model.save(..., split_by="layer")` writes one sub-directory per decoder layer
+(`model.layers.0/layer.safetensors`, ...) plus `model.safetensors.index.json`
+and root files for non-layer leaf modules such as the embedding, final norm
+and `lm_head`, with `max_shard_size` applied inside each layer directory.
+GPT-QModel loads this layout. SGLang currently has a loading bug with it, so
+load such a checkpoint with GPT-QModel or re-save it with `split_by=None` for
+SGLang deployments. The same directory layout is produced by `reshard()` with
+a per-layer `ShardLayout`.
+
+```mermaid
+flowchart TD
+    A["model.save(split_by=...)"] --> B["_parse_split_by"]
+    B -- "None" --> C["streaming_state_dict_to_shards"]
+    B -- "layer" --> W["log.warning: SGLang cannot load this layout"]
+    B -- "other" --> X["ValueError: unsupported split_by"]
+    W --> D["_stream_state_dict_to_layer_dirs"]
+    D --> E["model.layers.N/layer.safetensors"]
+    D --> F["model.safetensors.index.json"]
+    C --> G["model.safetensors"]
+    F --> H["GPTQModel.load: nested shard index"]
+    H --> I["log.info: per-layer layout, SGLang bypass"]
+    classDef failure fill:#ffe8e8,stroke:#b30000,color:#111;
+    class X failure;
+```
+
 The explicit Torch backend above favors portability over throughput.
 
 The 256 samples are a starting point, not a quality guarantee. Replace C4 with
@@ -210,6 +239,11 @@ every calibration method's statistics (GPTQ, GPTAQ, FOEM, QQQ, MACaQ, EXL3, AWQ)
 model.quantize(CalibrationConfig(dataset=texts, exclude_attention_sinks=True))
 ```
 
+The default (`None`) is per model: Llama 3 checkpoints quantized with GPTQ
+or QQQ exclude the sinks automatically (Llama-3.2-1B wikitext2 PPL 53.9 -> 15.0,
+issue #6498); every other model keeps them unless you pass `True`. See
+[attention-sink exclusion](calibration-attention-sinks.md#default-per-model-off-unless-measured-6498).
+
 The default is `False`, which keeps the historical statistics bit for bit. A
 tokenizer without a BOS token (Qwen2.5/Qwen3) has no sink to drop, so the option
 changes nothing for it (issue #4459). VPTQ, Paro and staged GSQ reject the
@@ -260,6 +294,28 @@ backend = BACKEND.TORCH
 
 RTN skips Hessian collection and error compensation. Its default export is a
 GPTQ-layout checkpoint, but its quality need not match calibrated GPTQ.
+
+### SINQ W4A16 without calibration
+
+```python
+from gptqmodel import BACKEND
+from gptqmodel.quantization import SINQConfig
+
+qcfg = SINQConfig(bits=3, group_size=64, codebook="nf3")
+backend = BACKEND.TORCH
+```
+
+SINQ normalizes each tile with a Sinkhorn-style row/column standard-deviation
+walk before the uniform affine or NF4/NF3 codebook fit. A 1D tile is one input
+group; a 2D tile is a `group_size` square block (`tiling_mode="2d"` is opt-in).
+It stores the GPTQ-shaped checkpoint plus `sinq_scale` (and `sinq_zero` for
+the non-uniform codebooks), publishes `quant_method: "gptqmodel_sinq"`, and
+loads through `GPTQModel.load`. NF4 requires 4 bits and NF3 requires 3 bits.
+See [SINQ](sinq.md).
+
+> **Load only with `GPTQModel.load`.** Plain Transformers treats
+> `gptqmodel_sinq` as unknown and random-initializes the quantized linear
+> layers. **2-bit is experimental**; prefer 4-bit for published checkpoints.
 
 ### QQQ W4A8
 
@@ -461,3 +517,47 @@ sequences, and the memory controls in the multi-GPU guide. If no kernel accepts 
 checkpoint, inspect its method, format, bits, group size, symmetry, dtype, and
 device together. Start with the matching Torch backend where available; merely
 renaming the backend or editing checkpoint metadata cannot convert weights.
+
+## Standalone PyTorch linear quantization and inference
+
+For a dense PyTorch projection, `gptqmodel_torch` can convert FP16, BF16 or
+FP32 weights to the asymmetric AWQ GEMM layout using groupwise round-to-nearest.
+This path requires PyTorch. The save and reload example also uses safetensors.
+It uses the production AWQ processor's affine grid, including finite endpoint
+repair. Activation-aware calibration and whole-model loading use the model API.
+
+```mermaid
+flowchart LR
+    A["Linear.weight"] --> Q["quantize_awq_weight"]
+    Q --> P["pack_awq"]
+    P --> S["safetensors"]
+    S --> D["awq_linear"]
+    D --> T["dequantize_gemm"]
+    T --> L["functional.linear"]
+    Q -->|invalid shape or nonfinite grid| E["ValueError"]
+```
+
+```python
+import torch
+from safetensors import safe_open
+from safetensors.torch import save_file
+from gptqmodel_torch.awq import awq_linear
+from gptqmodel_torch.awq_quantize import quantize_awq_weight
+
+layer = torch.nn.Linear(128, 32)
+layout = {"bits": 4, "group_size": 32}
+packed = quantize_awq_weight(layer.weight, **layout)
+save_file({**packed, "bias": layer.bias.detach()}, "projection.safetensors",
+          metadata={name: str(value) for name, value in layout.items()})
+
+with safe_open("projection.safetensors", framework="pt") as checkpoint:
+    layout = {name: int(checkpoint.metadata()[name]) for name in ("bits", "group_size")}
+    packed = {name: checkpoint.get_tensor(name) for name in checkpoint.keys()}
+output = awq_linear(torch.randn(2, 128), **packed, **layout)
+```
+
+The group size must divide the input width, or be `-1` for one group per
+output channel. Supported widths are 2 through 8 bits. The interleaved INT4
+layout requires the output width to be a multiple of eight. `awq_linear`
+decodes the projection for each call. Activations and optional bias use the
+scale dtype.

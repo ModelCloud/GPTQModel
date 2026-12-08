@@ -5,9 +5,9 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from accelerate import disk_offload
 
 from gptqmodel.utils.offload import undo_offload_to_disk
+from gptqmodel.weight_loader import disk_offload
 
 
 class _TiedModel(torch.nn.Module):

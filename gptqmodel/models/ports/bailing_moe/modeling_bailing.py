@@ -22,7 +22,6 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.activations import ACT2FN
 from transformers.cache_utils import Cache, DynamicLayer, LinearAttentionLayer
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
@@ -30,9 +29,13 @@ from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import MoeCausalLMOutputWithPast, MoeModelOutputWithPast
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
 from transformers.utils import can_return_tuple
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
+from gptqmodel_torch.activations import ACT2FN
+
+from ...dispatch import is_dispatch_cache
 from .configuration_bailing import BailingConfig, is_native_hybrid
 
 
@@ -334,7 +337,10 @@ class LinearAttention(DenseAttention):
         out = torch.stack(outputs, dim=1).to(hidden_states.dtype).reshape(*hidden_states.shape[:-1], -1)
         out = self.g_norm(out) * self.g_proj(hidden_states).sigmoid()
         if past_key_values is not None:
-            past_key_values.update_recurrent_state(state, self.layer_idx)
+            if is_dispatch_cache(past_key_values):
+                past_key_values.update_recurrent_state(state, self.layer_idx)
+            else:
+                past_key_values.update_recurrent_state(state, self.layer_idx, num_new_tokens=q.shape[2])
         return self.dense(out), None
 
 
@@ -350,13 +356,14 @@ def is_linear_layer(config, layer_idx):
 class BailingRecurrentLayer(LinearAttentionLayer):
     """Lightning-attention state: a native linear-attention cache layer without conv state."""
 
-    def update_recurrent_state(self, recurrent_states, state_idx=0, **kwargs):
+    def update_recurrent_state(self, recurrent_states, state_idx=0, num_new_tokens=0, **kwargs):
         if not self.is_recurrent_states_initialized[state_idx]:
             self.lazy_initialization(recurrent_states=recurrent_states, state_idx=state_idx)
             self.device = recurrent_states.device
         # The batch dimension may change (beam/contrastive search), so assign instead of copying in place.
         self.recurrent_states[state_idx] = recurrent_states
         self.has_previous_state[state_idx] = True
+        self.cumulative_length_linear.add_(num_new_tokens)
         return recurrent_states
 
     def batch_repeat_interleave(self, repeats):
@@ -514,34 +521,35 @@ class BailingModel(BailingPreTrainedModel):
 
     @merge_with_config_defaults
     @capture_outputs
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
-        self, input_ids=None, attention_mask=None, position_ids=None, past_key_values=None,
+        self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
         inputs_embeds=None, use_cache=None, **kwargs,
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
-        if past_key_values is not None and not isinstance(past_key_values, BailingCache):
+        if cache is not None and not isinstance(cache, BailingCache) and not is_dispatch_cache(cache):
             raise TypeError("Ling requires BailingCache, not a KV-only or static cache")
-        if past_key_values is not None and past_key_values.incomplete:
+        if cache is not None and getattr(cache, "incomplete", False):
             raise ValueError("Ling cache contains a failed partial forward; reset it and replay the prefix")
         hidden = self.word_embeddings(input_ids) if inputs_embeds is None else inputs_embeds
         batch, length = hidden.shape[:2]
-        seen = 0 if past_key_values is None else past_key_values.get_seq_length()
+        seen = 0 if cache is None else cache.get_seq_length()
         if attention_mask is not None and (attention_mask.ndim != 2 or attention_mask.shape != (batch, seen + length)):
             raise ValueError("Ling attention_mask must be [batch, past_length + input_length]")
         if position_ids is None:
             position_ids = torch.arange(seen, seen + length, device=hidden.device).unsqueeze(0)
         positions = self.rotary_emb(hidden, position_ids)
         mla_positions = self.rotary_emb_mla(hidden, position_ids) if hasattr(self, "rotary_emb_mla") else positions
-        cache = past_key_values if use_cache else None
-        if use_cache and cache is None:
-            cache = BailingCache(self.config)
+        active_cache = cache if use_cache else None
+        if use_cache and active_cache is None:
+            active_cache = BailingCache(self.config)
         causal_mask = create_causal_mask(
             config=self.config, inputs_embeds=hidden, attention_mask=attention_mask,
-            past_key_values=cache, position_ids=position_ids,
+            past_key_values=active_cache, position_ids=position_ids,
         )
-        if cache is not None:
-            cache.incomplete = True
+        if active_cache is not None:
+            active_cache.incomplete = True
         mtp_hidden = ()
         main_hidden = None
         mtp_ids = input_ids
@@ -556,17 +564,17 @@ class BailingModel(BailingPreTrainedModel):
             linear = isinstance(layer.attention, LinearAttention)
             hidden = layer(
                 hidden, position_embeddings=mla_positions if isinstance(layer.attention, MLAttention) else positions,
-                attention_mask=attention_mask if linear else causal_mask, past_key_values=cache, input_embeds=embeds,
+                attention_mask=attention_mask if linear else causal_mask, past_key_values=active_cache, input_embeds=embeds,
             )
             if idx == self.config.num_hidden_layers - 1:
                 hidden = self.norm(hidden)
                 main_hidden = hidden
             if layer.is_mtp:
                 mtp_hidden += (hidden,)
-        if cache is not None:
-            cache.incomplete = False
+        if active_cache is not None:
+            active_cache.incomplete = False
         return BailingModelOutput(
-            last_hidden_state=main_hidden, past_key_values=cache, mtp_hidden_states=mtp_hidden or None,
+            last_hidden_state=main_hidden, past_key_values=active_cache, mtp_hidden_states=mtp_hidden or None,
         )
 
 
@@ -617,8 +625,8 @@ class BailingForCausalLM(BailingPreTrainedModel, GenerationMixin):
     def _prepare_cache_for_generation(self, generation_config, model_kwargs, *args, **kwargs):
         if generation_config.cache_implementation is not None:
             raise ValueError("Ling supports only its dynamic hybrid cache")
-        if generation_config.use_cache and model_kwargs.get("past_key_values") is None:
-            model_kwargs["past_key_values"] = BailingCache(self.config)
+        if generation_config.use_cache and model_kwargs.get("cache") is None:
+            model_kwargs["cache"] = BailingCache(self.config)
 
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, labels=None, logits_to_keep=0, **kwargs):

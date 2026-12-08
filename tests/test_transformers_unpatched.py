@@ -6,14 +6,16 @@ Importing ``gptqmodel``, loading a native model, building a package-owned port,
 loading a GPT-QModel quantized checkpoint and disk-offloading a loaded layer
 must leave Transformers' cache, generation, RoPE, import-utils, quantizer
 registry, GGUF integration and ``PreTrainedModel`` APIs, ``torch.nn`` /
-``torch.nn.init``, Accelerate (``accelerate.utils.modeling``, ``accelerate.hooks``
+``torch.nn.init``, Accelerate when installed (``accelerate.utils.modeling``, ``accelerate.hooks``
 and its hook classes), Defuser, ``safetensors``, ``huggingface_hub`` and Triton
 (when importable) exactly as they ship. Every model class a load instantiated
 (vendored, port or Transformers framework class) must keep its class
 ``__dict__``: GPT-QModel never assigns onto classes it does not own. The only
 allowed entries are the five wrappers of the model-global-state construction
 guard (#5304, #5421), which keeps concurrent constructions from observing
-another thread's process-global dtype/tie/``apply_patches`` window. The check
+another thread's process-global dtype/tie/``apply_patches`` window, and the
+Accelerate isolation bindings (``gptqmodel._accelerate_isolation``), which keep
+Transformers from importing or calling Accelerate in a GPT-QModel process. The check
 runs in a fresh interpreter so no other test can have imported ``gptqmodel``
 first.
 """
@@ -42,6 +44,24 @@ _ALLOWED_INTEGRATION_PATCHES: set[tuple[str, str]] = {
     ("modeling_utils", "apply_patches"),
     ("initialization", "no_tie_weights"),
 }
+
+# Labels of the watched modules -> the Accelerate isolation bindings GPT-QModel
+# may add or replace there (and nothing else).
+_ISOLATION_LABELS = {
+    "transformers.utils.import_utils": "import_utils",
+    "transformers.utils": "transformers.utils",
+    "transformers.modeling_utils": "modeling_utils",
+    "transformers.generation.utils": "generation_utils",
+}
+
+
+def _allowed_isolation_patches() -> set[tuple[str, str]]:
+    from gptqmodel._accelerate_isolation import PATCHED_BINDINGS
+
+    assert set(PATCHED_BINDINGS) == set(_ISOLATION_LABELS), "isolation now patches an unwatched module"
+    return {
+        (_ISOLATION_LABELS[module], name) for module, names in PATCHED_BINDINGS.items() for name in names
+    }
 
 _SCRIPT = textwrap.dedent(
     r"""
@@ -98,12 +118,6 @@ _SCRIPT = textwrap.dedent(
     }
     import pkgutil
 
-    import accelerate
-    import accelerate.big_modeling as accelerate_big_modeling
-    import accelerate.hooks as accelerate_hooks
-    import accelerate.utils as accelerate_utils
-    import accelerate.utils.memory as accelerate_memory
-    import accelerate.utils.modeling as accelerate_modeling
     import defuser
     import huggingface_hub
     import huggingface_hub.file_download as hf_file_download
@@ -112,13 +126,29 @@ _SCRIPT = textwrap.dedent(
     import torch.nn as torch_nn
     import torch.nn.modules.linear as torch_linear
 
+    # GPT-QModel does not depend on Accelerate. When another package installed
+    # it anyway, GPT-QModel must still leave it exactly as shipped.
+    try:
+        import accelerate
+        import accelerate.big_modeling as accelerate_big_modeling
+        import accelerate.hooks as accelerate_hooks
+        import accelerate.utils as accelerate_utils
+        import accelerate.utils.memory as accelerate_memory
+        import accelerate.utils.modeling as accelerate_modeling
+    except ImportError:
+        accelerate = None
+    if accelerate is not None:
+        WATCHED.update({
+            "accelerate": accelerate,
+            "accelerate.utils": accelerate_utils,
+            "accelerate.utils.modeling": accelerate_modeling,
+            "accelerate.utils.memory": accelerate_memory,
+            "accelerate.hooks": accelerate_hooks,
+            "accelerate.big_modeling": accelerate_big_modeling,
+        })
+        for _name in ("ModelHook", "SequentialHook", "AlignDevicesHook", "CpuOffload", "UserCpuOffloadHook"):
+            WATCHED["accelerate.hooks." + _name] = getattr(accelerate_hooks, _name)
     WATCHED.update({
-        "accelerate": accelerate,
-        "accelerate.utils": accelerate_utils,
-        "accelerate.utils.modeling": accelerate_modeling,
-        "accelerate.utils.memory": accelerate_memory,
-        "accelerate.hooks": accelerate_hooks,
-        "accelerate.big_modeling": accelerate_big_modeling,
         "safetensors": safetensors,
         "huggingface_hub": huggingface_hub,
         "huggingface_hub.file_download": hf_file_download,
@@ -129,8 +159,6 @@ _SCRIPT = textwrap.dedent(
         "torch.nn.Linear": torch_linear.Linear,
         "torch.nn.Embedding": torch_nn.Embedding,
     })
-    for _name in ("ModelHook", "SequentialHook", "AlignDevicesHook", "CpuOffload", "UserCpuOffloadHook"):
-        WATCHED["accelerate.hooks." + _name] = getattr(accelerate_hooks, _name)
     WATCHED["defuser"] = defuser
     for _info in pkgutil.walk_packages(defuser.__path__, "defuser."):
         WATCHED[_info.name] = importlib.import_module(_info.name)
@@ -238,12 +266,11 @@ _SCRIPT = textwrap.dedent(
     with torch.inference_mode():
         reference = loaded.model(torch.tensor([[1, 2, 3]])).logits
 
-    # GPT-QModel's own disk offload: package-owned hooks, Accelerate untouched.
+    # GPT-QModel's own disk offload: package-owned hooks, no Accelerate.
     import tempfile
 
-    from accelerate.hooks import SequentialHook
     from gptqmodel.utils.offload import offload_to_disk, restore_disk_offloaded_modules
-    from gptqmodel.utils.offload_hooks import GPTQModelAlignDevicesHook
+    from gptqmodel.weight_loader import SequentialHook
 
     layer = loaded.model.model.layers[0]
     offload_to_disk(module=layer, model=loaded.model, disk_path=tempfile.mkdtemp())
@@ -432,12 +459,14 @@ def test_gptqmodel_leaves_third_party_libraries_unpatched(tmp_path):
     )
     assert result.returncode == 0, result.stderr[-4000:]
     report = json.loads(result.stdout.strip().splitlines()[-1])
+    allowed = _ALLOWED_INTEGRATION_PATCHES | _allowed_isolation_patches()
+    isolation = _allowed_isolation_patches()
     for phase in ("import", "load", "quantized"):
         for label, change in list(report[phase].items()):
-            change["replaced"] = [
-                name for name in change["replaced"]
-                if (label, name) not in _ALLOWED_INTEGRATION_PATCHES
-            ]
+            change["replaced"] = [name for name in change["replaced"] if (label, name) not in allowed]
+            # The isolation binds Accelerate-shaped names that Transformers only
+            # defines when Accelerate is installed, so they may also be added.
+            change["added"] = [name for name in change["added"] if (label, name) not in isolation]
             if not any(change.values()):
                 del report[phase][label]
 
@@ -448,9 +477,9 @@ def test_gptqmodel_leaves_third_party_libraries_unpatched(tmp_path):
     )
     assert report["classes"] == {}, f"loading mutated model classes: {report['classes']}"
     assert report["unwatched_classes"] == [], report["unwatched_classes"]
-    # GPT-QModel's offload uses its own hook class; Accelerate's stays stock.
+    # GPT-QModel's disk offload is file-backed: no hooks at all, on any class.
     assert report["offload"] == {
-        "hook_types": ["GPTQModelAlignDevicesHook"],
+        "hook_types": [],
         "equal": True,
         "omni_instance_getters": True,
     }, report["offload"]

@@ -36,7 +36,7 @@ def _looper(model, *, checkpoint_has_head: bool):
     looper.gptq_model = types.SimpleNamespace(
         model=model,
         lm_head="lm_head",
-        turtle_model=types.SimpleNamespace(
+        checkpoint_source=types.SimpleNamespace(
             has_checkpoint_tensor=lambda **_kwargs: checkpoint_has_head
         ),
     )

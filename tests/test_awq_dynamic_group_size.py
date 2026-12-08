@@ -135,7 +135,8 @@ def test_awq_retunes_group_size_before_calibration_for_non_divisible_in_features
 
     import pytest
 
-    from gptqmodel.looper.awq_processor import AWQProcessor, _accumulate_awq_weight_mean
+    from gptqmodel.looper.awq_processor import AWQProcessor
+    from gptqmodel.quantization.awq.search import weight_mean
 
     class Stub:
         qcfg = AWQConfig(bits=4, group_size=128, sym=True)
@@ -160,20 +161,18 @@ def test_awq_retunes_group_size_before_calibration_for_non_divisible_in_features
         qlinear_kernel = ShapeOnlyAwqGemm
 
     stub = Stub()
-    weight = stub.model.proj.weight.detach()
 
     # The original configuration fails inside the weight-mean step.
     with pytest.raises(ValueError, match="divisible by group_size"):
-        _accumulate_awq_weight_mean([stub.model.proj], [128])
+        weight_mean([stub.model.proj.weight], [128])
 
     stub._ensure_group_size_divisibility()
 
     assert stub._module_group_size("proj") == 64
     assert stub.qcfg.dynamic["+:^proj$"] == {"group_size": 64}
     # The step that used to raise now succeeds with the resolved divisor.
-    w_sum, row_count = _accumulate_awq_weight_mean([stub.model.proj], [64])
-    assert w_sum.shape == (448,)
-    assert row_count == weight.shape[0]
+    mean = weight_mean([stub.model.proj.weight], 64)
+    assert mean.shape == (448,)
 
 
 def test_awq_retunes_group_size_for_non_divisible_out_features():

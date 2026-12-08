@@ -1,0 +1,4 @@
+Independent implementation based on the JAIS 2 architecture and public
+checkpoint configuration and tensor schema:
+https://huggingface.co/inceptionai/Jais-2-8B-Chat
+GPT-QModel's Llama attention supplies rotary grouped-query attention.

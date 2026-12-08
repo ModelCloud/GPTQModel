@@ -22,6 +22,7 @@ Hessian for batches 1..N-1.
 from types import SimpleNamespace
 
 import torch
+from module_tree.looper_doubles import ProcessorDouble
 
 from gptqmodel.looper.forward_executor import ForwardExecutor
 
@@ -88,7 +89,7 @@ class _StubLooper:
         del processor, mask, padding_mask
 
 
-class _Processor:
+class _Processor(ProcessorDouble):
     num_batches = BATCHES
 
     def _set_current_batch_index(self, index):

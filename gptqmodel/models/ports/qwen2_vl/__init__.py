@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Task-aware selection of the vendored Transformers 5.23 Qwen2-VL classes.
+"""Task-aware selection of the vendored Transformers Qwen2-VL classes.
 
 The text model is headless. No synthetic language-modeling head is created.
 Checkpoint class names and auto_map are never used as import instructions.

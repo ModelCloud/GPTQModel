@@ -21,7 +21,7 @@ from transformers import PreTrainedConfig
 
 class Spark2_5Config(PreTrainedConfig):
     model_type = "spark2_5"
-    keys_to_ignore_at_inference = ["past_key_values"]
+    keys_to_ignore_at_inference = ["cache"]
 
     base_model_tp_plan = {
         "layers.*.self_attn.q_k_v_proj": "colwise",

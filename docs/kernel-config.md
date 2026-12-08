@@ -8,9 +8,9 @@ for the complete API, available types, resolution diagrams and compatibility rul
 ```python
 from gptqmodel import GPTQModel
 from gptqmodel.backend import BACKEND, MarlinConfig, RuntimeConfig
-from gptqmodel.quantization import QuantizeConfig
+from gptqmodel.quantization import GPTQConfig
 
-qcfg = QuantizeConfig(
+qcfg = GPTQConfig(
     bits=4,
     group_size=128,
     runtime=RuntimeConfig(max_packers=2),
@@ -59,7 +59,7 @@ single explicit object that the caller owns.
 
 ```mermaid
 flowchart TD
-    A["QuantizeConfig(kernel=KernelConfig(...))"] --> B["BaseQuantizeConfig.__post_init__<br/>_normalize_kernel_config"]
+    A["GPTQConfig(kernel=KernelConfig(...))"] --> B["BaseQuantizeConfig.__post_init__<br/>_normalize_kernel_config"]
     C["GPTQModel.load(..., kernel=KernelConfig(...))"] --> D["GPTQModel.load"]
     D --> E["configure_kernel(kernel)"]
     B --> F["ModuleLooper.__init__<br/>resolve_kernel_config(qcfg, use_process_default=False)"]
@@ -114,6 +114,7 @@ flowchart LR
 | `GPTQMODEL_BITSANDBYTES_*`, `GPTQMODEL_BNB_TRITON`, `GPTQMODEL_DISABLE_BITBLAS` | `qlinear/bitsandbytes.py:49,57`, `bitsandbytes_triton.py:109`, `bitblas.py:115` | `KernelConfig.bitsandbytes_*`, `disable_bitblas` |
 | `GPTQMODEL_GSQ_DISABLE_*_RELAXATION` | `quantization/gsq_cuda_relaxation.py:400-403` | `KernelConfig.gsq_disable_*` |
 | `GPTQMODEL_EXL3_*` | `exl3_lib/quantize.py:136`, `exllamav3_processor.py:127-130`, `utils/exl3_capture_*.py` | `KernelConfig.exl3_*` |
+| `GPTQMODEL_EXL3_ERROR_JOURNAL` | `utils/exl3_error_ledger.py:25`, read by `exllamav3_processor.py` | none: the per-projection EXL3 error journal and the saved error ledger were removed |
 | `GPTQMODEL_ROCM_QUANT_BLAS`, `GPTQMODEL_NO_ROCM_LLC` | `utils/rocm.py`, `rocm_llc.py:414` | `KernelConfig.rocm_quant_blas`; `GPTQMODEL_NO_ROCM_LLC` has no replacement (the torch patch was removed) |
 | `GPTQMODEL_FLOATX_CPU_THREADS`, `GPTQMODEL_MAX_PACKERS`, `GPTQMODEL_CPU_WORKERS`, `GPTQMODEL_CUDA_WORKERS` | `dtype.py:166`, `utils/model.py:1493`, `__init__.py:394,411` | `KernelConfig.floatx_cpu_threads`, `max_packers`, `cpu_workers`, `cuda_workers` |
 | `GPTQMODEL_CPU_BF16X3`, `GPTQMODEL_EXL3_CPU_BF16X3` | `utils/cpu_features.py:17,103`, `nn_modules/exllamav3_torch.py:35,46` | `KernelConfig.cpu_bf16x3_matmul` |
@@ -338,6 +339,21 @@ flowchart LR
 reproducible `rocblas` default; `"hipblaslt"` opts into torch's hipBLASLt
 default and is faster but not reproducible across processes. The former
 `rocm_llc` torch back-port was removed: GPT-QModel never patches torch.
+
+### JIT kernel builds
+
+Set with `RuntimeConfig(compiler_cache=...)`; there is no separate
+`KernelConfig` spelling to use.
+
+| Field | Default | Effect |
+| --- | --- | --- |
+| `compiler_cache` | `None` | ccache/sccache launcher that torch prepends to JIT kernel compiles. `None` uses it except sccache older than 0.18.0 (or of unknown version), and retries a failed build without it; `False` never uses it; `True` always does, with no retry. |
+
+torch 2.13 and later put `ccache` or `sccache` in front of every JIT compile
+when either is on PATH. sccache older than 0.18.0 cannot build CUDA sources
+with nvcc 13.3+, so with `None` GPT-QModel never compiles through it; install
+sccache 0.18.0 or later to keep the compile cache. Details:
+[JIT kernel builds](jit-kernel-builds.md#compiler-launchers-ccachesccache).
 
 ### Threads
 

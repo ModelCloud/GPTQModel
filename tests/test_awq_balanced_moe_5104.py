@@ -6,7 +6,7 @@
 ``VramStrategy.BALANCED`` places the routed experts of one norm-anchored AWQ
 scale group round-robin over the MoE device pool, so a single group spans every
 device. AWQ is the only documented multi-GPU MoE configuration that crashed:
-``_accumulate_awq_weight_mean`` allocated its accumulator on the first member's
+``weight_mean`` allocated its accumulator on the first member's
 device and added the rest into it, which raised on layer 0 right after
 calibration capture.
 
@@ -102,13 +102,13 @@ def _quantize(model_dir: Path, *, strategy: str):
 
     spans = []
     lock = threading.Lock()
-    original = awq_processor._accumulate_awq_weight_mean
+    original = awq_processor.weight_mean
 
-    def recording(layers, group_size):
-        devices = sorted({str(layer.weight.device) for layer in layers})
+    def recording(weights, group_size):
+        devices = sorted({str(weight.device) for weight in weights})
         with lock:
-            spans.append((len(layers), tuple(devices)))
-        return original(layers, group_size)
+            spans.append((len(weights), tuple(devices)))
+        return original(weights, group_size)
 
     config = AWQConfig(bits=4, group_size=32, device="cuda:0", desc_act=False)
     if strategy == VramStrategy.BALANCED.value:
@@ -116,14 +116,14 @@ def _quantize(model_dir: Path, *, strategy: str):
         config.moe_vram_strategy_devices = ["cuda:0", "cuda:1"]
 
     model = GPTQModel.load(str(model_dir), config, backend=BACKEND.TORCH)
-    awq_processor._accumulate_awq_weight_mean = recording
+    awq_processor.weight_mean = recording
     try:
         model.quantize(
             CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1),
             backend=BACKEND.TORCH,
         )
     finally:
-        awq_processor._accumulate_awq_weight_mean = original
+        awq_processor.weight_mean = original
         packed = {
             name: tensor.detach().to("cpu").clone()
             for name, tensor in model.model.state_dict().items()

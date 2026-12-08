@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Vendor Transformers 5.23 model families into gptqmodel/models/ports/native.
+"""Vendor Transformers 5.26 model families into gptqmodel/models/ports/native.
 
 Usage:
     python scripts/vendor_transformers_ports.py <transformers_src_pkg_dir> <repo_root> <family> [<family> ...] [--refresh]
@@ -34,8 +34,176 @@ from pathlib import Path
 
 PATCHES = Path(__file__).resolve().parent / "vendor_patches"
 NATIVE_PARTS = ("gptqmodel", "models", "ports", "native")
-# Files under ports/native that the generator does not produce.
-HAND_WRITTEN = frozenset({"NOTICE", "__init__.py", "auto/__init__.py", "MANIFEST.json"})
+# Files under ports/native owned by GPT-QModel. Refresh and patch recording
+# both exclude these paths so new upstream releases cannot overwrite them.
+INDEPENDENT_FAMILIES = {
+    "afmoe",
+    "apertus",
+    "axk2",
+    "bailing_hybrid",
+    "bart",
+    "bloom",
+    "clip",
+    "codegen",
+    "cohere",
+    "cohere2",
+    "cohere2_moe",
+    "cohere_compass",
+    "dbrx",
+    "decision_transformer",
+    "deepseek_ocr2",
+    "deepseek_v2",
+    "deepseek_v3",
+    "deepseek_v32",
+    "deepseek_v4",
+    "deepseek_vl",
+    "diffusion_gemma",
+    "dots1",
+    "dots3_note",
+    "ernie4_5",
+    "ernie4_5_moe",
+    "ernie4_5_vl_moe",
+    "exaone4",
+    "exaone4_5",
+    "falcon",
+    "falcon_h1",
+    "falcon_mamba",
+    "flint",
+    "gemma",
+    "gemma2",
+    "gemma3",
+    "gemma3n",
+    "gemma4",
+    "gemma4_unified",
+    "glm",
+    "glm4",
+    "glm46v",
+    "glm4_moe",
+    "glm4_moe_lite",
+    "glm4v",
+    "glm4v_moe",
+    "glm5_next",
+    "glm_moe_dsa",
+    "glm_ocr",
+    "glmasr",
+    "got_ocr2",
+    "gpt2",
+    "gpt_bigcode",
+    "gpt_neo",
+    "gpt_neox",
+    "gpt_oss",
+    "gptj",
+    "granite",
+    "granite_swa",
+    "granitemoe",
+    "granitemoe_swa",
+    "granitemoehybrid",
+    "helium",
+    "hrm_text",
+    "hunyuan_v1_dense",
+    "hunyuan_v1_moe",
+    "hunyuan_vl",
+    "hy_v3",
+    "idefics2",
+    "inkling",
+    "internvl",
+    "jamba",
+    "kimi_k25",
+    "kimi_linear",
+    "laguna",
+    "lfm2",
+    "lfm2_moe",
+    "lfm2_vl",
+    "lfm3",
+    "lfm3_vl",
+    "llama",
+    "llama4",
+    "llava",
+    "longcat_flash",
+    "mimo_v2_flash",
+    "minicpm3",
+    "minicpmv4_6",
+    "minimax",
+    "minimax_m2",
+    "minimax_m3_vl",
+    "ministral3",
+    "mistral",
+    "mistral3",
+    "mixtral",
+    "mllama",
+    "mpt",
+    "muse_glimmer",
+    "nemotron_h",
+    "nemotron_h_omni",
+    "olmo",
+    "olmo2",
+    "olmo3",
+    "olmo_hybrid",
+    "olmoe",
+    "opt",
+    "ovis2",
+    "parakeet",
+    "phi",
+    "phi3",
+    "phi4_multimodal",
+    "phimoe",
+    "pixtral",
+    "qwen2",
+    "qwen2_5_omni",
+    "qwen2_5_vl",
+    "qwen2_audio",
+    "qwen2_moe",
+    "qwen2_vl",
+    "qwen3",
+    "qwen3_5",
+    "qwen3_5_moe",
+    "qwen3_moe",
+    "qwen3_next",
+    "qwen3_omni_moe",
+    "qwen3_vl",
+    "qwen3_vl_moe",
+    "qwen4_exp",
+    "radio",
+    "roberta",
+    "seed_oss",
+    "siglip",
+    "siglip2",
+    "smollm3",
+    "smolvlm",
+    "solar_open",
+    "stablelm",
+    "starcoder2",
+    "timm_wrapper",
+    "unlimited_ocr",
+    "voxtral",
+    "whisper",
+    "zamba",
+    "zamba2",
+}
+HAND_WRITTEN = {f"{family}/modeling_{family}.py" for family in INDEPENDENT_FAMILIES} | {
+    "MANIFEST.json",
+    "NOTICE",
+    "__init__.py",
+    "_qwen2_multimodal.py",
+    "_qwen2_vision.py",
+    "_qwen4_components.py",
+    "_qwen_delta.py",
+    "_qwen_hybrid.py",
+    "_qwen_omni_audio.py",
+    "_qwen_omni_generation.py",
+    "_qwen_omni_thinker.py",
+    "auto/__init__.py",
+    "auto/_local_registry.py",
+    "phi4_multimodal/audio_encoder.py",
+    "qwen2_5_omni/base.py",
+    "qwen2_5_omni/talker.py",
+    "qwen2_5_omni/thinker.py",
+    "qwen2_5_omni/token2wav.py",
+    "qwen3_omni_moe/base.py",
+    "qwen3_omni_moe/code2wav.py",
+    "qwen3_omni_moe/talker.py",
+    "qwen3_omni_moe/thinker.py",
+}
 SRC = MODELS = DEST = None
 
 
@@ -52,7 +220,7 @@ KEEP = re.compile(
 
 def family_files(family):
     folder = MODELS / family
-    return sorted(p for p in folder.glob("*.py") if KEEP.match(p.name))
+    return sorted(p for p in folder.glob("*.py") if KEEP.match(p.name) and f"{family}/{p.name}" not in HAND_WRITTEN)
 
 
 def model_type_to_family():
@@ -107,7 +275,15 @@ NATIVE_BASE_IMPORT = (
 )
 
 
+MODULAR_BANNER = re.compile(
+    r"^#[ \t]*🚨+\n#[ \t]+This file was automatically generated from "
+    r"src/transformers/[^\n]+\n(?:#[^\n]*\n){3}#[ \t]*🚨+\n",
+    re.M,
+)
+
+
 def rewrite(text):
+    text = MODULAR_BANNER.sub("", text, count=1)
     text = ABSOLUTE_MODELS.sub(lambda m: "gptqmodel.models.ports.native." + m.group(1) + ".", text)
     if NATIVE_BASE.search(text):
         # Transformers skips conversion mappings/native init for "custom code" (any class outside
@@ -117,6 +293,8 @@ def rewrite(text):
         text = text[: m.end()] + NATIVE_BASE_IMPORT + text[m.end():] if m else NATIVE_BASE_IMPORT + text
     text = FRAMEWORK_BARE.sub(r"\1\2from transformers import", text)
     text = FRAMEWORK.sub(r"\1\2from transformers.", text)
+    # Model ports and the standalone runtime share the same activation registry.
+    text = re.sub(r"^([ \t]*)from transformers\.activations import ", r"\1from gptqmodel_torch.activations import ", text, flags=re.M)
     text = AUTO.sub("from ..auto import", text)
     if "SubConfigSpec" in text and "from ..auto import" in text:
         # SubConfigSpec resolves model types through a registry; use the package-local one.
@@ -130,8 +308,8 @@ def rewrite(text):
 
 
 HEADER = (
-    "# Vendored from huggingface/transformers v5.23.0 (Apache-2.0) by GPT-QModel.\n"
-    "# Do not edit by hand except to keep it on the 5.23 ABI; see docs/transformers5-model-ports.md.\n"
+    "# Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.\n"
+    "# Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.\n"
 )
 
 
@@ -235,7 +413,9 @@ def record_patches(families):
     for family in families:
         before = verbatim(family)
         after = {name: (DEST / family / name).read_text() for name in before if (DEST / family / name).exists()}
-        extra = {p.name for p in (DEST / family).glob("*.py")} - set(before)
+        extra = {
+            p.name for p in (DEST / family).glob("*.py") if f"{family}/{p.name}" not in HAND_WRITTEN
+        } - set(before)
         if extra or set(after) != set(before):
             raise SystemExit(f"{family}: files differ from the generator's set: {sorted(extra or set(before) - set(after))}")
         patch = make_patch(family, before, after)
@@ -292,7 +472,7 @@ def _table(module, name):
 def _video_processor_mapping_names():
     """The video-processor table before Transformers nulls torchvision names.
 
-    Transformers 5.23 replaces every ``torchvision`` entry with ``None`` when
+    Transformers 5.26 replaces every ``torchvision`` entry with ``None`` when
     torchvision is not importable. The committed registry records the backend
     names, so regenerate from the pristine generated table plus the same
     non-standard overrides Transformers merges at import time.
@@ -411,7 +591,7 @@ def registry(families):
 
 
 def tokenizer_selection(families):
-    """Data Transformers 5.23 ``AutoTokenizer`` selects classes with, for NativeTokenizer.
+    """Data Transformers 5.26 ``AutoTokenizer`` selects classes with, for NativeTokenizer.
 
     ``TOKENIZER_CLASSES``: every vendored tokenizer class name -> module (a
     checkpoint may declare any of them, not only the ones a model_type maps to).

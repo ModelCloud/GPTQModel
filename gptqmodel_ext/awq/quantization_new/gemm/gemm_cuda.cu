@@ -1,4 +1,6 @@
 #include <ATen/cuda/CUDAContext.h>
+#include <c10/cuda/CUDAException.h>
+#include <c10/cuda/CUDAGuard.h>
 #include <cuda_fp16.h>
 #include "semaphore.h"
 #include "gemm_cuda.h"
@@ -379,8 +381,8 @@ __global__ void gemm_w4a16_T1(half *__restrict__ A, half *__restrict__ B, half *
 #pragma unroll
   for (k_0_0_ld = 0; k_0_0_ld < prologue_stages; ++k_0_0_ld)
   {
-    global_to_share_one_stage_A<CTA_M, CTA_N, CTA_K, CTA_SIZE, 1, STAGES>(A, A_shared + k_0_0_ld * kSmemSizeAPerStage, M, K, cta_offset_m, cta_offset_n, cta_offset_k, k_0_0_ld, 0, true);
-    global_to_share_one_stage_B<CTA_M, CTA_N, CTA_K, CTA_SIZE, 1, STAGES>(B, B_shared + k_0_0_ld * kSmemSizeBPerStage, K, cta_offset_m, cta_offset_n, cta_offset_k, k_0_0_ld, 0, true);
+    global_to_share_one_stage_A<CTA_M, CTA_N, CTA_K, CTA_SIZE, 1, STAGES>(A, A_shared + k_0_0_ld * kSmemSizeAPerStage, M, K, cta_offset_m, cta_offset_n, cta_offset_k, k_0_0_ld, 0, k_0_0_ld < gemm_iters);
+    global_to_share_one_stage_B<CTA_M, CTA_N, CTA_K, CTA_SIZE, 1, STAGES>(B, B_shared + k_0_0_ld * kSmemSizeBPerStage, K, cta_offset_m, cta_offset_n, cta_offset_k, k_0_0_ld, 0, k_0_0_ld < gemm_iters);
     global_to_share_one_stage_scales<CTA_M, CTA_N, CTA_K, CTA_SIZE, STAGES, G>(
         scales, scales_shared + (k_0_0_ld / scales_load_interval * scales_per_load) * CTA_N,
         zeros, zeros_shared + (k_0_0_ld / scales_load_interval * scales_per_load) * CTA_N,
@@ -812,8 +814,8 @@ __global__ void gemm_w4a16_T2(half *__restrict__ A, half *__restrict__ B, half *
 #pragma unroll
   for (k_0_0_ld = 0; k_0_0_ld < prologue_stages; ++k_0_0_ld)
   {
-    global_to_share_one_stage_A_T2<CTA_M, CTA_N, CTA_K, CTA_SIZE, 1, STAGES>(A, A_shared + k_0_0_ld * kSmemSizeAPerStage, M, K, cta_offset_m, cta_offset_n, k_0_0_ld, 0, true);
-    global_to_share_one_stage_B_T2<CTA_M, CTA_N, CTA_K, CTA_SIZE, 1, STAGES>(B, B_shared + k_0_0_ld * kSmemSizeBPerStage, K, cta_offset_m, cta_offset_n, k_0_0_ld, 0, true);
+    global_to_share_one_stage_A_T2<CTA_M, CTA_N, CTA_K, CTA_SIZE, 1, STAGES>(A, A_shared + k_0_0_ld * kSmemSizeAPerStage, M, K, cta_offset_m, cta_offset_n, k_0_0_ld, 0, k_0_0_ld < gemm_iters);
+    global_to_share_one_stage_B_T2<CTA_M, CTA_N, CTA_K, CTA_SIZE, 1, STAGES>(B, B_shared + k_0_0_ld * kSmemSizeBPerStage, K, cta_offset_m, cta_offset_n, k_0_0_ld, 0, k_0_0_ld < gemm_iters);
     global_to_share_one_stage_scales_T2<CTA_M, CTA_N, CTA_K, CTA_SIZE, STAGES, G>(
         scales, scales_shared + (k_0_0_ld / scales_load_interval) * CTA_N,
         zeros, zeros_shared + (k_0_0_ld / scales_load_interval) * CTA_N,
@@ -943,6 +945,50 @@ __global__ void gemm_w4a16_T2(half *__restrict__ A, half *__restrict__ B, half *
   }
 }
 
+static void validate_gemv_fast_prefill_args(
+    const torch::Tensor& in_feats,
+    const torch::Tensor& kernel,
+    const torch::Tensor& scales,
+    const torch::Tensor& zeros)
+{
+  TORCH_CHECK(in_feats.is_cuda(), "AWQ GEMV_FAST prefill expects CUDA input activations.");
+  TORCH_CHECK(kernel.is_cuda() && scales.is_cuda() && zeros.is_cuda(),
+              "AWQ GEMV_FAST prefill expects all tensors on CUDA.");
+  TORCH_CHECK(in_feats.dim() >= 1,
+              "AWQ GEMV_FAST prefill expects input activations with at least one dimension.");
+  TORCH_CHECK(kernel.dim() == 2 && scales.dim() == 2 && zeros.dim() == 2,
+              "AWQ GEMV_FAST prefill expects 2D packed weights, scales, and zero-points.");
+  TORCH_CHECK(in_feats.is_contiguous() && kernel.is_contiguous() &&
+                  scales.is_contiguous() && zeros.is_contiguous(),
+              "AWQ GEMV_FAST prefill expects contiguous input, weights, scales, and zero-points.");
+  TORCH_CHECK(in_feats.scalar_type() == at::kHalf,
+              "AWQ GEMV_FAST prefill only supports float16 activations.");
+  TORCH_CHECK(scales.scalar_type() == at::kHalf && zeros.scalar_type() == at::kHalf,
+              "AWQ GEMV_FAST prefill only supports float16 scales and zero-points.");
+  TORCH_CHECK(kernel.scalar_type() == at::kShort,
+              "AWQ GEMV_FAST prefill packed weights must be int16.");
+  TORCH_CHECK(in_feats.device() == kernel.device() &&
+                  in_feats.device() == scales.device() &&
+                  in_feats.device() == zeros.device(),
+              "AWQ GEMV_FAST prefill tensors must be on the same CUDA device.");
+
+  const int64_t k = in_feats.size(-1);
+  const int64_t n = kernel.size(0) * kInterleave;
+  TORCH_CHECK(k > 0 && k % 128 == 0,
+              "AWQ GEMV_FAST prefill input channels must be a positive multiple of 128.");
+  TORCH_CHECK(n > 0 && n % 128 == 0,
+              "AWQ GEMV_FAST prefill output channels must be a positive multiple of 128.");
+  // GEMV_FAST packs four output rows into each int16 word, so the packed
+  // tensor is [n / 4, k]. This is not the legacy int32 [n, k / 8] layout.
+  TORCH_CHECK(kernel.size(1) == k,
+              "AWQ GEMV_FAST prefill packed weight shape does not match the input channels.");
+  const int64_t groups = (k + 127) / 128;
+  TORCH_CHECK(scales.size(0) >= groups && scales.size(1) == n,
+              "AWQ GEMV_FAST prefill scale shape does not match n and k / group_size.");
+  TORCH_CHECK(zeros.size(0) >= groups && zeros.size(1) == n,
+              "AWQ GEMV_FAST prefill zero-point shape does not match n and k / group_size.");
+}
+
 torch::Tensor gemm_forward_cuda_prefill(
     torch::Tensor _in_feats,
     torch::Tensor _kernel,
@@ -950,6 +996,10 @@ torch::Tensor gemm_forward_cuda_prefill(
     torch::Tensor _zeros,
     bool fp32_output)
 {
+  validate_gemv_fast_prefill_args(_in_feats, _kernel, _scales, _zeros);
+
+  const at::cuda::OptionalCUDAGuard device_guard(device_of(_in_feats));
+
   std::vector<int64_t> output_shape = _in_feats.sizes().vec();
   output_shape.back() = _kernel.size(0) * kInterleave;
   int num_in_feats = _in_feats.numel() / _in_feats.size(-1);
@@ -967,6 +1017,11 @@ torch::Tensor gemm_forward_cuda_prefill(
   at::Tensor _out_feats = torch::empty(
       output_shape,
       fp32_output ? _in_feats.options().dtype(torch::kFloat32) : _in_feats.options());
+  // An empty batch (e.g. [1, 0, k]) has nothing to compute; launching with a
+  // zero grid is an invalid configuration that the launch check would raise.
+  if (num_in_feats == 0) {
+    return _out_feats;
+  }
   // Only M <= 32 uses split-K. Larger prefills write the final dtype directly.
   at::Tensor _partials;
   float *partials = nullptr;
@@ -1068,5 +1123,6 @@ torch::Tensor gemm_forward_cuda_prefill(
     }
   }
 
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
   return _out_feats;
 }

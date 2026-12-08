@@ -23,6 +23,7 @@ from __future__ import annotations
 import gc
 import json
 import os
+import shutil
 import types
 import weakref
 from pathlib import Path
@@ -87,7 +88,9 @@ def quantized_checkpoint(tmp_path_factory):
             payload["num_hidden_layers"] = _LAYERS
             target.write_text(json.dumps(payload))
         else:
-            os.symlink(os.path.join(source, name), target)
+            # #6475: a link from this tree into the HF cache resolves outside the
+            # checkpoint and is rejected; copy the (small) files instead.
+            shutil.copy2(os.path.join(source, name), target)
 
     tokenizer = AutoTokenizer.from_pretrained(str(truncated))
     calibration = [dict(tokenizer(text, return_tensors="pt")) for text in _CALIBRATION_TEXTS]

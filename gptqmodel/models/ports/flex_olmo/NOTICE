@@ -1,0 +1,3 @@
+The model architecture and checkpoint schema are described at
+https://huggingface.co/allenai/FlexOlmo-7x7B-1T
+GPT-QModel independently implements the decoder using its local components.

@@ -18,6 +18,7 @@ regression guard for the MoE lifecycle:
 
 import logging
 import os
+import string
 from pathlib import Path
 
 
@@ -25,10 +26,7 @@ from pathlib import Path
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
 
 import pytest
-from tokenizers import Tokenizer
-from tokenizers.models import WordLevel
-from tokenizers.pre_tokenizers import Whitespace
-from tokenizers.trainers import WordLevelTrainer
+from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
 from transformers import PreTrainedTokenizerFast
 from transformers.models.qwen3_moe.modeling_qwen3_moe import Qwen3MoeConfig, Qwen3MoeForCausalLM
 
@@ -53,13 +51,21 @@ _CALIBRATION_TEXTS = [
 def _build_local_tokenizer(model_dir: Path) -> PreTrainedTokenizerFast:
     """Persist a minimal tokenizer because the GPT-QModel `load()` path expects local tokenizer files."""
 
-    tokenizer = Tokenizer(WordLevel(unk_token="[UNK]"))
-    tokenizer.pre_tokenizer = Whitespace()
-
-    trainer = WordLevelTrainer(
-        special_tokens=["[PAD]", "[UNK]", "[BOS]", "[EOS]"],
+    # Byte-level BPE: unlike a WordLevel model, it keeps encoding arbitrary
+    # text after save/load, so the loader's tokenizer usability probe (#6361)
+    # sees a real tokenizer. The ASCII alphabet keeps every id inside the
+    # 128-row embedding these fixtures build.
+    tokenizer = Tokenizer(models.BPE(unk_token=None))
+    tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    tokenizer.decoder = decoders.ByteLevel()
+    tokenizer.train_from_iterator(
+        _CALIBRATION_TEXTS,
+        trainer=trainers.BpeTrainer(
+            vocab_size=128,
+            special_tokens=["[PAD]", "[UNK]", "[BOS]", "[EOS]"],
+            initial_alphabet=sorted(set(string.printable)),
+        ),
     )
-    tokenizer.train_from_iterator(_CALIBRATION_TEXTS, trainer=trainer)
 
     fast_tokenizer = PreTrainedTokenizerFast(
         tokenizer_object=tokenizer,

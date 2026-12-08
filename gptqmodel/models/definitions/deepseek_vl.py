@@ -3,18 +3,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from typing import Any, Dict
-
-import torch
-from transformers import ProcessorMixin
-
-from ...utils.model import MODALITY, move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
+from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..fusable import FusableConfig
 from ..local import LocalModelLoader
-from ._vlm_calibration import prepare_vlm_calibration_dataset
 from .llama import LlamaQModel
 
 
@@ -29,9 +21,11 @@ class DeepSeekVLQModel(BaseQModel):
     )
 
     require_load_processor = True
+    conversation_calibration = True
     support_batch_quantize = False
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
+    calibration_vision_module = "model.vision_model"
 
     pre_lm_head_norm_module = "model.language_model.norm"
     rotary_embedding = "model.language_model.rotary_emb"
@@ -49,95 +43,13 @@ class DeepSeekVLQModel(BaseQModel):
         },
     ]
 
-    def pre_quantize_generate_hook_start(self):
-        core_model = self.model.model
-        language_model = core_model.language_model
-        self.shell_module_materialize(language_model.embed_tokens, self.quantize_config.device)
-        self.shell_module_materialize(language_model.norm, self.quantize_config.device)
-        self.shell_module_materialize(language_model.rotary_emb, self.quantize_config.device)
-        self.shell_module_materialize(core_model.vision_model, self.quantize_config.device)
-        self.shell_module_materialize(core_model.aligner, self.quantize_config.device)
-
-    def pre_quantize_generate_hook_end(self):
-        core_model = self.model.model
-        language_model = core_model.language_model
-        if self.quantize_config.offload_to_disk:
-            offload_to_disk(
-                model=language_model,
-                module=language_model.embed_tokens,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=language_model,
-                module=language_model.norm,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=language_model,
-                module=language_model.rotary_emb,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=core_model,
-                module=core_model.vision_model,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=core_model,
-                module=core_model.aligner,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            return
-
-        language_model.embed_tokens = move_to(language_model.embed_tokens, device=CPU)
-        language_model.norm = move_to(language_model.norm, device=CPU)
-        language_model.rotary_emb = move_to(language_model.rotary_emb, device=CPU)
-        core_model.vision_model = move_to(core_model.vision_model, device=CPU)
-        core_model.aligner = move_to(core_model.aligner, device=CPU)
-
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
-
-    def load_processor(self) -> ProcessorMixin:
-        # BaseQModel already loaded the vendored processor through the loader.
-        return self.processor
-
-    @classmethod
-    def prepare_inputs_for_conversations(
-        cls,
-        processor: ProcessorMixin,
-        conversations: list[dict] | list[list[dict]],
-    ):
-        return processor.apply_chat_template(
-            conversations,
-            add_generation_prompt=True,
-            tokenize=True,
-            return_dict=True,
-            return_tensors="pt",
-        )
-
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        return prepare_vlm_calibration_dataset(
-            self,
-            calibration_dataset,
-            batch_size=batch_size,
-            options=kwargs,
-            preprocess_func=self.preprocess_dataset,
-        )
-
-    def move_input_capture_example(self, example: Dict[str, Any], data_device: torch.device) -> Dict[str, Any]:
-        example = super().move_input_capture_example(example, data_device)
-        pixel_values = example.get("pixel_values")
-        if torch.is_tensor(pixel_values):
-            vision_model = self.model.model.vision_model
-            first_parameter = next(vision_model.parameters(), None)
-            vision_device = getattr(first_parameter, "device", pixel_values.device)
-            vision_dtype = getattr(vision_model, "dtype", None)
-            if not isinstance(vision_dtype, torch.dtype):
-                vision_dtype = getattr(first_parameter, "dtype", None)
-            if isinstance(vision_dtype, torch.dtype):
-                example["pixel_values"] = pixel_values.to(device=vision_device, dtype=vision_dtype)
-        return example
+    calibration_device_modules = (
+        "model.language_model.embed_tokens",
+        "model.language_model.norm",
+        "model.language_model.rotary_emb",
+        "model.vision_model",
+        "model.aligner",
+    )
 
 
 __all__ = ["DeepSeekVLQModel"]

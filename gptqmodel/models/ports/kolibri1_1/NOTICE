@@ -1,0 +1,4 @@
+Model architecture and weights by Aleph Alpha. Independently implemented from the published
+Kolibri 1.1 architecture description, checkpoint configuration and tensor metadata.
+https://huggingface.co/Aleph-Alpha/Kolibri-1.1/tree/bfc33150d363f55a86cd4f0f7f79711deb9e0361
+https://huggingface.co/docs/transformers/v5.25.1/en/model_doc/kolibri1_1

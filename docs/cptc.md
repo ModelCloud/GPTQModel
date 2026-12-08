@@ -31,6 +31,11 @@ can change the bit rate or exclude layers. For the installed PyTorch runtime,
 `cuda:0` is the execution device on both NVIDIA and AMD. Use `device="cpu"`
 for CPU quantization. A shallower trellis reduces the encoder's state count.
 
+On CPU the encoder runs the same two-pass search in a native C++ kernel.
+Blocks are independent and run in parallel; the branch loop uses AVX2 or
+AVX-512 when the host provides it and a portable scalar path otherwise. The
+FP32 Torch search remains the fallback when the extension cannot build.
+
 Load CPTC safetensors checkpoints with `GPTQModel.load`.
 
 ## YAQA calibration
@@ -75,6 +80,28 @@ flowchart TD
     F --> G
 ```
 
+## E2M5 rounding grid
+
+Each call to `fit_gaussian_table` builds one FP32 grid on the calling device
+and reuses it to round every candidate. A standalone `snap_e2m5` call builds
+a grid in its own execution context. CPU calls materialize the grid from
+immutable scalar levels. Accelerator calls build it on the current stream.
+
+| Entry point | Before grid reuse | With grid reuse |
+| --- | --- | --- |
+| `fit_gaussian_table` | Decode the grid per candidate. | Build one grid per fit and use it for all candidates. |
+| `snap_e2m5` | Decode the grid on the input device. | Use a scalar table on CPU and decode on the input device elsewhere. |
+
+```mermaid
+flowchart TD
+    A["fit_gaussian_table"] -->|Once per fit| C["_e2m5_grid"]
+    B["snap_e2m5"] -->|Once per call| C
+    C -->|CPU| D["Materialize FP32 grid from scalar levels"]
+    C -->|Accelerator| E["Decode FP32 grid on the current stream"]
+    D --> F["_snap_e2m5 rounds using the local grid"]
+    E --> F
+```
+
 ## Quantization and checkpoint flow
 
 ```mermaid
@@ -83,8 +110,10 @@ flowchart TD
     A -->|Invalid| E["Raise ValueError"]
     B --> C["CPTCLinear.pack_original on assigned quantization device"]
     C --> D["quantize_weight normalizes blocks and calls viterbi_encode"]
-    D -->|Finite weights| P["pack_states and save_quantized write the CPTC payload"]
+    D -->|Finite weights| Q{"Decoded block values finite?"}
     D -->|Nonfinite weights| E
+    Q -->|Yes| P["pack_states and save_quantized write the CPTC payload"]
+    Q -->|No| E
     P --> L["GPTQModel.load creates CPTCLinear"]
     L -->|Complete payload| F["CPTCLinear.post_init checks layout"]
     L -->|Missing packed fields| E
@@ -109,7 +138,9 @@ The default depth and tap width use fitted Gaussian E2M5 tables from
 `fit_gaussian_table`. Other geometries initialize their tables from Gaussian
 conditional means. Direct weight encoding starts from a per-block RMS
 scale. Before Viterbi, it raises the scale as needed to bring the block's
-positive and negative extremes into the reachable codebook range.
+positive and negative extremes into the reachable codebook range. If the RMS
+scale would make a decoded code overflow FP32, the block is rejected instead of
+silently clamping the scale below the codebook range.
 
 | Tensor | Checkpoint representation |
 | --- | --- |
@@ -190,6 +221,53 @@ flowchart TD
 | Accelerator weight, different encoder device | Payload returned on the weight's accelerator after implicit copies | `ValueError` unless `storage_device` is explicit |
 | `CPTCLinear.pack_original` (direct) | Payload allocated on `weight.device`, then moved to the layer target | Allocates regular tensors on the resolved layer target for direct registration, including when called inside inference mode |
 
+## Encoder dispatch
+
+For a CPU trellis with carry bits, the quantizer can load the
+`gptqmodel_cptc_cpu` JIT kernel from the packaged sources. CUDA and ROCm resolve
+`gptqmodel_cptc` for the selected device. When `trellis_depth == bits`, each
+symbol is independent and `viterbi_encode` selects the nearest codebook entry
+in Torch. CPU quantization skips the extension load for that geometry.
+
+```mermaid
+flowchart TD
+    A["quantize_weight / fit_gaussian_table / quantize_calibrated_weight"] --> B["encoder_ops(device, bits, trellis_depth)"]
+    B -->|CPU, depth equals bits| S["Return None before JIT"]
+    B -->|CPU, depth exceeds bits| C["cptc_cpu.cpu_ops()"]
+    B -->|CUDA or ROCm| E["native_ops(device)"]
+    S --> V{"viterbi_encode"}
+    C -->|JIT ready or build failed| V
+    E -->|JIT ready or unavailable| V
+    V -->|depth equals bits| I["Torch nearest codebook entries"]
+    V -->|carry bits and native ops| N["native.encode"]
+    V -->|carry bits and no native ops| T["_viterbi_reference"]
+    classDef fallback fill:#fff1d6,color:#431,stroke:#b70
+    class T fallback
+```
+
+Inside the CPU kernel, blocks run in parallel and each branch step is selected
+once from the host ISA. Requesting an ISA the host lacks falls back to its best
+available path, and all paths return the same discrete windows.
+
+```mermaid
+flowchart LR
+    A["cptc_cpu.encode with isa"] --> B["resolve_isa"]
+    B -->|AVX-512 available| C["AVX-512 branch step"]
+    B -->|AVX2 available| D["AVX2 branch step"]
+    B -->|neither| E["scalar branch step"]
+    C --> F["same path bits"]
+    D --> F
+    E --> F
+```
+
+| Encoder caller | Before | After |
+| --- | --- | --- |
+| CPU `quantize_weight` with carry bits | `native_ops(cpu)` returned `None` before the CPU encoder was added | `encoder_ops` can load the CPU JIT kernel and falls back to the FP32 Torch search on build failure |
+| CPU `trellis_depth == bits` | `encoder_ops` attempted a JIT load before Torch selected each symbol independently | `encoder_ops` returns before the JIT load and Torch selects each symbol independently |
+| CPU `fit_gaussian_table` | Torch reference on CPU | CPU native kernel when available |
+| CPU YAQA `quantize_calibrated_weight` | Torch reference on CPU | CPU native kernel when available |
+| CUDA and ROCm | `native_ops(device)` selected the accelerator kernel | Unchanged |
+
 ## Inference dispatch
 
 ```mermaid
@@ -221,6 +299,36 @@ applies the per-block scales in FP32. Bias joins the complete FP32 result.
 Prefill holds a decoded tile only for its matmul. Every path retains the
 four packed checkpoint tensors and optional bias between forwards. The
 projection-fusion inventory classifies CPTC as a separate format.
+
+### Apple Silicon MLX/Metal
+
+`MlxCPTCLinear` transfers the four packed checkpoint tensors unchanged and
+decodes them with `mx.fast.metal_kernel`. Up to 64 tokens use a fused GEMV:
+four lanes cooperate on each output row, decode a 128- or 256-value window per
+lane and reduce the partial dot products in SIMD. A layer up to 16 Mi values
+(64 MB FP32) decodes its weight in one call for prefill; larger layers decode
+output-row tiles into FP32. Both paths guard columns past `in_features` when
+the block width does not divide it. The one-shot prefill measured 0.40 ms and
+0.52 ms at 128 and 512 tokens against 2.16 ms and 2.19 ms for the tile loop,
+with unchanged prefill accuracy.
+
+Both CPTC layouts are transferable. A YAQA checkpoint keeps its tile-packed
+weights and the input/output sign vectors; the forward applies the normalized
+Hadamard input rotation, decodes the tile layout, multiplies on Metal, then
+applies the inverse output rotation and bias. The Hadamard port uses the same
+`get_hadK` factorization as the Torch path, including non-power-of-two widths
+such as 3072.
+
+On an M5 Ultra with a synthetic `K=N=4096`, 4-bit, block-128 layer, MLX
+measured 0.39 ms, 0.53 ms, 1.15 ms and 1.46 ms at 1, 8, 32 and 48 tokens for
+the direct layout, against 1.84 ms at 64 tokens; the portable Torch MPS
+fallback measured 21.1 ms, 22.2 ms and 22.8 ms across that range. The wider
+fused window is 1.9x faster than the decoded path at 32 tokens and 1.5x at
+48, at relative L2 `1.2e-6` instead of `7.7e-4`.
+For YAQA the same geometry measured 0.85 ms, 0.82 ms and 0.99 ms against
+6.67 ms, 7.46 ms and 7.43 ms on Torch MPS. The fused GEMV matches the Torch CPU
+reference at FP32 rounding scale, and prefill stays at relative L2 `7.6e-4`.
+See [MLX runtime](mlx-runtime.md#tetra-and-cptc-linear-dispatch).
 
 ## Measurements
 
@@ -254,6 +362,17 @@ with the register-cached E2M5 codebook. The generic FP32-codebook search
 reached 0.31 and 0.13 million values/s on the same devices. The timings cover
 the two passes and the backtrace. Test runtimes were PyTorch `2.15.0+cu132`
 and `2.16.0.dev20261025+rocm10.1` respectively.
+
+The CPU encoder keeps the same discrete outputs as the Torch search. An
+8-thread run of the 4-bit, depth-16, 128-value fixture measured medians of
+5 native and 1 Torch sample:
+
+| Weight shape | Blocks | Torch reference | Native CPU | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| 128 × 128 | 128 | 2.78 s | 87 ms | 32× |
+| 512 × 512 | 2,048 | 48.6 s | 1.52 s | 32× |
+
+Reproduce with `python scripts/benchmark_cptc_cpu.py --threads 8`.
 
 Run `python -m pytest tests/test_cptc.py` on each GPU runtime and on CPU.
 GPU cases skip on other architectures and fail when a supported device

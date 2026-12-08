@@ -52,9 +52,8 @@ class KimiLinearQModel(BaseQModel):
     """Describe native w1/w3/w2 leaves without silently dropping AttnRes state.
 
     The stock looper forwards one hidden-state tensor between layers. K3 needs
-    both the running prefix and the residual bank, including at resume points.
-    Quantization therefore uses utils.kimi_k3.KimiK3Source and the explicit
-    prepare_moe/finish_moe boundary instead of BaseQModel.quantize().
+    both the running prefix and the residual bank, including at resume points,
+    so BaseQModel.quantize() fails closed instead of dropping that state.
     """
 
     loader = LocalModelLoader(
@@ -69,13 +68,13 @@ class KimiLinearQModel(BaseQModel):
 
     def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
         raise NotImplementedError(
-            "Kimi K3 AWQ is unqualified: AttnRes prefix_sum and block_residual require the bounded runner."
+            "Kimi K3 AWQ is unqualified: the looper cannot preserve AttnRes prefix_sum and block_residual."
         )
 
     def quantize(self, *args, **kwargs):
         raise NotImplementedError(
-            "Kimi K3 quantization requires the bounded KimiK3Source runner with "
-            "explicit prefix_sum and block_residual state at every layer. "
+            "Kimi K3 quantization requires explicit prefix_sum and block_residual "
+            "state at every layer. "
             "The ordinary GPTQModel looper cannot preserve AttnRes continuation."
         )
 
@@ -84,7 +83,7 @@ class KimiLinearQModel(BaseQModel):
         if getattr(module, "use_attn_residuals", False):
             raise NotImplementedError(
                 "Kimi K3 AttnRes layers require explicit prefix_sum and "
-                "block_residual continuation through the bounded runner."
+                "block_residual continuation, which the ordinary looper cannot preserve."
             )
         return super().pre_quantize(module, module_path=module_path)
 

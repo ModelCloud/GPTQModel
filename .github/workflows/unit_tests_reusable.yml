@@ -78,7 +78,13 @@ jobs:
         - /monster/ci/dist:/opt/dist
     strategy:
       fail-fast: false
-      max-parallel: ${{ fromJson(inputs.check_vm_max_parallel).size || 20 }}
+      # A `schedule` (or `repository_dispatch`) event supplies no inputs, so
+      # `check-vm` emits no `max-parallel` output and this input arrives as an
+      # empty string. Default inside `fromJson` — the same idiom every other
+      # possibly-empty input in these workflows uses (`pr_number || '0'`,
+      # `matrix_json || '[]'`) — because an empty string is not valid JSON and
+      # the matrix would fail to evaluate before any test ran.
+      max-parallel: ${{ fromJson(inputs.check_vm_max_parallel || '{}').size || 20 }}
       matrix:
         include: ${{ fromJSON(inputs.matrix_json || '[]') }}
     if: ${{ !cancelled() && inputs.matrix_json != '[]' }}

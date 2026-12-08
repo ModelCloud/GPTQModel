@@ -894,22 +894,25 @@ def test_native_ttnn_chip_ordinal_is_not_checkpoint_placement(device, device_map
     """
 
     from gptqmodel.models.loader import _resolve_native_ttnn_placement
+    from gptqmodel.weight_loader import Placement
 
-    requested, explicit, resolved = _resolve_native_ttnn_placement(device, device_map, None)
+    requested, explicit, resolved = _resolve_native_ttnn_placement(device, device_map)
     assert requested is None
-    assert explicit == {"": "cpu"}
+    assert explicit == Placement.single("cpu")
     assert resolved == ordinal
 
 
 def test_native_ttnn_placement_without_a_named_chip_is_unchanged():
     from gptqmodel.models.loader import _resolve_native_ttnn_placement
+    from gptqmodel.weight_loader import Placement
 
-    assert _resolve_native_ttnn_placement(None, None, None) == (None, None, None)
+    assert _resolve_native_ttnn_placement(None, None) == (None, None, None)
     # A bare family names no chip, so the kernel keeps its default chip 0.
-    assert _resolve_native_ttnn_placement("xla", None, None) == (None, None, None)
-    assert _resolve_native_ttnn_placement(DEVICE.XLA, None, None) == (None, None, None)
+    assert _resolve_native_ttnn_placement("xla", None) == (None, None, None)
+    assert _resolve_native_ttnn_placement(DEVICE.XLA, None) == (None, None, None)
     # A budget is a layer-wise request and names no single chip.
-    assert _resolve_native_ttnn_placement("xla:1", None, {"xla": "8GiB"}) == (None, None, None)
+    budget = Placement.budget({"xla:0": "8GiB"})
+    assert _resolve_native_ttnn_placement("xla:1", budget) == (budget, None, None)
 
 
 @pytest.mark.parametrize(
@@ -931,7 +934,7 @@ def test_native_ttnn_rejects_a_multi_chip_placement(device, device_map):
     from gptqmodel.models.loader import _resolve_native_ttnn_placement
 
     with pytest.raises(ValueError, match="one chip per process"):
-        _resolve_native_ttnn_placement(device, device_map, None)
+        _resolve_native_ttnn_placement(device, device_map)
 
 
 def test_native_ttnn_ordinal_is_applied_to_every_native_kernel():
@@ -4910,8 +4913,8 @@ def test_checkpoint_payload_is_safetensors(tmp_path):
     assert not os.path.exists(os.path.join(out, bq.BLOCKFLOAT_PAYLOAD_LEGACY))
 
 
-def test_legacy_pickle_payload_still_loads(tmp_path):
-    """Checkpoints written before the switch must keep loading."""
+def test_legacy_pickle_payload_is_refused(tmp_path, monkeypatch):
+    """A pre-safetensors pickle payload is refused, never unpickled."""
 
     import importlib
     import os
@@ -4940,8 +4943,11 @@ def test_legacy_pickle_payload_still_loads(tmp_path):
     )
     torch.save(tensors, os.path.join(out, bq.BLOCKFLOAT_PAYLOAD_LEGACY))
 
-    restored = bq.load_native_checkpoint_into_dense_model(model, out)
-    assert restored
+    from gptqmodel.weight_loader import UnsafeCheckpointError
+
+    monkeypatch.setattr(torch, "load", lambda *a, **k: pytest.fail("pickle payload was unpickled"))
+    with pytest.raises(UnsafeCheckpointError, match="pickle"):
+        bq.load_native_checkpoint_into_dense_model(model, out)
 
 
 def test_native_checkpoint_restores_a_fresh_model(tmp_path):

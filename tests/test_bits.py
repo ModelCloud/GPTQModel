@@ -123,7 +123,7 @@ class TestBits(unittest.TestCase):
             f'bits: {quantize_config.bits}, quant_backend: {quant_backend}, inference_backend: {inference_backend}. start eval')
         model = GPTQModel.load(
             tmp_dir,
-            device_map="auto",
+            placement="accel",
             backend=inference_backend,
         )
         results = evaluate(

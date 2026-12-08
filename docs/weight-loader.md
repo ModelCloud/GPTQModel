@@ -1,0 +1,277 @@
+# WeightLoader and the placement language
+
+GPT-QModel does not depend on Accelerate. Weight loading, device placement,
+execution hooks and offload are handled by `gptqmodel.weight_loader`. DataShoal
+validates and indexes SafeTensors shards, maps tensor ranges, streams copies and writes checkpoints.
+GPT-QModel supplies the model-specific grouping, device placement and dtype policies. The guiding rule is that placement is
+**explicit**: every tensor resolves to exactly one rule, or the load fails.
+
+## Breaking changes
+
+- **Pickle checkpoints are not loaded.** A checkpoint whose weights are only
+  `.bin` / `.pt` / `.pth` / `.ckpt` files (or a pickle shard index) is refused
+  with "convert the checkpoint to safetensors first"; the checkpoint source does
+  not convert such sources. A pickle file next to safetensors weights is ignored and
+  never unpickled. The legacy Tenstorrent `blockfloat.pt` payload is refused too.
+- **`device_map` and `max_memory` are removed from GPT-QModel APIs.**
+  `GPTQModel.load` / `from_pretrained` / `from_quantized` raise `TypeError` for
+  `device_map=`, `max_memory=`, `offload_folder=`, `offload_state_dict=` and
+  `offload_buffers=`. Use `placement=` (a `Placement`, a target string such as
+  `"accel"` / `"accel:0"` / `"cpu>accel:0"`, a rules dict, or
+  `Placement.budget({...})`) and `offload_dir=` for `disk>` targets.
+- **GPT-QModel's own calls into Transformers never use Accelerate.** Inside
+  `GPTQModel.load` / `from_pretrained` / `from_quantized`, `quantize`,
+  `generate`, `save` and `serve`, Transformers sees Accelerate as unavailable
+  (`gptqmodel._accelerate_isolation.isolated`): it takes no Accelerate path,
+  refuses a `device_map`, and uses `gptqmodel.weight_loader` hooks. Outside
+  those calls Transformers is untouched, so plain Transformers, Optimum, PEFT
+  and the `Trainer` keep using Accelerate exactly as upstream, including
+  `from_pretrained(device_map=...)` on a GPT-QModel checkpoint through the HF
+  bridge. See [Accelerate scope](#accelerate-scope).
+
+## Placement
+
+A `Placement` is a set of rules mapping a module path to a target:
+
+```python
+from gptqmodel.weight_loader import Placement
+
+placement = Placement({
+    "":                     "accel:0",      # everything not named below
+    "model.layers.[0:16]":  "accel:0",      # layers 0..15
+    "model.layers.[16:32]": "accel:1",      # layers 16..31
+    "model.norm":           "accel:1",
+    "lm_head":              "accel:1",
+    "model.vision_tower":   "cpu>accel:0",  # stored on CPU, runs on accel:0
+    "model.audio_tower":    "disk>accel:1", # stored in the offload dir, runs on accel:1
+})
+```
+
+### Paths
+
+- Dotted module paths; `""` is the root.
+- A segment `[a:b]` matches the integer child names `a <= i < b`; `[a:]` is
+  open ended. A layer stack is written once instead of once per layer. An
+  empty range (`[3:1]`) is rejected.
+
+### Targets
+
+| Target | Meaning |
+| --- | --- |
+| `"accel:N"` | Device `N` of this host's accelerator backend (CUDA, ROCm, XPU, NPU, MPS, ...). **Recommended**: the same config works on every backend. |
+| `"accel"` / `"accel:auto"` | The `accel:auto` policy (below). |
+| `"cuda:1"`, `"xpu:0"`, `"mps"`, `"cpu"`, `torch.device` | A concrete torch device: weights live and execute there. |
+| `"cpu>accel:N"` | Weights stay on CPU; the module executes on `accel:N`. |
+| `"disk>accel:N"` | Weights live in the offload directory; the module executes on `accel:N`. |
+
+The following are rejected: bare `int` ordinals (write `accel:N`),
+Accelerate's `"auto"` / `"balanced"` / `"balanced_low_0"` / `"sequential"`
+keywords inside a `Placement`, `"disk"` or `"meta"` as an execution device,
+offload storage other than `cpu>` / `disk>`, `cpu>accel` (an offload needs a
+concrete execution device), and `accel:N` beyond the visible device count.
+
+### Resolution
+
+- A tensor uses the most specific matching rule (the one with the most path
+  segments).
+- Two equally specific matches with different targets are an error.
+- A tensor that matches no rule is an error; add a rule or a `""` root rule.
+- `Placement.check(model)` also fails when a rule matches no module or tensor,
+  so typos fail loudly.
+- `accel:auto` and budget placements are unbound until `Placement.bind(model)`
+  resolves them. `WeightLoader` binds once per load, so loading and dispatch
+  agree on the devices. Binding also keeps every tied-weight group on one
+  target, even when explicit rules split it: the group follows its first
+  member that runs resident on an accelerator, else its first registered
+  member (#4866). A quantized load binds on a meta shell that is tied only
+  after the checkpoint load, so it passes the declared pairs as
+  `bind(model, tied_groups=...)`; a rule that splits a tied head from its
+  embedding is re-targeted before any tensor is read (#6513).
+- `cpu` / `cpu:0` and `mps` / `mps:0` name the same device and compare equal.
+- Bare integer ordinals and Accelerate's keywords (`auto`, `balanced`,
+  `balanced_low_0`, `sequential`) are rejected.
+
+### Builders
+
+- `Placement.single(target)` places the whole model on one target.
+- `Placement.split(stack, count, devices, rest=..., overrides=...)` splits
+  `stack.[0:count]` into contiguous, near-equal runs (layer `i` goes to
+  `devices[i * len(devices) // count]`). Everything else goes to `rest`
+  (default: the first device), and `overrides` adds more rules.
+- `Placement.budget({"accel:0": "20GiB", "accel:1": "20GiB", "cpu": "64GiB"})`
+  is a lazily bound policy (whole model): it binds to `plan_budget` below. A
+  `"cpu"` budget is CPU offload executing on the first accelerator budget.
+
+## Placement policies
+
+`gptqmodel.weight_loader.planner` builds a `Placement` for a concrete model.
+A unit is a decoder block (a class in `model._no_split_modules`, or a child of
+the largest `ModuleList` when the model declares none) or the smallest subtree
+that holds no block. Every policy keeps each tied-weight group on one device:
+the device of the member registered first, so a tied LM head follows the input
+embedding.
+
+| Policy | Behaviour |
+| --- | --- |
+| `plan_layers(model, devices)` | Blocks are split into contiguous, near-equal runs over `devices`. Units before the first block go to the first device, units after the last block go to the last device. No memory is read. |
+| `plan_budget(model, budgets)` | Units are packed in module order onto `{device: bytes or "10GiB"}` in the given order. A unit is never split and a budget is never exceeded. A `"cpu"` budget becomes `cpu><first accelerator>` and `"disk"` becomes `disk><first accelerator>`. Raises if the model does not fit. No memory is read. |
+| `accel:auto` (`plan_auto`) | **Balanced, then best fit** over every visible accelerator. Units get contiguous runs sized in proportion to each device's free memory (times a 0.9 headroom), which is an even split on identical devices. If a run does not fit its device, the units are re-packed first-fit in device order. Raises instead of spilling to CPU or disk. Rules more specific than the auto rule keep their explicit targets. With no visible accelerator the policy binds to CPU (#6165). |
+
+## Public API: `placement=`
+
+GPT-QModel does not consume Accelerate's placement vocabulary. `GPTQModel.load`,
+`GPTQModel.from_pretrained` and `GPTQModel.from_quantized` take `placement=`
+and `device=`:
+
+| Argument | Meaning |
+| --- | --- |
+| `placement=Placement(...)` | used as is (bound to the model when it is a policy) |
+| `placement="accel"` / `"accel:auto"` | `accel:auto` |
+| `placement="accel:1"`, `"cuda:1"`, `"cpu"`, `"cpu>accel:0"`, `torch.device` | the whole model on that target |
+| `placement={"": "accel:0", "model.layers.[16:]": "accel:1"}` | those rules (the Placement language) |
+| `placement=Placement.budget({...})` | budget packing (quantized loads use GPT-QModel's deterministic layer-wise builder under the budget) |
+| `device="accel:1"` / `"cuda:1"` / `("accel:0", "accel:1")` | one device (whole model) or a device pool (layer-wise split) |
+| `offload_dir=...` | directory for `disk>` targets of an explicit placement |
+
+Passing `device_map=`, `max_memory=`, `offload_folder=`, `offload_state_dict=`
+or `offload_buffers=` raises `TypeError` naming the replacement: there is no
+translation of Accelerate maps.
+
+A dense load never hands a placement to Transformers (Transformers needs
+Accelerate for any `device_map`). It loads on CPU and `WeightLoader.place()`
+applies the placement. With no `device` and no `placement` a dense load binds
+`accel:auto`; a device pool is split with `plan_layers`. Quantized loads
+(`from_quantized`) build GPT-QModel's own layer-wise assignment (or bind the
+explicit placement to the meta model) and execute it through the same loader
+and hooks.
+
+### Accelerate scope
+
+The HF bridge (`hf_select_quant_linear*`, `hf_gptqmodel_post_init`) is what
+Transformers, Optimum and PEFT call when a user loads a GPT-QModel checkpoint
+through plain Transformers. That path is upstream's: Accelerate places the model
+for a `device_map`, and the bridge recognizes both Accelerate's hooks and
+`gptqmodel.weight_loader`'s when it reselects or repacks offloaded layers.
+
+```mermaid
+flowchart TD
+    A[call into Transformers] --> B{inside a GPT-QModel entry point?}
+    B -- "yes: GPTQModel.load / quantize / generate / save / serve" --> C[is_accelerate_available is False]
+    C --> D[no device_map; weight_loader hooks; WeightLoader.place]
+    B -- "no: plain Transformers / Optimum / PEFT / Trainer" --> E[real is_accelerate_available]
+    E --> F[Accelerate dispatch as upstream]
+    F --> G[HF bridge post-init accepts Accelerate or weight_loader hooks]
+    H[add_hook_to_module] --> I{hook type}
+    I -- weight_loader hook --> J[GPT-QModel attaches it]
+    I -- other --> K[Accelerate attaches it]
+```
+
+The scope is a context variable, so it follows the calling thread. A
+Transformers module first imported inside the scope is executed with the scope
+suspended, so its import-time Accelerate bindings match an ordinary import.
+
+## WeightLoader
+
+```python
+import torch
+from gptqmodel.weight_loader import Placement, WeightLoader
+
+loader = WeightLoader(
+    Placement({"": "accel"}),
+    dtype=torch.bfloat16,
+    keep_in_fp32=["router.bias"],   # applied to fp16 loads unless keep_in_fp32_only_for_fp16=False
+    offload_dir="/tmp/offload",     # required when any rule is disk>...
+    key_converter=None,             # source name -> runtime name, or None to skip a tensor
+    strict=False,                   # True raises on missing or unexpected keys
+)
+report = loader.load(model, "/path/to/checkpoint")  # model built on meta
+loader.dispatch(model)
+```
+
+- `load(model, checkpoint)` validates every shard (below) before the model is
+  touched. It opens each safetensors shard once per storage device, so
+  accelerator tensors are read straight onto their device. It then casts
+  floating tensors to `dtype` (except `keep_in_fp32` matches), writes `disk>`
+  tensors to `offload_dir` and leaves `meta` behind, and re-ties tied
+  weights. It returns a `LoadReport(loaded, missing, unexpected, offloaded)`.
+  `stage_cpu_on_disk=True` stages CPU-bound tensors through a temporary
+  directory to bound host memory.
+- `place(model)` places an already-materialized model: each tensor moves to
+  its storage target, tied weights stay tied, then `dispatch` runs.
+- `dispatch(model)` attaches the execution hooks. A model on one resident
+  device gets none. A subtree whose tensors share one resident target gets a
+  single hook, and offloaded subtrees get per-module offload hooks. The root
+  hook returns outputs on the input device. `model.hf_device_map` publishes
+  storage tiers (`"cpu"`, `"disk"` or the device), the form transformers reads.
+- `load_into_existing(model, checkpoint)` copies each tensor onto the device
+  and dtype its model slot already has (no placement to apply).
+
+### Hooks and offload store
+
+`AlignDevicesHook`, `CpuOffload`, `SequentialHook`, `add_hook_to_module`,
+`remove_hook_from_module`, `cpu_offload_with_hook`, `disk_offload` and
+`align_module_device` live in `gptqmodel.weight_loader.hooks`.
+
+- No hook ever empties a device cache.
+- An execution device is always given explicitly.
+- On a quantized load (`simple_dispatch_model`), every entry returns its
+  outputs on the input device: resident entries through
+  `AlignDevicesHook(io_same_device=True)`, `cpu>` entries through
+  `CpuOffload(io_same_device=True)`, and `disk>` entries through a boundary
+  hook on the entry module. A `cpu>accel:1` or `disk>accel:1` run between
+  `accel:0` layers therefore hands its activations back to `accel:0` (#6558).
+- `CpuOffload` and `AlignDevicesHook` drive packed modules that own only
+  buffers.
+- A `cpu>` entry that spans decoder blocks (for example the whole-model
+  `placement="cpu>accel:0"`) is split into its placement units, so the
+  `CpuOffload` chain holds one unit on the accelerator at a time, and the
+  entry module sends the chain's last unit back to CPU when its forward
+  returns. Before, a whole-model rule was a chain of one and stayed resident
+  after the first forward (#6592).
+- Hooks are installed as `module._hf_hook` / `module._old_forward`, because
+  transformers reads those attribute names (for example, `generate` sets
+  `encoder._hf_hook.io_same_device`).
+
+The offload store (`gptqmodel.weight_loader.store`) keeps the existing on-disk
+layout. `index.json` maps a name to `{"dtype", "shape"}` and `<name>.dat`
+holds the raw bytes: `bfloat16` is stored as `int16` words and `float8_*` as
+`int8` words. An entry may instead reference a tensor inside a safetensors file
+(`safetensors_file`, `weight_name`). No NumPy is used.
+
+## Checkpoint safety
+
+`WeightLoader` reads a file only when every byte is accounted for
+(`gptqmodel.weight_loader.safety`). A violation raises `UnsafeCheckpointError`.
+
+- **Pickle is refused.** `.bin`, `.pt`, `.pth`, `.ckpt`, `.pkl` and `.pickle`
+  files are never loaded, because unpickling can execute code. Convert the
+  checkpoint to safetensors.
+- **safetensors** rules:
+  - Header: a valid header length (at most 100 MB), a UTF-8 header holding one
+    JSON object with no duplicate keys and only trailing space padding.
+  - Metadata: an optional `__metadata__` that maps strings to strings.
+  - Entries: every other entry has exactly `dtype` / `shape` / `data_offsets`,
+    a known dtype, a non-negative integer shape, and a byte span equal to
+    `numel * itemsize`.
+  - Layout: sorted by offset, the tensors start at 0, each begins where the
+    previous one ends (no gaps, no overlaps), and the last one ends at
+    end-of-file (no trailing bytes).
+- **GGUF** rules (also checked before transformers or GPT-QModel reads a GGUF
+  source):
+  - Tensors start at the data section, sit on `general.alignment` boundaries
+    and never overlap.
+  - Only the alignment padding needed to reach the next boundary may appear:
+    after the header, between tensors and at end-of-file. Every padding byte
+    must be zero.
+  - Any other unused byte is rejected.
+
+Validation results are cached per path, size and modification time.
+
+## Checkpoint-backed shell materialization
+
+Quantization with `offload_to_disk=True` materializes a meta shell layer by layer
+through `gptqmodel.weight_loader.source.CheckpointSource` (it replaced
+`LazyTurtle`): a `CheckpointSession` (shard map, validation, targeted reads), a
+`CheckpointTranslator` (runtime name -> checkpoint source, HF v5 conversion
+maps, aliases, fused experts) and `TensorPlan` / `plan.execute` (the tensor ops).
+See [checkpoint-backed materialization](lazy-checkpoint-materialization.md).

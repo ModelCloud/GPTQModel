@@ -34,6 +34,9 @@ def main():
     parser.add_argument("--eora", action="store_true")
     parser.add_argument("--format")
     parser.add_argument("--paro-no-cudagraph", action="store_true")
+    parser.add_argument("--interval", default="layer:1")
+    parser.add_argument("--module-results", action="store_true")
+    parser.add_argument("--trace-process", action="store_true")
     parser.add_argument(
         "--method",
         choices=[
@@ -61,6 +64,7 @@ def main():
             "error",
             "kill-hessian",
             "kill-hessian-early",
+            "kill-results",
         ],
     )
     args = parser.parse_args()
@@ -291,6 +295,31 @@ def main():
         GPTQ.add_batch = accumulate
         GPTQ.finalize_hessian = finalized
 
+    if args.trace_process:
+        from gptqmodel.looper.gptq_processor import GPTQProcessor
+
+        process = GPTQProcessor.process
+
+        def traced(processor, module, *positional, **keywords):
+            print(f"PROCESS {module.full_name}", flush=True)
+            return process(processor, module, *positional, **keywords)
+
+        GPTQProcessor.process = traced
+
+    if args.mode == "kill-results":
+        save_result = CheckpointExtension.save_result
+        saved = []
+
+        def save_then_kill(extension, key, state):
+            save_result(extension, key, state)
+            if state["stat"]["layer"] == 1 and ".experts." in state["stat"]["module"]:
+                saved.append(state["stat"]["module"])
+                print(f"RESULT_SAVED model.layers.1.{saved[-1]}", flush=True)
+                if len(saved) == 3:
+                    os.kill(os.getpid(), signal.SIGKILL)
+
+        CheckpointExtension.save_result = save_then_kill
+
     original = CheckpointExtension.on_boundary
 
     def boundary(extension, event):
@@ -326,7 +355,11 @@ def main():
             backend=backend,
             checkpoint=None
             if args.mode == "baseline"
-            else CheckpointConfig(args.checkpoint),
+            else CheckpointConfig(
+                args.checkpoint,
+                interval=args.interval,
+                module_results=args.module_results,
+            ),
         )
     except CheckpointStopped:
         return 75

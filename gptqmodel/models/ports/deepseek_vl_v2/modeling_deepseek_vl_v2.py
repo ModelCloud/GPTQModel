@@ -9,6 +9,7 @@ from einops import rearrange, repeat
 from torch import nn
 from transformers import PreTrainedModel
 from transformers.generation import GenerationMixin
+from transformers.utils.deprecation import deprecate_kwarg
 
 from .configuration_deepseek_vl_v2 import DeepseekVLV2Config
 from .modeling_deepseek import DeepseekV2ForCausalLM
@@ -327,12 +328,13 @@ class DeepseekVLV2ForCausalLM(DeepseekVLV2PreTrainedModel, GenerationMixin):
                 if hasattr(module, name):
                     nn.init.normal_(getattr(module, name), std=std)
 
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,
         attention_mask=None,
         position_ids=None,
-        past_key_values=None,
+        cache=None,
         inputs_embeds=None,
         images=None,
         images_seq_mask=None,
@@ -352,16 +354,17 @@ class DeepseekVLV2ForCausalLM(DeepseekVLV2PreTrainedModel, GenerationMixin):
             inputs_embeds=inputs_embeds,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            past_key_values=cache,
             labels=labels,
             use_cache=use_cache,
             **kwargs,
         )
 
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def prepare_inputs_for_generation(
         self,
         input_ids,
-        past_key_values=None,
+        cache=None,
         inputs_embeds=None,
         is_first_iteration=False,
         images=None,
@@ -371,12 +374,12 @@ class DeepseekVLV2ForCausalLM(DeepseekVLV2PreTrainedModel, GenerationMixin):
     ):
         model_inputs = super().prepare_inputs_for_generation(
             input_ids,
-            past_key_values=past_key_values,
+            past_key_values=cache,
             inputs_embeds=inputs_embeds,
             is_first_iteration=is_first_iteration,
             **kwargs,
         )
-        if past_key_values is None or past_key_values.get_seq_length() == 0 or not kwargs.get("use_cache", True):
+        if cache is None or cache.get_seq_length() == 0 or not kwargs.get("use_cache", True):
             model_inputs.update(
                 images=images, images_seq_mask=images_seq_mask, images_spatial_crop=images_spatial_crop
             )

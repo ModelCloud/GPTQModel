@@ -28,6 +28,7 @@ from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.utils.model import load_checkpoint_in_model_then_tie_weights
+from gptqmodel.weight_loader import Placement
 
 
 LOAD_DTYPE = torch.bfloat16
@@ -128,6 +129,14 @@ def _vptq():
     return module
 
 
+def _tetra():
+    from gptqmodel.nn_modules.qlinear.tetra_torch import TetraLinear
+
+    return TetraLinear(
+        bits=2, in_features=125, out_features=8, bias=True, register_buffers=True,
+    )
+
+
 def _bitsandbytes(bits):
     from gptqmodel.nn_modules.qlinear.bitsandbytes import (
         BITSANDBYTES_AVAILABLE,
@@ -142,6 +151,49 @@ def _bitsandbytes(bits):
     )
 
 
+def _twla():
+    from gptqmodel.nn_modules.qlinear.twla import TwlaTorchLinear
+
+    return TwlaTorchLinear(
+        bits=2, in_features=128, out_features=64, bias=True, group_size=32,
+        sym=False, desc_act=False, register_buffers=True,
+    )
+
+
+def _sinq():
+    from gptqmodel.nn_modules.qlinear.sinq import SinqLinear
+
+    return SinqLinear(
+        bits=4, group_size=32, desc_act=False, sym=False, in_features=128,
+        out_features=64, bias=True, register_buffers=True,
+    )
+
+
+def _sinq_nf4():
+    from gptqmodel.nn_modules.qlinear.sinq import SinqLinear
+
+    return SinqLinear(
+        bits=4, group_size=32, desc_act=False, sym=False, in_features=128,
+        out_features=64, bias=True, codebook="nf4", register_buffers=True,
+    )
+
+
+def _cptc():
+    from gptqmodel.nn_modules.qlinear.cptc import CPTCLinear
+    from gptqmodel.quantization.cptc import gaussian_table
+
+    layer = CPTCLinear(
+        bits=4, in_features=128, out_features=64, bias=True,
+        register_buffers=True,
+    )
+    # `post_init` admits only a canonical checkpoint payload. The default
+    # placeholder buffers are zero, so install the table and coefficients the
+    # packer would store before exercising dtype preservation.
+    layer.cptc_table.copy_(gaussian_table(layer.spec, "cpu"))
+    layer.cptc_coeffs.copy_(torch.tensor(layer.spec.coefficients(), dtype=torch.int32))
+    return layer
+
+
 FACTORIES = {
     "gptq": _gptq,
     "awq": _awq,
@@ -152,8 +204,34 @@ FACTORIES = {
     "paro": _paro,
     "macaq": _macaq,
     "vptq": _vptq,
+    "tetra": _tetra,
     "bitsandbytes_4bit": lambda: _bitsandbytes(4),
     "bitsandbytes_8bit": lambda: _bitsandbytes(8),
+}
+
+CAST_FACTORIES = {
+    "cptc": _cptc,
+    "twla": _twla,
+    "sinq": _sinq,
+    "sinq_nf4": _sinq_nf4,
+}
+
+# The checkpoint-exact names are listed independently of the declarations so a
+# regression cannot pass by mirroring the implementation it is testing.
+CAST_EXPECTATIONS = {
+    "cptc": ({"bias"}, set()),
+    "twla": (
+        {"scales", "shifts", "twla_l", "twla_r", "act_clip"},
+        {"bias"},
+    ),
+    "sinq": (
+        {"scales", "bias", "sinq_scale"},
+        set(),
+    ),
+    "sinq_nf4": (
+        {"scales", "bias", "sinq_scale", "sinq_zero"},
+        set(),
+    ),
 }
 
 
@@ -177,6 +255,48 @@ def _fill_floating_buffers(module: nn.Module, seed: int) -> None:
         buffer.copy_((values + 1e-3 / 3).to(buffer.dtype))
 
 
+@pytest.mark.parametrize("kind", sorted(CAST_FACTORIES))
+def test_model_cast_preserves_checkpoint_buffer_dtypes(kind):
+    """A pre-forward whole-model cast must not narrow checkpoint metadata."""
+
+    module = CAST_FACTORIES[kind]()
+    _fill_floating_buffers(module, seed=4458)
+    module.post_init()
+
+    exact, model_dtype = CAST_EXPECTATIONS[kind]
+    before = {
+        name: tensor.detach().clone()
+        for name, tensor in module.state_dict().items()
+        if tensor.is_floating_point()
+    }
+    assert set(before) == exact | model_dtype
+
+    module.to(LOAD_DTYPE)
+
+    after = {
+        name: tensor
+        for name, tensor in module.state_dict().items()
+        if tensor.is_floating_point()
+    }
+    assert set(after) == set(before)
+    for name, source in before.items():
+        actual = after[name]
+        if name in exact:
+            assert actual.dtype == source.dtype, name
+            assert torch.equal(
+                actual.contiguous().reshape(-1).view(torch.uint8),
+                source.contiguous().reshape(-1).view(torch.uint8),
+            ), name
+        else:
+            assert actual.dtype == LOAD_DTYPE, name
+            assert torch.equal(actual, source.to(LOAD_DTYPE)), name
+
+    x = torch.randn(2, module.in_features, dtype=LOAD_DTYPE)
+    assert module(x).dtype == LOAD_DTYPE
+    with pytest.raises(RuntimeError, match="frozen"):
+        module.to(torch.float32)
+
+
 @pytest.mark.parametrize("kind", sorted(FACTORIES))
 def test_quant_buffers_load_at_checkpoint_dtype(tmp_path, kind):
     factory = FACTORIES[kind]
@@ -194,7 +314,7 @@ def test_quant_buffers_load_at_checkpoint_dtype(tmp_path, kind):
         target,
         checkpoint=str(checkpoint),
         dtype=LOAD_DTYPE,
-        device_map={"": "cpu"},
+        placement=Placement.single("cpu"),
     )
 
     model_dtype_buffers = type(target.proj).MODEL_DTYPE_BUFFERS

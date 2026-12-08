@@ -84,6 +84,10 @@ def _normalize_method(quant_method: Optional[Union[str, METHOD]]) -> METHOD:
     # read and write its artifacts with the GPTQ layout.
     if method == METHOD.ADMMQ:
         return METHOD.GPTQ
+    # OSTQuant fuses its transforms before the GPTQ solve and exports the same
+    # packed layout.
+    if method == METHOD.OSTQUANT:
+        return METHOD.GPTQ
     return method
 
 
@@ -663,7 +667,10 @@ def hf_pack_layer(
             packer even when a GPU is visible.
         block_in: Input channels per block for ``pack_impl="block"``.
         workers: Worker threads for ``pack_impl="block"``.
-        scales_extra: Extra scales used by QQQ kernels.
+        scales_extra: Extra scales used by QQQ and SINQ kernels. SINQ expects
+            one finite positive value per input channel in 1D mode, or a
+            ``[ceil(out_features / group_size), in_features]`` tensor in 2D
+            mode.
         post_init: Run ``module.post_init()`` after packing.
         post_init_kwargs: Keyword arguments forwarded to ``module.post_init()``;
             kernels such as ExllamaV2 require a scratch space here.
@@ -699,6 +706,16 @@ def hf_pack_layer(
 
     if quant_type == "qqq":
         module.pack(linear=linear, scales=scales, s_extra=scales_extra)
+    elif quant_type == "sinq":
+        if checkpoint_format is not None and _normalize_format(checkpoint_format) != FORMAT.SINQ:
+            raise ValueError("hf_pack_layer: SINQ requires the SINQ checkpoint format.")
+        module.pack(
+            linear=linear,
+            scales=scales,
+            zeros=_resolve_zeros(module=module, scales=scales, zeros=zeros),
+            g_idx=g_idx,
+            s_extra=scales_extra,
+        )
     elif is_awq:
         module.pack(
             linear=linear,

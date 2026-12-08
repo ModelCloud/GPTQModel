@@ -25,7 +25,7 @@ def test_serial_query_maps_uuid_not_physical_index(monkeypatch):
             "--query-gpu=uuid,serial",
             "--format=csv,noheader,nounits",
         ]
-        assert kwargs["timeout"] == 5 and kwargs["check"]
+        assert kwargs["timeout"] == checkpoint_devices.NVIDIA_SMI_SERIAL_TIMEOUT_S and kwargs["check"]
         return SimpleNamespace(
             stdout="GPU-b, SERIAL-B\nGPU-a, SERIAL-A\nGPU-c, [N/A]\n"
         )
@@ -219,3 +219,37 @@ def test_uuid_gate_remains_when_serial_unavailable(tmp_path):
         pytest.raises(CheckpointError, match="device_topology"),
     ):
         extension.prepare(PLAN, changed)
+
+
+def test_slow_serial_query_does_not_refuse_resume(tmp_path, monkeypatch):
+    """A busy host's slow nvidia-smi must not flip the strict resume identity.
+
+    The run records the serial; on resume nvidia-smi needs 8 s. A probe that
+    gives up earlier recorded no serial, so the resume was refused with
+    `incompatible checkpoint identity fields: device_topology`.
+    """
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda i: SimpleNamespace(uuid="a", name="H100", major=9, minor=0),
+    )
+
+    def answer(command, **kwargs):
+        return SimpleNamespace(stdout="GPU-a, SERIAL-A\n")
+
+    def slow_answer(command, **kwargs):
+        if kwargs["timeout"] < 8:
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        return answer(command, **kwargs)
+
+    pools = {"quantization": ["cuda:0"]}
+    monkeypatch.setattr(checkpoint_devices.subprocess, "run", answer)
+    saved = {"model": "test", "device_topology": checkpoint_devices.checkpoint_device_topology(pools)}
+    publish(tmp_path, saved)
+
+    monkeypatch.setattr(checkpoint_devices.subprocess, "run", slow_answer)
+    resumed = {"model": "test", "device_topology": checkpoint_devices.checkpoint_device_topology(pools)}
+    with CheckpointExtension(CheckpointConfig(tmp_path), Adapter()) as extension:
+        assert extension.prepare(PLAN, resumed) == 1
+    assert resumed == saved

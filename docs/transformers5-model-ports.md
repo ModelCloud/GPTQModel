@@ -1,35 +1,79 @@
 # GPT-QModel Transformers 5 model ports
 
-GPT-QModel requires `transformers>=5.23.0,<5.24` and Python 3.11+, and it
-quantizes, runs inference and trains **only** on the Transformers 5.23 ABI.
+GPT-QModel requires `transformers>=5.26.0` and Python 3.11+. The code under `ports/native` tracks the Transformers 5.26.0 sources. Independent ports under `ports/<family>` implement published architectures using GPT-QModel components and Transformers framework APIs.
+When updating the source release for the existing generated bundle, refresh it and its local patches with
+`scripts/vendor_transformers_ports.py --refresh`, regenerate the parity fixtures,
+and run the native parity, auto-registry and definition-loading tests.
 
-The requirement is pinned to one Transformers minor release on purpose. The
-vendored families in `gptqmodel/models/ports/native/` are verbatim 5.23 sources
-that subclass and call Transformers' framework internals (`PreTrainedModel`,
-cache layers, masking, attention dispatch, conversion mappings, tokenizer and
-processor backends), and that framework ABI is only stable within a minor
-release. Supporting a new minor (for example 5.24) is a deliberate re-vendor,
-not a requirement bump: re-run `scripts/vendor_transformers_ports.py --refresh`
-against the new source, re-apply GPT-QModel's modernizations, regenerate the
-parity fixtures (`scripts/generate_native_port_parity_fixtures.py`), and pass
-`tests/test_native_port_parity.py`, `tests/test_native_auto_registry.py` and
-the `tests/test_native_definition_loading_*.py` suites before widening the pin
-in `requirements.txt`.
+## Models introduced in Transformers 5.23 through 5.25.1
+
+Comparing the 5.22.2 distribution with 5.25.1 yields 26 new model families. This count includes config-only families that share an existing decoder. Text, vision and audio components within one composite model count as one family.
+
+| First release | Already present in GPT-QModel | Added to GPT-QModel |
+| --- | --- | --- |
+| 5.23 | dots3_note, lfm3, lfm3_vl | granite_docling, inkling2, internlm3, iquestcoder, jev |
+| 5.24 | apertus1p5, exaone, inkling2_loop | dory, hy_v4_vl, lara_mini, omniasr, omniasr_ctc, sarvam_mla, sarvam_moe, wavtokenizer |
+| 5.25 | ovis2_5 | ergo, kolibri1_1, llava_onevision1_5, minicpm5_moe, param2moe, pi05 |
+
+Two task mappings were also added for families that predate 5.23. Beam gained token classification. JEV decision checkpoints can identify themselves using their Gemma 4, Qwen2 or Qwen3.5 backbone and a decision-head sidecar.
+
+InternLM3 and the standard IQuest-Coder models use the local Llama decoder. Param-2 MoE and Sarvam-30B use the local GLM-4-MoE decoder. Sarvam-105B uses the local DeepSeek-V3 decoder. Each family retains its checkpoint configuration and model type. IQuest's looped architecture is a separate model.
+
+Use the task-specific class for continuous actions, audio codes, decisions or CTC transcription. For example, these calls load the WavTokenizer codec and PI0.5 policy into GPT-QModel classes:
+
+```python
+from gptqmodel.models.ports.pi05 import PI05ForConditionalGeneration
+from gptqmodel.models.ports.wavtokenizer import WavTokenizerModel
+
+codec = WavTokenizerModel.from_pretrained("swiss-ai/wavtokenizer-small-speech-40token")
+policy = PI05ForConditionalGeneration.from_pretrained("lerobot/pi05_base")
+```
+
+The GPTQ/AWQ entry point for supported decoder models is `GPTQModel.load`. The available task heads and quantization coverage are listed in [Supported models](supported-models.md).
+
+### How a checkpoint selects a local task
+
+A checkpoint's model type and the requested task select its model class. A speech encoder, CTC head and speech generation model can use different weights and output types. The locally declared task tables keep those choices explicit.
+
+```mermaid
+flowchart TD
+    A["GPTQModel.load"] --> B["load_model_config reads selected config.json"]
+    B --> C{"Backbone eligible for a JEV sidecar?"}
+    C -- yes --> D{"legacy_config finds decision metadata?"}
+    D -- yes --> E["JevConfig and JevQModel"]
+    C -- no --> F["local_model_loader_for_config"]
+    D -- no --> F
+    F --> G["Definition-owned LocalModelLoader"]
+    H["Explicit task loader, e.g. NativeForCTC"] --> I["NativeConfig reads the selected config"]
+    I --> J{"_NativeModel._model_class finds a local task entry?"}
+    J -- yes --> K["Load package-owned class and checkpoint weights"]
+    J -- no --> L["Raise unsupported task/model_type"]
+    G --> K
+    E --> K
+    classDef failure fill:#ffe3db,stroke:#a23e24,color:#241913
+    class L failure
+```
+
+| Operation | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Look up a task class | `_registry` described generated families only. | `_local_registry` combines generated entries and independent model classes; each task has its own table. |
+| Load a decision checkpoint with a backbone model type | `load_model_config` selected the backbone's definition. | For supported backbone types it checks the selected revision and subfolder for a decision sidecar before selecting the definition. |
+| Load packed query, key and value projections from disk | Equal-sized chunks could assign the wrong rows to grouped-query attention projections. | `CheckpointTranslator` reads each destination shape; `_SizedSplit` uses the cumulative widths to select the correct rows. |
 
 ## Porting policy
 
 - **Every supported model is ported.** Each `MODEL_MAP` definition selects its
   implementation through a `LocalModelLoader` (`gptqmodel/models/local.py`)
   whose config and modeling code live in `gptqmodel/models/ports/<port>/`.
-  This includes models that Transformers implements natively: GPT-QModel
-  carries its own copy so a Transformers upgrade cannot change its math,
-  module names or checkpoint keys.
+  Each new family uses an independent GPT-QModel implementation. The original
+  configuration, checkpoint tensors, and reference implementation specify its
+  math and checkpoint contract.
 - **Framework infrastructure only.** Ports may import Transformers' framework
   layer (`PreTrainedModel`, configs, `cache_utils`, `masking_utils`, the
   attention-function registry, RoPE utilities, `GradientCheckpointingLayer`,
   `GenerationMixin`, outputs, initialization, processing/tokenization base
   classes, utils). They never import `transformers.models.*`.
-- **No backward compatibility.** Ports are written to the 5.23 conventions:
+- **No backward compatibility.** Ports are written to the 5.26 conventions:
   no `cache_position`, no tuple or legacy caches, no `rope_scaling` reads, no
   `return_dict` tuple plumbing, no version checks or import fallbacks for
   Transformers symbols. Released configs with old field names are converted
@@ -46,7 +90,7 @@ in `requirements.txt`.
   concurrent constructions cannot observe another thread's process-global
   window. The wrappers are pass-through and installed once at import; they are
   the only entries allowed by `tests/test_transformers_unpatched.py`.
-  Accelerate offload uses GPT-QModel's own `GPTQModelAlignDevicesHook`,
+  Offload uses GPT-QModel's own hooks (`gptqmodel.weight_loader`, no Accelerate),
   and per-model fixes go on the loaded instance. GPT-QModel checkpoints load
   with `GPTQModel.load`; loading GPT-QModel-only features through plain
   Transformers is unsupported. `tests/test_transformers_unpatched.py` enforces
@@ -54,7 +98,7 @@ in `requirements.txt`.
   `trust_remote_code` and the safety bypass cannot replace a definition-owned
   loader. Checkpoint Python for an unsupported model still needs both
   `trust_remote_code=True` and `GPTQ_BYPASS_SAFETY_CHECKS=1`, and runs on
-  unmodified Transformers 5.23 without compatibility shims. See
+  unmodified Transformers 5.26 without compatibility shims. See
   [implementation selection](trust-remote-code-isolation.md).
 - **Enforced.** `tests/test_model_port_policy.py` fails on a definition
   without a `LocalModelLoader`, a `transformers.models.*` import (or top-level
@@ -70,14 +114,17 @@ in `requirements.txt`.
   without GPT-QModel patching Transformers. The porting procedure is in the
   [model-porting skill](../.agents/skills/gptqmodel-model-porting/SKILL.md).
 
-Ports keep the copyright headers of the sources they derive from. Port
-directories carry `NOTICE` files and any license text that differs from the
-repository's Apache-2.0 `LICENSE`.
+Independent ports record their behavioral references in `NOTICE` files.
+The existing generated bundle retains its upstream notices and licenses.
+
+## Independent modeling in the native package
+
+The modeling modules for all 142 native families are maintained in GPT-QModel. They retain their existing native module paths so checkpoint class lookup and downstream imports continue to work. The port generator lists these families in `INDEPENDENT_FAMILIES` and excludes their modeling files from both refresh and patch recording. The [native notice](../gptqmodel/models/ports/native/NOTICE) identifies the behavioral reference. Configuration and processor provenance is tracked separately from the modeling implementation.
 
 ## Vendored Transformers families
 
-`gptqmodel/models/ports/native/<family>` is generated from the Transformers
-5.23 sources by `scripts/vendor_transformers_ports.py`; the generator is the
+The generated files in `gptqmodel/models/ports/native/<family>` come from the Transformers
+5.26.0 sources by `scripts/vendor_transformers_ports.py`; the generator is the
 source of truth. GPT-QModel's hand edits (5.23-convention rewrites such as
 `capture_outputs`/`can_return_tuple` instead of legacy return paths) are
 recorded as `scripts/vendor_patches/<family>.patch` and applied after copying,
@@ -97,12 +144,22 @@ native tuple semantics stays verbatim, with an exact
 
 | Extra | Packages | Used by |
 | --- | --- | --- |
-| `vision` | `timm`, `einops` (torchvision must match the installed torch) | DeepSeek-VL2, LLaVA-Qwen2, legacy MiniCPM-V, OpenVLA, ZDTaichu5, InternS1 stochastic depth |
+| `media` | `requests` (remote media downloads), Pillow (image decoding), `timm>=1.0.22`, `einops` (torchvision must match the installed torch) | DeepSeek-VL2, LLaVA-Qwen2, legacy MiniCPM-V, OpenVLA, ZDTaichu5, InternS1 stochastic depth |
 | `minicpm-o` | `vector-quantize-pytorch` | MiniCPM-o 2.6 TTS codec |
 | `pangu-alpha` | `jieba` | PanGu-α tokenizer |
 
 Text-only loading never imports these backends. Using a component without its
 backend raises `ImportError` naming the extra.
+
+`timm` 1.0.20 and older compute vision-transformer drop-path rates with
+`Tensor.item()`, which raises `RuntimeError: Tensor.item() cannot be called on
+meta tensors` while the loader builds the checkpoint shell. 1.0.21 introduced
+`calculate_drop_path_rates`. The `media` extra declares 1.0.22 as its floor.
+Legacy MiniCPM-V, OpenVLA and ZDTaichu5 check that floor before using
+version-specific vision APIs and report how to upgrade.
+SGLang 0.5.10.post1 pins `timm==1.0.16`; an environment that also installs
+SGLang cannot satisfy the media floor until SGLang relaxes that pin, so use a
+separate environment for these vision ports.
 
 ## Defuser-converted models in Python
 
@@ -143,8 +200,8 @@ Published checkpoints continue to use safetensors.
 | `Qwen3QModel` / `qwen3`, released Marin-32B | Exact native Qwen3 and pinned Qwen/Marin assets and licenses | Raw `marin` fails explicitly; no trained weights, GPU, new fusion, foreign cache, parallel or full-context qualification |
 | `QwenQModel` / original `qwen` | Owned fused-QKV/TikToken port, pinned sources and separate code/release licenses | Code Apache; separate Tongyi release and 1.8B research terms retained. No trained weights, GPU, fusion, foreign caches or parallel execution qualification |
 | `Phi4MMGPTQ` / legacy `phi4mm` | Owned LoRA/vision/audio binding, pinned MIT source and assets | Native `phi4_multimodal` remains distinct; no trained weights, GPU, fusion, foreign caches, whole-model offload or parallel execution qualification |
-| `Qwen2VLQModel` / `qwen2_vl`, `qwen2_vl_text` | Exact native composite/headless selection and Apache provenance | Headless feature extraction rejects generation; no trained weights, GPU, new fusion or foreign-cache qualification |
-| `Qwen2_5_VLQModel` / `qwen2_5_vl`, `qwen2_5_vl_text` | Exact native composite/headless selection, Apache source and retained Qwen3B research license | Headless generation rejected; published width 37 cannot satisfy TorchAWQ packing. No trained weights, GPU or new fusion qualification |
+| `Qwen2VLQModel`, `Qwen2VLTextQModel` / `qwen2_vl`, `qwen2_vl_text` | Exact native composite/headless selection and Apache provenance | Headless feature extraction rejects generation; no trained weights, GPU, new fusion or foreign-cache qualification |
+| `Qwen2_5_VLQModel`, `Qwen2_5_VLTextQModel` / `qwen2_5_vl`, `qwen2_5_vl_text` | Exact native composite/headless selection, Apache source and retained Qwen3B research license | Headless generation rejected; published width 37 cannot satisfy TorchAWQ packing. No trained weights, GPU or new fusion qualification |
 | `QwenDriveQModel` / `qwen_drive` | Owned root VLM wrapper over native Qwen3.5, Apache source and pinned assets | VLM only; planner, perception and official scene processor unqualified. No trained weights, GPU, fold/search or fusion qualification; two static protocol diagnostics remain |
 | `SenseNovaLoopQModel` / `sensenova_loop` | Owned fixed-count Loop plan, per-visit caches and FP32 mHC routers over native Qwen3.5; pinned Apache source | Adaptive `loop_gate` ignored (preserved on save); DynamicCache only. No trained weights, GPU, fusion or static-cache qualification |
 | `KlearQModel` / `klear` | Package-owned dense/MoE port, pinned Base/Instruct sources and Apache notices | No trained-weight, GPU, FlashAttention, fusion, parallel or compiler qualification |

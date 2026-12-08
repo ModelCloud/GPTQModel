@@ -9,9 +9,9 @@ supported BF16 matrix as NF12 and restores its exact BF16 values before the
 quantizer consumes it.
 
 ```python
-from gptqmodel import AutoDtypeCast, QuantizeConfig
+from gptqmodel import AutoDtypeCast, GPTQConfig
 
-config = QuantizeConfig(auto_dtype_cast=AutoDtypeCast.AUTO_NF12)
+config = GPTQConfig(auto_dtype_cast=AutoDtypeCast.AUTO_NF12)
 ```
 
 `AutoDtypeCast.OFF` keeps the existing dense source representation.

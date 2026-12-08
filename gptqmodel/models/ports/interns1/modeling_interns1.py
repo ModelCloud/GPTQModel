@@ -22,7 +22,6 @@ import numpy as np
 import torch
 import torch.nn as nn
 from transformers import initialization as init
-from transformers.activations import ACT2FN
 from transformers.cache_utils import Cache
 from transformers.generation import GenerationMixin
 from transformers.modeling_flash_attention_utils import FlashAttentionKwargs
@@ -36,8 +35,11 @@ from transformers.utils import (
     is_torchdynamo_compiling,
     torch_int,
 )
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..native.qwen3.modeling_qwen3 import Qwen3Model
 from .configuration_interns1 import InternS1Config, InternS1VisionConfig
@@ -362,7 +364,7 @@ class InternS1DropPath(nn.Module):
             from timm.layers import drop_path
         except ImportError as exc:
             raise ImportError(
-                "InternS1 vision stochastic depth requires timm; install with `pip install 'gptqmodel[vision]'` "
+                "InternS1 vision stochastic depth requires timm; install with `pip install 'gptqmodel[media]'` "
                 "using a torchvision build compatible with your PyTorch installation."
             ) from exc
 
@@ -537,7 +539,7 @@ class InternS1ModelOutputWithPast(ModelOutput):
     """
 
     last_hidden_state: Optional[torch.FloatTensor] = None
-    past_key_values: Optional[Cache] = None
+    cache: Optional[Cache] = None
     hidden_states: Optional[tuple[torch.FloatTensor, ...]] = None
     attentions: Optional[tuple[torch.FloatTensor, ...]] = None
     router_logits: Optional[tuple[torch.FloatTensor]] = None
@@ -626,13 +628,14 @@ class InternS1Model(InternS1PreTrainedModel):
         return vision_features
 
     @can_return_tuple
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
             self,
             input_ids: torch.LongTensor = None,
             pixel_values: torch.FloatTensor = None,
             attention_mask: Optional[torch.Tensor] = None,
             position_ids: Optional[torch.LongTensor] = None,
-            past_key_values: Optional[Cache] = None,
+            cache: Optional[Cache] = None,
             inputs_embeds: Optional[torch.FloatTensor] = None,
             vision_feature_layer: Optional[Union[int, list[int]]] = None,
             vision_feature_select_strategy: Optional[str] = None,
@@ -683,7 +686,7 @@ class InternS1Model(InternS1PreTrainedModel):
         outputs = self.language_model(
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            past_key_values=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,
@@ -779,7 +782,7 @@ class InternS1CausalLMOutputWithPast(ModelOutput):
     loss: Optional[torch.FloatTensor] = None
     aux_loss: Optional[torch.FloatTensor] = None
     logits: Optional[torch.FloatTensor] = None
-    past_key_values: Optional[Cache] = None
+    cache: Optional[Cache] = None
     hidden_states: Optional[tuple[torch.FloatTensor, ...]] = None
     attentions: Optional[tuple[torch.FloatTensor, ...]] = None
     router_logits: Optional[tuple[torch.FloatTensor]] = None
@@ -928,13 +931,14 @@ class InternS1ForConditionalGeneration(InternS1PreTrainedModel, GenerationMixin)
         return self.model.multi_modal_projector
 
     @can_return_tuple
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
             self,
             input_ids: torch.LongTensor = None,
             pixel_values: torch.FloatTensor = None,
             attention_mask: Optional[torch.Tensor] = None,
             position_ids: Optional[torch.LongTensor] = None,
-            past_key_values: Optional[Cache] = None,
+            cache: Optional[Cache] = None,
             inputs_embeds: Optional[torch.FloatTensor] = None,
             vision_feature_layer: Optional[Union[int, list[int]]] = None,
             vision_feature_select_strategy: Optional[str] = None,
@@ -999,7 +1003,7 @@ class InternS1ForConditionalGeneration(InternS1PreTrainedModel, GenerationMixin)
             pixel_values=pixel_values,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            past_key_values=cache,
             inputs_embeds=inputs_embeds,
             vision_feature_layer=vision_feature_layer,
             vision_feature_select_strategy=vision_feature_select_strategy,

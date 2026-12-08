@@ -12,8 +12,8 @@ that aborts collection unless `allow_module_level=True` is passed, so a plain
     If that's your intention, pass `allow_module_level=True`.
     !!!! Interrupted: 1 error during collection !!!!
 
-and took the rest of the session with it. The probe now asks for the reason as
-a value (`w4a_test_headroom_error`) and keeps the `pytestmark` skip.
+and took the rest of the session with it. The probe now catches the skip and
+keeps the `pytestmark` skip.
 """
 
 import os
@@ -23,25 +23,36 @@ from pathlib import Path
 
 
 REPO = Path(__file__).resolve().parents[1]
-TESTS = REPO / "tests"
 
 
 def _collect(*nodes: str) -> subprocess.CompletedProcess:
     env = dict(os.environ)
     env["CUDA_VISIBLE_DEVICES"] = ""
-    env["PYTHONPATH"] = f"{REPO}{os.pathsep}{TESTS}"
+    # Keep ``tests`` off ``sys.path``: it contains a ``kernels`` package that
+    # would shadow the installed ``kernels`` dependency during collection.
+    env["PYTHONPATH"] = str(REPO)
     return subprocess.run(
-        [sys.executable, "-m", "pytest", *nodes, "--collect-only", "-q", "-p", "no:cacheprovider"],
-        cwd=str(TESTS),
+        [
+            sys.executable,
+            "-P",
+            "-m",
+            "pytest",
+            *nodes,
+            "--collect-only",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+        ],
+        cwd=str(REPO),
         env=env,
         capture_output=True,
         text=True,
-        timeout=900,
+        timeout=120,
     )
 
 
 def test_gptaq_experiment_module_collects_without_a_scope():
-    completed = _collect("models/test_w4a_nvfp4_gptaq_experiment.py")
+    completed = _collect("tests/models/test_w4a_nvfp4_gptaq_experiment.py")
 
     assert "error during collection" not in completed.stdout, completed.stdout[-4000:]
     assert "allow_module_level" not in completed.stdout, completed.stdout[-4000:]
@@ -52,8 +63,8 @@ def test_gptaq_experiment_does_not_interrupt_a_shared_session():
     """Collecting it next to another module must not drop that module."""
 
     completed = _collect(
-        "models/test_w4a_nvfp4_gptaq_experiment.py",
-        "models/test_llama3_2_w4a_nvfp4.py",
+        "tests/models/test_w4a_nvfp4_gptaq_experiment.py",
+        "tests/models/test_llama3_2_w4a_nvfp4.py",
     )
 
     assert "Interrupted" not in completed.stdout, completed.stdout[-4000:]

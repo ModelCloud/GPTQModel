@@ -22,8 +22,6 @@ class JambaQModel(BaseQModel):
     # must not treat it as a dense gate/up parent. Only attention is admitted.
     fusable = FusableConfig("jamba").merge(LlamaFusableConfig(), profiles=("qkv",))
 
-    require_pkgs = ["mamba-ssm"]
-
     # Routed expert cardinality for the sparse decoder layers. Jamba keeps the
     # field on the top-level config and reuses `num_experts` for the dense
     # (non-MoE) layers, so the placeholder always expands to the same count.

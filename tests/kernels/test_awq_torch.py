@@ -14,6 +14,7 @@ from gptqmodel.quantization.awq.utils.packing_utils import dequantize_gemm
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import select_quant_linear
 from gptqmodel.utils.model import load_checkpoint_in_model_then_tie_weights
+from gptqmodel.weight_loader import Placement
 
 
 def _pack_awq_tensor(unpacked: torch.Tensor, bits: int) -> torch.Tensor:
@@ -332,7 +333,7 @@ def test_awq_torch_loader_preserves_checkpoint_operand_dtypes(tmp_path, checkpoi
         metadata={"format": "pt"},
     )
     load_checkpoint_in_model_then_tie_weights(
-        model, checkpoint=str(checkpoint), device_map={"": str(_AWQ_TEST_DEVICE)}, dtype=torch.float16
+        model, checkpoint=str(checkpoint), placement=Placement.single(str(_AWQ_TEST_DEVICE)), dtype=torch.float16
     )
 
     assert model.layer.scales.dtype is checkpoint_dtype

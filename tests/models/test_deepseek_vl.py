@@ -18,7 +18,7 @@ from transformers import AutoConfig, AutoModelForImageTextToText
 
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.deepseek_vl import DeepSeekVLQModel
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader.source import CheckpointSource
 
 
 MODEL_PATH = Path("/monster/data/model/deepseek-vl-1.3b-chat")
@@ -104,20 +104,21 @@ def test_deepseek_vl_pre_quantize_hook_materializes_base_modules():
     qmodel.quantize_config = SimpleNamespace(device=torch.device("cpu"))
     materialized = []
 
-    def shell_module_materialize(module, device):
-        materialized.append((module, device))
+    def shell_module_materialize(module, device, module_path=None):
+        materialized.append((module, device, module_path))
         return module
 
     qmodel.shell_module_materialize = shell_module_materialize
 
     qmodel.pre_quantize_generate_hook_start()
 
+    cpu = torch.device("cpu")
     assert materialized == [
-        (model.model.language_model.embed_tokens, torch.device("cpu")),
-        (model.model.language_model.norm, torch.device("cpu")),
-        (model.model.language_model.rotary_emb, torch.device("cpu")),
-        (model.model.vision_model, torch.device("cpu")),
-        (model.model.aligner, torch.device("cpu")),
+        (model.model.language_model.embed_tokens, cpu, "model.language_model.embed_tokens"),
+        (model.model.language_model.norm, cpu, "model.language_model.norm"),
+        (model.model.language_model.rotary_emb, cpu, "model.language_model.rotary_emb"),
+        (model.model.vision_model, cpu, "model.vision_model"),
+        (model.model.aligner, cpu, "model.aligner"),
     ]
 
 
@@ -158,7 +159,7 @@ def test_prepare_deepseek_vl_dataset_reuses_shared_dataset(monkeypatch):
 
 @pytest.mark.skipif(not MODEL_PATH.exists(), reason="DeepSeek-VL model not found")
 def test_deepseek_vl_lazy_turtle_resolves_siglip_vision_model_prefix(tmp_path):
-    from accelerate import init_empty_weights
+    from gptqmodel.weight_loader import init_empty_weights
 
     checkpoint_tensors = {
         "model.vision_model.vision_model.embeddings.patch_embedding.weight": torch.zeros(2, 2),
@@ -209,10 +210,10 @@ def test_deepseek_vl_lazy_turtle_resolves_siglip_vision_model_prefix(tmp_path):
     conversion_map = DeepSeekVLQModel.resolve_hf_conversion_map_reversed(target_model=reference_shell)
     assert conversion_map is not None
 
-    turtle = LazyTurtle.maybe_create(
+    turtle = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
         module_tree=DeepSeekVLQModel.module_tree,
         hf_conversion_map_reversed=conversion_map,
         target_model=shell,
@@ -220,7 +221,7 @@ def test_deepseek_vl_lazy_turtle_resolves_siglip_vision_model_prefix(tmp_path):
 
     assert turtle is not None
     assert (
-        turtle._resolve_checkpoint_tensor_name(
+        turtle.translator._resolve_checkpoint_tensor_name(
             "model.vision_model.embeddings.patch_embedding",
             "weight",
         )
@@ -230,7 +231,7 @@ def test_deepseek_vl_lazy_turtle_resolves_siglip_vision_model_prefix(tmp_path):
 
 @pytest.mark.skipif(not MODEL_PATH.exists(), reason="DeepSeek-VL model not found")
 def test_deepseek_vl_native_shell_matches_definition_tree():
-    from accelerate import init_empty_weights
+    from gptqmodel.weight_loader import init_empty_weights
 
     config = AutoConfig.from_pretrained(MODEL_PATH, trust_remote_code=False)
     with init_empty_weights(include_buffers=True):

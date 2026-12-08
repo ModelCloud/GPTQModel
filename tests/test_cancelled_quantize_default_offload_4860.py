@@ -31,7 +31,8 @@ from gptqmodel import (
 )
 from gptqmodel.looper.module_looper import StopMainLoop
 from gptqmodel.quantization.config import AutoDtypeCast
-from gptqmodel.utils.offload import _owns_meta_tensor, is_meta_module
+from gptqmodel.utils.offload import FILE_BACKED_NAME, _owns_meta_tensor
+from gptqmodel.weight_loader.filebacked import FILE_BACKED_ATTR
 
 
 DEVICE = "cuda:0" if torch.cuda.is_available() else "cpu"
@@ -104,10 +105,12 @@ def _run_calibration(qmodel, *, checkpoint=None):
 
 
 def _disk_offloaded_modules(model) -> list[str]:
+    """Names of modules whose tensors are views of a file in the run directory."""
+
     return [
         name
         for name, module in model.named_modules()
-        if is_meta_module(module) and getattr(module, "_hf_hook", None) is not None
+        if getattr(module, FILE_BACKED_ATTR, None) not in (None, "source")
     ]
 
 
@@ -147,8 +150,8 @@ def test_cancelled_default_offload_materializes_unreached_layers(tmp_path, error
             f"owns meta tensors: {unresolved}"
         )
 
-    # The completed layers keep the #4829 contract: disk-offloaded shells whose
-    # bundles still exist in the kept per-run root.
+    # The completed layers keep the #4829 contract: file-backed modules whose
+    # backing files still exist in the kept per-run root.
     offloaded = _disk_offloaded_modules(model)
     assert offloaded, "expected the completed layers to stay disk-offloaded"
     assert all(
@@ -157,7 +160,7 @@ def test_cancelled_default_offload_materializes_unreached_layers(tmp_path, error
     run_root = getattr(qmodel, "_private_offload_run_root", None)
     assert run_root is not None and Path(run_root).is_dir()
     for name in offloaded:
-        assert (Path(run_root) / name / "module.safetensors").is_file(), (
+        assert (Path(run_root) / name / FILE_BACKED_NAME).is_file(), (
             f"offload bundle for completed module `{name}` is missing"
         )
 

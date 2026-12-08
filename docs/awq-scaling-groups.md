@@ -31,48 +31,171 @@ This page documents the contracts consumed by
    no compensation step: dividing its output rows would change a tensor the
    checkpoint keeps in the source dtype. The group is dropped and the consumer
    is quantized plainly.
+7. **A `dynamic`-excluded reader stays in its source's group.** A module a
+   `-:` rule excludes has no captured input but still reads its source. Both
+   planners keep it in that source's group (the tree-order planner plans the
+   uncaptured block from its modules' input width), so the processor finds a
+   member without features and does not fold the source. Folding the source
+   into the captured readers only would change the excluded reader's input.
 
 Introduced by the fixes for issues #4005, #4017, #4039, #4093 (items 1-6) and
 #4121 (items 6-10). Rule 6 was added for #4651.
 
 ## Declared folds per layer variant
 
-A definition whose layer variants do not follow one data flow can declare the
-qualified folds instead of post-filtering the generic plan. Override
-`BaseQModel.awq_fold_declarations(layer)` and return one
-`AWQFoldDeclaration(source, targets, consumers=())` per fold, or `[]` when the
-variant is explicitly quantized plainly. `None` (the default) keeps the generic
-planner in charge.
+`BaseQModel.awq_get_modules_for_scaling` builds the scaling groups from
+`awq_fold_declarations(layer)`: one `AWQFoldDeclaration(source, targets,
+consumers=(), boundary=None, span_roots=False, partial_replay=False)` per fold. The default is the
+role-derived fold set below plus the definition's `awq_folds` data. A
+definition whose layer variants do not follow one data flow overrides the
+method for that condition and returns its own folds, or `[]` when the variant
+is explicitly quantized plainly.
 
-Paths are relative to the decoder layer. The declaration is resolved against
-the constructed layer before scale search or weight mutation:
+Paths are relative to the decoder layer. Every declaration, derived or
+written, is resolved against the constructed layer before scale search or
+weight mutation:
 
 - the source must exist, be declared by the module tree, and be foldable;
-- every target must be an `nn.Linear` the module tree already quantizes, and
-  its input width must match the source's output width;
+- every target must be a module the module tree already quantizes that applies
+  an `[out, in]` weight (an `nn.Linear`, or a router the AWQ tree quantizes),
+  and its input width must match the source's output width;
+- a multi-target fold needs one parent module to replay, unless it spans
+  sibling branches of its `boundary` (`span_roots`);
 - additional consumers must have a 2-D weight of that width and must not be
   quantized targets;
 - a target or consumer claimed by two sources, an unresolved path, or a
   duplicate source raises `AWQFoldDeclarationError` naming the layer and the
   offending path.
 
-The module tree still owns quantization order and coverage. Resolved paths are
-translated into the existing scaling nodes; when the same source has a generic
-node, its captured feature tensor, per-feature kwargs and replay module are
-retained so the search/replay interface does not change.
+Each fold becomes one scaling node. Its replay module is `boundary` (by
+default the first target's top-level block, the targets' common parent, or the
+single target itself); a `span_roots` fold scores the targets inside the
+boundary and folds the same scale into the rest (#4741); a `partial_replay` fold
+(phi4mm's modality adapters, which the replay never runs) scores the members
+that execute and folds every member. The search input is the source's output
+as its first captured reader saw it. A gate/up group under a MoE root reads
+the root capture when it holds rows (#4760); otherwise the first target with a
+capture is used, so a dense prefix layer keeps its own target (#4903) and a
+seeded-but-uncaptured root does not hide the routed-expert capture. A group
+with no captured rows keeps the node with `inp=None` and every declared
+target: the processor's fallback check sees the starved members and does not
+fold the source, so an excluded reader cannot be left out of a sibling
+branch's fold (#6630). A derived routed expert's `down` group keeps its empty
+capture for the processor's starved-member fallback (#4675). A definition that
+writes its own folds (`awq_hand_declared_folds = True`) skips the group
+instead (#5995).
 
-PanGu and Inkling are the pilot migrations. PanGu declares `ln_1 -> q/k/v` on
-an ordinary block and `ln_1 -> k/v` on the top-query block; Inkling declares
-only each expert's `up_proj -> down_proj`. Their previous
-`awq_get_modules_for_scaling` filters are removed, and the AWQ tests keep the
-filter logic as a comparison oracle plus the negative controls that apply the
+PanGu and Inkling write their own declarations. PanGu declares
+`ln_1 -> q/k/v` on an ordinary block and `ln_1 -> k/v` on the top-query block;
+Inkling declares only each expert's `up_proj -> down_proj`. Other overrides are
+config or layer-variant filters of `super().awq_fold_declarations(layer)`:
+LFM3 and Raon-1 mini keep only the default folds of their input norms (LFM3
+drops `operator_norm` on attention layers, whose gate reads it); Llama returns
+`[]` for the unqualified LongLLaMA, StableLM-Epoch, Yi and q/k-norm
+Cohere/StableLM layouts; TeleChat2 drops both norm folds in post-layernorm
+residual mode; Hymba drops a gateless (`relu2`) expert's `up_proj -> down_proj`
+and replays `mamba.in_proj` on its own; K2-Horizon drops the input-norm fold on
+MoVA layers; Gemma 4 and Gemma 4-Unified replay a KV-shared layer's input-norm
+fold on `self_attn.q_proj` (`kv_shared_attention_folds`). Intern-S2 and
+MiniCPM-V 4.6 plan the DeltaNet input group only from an `in_proj_qkv` capture;
+MiniCPM-V 4.6 now plans its full-attention layers from the declarations too,
+because the tracker's only extra group there was a width-dropped
+`v_proj -> o_proj` guess. The AWQ tests keep their retired
+filters as comparison oracles plus the negative controls that apply the
 excluded attention folds and measure output drift.
+
+### Role-derived default folds
+
+`gptqmodel.models.awq_folds.canonical_awq_folds(plan, layer, blocks)` derives a
+layer's default folds from module-plan roles and the declared blocks, with no
+"previous module" fallback: a declared norm feeds the next block's projections
+(no present quantized block in between; a MoE gate/up block reads the norm
+before its root, and `:in=<tag>` siblings share one norm), `v -> o` and
+`up -> down` join siblings of one parent, and one source has one group.
+
+A fold the role rules cannot name is data on the definition, not a method:
+`awq_folds = (AWQFoldDeclaration("self_attn.v_proj", "self_attn.dense"),)`
+(a projection without a v/o/up/down role, or a norm declared after its
+consumer). `canonical_awq_folds(..., declared=awq_folds)` applies a declared
+fold to the layers that own its source, emits it after the block holding its
+first target, and merges it by source; an unresolved target fails loudly. A
+declared fold that adds only consumers to a derived group (phi4mm's `lora_A`
+adapters) keeps that group's boundary.
+
+A definition whose declarations do not yet reproduce its effective groups sets
+`awq_groups_from_tree_order = True` and keeps the tree-order tracker
+(`_awq_generic_get_modules_for_scaling`, below). `tests/module_tree/test_awq_fold_inventory.py`
+pins every `MODEL_MAP` type's effective plan in
+`tests/module_tree/fixtures/awq_fold_plans.json` (regenerate with
+`python -P tests/module_tree/awq_fold_inventory.py --write`), including every
+node field the processor reads; `TRACKER_PLANNED` names why each opted-out
+definition still needs the tracker, `DATA_DEPENDENT_KEEPS` names the types
+whose full-capture plan matches but whose empty/absent-capture, MHA or MLA
+stress plan still differs, and `AWQ_FOLD_DIFFERENCES` lists the reviewed differences
+between the declarations and the effective plan. Definitions whose only
+tracker difference was a width-dropped guess are released: removing their
+opt-out changes the fixture by exactly those `drop:width` rows.
+
+An absent or empty capture no longer keeps a type on the tracker either: the
+declaration path keeps the full group and the processor's fallback owns it
+(#6630), where the tracker either drops the group or folds a narrowed set that
+can omit an uncaptured reader.
+
+## Fold legality rules
+
+`gptqmodel/quantization/awq/fold_rules.py` holds every structural rule for
+whether a group may fold. The pure functions return a `Verdict`. Each caller
+keeps its own outcome and its place in the pipeline:
+
+| Check | Caller | Outcome |
+| --- | --- | --- |
+| `planned_group`: `nosrc` or non-quantized 2-D source, gain-norm width | `_filter_awq_scaling_sources` (planner) | `DROP` |
+| `declared_fold`: paths, plan specs, foldability, widths, claims | `_resolve_awq_fold_declarations`, for every declared fold | `RAISE` (`AWQFoldDeclarationError`) |
+| `check_layer`: shared source, overlapping or tied targets/consumers | `_quantize_layer`, before any data-dependent filtering | `RAISE` (`_AWQScaleGroupError`) |
+| `check_layer`: Linear -> Linear width mismatch | `_quantize_layer`, after the fallback policy | `DROP` |
+| `check_replay`: live bindings, widths, replay boundary | `_search_best_scale` | `FALLBACK` |
 
 ## Flow
 
 ```mermaid
 flowchart TD
-    A["awq_get_modules_for_scaling<br/>iterate full_layer_modules"] --> B{"non-quantized block?"}
+    A["awq_get_modules_for_scaling"] --> B{"awq_groups_from_tree_order?"}
+    B -- "no" --> C["awq_fold_declarations(layer)<br/>default: canonical_awq_folds + awq_folds<br/>or a definition's config variant"]
+    C --> D["_resolve_awq_fold_declarations<br/>declared_fold per fold"]
+    D -- "malformed" --> E["raise AWQFoldDeclarationError"]
+    D --> F["merge_by_source<br/>boundary and span_roots"]
+    F --> G{"search input captured?<br/>MoE root or first captured reader"}
+    G -- "no" --> K["keep node with inp=None<br/>processor falls back"]
+    G -- "empty" --> X{"awq_hand_declared_folds?"}
+    X -- "yes" --> H["skip group<br/>targets quantize plainly"]
+    X -- "no" --> Y{"routed expert down?"}
+    Y -- "yes: starved-member fallback" --> I
+    Y -- "no" --> K
+    G -- "yes" --> I["generate_node_for_awq_scaling<br/>feature, kwargs, boundary"]
+    B -- "yes" --> T["_awq_generic_get_modules_for_scaling<br/>tree-order tracker, below"]
+    T --> M["_merge_shared_source_nodes"]
+    I --> O["_filter_awq_scaling_sources"]
+    M --> O
+    O --> P{"prev_op nosrc,<br/>non-quantized Linear,<br/>or width mismatch?"}
+    P -- "yes" --> Q["drop group<br/>consumer uses plain quantization"]
+    P -- "no" --> R["keep group"]
+    Q --> S["AWQProcessor._quantize_layer"]
+    R --> S
+    S --> U{"apply_scale can fold prev_op?"}
+    U -- "yes" --> V["divide norm, scale consumers<br/>and declared scale consumers"]
+    U -- "no" --> W["skip group<br/>layer stays quantized"]
+    style E fill:#f8d7da,stroke:#842029,stroke-width:2px
+    style H fill:#fff3cd,stroke:#997404,stroke-width:2px
+    style K fill:#fff3cd,stroke:#997404,stroke-width:2px
+    style Q fill:#fff3cd,stroke:#997404,stroke-width:2px
+    style W fill:#fff3cd,stroke:#997404,stroke-width:2px
+```
+
+### Tree-order tracker (opted-out definitions only)
+
+```mermaid
+flowchart TD
+    A["_awq_generic_get_modules_for_scaling<br/>iterate full_layer_modules"] --> B{"non-quantized block?"}
     B -- "yes" --> C["resolve block[-1]<br/>track last_gain_norm<br/>and last_norm_candidate"]
     B -- "no" --> G["resolve feature_name and inp"]
     G --> H{"inp captured?"}
@@ -81,24 +204,25 @@ flowchart TD
     J --> K{"prev_op found?"}
     K -- "no" --> I
     K -- "yes" --> L["generate_node_for_awq_scaling"]
-    L --> M["update tracker to block[-1]"]
+    L --> M["update tracker to the last block entry<br/>that resolves on this layer"]
     M --> N["_merge_shared_source_nodes<br/>one group per gain norm"]
-    N --> O["_filter_awq_scaling_sources"]
-    O --> P{"prev_op nosrc,<br/>non-quantized Linear,<br/>or width mismatch?"}
-    P -- "yes" --> Q["drop group<br/>consumer uses plain quantization"]
-    P -- "no" --> R["keep group"]
-    Q --> S["AWQProcessor._quantize_layer"]
-    R --> S
-    S --> T{"apply_scale can fold prev_op?"}
-    T -- "yes" --> U["divide norm, scale consumers<br/>and declared scale consumers"]
-    T -- "no" --> V["skip group<br/>layer stays quantized"]
-    style Q fill:#fff3cd,stroke:#997404,stroke-width:2px
-    style V fill:#fff3cd,stroke:#997404,stroke-width:2px
 ```
 
 The tracker update runs for every block, including blocks skipped because
 `prev_op is None`. That keeps the "previous linear in tree order" fallback
 available for the next block instead of leaving `last_module` unset.
+
+For a quantized block the layer owns, the tracker always names a module of that
+block or nothing; it never keeps a source from before the block. A trailing
+`:!` entry that resolves to no module is skipped: MiMo-V2 declares
+`self_attn: ("qkv_proj:0", "q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1",
+"attention_sink_bias:!")`, and `attention_sink_bias` is a parameter. A trailing
+quantized entry the layer lacks (the split `v_proj` on a fused `qkv_proj`
+layout) clears the tracker, because the producer of the next block is unknown.
+Retaining the earlier source folded `self_attn.o_proj` into `input_layernorm`
+whenever `num_attention_heads * v_head_dim == hidden_size`. A block the layer
+does not own at all still keeps the earlier tracker, so an absent sibling
+branch (`mamba` vs `self_attn`, #4759) does not take the source away.
 
 `_filter_awq_scaling_sources` therefore rejects a 2-D source that the plan
 declares `:!`/`:?`. Tree order alone cannot tell a sequential producer from a
@@ -177,11 +301,11 @@ change routing even with identity quantization.
 
 ```mermaid
 flowchart TD
-    A["AWQProcessor._quantize_layer"] --> B["_validate_scale_group_conflicts"]
+    A["AWQProcessor._quantize_layer"] --> B["fold_rules.check_layer"]
     B --> C{"source or target overlap?"}
     C -- "yes" --> X["raise _AWQScaleGroupError<br/>no folds applied"]
     C -- "no" --> P["filter low-sample / missing-feature groups"]
-    P --> D["_search_best_scale<br/>_validate_scale_group"]
+    P --> D["_search_best_scale<br/>fold_rules.check_replay"]
     D --> E{"exact live bindings, widths,<br/>and targets inside replay boundary?"}
     E -- "no" --> F{"configured fallback enabled?"}
     E -- "yes" --> G0["re-enter capture-time MoE<br/>routing override on replay"]
@@ -350,7 +474,7 @@ full-model fold invariant runs transformers' eager Torch Mamba-2 reference
 
 ## Issue #4175: gated, lerped and hyper-connection consumers
 
-These definitions emitted groups that passed `_validate_scale_group` but
+These definitions emitted groups that passed the replay check (`fold_rules.check_replay`) but
 changed the full-precision layer output when the fold was applied without
 quantization:
 
@@ -382,7 +506,11 @@ always-run registry contract covers every registered alias and method case.
 norm into a single scaling group. The merged group divides that norm once and
 multiplies every quantized consumer (all routed experts plus `shared_experts`,
 or both parallel branches) and every declared `_scale_consumers` entry (router,
-`shared_expert_gate`, `g_proj`, `output_gate`) by the same scale. The merged
+`shared_expert_gate`, `g_proj`, `output_gate`) by the same scale. An expert
+family the tree keeps dense under the `:moe` root (GLM-5.3's
+`shared_experts: ("gate_proj:!", "up_proj:!", "down_proj:!")`) still reads the
+MoE input, so its declared non-quantized gate/up leaves are scale consumers of
+that group too. The merged
 group re-inspects a common parent when every consumer shares one, so the scale
 search still scores the combined block. If the retained inspection boundary
 cannot cover the complete group, the search-safety checks above reject it.
@@ -441,6 +569,8 @@ the emitted block list (the compiler drops non-`!`/`?` flags from block names).
 | `gpt_oss` | expert `up_proj` | `(clamp(up) + 1) * glu` is not homogeneous in up |
 | `afmoe`, `muse_glimmer`, `hrm_text` | attention `gate_proj` | `o_proj` reads `attn * sigmoid(gate)` |
 | `gemma4_text` | `v_proj` | MHA configs pass v through a scale-free `v_norm` |
+| `deepseek_v2` | `kv_a_proj_with_mqa`, `kv_b_proj` | `o_proj` reads the MLA attention output, not a kv projection's, even when the widths coincide |
+| `k2_horizon` | attention `v_proj` | `o_proj` reads the gated attention output |
 | `minimax` (original) | both block norms | the normalized value is the residual |
 
 ## MoE-root capture
@@ -498,6 +628,7 @@ flowchart TD
 | `Cohere2-MoE` shared experts | undeclared, unscaled (0.01) | declared and merged into the routed group |
 | `olmoe` `q_norm`/`k_norm` | full-width norms picked as `prev_op` (0.29) | group index `0` keeps them inside the q/k/v block |
 | `laguna` `g_proj` | omitted consumer (0.006) | declared `:!` sibling; collected as a scale consumer |
+| `glm5_next` dense `shared_experts` | `:!` gate/up read the folded MoE input uncompensated (0.023) | non-quantized gate/up leaves under the `:moe` root are scale consumers |
 
 ## Remote-code family trees
 
@@ -723,8 +854,8 @@ inspection module was the whole mixer, so the scale search replayed
 was also the wrong objective: the group has one Linear member, and the
 projection's own reconstruction error is exactly what the search ranks.
 
-`HymbaQModel.awq_get_modules_for_scaling` re-anchors that group's
-`module2inspect` onto the `mamba.in_proj` `nn.Linear`. The fold itself is
+`HymbaQModel.awq_fold_declarations` declares that fold's replay boundary as
+`mamba.in_proj`, so the group's `module2inspect` is the `nn.Linear` itself. The fold itself is
 unchanged: `input_layernorm` is still divided and `in_proj`'s input rows are
 still scaled (`tests/test_hymba_awq_4891.py` pins that folding the resulting
 groups still reproduces the logits).

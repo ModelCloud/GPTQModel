@@ -102,7 +102,7 @@ def _env_optional_flag(*names: str) -> Optional[bool]:
 
 
 try:  # noqa: E402
-    from datasets import load_dataset as hf_load_dataset  # noqa: E402
+    from gptqmodel.utils.dataset_loader import load_dataset as hf_load_dataset  # noqa: E402
 except Exception as exc:  # pragma: no cover - depends on test environment
     hf_load_dataset = None
     DATASETS_IMPORT_ERROR = exc
@@ -1176,6 +1176,16 @@ class ModelTest(unittest.TestCase):
             compare_backends = (self.LOAD_BACKEND,)
         else:
             compare_backends = (BACKEND.MARLIN, BACKEND.GEMM)
+            if not requires_nvidia_cuda():
+                # `BACKEND.GEMM` is the native CUDA AWQ extension
+                # (`AwqGEMMLinear`), which refuses ROCm and CPU. Validate the
+                # same FORMAT.GEMM checkpoint with the portable Triton GEMM on
+                # ROCm; a CPU-only host keeps only the Marlin slot, which the
+                # fallback below turns into the torch reader.
+                if torch.cuda.is_available():
+                    compare_backends = (BACKEND.MARLIN, BACKEND.AWQ_GEMM_TRITON)
+                else:
+                    compare_backends = (BACKEND.MARLIN,)
         fallback_backend = None
         if BACKEND.MARLIN in compare_backends:
             try:
@@ -1240,11 +1250,11 @@ class ModelTest(unittest.TestCase):
                         model_path,
                         trust_remote_code=trust_remote_code,
                         backend=backend,
-                        device_map={"": "cuda:0"},
+                        placement="cuda:0",
                     )
                 except torch.OutOfMemoryError:
                     log.warn(
-                        "Post-quant load with device_map={'': 'cuda:0'} OOMed for backend `%s`; retrying with loader defaults.",
+                        "Post-quant load with placement='cuda:0' OOMed for backend `%s`; retrying with loader defaults.",
                         backend.name,
                     )
                     torch_empty_cache()
@@ -1555,36 +1565,10 @@ class ModelTest(unittest.TestCase):
         if not parquet_path.exists():
             raise FileNotFoundError(f"Calibration parquet not found at {parquet_path}")
 
-        if rows > 0:
-            try:
-                import pyarrow.parquet as pq
-            except ImportError:
-                pass
-            else:
-                parquet = pq.ParquetFile(parquet_path)
-                first_batch = next(parquet.iter_batches(batch_size=rows), None)
-                records = [] if first_batch is None else first_batch.to_pylist()
-                return ModelTest._LocalCalibrationDataset(records)
+        from datashoal import Parquet
 
-        try:
-            import pandas as pd
-        except ImportError:  # pragma: no cover - depends on test environment
-            pd = None
-
-        if pd is not None:
-            records = pd.read_parquet(parquet_path).to_dict(orient="records")
-            return ModelTest._LocalCalibrationDataset(records)
-
-        try:
-            import pyarrow.parquet as pq
-        except ImportError as err:
-            raise RuntimeError(
-                "Neither pandas nor pyarrow is available to load calibration parquet"
-            ) from err
-
-        table = pq.read_table(parquet_path)
-        records = table.to_pylist()
-        return ModelTest._LocalCalibrationDataset(records)
+        records = Parquet.load(parquet_path)
+        return ModelTest._LocalCalibrationDataset(records.take(rows) if rows > 0 else records)
 
     class _LocalCalibrationDataset:
         __slots__ = ("_records",)
@@ -1751,10 +1735,10 @@ class ModelTest(unittest.TestCase):
         load_kwargs = dict(
             trust_remote_code=trust_remote_code,
             dtype=dtype,
-            device_map=(
-                {"": "cpu"}
+            placement=(
+                "cpu"
                 if self.LOAD_BACKEND == torch_fused_backend
-                else "auto"
+                else "accel"
             ),
             **args,
         )
@@ -1905,7 +1889,7 @@ class ModelTest(unittest.TestCase):
                                 path,
                                 trust_remote_code=trust_remote_code,
                                 backend=target_backend,
-                                device_map={"": "cuda:0"},
+                                placement="cuda:0",
                             )
                         else:
                             q_model = self.loadQuantModel(path, trust_remote_code=trust_remote_code, backend=target_backend)
@@ -1957,16 +1941,16 @@ class ModelTest(unittest.TestCase):
         active_backend = backend if backend is not None else self._current_load_backend()
         torch_fused_backend = self._torch_fused_backend()
 
-        default_device_map = {"": "cpu"} if active_backend == torch_fused_backend else "auto"
+        default_placement = "cpu" if active_backend == torch_fused_backend else "accel"
         explicit_device = "device" in load_kwargs
-        inserted_device_map = False
-        if "device_map" not in load_kwargs and not explicit_device:
-            load_kwargs["device_map"] = default_device_map
-            inserted_device_map = True
+        inserted_placement = False
+        if "placement" not in load_kwargs and not explicit_device:
+            load_kwargs["placement"] = default_placement
+            inserted_placement = True
 
         # Post-quant CI runs may expose multiple GPUs; pin loading to the first one to avoid spread-out auto maps.
         if (
-            (inserted_device_map or load_kwargs.get("device_map") == "auto")
+            (inserted_placement or load_kwargs.get("placement") == "accel")
             and not explicit_device
             and active_backend != torch_fused_backend
             and torch.cuda.is_available()
@@ -1980,7 +1964,7 @@ class ModelTest(unittest.TestCase):
 
             if multi_device:
                 if self.EVAL_SINGLE_GPU:
-                    load_kwargs["device_map"] = {"": "cuda:0"}
+                    load_kwargs["placement"] = "cuda:0"
 
         model = GPTQModel.load(
             model_id_or_path,

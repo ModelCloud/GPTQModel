@@ -47,12 +47,12 @@ flowchart TD
 ## Module replacement: `weight_map` shard names
 
 The shard name is validated when the checkpoint source is built
-(`_QuantizedCheckpointSource`, `LazyTurtle._load_weight_map`) and again at the
+(`_QuantizedCheckpointSource`, `CheckpointSource._load_weight_map`) and again at the
 writer sink, so a fake or stale `_weight_map` cannot bypass the check.
 
 ```mermaid
 flowchart TD
-    A["_QuantizedCheckpointSource or LazyTurtle._load_weight_map"] --> B["validate_relative_checkpoint_path(shard_name)"]
+    A["_QuantizedCheckpointSource or CheckpointSource._load_weight_map"] --> B["validate_relative_checkpoint_path(shard_name)"]
     B -- invalid --> X["CheckpointPathError before header probe"]
     B -- valid --> C["weight map"]
     C --> D["_save_module_replacement_safetensors"]
@@ -83,6 +83,31 @@ flowchart TD
     class X failure;
 ```
 
+## Declared auxiliary files
+
+A definition lists the non-weight files a quantized checkpoint must keep in
+`checkpoint_auxiliary_files`, for example `spk_dict.pt` (Qwen2.5-Omni) or the
+standalone processor/tokenizer configs (Gemma 3, Gemma 4, Gemma 4 unified).
+`save_quantized` copies them with `writer._copy_declared_checkpoint_auxiliary_files`;
+definitions have no per-model copy hook. A file the source does not ship is
+skipped, with a warning unless the definition sets
+`warn_missing_checkpoint_auxiliary_files = False` (optional legacy assets).
+
+```mermaid
+flowchart TD
+    A["save_quantized"] --> B["_copy_declared_checkpoint_auxiliary_files"]
+    B --> C["for name in checkpoint_auxiliary_files"]
+    C --> D["validate_relative_checkpoint_path"]
+    D -- invalid --> X["CheckpointPathError"]
+    D --> E{"source file exists?"}
+    E -- No --> F["skip; log.warn if warn_missing_checkpoint_auxiliary_files"]
+    E -- Yes --> G["assert_auxiliary_copy_allowed"]
+    G -- "escaping symlink" --> X
+    G -- "regular file, in-tree or HF blob link" --> H["shutil.copy2"]
+    classDef failure fill:#ffe8e8,stroke:#b30000,color:#111;
+    class X failure;
+```
+
 ## Before / after
 
 Line numbers are from audit revision `93d3ae7a`.
@@ -91,7 +116,7 @@ Line numbers are from audit revision `93d3ae7a`.
 | --- | --- | --- |
 | Reshard layer directory | `directory = os.path.join(staging_dir, group_name)` (`gptqmodel/reshard.py:882`) joined an unvalidated tensor-derived group | `_group_tensors` validates the group with `validate_relative_checkpoint_path` before `_write_group` |
 | Quantized checkpoint source | `_QuantizedCheckpointSource` only proved `safe_open` succeeded (`gptqmodel/models/base.py:304-312`) | every `weight_map` value is validated, then resolved lexically under `model_local_path` |
-| Lazy turtle weight map | `_load_weight_map` returned raw index values (`gptqmodel/utils/structure.py:1494-1499`) | values are validated before they enter `_weight_map` |
+| Checkpoint source weight map | `_load_weight_map` returned raw index values (`gptqmodel/utils/structure.py:1494-1499`) | values are validated before they enter `_weight_map` |
 | Writer shard target | `target_path = os.path.join(save_dir, shard_name)` (`gptqmodel/models/writer.py:506-524`) | `resolve_checkpoint_path` validates and realpath-checks both source and target |
 | Auxiliary copies | bare `shutil.copy2` (`gptqmodel/reshard.py:729-741`, `gptqmodel/models/writer.py:530-549`, `gptqmodel/utils/model.py:2110-2116`) | `assert_auxiliary_copy_allowed` rejects escaping symlinks; HF blob links still copy |
 | EXL3 passthrough | `_is_safe_relative_checkpoint_shard` had its own rule list (`gptqmodel/models/writer.py:1036`) | delegates to `validate_relative_checkpoint_path`, so one rule set covers every sink |

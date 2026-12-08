@@ -13,7 +13,7 @@ from gptqmodel.models import auto
 from gptqmodel.models.definitions.hrm_text import HrmTextQModel
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 from gptqmodel.utils.model import get_layers_with_prefixes
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader.translate import CheckpointTranslator
 
 
 class _DummyLayer(nn.Module):
@@ -77,7 +77,7 @@ def test_hrm_text_module_tree_expands_layer_and_base_paths():
 
 
 def test_hrm_text_module_tree_aliases_reach_lazy_turtle_prefixes():
-    layer_prefixes, _ = LazyTurtle._build_moe_alias_specs(HrmTextQModel.module_tree)
+    layer_prefixes, _ = CheckpointTranslator._build_moe_alias_specs(HrmTextQModel.module_tree)
 
     assert layer_prefixes == (
         ("model", "L_module", "layers"),
@@ -107,9 +107,9 @@ def test_hrm_text_direct_meta_materialization_hook_targets_root_stack():
 
     instance = object.__new__(HrmTextQModel)
     nn.Module.__init__(instance)
-    instance._turtle_lock = threading.RLock()
+    instance._checkpoint_source_lock = threading.RLock()
     instance.model = outer_model
-    instance.turtle_model = _FakeTurtle()
+    instance.checkpoint_source = _FakeTurtle()
 
     synced = instance.shell_direct_meta_materialize(
         target_submodule=outer_model.model,
@@ -143,9 +143,9 @@ def _tiny_hrm_text_model():
 def _hrm_wrapper(model):
     instance = object.__new__(HrmTextQModel)
     nn.Module.__init__(instance)
-    instance._turtle_lock = threading.RLock()
+    instance._checkpoint_source_lock = threading.RLock()
     instance.model = model
-    instance.turtle_model = None
+    instance.checkpoint_source = None
     instance.quantize_config = SimpleNamespace(device=torch.device("cpu"))
     return instance
 

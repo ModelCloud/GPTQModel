@@ -231,6 +231,64 @@ def _resolve_eos_token_ids(model, tokenizer) -> list[int]:
     return list(dict.fromkeys(ids))
 
 
+def _flatten_content_parts(content) -> str:
+    """Return the plain text of one OpenAI ``content`` field.
+
+    The Chat Completions API accepts either a string or an array of content
+    parts (``[{"type": "text", "text": "..."}]``). Chat templates consume plain
+    text, so the parts are concatenated in order. Passing the array straight to
+    ``apply_chat_template`` either raised ``can only concatenate str (not
+    "list") to str`` on templates that interpolate ``message.content`` (Qwen2.5)
+    or rendered the Python repr of the list into the prompt (Llama-3.x), which
+    silently inflated the prompt and conditioned the model on text the caller
+    never sent (#6378).
+
+    A non-text part is rejected: this server is text-only, and dropping an
+    image silently would answer a different question than the caller asked.
+    """
+
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, (list, tuple)):
+        raise ValueError(
+            "`messages[].content` must be a string or an array of content parts."
+        )
+
+    texts = []
+    for part in content:
+        if isinstance(part, str):
+            texts.append(part)
+            continue
+        if not isinstance(part, dict):
+            raise ValueError(
+                "`messages[].content` parts must be objects with a `type` field."
+            )
+        part_type = part.get("type", "text")
+        if part_type != "text":
+            raise ValueError(
+                f"Unsupported content part type `{part_type}`: this server accepts text parts only."
+            )
+        text = part.get("text")
+        if not isinstance(text, str):
+            raise ValueError("A `text` content part needs a string `text` field.")
+        texts.append(text)
+    return "".join(texts)
+
+
+def _normalize_chat_messages(messages) -> list:
+    """Flatten every message's ``content`` into the text a template expects."""
+
+    normalized = []
+    for message in messages:
+        if not isinstance(message, dict):
+            raise ValueError("Each entry of `messages` must be an object.")
+        content = _flatten_content_parts(message.get("content"))
+        normalized.append({**message, "content": content})
+    return normalized
+
+
 def _capture_rng_state():
     """Capture the CPU RNG state plus the accelerator state when it exists.
 
@@ -322,6 +380,7 @@ class _EndpointState:
         "tokenizer",
         "model_id_or_path",
         "generation_lock",
+        "batcher",
         "api_keys",
         "api_tokens",
         "server_ref",
@@ -334,6 +393,7 @@ class _EndpointState:
         # One generation at a time: the endpoint runs in the threadpool, and a
         # single device cannot serve two concurrent generations.
         self.generation_lock = threading.Lock()
+        self.batcher = None
         self.api_keys = server.api_keys
         self.api_tokens = server.api_tokens
         # A weak reference keeps the server reachable for the `/shutdown`
@@ -343,13 +403,16 @@ class _EndpointState:
     def release(self):
         self.model = None
         self.tokenizer = None
+        batcher, self.batcher = self.batcher, None
+        if batcher is not None:
+            batcher.close()
 
     def token_matches(self, authorization: str) -> bool:
         return _bearer_token_matches(authorization, self.api_tokens)
 
 
 class OpenAiServer:
-    def __init__(self, model, api_key: str = None, allowed_hosts: list = None):
+    def __init__(self, model, api_key: str = None, allowed_hosts: list = None, continuous_batching: bool = False):
         self.uvicorn_server = None
         self.app = FastAPI()
         self.model = model
@@ -372,6 +435,8 @@ class OpenAiServer:
         if self.api_keys:
             self.app.add_middleware(AuthenticationMiddleware, tokens=self.api_keys)
         self.setup_routes()
+        if continuous_batching:
+            self._endpoint_state.batcher = model.continuous_batcher()
 
     def _token_matches(self, authorization: str) -> bool:
         return _bearer_token_matches(authorization, self.api_tokens)
@@ -461,9 +526,17 @@ class OpenAiServer:
             if not request.messages:
                 raise HTTPException(status_code=400, detail="`messages` must not be empty.")
 
+            # The SDK lets `content` be a string or an array of content parts;
+            # templates only understand text, so flatten before templating.
+            try:
+                messages = _normalize_chat_messages(request.messages)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
             # Keep strong locals for the whole request so a concurrent
             # `shutdown()` can drop the server's references without breaking a
             # generation that already started.
+            batcher = state.batcher
             model = state.model
             tokenizer = state.tokenizer
             if model is None or tokenizer is None:
@@ -477,7 +550,7 @@ class OpenAiServer:
 
             try:
                 model_inputs = tokenizer.apply_chat_template(
-                    request.messages,
+                    messages,
                     add_generation_prompt=True,
                     return_tensors='pt',
                 )
@@ -537,19 +610,48 @@ class OpenAiServer:
                 # restore therefore all happen while the generation lock is held.
                 seeded = request.seed is not None and getattr(model, "_runtime_generate", None) is None
                 rng_state = None
-                with state.generation_lock:
-                    if seeded:
-                        rng_state = _capture_rng_state()
-                        torch.manual_seed(request.seed)
-                    try:
-                        with torch.inference_mode():
-                            outputs = model.generate(**generate_kwargs, **generate_inputs)
-                    finally:
-                        # Restore before releasing the lock: otherwise the next
-                        # request can seed and start generating, and this
-                        # request's restore then overwrites its RNG state.
-                        if rng_state is not None:
-                            _restore_rng_state(rng_state)
+                if batcher is not None:
+                    if do_sample or request.n != 1 or stop_strings:
+                        raise HTTPException(status_code=400, detail="Native continuous batching supports greedy "
+                                            "single-choice requests with EOS or a token limit.")
+                    ids = generate_inputs.get("input_ids", generate_inputs.get("inputs"))
+                    if ids.ndim != 2 or ids.size(0) != 1 or set(generate_inputs) - {"input_ids", "inputs", "attention_mask"}:
+                        raise HTTPException(status_code=400, detail="Expected one tokenized text prompt.")
+                    prompt = ids[0]
+                    mask = generate_inputs.get("attention_mask")
+                    if mask is not None:
+                        prompt = prompt[mask[0].bool()]
+                    extra = {}
+                    if getattr(getattr(batcher, "dispatcher", None), "requires_source", False) is True:
+                        config = model.model.config
+                        start = getattr(model.model.generation_config, "decoder_start_token_id", None)
+                        if start is None:
+                            start = getattr(config, "decoder_start_token_id", None)
+                        if start is None:
+                            raise HTTPException(status_code=400, detail="The decoder needs a start token.")
+                        source = {"input_ids": ids}
+                        if mask is not None:
+                            source["attention_mask"] = mask
+                        extra["processor_inputs"] = source
+                        prompt = ids.new_tensor([start])
+                    tokens = batcher.submit(
+                        prompt.tolist(), max_new_tokens=max_tokens, eos_token_ids=eos_ids, **extra,
+                    ).result()
+                    outputs = torch.cat((ids, ids.new_tensor([tokens])), dim=1)
+                else:
+                    with state.generation_lock:
+                        if seeded:
+                            rng_state = _capture_rng_state()
+                            torch.manual_seed(request.seed)
+                        try:
+                            with torch.inference_mode():
+                                outputs = model.generate(**generate_kwargs, **generate_inputs)
+                        finally:
+                            # Restore before releasing the lock: otherwise the next
+                            # request can seed and start generating, and this
+                            # request's restore then overwrites its RNG state.
+                            if rng_state is not None:
+                                _restore_rng_state(rng_state)
 
                 pad_token_id = tokenizer.pad_token_id
                 eos_token_id = eos_ids or tokenizer.eos_token_id

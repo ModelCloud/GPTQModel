@@ -2,12 +2,30 @@
 
 [Project overview](../../README.md) · [Older releases](archive.md)
 
-Full highlights for 7.8.0–7.11.0. The homepage keeps only short summaries.
+Release highlights from 7.8.0 onward.
+
+## 7.15.0
+
+Unreleased.
+
+  * **LLVQ** adds native 2-bit Leech-lattice shape–gain checkpoints, attention-sink exclusion during calibration, and accelerated CUDA encoding and inference. On NVIDIA GB10, balanced quantization of Llama 3.2 1B fell from 42m07s to 9m30s with identical checkpoint tensors. [LLVQ](../llvq.md) · [Benchmark](https://github.com/ModelCloud/GPTQModel/pull/6869)
+  * **MLX** adds native Metal packed inference for the LLVQ, Tetra, CPTC (including YAQA), NVFP4, SINQ, TWLA and VPTQ codebooks, the EXL3 Q4NX/R4NX trellises, and Tenstorrent `bf4_b`/`bf8_b` block-float linears and embeddings, with fused short-token decode (including widened LLVQ, Tetra, CPTC, VPTQ, TWLA and Tenstorrent block-float GEMV windows and a 48-token EXL3 GEMV), a one-shot prefill decode for the LLVQ, Tetra and CPTC weights and the EXL3 Q4NX/R4NX trellises, and FP32 rotation epilogues, plus an MLX/Metal SealKV encode and replay codec, a `SealKVMlxCache`, and a `TurboQuantMlxCache` for `mlx_lm` generation. [MLX runtime](../mlx-runtime.md#macaq-nf12-fitq-llvq-tetra-cptc-nvfp4-sinq-and-twla-metal-kernels)
+  * **macOS Accelerate** corrupts the heap on float64 `torch.linalg.cholesky(upper=True)` at roughly 1450+ rows (float32 is unaffected; the lower path is clean). GPT-QModel now computes the lower factor and transposes it for every upper Cholesky — bit-identically — across GPTQ/QQQ, Tetra, FITQ, NVFP4, VPTQ and the Tenstorrent block-float quantizer. Analysis, repro and an upstream ATen fix proposal: [write-up](../macos-accelerate-upper-cholesky.md).
+  * **Metal linear algebra** replaces the Hessian inverse-Cholesky tail that GPTQ, QQQ, Tetra, FITQ, NVFP4 and VPTQ share on Apple Silicon. The kernels are exact FP32 (`simdgroup_matrix` GEMM is bit-identical to torch CPU) and use the reversal identity `chol_upper(H^-1) = P inv(chol_lower(P H P)) P` to collapse three factorizations into one; the factor lands ~3.5x closer to the FP64 reference and 1.3-1.7x faster than the torch MPS sequence. [MLX runtime](../mlx-runtime.md#exact-fp32-metal-linear-algebra-for-the-hessian)
+  * **Standalone PyTorch** supports checkpoint conversion, packed inference, and calibrated GPTQ across supported model families without installing Transformers. Coverage varies by architecture and operation. [Coverage matrix](../standalone-transformers-coverage.md)
+  * **Generation** adds continuous batching with native paged KV prefix sharing on supported decoders. [Continuous decoding](../../README.md#continuous-decoding-with-a-native-kv-cache)
+  * **Qwen4 MoE** supports separate quantization of tagged n-gram embedding tables through `EngramConfig`. [Implementation and usage](https://github.com/ModelCloud/GPTQModel/pull/6849)
+  * **SealKV** adds 2-, 3-, and 4-bit KV-cache compression with fused CUDA decode for native Llama and Qwen3. [Usage](../turboquant.md#sealkv) · [Lijie Yang et al., *SealKV: Accurate Low-Bit KV Compression for Faster LLM Inference*](https://arxiv.org/abs/2612.02036)
+  * **Models** gain independent Qwen4 dense, Qwen4 MoE, and Molmo3 ports, alongside broader Transformers 5.23–5.25 coverage. Transformers 5.26.0 is the new minimum. [Qwen4](../qwen4.md) · [Model ports](../transformers5-model-ports.md)
+  * **FITQ** adds seven trellis formats from 2 to 6 bits, with native CPU encoding and decoding, CUDA and RDNA4 inference, and Apple silicon tuning. [FITQ](../fitq.md)
+  * **Kernels** add fused W4A16 NVFP4 inference for FP16/BF16, native CUDA and ROCm EXL3 R4NX encoding, and bounded SINQ and Tetra decode. [NVFP4](../nvfp4.md) · [EXL3](../exl3-native-decode.md)
+  * **Dependencies** move dataset and SafeTensors I/O to DataShoal and SentencePiece and tiktoken loading to Tokenicer. Install `gptqmodel[media]` for optional vision and remote media support. [Weight loader](../weight-loader.md)
+  * **Checkpoint validation** rejects invalid codes, scales, and packed buffers across several quantizers. FITQ and Tetra now honor the configured fallback threshold for low-coverage modules.
 
 ## 7.11.0
 
   * **MACaQ:** Added [native MXFP4 W4A4 quantization](../macaq.md) with activation-aware scaling, block-Hadamard rotation, and Hessian-guided refinement. Includes packed checkpoints, CUDA and RDNA4 (`gfx1201`) Triton kernels, native MLX/Metal inference, a W4A16 option, and a portable Torch fallback.
-  * **NF12:** Added lossless 12-bit BF16 weight compression, now the default source storage during calibration for eligible weights, with exact restoration before quantization. Packed linear, embedding, and fused inference APIs use optimized NVIDIA CUDA and AMD RDNA4 HIP kernels or a portable Torch fallback. Added native [MLX/Metal inference](../mlx-runtime.md#macaq-and-nf12-metal-kernels) on Apple silicon, including fused decode and small-token kernels.
+  * **NF12:** Added lossless 12-bit BF16 weight compression, now the default source storage during calibration for eligible weights, with exact restoration before quantization. Packed linear, embedding, and fused inference APIs use optimized NVIDIA CUDA and AMD RDNA4 HIP kernels or a portable Torch fallback. Added native [MLX/Metal inference](../mlx-runtime.md#macaq-nf12-fitq-llvq-tetra-cptc-nvfp4-sinq-and-twla-metal-kernels) on Apple silicon, including fused decode and small-token kernels.
   * **Tenstorrent:** Added packed GPTQ inference through Torch/XLA/PJRT and native TTNN, including multi-card execution and opt-in `bf8_b` weights. Added block-float GPTQ calibration and checkpoint export, plus device-resident Llama decode with paged KV caching and chunked prefill up to 64K context. `bf4_b`/`bf8_b` checkpoints also run on NVIDIA CUDA and AMD ROCm; bit-exact CPU kernels support `bf8_b`/`bf4_b`/`bf2_b` without Tenstorrent hardware.
   * **Quantization and recovery:** Added resumable, distributed EXL3 quantization with mixed-tier allocation, projection-level recovery, and disk-backed calibration replay. Expanded RCO allocation to AWQ, EXL3, and GGUF under packed-weight budgets. Added rule-scoped [SmoothQuant protocol actions](../protocol-actions.md) with calibration-driven scale folding.
   * **Security:** Added startup checks for known-vulnerable PyTorch runtimes, explicit trust requirements for checkpoint-provided code, checkpoint path and index validation, and bounded server requests and remote media downloads.

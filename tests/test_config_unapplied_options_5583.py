@@ -21,9 +21,12 @@ path for a checkpoint written before the fix, and the fact that AWQ never
 persists `desc_act: true`.
 """
 
+import re
+
 import pytest
 
 from gptqmodel.quantization.config import (
+    ADMMQConfig,
     AWQConfig,
     BitsAndBytesConfig,
     GGUFConfig,
@@ -376,3 +379,40 @@ def test_mse_is_a_real_weight_transform_where_it_is_accepted():
 
     assert not torch.equal(plain_w, mse_w), "the MSE grid must reach the packed weights"
     assert not torch.equal(plain_s, mse_s), "the MSE grid must reach the scales"
+
+
+# --- construction, `dynamic` rules and checkpoint load share one rule set ----
+
+
+#: `(config class, option, unapplied value, value after the load drops it)`,
+#: listed by hand from #5583 so a drifted rule fails here.
+OPTION_MATRIX = [
+    (AWQConfig, "desc_act", True, False),
+    (ADMMQConfig, "damp_auto_increment", 0.01, 0.0),
+    (QQQConfig, "gptaq", {"alpha": 0.25}, None),
+    (QQQConfig, "act_group_aware", True, False),
+]
+
+
+@pytest.mark.parametrize(
+    ("cls", "option", "value", "restored_value"),
+    OPTION_MATRIX,
+    ids=[f"{case[0].__name__}-{case[1]}" for case in OPTION_MATRIX],
+)
+def test_construction_dynamic_rule_and_checkpoint_load_agree(cls, option, value, restored_value):
+    with pytest.raises(ValueError, match=f"`{option}` is not applied by the"):
+        cls(**{option: value})
+    with pytest.raises(ValueError, match=re.escape(f"`dynamic['r'].{option}` is not applied by the")):
+        cls(dynamic={"r": {option: value}})
+
+    payload = _legacy_payload(cls(), **{option: value})
+    payload["dynamic"] = {"r": {option: value}}
+    restored = QuantizeConfig.from_quant_config(payload)
+
+    assert type(restored) is cls
+    assert getattr(restored, option) == restored_value
+    assert restored.dynamic == {"r": {}}
+
+    # GPTQ applies every one of these options, at the top level and per module.
+    control = {option: value, "act_group_aware": False} if option == "desc_act" else {option: value}
+    GPTQConfig(**control, dynamic={"r": {option: value}})

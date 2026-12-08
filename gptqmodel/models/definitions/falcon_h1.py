@@ -40,7 +40,7 @@ class FalconH1QModel(BaseQModel):
         """Rebuild the non-persistent MuP vector after a lazy shell load.
 
         ``FalconH1Mixer.mup_vector`` is registered with ``persistent=False`` and
-        computed from the config in ``FalconH1Model.__init__``. LazyTurtle
+        computed from the config in ``FalconH1Model.__init__``. CheckpointSource
         materializes the decoder from checkpoint tensors only, so the buffer
         stays on META unless it is re-registered here.
         """

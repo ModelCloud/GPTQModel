@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from typing import Any, Dict
+from typing import Dict
 
 import torch
 from transformers import ProcessorMixin
@@ -11,18 +11,15 @@ from transformers.masking_utils import create_causal_mask, create_sliding_window
 
 from ...utils.device import get_device
 from ...utils.model import MODALITY, get_module_by_name_prefix, move_to, nested_move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
-from ..base import BaseQModel
+from ..base import BaseQModel, outer_replay_key
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
-from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 
-_RAW_ATTENTION_MASK = "__gptqmodel_cohere_compass_attention_mask"
-_POSITION_IDS_BATCH_FIRST = "__gptqmodel_cohere_compass_position_ids_batch_first"
-_DEEPSTACK_VISUAL_MASK = "__gptqmodel_cohere_compass_visual_pos_masks"
-_DEEPSTACK_VISUAL_EMBEDS = "__gptqmodel_cohere_compass_deepstack_visual_embeds"
+_RAW_ATTENTION_MASK = outer_replay_key("attention_mask")
+_POSITION_IDS_BATCH_FIRST = outer_replay_key("position_ids")
+_DEEPSTACK_VISUAL_MASK = outer_replay_key("visual_pos_masks")
+_DEEPSTACK_VISUAL_EMBEDS = outer_replay_key("deepstack_visual_embeds")
 _MISSING = object()
 
 
@@ -43,6 +40,8 @@ class CohereCompassQModel(BaseQModel):
     )
 
     require_load_processor = True
+    conversation_calibration = True
+    chat_template_kwargs = {"padding": True}
     require_trust_remote_code = False
     require_pkgs = ["transformers>=5.16.0.dev0"]
 
@@ -70,46 +69,16 @@ class CohereCompassQModel(BaseQModel):
         },
     ]
 
-    def _language_model(self):
-        core_model = getattr(self.model, "model", self.model)
-        return getattr(core_model, "language_model", core_model)
+    calibration_device_modules = (
+        "model.language_model.embed_tokens",
+        "model.language_model.norm",
+        "model.language_model.rotary_emb",
+        "model.visual",
+    )
 
-    def _start_outer_input_capture(self) -> None:
-        """Capture state owned by the outer text loop before first-layer early stop."""
-
-        self._stop_outer_input_capture()
-        language_model = self._language_model()
-
-        def capture_outer_inputs(module, args, kwargs):
-            del args
-            setattr(module, _RAW_ATTENTION_MASK, kwargs.get("attention_mask"))
-            position_ids = kwargs.get("position_ids")
-            if torch.is_tensor(position_ids) and position_ids.ndim == 3:
-                position_ids = position_ids.transpose(0, 1)
-            setattr(module, _POSITION_IDS_BATCH_FIRST, position_ids)
-            setattr(module, _DEEPSTACK_VISUAL_MASK, kwargs.get("visual_pos_masks"))
-            setattr(module, _DEEPSTACK_VISUAL_EMBEDS, kwargs.get("deepstack_visual_embeds"))
-
-        self._cohere_compass_input_capture_handle = language_model.register_forward_pre_hook(
-            capture_outer_inputs,
-            with_kwargs=True,
-        )
-
-    def _stop_outer_input_capture(self) -> None:
-        handle = getattr(self, "_cohere_compass_input_capture_handle", None)
-        if handle is not None:
-            handle.remove()
-            delattr(self, "_cohere_compass_input_capture_handle")
-
-        language_model = self._language_model()
-        for name in (
-            _RAW_ATTENTION_MASK,
-            _POSITION_IDS_BATCH_FIRST,
-            _DEEPSTACK_VISUAL_MASK,
-            _DEEPSTACK_VISUAL_EMBEDS,
-        ):
-            if hasattr(language_model, name):
-                delattr(language_model, name)
+    # State owned by the outer text loop: the masks and positions replay
+    # rebuilds per layer type, and the DeepStack residual inputs.
+    replay_outer_kwargs = ("attention_mask", "position_ids", "visual_pos_masks", "deepstack_visual_embeds")
 
     @staticmethod
     def _layer_type(layer, text_config):
@@ -215,6 +184,11 @@ class CohereCompassQModel(BaseQModel):
 
         return prepared_kwargs
 
+    def _resolve_layer_type_replay_rotary(self):
+        # Cohere builds rotary embeddings from three-axis positions only on the
+        # layer types with RoPE. _prepare_layer_forward_kwargs handles both cases.
+        return None
+
     def prepare_layer_replay_kwargs(self, layer, layer_input, additional_inputs, target_device):
         """Keep isolated decoder replay aligned with Cohere's outer text loop."""
 
@@ -227,7 +201,7 @@ class CohereCompassQModel(BaseQModel):
         return self._prepare_layer_forward_kwargs(layer, layer_input, additional_inputs, target_device)
 
     def capture_first_layer_input_kwargs(self, args, kwargs, batch_device, layer_input_kwargs):
-        """Persist outer-loop masks, positions, and DeepStack inputs for isolated replay."""
+        """Cache the 3-D multimodal position ids batch-first, so cached batches concatenate on dim 0."""
 
         layer_input_kwargs = super().capture_first_layer_input_kwargs(
             args,
@@ -235,23 +209,9 @@ class CohereCompassQModel(BaseQModel):
             batch_device,
             layer_input_kwargs,
         )
-        language_model = self._language_model()
-        for name in (_RAW_ATTENTION_MASK, _POSITION_IDS_BATCH_FIRST):
-            value = getattr(language_model, name, None)
-            layer_input_kwargs[name] = nested_move_to(value, device=batch_device)
-
-        visual_pos_masks = getattr(language_model, _DEEPSTACK_VISUAL_MASK, None)
-        deepstack_visual_embeds = getattr(language_model, _DEEPSTACK_VISUAL_EMBEDS, None)
-        if visual_pos_masks is not None and deepstack_visual_embeds is not None:
-            layer_input_kwargs[_DEEPSTACK_VISUAL_MASK] = nested_move_to(
-                visual_pos_masks,
-                device=batch_device,
-            )
-            layer_input_kwargs[_DEEPSTACK_VISUAL_EMBEDS] = nested_move_to(
-                deepstack_visual_embeds,
-                device=batch_device,
-            )
-
+        position_ids = layer_input_kwargs[_POSITION_IDS_BATCH_FIRST]
+        if torch.is_tensor(position_ids) and position_ids.ndim == 3:
+            layer_input_kwargs[_POSITION_IDS_BATCH_FIRST] = position_ids.transpose(0, 1)
         return layer_input_kwargs
 
     def update_layer_replay_kwargs_from_output(self, layer, layer_output, layer_input_kwargs, target_device):
@@ -273,7 +233,7 @@ class CohereCompassQModel(BaseQModel):
         if not torch.is_tensor(primary_output):
             return layer_input_kwargs
 
-        updated_output = self._language_model()._deepstack_process(
+        updated_output = self._outer_replay_module()._deepstack_process(
             primary_output,
             visual_pos_masks,
             deepstack_visual_embeds[layer_index],
@@ -316,76 +276,8 @@ class CohereCompassQModel(BaseQModel):
             prepared_kwargs["_awq_feature_kwargs"] = prepared_feature_kwargs
         return super().awq_get_modules_for_scaling(module, input_feat, prepared_kwargs)
 
-    def pre_quantize_generate_hook_start(self):
-        core_model = self.model.model
-        language_model = core_model.language_model
-        self.shell_module_materialize(language_model.embed_tokens, self.quantize_config.device)
-        self.shell_module_materialize(language_model.norm, self.quantize_config.device)
-        self.shell_module_materialize(language_model.rotary_emb, self.quantize_config.device)
-        self.shell_module_materialize(core_model.visual, self.quantize_config.device)
-        self._start_outer_input_capture()
-
-    def pre_quantize_generate_hook_end(self):
-        core_model = self.model.model
-        language_model = core_model.language_model
-        self._stop_outer_input_capture()
-        if self.quantize_config.offload_to_disk:
-            offload_to_disk(
-                model=language_model,
-                module=language_model.embed_tokens,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=language_model,
-                module=language_model.norm,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=language_model,
-                module=language_model.rotary_emb,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=core_model,
-                module=core_model.visual,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            return
-
-        language_model.embed_tokens = move_to(language_model.embed_tokens, device=CPU)
-        language_model.norm = move_to(language_model.norm, device=CPU)
-        language_model.rotary_emb = move_to(language_model.rotary_emb, device=CPU)
-        core_model.visual = move_to(core_model.visual, device=CPU)
-
-    def preprocess_dataset(self, sample: Dict[str, Any]) -> Dict[str, Any]:
-        return sample
-
     def load_processor(self) -> ProcessorMixin:
         return self.__dict__.get("processor") or type(self).loader.load_processor(self.model_local_path)
-
-    @classmethod
-    def prepare_inputs_for_conversations(
-        cls,
-        processor: ProcessorMixin,
-        conversations: list[dict] | list[list[dict]],
-    ):
-        return processor.apply_chat_template(
-            conversations,
-            tokenize=True,
-            add_generation_prompt=True,
-            return_tensors="pt",
-            return_dict=True,
-            padding=True,
-        )
-
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        return prepare_vlm_calibration_dataset(
-            self,
-            calibration_dataset,
-            batch_size=batch_size,
-            options=kwargs,
-            preprocess_func=self.preprocess_dataset,
-        )
 
 
 __all__ = ["CohereCompassQModel"]

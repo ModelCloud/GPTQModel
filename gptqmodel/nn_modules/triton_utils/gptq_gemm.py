@@ -266,7 +266,7 @@ def split_k_for(m: int, in_features: int) -> int:
 
 @triton_jit
 def _gptq_gemm_small_m_kernel(
-    x_ptr, qweight_ptr, scales_ptr, qzeros_ptr, g_idx_ptr, out_ptr,
+    x_ptr, qweight_ptr, scales_ptr, qzeros_ptr, g_idx_ptr, input_scale_ptr, out_ptr,
     m,
     in_features: tl.constexpr, out_features: tl.constexpr,
     num_groups: tl.constexpr,
@@ -274,6 +274,7 @@ def _gptq_gemm_small_m_kernel(
     bits: tl.constexpr,
     uniform_group: tl.constexpr,
     split_k: tl.constexpr,
+    has_input_scale: tl.constexpr,
 ):
     pack_factor: tl.constexpr = 32 // bits
     maxq: tl.constexpr = (1 << bits) - 1
@@ -329,9 +330,7 @@ def _gptq_gemm_small_m_kernel(
             )
             zeros = (zero_words[:, None] >> shifts[None, :]) & maxq
             zeros = tl.reshape(zeros, (block_n,))
-            weights = (
-                (codes - zeros[None, :]).to(tl.float32) * scale_row[None, :]
-            ).to(x_ptr.dtype.element_ty)
+            weights = (codes - zeros[None, :]).to(tl.float32) * scale_row[None, :]
         else:
             # Act-order (or a group narrower than BLOCK_K): keep the per-row
             # g_idx gather.
@@ -350,7 +349,17 @@ def _gptq_gemm_small_m_kernel(
                 weight_mask, other=0,
             )
             zeros = (zero_words >> ((cols[None, :] % pack_factor) * bits)) & maxq
-            weights = ((codes - zeros).to(tl.float32) * scales).to(x_ptr.dtype.element_ty)
+            weights = (codes - zeros).to(tl.float32) * scales
+
+        if has_input_scale:
+            # Fold the input-column scale into the wide weight before the one
+            # cast the dot consumes. Scaling the activation instead would have
+            # to round the large product back to the activation dtype.
+            input_scale = tl.load(
+                input_scale_ptr + rows, row_mask, other=1.0,
+            ).to(tl.float32)
+            weights = weights * input_scale[:, None]
+        weights = weights.to(x_ptr.dtype.element_ty)
 
         activations = tl.load(
             x_ptr + rows_m[:, None] * in_features + rows[None, :],
@@ -381,7 +390,8 @@ def gptq_gemm(x: torch.Tensor, qweight: torch.Tensor, scales: torch.Tensor,
               qzeros: torch.Tensor, g_idx: torch.Tensor,
               out_dtype: torch.dtype = None, bits: int = 4, *,
               uniform_group: bool = False,
-              split_k: int = None) -> torch.Tensor:
+              split_k: int = None,
+              input_scale: torch.Tensor | None = None) -> torch.Tensor:
     """Fused GPTQ small-M GEMM.
 
     ``uniform_group`` says the checkpoint's ``g_idx`` is the identity mapping;
@@ -404,6 +414,7 @@ def gptq_gemm(x: torch.Tensor, qweight: torch.Tensor, scales: torch.Tensor,
 
     group_size = in_features // scales.shape[0]
     uniform_group = bool(uniform_group) and group_size >= cfg.block_k
+    input_scale_ptr = x if input_scale is None else input_scale
 
     if split_k > 1:
         if in_features % (cfg.block_k * split_k) != 0:
@@ -424,10 +435,11 @@ def gptq_gemm(x: torch.Tensor, qweight: torch.Tensor, scales: torch.Tensor,
     )
     with torch.cuda.device(x.device):
         _gptq_gemm_small_m_kernel[grid](
-            x, qweight, scales, qzeros, g_idx, output,
+            x, qweight, scales, qzeros, g_idx, input_scale_ptr, output,
             m, in_features, out_features, scales.shape[0],
             block_m, block_n, cfg.block_k, bits,
             uniform_group, split_k,
+            input_scale is not None,
             num_warps=cfg.num_warps, num_stages=cfg.num_stages,
         )
     if split_k > 1:

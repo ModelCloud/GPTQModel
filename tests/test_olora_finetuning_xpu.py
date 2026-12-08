@@ -31,7 +31,6 @@ import transformers  # noqa: E402
 
 pytest.importorskip("peft")
 
-from datasets import load_dataset  # noqa: E402
 from peft import AdaLoraConfig, get_peft_model  # noqa: E402
 from tokenicer import Tokenicer  # noqa: E402
 from transformers import (  # noqa: E402
@@ -44,6 +43,7 @@ from transformers import (  # noqa: E402
 )
 
 from gptqmodel import BACKEND  # noqa: E402
+from gptqmodel.utils.dataset_loader import load_dataset  # noqa: E402
 
 
 DEVICE = torch.device("cuda:0")
@@ -128,9 +128,11 @@ def train(
     model = get_peft_model(model, config)
     assert model.device.type == DEVICE.type
 
-    data = load_dataset(data_path)
+    data = load_dataset(data_path, local_only=False)
 
-    train_val = data["train"].train_test_split(test_size=val_set_size, shuffle=True)
+    shuffled = data["train"].shuffle()
+    train_val = {"test": shuffled.select(range(val_set_size)),
+                 "train": shuffled.select(range(val_set_size, len(shuffled)))}
     train_data = train_val["train"].shuffle().map(generate_and_tokenize_prompt)
     val_data = train_val["test"].shuffle().map(generate_and_tokenize_prompt)
 

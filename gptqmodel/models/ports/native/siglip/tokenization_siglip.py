@@ -1,5 +1,5 @@
-# Vendored from huggingface/transformers v5.23.0 (Apache-2.0) by GPT-QModel.
-# Do not edit by hand except to keep it on the 5.23 ABI; see docs/transformers5-model-ports.md.
+# Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
+# Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
 # Copyright 2024 The HuggingFace Inc. team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -22,16 +22,14 @@ import warnings
 from shutil import copyfile
 from typing import TYPE_CHECKING, Any
 
-import sentencepiece as spm
-
 from transformers.tokenization_utils_base import AddedToken
-from transformers.tokenization_utils_sentencepiece import SentencePieceBackend
+
+from gptqmodel._tokenicer_import import SentencePieceBackend, SentencePieceProcessor
 
 
 if TYPE_CHECKING:
     from transformers.tokenization_utils_base import TextInput
-from transformers.utils import logging, requires_backends
-from transformers.utils.import_utils import requires
+from transformers.utils import logging
 
 
 logger = logging.get_logger(__name__)
@@ -42,7 +40,6 @@ VOCAB_FILES_NAMES = {"vocab_file": "spiece.model"}
 SPIECE_UNDERLINE = "▁"
 
 
-@requires(backends=("sentencepiece",))
 class SiglipTokenizer(SentencePieceBackend):
     """
     Construct a Siglip tokenizer. Based on [SentencePiece](https://github.com/google/sentencepiece).
@@ -99,8 +96,6 @@ class SiglipTokenizer(SentencePieceBackend):
         do_lower_case=True,
         **kwargs,
     ) -> None:
-        requires_backends(self, "protobuf")
-
         pad_token = (
             AddedToken(pad_token, rstrip=True, lstrip=True, normalized=False, special=True)
             if isinstance(pad_token, str)
@@ -240,7 +235,7 @@ class SiglipTokenizer(SentencePieceBackend):
         if not hasattr(self, "sp_model_kwargs"):
             self.sp_model_kwargs = {}
 
-        self.sp_model = spm.SentencePieceProcessor(**self.sp_model_kwargs)
+        self.sp_model = SentencePieceProcessor(**self.sp_model_kwargs)
         self.sp_model.Load(self.vocab_file)
 
     def remove_punctuation(self, text: str) -> str:

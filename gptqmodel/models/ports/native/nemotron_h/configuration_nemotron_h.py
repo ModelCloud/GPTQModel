@@ -1,6 +1,6 @@
-# Vendored from huggingface/transformers v5.23.0 (Apache-2.0) by GPT-QModel.
-# GPT-QModel: modernized to Transformers 5.23 conventions (no legacy return paths).
-# Do not edit by hand except to keep it on the 5.23 ABI; see docs/transformers5-model-ports.md.
+# Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
+# GPT-QModel: modernized to Transformers 5.25 conventions (no legacy return paths).
+# Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
 # Copyright 2024-2025 NVIDIA Corporation and The HuggingFace Inc. team. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -87,16 +87,16 @@ class NemotronHConfig(PreTrainedConfig):
     attribute_map = {"layer_types": "layers_block_type", "num_local_experts": "n_routed_experts"}
     base_model_tp_plan = {
         "embeddings": "embedding_rowwise",
-        "layers.*.mixer.experts.up_proj": "colwise",
-        "layers.*.mixer.experts.down_proj": "rowwise",
-        "layers.*.mixer.experts": "moe_tp_experts",
+        "layers.*.mixer.q_proj": "colwise",
+        "layers.*.mixer.k_proj": "colwise",
+        "layers.*.mixer.v_proj": "colwise",
+        "layers.*.mixer.o_proj": "rowwise",
     }
     base_model_ep_plan = {
         "layers.*.mixer.experts.up_proj": "grouped_gemm",
         "layers.*.mixer.experts.down_proj": "grouped_gemm",
         "layers.*.mixer.experts": "ep_dispatch_experts",
     }
-    keys_to_ignore_at_inference = ["past_key_values"]
 
     vocab_size: int = 131072
     hidden_size: int = 4096

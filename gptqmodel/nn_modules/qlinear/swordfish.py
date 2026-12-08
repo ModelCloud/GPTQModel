@@ -188,8 +188,8 @@ class SwordfishLinear(GPTQQuantLinear):
         return True, None
 
     @classmethod
-    def validate(cls, **args) -> Tuple[bool, Optional[Exception]]:
-        ok, err = super().validate(**args)
+    def _validate(cls, **args) -> Tuple[bool, Optional[Exception]]:
+        ok, err = super()._validate(**args)
         if not ok:
             return ok, err
 
@@ -252,7 +252,7 @@ class SwordfishLinear(GPTQQuantLinear):
 
         perm = None
         if self.desc_act:
-            perm = torch.argsort(self.g_idx).to(torch.int32)
+            perm = torch.argsort(self.g_idx, stable=True).to(torch.int32)
             # g_idx is not needed at runtime once the permutation is folded
             # into the packed weight.
             replace_parameter(
@@ -560,8 +560,8 @@ class AwqSwordfishLinear(AWQuantLinear):
         return True, None
 
     @classmethod
-    def validate(cls, **args) -> Tuple[bool, Optional[Exception]]:
-        ok, err = super().validate(**args)
+    def _validate(cls, **args) -> Tuple[bool, Optional[Exception]]:
+        ok, err = super()._validate(**args)
         if not ok:
             return ok, err
 

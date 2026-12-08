@@ -2,33 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # Transformers 5 adaptation by ModelCloud.ai, 2026; see NOTICE.
 
-import re
-
 import torch
 from torch import nn
 from transformers import initialization as init
+from transformers.utils.deprecation import deprecate_kwarg
+
+from gptqmodel_torch.fastvlm.vision import build_vision_projector
 
 from ..native.qwen2.modeling_qwen2 import Qwen2ForCausalLM, Qwen2Model
 from .configuration_llava_qwen2 import LlavaConfig
 from .multimodal import LlavaMultimodalMixin
 from .vision import build_vision_tower
-
-
-def build_vision_projector(config):
-    kind = config.mm_projector_type
-    if kind == "linear":
-        return nn.Linear(config.mm_hidden_size, config.hidden_size)
-    if kind == "identity":
-        if config.mm_hidden_size != config.hidden_size:
-            raise ValueError("Identity projector requires equal vision/text dimensions")
-        return nn.Identity()
-    match = re.fullmatch(r"mlp([1-9]\d*)x_gelu", kind)
-    if match is None:
-        raise ValueError(f"Unknown projector type: {kind}")
-    modules = [nn.Linear(config.mm_hidden_size, config.hidden_size)]
-    for _ in range(1, int(match[1])):
-        modules.extend((nn.GELU(), nn.Linear(config.hidden_size, config.hidden_size)))
-    return nn.Sequential(*modules)
 
 
 class LlavaQwen2Model(Qwen2Model):
@@ -62,16 +46,17 @@ class LlavaQwen2ForCausalLM(LlavaMultimodalMixin, Qwen2ForCausalLM):
         if isinstance(module, LlavaQwen2Model) and hasattr(module, "image_newline"):
             init.normal_(module.image_newline, std=self.config.hidden_size ** -0.5)
 
-    def forward(self, input_ids=None, attention_mask=None, position_ids=None, past_key_values=None,
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
                 inputs_embeds=None, labels=None, images=None, image_sizes=None, **kwargs):
         if inputs_embeds is None:
-            input_ids, position_ids, attention_mask, past_key_values, inputs_embeds, labels = (
+            input_ids, position_ids, attention_mask, cache, inputs_embeds, labels = (
                 self.prepare_inputs_labels_for_multimodal(input_ids, position_ids, attention_mask,
-                                                         past_key_values, labels, images, image_sizes))
+                                                         cache, labels, images, image_sizes))
         elif images is not None:
             raise ValueError("Pass images with input_ids, not with inputs_embeds")
         return super().forward(input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
-                               past_key_values=past_key_values, inputs_embeds=inputs_embeds, labels=labels, **kwargs)
+                               past_key_values=cache, inputs_embeds=inputs_embeds, labels=labels, **kwargs)
 
     @torch.no_grad()
     def generate(self, inputs=None, images=None, image_sizes=None, **kwargs):

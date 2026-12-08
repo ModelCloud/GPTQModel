@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 import pytest
 import torch
+from module_tree.looper_doubles import ProcessorDouble
 
 from gptqmodel.looper.forward_executor import ForwardExecutor
 from gptqmodel.utils.looper_helpers import clone_module_for_devices
@@ -96,7 +97,7 @@ def _run_parallel_dispatch(compute_device_filter, num_batches=4):
     ):
         outputs = executor.run(
             module=layer,
-            processor=SimpleNamespace(
+            processor=ProcessorDouble(
                 num_batches=num_batches,
                 _set_current_batch_index=lambda _index: None,
             ),
@@ -170,7 +171,7 @@ def test_single_surviving_device_keeps_serial_fallback():
 
     executor.run(
         module=torch.nn.Linear(1, 1),
-        processor=SimpleNamespace(num_batches=1),
+        processor=ProcessorDouble(num_batches=1),
         layer_inputs=[[torch.zeros(1, 1)]],
         layer_input_kwargs=[{}],
         position_ids=[],

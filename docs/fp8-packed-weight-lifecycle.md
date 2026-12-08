@@ -3,8 +3,8 @@
 GPT-QModel stores `TorchFP8Linear.weight` in its FP8 checkpoint dtype, one byte
 per code. A requested FP16 or BF16 model dtype controls activations and ordinary
 model tensors; it must not widen packed codes or narrow the FP32 inverse scale
-and checkpoint bias. Accelerate casts floating checkpoint tensors during load,
-so the loader hands Accelerate a temporary checkpoint without the packed
+and checkpoint bias. The checkpoint loader casts floating tensors during load,
+so GPT-QModel hands it a temporary checkpoint without the packed
 weights and restores those bytes from the source checkpoint. Module moves apply
 the requested device change to byte views and restore their native dtypes.
 
@@ -17,8 +17,8 @@ flowchart TD
     C --> D{"Checkpoint is safetensors?"}
     D -- Yes --> E["_remap_safetensors_checkpoint_keys<br/>exclude_names = packed FP8 weights"]
     E --> F["Temporary checkpoint without packed weights"]
-    F --> G["accelerate.load_checkpoint_in_model<br/>casts only dense floating tensors"]
-    D -- "No: .bin or unreadable shard" --> H["accelerate.load_checkpoint_in_model<br/>casts every floating tensor"]
+    F --> G["weight_loader.load_checkpoint_in_model<br/>casts only dense floating tensors"]
+    D -- "No: unreadable shard" --> H["weight_loader.load_checkpoint_in_model<br/>casts every floating tensor"]
     G --> I["_restore_checkpoint_buffers<br/>reads packed weights from the source checkpoint"]
     H --> I
     I --> J{"Source dtype and shape match?"}
@@ -45,27 +45,27 @@ flowchart TD
 
 | Operation | Before | After |
 | --- | --- | --- |
-| FP16/BF16 checkpoint load (`gptqmodel/utils/model.py:3478`, `:3540`) | Accelerate read every FP8 `weight`, cast it to the requested model dtype, and staged the whole shard on the target device | `_remap_safetensors_checkpoint_keys` (`:3095`) writes a temporary checkpoint without the packed weights, so Accelerate never sees them |
+| FP16/BF16 checkpoint load (`gptqmodel/utils/model.py:3478`, `:3540`) | The old Accelerate load read every FP8 `weight`, cast it to the requested model dtype, and staged the whole shard on the target device | `_remap_safetensors_checkpoint_keys` (`:3095`) writes a temporary checkpoint without the packed weights, so the loader never sees them |
 | Packed-weight restore (`gptqmodel/utils/model.py:3310`) | `_restore_checkpoint_buffers` reread the FP8 value after the widened copy existed | It reads the FP8 value from the source checkpoint (`name_map` applies key conversion) and assigns it on the `device_map` target |
-| Missing-key detection (`gptqmodel/utils/model.py:2862`) | Used the checkpoint Accelerate received | Adds the packed names the loader restored itself, so `tie_weights(missing_keys=...)` sees the full checkpoint |
+| Missing-key detection (`gptqmodel/utils/model.py:2862`) | Used the checkpoint the loader received | Adds the packed names the loader restored itself, so `tie_weights(missing_keys=...)` sees the full checkpoint |
 | Module dtype/device move (`gptqmodel/nn_modules/qlinear/fp8.py:747`) | `nn.Module._apply` cast FP8 codes and FP32 scale/bias to the requested dtype | `preserve_storage` applies the move to byte views, then restores the source dtype and shape |
 | BF16 bias reload (`gptqmodel/models/loader.py:3335`) | FP8 bias could be rounded to BF16 | The existing FP32 metadata restore path includes FP8 bias |
 | Invalid source or target | Could retain a widened or default buffer | Raises before returning the loaded model |
 
 The safetensors-only exclusion is a compatibility boundary. A pickle
-checkpoint, or an index whose shards are not all safetensors, falls back to the
-previous Accelerate load and then restores the packed bytes; it is correct but
-keeps the old peak. The fallback is deliberate: rewriting a pickle or a
-non-safetensors shard would change the container contract.
+checkpoint, or an index whose shards are not all safetensors, is refused by
+`WeightLoader` (see [weight-loader.md](weight-loader.md)); GPT-QModel never
+unpickles or rewrites such a shard.
 
 The restore step accepts a single checkpoint file, an indexed safetensors
-checkpoint, or a directory resolved the same way as Accelerate. For a
+checkpoint, or a directory resolved the same way as
+`weight_loader.checkpoint_files`. For a
 key-converted checkpoint without packed weights, it reads the converted
 temporary checkpoint; when packed weights are present, it reads the source
 checkpoint and applies the key conversion through `name_map`.
 Packed tensors must have the module's declared FP8 dtype; a widened source
 cannot be silently re-encoded as FP8. BF16 scales and biases use the FP32
-restore names, while FP16 metadata uses Accelerate's existing FP32
+restore names, while FP16 metadata uses the loader's existing FP32
 preservation behavior. `TorchFP8Linear._apply` preserves the original dtype
 of each packed weight, scale, and bias when the module moves.
 

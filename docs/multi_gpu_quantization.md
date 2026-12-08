@@ -19,11 +19,11 @@ Inside `quantize_deepseek.py`, configure the pool using the logical CUDA
 indices visible to that process (`cuda:0` and `cuda:1` in this example):
 
 ```python
-from gptqmodel import CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import CalibrationConfig, GPTQModel, GPTQConfig
 from gptqmodel.quantization.config import VramStrategy
 
 model_id = "MODEL_REPO_OR_LOCAL_PATH"
-quant_config = QuantizeConfig(
+quant_config = GPTQConfig(
     bits=4,
     group_size=128,
     device="cuda:0",
@@ -47,8 +47,9 @@ eligible when quantization starts.
 For a dense model, `moe_vram_strategy` does not apply. To distribute dense
 module work, configure `dense_vram_strategy` and
 `dense_vram_strategy_devices` instead. Loading an already-quantized model
-across GPUs is a separate operation and can use `device_map="auto"`; that
-controls inference placement, not quantization parallelism.
+across GPUs is a separate operation and can use `placement="accel"` (see
+[WeightLoader and the placement language](weight-loader.md)); that controls
+inference placement, not quantization parallelism.
 
 ## Explicit device sequences
 
@@ -213,8 +214,7 @@ flowchart TD
 ```
 
 The scope wraps every Defuser entry point: the native load and quantize load at
-`gptqmodel/models/loader.py:1282` and the DeepSeek V4 MTP conversion at
-`gptqmodel/models/definitions/deepseek_v4.py:353`.
+`gptqmodel/models/loader.py:1282`.
 
 Failure contract:
 
@@ -410,7 +410,7 @@ flowchart TD
 
 | Mechanism | Before | After |
 | --- | --- | --- |
-| `_accumulate_awq_weight_mean` (`gptqmodel/looper/awq_processor.py`) | `w_sum += member.sum(0)` on `layers[0]`'s device | Reductions gathered with `.to(w_sum.device)` |
+| `weight_mean` (`gptqmodel/quantization/awq/search.py`) | `w_sum += member.sum(0)` on `layers[0]`'s device | Reductions gathered with `.to(w_sum.device)` |
 | `_compute_best_scale` candidate replay | Scale applied to every member on `layers[0]`'s device | Scale moved to each member's device |
 | `apply_scale` (`gptqmodel/quantization/awq/quantize/scale.py`) | Whole group moved onto `layers[0]`'s device | Norm anchored groups fold in place; only linear/activation groups co-locate |
 
@@ -897,13 +897,15 @@ checks actual movers with 8 workers and 32 tasks per process; the settings-updat
 regression separately checks retained VMM allocations. The explicit nested-copy
 option cannot override allocator safety guards.
 
-Inference is **not** covered by this routing. Loading the quantized model with
-`device_map="auto"` installs accelerate's `AlignDevicesHook`, whose
-`send_to_device` moves activations with a plain `Tensor.to`; on an asymmetric
+Inference is **not** covered by this routing. Loading the quantized model across
+devices (for example `placement="accel"`) installs `gptqmodel.weight_loader`'s
+`AlignDevicesHook`, whose `send_to_device` moves activations with a plain `Tensor.to`; on an asymmetric
 ROCm topology that still segfaults (exit 139) inside `hipMemcpyPeerAsync`.
 Measured on 2x R9700 (`gfx1201`, ROCm 7.16.26385): quantization completes, then
 `generate()` on the same two devices crashes from
-`accelerate.hooks.AlignDevicesHook.pre_forward -> send_to_device`. Until that
+`accelerate.hooks.AlignDevicesHook.pre_forward -> send_to_device` (measured
+before the move to `gptqmodel.weight_loader`, whose hook moves activations the
+same way). Until that
 move is routed through `safe_move_to`, run inference on a single device on such
 a topology.
 
@@ -912,10 +914,10 @@ environment variables:
 
 ```python
 from gptqmodel import GPTQModel
-from gptqmodel.quantization.config import QuantizeConfig
+from gptqmodel.quantization.config import GPTQConfig
 from gptqmodel.utils.p2p import P2PConfig
 
-config = QuantizeConfig(
+config = GPTQConfig(
     bits=4,
     p2p=P2PConfig(
         mode="auto",       # "auto" | "on" (force) | "off" (skip pre-enablement)
@@ -1199,3 +1201,37 @@ Caveats:
   `memory_reserved`, `memory_stats`, `memory_summary`, `mem_get_info` and
   `empty_cache()` all keep working.
 * `expandable_segments` is a native-allocator feature and is ignored here.
+
+## GB10 device-to-host transfers
+
+GPU packers, EXL3 quantization and checkpoint offload use
+`gptqmodel.utils.host.to_cpu` for dense host transfers. Device placement routes
+host moves through the same function. The source tensor's CUDA ordinal selects
+the policy independently for each transfer.
+
+```mermaid
+flowchart TD
+    A["to_cpu"] --> B{"Dense NVIDIA GB10 source?"}
+    B -->|No| C["Tensor.to"]
+    B -->|Yes| D["to_cpu_pinned_staged"]
+    D --> E{"Pinned scratch available?"}
+    E -->|Yes| F["Copy a chunk on the current stream"]
+    F --> G["Wait, then copy into pageable CPU storage"]
+    G -->|More chunks| F
+    E -->|Allocation failed| H{"Smaller buffer available or possible?"}
+    H -->|Yes| E
+    H -->|No| I["Raise with the allocation error"]
+    style I fill:#ffd6d6,color:#222
+```
+
+| Situation | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Ordinary dense GB10 host move | Call site selected native or pinned copy | Shared policy stages every tensor size |
+| Pinned allocation failure on GB10 | Retried into pageable memory | Reuses available scratch or reduces the request down to one element before raising |
+| Caller provides a pinned CPU destination to `copy_tensor_to` | Direct copy | Direct copy |
+
+Staged transfers return CPU-readable data even when the caller allows a
+nonblocking move. A staging dictionary may be reused between sequential calls
+and should be owned by one worker. The workaround applies only to transfers
+routed through these helpers. Direct third-party CUDA calls and implicit
+scalar reads have their own transfer behavior.

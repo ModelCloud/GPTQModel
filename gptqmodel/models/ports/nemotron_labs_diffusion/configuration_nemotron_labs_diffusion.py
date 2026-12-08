@@ -12,7 +12,7 @@ from transformers import PreTrainedConfig
 
 class NemotronLabsDiffusionConfig(PreTrainedConfig):
     model_type = "nemotron_labs_diffusion"
-    keys_to_ignore_at_inference = ["past_key_values"]
+    keys_to_ignore_at_inference = ["cache"]
     ignore_keys_at_rope_validation = {"llama_4_scaling_beta"}
 
     def __init__(

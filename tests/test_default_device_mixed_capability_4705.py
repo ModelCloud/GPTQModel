@@ -117,4 +117,16 @@ def test_mixed_capability_refusal_names_a_way_forward(monkeypatch):
     assert "cuda:0=12.0" in message
     assert "cuda:1=8.9" in message
     assert "CUDA_VISIBLE_DEVICES" in message
-    assert "max_memory" in message
+    # GPTQModel.load rejects `max_memory` since #6473, so the remedy must name
+    # its placement budget; `max_memory` stays for the Transformers bridge (#6569).
+    assert "placement=Placement.budget(" in message
+    assert "`max_memory` with Transformers' `from_pretrained`" in message
+
+
+def test_mixed_capability_remedy_names_arguments_gptqmodel_load_accepts():
+    from gptqmodel.models.loader import _reject_accelerate_placement_kwargs
+
+    # The suggested argument is accepted; the bare Accelerate one is not.
+    _reject_accelerate_placement_kwargs("GPTQModel.load", {"placement": "accel:0"})
+    with pytest.raises(TypeError, match=r"Placement\.budget"):
+        _reject_accelerate_placement_kwargs("GPTQModel.load", {"max_memory": {0: "20GiB"}})

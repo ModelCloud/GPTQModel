@@ -60,7 +60,7 @@ class Test(ModelTest):
             self.NATIVE_MODEL_ID,
             adapter=self.adapter,
             backend=backend,
-            device_map="auto",
+            placement="accel",
         )
 
         # print(model)
@@ -87,7 +87,7 @@ class Test(ModelTest):
             adapter_revision="afb7b878f927bac8e8e517e9c2d4e1bfe7c45844",
             adapter_sha256="2d55a486c4044f260926bbb83d8a7720d33e5a16506474c32fb81943a9095bde",
             backend=backend,
-            device_map="auto",
+            placement="accel",
         )
 
         result = self.generate_stable_with_limit(

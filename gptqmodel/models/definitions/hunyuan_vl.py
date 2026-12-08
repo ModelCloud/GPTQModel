@@ -3,10 +3,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from typing import Any, Dict
-
-from transformers import ProcessorMixin
-
 from ...utils.looper_helpers import normalize_device_like
 from ...utils.model import MODALITY, move_to
 from ...utils.offload import offload_to_disk
@@ -14,7 +10,6 @@ from .._const import CPU
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
-from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 
 class HunYuanVLPilProcessor:
@@ -49,6 +44,8 @@ class HunYuanVLQModel(BaseQModel):
     )
 
     require_load_processor = True
+    conversation_calibration = True
+    chat_template_kwargs = {"processor_kwargs": {"padding": True}}
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
 
@@ -121,43 +118,6 @@ class HunYuanVLQModel(BaseQModel):
 
         for parent, name in modules:
             setattr(parent, name, move_to(getattr(parent, name), device=CPU))
-
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
-
-    def load_processor(self) -> ProcessorMixin:
-        # BaseQModel already loaded the vendored (PIL-backend) processor with the
-        # normalized tokenizer through this definition's loader.
-        return self.processor
-
-    @classmethod
-    def prepare_inputs_for_conversations(
-        cls,
-        processor: ProcessorMixin,
-        conversations: list[dict] | list[list[dict]],
-    ):
-        return processor.apply_chat_template(
-            conversations,
-            add_generation_prompt=True,
-            tokenize=True,
-            return_dict=True,
-            return_tensors="pt",
-            processor_kwargs={"padding": True},
-        )
-
-    def prepare_dataset(
-        self,
-        calibration_dataset,
-        batch_size: int = 1,
-        **kwargs,
-    ) -> list[Dict[str, Any]]:
-        return prepare_vlm_calibration_dataset(
-            self,
-            calibration_dataset,
-            batch_size=batch_size,
-            options=kwargs,
-            preprocess_func=self.preprocess_dataset,
-        )
 
 
 __all__ = ["HunYuanVLPilProcessor", "HunYuanVLQModel"]

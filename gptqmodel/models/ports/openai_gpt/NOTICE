@@ -1,0 +1,3 @@
+Independent implementation following “Improving Language Understanding by
+Generative Pre-Training” and the openai-community/openai-gpt checkpoint.
+https://huggingface.co/openai-community/openai-gpt

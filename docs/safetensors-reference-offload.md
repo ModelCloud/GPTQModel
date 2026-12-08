@@ -1,11 +1,10 @@
 # Safetensors reference offload
 
-`offload_to_safetensors_reference()` records byte ranges from an existing
-safetensors file and hashes from the live tensors. It then replaces the module's
-tensors with meta tensors. The caller owns the source file and must keep it
-available until export. This path
-does not install Accelerate hooks, so `undo_offload_to_disk()` cannot restore the
-module from the reference index.
+The writer's offload-index resolution still accepts reference entries
+(`{"safetensors_file": path, "weight_name": key, ...}`) and copies their byte
+ranges straight into the export; `OffloadedWeightsLoader` reads them through
+targeted mmaps. GPT-QModel itself no longer writes reference-only offloads:
+an unchanged module is rebound to views of its source instead (below).
 
 The reference index and streaming writer share the safetensors dtype map.
 When PyTorch exposes `float8_e4m3fnuz` and `float8_e5m2fnuz`, they use the
@@ -85,29 +84,27 @@ The quantization looper offloads the untouched base modules (`embed_tokens`,
 the final norm) while the layer loop runs. It used to re-serialize each module
 with `safetensors.save_file`, even when the source checkpoint already held the
 same bytes. `offload_to_disk(..., source_root=..., source_checkpoint=...)` now
-builds an Accelerate-compatible index that points at the source safetensors
-payload. Unlike `offload_to_safetensors_reference()`, this path installs the
-normal Accelerate disk-offload hook, so `undo_offload_to_disk()` still
-materializes the module in-session.
+proves the module's bytes equal the source and then rebinds the module's
+tensors as views of the source shard (`back_module_with_source`): nothing is
+written, no hook is installed, and the module stays an ordinary CPU module.
 
 The reference is fail-closed. Every module tensor must be present in the
 source, with the same dtype and shape, and its bytes must equal the source
-payload; otherwise the looper writes the old `module.safetensors` bundle. A
+payload; otherwise the module is file-backed (`filebacked.safetensors`). A
 source inside the target offload directory is also rejected. This covers
 fusion and rotation, which can rewrite a base module before the offload.
 
 ```mermaid
 flowchart TD
     A["offload_to_disk(base_modules, source_root, source_checkpoint)"] --> B["_source_checkpoint_tensor_map<br/>model.safetensors or index.json"]
-    B -- "not safetensors" --> E["_bundle_module_state_dict<br/>write module.safetensors"]
+    B -- "not safetensors" --> E["file_back_module<br/>write filebacked.safetensors"]
     B -- "mapped" --> C["_module_source_reference_index"]
     C --> P["_source_payload_sha256_if_equal<br/>readinto one 16 MiB chunk,<br/>torch.equal vs live uint8 view,<br/>sha256 the compared bytes"]
     P --> D{"every tensor present,<br/>same dtype/shape,<br/>equal bytes,<br/>outside offload dir?"}
     D -- "no" --> E
-    D -- "yes" --> F["write index.json only"]
-    F --> G["disk_offload installs Accelerate hook"]
-    E --> G
-    G --> H["undo_offload_to_disk restores the module"]
+    D -- "yes" --> F["back_module_with_source<br/>views of the source shard, nothing written"]
+    F --> H["ordinary CPU module, no hook"]
+    E --> H
     classDef fallback fill:#fff4e5,stroke:#b36b00,color:#111;
     class E,D fallback;
 ```
@@ -146,7 +143,7 @@ the content-mismatch fallback, and an end-to-end quantize/save round trip.
 
 ## Pinned host staging cache
 
-`move_module_to_cpu_pinned()` and Accelerate's checkpoint staging allocate
+`move_module_to_cpu_pinned()` and checkpoint staging allocate
 non-swappable host blocks. Deleting the staging tensor only returns the block
 to PyTorch's process-wide pinned cache, so `RssShmem` stays resident.
 `gptqmodel.utils.torch.release_pinned_host_cache()` calls

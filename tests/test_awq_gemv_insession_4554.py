@@ -455,3 +455,80 @@ def test_awq_gemv_fast_quantize_save_and_reload_on_cpu(tmp_path, fmt, native_cls
     with torch.inference_mode():
         relogits = reloaded(ids).logits
     assert torch.equal(relogits, logits)
+
+
+def _transposed_gemv_fast_epilogue(codes, scales, zeros, group_size):
+    """The pre-fix dequant epilogue: transposed codes times an ``[in, out]`` table."""
+
+    groups = torch.arange(codes.shape[1], device=codes.device) // group_size
+    scale = scales.to(torch.float32)[groups, :]
+    offset = zeros.to(torch.float32)[groups, :]
+    return (codes.to(torch.float32).t() * scale + offset).t().contiguous()
+
+
+@pytest.mark.parametrize("in_features, group_size", [(256, 128), (192, 128), (256, -1)])
+def test_awq_gemv_fast_dequant_layout_is_bitwise_identical(in_features, group_size):
+    # The epilogue now applies the per-group scale/offset in the codes' own
+    # [out, in] layout (a broadcast when groups tile in_features, a gather when
+    # the last group is partial). Each element is still one FP32 multiply and
+    # add, so the result must be bitwise equal to the transposed formulation.
+    from gptqmodel.utils.model_dequant import _dequantize_awq_gemv_fast
+
+    torch.manual_seed(5109)
+    out_features = 128
+    effective = in_features if group_size <= 0 else group_size
+    padded_groups = -(-in_features // effective) + 1  # checkpoints pad the group axis
+    qweight = torch.randint(-(2**15), 2**15, (out_features // 4, in_features), dtype=torch.int32).to(torch.int16)
+    scales = (torch.rand(padded_groups, out_features) * 0.02 + 0.005).half()
+    zeros = (torch.randn(padded_groups, out_features) * 0.05).half()
+
+    weight = _dequantize_awq_gemv_fast(qweight, zeros, scales, bits=4, group_size=group_size)
+
+    # Codes recovered independently: a zero scale and zero offset would hide
+    # them, so rebuild the integer codes through a unit-scale, zero-offset call.
+    codes = _dequantize_awq_gemv_fast(
+        qweight, torch.zeros_like(zeros), torch.ones_like(scales), bits=4, group_size=group_size
+    )
+    assert codes.min() >= 0 and codes.max() <= 15 and codes.unique().numel() == 16
+    expected = _transposed_gemv_fast_epilogue(codes.to(torch.int32), scales, zeros, effective)
+    assert weight.shape == (out_features, in_features)
+    assert weight.dtype == torch.float32
+    assert weight.is_contiguous()
+    assert torch.equal(weight, expected)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA or ROCm accelerator")
+def test_awq_gemv_fast_dequant_is_not_dominated_by_a_strided_epilogue():
+    # On gfx1201 the transposed epilogue took 192 ms for one 4096x14336
+    # (Mistral down_proj) layer; the whole dequant was ~95x a contiguous FP32
+    # multiply-add over the same elements, so AUTO-loaded GEMV_FAST checkpoints
+    # on ROCm decoded at 0.1 tok/s. The fixed path is ~3x that baseline.
+    from gptqmodel.utils.model_dequant import _dequantize_awq_gemv_fast
+
+    device = torch.device("cuda", torch.cuda.current_device())
+    out_features, in_features, group_size = 4096, 14336, 128
+    groups = in_features // group_size
+    qweight = torch.randint(-(2**15), 2**15, (out_features // 4, in_features), dtype=torch.int32, device=device)
+    qweight = qweight.to(torch.int16)
+    scales = torch.rand(groups, out_features, device=device).half()
+    zeros = torch.rand(groups, out_features, device=device).half()
+    dense = torch.randint(0, 16, (out_features, in_features), dtype=torch.int32, device=device)
+
+    def _median_ms(fn, reps=5):
+        fn()
+        torch.cuda.synchronize(device)
+        times = []
+        for _ in range(reps):
+            start = torch.cuda.Event(enable_timing=True)
+            stop = torch.cuda.Event(enable_timing=True)
+            start.record()
+            fn()
+            stop.record()
+            torch.cuda.synchronize(device)
+            times.append(start.elapsed_time(stop))
+        return sorted(times)[len(times) // 2]
+
+    baseline = _median_ms(lambda: dense.to(torch.float32) * 1.5 + 0.5)
+    dequant = _median_ms(lambda: _dequantize_awq_gemv_fast(qweight, zeros, scales, bits=4, group_size=group_size))
+
+    assert dequant < 20 * baseline, f"dequant {dequant:.2f} ms vs contiguous FP32 baseline {baseline:.2f} ms"

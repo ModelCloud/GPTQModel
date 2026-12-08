@@ -1,0 +1,56 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Llama feed-forward and normalization layers for dense and packed projections."""
+
+import torch
+from torch import nn
+
+from .nn import rms_norm
+
+
+class LlamaRMSNorm(nn.Module):
+    def __init__(self, hidden_size, eps=1e-6):
+        super().__init__()
+        self.weight = nn.Parameter(torch.ones(hidden_size))
+        self.variance_epsilon = eps
+
+    def forward(self, hidden_states):
+        return self.weight * rms_norm(hidden_states, self.variance_epsilon)
+
+
+class GatedMLP(nn.Module):
+    """Construct the three checkpoint-named projections using the caller's linear factory."""
+
+    gate_name = "gate_proj"
+    up_name = "up_proj"
+    down_name = "down_proj"
+
+    def __init__(self, hidden_size, intermediate_size, *, bias, linear, down_bias=None):
+        super().__init__()
+        self.hidden_size = hidden_size
+        self.intermediate_size = intermediate_size
+        self.add_module(self.gate_name, linear(hidden_size, intermediate_size, bias=bias))
+        self.add_module(self.up_name, linear(hidden_size, intermediate_size, bias=bias))
+        self.add_module(self.down_name, linear(intermediate_size, hidden_size, bias=bias if down_bias is None else down_bias))
+
+    def forward(self, x, activation):
+        gate = activation(getattr(self, self.gate_name)(x))
+        return getattr(self, self.down_name)(gate * getattr(self, self.up_name)(x))
+
+
+class TwoProjectionMLP(nn.Module):
+    """Bias-configurable up/down projections with a caller-owned activation."""
+
+    act_fn: nn.Module
+    up_name = "up_proj"
+    down_name = "down_proj"
+
+    def __init__(self, hidden_size, intermediate_size, *, bias, linear):
+        super().__init__()
+        self.hidden_size = hidden_size
+        self.intermediate_size = intermediate_size
+        self.add_module(self.up_name, linear(hidden_size, intermediate_size, bias=bias))
+        self.add_module(self.down_name, linear(intermediate_size, hidden_size, bias=bias))
+
+    def forward(self, x):
+        return getattr(self, self.down_name)(self.act_fn(getattr(self, self.up_name)(x)))

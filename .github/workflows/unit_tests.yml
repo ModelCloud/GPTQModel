@@ -8,6 +8,18 @@ defaults:
 
 on:
   repository_dispatch:
+  # This workflow owns the authoritative matrix (1872 files planned by
+  # `.github/scripts/ci_workflow.py`), but every trigger was external: the
+  # repository_dispatch above and manual dispatch below. Nothing ran it on a
+  # schedule, and its run history shows the consequence — last success
+  # 2026-06-06, last run 2026-10-22 (cancelled). A merge wave could therefore
+  # break 100+ nodes without any workflow going red.
+  #
+  # A `schedule` event carries no inputs, exactly like `repository_dispatch`:
+  # every `github.event.inputs.*` reference falls back the same way, and
+  # `ci_write_runner_outputs.sh` treats a missing `max-parallel` as optional.
+  schedule:
+    - cron: '0 6 * * *'
   workflow_dispatch:
     inputs:
       title:

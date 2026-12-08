@@ -14,7 +14,6 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from accelerate import init_empty_weights
 from torch import nn
 from transformers import (
     AutoConfig,
@@ -37,6 +36,7 @@ from gptqmodel.models.definitions.qwen2_5_vl import Qwen2_5_VLQModel
 from gptqmodel.models.definitions.qwen2_vl import Qwen2VLQModel
 from gptqmodel.models.definitions.qwen3_vl import Qwen3_VL_MoeQModel, Qwen3_VLQModel
 from gptqmodel.models.definitions.voxtral import VoxtralGPTQ
+from gptqmodel.weight_loader import init_empty_weights
 
 
 def _bare(cls, model=None):
@@ -106,11 +106,9 @@ def test_list_valued_norm_path_resolves_without_nesting():
     """C1: a list declaration must not be wrapped again or used as a string."""
 
     instance = _bare(Qwen2VLQModel, _module_with_path("model.language_model.norm"))
-    # The third entry is the headless `qwen2_vl_text` layout (norm at the root).
     assert instance._pre_lm_head_norm_candidates() == [
         "model.language_model.norm",
         "language_model.norm",
-        "norm",
     ]
     assert instance.norm_module_names(skip=("no-match",)) == ["model.language_model.norm"]
 

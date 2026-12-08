@@ -10,9 +10,7 @@ from typing import Any, Dict
 import torch
 
 from ...utils.calibration import batched_conversations
-from ...utils.model import MODALITY, move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
+from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ._vlm_calibration import prepare_vlm_calibration_dataset
@@ -31,6 +29,7 @@ class LocateAnythingQModel(BaseQModel):
     # Loaded on demand for calibration; text-only consumers need no media assets.
     require_load_processor = False
     support_batch_quantize = False
+    base_modules_include_root_siblings = True
 
     out_of_model_tensors = {
         "files": [
@@ -41,6 +40,7 @@ class LocateAnythingQModel(BaseQModel):
     }
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
+    calibration_vision_module = "vision_model"
 
     lm_head = "language_model.lm_head"
     pre_lm_head_norm_module = "language_model.model.norm"
@@ -58,13 +58,11 @@ class LocateAnythingQModel(BaseQModel):
         },
     ]
 
-    @classmethod
-    def get_base_modules(cls, model):
-        base_modules = super().get_base_modules(model)
-        for name, _module in model.named_children():
-            if name != "language_model" and name not in base_modules:
-                base_modules.append(name)
-        return base_modules
+    calibration_device_modules = (
+        "language_model.model.embed_tokens",
+        "vision_model",
+        "mlp1",
+    )
 
     def load_processor(self):
         return self.loader.load_processor(
@@ -82,30 +80,10 @@ class LocateAnythingQModel(BaseQModel):
         return tree
 
     def pre_quantize_generate_hook_start(self):
-        text_model = self.model.language_model.model
-        text_model.embed_tokens = self.pre_quantize(text_model.embed_tokens)
-        self.model.vision_model = self.pre_quantize(self.model.vision_model)
-        self.model.mlp1 = self.pre_quantize(self.model.mlp1)
-
-    def pre_quantize_generate_hook_end(self):
-        text_model = self.model.language_model.model
-        modules = (
-            (text_model, text_model.embed_tokens),
-            (self.model, self.model.vision_model),
-            (self.model, self.model.mlp1),
-        )
-        if self.quantize_config.offload_to_disk:
-            for parent, module in modules:
-                offload_to_disk(
-                    model=parent,
-                    module=module,
-                    disk_path=self.quantize_config.offload_to_disk_path,
-                )
-            return
-
-        text_model.embed_tokens = move_to(text_model.embed_tokens, device=CPU)
-        self.model.vision_model = move_to(self.model.vision_model, device=CPU)
-        self.model.mlp1 = move_to(self.model.mlp1, device=CPU)
+        # `pre_quantize` restores disk-offloaded modules and stages host-only
+        # encoders; the base end hook releases the same declared modules.
+        for path in self.calibration_device_modules:
+            self.model.set_submodule(path, self.pre_quantize(self.model.get_submodule(path)))
 
     def _prepare_calibration_batches(self, conversations):
         processor = self.load_processor()
@@ -149,25 +127,12 @@ class LocateAnythingQModel(BaseQModel):
     ) -> Dict[str, Any]:
         example = super().move_input_capture_example(example, data_device)
         pixel_values = example.get("pixel_values")
-        if not torch.is_tensor(pixel_values):
-            return example
-
-        vision_model = self.model.vision_model
-        first_parameter = next(vision_model.parameters(), None)
-        vision_device = getattr(first_parameter, "device", pixel_values.device)
-        vision_dtype = getattr(vision_model, "dtype", None)
-        if not isinstance(vision_dtype, torch.dtype):
-            vision_dtype = getattr(first_parameter, "dtype", None)
-        if isinstance(vision_dtype, torch.dtype):
-            example["pixel_values"] = pixel_values.to(
-                device=vision_device,
-                dtype=vision_dtype,
-            )
         image_grid_hws = example.get("image_grid_hws")
-        if image_grid_hws is not None:
+        if torch.is_tensor(pixel_values) and image_grid_hws is not None:
+            # The base vision cast already put pixel_values on the tower device.
             example["image_grid_hws"] = torch.as_tensor(
                 image_grid_hws,
-                device=vision_device,
+                device=pixel_values.device,
                 dtype=torch.int32,
             )
         return example

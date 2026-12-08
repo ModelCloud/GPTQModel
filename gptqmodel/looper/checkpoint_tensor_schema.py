@@ -16,9 +16,9 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import torch
-from safetensors import safe_open
 
 from ..nn_modules.qlinear._checkpoint_layout import TensorRule, torch_dtype
+from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
 from .checkpoint_store import CheckpointError
 
 

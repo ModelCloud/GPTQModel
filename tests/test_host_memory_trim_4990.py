@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 import torch
+from module_tree.looper_doubles import ModelDouble, ProcessorDouble
 
 import gptqmodel.looper.stage_layer as stage_layer_module
 from gptqmodel import QuantizeEmbed
@@ -278,7 +279,7 @@ class _StageLooperDouble:
 
 
 def _dummy_processor(*, finalize_raises: bool = False):
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         def __init__(self):
             self.forward = ForwardConfig(
                 required=True,
@@ -323,17 +324,20 @@ def _dummy_processor(*, finalize_raises: bool = False):
 
 
 def _dummy_gptq_model(*, wait_for_finalizers: bool):
-    class DummyGptqModel:
+    class DummyGptqModel(ModelDouble):
         def __init__(self):
-            self.model = torch.nn.Module()
-            self.model.config = types.SimpleNamespace(model_type="llama")
-            self.quantize_config = QuantizeConfig(
-                bits=4,
-                group_size=128,
-                offload_to_disk=False,
-                wait_for_submodule_finalizers=wait_for_finalizers,
+            model = torch.nn.Module()
+            model.config = types.SimpleNamespace(model_type="llama")
+            super().__init__(
+                model=model,
+                quantize_config=QuantizeConfig(
+                    bits=4,
+                    group_size=128,
+                    offload_to_disk=False,
+                    wait_for_submodule_finalizers=wait_for_finalizers,
+                ),
+                lm_head=None,
             )
-            self.lm_head = None
 
         def pre_quantize(self, module, module_path=None):
             return module

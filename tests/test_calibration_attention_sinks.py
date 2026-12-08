@@ -27,6 +27,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 import torch.nn as nn
+from module_tree.looper_doubles import ModelDouble
 
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.looper.exllamav3_processor import EXL3Processor
@@ -136,7 +137,7 @@ def _wrapped_hook(processor, name: str):
     """``processor``'s hook behind the looper's mask wrapper, as registered."""
 
     looper = ModuleLooper.__new__(ModuleLooper)
-    looper.gptq_model = None
+    looper.gptq_model = ModelDouble()
     return looper._masked_hook_wrapper(processor, processor.pre_process_fwd_hook(name), name)
 
 
@@ -323,6 +324,22 @@ def test_calibration_config_rejects_non_bool():
 def _linear() -> nn.Linear:
     torch.manual_seed(1)
     return nn.Linear(HIDDEN, 4, bias=False, dtype=torch.float32).eval()
+
+
+@pytest.mark.parametrize("exclude", [False, True])
+def test_llvq_hessian_uses_attended_non_sink_rows(exclude):
+    from gptqmodel.looper.llvq_processor import LLVQ, LLVQProcessor
+
+    layer = _linear()
+    task = LLVQ(layer)
+    processor = _flagged_processor(LLVQProcessor, exclude=exclude, tasks={"proj": task})
+    x = _inputs()
+    _bind_masks(processor, x)
+    _wrapped_hook(processor, "proj")(layer, (x,), layer(x))
+    rows = (_retained_rows(x) if exclude else x[_batch()[1].bool()]).double()
+    assert task.nsamples == len(rows)
+    hessian = task.materialize_hessian(torch.device("cpu"))
+    torch.testing.assert_close(hessian.double(), rows.T @ rows / len(rows), rtol=1e-6, atol=1e-7)
 
 
 def test_gptq_hessian_matches_float64_oracle_on_retained_rows():
@@ -703,7 +720,7 @@ def test_calibration_config_carries_the_sink_option():
     parameters = inspect.signature(BaseQModel.quantize).parameters
     assert "calibration_exclude_attention_sinks" not in parameters
     assert "CalibrationConfig" in str(parameters["calibration"].annotation)
-    assert CalibrationConfig().exclude_attention_sinks is False
+    assert CalibrationConfig().exclude_attention_sinks is None  # model default (#6498)
     config = CalibrationConfig(exclude_attention_sinks=True).bind(_identity_prepare, batch_size=2)
     assert config.exclude_attention_sinks is True
     assert config.batch_size == 2

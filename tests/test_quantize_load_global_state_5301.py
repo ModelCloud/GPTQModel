@@ -234,9 +234,10 @@ def test_every_construction_site_uses_the_guarded_window():
         f"whole load instead of transformers' dtype window (#5304): {offenders}"
     )
 
-    helper_calls = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and getattr(node.func, "id", None) == HELPER
-    ]
-    assert len(helper_calls) >= 3
+    def _calls(name: str) -> int:
+        return sum(isinstance(node, ast.Call) and getattr(node.func, "id", None) == name for node in ast.walk(tree))
+
+    # The dense load and `_direct_cpu_build` call the helper; the quantize
+    # path's no-offload load and meta-shell fallback both build through the latter.
+    assert _calls(HELPER) >= 2
+    assert _calls("_direct_cpu_build") >= 2

@@ -88,7 +88,7 @@ flowchart TD
 ## FP32 GGUF bias across checkpoint load and forward
 
 PR #3727 keeps an FP32 GGUF checkpoint bias through BF16 model loading and
-through `GGUFTorchLinear.forward`. Accelerate's `keep_in_fp32_modules` handles
+through `GGUFTorchLinear.forward`. The checkpoint loader's `keep_in_fp32_modules` handles
 FP16 model loads, but its BF16 path narrows every floating tensor. The loader
 therefore names only GGUF bias buffers for a second, selective read of their
 original checkpoint values. Single-file and indexed safetensors read only the
@@ -100,8 +100,8 @@ device. No dense weight or expanded cache is retained.
 flowchart TD
     A["ModelLoader.from_quantized collects GGUF bias names"] --> B["load_checkpoint_in_model_then_tie_weights"]
     B --> C{"Requested dtype BF16?"}
-    C -- "No" --> D["Accelerate loads checkpoint; FP16 keep list applies"]
-    C -- "Yes" --> E["Accelerate loads checkpoint as BF16"]
+    C -- "No" --> D["WeightLoader loads checkpoint; FP16 keep list applies"]
+    C -- "Yes" --> E["WeightLoader loads checkpoint as BF16"]
     E --> F["_restore_fp32_checkpoint_buffers reads named source bias tensors"]
     F -- "Missing or mismatched model slot" --> X["Raise RuntimeError"]
     F --> G["Replace registered GGUF bias with FP32 source value"]
@@ -117,8 +117,8 @@ flowchart TD
 
 | Mechanism | Before | After |
 | --- | --- | --- |
-| BF16 checkpoint load | `models/loader.py:2351-2364` passed a keep list that Accelerate ignores for BF16 | `utils/model.py:_restore_fp32_checkpoint_buffers` reads GGUF bias values from the checkpoint after loading |
-| Checkpoint source selection | A second read could choose a different whole-file format in a directory or silently miss an indexed bias | The restoration read follows Accelerate's file preference and raises if any requested bias is absent |
+| BF16 checkpoint load | `models/loader.py:2351-2364` passed a keep list that the checkpoint loader ignores for BF16 | `utils/model.py:_restore_fp32_checkpoint_buffers` reads GGUF bias values from the checkpoint after loading |
+| Checkpoint source selection | A second read could choose a different whole-file format in a directory or silently miss an indexed bias | The restoration read follows the checkpoint loader's file preference and raises if any requested bias is absent |
 | Dense forward bias | `nn_modules/qlinear/gguf.py:1913-1916` cast FP32 bias to the activation dtype before `_forward_dequant_matmul` | `GGUFTorchLinear.forward` moves bias across devices without narrowing it, then rounds the output once |
 | Packed weight storage | GGUF packed bytes persisted; dense fallback weight was temporary | The same packed bytes persist and the temporary dense weight is released after each forward |
 

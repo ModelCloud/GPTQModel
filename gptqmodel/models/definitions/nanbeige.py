@@ -10,6 +10,8 @@ from ..looped_capture import LoopedLayerCaptureMixin
 class NanbeigeQModel(LoopedLayerCaptureMixin, BaseQModel):
     """Physical Nanbeige layers are shared across logical loop/cache slots."""
 
+    awq_groups_from_tree_order = True
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.nanbeige.configuration_nanbeige.NanbeigeConfig",
         model_class="gptqmodel.models.ports.nanbeige.modeling_nanbeige.NanbeigeForCausalLM",

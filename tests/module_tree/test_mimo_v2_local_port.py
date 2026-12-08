@@ -133,6 +133,46 @@ def test_awq_scale_folds_preserve_real_dense_moe_and_swa_layers(layout, kv):
         assert groups == expected
 
 
+@pytest.mark.parametrize("layout", ["split", "fused_qkv"])
+@pytest.mark.parametrize("kv", [4, 2])
+def test_awq_o_proj_is_not_folded_into_input_layernorm_when_widths_match(layout, kv):
+    """`attention_sink_bias:!` closes the q/k/v block but is a parameter, not a module.
+
+    The config defaults use `head_dim == v_head_dim`, so `o_proj` reads exactly
+    `hidden_size` columns and the input norm's width no longer rejects it. The
+    planner used to keep `input_layernorm` as the previous op after that block and
+    folded `o_proj` into it (full-model change about 1e-1). `o_proj` reads the
+    attention output, so with no known producer it is quantized without a fold.
+    """
+    from awq_neutrality import assert_awq_folds_neutral
+
+    # Layer 0: full attention without a sink + dense MLP. Layer 1: SWA with a sink + routed MoE.
+    model = make_model(attention_projection_layout=layout, moe_layer_freq=[0, 1], num_key_value_heads=kv,
+                       swa_num_key_value_heads=kv, v_head_dim=8, swa_v_head_dim=8)
+    assert model.config.num_attention_heads * model.config.v_head_dim == model.config.hidden_size
+    ids = torch.randint(3, 60, (1, 8))
+
+    def forward():
+        return model(input_ids=ids, use_cache=False).logits
+
+    split = ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj")
+    qkv = ("self_attn.qkv_proj",) if layout == "fused_qkv" else split
+    for index, layer in enumerate(model.model.layers):
+        root = {}
+        handle = layer.mlp.register_forward_pre_hook(lambda module, args: root.update(mlp=args[0].detach().clone()))
+        with torch.inference_mode():
+            forward()
+        handle.remove()
+
+        def provider(wrapper, module, features, kwargs, root=root):
+            return MimoV2QModel.awq_get_modules_for_scaling(wrapper, module, {**features, **root}, kwargs)
+
+        checked = assert_awq_folds_neutral(MimoV2QModel, model, layer, forward, scaling_provider=provider)
+        attention = {(source, tuple(targets)) for source, targets, _ in checked if targets[0].startswith("self_attn.")}
+        assert attention == {("input_layernorm", qkv)}, index
+        assert any(source == "post_attention_layernorm" for source, _, _ in checked)
+
+
 @pytest.mark.parametrize("variant", ["MiMo-V2.5-Base", "MiMo-V2.5-Pro-Base", "MiMo-V2.6-Pro-RL", "MiMo-V2.6-Flash-RL"])
 def test_pinned_complete_checkpoint_key_inventory(tmp_path, variant):
     """Live owners equal the pinned index minus MTP/source-scale keys (stored as a SHA-256 digest)."""

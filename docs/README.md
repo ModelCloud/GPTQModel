@@ -24,6 +24,8 @@ pages below document specific features, compatibility boundaries, and implementa
 ### Quantization and calibration
 
 - [ADMM-Q weight quantization](admmq.md)
+- [OSTQuant weight quantization](ostquant.md)
+- [TWLA ternary weights with low-bit activations](twla.md)
 - [AWQ affine range and packed decode](awq-affine-range.md)
 - [Weight-grid fit limits](quantization-grid-bounds.md)
 - [AWQ calibration aggregation](awq-calibration-aggregation.md)
@@ -91,8 +93,13 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Quantization run summary](quantize-run-summary.md)
 - [Quantized embedding row decode](quantized-embedding-row-decode.md)
 - [Quantizer calibration flows: MoE native inputs, GGUF quality aliases, Hessian staging](quantizer-moe.md)
+- [Qwen4-35B-A3B support and synthetic checkpoints](qwen4.md)
 - [Ricursive generation, attention, and training contracts](ricursive-cached-generation.md)
 - [Safetensors reference offload](safetensors-reference-offload.md)
+- [SINQ (Sinkhorn-normalized weight quantization)](sinq.md)
+- [LLVQ shell-indexed shape–gain quantization](llvq.md)
+- [Tetra 2-bit block quantization](tetra.md)
+- [FITQ trellis quantization](fitq.md)
 - [Torch compile fallback](torch-compile-fallback.md)
 - [Transformers 5.22 model compatibility](transformers-5-compat.md)
 - [VPTQ (Vector Post-Training Quantization)](vptq.md)
@@ -110,6 +117,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [AWQ dequantization layouts](awq-dequant-layouts.md)
 - [AWQ split-K kernel boundaries](awq-kernel-splitk.md)
 - [AWQ packed layout](awq-packed-layout.md)
+- [AWQ pack-shape fallback](awq-pack-shape-fallback.md)
 - [AWQ runtime dtype precision](awq-runtime-dtype-precision.md)
 - [AWQ Torch forward decode range](awq-torch-decode-range.md)
 - [AWQ pack-time bias storage](awq-pack-bias-representability.md)
@@ -118,6 +126,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Checkpoint metadata and runtime decision contracts](checkpoint-and-runtime-contracts.md)
 - [EXL3 runtime weight lifecycle](exl3-runtime-weights.md)
 - [EXL3 wide activation dispatch](exl3-wide-activation-dispatch.md)
+- [EXL3 Hessian conditioning, output-channel scaling and proxy error](exl3-numerical-diagnostics.md)
 - [External runtime device mapping](external-runtime-device-mapping.md)
 - [Fused kernel dispatch and bias epilogues](fused-kernel-epilogues.md)
 - [Generate on a CPU-offloaded model](generate-cpu-offload-autograd.md)
@@ -167,7 +176,6 @@ pages below document specific features, compatibility boundaries, and implementa
 
 - [DeepSeek V4.1 Flash: checkpoint module inventory](deepseek-v41-module-inventory.md)
 - [Fusion kernel inventory](fusion-kernel-inventory.md)
-- [Kimi K3 native-source calibration](kimi-k3-native-source.md)
 - [Model tree resolution](model-tree-resolution.md)
 - [Module plans and model-definition tags](module-plan-guide.md)
 - [Module tree subset ordering](module-tree-ordering.md)
@@ -189,6 +197,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Hugging Face interoperability](hf-interop.md)
 - [Lazy checkpoint materialization](lazy-checkpoint-materialization.md)
 - [LeapQuant recurrent-state quantization](leapquant.md)
+- [TurboQuant KV-cache quantization](turboquant.md)
 - [Looper checkpoint/resume](looper-checkpoint-redesign.md)
 - [Cross-layer shared KV cache](looper-shared-kv-cache.md)
 - [Offload index resolution](offload-index-resolution.md)
@@ -200,6 +209,7 @@ pages below document specific features, compatibility boundaries, and implementa
 
 ### Devices, memory, and concurrency
 
+- [WeightLoader and the placement language](weight-loader.md)
 - [AWQ scale-search replay sizing and fallback thresholds](awq-scale-search-memory.md)
 - [Concurrency guards](concurrency.md)
 - [CPU pool lock scopes](cpu-pool-lock-scopes.md)
@@ -243,6 +253,7 @@ pages below document specific features, compatibility boundaries, and implementa
 
 ### Safety and validation
 
+- [Checkpoint file safety (WeightLoader)](weight-loader.md#checkpoint-safety)
 - [Accelerator test gates](accelerator-test-gates.md)
 - [Benchmark methodology](benchmark-methodology.md)
 - [OpenAI server exposure and media fetch bounds](openai-server-exposure.md)

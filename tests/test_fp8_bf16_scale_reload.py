@@ -11,6 +11,7 @@ from safetensors.torch import save_file
 
 from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
 from gptqmodel.utils.model import load_checkpoint_in_model_then_tie_weights
+from gptqmodel.weight_loader import Placement
 
 
 class _FP8Model(torch.nn.Module):
@@ -62,7 +63,7 @@ def test_fp8_e5m2_scale_reload_matches_independent_torch_oracle(tmp_path, dtype,
         model,
         checkpoint=str(checkpoint),
         dtype=dtype,
-        device_map={"": "cpu"},
+        placement=Placement.single("cpu"),
         keep_in_fp32_modules=["linear.weight_scale_inv"],
         fp32_bf16_buffer_names=["linear.weight_scale_inv"],
     )
@@ -88,7 +89,7 @@ def test_fp8_scale_reload_handles_single_file_key_conversion(tmp_path):
         model,
         checkpoint=str(checkpoint),
         dtype=torch.bfloat16,
-        device_map={"": "cpu"},
+        placement=Placement.single("cpu"),
         keep_in_fp32_modules=["linear.weight_scale_inv"],
         fp32_bf16_buffer_names=["linear.weight_scale_inv"],
         key_converter=lambda name: name.removeprefix("hf_"),
@@ -110,7 +111,7 @@ def test_fp8_scale_reload_rejects_missing_checkpoint_scale(tmp_path):
             _FP8Model(),
             checkpoint=str(checkpoint),
             dtype=torch.bfloat16,
-            device_map={"": "cpu"},
+            placement=Placement.single("cpu"),
             keep_in_fp32_modules=["linear.weight_scale_inv"],
             fp32_bf16_buffer_names=["linear.weight_scale_inv"],
         )

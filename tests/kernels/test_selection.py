@@ -33,6 +33,7 @@ from gptqmodel.nn_modules.qlinear.torch_cpu_avx512_awq import TorchCpuAvx512AwqL
 from gptqmodel.nn_modules.qlinear.torch_fused import TorchFusedLinear
 from gptqmodel.nn_modules.qlinear.torch_fused_awq import TorchFusedAwqLinear
 from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
+from gptqmodel.nn_modules.qlinear.tt_blockfloat import TTBlockfloatLinear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.utils import importer
 from gptqmodel.utils.backend import BACKEND, normalize_backend
@@ -44,9 +45,12 @@ from gptqmodel.utils.importer import (
     clear_validation_cache,
     expand_selector_device_family,
     iter_quant_linear_kernels,
-    normalize_device_device_map,
+    normalize_device_placement,
     select_quant_linear,
     validate_quant_linear,
+)
+from gptqmodel.utils.importer import (
+    _normalize_device_selection as normalize_device_device_map,  # shared core; HF bridge vocabulary
 )
 from gptqmodel.utils.rocm import IS_ROCM
 from gptqmodel.utils.threadx import _coerce_device
@@ -465,6 +469,99 @@ def test_cpu_auto_select_prioritizes_avx512_then_torch_aten_for_awq(monkeypatch)
         assert candidates[0] is TorchAtenAwqLinear
 
 
+def test_select_quant_linear_defaults_pack_dtype_for_cpu():
+    """Omitting ``pack_dtype`` resolves the layout default instead of failing."""
+
+    selected = select_quant_linear(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        device=DEVICE.CPU,
+        backend=BACKEND.AUTO,
+        format=FORMAT.GPTQ,
+        quant_method=METHOD.GPTQ,
+        pack=False,
+    )
+
+    assert torch.int32 in selected.SUPPORTS_PACK_DTYPES
+    # The AVX512-BF16 kernel is optional; without it the portable Torch-Aten
+    # kernel is the CPU AUTO result.
+    if not TorchCpuAvx512Linear.cached_validate_once()[0]:
+        assert selected is TorchAtenLinear
+
+
+def test_select_quant_linear_defaults_tt_blockfloat_pack_dtype():
+    selected = select_quant_linear(
+        bits=4,
+        group_size=16,
+        desc_act=False,
+        sym=True,
+        device=DEVICE.CPU,
+        format=FORMAT.TT_BLOCKFLOAT,
+        quant_method=METHOD.TT_BLOCKFLOAT,
+        in_features=128,
+        out_features=128,
+    )
+
+    assert selected is TTBlockfloatLinear
+
+
+@pytest.mark.parametrize(
+    ("method", "fmt", "expected"),
+    [
+        (METHOD.GPTQ, FORMAT.GPTQ, torch.int32),
+        (METHOD.AWQ, FORMAT.GEMM, torch.int32),
+        (METHOD.AWQ, FORMAT.GEMV_FAST, torch.int16),
+        (METHOD.AWQ, FORMAT.LLM_AWQ, torch.int16),
+        (METHOD.TT_BLOCKFLOAT, FORMAT.TT_BLOCKFLOAT, torch.uint8),
+        (METHOD.MACAQ, FORMAT.MXFP4, torch.uint8),
+        (METHOD.SINQ, FORMAT.SINQ, torch.int32),
+    ],
+)
+def test_default_pack_dtype_matches_on_disk_layout(method, fmt, expected):
+    assert importer._default_pack_dtype(method, fmt) is expected
+
+
+def test_select_quant_linear_explicit_pack_dtype_wins_over_default():
+    """An explicit ``pack_dtype`` is still validated as given."""
+
+    selected = select_quant_linear(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        device=DEVICE.CPU,
+        backend=BACKEND.AUTO,
+        format=FORMAT.GPTQ,
+        quant_method=METHOD.GPTQ,
+        pack=False,
+        pack_dtype=torch.int8,
+    )
+
+    assert torch.int8 in selected.SUPPORTS_PACK_DTYPES
+    # The int32-only Torch-Aten kernel cannot read int8 words.
+    assert selected is not TorchAtenLinear
+
+
+def test_hf_v2_llm_awq_ignores_stale_meta_pack_dtype():
+    """llm-awq stores int16 words; a stale meta value must not override it."""
+
+    selected = importer.hf_select_quant_linear_v2(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        format=FORMAT.LLM_AWQ,
+        quant_method=METHOD.AWQ,
+        meta={"pack_dtype": "int32"},
+        device_map={"": "cpu"},
+        pack=False,
+    )
+
+    assert selected.SUPPORTS_PACK_DTYPES == [torch.int16]
+
+
 @pytest.fixture
 def default_torch_dtype():
     """Set the process default dtype for one test and restore it afterwards."""
@@ -523,7 +620,9 @@ def test_hf_bridge_cpu_auto_resolves_default_dtype_6169(
 
     # The bridge resolved the dtype it never received, and AUTO honoured the
     # kernels' SUPPORTS_DTYPES instead of taking the BF16-only AVX512 kernel.
-    assert recorded == [torch.float16]
+    # A shape-blind AUTO selection may add the pre-selected padding fallback
+    # (#6336); every selection must still receive the resolved dtype.
+    assert recorded and all(dtype is torch.float16 for dtype in recorded)
     assert selected.supports_dtype(torch.float16)
     assert selected is not bf16_only_cls
 
@@ -574,7 +673,9 @@ def test_hf_bridge_v1_cpu_auto_resolves_default_dtype_6169(
         pack=False,
     )
 
-    assert recorded == [torch.float16]
+    # The dispatcher may add the pre-selected padding fallback (#6336); every
+    # selection must still receive the resolved dtype.
+    assert recorded and all(dtype is torch.float16 for dtype in recorded)
     assert selected.supports_dtype(torch.float16)
     assert selected is not TorchCpuAvx512Linear
 
@@ -2497,3 +2598,28 @@ def test_cuda_auto_select_keeps_vptq_torch_when_the_native_probe_fails(monkeypat
         clear_validation_cache()
 
     assert selected is VPTQLinear
+
+
+
+def test_gptqmodel_placement_normalization_uses_execution_devices(monkeypatch, nvidia_runtime):
+    """GPT-QModel paths normalize a Placement: offloaded targets select on their execution device."""
+
+    from gptqmodel.weight_loader import Placement
+
+    monkeypatch.setattr(importer.torch.cuda, "get_device_capability", lambda device=None: (8, 0))
+    assert normalize_device_placement(None, Placement({"": "cuda:0", "lm_head": "cpu>cuda:0"})) == torch.device("cuda:0")
+    assert normalize_device_placement(None, {"a": "cuda:0", "b": "cuda:1"}) == (
+        torch.device("cuda:0"),
+        torch.device("cuda:1"),
+    )
+    assert normalize_device_placement(None, "cpu") == torch.device("cpu")
+    assert normalize_device_placement(None, Placement.budget({"cpu": "1GiB"})) == torch.device("cpu")
+
+
+def test_auto_placement_without_a_visible_device_falls_back_to_cpu(monkeypatch, nvidia_runtime):
+    """#6165 for the ``accel:auto`` policy: no visible accelerator means CPU kernels."""
+
+    monkeypatch.setattr(importer.torch.accelerator, "current_accelerator", lambda: torch.device("cuda"))
+    monkeypatch.setattr(importer.torch.cuda, "device_count", lambda: 0)
+
+    assert normalize_device_placement(None, "accel") is DEVICE.CPU

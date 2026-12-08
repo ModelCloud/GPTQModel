@@ -13,6 +13,7 @@ from gptqmodel.utils.model import (
     _restore_fp32_checkpoint_buffers,
     load_checkpoint_in_model_then_tie_weights,
 )
+from gptqmodel.weight_loader import Placement
 
 
 def test_gguf_packing_preserves_fp32_bias_range():
@@ -94,7 +95,7 @@ class _CheckpointModel(torch.nn.Module):
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-@pytest.mark.parametrize("checkpoint_kind", ["single", "sharded", "pytorch"])
+@pytest.mark.parametrize("checkpoint_kind", ["single", "sharded"])
 def test_gguf_bias_survives_checkpoint_reload(tmp_path, dtype, checkpoint_kind):
     source = _CheckpointModel(dtype)
     state = source.state_dict()
@@ -106,12 +107,9 @@ def test_gguf_bias_survives_checkpoint_reload(tmp_path, dtype, checkpoint_kind):
             "proj.qweight": "weights.safetensors", "proj.bias": "bias.safetensors",
         }}))
         checkpoint = index
-    elif checkpoint_kind == "single":
+    else:
         checkpoint = tmp_path / "model.safetensors"
         save_file(state, checkpoint, metadata={"format": "pt"})
-    else:
-        checkpoint = tmp_path / "pytorch_model.bin"
-        torch.save(state, checkpoint)
 
     restored = _CheckpointModel(dtype)
     restored.proj.bias.zero_()
@@ -119,7 +117,7 @@ def test_gguf_bias_survives_checkpoint_reload(tmp_path, dtype, checkpoint_kind):
     load_checkpoint_in_model_then_tie_weights(
         restored,
         checkpoint=str(checkpoint),
-        device_map={"": "cpu"},
+        placement=Placement.single("cpu"),
         dtype=dtype,
         keep_in_fp32_modules=["proj.bias"],
         fp32_bf16_buffer_names=["proj.bias"],
@@ -146,7 +144,7 @@ def test_gguf_bias_survives_checkpoint_key_remap(tmp_path):
     load_checkpoint_in_model_then_tie_weights(
         restored,
         checkpoint=str(checkpoint),
-        device_map={"": "cpu"},
+        placement=Placement.single("cpu"),
         dtype=torch.bfloat16,
         keep_in_fp32_modules=["proj.bias"],
         fp32_bf16_buffer_names=["proj.bias"],
@@ -171,12 +169,26 @@ def test_gguf_bias_restore_rejects_missing_index_entry(tmp_path):
         _restore_fp32_checkpoint_buffers(source, index, {"proj.bias"})
 
 
-def test_gguf_bias_restore_uses_same_directory_checkpoint_as_accelerate(tmp_path):
+def test_pickle_checkpoint_reload_is_refused(tmp_path):
+    from gptqmodel.weight_loader import UnsafeCheckpointError
+
     source = _CheckpointModel(torch.bfloat16)
     torch.save(source.state_dict(), tmp_path / "pytorch_model.bin")
-    alternate = {name: value.clone() for name, value in source.state_dict().items()}
-    alternate["proj.bias"].fill_(1.0)
-    save_file(alternate, tmp_path / "model.safetensors", metadata={"format": "pt"})
+    restored = _CheckpointModel(torch.bfloat16)
+    with pytest.raises(UnsafeCheckpointError, match="pickle"):
+        load_checkpoint_in_model_then_tie_weights(
+            restored, checkpoint=str(tmp_path), placement=Placement.single("cpu"), dtype=torch.bfloat16,
+        )
+
+
+def test_gguf_bias_restore_uses_the_same_directory_checkpoint_as_the_loader(tmp_path):
+    """The restore pass reads the file WeightLoader loaded: safetensors, never a pickle beside it."""
+
+    source = _CheckpointModel(torch.bfloat16)
+    decoy = {name: value.clone() for name, value in source.state_dict().items()}
+    decoy["proj.bias"].fill_(1.0)
+    torch.save(decoy, tmp_path / "pytorch_model.bin")
+    save_file(source.state_dict(), tmp_path / "model.safetensors", metadata={"format": "pt"})
     source.proj.bias.zero_()
 
     _restore_fp32_checkpoint_buffers(source, tmp_path, {"proj.bias"})

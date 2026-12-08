@@ -12,6 +12,7 @@ from torch import nn
 from transformers import AutoConfig
 
 from gptqmodel.models import auto
+from gptqmodel.models.base import outer_replay_key
 from gptqmodel.models.definitions.lfm3 import LFM3QModel
 from gptqmodel.models.definitions.lfm3_omni import LFM3OmniQModel
 from gptqmodel.models.definitions.lfm3_vl import LFM3VLQModel
@@ -228,8 +229,8 @@ def test_lfm3_replay_kwargs_rebuild_mask_and_rotary_per_layer_type(model_type):
     position_ids = torch.arange(4).unsqueeze(0)
     raw_mask = torch.tensor([[1, 1, 1, 0]], dtype=torch.long)
     inputs = {
-        "__gptqmodel_lfm3_attention_mask": raw_mask,
-        "__gptqmodel_lfm3_position_ids": position_ids,
+        outer_replay_key("attention_mask"): raw_mask,
+        outer_replay_key("position_ids"): position_ids,
     }
 
     conv_index = text_config.layer_types.index("conv")

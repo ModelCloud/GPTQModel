@@ -17,8 +17,9 @@ from typing import Any, Callable, Dict, Optional, Tuple
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-import transformers
 from torch.nn.modules.conv import _ConvNd
+
+from gptqmodel_torch.layout import is_transformers_conv1d
 
 from .._alloc_conf import large_hessian_alloc_hint
 from ..looper.named_module import NamedModule
@@ -30,6 +31,7 @@ from ..utils.kernel import resolve_kernel_config
 from ..utils.logger import setup_logger
 from ..utils.p2p import p2p_all_enabled, safe_move_to
 from ..utils.rocm import quant_blas_backend
+from ..utils.torch_linalg import cholesky_upper
 from .conv_padding import conv_padding_pairs, pad_mode
 from .fallback_smooth import (
     affine_range_with_zero,
@@ -109,6 +111,18 @@ def _is_memory_allocation_failure(exc: BaseException) -> bool:
     if any(marker in text for marker in _MEMORY_ALLOCATION_ERROR_MARKERS):
         return True
     return "out of memory" in text
+
+
+def _mlx_linalg():
+    """Import the Metal linear algebra lazily.
+
+    Loading ``mlx.core`` initializes Metal; a CPU or CUDA run must not pay for
+    it just because the quantizers import this module.
+    """
+
+    from ..utils import mlx_linalg
+
+    return mlx_linalg
 
 
 def _finite_value_limit(weight_dtype: torch.dtype) -> Optional[float]:
@@ -528,7 +542,7 @@ def get_number_of_rows_and_cols(layer: nn.Module):
     if isinstance(layer, nn.Embedding):
         return layer.weight.shape[1], layer.weight.shape[0]
 
-    if isinstance(layer, transformers.Conv1D):
+    if is_transformers_conv1d(layer):
         # transformers.Conv1D: weight shape is (n_in, n_out)
         return layer.weight.shape[1], layer.weight.shape[0]
     if getattr(layer, "_packed_source_linear", False):
@@ -703,9 +717,27 @@ def recover_damped_hessian_factor(
     reproducible from the original matrix. ``damp_auto_increment == 0`` is
     the explicit no-recovery control: one attempt, then ``None``.
 
+    On Apple Silicon the factor is produced by the Metal path in
+    :mod:`gptqmodel.utils.mlx_linalg`: the reversal identity
+    ``chol_upper(H^-1) = P inv(chol_lower(P H P)) P`` collapses the classic
+    ``cholesky -> cholesky_inverse -> cholesky`` triple into one Cholesky plus
+    an exact-FP32 triangular inverse. It is both faster and measurably closer
+    to the FP64 reference than the torch MPS sequence, and it falls back to
+    that sequence whenever the matrix is not exactly symmetric FP32.
+
     Returns ``(factor, used_damp)``; ``(None, 1.0)`` when no candidate works.
     ``H`` is mutated in place, ending on the last diagonal floor tried.
     """
+
+    # The Metal path is probed once per Hessian: it needs an exactly
+    # symmetric FP32 matrix and is only a win above a minimum size.
+    metal_supported = None
+
+    def use_metal() -> bool:
+        nonlocal metal_supported
+        if metal_supported is None:
+            metal_supported = _mlx_linalg().metal_factor_supported(H)
+        return metal_supported
 
     # Capture a writable view of the Hessian diagonal so we can restore it between attempts.
     diag_view = H.diagonal()
@@ -728,6 +760,17 @@ def recover_damped_hessian_factor(
                     block_size=npu_block_size,
                 )
 
+            if use_metal():
+                # Same positive-definiteness probe, taken on the mirrored
+                # matrix so the factor feeds the Metal inverse directly.
+                factor, info = _mlx_linalg().reversed_cholesky_ex(H)
+                info_value = int(info.item())
+                if info_value != 0:
+                    last_error = f"torch.linalg.cholesky_ex info={info_value}"
+                    del factor
+                    return None
+                return factor
+
             # ``cholesky_ex`` reports a non positive-definite input through
             # ``info`` instead of raising, so failed probes stay cheap.
             H2, info = torch.linalg.cholesky_ex(H, check_errors=False)
@@ -748,15 +791,20 @@ def recover_damped_hessian_factor(
 
         if H.device.type == "npu":
             return cholesky_result
+        if use_metal():
+            factor = _mlx_linalg().inverse_from_reversed_cholesky(cholesky_result, H)
+            # ``cholesky_inverse`` raises on a singular factor; the Metal
+            # kernel propagates inf/nan instead, so fail the candidate here to
+            # keep the damp-retry walk identical.
+            if not bool(torch.isfinite(factor).all().item()):
+                raise torch._C._LinAlgError("non-finite Hessian inverse factor")
+            return factor
         if H.device.type in ("cpu", "cuda"):
             # cholesky_inverse permits the factor as its output.
             # Reuse that buffer while keeping H intact for damp retries.
             torch.cholesky_inverse(cholesky_result, out=cholesky_result)
-            return torch.linalg.cholesky(cholesky_result, upper=True)
-        return torch.linalg.cholesky(
-            torch.cholesky_inverse(cholesky_result),
-            upper=True,
-        )
+            return cholesky_upper(cholesky_result)
+        return cholesky_upper(torch.cholesky_inverse(cholesky_result))
 
     def try_factor(current_diag: torch.Tensor, mean: torch.Tensor, damp: float):
         """Return the finished inverse factor for one grid value, or ``None``.
@@ -1271,8 +1319,8 @@ class GPTQ:
 
     @staticmethod
     def validate_module(module):
-        assert isinstance(module, (nn.Embedding, nn.Linear, nn.Conv1d, nn.Conv2d,
-                                   transformers.Conv1D)), f"We supports only linear and convolutional layers. actual = `{module}`"
+        supported = isinstance(module, (nn.Embedding, nn.Linear, nn.Conv1d, nn.Conv2d)) or is_transformers_conv1d(module)
+        assert supported, f"Unsupported quantization layer: {module}"
         if isinstance(module, (nn.Conv1d, nn.Conv2d)):
             # Resolve the padding contract before calibration: a setting whose
             # im2col geometry cannot be reproduced must not silently capture a
@@ -1447,7 +1495,7 @@ class GPTQ:
         handoff is an error, never an implicit lossless replay (#5960).
         """
 
-        if isinstance(self.module, transformers.Conv1D):
+        if is_transformers_conv1d(self.module):
             Q = Q.t()
 
         if Q.shape != self.module.weight.shape:
@@ -1513,7 +1561,7 @@ class GPTQ:
         if isinstance(self.module, _ConvNd):
             clone = clone.flatten(1)
 
-        if isinstance(self.module, transformers.pytorch_utils.Conv1D):
+        if is_transformers_conv1d(self.module):
             clone = clone.t()
 
         if self._tp_pad_cols:
@@ -2007,7 +2055,7 @@ class GPTQ:
         norms = self._sink_row_norms(matrix, chunk_size, feature_dim=feature_dim)
         # One device sort serves both quantiles: two ``kthvalue`` calls cost
         # ~1.5x more and are the only per-batch work the cap still adds.
-        ordered = torch.sort(norms).values
+        ordered = torch.sort(norms, stable=True).values
         median = ordered[(rows + 1) // 2 - 1]
         rank = max(1, min(rows, math.ceil(SINK_ROW_CAP_PERCENTILE / 100.0 * rows)))
         percentile = ordered[rank - 1]
@@ -2220,7 +2268,7 @@ class GPTQ:
         #inp = inp.to(device=self.module.target_device, dtype=torch.float32)
 
         # input reshaping
-        if isinstance(self.module, (nn.Linear, transformers.Conv1D)):
+        if isinstance(self.module, nn.Linear) or is_transformers_conv1d(self.module):
             reshaped_inp = inp.reshape(-1, inp.shape[-1])
         else:
             reshaped_inp = conv_patch_matrix(self.module, inp)
@@ -3190,8 +3238,8 @@ class GPTQ:
         if self.qcfg.static_groups:
             pass
         elif self.qcfg.desc_act:
-            permutation = torch.argsort(diag, descending=True)
-            inverse_permutation = torch.argsort(permutation)
+            permutation = torch.argsort(diag, descending=True, stable=True)
+            inverse_permutation = torch.argsort(permutation, stable=True)
             weight = weight[:, permutation]
         elif self.qcfg.act_group_aware:
             local_perms, local_values = compute_local_perms(
@@ -3491,7 +3539,7 @@ class GPTQ:
                 groups.append(quantizer)
 
         if self.qcfg.desc_act and use_hessian:
-            perm = torch.argsort(torch.diag(self.H), descending=True)
+            perm = torch.argsort(torch.diag(self.H), descending=True, stable=True)
             try:
                 # Gather H before W: H needs two ``cols x cols`` temporaries
                 # and is the allocation most likely to exhaust the device.
@@ -3523,7 +3571,7 @@ class GPTQ:
                 # keep the full fp32 Hessian resident through the block pass
                 # (#5717).
                 del H_permuted, W_permuted
-            invperm = torch.argsort(perm)
+            invperm = torch.argsort(perm, stable=True)
 
         elif self.qcfg.act_group_aware and use_hessian:
             diag_h = torch.diag(self.H)

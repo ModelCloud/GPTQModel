@@ -17,14 +17,14 @@ from __future__ import annotations
 import threading
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
+from module_tree.looper_doubles import ModelDouble
 from tokenizers import Tokenizer, models
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 from gptqmodel import BACKEND, CalibrationConfig
-from gptqmodel.looper import module_looper as module_looper_module
+from gptqmodel.looper import inflight_layer as run_exit_module
 from gptqmodel.looper.module_looper import ModuleLooper, StopMainLoop
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.quantization import QuantizeConfig
@@ -148,7 +148,7 @@ class _RecordingProcessor:
 
 def _failing_looper(calls: list[str], processors) -> ModuleLooper:
     looper = object.__new__(ModuleLooper)
-    looper.gptq_model = SimpleNamespace()
+    looper.gptq_model = ModelDouble()
 
     def _raise(**_kwargs):
         raise RuntimeError("layer callback error")
@@ -171,12 +171,12 @@ def _patch_run_pools(monkeypatch, calls: list[str]) -> None:
         def wait(self):
             calls.append("stream_pool")
 
-    monkeypatch.setattr(module_looper_module, "DEVICE_THREAD_POOL", _Pool())
+    monkeypatch.setattr(run_exit_module, "DEVICE_THREAD_POOL", _Pool())
     monkeypatch.setattr(
         "gptqmodel.utils.stream.STREAM_DEVICE_POOL", _StreamPool(), raising=True
     )
     monkeypatch.setattr(
-        module_looper_module,
+        run_exit_module,
         "release_private_offload_root",
         lambda _model: calls.append("release_root"),
     )

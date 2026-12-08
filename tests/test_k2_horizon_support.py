@@ -114,6 +114,55 @@ def test_k2_horizon_attention_projections_share_one_awq_group():
         assert [name] not in blocks
 
 
+@pytest.mark.parametrize(
+    "variant,overrides",
+    [("dense", {}), ("qknorm", {}), ("mova", {"query_key_norm": True, "attention_gate_func": "silu"})],
+)
+def test_k2_horizon_awq_attention_groups_with_mha_widths(variant, overrides):
+    """With MHA widths v_proj -> o_proj and the q/k output norms pass the width
+    check. o_proj reads the gated attention output (``v_proj`` is ``nosrc``) and
+    q/k/v/gate read ``input_layernorm`` (q_norm/k_norm are ``postnorm``). A MoVA
+    layer's attention input stays unscaled: its router never runs as a module."""
+
+    from torch import nn
+
+    from gptqmodel.models.ports.k2_horizon import K2HorizonForCausalLM
+    from tests.test_k2_horizon_local_port import variant_config
+
+    torch.manual_seed(0)
+    model = K2HorizonForCausalLM(variant_config(variant, num_key_value_heads=4, **overrides)).eval()
+    mova = variant == "mova"
+    layer = next(layer for layer in model.model.layers if hasattr(layer.self_attn, "v_router") is mova)
+    attention = layer.self_attn
+    if not mova:
+        assert attention.v_proj.out_features == attention.o_proj.in_features
+    if variant != "dense":
+        assert attention.q_norm.weight.numel() == attention.k_norm.weight.numel() == model.config.hidden_size
+    qmodel = K2HorizonQModel.__new__(K2HorizonQModel)
+    nn.Module.__init__(qmodel)
+    qmodel.__dict__["model"] = model
+    modules = dict(layer.named_modules())
+    features = {
+        name: torch.randn(1, 4, modules[name].in_features)
+        for block in K2HorizonQModel.simple_layer_modules(model.config, _quantize_config())
+        for name in block
+        if isinstance(modules.get(name), nn.Linear)
+    }
+
+    nodes = qmodel.awq_get_modules_for_scaling(layer, features, {})
+    groups = {id(node["prev_op"]): node["layers"] for node in nodes}
+    assert all(attention.o_proj not in layers for layers in groups.values())
+    assert id(getattr(attention, "q_norm", None)) not in groups
+    assert id(getattr(attention, "k_norm", None)) not in groups
+    if mova:
+        assert id(layer.input_layernorm) not in groups
+    else:
+        expected = [attention.q_proj, attention.k_proj, attention.v_proj]
+        expected += [attention.gate_proj] if getattr(attention, "gate_proj", None) is not None else []
+        assert groups[id(layer.input_layernorm)] == expected
+    assert id(layer.post_attention_layernorm) in groups
+
+
 class _MLPRouter(torch.nn.Module):
     def __init__(self):
         super().__init__()

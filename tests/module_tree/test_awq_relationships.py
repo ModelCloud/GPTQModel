@@ -17,10 +17,10 @@ from transformers.models.cohere_compass.modeling_cohere_compass import CohereCom
 from transformers.models.gemma3n.modeling_gemma3n import Gemma3nTextDecoderLayer
 from transformers.models.inkling.modeling_inkling import InklingTextModel
 
-from gptqmodel.looper.awq_processor import AWQProcessor, _AWQScaleGroupError
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.quantization.awq.fold_rules import FALLBACK, RAISE, check_layer, check_replay
 from gptqmodel.quantization.awq.quantize.scale import apply_scale
 from gptqmodel.quantization.awq.utils.module import get_op_name
 
@@ -158,7 +158,7 @@ def test_every_inferred_fold_preserves_full_text_outputs(case):
     for layer in case.layers:
         reference, features = _capture(case.model, layer, ids)
         nodes = case.wrapper.awq_get_modules_for_scaling(layer, features, {})
-        AWQProcessor._validate_scale_group_conflicts(layer, nodes)
+        assert all(verdict.kind != RAISE for verdict in check_layer(layer, nodes))
         if case.family == "axk2":
             sources = {get_op_name(layer, node["prev_op"]) for node in _foldable_groups(layer, nodes)}
             assert not sources & {
@@ -217,7 +217,7 @@ def test_nemotron_h_puzzle_expert_folds_preserve_decoder_output(latent):
         if isinstance(module, nn.Identity):
             features.pop(name, None)
     nodes = wrapper.awq_get_modules_for_scaling(layer, features, {})
-    AWQProcessor._validate_scale_group_conflicts(layer, nodes)
+    assert all(verdict.kind != RAISE for verdict in check_layer(layer, nodes))
     groups = _foldable_groups(layer, nodes)
     expected_targets = (routed if latent is None else {"mixer.fc1_latent_proj"}) | {shared}
     assert [
@@ -263,13 +263,13 @@ def test_native_branched_decoders(family, kv_heads):
             assert plan.find(name.rsplit(".", 1)[0]) is not None, name
         reference, features = _capture_forward(layer, forward)
         nodes = wrapper.awq_get_modules_for_scaling(layer, features, {})
-        AWQProcessor._validate_scale_group_conflicts(layer, nodes)
+        assert all(verdict.kind != RAISE for verdict in check_layer(layer, nodes))
         assert _assert_fold_preservation(layer, nodes, reference, forward)
         if family == "cohere_compass":
             node = next(node for node in nodes if node["prev_op"] is layer.input_layernorm)
             assert layer.mlp.gate_proj in node["layers"]
-            with pytest.raises(_AWQScaleGroupError, match="replay boundary"):
-                AWQProcessor._validate_scale_group(layer, node["prev_op"], node["layers"], node["inp"], node["module2inspect"], node.get("_scale_consumers"))
+            verdict, _ = check_replay(layer, node["prev_op"], node["layers"], node["inp"], node["module2inspect"], node.get("_scale_consumers"))
+            assert verdict.kind == FALLBACK and "replay boundary" in verdict.reason
 
 
 def test_cross_branch_groups_reject_incomplete_replay(case):
@@ -280,7 +280,7 @@ def test_cross_branch_groups_reject_incomplete_replay(case):
     nodes = case.wrapper.awq_get_modules_for_scaling(layer, features, {})
     node = next(node for node in nodes if node["prev_op"] is layer.post_attention_layernorm)
     assert layer.shared_mlp.input_linear in node["layers"]
-    with pytest.raises(_AWQScaleGroupError, match="shared_mlp.input_linear"):
-        AWQProcessor._validate_scale_group(
-            layer, node["prev_op"], node["layers"], node["inp"], node["module2inspect"], node.get("_scale_consumers"),
-        )
+    verdict, _ = check_replay(
+        layer, node["prev_op"], node["layers"], node["inp"], node["module2inspect"], node.get("_scale_consumers"),
+    )
+    assert verdict.kind == FALLBACK and "shared_mlp.input_linear" in verdict.reason

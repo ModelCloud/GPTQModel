@@ -43,15 +43,14 @@ def _local_directory(variable):
 
 
 def _calibration_rows(data_dir, tokenizer):
-    from datasets import Dataset, concatenate_datasets
+    from datashoal import ArrowIPC
 
     shards = sorted(data_dir.glob("c4-train-*.arrow"))
     assert shards, f"No C4 train Arrow shards in {data_dir}"
-    corpus = concatenate_datasets([Dataset.from_file(str(path)).select_columns("text") for path in shards])
     rng = random.Random(_CALIBRATION_SEED)
     rows = []
-    for index in rng.sample(range(len(corpus)), min(8192, len(corpus))):
-        text = corpus[index]["text"]
+    for record in ArrowIPC.sample(shards, 8192, rng=rng, columns=["text"]):
+        text = record["text"]
         if len(text) < _CALIBRATION_LENGTH:
             continue
         tokens = tokenizer.encode(text, add_special_tokens=False)
@@ -177,7 +176,7 @@ def test_llama3_2_1b_instruct_exl3_w35_quantize_reload_and_quality(tmp_path):
     if torch.cuda.get_device_capability(device)[0] < 8:
         pytest.skip("requires NVIDIA Ampere or newer")
 
-    from datasets import Dataset
+    from datashoal import ArrowIPC
     from transformers import AutoModelForCausalLM, AutoTokenizer, GenerationConfig
 
     from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
@@ -193,7 +192,7 @@ def test_llama3_2_1b_instruct_exl3_w35_quantize_reload_and_quality(tmp_path):
     tokenizer = AutoTokenizer.from_pretrained(source, local_files_only=True)
     tokenizer.pad_token = tokenizer.pad_token or tokenizer.eos_token
     eos_ids = GenerationConfig.from_pretrained(source, local_files_only=True).eos_token_id
-    wiki_text = "\n\n".join(Dataset.from_file(str(data_dir / "wikitext-test.arrow"))["text"])
+    wiki_text = "\n\n".join(row["text"] for row in ArrowIPC.load(data_dir / "wikitext-test.arrow", columns=["text"]))
     wiki_tokens = tokenizer.encode(wiki_text, add_special_tokens=False)
     assert len(wiki_tokens) == 289_076
     examples = [json.loads(line) for line in (data_dir / "gsm8k-test.jsonl").read_text(encoding="utf-8").splitlines()]
@@ -203,7 +202,7 @@ def test_llama3_2_1b_instruct_exl3_w35_quantize_reload_and_quality(tmp_path):
     prompts = _gsm_prompts(tokenizer, questions)
     answers = [Decimal(row["answer"].rsplit("####", 1)[1].strip().replace(",", "")) for row in questions]
 
-    dense = AutoModelForCausalLM.from_pretrained(source, device_map={"": device}, local_files_only=True, **options)
+    dense = AutoModelForCausalLM.from_pretrained(source, local_files_only=True, **options).to(device)
     base_ppl = _wikitext_perplexity(dense.eval(), wiki_tokens, device)
     base_score = _gsm_correct(dense, tokenizer, prompts, answers, eos_ids, device)
     del dense

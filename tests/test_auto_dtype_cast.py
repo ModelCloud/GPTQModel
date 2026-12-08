@@ -620,9 +620,10 @@ def test_forward_role_packs_and_quant_source_role_restores_dense(monkeypatch):
     nn.Module.__init__(harness)
     harness.model = model
     harness.quantize_config = QuantizeConfig(offload_to_disk=False)
-    harness._turtle_lock = threading.RLock()
-    harness.turtle_model = None
+    harness._checkpoint_source_lock = threading.RLock()
+    harness.checkpoint_source = None
     harness.auto_dtype_cast_events = []
+    harness.quant_region_timer = None
     named = NamedModule(model.linear, name="linear", full_name="linear", layer_index=0)
 
     packed = harness._maybe_auto_dtype_cast_forward_module(
@@ -683,9 +684,10 @@ def test_quant_source_releases_packed_storage_for_every_source_kind(monkeypatch,
     nn.Module.__init__(harness)
     harness.model = model
     harness.quantize_config = QuantizeConfig(offload_to_disk=False)
-    harness._turtle_lock = threading.RLock()
-    harness.turtle_model = None
+    harness._checkpoint_source_lock = threading.RLock()
+    harness.checkpoint_source = None
     harness.auto_dtype_cast_events = []
+    harness.quant_region_timer = None
     named = NamedModule(model.source, name="source", full_name="source", layer_index=0)
 
     packed = harness._maybe_auto_dtype_cast_forward_module(
@@ -725,9 +727,10 @@ def test_quant_source_keeps_packed_source_when_eora_needs_the_diff(monkeypatch):
     nn.Module.__init__(harness)
     harness.model = model
     harness.quantize_config = QuantizeConfig(offload_to_disk=False)
-    harness._turtle_lock = threading.RLock()
-    harness.turtle_model = None
+    harness._checkpoint_source_lock = threading.RLock()
+    harness.checkpoint_source = None
     harness.auto_dtype_cast_events = []
+    harness.quant_region_timer = None
     harness._needs_w_wq_diff = True
     named = NamedModule(model.proj, name="proj", full_name="proj", layer_index=0)
 
@@ -1316,6 +1319,9 @@ def test_quantization_pipeline_installs_nf12_modules_for_every_eligible_kind(mon
         def is_skipped(self, _named_module: NamedModule) -> bool:
             return False
 
+        def on_named_module_created(self, _named_module: NamedModule) -> None:
+            return None
+
     model = PipelineModel()
     ids = torch.tensor([0, 1, 15])
     x = torch.randn(2, 64, dtype=torch.bfloat16)
@@ -1337,9 +1343,10 @@ def test_quantization_pipeline_installs_nf12_modules_for_every_eligible_kind(mon
     nn.Module.__init__(harness)
     harness.model = model
     harness.quantize_config = QuantizeConfig(offload_to_disk=False)
-    harness._turtle_lock = threading.RLock()
-    harness.turtle_model = None
+    harness._checkpoint_source_lock = threading.RLock()
+    harness.checkpoint_source = None
     harness.auto_dtype_cast_events = []
+    harness.quant_region_timer = None
 
     looper = ModuleLooper.__new__(ModuleLooper)
     looper.gptq_model = harness
@@ -1429,6 +1436,9 @@ def test_forward_only_processor_keeps_dense_modules_in_the_tree(monkeypatch):
         def is_skipped(self, _named_module: NamedModule) -> bool:
             return False
 
+        def on_named_module_created(self, _named_module: NamedModule) -> None:
+            return None
+
     model = CaptureModel()
     full = {"proj": model.proj}
     processor = CaptureProcessor()
@@ -1437,9 +1447,10 @@ def test_forward_only_processor_keeps_dense_modules_in_the_tree(monkeypatch):
     nn.Module.__init__(harness)
     harness.model = model
     harness.quantize_config = QuantizeConfig(offload_to_disk=False)
-    harness._turtle_lock = threading.RLock()
-    harness.turtle_model = None
+    harness._checkpoint_source_lock = threading.RLock()
+    harness.checkpoint_source = None
     harness.auto_dtype_cast_events = []
+    harness.quant_region_timer = None
 
     looper = ModuleLooper.__new__(ModuleLooper)
     looper.gptq_model = harness

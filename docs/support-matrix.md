@@ -11,6 +11,7 @@ reference inventories, not a promise that every combination works on every devic
 |---------------------------|------------|---|---|---|---------------|
 | GPTQ                      | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [ADMM-Q](admmq.md)         | ✅          | ✅ | ✅ | ✅ | ✅             |
+| [OSTQuant](ostquant.md)    | ✅          | ✅ | ✅ | ✅ | ✅             |
 | AWQ                       | ✅          | ✅ | ✅ | ✅ | ✅             |
 | Paro                 | ✅          | x | x | x | ✅             |
 | GGUF                      | ✅          | x | x | x | x             |
@@ -21,8 +22,13 @@ reference inventories, not a promise that every combination works on every devic
 | Group Aware Act Reordering | ✅          | ✅ | ✅ | ✅ | ✅             |
 | QQQ                       | ✅          | x | x | x | x             |
 | VPTQ                      | ✅          | x | x | x | x             |
+| [LLVQ](llvq.md)            | ✅          | x | x | x | x             |
+| [Tetra](tetra.md)          | ✅          | x | x | x | x             |
 | MACaQ (MXFP4 W4A4)        | ✅          | x | x | x | x             |
+| NVFP4 (W4A16)             | ✅          | x | x | x | x             |
 | NF12                      | ✅          | x | x | x | x             |
+| SINQ                      | ✅          | x | x | x | x             |
+| TWLA (ternary weights + low-bit activations) | ✅ | x | x | x | x |
 | BitsAndBytes              | ✅          | x | x | x | x             |
 | Rotation                  | ✅          | x | x | x | x             |
 | GPTAQ                     | ✅          | ✅ | ✅ | ✅ | ✅             |
@@ -30,9 +36,10 @@ reference inventories, not a promise that every combination works on every devic
 | JointQ                    | ✅          | ✅ | ✅ | ✅ | ✅             |
 | GSQ (GPTQ, AWQ, RTN, QQQ, Paro) | ✅ | Existing format† | Existing format† | Existing format† | Existing format† |
 | [LeapQuant](leapquant.md) (recurrent state) | ✅ | x | x | x | x |
+| [TurboQuant](turboquant.md) (KV cache) | ✅ | x | x | x | x |
 | MoEQuant (GPTQ/AWQ calibration) | ✅ | ✅ | ✅ | ✅ | x |
 
-`GGUF`, `EXL3`, `Paro`, `VPTQ`, `MACaQ`, and `NF12` are currently native GPT-QModel quantization/runtime paths. FP8 is load-only: GPT-QModel reads production FP8 checkpoints (transformers `FineGrainedFP8`, DeepSeek/Qwen block scales, NVIDIA ModelOpt, MXFP8, NVFP8) and no longer writes its own FP8 layout, so new checkpoints never publish a `gptqmodel_fp8` alias; legacy checkpoints that carry it remain readable and normalize to `fp8`. The MLX backend does not implement FP8: its invented Metal FP8 kernels and loader were removed, so an FP8 load with `backend="mlx"` raises a `ValueError` pointing at the Torch backend. SGLang loading is limited to `METHOD.GPTQ` with `FORMAT.GPTQ`, `FORMAT.GPTQ_V2`, or `FORMAT.MARLIN`, and `METHOD.AWQ` with `FORMAT.GEMM` or `FORMAT.MARLIN`.
+`GGUF`, `EXL3`, `Paro`, `VPTQ`, `MACaQ`, `NF12`, and `SINQ` are currently native GPT-QModel quantization/runtime paths. SINQ publishes the non-colliding `gptqmodel_sinq` name because Transformers 5.23's `SinqHfQuantizer` owns the plain `sinq` name with a different `W_q`/`meta` layout; load SINQ checkpoints only with `GPTQModel.load`, and treat 2-bit as experimental. FP8 is load-only: GPT-QModel reads production FP8 checkpoints (transformers `FineGrainedFP8`, DeepSeek/Qwen block scales, NVIDIA ModelOpt, MXFP8, NVFP8) and no longer writes its own FP8 layout, so new checkpoints never publish a `gptqmodel_fp8` alias; legacy checkpoints that carry it remain readable and normalize to `fp8`. The MLX backend does not implement FP8: its invented Metal FP8 kernels and loader were removed, so an FP8 load with `backend="mlx"` raises a `ValueError` pointing at the Torch backend. SGLang loading is limited to `METHOD.GPTQ` with `FORMAT.GPTQ`, `FORMAT.GPTQ_V2`, or `FORMAT.MARLIN`, and `METHOD.AWQ` with `FORMAT.GEMM` or `FORMAT.MARLIN`.
 
 † GSQ preserves the initializer's checkpoint format; it does not add a runtime format.
 
@@ -42,9 +49,19 @@ GPTQ. ADMM-Q accepts 3–8 bits; pure weight-only 2-bit is not supported. See
 [bit-width support](admmq.md#bit-width-support).
 See [ADMM-Q weight quantization](admmq.md).
 
+OSTQuant also exports an ordinary GPTQ checkpoint (`quant_method: gptq`) with
+`method: ostquant` and the transformation schedule recorded for provenance, so
+external runtimes consume it as GPTQ. It is a W4A16 calibration-time stage for
+Llama/Qwen2 and accepts 3–8 bits; pure weight-only 2-bit is not supported. See
+[OSTQuant weight quantization](ostquant.md).
+
 LeapQuant is not a checkpoint format: it quantizes the linear-attention
 recurrent state at inference time in supported GPT-QModel ports and leaves
 `quant_method` unchanged. See [LeapQuant](leapquant.md).
+
+TurboQuant is not a checkpoint format either: it quantizes the softmax-attention
+KV cache at inference time and leaves `quant_method` unchanged. See
+[TurboQuant](turboquant.md).
 
 JointQ is not a checkpoint format either: it refines a GPTQ solution in place,
 writes the standard GPTQ tensors, and leaves `quant_method` unchanged. See
@@ -93,14 +110,31 @@ which can mix precisions inside a merged module.
 | `METHOD.GPTQ` / `METHOD.AWQ` AllSpark | `FORMAT.GPTQ`, `FORMAT.GPTQ_V2` / `FORMAT.GEMM` | `BACKEND.ALLSPARK` (per-channel 8-bit) |
 | `METHOD.PARO` | `FORMAT.PARO` | `BACKEND.PARO_CUDA`, `BACKEND.PARO_TRITON` |
 | `METHOD.QQQ` | `FORMAT.QQQ` | `BACKEND.QQQ`, `BACKEND.QQQ_TORCH` |
-| `METHOD.VPTQ` | `FORMAT.VPTQ` | `BACKEND.VPTQ_CUDA`, `BACKEND.VPTQ_TORCH` |
+| `METHOD.VPTQ` | `FORMAT.VPTQ` | `BACKEND.VPTQ_CUDA`, `BACKEND.VPTQ_TORCH`, `BACKEND.MLX` on Apple Silicon |
+| `METHOD.TETRA` | `FORMAT.TETRA` | `BACKEND.TETRA_TORCH`, `BACKEND.MLX` |
+| `METHOD.LLVQ` | `FORMAT.LLVQ` | `BACKEND.LLVQ_TORCH`, `BACKEND.MLX` |
+| `METHOD.TWLA` | `FORMAT.TWLA` | `BACKEND.TWLA_TORCH`, `BACKEND.MLX` on Apple Silicon |
 | `METHOD.MACAQ` | `FORMAT.MXFP4_MACAQ` | `BACKEND.MACAQ_TRITON`, `BACKEND.MACAQ_TORCH` |
+| `METHOD.NVFP4` | `FORMAT.NVFP4` | `BACKEND.NVFP4_TORCH`, `BACKEND.MLX` on Apple Silicon |
 | `METHOD.NF12` (`nf12`) | `FORMAT.NF12` (`nf12`) | `BACKEND.NF12` (`nf12`) |
-| `METHOD.CPTC` (`cptc`) | `FORMAT.CPTC` (`cptc`) | `BACKEND.CPTC` (`cptc`) with SM80+ CUDA, gfx1200/gfx1201 ROCm, and Torch fallback |
+| `METHOD.CPTC` (`cptc`) | `FORMAT.CPTC` (`cptc`) | `BACKEND.CPTC` (`cptc`) with a native CPU encoder (AVX2/AVX-512 when available), SM80+ CUDA, gfx1200/gfx1201 ROCm, `BACKEND.MLX` on Apple Silicon (direct and YAQA layouts), and Torch fallback |
+| `METHOD.SINQ` (`sinq`) | `FORMAT.SINQ` (`sinq`) | `BACKEND.GPTQ_TORCH` (portable Torch decode; CPU, NVIDIA CUDA, and AMD ROCm), `BACKEND.MLX` for uniform 1D tiling on Apple Silicon |
 | `METHOD.GGUF` | `FORMAT.GGUF` | `BACKEND.GGUF_TRITON`, `BACKEND.GGUF_CPP_CUDA`, `BACKEND.GGUF_CPP_CPU`, `BACKEND.GGUF_TORCH` |
 | `METHOD.FP8` | `FORMAT.FP8` | `BACKEND.FP8_TORCH` |
 | `METHOD.BITSANDBYTES` | `FORMAT.BITSANDBYTES` | `BACKEND.BITSANDBYTES` |
-| `METHOD.EXL3` | `FORMAT.EXL3` | `BACKEND.EXL3_EXLLAMA_V3`, `BACKEND.EXL3_TORCH` |
+| `METHOD.EXL3` | `FORMAT.EXL3` | `BACKEND.EXL3_EXLLAMA_V3`, `BACKEND.EXL3_TORCH`, `BACKEND.MLX` on Apple Silicon (integer codebooks plus Q4NX/R4NX) |
+| `METHOD.TT_BLOCKFLOAT` | `FORMAT.TT_BLOCKFLOAT` | `BACKEND.TT_BLOCKFLOAT` (CPU/CUDA/HIP), `BACKEND.MLX` on Apple Silicon for `bf4_b`/`bf8_b` linears and embedding tables |
+
+### BitBLAS availability
+
+`BACKEND.GPTQ_BITBLAS`, `BACKEND.AWQ_BITBLAS`, and `FORMAT.BITBLAS` are
+registered but unavailable on the supported Torch floor. Torch `>=2.15.0`
+ships CUDA 13 libraries, and the newest BitBLAS release (`0.1.0.post1`)
+bundles a TVM that links `libnvrtc.so.12`, so `import bitblas` fails with
+`OSError: libnvrtc.so.12: cannot open shared object file`. The `bitblas`
+extra is withdrawn until a BitBLAS release supports CUDA 13; selecting the
+backend raises an error that includes the import failure. The kernel code
+remains in the package for that future release.
 
 Backend aliases and dispatch rules are covered in the
 [backend reference](https://github.com/ModelCloud/GPTQModel/wiki/Kernel-Backends-Reference).
@@ -111,13 +145,13 @@ See also [CPU dispatch](kernel-dispatch-cpu.md), [MLX](mlx-runtime.md),
 
 | Platform | Device |  | Optimized Arch | Kernels |
 |---|---|---|---|---|
-| 🐧 Linux | NVIDIA GPU | ✅ | `Turing+` (`sm_75+`); Marlin, NF12 and block-float CUDA `sm_80+`; backend-specific limits apply | Machete, Marlin, Swordfish, AllSpark, Exllama V3 / EXL3, Exllama V2, AWQ GEMM/GEMV, Paro CUDA/Triton, MACaQ Triton/Torch, GGUF CUDA/Triton, QQQ, VPTQ, NF12, `bf4_b`/`bf8_b` CUDA, BitBLAS, Triton, BitsAndBytes, Torch |
+| 🐧 Linux | NVIDIA GPU | ✅ | `Turing+` (`sm_75+`); Marlin, NF12 and block-float CUDA `sm_80+`; backend-specific limits apply | Machete, Marlin, Swordfish, AllSpark, Exllama V3 / EXL3, Exllama V2, AWQ GEMM/GEMV, Paro CUDA/Triton, MACaQ Triton/Torch, GGUF CUDA/Triton, QQQ, VPTQ, NF12, `bf4_b`/`bf8_b` CUDA, Triton, BitsAndBytes, Torch |
 | 🐧 Linux | AMD GPU | ✅ | `ROCm 10.1+`, `gfx950` (CDNA4), `gfx1200/1201/1250` (RDNA4); backend-specific limits apply | AWQ Triton GEMM/GEMV, Paro Triton, MACaQ Triton (`gfx1201`) / Torch, GGUF Triton, BitsAndBytes 4-bit Triton, QQQ, NF12 HIP (RDNA4), AllSpark (gfx1200/1201), `bf4_b`/`bf8_b` HIP, FP8 Torch, Torch |
 | 🐧 Linux | Tenstorrent | ✅ | `Blackhole p300c`, `DEVICE.XLA` | Packed GPTQ via Torch/XLA/PJRT or native TTNN; opt-in `bf8_b` TTNN; multi-card execution |
 | 🐧 Linux | Huawei Ascend NPU | ✅ | `Ascend 910B`, `torch-npu` / `CANN` | Native Torch kernels for GPTQ, AWQ, Paro, GGUF, QQQ, and EXL3 |
 | 🐧 Linux | Intel XPU | ✅ | `Arc`, `Datacenter Max` | TorchFused, TorchFusedAWQ, FP8 Torch, Torch |
 | 🐧 Linux | Intel/AMD CPU | ✅ | x86-64; AVX2, AVX512-BF16, or AMX for applicable optimized paths | GPTQ/AWQ AVX512-BF16, TorchFused, TorchFusedAWQ, TorchAten int4, GPTQ INT8 (8-bit sources), GGUF C++, BitsAndBytes, VPTQ, NF12 Torch, `ttbfp` block floats, Torch |
-| 🍎 macOS | GPU (Metal) / CPU | ✅ | `Apple Silicon`, `M1+` | Native MLX quantization and packed inference (GPTQ, AWQ, Paro, QQQ, GGUF, MACaQ, NF12, EXL3); MPS/Torch, FP8 Torch, NF12 Torch |
+| 🍎 macOS | GPU (Metal) / CPU | ✅ | `Apple Silicon`, `M1+` | Native MLX quantization and packed inference (GPTQ, AWQ, Paro, QQQ, GGUF, MACaQ, NF12, EXL3 incl. Q4NX/R4NX, LLVQ, Tetra, CPTC, NVFP4, SINQ, TWLA, VPTQ, `bf4_b`/`bf8_b` block-float); MLX/Metal SealKV encode and replay, plus SealKV and TurboQuant `mlx_lm` KV caches; exact-FP32 Metal Hessian inverse-Cholesky for GPTQ, QQQ, Tetra, FITQ, NVFP4 and VPTQ; MPS/Torch, FP8 Torch, NF12 Torch |
 | 🪟 Windows | GPU (NVIDIA) / CPU | ✅ | `NVIDIA` | Torch |
 
 Availability depends on each backend's architecture, dtype, shape, and runtime

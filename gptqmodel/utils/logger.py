@@ -287,7 +287,7 @@ class QuantizationRegionTimer:
 
     DEFAULT_REGIONS = [
         ("model_load", "Model load"),
-        ("model_reload", "Turtle reload"),
+        ("model_reload", "Checkpoint source reload"),
         ("capture_inputs", "Capture inputs"),
         ("forward_hook", "Forward hook"),
         ("pre_quant_forward", "Pre-quant forward"),

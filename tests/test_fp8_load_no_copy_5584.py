@@ -32,6 +32,7 @@ from transformers import LlamaConfig, LlamaForCausalLM
 import gptqmodel.utils.model as gm
 from gptqmodel import BACKEND, GPTQModel
 from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
+from tests.log_capture import capture_log
 
 
 _BLOCK = (128, 128)
@@ -320,7 +321,7 @@ def test_fp8_load_failure_leaves_no_remap_file(tmp_path, monkeypatch):
     assert _snapshot(directory) == before
 
 
-def test_embedding_detection_ignores_remap_scratch(tmp_path, monkeypatch, caplog):
+def test_embedding_detection_ignores_remap_scratch(tmp_path, monkeypatch):
     directory = _build_fp8_checkpoint(tmp_path / "fp8")
     stray_name = "gptqmodel-key-remap-abcd1234.safetensors"
     stray = os.path.join(str(directory), stray_name)
@@ -336,12 +337,17 @@ def test_embedding_detection_ignores_remap_scratch(tmp_path, monkeypatch, caplog
 
     monkeypatch.setattr(gm, "safe_open", record_open)
 
-    with caplog.at_level("WARNING"):
+    # ``_read_quantized_embedding_state`` reports an unreadable shard through
+    # ``log.warn``, which logbar prints directly and never routes through
+    # ``logging``: a ``caplog`` assertion here would pass no matter what. Use
+    # the shared capture so the assertion can actually fail if the remap-scratch
+    # filter regresses.
+    with capture_log() as logs:
         quantized = gm.is_embeddings_module_quantized(str(directory), "model.embed_tokens", "lm_head")
 
     assert quantized == (False, False)
     assert stray_name not in opened
-    assert "Failed to inspect" not in caplog.text
+    assert "Failed to inspect" not in logs.text
 
     opened.clear()
     model = _load(directory)

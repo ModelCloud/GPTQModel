@@ -27,18 +27,14 @@ from .. import DEVICE_THREAD_POOL
 from ..looper.inflight_layer import InflightLayerTracker
 from ..looper.loop_processor import (
     record_quant_log,
-    rehome_failed_run_kernels,
-    release_failed_run_processors,
 )
 from ..looper.module_coverage import LayerModuleCoverageMixin, LayerModuleCoverageTracker
 from ..looper.module_preprocessor import ModulePreProcessor
 from ..looper.named_module import NamedModule
-from ..looper.run_exit_recovery import RunExitRecovery
 from ..looper.weight_only_processor import WeightOnlyProcessor, WeightOnlyProcessorConfig
 from ..models import BaseQModel
 from ..models._const import CPU, SUPPORTS_MODULE_TYPES
 from ..models.module_plan import _model_module_plan
-from ..nn_modules.converter import MODULE_CONVERTER_MAP
 from ..quantization.config import (
     BitsAndBytesConfig,
     CalibrationConfig,
@@ -48,6 +44,7 @@ from ..quantization.config import (
     QuantizeEmbed,
     QuantizeEmbedConfig,
     RTNConfig,
+    SINQConfig,
     VramStrategy,
     encoder_stages_on_host,
 )
@@ -72,18 +69,11 @@ from ..utils.model import (
     get_module_by_name_prefix,
 )
 from ..utils.offload import (
-    bind_private_offload_root,
     capture_offloaded_base_modules,
-    ensure_version_counters,
-    has_disk_offloaded_modules,
     is_meta_module,
-    materialize_remaining_meta_modules,
     offload_to_disk,
     rebind_shared_meta_parameters,
-    release_private_offload_root,
     replace_inference_parameters,
-    restore_disk_offloaded_modules,
-    restore_offloaded_modules,
     shared_meta_parameter_owners,
     shared_meta_parameter_snapshot,
 )
@@ -98,6 +88,11 @@ log = setup_logger()
 
 class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignmentState):
     """Run the simplified per-layer lifecycle for weight-only quantization."""
+
+    _quant_device_event_prefix = "weight_only_"
+    _fence_run_label = "weight-only run"
+    _kept_root_run_label = "weight-only run"
+    _release_processors_before_restore = False
 
     def __init__(
         self,
@@ -135,17 +130,6 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
         configure_kernel(resolve_kernel_config(self.gptq_model.quantize_config, use_process_default=False))
         if len(cross_device_pool) > 1:
             enable_for_devices(cross_device_pool)
-
-    def _cross_device_pool(self) -> List[torch.device]:
-        """Return the de-duplicated union of all device pools that move tensors."""
-
-        pool: List[torch.device] = []
-        for device in (*self._quant_devices, *self._dense_quant_devices, *self._moe_quant_devices):
-            if device.type != "cuda":
-                continue
-            if device not in pool:
-                pool.append(device)
-        return pool
 
     def execution_device_pools(self):
         return {
@@ -396,48 +380,6 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
 
         return preferred_devices
 
-    def _assign_quant_device_for_module(self, named_module: NamedModule, fallback_device: torch.device) -> torch.device:
-        """Pick and memoize the quantization device for one named module."""
-
-        key = getattr(named_module, "full_name", None) or named_module.name
-        with self._quant_device_lock:
-            cached = self._module_device_map.get(key)
-            if cached is not None:
-                emit_device_telemetry(
-                    "weight_only_quant_device_cache_hit",
-                    module=key,
-                    target_device=cached,
-                )
-                return cached
-
-            preferred_device = normalize_device_like(named_module.state.get("preferred_quant_device"))
-            if preferred_device is not None and any(device == preferred_device for device in self._quant_devices):
-                # Dense/MoE strategy placement is planned before this point,
-                # matching ModuleLooper's preferred-device handoff.
-                device = preferred_device
-                emit_device_telemetry(
-                    "weight_only_quant_device_preferred_hint",
-                    module=key,
-                    target_device=device,
-                )
-            elif len(self._quant_devices) <= 1:
-                device = self._quant_devices[0]
-            else:
-                device = self._quant_devices[self._quant_device_rr % len(self._quant_devices)]
-                self._quant_device_rr += 1
-
-            if device is None:
-                device = fallback_device
-
-            self._module_device_map[key] = device
-            emit_device_telemetry(
-                "weight_only_quant_device_assign",
-                module=key,
-                target_device=device,
-                fallback_device=fallback_device,
-            )
-            return device
-
     def _encoder_stages_on_host(self) -> bool:
         """Report whether this run's encoder consumes a host-resident source.
 
@@ -463,7 +405,7 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
                 move_module_to_device(
                     named.module,
                     target_device,
-                    root_module=getattr(self.gptq_model, "model", None),
+                    root_module=self.gptq_model.model,
                 )
             # Keep the quantization device for the final pack step.
             named.state["quant_device"] = target_device
@@ -497,14 +439,14 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
             move_module_to_device(
                 named.module,
                 CPU,
-                root_module=getattr(self.gptq_model, "model", None),
+                root_module=self.gptq_model.model,
             )
 
         named.target_device = CPU
         named.module.target_device = CPU
 
         duration = time.perf_counter() - start
-        timer = getattr(self.gptq_model, "quant_region_timer", None)
+        timer = self.gptq_model.quant_region_timer
         if timer is not None:
             timer.record("weight_only_move_to_cpu", duration, source=module_label)
         emit_device_telemetry(
@@ -552,6 +494,13 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
         else:
             named.target_device = CPU
             named.module.target_device = CPU
+        # The lazy source materializes the layer under ``inference_mode`` and
+        # the CPU move rebinds it with ``.data =``, leaving parameters that are
+        # not inference tensors yet have no version counter (#4572). Packers
+        # (``weight.t()``) and the file-backed writer take views of them and
+        # raise, so give the source module ordinary parameters first (#6539).
+        with torch.inference_mode(False):
+            replace_inference_parameters(named.module)
 
         start = time.perf_counter()
         emit_device_telemetry(
@@ -569,7 +518,7 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
             self._offload_quantized_module(named)
         finally:
             duration = time.perf_counter() - start
-            timer = getattr(self.gptq_model, "quant_region_timer", None)
+            timer = self.gptq_model.quant_region_timer
             if timer is not None:
                 timer.record("weight_only_submodule_finalize", duration, source=module_label)
             emit_device_telemetry(
@@ -805,7 +754,7 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
 
     def _offload_quantized_module(self, module: NamedModule) -> None:
         """Persist an already-quantized module to disk when offload is enabled."""
-        quant_config = getattr(self.gptq_model, "quantize_config", None)
+        quant_config = self.gptq_model.quantize_config
         if not quant_config or not getattr(quant_config, "offload_to_disk", False):
             return
         offload_path = getattr(quant_config, "offload_to_disk_path", None)
@@ -912,60 +861,11 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
             self.processor.layer_count = layer_count
         return quantized_names
 
-    def _bind_private_offload_namespace(self) -> None:
-        """Give this run a private offload root under the configured path."""
+    def _materialize_meta_modules(self, *, strict: bool) -> None:
+        """Also fill the base modules the weight-only shell leaves on meta."""
 
-        config = getattr(self.gptq_model, "quantize_config", None)
-        if config is None:
-            return
-        run_root = bind_private_offload_root(self.gptq_model)
-        if run_root is None:
-            return
-        private_config = self.gptq_model.quantize_config
-        # The processor is built before the looper and may hold the shared
-        # config object; point it at the private copy so every offload write
-        # during this run lands in the namespace the model saves from.
-        if getattr(self.processor, "qcfg", None) is config:
-            self.processor.qcfg = private_config
-
-    def _restore_offloaded_base_modules(self, *, strict: bool) -> None:
-        entries = getattr(self, "_offloaded_base_modules", None)
-        if not entries:
-            return
-        self._offloaded_base_modules = []
-        restore_offloaded_modules(self.gptq_model.model, entries, strict=strict)
-
-    def _restore_disk_offloaded_modules(self) -> None:
-        """Bring the disk-offloaded quantized modules back into memory.
-
-        Offload bounds host memory while the loop runs. Once it returns, the
-        in-session model must not depend on the run's bundles (issue #4450).
-        """
-
-        restore_disk_offloaded_modules(self.gptq_model.model, device=CPU, strict=True)
-
-    def _materialize_remaining_meta_modules(self) -> None:
-        """Load modules the lazy shell left on meta (e.g. an untied lm_head)."""
-
-        materialize_remaining_meta_modules(self.gptq_model, device=CPU)
-
-    def _materialize_unreached_meta_modules(self) -> None:
-        """Best-effort fill of the layers a cancelled/failed run never reached.
-
-        The weight-only loop also leaves the base modules on meta until the
-        success path fills them, so cover both before the next forward. Cleanup
-        must never mask the cancellation that got us here, so a materialization
-        failure is logged and ignored (#4860).
-        """
-
-        try:
-            self._materialize_meta_base_modules(strict=False)
-            self._materialize_remaining_meta_modules()
-        except Exception:
-            log.warning(
-                "failed to materialize the layers the cancelled/failed run never reached",
-                exc_info=True,
-            )
+        self._materialize_meta_base_modules(strict=strict)
+        self._materialize_remaining_meta_modules()
 
     def _materialize_meta_base_modules(self, *, strict: bool) -> None:
         """Fill base modules that the lazy shell never materialized.
@@ -974,14 +874,12 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
         ``embed_tokens``/``norm``/``rotary_emb`` are already on meta before the
         offload step, so ``capture_offloaded_base_modules`` records nothing for
         them and the restore path cannot bring them back. Materialize those
-        modules from the turtle source after the loop, or fail with the
+        modules from the checkpoint source after the loop, or fail with the
         reload-the-checkpoint guidance instead of returning an unusable model.
         """
 
         model = self.gptq_model.model
-        get_base_modules = getattr(self.gptq_model, "get_base_modules", None)
-        if not callable(get_base_modules):
-            return
+        get_base_modules = self.gptq_model.get_base_modules
         unresolved: List[str] = []
         # A parameter shared with a module outside the base list (a tied
         # ``lm_head``) must stay shared once its base owner is filled.
@@ -1022,71 +920,8 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
             raise RuntimeError(message)
         log.error(message)
 
-    def _fence_run_work(self) -> None:
-        """Wait for work this run already submitted before tearing its state down."""
-
-        from ..utils.stream import STREAM_DEVICE_POOL
-
-        waits = (
-            ("device thread pool", DEVICE_THREAD_POOL.wait),
-            ("stream device pool", STREAM_DEVICE_POOL.wait),
-        )
-        for label, wait in waits:
-            try:
-                wait()
-            except Exception:
-                log.warning(
-                    "failed to drain the %s while failing the weight-only run",
-                    label,
-                    exc_info=True,
-                )
-
-    def _release_failed_run_processors(self) -> None:
-        """Close the per-run resources a successful run releases in ``finalize``."""
-
-        release_failed_run_processors((self.processor,))
-
-    def _release_run_workspace(self) -> None:
-        """Release processor-owned scratch shared across the whole run."""
-
-        release = getattr(self.processor, "release_run_workspace", None)
-        if callable(release):
-            release()
-
-    def _release_or_keep_private_offload_root(self) -> None:
-        """Keep the per-run root while a disk-offloaded shell still reads it."""
-
-        model = getattr(self.gptq_model, "model", None)
-        if model is not None and has_disk_offloaded_modules(model):
-            log.debug(
-                "Offload: keeping the per-run directory for the "
-                "disk-offloaded layers of a cancelled/failed weight-only run."
-            )
-        else:
-            release_private_offload_root(self.gptq_model)
-
-    def _make_run_exit_recovery(self) -> RunExitRecovery:
-        """Build the one run-scoped owner of this run's exit obligations."""
-
-        def materialize_success() -> None:
-            self._materialize_meta_base_modules(strict=True)
-            self._materialize_remaining_meta_modules()
-
-        return RunExitRecovery(
-            fence=self._fence_run_work,
-            release_processors=self._release_failed_run_processors,
-            restore_inflight=self._restore_inflight_layer,
-            unwrap_hooked=self._unwrap_failed_run_hooked_linears,
-            restore_offloaded=self._restore_offloaded_base_modules,
-            materialize_unreached=self._materialize_unreached_meta_modules,
-            rehome_kernels=lambda: rehome_failed_run_kernels(self.gptq_model),
-            repair_counters=lambda: ensure_version_counters(self.gptq_model.model),
-            release_private_root=self._release_or_keep_private_offload_root,
-            restore_disk=self._restore_disk_offloaded_modules,
-            materialize_success=materialize_success,
-            release_workspace=self._release_run_workspace,
-            release_processors_before_restore=False,
-        )
+    def _run_processors(self):
+        return (self.processor,)
 
     def loop(self, **kwargs):
         """Quantize layers directly from weights without calibration forwards."""
@@ -1102,17 +937,19 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
         quant_config = self.gptq_model.quantize_config
         if not isinstance(
             quant_config,
-            (RTNConfig, GGUFConfig, BitsAndBytesConfig, NF12Config, CPTCConfig),
+            (RTNConfig, SINQConfig, GGUFConfig, BitsAndBytesConfig, NF12Config, CPTCConfig),
         ):
             raise NotImplementedError(
-                "Weight-only looper only supports `RTNConfig`, `GGUFConfig`, "
+                "Weight-only looper only supports `RTNConfig`, `SINQConfig`, `GGUFConfig`, "
                 "`BitsAndBytesConfig`, `NF12Config`, and `CPTCConfig`."
             )
 
         embedding_targets = self._embedding_quant_targets()
         if self.extensions and embedding_targets:
             raise NotImplementedError("weight-only boundary extensions do not yet support embeddings")
-        if embedding_targets and not isinstance(quant_config, RTNConfig):
+        if embedding_targets and (
+            not isinstance(quant_config, RTNConfig) or isinstance(quant_config, SINQConfig)
+        ):
             raise NotImplementedError(
                 "Weight-only input/output embeddings fast quantization currently supports RTNConfig only."
             )
@@ -1178,7 +1015,7 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
                 model=self.gptq_model.model,
                 module=base_modules,
                 disk_path=quant_config.offload_to_disk_path,
-                source_root=getattr(self.gptq_model, "model_local_path", None),
+                source_root=self.gptq_model.model_local_path,
                 source_checkpoint=getattr(self.gptq_model, "checkpoint_file_name", None),
             )
 
@@ -1188,15 +1025,11 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
             is_awq_quantize=False,
             include_capture_only=False,
         )
-        full_layer_modules = getattr(self.gptq_model, "full_layer_modules", None)
-        if callable(full_layer_modules):
-            planning_layer_modules = full_layer_modules(
-                model_config=self.gptq_model.model.config,
-                is_awq_quantize=False,
-                include_capture_only=False,
-            )
-        else:
-            planning_layer_modules = layer_modules
+        planning_layer_modules = self.gptq_model.full_layer_modules(
+            model_config=self.gptq_model.model.config,
+            is_awq_quantize=False,
+            include_capture_only=False,
+        )
 
         if not quant_config.true_sequential:
             layer_modules = [sum(layer_modules, [])]
@@ -1233,13 +1066,27 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
             last_quantized_layer_index,
         )
         try:
-            plan = LoopPlan(tuple(
-                LoopStep("layer", index, get_layer_name(layer_names, index))
-                for index in range(planned_layer_count)
-            ) + ((LoopStep("lm_head", layer_count, lm_head_name),) if quant_lm_head_in_loop else ()))
+            steps = []
+            for index in range(planned_layer_count):
+                layer_name = get_layer_name(layer_names, index)
+                if self.extensions.subset_steps:
+                    steps.extend(
+                        LoopStep("subset", index, f"{layer_name}:subset{group}")
+                        for group in range(len(layer_modules))
+                    )
+                steps.append(LoopStep("layer", index, layer_name))
+            if quant_lm_head_in_loop:
+                steps.append(LoopStep("lm_head", layer_count, lm_head_name))
+            plan = LoopPlan(tuple(steps))
             start_step = self.extensions.start(LoopContext(
                 plan, self.gptq_model, (self.processor,), {}, self,
             ))
+            committed = set(plan.steps[:start_step])
+            layer_steps = {step.index: step for step in plan.steps if step.kind != "subset"}
+            subset_steps = {}
+            for step in plan.steps:
+                if step.kind == "subset":
+                    subset_steps.setdefault(step.index, []).append(step)
             self._quantize_embedding_targets(embedding_targets, layer_count=layer_count, pb=pb)
             if embed_only:
                 total_log = {self.processor.name(): self.processor.log}
@@ -1250,7 +1097,8 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
 
             for progress_index in range(len(embedding_targets), total_layers):
                 layer_index = progress_index - len(embedding_targets)
-                if layer_index < start_step:
+                layer_step = layer_steps.get(layer_index)
+                if layer_step in committed:
                     continue
                 is_lm_head_module = layer_index >= layer_count
 
@@ -1310,13 +1158,6 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
                 # actually staged as well as the pre-call one.
                 self._track_inflight_layer(module, inflight_home)
                 if not is_lm_head_module:
-                    # Preserve existing module conversion behavior so the new
-                    # lifecycle stays compatible with model-specific wrappers.
-                    model_type = self.gptq_model.model.config.model_type
-                    if model_type in MODULE_CONVERTER_MAP:
-                        converter = MODULE_CONVERTER_MAP[model_type]
-                        module = converter(module, self.gptq_model.model.config)
-                        self._track_inflight_layer(module, inflight_home)
                     layers[layer_index] = module
 
                 # Resolve concrete submodules after any pre-quantization
@@ -1330,7 +1171,11 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
                 )
 
                 self.processor.collect_memory_info(layer_index)
-                for subset_names in subsets:
+                group_steps = subset_steps.get(layer_index)
+                for group, subset_names in enumerate(subsets):
+                    if group_steps and group_steps[group] in committed:
+                        # Packed and restored by the checkpoint before this run.
+                        continue
                     subset_named_modules: List[NamedModule] = []
                     for module_name in subset_names:
                         named = self._resolve_named_module(
@@ -1376,6 +1221,8 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
                         subset_named_modules.append(named)
 
                     self._finalize_subset_modules(self._quantize_subset_modules(subset_named_modules))
+                    if group_steps:
+                        self.extensions.publish(group_steps[group])
 
                 # Move the finished layer to CPU even when its packed modules
                 # are disk-offloaded: `post_quantize` leaves their meta
@@ -1389,7 +1236,7 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
                 # The layer is back on its home device; a later failure must not
                 # try to restore it again (it may already be a packed module).
                 self._clear_inflight_layer()
-                self.extensions.publish(plan.steps[layer_index])
+                self.extensions.publish(layer_step)
                 if pb is not None:
                     pb.current_iter_step = progress_index + 1
                     pb.draw()

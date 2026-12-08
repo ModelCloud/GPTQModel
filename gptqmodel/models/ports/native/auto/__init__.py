@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Package-local model registry for the vendored Transformers 5.23 families.
+"""Package-local model registry for the vendored Transformers families.
 
 Vendored composite models resolve sub-configs and sub-models by ``model_type``.
 Transformers does that through its global ``transformers.models.auto`` tables,
@@ -15,16 +15,17 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.configuration_utils import SubConfigSpec as _FrameworkSubConfigSpec
 from transformers.modeling_utils import PreTrainedModel
 
+from . import _local_registry as _local
 from . import _registry
 
 
 class NativePreTrainedModel(PreTrainedModel):
-    """Base for vendored Transformers 5.23 models.
+    """Base for vendored Transformers models.
 
     Transformers treats any class outside ``transformers.*`` as custom code and
     then skips its checkpoint conversion mappings (key renames, expert fusion),
     native weight-init and missing-key handling. Vendored classes are the
-    library's own 5.23 code, so they must behave exactly like it.
+    library's own model code, so they must behave exactly like it.
     """
 
     @classmethod
@@ -76,9 +77,9 @@ class _LazyMapping(dict):
         return self._table.values()
 
 
-CONFIG_MAPPING = _LazyMapping(_registry.CONFIG, "config")
-MODEL_MAPPING = _LazyMapping(_registry.MODEL, "base model")
-MODEL_FOR_CAUSAL_LM_MAPPING = _LazyMapping(_registry.CAUSAL_LM, "causal LM")
+CONFIG_MAPPING = _LazyMapping(_local.CONFIG, "config")
+MODEL_MAPPING = _LazyMapping(_local.MODEL, "base model")
+MODEL_FOR_CAUSAL_LM_MAPPING = _LazyMapping(_local.CAUSAL_LM, "causal LM")
 
 
 class SubConfigSpec(_FrameworkSubConfigSpec):
@@ -89,6 +90,10 @@ class SubConfigSpec(_FrameworkSubConfigSpec):
 
 
 class AutoConfig:
+    @staticmethod
+    def from_pretrained(model_id_or_path, **kwargs):
+        return NativeConfig.from_pretrained(model_id_or_path, **kwargs)
+
     @staticmethod
     def for_model(model_type, *args, **kwargs):
         return CONFIG_MAPPING[model_type](*args, **kwargs)
@@ -102,6 +107,10 @@ def _model_from_config(mapping, config, **kwargs):
 
 
 class AutoModel:
+    @staticmethod
+    def from_pretrained(model_id_or_path, **kwargs):
+        return NativeModel.from_pretrained(model_id_or_path, **kwargs)
+
     @staticmethod
     def from_config(config, **kwargs):
         return _model_from_config(MODEL_MAPPING, config, **kwargs)
@@ -120,9 +129,10 @@ class AutoModelForCausalLM:
 
 _CLASS_INDEX = {}
 for _table in (
-    _registry.CONFIG, _registry.MODEL, _registry.CAUSAL_LM, _registry.IMAGE_TEXT_TO_TEXT,
-    _registry.MULTIMODAL_LM, _registry.PRETRAINING, _registry.TEXT_TO_WAVEFORM, _registry.PROCESSOR,
-    _registry.TOKENIZER, _registry.IMAGE_PROCESSOR, _registry.VIDEO_PROCESSOR, _registry.FEATURE_EXTRACTOR,
+    _local.CONFIG, _local.MODEL, _local.CAUSAL_LM, _local.IMAGE_TEXT_TO_TEXT,
+    _local.MULTIMODAL_LM, _local.PRETRAINING, _registry.TEXT_TO_WAVEFORM, _local.PROCESSOR,
+    _local.TOKEN_CLASSIFICATION, _local.DECISION, _local.CTC, _local.AUDIO_TOKENIZATION, _local.SPEECH_SEQ2SEQ,
+    _local.TOKENIZER, _local.IMAGE_PROCESSOR, _local.VIDEO_PROCESSOR, _local.FEATURE_EXTRACTOR,
 ):
     for _module, _name in _table.values():
         _CLASS_INDEX.setdefault(_name, (_module, _name))
@@ -216,9 +226,9 @@ def _checkpoint_json(model_id_or_path, filename, **kwargs):
 
 
 def causal_lm_class_name(model_type):
-    """Name of the vendored (= Transformers 5.23) causal-LM class for ``model_type``, or None."""
+    """Name of the vendored (Transformers) causal-LM class for ``model_type``, or None."""
 
-    entry = _registry.CAUSAL_LM.get(model_type)
+    entry = _local.CAUSAL_LM.get(model_type)
     return entry[1] if entry is not None else None
 
 
@@ -228,12 +238,33 @@ def get_tokenizer_config(model_id_or_path, **kwargs):
     return _checkpoint_json(model_id_or_path, "tokenizer_config.json", **kwargs)
 
 
+_MODEL_TYPE_ALIASES = {
+    "gpt-sw3": "gpt2",
+    "qwen4_dense": "qwen4",
+    "qwen4_dense_text": "qwen4_text",
+    "qwen4moe": "qwen4_moe",
+    "qwen4dense": "qwen4",
+}
+
+
+def _canonical_model_type(model_type):
+    return _MODEL_TYPE_ALIASES.get(model_type, model_type)
+
+
 def _checkpoint_model_type(model_id_or_path, **kwargs):
     # A GGUF checkpoint carries its config in its metadata, not config.json.
     # Forward the selector so the model_type is read from the same file the
     # loader will read.
     selection = {key: kwargs[key] for key in ("revision", "subfolder", "token", "cache_dir", "local_files_only", "gguf_file") if key in kwargs}
     payload, _ = PreTrainedConfig.get_config_dict(model_id_or_path, **selection)
+    # LeRobot's published PI05 policy uses `type` as its discriminator.
+    from ....local import is_legacy_ministral
+
+    if is_legacy_ministral(payload):
+        return "ministral"
+    # An explicit Transformers model_type always takes precedence.
+    if "model_type" not in payload and payload.get("type") == "pi05":
+        return "pi05"
     model_type = payload.get("model_type")
     if not model_type:
         raise ValueError(f"{model_id_or_path}: config.json has no model_type")
@@ -241,7 +272,10 @@ def _checkpoint_model_type(model_id_or_path, **kwargs):
 
 
 def _require_vendored_config(config):
-    if not type(config).__module__.startswith("gptqmodel.models.ports.native."):
+    if type(config).__module__.startswith("gptqmodel.models.ports.native."):
+        return
+    registered = CONFIG_MAPPING.get(getattr(config, "model_type", None))
+    if registered is None or not isinstance(config, registered):
         raise TypeError(
             f"{type(config).__name__} is not a vendored GPT-QModel config; load it with NativeConfig"
         )
@@ -252,8 +286,14 @@ class NativeConfig:
 
     @classmethod
     def from_pretrained(cls, model_id_or_path, **kwargs):
-        config_class = CONFIG_MAPPING[_checkpoint_model_type(model_id_or_path, **kwargs)]
-        return config_class.from_pretrained(model_id_or_path, **kwargs)
+        source_model_type = _checkpoint_model_type(model_id_or_path, **kwargs)
+        model_type = _canonical_model_type(source_model_type)
+        config_class = CONFIG_MAPPING[model_type]
+        config = config_class.from_pretrained(model_id_or_path, **kwargs)
+        if getattr(config, "model_type", None) != model_type:
+            config.model_type = model_type
+        config.gptqmodel_source_model_type = source_model_type
+        return config
 
 
 _SELECTION_KEYS = ("revision", "subfolder", "token", "cache_dir", "local_files_only", "force_download", "proxies")
@@ -266,7 +306,7 @@ class _NativeModel:
     @classmethod
     def _model_class(cls, config):
         _require_vendored_config(config)
-        return _resolve(cls._table, config.model_type, cls._kind)
+        return _resolve(cls._table, _canonical_model_type(config.model_type), cls._kind)
 
     @staticmethod
     def _task_config(model_class, config):
@@ -293,29 +333,66 @@ class _NativeModel:
         return model_class._from_config(cls._task_config(model_class, config), **kwargs)
 
     @classmethod
-    def from_pretrained(cls, model_id_or_path, *, config, **kwargs):
+    def from_config(cls, config, **kwargs):
+        return cls._from_config(config, **kwargs)
+
+    @classmethod
+    def from_pretrained(cls, model_id_or_path, *, config=None, **kwargs):
+        if config is None:
+            selection = {k: v for k, v in kwargs.items() if k in _SELECTION_KEYS or k == "gguf_file"}
+            config = NativeConfig.from_pretrained(model_id_or_path, **selection)
         model_class = cls._model_class(config)
+        if cls._table is _local.CAUSAL_LM:
+            from ....auto import MODEL_MAP
+            from ....local import LocalModelLoader
+
+            definition = MODEL_MAP.get(_canonical_model_type(config.model_type))
+            loader = getattr(definition, "loader", None)
+            if isinstance(loader, LocalModelLoader) and loader.model_class.rsplit(".", 1)[-1] in (
+                "NativeForCausalLM", model_class.__name__,
+            ):
+                loader.validate_checkpoint(config)
         return model_class.from_pretrained(model_id_or_path, config=cls._task_config(model_class, config), **kwargs)
 
 
 class NativeModel(_NativeModel):
-    _table, _kind = _registry.MODEL, "base model"
+    _table, _kind = _local.MODEL, "base model"
 
 
 class NativeForCausalLM(_NativeModel):
-    _table, _kind = _registry.CAUSAL_LM, "causal LM"
+    _table, _kind = _local.CAUSAL_LM, "causal LM"
 
 
 class NativeForImageTextToText(_NativeModel):
-    _table, _kind = _registry.IMAGE_TEXT_TO_TEXT, "image-text-to-text model"
+    _table, _kind = _local.IMAGE_TEXT_TO_TEXT, "image-text-to-text model"
 
 
 class NativeForMultimodalLM(_NativeModel):
-    _table, _kind = _registry.MULTIMODAL_LM, "multimodal LM"
+    _table, _kind = _local.MULTIMODAL_LM, "multimodal LM"
+
+
+class NativeForAudioTokenization(_NativeModel):
+    _table, _kind = _local.AUDIO_TOKENIZATION, "audio codec"
+
+
+class NativeForCTC(_NativeModel):
+    _table, _kind = _local.CTC, "CTC model"
+
+
+class NativeForSpeechSeq2Seq(_NativeModel):
+    _table, _kind = _local.SPEECH_SEQ2SEQ, "speech sequence-to-sequence model"
+
+
+class NativeForTokenClassification(_NativeModel):
+    _table, _kind = _local.TOKEN_CLASSIFICATION, "token classification model"
+
+
+class NativeForDecision(_NativeModel):
+    _table, _kind = _local.DECISION, "decision model"
 
 
 class NativeForPreTraining(_NativeModel):
-    _table, _kind = _registry.PRETRAINING, "pretraining model"
+    _table, _kind = _local.PRETRAINING, "pretraining model"
 
 
 class NativeForTextToWaveform(_NativeModel):
@@ -381,11 +458,12 @@ class NativeTokenizer:
                 model_type = _checkpoint_model_type(model_id_or_path, **selection)
             except (OSError, ValueError):
                 model_type = None
+        model_type = _canonical_model_type(model_type) if model_type is not None else None
         model_name = getattr(config, "model_name", None)
         overridden = model_type in _registry.TOKENIZER_HUB_CLASS_OVERRIDES or model_name in _registry.TOKENIZER_HUB_CLASS_OVERRIDES
-        entry = _registry.TOKENIZER.get(model_type)
+        entry = _local.TOKENIZER.get(model_type)
         registered_name = entry[1] if entry is not None else None
-        registered = _resolve(_registry.TOKENIZER, model_type, "tokenizer") if entry is not None else None
+        registered = _resolve(_local.TOKENIZER, model_type, "tokenizer") if entry is not None else None
         if registered_name is None and model_type in _registry.TOKENIZER_HUB_CLASS_OVERRIDES:
             # 5.23 maps known-wrong-hub model types without an entry to the backend.
             registered_name, registered = "TokenizersBackend", TokenizersBackend
@@ -444,9 +522,10 @@ class NativeTokenizer:
 
 
 _SUB_PROCESSOR_TABLES = {
-    "image_processor": (_registry.IMAGE_PROCESSOR, "image processor"),
-    "video_processor": (_registry.VIDEO_PROCESSOR, "video processor"),
-    "feature_extractor": (_registry.FEATURE_EXTRACTOR, "feature extractor"),
+    "image_processor": (_local.IMAGE_PROCESSOR, "image processor"),
+    "video_processor": (_local.VIDEO_PROCESSOR, "video processor"),
+    "feature_extractor": (_local.FEATURE_EXTRACTOR, "feature extractor"),
+    "audio_processor": (_local.FEATURE_EXTRACTOR, "audio processor"),
 }
 
 def _sub_processor_framework(attribute):
@@ -580,8 +659,12 @@ class NativeProcessor:
     @classmethod
     def from_pretrained(cls, model_id_or_path, *, config=None, tokenizer=None, **kwargs):
         kwargs.pop("trust_remote_code", None)
-        backend = _resolve_backend(kwargs.pop("backend", None), kwargs.pop("use_fast", None))
         model_type = getattr(config, "model_type", None) or _checkpoint_model_type(model_id_or_path, **kwargs)
+        model_type = _canonical_model_type(model_type)
+        if model_type in _local.PROCESSOR_LOADERS:
+            processor = _resolve(_local.PROCESSOR_LOADERS, model_type, "processor")
+            return processor.from_pretrained(model_id_or_path, config=config, tokenizer=tokenizer, **kwargs)
+        backend = _resolve_backend(kwargs.pop("backend", None), kwargs.pop("use_fast", None))
         declared = None
         for filename in ("processor_config.json", "preprocessor_config.json", "tokenizer_config.json"):
             declared = _checkpoint_json(model_id_or_path, filename, **kwargs).get("processor_class")
@@ -589,7 +672,13 @@ class NativeProcessor:
                 break
         processor_class = _by_name(declared) if declared else None
         if processor_class is None:
-            processor_class = _resolve(_registry.PROCESSOR, model_type, "processor")
+            if model_type not in _local.PROCESSOR and model_type in CONFIG_MAPPING:
+                if model_type in _local.FEATURE_EXTRACTOR:
+                    extractor = _resolve(_local.FEATURE_EXTRACTOR, model_type, "feature extractor")
+                    return extractor.from_pretrained(model_id_or_path, **kwargs)
+                if _checkpoint_json(model_id_or_path, "tokenizer_config.json", **kwargs):
+                    return tokenizer if tokenizer is not None else NativeTokenizer.from_pretrained(model_id_or_path, **kwargs)
+            processor_class = _resolve(_local.PROCESSOR, model_type, "processor")
         arguments = []
         for attribute in processor_class.get_attributes():
             if "tokenizer" in attribute:
@@ -606,11 +695,16 @@ class NativeProcessor:
 __all__ = [
     "NativePreTrainedModel",
     "NativeConfig",
+    "NativeForAudioTokenization",
+    "NativeForCTC",
     "NativeForCausalLM",
+    "NativeForDecision",
+    "NativeForSpeechSeq2Seq",
     "NativeForImageTextToText",
     "NativeForMultimodalLM",
     "NativeForPreTraining",
     "NativeForTextToWaveform",
+    "NativeForTokenClassification",
     "NativeModel",
     "NativeProcessor",
     "NativeTokenizer",

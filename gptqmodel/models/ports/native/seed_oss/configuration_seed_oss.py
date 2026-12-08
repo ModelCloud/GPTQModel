@@ -1,5 +1,5 @@
-# Vendored from huggingface/transformers v5.23.0 (Apache-2.0) by GPT-QModel.
-# Do not edit by hand except to keep it on the 5.23 ABI; see docs/transformers5-model-ports.md.
+# Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
+# Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
 # Copyright 2025 Bytedance-Seed Ltd and the HuggingFace Inc. team. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -44,7 +44,6 @@ class SeedOssConfig(PreTrainedConfig):
     """
 
     model_type = "seed_oss"
-    keys_to_ignore_at_inference = ["past_key_values"]
     # Default tensor parallel plan for base model `SeedOssModel`
     base_model_tp_plan = {
         "layers.*.self_attn.q_proj": "colwise",

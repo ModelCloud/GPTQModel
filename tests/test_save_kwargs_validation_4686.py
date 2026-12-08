@@ -21,7 +21,6 @@ def _quantized_stub(*, weight_only: bool = False):
 
     stub = object.__new__(BaseQModel)
     stub.quantized = True
-    stub.quant_override_files = {}
     stub.quant_region_timer = None
     stub._model_free_weight_only_replacements_only = weight_only
     # Never reached by the cases below; present so a regression fails loudly

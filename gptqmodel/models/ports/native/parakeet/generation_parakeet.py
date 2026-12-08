@@ -1,5 +1,5 @@
-# Vendored from huggingface/transformers v5.23.0 (Apache-2.0) by GPT-QModel.
-# Do not edit by hand except to keep it on the 5.23 ABI; see docs/transformers5-model-ports.md.
+# Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
+# Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
 # Copyright 2026 The HuggingFace Inc. team. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -20,6 +20,7 @@ import torch
 
 from transformers.generation import GenerationMixin, StoppingCriteria
 from transformers.utils import ModelOutput
+from transformers.utils.deprecation import deprecate_kwarg
 
 
 class ParakeetRNNTDecoderCache:
@@ -194,7 +195,7 @@ class ParakeetRNNTGenerationMixin(GenerationMixin):
     def _prepare_model_inputs(self, *args, **kwargs):
         inputs, input_name, model_kwargs = super()._prepare_model_inputs(*args, **kwargs)
         explicit = {"input_features", "attention_mask", "output_attention_mask"}
-        irrelevant_prefix = ("decoder_", "cross_attn", "use_cache", "past_key_values", "cache_params")
+        irrelevant_prefix = ("decoder_", "cross_attn", "use_cache", "cache")
         encoder_kwargs = {
             key: value
             for key, value in model_kwargs.items()
@@ -249,6 +250,8 @@ class ParakeetRNNTGenerationMixin(GenerationMixin):
 
         return model_inputs
 
+    @deprecate_kwarg("past_key_values", "6.0.0", new_name="cache")
+    @deprecate_kwarg("cache_params", "6.0.0", new_name="cache")
     def generate(self, inputs=None, generation_config=None, **kwargs):
         # TODO @eustlb: this is temporary — we're going to modularize generate to allow doing this cleanly.
         self._encoder_finished = None

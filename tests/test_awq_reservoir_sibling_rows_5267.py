@@ -278,3 +278,56 @@ def test_replay_kwargs_reuse_requires_the_same_source_mapping():
     assert torch.equal(features[names[3]], shared)
     assert kwargs[names[3]]["position_ids"].tolist() == [[10, 11]]
     assert processor.tasks[names[3]]["batch_indices"] == [1]
+
+
+def test_plan_path_sampled_rows_do_not_alias_a_recycled_host_address():
+    """A freed host copy's address must not hand its sampled rows to the next module.
+
+    The plan path caches each host copy's sampled rows under the copy's
+    pointer key, so q/k/v and gate/up sample once. Under the all-expert
+    override every expert's ``down_proj`` input has the same shape, and an
+    expert's host copy dies as soon as the next expert's copy replaces it in
+    the host cache, so the allocator can give a later expert's copy the same
+    address. On CUDA that made a ``down_proj`` replay another expert's rows
+    whenever the host allocation happened to be recycled, and the AWQ result
+    changed from run to run. Reuse one inference-mode buffer to recycle the
+    address deterministically: calibration tensors are inference tensors, so
+    they carry no version counter to tell the two captures apart.
+    """
+
+    hidden = 4
+    sequence = 16
+    processor = _processor(max_tokens=8, hidden=hidden, batch_lengths=[sequence] * 2)
+    names = ["mlp.experts.1.down_proj", "mlp.experts.3.down_proj"]
+    processor._set_current_batch_index(0)
+
+    with torch.inference_mode():
+        storage = torch.empty(1, sequence, hidden)
+        rows = torch.arange(sequence, dtype=torch.float32).reshape(1, sequence, 1)
+        storage.copy_((rows + 1000.0).expand(1, sequence, hidden))
+        first = storage.view(1, sequence, hidden)
+        address = first.data_ptr()
+        processor._record_input_feature(names[0], first)
+        del first
+
+        # The first expert's activation is gone; the next expert's activation
+        # lands at the same address with the same shape, stride and dtype.
+        storage.copy_((rows + 3000.0).expand(1, sequence, hidden))
+        second = storage.view(1, sequence, hidden)
+        assert second.data_ptr() == address
+        processor._record_input_feature(names[1], second)
+        captured = processor.tasks[names[1]]["inputs"][0]
+
+    sampled = processor.tasks[names[0]]["inputs"][0]
+    # Only a strict subset of each batch is sampled, so the cached rows are a
+    # copy, not a view of the recycled storage.
+    assert 0 < sampled.shape[-2] < sequence
+    assert set((sampled[0, :, 0] // 1000).tolist()) == {1.0}
+    assert set((captured[0, :, 0] // 1000).tolist()) == {3.0}, (
+        "the second expert received the first expert's sampled rows"
+    )
+
+    state = _AWQLayerState(modules={name: nn.Linear(hidden, hidden) for name in names})
+    features = processor._layer_input_features(state)
+    assert set((features[names[0]][0, :, 0] // 1000).tolist()) == {1.0}
+    assert set((features[names[1]][0, :, 0] // 1000).tolist()) == {3.0}

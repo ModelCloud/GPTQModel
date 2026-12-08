@@ -15,6 +15,7 @@ from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutput, BaseModelOutputWithPooling
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel, slice_logits_to_keep
 from transformers.utils.auto_docstring import auto_docstring
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import (
     ModelOutput,
     can_return_tuple,
@@ -44,7 +45,7 @@ class MageVLModelOutputWithPast(ModelOutput):
     """
 
     last_hidden_state: Optional[torch.Tensor] = None
-    past_key_values: Optional[Cache] = None
+    cache: Optional[Cache] = None
     hidden_states: Optional[tuple[torch.Tensor]] = None
     attentions: Optional[tuple[torch.Tensor]] = None
 
@@ -70,7 +71,7 @@ class MageVLCausalLMOutputWithPast(ModelOutput):
 
     loss: Optional[torch.Tensor] = None
     logits: Optional[torch.Tensor] = None
-    past_key_values: Optional[Cache] = None
+    cache: Optional[Cache] = None
     hidden_states: Optional[tuple[torch.Tensor]] = None
     attentions: Optional[tuple[torch.Tensor]] = None
 
@@ -589,7 +590,7 @@ class MageVLPreTrainedModel(PreTrainedModel):
     input_modalities = ["image", "video", "text"]
     supports_gradient_checkpointing = True
     _no_split_modules = ["MageVLVisionEncoderLayer", "Qwen3DecoderLayer"]
-    _skip_keys_device_placement = ["past_key_values"]
+    _skip_keys_device_placement = ["cache"]
     _supports_flash_attn = True
     _supports_sdpa = True
     _supports_attention_backend = True
@@ -914,7 +915,7 @@ class MageVLModel(MageVLPreTrainedModel):
     def _load_streammind_gate(self):
         if self.streammind_gate is not None:
             return self.streammind_gate
-        from safetensors.torch import load_file
+        from gptqmodel.utils.safe import safetensors_load_file as load_file
 
         from .streammind_gate import StreamMindGate
 
@@ -1121,12 +1122,13 @@ class MageVLModel(MageVLPreTrainedModel):
 
     @can_return_tuple
     @auto_docstring
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: Optional[torch.Tensor] = None,
         attention_mask: Optional[torch.Tensor] = None,
         position_ids: Optional[torch.Tensor] = None,
-        past_key_values: Optional[Cache] = None,
+        cache: Optional[Cache] = None,
         inputs_embeds: Optional[torch.Tensor] = None,
         use_cache: Optional[bool] = None,
         pixel_values: Optional[torch.Tensor] = None,
@@ -1192,7 +1194,7 @@ class MageVLModel(MageVLPreTrainedModel):
             input_ids=None,
             position_ids=position_ids,
             attention_mask=attention_mask,
-            past_key_values=past_key_values,
+            past_key_values=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,
@@ -1268,12 +1270,13 @@ class MageVLForConditionalGeneration(MageVLPreTrainedModel, GenerationMixin):
 
     @can_return_tuple
     @auto_docstring
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: Optional[torch.Tensor] = None,
         attention_mask: Optional[torch.Tensor] = None,
         position_ids: Optional[torch.Tensor] = None,
-        past_key_values: Optional[Cache] = None,
+        cache: Optional[Cache] = None,
         inputs_embeds: Optional[torch.Tensor] = None,
         labels: Optional[torch.Tensor] = None,
         use_cache: Optional[bool] = None,
@@ -1352,7 +1355,7 @@ class MageVLForConditionalGeneration(MageVLPreTrainedModel, GenerationMixin):
             second_per_grid_ts=second_per_grid_ts,
             position_ids=position_ids,
             attention_mask=attention_mask,
-            past_key_values=past_key_values,
+            past_key_values=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,

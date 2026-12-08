@@ -16,6 +16,7 @@ import shutil
 import threading
 import time
 import weakref
+from contextlib import nullcontext
 from functools import lru_cache, partial, wraps
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
@@ -25,17 +26,22 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Union
 
 import torch
 
+from ..utils.artifact_security import UnsafeModelArtifactError, validate_checkpoint_artifacts
 from ..utils.hf import _compile_keep_in_fp32_matcher
 from ..utils.kernel import KernelConfig, configure_kernel
 from ..utils.modelscope import ensure_modelscope_available
 from ..utils.p2p import P2PConfig, configure_p2p
 from ..utils.rocm import IS_ROCM, warn_unsupported_rocm
-from ..utils.structure import LazyTurtle, print_module_tree
+from ..utils.structure import print_module_tree
 from ..utils.tied_weights import (
     lm_head_is_tied,
+    resolve_tied_weights_keys,
     retie_tied_weights,
+    tied_weights_keys,
     word_embeddings_tied,
 )
+from ..weight_loader.source import CheckpointSource
+from ..weight_loader.translate import CheckpointTranslator
 
 
 if ensure_modelscope_available():
@@ -62,7 +68,9 @@ from ..nn_modules.qlinear import BaseQuantLinear, GPTQQuantLinear, checkpoint_qz
 from ..nn_modules.qlinear.allspark import AllSparkLinear
 from ..nn_modules.qlinear.allspark_awq import AllSparkAwqLinear
 from ..nn_modules.qlinear.exllamav2 import ExllamaV2Linear
+from ..nn_modules.qlinear.fitq import FITQLinear
 from ..nn_modules.qlinear.fp8 import TorchFP8Linear
+from ..nn_modules.qlinear.tetra_torch import TetraLinear
 from ..nn_modules.qlinear.vptq_torch import VPTQLinear
 from ..quantization import QuantizeConfig
 from ..quantization.config import (
@@ -92,6 +100,7 @@ from ..utils.hf import (
     INTERNAL_CHECKPOINT_SELECTION_KWARG,
     INTERNAL_HF_GGUF_FILE_KWARG,
     CheckpointSelection,
+    align_generation_config_pad_token,
     assert_loaded_model_state,
     get_config_selection_kwargs,
     get_hf_config_dtype,
@@ -109,17 +118,17 @@ from ..utils.hf import (
 from ..utils.importer import (
     _selector_devices,
     auto_select_device,
-    device_map_uses_cpu,
+    coerce_placement,
     expand_selector_device_family,
     get_kernel_for_backend,
-    normalize_device_device_map,
+    normalize_device_placement,
     select_quant_linear,
     selector_device_family,
 )
 from ..utils.inspect import safe_kwargs_call
 from ..utils.logger import setup_logger
 from ..utils.model import (
-    apply_no_placement_to_device_map,
+    apply_no_placement,
     auto_dtype,
     co_locate_shared_module_aliases,
     convert_gptq_v1_to_v2_format,
@@ -130,10 +139,12 @@ from ..utils.model import (
     get_module_by_name_prefix,
     get_module_name,
     gptqmodel_post_init,
+    has_cpu_offload_hooks,
     is_embeddings_module_quantized,
     load_checkpoint_in_model_then_tie_weights,
     make_quant,
     no_placement_module_names,
+    placement_entries,
     simple_dispatch_model,
     validate_checkpoint_qweights,
 )
@@ -167,7 +178,7 @@ def _model_keep_in_fp32_strict_names(model) -> Optional[List[str]]:
     """Concrete runtime tensor names the model pins to fp32 for every half dtype.
 
     transformers 5.x declares these on ``_keep_in_fp32_modules_strict`` and
-    keeps them fp32 for fp16 *and* bf16. Accelerate's loader only honors
+    keeps them fp32 for fp16 *and* bf16. The checkpoint loader only honors
     ``keep_in_fp32_modules`` for fp16, so the quantized-load path restores
     them explicitly (issue #5151). Buffers are included: the DeepSeek-V3 /
     GLM-4.x routers store ``e_score_correction_bias`` as a buffer, and ERNIE
@@ -198,7 +209,7 @@ def _runtime_checkpoint_names(model) -> frozenset[str]:
     """Names of every parameter and buffer the runtime shell can receive.
 
     A GPT-QModel writer stores runtime names, so a checkpoint key in this set is
-    already in the layout Accelerate has to load. Tied weights keep both names
+    already in the layout the checkpoint loader has to load. Tied weights keep both names
     because ``remove_duplicate=False`` does not collapse them by storage.
     Config-like stand-ins without modules return an empty set, which leaves the
     raw Transformers conversion map in charge.
@@ -257,7 +268,7 @@ def _checkpoint_key_converter(cls, model, *, to_runtime: bool):
     runtime_names = _runtime_checkpoint_names(model) if to_runtime else frozenset()
 
     def rename_once(name: str) -> str:
-        return LazyTurtle.convert_hf_checkpoint_key(name, mapping, to_runtime=to_runtime)
+        return CheckpointTranslator.convert_hf_checkpoint_key(name, mapping, to_runtime=to_runtime)
 
     def convert(name: str) -> str:
         renamed = rename_once(name)
@@ -322,6 +333,38 @@ def _quantized_checkpoint_basenames(qcfg) -> List[str]:
     return ["model", f"gptq_model-{qcfg.bits}bit-{qcfg.group_size}g"]
 
 
+def _checkpoint_uses_per_layer_dirs(index_path: str) -> bool:
+    """Whether a shard index stores its shards in sub-directories.
+
+    ``split_by='layer'`` (and the per-layer ``reshard`` layouts) write
+    ``<layer>/layer.safetensors``; a flat checkpoint stores every shard beside
+    the index. Only the nested form needs the SGLang load caveat.
+    """
+
+    try:
+        with open(index_path, encoding="utf-8") as handle:
+            weight_map = json.load(handle).get("weight_map", {})
+    except (OSError, ValueError):
+        return False
+    return isinstance(weight_map, dict) and any(
+        "/" in str(shard) for shard in weight_map.values()
+    )
+
+
+def _log_per_layer_checkpoint_layout(index_path: str) -> None:
+    """Explain the per-layer layout when a load opens one."""
+
+    if not _checkpoint_uses_per_layer_dirs(index_path):
+        return
+    log.info(
+        "Loader: `%s` uses a per-layer directory layout (`split_by='layer'` or "
+        "`reshard` with a per-layer `ShardLayout`). SGLang currently has a loading "
+        "bug with this layout and cannot load it directly; bypass it by loading with "
+        "GPT-QModel, or re-save it with split_by=None for SGLang deployments.",
+        index_path,
+    )
+
+
 ATTN_IMPLEMENTATION = "attn_implementation"
 
 _EXTERNAL_BACKEND_FORMATS = {
@@ -336,6 +379,49 @@ _EXTERNAL_BACKEND_FORMATS = {
         FORMAT.MARLIN,
     },
 }
+
+# Checkpoint layouts only some backends can read: key -> (backends admitted as requested, what AUTO
+# resolves to, error type, message). The AUTO resolution is admitted too; a callable one reads the quantize
+# config. Native GGUF checkpoints are keyed by GGML tensor type; the loader resolves EXL3's AUTO by device.
+_CHECKPOINT_BACKENDS = {
+    "Q1_0": ((BACKEND.GGUF_TORCH, BACKEND.GGUF_TRITON, BACKEND.MLX), BACKEND.AUTO, ValueError,
+             "Native Q1_0 GGUF checkpoints support AUTO, GGUF_TORCH, GGUF_TRITON, or MLX. "
+             "Actual backend: `{backend}`."),
+    "Q2_0": ((BACKEND.MLX,), BACKEND.GGUF_TORCH, ValueError,
+             "Native Q2_0 GGUF checkpoints require GGUF_TORCH or MLX. Actual backend: `{backend}`."),
+    FORMAT.EXL3: ((BACKEND.EXL3_EXLLAMA_V3, BACKEND.EXL3_TORCH, BACKEND.MLX), BACKEND.AUTO, TypeError,
+                  "FORMAT.EXL3 requires AUTO, EXL3_EXLLAMA_V3, EXL3_TORCH, or MLX backend."),
+    FORMAT.BITSANDBYTES: ((BACKEND.MLX,), BACKEND.BITSANDBYTES, TypeError,
+                          "FORMAT.BITSANDBYTES requires AUTO, BITSANDBYTES, or MLX backend."),
+    # MLX transcodes the AWQ/GPTQ packing of Marlin and BitBLAS checkpoints into its Metal layout.
+    FORMAT.MARLIN: ((BACKEND.MLX,), BACKEND.MARLIN, TypeError,
+                    "FORMAT.MARLIN requires BACKEND.AUTO or BACKEND.MARLIN: actual = `{backend}`."),
+    FORMAT.BITBLAS: ((BACKEND.MLX,), lambda qcfg: BACKEND.AWQ_BITBLAS if qcfg.quant_method == METHOD.AWQ
+                     else BACKEND.GPTQ_BITBLAS, TypeError,
+                     "FORMAT.BITBLAS requires BACKEND.AUTO or BACKEND.{auto.name}: actual = `{backend}`."),
+}
+# vLLM and SGLang read these checkpoints themselves, so they are admitted after the engine hand-off.
+_KERNEL_ADMITTED_FORMATS = (FORMAT.MARLIN, FORMAT.BITBLAS)
+_ROTATION_BACKENDS = ((BACKEND.GPTQ_TRITON, BACKEND.GPTQ_W4AFP8, BACKEND.GPTQ_W4A_NVFP4), BACKEND.GPTQ_TORCH,
+                      NotImplementedError, "`rotation` is only supported with `gptq_torch`, `gptq_triton`, "
+                      "`gptq_w4afp8`, or `gptq_w4a_nvfp4` backend, got `{backend}`.")
+# Kernels that cannot load a sharded checkpoint -> (name, whether they also require fp16/bf16).
+_UNSHARDED_KERNELS = {BACKEND.MACHETE: ("Machete", False), BACKEND.MARLIN: ("Marlin", True),
+                      BACKEND.SWORDFISH: ("Swordfish", True)}
+
+
+def _admit_checkpoint_backend(entry, backend, qcfg):
+    """Resolve AUTO for a checkpoint layout, or raise if it cannot use ``backend``."""
+    if entry is None:
+        return backend
+    admitted, auto, error, message = entry
+    if backend in admitted:
+        return backend
+    if callable(auto):
+        auto = auto(qcfg)
+    if backend in (BACKEND.AUTO, auto):
+        return auto
+    raise error(message.format(backend=backend, auto=auto))
 
 
 def _auto_select_mlx_backend(backend, device, config, qcfg, quant_method, format_code, adapter):
@@ -567,7 +653,7 @@ def configure_native_floatx_source_quantization(
         quantize_config.preprocessors = preprocessors
 
     # Direct HF loading coerces packed floatx weights into the shell dtype and
-    # loses their scale metadata. LazyTurtle preserves the original storage and
+    # loses their scale metadata. CheckpointSource preserves the original storage and
     # is what makes module-local decoding possible.
     if not quantize_config.offload_to_disk:
         log.info(
@@ -749,91 +835,54 @@ def _module_tensor_bytes(module: torch.nn.Module) -> int:
     return total
 
 
-def _default_accelerator_family() -> DEVICE:
-    """Return the accelerator an integer ``max_memory`` key refers to.
+def _budget_entries(budget) -> List[tuple[str, int]]:
+    """Ordered ``(device, bytes)`` budgets of a :meth:`Placement.budget` target.
 
-    Accelerate treats integer keys as accelerator ordinals. When the caller
-    passed no ``device`` the family has to come from the runtime instead of
-    defaulting to CPU, otherwise ``{1: "20GiB"}`` would name ``cpu:1`` and the
-    budget would look accelerator-free (#4632).
+    ``accel:N`` labels resolve to this host's accelerator family; ``"cpu"``
+    stays the CPU (offload) budget. The order is the placement priority.
     """
 
-    if torch.cuda.is_available():
-        return DEVICE.ROCM if IS_ROCM else DEVICE.CUDA
-    for candidate in (DEVICE.XPU, DEVICE.NPU):
-        runtime = getattr(torch, candidate.type, None)
-        is_available = getattr(runtime, "is_available", None)
-        if is_available is not None:
-            try:
-                if is_available():
-                    return candidate
-            except Exception:
-                continue
-    return DEVICE.CPU
+    from ..weight_loader import Target
 
-
-def _normalize_max_memory(max_memory, device) -> List[tuple[str, int]]:
-    """Normalize an Accelerate-style ``max_memory`` map into ordered budgets.
-
-    Keys are integer accelerator ordinals, ``"cpu"``, or concrete device
-    strings; values are byte counts or size strings such as ``"4GiB"``. The
-    returned order is the caller's insertion order and is also the placement
-    priority.
-    """
-    if not isinstance(max_memory, dict) or not max_memory:
-        raise TypeError("`max_memory` must be a non-empty dict of device -> size.")
-
-    from accelerate.utils import convert_file_size_to_int
-
-    family = selector_device_family(device) or _default_accelerator_family()
     budgets: List[tuple[str, int]] = []
     seen = set()
-    for key, value in max_memory.items():
-        if isinstance(key, int):
-            # An integer key is an accelerator ordinal. Without an explicit
-            # `device` the family must come from the active accelerator, not
-            # from CPU: `max_memory={1: "20GiB"}` names `cuda:1` on a CUDA host
-            # (#4632).
-            if family == DEVICE.CPU:
-                raise ValueError(
-                    f"`max_memory` names the accelerator ordinal `{key}` but no "
-                    "accelerator is available; use the `\"cpu\"` key for a CPU-only "
-                    "budget."
-                )
-            name = f"{family.type}:{key}"
-        else:
-            name = str(key).strip().lower()
-            if name != "cpu":
-                try:
-                    name = str(torch.device(name))
-                except (RuntimeError, ValueError) as exc:
-                    raise ValueError(
-                        f"`max_memory` has an unsupported device key `{key}`."
-                    ) from exc
+    for label, size in budget.budgets:
+        if label == "disk":
+            raise ValueError("A quantized load cannot budget `disk`; use `cpu` for offload.")
+        name = "cpu" if label == "cpu" else str(Target.parse(label).execution)
         if name in seen:
-            raise ValueError(f"`max_memory` names `{name}` more than once.")
+            raise ValueError(f"Placement.budget names `{name}` more than once.")
+        if size <= 0:
+            raise ValueError(f"Placement.budget[{label!r}] must be greater than zero.")
         seen.add(name)
-        try:
-            budget = convert_file_size_to_int(value)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(
-                f"`max_memory[{key!r}]` is not a valid size: {value!r}."
-            ) from exc
-        if budget <= 0:
-            raise ValueError(f"`max_memory[{key!r}]` must be greater than zero.")
-        budgets.append((name, budget))
+        budgets.append((name, size))
     return budgets
 
 
-def _device_map_uses_cpu(device_map) -> bool:
-    """Whether a placement map contains a CPU-resident entry.
+def _placement_budget(placement):
+    """The budget target of ``placement`` (root rule), or ``None``."""
 
-    The HF bridge derives the same contract from the map Transformers hands it
-    (`utils.importer.device_map_uses_cpu`), so both loaders agree on which
-    kernels may serve an offloaded map (#5022).
+    if placement is None:
+        return None
+    root = placement.rules.get("")
+    return root if root is not None and root.is_budget else None
+
+
+def _placement_offloads(placement) -> bool:
+    """Whether a placement keeps some weights off their execution device (CPU or disk).
+
+    A CPU-offloaded layer runs ``post_init`` on CPU and a disk-offloaded one has
+    no tensors at all during ``post_init``, so AUTO must not pick a kernel that
+    needs resident accelerator tensors there (#5022, #5194); both also leave
+    meta / offloaded tensors that the post-load state check must accept.
     """
 
-    return device_map_uses_cpu(device_map)
+    if placement is None:
+        return False
+    budget = _placement_budget(placement)
+    if budget is not None:
+        return any(label in ("cpu", "disk") for label, _ in budget.budgets)
+    return any(not target.is_policy and target.offloaded for target in placement.rules.values())
 
 
 def _assign_greedy_device_ids(
@@ -855,7 +904,7 @@ def _assign_greedy_device_ids(
         if cursor >= len(budgets):
             label = labels[index] if labels is not None else f"unit {index}"
             raise ValueError(
-                f"`max_memory` cannot hold `{label}` ({size} bytes); increase a "
+                f"the placement budget cannot hold `{label}` ({size} bytes); increase a "
                 "device budget or add a `cpu` entry."
             )
         assignments.append(cursor)
@@ -864,12 +913,238 @@ def _assign_greedy_device_ids(
     return assignments
 
 
+def _build_layerwise_assignment(
+    model,
+    device,
+    layers: List[torch.nn.Module],
+    ignore_modules: List[Union[torch.nn.Module, str]],
+    backend: BACKEND,
+    num_gpus: Optional[int] = None,
+    budget=None,
+) -> Dict[str, str]:
+    """
+    Build a deterministic alternating module -> device assignment for multi-GPU loading.
+    Designed for quantized GPTQ models.
+
+    Rules:
+      • Input embedding(s) → GPU 0
+      • Each repeating layer → alternate across GPUs (round-robin)
+      • Output head (lm_head / embed_out):
+          – If weight-tied with input embedding → GPU 0
+          – Else → last GPU
+      • Ignore modules (e.g., norms, projections) → co-located with last layer’s GPU
+    """
+
+    if num_gpus is None:
+        num_gpus = _layerwise_device_count(device, backend)
+    if num_gpus < 1:
+        family = selector_device_family(device) or DEVICE.CPU
+        raise RuntimeError(f"No devices detected for accelerator family `{family.value}`")
+
+    if budget is not None:
+        # A memory budget names the devices that may be used. It replaces
+        # the visible-device round-robin so an unlisted GPU is never
+        # touched, and a `cpu` budget becomes the offload target.
+        budget_entries = _budget_entries(budget)
+        device_strs = [name for name, _ in budget_entries]
+        device_budgets: Optional[List[Optional[int]]] = [
+            size for _, size in budget_entries
+        ]
+        num_gpus = len(device_strs)
+    else:
+        device_budgets = None
+        device_strs = _layerwise_device_strings(device, num_gpus, backend)
+
+    device_ids = list(range(num_gpus))
+    assignment: Dict[str, str] = {}
+    layers = list(dict.fromkeys(layers))
+    mod2name = {m: n for n, m in model.named_modules()}
+
+    def assign(mod, device_id, *, override=False):
+        if mod is None:
+            return
+        name = mod2name.get(mod)
+        if name is None:
+            return
+        if override:
+            assignment[name] = device_strs[device_id]
+        else:
+            assignment.setdefault(name, device_strs[device_id])
+
+    def default_fallback_device_id() -> int:
+        if device_budgets is None:
+            return device_ids[-1]
+        # A parameterless module (rotary embeddings, for example)
+        # cannot carry a ``CpuOffload`` hook: its
+        # `pre_forward` reads `next(module.parameters())`. Keep the
+        # structural modules on an accelerator when one is budgeted.
+        return next(
+            (index for index, name in enumerate(device_strs) if name != "cpu"),
+            device_ids[-1],
+        )
+
+    # -------------------------------------------------------------
+    # 1–3. Assign input embeddings, layers, and ignored modules
+    # -------------------------------------------------------------
+    # Input embeddings → GPU 0
+    try:
+        in_emb = model.get_input_embeddings()
+    except NotImplementedError:
+        log.warning("Model does not implement get_input_embeddings. Skipping input embeddings assignment.")
+        in_emb = None
+
+    # Alternating layers
+    layer_name2devid: Dict[str, int] = {}
+    in_emb_device_id: Optional[int] = None
+
+    if device_budgets is not None:
+        units = ([in_emb] if in_emb is not None else []) + list(layers)
+        sizes = [_module_tensor_bytes(unit) for unit in units]
+        labels = [mod2name.get(unit, "<unnamed>") for unit in units]
+        placements = _assign_greedy_device_ids(sizes, device_budgets, labels)
+        for unit, dev_id in zip(units, placements):
+            assign(unit, dev_id)
+            if unit is in_emb:
+                in_emb_device_id = dev_id
+            lname = mod2name.get(unit)
+            if lname is not None:
+                layer_name2devid[lname] = dev_id
+    else:
+        assign(in_emb, device_ids[0])
+        if in_emb is not None:
+            in_emb_device_id = device_ids[0]
+        for i, layer in enumerate(layers):
+            gpu = device_ids[i % num_gpus]
+            assign(layer, gpu)
+            lname = mod2name.get(layer)
+            if lname is not None:
+                layer_name2devid[lname] = gpu
+
+    # Ignored modules - skip input embeddings to avoid overriding GPU 0 assignment
+    # Iterate over modules that should be ignored during default layer-wise mapping
+    for entry in ignore_modules:
+        if isinstance(entry, str):
+            try:
+                mod = model.get_submodule(entry)
+            except AttributeError:
+                continue
+        else:
+            mod = entry
+        # Preserve GPU-0 placement for the input embedding module if it exists
+        if in_emb is not None and mod is in_emb:
+            continue  # Skip input embedding to preserve GPU 0 assignment
+        # Retrieve the module’s fully-qualified name
+        name = mod2name.get(mod)
+        if name is None:
+            continue
+        # Walk up the module hierarchy to find the closest ancestor that already has a device assignment
+        owner = name
+        dev_id = None
+        while owner:
+            if owner in layer_name2devid:
+                dev_id = layer_name2devid[owner]
+                break
+            if "." not in owner:
+                break
+            owner = owner.rsplit(".", 1)[0]
+        # If no ancestor is found, fall back to the default device
+        if dev_id is None:
+            dev_id = default_fallback_device_id()
+        # Assign the current module to the determined device
+        assign(mod, dev_id)
+    # -------------------------------------------------------------
+    # 4. Handle lm_head / output projection explicitly
+    # -------------------------------------------------------------
+    # Look for lm_head or similar projection
+    head = getattr(model, "lm_head", None)
+    if head is None:
+        for cand in ("embed_out", "output_projection", "output_head"):
+            if hasattr(model, cand):
+                head = getattr(model, cand)
+                break
+
+    if head is not None:
+        resolved_tie = lm_head_is_tied(model)
+        if resolved_tie is None:
+            resolved_tie = word_embeddings_tied(getattr(model, "config", None))
+        tie_cfg = bool(resolved_tie)
+        if in_emb is not None and tie_cfg:
+            # A tied head is the same tensor as the input embedding, so
+            # it follows that placement instead of consuming budget.
+            assign(head, in_emb_device_id if in_emb_device_id is not None else device_ids[0], override=True)
+        elif device_budgets is not None:
+            head_size = _module_tensor_bytes(head)
+            placement = _assign_greedy_device_ids(
+                [head_size], device_budgets, [mod2name.get(head, "<head>")]
+            )
+            assign(head, placement[0], override=True)
+        else:
+            assign(head, device_ids[-1], override=True)
+
+    # -------------------------------------------------------------
+    # 5. Safety check: ensure all params are covered
+    # -------------------------------------------------------------
+    module_names = set(mod2name.values())
+
+    def assign_leftover_params(missing_params):
+        # Map any leftover params (rare) to the default device.
+        if not missing_params:
+            return
+        fallback_device = default_fallback_device_id()
+        for param_name in missing_params:
+            owner = param_name
+            while owner and owner not in module_names:
+                if "." not in owner:
+                    owner = ""
+                else:
+                    owner = owner.rsplit(".", 1)[0]
+            if owner:
+                assignment.setdefault(owner, device_strs[fallback_device])
+            else:
+                log.info(f"Loader: unable to map param '{param_name}' to a module; skipping fallback assignment.")
+
+    missing = [
+        n for n, _ in chain(model.named_parameters(), model.named_buffers())
+        if not any(n == k or n.startswith(k + ".") for k in assignment)
+    ]
+    assign_leftover_params(missing)
+
+    # -------------------------------------------------------------
+    # 6. Prune parent assignments that would override child devices
+    # -------------------------------------------------------------
+    for name, device_str in list(assignment.items()):
+        if not name:
+            continue
+        child_devices = {
+            assignment[child_name]
+            for child_name in assignment
+            if child_name != name and child_name.startswith(f"{name}.")
+        }
+        if child_devices and (len(child_devices) > 1 or device_str not in child_devices):
+            log.info(f"Loader: dropping parent '{name}' from assignment to preserve child placements.")
+            assignment.pop(name, None)
+
+    # Collect parameters/buffers that were not assigned to any device in the current assignment
+    missing_after_prune = [
+        n for n, _ in chain(model.named_parameters(), model.named_buffers())
+        if not any(n == k or n.startswith(k + ".") for k in assignment)
+    ]
+    # If any tensors remain unmapped, assign them to the last GPU as a fallback
+    assign_leftover_params(missing_after_prune)
+    assignment = co_locate_shared_module_aliases(model, assignment)
+    # optional logging for debug
+    log.info(f"Loader: Built map across {num_gpus} GPU(s), "
+          f"{len(assignment)} entries. First 8: {list(assignment.items())[:8]}")
+
+    return assignment
+
+
 def _resolve_default_layerwise_device(device, backend: BACKEND):
     """Keep explicit device sequences intact instead of collapsing singletons."""
     requested = _explicit_requested_devices(device)
     if requested is not None:
         return tuple(requested)
-    normalized = normalize_device_device_map(device, None)
+    normalized = normalize_device_placement(device, None)
     selected = auto_select_device(normalized, backend)
     if _native_ttnn_backend(backend):
         # ``expand_selector_device_family`` asks PJRT for an addressable device
@@ -892,69 +1167,74 @@ def _resolve_default_layerwise_device(device, backend: BACKEND):
     return resolved
 
 
-_ACCELERATE_DEVICE_MAP_STRINGS = frozenset({"auto", "balanced", "sequential"})
+_REMOVED_PLACEMENT_KWARGS = {
+    "device_map": "placement=",
+    "max_memory": "placement=Placement.budget({...})",
+    "offload_folder": "offload_dir=",
+    "offload_state_dict": "nothing (CPU tensors are file-backed by the reader)",
+    "offload_buffers": "nothing",
+}
 
 
-def _is_accelerate_device_map_string(value: str) -> bool:
-    lowered = value.strip().lower()
-    return lowered in _ACCELERATE_DEVICE_MAP_STRINGS or lowered.startswith("balanced_low_")
+def _reject_accelerate_placement_kwargs(api_name: str, kwargs) -> None:
+    """GPT-QModel does not consume Accelerate's placement vocabulary.
 
-
-def _validate_device_and_device_map_agree(device, device_map) -> None:
-    """Reject a `device` request that contradicts an explicit `device_map`."""
-
-    requested_family = selector_device_family(normalize_device_device_map(device, None))
-    mapped_family = selector_device_family(normalize_device_device_map(None, device_map))
-    if requested_family != mapped_family:
-        requested_name = requested_family.value if requested_family is not None else None
-        mapped_name = mapped_family.value if mapped_family is not None else None
-        raise ValueError(
-            f"`device={device!r}` conflicts with `device_map={device_map!r}`: "
-            f"`device` selects {requested_name} but `device_map` selects {mapped_name}. "
-            "Pass one placement argument, or make them agree."
-        )
-
-
-def _normalize_requested_device_map(device, device_map):
-    """Apply Hugging Face string shorthand and check device/device_map agreement.
-
-    Hugging Face accepts `device_map="cpu"` and `device_map="cuda:0"` as
-    shorthand for `{"": value}`. GPT-QModel used to reject those strings and
-    then let an explicit `device_map` silently replace `device`.
+    ``None`` is not a placement request. Integrations such as evalution pass
+    their default ``device_map=None`` through unconditionally; refusing it
+    broke every evalution-backed load before the model was read. Drop the
+    ``None`` entries so they cannot reach Transformers either, and keep the
+    loud error for every actual value.
     """
 
-    if device_map is None:
-        return None
-    if isinstance(device_map, str):
-        if _is_accelerate_device_map_string(device_map):
-            normalized = device_map
-        else:
-            try:
-                torch.device(device_map)
-            except (RuntimeError, ValueError) as exc:
+    for name, replacement in _REMOVED_PLACEMENT_KWARGS.items():
+        if name not in kwargs:
+            continue
+        if kwargs[name] is not None:
+            raise TypeError(
+                f"{api_name}() does not accept `{name}`: GPT-QModel does not consume Accelerate's "
+                f"placement arguments. Use {replacement} (gptqmodel.weight_loader.Placement)."
+            )
+        kwargs.pop(name)
+
+
+def resolve_accel_device(device):
+    """``device=`` accepts the backend-neutral ``accel:N`` (also inside a pool)."""
+
+    from ..weight_loader import ACCEL, Target
+
+    if isinstance(device, (tuple, list)):
+        return type(device)(resolve_accel_device(item) for item in device)
+    if isinstance(device, str):
+        family, _, index = device.strip().partition(":")
+        if family == ACCEL:
+            if not index.isdigit():
                 raise ValueError(
-                    "If passing a string for `device_map`, choose 'auto', 'balanced', "
-                    "'balanced_low_0', 'sequential', or a concrete device such as 'cpu' "
-                    "or 'cuda:0'."
-                ) from exc
-            if device_map.strip().lower() in {"disk", "meta"}:
-                raise ValueError(
-                    "A full-model `device_map` cannot be an offload target; use a "
-                    "per-module map for 'disk' or 'meta' entries."
+                    f"device={device!r}: `device` names one accelerator; use placement={device!r} for a policy."
                 )
-            normalized = {"": device_map}
-    else:
-        normalized = dict(device_map)
-    if device is not None:
-        _validate_device_and_device_map_agree(device, normalized)
-    return normalized
+            return str(Target.parse(device.strip()).execution)
+    return device
+
+
+def _validate_device_and_placement_agree(device, placement) -> None:
+    """Reject a `device` request that contradicts an explicit `placement`."""
+
+    requested_family = selector_device_family(normalize_device_placement(device, None))
+    placed_family = selector_device_family(normalize_device_placement(None, placement))
+    if requested_family != placed_family:
+        requested_name = requested_family.value if requested_family is not None else None
+        placed_name = placed_family.value if placed_family is not None else None
+        raise ValueError(
+            f"`device={device!r}` conflicts with `placement={placement!r}`: "
+            f"`device` selects {requested_name} but `placement` selects {placed_name}. "
+            "Pass one placement argument, or make them agree."
+        )
 
 
 def _indexed_device_request(device) -> Optional[str]:
     """Return an indexed ``device`` request as a placement string, if any.
 
     A bare integer is an accelerator ordinal, matching the documented
-    ``device=(0, 1)`` sequence and ``device_map={"": N}`` semantics. Resolve
+    ``device=(0, 1)`` sequence semantics. Resolve
     it to the active accelerator's concrete ``<family>:N`` target here so it
     becomes a full-model map instead of a family selector that the layer-wise
     resolver would spread across every visible GPU (#4384). A host without an
@@ -990,7 +1270,7 @@ def _xla_chip_ordinals(value) -> Optional[List[int]]:
     """Return the concrete ``xla:N`` ordinals a placement value names.
 
     ``None`` when the value names no XLA chip: CPU, an abstract family such as
-    a bare ``xla``, or an Accelerate policy string. Only an explicit index
+    a bare ``xla``, or a placement policy. Only an explicit index
     names a chip, so ``xla`` keeps the default chip 0 without pinning it.
     Sequences are flattened so a device pool reports every chip it names.
     """
@@ -1006,9 +1286,7 @@ def _xla_chip_ordinals(value) -> Optional[List[int]]:
         return collected or None
     if isinstance(value, DEVICE):
         return None
-    if isinstance(value, str) and value.strip().lower() in {
-        "auto", "balanced", "balanced_low_0", "sequential", "cpu",
-    }:
+    if isinstance(value, str) and value.strip().lower() == "cpu":
         return None
     try:
         target = value if isinstance(value, torch.device) else torch.device(value)
@@ -1019,98 +1297,107 @@ def _xla_chip_ordinals(value) -> Optional[List[int]]:
     return [int(target.index)]
 
 
-def _native_ttnn_chip_ordinal(device, device_map, max_memory) -> Optional[int]:
+def _native_ttnn_chip_ordinal(device, placement) -> Optional[int]:
     """Resolve the chip a native TTNN load asked for, if it named one.
 
     The native kernel stages packed weights on the host and uploads them
     through TT-Metal, so an indexed ``xla:N`` request selects the chip that
-    ``open_mesh`` opens; it must not become Accelerate checkpoint placement
+    ``open_mesh`` opens; it must not become checkpoint placement
     (#5853). A request that names several chips is rejected: the native kernel
-    owns one mesh per process and a per-layer ``xla:N`` map would initialize the
-    PJRT runtime, which cannot coexist with that mesh. A memory budget is a
+    owns one mesh per process and a per-layer ``xla:N`` placement would initialize
+    the PJRT runtime, which cannot coexist with that mesh. A memory budget is a
     layer-wise request and names no single chip.
     """
 
-    if max_memory is not None:
+    if _placement_budget(placement) is not None:
         return None
 
     ordinals: List[int] = list(_xla_chip_ordinals(device) or [])
-    if isinstance(device_map, dict):
-        for value in device_map.values():
-            ordinals.extend(_xla_chip_ordinals(value) or [])
+    if placement is not None:
+        for target in placement.rules.values():
+            if not target.is_policy:
+                ordinals.extend(_xla_chip_ordinals(target.execution) or [])
     named = sorted(set(ordinals))
     if not named:
         return None
     if len(named) > 1:
         raise ValueError(
             f"the native TTNN backend opens one chip per process, but this load "
-            f"requests chips {named} (`device={device!r}`, `device_map={device_map!r}`). "
+            f"requests chips {named} (`device={device!r}`, `placement={placement!r}`). "
             "Pass a single `xla:N` device (or `xla` for chip 0); the mesh size is "
             "chosen by the kernel, not by checkpoint placement."
         )
     return named[0]
 
 
-def _resolve_native_ttnn_placement(device, device_map, max_memory):
+def _resolve_native_ttnn_placement(device, placement):
     """Resolve placement for a backend that owns its chips without PJRT.
 
-    Returns ``(requested_device_map, explicit_device_map, ordinal)``. A named
-    chip keeps the execution device indexed for kernel selection while the
-    checkpoint itself is pinned to CPU staging. Without an ordinal the previous
-    contract stands: ``explicit_device_map`` is what the caller passed.
+    Returns ``(requested, explicit, ordinal)``. A named chip keeps the
+    execution device indexed for kernel selection while the checkpoint itself
+    is pinned to CPU staging. Without an ordinal the request stands.
     """
 
-    requested_device_map, explicit_device_map = _normalize_explicit_placement(
-        device, device_map, max_memory
-    )
-    ordinal = _native_ttnn_chip_ordinal(device, device_map, max_memory)
+    from ..weight_loader import Placement
+
+    placement = coerce_placement(placement)
+    requested, explicit = _normalize_placement_request(device, placement)
+    ordinal = _native_ttnn_chip_ordinal(device, placement)
     if ordinal is not None:
         # The indexed device selects the chip, not checkpoint storage. Keeping
-        # `requested_device_map` None lets `device` stay `xla:N` for kernel
-        # selection instead of collapsing to the CPU placement map.
-        requested_device_map, explicit_device_map = None, {"": "cpu"}
-    return requested_device_map, explicit_device_map, ordinal
+        # `requested` None lets `device` stay `xla:N` for kernel selection
+        # instead of collapsing to the CPU staging placement.
+        requested, explicit = None, Placement.single("cpu")
+    return requested, explicit, ordinal
 
 
-def _normalize_explicit_placement(device, device_map, max_memory):
-    """Resolve ``device``/``device_map``/``max_memory`` into placement inputs.
+def _normalize_placement_request(device, placement):
+    """Resolve ``device`` / ``placement`` into ``(requested, explicit)`` placements.
 
-    An indexed ``device`` such as ``"cuda:0"`` is shorthand for a full-model
-    map, but only when the caller did not also supply a memory budget. With
-    ``max_memory`` the indexed device selects the accelerator family for the
-    budgeted layer-wise map; converting it to ``{"": device}`` first would
-    silently drop the cap.
+    ``requested`` is what kernel selection and runtime adapters see;
+    ``explicit`` is the placement the checkpoint loads and dispatches with
+    (``None``: GPT-QModel's layer-wise builder decides, possibly under a
+    ``Placement.budget``). An indexed ``device`` such as ``"cuda:0"`` is
+    shorthand for a whole-model placement unless a budget is given.
     """
 
-    requested_device_map = _normalize_requested_device_map(device, device_map)
-    explicit_device_map = requested_device_map if isinstance(requested_device_map, dict) else None
-    if max_memory is not None and explicit_device_map is not None:
-        raise ValueError(
-            "Pass either an explicit `device_map` dict or `max_memory`, not both."
-        )
-    if requested_device_map is None and max_memory is None:
-        explicit_device = _indexed_device_request(device)
-        if explicit_device is not None:
-            explicit_device_map = {"": explicit_device}
-            requested_device_map = explicit_device_map
-    return requested_device_map, explicit_device_map
+    from ..weight_loader import Placement
+
+    placement = coerce_placement(placement)
+    if _placement_budget(placement) is not None:
+        # `_resolve_budget_device` checks `device` against the budget (#4068).
+        return placement, None
+    if placement is not None and device is not None:
+        _validate_device_and_placement_agree(device, placement)
+    if placement is not None:
+        return placement, placement
+    explicit_device = _indexed_device_request(device)
+    if explicit_device is not None:
+        whole = Placement.single(explicit_device)
+        return whole, whole
+    return None, None
 
 
-def _dense_placement_device_map(device, device_map, resolved_device):
-    """Return the placement map for the dense (non-quantized) Transformers load.
+def _dense_placement(device, placement, resolved_device):
+    """Return the placement for the dense (non-quantized) Transformers load.
 
-    Transformers' ``"auto"`` policy fills the first visible accelerator, so an
-    explicit ``device="cpu"`` on a CUDA host silently loaded a CUDA model: the
-    requested device only selected the dtype and was then replaced by ``auto``
-    (#5373). An explicit ``device_map`` still wins; otherwise the requested
-    device becomes a full-model root mapping. A device pool is a layer-wise
-    request with no single root target, so it keeps the auto policy.
+    An explicit ``device="cpu"`` on a CUDA host must stay a CPU load: the
+    requested device does not only select the dtype (#5373). An explicit
+    ``placement`` wins; otherwise the requested device becomes a whole-model
+    placement and no device at all means ``accel:auto``. ``None`` is returned
+    only for a device pool, which ``_resolve_dense_placement`` splits
+    layer-wise over the pool.
     """
 
-    if device_map:
-        return device_map
-    if device is None or isinstance(resolved_device, tuple):
-        return "auto"
+    from ..weight_loader import Placement
+
+    placement = coerce_placement(placement)
+    if placement is not None:
+        return placement
+    if isinstance(resolved_device, tuple):
+        return None
+    if device is None:
+        return Placement.single("accel:auto")
     # ``_indexed_device_request`` keeps an accelerator ordinal that the family
     # resolution below drops (``device=1`` resolves to the CUDA family).
     target = _indexed_device_request(device)
@@ -1120,50 +1407,30 @@ def _dense_placement_device_map(device, device_map, resolved_device):
         elif isinstance(resolved_device, torch.device):
             target = str(resolved_device)
         else:
-            return "auto"
-    return {"": target}
+            return None
+    return Placement.single(target)
 
 
-def _max_memory_device_name_is_cpu(name: str) -> bool:
-    """Whether a normalized ``max_memory`` key is the CPU budget."""
+def _resolve_budget_device(budget, device) -> Optional[Union[DEVICE, tuple]]:
+    """Resolve the devices a :meth:`Placement.budget` may place weights on.
 
-    if name == "cpu":
-        return True
-    try:
-        return torch.device(name).type == "cpu"
-    except (RuntimeError, ValueError):
-        return False
-
-
-def _resolve_max_memory_device(max_memory, device) -> Optional[Union[DEVICE, tuple]]:
-    """Resolve the devices a ``max_memory`` budget may place weights on.
-
-    ``max_memory`` is the authoritative list of devices that may hold weights
-    (#4082), so kernel selection must see exactly the accelerator devices the
-    budget names. Expanding the CUDA family to every visible GPU made the
-    mixed-capability check reject budgets that never touched the other card: on
-    a 4090 + 5090 host even ``max_memory={0: "20GiB"}`` failed with
-    ``cuda:0=12.0, cuda:1=8.9`` (#4632).
+    The budget is the authoritative list of devices that may hold weights
+    (#4082), so kernel selection must see exactly the accelerator devices it
+    names. Expanding the family to every visible GPU made the mixed-capability
+    check reject budgets that never touched the other card (#4632).
 
     Returns ``DEVICE.CPU`` for a CPU-only budget, the tuple of concrete
     accelerator devices for an accelerator budget, and ``None`` without a
-    budget. An explicit ``device`` that contradicts the budget is rejected
-    rather than silently ignored.
+    budget. An explicit ``device`` that contradicts the budget is rejected.
     """
 
-    if max_memory is None:
+    if budget is None:
         return None
-    budgets = _normalize_max_memory(max_memory, device)
     accelerators: List[torch.device] = []
-    for name, _ in budgets:
-        if _max_memory_device_name_is_cpu(name):
+    for name, _ in _budget_entries(budget):
+        if name == "cpu":
             continue
-        try:
-            target = torch.device(name)
-        except (RuntimeError, ValueError) as exc:
-            raise ValueError(
-                f"`max_memory` has an unsupported device key `{name}`."
-            ) from exc
+        target = torch.device(name)
         if target not in accelerators:
             accelerators.append(target)
 
@@ -1171,10 +1438,9 @@ def _resolve_max_memory_device(max_memory, device) -> Optional[Union[DEVICE, tup
     if not accelerators:
         if requested_family is not None and requested_family != DEVICE.CPU:
             raise ValueError(
-                "`max_memory` has no accelerator entry, so it can only place layers "
+                "The placement budget has no accelerator entry, so it can only place layers "
                 f"on CPU; that contradicts `device={device!r}`. Add an accelerator "
-                "entry to `max_memory`, or omit `device`/pass `device='cpu'` for "
-                "CPU-only placement."
+                "budget, or omit `device`/pass `device='cpu'` for CPU-only placement."
             )
         return DEVICE.CPU
 
@@ -1182,7 +1448,7 @@ def _resolve_max_memory_device(max_memory, device) -> Optional[Union[DEVICE, tup
         budget_family = selector_device_family(tuple(accelerators))
         if requested_family != budget_family:
             raise ValueError(
-                f"`device={device!r}` selects {requested_family.value} but `max_memory` "
+                f"`device={device!r}` selects {requested_family.value} but the placement budget "
                 f"funds {budget_family.value} devices ({', '.join(str(d) for d in accelerators)}). "
                 "Pass one placement argument, or make them agree."
             )
@@ -1194,41 +1460,24 @@ def _resolve_max_memory_device(max_memory, device) -> Optional[Union[DEVICE, tup
             if missing:
                 raise ValueError(
                     f"`device={device!r}` names {', '.join(str(d) for d in missing)} but "
-                    "`max_memory` does not fund it. Add that device to `max_memory`, or "
+                    "the placement budget does not fund it. Add that device to the budget, or "
                     "drop it from `device`."
                 )
     return tuple(accelerators)
 
 
-def _external_runtime_device_kwargs(
-    device,
-    requested_device_map: Optional[Union[str, Dict[str, Union[str, int]]]],
-) -> Dict[str, Union[str, int]]:
+def _external_runtime_device_kwargs(device, requested_placement) -> Dict[str, Union[str, int]]:
     device_family = selector_device_family(device) or DEVICE.CPU
     runtime_kwargs: Dict[str, Union[str, int]] = {"device": device_family.type}
-    if not requested_device_map or device_family not in {DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.XLA}:
+    if requested_placement is None or device_family not in {DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.XLA}:
         return runtime_kwargs
-
-    targets = (
-        {requested_device_map}
-        if isinstance(requested_device_map, str)
-        else set(requested_device_map.values())
-    )
+    targets = {
+        target.execution for target in requested_placement.rules.values() if not target.is_policy
+    }
     if len(targets) != 1:
         return runtime_kwargs
-    target = targets.pop()
-
-    if isinstance(target, int):
-        runtime_kwargs["base_gpu_id"] = target
-        return runtime_kwargs
-    if not isinstance(target, str) or target in {"cpu", "disk", "meta"}:
-        return runtime_kwargs
-
-    try:
-        explicit_device = torch.device(target)
-    except (RuntimeError, ValueError):
-        return runtime_kwargs
-    if explicit_device.index is not None:
+    explicit_device = targets.pop()
+    if explicit_device.type != "cpu" and explicit_device.index is not None:
         runtime_kwargs["base_gpu_id"] = explicit_device.index
     return runtime_kwargs
 
@@ -1237,7 +1486,7 @@ def _build_sglang_runtime_kwargs(
     *,
     kwargs: Dict[str, object],
     device,
-    requested_device_map: Optional[Union[str, Dict[str, Union[str, int]]]],
+    requested_placement,
     resolved_dtype,
 ) -> Dict[str, object]:
     """Build SGLang kwargs from the already-resolved quantized-load options.
@@ -1251,7 +1500,7 @@ def _build_sglang_runtime_kwargs(
     # The loaded HF config is passed explicitly below and is not an SGLang
     # ServerArgs field if a caller happened to include it in passthrough kwargs.
     runtime_kwargs.pop("config", None)
-    for key, value in _external_runtime_device_kwargs(device, requested_device_map).items():
+    for key, value in _external_runtime_device_kwargs(device, requested_placement).items():
         runtime_kwargs.setdefault(key, value)
     runtime_kwargs["dtype"] = resolved_dtype
     return runtime_kwargs
@@ -1278,7 +1527,7 @@ def _should_print_module_tree() -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on", "y", "t"}
 
 
-def _call_before_model_load(cls, *, model_local_path: str, load_quantized_model: bool, trust_remote_code: bool = False) -> None:
+def _call_before_model_load(cls, *, model_local_path: str, load_quantized_model: bool) -> None:
     """Run a definition's pre-load hook for every load path.
 
     `before_model_load` is a plain method on the definition class, not an
@@ -1290,12 +1539,6 @@ def _call_before_model_load(cls, *, model_local_path: str, load_quantized_model:
     `generate()`/`forward()` on an unquantized model.
     """
 
-    if getattr(cls, "before_model_load_requires_remote_code", False):
-        if not trust_remote_code:
-            return
-        from ..utils.security import require_remote_code_permission
-
-        require_remote_code_permission(trust_remote_code)
     cls.before_model_load(
         cls,
         model_local_path=model_local_path,
@@ -1310,10 +1553,10 @@ def _maybe_print_module_tree(model) -> None:
         print_module_tree(model=model)
 
 
-# Defuser 0.0.33 adds Inkling 2 Mini expert conversion. It also includes the
+# Defuser 0.0.34 registers the routed decoder families for expert conversion. It includes the
 # Afmoe/Flint/GraniteMoeSWA fused-expert conversion, the GLM-4.x router tuple
 # fix and the device-scoped accelerator cache flush from 0.0.32 (#5105).
-DEFUSER_MIN_VERSION = "0.0.33"
+DEFUSER_MIN_VERSION = "0.0.34"
 _defuser_version_warning_emitted = False
 
 
@@ -1643,7 +1886,10 @@ def _apply_vendored_construction_replacements(model) -> list:
 
 
 def _run_defuser_conversion(cls, model, cleanup_original: bool) -> bool:
-    converted = defuser.convert_model(model, cleanup_original=cleanup_original)
+    options = {}
+    if rules := getattr(cls, "defuser_module_filter", None):
+        options["filter"] = rules
+    converted = defuser.convert_model(model, cleanup_original=cleanup_original, **options)
 
     # Defuser gates `convert_model()` on its own model registry. Model types
     # that GPT-QModel supports through the generic Transformers experts
@@ -1747,6 +1993,109 @@ def _materialize_meta_expert_linears(model) -> int:
         module.to_empty(device="cpu")
         moved += 1
     return moved
+
+
+def _defuse_export_shell(cls, model) -> None:
+    """Give a quantized shell the per-expert linears its checkpoint fills.
+
+    ``from_config`` builds fused 3-D expert parameters that ``make_quant``
+    cannot replace (issue #4589). The quantized load and the quantized re-save
+    therefore both park them on meta (issue #4400), let Defuser build the
+    per-expert linears, then give those meta shells uninitialized host storage.
+    """
+
+    _meta_fused_expert_params(model)
+    _convert_model_with_defuser(cls, model, cleanup_original=True)
+    _materialize_meta_expert_linears(model)
+
+
+def _select_export_shell_modules(owner, model, qcfg, config, *, checkpoint_dir, module_tree_context=None):
+    """Return the modules ``make_quant`` turns into quantized slots for a checkpoint.
+
+    Shared by ``from_quantized`` and ``get_model_with_quantize`` so the load
+    and the re-save shells cannot drift. ``owner`` is the definition class
+    (loader) or instance (writer). The tree planners run inside
+    ``module_tree_context``; an instance already binds its effective tree to
+    them. ``should_quantize_module`` runs outside that context.
+    """
+
+    with module_tree_context or nullcontext():
+        modules = find_modules(model)
+        ignore_modules = [owner.lm_head] + owner.get_base_modules(model)
+        layer_prefixes = owner.extract_layers_node()
+        # Some supported models (Decision Transformer) are not causal LMs and
+        # do not implement the embedding accessors; Transformers raises
+        # NotImplementedError for them. They have no tied input/output
+        # embedding to preserve, so treat them as absent.
+        try:
+            input_embeddings = model.get_input_embeddings()
+        except NotImplementedError:
+            input_embeddings = None
+        try:
+            output_embeddings = model.get_output_embeddings()
+        except NotImplementedError:
+            output_embeddings = None
+        input_embed_name = get_module_name(model, input_embeddings) if input_embeddings is not None else None
+        output_embed_name = get_module_name(model, output_embeddings) if output_embeddings is not None else None
+        # A checkpoint may quantize the input embedding and/or the output head
+        # through `dynamic`; keep those so `make_quant` builds their slots (#5207).
+        input_embed_quantized, output_embed_quantized = is_embeddings_module_quantized(
+            model_dir=checkpoint_dir,
+            input_embed_name=input_embed_name,
+            output_embed_name=output_embed_name,
+        )
+        declared = {
+            item.split(":", 1)[0]
+            for sublist in owner.simple_layer_modules(config, qcfg)
+            for item in sublist
+        }
+    external_inclusions = qcfg.external_module_inclusions()
+    for name in list(modules.keys()):
+        if input_embed_quantized and name == input_embed_name:
+            continue
+        if output_embed_quantized and name == output_embed_name:
+            continue
+
+        # allow loading of quantized lm_head
+        if qcfg.lm_head and name == owner.lm_head:
+            continue
+
+        layer_prefix = next(
+            (f"{prefix}." for prefix in layer_prefixes if name.startswith(f"{prefix}.")),
+            None,
+        )
+        # A module outside every layer list has no relative name and is never
+        # declared, so it is dropped below.
+        relative = name[len(layer_prefix):] if layer_prefix is not None else None
+        if relative is not None:
+            layer_index, separator, remainder = relative.partition(".")
+            relative = remainder if separator and layer_index.isdigit() else relative
+        relative_match = relative is not None and any(
+            relative == leaf or (relative.startswith(f"{leaf}.") and EXPERT_INDEX_PLACEHOLDER in leaf)
+            for leaf in declared
+        )
+        inclusion_match = (
+            external_inclusions is None
+            or relative is None
+            or any(
+                relative.endswith(entry) or name.endswith(entry)
+                for entry in external_inclusions
+            )
+        )
+        if any(
+                name == ignore_module or name.startswith(f"{ignore_module}.")
+                for ignore_module in ignore_modules
+        ) or not relative_match or not inclusion_match:
+            # log non-lm-head quantized modules only
+            if name is not owner.lm_head:
+                log.info(f"The layer {name} is not quantized.")
+            del modules[name]
+            continue
+
+        if not owner.should_quantize_module(model, name, modules[name], qcfg):
+            log.info(f"The layer {name} is not quantized.")
+            del modules[name]
+    return modules
 
 
 def _definition_model_class(definition, config: PretrainedConfig):
@@ -2219,8 +2568,62 @@ def _is_broken_transformers_dynamic_module_error(exc: Exception) -> bool:
     return "transformers_modules" in missing_path and missing_path.endswith(".py")
 
 
+def _resolve_dense_placement(model, placement, *, devices=None):
+    """The concrete placement of a dense (CPU-loaded) Transformers model.
+
+    * an explicit placement is bound to the model (``accel:auto`` and budgets
+      resolve here);
+    * without one, a device pool is split layer-wise over the pool
+      (:func:`plan_layers`), and no device at all means ``accel:auto``.
+    """
+
+    from ..weight_loader import Placement, plan_layers
+
+    if placement is None:
+        if devices:
+            targets = [str(device) for device in devices]
+            bound = plan_layers(model, targets)
+            log.info("Loader: device pool %s -> layer split.\n%s", targets, bound.describe())
+            return bound
+        placement = Placement.single("accel:auto")
+    bound = placement.bind(model)
+    if bound is not placement:
+        log.info("Loader: %r bound to the model.\n%s", placement, bound.describe())
+    return bound
+
+
+def _placement_pool(resolved_device):
+    """Concrete devices of a resolved device pool (``None`` for a single target)."""
+
+    if not isinstance(resolved_device, tuple):
+        return None
+    pool = []
+    for entry in resolved_device:
+        to_torch = getattr(entry, "to_torch_device", None)
+        pool.append(to_torch() if callable(to_torch) else torch.device(entry))
+    return pool
+
+
+def _place_hf_loaded_model(model, placement, *, devices=None, offload_dir=None):
+    """Apply the placement Transformers is never handed (it would need Accelerate)."""
+
+    from ..weight_loader import WeightLoader
+
+    if placement is None and devices is None:
+        return model
+    bound = _resolve_dense_placement(model, placement, devices=devices)
+    return WeightLoader(bound, offload_dir=offload_dir).place(model)
+
+
 def _hf_loader_from_pretrained_with_dynamic_module_retry(
-    loader, model_local_path: str, *, source_dir: Optional[str] = None, **kwargs
+    loader,
+    model_local_path: str,
+    *,
+    source_dir: Optional[str] = None,
+    placement=None,
+    placement_devices=None,
+    offload_dir=None,
+    **kwargs,
 ):
     """Build a model through ``loader.from_pretrained``.
 
@@ -2237,10 +2640,17 @@ def _hf_loader_from_pretrained_with_dynamic_module_retry(
     post-init). Taking it here stalled every optimized forward for the full
     load duration. The window-level guard also covers each call site and the
     quantize path automatically, so a new site cannot be added unguarded.
+
+    Placement never goes through Transformers: the model loads on CPU (no
+    ``device_map``, which would need Accelerate) and
+    :class:`~gptqmodel.weight_loader.WeightLoader` applies ``placement`` /
+    ``placement_devices`` explicitly.
     """
 
+    _reject_accelerate_placement_kwargs("from_pretrained", kwargs)
     try:
-        return loader.from_pretrained(model_local_path, **kwargs)
+        model = loader.from_pretrained(model_local_path, **kwargs)
+        return _place_hf_loaded_model(model, placement, devices=placement_devices, offload_dir=offload_dir)
     except Exception as exc:
         if not _is_broken_transformers_dynamic_module_error(exc):
             raise
@@ -2267,7 +2677,26 @@ def _hf_loader_from_pretrained_with_dynamic_module_retry(
             model_local_path,
             exc,
         )
-        return loader.from_pretrained(model_local_path, **retry_kwargs)
+        model = loader.from_pretrained(model_local_path, **retry_kwargs)
+        return _place_hf_loaded_model(model, placement, devices=placement_devices, offload_dir=offload_dir)
+
+
+def _direct_cpu_build(cls, model_local_path, checkpoint_dir, config, init_kwargs, gguf_kwargs, *, stored_kwargs):
+    """Load the quantization source straight to CPU (no-offload path and meta-shell fallback).
+
+    The model gets its own copy of ``config``, is defused like a shell model, and
+    records ``stored_kwargs`` as its ``_model_init_kwargs``.
+    """
+
+    model = _hf_loader_from_pretrained_with_dynamic_module_retry(
+        cls.loader, model_local_path, source_dir=checkpoint_dir, config=config, **init_kwargs, **gguf_kwargs
+    )
+    if getattr(model, "config", None) is config:
+        model.config = copy.deepcopy(config)
+    _convert_model_with_defuser(cls, model, cleanup_original=False)
+    model._model_init_kwargs = stored_kwargs
+    _maybe_print_module_tree(model=model)
+    return model
 
 
 def _load_tt_blockfloat_model(
@@ -2303,11 +2732,7 @@ def _load_tt_blockfloat_model(
     )
     model, restored, info = build_tt_blockfloat_model(checkpoint_dir, dtype=dtype)
 
-    model_config = model.config.to_dict()
-    seq_len = find_config_seq_len(
-        model_config,
-        ["max_position_embeddings", "max_seq_len", "seq_length", "n_positions", "multimodal_max_length"],
-    )
+    seq_len = find_config_seq_len(model.config.to_dict(), _SEQ_LEN_KEYS)
     model.seqlen = seq_len if seq_len is not None else 4096
 
     qcfg = quantize_config_from_checkpoint(checkpoint_dir)
@@ -2451,11 +2876,6 @@ def check_versions(model_class, requirements: List[str]):
             raise ValueError(f"{model_class} requires version {req}, but {pkg} not installed.")
 
 
-def set_dtype_compat(model_init_kwargs: dict, torch_dtype):
-    """Set the Transformers 5.23 ``dtype`` model-init argument."""
-    model_init_kwargs["dtype"] = torch_dtype
-
-
 def _partial_snapshot_has_load_inputs(
     snapshot_path: str,
     *,
@@ -2483,7 +2903,16 @@ def _partial_snapshot_has_load_inputs(
     return False
 
 
-def get_model_local_path(pretrained_model_id_or_path, **kwargs):
+def get_model_local_path(pretrained_model_id_or_path, *, checkpoint_selection=None, **kwargs):
+    if checkpoint_selection is None:
+        return _resolve_model_local_path(pretrained_model_id_or_path, **kwargs)
+    kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = checkpoint_selection.selection_kwargs.get("gguf_file")
+    root = _resolve_model_local_path(pretrained_model_id_or_path, **kwargs)
+    validate_checkpoint_artifacts(resolve_checkpoint_subfolder(root, checkpoint_selection.subfolder), kwargs)
+    return root
+
+
+def _resolve_model_local_path(pretrained_model_id_or_path, **kwargs):
     is_local = os.path.isdir(pretrained_model_id_or_path)
     if is_local or os.path.isabs(pretrained_model_id_or_path):
         return os.path.normpath(pretrained_model_id_or_path)
@@ -2549,6 +2978,42 @@ def _get_tokenizer_load_kwargs(model_init_kwargs: Dict) -> Dict:
     return kwargs
 
 
+def _load_tokenizer(
+    cls, model_local_path, tokenizer_override, *, config, trust_remote_code, selection_kwargs, **extra
+):
+    """Load the wrapper's tokenizer, or ``None`` for a definition without a text path.
+
+    Definitions that declare no tokenizer (Decision Transformer) never ship one and
+    calibrate on named tensors. An explicit tokenizer is authoritative, including
+    its pad token, when the checkpoint ships no usable tokenizer (#6361).
+    """
+
+    if not _requires_tokenizer(cls):
+        return None
+    if tokenizer_override is not None:
+        return load_hf_tokenizer(
+            tokenizer_override, model_config=config, trust_remote_code=trust_remote_code, return_tokenicer=True
+        )
+    # The local port reuses the normalized Tokenicer wrapper.
+    return load_hf_tokenizer(
+        model_local_path, model_config=config, trust_remote_code=trust_remote_code, return_tokenicer=True,
+        **_get_tokenizer_load_kwargs(selection_kwargs), **extra,
+    )
+
+
+_SEQ_LEN_KEYS = ("max_position_embeddings", "max_seq_len", "seq_length", "n_positions", "multimodal_max_length")
+
+
+def _set_model_seqlen(model) -> None:
+    """Set ``model.seqlen`` from the first sequence-length key in its config, else 4096."""
+
+    config_seq_len = find_config_seq_len(model.config.to_dict(), _SEQ_LEN_KEYS)
+    if config_seq_len is None:
+        log.warn("Model: can't get model's sequence length from model config, will set to 4096.")
+        config_seq_len = 4096
+    model.seqlen = config_seq_len
+
+
 def _resolve_local_gguf_checkpoint_path(model_local_path: str, hf_gguf_load_kwargs: Dict[str, str]) -> Optional[str]:
     gguf_file = hf_gguf_load_kwargs.get("gguf_file")
     if not gguf_file:
@@ -2557,7 +3022,16 @@ def _resolve_local_gguf_checkpoint_path(model_local_path: str, hf_gguf_load_kwar
     checkpoint_path = os.path.join(str(model_local_path), gguf_file)
     if not os.path.isfile(checkpoint_path):
         return None
+    _ensure_safe_gguf(checkpoint_path)
     return checkpoint_path
+
+
+def _ensure_safe_gguf(checkpoint_path: str) -> None:
+    """Refuse a GGUF file whose bytes are not fully accounted for (padding, holes, overlaps)."""
+
+    from ..weight_loader import ensure_safe_checkpoint
+
+    ensure_safe_checkpoint([checkpoint_path])
 
 
 def _resolve_native_quantized_gguf_checkpoint(
@@ -2577,6 +3051,8 @@ def _resolve_native_quantized_gguf_checkpoint(
 
     try:
         spec = internal_gguf.inspect_quantized_checkpoint(gguf_checkpoint_path)
+    except UnsafeModelArtifactError:
+        raise
     except Exception as exc:
         log.debug("Loader: failed to inspect GGUF checkpoint `%s`: %s", gguf_checkpoint_path, exc)
         return None, None
@@ -2789,6 +3265,20 @@ def _apply_requested_module_tree(
     model.gptqmodel_effective_module_tree = copy.deepcopy(module_tree)
 
 
+def _align_override_generation_pad_token(instance, tokenizer, tokenizer_override):
+    """Apply a caller-supplied tokenizer's pad id to the loaded generation config.
+
+    ``autofix_hf_model_config`` preserves a ``pad_token_id`` that the
+    checkpoint's ``generation_config.json`` declares (#6402). An explicit
+    tokenizer is the documented #6361 repair for a checkpoint whose own
+    tokenizer was empty or unusable, so it stays authoritative -- and only the
+    loader knows whether the caller supplied one.
+    """
+
+    if tokenizer_override is not None and tokenizer is not None:
+        align_generation_config_pad_token(instance.model, tokenizer)
+
+
 def ModelLoader(cls):
     @classmethod
     def from_pretrained(
@@ -2799,7 +3289,7 @@ def ModelLoader(cls):
             profile: Union[str, int, PROFILE] = PROFILE.AUTO,
             trust_remote_code: bool = False,
             dtype: [str | torch.dtype] = "auto",
-            device_map: Optional[Union[str, Dict[str, Union[int, str]]]] = None,
+            placement=None,
             device: Optional[Union[str, int, torch.device, Sequence[Union[str, int, torch.device]]]] = None,
             fuse: bool = False,
             p2p: Optional[Union[P2PConfig, Dict]] = None,
@@ -2811,6 +3301,12 @@ def ModelLoader(cls):
         checkpoint_selection = model_init_kwargs.pop(
             INTERNAL_CHECKPOINT_SELECTION_KWARG, None
         )
+        _reject_accelerate_placement_kwargs(f"{cls.__name__}.from_pretrained", model_init_kwargs)
+        device = resolve_accel_device(device)
+        placement = coerce_placement(placement)
+        # A caller-supplied tokenizer replaces the checkpoint's own. It is not a
+        # model-construction kwarg, so consume it here before any HF call.
+        tokenizer_override = model_init_kwargs.pop("tokenizer", None)
         backend, kernel = resolve_quantize_backend(backend, quantize_config, kernel, runtime)
         if p2p is not None and quantize_config is not None:
             # The loopers read this field and install it before enabling peers.
@@ -2841,7 +3337,6 @@ def ModelLoader(cls):
 
         tokenizer_trust_remote_code = model_init_kwargs_without_internal.pop("tokenizer_trust_remote_code", trust_remote_code)
         config_load_kwargs = {**get_config_selection_kwargs(model_init_kwargs_without_internal), **hf_gguf_load_kwargs}
-        model_local_path = get_model_local_path(pretrained_model_id_or_path, **model_init_kwargs_without_internal)
         # One selection for this load: Hub/Transformers calls keep the original
         # source plus selection kwargs; filesystem-only consumers receive the
         # materialized selected directory without a second `subfolder`.
@@ -2849,6 +3344,12 @@ def ModelLoader(cls):
             checkpoint_selection = CheckpointSelection.from_selection_kwargs(
                 pretrained_model_id_or_path, config_load_kwargs
             )
+        model_local_path = get_model_local_path(
+            pretrained_model_id_or_path, checkpoint_selection=checkpoint_selection, **model_init_kwargs_without_internal
+        )
+        # Every GGUF source (dense import or native quantized) is validated
+        # before transformers or GPT-QModel reads a tensor from it.
+        _resolve_local_gguf_checkpoint_path(model_local_path, hf_gguf_load_kwargs)
         checkpoint_selection = checkpoint_selection.materialize(model_local_path)
         config_load_kwargs = checkpoint_selection.hub_kwargs
         checkpoint_dir = checkpoint_selection.require_local_path()
@@ -2872,14 +3373,12 @@ def ModelLoader(cls):
 
         # A quantization load selects no inference kernel for its pool, so an
         # explicit sequence may span compute capabilities (#4875).
-        resolved_device = normalize_device_device_map(
-            device, device_map, validate_families=False
+        resolved_device = normalize_device_placement(
+            device, placement, validate_families=False
         )
         resolved_device = auto_select_device(resolved_device, backend)
 
-        if cls.require_dtype:
-            dtype = cls.require_dtype
-        elif dtype is None or dtype == "auto" or not isinstance(dtype, torch.dtype):
+        if dtype is None or dtype == "auto" or not isinstance(dtype, torch.dtype):
             dtype_device = selector_device_family(resolved_device)
             if isinstance(quantize_config, BaseQuantizeConfig) and quantize_config.device is not None:
                 # The dense source is materialized on CPU and each layer is
@@ -2929,20 +3428,10 @@ def ModelLoader(cls):
                 model_dtype=dtype,
             )
 
-        # Definitions that declare no tokenizer (Decision Transformer) skip the
-        # whole text path: these checkpoints never ship one and calibration
-        # samples are named tensors, so the loader must not require it.
-        if _requires_tokenizer(cls):
-            tokenizer = load_hf_tokenizer(
-                model_local_path,
-                model_config=config,
-                trust_remote_code=tokenizer_trust_remote_code,
-                # The local port reuses the normalized Tokenicer wrapper.
-                return_tokenicer=True,
-                **_get_tokenizer_load_kwargs(model_init_kwargs),
-            )
-        else:
-            tokenizer = None
+        tokenizer = _load_tokenizer(
+            cls, model_local_path, tokenizer_override, config=config,
+            trust_remote_code=tokenizer_trust_remote_code, selection_kwargs=model_init_kwargs,
+        )
 
         gguf_checkpoint_path, native_gguf_qspec = _resolve_native_quantized_gguf_checkpoint(
             checkpoint_dir,
@@ -2970,6 +3459,11 @@ def ModelLoader(cls):
                 else:
                     redirect_kwargs = dict(model_init_kwargs)
                     redirect_kwargs.pop("tokenizer_trust_remote_code", None)
+                    # An absent override must stay absent: a definition that
+                    # validates its load arguments rejects `tokenizer=None`
+                    # (#6403).
+                    if tokenizer_override is not None:
+                        redirect_kwargs["tokenizer"] = tokenizer_override
                     log.info(
                         "Loader: detected native quantized GGUF checkpoint `%s`; redirecting `%s` to from_quantized() with PROFILE.%s.",
                         gguf_checkpoint_path,
@@ -2978,7 +3472,7 @@ def ModelLoader(cls):
                     )
                     return cls.from_quantized(
                         model_id_or_path=pretrained_model_id_or_path,
-                        device_map=device_map,
+                        placement=placement,
                         device=device,
                         backend=backend,
                         kernel=kernel,
@@ -2997,10 +3491,8 @@ def ModelLoader(cls):
                 # come from these arguments rather than the previous load.
                 configure_kernel(kernel)
             hf_model_init_kwargs = dict(model_init_kwargs_without_internal)
-            hf_model_init_kwargs["device_map"] = _dense_placement_device_map(
-                device, device_map, resolved_device
-            )
-            set_dtype_compat(hf_model_init_kwargs, dtype)
+            dense_placement = _dense_placement(device, placement, resolved_device)
+            hf_model_init_kwargs["dtype"] = dtype
             hf_model_init_kwargs.update(hf_gguf_load_kwargs)
             if (
                 native_gguf_qspec is not None
@@ -3015,7 +3507,6 @@ def ModelLoader(cls):
             # Load a non-quantized model, but do not perform quantization. For example, for evaluation.
             _call_before_model_load(
                 cls,
-                trust_remote_code=trust_remote_code,
                 model_local_path=checkpoint_dir,
                 load_quantized_model=False,
             )
@@ -3026,6 +3517,8 @@ def ModelLoader(cls):
                 cls.loader,
                 model_local_path,
                 source_dir=checkpoint_dir,
+                placement=dense_placement,
+                placement_devices=None if dense_placement is not None else _placement_pool(resolved_device),
                 config=config,
                 **hf_model_init_kwargs,
             )
@@ -3035,11 +3528,11 @@ def ModelLoader(cls):
                 cls, model, module_tree, quantize_config, allow_auto=False
             )
 
-            turtle_model = None
+            checkpoint_source = None
 
             instance = cls(
                 model,
-                turtle_model=turtle_model,
+                checkpoint_source=checkpoint_source,
                 quantized=False,
                 fusion_enabled=fuse,
                 quantize_config=quantize_config,
@@ -3052,19 +3545,21 @@ def ModelLoader(cls):
             )
             _set_paged_attention_safe_cuda_graphs(instance.model)
 
+            _align_override_generation_pad_token(instance, tokenizer, tokenizer_override)
+
+            # A ``cpu>`` / ``disk>`` placement keeps offloaded weights in its
+            # hook's weights map with meta placeholders by design.
             assert_loaded_model_state(
                 model,
                 api_name=f"{cls.__name__}.from_pretrained",
                 default_dtype_before=default_dtype_before,
                 expected_dtype=requested_dtype,
                 require_uniform_dtype=True,
+                require_materialized=not has_cpu_offload_hooks(model),
             )
             return instance
 
         load_start = time.perf_counter()
-
-        # non-quantized models are always loaded into cpu
-        cpu_device_map = {"": "cpu"}
 
         if quantize_config is None or not isinstance(quantize_config, BaseQuantizeConfig):
             raise AttributeError("`quantize_config` must be passed and be an instance of BaseQuantizeConfig.")
@@ -3072,8 +3567,8 @@ def ModelLoader(cls):
         quantize_config.calculate_bits_per_weight()
 
         if quantize_config.device is not None:
-            if device is not None or device_map is not None:
-                raise AttributeError("Passing device and device_map is not allowed when QuantizeConfig.device is set. Non-quantized model is always loaded as cpu. Please set QuantizeConfig.device for accelerator used in quantization or do not set for auto-selection.")
+            if device is not None or placement is not None:
+                raise AttributeError("Passing device or placement is not allowed when QuantizeConfig.device is set. Non-quantized model is always loaded as cpu. Please set QuantizeConfig.device for accelerator used in quantization or do not set for auto-selection.")
 
         if quantize_config.desc_act not in cls.supports_desc_act:
             raise ValueError(f"{cls} only supports desc_act={cls.supports_desc_act}, "
@@ -3112,20 +3607,15 @@ def ModelLoader(cls):
             else:
                 quantize_config.device = normalize_device(quantize_config.device)
 
-            if dtype is None or dtype == "auto" or not isinstance(dtype, torch.dtype):
-                # TODO FIX ME for `dynamic`, non-quantized modules should be in native type
-                dtype = auto_dtype(config=config, device=quantize_config.device, quant_inference=False)
-
-            # enforce some values despite user specified
-            # non-quantized models are always loaded into cpu
-            model_init_kwargs_without_internal["device_map"] = cpu_device_map
-            set_dtype_compat(model_init_kwargs_without_internal, dtype)
+            # enforce some values despite user specified. The non-quantized
+            # source always loads on CPU (Transformers' default; GPT-QModel
+            # never hands Transformers a placement).
+            model_init_kwargs_without_internal["dtype"] = dtype
             model_init_kwargs_without_internal["_fast_init"] = cls.require_fast_init
             #model_init_kwargs["low_cpu_mem_usage"] = True
 
             _call_before_model_load(
                 cls,
-                trust_remote_code=trust_remote_code,
                 model_local_path=checkpoint_dir,
                 load_quantized_model=False,
             )
@@ -3134,12 +3624,6 @@ def ModelLoader(cls):
             # XIELUActivation will use some weights when activation init, so can't use init_empty_weights
             if hasattr(config, "hidden_act") and config.hidden_act == "xielu":
                 quantize_config.offload_to_disk = False
-
-            # some models need convert moe-experts after model loaded, like GPTOSS and Llama4
-            # so offload_to_disk is not supported for them.
-            if not cls.support_offload_to_disk:
-                quantize_config.offload_to_disk = False
-                log.warn(f"{cls} doesn't support offload_to_disk, set quantize_config.offload_to_disk to False.")
 
             if quantize_config.offload_to_disk:
                 shell_config = copy.deepcopy(config)
@@ -3155,35 +3639,27 @@ def ModelLoader(cls):
                         ) from exc
 
                     log.warn(
-                        "Loader: meta-device shell build failed for `%s`; falling back to direct CPU load without turtle_model: %s",
+                        "Loader: meta-device shell build failed for `%s`; falling back to direct CPU load without checkpoint_source: %s",
                         model_local_path,
                         exc,
                     )
-                    log.info("Loader: loading model directly to CPU (meta shell unsupported; turtle_model disabled)")
+                    log.info("Loader: loading model directly to CPU (meta shell unsupported; checkpoint_source disabled)")
                     fallback_init_kwargs = model_init_kwargs_without_internal.copy()
-                    fallback_init_kwargs.pop("device_map", None)
                     fallback_init_kwargs["low_cpu_mem_usage"] = False
-                    model = _hf_loader_from_pretrained_with_dynamic_module_retry(
-                        cls.loader,
-                        model_local_path,
-                        source_dir=checkpoint_dir,
-                        config=config,
-                        **fallback_init_kwargs,
-                        **hf_gguf_load_kwargs,
+                    # Records the kwargs without the GGUF selection, unlike the
+                    # no-offload load below.
+                    model = _direct_cpu_build(
+                        cls, model_local_path, checkpoint_dir, config, fallback_init_kwargs,
+                        hf_gguf_load_kwargs, stored_kwargs=fallback_init_kwargs,
                     )
-                    if getattr(model, "config", None) is config:
-                        model.config = copy.deepcopy(config)
-                    _convert_model_with_defuser(cls, model, cleanup_original=False)
-                    model._model_init_kwargs = fallback_init_kwargs
-                    _maybe_print_module_tree(model=model)
-                    turtle_model = None
+                    checkpoint_source = None
                 else:
                     _convert_model_with_defuser(cls, model, cleanup_original=False)
                     shell_model_init_kwargs = dict(model_init_kwargs_without_internal)
                     shell_model_init_kwargs.update(hf_gguf_load_kwargs)
                     model._model_init_kwargs = shell_model_init_kwargs
                     _maybe_print_module_tree(model=model)
-                    turtle_model = LazyTurtle.maybe_create(
+                    checkpoint_source = CheckpointSource.from_checkpoint(
                         model_local_path=model_local_path,
                         config=config if mimo_source else model.config,
                         model_init_kwargs=shell_model_init_kwargs,
@@ -3192,65 +3668,38 @@ def ModelLoader(cls):
                             cls.resolve_hf_conversion_map_reversed(target_model=model)
                         ),
                         target_model=model,
-                        # A `.bin`/`.pt` source is converted to a full safetensors
-                        # copy.  Put that copy under the configured offload root
-                        # instead of the system TMPDIR; the turtle only falls back
-                        # to `tempfile.gettempdir()` when no path is configured.
-                        offload_path=getattr(quantize_config, "offload_to_disk_path", None),
+                        checkpoint_aliases=getattr(cls, "lazy_checkpoint_aliases", ()),
+                        zero_pad_row_suffixes=getattr(cls, "lazy_zero_pad_row_suffixes", ()),
                     )
 
-                    if turtle_model is None:
+                    if checkpoint_source is None:
                         raise RuntimeError(
                             f"Loader: can't open model path `{model_local_path}` for offload_to_disk."
                         )
 
                     log.info(
-                        "Loader: using checkpoint-backed lazy turtle source for `%s`",
+                        "Loader: using checkpoint-backed source for `%s`",
                         model_local_path,
                     )
-                    # LazyTurtle is only created by this quantization offload path,
-                    # so a shard shared by several layers forces repeated shard I/O
-                    # worth surfacing once.
-                    turtle_model.warn_if_checkpoint_shards_are_not_layerwise()
             else:
-                log.info("Loader: loading model directly to CPU (not using meta device or turtle_model)")
-                model = _hf_loader_from_pretrained_with_dynamic_module_retry(
-                    cls.loader,
-                    model_local_path,
-                    source_dir=checkpoint_dir,
-                    config=config,
-                    **model_init_kwargs_without_internal,
-                    **hf_gguf_load_kwargs,
+                log.info("Loader: loading model directly to CPU (not using meta device or checkpoint_source)")
+                model = _direct_cpu_build(
+                    cls, model_local_path, checkpoint_dir, config, model_init_kwargs_without_internal,
+                    hf_gguf_load_kwargs, stored_kwargs={**model_init_kwargs_without_internal, **hf_gguf_load_kwargs},
                 )
-                if getattr(model, "config", None) is config:
-                    model.config = copy.deepcopy(config)
-                _convert_model_with_defuser(cls, model, cleanup_original=False)
-                direct_model_init_kwargs = dict(model_init_kwargs_without_internal)
-                direct_model_init_kwargs.update(hf_gguf_load_kwargs)
-                model._model_init_kwargs = direct_model_init_kwargs
-                _maybe_print_module_tree(model=model)
-
-                turtle_model = None
+                checkpoint_source = None
 
         _apply_requested_module_tree(
             cls, model, module_tree, quantize_config, allow_auto=True
         )
 
-        model_config = model.config.to_dict()
-        seq_len_keys = ["max_position_embeddings", "max_seq_len", "seq_length", "n_positions", "multimodal_max_length"]
-        config_seq_len = find_config_seq_len(model_config, seq_len_keys)
-        if config_seq_len is not None:
-            model.seqlen = config_seq_len
-        else:
-            log.warn("Model: can't get model's sequence length from model config, will set to 4096.")
-            model.seqlen = 4096
+        _set_model_seqlen(model)
 
         model.eval()
-        turtle_model.eval() if turtle_model is not None else None
 
         instance = cls(
             model,
-            turtle_model=turtle_model,
+            checkpoint_source=checkpoint_source,
             quantized=False,
             fusion_enabled=fuse,
             quantize_config=quantize_config,
@@ -3273,16 +3722,19 @@ def ModelLoader(cls):
             source_label = getattr(instance, "model_local_path", None) or str(pretrained_model_id_or_path)
             timer.record("model_load", time.perf_counter() - load_start, source=source_label)
 
-        # ``offload_to_disk`` builds a meta shell that ``LazyTurtle`` fills in
-        # later, so only the default-dtype invariant applies to it.
-        materialized = turtle_model is None
+        # ``offload_to_disk`` builds a meta shell that ``CheckpointSource`` fills in
+        # later, so only the default-dtype invariant applies to it. A ``cpu>`` /
+        # ``disk>`` placement keeps offloaded weights in its hook's weights map
+        # with meta placeholders by design, like ``from_quantized`` below.
+        materialized = checkpoint_source is None
+        _align_override_generation_pad_token(instance, tokenizer, tokenizer_override)
         assert_loaded_model_state(
             model,
             api_name=f"{cls.__name__}.from_pretrained",
             default_dtype_before=default_dtype_before,
             expected_dtype=requested_dtype if materialized else None,
             require_uniform_dtype=materialized,
-            require_materialized=materialized,
+            require_materialized=materialized and not has_cpu_offload_hooks(model),
         )
         return instance
 
@@ -3292,7 +3744,7 @@ def ModelLoader(cls):
     def from_quantized(
             cls,
             model_id_or_path: Optional[str],
-            device_map: Optional[Union[str, Dict[str, Union[int, str]]]] = None,
+            placement=None,
             device: Optional[Union[str, int, torch.device, Sequence[Union[str, int, torch.device]]]] = None,
             backend: Backend = BACKEND.AUTO,
             adapter: Optional[Adapter | Dict] = None,
@@ -3310,6 +3762,9 @@ def ModelLoader(cls):
     ):
         kwargs = _TrackedKwargs(kwargs)
         checkpoint_selection = kwargs.pop(INTERNAL_CHECKPOINT_SELECTION_KWARG, None)
+        # A caller-supplied tokenizer replaces the checkpoint's own. It is not a
+        # runtime/model-construction kwarg, so consume it here before any HF call.
+        tokenizer_override = kwargs.pop("tokenizer", None)
         backend, kernel = resolve_backend_config(backend, kernel, runtime)
         warn_unsupported_rocm()
 
@@ -3355,20 +3810,30 @@ def ModelLoader(cls):
         kwargs_without_internal = _TrackedKwargs(kwargs)
         kwargs_without_internal.consumed.update(kwargs.consumed)
         kwargs_without_internal.pop(INTERNAL_HF_GGUF_FILE_KWARG, None)
-        max_memory = kwargs_without_internal.pop("max_memory", None)
+        # A definition may declare model-config fields the unquantized load
+        # forwards to the config constructor. Consume them here so the strict
+        # unknown-kwarg check accepts them and the config sees the override.
+        config_overrides = {
+            name: kwargs_without_internal.pop(name)
+            for name in getattr(cls, "quantized_load_config_kwargs", ())
+            if name in kwargs_without_internal
+        }
+        _reject_accelerate_placement_kwargs(f"{cls.__name__}.from_quantized", kwargs_without_internal)
+        # Directory for ``disk>`` targets of an explicit placement.
+        offload_dir = kwargs_without_internal.pop("offload_dir", None)
+        device = resolve_accel_device(device)
         tokenizer_trust_remote_code = kwargs_without_internal.pop("tokenizer_trust_remote_code", trust_remote_code)
         # Resolve the backend first: whether an indexed `device` is checkpoint
         # placement depends on the runtime that will own the chip (#5853).
         backend = normalize_backend(backend)
         native_ttnn_ordinal = None
         if _native_ttnn_backend(backend):
-            requested_device_map, explicit_device_map, native_ttnn_ordinal = (
-                _resolve_native_ttnn_placement(device, device_map, max_memory)
+            requested_placement, explicit_placement, native_ttnn_ordinal = (
+                _resolve_native_ttnn_placement(device, placement)
             )
         else:
-            requested_device_map, explicit_device_map = _normalize_explicit_placement(
-                device, device_map, max_memory
-            )
+            requested_placement, explicit_placement = _normalize_placement_request(device, placement)
+        budget = _placement_budget(requested_placement)
         # Kept for the block-float route, which builds on CPU and must not
         # silently ignore a placement request the caller made.
         requested_device = device
@@ -3377,38 +3842,41 @@ def ModelLoader(cls):
         # kernel must be a CPU kernel. The placement builder already honours the
         # budget; without this the selected CUDA kernel crashes on the first
         # CPU-resident layer's forward.
-        max_memory_device = _resolve_max_memory_device(max_memory, device)
-        if max_memory_device is not None:
-            device = max_memory_device
-            requested_device_map = None
+        budget_device = _resolve_budget_device(budget, device)
+        if budget_device is not None:
+            device = budget_device
+            requested_placement = None
 
         # A CPU-resident layer runs `post_init` on CPU. AUTO must therefore not
         # select a CUDA-only kernel for a map that offloads some layers.
         # The native TTNN backend stages every layer on the host by design, so
-        # its `{"": "cpu"}` staging map is not the Accelerate offload path; the
+        # its `{"": "cpu"}` staging map is not the offload path; the
         # kernel's `post_init` runs there and uploads on purpose (#5853).
-        cpu_offload = False if _native_ttnn_backend(backend) else _device_map_uses_cpu(explicit_device_map)
-        if max_memory is not None and any(
-            str(key).strip().lower() == "cpu" for key in max_memory
-        ):
-            cpu_offload = True
+        cpu_offload = False
+        if not _native_ttnn_backend(backend):
+            cpu_offload = _placement_offloads(explicit_placement) or (
+                budget is not None and any(label == "cpu" for label, _ in budget.budgets)
+            )
 
-        # Keep string inputs compatible while allowing canonical method-prefixed names.
-        backend = normalize_backend(backend)
-        if requested_device_map is None:
+        if requested_placement is None:
             # Preserve explicit sequences; normalization reduces a singleton
             # sequence to a scalar, which would broaden the layer-wise map.
             device = _resolve_default_layerwise_device(device, backend)
         else:
-            # The explicit device map determines placement and kernel targets.
-            device = auto_select_device(normalize_device_device_map(None, requested_device_map), backend)
+            # The explicit placement determines placement and kernel targets.
+            device = auto_select_device(normalize_device_placement(None, requested_placement), backend)
 
         config_load_kwargs = {**get_config_selection_kwargs(kwargs_without_internal), **hf_gguf_load_kwargs}
-        model_local_path = get_model_local_path(model_id_or_path, **kwargs_without_internal)
         if checkpoint_selection is None:
             checkpoint_selection = CheckpointSelection.from_selection_kwargs(
                 model_id_or_path, config_load_kwargs
             )
+        model_local_path = get_model_local_path(
+            model_id_or_path, checkpoint_selection=checkpoint_selection, **kwargs_without_internal
+        )
+        # Every GGUF source (dense import or native quantized) is validated
+        # before transformers or GPT-QModel reads a tensor from it.
+        _resolve_local_gguf_checkpoint_path(model_local_path, hf_gguf_load_kwargs)
         checkpoint_selection = checkpoint_selection.materialize(model_local_path)
         config_load_kwargs = checkpoint_selection.hub_kwargs
         trust_remote_code = resolve_trust_remote_code(
@@ -3447,14 +3915,6 @@ def ModelLoader(cls):
         # ``QuantizeConfig.from_pretrained`` consumes ``format`` below. Pop it
         # here so the strict keyword check sees it as accepted.
         format_override = kwargs_without_internal.pop("format", None)
-        # Checkpoint-staging options are read later by
-        # ``load_checkpoint_in_model_then_tie_weights``. Pop them here so they
-        # are recorded as accepted while keeping their presence/absence.
-        offload_kwargs = {
-            name: kwargs_without_internal.pop(name)
-            for name in ("offload_folder", "offload_state_dict", "offload_buffers")
-            if name in kwargs_without_internal
-        }
 
         # A quantized load has no ``from_pretrained`` passthrough, so a
         # leftover keyword used to reach ``QuantizeConfig.from_pretrained`` and
@@ -3488,7 +3948,7 @@ def ModelLoader(cls):
         from .tt_blockfloat_loader import is_tt_blockfloat_checkpoint
 
         if is_tt_blockfloat_checkpoint(checkpoint_dir):
-            if requested_device_map is not None or (
+            if requested_placement is not None or (
                 requested_device is not None
                 and str(requested_device).split(":")[0].lower() != "cpu"
             ):
@@ -3498,7 +3958,7 @@ def ModelLoader(cls):
                 raise NotImplementedError(
                     "tt-blockfloat checkpoints load on CPU; the block-float "
                     "kernel is a correctness reference and device placement is "
-                    "the caller's dispatch step. Omit device/device_map, or pass "
+                    "the caller's dispatch step. Omit device/placement, or pass "
                     "device='cpu'."
                 )
             return _load_tt_blockfloat_model(
@@ -3530,10 +3990,8 @@ def ModelLoader(cls):
             trust_remote_code=trust_remote_code,
             **cached_file_kwargs,
             **hf_gguf_load_kwargs,
+            **config_overrides,
         )
-
-        if cls.require_dtype:
-            dtype = cls.require_dtype
 
         if backend == BACKEND.SGLANG:
             # SGLang accepts string dtype names, but the generic loader's
@@ -3599,6 +4057,14 @@ def ModelLoader(cls):
         # after mutating `quantize_config.format` must convert qzeros instead
         # of copying the old words under a new label.
         qcfg._checkpoint_format_on_disk = format_code
+        # Pre-7.0 GPT-QModel wrote INT3 v1 qzeros with swapped per-word
+        # constants. Record the producer so a re-save can correct the raw
+        # checkpoint words before publishing them under the current version
+        # (#6375).
+        producer_lookup = getattr(qcfg, "legacy_int3_qzeros_producer", None)
+        qcfg._legacy_int3_qzero_producer = (
+            producer_lookup() if callable(producer_lookup) else None
+        )
         qcfg._checkpoint_layout_snapshot = {
             "format": format_code,
             "bits": qcfg.bits,
@@ -3613,41 +4079,16 @@ def ModelLoader(cls):
             backend, device, config, qcfg, export_quant_method, format_code, adapter
         )
 
-        if (
-            native_gguf_qspec is not None
-            and native_gguf_qspec.tensor_qtype == _ggml_quantization_type().Q1_0
-            and backend not in {BACKEND.AUTO, BACKEND.GGUF_TORCH, BACKEND.GGUF_TRITON, BACKEND.MLX}
-        ):
-            raise ValueError(
-                "Native Q1_0 GGUF checkpoints support AUTO, GGUF_TORCH, GGUF_TRITON, or MLX. "
-                f"Actual backend: `{backend}`."
-            )
-        elif (
-            native_gguf_qspec is not None
-            and native_gguf_qspec.tensor_qtype == _ggml_quantization_type().Q2_0
-        ):
-            if backend == BACKEND.AUTO:
-                backend = BACKEND.GGUF_TORCH
-            elif backend not in (BACKEND.GGUF_TORCH, BACKEND.MLX):
-                raise ValueError(
-                    "Native Q2_0 GGUF checkpoints require GGUF_TORCH or MLX. "
-                    f"Actual backend: `{backend}`."
-                )
-
+        admission_key = native_gguf_qspec.tensor_qtype.name if native_gguf_qspec is not None else format_code
+        if admission_key not in _KERNEL_ADMITTED_FORMATS:
+            backend = _admit_checkpoint_backend(_CHECKPOINT_BACKENDS.get(admission_key), backend, qcfg)
         if format_code == FORMAT.EXL3:
-            if backend not in (BACKEND.AUTO, BACKEND.EXL3_EXLLAMA_V3, BACKEND.EXL3_TORCH, BACKEND.MLX):
-                raise TypeError("FORMAT.EXL3 requires AUTO, EXL3_EXLLAMA_V3, EXL3_TORCH, or MLX backend.")
             if backend == BACKEND.AUTO:
                 backend = _resolve_exl3_auto_backend(device)
             if backend == BACKEND.EXL3_EXLLAMA_V3:
                 if not torch.cuda.is_available():
                     raise ValueError("EXL3_EXLLAMA_V3 loading requires CUDA or ROCm; use EXL3_TORCH instead.")
                 ExllamaV3Linear.validate_device(device)
-        elif format_code == FORMAT.BITSANDBYTES:
-            if backend not in (BACKEND.AUTO, BACKEND.BITSANDBYTES, BACKEND.MLX):
-                raise TypeError("FORMAT.BITSANDBYTES requires AUTO, BITSANDBYTES, or MLX backend.")
-            if backend == BACKEND.AUTO:
-                backend = BACKEND.BITSANDBYTES
 
         _reject_native_awq_gemv_on_rocm(export_quant_method, format_code, backend, device)
 
@@ -3660,33 +4101,18 @@ def ModelLoader(cls):
 
         qcfg.calculate_bits_per_weight()
 
-        if _requires_tokenizer(cls):
-            tokenizer = load_hf_tokenizer(
-                model_local_path,
-                model_config=config,
-                trust_remote_code=tokenizer_trust_remote_code,
-                # The local port reuses the normalized Tokenicer wrapper.
-                return_tokenicer=True,
-                # The tokenizer must come from the same directory and revision as
-                # the config and weights. A nested checkpoint keeps all of them in
-                # the requested subfolder, so resolving only the weights there would
-                # load the root tokenizer (or fail on a repo that has none).
-                **_get_tokenizer_load_kwargs(
-                    {
-                        "cache_dir": cache_dir,
-                        "force_download": force_download,
-                        "resume_download": resume_download,
-                        "proxies": proxies,
-                        "local_files_only": local_files_only,
-                        "use_auth_token": use_auth_token,
-                        "revision": revision,
-                        "subfolder": subfolder,
-                    }
-                ),
-                **hf_gguf_load_kwargs,
-            )
-        else:
-            tokenizer = None
+        # The tokenizer must come from the same directory and revision as the
+        # config and weights; a nested checkpoint keeps it in the subfolder.
+        tokenizer = _load_tokenizer(
+            cls, model_local_path, tokenizer_override, config=config,
+            trust_remote_code=tokenizer_trust_remote_code,
+            selection_kwargs={
+                "cache_dir": cache_dir, "force_download": force_download, "resume_download": resume_download,
+                "proxies": proxies, "local_files_only": local_files_only, "use_auth_token": use_auth_token,
+                "revision": revision, "subfolder": subfolder,
+            },
+            **hf_gguf_load_kwargs,
+        )
 
         if backend == BACKEND.VLLM or backend == BACKEND.SGLANG:
             runtime_generate = None
@@ -3719,7 +4145,7 @@ def ModelLoader(cls):
                 sglang_kwargs = _build_sglang_runtime_kwargs(
                     kwargs=kwargs_without_internal,
                     device=device,
-                    requested_device_map=requested_device_map,
+                    requested_placement=requested_placement,
                     resolved_dtype=dtype,
                 )
                 model, hf_config = load_model_by_sglang(
@@ -3746,50 +4172,21 @@ def ModelLoader(cls):
                 checkpoint_selection=checkpoint_selection,
             )
             instance._runtime_generate = runtime_generate
+            _align_override_generation_pad_token(instance, tokenizer, tokenizer_override)
             _set_paged_attention_safe_cuda_graphs(instance.model)
             return instance
 
-        if format_code == FORMAT.MARLIN:
+        if format_code in _KERNEL_ADMITTED_FORMATS:
             # CUDA uses the shared Marlin backend and lets the checkpoint
-            # method/format route to the GPTQ or AWQ sub-kernel. MLX transcodes
-            # AWQ/GPTQ source packing into the native Metal layout during load.
-            if backend == BACKEND.MLX:
-                pass
-            elif backend not in (BACKEND.MARLIN, BACKEND.AUTO):
-                raise TypeError(
-                    f"FORMAT.MARLIN requires BACKEND.AUTO or BACKEND.MARLIN: actual = `{backend}`."
-                )
-            else:
-                backend = BACKEND.MARLIN
-
-        # marlin_compatible = False if backend == BACKEND.IPEX else _validate_marlin_device_support()
-        # check for marlin compat for cuda device only
-        # if backend != BACKEND.MARLIN and device == DEVICE.CUDA:
-        #     unsupported = _validate_marlin_compatibility(qcfg)
-        #     if unsupported is None and marlin_compatible:
-        #         logger.info(
-        #             "Hint: Model is compatible with the Marlin kernel. Use the canonical Marlin BACKEND enum."
-        #         )
-
-        if format_code == FORMAT.BITBLAS:
-            # CUDA requires BitBLAS; MLX transcodes the portable AWQ/GPTQ
-            # checkpoint tensors without importing the CUDA runtime.
-            expected_backend = BACKEND.AWQ_BITBLAS if qcfg.quant_method == METHOD.AWQ else BACKEND.GPTQ_BITBLAS
-            if backend == BACKEND.MLX:
-                pass
-            elif backend != expected_backend and backend != BACKEND.AUTO:
-                raise TypeError(
-                    f"FORMAT.BITBLAS requires BACKEND.AUTO or BACKEND.{expected_backend.name}: actual = `{backend}`."
-                )
-            else:
-                backend = expected_backend
+            # method/format route to the GPTQ or AWQ sub-kernel.
+            backend = _admit_checkpoint_backend(_CHECKPOINT_BACKENDS[format_code], backend, qcfg)
 
         if backend in [BACKEND.GPTQ_BITBLAS, BACKEND.AWQ_BITBLAS]:
-            from ..nn_modules.qlinear.bitblas import BITBLAS_AVAILABLE, BITBLAS_INSTALL_HINT
+            from ..nn_modules.qlinear.bitblas import BITBLAS_AVAILABLE, bitblas_unavailable_reason
             # ``is False`` (not ``not``) keeps the pre-lazy semantics: an
             # explicit ``None``/``0`` override means "unknown", not "absent".
             if BITBLAS_AVAILABLE is False:
-                raise ValueError(BITBLAS_INSTALL_HINT)
+                raise ValueError(bitblas_unavailable_reason())
 
         model_local_path = str(model_local_path)
         if native_gguf_qspec is not None:
@@ -3818,6 +4215,8 @@ def ModelLoader(cls):
                 )
 
             model_save_name = resolved_archive_file  # In case a model is sharded, this would be `model.safetensors.index.json` which may later break.
+            if is_sharded:
+                _log_per_layer_checkpoint_layout(resolved_archive_file)
 
         qcfg.runtime_format = format_code
 
@@ -3826,7 +4225,6 @@ def ModelLoader(cls):
         with suspend_hf_weight_init():
             _call_before_model_load(
                 cls,
-                trust_remote_code=trust_remote_code,
                 model_local_path=checkpoint_dir,
                 load_quantized_model=True,
             )
@@ -3840,7 +4238,7 @@ def ModelLoader(cls):
                 elif is_flash_attn_2_available():
                     args = {ATTN_IMPLEMENTATION: "flash_attention_2"}
                     log.info("Loader: Auto enabling flash attention2")
-            set_dtype_compat(args, dtype)
+            args["dtype"] = dtype
 
             try:
                 # ``from_config`` opens transformers' ``local_torch_dtype``
@@ -3899,12 +4297,7 @@ def ModelLoader(cls):
             # This path replaces the fused experts with quantized kernels and
             # fills them from the checkpoint, so keep Defuser's per-expert
             # copies off the host (issue #4400).
-            _meta_fused_expert_params(model)
-            _convert_model_with_defuser(cls, model, cleanup_original=True)
-            # Defuser built the split experts on meta; give them real (but
-            # uninitialized) host storage so the quantized kernels start on a
-            # materialized device.
-            _materialize_meta_expert_linears(model)
+            _defuse_export_shell(cls, model)
             model.checkpoint_file_name = model_save_name
             if native_gguf_qspec is not None:
                 gguf_tensor_key_mapping = _build_gguf_tensor_key_mapping(model, config)
@@ -3938,82 +4331,14 @@ def ModelLoader(cls):
                 # Get the first layer to determine layer type
                 layers, _ = get_layers_with_prefixes(model, extract_layers_node)
 
-                modules = find_modules(model)
+                # `_build_layerwise_assignment` below places these base modules.
                 ignore_modules = [cls.lm_head] + cls.get_base_modules(model)
-                # Some supported models (Decision Transformer) are not causal
-                # LMs and do not implement the embedding accessors; Transformers
-                # raises NotImplementedError for them. They have no tied
-                # input/output embedding to preserve, so treat them as absent.
-                try:
-                    input_embeddings = model.get_input_embeddings()
-                except NotImplementedError:
-                    input_embeddings = None
-                try:
-                    output_embeddings = model.get_output_embeddings()
-                except NotImplementedError:
-                    output_embeddings = None
-                input_embed_name = get_module_name(model, input_embeddings) if input_embeddings is not None else None
-                output_embed_name = get_module_name(model, output_embeddings) if output_embeddings is not None else None
-                input_embed_quantized, output_embed_quantized = is_embeddings_module_quantized(
-                    model_dir=checkpoint_dir,
-                    input_embed_name=input_embed_name,
-                    output_embed_name=output_embed_name,
-                )
 
-                simple_layer_modules = cls.simple_layer_modules(config, qcfg)
-            external_inclusions = qcfg.external_module_inclusions()
-            for name in list(modules.keys()):
-                if input_embed_quantized and name == input_embed_name:
-                    continue
-                if output_embed_quantized and name == output_embed_name:
-                    continue
-
-                # allow loading of quantized lm_head
-                if qcfg.lm_head and name == cls.lm_head:
-                    continue
-
-                layer_prefix = next(
-                    (f"{prefix}." for prefix in extract_layers_node if name.startswith(f"{prefix}.")),
-                    None,
-                )
-                relative = name[len(layer_prefix):] if layer_prefix is not None else None
-                if relative is not None:
-                    layer_index, separator, remainder = relative.partition(".")
-                    relative = remainder if separator and layer_index.isdigit() else relative
-                declared = {
-                    item.split(":", 1)[0]
-                    for sublist in simple_layer_modules
-                    for item in sublist
-                }
-                relative_match = (
-                    relative is not None
-                    and any(
-                        relative == leaf
-                        or (relative.startswith(f"{leaf}.") and EXPERT_INDEX_PLACEHOLDER in leaf)
-                        for leaf in declared
-                    )
-                )
-                inclusion_match = (
-                    external_inclusions is None
-                    or relative is None
-                    or any(
-                        relative.endswith(entry) or name.endswith(entry)
-                        for entry in external_inclusions
-                    )
-                )
-                if layer_prefix is None or any(
-                        name == ignore_module or name.startswith(f"{ignore_module}.")
-                        for ignore_module in ignore_modules
-                ) or not relative_match or not inclusion_match:
-                    # log non-lm-head quantized modules only
-                    if name is not cls.lm_head:
-                        log.info(f"The layer {name} is not quantized.")
-                    del modules[name]
-                    continue
-
-                if not cls.should_quantize_module(model, name, modules[name], qcfg):
-                    log.info(f"The layer {name} is not quantized.")
-                    del modules[name]
+            modules = _select_export_shell_modules(
+                cls, model, qcfg, config,
+                checkpoint_dir=checkpoint_dir,
+                module_tree_context=cls._module_tree_context(effective_module_tree),
+            )
 
             if resolve_model_rotation(qcfg):
                 if format_code not in (FORMAT.GPTQ, FORMAT.GPTQ_V2):
@@ -4021,18 +4346,7 @@ def ModelLoader(cls):
                         f"`rotation` is only supported for GPTQ/GPTQ_V2 checkpoints, got `{format_code}`."
                     )
                 backend = normalize_backend(backend, quant_method=qcfg.export_quant_method())
-                if backend == BACKEND.AUTO:
-                    backend = BACKEND.GPTQ_TORCH
-                if backend not in (
-                    BACKEND.GPTQ_TORCH,
-                    BACKEND.GPTQ_TRITON,
-                    BACKEND.GPTQ_W4AFP8,
-                    BACKEND.GPTQ_W4A_NVFP4,
-                ):
-                    raise NotImplementedError(
-                        "`rotation` is only supported with `gptq_torch`, `gptq_triton`, "
-                        f"`gptq_w4afp8`, or `gptq_w4a_nvfp4` backend, got `{backend}`."
-                    )
+                backend = _admit_checkpoint_backend(_ROTATION_BACKENDS, backend, qcfg)
 
             if format_code == FORMAT.EXL3:
                 if not isinstance(qcfg.tensor_storage, dict) or not qcfg.tensor_storage:
@@ -4067,9 +4381,7 @@ def ModelLoader(cls):
         # inside `load_checkpoint_in_model_then_tie_weights` would otherwise
         # reject the sibling branch before `after_model_load` can fix it
         # (#5514).
-        after_make_quant = getattr(cls, "after_make_quant", None)
-        if callable(after_make_quant):
-            model = after_make_quant(model)
+        model = cls.after_make_quant(model)
 
         validate_checkpoint_qweights(
             model,
@@ -4078,302 +4390,85 @@ def ModelLoader(cls):
             key_converter=_checkpoint_key_converter(cls, model, to_runtime=True),
         )
 
-        if isinstance(requested_device_map, str) and requested_device_map not in [
-                "auto",
-                "balanced",
-                "balanced_low_0",
-                "sequential",
-            ]:
-                raise ValueError(
-                    "If passing a string for `device_map`, please choose 'auto', 'balanced', 'balanced_low_0' or "
-                    "'sequential'."
-                )
-
-
-        def build_layerwise_device_map(
-                model,
-                device,
-                layers: List[torch.nn.Module],
-                ignore_modules: List[torch.nn.Module],
-                num_gpus: Optional[int] = None,
-                max_memory=None,
-        ) -> Dict[str, str]:
-            """
-            Build a deterministic alternating device_map for multi-GPU loading.
-            Designed for quantized GPTQ models.
-
-            Rules:
-              • Input embedding(s) → GPU 0
-              • Each repeating layer → alternate across GPUs (round-robin)
-              • Output head (lm_head / embed_out):
-                  – If weight-tied with input embedding → GPU 0
-                  – Else → last GPU
-              • Ignore modules (e.g., norms, projections) → co-located with last layer’s GPU
-            """
-
-            if num_gpus is None:
-                num_gpus = _layerwise_device_count(device, backend)
-            if num_gpus < 1:
-                family = selector_device_family(device) or DEVICE.CPU
-                raise RuntimeError(f"No devices detected for accelerator family `{family.value}`")
-
-            if max_memory is not None:
-                # A memory cap names the devices that may be used. It replaces
-                # the visible-device round-robin so an unlisted GPU is never
-                # touched, and a `cpu` entry becomes the offload target.
-                max_memory_budgets = _normalize_max_memory(max_memory, device)
-                device_strs = [name for name, _ in max_memory_budgets]
-                device_budgets: Optional[List[Optional[int]]] = [
-                    budget for _, budget in max_memory_budgets
-                ]
-                num_gpus = len(device_strs)
-            else:
-                device_budgets = None
-                device_strs = _layerwise_device_strings(device, num_gpus, backend)
-
-            device_ids = list(range(num_gpus))
-            device_map: Dict[str, str] = {}
-            layers = list(dict.fromkeys(layers))
-            mod2name = {m: n for n, m in model.named_modules()}
-
-            def assign(mod, device_id):
-                if mod is None:
-                    return
-                name = mod2name.get(mod)
-                if name is not None:
-                    device_map.setdefault(name, device_strs[device_id])
-
-            def default_fallback_device_id() -> int:
-                if device_budgets is None:
-                    return device_ids[-1]
-                # A parameterless module (rotary embeddings, for example)
-                # cannot carry an Accelerate CPU-offload hook: its
-                # `pre_forward` reads `next(module.parameters())`. Keep the
-                # structural modules on an accelerator when one is budgeted.
-                return next(
-                    (index for index, name in enumerate(device_strs) if name != "cpu"),
-                    device_ids[-1],
-                )
-
-            # -------------------------------------------------------------
-            # 1–3. Assign input embeddings, layers, and ignored modules
-            # -------------------------------------------------------------
-            # Input embeddings → GPU 0
-            try:
-                in_emb = model.get_input_embeddings()
-            except NotImplementedError:
-                log.warning("Model does not implement get_input_embeddings. Skipping input embeddings assignment.")
-                in_emb = None
-
-            # Alternating layers
-            layer_name2devid: Dict[str, int] = {}
-            in_emb_device_id: Optional[int] = None
-
-            if device_budgets is not None:
-                units = ([in_emb] if in_emb is not None else []) + list(layers)
-                sizes = [_module_tensor_bytes(unit) for unit in units]
-                labels = [mod2name.get(unit, "<unnamed>") for unit in units]
-                placements = _assign_greedy_device_ids(sizes, device_budgets, labels)
-                for unit, dev_id in zip(units, placements):
-                    assign(unit, dev_id)
-                    if unit is in_emb:
-                        in_emb_device_id = dev_id
-                    lname = mod2name.get(unit)
-                    if lname is not None:
-                        layer_name2devid[lname] = dev_id
-            else:
-                assign(in_emb, device_ids[0])
-                if in_emb is not None:
-                    in_emb_device_id = device_ids[0]
-                for i, layer in enumerate(layers):
-                    gpu = device_ids[i % num_gpus]
-                    assign(layer, gpu)
-                    lname = mod2name.get(layer)
-                    if lname is not None:
-                        layer_name2devid[lname] = gpu
-
-            # Ignored modules - skip input embeddings to avoid overriding GPU 0 assignment
-            # Iterate over modules that should be ignored during default layer-wise mapping
-            for mod in ignore_modules:
-                # Preserve GPU-0 placement for the input embedding module if it exists
-                if in_emb is not None and mod is in_emb:
-                    continue  # Skip input embedding to preserve GPU 0 assignment
-                # Retrieve the module’s fully-qualified name
-                name = mod2name.get(mod)
-                if name is None:
-                    continue
-                # Walk up the module hierarchy to find the closest ancestor that already has a device assignment
-                owner = name
-                dev_id = None
-                while owner:
-                    if owner in layer_name2devid:
-                        dev_id = layer_name2devid[owner]
-                        break
-                    if "." not in owner:
-                        break
-                    owner = owner.rsplit(".", 1)[0]
-                # If no ancestor is found, fall back to the default device
-                if dev_id is None:
-                    dev_id = default_fallback_device_id()
-                # Assign the current module to the determined device
-                assign(mod, dev_id)
-            # -------------------------------------------------------------
-            # 4. Handle lm_head / output projection explicitly
-            # -------------------------------------------------------------
-            # Look for lm_head or similar projection
-            head = getattr(model, "lm_head", None)
-            if head is None:
-                for cand in ("embed_out", "output_projection", "output_head"):
-                    if hasattr(model, cand):
-                        head = getattr(model, cand)
-                        break
-
-            if head is not None:
-                resolved_tie = lm_head_is_tied(model)
-                if resolved_tie is None:
-                    resolved_tie = word_embeddings_tied(getattr(model, "config", None))
-                tie_cfg = bool(resolved_tie)
-                if in_emb is not None and tie_cfg:
-                    # A tied head is the same tensor as the input embedding, so
-                    # it follows that placement instead of consuming budget.
-                    assign(head, in_emb_device_id if in_emb_device_id is not None else device_ids[0])
-                elif device_budgets is not None:
-                    head_size = _module_tensor_bytes(head)
-                    placement = _assign_greedy_device_ids(
-                        [head_size], device_budgets, [mod2name.get(head, "<head>")]
-                    )
-                    assign(head, placement[0])
-                else:
-                    assign(head, device_ids[-1])
-
-            # -------------------------------------------------------------
-            # 5. Safety check: ensure all params are covered
-            # -------------------------------------------------------------
-            missing = [
-                n for n, _ in chain(model.named_parameters(), model.named_buffers())
-                if not any(n == k or n.startswith(k + ".") for k in device_map)
-            ]
-            module_names = set(mod2name.values())
-            if missing:
-                # map any leftover params (rare) to the default device
-                fallback_device = default_fallback_device_id()
-                for param_name in missing:
-                    owner = param_name
-                    while owner and owner not in module_names:
-                        if "." not in owner:
-                            owner = ""
-                        else:
-                            owner = owner.rsplit(".", 1)[0]
-                    if owner:
-                        device_map.setdefault(owner, device_strs[fallback_device])
-                    else:
-                        log.info(f"Loader: unable to map param '{param_name}' to a module; skipping fallback assignment.")
-
-            # -------------------------------------------------------------
-            # 6. Prune parent assignments that would override child devices
-            # -------------------------------------------------------------
-            for name, device_str in list(device_map.items()):
-                if not name:
-                    continue
-                child_devices = {
-                    device_map[child_name]
-                    for child_name in device_map
-                    if child_name != name and child_name.startswith(f"{name}.")
-                }
-                if child_devices and (len(child_devices) > 1 or device_str not in child_devices):
-                    log.info(f"Loader: dropping parent '{name}' from device_map to preserve child placements.")
-                    device_map.pop(name, None)
-
-            # Collect parameters/buffers that were not assigned to any device in the current device_map
-            missing_after_prune = [
-                n for n, _ in chain(model.named_parameters(), model.named_buffers())
-                if not any(n == k or n.startswith(k + ".") for k in device_map)
-            ]
-            # If any tensors remain unmapped, assign them to the last GPU as a fallback
-            if missing_after_prune:
-                fallback_device = default_fallback_device_id()
-                for param_name in missing_after_prune:
-                    # Walk up the module tree until we find a module name that exists in module_names
-                    owner = param_name
-                    while owner and owner not in module_names:
-                        if "." not in owner:
-                            owner = ""
-                        else:
-                            owner = owner.rsplit(".", 1)[0]
-                    # Map the closest owning module to the fallback device
-                    if owner:
-                        device_map.setdefault(owner, device_strs[fallback_device])
-                    else:
-                        log.info(f"Loader: unable to map param '{param_name}' to a module; skipping fallback assignment.")
-            device_map = co_locate_shared_module_aliases(model, device_map)
-            # optional logging for debug
-            log.info(f"Loader: Built map across {num_gpus} GPU(s), "
-                  f"{len(device_map)} entries. First 8: {list(device_map.items())[:8]}")
-
-            return device_map
 
         log.info(f"Loader: device = {device}")
-        if explicit_device_map is None:
+        from ..weight_loader import Placement as _Placement
+        from ..weight_loader import Target as _Target
+
+        cpu_target = _Target.parse("cpu")
+        if explicit_placement is None:
             if _native_ttnn_backend(backend):
                 # The native TTNN kernel owns the chips through TT-Metal and
                 # uploads a layer's packed weights on demand in its forward, so
-                # its parameters stay on the host. A layer-wise ``xla:N`` map
+                # its parameters stay on the host. A layer-wise ``xla:N`` placement
                 # would instead dispatch the checkpoint through PJRT, which
                 # opens and claims every chip and therefore collides with the
                 # mesh ``post_init`` opens (TT-Metal allows one owner per chip).
                 # The collision surfaces as a TT_FATAL reading a stale device,
                 # so keep the whole model on CPU for this backend.
-                device_map = {"": "cpu"}
+                entries = {"": cpu_target}
                 log.info("Loader: native TTNN backend keeps packed weights on CPU until forward upload.")
             else:
                 layers, _ = get_layers_with_prefixes(model, extract_layers_node)
                 num_gpus = _layerwise_device_count(device, backend)
-                device_map = build_layerwise_device_map(
-                    model, device, layers, ignore_modules, num_gpus,
-                    max_memory=max_memory,
+                layerwise = _build_layerwise_assignment(
+                    model, device, layers, ignore_modules, backend, num_gpus,
+                    budget=budget,
                 )
+                # The builder's "cpu" budget slots are CPU offload executing on
+                # the first accelerator it placed layers on.
+                accelerators = [value for value in layerwise.values() if value != "cpu"]
+                entries = {
+                    name: _Target.parse(f"cpu>{accelerators[0]}" if value == "cpu" and accelerators else value)
+                    for name, value in layerwise.items()
+                }
         else:
-            device_map = dict(explicit_device_map)
-            log.info(f"Loader: honoring explicit device_map request: {device_map}")
-        original_device_map = dict(device_map)
-        # Checkpoint loading needs a non-overlapping map: parent and child entries
-        # would otherwise make Accelerate read the same PLE tensor on both devices.
-        device_map = apply_no_placement_to_device_map(model, device_map)
-        if device_map != original_device_map:
+            # The meta shell is tied only after the checkpoint load, so bind with
+            # the pairs it will tie: otherwise a rule that splits a tied head
+            # from its embedding survives and the shared tensor lands on the
+            # head's device behind the embedding's placement (#6513).
+            tied_pairs = tied_weights_keys(model)
+            if tied_pairs is None:
+                tied_pairs = resolve_tied_weights_keys(model)
+            entries = placement_entries(
+                model,
+                explicit_placement.bind(
+                    model,
+                    dtype=dtype,
+                    tied_groups=[[target, source] for target, source in tied_pairs.items()],
+                ),
+            )
+            log.info(f"Loader: honoring explicit placement request: {explicit_placement!r}")
+        original_entries = dict(entries)
+        # Checkpoint loading needs non-overlapping entries: parent and child entries
+        # would otherwise make the loader read the same PLE tensor on both devices.
+        entries = apply_no_placement(model, entries)
+        if entries != original_entries:
             cpu_modules = sorted(no_placement_module_names(model))
             log.info(f"Loader: keeping no-placement modules on CPU: {cpu_modules}")
         # Runtime dispatch keeps the parent entry so layer inputs still move to
         # the right GPU, while the explicit CPU leaf blocks recursive PLE moves.
-        dispatch_device_map = dict(original_device_map)
-        dispatch_device_map.update(dict.fromkeys(no_placement_module_names(model), "cpu"))
-        log.info(f"Loader: device_map = {device_map}")
+        dispatch_entries = dict(original_entries)
+        dispatch_entries.update(dict.fromkeys(no_placement_module_names(model), cpu_target))
+        load_placement = _Placement(entries)
+        dispatch_placement = _Placement(dispatch_entries)
+        log.info(f"Loader: placement = {load_placement!r}")
+        if load_placement.needs_offload_dir and offload_dir is None:
+            offload_dir = getattr(qcfg, "offload_to_disk_path", None)
 
         # Multi-device loading moves shards between GPUs. Pre-enable peer access
         # once so the first transfer is already direct (PyTorch would otherwise
         # enable it lazily on that first copy). Best effort: never blocks the
         # load. Device maps may hold strings, ints or torch.device values.
-        from ..utils.p2p import accelerator_devices_from_device_map, enable_for_devices
+        from ..utils.p2p import enable_for_devices
 
-        map_devices = accelerator_devices_from_device_map(dispatch_device_map)
+        map_devices = [
+            device_ for device_ in dispatch_placement.execution_devices() if device_.type != "cpu"
+        ]
         if len(map_devices) > 1:
             enable_for_devices(map_devices)
 
         load_checkpoint_in_model = native_gguf_qspec is None
-        load_extra_kwargs = {}
-        if "offload_folder" in offload_kwargs:
-            load_extra_kwargs["offload_folder"] = offload_kwargs["offload_folder"]
-        elif (
-            getattr(qcfg, "offload_to_disk_path", None) is not None
-            and isinstance(device_map, dict)
-            and "disk" in device_map.values()
-        ):
-            load_extra_kwargs["offload_folder"] = qcfg.offload_to_disk_path
-
-        if "offload_state_dict" in offload_kwargs:
-            load_extra_kwargs["offload_state_dict"] = offload_kwargs["offload_state_dict"]
-        if "offload_buffers" in offload_kwargs:
-            load_extra_kwargs["offload_buffers"] = offload_kwargs["offload_buffers"]
-
         # compat: runtime convert checkpoint gptq(v1) to gptq_v2 format
         keep_in_fp32_strict_modules = _model_keep_in_fp32_strict_names(model)
 
@@ -4382,11 +4477,12 @@ def ModelLoader(cls):
                 model,
                 dtype=dtype,
                 keep_in_fp32_strict_modules=keep_in_fp32_strict_modules,
-                # This is very hacky but works due to https://github.com/huggingface/accelerate/blob/bd72a5f1a80d5146554458823f8aeda0a9db5297/src/accelerate/utils/modeling.py#L292
+                # `checkpoint` may be one shard file, a shard index or a directory
+                # (`weight_loader.checkpoint_files` resolves all three).
                 checkpoint=model_save_name,
-                device_map=device_map,
+                placement=load_placement,
+                offload_dir=offload_dir,
                 key_converter=_checkpoint_key_converter(cls, model, to_runtime=True),
-                **load_extra_kwargs,
             )
 
             load_checkpoint_in_model = False
@@ -4410,29 +4506,19 @@ def ModelLoader(cls):
 
                     qcfg.runtime_format = FORMAT.GPTQ_V2
 
-        if backend == BACKEND.MACHETE:
+        kernel_limits = _UNSHARDED_KERNELS.get(backend)
+        if kernel_limits is not None and (
+                backend != BACKEND.MARLIN
+                or preload_qlinear_kernel == ExllamaV2Linear
+                or format_code == FORMAT.MARLIN):
+            kernel_name, half_only = kernel_limits
             if is_sharded:
                 raise ValueError(
-                    "Format: The loading of sharded checkpoints with Machete is currently not supported."
+                    f"Format: The loading of sharded checkpoints with {kernel_name} is currently not supported."
                 )
-
-        if backend == BACKEND.MARLIN and (
-                preload_qlinear_kernel == ExllamaV2Linear or format_code == FORMAT.MARLIN):
-            if is_sharded:
-                raise ValueError(
-                    "Format: The loading of sharded checkpoints with Marlin is currently not supported."
-                )
-            # Both Marlin sub-kernels support fp16 and bf16 compute on Ampere+.
-            if dtype not in (torch.float16, torch.bfloat16):
-                raise ValueError("Marlin kernel requires dtype=torch.float16 or dtype=torch.bfloat16.")
-
-        if backend == BACKEND.SWORDFISH:
-            if is_sharded:
-                raise ValueError(
-                    "Format: The loading of sharded checkpoints with Swordfish is currently not supported."
-                )
-            if dtype not in (torch.float16, torch.bfloat16):
-                raise ValueError("Swordfish kernel requires dtype=torch.float16 or dtype=torch.bfloat16.")
+            # Marlin (both sub-kernels, Ampere+) and Swordfish compute in fp16 and bf16 only.
+            if half_only and dtype not in (torch.float16, torch.bfloat16):
+                raise ValueError(f"{kernel_name} kernel requires dtype=torch.float16 or dtype=torch.bfloat16.")
 
         if backend in [BACKEND.GPTQ_BITBLAS, BACKEND.AWQ_BITBLAS]:
             from ..utils.bitblas import prepare_model_for_bitblas_load
@@ -4445,7 +4531,7 @@ def ModelLoader(cls):
                 quant_linear_class=preload_qlinear_kernel,
                 dtype=dtype,
                 model_save_name=model_save_name,
-                device_map=device_map,
+                placement=load_placement,
                 desc_act=qcfg.desc_act,
                 sym=qcfg.sym,
                 load_checkpoint_in_model=load_checkpoint_in_model,
@@ -4472,7 +4558,7 @@ def ModelLoader(cls):
                 if getattr(module, "bias", None) is not None and (
                     getattr(module, "weight_scale_inv", None) is not None
                     or hasattr(module, "gguf_tensor_qtype")
-                    or isinstance(module, (VPTQLinear, AllSparkLinear, AllSparkAwqLinear))
+                    or isinstance(module, (VPTQLinear, TetraLinear, FITQLinear, AllSparkLinear, AllSparkAwqLinear))
                 ):
                     keep_in_fp32_modules.append(f"{prefix}bias")
                     is_gguf_linear = False
@@ -4480,7 +4566,7 @@ def ModelLoader(cls):
                         from ..nn_modules.qlinear.gguf import GGUFTorchLinear
 
                         is_gguf_linear = isinstance(module, GGUFTorchLinear)
-                    if is_gguf_linear or isinstance(module, (TorchFP8Linear, VPTQLinear,
+                    if is_gguf_linear or isinstance(module, (TorchFP8Linear, VPTQLinear, TetraLinear, FITQLinear,
                                                              AllSparkLinear, AllSparkAwqLinear)):
                         fp32_bf16_buffer_names.append(f"{prefix}bias")
             load_checkpoint_in_model_then_tie_weights(
@@ -4490,11 +4576,12 @@ def ModelLoader(cls):
                 keep_in_fp32_strict_modules=keep_in_fp32_strict_modules,
                 fp32_bf16_buffer_names=fp32_bf16_buffer_names,
                 packed_fp8_buffer_dtypes=packed_fp8_buffer_dtypes,
-                # This is very hacky but works due to https://github.com/huggingface/accelerate/blob/bd72a5f1a80d5146554458823f8aeda0a9db5297/src/accelerate/utils/modeling.py#L292
+                # `checkpoint` may be one shard file, a shard index or a directory
+                # (`weight_loader.checkpoint_files` resolves all three).
                 checkpoint=model_save_name,
-                device_map=device_map,
+                placement=load_placement,
+                offload_dir=offload_dir,
                 key_converter=_checkpoint_key_converter(cls, model, to_runtime=True),
-                **load_extra_kwargs,
             )
 
             if checkpoint_qzeros_layout(format_code) == 2:
@@ -4508,7 +4595,7 @@ def ModelLoader(cls):
                         m.qzero_format(format=2)
 
         if native_gguf_qspec is not None:
-            model = simple_dispatch_model(model, dispatch_device_map)
+            model = simple_dispatch_model(model, dispatch_placement, offload_dir=offload_dir)
             _load_quantized_gguf_checkpoint_into_model(
                 model=model,
                 gguf_checkpoint_path=gguf_checkpoint_path,
@@ -4516,7 +4603,7 @@ def ModelLoader(cls):
             )
         else:
             # TODO: Why are we using this custom function and not dispatch_model?
-            model = simple_dispatch_model(model, dispatch_device_map)
+            model = simple_dispatch_model(model, dispatch_placement, offload_dir=offload_dir)
 
         if format_code == FORMAT.EXL3:
             qlinear_kernel = (ExllamaV3TorchLinear if backend in (BACKEND.EXL3_TORCH, BACKEND.MLX)
@@ -4538,14 +4625,7 @@ def ModelLoader(cls):
             )
 
         # == step4: set seqlen == #
-        model_config = model.config.to_dict()
-        seq_len_keys = ["max_position_embeddings", "max_seq_len", "seq_length", "n_positions", "multimodal_max_length"]
-        config_seq_len = find_config_seq_len(model_config, seq_len_keys)
-        if config_seq_len is not None:
-            model.seqlen = config_seq_len
-        else:
-            log.warn("can't get model's sequence length from model config, will set to 4096.")
-            model.seqlen = 4096
+        _set_model_seqlen(model)
 
         if native_ttnn_ordinal is not None:
             # `post_init` opens the mesh, so the ordinal must be on every kernel
@@ -4608,6 +4688,8 @@ def ModelLoader(cls):
         )
         if backend == BACKEND.MLX:
             instance._runtime_generate = partial(mlx_generate, tokenizer=tokenizer)
+            instance._mlx_runtime = True
+        _align_override_generation_pad_token(instance, tokenizer, tokenizer_override)
         _setup_rotation_online_had(
             instance.model,
             resolve_model_rotation(qcfg),

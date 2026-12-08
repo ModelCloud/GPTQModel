@@ -191,3 +191,47 @@ def test_model_capture_override_disables_reuse(tmp_path, monkeypatch):
     assert forwards == 2 * ROW_COUNT, (
         "a model that overrides a capture hook must keep its own second capture"
     )
+
+
+@pytest.mark.parametrize("declaration", ["calibration_device_modules", "calibration_device_module_paths"])
+def test_declared_calibration_side_modules_disable_reuse(tmp_path, monkeypatch, declaration):
+    # Declared side modules drive the inherited base capture hooks, so the
+    # hook-identity check alone would call this model generic.
+    model_dir = _tiny_model(tmp_path / "tiny")
+    rows = _rows()
+    paths = ("model.embed_tokens", "model.rotary_emb")
+    if declaration == "calibration_device_modules":
+        monkeypatch.setattr(Qwen2QModel, declaration, paths, raising=False)
+    else:
+        monkeypatch.setattr(Qwen2QModel, declaration, lambda self: paths, raising=False)
+    assert "pre_quantize_generate_hook_start" not in vars(Qwen2QModel)
+
+    _model, forwards = _quantize(model_dir, rows, {"gptaq": CONFIGS["gptaq"]})
+
+    assert forwards == 2 * ROW_COUNT, (
+        "a model that declares calibration side modules must keep its own second capture"
+    )
+
+
+def test_declared_vision_tower_disables_reuse(tmp_path, monkeypatch):
+    # A declared vision tower drives the inherited base input cast.
+    model_dir = _tiny_model(tmp_path / "tiny")
+    monkeypatch.setattr(Qwen2QModel, "calibration_vision_module", "model.embed_tokens")
+    assert "move_input_capture_example" not in vars(Qwen2QModel)
+
+    _model, forwards = _quantize(model_dir, _rows(), {"gptaq": CONFIGS["gptaq"]})
+
+    assert forwards == 2 * ROW_COUNT, "a model that declares a vision tower must keep its own second capture"
+
+
+def test_declared_outer_replay_kwargs_disable_reuse(tmp_path, monkeypatch):
+    # Declared outer replay kwargs drive the inherited base capture hooks and
+    # add cached layer kwargs, so the hook-identity check alone would call this
+    # model generic.
+    model_dir = _tiny_model(tmp_path / "tiny")
+    monkeypatch.setattr(Qwen2QModel, "replay_outer_kwargs", ("attention_mask",), raising=False)
+    assert "capture_first_layer_input_kwargs" not in vars(Qwen2QModel)
+
+    _model, forwards = _quantize(model_dir, _rows(), {"gptaq": CONFIGS["gptaq"]})
+
+    assert forwards == 2 * ROW_COUNT, "a model that declares outer replay kwargs must keep its own second capture"

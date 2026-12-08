@@ -24,11 +24,16 @@ import types
 import pytest
 import torch
 from safetensors.torch import load_file, save_file
-from tokenizers import Tokenizer
-from tokenizers.models import WordLevel
-from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+from transformers import (
+    GraniteConfig,
+    GraniteForCausalLM,
+    LlamaConfig,
+    LlamaForCausalLM,
+    MistralConfig,
+    MistralForCausalLM,
+)
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear.exllamav2 import ExllamaV2Linear
 from gptqmodel.nn_modules.qlinear.gemv_fast_awq import pack_intweight
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
@@ -37,6 +42,7 @@ from gptqmodel.quantization import FORMAT, QuantizeConfig
 from gptqmodel.quantization.awq.utils.packing_utils import pack_awq
 from gptqmodel.utils.gemv import calculate_zeros_width
 from gptqmodel.utils.model import convert_gptq_v2_to_v1_format
+from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
 HIDDEN = 32
@@ -49,14 +55,9 @@ GEMV_FAST_GROUP = 128
 
 
 def _save_tokenizer(directory):
-    PreTrainedTokenizerFast(
-        tokenizer_object=Tokenizer(
-            WordLevel({"[UNK]": 0, "[BOS]": 1, "[EOS]": 2}, unk_token="[UNK]")
-        ),
-        unk_token="[UNK]",
-        bos_token="[BOS]",
-        eos_token="[EOS]",
-    ).save_pretrained(directory)
+    # #6386 rejects a tokenizer that cannot encode text; a three-token
+    # `WordLevel` vocabulary is all-special and therefore unusable.
+    write_tiny_tokenizer(directory, vocab_size=VOCAB)
 
 
 def _tiny_llama(seed=0):
@@ -227,11 +228,11 @@ def _build_awq_gemv_fast_checkpoint(path):
     return oracle
 
 
-def _build_gptq_v1_checkpoint(path):
+def _build_gptq_v1_checkpoint(path, tiny_model=None):
     """Write a v1 GPTQ checkpoint and return its qzeros for byte assertions."""
 
     os.makedirs(path, exist_ok=True)
-    config, model = _tiny_llama()
+    config, model = tiny_model or _tiny_llama()
     qcfg = QuantizeConfig(bits=BITS, group_size=GROUP, desc_act=False, sym=True, format=FORMAT.GPTQ)
     for name, linear in list(model.named_modules()):
         if not isinstance(linear, torch.nn.Linear) or name == "lm_head":
@@ -259,7 +260,7 @@ def _build_gptq_v1_checkpoint(path):
 
     state = {name: value.clone() for name, value in model.state_dict().items()}
     save_file(state, os.path.join(path, "model.safetensors"), metadata={"format": "pt"})
-    config.architectures = ["LlamaForCausalLM"]
+    config.architectures = [type(model).__name__]
     config.save_pretrained(path)
     qcfg.save_pretrained(path)
     _save_tokenizer(path)
@@ -415,12 +416,144 @@ def _hf_bridge_checkpoint(path, *, backend=None):
 def _hf_bridge_load(path, device):
     from transformers import AutoModelForCausalLM
 
+    if torch.device(device).type == "cpu":
+        return AutoModelForCausalLM.from_pretrained(
+            str(path),
+            dtype=torch.float16,
+            local_files_only=True,
+        )
+
+    # The HF bridge picks the kernel for the device the load targets. A plain
+    # ``from_pretrained`` loads on CPU, where a pinned Marlin/ExLlamaV2 backend
+    # is rejected, and ``.to()`` only moves modules afterwards. Accelerator
+    # loads therefore need Transformers' ``device_map``, which requires the
+    # optional ``accelerate`` package since #6473 (see #6527).
+    pytest.importorskip("accelerate")
     return AutoModelForCausalLM.from_pretrained(
         str(path),
-        device_map=device,
         dtype=torch.float16,
         local_files_only=True,
+        device_map={"": device},
     )
+
+
+def _tiny_llama_non_aligned_intermediate():
+    """A tiny Llama whose gate/up projections are 48 wide (not 32-aligned)."""
+
+    config = LlamaConfig(
+        vocab_size=VOCAB,
+        hidden_size=HIDDEN,
+        intermediate_size=48,
+        num_hidden_layers=1,
+        num_attention_heads=4,
+        num_key_value_heads=4,
+        max_position_embeddings=32,
+        tie_word_embeddings=False,
+        bos_token_id=1,
+        eos_token_id=2,
+    )
+    torch.manual_seed(0)
+    return config, LlamaForCausalLM(config).half()
+
+
+def _legacy_quantize_config():
+    """A ``quantize_config.json`` shaped like a pre-#2983 GPT-QModel 5.x save."""
+
+    return {
+        "bits": BITS,
+        "group_size": GROUP,
+        "desc_act": False,
+        "sym": True,
+        "quant_method": "gptq",
+        "checkpoint_format": "gptq",
+        "meta": {
+            "quantizer": ["gptqmodel:5.1.0-dev"],
+            "uri": "https://github.com/modelcloud/gptqmodel",
+            "damp_percent": 0.05,
+            "damp_auto_increment": 0.01,
+            "static_groups": False,
+            "true_sequential": True,
+            "mse": 0.0,
+            "v2": False,
+            "v2_alpha": 0.25,
+            "act_group_aware": True,
+            "pack_impl": "cpu",
+        },
+    }
+
+
+def _build_legacy_qzeros_checkpoint(tmp_path):
+    """Write current-format and pre-#2983 floor-width copies of one checkpoint."""
+
+    current_dir = tmp_path / "current"
+    legacy_dir = tmp_path / "legacy"
+    _, model = _tiny_llama_non_aligned_intermediate()
+    model.save_pretrained(current_dir)
+    _save_tokenizer(current_dir)
+
+    wrapped = GPTQModel.load(
+        str(current_dir),
+        quantize_config=QuantizeConfig(
+            bits=BITS, group_size=GROUP, desc_act=False, sym=True, device="cpu",
+        ),
+        backend=BACKEND.GPTQ_TORCH,
+    )
+    wrapped.quantize(
+        CalibrationConfig(
+            dataset=[
+                {
+                    "input_ids": torch.tensor([[1, 2, 3, 4, 5, 6, 7, 8]]),
+                    "attention_mask": torch.ones((1, 8), dtype=torch.long),
+                }
+            ],
+            batch_size=1,
+            min_length=1,
+        ),
+        backend=BACKEND.GPTQ_TORCH,
+    )
+    wrapped.save(current_dir)
+
+    shutil.copytree(current_dir, legacy_dir)
+    checkpoint_path = os.path.join(legacy_dir, "model.safetensors")
+    state = load_file(checkpoint_path)
+    legacy_state = {}
+    for name, tensor in state.items():
+        if name.endswith(".qzeros"):
+            out_features = state[name[: -len(".qzeros")] + ".scales"].shape[1]
+            legacy_cols = out_features // 32 * BITS
+            if legacy_cols < tensor.shape[1]:
+                # Symmetric GPTQ stores the same zero word in every lane; the
+                # pre-#2983 writer simply omitted the final partial word group.
+                assert torch.equal(
+                    tensor, torch.full_like(tensor, 0x77777777)
+                ), name
+                tensor = tensor[:, :legacy_cols].contiguous()
+        legacy_state[name] = tensor
+    save_file(legacy_state, checkpoint_path, metadata={"format": "pt"})
+
+    legacy_payload = _legacy_quantize_config()
+    with open(os.path.join(legacy_dir, "quantize_config.json"), "w", encoding="utf-8") as handle:
+        json.dump(legacy_payload, handle, indent=2)
+    config_path = os.path.join(legacy_dir, "config.json")
+    with open(config_path, encoding="utf-8") as handle:
+        legacy_config = json.load(handle)
+    legacy_config["quantization_config"] = {
+        **legacy_payload,
+        # The HF bridge needs an explicit CPU kernel: AUTO would select the
+        # AVX512 kernel, which rejects 48-wide out_features.
+        "backend": "gptq_torch",
+    }
+    with open(config_path, "w", encoding="utf-8") as handle:
+        json.dump(legacy_config, handle, indent=2)
+
+    # The current copy also needs the CPU kernel for the HF comparison.
+    current_config_path = os.path.join(current_dir, "config.json")
+    with open(current_config_path, encoding="utf-8") as handle:
+        current_config = json.load(handle)
+    current_config["quantization_config"]["backend"] = "gptq_torch"
+    with open(current_config_path, "w", encoding="utf-8") as handle:
+        json.dump(current_config, handle, indent=2)
+    return current_dir, legacy_dir
 
 
 def _quant_module(model):
@@ -429,6 +562,67 @@ def _quant_module(model):
     modules = [module for module in model.modules() if isinstance(module, BaseQuantLinear)]
     assert modules, "the bridge did not install a GPT-QModel kernel"
     return modules[0]
+
+
+def test_legacy_floor_width_qzeros_loads_and_pads(tmp_path):
+    """Issue #6178: GPTQModel.load must restore the dropped symmetric tail."""
+
+    current_dir, legacy_dir = _build_legacy_qzeros_checkpoint(tmp_path)
+    legacy = _load(str(legacy_dir))
+    current = _load(str(current_dir))
+
+    gate = legacy.model.model.layers[0].mlp.gate_proj
+    # gate_proj out_features=48: 4 legacy words -> 6 current words.
+    assert tuple(gate.qzeros.shape) == (1, 6)
+    assert torch.equal(
+        gate.qzeros,
+        torch.full((1, 6), -2004318072, dtype=torch.int32),
+    )
+    # The checkpoint layout stays v1 (zero_point - 1) and current width.
+    saved = legacy.model.state_dict()["model.layers.0.mlp.gate_proj.qzeros"]
+    assert tuple(saved.shape) == (1, 6)
+    assert torch.equal(saved, torch.full((1, 6), 0x77777777, dtype=torch.int32))
+
+    assert torch.equal(_logits(legacy.model), _logits(current.model))
+
+
+def test_legacy_floor_width_qzeros_loads_through_hf_bridge(tmp_path):
+    """Issue #6178: Transformers' bridge must accept the legacy width too."""
+
+    current_dir, legacy_dir = _build_legacy_qzeros_checkpoint(tmp_path)
+    legacy = _hf_bridge_load(legacy_dir, "cpu")
+    current = _hf_bridge_load(current_dir, "cpu")
+
+    gate = legacy.model.layers[0].mlp.gate_proj
+    assert tuple(gate.qzeros.shape) == (1, 6)
+    assert torch.equal(
+        gate.qzeros,
+        torch.full((1, 6), -2004318072, dtype=torch.int32),
+    )
+    assert torch.equal(_logits(legacy), _logits(current))
+
+
+def test_legacy_floor_width_asymmetric_qzeros_rejected(tmp_path):
+    """The truncated tail is unrecoverable when ``sym=False``."""
+
+    _, legacy_dir = _build_legacy_qzeros_checkpoint(tmp_path)
+    quant_config_path = os.path.join(legacy_dir, "quantize_config.json")
+    with open(quant_config_path, encoding="utf-8") as handle:
+        payload = json.load(handle)
+    payload["sym"] = False
+    with open(quant_config_path, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, indent=2)
+    config_path = os.path.join(legacy_dir, "config.json")
+    with open(config_path, encoding="utf-8") as handle:
+        config = json.load(handle)
+    config["quantization_config"]["sym"] = False
+    with open(config_path, "w", encoding="utf-8") as handle:
+        json.dump(config, handle, indent=2)
+
+    with pytest.raises(ValueError, match="legacy pre-#2983 GPTQ qzeros layout"):
+        _load(str(legacy_dir))
+    with pytest.raises(ValueError, match="legacy pre-#2983 GPTQ qzeros layout"):
+        _hf_bridge_load(legacy_dir, "cpu")
 
 
 def test_hf_bridge_save_pretrained_writes_reloadable_checkpoint(tmp_path):
@@ -915,3 +1109,52 @@ def test_marlin_state_dict_is_readable_for_peft():
     with checkpoint_serialization():
         with pytest.raises(RuntimeError, match="cannot be reconstructed"):
             marlin.state_dict()
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA unavailable"))])
+@pytest.mark.parametrize("family", ["llama", "mistral", "granite"])
+def test_native_paged_dispatch_interleaved_quantized_model(tmp_path, device, family):
+    path = str(tmp_path / "paged")
+    config, tiny = _tiny_llama()
+    if family == "mistral":
+        config = MistralConfig.from_dict({**config.to_dict(), "model_type": "mistral", "sliding_window": 3})
+        tiny = MistralForCausalLM(config).half()
+    elif family == "granite":
+        config = GraniteConfig.from_dict({**config.to_dict(), "model_type": "granite"})
+        tiny = GraniteForCausalLM(config).half()
+    _build_gptq_v1_checkpoint(path, (config, tiny))
+    wrapper = _load(path, device=device)
+    dispatch = wrapper.continuous_dispatch(page_size=2, max_batch_size=2)
+    prompts = {"a": [1, 7, 8, 3, 4], "b": [1, 7, 9], "c": [1, 7, 8, 3, 5]}
+    expected = {}
+    for name, prompt in prompts.items():
+        ids = torch.tensor([prompt], device=device)
+        for _ in range(3):
+            with torch.no_grad():
+                token = wrapper.model(input_ids=ids, use_cache=False).logits[:, -1].argmax(-1)
+            ids = torch.cat((ids, token[:, None]), dim=1)
+        expected[name] = ids[0, len(prompt):].tolist()
+
+    dispatch.submit("a", prompts["a"], max_new_tokens=3)
+    for _ in range(4):
+        assert dispatch.step() == []
+    dispatch.submit("b", prompts["b"], max_new_tokens=3)
+    dispatch.submit("cancel", [1], max_new_tokens=1)
+    assert dispatch.cancel("cancel")
+    dispatch.submit("c", prompts["c"], max_new_tokens=3)
+    actual = {key: [] for key in prompts}
+    finished = set()
+    for _ in range(20):
+        for key, token, done in dispatch.step():
+            actual[key].append(token)
+            if done:
+                finished.add(key)
+    assert actual == expected
+    assert finished == set(prompts)
+
+    with wrapper.continuous_batcher(page_size=2, max_batch_size=2) as batcher:
+        futures = [batcher.submit(prompt, max_new_tokens=3) for prompt in prompts.values()]
+        assert [future.result(timeout=60) for future in futures] == list(expected.values())
+        eos = expected["a"][0]
+        assert batcher.submit(prompts["a"], max_new_tokens=3, eos_token_ids=[eos]).result(timeout=60) == [eos]

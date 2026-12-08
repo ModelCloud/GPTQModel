@@ -52,7 +52,7 @@ class NemotronH_Omni_Reasoning_V3(NativeOmni):
     @can_return_tuple
     def get_video_features(self, pixel_values_videos, **kwargs):
         frames = pixel_values_videos.to(self.vision_model.dtype)
-        temporal = self.video_temporal_patch_dim
+        temporal = self.config.video_temporal_patch_size
         if frames.ndim != 4 or frames.shape[0] == 0:
             raise ValueError("Video must contain nonempty (frames, channels, height, width)")
         if frames.shape[0] % temporal:
@@ -83,12 +83,7 @@ class NemotronH_Omni_Reasoning_V3(NativeOmni):
                 raise ValueError("Nemotron Omni video requires one input_ids row")
             features = self.get_video_features(pixel_values_videos, return_dict=True).pooler_output
             if self.video_pruning_rate > 0:
-                merge = round(1 / self.config.downsample_ratio)
-                patch = self.vision_model.patch_size
-                height = pixel_values_videos.shape[-2] // patch // merge
-                width = pixel_values_videos.shape[-1] // patch // merge
-                keep = compute_retention_mask(video_embeds=features, thw=(features.shape[0], height, width),
-                                              spatial_merge_size=1, q=self.video_pruning_rate)
+                keep = compute_retention_mask(features.flatten(0, 1), features.shape[0], self.video_pruning_rate)
                 placeholders = input_ids == self.image_token_id
                 if int(placeholders.sum()) != features.shape[0] * features.shape[1]:
                     raise ValueError("Video placeholder count does not match temporal features")

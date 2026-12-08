@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-import torch
+from dataclasses import replace
 
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -57,33 +57,26 @@ class HymbaQModel(BaseQModel):
         }
     ]
 
-    def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
-        nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
-        # A gateless expert (`mlp_hidden_act="relu2"`) computes
-        # down(relu(up(x)) ** 2): up_proj feeds a non-linear activation, so it
-        # cannot absorb down_proj's input scale. SiLU experts multiply up_proj's
-        # output linearly and keep that fold, like every other group here.
-        gateless_up = {
-            id(expert.up_proj)
-            for expert in module.modules()
-            if hasattr(expert, "up_proj") and hasattr(expert, "down_proj") and not hasattr(expert, "gate_proj")
-        }
-        nodes = [node for node in nodes if id(node.get("prev_op")) not in gateless_up]
-        mixer = getattr(module, "mamba", None)
-        for node in nodes:
-            if mixer is not None and node.get("module2inspect") is mixer:
+    def awq_fold_declarations(self, layer):
+        folds = []
+        for fold in super().awq_fold_declarations(layer):
+            parent, _, name = fold.source.rpartition(".")
+            if name == "up_proj" and not hasattr(layer.get_submodule(parent), "gate_proj"):
+                # A gateless expert (`mlp_hidden_act="relu2"`) computes
+                # down(relu(up(x)) ** 2): up_proj feeds a non-linear activation,
+                # so it cannot absorb down_proj's input scale. SiLU experts
+                # multiply up_proj's output linearly and keep that fold.
+                continue
+            if fold.targets == ("mamba.in_proj",):
                 # Score in_proj on its own output (#5098). Replaying the whole
                 # mixer needs this batch's producer K/V on KV-reusing layers and
                 # the layer's own SWA policy, which the per-linear activation
-                # capture does not record. `mamba.in_proj` is a plain Linear and
+                # capture does not record. `mamba.in_proj` is
                 # `input_layernorm`'s only consumer, so its reconstruction error
                 # is exactly the group's objective; the fold is exact either way.
-                layers = node.get("layers") or []
-                if len(layers) == 1 and isinstance(layers[0], torch.nn.Linear):
-                    node["module2inspect"] = layers[0]
-                else:
-                    node.pop("module2inspect")
-        return nodes
+                fold = replace(fold, boundary="mamba.in_proj")
+            folds.append(fold)
+        return folds
 
     def prepare_layer_replay_kwargs(self, layer, layer_input, additional_inputs, target_device):
         result = super().prepare_layer_replay_kwargs(layer, layer_input, additional_inputs, target_device)

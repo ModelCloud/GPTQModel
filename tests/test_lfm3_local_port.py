@@ -202,11 +202,11 @@ def test_hybrid_replay_matches_native_context_across_batches(dtype, explicit_pos
             seen.clear()
             mask = (ids != 0).long()
             positions = mask.cumsum(-1).sub(1).clamp_min(0) if explicit_positions else None
-            wrapper._start_outer_input_capture()
+            wrapper._start_outer_replay_capture()
             with torch.inference_mode():
                 model(ids, attention_mask=mask, position_ids=positions, use_cache=False)
             captured = wrapper.capture_first_layer_input_kwargs((), {}, torch.device("cpu"), {})
-            wrapper._stop_outer_input_capture()
+            wrapper._stop_outer_replay_capture()
             native_calls = list(seen)
             for layer, inputs, native_kwargs in native_calls:
                 replay = wrapper.prepare_layer_replay_kwargs(layer, [inputs], dict(captured), torch.device("cpu"))
@@ -223,10 +223,10 @@ def test_hybrid_replay_matches_native_context_across_batches(dtype, explicit_pos
                     expected = layer(inputs, **native_kwargs)
                     actual = layer(inputs, **replay)
                     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
-            assert not hasattr(model.model, "__gptqmodel_lfm3_attention_mask")
-            assert not hasattr(model.model, "__gptqmodel_lfm3_position_ids")
+            assert "_outer_replay_inputs" not in wrapper.__dict__
+            assert not model.model._forward_pre_hooks
     finally:
-        wrapper._stop_outer_input_capture()
+        wrapper._stop_outer_replay_capture()
         for handle in handles:
             handle.remove()
 
@@ -280,6 +280,82 @@ def test_public_awq_quantizes_every_linear_and_roundtrips(tmp_path, kv_heads, bi
                                    logits, rtol=0, atol=0)
     for key, tensor in wrapper.model.state_dict().items():
         torch.testing.assert_close(loaded.model.state_dict()[key], tensor, rtol=0, atol=0)
+    assert not marker.exists()
+
+
+def test_gptq_save_declares_definition_excluded_gate_for_plain_hf(tmp_path):
+    """#6163: a definition-declared dense decoder linear must stay dense in HF.
+
+    LFM3 keeps ``self_attn.g_proj:!`` in the source dtype. Optimum builds a
+    quantized layer for every decoder ``nn.Linear`` unless
+    ``modules_in_block_to_quantize`` names the exact packed set, so a plain
+    ``AutoModelForCausalLM`` load reports ``g_proj.qweight`` MISSING and
+    ``g_proj.weight`` UNEXPECTED. The writer must publish the set even when
+    the exclusion comes from the model definition, not from ``dynamic``.
+    """
+
+    from safetensors.torch import load_file
+
+    from gptqmodel.nn_modules.qlinear import BaseQuantLinear
+    from gptqmodel.quantization.config import GPTQConfig
+    from gptqmodel.utils.backend import BACKEND
+
+    reference, marker = save_checkpoint(tmp_path, tiny_config())
+    qcfg = GPTQConfig(device="cpu", bits=4, group_size=16)
+    wrapper = GPTQModel.load(
+        str(tmp_path), quantize_config=qcfg, backend=BACKEND.TORCH,
+        dtype=torch.float16, attn_implementation="eager",
+    )
+    calibration = [
+        {"input_ids": torch.tensor([[4, 5, 6, 7, 4, 5]]), "attention_mask": torch.ones(1, 6, dtype=torch.long)}
+        for _ in range(2)
+    ]
+    wrapper.quantize(
+        CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
+        backend=BACKEND.TORCH,
+    )
+    saved = tmp_path / "quantized"
+    wrapper.save(str(saved))
+
+    quantization_config = json.loads((saved / "config.json").read_text())["quantization_config"]
+    assert "modules_in_block_to_quantize" in quantization_config, (
+        "GPTQ checkpoint omitted the definition-declared dense `self_attn.g_proj`"
+    )
+    inclusion = quantization_config["modules_in_block_to_quantize"]
+    # Optimum flattens the field with `sum(..., [])`, which requires groups.
+    assert isinstance(inclusion, list) and inclusion
+    assert all(isinstance(group, list) for group in inclusion)
+    flat = [name for group in inclusion for name in group]
+
+    quantized = {
+        name for name, module in wrapper.model.named_modules() if isinstance(module, BaseQuantLinear)
+    }
+    assert quantized
+    assert quantized <= set(flat), sorted(quantized - set(flat))[:8]
+
+    # Only attention layers own the sigmoid gate; layer 0 is a conv layer.
+    gates = {f"model.layers.{index}.self_attn.g_proj" for index in (1, 2)}
+    assert {f"{gate}.weight" for gate in gates} <= set(wrapper.model.state_dict())
+    assert not gates & set(flat)
+    for gate in gates:
+        assert not any(gate.endswith(entry) for entry in flat)
+
+    state = {}
+    for shard in saved.glob("*.safetensors"):
+        state.update(load_file(str(shard)))
+    for gate in gates:
+        assert f"{gate}.weight" in state
+        assert f"{gate}.qweight" not in state
+
+    pytest.importorskip("optimum")
+    from transformers import AutoModelForCausalLM
+
+    plain = AutoModelForCausalLM.from_pretrained(str(saved), dtype=torch.float16)
+    for gate in gates:
+        module = plain.get_submodule(gate)
+        assert type(module) is nn.Linear, f"plain HF quantized the excluded gate: {gate}"
+        assert not hasattr(module, "qweight")
+    assert hasattr(plain.model.layers[1].self_attn.q_proj, "qweight")
     assert not marker.exists()
 
 

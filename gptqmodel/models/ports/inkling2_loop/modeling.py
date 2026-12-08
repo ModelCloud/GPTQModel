@@ -30,7 +30,6 @@ from typing import Any, Optional
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers.activations import ACT2FN
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import (
@@ -46,9 +45,12 @@ from transformers.modeling_outputs import (
     MoeModelOutputWithPast,
 )
 from transformers.modeling_utils import PreTrainedModel, slice_logits_to_keep
+from transformers.utils.deprecation import deprecate_kwarg
+
+from gptqmodel_torch.activations import ACT2FN
 
 from .configuration import Inkling2LoopConfig, Inkling2LoopTextConfig
-from .conversion import build_checkpoint_mapping
+from .conversion import build_checkpoint_mapping, dense_expert_conversions
 from .experts import Inkling2LoopExperts, build_experts
 from .vision import Inkling2LoopVisionModel
 
@@ -677,8 +679,11 @@ class Inkling2LoopMessageAttentionResidual(nn.Module):
         # them back into the four message slots.
         num_loop_layers = config.loop_layer_index_end - config.loop_layer_index_start
         shape = (2 * num_loop_layers, config.hidden_size)
-        self.query = nn.Parameter(torch.zeros(*shape, dtype=torch.float32))
-        self.kv_query = nn.Parameter(torch.zeros(*shape, dtype=torch.float32))
+        if config.fused_message_queries:
+            self.query = nn.Parameter(torch.zeros(num_loop_layers, 4, config.hidden_size, dtype=torch.float32))
+        else:
+            self.query = nn.Parameter(torch.zeros(*shape, dtype=torch.float32))
+            self.kv_query = nn.Parameter(torch.zeros(*shape, dtype=torch.float32))
         self.norm = Inkling2LoopUnweightedRMSNorm()
         self.config = config
 
@@ -691,10 +696,13 @@ class Inkling2LoopMessageAttentionResidual(nn.Module):
         stacked = torch.cat([block_states, partial_block_states.unsqueeze(-2)], dim=-2).float()
         stacked = self.norm(stacked)
         hidden_size = stacked.shape[-1]
-        query = self.query[2 * loop_layer_idx].float()
-        mlp_query = self.query[2 * loop_layer_idx + 1].float()
-        key_value = self.kv_query[2 * loop_layer_idx : 2 * loop_layer_idx + 2].float()
-        queries = torch.cat([query[None], key_value, mlp_query[None]], dim=0)
+        if self.config.fused_message_queries:
+            queries = self.query[loop_layer_idx].float()
+        else:
+            query = self.query[2 * loop_layer_idx].float()
+            mlp_query = self.query[2 * loop_layer_idx + 1].float()
+            key_value = self.kv_query[2 * loop_layer_idx : 2 * loop_layer_idx + 2].float()
+            queries = torch.cat([query[None], key_value, mlp_query[None]], dim=0)
         queries = queries.expand(*stacked.shape[:-2], -1, -1)
         attended = _attend(queries, stacked, stacked, None, hidden_size**-0.5)
         return attended.transpose(1, 2)
@@ -936,9 +944,12 @@ class Inkling2LoopPreTrainedModel(PreTrainedModel):
         # Transformers 5.23 exposes object-based conversion rules through the
         # load config. The released checkpoint needs indexed renames that the
         # string-only key_mapping argument cannot express.
+        mapping = build_checkpoint_mapping()
+        text_config = model.config.get_text_config()
+        mapping.extend(dense_expert_conversions(text_config))
         load_config = replace(
             load_config,
-            weight_mapping=[*build_checkpoint_mapping(), *(load_config.weight_mapping or ())],
+            weight_mapping=[*mapping, *(load_config.weight_mapping or ())],
         )
         return PreTrainedModel._load_pretrained_model(
             model, state_dict, checkpoint_files, load_config, expected_keys,
@@ -964,7 +975,7 @@ class Inkling2LoopPreTrainedModel(PreTrainedModel):
             module, (Inkling2LoopBlockAttentionResidual, Inkling2LoopMessageAttentionResidual)
         ):
             nn.init.zeros_(module.query)
-            if isinstance(module, Inkling2LoopMessageAttentionResidual):
+            if isinstance(module, Inkling2LoopMessageAttentionResidual) and hasattr(module, "kv_query"):
                 nn.init.zeros_(module.kv_query)
 
 
@@ -996,15 +1007,17 @@ class Inkling2LoopTextModel(Inkling2LoopPreTrainedModel):
         self.norm = Inkling2LoopRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.gradient_checkpointing = False
         self.final_input = Inkling2LoopBlockAttentionResidual(config)
-        self.message_input = Inkling2LoopMessageAttentionResidual(config)
+        if config.loop_layer_index_end > config.loop_layer_index_start:
+            self.message_input = Inkling2LoopMessageAttentionResidual(config)
         self.post_init()
 
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: Optional[torch.LongTensor] = None,
         attention_mask: Optional[torch.Tensor] = None,
         position_ids: Optional[torch.LongTensor] = None,
-        past_key_values: Optional[Cache] = None,
+        cache: Optional[Cache] = None,
         inputs_embeds: Optional[torch.Tensor] = None,
         use_cache: Optional[bool] = None,
         **kwargs,
@@ -1014,11 +1027,11 @@ class Inkling2LoopTextModel(Inkling2LoopPreTrainedModel):
         if inputs_embeds is None:
             inputs_embeds = self.embed_tokens(input_ids)
 
-        if use_cache and past_key_values is None:
-            past_key_values = DynamicCache(config=self.config)
+        if use_cache and cache is None:
+            cache = DynamicCache(config=self.config)
 
         if position_ids is None:
-            seen = past_key_values.get_seq_length() if past_key_values is not None else 0
+            seen = cache.get_seq_length() if cache is not None else 0
             position_ids = torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device) + seen
             position_ids = position_ids.unsqueeze(0)
 
@@ -1027,7 +1040,7 @@ class Inkling2LoopTextModel(Inkling2LoopPreTrainedModel):
                 "config": self.config,
                 "inputs_embeds": inputs_embeds,
                 "attention_mask": attention_mask,
-                "past_key_values": past_key_values,
+                "past_key_values": cache,
                 "position_ids": position_ids,
             }
             attention_mask = {
@@ -1036,8 +1049,8 @@ class Inkling2LoopTextModel(Inkling2LoopPreTrainedModel):
                 "linear_attention": create_recurrent_attention_mask(**mask_kwargs),
             }
         relative_distance = {
-            "full_attention": get_relative_distance(inputs_embeds, past_key_values, False),
-            "sliding_attention": get_relative_distance(inputs_embeds, past_key_values, True),
+            "full_attention": get_relative_distance(inputs_embeds, cache, False),
+            "sliding_attention": get_relative_distance(inputs_embeds, cache, True),
         }
 
         loop_start = self.config.loop_layer_index_start
@@ -1045,13 +1058,13 @@ class Inkling2LoopTextModel(Inkling2LoopPreTrainedModel):
         num_loop_layers = loop_end - loop_start
         num_passes = self.config.loop_num_passes
 
-        if past_key_values is not None and len(past_key_values.layers) == self.config.num_hidden_layers:
+        if cache is not None and len(cache.layers) == self.config.num_hidden_layers:
             # every extra pass over the loop core needs its own cache layers
             extra = [
                 copy.deepcopy(layer)
-                for layer in past_key_values.layers[loop_start:loop_end] * (num_passes - 1)
+                for layer in cache.layers[loop_start:loop_end] * (num_passes - 1)
             ]
-            past_key_values.layers += extra
+            cache.layers += extra
 
         hidden_states = inputs_embeds
         block_states = inputs_embeds.new_zeros(
@@ -1067,7 +1080,7 @@ class Inkling2LoopTextModel(Inkling2LoopPreTrainedModel):
                 attention_mask=attention_mask[layer.attention_type],
                 relative_distance=relative_distance[layer.attention_type],
                 conv_mask=attention_mask["linear_attention"],
-                cache=past_key_values,
+                cache=cache,
                 cache_offset=cache_offset,
                 position_ids=position_ids,
                 **kwargs,
@@ -1109,7 +1122,7 @@ class Inkling2LoopTextModel(Inkling2LoopPreTrainedModel):
         hidden_states = self.final_input(block_states, hidden_states)[0]
         hidden_states = self.norm(hidden_states).to(inputs_embeds.dtype)
         return MoeModelOutputWithPast(
-            last_hidden_state=hidden_states, past_key_values=past_key_values
+            last_hidden_state=hidden_states, past_key_values=cache
         )
 
 
@@ -1117,7 +1130,7 @@ class Inkling2LoopTextModel(Inkling2LoopPreTrainedModel):
 class Inkling2LoopCausalLMOutputWithPast(ModelOutput):
     loss: Optional[torch.FloatTensor] = None
     logits: Optional[torch.FloatTensor] = None
-    past_key_values: Optional[Any] = None
+    cache: Optional[Any] = None
     hidden_states: Optional[Any] = None
     attentions: Optional[Any] = None
     router_logits: Optional[Any] = None
@@ -1135,16 +1148,17 @@ class Inkling2LoopForCausalLM(Inkling2LoopPreTrainedModel, GenerationMixin):
         super().__init__(config)
         self.model = Inkling2LoopTextModel(config)
         self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.lm_head_size, bias=False)
         self.logit_softcap = Inkling2LoopSoftcap(config.final_logit_softcapping)
         self.post_init()
 
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: Optional[torch.LongTensor] = None,
         attention_mask: Optional[torch.Tensor] = None,
         position_ids: Optional[torch.LongTensor] = None,
-        past_key_values: Optional[Cache] = None,
+        cache: Optional[Cache] = None,
         inputs_embeds: Optional[torch.Tensor] = None,
         labels: Optional[torch.LongTensor] = None,
         use_cache: Optional[bool] = None,
@@ -1155,7 +1169,7 @@ class Inkling2LoopForCausalLM(Inkling2LoopPreTrainedModel, GenerationMixin):
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            past_key_values=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,
@@ -1181,7 +1195,7 @@ class Inkling2LoopForCausalLM(Inkling2LoopPreTrainedModel, GenerationMixin):
 @dataclass
 class Inkling2LoopModelOutputWithPast(ModelOutput):
     last_hidden_state: Optional[torch.FloatTensor] = None
-    past_key_values: Optional[Any] = None
+    cache: Optional[Any] = None
     hidden_states: Optional[Any] = None
     attentions: Optional[Any] = None
     router_logits: Optional[Any] = None
@@ -1233,6 +1247,7 @@ class Inkling2LoopModel(Inkling2LoopPreTrainedModel):
             )
         return mask
 
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: Optional[torch.LongTensor] = None,
@@ -1240,7 +1255,7 @@ class Inkling2LoopModel(Inkling2LoopPreTrainedModel):
         image_grid_thw: Optional[torch.LongTensor] = None,
         attention_mask: Optional[torch.Tensor] = None,
         position_ids: Optional[torch.LongTensor] = None,
-        past_key_values: Optional[Cache] = None,
+        cache: Optional[Cache] = None,
         inputs_embeds: Optional[torch.Tensor] = None,
         use_cache: Optional[bool] = None,
         **kwargs,
@@ -1264,7 +1279,7 @@ class Inkling2LoopModel(Inkling2LoopPreTrainedModel):
         outputs = self.language_model(
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            past_key_values=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,
@@ -1291,7 +1306,7 @@ class Inkling2LoopForConditionalGeneration(Inkling2LoopPreTrainedModel, Generati
         super().__init__(config)
         self.model = Inkling2LoopModel(config)
         self.lm_head = nn.Linear(
-            config.text_config.hidden_size, config.text_config.vocab_size, bias=False
+            config.text_config.hidden_size, config.text_config.lm_head_size, bias=False
         )
         self.logit_softcap = Inkling2LoopSoftcap(config.text_config.final_logit_softcapping)
         self.post_init()
@@ -1301,6 +1316,7 @@ class Inkling2LoopForConditionalGeneration(Inkling2LoopPreTrainedModel, Generati
     ):
         return self.model.get_image_features(pixel_values, image_grid_thw, **kwargs)
 
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: Optional[torch.LongTensor] = None,
@@ -1308,7 +1324,7 @@ class Inkling2LoopForConditionalGeneration(Inkling2LoopPreTrainedModel, Generati
         image_grid_thw: Optional[torch.LongTensor] = None,
         attention_mask: Optional[torch.Tensor] = None,
         position_ids: Optional[torch.LongTensor] = None,
-        past_key_values: Optional[Cache] = None,
+        cache: Optional[Cache] = None,
         inputs_embeds: Optional[torch.Tensor] = None,
         labels: Optional[torch.LongTensor] = None,
         use_cache: Optional[bool] = None,
@@ -1321,7 +1337,7 @@ class Inkling2LoopForConditionalGeneration(Inkling2LoopPreTrainedModel, Generati
             image_grid_thw=image_grid_thw,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            past_key_values=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,

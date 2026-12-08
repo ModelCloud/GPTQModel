@@ -28,17 +28,26 @@ from gptqmodel.utils.marlin import marlin_runtime_available, marlin_runtime_erro
 
 
 def _wrapper(method="gptq", dtype=torch.float16, device="cpu", *, quantized=True, automatic=None, dynamic=None,
-             kv_heads=2, bits=4, native=False, canonical=False, definition=LlamaQModel):
+             kv_heads=2, bits=4, native=False, canonical=False, definition=LlamaQModel, native_port=False):
     if native and CUDA_HOME is None and not marlin_runtime_available(dtype):
         reason = marlin_runtime_error(dtype).partition(" | ")[0]
         pytest.skip(f"Native Marlin extension unavailable for {dtype}: {reason}")
     torch.manual_seed(912)
-    aligned = native or canonical
-    config = LlamaConfig(hidden_size=128 if aligned else 64, intermediate_size=256 if aligned else 128, num_hidden_layers=2,
-                         num_attention_heads=4, num_key_value_heads=kv_heads, vocab_size=64,
-                         attention_bias=True, mlp_bias=True)
-    config._attn_implementation = "eager"
-    model = LlamaForCausalLM(config).to(dtype=dtype).eval()
+    aligned = native or canonical or native_port
+    if native_port:
+        from tests.test_llama_local_port import local_model
+
+        model = local_model(
+            "llama", hidden_size=128, intermediate_size=256, num_hidden_layers=2,
+            num_attention_heads=4, num_key_value_heads=kv_heads, vocab_size=64,
+            attention_bias=True, mlp_bias=True, head_dim=32, dtype=dtype,
+        )
+    else:
+        config = LlamaConfig(hidden_size=128 if aligned else 64, intermediate_size=256 if aligned else 128, num_hidden_layers=2,
+                             num_attention_heads=4, num_key_value_heads=kv_heads, vocab_size=64,
+                             attention_bias=True, mlp_bias=True)
+        config._attn_implementation = "eager"
+        model = LlamaForCausalLM(config).to(dtype=dtype).eval()
     weights = {}
     for layer_index, layer in enumerate(model.model.layers):
         for path in ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
@@ -127,6 +136,26 @@ def test_symmetric_marlin_fusion_real_llama_oracle(method, dtype):
     leaves = list(group.modules)
     model.fuse(False)
     assert all(not hasattr(leaf, "clear_weight_cache") for leaf in leaves)
+
+
+def test_native_llama_port_forward_is_fusable():
+    """The native Llama port must keep its declared projection calls visible.
+
+    Fusion rewrites only direct ``self.<role>_proj(...)`` calls in the installed
+    parent forward. A helper or decorator that hides those calls silently
+    disables fusion for every Llama checkpoint loaded through the native port.
+    """
+    model, _ = _wrapper("gptq", torch.float16, "cpu", native_port=True)
+    ids = torch.tensor([[1, 5, 8, 3]])
+    with torch.inference_mode():
+        baseline = model.model(ids).logits
+        plan = model.fuse()
+        assert len(plan.groups) == 4
+        assert all(decision.enabled for decision in plan.decisions)
+        fused = model.model(ids).logits
+    torch.testing.assert_close(fused, baseline, rtol=2e-3, atol=2e-3)
+    assert plan.to_dict()["fused_calls"] > 0
+    model.fuse(False)
 
 
 @pytest.mark.parametrize("method", ["gptq", "awq"])

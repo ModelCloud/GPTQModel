@@ -12,13 +12,13 @@ checkpoint's method, format, device, dtype and shape.
 ```python
 from gptqmodel import GPTQModel
 from gptqmodel.backend import BACKEND, MarlinConfig, RuntimeConfig
-from gptqmodel.quantization import QuantizeConfig
+from gptqmodel.quantization import GPTQConfig
 
 model = GPTQModel.load("org/model", backend=BACKEND.MARLIN)
 model = GPTQModel.load("org/model", backend=MarlinConfig(fp32=False))
 
 # Shared run controls live separately from backend-specific execution options.
-qcfg = QuantizeConfig(bits=4, runtime=RuntimeConfig(max_packers=2))
+qcfg = GPTQConfig(bits=4, runtime=RuntimeConfig(max_packers=2))
 model = GPTQModel.load("org/unquantized-model", quantize_config=qcfg,
                       backend=MarlinConfig(fp32=False))
 # model.quantize(CalibrationConfig(dataset=calibration_dataset)) retains that typed backend selection.
@@ -189,11 +189,11 @@ plus `kernel=` silently dropped the runtime settings instead of raising.
 
 | Second call on the same config | Before | Now |
 | --- | --- | --- |
-| `QuantizeConfig(runtime=R)`, then `backend=TorchConfig(...)` (load or `quantize`) | `ValueError` | Torch settings merged with `R` |
+| `GPTQConfig(runtime=R)`, then `backend=TorchConfig(...)` (load or `quantize`) | `ValueError` | Torch settings merged with `R` |
 | `runtime=R1`, then `runtime=R2` | `ValueError` | `R2` replaces `R1` |
 | `backend=TorchConfig(streaming=True)`, then `backend=BACKEND.TORCH` | streaming stays on | Torch defaults |
-| `QuantizeConfig(runtime=R)` plus `kernel=K` | `R` silently dropped | `ValueError` |
-| `QuantizeConfig(kernel=K)` plus `runtime=R` or a typed backend | `ValueError` | `ValueError` |
+| `GPTQConfig(runtime=R)` plus `kernel=K` | `R` silently dropped | `ValueError` |
+| `GPTQConfig(kernel=K)` plus `runtime=R` or a typed backend | `ValueError` | `ValueError` |
 
 `GPTQModel.load` and `GPTQModel.from_pretrained` forward the caller's own
 `backend`, `kernel` and `runtime` to the model definition, which resolves them
@@ -222,42 +222,226 @@ flowchart LR
     G["Later load replaces active policy"] --> F
 ```
 
+## AUTO pack backend in `quantize()`
+
+`resolve_pack_backend` checks a backend inherited from a dense load with
+`select_quant_linear(..., pack=True)`. A compatible inherited backend is
+kept. RTN with GEMM export also requires the retained packer to support every
+module width. A failed compatibility check sends the inherited choice through
+AUTO.
+An explicit `quantize(backend=...)` request goes directly to pack validation.
+
+When `quantize()` resolves to `BACKEND.AUTO` (or `None`), it packs with
+`default_pack_backend(qcfg, format_code, export_quant_method)` in
+`gptqmodel/models/base.py`. The result is recorded as `model.quantize_backend`.
+For every method except EXL3, it is then checked by
+`select_quant_linear(..., pack=True)` before calibration.
+
+```mermaid
+flowchart TD
+    A["quantize()"] --> R["resolve_pack_backend"]
+    R -- "Inherited backend" --> V["_backend_can_pack<br/>select_quant_linear(pack=True)"]
+    V -- "Accepted" --> P["Use inherited pack backend"]
+    V -- "Rejected" --> D
+    R -- "Explicit backend" --> X["Use requested pack backend"]
+    R -- "AUTO without a retained backend" --> D["device_type = _quant_device_type(qcfg.device)"]
+    D --> W{"export_quant_method == AWQ?"}
+    W -- yes --> N{"npu and format != GEMM?"}
+    N -- yes --> E1["ValueError: NPU AWQ requires FORMAT.GEMM"]
+    N -- no --> F{"format_code"}
+    F -- GEMM --> G1["awq_gemm_pack_backend"]
+    F -- BITBLAS --> G2["AWQ_BITBLAS"]
+    F -- GEMV --> G3["awq_gemv_pack_backend"]
+    F -- "GEMV_FAST / LLM_AWQ" --> G4["awq_gemv_fast_pack_backend"]
+    F -- other --> E2["ValueError: Unsupported FORMAT"]
+    W -- no --> Q{"qcfg.method"}
+    Q -- QQQ --> Q1["QQQ_TORCH if IS_ROCM or cpu/npu, else QQQ"]
+    Q -- MACAQ --> M1["MACAQ_TRITON if cuda/rocm and triton_mxfp4_available, else MACAQ_TORCH"]
+    Q -- other --> T["_METHOD_PACK_BACKEND.get(method, GPTQ_TORCH)"]
+    classDef failure fill:#ffe0e0,stroke:#b00,color:#600
+    class E1,E2 failure
+```
+
+`_METHOD_PACK_BACKEND` lists the methods whose backend is a constant: VPTQ,
+NF12, CPTC, PARO, EXL3, GGUF (`AUTO`) and BitsAndBytes. This replaced an
+11-arm `if/elif` that was written inline in `quantize()` and chose the same
+backends. That chain also parsed the device type twice; both places now call
+`_quant_device_type`.
+
+| Retained load choice | Previous probe in `_backend_can_pack` | Packing probe |
+| --- | --- | --- |
+| AWQ GEMM with mixed module widths | Inference selection could reject the model-wide backend | Packing selection keeps the backend for the global width and leaves per-module selection to `AWQProcessor` |
+| RTN GEMM with mixed module widths | The inherited packer had to support every width | The inherited packer still has to support every width |
+| `AUTO_TRAINABLE` with no compatible packer | A candidate's validation error could abort quantization | AUTO uses the method default |
+
 ## Kernel membership and registration
 
-Only the kernels shipped in `gptqmodel.nn_modules.qlinear` are selectable by
-default. `gptqmodel.utils.importer.iter_quant_linear_kernels()` remains the
-live `BaseQuantLinear.__subclasses__()` view for introspection, so a test
-helper or downstream class is still visible there. It is not selectable:
-`get_kernel_for_backend()`, the AUTO maps and the portable fallback all read
-one inventory of shipped kernels plus explicit registrations. Importing an
-out-of-package subclass therefore cannot displace an existing owner or make an
-explicit lookup raise "Multiple kernels matched".
+Only kernels shipped in `gptqmodel.nn_modules.qlinear` are selectable by
+default. Use `iter_quant_linear_kernels()` to inspect imported classes that
+declare their own `SUPPORTS_FORMATS` and allow backend selection.
+`get_kernel_inventory()` returns the shipped kernels and explicit registrations
+used by `get_kernel_for_backend()`, the AUTO maps and the portable fallback.
+Both accessors live in `gptqmodel.utils.importer`.
 
-A downstream kernel that previously relied on implicit discovery must opt in.
-Registration is decorator-friendly and returns the class:
+```mermaid
+flowchart LR
+    subgraph before["Before explicit registration"]
+        B1["iter_quant_linear_kernels()"] --> B2["get_kernel_for_backend()<br/>portable fallback"]
+        B2 -- "explicit lookup with two owners" --> B3["ValueError"]
+        B1 -- "shipped package only" --> B4["AUTO maps"]
+    end
+    subgraph after["With explicit registration"]
+        A1["Shipped kernels"] --> A5["_registry_kernel_classes()"]
+        A2["register_kernel(cls)"] --> A3["Validate capabilities and resolve<br/>backend for each method"]
+        A3 -- "invalid declaration or occupied triple" --> E["ValueError"]
+        A3 -- "valid, unclaimed triples" --> A5
+        A5 --> A7["get_kernel_inventory()"]
+        A5 --> A6["get_kernel_for_backend()<br/>AUTO maps<br/>portable fallback"]
+    end
+    classDef failure fill:#ffe0e0,stroke:#b00,color:#600
+    class B3,E failure
+```
+
+**Migration.** A downstream subclass that previously participated in implicit
+discovery declared its own `SUPPORTS_FORMATS`. Call `register_kernel()` to
+make that class selectable. Each concrete kernel declares the required
+`SUPPORTS_*` attributes in its own class body. The example below reuses
+`TorchLinear`'s implementation and capabilities for a distinct backend and
+format combination, then checks explicit lookup and CPU AUTO selection.
 
 ```python
+import torch
+
+from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.utils.backend import BACKEND
-from gptqmodel.utils.importer import register_kernel
+from gptqmodel.utils.importer import get_kernel_for_backend, register_kernel, select_quant_linear
 
 
 @register_kernel
-class MyLinear(MyKernelBase):
+class MyLinear(TorchLinear):
+    locals().update({k: v for k, v in vars(TorchLinear).items() if k.startswith("SUPPORTS_")})
     SUPPORTS_BACKENDS = [BACKEND.GPTQ_TORCH_ATEN]
     SUPPORTS_METHODS = [METHOD.GPTQ]
-    SUPPORTS_FORMATS = {FORMAT.GPTQ_P: 5}  # > 0: AUTO candidate; 0: explicit only
+    SUPPORTS_FORMATS = {FORMAT.GPTQ_P: 5}
+
+
+assert get_kernel_for_backend(BACKEND.GPTQ_TORCH_ATEN, METHOD.GPTQ, FORMAT.GPTQ_P) is MyLinear
+candidates = select_quant_linear(
+    bits=4, group_size=128, desc_act=False, sym=True, device="cpu",
+    format=FORMAT.GPTQ_P, pack_dtype=torch.int32, multi_select=True,
+)
+assert MyLinear in candidates
 ```
 
-Registration rejects a backend/method/format triple already owned by a
-different kernel, naming both classes and leaving the prior inventory usable.
-A class cannot replace a shipped owner by reusing its triple; give the new
-kernel a distinct triple instead. Membership and the derived AUTO maps are
-published together under the registry lock, so a reader never observes a
-half-applied registration. A `SUPPORTS_FORMATS` priority of `0` stays out of
-AUTO but remains reachable through `get_kernel_for_backend()` and, when the
-class declares `PORTABLE_FALLBACK` (or `PORTABLE_CPU_FALLBACK`), through the
-portable fallback for a supported device family.
+Registration calls `verify_supports_params()` before publishing the class.
+A missing required capability such as `SUPPORTS_DEVICES` raises at
+registration. The class also needs a non-empty `SUPPORTS_FORMATS` dictionary
+mapping formats to integer priorities and non-empty `SUPPORTS_BACKENDS` and
+`SUPPORTS_METHODS` declarations with recognized values.
+
+Registration, explicit lookup and the AUTO maps resolve backend aliases for
+each declared method. For GPTQ, `BACKEND.TORCH` and `BACKEND.GPTQ_TORCH`
+refer to the same backend. Registering either spelling for an already owned
+backend, method and format raises `ValueError` naming both classes. A
+successful registration publishes the class and invalidates the derived maps
+under the registry lock.
+
+| Declaration | Before registration validation | After registration validation |
+| --- | --- | --- |
+| Missing required `SUPPORTS_DEVICES` | Registration succeeds and AUTO can raise during device filtering. | Registration rejects the class and existing AUTO candidates remain usable. |
+| Legacy alias for an occupied triple | AUTO can select the external class while explicit lookup selects the shipped owner. | Registration rejects the conflict and both routes retain the original owner. |
+
+A `SUPPORTS_FORMATS` priority of `0` leaves the reader reachable through
+explicit lookup. A reader that declares `PORTABLE_FALLBACK` (or
+`PORTABLE_CPU_FALLBACK`) can also serve a supported device family through
+portable fallback. Positive priorities enter AUTO.
+
+`SUPPORTS_BACKEND_SELECTION = False` is a hard exclusion, not a default that
+registration may override: such a class is rejected by `register_kernel()`,
+because the flag marks something the selector must never pick (a
+quantized-embeddings module, a compile-only probe).
+
+An explicit registration is a user declaration rather than a cache entry, so it
+survives `build_kernel_support_maps.cache_clear()`; only the derived maps and
+the kernel-import snapshot are dropped.
+
+## Kernel validation
+
+Selection, construction and fusion all ask a kernel class `cls.validate(...)`
+whether it serves a layer contract. `BaseQuantLinear.validate` is the one
+orchestrator: it runs the cached runtime probe (`cached_validate_once()`), then
+`cls._validate(**contract)`. A kernel adds its own checks in a `_validate`
+override that calls `super()._validate(**kwargs)` first, so the shared checks
+always run before the kernel-specific ones.
+
+```mermaid
+flowchart TD
+    A["select_quant_linear / constructor / fusion"] --> B["BaseQuantLinear.validate"]
+    B --> C["cached_validate_once()<br/>runtime probe, cached per class"]
+    C -- "probe fails" --> X["False, probe error"]
+    C -- "ok" --> D["BaseQuantLinear._validate<br/>verify_supports_params once per class,<br/>adapter, pack_dtype, dtype, platform,<br/>device, training, bits, dynamic bits, shape"]
+    D --> E["GroupedQuantLinear._validate<br/>group_size, sym, desc_act,<br/>one loop over dynamic rules"]
+    E --> F["kernel _validate override<br/>Machete, Swordfish, AwqGEMVTriton, ..."]
+    D -- "unsupported" --> Y["False, NotImplementedError"]
+    E -- "unsupported" --> Y
+    F -- "unsupported" --> Y
+    F -- "ok" --> Z["True, None"]
+    classDef failure fill:#ffe0e0,stroke:#b00,color:#600
+    class X,Y failure
+```
+
+`verify_supports_params` raises `ValueError` when a class does not declare a
+`SUPPORTS_*` value that its template leaves `None` (`BaseQuantLinear`, plus
+`GroupedQuantLinear` for grouped kernels). A failing class is checked again on
+every call.
+
+A few kernels keep a `validate` override because a check must run before the
+probe or the probe runs differently:
+
+| Kernel | Before `BaseQuantLinear.validate` |
+| --- | --- |
+| `QQQLinear` (and subclasses) | raises `ValueError` for an unsupported in/out shape |
+| `AwqGEMVLinear`, `AwqGEMVTritonLinear`, `AwqGEMVTorchLinear` | resolves `group_size=-1` to `in_features` and rejects non-native groups |
+| `AwqGemvMlxQuantLinear` | calls `BaseQuantLinear.validate` directly, skipping the GEMV gate |
+| `TritonV2Linear` | XPU check, then `_validate`; the Triton probe is not consulted |
+| `W4AFP8Linear`, `W4ANVFP4Linear` | `_validate`, ROCm/CUDA/capability checks, then the probe last |
+
+## Checkpoint-format admission
+
+Some checkpoint layouts can only be read by a few backends. `from_quantized`
+admits them from one table, `_CHECKPOINT_BACKENDS` in
+`gptqmodel/models/loader.py`: native GGUF `Q1_0`/`Q2_0` (keyed by GGML type),
+EXL3, bitsandbytes, Marlin and BitBLAS. Each entry lists the backends kept as
+requested, what AUTO resolves to, and the error type and message for any other
+backend; `_admit_checkpoint_backend` applies it, and `_ROTATION_BACKENDS` uses
+the same shape for model-wide rotation. vLLM and SGLang read Marlin and BitBLAS
+checkpoints themselves, so those formats (`_KERNEL_ADMITTED_FORMATS`) are
+admitted after the engine hand-off. After the checkpoint load,
+`_UNSHARDED_KERNELS` rejects sharded checkpoints for Machete, Marlin and
+Swordfish, and dtypes other than fp16/bf16 for Marlin and Swordfish (#6427).
+
+```mermaid
+flowchart TD
+    A["backend after normalize_backend<br/>and _auto_select_mlx_backend"] --> K["admission_key: GGML type name<br/>for native GGUF, else format_code"]
+    K --> H1["_admit_checkpoint_backend<br/>skipped for Marlin and BitBLAS"]
+    H1 -- "not admitted" --> X["entry error type and message"]
+    H1 --> X3["EXL3: AUTO to _resolve_exl3_auto_backend<br/>EXL3_EXLLAMA_V3 needs CUDA or ROCm"]
+    X3 --> E{"VLLM or SGLANG?"}
+    E -- "yes" --> V["_validate_external_backend_format<br/>engine load, return"]
+    E -- "no" --> H2["_admit_checkpoint_backend<br/>Marlin and BitBLAS formats"]
+    H2 -- "not admitted" --> X
+    H2 --> R{"resolve_model_rotation?"}
+    R -- "yes" --> H3["_admit_checkpoint_backend<br/>with _ROTATION_BACKENDS"]
+    H3 -- "not admitted" --> X
+    R -- "no" --> M["make_quant, checkpoint load"]
+    H3 --> M
+    M --> U{"_UNSHARDED_KERNELS"}
+    U -- "sharded, or not fp16/bf16 on Marlin/Swordfish" --> XV["ValueError"]
+    U -- "ok" --> D["dispatch"]
+    classDef failure fill:#ffe0e0,stroke:#b00,color:#600
+    class X,XV failure
+```
 
 ## Failure and compatibility contract
 

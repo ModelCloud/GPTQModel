@@ -7,7 +7,6 @@ import json
 import os
 
 import torch
-from safetensors import safe_open
 from torch import nn
 
 from gptqmodel.models.moe_lifecycle import GateUpDownMoELifecycleHooks
@@ -16,12 +15,12 @@ from ...utils.device import get_device
 from ...utils.mimo import is_mimo_mixed_source
 from ...utils.model import nested_move_to
 from ...utils.torch import CPU
+from ...weight_loader import safe_open  # targeted mmaps, never a whole shard
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 
 
 _REPLAY_INPUTS_KEY = "_mimo_v2_replay_inputs"
-_CAPTURE_ATTENTION_MASK_ATTR = "_mimo_v2_capture_attention_mask"
 
 
 def _replay_positions_match(position_ids, seq_len: int) -> bool:
@@ -33,6 +32,8 @@ def _replay_positions_match(position_ids, seq_len: int) -> bool:
 
 
 class MimoV2QModel(BaseQModel):
+    awq_groups_from_tree_order = True
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.mimo_v2.configuration_mimo_v2.MiMoV2Config",
         model_class="gptqmodel.models.ports.mimo_v2.modeling_mimo_v2.MiMoV2ForCausalLM",
@@ -173,16 +174,6 @@ class MimoV2QModel(BaseQModel):
         model.rotary_emb = rotary_emb_cls(config=config, is_swa=False, device=CPU)
         model.swa_rotary_emb = rotary_emb_cls(config=config, is_swa=True, device=CPU)
 
-    def run_input_capture(self, example, use_cache: bool, data_device):
-        """Keep the raw attention mask so each attention type can rebuild its own replay mask."""
-
-        previous_mask = self.__dict__.get(_CAPTURE_ATTENTION_MASK_ATTR)
-        setattr(self, _CAPTURE_ATTENTION_MASK_ATTR, example.get("attention_mask"))
-        try:
-            return super().run_input_capture(example, use_cache=use_cache, data_device=data_device)
-        finally:
-            setattr(self, _CAPTURE_ATTENTION_MASK_ATTR, previous_mask)
-
     def capture_first_layer_input_kwargs(self, args, kwargs, batch_device, layer_input_kwargs):
         """Cache the raw mask and both rotary variants before the base modules are offloaded."""
 
@@ -193,7 +184,7 @@ class MimoV2QModel(BaseQModel):
         position_ids = kwargs["position_ids"]
         model = self.model.model
         captured[_REPLAY_INPUTS_KEY] = nested_move_to({
-            "attention_mask": self.__dict__.get(_CAPTURE_ATTENTION_MASK_ATTR),
+            "attention_mask": (self.__dict__.get("_layer_type_replay_source") or {}).get("attention_mask"),
             "position_embeddings": {
                 "full_attention": model.rotary_emb(hidden_states, position_ids),
                 "sliding_window_attention": model.swa_rotary_emb(hidden_states, position_ids),

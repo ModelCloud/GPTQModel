@@ -11,10 +11,12 @@ old shape-blind path returned it even for SmolLM2 (hidden 576,
 ``group_size=128``) and its constructor crashed during layer replacement.
 
 The first guard refused that selection with a ``ValueError``. That also refused
-every group-aligned checkpoint and broke plain-HF loading (#6326), so an AUTO
-selection without a width now falls back to the portable auto-padding Torch
-kernel. A caller that supplies the width keeps the previous selection, and
-``group_size=-1`` has no partial-group contract, so it still needs no shape.
+every group-aligned checkpoint and broke plain-HF loading (#6326). An AUTO
+selection without a width now returns a per-layer dispatcher: a partial group
+still gets the portable auto-padding Torch kernel, while a group-aligned width
+keeps the AUTO kernel (#6336). A caller that supplies the width keeps the
+previous selection, and ``group_size=-1`` has no partial-group contract, so it
+still needs no shape.
 """
 
 from __future__ import annotations
@@ -91,22 +93,31 @@ def _select(bridge: str, *, group_size: int = 128, **overrides):
 
 
 @pytest.mark.parametrize("bridge", ["v1", "v2"])
-def test_missing_in_features_uses_the_auto_padding_kernel(marlin_auto, bridge):
-    """A shape-blind AUTO call must not refuse every group-aligned checkpoint.
+def test_missing_in_features_dispatches_per_layer(marlin_auto, bridge):
+    """A shape-blind AUTO call must build both aligned and partial-group layers.
 
     Transformers/Optimum always omit the width. Returning Marlin could crash on
     a partial group, but raising breaks every plain-HF load (#6326). The
-    portable Torch kernel pads a partial group, so it builds both cases.
+    portable Torch kernel pads a partial group, so it builds both cases; the
+    aligned width keeps the faster AUTO kernel instead of downgrading every
+    layer (#6336).
     """
 
-    assert _select(bridge) is TorchLinear
+    selected = _select(bridge)
+
+    assert selected.kernel_for_width(896) is MarlinLinear
+    assert selected.kernel_for_width(576) is TorchLinear
 
 
 @pytest.mark.parametrize("bridge", ["v1", "v2"])
-def test_out_features_alone_uses_the_auto_padding_kernel(marlin_auto, bridge):
+def test_out_features_alone_does_not_prove_the_group_contract(marlin_auto, bridge):
     """``in_features`` drives the partial-group check; ``out_features`` cannot."""
 
-    assert _select(bridge, out_features=576) is TorchLinear
+    selected = _select(bridge, out_features=576)
+
+    # The width is still unknown at construction time, so the safe kernel wins.
+    assert selected.kernel_for_width(None) is TorchLinear
+    assert selected.kernel_for_width(576) is TorchLinear
 
 
 @pytest.mark.parametrize("bridge", ["v1", "v2"])

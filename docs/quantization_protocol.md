@@ -541,9 +541,21 @@ sequenceDiagram
 
 - The fold is then **verified numerically**: the captured calibration call is
   replayed and the output must match the pre-fold output within
-  `1e-3 + 8 * eps(dtype) * max|logits|`. Anything larger - a functional residual,
-  a fused expert parameter, a consumer the resolver cannot see - rolls the fold
-  back and raises.
+  `1e-3 + 8 * eps(dtype) * max|logits|`. A bf16 fold may exceed that bound when
+  the drift is still noise-shaped (argmax agreement `>= 0.9`, relative RMS diff
+  `<= 5%`, max diff `<= 25%` of `max|logits|`, mean row peak/RMS `<= 8`, worst
+  row `<= 16`), because bf16 rounding of the rescaled tensors accumulates on
+  real checkpoints. The row peak/RMS rejects a consumer that moves one logit
+  while leaving agreement and the global RMS intact. fp16 takes the same path
+  with tighter bounds (agreement `>= 0.9`, RMS `<= 1.5%`, max `<= 8%`): the
+  measured correct drift is at most 2.9% max / 0.37% RMS (Llama-3.1-8B `q`),
+  while a 10% dense functional-residual leak is 10.2% max / 2.75% RMS. fp32
+  folds stay on the strict bound (measured 4e-6 of `max|logits|`). The window
+  is calibrated on wikitext-2; a highly repetitive calibration text can drift
+  further (21.6% max / 3.6% RMS on Llama-3.1-8B with a repeated sentence) and
+  still roll back. Anything larger - a functional residual, a fused expert
+  parameter, a consumer the resolver cannot see - rolls the fold back and
+  raises.
 
 A broad match such as `match="*"` also matches containers (`ModuleList`,
 `Qwen2DecoderLayer`, ...). Those are skipped and recorded in

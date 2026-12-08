@@ -114,7 +114,12 @@ class TorchAtenLinear(PackableQuantLinear):
     SUPPORTS_SYM = [True, False]
     SUPPORTS_SHARDS = True
     SUPPORTS_TRAINING = True
-    SUPPORTS_AUTO_PADDING = True
+    # The CPU int4pack op requires ``in_features % group_size == 0``
+    # (``_validate_cpu_int4pack_group_size`` rejects a partial last group),
+    # so this kernel cannot be the shape-safe AUTO choice for a shape-blind
+    # layer. Declaring True made a plain-HF AUTO load build it for a partial
+    # group and crash during layer replacement (#6336).
+    SUPPORTS_AUTO_PADDING = False
     SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
     # ``aten::_convert_weight_to_int4pack_for_cpu`` requires N % 16 == 0.
     # Declaring [1] let AUTO select this kernel for a layer whose first
@@ -218,8 +223,8 @@ class TorchAtenLinear(PackableQuantLinear):
         self,
         bits: int,
         group_size: int,
-        sym: bool,
         desc_act: bool,
+        sym: bool,
         in_features: int,
         out_features: int,
         bias: bool = False,

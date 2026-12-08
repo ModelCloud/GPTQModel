@@ -1,0 +1,4 @@
+Architecture: JetMoE, Reaching Llama2 Performance with 0.1M Dollars.
+https://arxiv.org/abs/2404.07413
+https://huggingface.co/jetmoe/jetmoe-8b
+GPT-QModel independently implements the decoder using its local components.

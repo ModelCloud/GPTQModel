@@ -7,9 +7,10 @@
 
 ``quantize()`` accepts both pre-tokenized rows (``input_ids``) and chat
 conversations. Vision-language processors only understand conversations, so
-definitions that override ``prepare_dataset`` use these helpers to keep the
-base text path for pre-tokenized rows instead of handing token ids to
-``processor.apply_chat_template`` (issue #4228).
+``BaseQModel.prepare_dataset`` routes definitions that declare
+``conversation_calibration = True`` (and the remaining custom overrides)
+through these helpers, which keep the base text path for pre-tokenized rows
+instead of handing token ids to ``processor.apply_chat_template`` (issue #4228).
 
 The base text path keeps only ``input_ids``/``attention_mask``. A row that also
 carries multimodal inputs (``pixel_values``, ``image_grid_thw``, ...) cannot use
@@ -202,23 +203,34 @@ def _reject_non_text_row(sample: Any, *, label: str) -> None:
         _raise_non_text_columns(columns, label=label)
 
 
-def processor_prepared_rows(calibration_dataset: Any) -> Optional[list[dict]]:
+def processor_prepared_rows(calibration_dataset: Any, *, allow_text_batches: bool = False) -> Optional[list[dict]]:
     """Return ``calibration_dataset`` as rows the model processor already built.
 
     A processor-prepared row carries ``input_ids`` together with the
     multimodal tensors (``pixel_values``, ``grid_thws``, ...) the processor
     produced, so it is one ready model batch. Only a list or tuple whose every
-    row has that shape qualifies; any other input returns ``None`` and takes
+    row has that shape qualifies by default. With ``allow_text_batches``, media
+    and already batched tensor-only text rows may be interleaved. Other input returns ``None`` and takes
     the regular split, which rejects a lone multimodal row mixed with others.
     """
 
     if not isinstance(calibration_dataset, (list, tuple)) or not calibration_dataset:
         return None
-    if not all(
-        isinstance(row, Mapping) and "input_ids" in row and _non_text_columns(row)
-        for row in calibration_dataset
-    ):
+    rows = calibration_dataset
+    if not all(isinstance(row, Mapping) and "input_ids" in row for row in rows):
         return None
+    media = [bool(_non_text_columns(row)) for row in rows]
+    if not all(media):
+        # Some decoders can mix ready text and media batches. Only admit a text
+        # row if it already has an explicit tensor batch axis, preserving the
+        # text collator's contract for token lists and rows with raw metadata.
+        if not allow_text_batches or not any(media):
+            return None
+        for row, has_media in zip(rows, media):
+            if not has_media and not (
+                all(torch.is_tensor(v) for v in row.values()) and row["input_ids"].ndim == 2
+            ):
+                return None
     return [dict(row) for row in calibration_dataset]
 
 
@@ -363,6 +375,17 @@ def _model_processor(model: Any) -> Any:
     return model.load_processor()
 
 
+def prepare_text_template_batch(processor: Any, conversations: list[Any], **media: Any) -> Any:
+    """Render the chat template as text, then let the processor encode it with ``media``.
+
+    For processors that take ``images=``/``audio=`` next to an already rendered
+    prompt instead of tokenizing the conversation in ``apply_chat_template``.
+    """
+
+    text = processor.apply_chat_template(conversations, tokenize=False, add_generation_prompt=True)
+    return processor(text=text, **media, videos=None, padding=True, return_tensors="pt")
+
+
 def prepare_vlm_calibration_dataset(
     model: Any,
     calibration_dataset: Any,
@@ -378,8 +401,9 @@ def prepare_vlm_calibration_dataset(
 ) -> list[Any]:
     """Prepare VLM calibration data through the shared #4228/#4308 contract.
 
-    Every vision-language ``prepare_dataset`` override delegates here so the
-    contract cannot drift per model again:
+    ``BaseQModel.prepare_dataset`` delegates here for definitions that declare
+    ``conversation_calibration = True``, and so do custom vision-language
+    ``prepare_dataset`` overrides, so the contract cannot drift per model again:
 
     * pre-tokenized rows (and columnar mappings) take the base text path;
     * ``CalibrationConfig.concat_size`` is rejected for conversations;
@@ -387,10 +411,11 @@ def prepare_vlm_calibration_dataset(
     * rows that mix token ids with conversations are rejected.
 
     ``prepare_batch(processor, conversations)`` prepares one processor batch and
-    is the usual hook: it defaults to the model's
-    ``prepare_inputs_for_conversations``. Definitions whose input rows are not
-    chat conversations pass ``prepare_conversations`` instead; it receives the
-    raw non-tokenized rows and returns the prepared batches.
+    defaults to the model's ``prepare_inputs_for_conversations`` (the base one
+    applies the chat template with ``chat_template_kwargs``). Definitions whose
+    input rows are not chat conversations pass ``prepare_conversations``
+    instead; it receives the raw non-tokenized rows and returns the prepared
+    batches.
 
     ``accept_processor_rows`` lets a definition take rows its own processor
     already produced (see ``processor_prepared_rows``) as ready batches. They
@@ -402,7 +427,9 @@ def prepare_vlm_calibration_dataset(
     options = dict(options or {})
 
     if accept_processor_rows:
-        prepared = processor_prepared_rows(calibration_dataset)
+        prepared = processor_prepared_rows(
+            calibration_dataset, allow_text_batches=getattr(model, "accept_processor_calibration_rows", False)
+        )
         if prepared is not None:
             sort, min_length = pop_conversation_calibration_options(options, label=label)
             return finalize_conversation_batches(
@@ -428,12 +455,7 @@ def prepare_vlm_calibration_dataset(
         batches = list(prepare_conversations(conversations))
     else:
         if prepare_batch is None:
-            prepare_batch = getattr(model, "prepare_inputs_for_conversations", None)
-            if prepare_batch is None:
-                raise ValueError(
-                    f"{label}: the VLM calibration helper needs a "
-                    "`prepare_inputs_for_conversations` hook or an explicit `prepare_batch`."
-                )
+            prepare_batch = model.prepare_inputs_for_conversations
         processor = processor if processor is not None else _model_processor(model)
         batches = [
             prepare_batch(processor, batch)

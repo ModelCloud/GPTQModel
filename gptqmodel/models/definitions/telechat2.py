@@ -30,22 +30,21 @@ class TeleChat2QModel(BaseQModel):
             # `query` and `key_value` are the attention's input projections
             # (modeling_telechat2.py:358-359). The old tree declared only
             # `dense`, so both stayed fp16 while the coverage report still
-            # claimed every spec matched.
-            "self_attention": ("query:0", "key_value:0", "dense:1"),
+            # claimed every spec matched. `key_value` interleaves K and V per
+            # KV head, so its output rows are not `dense`'s input channels even
+            # when the widths match: never an AWQ source (`nosrc`).
+            "self_attention": ("query:0", "key_value:0:nosrc", "dense:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
         }
     ]
 
-    def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
-        nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
-        # `key_value` interleaves K and V per KV head, so its output rows are not
-        # the `dense` input channels even when the widths happen to match.
-        unsafe = {id(getattr(getattr(module, "self_attention", None), "key_value", None))}
-        if getattr(module, "apply_residual_connection_post_layernorm", False):
-            # The residual is the norm output itself; a norm fold would rescale it.
-            unsafe.update(id(getattr(module, name, None)) for name in ("input_layernorm", "post_attention_layernorm"))
-        return [node for node in nodes if id(node.get("prev_op")) not in unsafe]
+    def awq_fold_declarations(self, layer):
+        folds = super().awq_fold_declarations(layer)
+        if not getattr(layer, "apply_residual_connection_post_layernorm", False):
+            return folds
+        # The residual is the norm output itself; a norm fold would rescale it.
+        return [fold for fold in folds if fold.source not in ("input_layernorm", "post_attention_layernorm")]
 
     def awq_module_replay_inputs(self, module, x, module_kwargs):
         """Give TeleChat2's attention replay the arguments its forward requires.

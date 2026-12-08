@@ -36,6 +36,7 @@ from transformers.modeling_outputs import BaseModelOutputWithPast, BaseModelOutp
 from transformers.modeling_utils import PreTrainedModel, slice_logits_to_keep
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, auto_docstring, can_return_tuple, torch_compilable_check
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import (
     accepts_precomputed_kwargs,
     merge_with_config_defaults,
@@ -47,6 +48,7 @@ from transformers.vision_utils import (
     get_vision_position_ids,
 )
 
+from ...dispatch import is_dispatch_cache
 from ..native.qwen3_5.modeling_qwen3_5 import (
     Qwen3_5Attention,
     Qwen3_5MLP,
@@ -325,7 +327,10 @@ class AgnesDeltaAttention(nn.Module):
         bsz, seq, _ = hidden_states.shape
 
         resume = cache_params is not None and cache_params.has_previous_state(self.layer_idx)
-        if resume:
+        paged = is_dispatch_cache(cache_params)
+        if resume and paged:
+            rec_state = cache_params.get_recurrent_state(self.layer_idx)
+        elif resume:
             conv_state = cache_params.layers[self.layer_idx].conv_states[0]
             rec_state = cache_params.layers[self.layer_idx].recurrent_states[0]
 
@@ -334,7 +339,8 @@ class AgnesDeltaAttention(nn.Module):
         b = self.in_proj_b(hidden_states)
         a = self.in_proj_a(hidden_states)
 
-        if resume and seq == 1:
+        if resume and seq == 1 and not paged:
+            cache_params.increase_count(self.layer_idx, state_idx=0)
             qkv = _causal_conv_step(qkv, conv_state, self.conv1d.weight.squeeze(1), self.conv1d.bias, self.activation)
         else:
             if cache_params is not None:
@@ -430,7 +436,7 @@ class AgnesPreTrainedModel(PreTrainedModel):
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
     _no_split_modules = ["AgnesDecoderLayer", "AgnesVisionBlock"]
-    _skip_keys_device_placement = ["past_key_values"]
+    _skip_keys_device_placement = ["cache"]
     _supports_flash_attn = True
     _supports_sdpa = True
     _keys_to_ignore_on_load_unexpected = [r"^mtp.*"]
@@ -445,13 +451,13 @@ class AgnesPreTrainedModel(PreTrainedModel):
     ):
         if generation_config.cache_implementation not in (None, "dynamic"):
             raise ValueError("Agnes supports only its dynamic hybrid cache")
-        cache = model_kwargs.get("past_key_values")
+        cache = model_kwargs.get("cache")
         if cache is not None and not isinstance(cache, AgnesDynamicCache):
             raise ValueError("Agnes requires AgnesDynamicCache")
         if generation_config.is_assistant:
             raise ValueError("Agnes recurrent cache rollback for assisted generation is not qualified")
         if generation_config.use_cache and cache is None:
-            model_kwargs["past_key_values"] = AgnesDynamicCache(self.config.get_text_config())
+            model_kwargs["cache"] = AgnesDynamicCache(self.config.get_text_config())
 
     @torch.no_grad()
     def _init_weights(self, module):
@@ -607,12 +613,13 @@ class AgnesTextModel(AgnesPreTrainedModel):
     @merge_with_config_defaults
     @capture_outputs
     @auto_docstring
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
         attention_mask: torch.Tensor | None = None,
         position_ids: torch.LongTensor | None = None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         inputs_embeds: torch.FloatTensor | None = None,
         use_cache: bool | None = None,
         _defer_cache_commit: bool = False,
@@ -622,20 +629,30 @@ class AgnesTextModel(AgnesPreTrainedModel):
             raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
         if inputs_embeds is None:
             inputs_embeds = self.embed_tokens(input_ids)
-        if use_cache and past_key_values is None:
-            past_key_values = AgnesDynamicCache(self.config)
-        if past_key_values is not None and not isinstance(past_key_values, AgnesDynamicCache):
+        if use_cache and cache is None:
+            cache = AgnesDynamicCache(self.config)
+        if cache is not None and not isinstance(cache, AgnesDynamicCache) and not is_dispatch_cache(cache):
             raise ValueError("Agnes requires AgnesDynamicCache for its delta/global layer plan")
-        if past_key_values is not None and past_key_values._in_forward:
+        if cache is not None and getattr(cache, "_in_forward", False):
             raise ValueError("Agnes cache has an incomplete forward; call reset() before retrying")
 
-        if past_key_values is not None and past_key_values.get_seq_length() > 0:
+        if is_dispatch_cache(cache):
+            batch, length = inputs_embeds.shape[:2]
+            valid = (torch.ones(batch, length, dtype=torch.long, device=inputs_embeds.device)
+                     if attention_mask is None else attention_mask[:, -length:])
+            # Store the new padding bits alongside KV, including for all-delta
+            # stacks. Published pages never duplicate an entire prefix mask.
+            valid = valid[:, None, :, None]
+            history, _ = cache.update(valid, valid, "agnes_mask")
+            if attention_mask is None or attention_mask.shape[-1] == length:
+                attention_mask = history[:, 0, :, 0]
+        if cache is not None and cache.get_seq_length() > 0:
             if attention_mask is None or attention_mask.shape[-1] == inputs_embeds.shape[1]:
                 current_mask = (torch.ones(inputs_embeds.shape[:2], device=inputs_embeds.device, dtype=torch.long)
                                 if attention_mask is None else attention_mask)
-                attention_mask = torch.cat((past_key_values.attention_mask.to(current_mask.device), current_mask), dim=-1)
+                attention_mask = torch.cat((cache.attention_mask.to(current_mask.device), current_mask), dim=-1)
 
-        text_positions, valid_lengths = _text_positions_and_lengths(inputs_embeds, attention_mask, past_key_values)
+        text_positions, valid_lengths = _text_positions_and_lengths(inputs_embeds, attention_mask, cache)
         # position ids carry four rows: plain text positions, then T / H / W
         if position_ids is None:
             position_ids = text_positions.unsqueeze(0).expand(4, -1, -1)
@@ -649,29 +666,29 @@ class AgnesTextModel(AgnesPreTrainedModel):
 
         global_mask = create_causal_mask(
             config=self.config, inputs_embeds=inputs_embeds, attention_mask=attention_mask,
-            past_key_values=past_key_values, position_ids=text_positions,
+            past_key_values=cache, position_ids=text_positions,
         ) if LAYER_GLOBAL in self.config.layer_types else None
-        delta_mask = create_recurrent_attention_mask(self.config, inputs_embeds, attention_mask, past_key_values)
+        delta_mask = create_recurrent_attention_mask(self.config, inputs_embeds, attention_mask, cache)
 
         h = inputs_embeds
         rope = self.rotary_emb(h, position_ids)
-        if past_key_values is not None:
+        if cache is not None:
             # A failed layer can have partially advanced recurrent/KV states.
             # Keep the cache invalid until reset rather than silently reusing it.
-            past_key_values._in_forward = True
+            cache._in_forward = True
         for i, layer in enumerate(self.layers[: self.config.num_hidden_layers]):
             mask = delta_mask if self.config.layer_types[i] == LAYER_DELTA else global_mask
             h = layer(
                 h, position_embeddings=rope, attention_mask=mask, position_ids=text_positions,
-                past_key_values=past_key_values, use_cache=use_cache, **kwargs,
+                past_key_values=cache, use_cache=use_cache, **kwargs,
             )
         h = self.norm(h)
-        if past_key_values is not None:
-            past_key_values.attention_mask = (attention_mask.clone() if attention_mask is not None else
+        if cache is not None:
+            cache.attention_mask = (attention_mask.clone() if attention_mask is not None else
                 torch.ones(inputs_embeds.shape[:2], device=inputs_embeds.device, dtype=torch.long))
             if not _defer_cache_commit:
-                past_key_values._in_forward = False
-        return AgnesModelOutput(last_hidden_state=h, past_key_values=past_key_values)
+                cache._in_forward = False
+        return AgnesModelOutput(last_hidden_state=h, past_key_values=cache)
 
 
 @auto_docstring
@@ -849,7 +866,8 @@ class AgnesModel(AgnesPreTrainedModel):
         mm_token_type_ids: torch.IntTensor | None = None,
     ) -> tuple[torch.Tensor | None, torch.Tensor | None]:
         past_len = 0 if past_key_values is None else past_key_values.get_seq_length()
-        rope_deltas = getattr(past_key_values, "rope_deltas", None)
+        rope_deltas = (past_key_values.get_recurrent_state("agnes_rope") if is_dispatch_cache(past_key_values)
+                       else getattr(past_key_values, "rope_deltas", None))
         has_vision = image_grid_thw is not None or video_grid_thw is not None
         if has_vision and mm_token_type_ids is None and input_ids is not None:
             raise ValueError(
@@ -885,12 +903,13 @@ class AgnesModel(AgnesPreTrainedModel):
 
     @auto_docstring
     @can_return_tuple
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor = None,
         attention_mask: torch.Tensor | None = None,
         position_ids: torch.LongTensor | None = None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         inputs_embeds: torch.FloatTensor | None = None,
         pixel_values: torch.Tensor | None = None,
         pixel_values_videos: torch.FloatTensor | None = None,
@@ -927,7 +946,7 @@ class AgnesModel(AgnesPreTrainedModel):
         if position_ids is None:
             position_ids, rope_deltas = self.compute_3d_position_ids(
                 input_ids=input_ids, image_grid_thw=image_grid_thw, video_grid_thw=video_grid_thw,
-                inputs_embeds=inputs_embeds, attention_mask=attention_mask, past_key_values=past_key_values,
+                inputs_embeds=inputs_embeds, attention_mask=attention_mask, past_key_values=cache,
                 mm_token_type_ids=mm_token_type_ids,
             )
         else:
@@ -936,15 +955,17 @@ class AgnesModel(AgnesPreTrainedModel):
             axes = position_ids[1:] if position_ids.ndim == 3 and position_ids.shape[0] == 4 else position_ids
             if axes.ndim == 2:
                 axes = axes.unsqueeze(0)
-            _, total_valid = _text_positions_and_lengths(inputs_embeds, attention_mask, past_key_values)
+            _, total_valid = _text_positions_and_lengths(inputs_embeds, attention_mask, cache)
             rope_deltas = axes.amax(dim=(0, 2)).unsqueeze(1) + 1 - total_valid
 
         out = self.language_model(
             input_ids=None, position_ids=position_ids, attention_mask=attention_mask,
-            past_key_values=past_key_values, inputs_embeds=inputs_embeds, **kwargs,
+            past_key_values=cache, inputs_embeds=inputs_embeds, **kwargs,
         )
         if out.past_key_values is not None:
             out.past_key_values.rope_deltas = rope_deltas
+            if is_dispatch_cache(out.past_key_values) and rope_deltas is not None:
+                out.past_key_values.update_recurrent_state(rope_deltas, "agnes_rope")
         return AgnesModelOutput(**out, rope_deltas=rope_deltas)
 
 
@@ -968,12 +989,13 @@ class AgnesForCausalLM(AgnesPreTrainedModel, GenerationMixin):
 
     @can_return_tuple
     @auto_docstring
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
         attention_mask: torch.Tensor | None = None,
         position_ids: torch.LongTensor | None = None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         inputs_embeds: torch.FloatTensor | None = None,
         labels: torch.LongTensor | None = None,
         use_cache: bool | None = None,
@@ -986,7 +1008,7 @@ class AgnesForCausalLM(AgnesPreTrainedModel, GenerationMixin):
         """
         out: BaseModelOutputWithPast = self.model(
             input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
-            past_key_values=past_key_values, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs,
+            past_key_values=cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs,
             _defer_cache_commit=True,
         )
         logits = self.lm_head(slice_logits_to_keep(out.last_hidden_state, logits_to_keep))
@@ -1045,12 +1067,13 @@ class AgnesForConditionalGeneration(AgnesPreTrainedModel, GenerationMixin):
         return self.model.get_image_features(pixel_values, image_grid_thw, **kwargs)
 
     @can_return_tuple
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor = None,
         attention_mask: torch.Tensor | None = None,
         position_ids: torch.LongTensor | None = None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         inputs_embeds: torch.FloatTensor | None = None,
         labels: torch.LongTensor | None = None,
         pixel_values: torch.Tensor | None = None,
@@ -1072,7 +1095,7 @@ class AgnesForConditionalGeneration(AgnesPreTrainedModel, GenerationMixin):
         out = self.model(
             input_ids=input_ids, pixel_values=pixel_values, pixel_values_videos=pixel_values_videos,
             image_grid_thw=image_grid_thw, video_grid_thw=video_grid_thw, position_ids=position_ids,
-            attention_mask=attention_mask, past_key_values=past_key_values, inputs_embeds=inputs_embeds,
+            attention_mask=attention_mask, past_key_values=cache, inputs_embeds=inputs_embeds,
             mm_token_type_ids=mm_token_type_ids, **kwargs,
             _defer_cache_commit=True,
         )
@@ -1088,10 +1111,11 @@ class AgnesForConditionalGeneration(AgnesPreTrainedModel, GenerationMixin):
             out.past_key_values._in_forward = False
         return result
 
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def prepare_inputs_for_generation(
         self,
         input_ids,
-        past_key_values=None,
+        cache=None,
         attention_mask=None,
         inputs_embeds=None,
         position_ids=None,
@@ -1105,7 +1129,7 @@ class AgnesForConditionalGeneration(AgnesPreTrainedModel, GenerationMixin):
     ):
         # pixels are consumed on the first step only; later steps run on the cache
         inputs = super().prepare_inputs_for_generation(
-            input_ids, past_key_values=past_key_values, attention_mask=attention_mask, inputs_embeds=inputs_embeds,
+            input_ids, past_key_values=cache, attention_mask=attention_mask, inputs_embeds=inputs_embeds,
             position_ids=position_ids, pixel_values=pixel_values, pixel_values_videos=pixel_values_videos,
             image_grid_thw=image_grid_thw, video_grid_thw=video_grid_thw, use_cache=use_cache,
             is_first_iteration=is_first_iteration, **kwargs,
@@ -1119,7 +1143,7 @@ class AgnesForConditionalGeneration(AgnesPreTrainedModel, GenerationMixin):
         # four-row positions: text row on top of the three rotary axes
         text_pos = super()._prepare_position_ids_for_generation(inputs_tensor, model_kwargs)
 
-        cache = model_kwargs.get("past_key_values")
+        cache = model_kwargs.get("cache")
         past_len = 0 if cache is None else cache.get_seq_length()
         rope_deltas = getattr(cache, "rope_deltas", None)
         if "input_ids" in model_kwargs and model_kwargs["input_ids"].shape[1] > 0:

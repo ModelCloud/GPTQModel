@@ -424,6 +424,34 @@ class TestProcessorLeaderElection:
             "self_attn.v": "self_attn.q",
         }
 
+    def test_factor_cache_is_one_per_leader_and_fresh_per_cohort(self):
+        proc = _processor()
+        plan = build_shared_input_plan(_QKV_TREE, _LAYER_MODULES)
+        model = _fake_model(plan, proc.qcfg)
+        names = ["self_attn.q", "self_attn.k", "self_attn.v", "mlp.g", "mlp.u"]
+        _setup(proc, names)
+        caches = []
+        for _ in range(2):
+            assert proc.begin_shared_input_capture(model, names) == {
+                "self_attn.k": "self_attn.q",
+                "self_attn.v": "self_attn.q",
+                "mlp.u": "mlp.g",
+            }
+            proc.end_shared_input_capture(names)
+            attn = proc.tasks["self_attn.q"]._shared_hessian_cache
+            mlp = proc.tasks["mlp.g"]._shared_hessian_cache
+            assert proc.tasks["self_attn.k"]._shared_hessian_cache is attn
+            assert proc.tasks["self_attn.v"]._shared_hessian_cache is attn
+            assert proc.tasks["mlp.u"]._shared_hessian_cache is mlp
+            assert attn is not mlp
+            assert (attn.cohort, attn.leader, mlp.cohort, mlp.leader) == (
+                "self_attn.q", "self_attn.q", "mlp.g", "mlp.g",
+            )
+            caches.append((attn, mlp))
+        # A later cohort over the same tasks never reuses the earlier caches.
+        assert caches[1][0] is not caches[0][0] and caches[1][1] is not caches[0][1]
+        assert caches[1][0].generation > caches[0][0].generation
+
     def test_begin_resets_previous_election(self):
         proc = _processor()
         plan = build_shared_input_plan(_QKV_TREE, _LAYER_MODULES)

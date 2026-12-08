@@ -6,8 +6,8 @@
 Every ``DiskBackedLayerOutputSequence.__getitem__`` maps the safetensors file
 and hashes the whole shard. Multi-device placement used to call it once per
 pending batch (twice in ``balanced`` mode) before dispatch read the payload
-again. The validated manifest already proves presence, and disk-backed tensors
-are always issued on CPU, so scheduling must use that metadata and leave one
+again. The validated manifest already proves presence, and the writer records
+each batch's device, so scheduling must use that metadata and leave one
 verified payload read per dispatched batch.
 """
 
@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 import pytest
 import torch
+from module_tree.looper_doubles import ProcessorDouble
 
 from gptqmodel.looper import input_cache
 from gptqmodel.looper.forward_executor import ForwardExecutor
@@ -93,7 +94,7 @@ def _write_disk_cache(root: Path):
 
 def _run_parallel(executor, layer_inputs, processor=None):
     if processor is None:
-        processor = SimpleNamespace(
+        processor = ProcessorDouble(
             num_batches=len(layer_inputs),
             _set_current_batch_index=lambda _index: None,
         )
@@ -175,7 +176,7 @@ def test_disk_backed_scheduling_skips_committed_batches(tmp_path):
         hashed.append(Path(path).name)
         return hash_file(path)
 
-    class _ResumedProcessor:
+    class _ResumedProcessor(ProcessorDouble):
         num_batches = BATCH_COUNT
 
         def _set_current_batch_index(self, index):

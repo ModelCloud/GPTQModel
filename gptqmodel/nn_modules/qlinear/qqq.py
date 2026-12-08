@@ -9,7 +9,8 @@ from functools import lru_cache
 from typing import List, Optional, Tuple
 
 import torch
-import transformers
+
+from gptqmodel_torch.layout import is_transformers_conv1d
 
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import CPU, DEVICE, PLATFORM
@@ -188,7 +189,7 @@ def mul(
     @A: `torch.int8` input matrix of shape `(m, k)` in standard row-major layout
     @B: `torch.int32` weight matrix of original shape `(k, n)` in the specified format; see `Layer.pack()`
     @C: `torch.int32` reduce buffer of shape `(max_par * 64, n)` in standard row-major layout
-    @D: `torch.float16` out matrix of shape `(m, n)` in standard row-major layout
+    @D: `torch.float16` or `torch.bfloat16` out matrix of shape `(m, n)` in standard row-major layout
     @s1: `torch.float32` activation per-token quantization scales of shape `(m, 1)`
     @s2: `torch.float32` weight per-channel quantization scales of shape `(1, n)`
     @s3: `torch.float16` weight per-group quantization scales of shape `(m / groupsize, n)`, it should be empty when group_size != -1
@@ -198,7 +199,7 @@ def mul(
     @sms: number of SMs to use for the kernel (can usually be left as auto -1)
     @max_par: maximum number of batch 64 problems to solve in parallel for large input sizes
     @bias: optional `torch.float32` per-column bias of shape `(n,)`. The kernel adds it to the
-        complete FP32 reduction before the single FP16 output cast, so a pre-bias partial sum
+        complete FP32 reduction before the single cast to the output dtype, so a pre-bias partial sum
         above 65504 no longer becomes `inf` and the result is not rounded twice (#5725).
     """
     if not qqq_runtime_available():
@@ -242,10 +243,10 @@ class QQQLinear(GroupedQuantLinear):
     SUPPORTS_PACK_DTYPES = [torch.int32]
     SUPPORTS_ADAPTERS = [Lora]
 
-    # The native Marlin-derived W4A8 kernel is FP16-only. BF16 checkpoints use
-    # the portable ``QQQTorchLinear`` (BACKEND.QQQ_TORCH), which computes in
-    # FP32 and is what AUTO selects for BF16.
-    SUPPORTS_DTYPES = [torch.float16]
+    # The native Marlin-derived W4A8 kernel computes in INT32 and writes the
+    # activation dtype: it has FP16 and BF16 output epilogues. FP32 activations
+    # are not supported.
+    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
     #: Whether the native Marlin kernel's device restrictions apply: SM80 or
     #: newer on NVIDIA, and no ROCm. The portable FP32 kernel clears this.
@@ -255,6 +256,7 @@ class QQQLinear(GroupedQuantLinear):
 
     # for transformers/optimum tests compat
     QUANT_TYPE = "qqq"
+    PACK_ARGS = ("scales", "s_extra")
 
     IN_OUTPUT_FEATURES_DIVISIBLE_BY = [(64, 256), (128, 128), (128, 64), (64, 128)]
 
@@ -421,6 +423,7 @@ class QQQLinear(GroupedQuantLinear):
 
     @classmethod
     def validate(cls, **args) -> Tuple[bool, Optional[Exception]]:
+        # The shape gate raises, and runs before the runtime probe.
         in_features = args.get("in_features")
         out_features = args.get("out_features")
         if in_features and out_features and not any(
@@ -429,18 +432,7 @@ class QQQLinear(GroupedQuantLinear):
         ):
             raise ValueError(f"{cls} not supported `infeatures`: {in_features} and `outfeatures`: {out_features}.")
 
-        # ``_validate`` alone never consults ``validate_once``, so without this
-        # check AUTO selected QQQLinear on any host even when the Marlin-derived
-        # JIT extension could not be built.  On ROCm that is the steady state:
-        # ``qqq_gemm.cu`` relies on CUDA-only inline PTX, which hipify cannot
-        # translate, so the extension fails to build for gfx1201 and the first
-        # forward raises instead of the selector picking ``QQQTorchLinear``.
-        # Check the runtime here so the portable kernel is chosen up front.
-        ok_once, error_once = cls.cached_validate_once()
-        if not ok_once:
-            return False, error_once
-
-        return cls._validate(**args)
+        return super().validate(**args)
 
     @classmethod
     def validate_device(cls, device: DEVICE | torch.device):
@@ -472,6 +464,74 @@ class QQQLinear(GroupedQuantLinear):
 
         self.s_channel = self.s_channel.to(dtype=torch.float32)
         self.s_group = self.s_group.to(dtype=torch.float16)
+        self._validate_loaded_state()
+
+    def _validate_loaded_state(self) -> None:
+        """Reject a grouped checkpoint whose stored scale cannot decode.
+
+        The grouped payload stores ``raw_group_scale / s_channel`` in FP16.
+        A zero or non-finite ratio silently erases a nonzero group, so fail
+        closed at load time instead of producing an all-zero weight plane.
+        """
+
+        if self.group_size == self.in_features:
+            return
+
+        groups = self.in_features // self.group_size
+        expected = (groups, self.out_features)
+        channel = self.s_channel
+        if tuple(channel.shape) != (1, self.out_features) or not bool(
+            (torch.isfinite(channel) & (channel > 0)).all()
+        ):
+            raise ValueError("Grouped QQQ requires one finite, positive s_channel per output.")
+
+        s_group = self.s_group
+        if tuple(s_group.shape) != expected:
+            raise ValueError(
+                f"{type(self).__name__} `{self.name}`: unexpected s_group shape "
+                f"{tuple(s_group.shape)}; expected {expected}."
+            )
+        if not bool(torch.isfinite(s_group).all()):
+            raise ValueError(
+                f"{type(self).__name__} `{self.name}`: s_group contains non-finite values."
+            )
+        if bool((s_group < 0).any()):
+            raise ValueError(
+                f"{type(self).__name__} `{self.name}`: s_group contains negative values."
+            )
+
+        if not bool((s_group == 0).any()):
+            return
+        zero_scales = self._unpermute_scales(s_group == 0, self._scale_perm_i)
+        # Decode only the affected groups, one at a time. B stores 16 input
+        # rows per packed row and each group spans a whole number of these tiles.
+        tiles = self.group_size // self.tile
+        for group in zero_scales.any(dim=1).nonzero().flatten().tolist():
+            codes = self._unpack_code_rows(self.B[group * tiles:(group + 1) * tiles])
+            if bool((codes[:, zero_scales[group]] != 8).any()):
+                raise ValueError("QQQ s_group is zero for a group with nonzero weight codes.")
+
+    def _unpack_code_rows(self, packed: torch.Tensor) -> torch.Tensor:
+        unpacked = _unpack_uint4(packed)
+        perm_i = self._perm_i.to(device=unpacked.device)
+        unpacked = unpacked.reshape(-1, self._perm_i.numel())[:, perm_i].reshape(
+            packed.shape[0],
+            self.out_features * self.tile,
+        )
+        return (
+            unpacked.reshape(
+                packed.shape[0],
+                self.out_features // self.tile,
+                self.tile,
+                self.tile,
+            )
+            .permute(0, 2, 1, 3)
+            .reshape(-1, self.out_features)
+        )
+
+    def _unpermute_scales(self, scales: torch.Tensor, inverse_perm: torch.Tensor) -> torch.Tensor:
+        inverse_perm = inverse_perm.to(device=scales.device)
+        return scales.reshape(-1, inverse_perm.numel())[:, inverse_perm].reshape(scales.shape)
 
     def list_buffers(self) -> List:
         buf = super().list_buffers()
@@ -501,19 +561,37 @@ class QQQLinear(GroupedQuantLinear):
 
     def pack(self, linear: torch.nn.Module, scales: torch.Tensor, s_extra=None):
         """Pack a fake-quantized linear layer into the Marlin representation."""
-        if self.group_size != self.in_features:
-            assert s_extra is not None, "s_extra is needed"
-        if linear.weight.dtype != torch.float16:
-            log.warn.once(
-                f"""The dtype of weights is {linear.weight.dtype}, while our w4a8 GEMM's output is torch.float16.
-                If you can ensure your GEMM results don't overflow torch.float16, it will still function correctly.
-                Otherwise, it will yield incorrect results."""
-            )
-
         raw_scales = scales.t()
         if self.group_size != self.in_features:
+            if s_extra is None or s_extra.numel() != self.out_features:
+                raise ValueError("Grouped QQQ pack requires one s_channel scale per output.")
+            if raw_scales.shape != (self.in_features // self.group_size, self.out_features):
+                raise ValueError("Grouped QQQ pack requires one scale per group and output.")
             s_extra = s_extra.reshape(1, -1).to(dtype=torch.float32)
-            packed_s_group = (raw_scales / s_extra).to(dtype=torch.float16)
+            if not bool(torch.isfinite(s_extra).all()) or not bool((s_extra > 0).all()):
+                raise ValueError(
+                    "QQQ pack requires a finite, positive s_channel scale."
+                )
+            if not bool(torch.isfinite(raw_scales).all()):
+                raise ValueError("QQQ pack requires finite group scales.")
+            if bool((raw_scales < 0).any()):
+                raise ValueError("QQQ pack requires non-negative group scales.")
+
+            # The grouped payload stores raw_scale / s_channel in FP16. A
+            # positive ratio that rounds to zero would erase a nonzero group at
+            # decode time, so fail closed instead of persisting that checkpoint.
+            has_zero_scale = bool((raw_scales == 0).any())
+            ratio = raw_scales.float() / s_extra
+            if not bool(torch.isfinite(ratio).all()):
+                raise ValueError("QQQ pack produced a non-finite group scale ratio.")
+            packed_s_group = ratio.to(dtype=torch.float16)
+            if not bool(torch.isfinite(packed_s_group).all()):
+                raise ValueError("QQQ pack produced a non-finite FP16 group scale.")
+            lost = (raw_scales != 0) & (packed_s_group == 0)
+            if bool(lost.any()):
+                raise ValueError(
+                    "QQQ pack lost a nonzero group: its FP16 scale rounded to zero."
+                )
             packed_s_group = packed_s_group.reshape(
                 (-1, len(self._scale_perm))
             )[:, self._scale_perm].reshape((-1, self.out_features)).contiguous()
@@ -548,7 +626,7 @@ class QQQLinear(GroupedQuantLinear):
             device=CPU,
         )
         weight = linear.weight.data
-        if isinstance(linear, transformers.Conv1D):
+        if is_transformers_conv1d(linear):
             # ``transformers.Conv1D`` stores ``[in_features, out_features]``;
             # the tiling below addresses the logical ``[out, in]`` layout.
             weight = weight.t()
@@ -579,6 +657,12 @@ class QQQLinear(GroupedQuantLinear):
 
                 weight_chunk = weight[output_start:output_end, input_start:input_end].transpose(0, 1)
                 scale_chunk_view = scale_chunk[:, output_start:output_end]
+                if self.group_size != self.in_features and has_zero_scale:
+                    zero_scale = scale_chunk_view == 0
+                    if bool((zero_scale & (weight_chunk != 0)).any()):
+                        raise ValueError("QQQ pack found a zero group scale for nonzero weights.")
+                    # A zero-weight group has centered code 0 (stored nibble 8).
+                    scale_chunk_view = scale_chunk_view.masked_fill(zero_scale, 1)
                 codes = torch.round(weight_chunk.float() / scale_chunk_view.float())
                 if self.group_size != self.in_features:
                     codes.add_((self.maxq + 1) // 2).clamp_(0, self.maxq)
@@ -762,12 +846,13 @@ class QQQLinear(GroupedQuantLinear):
             return self.empty_linear_output(A)
 
         A_dtype = A.dtype
-        # qqq is float16 kernel only. Do not narrow BF16/FP32 here: an
-        # activation above 65504 would become inf before dynamic_quant.
-        if A_dtype != torch.float16:
+        # The kernel writes the activation dtype, so it only has 16-bit output
+        # epilogues. Do not narrow FP32 here: that would change the activation's
+        # range before dynamic_quant.
+        if A_dtype not in (torch.float16, torch.bfloat16):
             raise NotImplementedError(
-                f"{type(self).__name__} is an FP16 kernel; use BACKEND.QQQ_TORCH "
-                f"for {A_dtype} activations."
+                f"{type(self).__name__} supports FP16 and BF16 activations, got {A_dtype}. "
+                "For FP32 activations, use BACKEND.QQQ_TORCH."
             )
 
         out_shape = A.shape[:-1] + (self.out_features,)
@@ -835,7 +920,7 @@ class QQQTorchLinear(QQQLinear):
     SUPPORTS_PLATFORM = [PLATFORM.ALL]
     SUPPORTS_PACK_DTYPES = [torch.int32]
     SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
+    SUPPORTS_DTYPES = list(QQQ_ACTIVATION_DTYPES)
 
     REQUIRES_FORMAT_V2 = False
     QUANT_TYPE = "qqq"
@@ -933,26 +1018,7 @@ class QQQTorchLinear(QQQLinear):
         return getattr(self, name)
 
     def _unpack_weight_codes(self) -> torch.Tensor:
-        unpacked = _unpack_uint4(self._checkpoint_B())
-        perm_i = self._perm_i.to(device=unpacked.device)
-        unpacked = unpacked.reshape(-1, self._perm_i.numel())[:, perm_i].reshape(
-            self.in_features // self.tile,
-            self.out_features * self.tile,
-        )
-        return (
-            unpacked.reshape(
-                self.in_features // self.tile,
-                self.out_features // self.tile,
-                self.tile,
-                self.tile,
-            )
-            .permute(0, 2, 1, 3)
-            .reshape(self.in_features, self.out_features)
-        )
-
-    def _unpermute_scales(self, scales: torch.Tensor, inverse_perm: torch.Tensor) -> torch.Tensor:
-        inverse_perm = inverse_perm.to(device=scales.device)
-        return scales.reshape(-1, inverse_perm.numel())[:, inverse_perm].reshape(scales.shape)
+        return self._unpack_code_rows(self._checkpoint_B())
 
     def _gpu_weight_state_key(self):
         """Identity of the checkpoint weight and scales the GPU cache mirrors."""

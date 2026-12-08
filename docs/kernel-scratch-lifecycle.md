@@ -524,6 +524,157 @@ mark. The quantized `state_dict()` is bit-identical between the two full runs
 one-stream/one-scratch allocation count and the concurrent packed-result
 parity.
 
+### Caller-stream tensors read on the quantization stream
+
+`quantize_exl3` receives the weight and the captured Hessian from the caller's
+stream and reads them on the quantization stream. `finalize_capture_H` reuses
+H's storage for the LDL factor `L` (`block_ldl` copies `L` into `H` to avoid a
+second `k x k` buffer), and the body drops `weight`, `H` and `L` while
+quantization-stream kernels can still read them. The caching allocator returns a
+freed block to the pool of the stream that allocated it, so without
+`record_stream` another worker allocating on the caller's stream could reuse
+those blocks before the quantization stream finished with them.
+
+```mermaid
+flowchart TD
+    C["caller stream: weight, H_data['H']"] --> E["quantize_exl3<br/>quant_stream.wait_stream(outer_stream)"]
+    E --> R["weight.record_stream(quant_stream)<br/>H.record_stream(quant_stream)"]
+    R --> F["finalize_capture_H<br/>block_ldl: L reuses H storage"]
+    F --> Q["ldlq(weight_r, L)<br/>records weight and L when called from another stream"]
+    Q --> D["L.record_stream(current) then del L"]
+    D --> O["outer_stream.wait_stream(quant_stream)"]
+    F -. "old: no record_stream, del L / weight" .-> X["block returned to the caller stream's pool<br/>while quant-stream kernels still read it"]
+    style X fill:#fee,stroke:#b22
+```
+
+`ldlq`, `fallback_quant` and `g_scale_gss` record their caller-stream inputs the
+same way when they are called from a stream other than the quantization stream.
+Nested calls from `quantize_exl3` already run on that stream, so those records
+are skipped.
+
+`quantize_tiles_multigpu` stages tiles through pinned host buffers. Those
+buffers were module globals, so two projection workers splitting tiles at the
+same time (including under `PYTHON_GIL=0`) could reallocate or overwrite each
+other's in-flight DMA staging. They are now owned per thread (`_pinned_tls`),
+and each device's slice is enqueued under `torch.cuda.device(device)`.
+
+| Before | After |
+| --- | --- |
+| `pinned_tiles`/`pinned_q_tiles`/`pinned_q_idx` module globals (`quantize.py`, `get_pinned`) | `_pinned_tls = threading.local()` per worker thread |
+| Multi-GPU slice loop entered only `torch.cuda.stream(stream)` | `torch.cuda.device(device), torch.cuda.stream(stream)` |
+| `weight`, `H`/`L`, GSS `tiles` freed without `record_stream` | Recorded on the quantization stream before release |
+
+`tests/kernels/test_exl3_quant_stream_lifetime.py` checks the per-thread
+pinned buffers, the quantization-stream records and bit-exact results from
+concurrent `quantize_exl3` calls.
+
+### Integer-rate Viterbi launch and edge history
+
+The integer-rate tile encoder (`quantize_tiles` in
+`gptqmodel_ext/exllamav3/quant/quantize.cu`, `K = 1..8`) used one CTA per tile
+and an `int16` edge history of `256 x (65536 >> K)` entries per scratch slot.
+`_quantize_tiles_with_workspace` split any tile set larger than the slot count
+into several launches. The half-rate (`quantize_tiles_frac`), Q4NX and R4NX
+encoders are unchanged.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before"]
+        O1["_quantize_tiles_with_workspace"] --> O2["_stream_temp_buffers(device, K, stream, batch)<br/>int16 history, 65536 >> K per step"]
+        O2 --> O3["for each batch of <= slots tiles:<br/>quantize_tiles_kernel<<<tiles, 1024>>>"]
+    end
+    subgraph NEW["After"]
+        N1["_quantize_tiles_with_workspace"] --> N2["_stream_temp_buffers(..., compact_edges=True)<br/>uint8 history: K-bit symbol per edge"]
+        N2 --> N3{"KernelConfig.exl3_tile_batch set?"}
+        N3 -- "No" --> N4["one launch<br/>grid = min(tiles, slots, SMs), CTAs loop over tiles"]
+        N3 -- "Yes" --> N5["split into exl3_tile_batch launches"]
+        N4 --> N6["quantize_tiles_rescaled_kernel<<<1, 1024>>><br/>exits at once when the stream status flag is 0"]
+        N5 --> N6
+        N6 -. "flag: NONFINITE" .-> P["affected tiles poisoned: NaN weights, zero indices<br/>Python raises RuntimeError"]
+        P -. "flag: SATURATED as well" .-> R
+        N6 -. "flag: SATURATED" .-> R["re-solve flagged tiles with a bounded<br/>rescaled cost, then clear the flag"]
+        style P fill:#fee,stroke:#b22
+        style R fill:#fff4e5,stroke:#c77700
+    end
+```
+
+- The history stores only the winning `K`-bit symbol per edge (two per byte for
+  `K <= 4`), and the first pass skips history steps the backward walk never
+  reads. The previous edge is rebuilt as `((k << (16 - K)) | edge) >> K`. The
+  kernel still accepts the legacy `int16` history.
+- A persistent grid of `min(tiles, scratch_slots, SMs)` CTAs keeps the active
+  history L2-resident and removes tail waves. `KernelConfig.exl3_tile_batch`
+  still forces host-side splitting.
+- On SM80+ CUDA, transition costs accumulate in native `half2`; ROCm and older
+  CUDA keep FP32 accumulation. The anchor argmin breaks ties by a fixed edge key,
+  so results are deterministic for a given device class but are not bit-identical
+  to the previous kernel.
+- The status flag and the launch-pair mutex are per `(device, stream)`, so
+  threads sharing the quantization stream cannot interleave a fast launch with
+  another thread's fallback launch. Launch attributes are cached per device and
+  kernel with atomic publication. The 4-byte flag is a tensor from PyTorch's
+  caching allocator, allocated on its own stream and kept for the life of the
+  process, so a first launch on a new stream reuses cached blocks when the
+  driver reports no free memory instead of failing in `cudaMalloc`.
+- `quantize_tiles`, `ldlq` and `g_scale_gss` raise `RuntimeError` when a NaN/Inf
+  input poisons a tile, instead of returning a silently wrong encoding.
+- The two flags are independent. When one launch sets both, the fallback first
+  poisons the non-finite tiles and then still re-solves the saturated finite
+  tiles, so their encoding matches a launch without the non-finite tile.
+
+On the single-device path `ldlq` permutes each 16-row span straight into a
+reusable tile buffer and writes indices into the `encoded` slice, `block_ldl`
+applies the diagonal-block inverses with batched GEMMs bounded to 64 MiB of
+temporaries, and the `prod_cache` update only touches rows that a later span
+still reads.
+
+`tests/kernels/test_exl3_trellis_opt.py` and
+`tests/kernels/test_exllamav3_quantize_tiles.py` cover compact vs legacy
+history parity, persistent wrap-around, the Torch oracle for `K = 1..8`,
+poisoning, concurrent first use and the LDLQ/`block_ldl` rewrites.
+
+### Concurrent single_use Hessian finalization
+
+`prepare_capture_H` and `finalize_capture_H` used to hold the process-wide
+`finalize_capture_H_mutex` for every module, so per-device quantization workers
+finalized their Hessians one at a time. A `single_use` `H_data` belongs to one
+module and one worker, so only shared `H_data` still needs the mutex.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before"]
+        O1["prepare_capture_H / finalize_capture_H"] --> O2["finalize_capture_H_mutex<br/>(every H_data)"]
+        O2 --> O3["block_ldl: cholesky, then free_mem() on OOM"]
+        O3 --> O4["get_hadamard_dt: lru_cache, tensor published<br/>before its H2D copy finished"]
+    end
+    subgraph NEW["After"]
+        N1["prepare_capture_H / finalize_capture_H"] --> N2{"H_data single_use?"}
+        N2 -- "No (shared)" --> N3["finalize_capture_H_mutex"]
+        N2 -- "Yes" --> N4["no lock: runs on the worker's stream"]
+        N3 --> N5
+        N4 --> N5["block_ldl: one-time CUDA linalg init under a lock,<br/>inside the OOM try-block"]
+        N5 -- "OOM" --> N6["CPU cholesky and CPU diagonal-block inverse<br/>no gc.collect / empty_cache"]
+        N5 --> N7["get_hadamard_dt: locked cache keyed by<br/>(n, device with index, dtype, scale);<br/>creating stream synchronized before publish"]
+        N6 --> N7
+        style N6 fill:#fff4e5,stroke:#c77700
+    end
+```
+
+- PyTorch loads its CUDA linalg library lazily, and two threads making the
+  first linalg call at the same time fail with `lazy wrapper should be called
+  at most once`. A 1x1 `cholesky_ex`/`inv_ex` probe runs once under a lock.
+  If the probe itself hits OOM the flag stays unset, `block_ldl` takes the CPU
+  path, and the next call retries the probe.
+- The CPU OOM path no longer calls `free_mem()`. PyTorch's caching allocator
+  already frees cached blocks and retries before it raises OOM, while a global
+  `gc.collect()` or `empty_cache()` from one worker stalls the other workers'
+  streams.
+- Hadamard matrices are read-only and shared by every worker stream, so the
+  cache never evicts: an evicted tensor could still be in use by a kernel on
+  another stream. It holds one entry per Hadamard size, device, dtype and scale.
+- `DevCtx::get_num_sms` is called on every kernel launch; after the first query
+  per device it reads an atomic instead of taking the `DevCtx` mutex.
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
@@ -543,4 +694,10 @@ parity.
   freed only when no kernel, plan, or Torch tensor references it.
 - An EXL3 quantization stream is process-wide per device. The tile scratch is
   keyed by that stream, so one device never holds more than one scratch pair.
+- A caller-stream tensor that EXL3 quantization reads on its own stream is
+  recorded on that stream before it is released. Multi-GPU pinned staging
+  buffers are owned by one thread.
+- The integer-rate EXL3 tile scratch uses a compact `uint8` history and is
+  cached under its own key, so it is never handed to the half-rate encoder,
+  which still requires `int16` histories.
 - FP8 checkpoint-load peak (item 3 of #4387) is not addressed by this change.

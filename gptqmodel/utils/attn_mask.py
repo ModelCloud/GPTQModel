@@ -8,7 +8,23 @@ from __future__ import annotations
 import torch
 
 
-def normalize_seq_mask(mask: torch.Tensor | None, seq_len: int | None = None) -> torch.Tensor | None:
+def position_ids_from_mask(mask: torch.Tensor) -> torch.Tensor:
+    """Number valid tokens along the sequence, using the generation convention for padding."""
+    positions = mask.long().cumsum(-1) - 1
+    return positions.masked_fill_(mask == 0, 1)
+
+
+def is_compression_count_mask(mask: object, seq_len: int | None) -> bool:
+    """Indexed decoder layers receive one integer prefix count per token boundary."""
+    return (
+        torch.is_tensor(mask) and seq_len is not None and mask.ndim == 2
+        and mask.dtype == torch.long and mask.size(-1) == seq_len + 1
+    )
+
+
+def normalize_seq_mask(
+    mask: torch.Tensor | dict[str, torch.Tensor | None] | None, seq_len: int | None = None,
+) -> torch.Tensor | None:
     """
     Normalize a variety of HF attention mask formats to a boolean keep-mask [B, S].
     True = keep (attended), False = drop (padding/fully-masked).
@@ -20,8 +36,19 @@ def normalize_seq_mask(mask: torch.Tensor | None, seq_len: int | None = None) ->
       - [B, T, T] and [B, 1, T, T] causal masks; the query axis is collapsed
         with `any` so a token is kept when at least one query may attend to it.
     """
+    if isinstance(mask, dict):
+        # Transformers 5.26 compressed attention supplies cumulative valid-token counts.
+        counts = mask.get("compression")
+        if counts is not None:
+            if seq_len is not None:
+                counts = counts[..., -(seq_len + 1):]
+            return counts.diff(dim=-1) > 0
+        mask = mask["sliding_attention"]
     if mask is None:
         return None
+
+    if is_compression_count_mask(mask, seq_len):
+        return mask.diff(dim=-1) > 0
 
     m = mask
     # Convert numeric to bool 'keep' (HF tends to use >0 for keep; extended masks use big negatives for masked)

@@ -1,0 +1,346 @@
+<!-- SPDX-FileCopyrightText: 2026 ModelCloud.ai
+SPDX-License-Identifier: Apache-2.0 -->
+
+# Transformers dependencies and standalone model coverage
+
+## Install the standalone runtime
+
+Build the pure-Python wheel from a repository checkout. The build uses the shared `gptqmodel_torch` sources and the GPT-QModel release version.
+
+```sh
+python -m pip install 'setuptools>=84.2.1,<85'
+python scripts/build_standalone_wheel.py --out-dir dist
+python -m venv .venv-standalone
+.venv-standalone/bin/python -m pip install dist/gptqmodel_torch-*.whl
+.venv-standalone/bin/python -I -c 'from gptqmodel_torch import supported_model_types; print(supported_model_types())'
+```
+
+Use a dedicated environment because the full GPT-QModel distribution ships the same Python package. The standalone distribution depends on PyTorch and DataShoal. DataShoal pulls in LogBar. Install a PyTorch build appropriate for the target hardware before installing the wheel if needed.
+
+For DeepSeek V4.1 checkpoints with Engram vocabulary tables, install the wheel with its `engram` extra. This adds Tokenizers for reading the local vocabulary. The V4.1 runtime uses BF16 activations and accepts the original block-32 mixed FP8 and FP4 checkpoint or its standalone INT4 GPTQ v2 conversion. Conversion keeps the Engram tables, media tower, and draft head in their source layouts.
+
+For a local packed checkpoint from a supported architecture, pass token IDs directly to the loaded model.
+
+```python
+import torch
+from gptqmodel_torch import load_checkpoint
+
+model = load_checkpoint("/path/to/packed", device="cpu")
+with torch.inference_mode():
+    logits = model(input_ids=torch.tensor([[1, 2, 3]])).logits
+```
+
+## Prepare images for LLaVA checkpoints using CLIP
+
+`ClipImagePreprocessor.from_checkpoint(directory)` reads CLIP settings from the local processor sidecar and returns the batched NCHW `pixel_values` accepted by standalone LLaVA. It accepts uint8 RGB PyTorch tensors in CHW or NCHW order. Install Pillow if you want to pass a Pillow image. Pass expanded token IDs alongside the pixels, or use the prompt processor below.
+
+```python
+from gptqmodel_torch.clip_image import ClipImagePreprocessor
+
+preprocess = ClipImagePreprocessor.from_checkpoint("/path/to/packed")
+pixel_values = preprocess(rgb_image)
+logits = model(input_ids=input_ids, pixel_values=pixel_values).logits
+```
+
+To assemble one rendered chat prompt, install the optional `tokenizers` package. Supply the role markers and generation prefix used by your checkpoint and one raw image per placeholder, in prompt order. The returned dict can also be supplied as `processor_inputs` to continuous dispatch.
+
+```python
+from gptqmodel_torch.llava_prompt import LlavaPromptProcessor
+
+prepare = LlavaPromptProcessor.from_checkpoint("/path/to/packed")
+inputs = prepare("USER: <image>\nDescribe the image. ASSISTANT:", images=rgb_image)
+logits = model(**inputs).logits
+```
+
+This path supports generic `TokenizersBackend` and `PreTrainedTokenizerFast` checkpoints, plus the byte-fallback BPE `LlamaTokenizer` serialized with LLaVA 1.5 (`legacy=false`, BOS enabled and EOS disabled). The local `tokenizer.json` must encode the complete normalization, added tokens, and optional BOS/EOS postprocessor. Use `add_special_tokens=False` when the rendered string already includes them. The LLaVA processor settings must specify the CLIP patch size, one extra CLS token and the model’s feature selection strategy. Tokenizer subclasses with Python-specific behavior and message-to-chat-template rendering require their original processor.
+
+## Gemma 4 media inputs
+
+Standalone `gemma4` accepts regular Gemma 4 processor outputs for image, video and audio conditioning. Image and video inputs use flattened RGB patches with two-axis patch positions. Audio inputs use batched mel spectrograms and their time masks. Pass the expanded `input_ids`, `mm_token_type_ids`, and corresponding media tensors to the model or as `processor_inputs` to continuous dispatch. Use the checkpoint's processor to prepare raw images, videos, and waveforms. The regular and Unified checkpoints have distinct media encoders and preprocessing contracts. The regular route currently supports the dense Gemma 4 text decoder.
+
+## Gemma 3n text, image, and audio
+
+The `gemma3n_text` decoder uses the base standalone wheel. Install the wheel with the `gemma3n` extra for the `gemma3n` conditional model's timm MobileNetV5 tower. Pass expanded token IDs with `pixel_values` for images or `input_features` and `input_features_mask` for audio. Continuous dispatch accepts the same prepared tensors per request and retains the decoder's shared KV pages during generation.
+
+## Condition a BART-family decoder on prepared encoder states
+
+The standalone causal decoder heads for BART, mBART, Pegasus, Blenderbot, Blenderbot Small, PLBART, Marian, MVP, TrOCR and BigBird-Pegasus accept a decoder prefix as `input_ids`. To condition generation on a source, pass `encoder_hidden_states` with shape `[batch, source_length, d_model]` and an optional `encoder_attention_mask` with shape `[batch, source_length]`. A mask value of zero excludes that source position. Continuous dispatch takes one source per request through `processor_inputs` with the same field names and reuses its cross-attention projections during decoding. These registered checkpoint heads contain the decoder only. Use the matching encoder to prepare source states. TrOCR accepts image-encoder states whose width is `cross_attention_hidden_size` when that field is set. Its fixed sinusoidal positions derive from token IDs and the cached decoder length. BigBird-Pegasus runs the dense causal decoder on prepared source states.
+
+For Marian checkpoints with separate vocabularies, both the target embedding and the output projection must have `decoder_vocab_size` rows. Blenderbot Small follows the registered decoder’s `scale_embedding` setting before embedding normalization. Its default is `false`.
+
+## Decode with ProphetNet prediction streams
+
+`ProphetNetForCausalLM` accepts decoder token IDs and optional prepared `encoder_hidden_states` and `encoder_attention_mask`. The forward output exposes next-token `logits` with shape `[batch, length, vocabulary]` and, for `ngram > 1`, `logits_ngram` with shape `[batch, ngram - 1, length, vocabulary]`. Request `output_attentions` or `output_hidden_states` to inspect the content and prediction streams separately. Continuous dispatch evaluates the full prefix, caches the content stream and uses the first prediction stream for greedy continuation. Pass prepared sources through `processor_inputs` for conditioned requests.
+
+## Decode a Whisper segment
+
+Load a packed `WhisperForConditionalGeneration` checkpoint and pass one fixed-length log-Mel segment per request. The processor for that checkpoint determines the number of mel bins and frames. Supply the decoder prefix IDs, including the desired language, task and timestamp-control tokens. Continuous dispatch performs greedy decoding and accepts caller-provided EOS IDs.
+
+```python
+from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch.whisper_audio import WhisperWaveformProcessor
+
+model = load_checkpoint("/path/to/packed", device="cuda")
+processor = WhisperWaveformProcessor.from_checkpoint("/path/to/packed")
+source = processor(mono_pcm, sampling_rate=16000)
+engine = model.continuous_dispatch()
+engine.submit(0, decoder_prefix_ids, processor_inputs=source, max_new_tokens=32, eos_token_ids=[eos_id])
+generated = []
+finished = False
+while not finished:
+    for _, token, finished in engine.step():
+        generated.append(token)
+```
+
+Input features have shape `[1, num_mel_bins, 2 * max_source_positions]`. The encoder runs once per submitted segment. Each request retains its own encoder-attention keys and values while the decoder reuses its self-attention pages. The waveform processor accepts unit-amplitude floating point or signed int16 PCM at the configured sampling rate. It right-pads or truncates each recording to one segment and returns float32 features and a frame attention mask on the input device. A two-dimensional tensor represents a batch of mono recordings. A list can contain recordings of different lengths. Callers handle resampling, long-form segmentation, token suppression and timestamp postprocessing.
+
+For a decoder-only `WhisperForCausalLM` checkpoint, supply `input_ids` directly. To condition on already encoded audio, pass `encoder_outputs=(hidden_states,)` to each forward call or `processor_inputs={"encoder_outputs": (hidden_states,)}` once at dispatch submission. Each source has shape `[1, source_length, d_model]`. Omit the source for text-only generation. A dispatcher can interleave both kinds of request.
+
+## Inspect checkpoint configs and packed tensors
+
+The standalone wheel can resolve a local config for every model type registered in GPT-QModel. Pass one or more checkpoint directories to inspect them in bulk. Each directory produces one JSON record. A failed inspection sets a nonzero exit status after the remaining directories have been inspected.
+
+```sh
+python -m gptqmodel_torch.checkpoint_inspection --config-only /path/to/model-a /path/to/model-b
+python -m gptqmodel_torch.checkpoint_inspection /path/to/model-a /path/to/model-b
+```
+
+Config inspection preserves nested architecture metadata and uses the same trusted family selection as standalone loading and conversion. An explicit model type takes precedence over legacy architecture hints. The original alternating-attention Ministral checkpoint is identified by its declared Mistral layer schedule. The legacy MiniCPM architecture name is accepted when the model type is absent. Checkpoint-supplied Python paths are treated as data.
+
+Full inspection reads safetensors headers and checks shard membership, packed projection companions, dtype, group count, and dimensions for INT4 AWQ GEMM or GPTQ. It reports the stored tensor bytes and number of logical weights in packed projections. These checks apply even before a family has a standalone forward implementation. They verify the physical checkpoint layout. Numerical support requires executing the particular model and quantizer. For ordinary floating-point checkpoints the report describes the stored tensors.
+
+After changing model definitions, regenerate the trusted registry in a development environment with `python scripts/generate_checkpoint_registry.py`. Its `--check` option verifies the committed export. The runtime wheel consumes only declarative metadata. The integrated and standalone RWKV and xLSTM decoders also reuse the same tensor blocks, including their stabilized recurrent updates. Their constructors select ordinary or packed projections according to the checkpoint format, while xLSTM keeps the exponential memory gates dense.
+
+## Audit model coverage
+
+Run the inventory from the repository root in the GPT-QModel development environment. It reads the live `MODEL_MAP`, including aliases and registrations added after its initial dictionary declaration.
+
+```sh
+python scripts/audit_standalone_models.py --json /tmp/gptqmodel-standalone.json
+```
+
+The summary gives the registry total, declared standalone entries, importable standalone classes, calibrated GPTQ plans, model tasks and overlapping dependency groups. The JSON indexes evidence by exact, case-sensitive registry key. The following command shows the integrated and standalone paths for Mixtral.
+
+```sh
+python -c 'import json; r=json.load(open("/tmp/gptqmodel-standalone.json"))["mixtral"]; print(r["model_source"], r["standalone_decoder"], r["architecture_features_in_model_source"])'
+```
+
+For a completion gate, add `--require-all`. The command writes the entire report, prints every missing or unimportable registration, and exits with status 1 if any remain. This gate measures **selection and import coverage**. It runs before checkpoint loading or model construction.
+
+## What the audit measures
+
+| Evidence per registry key | Interpretation |
+| --- | --- |
+| Definition, model and config loaders, selected source, optional processor and tokenizer | The integrated checkpoint entry points. Task-aware native registries are resolved before scanning. An entry can select multiple model implementations from checkpoint metadata, as with Kimi Linear. |
+| Task and source features | The inference surface exposed by the registered head and features referenced by the selected module. Different configurations in one module can activate different features. A feature implemented in a parent class or delegated submodel can be absent from this column. |
+| Direct Transformers symbols and groups | Syntactic imports in the selected model source and config or config-loader source, including imports under conditions and inside functions. |
+| Transitive Transformers symbols and groups | Imports reachable by following explicit Python import statements into other local port modules. These include optional training, processor and generation imports. Dynamic imports and non-port third-party dependencies are outside this scan. Group totals count registry keys and can overlap. |
+| Declared standalone entry, importable standalone class, import error | A separate Python process queries the standalone registry and resolves each model type while refusing imports of `transformers` and `gptqmodel`. A missing module and a missing registry key remain distinguishable. |
+| Standalone calibrated GPTQ | The selected standalone class has a layerwise calibration plan associated with its model type. Conversion validates the plan against the checkpoint's full packed projection set before publishing. |
+
+A selected class can still reject a given configuration, quantizer, feature or tensor layout. **End-to-end support** requires a numerical checkpoint test through `gptqmodel_torch.load_checkpoint` in the clean process. Exercise a real single-file or indexed fixture, compare dense or packed logits with the integrated port, then compare cached continuations and the public generation or task output. A tokenizer or media processor, where required, has its own input contract. The framework-free boundary for pretokenized or preprocessed inputs can be tested separately from text or media preprocessing.
+
+## Calibration coverage
+
+The standalone converter supports weight-only round-to-nearest for its registered decoder families. The audit lists the models that also support sequential, activation-calibrated GPTQ on CPU. The caller supplies representative unpadded token IDs. The converter initializes the model's embedding and position modules, collects projection input covariance, applies Hessian-based error feedback, and replays packed groups before calibrating later projections. It materializes one decoder layer at a time and keeps calibration hidden states in host memory. A separate tokenizer can produce these token IDs. The quantized checkpoint uses the same standalone loader and paged decoder as an RTN checkpoint.
+
+Falcon and legacy RefinedWeb, Apertus and Apertus 1.5 text, the classic GPT families, and EXAONE 3 and 4 use this replay path with their own projection layouts. The MiniCPM plan covers dense MLP checkpoints. MiniCPM expert checkpoints use weight-only conversion.
+
+```mermaid
+flowchart LR
+    A[Source embeddings and positions] --> B[Calibration activations]
+    B --> C[Source layer]
+    C --> D[Capture the next projection group]
+    D --> E[Pack the group and replay the layer]
+    E -->|Unprocessed projections| D
+    E -->|Layer complete| F[Activations for the next layer]
+```
+
+## Reusing port implementations
+
+Keep the installed Transformers implementation as the development oracle for the integrated surface. Move shared inference code into ordinary modules under `gptqmodel_torch`. Existing integrated ports can import those modules and keep their Transformers-facing config, pretrained-model, processor and output wrappers. The standalone loader imports the shared modules directly. This direction avoids importing `gptqmodel` during standalone startup and avoids installing a substitute package named `transformers`.
+
+The native ports and standalone GPT decoders share a package-owned PyTorch activation registry. The CTRL route uses the classic GPT checkpoint backbone, sinusoidal positions, and the original control tokens. The DBRX ports share rotary and router operations, and Qwen2-VL and Qwen2.5-VL share multimodal rotary channel selection. The standalone Qwen vision paths accept processor-produced image patches or video frames and grids. Each paged request retains its own rotary offset for subsequent text tokens.
+
+PanGu-α uses the classic GPT backbone and learned position embeddings. Its final block applies `ln_f` before attention and uses a separate `wqe` query for each request position. Calibrated GPTQ replays that same block and measures query and key/value inputs separately. Conversion preserves the released causal-mask buffers for the integrated loader. The standalone dispatcher builds its active causal masks from request state. The published 2.6B release provides a legacy PyTorch file. The standalone loader and converter require safetensors.
+
+The integrated and standalone Llama decoders share gated MLP, weighted RMS normalization, and attention head operations. The integrated eager attention adapter preserves the attention weights it returns to callers. The standalone attention path uses PyTorch SDPA. Both Qwen hybrid paths use the same gated-delta update and convolution state operations. Standalone DeepSeek V2, DeepSeek V3, and Kimi-K2 store compressed latent KV and a rotary key in the paged cache.
+
+ERNIE 4.5 text decoders use interleaved rotary positions and the shared paged KV cache. The MoE route preserves the FP32 routing weights and score correction, supports dense and routed layer schedules, and retains the checkpoint's draft tensors during conversion. Ordinary generation loads the main decoder layers.
+
+| Model type | Previous standalone route | Current standalone route |
+| --- | --- | --- |
+| `ernie4_5` | Unsupported | Packed text decoding, weight-only conversion, and calibrated GPTQ |
+| `ernie4_5_moe` | Unsupported | Packed text decoding and weight-only conversion with routed and shared experts |
+
+```mermaid
+flowchart LR
+    A[Standalone checkpoint loader] --> B[ERNIE interleaved rotary attention]
+    B --> C[Paged KV]
+    C --> D[Dense MLP or FP32 expert router]
+    D --> E[Text logits]
+```
+
+The published 0.3B dense checkpoint matches 164 decoder tensors with 126 packable projections. The nine shards in the 21B-A3B MoE release match 5,492 decoder tensors, 5,380 packable projections and 12 draft tensors. [Dense release](https://huggingface.co/baidu/ERNIE-4.5-0.3B-PT/tree/b565cf6caebdb7a1eadf00100857b1ed5e044f12), [MoE release](https://huggingface.co/baidu/ERNIE-4.5-21B-A3B-PT/tree/87db95487941cb39592ee0abca3b9155a6d19c5c)
+
+The installed standalone wheel converted the released 0.3B checkpoint to INT4 AWQ. Its BF16 prefill and cached chunk logits matched the integrated eager route bitwise on CPU and NVIDIA GB10. The CUDA AWQ projection keeps split reductions and any stored bias in FP32 before rounding to the activation dtype.
+
+The standalone `lfm2` causal decoder uses the hybrid paged cache. Attention layers store KV pages. Short-convolution layers retain each request's last `conv_L_cache` projected inputs and share the causal depthwise operation with Mamba. The AWQ and GPTQ v2 checkpoint routes keep depthwise convolution weights dense.
+
+Granite SWASH uses the Granite multipliers and shared grouped-query attention with one learned sink per head. Each layer selects its own window and rotary base. A base of zero skips rotation. The standalone dispatcher retains full history for full-attention layers and gathers only the visible history for each sliding layer.
+
+| Checkpoint model type | Previous standalone route | Current standalone route |
+| --- | --- | --- |
+| `granite_swa` | Unsupported | AWQ GEMM and GPTQ checkpoint loading, weight-only conversion, and calibrated GPTQ |
+| `granitemoe_swa` | Unsupported | AWQ GEMM and GPTQ checkpoint loading and weight-only conversion, including optional shared experts |
+
+```mermaid
+flowchart LR
+    A[Standalone checkpoint loader] --> B[Granite SWA layer schedule]
+    B --> C[Layer rotary base or NoPE]
+    B --> D[Full or sliding paged KV]
+    C --> E[Grouped attention with learned sinks]
+    D --> E
+    E --> F[Dense MLP or routed and shared experts]
+```
+
+The published BF16 headers match 242 canonical source tensors for the 2B dense checkpoint and 4,314 for the 3B MoE checkpoint after expert-bank normalization. The published sizes have 168 and 4,200 packable projections respectively. [Granite SWASH 2B checkpoint](https://huggingface.co/ibm-granite/granite-swash-2b/tree/af1e3227100b61088eead48389ab5409b5d0e39c), [Granite SWASH 3B-A600M checkpoint](https://huggingface.co/ibm-granite/granite-swash-3b-a600m/tree/568a94fcfeff42a8cab9ee2ffea89fde12071282)
+
+NanoChat uses the shared paged attention path with reversed rotary sine, unweighted RMS normalization, and capped output logits. Its calibrated GPTQ plan packs both feed-forward projections and all four attention projections. The standalone decoder accepts prepared token IDs.
+
+Zamba keeps one copy of its shared attention block, with separate KV and recurrent state for every layer that calls it. TeleChat retains per-head fused key and value weights and uses the same length-dependent rotary tables as the integrated model. A.X-K1 and GLM-4.7-Flash use the shared compressed MLA cache with their own expert routing and checkpoint layouts. BitNet keeps online activation quantization and accepts the floating-point latent-weight conversion route. BigBird causal checkpoints use the BERT runtime with `original_full` attention.
+
+Mellum reuses Qwen3MoE projections and expert loading for both dense and sparse layers. The declared full and sliding layers use separate rotary tables, including YaRN on full layers in the released Mellum2 Instruct config. Packed conversion supports weight-only INT4 AWQ and GPTQ, and dispatch retains the configured cache window for each layer. The existing Qwen3 route serves released Marin-32B checkpoints that declare `qwen3`.
+
+MobileLLM reuses the Llama projections, optionally projecting logits through its input embedding. Each pass through a shared layer uses an independent KV slot. Calibrated GPTQ observes both passes and writes one set of packed projections per shared layer. The standalone decoder uses one rotary table per step and calculates dynamic NTK frequencies from each request's positions.
+
+The released Nanbeige4.2 decoder uses two visits to the same physical layer stack. The standalone route uses separate paged KV slots per visit and applies the shared final norm at the end of each loop. It accepts weight-only AWQ and GPTQ with prepared token IDs. N-gram embeddings, hyper-connections, split-loop layouts and depth attention require integrated inference.
+
+Dense Doge retains learned residual gains and derives attention biases from the current and cached values. The cache retains the full history because `keep_window_size` ranks keys by their learned scores. Equal scores retain the earlier keys, including in a padded batch. Standalone conversion supports AWQ and calibrated GPTQ for the Doge-20M layout with per-KV-head masks and Q/K normalization. The product-key MoE and older Doge layouts are outside this route.
+
+North Micro Vision uses the Cohere Compass text decoder and shared DeepStack feature injection. Pass processor-prepared `pixel_values` and `image_grid_thw` with the expanded prompt IDs. Continuous dispatch keeps the image state request-local through prefill.
+
+MPT preserves fused QKV, ALiBi, and the checkpoint's optional projection clipping. InternLM 1 keeps unrotated keys in the paged cache so every visible key can be rotated using the request's current NTK base. Its original checkpoint owns the per-layer rotary frequency buffers. InternLM2 and InternLM2.5 keep queries grouped with their corresponding key and value heads. All three use request-local rotary positions and calibrated GPTQ plans that follow their respective split or fused projections. LFM2 and InternLM2 share the packed feed-forward implementation for the `w1`, `w3`, and `w2` checkpoint projections.
+
+RoBERTa-PreLayerNorm keeps its pre-attention, pre-MLP, and final norms in the checkpoint's original locations. The ELECTRA causal generator keeps its factored embeddings and uses GELU in the prediction head even when the decoder blocks select another activation. Both reuse the standalone BERT decoder and cache.
+
+Fuyu uses the standalone Persimmon text decoder with a linear projection of flattened image patches. Pass the prepared patch tensor as `pixel_values` or `image_patches` alongside token IDs containing one placeholder per patch. Continuous dispatch projects each request's patches at prefill. The `Emu3` and `emu3_text_model` routes accept discrete token IDs and generate text or image token IDs. The image codec and composite Emu3 checkpoints have a separate runtime contract.
+
+The `llava_qwen2` route supports FastVLM and CLIP-based visual towers with a Qwen2 decoder. Install the `fastvlm` extra for the FastViTHD tower. It supplies timm for the image backbone. Pass the processor's image tensors and image sizes with the token IDs. The prefill adapter expands image placeholders and supplies only the resulting request-local text states and position metadata to paged decoding.
+
+Nemotron-H text uses separate recurrent, attention, dense MLP, and expert blocks in the order specified by the checkpoint. Requests retain Mamba2 state and KV pages only for the layers that use them. The 8B dense-text and sparse Nano checkpoint schemas were checked. The standalone route serves the causal language model without auxiliary MTP blocks.
+
+CWM uses Llama decoder blocks with full or sliding attention according to each layer's schedule. Sarvam-105B reuses DeepSeek's compressed latent cache and normalizes released expert tensor names during load. JAIS 2 uses affine LayerNorm and squared ReLU with the shared dense projection layer. Megatron-BERT and RemBERT use the same causal checkpoint and request-cache path as the other BERT variants, with their own checkpoint names and embedding widths.
+
+The LFM2-MoE route retains released `w1`, `w3`, and `w2` expert names. It reads fused source weights through checked shard ranges and keeps convolution state through the dense LFM2 cache. Granite 4.0 H-Tiny uses shared Mamba2 and attention layers with routed and shared experts in the released schedule. Baichuan 1 and 2 select rotary or ALiBi by checkpoint layout. Instella uses the shared OLMo2 query and key projection path with full-width RMS normalization before splitting into heads.
+
+FlexOlmo combines OLMo 2 full attention and post-branch normalization with OLMoE expert routing. The standalone converter accepts released split expert tensors and fused OLMoE expert banks, and emits independently packed expert projections for AWQ GEMM or GPTQ. Continuous dispatch uses the shared paged KV cache from prefill onward.
+
+GRIN-MoE shares PhiMoE's inference-time SparseMixer and retains the published `block_sparse_moe.experts` names. A checkpoint with `sliding_window` attends to that many preceding tokens plus the query, matching the released eager implementation. The standalone cache bounds its retained pages to the active attention span.
+
+XVERSE supports dense, 256K dense, and top-k MoE text checkpoints. The loader keeps published per-layer rotary frequencies and expert-router weights in FP32. It derives frequencies from the config when the checkpoint omits them. The 256K route calculates new rotary tables from each request's physical KV length and keeps previously cached keys at their original rotations. Dense checkpoints support calibrated GPTQ. MoE supports default and linear rotary scaling with weight-only conversion. For the 1,728-channel expert checkpoints, use a quantization group size of 64 or 32.
+
+The `mistral3` route supports Mistral Small 3.1 with a dense language decoder and Pixtral images. Pass prepared `pixel_values` and `image_sizes` with token IDs. Continuous dispatch supports distinct images and multiple rectangular images per request. The route covers checkpoints that select one vision layer.
+
+LFM2-VL projects SigLIP2 image features into the existing LFM2 text decoder. Pass the checkpoint processor's pixel tensors, spatial shapes, and pixel masks with the prompt IDs. The CPU and CUDA tests cover independent requests and two images in one request.
+
+DeciLM and Nemotron-NAS use the key and value head count, projection groups, and residual blocks declared for each layer. The standalone cache handles windowed layers and distinguishes retained sink tokens from the sliding window. Dynamic NTK prefill processes the full prompt for each request so it uses the intended rotary base from the first token. Jamba retains Mamba-v1 state for recurrent layers and KV pages for attention layers.
+
+The registered TrOCR, MVP, and BigBird-Pegasus causal heads can condition on prepared encoder hidden states. RoCBert accepts prompt-aligned shape and pronunciation IDs along with tokens, preserving those features for each request. GLM-4 MoE and Sarvam-30B use the released expert layouts, and Sarvam's fused source query, key, and value rows are read as bounded safetensors ranges. Youtu uses DeepSeek-style latent KV and a separate calibration group for each low-rank projection input.
+
+| Standalone entry point | Configuration selected by this expansion | Retained request state |
+| --- | --- | --- |
+| `load_checkpoint` for MPT, InternLM2, and Emu3 text | Fused QKV, grouped QKV, and Llama-style attention respectively | Paged KV |
+| `load_checkpoint` for RoBERTa-PreLayerNorm and ELECTRA | Registered causal head and checkpoint-owned normalization and embedding paths | Paged KV and optional cross-attention projections |
+| `load_checkpoint` for mBART and Pegasus | Registered causal decoder and prepared source states | Paged KV and request-local source projections |
+| `load_checkpoint` for Fuyu | Persimmon plus prepared image patches | Paged KV after media prefill |
+| `load_checkpoint` for LFM2 | Full-attention and short-convolution schedule | Paged KV and bounded convolution history |
+
+The production AWQ processor shares channel statistics, scale grid selection, and reconstruction-error reductions through `gptqmodel_torch.awq_search`. Model capture, replay, and folding still use the integrated processor. Registry coverage for standalone conversion continues to distinguish RTN and calibrated GPTQ.
+
+| Integration step | Framework dependencies to replace or isolate | Evidence required |
+| --- | --- | --- |
+| Config and checkpoint loading | Extract the inference fields currently read from `PreTrainedConfig`, including nested text, vision and audio configs. Reuse local safetensors index loading and packed tensor validation. Connect checkpoint keys, tied weights and architecture aliases to explicit constructors. | Round-trip dense and supported packed checkpoints, including sharded files. Check missing keys, tied embeddings and unsupported formats. |
+| Dense decoder layers | Share the existing port's projection ordering, normalization, positional encoding, attention mask and residual equations. Replace framework model outputs with lightweight named results. Make mask construction and cache access explicit arguments. | Compare full-prompt and cached logits, per-layer K/V and masked batches. Include GQA, sliding windows and rotary scaling where supported. |
+| Expert and recurrent models | Keep expert routing, tensor packing, grouped projections, convolution history and recurrent state in their original representation. Reuse the owned cache interfaces for ordinary K/V, compressed K/V, convolution and recurrent tensors. | Compare route IDs or expert contributions and per-request state over page boundaries. Cover late admission and cancellation. |
+| Conditional and multimodal models | Move encoder/decoder and cross-attention handoff, image patch placement, audio features and position metadata into explicit inputs. Keep processor entry points separate from embedding logic. | Compare two different source inputs with the same text prompt, encoder projection reuse, and continuation after media has been consumed. |
+| Nonstandard tasks and generation | Preserve the native output contract for headless representations, diffusion refinement, trajectories, scores, action predictions, waveforms and parallel audio codebooks. Some checkpoints expose only a decoder tower of a larger architecture. | Compare the appropriate native output and stopping rule for each task, including codes, scores or waveform samples where applicable. |
+
+Use the evidence for a specific family before deciding which pieces can be shared. Establish checkpoint and numerical equivalence with weight-loading and execution tests for the particular architecture.
+
+The released `qwen4_moe_text` route uses the same decoder as `qwen4_exp_text`. The integrated and standalone decoders share the Qwen4 hyperconnection, indexed-attention mask, compressed-state updates, gated delta rule, n-gram embeddings, and rotary operations. The standalone decoder uses the existing packed shared and routed experts. Both runtimes call the same FP32 softmax and top-k selection for Qwen4, including its ordering of tied router scores. The integrated decoder keeps its original expert weight layout.
+
+The standalone Qwen4 loader reads large per-layer embedding tables in validated row ranges. Each read uses at most 16 MiB or the configured materialization budget, whichever is smaller, subject to fitting a complete row. It fills the table directly on the requested device and casts each row range to the destination tensor's dtype.
+
+The `test_released_moe_checkpoint_cached_and_interleaved` regression in `tests/test_standalone_qwen4.py` uses reduced dimensions from the pinned 35B text config and a tied router. It checks production-calibrated AWQ and converted GPTQ v2 checkpoint logits on CPU and CUDA, including cached chunks and interleaved greedy generation in a process that blocks Transformers and GPT-QModel imports.
+
+The `qwen2_vl_text` and `qwen2_5_vl_text` checkpoint types are headless feature extractors. Their embeddings, decoder layers, and output norm live at the checkpoint root. `load_checkpoint(...)(input_ids=ids).last_hidden_state` returns one vector per token. Pass the result's `cache` to the next call to continue that sequence. Token generation uses the corresponding conditional-generation checkpoint with its trained LM head.
+
+Both headless routes reuse the Qwen2-VL text configuration, packed Qwen2 attention and MLP, multimodal rotary operations, and decoder KV cache. The regression in `tests/test_standalone_qwen_vl_text.py` compares features from packed production models on CPU and CUDA, including three spatial axes, a fourth packed-document axis, and interleaved independent caches.
+
+The dense `qwen3_vl` conditional generator uses the packed Qwen3 text decoder and the Qwen2-VL request-local rotary offsets, modal prefill adapter, and paged KV cache. Its vision tower shares patch projection, feed-forward layers, and spatial mergers with the native Qwen3-VL port. The standalone Qwen2-VL and Qwen3-VL towers also share patch ordering, axial rotary tables, and per-frame attention. Native and standalone Qwen3-VL combine DeepStack features in placeholder order and use the same interleaved text rotary operation as the standalone Qwen hybrid decoders.
+
+The Qwen3-VL cases in `tests/test_standalone_qwen2_vl.py` use processor-produced image, timestamped video, and combined media inputs from a sharded checkpoint. They compare both DeepStack levels, final media features, positions, cache offsets, packed logits, and interleaved generation on CPU and CUDA, including distinct images with identical prompt IDs.
+
+The `qwen3_vl_moe` conditional generator shares the dense Qwen3-VL vision tower, DeepStack injection, multimodal rotary positions, and paged request handling. Its language model uses the Qwen3-MoE layer selection, packed expert projections, and native top-k tie ordering. The loader splits fused expert banks under `model.language_model.layers` using the same checked safetensors byte ranges as the text-only MoE routes. Dense-only MLP layers retain their floating-point production layout.
+
+The MoE cases in `tests/test_standalone_qwen2_vl.py` cover a tied router, a dense-only layer, and sharded fused source experts. They compare processor-produced images, timestamped video, mixed media, independent cached continuations and interleaved generation across CPU and CUDA for both converted and production-calibrated packed checkpoints.
+
+The full `qwen3_5` and `qwen3_5_moe` generators reuse the Qwen3-VL patch tower and spatial merger, without DeepStack layers. The same request-local media positions feed the hybrid text decoder’s gated delta and full-attention layers. MoE checkpoints use the shared fused expert index reader under `model.language_model.layers`. Conversion preserves indexed `mtp.*` draft tensors for both families. Ordinary decoding reads only the main model. The Qwen3.5 tests in `tests/test_standalone_qwen2_vl.py` compare image, video and mixed-media features, cached logits, and interleaved generation.
+
+The `exaone4_5` standalone route loads the composite safetensors layout for ordinary image, video, or text generation. It uses the packed EXAONE 4 text decoder and the windowed vision tower also used by Qwen2.5-VL. EXAONE configures grouped key/value heads in the tower and uses sequential text positions for all prompt tokens, including visual placeholders. Supply flattened patches and grid tensors from a compatible processor. Weight-only conversion packs the language projections and preserves the floating-point vision tower and `mtp.*` payloads.
+
+| Checkpoint | Previous standalone route | Current standalone route |
+| --- | --- | --- |
+| `exaone4_5` | Unsupported | `StandaloneExaone45` image, video, and text generation |
+
+```mermaid
+flowchart LR
+    A[Prepared patches and grids] --> B[Windowed vision attention]
+    B --> C[Merge features into placeholder positions]
+    D[Prompt token IDs] --> C
+    C --> E[StandaloneExaone4]
+    E --> F[Request-local paged decode]
+```
+
+The 33B release's safetensors headers match 1,049 main tensor names and shapes, with 15 auxiliary tensors under `mtp.*`. The canonical main name and shape inventory has SHA-256 `24748407c52b13572552abbe77a88e07ffef90804223109335bfbb74bb25a23e`. [Pinned EXAONE 4.5 checkpoint](https://huggingface.co/LGAI-EXAONE/EXAONE-4.5-33B/tree/04a56cce97bc69861bd8120bad4ebf9f03c1856d)
+
+The `glm_ocr` route uses the packed GLM-4 text layers with three-axis positions, the shared patch attention with per-head query and key normalization, and a convolutional spatial merger. Supply flattened patches, grid tensors and `mm_token_type_ids` from a compatible processor. Prefill keeps the position offset with each request so interleaved generation can continue after either image or video inputs.
+
+| Checkpoint | Previous standalone route | Current standalone route |
+| --- | --- | --- |
+| `glm_ocr` | Unsupported | `StandaloneGlmOcr` image, video, and text generation |
+
+```mermaid
+flowchart LR
+    A[Prepared patches and grids] --> B[Spatial vision attention and merger]
+    B --> C[Media placeholder embeddings]
+    D[Prompt and modality IDs] --> C
+    C --> E[Packed GLM-4 with multimodal positions]
+    E --> F[Request-local paged decode]
+```
+
+The released checkpoint normalizes to 526 main tensors with 112 packable text projections. The standalone converter reads the two feed-forward operands from their fused source tensor and keeps the 16 draft-layer tensors for serialization. Ordinary generation uses the main layers. The canonical main name and shape inventory has SHA-256 `cc8b6e12e9a4dd960d487dd08d45f8fea3c78fe23cc0abe62b3f7d84bdc95f87`. [Pinned GLM-OCR checkpoint](https://huggingface.co/zai-org/GLM-OCR/tree/2e85a62840ccac27daa451df36c736c4636b8628)
+
+The Qwen4 dense, released MoE and Qwen4-Exp conditional generators use the same Qwen3.5 vision tower, image and video positions, and request-local media prefill. Both routed variants retain the original placeholder IDs for n-gram embeddings and reconstruct sharded PLE tables under `model.language_model.layers`. Conversion preserves the released `tokenizer-compat` assets when present. All three variants use the Qwen4 decoder's compressed attention and recurrent state across decoding steps.
+
+| Checkpoint model type | Previous standalone route | Current standalone route |
+| --- | --- | --- |
+| `qwen4`, `qwen4_dense`, `qwen4dense` | Unsupported | Dense vision and text |
+| `qwen4_exp` | Unsupported | Experimental MoE vision and text |
+| `qwen4_moe`, `qwen4moe` | Vision via `qwen4_moe` | Released MoE vision and text |
+
+```mermaid
+flowchart TD
+    A[decoder_class] --> B[qwen4_decoder_class]
+    B --> C{Text-only checkpoint metadata}
+    C -->|Yes| D[StandaloneQwen4]
+    C -->|No| E[Qwen4 conditional generator]
+    E --> F[Qwen3VisionTower]
+    F --> D
+    D --> G[Request-local compressed KV and recurrent state]
+```
+
+A causal architecture, `language_model_only: true`, or the exact legacy Qwen4-Exp 35B text geometry selects the standalone text layout and requires decoder tensors directly under `model`. The conditional generator checks the outer and nested architecture types and expects decoder tensors under `model.language_model`. The packed loader verifies the selected tensor keys and shapes in both cases. Qwen4 cases in `tests/test_standalone_qwen2_vl.py` compare mixed-media logits, independent cached continuations and interleaved generation for reduced INT4 checkpoints.
+
+The original Qwen3.8-Flash-Next config and 131 safetensors headers resolve to 75,132 standalone source tensors after expert and PLE normalization. Their canonical name and shape inventory has SHA-256 `2dab288125205578b53f0ce86d35e4d990e50da9de651cc35264878ccb1ffb62`. [Pinned Qwen3.8-Flash-Next checkpoint](https://huggingface.co/Qwen/Qwen3.8-Flash-Next/tree/21a7c3ca68484a9987d62fd51b78130d9b9a11f8)

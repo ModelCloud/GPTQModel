@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import math
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -40,7 +41,7 @@ from gptqmodel.packaging.tokenizer import (
     TOKEN_TYPE_USER_DEFINED,
     build_tokenizer_metadata,
 )
-from gptqmodel.quantization.config import GGUFConfig
+from gptqmodel.quantization.config import META_FIELD_QUANTIZER, GGUFConfig
 
 
 gguf = pytest.importorskip("gguf")
@@ -136,10 +137,13 @@ def _build_checkpoint(
     attention_bias=False,
     mlp_bias=False,
     heads=HEADS,
+    quantizer_meta=None,
 ):
     from safetensors.torch import save_file
 
     qcfg = GGUFConfig(bits="q4_k_m", dynamic=dynamic or {})
+    if quantizer_meta is not None:
+        qcfg.meta_set_versionable(META_FIELD_QUANTIZER, list(quantizer_meta))
     tensors = {}
 
     def put(name, tensor):
@@ -303,6 +307,22 @@ def test_metadata_and_tokenizer_arrays(tmp_path):
     assert reader.get_field("tokenizer.ggml.eos_token_id").contents() == 1
 
 
+def test_merges_escape_literal_spaces():
+    from gptqmodel.packaging.tokenizer import _merges
+
+    class _Backend:
+        def to_str(self):
+            return json.dumps(
+                {"model": {"merges": [["a", "b"], ["c d", "e f"], "g h"]}}
+            )
+
+    assert _merges(SimpleNamespace(backend_tokenizer=_Backend())) == (
+        "a b",
+        "c\u0120d e\u0120f",
+        "g h",
+    )
+
+
 def test_loads_the_tokenizer_from_the_checkpoint_directory(tmp_path):
     root = tmp_path / "ckpt"
     root.mkdir()
@@ -333,6 +353,32 @@ def test_native_reader_agrees_with_the_oracle(tmp_path):
     assert native["blk.0.attn_q.weight"].tensor_type.name == "Q4_K"
     # GGUF stores the logical [out, in] matrix with its dimensions reversed.
     assert tuple(int(value) for value in native["blk.0.attn_q.weight"].shape.tolist()) == (HIDDEN, Q_DIM)
+
+
+def test_inspect_only_reader_preserves_the_verify_view(tmp_path):
+    """The read-back check must see the same tensors in either reader mode."""
+
+    from gptqmodel.utils.internal_gguf import GGUFReader as NativeReader
+
+    root = tmp_path / "ckpt"
+    root.mkdir()
+    _build_checkpoint(root)
+    out = _run_package(root, tmp_path)
+
+    full = NativeReader(str(out))
+    fast = NativeReader(str(out), _inspect_only=True)
+
+    def view(reader):
+        return [
+            (tensor.name, tensor.tensor_type, tuple(tensor.shape.tolist()))
+            for tensor in reader.tensors
+        ]
+
+    assert view(fast) == view(full)
+    # The fast view skipped the per-element decode: the tokenizer vocabulary
+    # array has no element indices, while the full reader has one per token.
+    assert full.fields["tokenizer.ggml.tokens"].data
+    assert fast.fields["tokenizer.ggml.tokens"].data == []
 
 
 def test_llama_permutes_qk_rows_and_keeps_every_row(tmp_path):
@@ -600,6 +646,60 @@ def test_signed_extra_metadata_round_trips(tmp_path):
 
     reader = gguf.GGUFReader(str(_run_package(root, tmp_path, metadata={"fixture.offset": -7})))
     assert reader.get_field("fixture.offset").contents() == -7
+
+
+def test_generated_fingerprint_metadata(tmp_path, monkeypatch):
+    import gptqmodel.packaging.gguf_package as gguf_package
+    from gptqmodel import __version__
+
+    monkeypatch.setattr(gguf_package, "resolve_commit", lambda: "abc1234", raising=False)
+    root = tmp_path / "ckpt"
+    root.mkdir()
+    _build_checkpoint(root, quantizer_meta=["gptqmodel:6.0.3", "optimum:2.3.0"])
+    reader = gguf.GGUFReader(str(_run_package(root, tmp_path)))
+
+    assert reader.get_field("general.quantized_by").contents() == "GPT-QModel"
+    assert reader.get_field("gptqmodel.version").contents() == __version__
+    assert reader.get_field("gptqmodel.commit").contents() == "abc1234"
+    # The checkpoint's own producer tags, not the packaging version.
+    assert list(reader.get_field("gptqmodel.quantizer").contents()) == [
+        "gptqmodel:6.0.3",
+        "optimum:2.3.0",
+    ]
+
+
+def test_fingerprint_omits_an_unresolved_commit(tmp_path, monkeypatch):
+    import gptqmodel.packaging.gguf_package as gguf_package
+    from gptqmodel import __version__
+
+    monkeypatch.setattr(gguf_package, "resolve_commit", lambda: None, raising=False)
+    root = tmp_path / "ckpt"
+    root.mkdir()
+    _build_checkpoint(root, quantizer_meta=["gptqmodel:7.14.0"])
+    reader = gguf.GGUFReader(str(_run_package(root, tmp_path)))
+
+    assert reader.get_field("gptqmodel.commit") is None
+    assert reader.get_field("general.quantized_by").contents() == "GPT-QModel"
+    assert reader.get_field("gptqmodel.version").contents() == __version__
+
+
+def test_refuses_metadata_that_replaces_the_fingerprint(tmp_path, monkeypatch):
+    import gptqmodel.packaging.gguf_package as gguf_package
+
+    monkeypatch.setattr(gguf_package, "resolve_commit", lambda: "abc1234", raising=False)
+    root = tmp_path / "ckpt"
+    root.mkdir()
+    _build_checkpoint(root, quantizer_meta=["gptqmodel:7.14.0"])
+
+    for key in (
+        "general.quantized_by",
+        "gptqmodel.version",
+        "gptqmodel.commit",
+        "gptqmodel.quantizer",
+    ):
+        with pytest.raises(PackageError, match=key.replace(".", r"\.")):
+            _run_package(root, tmp_path, metadata={key: "forged"})
+        assert not (tmp_path / "model.gguf").exists()
 
 
 @pytest.mark.parametrize("alias", ["q8_1", "q8_k"])

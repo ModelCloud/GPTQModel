@@ -27,15 +27,18 @@ import torch
 from torch import nn
 from torch.nn import CrossEntropyLoss
 from transformers import initialization as init
-from transformers.activations import ACT2FN
 from transformers.cache_utils import Cache, CacheLayerMixin
 from transformers.generation import GenerationMixin
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 from transformers.modeling_utils import PreTrainedModel
 from transformers.utils import can_return_tuple, logging
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
+from gptqmodel_torch.activations import ACT2FN
+
+from ...dispatch import is_dispatch_cache
 from .configuration_longllama import LongLlamaConfig
 from .longllama_utils import LongLlamaMemCache, LongLlamaMemConfig, mem_apply_update
 
@@ -470,6 +473,48 @@ class LongLlamaCache(Cache):
         raise ValueError("LongLLaMA memory eviction cannot be rolled back by cropping a local cache")
 
 
+def _dispatch_fot_cache(requests):
+    """Gather private local windows and FoT memories for an aligned cohort."""
+    states = [request.model_state.get("longllama") for request in requests]
+    if states[0] is None or len(states) == 1:
+        return states[0]
+    layers = []
+    for group in zip(*(state.layers for state in states)):
+        local = None
+        memory = None
+        if group[0].local is not None:
+            local = tuple(torch.cat(parts) for parts in zip(*(layer.local for layer in group)))
+        if group[0].memory is not None:
+            memory = LongLlamaMemCache(
+                *(torch.cat([getattr(layer.memory, field) for layer in group]) for field in ("keys", "values", "masks"))
+            )
+        layers.append(LongLlamaCacheLayer(local, memory))
+    return LongLlamaCache(layers)
+
+
+def _save_dispatch_fot_cache(requests, cache):
+    if len(requests) == 1:
+        requests[0].model_state["longllama"] = cache
+        return
+    for idx, request in enumerate(requests):
+        previous = request.model_state.get("longllama")
+        layers = []
+        for layer_idx, layer in enumerate(cache.layers):
+            local = tuple(t[idx : idx + 1].clone() for t in layer.local) if layer.local is not None else None
+            memory = layer.memory
+            if memory is not None:
+                old = previous.layers[layer_idx].memory if previous is not None else None
+                if old is not None and old.keys.shape[-2] == memory.keys.shape[-2]:
+                    # Attention only appends to FoT memory on local-window eviction.
+                    memory = old
+                else:
+                    memory = LongLlamaMemCache(
+                        *(t[idx : idx + 1].clone() for t in (memory.keys, memory.values, memory.masks))
+                    )
+            layers.append(LongLlamaCacheLayer(local, memory))
+        request.model_state["longllama"] = LongLlamaCache(layers)
+
+
 class LongLlamaPreTrainedModel(PreTrainedModel):
     config_class = LongLlamaConfig
     _keep_in_fp32_modules_strict = ["rotary_emb.inv_freq"]
@@ -569,12 +614,13 @@ class LongLlamaModel(LongLlamaPreTrainedModel):
 
     @merge_with_config_defaults
     @capture_outputs
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: Optional[torch.LongTensor] = None,
         attention_mask: Optional[torch.Tensor] = None,
         position_ids: Optional[torch.LongTensor] = None,
-        past_key_values: Optional[LongLlamaCache] = None,
+        cache: Optional[LongLlamaCache] = None,
         inputs_embeds: Optional[torch.FloatTensor] = None,
         use_cache: Optional[bool] = None,
         **kwargs,
@@ -583,14 +629,14 @@ class LongLlamaModel(LongLlamaPreTrainedModel):
         `None` when no layer holds state; the incoming cache is left untouched."""
         if (input_ids is None) ^ (inputs_embeds is not None):
             raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
-        if past_key_values is not None and not isinstance(past_key_values, LongLlamaCache):
+        if cache is not None and not isinstance(cache, LongLlamaCache):
             raise ValueError("LongLLaMA requires its own six-tensor memory/local cache")
         if inputs_embeds is None:
             inputs_embeds = self.embed_tokens(input_ids)
         batch_size, seq_length = inputs_embeds.shape[:2]
-        past_length = past_key_values.get_local_length() if past_key_values is not None else 0
+        past_length = cache.get_local_length() if cache is not None else 0
         if position_ids is None:
-            position_ids = _prepare_pos_ids(past_key_values, batch_size, seq_length, inputs_embeds.device)
+            position_ids = _prepare_pos_ids(cache, batch_size, seq_length, inputs_embeds.device)
         else:
             position_ids = position_ids.view(-1, seq_length).long()
         if attention_mask is None:
@@ -604,7 +650,7 @@ class LongLlamaModel(LongLlamaPreTrainedModel):
             use_cache = False
         next_layers = []
         for idx, decoder_layer in enumerate(self.layers):
-            cache_layer = past_key_values.layers[idx] if past_key_values is not None else None
+            cache_layer = cache.layers[idx] if cache is not None else None
             if cache_layer is not None and cache_layer.memory is not None and idx not in self.mem_layers:
                 raise ValueError("Memory cache provided for a non-memory leayer")
             if (
@@ -752,12 +798,13 @@ class LongLlamaForCausalLM(LongLlamaPreTrainedModel, GenerationMixin):
         return self.model
 
     @can_return_tuple
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: Optional[torch.LongTensor] = None,
         attention_mask: Optional[torch.Tensor] = None,
         position_ids: Optional[torch.LongTensor] = None,
-        past_key_values: Optional[LongLlamaCache] = None,
+        cache: Optional[LongLlamaCache] = None,
         inputs_embeds: Optional[torch.FloatTensor] = None,
         labels: Optional[torch.LongTensor] = None,
         use_cache: Optional[bool] = None,
@@ -770,12 +817,15 @@ class LongLlamaForCausalLM(LongLlamaPreTrainedModel, GenerationMixin):
         )
         if not 0 < last_context_length <= self.context_window_length:
             raise ValueError("last_context_length must be positive and no larger than the context window")
+        dispatch_cache = cache if is_dispatch_cache(cache) else None
+        if dispatch_cache is not None:
+            cache = _dispatch_fot_cache(dispatch_cache.requests)
         outputs = _handle_long_input(
             model=self.model,
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            past_key_values=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             context_window_length=self.context_window_length,
@@ -788,18 +838,23 @@ class LongLlamaForCausalLM(LongLlamaPreTrainedModel, GenerationMixin):
             shift_logits = logits[..., :-1, :].contiguous().view(-1, self.config.vocab_size)
             shift_labels = labels[..., 1:].contiguous().view(-1).to(shift_logits.device)
             loss = CrossEntropyLoss()(shift_logits, shift_labels)
+        result_cache = outputs.past_key_values
+        if dispatch_cache is not None and use_cache:
+            _save_dispatch_fot_cache(dispatch_cache.requests, result_cache)
+            result_cache = dispatch_cache
         return CausalLMOutputWithPast(
             loss=loss,
             logits=logits,
-            past_key_values=outputs.past_key_values,
+            past_key_values=result_cache,
             hidden_states=outputs.hidden_states,
             attentions=outputs.attentions,
         )
 
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def prepare_inputs_for_generation(
         self,
         input_ids,
-        past_key_values=None,
+        cache=None,
         attention_mask=None,
         inputs_embeds=None,
         last_context_length=None,
@@ -808,25 +863,25 @@ class LongLlamaForCausalLM(LongLlamaPreTrainedModel, GenerationMixin):
     ):
         # FoT positions continue the local window and the attention mask must span local cache + input, so the
         # generic slicing/position logic does not apply.
-        has_local = past_key_values is not None and past_key_values.get_local_length() != 0
+        has_local = cache is not None and cache.get_local_length() != 0
         if has_local:
             if next_sequence_length is not None:
                 input_ids = input_ids[:, -next_sequence_length:]
-            elif input_ids.shape[1] > past_key_values.get_seq_length():
-                input_ids = input_ids[:, past_key_values.get_seq_length() :]
+            elif input_ids.shape[1] > cache.get_seq_length():
+                input_ids = input_ids[:, cache.get_seq_length() :]
         position_ids = kwargs.get("position_ids", None)
         if attention_mask is not None and position_ids is None:
             position_ids = attention_mask.long().cumsum(-1) - 1
         if position_ids is not None:
             position_ids = position_ids[:, -input_ids.shape[1] :].expand(input_ids.shape[0], -1)
-        if inputs_embeds is not None and past_key_values is None:
+        if inputs_embeds is not None and cache is None:
             model_inputs = {"inputs_embeds": inputs_embeds}
         else:
             model_inputs = {"input_ids": input_ids}
         model_inputs.update(
             {
                 "position_ids": position_ids,
-                "past_key_values": past_key_values,
+                "cache": cache,
                 "use_cache": kwargs.get("use_cache"),
                 "attention_mask": attention_mask,
                 "last_context_length": last_context_length,

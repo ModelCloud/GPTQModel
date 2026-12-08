@@ -11,6 +11,7 @@ from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import PreTrainedTokenizerFast
 
 from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel.utils.artifact_security import UnsafeModelArtifactError
 
 
 def tiny_config(**overrides):
@@ -250,7 +251,8 @@ def test_media_count_and_processor_failure_repair_retry(tmp_path):
     filename = tmp_path / "preprocessor_config.json"
     original = filename.read_bytes()
     filename.write_text("{invalid-json")
-    with pytest.raises(OSError, match="JSON"):
+    # #6475: the artifact screen rejects malformed metadata before parsing it.
+    with pytest.raises(UnsafeModelArtifactError, match="invalid JSON"):
         MiMoV2Processor.from_pretrained(tmp_path, config=model.config)
     filename.write_bytes(original)
     processor = MiMoV2Processor.from_pretrained(tmp_path, config=model.config)
@@ -282,9 +284,11 @@ def test_owned_layer_replay_after_rotary_offload(first_sliding, implementation):
     handles = [model.model.layers[0].register_forward_pre_hook(capture_first, with_kwargs=True)]
     handles.extend(layer.register_forward_hook(lambda module, args, output: expected.append(output))
                    for layer in model.model.layers)
+    example = {"input_ids": ids, "attention_mask": mask, "position_ids": positions}
+    wrapper.begin_input_capture_example(example, torch.device("cpu"))
     with torch.inference_mode():
-        wrapper.run_input_capture({"input_ids": ids, "attention_mask": mask, "position_ids": positions},
-                                  use_cache=False, data_device=torch.device("cpu"))
+        wrapper.run_input_capture(example, use_cache=False, data_device=torch.device("cpu"))
+    wrapper.end_input_capture_example()
     for handle in handles:
         handle.remove()
     model.model.rotary_emb.to("meta")

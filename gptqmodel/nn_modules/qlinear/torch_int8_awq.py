@@ -46,6 +46,7 @@ class TorchInt8AwqLinear(AWQuantLinear):
     SUPPORTS_RAW_PACKING = False
 
     QUANT_TYPE = "torch_int8_awq"
+    PACK_ARGS = ()  # its QUANT_TYPE never routed pack_module to pack()
 
     def __init__(self, *args, **kwargs):
         _, error = self.validate_once()

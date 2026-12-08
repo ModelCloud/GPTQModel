@@ -428,6 +428,31 @@ def _assert_gemm_case(dtype, shape, group_size, desc_act, bias, bits, m):
 @requires_triton
 @pytest.mark.cuda
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_gptq_gemm_applies_input_channel_scale(dtype):
+    arch_name = _device_arch()
+    if arch_name not in FUSED_ARCHES:
+        pytest.skip(f"registered fused ROCm GPU required (found {arch_name or 'none'})")
+    torch.manual_seed(813)
+    module = _make_module(2048, 1024, dtype, 128, False, False)
+    x = torch.randn(4, 2048, device="cuda", dtype=dtype)
+    scale = torch.rand(2048, device="cuda", dtype=torch.float32) + 0.5
+
+    with torch.inference_mode():
+        # The kernel folds the multiplier into the FP32 weight and rounds once
+        # to the activation dtype, which is what this oracle reproduces.
+        weights = _decoded_weights(module) * scale[:, None]
+        expected = x.double() @ weights.to(dtype).double()
+        raw = gptq_gemm(
+            x, module.qweight, module.scales, module.qzeros, module.g_idx,
+            out_dtype=torch.float32, bits=module.bits, input_scale=scale,
+        )
+    torch.cuda.synchronize()
+    torch.testing.assert_close(raw, expected.float(), rtol=2e-3, atol=2e-3)
+
+
+@requires_triton
+@pytest.mark.cuda
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("shape,group_size,desc_act,bias,bits", [
     ((896, 128), 128, False, False, 4),
     ((896, 4864), 128, False, False, 4),

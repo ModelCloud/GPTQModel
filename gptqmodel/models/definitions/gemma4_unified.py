@@ -10,8 +10,8 @@ from ...utils.model import get_module_by_name_prefix, move_to, nested_move_to
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
-from ._kv_shared_replay import retarget_kv_shared_attention_groups
-from .gemma4 import _copy_gemma4_processor_auxiliary_files, _gemma4_awq_replay_inputs
+from ._kv_shared_replay import kv_shared_attention_folds
+from .gemma4 import _gemma4_awq_replay_inputs
 
 
 def _prepare_gemma4_unified_replay_kwargs(model_def, layer, layer_input, additional_inputs, target_device):
@@ -84,62 +84,6 @@ _GEMMA4_UNIFIED_DECODER = {
 }
 
 
-class Gemma4UnifiedForConditionalGenerationGPTQ(BaseQModel):
-    """Quantization definition for Gemma 4 unified (multimodal) checkpoints.
-
-    Gemma 4 unified reuses the composite decoder layout (per-projection q/k/v norms and the
-    dual pre/post feed-forward norms) but, unlike the per-layer-input Gemma 4 variants, has no
-    per-layer input gate/projection, so those module-tree entries and the per-layer-input
-    capture hooks are intentionally absent. The sliding/full rope boundaries still need the
-    per-layer replay refresh below.
-    """
-    loader = LocalModelLoader(
-        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
-        model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
-    )
-
-    fusable = FusableConfig("gemma4_unified").merge(LlamaFusableConfig(), profiles=("gate_up",))
-
-
-    layer_modules_strict = False
-    support_batch_quantize = False
-    pre_lm_head_norm_module = "model.language_model.norm"
-    rotary_embedding = "model.language_model.rotary_emb"
-
-    module_tree = [
-        "model",
-        "language_model",
-        "layers",
-        "#",
-        _GEMMA4_UNIFIED_DECODER,
-    ]
-
-    def copy_checkpoint_auxiliary_files_for_save(self, save_dir: str) -> None:
-        """Keep the source processor configuration for image and audio inputs."""
-
-        _copy_gemma4_processor_auxiliary_files(self, save_dir)
-
-    def awq_module_replay_inputs(self, module, x, module_kwargs):
-        """Supply the producer's K/V when AWQ replays a KV-shared consumer attention."""
-
-        x, module_kwargs = super().awq_module_replay_inputs(module, x, module_kwargs)
-        return _gemma4_awq_replay_inputs(self, module, x, module_kwargs)
-
-    def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
-        """Keep a KV-shared consumer's fold on the projection that reads the norm."""
-
-        nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
-        return retarget_kv_shared_attention_groups(nodes)
-
-    def prepare_layer_replay_kwargs(self, layer, layer_input, additional_inputs, target_device):
-        """Refresh Gemma 4 unified rope kwargs during cached layer replay."""
-
-        additional_inputs = super().prepare_layer_replay_kwargs(
-            layer, layer_input, additional_inputs, target_device
-        )
-        return _prepare_gemma4_unified_replay_kwargs(self, layer, layer_input, additional_inputs, target_device)
-
-
 class Gemma4UnifiedTextQModel(BaseQModel):
     """Quantization definition for text-only Gemma 4 unified checkpoints (``gemma4_unified_text``).
 
@@ -147,13 +91,17 @@ class Gemma4UnifiedTextQModel(BaseQModel):
     decoder layers live at ``model.layers`` (no ``language_model`` nesting) with the norm and
     rotary embedding at ``model.norm`` / ``model.rotary_emb``. The quantizable layout is identical
     to the composite variant, mirroring how ``gemma4_text`` parallels ``gemma4``.
+
+    Unlike the per-layer-input Gemma 4 variants there is no per-layer input gate/projection, so
+    those module-tree entries and the per-layer-input capture hooks are intentionally absent. The
+    sliding/full rope boundaries still need the per-layer replay refresh below.
     """
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
     )
 
-    fusable = FusableConfig("gemma4_unified_text").merge(Gemma4UnifiedForConditionalGenerationGPTQ.fusable)
+    fusable = FusableConfig("gemma4_unified_text").merge(LlamaFusableConfig(), profiles=("gate_up",))
 
 
     layer_modules_strict = False
@@ -174,11 +122,8 @@ class Gemma4UnifiedTextQModel(BaseQModel):
         x, module_kwargs = super().awq_module_replay_inputs(module, x, module_kwargs)
         return _gemma4_awq_replay_inputs(self, module, x, module_kwargs)
 
-    def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
-        """Keep a KV-shared consumer's fold on the projection that reads the norm."""
-
-        nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
-        return retarget_kv_shared_attention_groups(nodes)
+    def awq_fold_declarations(self, layer):
+        return kv_shared_attention_folds(layer, super().awq_fold_declarations(layer))
 
     def prepare_layer_replay_kwargs(self, layer, layer_input, additional_inputs, target_device):
         """Refresh Gemma 4 unified rope kwargs during cached layer replay."""
@@ -187,3 +132,24 @@ class Gemma4UnifiedTextQModel(BaseQModel):
             layer, layer_input, additional_inputs, target_device
         )
         return _prepare_gemma4_unified_replay_kwargs(self, layer, layer_input, additional_inputs, target_device)
+
+
+class Gemma4UnifiedForConditionalGenerationGPTQ(Gemma4UnifiedTextQModel):
+    """Quantization definition for Gemma 4 unified (multimodal) checkpoints.
+
+    Same decoder as the text-only variant, nested under ``model.language_model``.
+    """
+    fusable = FusableConfig("gemma4_unified").merge(Gemma4UnifiedTextQModel.fusable)
+
+    pre_lm_head_norm_module = "model.language_model.norm"
+    rotary_embedding = "model.language_model.rotary_emb"
+    checkpoint_auxiliary_files = ("preprocessor_config.json", "processor_config.json")
+    warn_missing_checkpoint_auxiliary_files = False
+
+    module_tree = [
+        "model",
+        "language_model",
+        "layers",
+        "#",
+        _GEMMA4_UNIFIED_DECODER,
+    ]

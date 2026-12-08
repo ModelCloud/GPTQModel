@@ -198,13 +198,15 @@ def test_load_image_from_url_uses_bounded_timeout(image_server, monkeypatch):
     assert observed["kwargs"]["timeout"] is not None
 
     # Check the network side of the subprocess boundary independently too.
-    original_get = image_utils.requests.get
+    import requests
+
+    original_get = requests.get
 
     def spy_get(url, **kwargs):
         observed["request"] = kwargs
         return original_get(url, **kwargs)
 
-    monkeypatch.setattr(image_utils.requests, "get", spy_get)
+    monkeypatch.setattr(requests, "get", spy_get)
     image_utils._download_image_bytes_in_worker(
         f"{base}/ok", timeout=(1.0, 2.0), max_bytes=1024,
         deadline=time.monotonic() + 10, total_timeout=10,
@@ -346,7 +348,8 @@ def test_header_drip_is_bounded_by_total_timeout(image_server):
     with pytest.raises(ImageFetchError) as excinfo:
         load_image_from_url(
             f"{base}/header-drip",
-            timeout=(0.1, 0.1),
+            # Exercise the total deadline even when the worker starts quickly.
+            timeout=(1.0, 1.0),
             total_timeout=0.2,
             attempts=1, allow_private_addresses=True,
         )
@@ -417,13 +420,13 @@ def test_fetch_worker_is_reaped_on_caller_interrupt(image_server, monkeypatch):
 
 def test_decode_time_is_bounded_by_total_timeout(image_server, monkeypatch):
     base, _ = image_server
-    original_open = image_utils.Image.open
+    original_open = Image.open
 
     def slow_open(*args, **kwargs):
         time.sleep(0.4)
         return original_open(*args, **kwargs)
 
-    monkeypatch.setattr(image_utils.Image, "open", slow_open)
+    monkeypatch.setattr(Image, "open", slow_open)
     started = time.monotonic()
     with pytest.raises(ImageFetchError) as excinfo:
         load_image_from_url(f"{base}/ok", total_timeout=0.2, attempts=1, allow_private_addresses=True)
@@ -584,3 +587,25 @@ def test_local_image_paths_apply_the_pixel_limit(tmp_path, monkeypatch):
         fetch_image({"image": str(path)})
     with pytest.raises(ImageFetchError, match="pixel limit"):
         fetch_image({"image": f"file://{path}"})
+
+
+def test_remote_media_install_hint_without_requests(tmp_path, monkeypatch):
+    # The fetch worker starts a fresh interpreter and honors PYTHONPATH.
+    (tmp_path / "requests.py").write_text(
+        "raise ModuleNotFoundError('No module named requests', name='requests')"
+    )
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    local_image = tmp_path / "local.png"
+    local_image.write_bytes(PNG)
+    assert fetch_image({"image": str(local_image)}).size == (8, 8)
+    with pytest.raises(ImageFetchError, match=r"pip install 'gptqmodel\[media\]'") as error:
+        load_image_from_url("https://example.invalid/calibration.png", attempts=3)
+    assert "attempt(s)" not in error.value.reason
+
+
+
+def test_raw_download_worker_without_pillow(image_server, tmp_path, monkeypatch):
+    (tmp_path / "PIL.py").write_text("raise AssertionError('raw download imported Pillow')")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    base, _ = image_server
+    assert image_utils.load_bytes_from_url(f"{base}/ok", allow_private_addresses=True) == PNG

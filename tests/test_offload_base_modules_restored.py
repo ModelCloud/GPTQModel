@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Regression tests for #4203.
 
-Quantization offloads the embedding/lm_head base modules to disk. They must be
-materialized again before ``quantize()`` returns: leaving them on meta makes the
-in-session model unusable because ``tie_weights()`` re-points ``lm_head.weight``
-at the meta embedding parameter, which has no offload hook.
+Quantization offloads the embedding/lm_head base modules to disk. The in-session
+model must stay usable before and after ``quantize()`` returns: with the old
+meta offload, ``tie_weights()`` re-pointed ``lm_head.weight`` at the meta
+embedding parameter. File-backed offload keeps real (mapped) tensors and rebinds
+every alias, so the tie must survive the offload itself.
 """
 
 import threading
@@ -13,7 +14,6 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from accelerate.hooks import add_hook_to_module
 from transformers import LlamaConfig, LlamaForCausalLM
 
 from gptqmodel.looper.module_looper import ModuleLooper
@@ -23,7 +23,8 @@ from gptqmodel.utils.offload import (
     offload_to_disk,
     restore_offloaded_modules,
 )
-from gptqmodel.utils.offload_hooks import GPTQModelAlignDevicesHook
+from gptqmodel.weight_loader import AlignDevicesHook, add_hook_to_module
+from gptqmodel.weight_loader.filebacked import is_file_backed
 
 
 BASE_MODULES = ("model.embed_tokens", "model.rotary_emb", "lm_head")
@@ -52,11 +53,15 @@ def _tiny_tied_model(*, tie_word_embeddings: bool = True) -> LlamaForCausalLM:
 def _offload_tied_base_modules(model, tmp_path):
     entries = capture_offloaded_base_modules(model, BASE_MODULES)
     offload_to_disk(model=model, module=list(BASE_MODULES), disk_path=str(tmp_path))
-    # Mirrors ``LazyTurtle.materialize_submodule``: every layer materialization
-    # re-ties the output head to the (now meta) input embedding parameter.
+    # Trigger: the embedding really went through the offload, and the tied head
+    # was rebound with it (one tensor, not two copies).
+    assert is_file_backed(model.get_input_embeddings())
+    assert model.get_output_embeddings().weight is model.get_input_embeddings().weight
+    # Mirrors ``CheckpointSource.materialize_submodule``: every layer materialization
+    # re-ties the output head to the input embedding parameter.
     model.tie_weights()
-    assert is_meta_module(model.get_input_embeddings())
-    assert model.device.type == "meta"
+    assert not is_meta_module(model.get_input_embeddings())
+    assert model.device.type == "cpu"
     return entries
 
 
@@ -121,7 +126,7 @@ def _attach_loader_dispatch_hooks(model):
 
     hooks = {}
     for name in DISPATCH_MODULES:
-        hook = GPTQModelAlignDevicesHook(
+        hook = AlignDevicesHook(
             torch.device("cpu"),
             io_same_device=True,
             place_submodules=False,
@@ -134,7 +139,7 @@ def _attach_loader_dispatch_hooks(model):
 def test_restore_offloaded_modules_preserves_loader_dispatch_hooks(tmp_path):
     """#6156: undo_offload_to_disk must remove only its own offload hooks.
 
-    A dispatched load installs a resident ``GPTQModelAlignDevicesHook`` on
+    A dispatched load installs a resident ``AlignDevicesHook`` on
     ``model.norm``/``rotary_emb``/``lm_head`` that moves their inputs to the
     module's execution device. ``offload_to_disk`` appends its temporary
     offload hook to the same modules; restoring the base modules removed the
@@ -150,16 +155,16 @@ def test_restore_offloaded_modules_preserves_loader_dispatch_hooks(tmp_path):
     # lm_head is large enough to be offloaded; norm is below the 4 KiB cutoff
     # and rotary_emb owns no tensors, so those two are skipped by offload but
     # still passed to the restore.
-    assert is_meta_module(model.lm_head)
-    assert not is_meta_module(model.model.norm)
-    assert not is_meta_module(model.model.rotary_emb)
+    assert is_file_backed(model.lm_head) and not is_meta_module(model.lm_head)
+    assert not is_file_backed(model.model.norm)
+    assert not is_file_backed(model.model.rotary_emb)
 
     assert restore_offloaded_modules(model, entries, strict=True) == []
 
     for name, hook in hooks.items():
         module = model.get_submodule(name)
-        # Identity proves both halves: the loader hook survived and the
-        # temporary disk-offload hook is gone (it would be a SequentialHook).
+        # Identity proves the loader hook survived and no offload hook was
+        # appended (it would be a SequentialHook).
         assert module.__dict__.get("_hf_hook") is hook
     _assert_runnable(model, tied=False)
 

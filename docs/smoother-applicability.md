@@ -231,4 +231,36 @@ tensors that were actually produced.
   per-module rules, load-path correction, and the RTN control that proves the
   MSE grid still changes packed weights where it is accepted.
 
+## Where the rules live
+
+`_UNAPPLIED_SMOOTHER_RULES` and `_UNAPPLIED_OPTION_RULES` in
+`gptqmodel/quantization/config.py` hold the rules above, in raise order. `mse`
+stays per component in `_ignored_mse_components`. Construction, `dynamic`
+validation and checkpoint loading all read the same tables:
+
+```mermaid
+flowchart LR
+    T1["_UNAPPLIED_SMOOTHER_RULES"] --> S["_unapplied_smoothers"]
+    T2["_UNAPPLIED_OPTION_RULES"] --> O["_unapplied_options"]
+    S --> V1["validate_smoother_support"]
+    S --> V2["_validate_dynamic_smoothers"]
+    S --> D1["_drop_unapplied_smoothers"]
+    O --> V3["validate_applied_options"]
+    O --> V4["_validate_dynamic_applied_options"]
+    O --> D2["_drop_unapplied_options"]
+    V1 --> R["ValueError for the first hit"]
+    V2 --> R
+    V3 --> R
+    V4 --> R
+    D1 --> W["drop every hit, warn once"]
+    D2 --> W
+    style R fill:#fee,stroke:#c33
+    style W fill:#fff4ce,stroke:#b58c00
+```
+
+A `dynamic` rule's message names `dynamic['<pattern>'].<key>`. When a rule
+drops a `fallback.smooth` it removes the whole `fallback` key. Checkpoint
+loading treats a payload as weight-only if it has a `weight_only` marker or
+targets RTN, GGUF, BitsAndBytes, FP8, NF12 or TT block-float.
+
 Introduced for [#5302](https://github.com/ModelCloud/GPTQModel/issues/5302).

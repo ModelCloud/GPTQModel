@@ -17,19 +17,32 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
+from gptqmodel.looper.checkpoint_modules import packed_module_config
 from gptqmodel.looper.checkpoint_store import CheckpointError
+from gptqmodel.looper.checkpoint_tensor_schema import (
+    capture_tensor_schema,
+    restore_tensor_schema,
+)
 from gptqmodel.looper.gptq_checkpoint import QuantizationCheckpointAdapter
+from gptqmodel.nn_modules.qlinear.cptc import CPTCLinear
+from gptqmodel.nn_modules.qlinear.fitq import FITQLinear
 from gptqmodel.nn_modules.qlinear.macaq import MacaqLinear
 from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
+from gptqmodel.nn_modules.qlinear.tetra_torch import TetraLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
+from gptqmodel.nn_modules.qlinear.twla import TwlaTorchLinear
 from gptqmodel.quantization import macaq
 from gptqmodel.quantization.config import (
     FORMAT,
     AWQConfig,
+    CPTCConfig,
+    FITQConfig,
     MacaqConfig,
     NF12Config,
     QuantizeConfig,
+    TetraConfig,
+    TWLAConfig,
 )
 from gptqmodel.utils.offload import restore_disk_offloaded_modules
 
@@ -347,3 +360,176 @@ def test_capture_reusing_a_committed_bundle_records_that_artifact_header(tmp_pat
         reused_state["modules"]["proj"]["tensor_schema"]
         == state["modules"]["proj"]["tensor_schema"]
     )
+
+
+def _assert_illegal_layout_rejected(module, config, kernel, key, shape, dtype, mutate):
+    module_config = packed_module_config(module, config, module_name="proj")
+    rules = kernel.checkpoint_tensor_rules(module_config)
+    assert rules is not None
+    assert key in rules
+    assert rules[key].accepts(shape, dtype)
+
+    mutate(module)
+    schema = capture_tensor_schema(module)
+    with pytest.raises(CheckpointError, match="checkpoint tensor schema differs: proj"):
+        restore_tensor_schema(
+            module,
+            schema,
+            kernel=kernel,
+            module_config=module_config,
+            name="proj",
+        )
+
+
+def test_fitq_descriptor_rules_reject_an_illegal_stream_dtype():
+    module = FITQLinear(
+        bits=3, in_features=32, out_features=16, bias=True, register_buffers=True
+    )
+    _assert_illegal_layout_rejected(
+        module,
+        FITQConfig(bits=3, offload_to_disk=False),
+        FITQLinear,
+        "fitq_streams",
+        (2, 24),
+        torch.int32,
+        lambda layer: setattr(layer, "fitq_streams", layer.fitq_streams.to(torch.int64)),
+    )
+
+
+def test_tetra_descriptor_rules_reject_an_illegal_code_dtype():
+    module = TetraLinear(
+        bits=2, in_features=48, out_features=8, bias=True, register_buffers=True
+    )
+    _assert_illegal_layout_rejected(
+        module,
+        TetraConfig(offload_to_disk=False),
+        TetraLinear,
+        "codes",
+        (8, 2, 6),
+        torch.uint8,
+        lambda layer: setattr(layer, "codes", layer.codes.to(torch.int64)),
+    )
+
+
+def test_twla_descriptor_rules_reject_an_illegal_packed_dtype():
+    module = TwlaTorchLinear(
+        bits=2,
+        in_features=32,
+        out_features=8,
+        bias=True,
+        group_size=-1,
+        sym=False,
+        desc_act=False,
+        register_buffers=True,
+        bias_dtype=torch.float16,
+    )
+    _assert_illegal_layout_rejected(
+        module,
+        TWLAConfig(offload_to_disk=False),
+        TwlaTorchLinear,
+        "qweight",
+        (2, 8),
+        torch.int32,
+        lambda layer: setattr(layer, "qweight", layer.qweight.to(torch.int64)),
+    )
+
+
+def test_cptc_descriptor_rules_reject_an_illegal_packed_dtype():
+    module = CPTCLinear(4, 32, 16, True, register_buffers=True)
+    _assert_illegal_layout_rejected(
+        module,
+        CPTCConfig(bits=4, offload_to_disk=False),
+        CPTCLinear,
+        "cptc_packed",
+        (16, 1, 64),
+        torch.uint8,
+        lambda layer: setattr(layer, "cptc_packed", layer.cptc_packed.to(torch.int32)),
+    )
+
+
+def test_fitq_layout_materializes_from_the_descriptor(tmp_path):
+    config = FITQConfig(bits=3, offload_to_disk=False)
+    packed = FITQLinear(
+        bits=3, in_features=32, out_features=16, bias=True, register_buffers=True
+    )
+    expected = _reference(packed)
+
+    tree = torch.nn.ModuleDict({"proj": packed})
+    adapter = _adapter(tree, config, tmp_path, FITQLinear)
+    state, artifacts = _capture(adapter)
+    assert state["modules"]["proj"]["tensor_schema"]["tensors"]["fitq_streams"]["shape"] == [2, 24]
+
+    _replace_with_plain(tree, "proj")
+    adapter.restore(state, artifacts)
+    _assert_materialized(tree, "proj", expected)
+
+
+def test_tetra_layout_materializes_from_the_descriptor(tmp_path):
+    config = TetraConfig(offload_to_disk=False)
+    packed = TetraLinear(
+        bits=2, in_features=48, out_features=8, bias=True, register_buffers=True
+    )
+    expected = _reference(packed)
+
+    tree = torch.nn.ModuleDict({"proj": packed})
+    adapter = _adapter(tree, config, tmp_path, TetraLinear)
+    state, artifacts = _capture(adapter)
+    assert state["modules"]["proj"]["tensor_schema"]["tensors"]["codes"]["shape"] == [8, 2, 6]
+
+    _replace_with_plain(tree, "proj")
+    adapter.restore(state, artifacts)
+    _assert_materialized(tree, "proj", expected)
+
+
+def test_twla_layout_materializes_from_the_descriptor(tmp_path):
+    config = TWLAConfig(offload_to_disk=False)
+    packed = TwlaTorchLinear(
+        bits=2,
+        in_features=32,
+        out_features=8,
+        bias=True,
+        group_size=-1,
+        sym=False,
+        desc_act=False,
+        register_buffers=True,
+        bias_dtype=torch.float16,
+    )
+    expected = _reference(packed)
+
+    tree = torch.nn.ModuleDict({"proj": packed})
+    adapter = _adapter(tree, config, tmp_path, TwlaTorchLinear)
+    state, artifacts = _capture(adapter)
+    assert state["modules"]["proj"]["tensor_schema"]["tensors"]["qweight"]["shape"] == [2, 8]
+
+    _replace_with_plain(tree, "proj")
+    adapter.restore(state, artifacts)
+    _assert_materialized(tree, "proj", expected)
+
+
+def test_cptc_non_default_layout_materializes_from_the_descriptor(tmp_path):
+    # The global config keeps CPTC's defaults; the committed descriptor must
+    # carry the non-default trellis/block/YAQA constructor options.
+    config = CPTCConfig(bits=4, offload_to_disk=False)
+    packed = CPTCLinear(
+        4,
+        32,
+        16,
+        True,
+        trellis_depth=8,
+        block_size=256,
+        yaqa=True,
+        register_buffers=True,
+    )
+    expected = _reference(packed)
+
+    tree = torch.nn.ModuleDict({"proj": packed})
+    adapter = _adapter(tree, config, tmp_path, CPTCLinear)
+    state, artifacts = _capture(adapter)
+    assert state["modules"]["proj"]["tensor_schema"]["tensors"]["cptc_packed"]["shape"] == [1, 2, 128]
+
+    _replace_with_plain(tree, "proj")
+    adapter.restore(state, artifacts)
+    _assert_materialized(tree, "proj", expected)
+    assert state["modules"]["proj"]["options"]["trellis_depth"] == 8
+    assert state["modules"]["proj"]["options"]["block_size"] == 256
+    assert state["modules"]["proj"]["options"]["yaqa"] is True

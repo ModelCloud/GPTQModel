@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 
 import torch
-from tokenizers import Tokenizer, models, pre_tokenizers, trainers
+from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
 from transformers import AutoConfig, PreTrainedTokenizerFast
 from transformers.dynamic_module_utils import get_class_from_dynamic_module
 
@@ -49,20 +49,37 @@ _fixture_module("einops", rearrange=lambda *args, **kwargs: None)
 '''
 
 
+# Lowercase frequency order so a small ``vocab_size`` still covers the letters
+# an ordinary prose probe needs. Keep in sync with ``tiny_tokenizer._LETTERS``.
+_ALPHABET = "etaoinshrdlucmfwypvbgkjqxz" + "etaoinshrdlucmfwypvbgkjqxz".upper() + "0123456789.,!? "
+
+
 def build_wordlevel_tokenizer(vocab_size: int = 128) -> PreTrainedTokenizerFast:
-    tokenizer = Tokenizer(models.WordLevel(unk_token="<unk>"))
-    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
-    tokenizer.add_special_tokens(["<s>", "</s>", "<unk>", "<pad>"])
-    trainer = trainers.WordLevelTrainer(
-        special_tokens=["<s>", "</s>", "<unk>", "<pad>"],
-        vocab_size=vocab_size,
-    )
-    tokenizer.train_from_iterator(
-        ["the quick brown fox", "lorem ipsum dolor", "hello world"],
-        trainer=trainer,
+    """A reload-safe tiny tokenizer for the fixture checkpoints below.
+
+    The name predates #6386. Transformers 5 rebuilds a *saved* ``WordLevel``
+    model as a ``BPE`` without an unknown token, so the reloaded tokenizer
+    encodes ordinary prose to nothing and ``load_hf_tokenizer`` rejects the
+    checkpoint. A byte-level BPE survives the round trip. The special tokens
+    and their ids (``<s>``=0, ``</s>``=1, ``<unk>``=2, ``<pad>``=3) are
+    unchanged, and every id stays below ``vocab_size``.
+    """
+
+    special_tokens = ["<s>", "</s>", "<unk>", "<pad>"]
+    alphabet = list(_ALPHABET[: max(1, vocab_size - len(special_tokens))])
+    backend = Tokenizer(models.BPE(unk_token="<unk>"))
+    backend.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    backend.decoder = decoders.ByteLevel()
+    backend.train_from_iterator(
+        ["".join(alphabet) * 2],
+        trainer=trainers.BpeTrainer(
+            vocab_size=vocab_size,
+            special_tokens=special_tokens,
+            initial_alphabet=alphabet,
+        ),
     )
     return PreTrainedTokenizerFast(
-        tokenizer_object=tokenizer,
+        tokenizer_object=backend,
         pad_token="<pad>",
         bos_token="<s>",
         eos_token="</s>",

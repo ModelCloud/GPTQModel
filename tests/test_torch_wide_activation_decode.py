@@ -9,6 +9,8 @@ Decoding in the activation dtype also keeps the fallback bitwise aligned with
 the shared int4pack decode (``decode_dtype_for_scales``).
 """
 
+import math
+
 import pytest
 import torch
 
@@ -66,10 +68,25 @@ def test_the_wide_fallback_matches_a_float64_oracle():
     assert not torch.equal(
         weight, module.dequantize_weight(dtype=torch.float16).to(torch.float32)
     ), "the fixture must decode differently in FP16 and FP32"
+    # Deterministic input: the FP32 dot product's rounding error depends on the
+    # draw, so an unseeded tensor made the fixed 1e-6 tolerance fail for about
+    # one in five draws.
+    torch.manual_seed(0)
     x = torch.randn(3, 512, dtype=torch.float32)
 
     with torch.no_grad():
         actual = module(x)
 
     expected = (x.double() @ weight.double()).float()
-    torch.testing.assert_close(actual, expected, rtol=1e-6, atol=1e-6)
+    # A float32 dot product rounds each product and accumulates the partial
+    # sums. With a blocked/pairwise reduction the deviation from the exact
+    # FP64 sum is bounded by gamma_k * sum(|x_i * w_i|), where
+    # k = ceil(log2(512)) + 1 (Higham's pairwise-summation bound). The bound is
+    # ~1.5e-4 for this fixture; decoding in FP16 (the #6042 bug) moves the
+    # output by 3.6e-3, so the bound still separates the regression from the
+    # fallback's own rounding.
+    eps = torch.finfo(torch.float32).eps
+    k = math.ceil(math.log2(x.shape[-1])) + 1
+    gamma = k * eps / (1.0 - k * eps)
+    magnitude = (x.double().abs() @ weight.double().abs()).max().item()
+    torch.testing.assert_close(actual, expected, rtol=0.0, atol=gamma * magnitude)

@@ -13,10 +13,7 @@ and MTP routed experts are quantized in one ordinary layer traversal.
 from __future__ import annotations
 
 import copy
-import os
-import shutil
 import weakref
-from pathlib import Path
 from typing import Any
 
 import torch
@@ -118,7 +115,7 @@ class Glm5NextMTPDecoderLayer(nn.Module):
         self.mlp = Glm5NextTextMoE(self.config)
         self.shared_head = _Glm5NextSharedHead(config)
 
-        # Avoid registering aliases of native target modules. LazyTurtle must
+        # Avoid registering aliases of native target modules. CheckpointSource must
         # see exactly the checkpoint namespace and no duplicate embedding/norm
         # tensors under layer 45.
         object.__setattr__(self, "_language_model_ref", weakref.ref(language_model))
@@ -208,35 +205,8 @@ def _attach_glm5_next_mtp(model: nn.Module) -> nn.Module:
     return model
 
 
-def _prune_glm5_next_replay_frontier(
-    root: str | os.PathLike[str],
-    *,
-    before_layer: int,
-) -> None:
-    """Retain only the current durable post-quant replay frontier."""
-
-    parent = Path(root).expanduser().resolve(strict=True)
-    for candidate in parent.iterdir():
-        name = candidate.name
-        if name.startswith("layer-"):
-            suffix = name.removeprefix("layer-")
-        elif name.startswith(".layer-") and name.endswith(".partial"):
-            suffix = name.removeprefix(".layer-").removesuffix(".partial")
-        else:
-            continue
-        if len(suffix) != 6 or not suffix.isdigit():
-            continue
-        if int(suffix) >= before_layer:
-            continue
-        if not candidate.is_dir() or candidate.is_symlink():
-            raise RuntimeError(
-                f"GLM-5.3 replay frontier is not a real directory: {candidate}"
-            )
-        shutil.rmtree(candidate)
-
-
 class Glm5NextQuantizationLoader(LocalModelLoader):
-    """Vendored-class loader that exposes checkpoint-only MTP layer 45 to LazyTurtle."""
+    """Vendored-class loader that exposes checkpoint-only MTP layer 45 to CheckpointSource."""
 
     def from_config(self, config, **kwargs):
         return _attach_glm5_next_mtp(super().from_config(config, **kwargs))
@@ -246,6 +216,10 @@ class Glm5NextQuantizationLoader(LocalModelLoader):
 
 
 class Glm5NextQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
+    shared_input_verified_model_types = frozenset({"glm5_next"})
+
+    awq_groups_from_tree_order = True
+
     loader = Glm5NextQuantizationLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForImageTextToText",
@@ -257,6 +231,7 @@ class Glm5NextQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
     layer_modules_strict = False
 
     dynamic_expert_index = "n_routed_experts"
+    zero_route_recovery = True
     pre_lm_head_norm_module = "model.language_model.norm"
     rotary_embedding = None
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
@@ -338,7 +313,7 @@ class Glm5NextQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
                 "": ("gate_proj:0:gate", "up_proj:0:up", "down_proj:1:down"),
                 "gate": ("gate:!", "e_score_correction_bias:!"),
                 "experts:routed:expert_activation=experts._apply_gate": {
-                    "#": ("gate_proj:0:gate", "up_proj:0:up", "down_proj:1:down"),
+                    "#": ("gate_proj:0:gate:in=x", "up_proj:0:up:in=x", "down_proj:1:down"),
                 },
                 "shared_experts:shared": (
                     "gate_proj:!",
@@ -372,69 +347,6 @@ class Glm5NextQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
             )
         return model
 
-    def configure_base_replay_store(
-        self,
-        root: str | os.PathLike[str],
-        *,
-        provenance: dict[str, Any],
-    ) -> None:
-        if not isinstance(provenance, dict) or not provenance:
-            raise ValueError("base replay storage requires immutable provenance")
-        self._base_replay_store_root = os.fspath(Path(root).expanduser().resolve())
-        self._base_replay_store_provenance = copy.deepcopy(provenance)
-
-    def create_quantization_layer_output_writer(
-        self,
-        *,
-        layer_index: int,
-        expected_batches: int,
-        progress_stage: str | None,
-        apply_moe_config: bool,
-    ):
-        if layer_index < 3 or apply_moe_config or progress_stage != "Forward replay":
-            return None
-        root = getattr(self, "_base_replay_store_root", None)
-        provenance = getattr(self, "_base_replay_store_provenance", None)
-        if not isinstance(root, str) or not isinstance(provenance, dict):
-            return None
-        from ...looper.input_cache import DiskBackedLayerOutputWriter
-
-        return DiskBackedLayerOutputWriter(
-            root,
-            layer_index=layer_index,
-            expected_batches=expected_batches,
-            provenance={
-                **copy.deepcopy(provenance),
-                "layer_index": int(layer_index),
-                "replay_contract": "glm5-next-target-mtp-post-quant-bf16-v1",
-            },
-            shard_batches=1,
-            on_finalize=lambda _sequence: _prune_glm5_next_replay_frontier(
-                root,
-                before_layer=layer_index,
-            ),
-        )
-
-    def zero_route_recovery_context(
-        self,
-        *,
-        looper,
-        processor,
-        layer_module,
-        subset: dict[str, Any],
-        task_names: tuple[str, ...],
-    ):
-        from .deepseek_v4 import DeepSeekV4MTPQuantizationModel
-
-        return DeepSeekV4MTPQuantizationModel.zero_route_recovery_context(
-            self,
-            looper=looper,
-            processor=processor,
-            layer_module=layer_module,
-            subset=subset,
-            task_names=task_names,
-        )
-
     def zero_route_recovery_block_identity(
         self,
         layer_module: nn.Module,
@@ -458,23 +370,6 @@ class Glm5NextQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
             f"model.language_model.layers.{block_index}.mlp.experts.",
         )
 
-    def begin_input_capture_example(
-        self,
-        example: dict[str, Any],
-        batch_device: torch.device,
-    ) -> None:
-        input_ids = example.get("input_ids")
-        if not isinstance(input_ids, torch.Tensor) or input_ids.ndim != 2:
-            raise ValueError("GLM-5.3 calibration requires rank-2 input_ids")
-        self._glm5_next_capture_input_ids = input_ids.detach().to(
-            device=batch_device
-        )
-        super().begin_input_capture_example(example=example, batch_device=batch_device)
-
-    def end_input_capture_example(self) -> None:
-        self._glm5_next_capture_input_ids = None
-        super().end_input_capture_example()
-
     def capture_first_layer_input_kwargs(
         self,
         args: tuple[Any, ...],
@@ -488,9 +383,12 @@ class Glm5NextQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
             batch_device=batch_device,
             layer_input_kwargs=layer_input_kwargs,
         )
-        input_ids = getattr(self, "_glm5_next_capture_input_ids", None)
-        if not isinstance(input_ids, torch.Tensor):
+        source = self.__dict__.get("_layer_type_replay_source")
+        if source is None:
             raise RuntimeError("GLM-5.3 calibration token capture is unavailable")
+        input_ids = source.get("input_ids")
+        if not isinstance(input_ids, torch.Tensor) or input_ids.ndim != 2:
+            raise ValueError("GLM-5.3 calibration requires rank-2 input_ids")
         result[GLM5_NEXT_CAPTURE_INPUT_IDS] = input_ids.detach().to(
             device=batch_device
         )
@@ -601,5 +499,4 @@ __all__ = [
     "GLM5_NEXT_ROUTED_EXPERT_PATTERN",
     "Glm5NextMTPDecoderLayer",
     "Glm5NextQModel",
-    "_prune_glm5_next_replay_frontier",
 ]

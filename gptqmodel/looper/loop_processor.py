@@ -5,6 +5,7 @@
 import json
 import os
 import threading
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import Enum
@@ -31,7 +32,7 @@ from ..models.writer import (
     QUANT_LOG_LOSS,
     QUANT_LOG_NSAMPLES,
 )
-from ..quantization.config import CalibrationConfig, QuantizeConfig
+from ..quantization.config import CalibrationConfig, QuantizeConfig, resolve_quant_format
 from ..utils.attn_mask import (
     align_single_head_capture,
     bos_token_positions,
@@ -39,12 +40,27 @@ from ..utils.attn_mask import (
 )
 from ..utils.calibration import calibration_input_row_count
 from ..utils.colors import ANSIColor, color_text
-from ..utils.logger import setup_logger
+from ..utils.logger import log_time_block, setup_logger
+from ..utils.model import create_quant_module, install_quant_module
+from ..utils.module_locks import parent_module_lock
 from ..utils.random_str import get_random_string
 from ..utils.torch import CPU, DEVICE_0, DEVICE_1, HAS_NPU, memory_stats_for_device
 
 
 log = setup_logger()
+
+def snapshot_eora_reconstructed_weight(weight: torch.Tensor) -> torch.Tensor:
+    """Keep EoRA's reconstructed weight independent from module rematerialization.
+
+    Sequential processors can reload the dense checkpoint into the module's
+    parameter storage before EoRA runs. A plain tensor alias would then stop
+    containing the quantizer's reconstruction and make the base packer derive
+    different logical codes. The CPU copy also avoids retaining a second full
+    weight on the quantization device.
+    """
+
+    return weight.detach().to(device=CPU, copy=True)
+
 
 def remove_processor_log(log_path: Optional[str], *, keep: bool = True) -> bool:
     """Delete a processor log file unless ``keep`` asks for it to stay.
@@ -211,12 +227,7 @@ def prepare_layer_runtime_weights_for_forward(
         if not isinstance(named_module, NamedModule):
             continue
         for processor in processors:
-            prepare_runtime = getattr(
-                processor, "prepare_runtime_weight_for_forward", None
-            )
-            if not callable(prepare_runtime):
-                continue
-            materialized = prepare_runtime(
+            materialized = processor.prepare_runtime_weight_for_forward(
                 module=named_module,
                 target_device=fallback_device,
             )
@@ -503,20 +514,6 @@ def install_moe_padding_zero_hook(processor, moe_block: Module, handles: List[An
     return True
 
 
-def resolve_calibration_keep_mask(processor, keep_mask, *, batch_index, layer_input):
-    """Return ``processor``'s calibration row mask for one replayed batch.
-
-    Processors without ``calibration_keep_mask`` (test doubles, adapters) keep
-    the padding mask, which is also what every processor gets with
-    ``CalibrationConfig.exclude_attention_sinks`` off.
-    """
-
-    resolver = getattr(processor, "calibration_keep_mask", None)
-    if not callable(resolver):
-        return keep_mask
-    return resolver(keep_mask, batch_index=batch_index, layer_input=layer_input)
-
-
 def bind_resolved_module_config(module, resolved_cfg) -> None:
     """Attach one resolved dynamic snapshot to a real module or test adapter."""
     state = getattr(module, "state", None)
@@ -554,6 +551,23 @@ class LoopProcessor:
     # not own the quantization log. ``record_quant_log`` skips them so they
     # neither duplicate nor replace the primary quantizer's rows.
     owns_quant_log: bool = True
+
+    # Capabilities the shared looper stages read (getattr, default False) instead
+    # of isinstance checks, so duck-typed processors keep the old default.
+    native_capture: bool = False  # forward-only capture of unquantized weights
+    reuses_native_capture: bool = False  # may replay a prior native capture (GPTAQ/FOEM)
+    heavy_finalize: bool = False  # layer boundary drains finalize and empties cache
+    offloads_finalized_modules: bool = False  # finalized modules go to offload_to_disk
+    # Continuation is complete after every module subset: a processed module's
+    # module_result_state_dict() plus the layer's dense tensors resume it.
+    checkpoint_subset_boundaries: bool = False
+    uses_awq_layer_modules: bool = False  # selects the AWQ module-tree variant
+    preprocess_receives_loop_fallback: bool = False  # preprocess(fallback=, region_timer=)
+
+    # Processors that require calibration data name the owner used in
+    # ``verify_calibration_dataset``'s "<owner>'s calibration_dataset must be
+    # provided." error. ``None`` keeps the no-requirement default.
+    calibration_dataset_owner: Optional[str] = None
 
     @property
     def forward(self) -> ForwardConfig:
@@ -1029,6 +1043,131 @@ class LoopProcessor:
 
         self.log_save_async(stat)
 
+    def record_stat_row(
+        self,
+        module,
+        *,
+        loss=None,
+        nsamples=None,
+        damp: Optional[str] = None,
+        duration: float,
+        extra=None,
+        dynamic: bool = True,
+        include_loss: bool = True,
+        track: bool = True,
+    ):
+        """Append, track and print one per-module quantization row.
+
+        Key order is the column order of the console table and ``quant_log.csv``:
+        identity, loss, samples, damp, time, forward time, then ``extra`` and
+        ``dynamic``. A string ``loss`` is shown verbatim; a numeric one is also
+        tracked in ``avg_losses``. ``include_loss=False`` omits the loss,
+        samples and damp columns (EoRA rows describe adapter fitting, not
+        quantization loss). ``track=False`` publishes the row without
+        appending to ``durations``, ``avg_losses`` or ``module_names``
+        (weight-only rows are untracked).
+        """
+
+        numeric_loss = isinstance(loss, (int, float))
+        stat = {
+            PROCESS_LOG_NAME: self.name(),
+            PROCESS_LOG_LAYER: module.layer_index,
+            PROCESS_LOG_MODULE: module.name,
+            MODULE_FEATURE_COLUMN: self.module_feature_summary(module),
+            DTYPE_SIZE_COLUMN: self.module_dtype_size_summary(module),
+        }
+        if include_loss:
+            stat[QUANT_LOG_LOSS] = f"{loss:.10f}" if numeric_loss else loss if isinstance(loss, str) else "unknown"
+            stat[QUANT_LOG_NSAMPLES] = f"{nsamples}"
+            stat[QUANT_LOG_DAMP] = damp
+        stat[PROCESS_LOG_TIME] = f"{duration:.3f}"
+        stat[PROCESS_LOG_FWD_TIME] = self.formatted_fwd_time()
+        stat.update(extra or {})
+        if dynamic and self.qcfg.dynamic is not None:
+            stat["dynamic"] = self.qcfg.dynamic_get(layer_name=module.full_name)
+
+        with self.lock:
+            if track:
+                self.durations.append(duration)
+                if numeric_loss:
+                    self.avg_losses.append(loss)
+                self.module_names.append(f"layer-{module.layer_index}-{module.name}")
+            self.log.append(stat)
+        self.log_new_row(stat)
+        return stat
+
+    def module_stat_row(self, module) -> Optional[Dict[str, Any]]:
+        """Return the row ``record_stat_row`` published for ``module``."""
+        with self.lock:
+            for row in reversed(self.log):
+                if (row.get(PROCESS_LOG_LAYER), row.get(PROCESS_LOG_MODULE)) == (module.layer_index, module.name):
+                    return dict(row)
+        return None
+
+    def restore_stat_row(self, stat: Dict[str, Any]) -> None:
+        """Re-publish a row from an earlier attempt unless the restored log has it.
+
+        Rows of the running layer form the tail of ``log``, so the scan stops
+        at the first row of another layer.
+        """
+        with self.lock:
+            for row in reversed(self.log):
+                if row.get(PROCESS_LOG_LAYER) != stat[PROCESS_LOG_LAYER]:
+                    break
+                if row.get(PROCESS_LOG_MODULE) == stat[PROCESS_LOG_MODULE]:
+                    return
+            self.durations.append(float(stat[PROCESS_LOG_TIME]))
+            try:
+                self.avg_losses.append(float(stat[QUANT_LOG_LOSS]))
+            except ValueError:
+                pass
+            self.module_names.append(f"layer-{stat[PROCESS_LOG_LAYER]}-{stat[PROCESS_LOG_MODULE]}")
+            self.log.append(stat)
+        self.log_new_row(stat)
+
+    def build_quant_module(self, module, model, linear_cls, *, qcfg=None, **overrides):
+        """Create ``module``'s quant kernel off-model, or ``None`` when its resolved config excludes it.
+
+        ``qcfg`` defaults to ``self.qcfg``; ``overrides`` replace or add ``create_quant_module`` keywords.
+        """
+
+        qcfg = self.qcfg if qcfg is None else qcfg
+        kwargs = {
+            "format": resolve_quant_format(qcfg.format, qcfg.method),
+            "resolved_module_config": get_resolved_module_config(module),
+            **overrides,
+        }
+        with log_time_block("create_quant_module", logger=log, module_name=module.full_name):
+            return create_quant_module(
+                name=module.full_name,
+                linear_cls=linear_cls,
+                bits=qcfg.runtime_bits,
+                desc_act=qcfg.desc_act,
+                dynamic=qcfg.dynamic,
+                group_size=qcfg.group_size,
+                module=model.model,
+                submodule=module,
+                sym=qcfg.sym,
+                device=qcfg.device,
+                lm_head_name=model.lm_head,
+                pack_dtype=qcfg.pack_dtype,
+                register_buffers=False,
+                install=False,
+                **kwargs,
+            )
+
+    @staticmethod
+    def publish_quant_module(module, model, qmodule) -> None:
+        """Install a fully packed kernel with one assignment, then drop the float weight.
+
+        Installing the kernel before packing left an unusable projection in the tree when
+        packing was interrupted (issue #5089).
+        """
+
+        with parent_module_lock(module.full_name):
+            install_quant_module(model.model, module.full_name, qmodule)
+        module.unregister_parameter("weight")
+
     def loss_color(self, loss_value: float) -> ANSIColor:
         """Maps a quantization loss value to a terminal highlight color."""
 
@@ -1475,6 +1614,18 @@ class LoopProcessor:
                 if key in state.get("statistics", {}):
                     setattr(self, key, state["statistics"][key])
 
+    def module_result_statistic(self, module: NamedModule) -> Optional[torch.Tensor]:
+        """Return the calibration statistic process() consumes, or None to never cache."""
+        return None
+
+    def module_result_state_dict(self, module: NamedModule) -> Optional[Dict[str, Any]]:
+        """Return everything process() left for finalization, or None if ineligible."""
+        return None
+
+    def load_module_result_state_dict(self, module: NamedModule, state: Dict[str, Any]) -> None:
+        """Install a module_result_state_dict() result in place of process()."""
+        raise NotImplementedError(f"{type(self).__name__} has no module results")
+
     def collect_memory_info(self, layer_index: int):
         """Records current accelerator and CPU memory snapshots for diagnostics."""
 
@@ -1496,6 +1647,15 @@ class LoopProcessor:
         """Override point for processors that need to replace calibration data."""
 
         pass
+
+    def adopt_previous_calibration(self, previous: "LoopProcessor") -> None:
+        """Override point for a processor that verified no calibration dataset."""
+
+    def on_named_module_created(self, named_module: NamedModule) -> None:
+        """Override point for state a processor attaches to a new NamedModule."""
+
+    def prewarm_runtime(self) -> None:
+        """Override point for one-time runtime builds before the first layer."""
 
     def set_fwd_time(self, fwd_time: float):
         """Stores the latest forward-pass duration for logging."""
@@ -1635,6 +1795,80 @@ class LoopProcessor:
         del layer_module, subset, handles, model
         return None
 
+    # Optional stage hooks. Each default does what the stages did when a processor
+    # lacked the hook. EXL3 overrides the capture/replay hooks, Paro and G2PTQ the
+    # grouped-optimization hooks, and GPTQ the NVFP4 activation-scale probe.
+    def bind_moe_quant_devices(self, devices) -> None:
+        """Receive the looper's resolved routed-expert quantization devices."""
+
+    def restore_subset_capture_frontier(self, *, layer_index, subset_index, subset_total, subset) -> bool:
+        """Restore a durable subset capture. True skips the subset forward."""
+        return False
+
+    def restore_subset_capture_batches(
+        self, *, layer_index, subset_index, subset_total, expected_batches, subset
+    ) -> frozenset[int]:
+        """Rebuild live capture state from durable batches before the subset forward."""
+        return frozenset()
+
+    def commit_subset_capture_frontier(self, *, layer_index, subset_index, subset_total, subset) -> None:
+        """Durably commit the subset capture before quantization starts."""
+
+    def validate_subset_capture_readiness(self, *, subset, layer_module) -> None:
+        """Fail before quantization fan-out when a subset capture is incomplete."""
+
+    def subset_forward_capture_context(self, *, layer_module, subset):
+        """Return the context wrapped around the subset forward."""
+        return nullcontext()
+
+    def capture_layer_forward_context_during_subset(self) -> bool:
+        """Whether a ``capture_layer_context`` processor captures layer IO in subset forwards."""
+        return True
+
+    def begin_activation_scale_probe(self, subset, layer=None) -> bool:
+        """Prepare a W4A NVFP4 activation-scale probe forward. False skips the probe."""
+        return False
+
+    def end_activation_scale_probe(self, subset, layer=None) -> None:
+        """Finish the probe forward that ``begin_activation_scale_probe`` started."""
+
+    def plan_subset_zero_route_recovery(self, *, subset, layer_module) -> tuple[str, ...]:
+        """Name the subset tasks that need a zero-route recovery forward."""
+        return ()
+
+    def finish_subset_zero_route_recovery(self, *, subset, task_names) -> None:
+        """Bind a completed recovery forward to the tasks ``plan_subset_zero_route_recovery`` named."""
+        raise RuntimeError("EXL3 route-coverage top-up lost its completion validator")
+
+    def forward_committed_batch_indices(self, *, layer_index) -> frozenset[int]:
+        """Batches of ``layer_index`` already committed, which the forward skips."""
+        return frozenset()
+
+    def forward_batch_completed(self, *, layer_index, batch_index) -> None:
+        """Called after every forward batch of a layer."""
+
+    def prepare_runtime_weight_for_forward(self, *, module, target_device) -> Optional[Module]:
+        """Materialize a deferred dense replay weight. None leaves the module unchanged."""
+        return None
+
+    def uses_grouped_optimization(self) -> bool:
+        """Whether the processor optimizes grouped scopes against a float layer reference."""
+        return False
+
+    def needs_pristine_layer_clone(self) -> bool:
+        """Whether grouped optimization needs a separate pristine copy of the layer."""
+        return self.uses_grouped_optimization()
+
+    def clean_group_layer_inputs(self, *, layer_index, layer_inputs):
+        """Return the clean input stream for the grouped float reference replay."""
+        return layer_inputs
+
+    def receive_pristine_layer_module(self, *, layer_index, layer_module) -> None:
+        """Receive the float layer before the stage quantizes it."""
+
+    def receive_clean_layer_inputs(self, *, layer_index, layer_inputs) -> None:
+        """Receive the float reference output of a grouped layer."""
+
     def prune_uncovered_module(self, module: NamedModule) -> None:
         """Forget a module the calibration-coverage policy removed from quantization.
 
@@ -1664,33 +1898,6 @@ class LoopProcessor:
         """Override point for the main per-module quantization or capture step."""
 
         pass
-
-    def prepare_layer_replay(
-        self,
-        *,
-        model: BaseQModel,
-        layer_module: Module,
-        layer_index: int,
-        layer_count: int,
-        processed_modules: Dict[str, NamedModule],
-        is_lm_head_module: bool,
-    ) -> None:
-        """Finalize layer-wide processor decisions before authoritative replay.
-
-        Per-module quantization normally has no cross-module dependency. Mixed
-        bitrate selection is the exception: every K2 candidate in a layer must
-        be measured before a deterministic K3 quota can be assigned, while the
-        final mixed weights must be installed before the one propagation replay.
-        """
-
-        del (
-            model,
-            layer_module,
-            layer_index,
-            layer_count,
-            processed_modules,
-            is_lm_head_module,
-        )
 
     def prepare_layer_post_quantize(
         self,
@@ -1801,9 +2008,13 @@ class LoopProcessor:
         return self.num_batches
 
     def verify_calibration_dataset(self, processor_index: int) -> bool:
-        """Override point for validating or reusing calibration datasets."""
+        """Raise when a processor that declares ``calibration_dataset_owner`` has no calibration data."""
 
-        pass
+        if self.calibration_dataset_owner is None:
+            return None
+        if self.calibration_dataset is None:
+            raise ValueError(f"{self.calibration_dataset_owner}'s calibration_dataset must be provided.")
+        return True
 
     def name(self) -> str:
         """Override point for the processor name shown in logs and reports."""
@@ -1826,7 +2037,7 @@ def rehome_failed_run_kernels(gptq_model) -> None:
 
     from ..models.base import rehome_quantized_kernel
 
-    model = getattr(gptq_model, "model", None)
+    model = gptq_model.model
     if model is None:
         return
 

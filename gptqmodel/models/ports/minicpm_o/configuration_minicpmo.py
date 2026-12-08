@@ -178,7 +178,7 @@ class MiniCPMTTSConfig(PretrainedConfig):
 
 class MiniCPMOConfig(Qwen3Config):
     model_type = "minicpmo"
-    keys_to_ignore_at_inference = ["past_key_values"]
+    keys_to_ignore_at_inference = ["cache"]
 
     default_vision_config = {
         "hidden_size": 1152,

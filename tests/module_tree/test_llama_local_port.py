@@ -46,12 +46,19 @@ def test_alias_loader_is_owned_by_this_definition_not_its_subclasses():
     assert DerivedDefinition.loader is AutoModelForCausalLM
     # SenseNova-Loop inherits Qwen3.5's native image-text task factory.
     inherited_loaders = {"sensenova_loop": AutoModelForImageTextToText}
+    alias_loader = LlamaQModel.__dict__["loader"]
     for family, definition in MODEL_MAP.items():
-        if (
-            issubclass(definition, LlamaQModel)
-            and definition is not LlamaQModel
-            and "loader" not in definition.__dict__
-        ):
+        if not issubclass(definition, LlamaQModel) or definition is LlamaQModel:
+            continue
+        # No Llama subclass may expose the alias allowlist loader, whether it
+        # declares its own loader or falls back to BaseQModel's task factory.
+        assert definition.loader is not alias_loader, family
+        # The BaseQModel fallback is only correct when LlamaQModel's descriptor
+        # is the nearest ``loader`` declaration in the MRO. An intermediate
+        # definition (e.g. Gemma4TextQModel for the Gemma 4 composite) may
+        # declare a real loader, and the subclass inherits that instead.
+        owner = next(base for base in definition.__mro__ if "loader" in base.__dict__)
+        if owner is LlamaQModel:
             assert definition.loader is inherited_loaders.get(family, AutoModelForCausalLM), family
             assert local_model_loader(family) is None
 

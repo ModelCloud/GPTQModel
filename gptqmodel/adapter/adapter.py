@@ -9,8 +9,9 @@ from dataclasses import dataclass
 from typing import Dict, Hashable, Iterable, List, Optional, Tuple, Union
 
 import pcre
-import safetensors
 import torch
+
+from gptqmodel.utils.safe import safetensors_load_file
 
 from ..utils.logger import setup_logger
 from ..utils.torch import dynamo_is_compiling
@@ -529,7 +530,7 @@ class Lora(Adapter):
             )
 
             # save to adapter cache
-            AdapterCache.add(cache_key, lora_cfg, safetensors.torch.load_file(lora_path))
+            AdapterCache.add(cache_key, lora_cfg, safetensors_load_file(lora_path))
 
             lora_cache = AdapterCache.get(cache_key)
             assert lora_cache is not None

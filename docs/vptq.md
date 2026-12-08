@@ -47,7 +47,7 @@ non-finite), so a never-invoked module is never silently zeroed.
 ## Example: Llama 3.2 1B Instruct
 
 ```py
-from datasets import load_dataset
+from datashoal.hf_compat import load_dataset
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.quantization import VPTQConfig
 
@@ -57,6 +57,7 @@ quant_path = "Llama-3.2-1B-Instruct-VPTQ"
 calibration_dataset = load_dataset(
     "allenai/c4",
     data_files="en/c4-train.00001-of-01024.json.gz",
+    local_only=False,
     split="train",
 ).select(range(1024))["text"]
 
@@ -408,6 +409,38 @@ variance. The Torch path calls the portable `VPTQLinear.forward` implementation,
 including Torch index unpacking, codebook lookup, and `F.linear`; the CUDA path
 calls the native module forward. Run both FP16 and BF16 when comparing the
 target GPU.
+
+### Apple Silicon MLX/Metal
+
+`MlxVPTQLinear` transfers the packed 32-bit index stream and every codebook
+the checkpoint carries: the main centroids, the residual codebook, the
+outlier codebook and its indices, the optional per-channel norm, and the
+input permutation. Up to 48 tokens use a fused Metal GEMV: a SIMD group
+shares an output row, each lane unpacks a strided slice of the 32-bit index
+stream and reads only the codebook lane that row needs, and the group reduces
+the partial sums. The dense weight is never materialized. Wider batches
+rebuild it from the same buffers and use MLX's matrix multiply.
+
+The decoded weight is bit-exact against `VPTQLinear.dequantize` for every
+combination of residual, outlier, norm and permutation state. On an M5 Ultra
+with a synthetic `K=N=4096` 2-bit layer (vector length 8, 4096 centroids,
+group 128, median of 30):
+
+| Tokens | Torch CPU | MLX Metal | Speedup | Relative L2 |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 5.85 ms | **0.22 ms** | **26.6x** | 2.4e-07 |
+| 8 | 6.52 ms | **0.25 ms** | **26.1x** | 1.2e-06 |
+| 16 | 6.46 ms | **0.31 ms** | **20.7x** | 1.2e-06 |
+| 48 | 6.65 ms | **0.60 ms** | **11.1x** | 1.2e-06 |
+| 128 | 7.24 ms | **0.94 ms** | **7.7x** | 4.2e-04 |
+
+Torch MPS is not usable as a baseline: the VPTQ range check in
+`_refresh_codebook_range_fits` calls `double()`, which MPS does not support.
+The fused path accumulates in FP32 rather than on the matrix units, so the
+token error drops from `4.1e-4` to `1.2e-6` for every batch inside the window
+(up to 48 tokens). With residual,
+outlier, norm and permutation enabled, the same layer drops from 2.08 ms to
+0.31 ms at one token and 2.20 ms to 0.35 ms at eight.
 
 ### Bias epilogue precision
 

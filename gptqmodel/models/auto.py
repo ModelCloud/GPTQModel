@@ -7,11 +7,15 @@
 from __future__ import annotations
 
 import os
-from contextlib import contextmanager
+import warnings
 
+from .._accelerate_isolation import isolate as _isolate_from_accelerate
 from .._alloc_conf import apply_default_alloc_conf
 from ..utils.logger import setup_logger
+from ..utils.engram import EngramConfig, quantize_engrams
 from ..utils.leapquant import LeapQuantConfig
+from ..utils.sealkv import SealKVConfig
+from ..utils.turboquant import TurboQuantConfig
 from ..utils.quant_metadata import describe_unsupported_metadata, find_unsupported_metadata
 
 log = setup_logger()
@@ -64,6 +68,7 @@ from ..quantization import (  # noqa: E402
 from ..utils import BACKEND, PROFILE  # noqa: E402
 from ..utils.backend import normalize_backend, normalize_profile  # noqa: E402
 from ..utils.env import env_flag  # noqa: E402
+from ..utils.fd_limit import ensure_nofile_limit  # noqa: E402
 from ..utils.hf import (  # noqa: E402
     INTERNAL_CHECKPOINT_SELECTION_KWARG,
     CheckpointSelection,
@@ -181,6 +186,24 @@ from .definitions.lfm3 import LFM3QModel  # noqa: E402
 from .definitions.lfm3_omni import LFM3OmniQModel  # noqa: E402
 from .definitions.lfm3_vl import LFM3VLQModel  # noqa: E402
 from .definitions.llada2 import LLaDA2MoeQModel
+from .definitions.dory import DoryQModel  # noqa: E402
+from .definitions.ergo import ErgoQModel  # noqa: E402
+from .definitions.granite_docling import GraniteDoclingQModel  # noqa: E402
+from .definitions.hy_v4_vl import HYV4VLQModel  # noqa: E402
+from .definitions.inkling2 import Inkling2QModel  # noqa: E402
+from .definitions.jev import JevQModel  # noqa: E402
+from .definitions.kolibri1_1 import Kolibri1_1QModel  # noqa: E402
+from .definitions.language_variants import (  # noqa: E402
+    InternLM3QModel,
+    IQuestCoderQModel,
+    Param2MoeQModel,
+    SarvamMoEQModel,
+    SarvamMLAQModel,
+)
+from .definitions.lara_mini import LaraMiniQModel  # noqa: E402
+from .definitions.llava_onevision1_5 import LlavaOnevision15QModel  # noqa: E402
+from .definitions.minicpm5_moe import MiniCPM5MoeQModel  # noqa: E402
+from .definitions.omniasr import OmniASRQModel  # noqa: E402
 from .definitions.llama import LlamaQModel  # noqa: E402
 from .definitions.llava import LlavaQModel  # noqa: E402
 from .definitions.llama4 import Llama4QModel, Llama4TextQModel  # noqa: E402
@@ -203,6 +226,7 @@ from .definitions.mistral3 import Mistral3GPTQ
 from .definitions.mixtral import MixtralQModel  # noqa: E402
 from .definitions.mllama import MLlamaQModel, MLlamaTextQModel  # noqa: E402
 from .definitions.mobilellm import MobileLLMQModel  # noqa: E402
+from .definitions.molmo3 import Molmo3QModel  # noqa: E402
 from .definitions.moss import MossQModel  # noqa: E402
 from .definitions.mpt import MptQModel  # noqa: E402
 from .definitions.muse_glimmer import MuseGlimmerQModel  # noqa: E402
@@ -230,16 +254,23 @@ from .definitions.phi4 import Phi4MMGPTQ  # noqa: E402
 from .definitions.qwen import QwenQModel  # noqa: E402
 from .definitions.qwen2 import Qwen2QModel  # noqa: E402
 from .definitions.qwen2_5_omni import Qwen2_5_OmniGPTQ
-from .definitions.qwen2_5_vl import Qwen2_5_VLQModel  # noqa: E402
+from .definitions.qwen2_5_vl import Qwen2_5_VLQModel, Qwen2_5_VLTextQModel  # noqa: E402
 from .definitions.qwen2_audio import Qwen2AudioGPTQ  # noqa: E402
 from .definitions.qwen2_moe import Qwen2MoeQModel  # noqa: E402
-from .definitions.qwen2_vl import Qwen2VLQModel  # noqa: E402
+from .definitions.qwen2_vl import Qwen2VLQModel, Qwen2VLTextQModel  # noqa: E402
 from .definitions.qwen3 import Qwen3QModel  # noqa: E402
 from .definitions.qwen3_moe import Qwen3MoeQModel  # noqa: E402
 from .definitions.qwen3_next import Qwen3NextGPTQ  # noqa: E402
 from .definitions.qwen3_omni_moe import Qwen3OmniMoeGPTQ
 from .definitions.qwen3_vl import Qwen3_VLQModel, Qwen3_VL_MoeQModel
 from .definitions.qwen_drive import QwenDriveQModel  # noqa: E402
+from .definitions.qwen4 import (  # noqa: E402
+    Qwen4MoeQModel,
+    Qwen4MoeTextQModel,
+    Qwen4QModel,
+    Qwen4TextQModel,
+    is_qwen4_text_only_config,
+)
 from .definitions.qwen4_exp import Qwen4ExpQModel, Qwen4ExpTextQModel  # noqa: E402
 from .definitions.rw import FalconQModel, RwgQModel  # noqa: E402
 from .definitions.sensenova_loop import SenseNovaLoopQModel  # noqa: E402
@@ -262,9 +293,186 @@ from .definitions.qwen3_5_moe import Qwen3_5_MoeQModel  # noqa: E402
 from .definitions.qwen3_5_moe_text import Qwen3_5_MoeTextQModel  # noqa: E402
 from .definitions.qwen3_5_text import Qwen3_5TextQModel  # noqa: E402
 from .definitions.zdtaichu5 import ZDTaichu5QModel  # noqa: E402
+from .definitions.aria import AriaQModel  # noqa: E402
+from .definitions.aria_text import AriaTextQModel  # noqa: E402
+from .definitions.bamba import BambaQModel  # noqa: E402
+from .definitions.beam import BeamQModel  # noqa: E402
+from .definitions.bert_decoders import (  # noqa: E402
+    BertDecoderQModel,
+    BertGenerationQModel,
+    BigBirdDecoderQModel,
+    CamembertDecoderQModel,
+    Data2VecTextDecoderQModel,
+    ElectraDecoderQModel,
+    ErnieDecoderQModel,
+    MegatronBertDecoderQModel,
+    RemBertDecoderQModel,
+    RoCBertDecoderQModel,
+    RoFormerDecoderQModel,
+    RobertaDecoderQModel,
+    RobertaPreLayerNormDecoderQModel,
+    XLMRobertaDecoderQModel,
+    XLMRobertaXLDecoderQModel,
+    XmodDecoderQModel,
+)
+from .definitions.biogpt import BioGptQModel  # noqa: E402
+from .definitions.blt import BltQModel  # noqa: E402
+from .definitions.cpmant import CpmAntQModel  # noqa: E402
+from .definitions.ctrl import CTRLQModel  # noqa: E402
+from .definitions.cwm import CwmQModel  # noqa: E402
+from .definitions.decoder_variants import (  # noqa: E402
+    AXK1QModel,
+    ArceeQModel,
+    HyperCLOVAXQModel,
+    Kolibri1QModel,
+    MinistralQModel,
+    NemotronQModel,
+    VaultGemmaQModel,
+    YoutuQModel,
+)
+from .definitions.differential import BitNetQModel, DiffLlamaQModel  # noqa: E402
+from .definitions.doge import DogeQModel  # noqa: E402
+from .definitions.emu3 import Emu3DecoderQModel  # noqa: E402
+from .definitions.exaone_moe import ExaoneMoeQModel  # noqa: E402
+from .definitions.flex_olmo import FlexOlmoQModel  # noqa: E402
+from .definitions.fuyu import FuyuQModel  # noqa: E402
+from .definitions.git import GitQModel  # noqa: E402
+from .definitions.gpt_neox_japanese import GPTNeoXJapaneseQModel  # noqa: E402
+from .definitions.granitemoeshared import GraniteMoeSharedQModel  # noqa: E402
+from .definitions.hy_v4 import HYV4QModel  # noqa: E402
+from .definitions.jais2 import Jais2QModel  # noqa: E402
+from .definitions.jetmoe import JetMoeQModel  # noqa: E402
+from .definitions.mamba_ssm import Mamba2QModel, MambaQModel  # noqa: E402
+from .definitions.mellum import MellumQModel  # noqa: E402
+from .definitions.modernbert_decoder import ModernBertDecoderQModel  # noqa: E402
+from .definitions.moshi import MoshiQModel  # noqa: E402
+from .definitions.moss_transcribe_diarize import MossTranscribeDiarizeQModel  # noqa: E402
+from .definitions.musicgen import MusicgenMelodyQModel, MusicgenQModel  # noqa: E402
+from .definitions.nanochat import NanoChatQModel  # noqa: E402
+from .definitions.native_media_decoders import GotOcr2QModel, Phi4MultimodalQModel  # noqa: E402
+from .definitions.openai_gpt import OpenAIGPTQModel  # noqa: E402
+from .definitions.persimmon import PersimmonQModel  # noqa: E402
+from .definitions.prophetnet import ProphetNetQModel  # noqa: E402
+from .definitions.recurrent_gemma import RecurrentGemmaQModel  # noqa: E402
+from .definitions.reformer import ReformerQModel  # noqa: E402
+from .definitions.rwkv import RwkvQModel  # noqa: E402
+from .definitions.seq_decoders import (  # noqa: E402
+    BartQModel,
+    BigBirdPegasusQModel,
+    BlenderbotQModel,
+    BlenderbotSmallQModel,
+    MBartQModel,
+    MarianQModel,
+    MvpQModel,
+    PLBartQModel,
+    PegasusQModel,
+    TrOCRQModel,
+    WhisperDecoderQModel,
+    whisper_definition,
+)
+from .definitions.text_backbones import (  # noqa: E402
+    CohereCompassTextQModel,
+    Dots3NoteTextQModel,
+    Inkling2LoopTextQModel,
+    Inkling2TextQModel,
+    InklingTextQModel,
+    MiniMaxM3VLTextQModel,
+)
+from .definitions.xglm import XGLMQModel  # noqa: E402
+from .definitions.xlm_causal import XLMDecoderQModel  # noqa: E402
+from .definitions.xlnet_decoder import XLNetDecoderQModel  # noqa: E402
+from .definitions.xlstm import xLSTMQModel  # noqa: E402
+from .definitions.zaya import ZayaQModel  # noqa: E402
 
 
 MODEL_MAP = {
+    "arcee": ArceeQModel,
+    "aria": AriaQModel,
+    "aria_text": AriaTextQModel,
+    "axk1": AXK1QModel,
+    "bamba": BambaQModel,
+    "bart": BartQModel,
+    "beam": BeamQModel,
+    "bert": BertDecoderQModel,
+    "bert-generation": BertGenerationQModel,
+    "big_bird": BigBirdDecoderQModel,
+    "bigbird_pegasus": BigBirdPegasusQModel,
+    "biogpt": BioGptQModel,
+    "bitnet": BitNetQModel,
+    "blenderbot": BlenderbotQModel,
+    "blenderbot-small": BlenderbotSmallQModel,
+    "blt": BltQModel,
+    "camembert": CamembertDecoderQModel,
+    "cohere_compass_text": CohereCompassTextQModel,
+    "cpmant": CpmAntQModel,
+    "ctrl": CTRLQModel,
+    "cwm": CwmQModel,
+    "data2vec-text": Data2VecTextDecoderQModel,
+    "diffllama": DiffLlamaQModel,
+    "doge": DogeQModel,
+    "dots3_note_text": Dots3NoteTextQModel,
+    "electra": ElectraDecoderQModel,
+    "Emu3": Emu3DecoderQModel,
+    "emu3_text_model": Emu3DecoderQModel,
+    "ernie": ErnieDecoderQModel,
+    "exaone_moe": ExaoneMoeQModel,
+    "flex_olmo": FlexOlmoQModel,
+    "fuyu": FuyuQModel,
+    "git": GitQModel,
+    "got_ocr2": GotOcr2QModel,
+    "gpt-sw3": GPT2QModel,
+    "gpt_neox_japanese": GPTNeoXJapaneseQModel,
+    "granitemoeshared": GraniteMoeSharedQModel,
+    "hy_v4": HYV4QModel,
+    "hyperclovax": HyperCLOVAXQModel,
+    "inkling2_loop_text": Inkling2LoopTextQModel,
+    "inkling2_text": Inkling2TextQModel,
+    "inkling_text": InklingTextQModel,
+    "jais2": Jais2QModel,
+    "jetmoe": JetMoeQModel,
+    "kolibri1": Kolibri1QModel,
+    "mamba": MambaQModel,
+    "mamba2": Mamba2QModel,
+    "marian": MarianQModel,
+    "mbart": MBartQModel,
+    "megatron-bert": MegatronBertDecoderQModel,
+    "mellum": MellumQModel,
+    "minimax_m3_vl_text": MiniMaxM3VLTextQModel,
+    "ministral": MinistralQModel,
+    "modernbert-decoder": ModernBertDecoderQModel,
+    "moshi": MoshiQModel,
+    "moss_transcribe_diarize": MossTranscribeDiarizeQModel,
+    "musicgen_decoder": MusicgenQModel,
+    "musicgen_melody_decoder": MusicgenMelodyQModel,
+    "mvp": MvpQModel,
+    "nanochat": NanoChatQModel,
+    "nemotron": NemotronQModel,
+    "openai-gpt": OpenAIGPTQModel,
+    "pegasus": PegasusQModel,
+    "persimmon": PersimmonQModel,
+    "phi4_multimodal": Phi4MultimodalQModel,
+    "plbart": PLBartQModel,
+    "prophetnet": ProphetNetQModel,
+    "recurrent_gemma": RecurrentGemmaQModel,
+    "reformer": ReformerQModel,
+    "rembert": RemBertDecoderQModel,
+    "roberta": RobertaDecoderQModel,
+    "roberta-prelayernorm": RobertaPreLayerNormDecoderQModel,
+    "roc_bert": RoCBertDecoderQModel,
+    "roformer": RoFormerDecoderQModel,
+    "rwkv": RwkvQModel,
+    "trocr": TrOCRQModel,
+    "vaultgemma": VaultGemmaQModel,
+    "whisper": WhisperDecoderQModel,
+    "xglm": XGLMQModel,
+    "xlm": XLMDecoderQModel,
+    "xlm-roberta": XLMRobertaDecoderQModel,
+    "xlm-roberta-xl": XLMRobertaXLDecoderQModel,
+    "xlnet": XLNetDecoderQModel,
+    "xlstm": xLSTMQModel,
+    "xmod": XmodDecoderQModel,
+    "youtu": YoutuQModel,
+    "zaya": ZayaQModel,
     "dots3_note": Dots3NoteQModel,
     "agnes": AgnesQModel,
     "apertus": ApertusQModel,
@@ -288,6 +496,23 @@ MODEL_MAP = {
     # Decision Transformer wraps a GPT-2 decoder under `encoder` and has no
     # tokenizer; see definitions/decision_transformer.py.
     "decision_transformer": DecisionTransformerQModel,
+    "internlm3": InternLM3QModel,
+    "iquestcoder": IQuestCoderQModel,
+    "param2moe": Param2MoeQModel,
+    "sarvam_moe": SarvamMoEQModel,
+    "sarvam_mla": SarvamMLAQModel,
+    "inkling2": Inkling2QModel,
+    "jev": JevQModel,
+    "lara_mini": LaraMiniQModel,
+    "minicpm5_moe": MiniCPM5MoeQModel,
+    "molmo3": Molmo3QModel,
+    "omniasr": OmniASRQModel,
+    "granite_docling": GraniteDoclingQModel,
+    "llava_onevision1_5": LlavaOnevision15QModel,
+    "kolibri1_1": Kolibri1_1QModel,
+    "dory": DoryQModel,
+    "ergo": ErgoQModel,
+    "hy_v4_vl": HYV4VLQModel,
     "llama": LlamaQModel,
     "smollm3": LlamaQModel,  # llama-compatible quantization module tree
     "smolvlm": SmolVLMQModel,
@@ -376,9 +601,9 @@ MODEL_MAP = {
     "qwen3_moe": Qwen3MoeQModel,
     "qwen3_next": Qwen3NextGPTQ,
     "qwen2_vl": Qwen2VLQModel,
-    "qwen2_vl_text": Qwen2VLQModel,
+    "qwen2_vl_text": Qwen2VLTextQModel,
     "qwen2_5_vl": Qwen2_5_VLQModel,
-    "qwen2_5_vl_text": Qwen2_5_VLQModel,
+    "qwen2_5_vl_text": Qwen2_5_VLTextQModel,
     "qwen2_5_omni": Qwen2_5_OmniGPTQ,
     "qwen2_audio": Qwen2AudioGPTQ,
     "qwen3_omni_moe": Qwen3OmniMoeGPTQ,
@@ -386,6 +611,14 @@ MODEL_MAP = {
     "qwen3_vl_moe": Qwen3_VL_MoeQModel,
     "qwen4_exp": Qwen4ExpQModel,
     "qwen4_exp_text": Qwen4ExpTextQModel,
+    "qwen4": Qwen4QModel,
+    "qwen4_text": Qwen4TextQModel,
+    "qwen4_moe": Qwen4MoeQModel,
+    "qwen4_moe_text": Qwen4MoeTextQModel,
+    "qwen4_dense": Qwen4QModel,
+    "qwen4_dense_text": Qwen4TextQModel,
+    "qwen4moe": Qwen4MoeQModel,
+    "qwen4dense": Qwen4QModel,
     "dbrx": DbrxQModel,
     "dbrx_converted": DbrxConvertedQModel,
     "deepseek_v2": DeepSeekV2QModel,
@@ -499,6 +732,30 @@ def _unsupported_quantization_metadata(quantization_config: dict):
     return find_unsupported_metadata(quantization_config)
 
 
+# Quantization methods whose checkpoint metadata routes ``GPTQModel.load`` to
+# the quantized loader.
+_LOADABLE_QUANT_METHODS = frozenset({
+    METHOD.GPTQ,
+    METHOD.ADMMQ,
+    METHOD.OSTQUANT,
+    METHOD.GGUF,
+    METHOD.FP8,
+    METHOD.BITSANDBYTES,
+    METHOD.AWQ,
+    METHOD.PARO,
+    METHOD.QQQ,
+    METHOD.VPTQ,
+    METHOD.TETRA,
+    METHOD.LLVQ,
+    METHOD.FITQ,
+    METHOD.MACAQ,
+    METHOD.NF12,
+    METHOD.CPTC,
+    METHOD.EXL3,
+    METHOD.TT_BLOCKFLOAT,
+})
+
+
 def _is_supported_quantization_config(config: PreTrainedConfig) -> bool:
     quantization_config = getattr(config, "quantization_config", None)
     if not isinstance(quantization_config, dict):
@@ -512,45 +769,15 @@ def _is_supported_quantization_config(config: PreTrainedConfig) -> bool:
         log.error(message)
         raise ValueError(message)
 
-    quant_format = quantization_config.get("quant_format")
-    if isinstance(quant_format, str) and quant_format.lower() in (
-        METHOD.GPTQ,
-        METHOD.ADMMQ,
-        METHOD.GGUF,
-        METHOD.FP8,
-        METHOD.BITSANDBYTES,
-        METHOD.AWQ,
-        METHOD.PARO,
-        METHOD.QQQ,
-        METHOD.VPTQ,
-        METHOD.MACAQ,
-        METHOD.NF12,
-        METHOD.CPTC,
-        METHOD.EXL3,
-        METHOD.TT_BLOCKFLOAT,
-    ):
-        return True
-
-    method = quantization_config.get("method", quantization_config.get("quant_method"))
-    if isinstance(method, str) and method.lower() in (
-        METHOD.GPTQ,
-        METHOD.ADMMQ,
-        METHOD.GGUF,
-        METHOD.FP8,
-        METHOD.BITSANDBYTES,
-        METHOD.AWQ,
-        METHOD.PARO,
-        METHOD.QQQ,
-        METHOD.VPTQ,
-        METHOD.MACAQ,
-        METHOD.NF12,
-        METHOD.CPTC,
-        METHOD.EXL3,
-        METHOD.TT_BLOCKFLOAT,
-    ):
-        return True
-
-    return False
+    # Either ``quant_format`` or ``method`` may name the method; ``quant_method``
+    # is read only when the ``method`` key is absent.
+    return any(
+        isinstance(value, str) and value.lower() in _LOADABLE_QUANT_METHODS
+        for value in (
+            quantization_config.get("quant_format"),
+            quantization_config.get("method", quantization_config.get("quant_method")),
+        )
+    )
 
 
 def _uses_auto_module_decoder(quantize_config: Optional[QuantizeConfig]) -> bool:
@@ -562,41 +789,6 @@ def _uses_auto_module_decoder(quantize_config: Optional[QuantizeConfig]) -> bool
         isinstance(preprocessor, AutoModuleDecoderConfig)
         for preprocessor in (getattr(quantize_config, "preprocessors", None) or [])
     )
-
-
-@contextmanager
-def _hide_unsupported_quantization_config_for_eval(model):
-    config = getattr(model, "config", None)
-    if config is None:
-        yield
-        return
-
-    quantization_config = getattr(config, "quantization_config", None)
-    if not isinstance(quantization_config, dict):
-        yield
-        return
-
-    try:
-        from transformers.quantizers import AutoQuantizationConfig
-
-        AutoQuantizationConfig.from_dict(dict(quantization_config))
-    except Exception:
-        pass
-    else:
-        yield
-        return
-
-    setattr(config, "quantization_config", None)
-    try:
-        yield
-    finally:
-        setattr(config, "quantization_config", quantization_config)
-
-
-@contextmanager
-def _hide_unsupported_quantization_config_for_lm_eval(model):
-    with _hide_unsupported_quantization_config_for_eval(model):
-        yield
 
 
 _LLAVA_HF_ARCHITECTURES = frozenset({"LlavaForConditionalGeneration"})
@@ -760,12 +952,22 @@ def select_model_definition(model_type: str, config) -> type:
     # supplies an explicit model definition/module tree.
     definition = MODEL_MAP_CASEFOLD.get(model_type, BaseQModel)
 
+    if model_type == "whisper":
+        return whisper_definition(getattr(config, "architectures", None))
+
     # `kimi_linear` covers two incompatible layouts: the legacy AttnRes/K3
-    # checkpoint that needs the bounded K3 runner, and native Transformers
+    # checkpoint, which the ordinary looper cannot quantize, and native Transformers
     # `KimiLinearForCausalLM` (no AttnRes), which quantizes with the ordinary
     # looper. Dispatch on config fields rather than on the registry key.
     if model_type == "kimi_linear" and not is_kimi_k3_config(config):
         return KimiLinearNativeQModel
+
+    if model_type == "qwen4_exp" and is_qwen4_text_only_config(config):
+        return Qwen4ExpTextQModel
+    if model_type in {"qwen4", "qwen4_dense", "qwen4dense"} and is_qwen4_text_only_config(config):
+        return Qwen4TextQModel
+    if model_type in {"qwen4_moe", "qwen4moe"} and is_qwen4_text_only_config(config):
+        return Qwen4MoeTextQModel
 
     return definition
 
@@ -779,7 +981,10 @@ def check_and_get_model_definition(model_dir, trust_remote_code=False, **config_
         )
     trust_remote_code = resolve_trust_remote_code(model_dir, trust_remote_code=trust_remote_code, **config_load_kwargs)
     config = load_model_config(model_dir, trust_remote_code=trust_remote_code, **config_load_kwargs)
-    model_type = config.model_type.lower()
+    # Keep the checkpoint's own spelling for dispatch: NativeConfig normalizes
+    # aliases such as `qwen4` to the vendored class it can build, but the
+    # definition should still be chosen from the published model type.
+    model_type = str(getattr(config, "gptqmodel_source_model_type", config.model_type)).lower()
 
     definition = select_model_definition(model_type, config)
 
@@ -828,7 +1033,7 @@ def _quantize_warmup_devices(quantize_config, device) -> Optional[List[torch.dev
 
     The loopers narrow the quantization/forward pool with
     ``quantize_config.compute_device_filter``, but the eager linalg warmup and
-    the quantize/linear prewarms were resolved from the ``device=``/``device_map=``
+    the quantize/linear prewarms were resolved from the ``device=``/``placement=``
     load kwargs alone. A caller who excluded a GPU through the documented filter
     therefore still warmed that GPU, which created a full context there and
     reserved hundreds of MiB (issue #4653).
@@ -838,8 +1043,8 @@ def _quantize_warmup_devices(quantize_config, device) -> Optional[List[torch.dev
     and no explicit device sequence), or when the filter rejects everything --
     the loopers keep the full pool in that case, so the warmup must match.
 
-    ``device_map`` is not consulted on purpose: a quantization load runs the
-    dense model on CPU and places layers through ``quantize_config``, so a map
+    ``placement`` is not consulted on purpose: a quantization load runs the
+    dense model on CPU and places layers through ``quantize_config``, so a placement
     describes inference placement rather than the quantization pool.
     """
 
@@ -884,18 +1089,19 @@ def _quantize_warmup_devices(quantize_config, device) -> Optional[List[torch.dev
     return devices or None
 
 
-def _resolve_prewarm_device(device, device_map, quantize_config=None) -> Optional[torch.device]:
+def _resolve_prewarm_device(device, placement, quantize_config=None) -> Optional[torch.device]:
     warmup_pool = _quantize_warmup_devices(quantize_config, device)
     if warmup_pool:
         return warmup_pool[0]
 
+    from ..utils.importer import coerce_placement, placement_execution_devices
+    from .loader import resolve_accel_device
+
     candidates = []
     if device is not None:
-        candidates.append(device)
-    if isinstance(device_map, str):
-        candidates.append(device_map)
-    elif isinstance(device_map, dict):
-        candidates.extend(device_map.values())
+        candidates.append(resolve_accel_device(device))
+    if placement is not None:
+        candidates.extend(placement_execution_devices(coerce_placement(placement)) or [])
     if not candidates:
         # No explicit placement: the loader auto-selects the first accelerator.
         return torch.device("cuda")
@@ -911,7 +1117,7 @@ def _resolve_prewarm_device(device, device_map, quantize_config=None) -> Optiona
     return None
 
 
-def _kick_quantize_prewarms(device, device_map, kwargs, model_cfg=None, quantize_config=None) -> None:
+def _kick_quantize_prewarms(device, placement, kwargs, model_cfg=None, quantize_config=None) -> None:
     """
     Hide the one-time accelerator library and kernel inits behind the model load.
 
@@ -926,7 +1132,7 @@ def _kick_quantize_prewarms(device, device_map, kwargs, model_cfg=None, quantize
     decides the default dtype has not been read yet, and guessing a dtype would
     spend the init on a warmup the first forward cannot use.
     """
-    target = _resolve_prewarm_device(device, device_map, quantize_config)
+    target = _resolve_prewarm_device(device, placement, quantize_config)
     if target is None:
         return
     dtype = _explicit_prewarm_dtype(kwargs)
@@ -989,6 +1195,7 @@ class GPTQModel:
         )
 
     @staticmethod
+    @_isolate_from_accelerate
     def quantize_mlx(model_id_or_path: str, output_path: str, method: str = "gptq", **kwargs):
         """Quantize a dense model directly in MLX and save an MLX-LM checkpoint.
 
@@ -1000,11 +1207,12 @@ class GPTQModel:
         return quantize_mlx(model_id_or_path, output_path, method=method, **kwargs)
 
     @classmethod
+    @_isolate_from_accelerate
     def load(
             cls,
             model_id_or_path: Optional[str],
             quantize_config: Optional[QuantizeConfig | Dict] = None,
-            device_map: Optional[Union[str, Dict[str, Union[str, int]]]] = None,
+            placement=None,
             device: Optional[Union[str, torch.device]] = None,
             backend: Backend = BACKEND.AUTO,
             profile: Union[str, int, PROFILE] = PROFILE.AUTO,
@@ -1018,10 +1226,28 @@ class GPTQModel:
             module_tree: Optional[Union[str, List[Any], tuple]] = None,
             runtime: Optional[RuntimeConfig] = None,
             state_quant: Optional["LeapQuantConfig"] = None,
+            tokenizer: Optional[PreTrainedTokenizerBase] = None,
+            *,
+            engram: Optional[EngramConfig] = None,
+            kv: Optional[TurboQuantConfig | SealKVConfig] = None,
             **kwargs,
     ):
+        ensure_nofile_limit()
+        if "kv_quant" in kwargs:
+            if kv is not None:
+                raise TypeError("Pass only one of kv and the deprecated kv_quant keyword.")
+            warnings.warn("kv_quant= is deprecated. Use kv= instead.", FutureWarning, stacklevel=2)
+            kv = kwargs.pop("kv_quant")
+        if state_quant is not None and kv is not None:
+            raise ValueError(
+                "GPTQModel.load: `state_quant` (LeapQuant) and `kv` "
+                "cannot be combined yet."
+            )
         if type(fuse) is not bool:
             raise TypeError("Fusion enabled must be bool")
+        from .loader import _reject_accelerate_placement_kwargs
+
+        _reject_accelerate_placement_kwargs("GPTQModel.load", kwargs)
         kwargs["fuse"] = fuse
         if isinstance(quantize_config, Dict):
             quantize_config = QuantizeConfig(**quantize_config)
@@ -1032,7 +1258,7 @@ class GPTQModel:
         backend, kernel = resolve_quantize_backend(backend, quantize_config, kernel, runtime)
         _install_kernel_policy(kernel)
         if quantize_config is not None:
-            _kick_quantize_prewarms(device, device_map, kwargs, quantize_config=quantize_config)
+            _kick_quantize_prewarms(device, placement, kwargs, quantize_config=quantize_config)
             _prebuild_device_thread_pool(device, quantize_config=quantize_config)
 
         model_id_or_path = normalize_model_id_or_path_for_hf_gguf(
@@ -1061,9 +1287,6 @@ class GPTQModel:
             **config_load_kwargs,
         )
 
-        # normalize config to cfg instance
-        if isinstance(quantize_config, Dict):
-            quantize_config = QuantizeConfig(**quantize_config)
         # The P2P policy lives on the quantize config for quantization; allow the
         # same object here so a post-quantized load can control it without env vars.
         if p2p is not None:
@@ -1119,6 +1342,14 @@ class GPTQModel:
                 selection=selection,
             )
 
+        # `tokenizer=None` means "let the definition load the checkpoint's own".
+        # Forwarding the default would put `tokenizer` into every definition's
+        # kwargs, and a definition that rejects unknown load arguments
+        # (`deepseek_v41_flash`) then fails before the checkpoint is read
+        # (#6403).
+        if tokenizer is not None:
+            kwargs["tokenizer"] = tokenizer
+
         if is_gptqmodel_quantized:
             if quantize_config is not None:
                 # A quantized checkpoint's bits/group_size/method/format come
@@ -1133,7 +1364,7 @@ class GPTQModel:
                 )
             m = cls.from_quantized(
                 model_id_or_path=model_id_or_path,
-                device_map=device_map,
+                placement=placement,
                 device=device,
                 p2p=p2p,
                 kernel=kernel,
@@ -1153,7 +1384,7 @@ class GPTQModel:
             m = cls.from_pretrained(
                 model_id_or_path=model_id_or_path,
                 quantize_config=quantize_config,
-                device_map=device_map,
+                placement=placement,
                 device=device,
                 backend=requested_backend,
                 profile=profile,
@@ -1171,8 +1402,12 @@ class GPTQModel:
         # if debug:
         #     print_module_tree(m.model)
 
+        if engram is not None:
+            quantize_engrams(m, engram)
         if state_quant is not None:
             m.enable_state_quant(state_quant)
+        if kv is not None:
+            m.enable_kv_quant(kv)
 
         # Weight quantization does not change the cache, so state what context
         # costs as soon as a model is loaded for inference.
@@ -1182,6 +1417,7 @@ class GPTQModel:
 
 
     @classmethod
+    @_isolate_from_accelerate
     def from_pretrained(
             cls,
             model_id_or_path: str,
@@ -1198,6 +1434,9 @@ class GPTQModel:
         checkpoint_selection = model_init_kwargs.pop(
             INTERNAL_CHECKPOINT_SELECTION_KWARG, None
         )
+        from .loader import _reject_accelerate_placement_kwargs
+
+        _reject_accelerate_placement_kwargs("GPTQModel.from_pretrained", model_init_kwargs)
         if isinstance(quantize_config, dict):
             quantize_config = QuantizeConfig(**quantize_config)
         # The model definition re-resolves the caller's arguments against the
@@ -1222,7 +1461,7 @@ class GPTQModel:
         if quantize_config is not None:
             _kick_quantize_prewarms(
                 model_init_kwargs.get("device"),
-                model_init_kwargs.get("device_map"),
+                model_init_kwargs.get("placement"),
                 model_init_kwargs,
                 quantize_config=quantize_config,
             )
@@ -1296,7 +1535,7 @@ class GPTQModel:
             # source, so it is intentionally not forwarded.
             return cls.from_quantized(
                 model_id_or_path,
-                device_map=model_init_kwargs.pop("device_map", None),
+                placement=model_init_kwargs.pop("placement", None),
                 device=model_init_kwargs.pop("device", None),
                 backend=backend,
                 adapter=model_init_kwargs.pop("adapter", None),
@@ -1312,7 +1551,7 @@ class GPTQModel:
         if quantize_config is not None:
             _kick_quantize_prewarms(
                 model_init_kwargs.get("device"),
-                model_init_kwargs.get("device_map"),
+                model_init_kwargs.get("placement"),
                 model_init_kwargs,
                 config,
                 quantize_config,
@@ -1344,10 +1583,11 @@ class GPTQModel:
         )
 
     @classmethod
+    @_isolate_from_accelerate
     def from_quantized(
             cls,
             model_id_or_path: Optional[str],
-            device_map: Optional[Union[str, Dict[str, Union[str, int]]]] = None,
+            placement=None,
             device: Optional[Union[str, int]] = None,
             backend: Backend = BACKEND.AUTO,
             adapter: Optional[Adapter | Dict] = None,
@@ -1361,6 +1601,10 @@ class GPTQModel:
             runtime: Optional[RuntimeConfig] = None,
             **kwargs,
     ) -> BaseQModel:
+        from .loader import _reject_accelerate_placement_kwargs
+
+        ensure_nofile_limit()
+        _reject_accelerate_placement_kwargs("GPTQModel.from_quantized", kwargs)
         checkpoint_selection = kwargs.pop(INTERNAL_CHECKPOINT_SELECTION_KWARG, None)
         backend, kernel = resolve_backend_config(backend, kernel, runtime)
         _install_kernel_policy(kernel)
@@ -1408,7 +1652,7 @@ class GPTQModel:
 
         return model_definition.from_quantized(
             model_id_or_path=model_id_or_path,
-            device_map=device_map,
+            placement=placement,
             device=device,
             p2p=p2p,
             kernel=kernel,

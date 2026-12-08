@@ -1,3 +1,8 @@
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 import torch
 
@@ -72,3 +77,58 @@ def test_eora_compute_lora_handles_all_negative_eigenvalues():
     assert torch.isfinite(A).all()
     assert torch.isfinite(B).all()
     assert torch.isfinite(B @ A).all()
+
+
+def test_eora_compute_lora_handles_leading_zero_columns():
+    """A rank-deficient covariance must not crash the SVD on aarch64.
+
+    ``eigh`` returns ascending eigenvalues, so a covariance with fewer usable
+    modes than dimensions leaves all-zero columns at the front of the SVD
+    input. PyTorch links NVPL LAPACK on aarch64 (GB10), and its float32
+    ``sgesdd`` aborts on that layout with ``SLASCL parameter number 4`` and a
+    SIGBUS/heap-corruption crash. Run in a child process so the native abort is
+    reported as a failed exit status instead of taking pytest down.
+    """
+
+    script = """
+import torch
+
+from gptqmodel.eora.eora import eora_compute_lora
+
+dim = 64
+eigenvalues = torch.zeros(dim, dtype=torch.float64)
+eigenvalues[-9:] = torch.linspace(0.1, 1.0, 9)
+torch.manual_seed(0)
+w_wq_delta = torch.randn(64, dim, dtype=torch.float32)
+
+A, B = eora_compute_lora(
+    w_wq_delta=w_wq_delta,
+    name="leading-zero-columns",
+    eigen_scaling_diag_matrix=torch.diag(eigenvalues),
+    rank=4,
+    dtype=torch.float32,
+    device=torch.device("cpu"),
+)
+assert A.shape == (4, dim), A.shape
+assert B.shape == (64, 4), B.shape
+assert torch.isfinite(A).all()
+assert torch.isfinite(B).all()
+"""
+    root = Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(root), *filter(None, env.get("PYTHONPATH", "").split(os.pathsep))]
+    )
+    result = subprocess.run(
+        [sys.executable, "-P", "-c", script],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=120,
+    )
+
+    assert result.returncode == 0, (
+        f"EoRA SVD child exited {result.returncode}\n"
+        f"stdout:\n{result.stdout[-2000:]}\n"
+        f"stderr:\n{result.stderr[-2000:]}"
+    )

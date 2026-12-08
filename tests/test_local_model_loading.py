@@ -24,7 +24,7 @@ from gptqmodel.utils.security import BYPASS_ENV, RemoteCodeSecurityError
 
 
 @pytest.mark.parametrize("dependency", ["einops", "timm"])
-def test_deepseek_vl_v2_optional_dependency_points_to_vision_extra(monkeypatch, dependency):
+def test_deepseek_vl_v2_optional_dependency_points_to_media_extra(monkeypatch, dependency):
     from gptqmodel.models import local
 
     loader = MODEL_MAP_CASEFOLD["deepseek_vl_v2"].loader
@@ -37,7 +37,7 @@ def test_deepseek_vl_v2_optional_dependency_points_to_vision_extra(monkeypatch, 
         return original(path)
 
     monkeypatch.setattr(local, "import_module", import_without_optional_dep)
-    with pytest.raises(ImportError, match=rf"{dependency}.*gptqmodel\[vision\]"):
+    with pytest.raises(ImportError, match=rf"{dependency}.*gptqmodel\[media\]"):
         loader.from_config(SimpleNamespace())
 
 
@@ -62,9 +62,12 @@ def test_disabled_trust_defers_config_errors_and_allows_repair(tmp_path, model_t
 
 def test_native_model_with_custom_tokenizer_reports_missing_bypass(tmp_path, monkeypatch):
     monkeypatch.delenv(BYPASS_ENV, raising=False)
-    # mpt is now owned by a LocalModelLoader (checkpoint Python never runs); use a
-    # Transformers-native type GPT-QModel does not define.
-    (tmp_path / "config.json").write_text('{"model_type":"biogpt"}')
+    # Speculative assistants use the framework fallback for tokenizer selection.
+    (tmp_path / "config.json").write_text(json.dumps({
+        "model_type": "gemma4_assistant",
+        "text_config": {"model_type": "gemma4_text", "hidden_size_per_layer_input": 0,
+                        "vocab_size_per_layer_input": 0, "use_double_wide_mlp": False, "enable_moe_block": False},
+    }))
     tokenizer_config = tmp_path / "tokenizer_config.json"
     tokenizer_config.write_text(json.dumps({
         "tokenizer_class": "UnregisteredTokenizer",

@@ -22,6 +22,7 @@ from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 from gptqmodel import CalibrationConfig
 from gptqmodel.utils.model import load_checkpoint_in_model_then_tie_weights
 from gptqmodel.utils.torch import release_pinned_host_cache
+from gptqmodel.weight_loader import Placement
 
 
 _PINNED_BYTES = 8 * 1024 * 1024
@@ -88,7 +89,7 @@ def test_checkpoint_loader_releases_pinned_host_cache(tmp_path):
     load_checkpoint_in_model_then_tie_weights(
         model,
         checkpoint=str(checkpoint),
-        device_map={"": "cpu"},
+        placement=Placement.single("cpu"),
     )
 
     after = _pinned_bytes()

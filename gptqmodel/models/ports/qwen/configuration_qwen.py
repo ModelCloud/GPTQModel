@@ -7,7 +7,7 @@ from transformers import PreTrainedConfig
 
 class QWenConfig(PreTrainedConfig):
     model_type = "qwen"
-    keys_to_ignore_at_inference = ["past_key_values"]
+    keys_to_ignore_at_inference = ["cache"]
 
     def __init__(
         self,

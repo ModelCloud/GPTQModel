@@ -247,10 +247,10 @@ pin is skipped — either opt-in, or any opt-out spelling of
 
 ```python
 # Reproducible (default)
-qcfg = QuantizeConfig(bits=4)
+qcfg = GPTQConfig(bits=4)
 
 # Faster, not reproducible across processes: the warning is intentional
-qcfg = QuantizeConfig(bits=4, runtime=RuntimeConfig(rocm_quant_blas="hipblaslt"))
+qcfg = GPTQConfig(bits=4, runtime=RuntimeConfig(rocm_quant_blas="hipblaslt"))
 ```
 
 ## Failure and ambiguity paths

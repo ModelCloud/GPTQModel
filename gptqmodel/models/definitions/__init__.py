@@ -112,14 +112,15 @@ from .phi import PhiQModel
 from .phi3 import Phi3QModel
 from .qwen import QwenQModel
 from .qwen2 import Qwen2QModel
-from .qwen2_5_vl import Qwen2_5_VLQModel
+from .qwen2_5_vl import Qwen2_5_VLQModel, Qwen2_5_VLTextQModel
 from .qwen2_audio import Qwen2AudioGPTQ
 from .qwen2_moe import Qwen2MoeQModel
-from .qwen2_vl import Qwen2VLQModel
+from .qwen2_vl import Qwen2VLQModel, Qwen2VLTextQModel
 from .qwen3 import Qwen3QModel
 from .qwen3_moe import Qwen3MoeQModel
 from .qwen_drive import QwenDriveQModel
 from .qwen3_vl import Qwen3_VLQModel, Qwen3_VL_MoeQModel
+from .qwen4 import Qwen4MoeQModel, Qwen4MoeTextQModel, Qwen4QModel, Qwen4TextQModel
 from .qwen4_exp import Qwen4ExpQModel, Qwen4ExpTextQModel
 from .rw import RwgQModel
 from .smolvlm import SmolVLMQModel
@@ -155,3 +156,22 @@ from .glm4v import Glm4vGPTQ
 from .glm4v_moe import Glm4vMoeQModel, Glm4vMoeTextQModel
 from .voxtral import VoxtralGPTQ
 from .glm4_moe_lite import Glm4MoeLiteQModel
+
+from .dory import DoryQModel
+from .ergo import ErgoQModel
+from .granite_docling import GraniteDoclingQModel
+from .hy_v4_vl import HYV4VLQModel
+from .inkling2 import Inkling2QModel
+from .jev import JevQModel
+from .kolibri1_1 import Kolibri1_1QModel
+from .language_variants import (
+    InternLM3QModel,
+    IQuestCoderQModel,
+    Param2MoeQModel,
+    SarvamMoEQModel,
+    SarvamMLAQModel,
+)
+from .lara_mini import LaraMiniQModel
+from .llava_onevision1_5 import LlavaOnevision15QModel
+from .minicpm5_moe import MiniCPM5MoeQModel
+from .omniasr import OmniASRQModel

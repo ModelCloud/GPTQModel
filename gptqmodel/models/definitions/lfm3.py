@@ -14,12 +14,12 @@ from transformers.masking_utils import (
 
 from ...utils.device import get_device
 from ...utils.model import get_module_by_name_prefix, move_to, nested_move_to
-from ..base import BaseQModel
+from ..base import BaseQModel, outer_replay_key
 from ..local import LocalModelLoader
 
 
-_RAW_ATTENTION_MASK = "__gptqmodel_lfm3_attention_mask"
-_POSITION_IDS = "__gptqmodel_lfm3_position_ids"
+_RAW_ATTENTION_MASK = outer_replay_key("attention_mask")
+_POSITION_IDS = outer_replay_key("position_ids")
 
 
 class LFM3QModel(BaseQModel):
@@ -50,6 +50,9 @@ class LFM3QModel(BaseQModel):
     # Conv layers have no `self_attn`, and attention layers have no `conv`;
     # the per-layer module sets therefore differ.
     layer_modules_strict = False
+
+    # The outer loop's raw mask and positions, from which replay rebuilds them.
+    replay_outer_kwargs = ("attention_mask", "position_ids")
 
     module_tree = [
         "model",
@@ -82,18 +85,13 @@ class LFM3QModel(BaseQModel):
         },
     ]
 
-    def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
-        # A conv layer has no attention gate, so folding both of its input
-        # norms is neutral. An attention layer's ``operator_norm`` feeds the
-        # gated q/k/v projections; compensating that fold rewrites the
-        # non-quantized ``gate_proj``, so only ``ffn_norm`` is folded there.
-        sources = (module.ffn_norm,)
-        if not module.is_attention_layer:
-            sources = (module.ffn_norm, module.operator_norm)
-        return [
-            node for node in super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
-            if node["prev_op"] in sources
-        ]
+    def awq_fold_declarations(self, layer):
+        # Only the input norms are fold sources (no ``w3 -> w2``). An attention
+        # layer's ``operator_norm`` also feeds the non-quantized gate
+        # projection; compensating that fold rewrites the gate, so only
+        # ``ffn_norm`` is folded there.
+        sources = ("ffn_norm",) if layer.is_attention_layer else ("ffn_norm", "operator_norm")
+        return [fold for fold in super().awq_fold_declarations(layer) if fold.source in sources]
 
     def _language_model(self):
         return self.model.model
@@ -115,33 +113,6 @@ class LFM3QModel(BaseQModel):
         if layer_index is None or not 0 <= layer_index < len(layer_types):
             return None
         return layer_types[layer_index]
-
-    def _start_outer_input_capture(self) -> None:
-        """Capture the outer text-loop mask/positions before first-layer early stop."""
-
-        self._stop_outer_input_capture()
-        language_model = self._language_model()
-
-        def capture_outer_inputs(module, args, kwargs):
-            del args
-            setattr(module, _RAW_ATTENTION_MASK, kwargs.get("attention_mask"))
-            setattr(module, _POSITION_IDS, kwargs.get("position_ids"))
-
-        self._lfm3_input_capture_handle = language_model.register_forward_pre_hook(
-            capture_outer_inputs,
-            with_kwargs=True,
-        )
-
-    def _stop_outer_input_capture(self) -> None:
-        handle = getattr(self, "_lfm3_input_capture_handle", None)
-        if handle is not None:
-            handle.remove()
-            delattr(self, "_lfm3_input_capture_handle")
-
-        language_model = self._language_model()
-        for name in (_RAW_ATTENTION_MASK, _POSITION_IDS):
-            if hasattr(language_model, name):
-                delattr(language_model, name)
 
     def _materialize_rotary(self):
         rotary, _ = get_module_by_name_prefix(self.model, [self.rotary_embedding])
@@ -264,25 +235,7 @@ class LFM3QModel(BaseQModel):
         self.shell_module_materialize(language_model.embed_tokens, self.quantize_config.device)
         self.shell_module_materialize(language_model.rotary_emb, self.quantize_config.device)
         self.shell_module_materialize(language_model.embedding_norm, self.quantize_config.device)
-        self._start_outer_input_capture()
-
-    def pre_quantize_generate_hook_end(self):
-        self._stop_outer_input_capture()
-
-    def capture_first_layer_input_kwargs(self, args, kwargs, batch_device, layer_input_kwargs):
-        """Persist the outer-loop mask/positions for isolated replay."""
-
-        layer_input_kwargs = super().capture_first_layer_input_kwargs(
-            args,
-            kwargs,
-            batch_device,
-            layer_input_kwargs,
-        )
-        language_model = self._language_model()
-        for name in (_RAW_ATTENTION_MASK, _POSITION_IDS):
-            value = getattr(language_model, name, None)
-            layer_input_kwargs[name] = nested_move_to(value, device=batch_device)
-        return layer_input_kwargs
+        super().pre_quantize_generate_hook_start()
 
 
 __all__ = ["LFM3QModel"]

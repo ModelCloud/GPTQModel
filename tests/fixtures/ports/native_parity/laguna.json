@@ -69,7 +69,7 @@
   "shared_expert_intermediate_size": 16,
   "sliding_window": 32,
   "tie_word_embeddings": false,
-  "transformers_version": "5.23.0",
+  "transformers_version": "5.25.1",
   "use_cache": true,
   "vocab_size": 64
  },

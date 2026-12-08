@@ -1,0 +1,101 @@
+# SPDX-License-Identifier: Apache-2.0
+import pytest
+import torch
+from transformers import Inkling2Config as ReferenceConfig
+from transformers import Inkling2ForConditionalGeneration as ReferenceModel
+
+from gptqmodel.models.definitions.inkling2 import Inkling2QModel
+from gptqmodel.models.ports.inkling2 import Inkling2Config, Inkling2TextConfig, Inkling2VisionConfig
+
+
+def tiny_config():
+    return {
+        "image_token_id": 47,
+        "text_config": {
+            "vocab_size": 48,
+            "unpadded_vocab_size": 48,
+            "hidden_size": 32,
+            "num_hidden_layers": 3,
+            "num_attention_heads": 4,
+            "num_key_value_heads": 2,
+            "head_dim": 8,
+            "swa_head_dim": 8,
+            "swa_num_attention_heads": 4,
+            "swa_num_key_value_heads": 2,
+            "n_routed_experts": 4,
+            "num_experts_per_tok": 2,
+            "moe_intermediate_size": 16,
+            "d_rel": 4,
+            "rel_extent": 12,
+            "n_layers_per_attn_res_block": 2,
+            "sliding_window_size": 4,
+            "layer_types": ["hybrid_sliding", "hybrid", "hybrid_sliding"],
+        },
+        "vision_config": {
+            "hidden_size": 32,
+            "text_hidden_size": 32,
+            "num_hidden_layers": 1,
+            "num_attention_heads": 4,
+            "intermediate_size": 64,
+            "projection_hidden_dim": 32,
+            "patch_size": 2,
+            "spatial_merge_size": 2,
+            "posemb_grid_size": 4,
+        },
+    }
+
+
+@pytest.mark.parametrize("with_image", [False, True])
+def test_small_matches_checkpoint_shape_logits_cache_and_reload(tmp_path, with_image):
+    with torch.random.fork_rng():
+        torch.manual_seed(14)
+        reference = ReferenceModel(ReferenceConfig(**tiny_config(), attn_implementation="eager")).eval()
+        config = Inkling2Config(**tiny_config())
+        model = Inkling2QModel.loader.from_config(config, attn_implementation="eager").eval()
+        model.load_state_dict(reference.state_dict(), strict=True)
+        assert isinstance(config.text_config, Inkling2TextConfig)
+        assert isinstance(config.vision_config, Inkling2VisionConfig)
+        assert not any("message_input" in name for name, _ in model.named_parameters())
+        ids = torch.tensor([[1, 47 if with_image else 5, 6, 7, 3]])
+        media = (
+            {"pixel_values": torch.randn(1, 4, 4, 3), "image_grid_thw": torch.tensor([[1, 1, 1]])}
+            if with_image
+            else {}
+        )
+        with torch.inference_mode():
+            expected = reference(ids, **media, use_cache=True)
+            actual = model(ids, **media, use_cache=True)
+            torch.testing.assert_close(actual.logits, expected.logits, atol=3e-6, rtol=2e-5)
+            next_id = expected.logits[:, -1].argmax(-1, keepdim=True)
+            next_logits = model(next_id, cache=actual.cache, use_cache=True).logits
+            expected_logits = reference(next_id, cache=expected.cache, use_cache=True).logits
+            torch.testing.assert_close(next_logits, expected_logits, atol=3e-6, rtol=2e-5)
+            model.save_pretrained(tmp_path)
+            restored = Inkling2QModel.loader.from_pretrained(tmp_path, attn_implementation="eager")
+            torch.testing.assert_close(restored(ids, **media).logits, actual.logits, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("original", [True, False])
+def test_loop_reloads_both_public_weight_layouts(tmp_path, original):
+    from transformers import Inkling2LoopConfig, Inkling2LoopForConditionalGeneration
+
+    from gptqmodel.models.definitions.inkling2_loop import Inkling2LoopQModel
+
+    cfg = tiny_config()
+    cfg["text_config"].update(
+        n_layers_per_attn_res_block=1,
+        loop_layer_index_start=1,
+        loop_layer_index_end=2,
+        loop_num_passes=2,
+        loop_gate_rank=8,
+    )
+    with torch.random.fork_rng(), torch.inference_mode():
+        torch.manual_seed(73)
+        reference = Inkling2LoopForConditionalGeneration(Inkling2LoopConfig(**cfg, attn_implementation="eager")).eval()
+        # Nonzero queries make the four independent residual controllers observable.
+        reference.model.language_model.message_input.query.normal_(std=0.08)
+        reference.save_pretrained(tmp_path, save_original_format=original)
+        model = Inkling2LoopQModel.loader.from_pretrained(tmp_path, attn_implementation="eager").eval()
+        assert model.config.text_config.fused_message_queries == (not original)
+        ids = torch.tensor([[1, 4, 6, 7, 3]])
+        torch.testing.assert_close(model(ids).logits, reference(ids).logits, atol=3e-6, rtol=2e-5)

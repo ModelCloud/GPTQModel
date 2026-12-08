@@ -147,7 +147,7 @@ def test_head_bits_enables_lm_head_quantization():
     assert restored.head_bits == 6
 
 
-def test_head_bits_overrides_an_explicit_lm_head_false():
+def test_head_bits_respects_an_explicit_lm_head_false():
     cfg = EXL3Config(
         bits=4.0,
         head_bits=6,
@@ -155,9 +155,11 @@ def test_head_bits_overrides_an_explicit_lm_head_false():
         offload_to_disk=False,
     )
 
-    # `head_bits` has no meaning unless the head is quantized; make the
-    # implied request win instead of persisting a rate that is not applied.
-    assert cfg.lm_head is True
+    # An explicit opt-out wins over the implied request. A tied-head run
+    # records `lm_head=False` with its `head_bits`, so reloading that
+    # checkpoint must not claim a packed head that was never written (#6347).
+    assert cfg.lm_head is False
+    assert cfg.head_bits == 6
 
 
 def test_head_bits_absent_does_not_enable_lm_head_quantization():

@@ -88,9 +88,9 @@ class _SyntheticLoopedQModel(HrmTextQModel):
 def _wrapper(model, qmodel_cls):
     instance = object.__new__(qmodel_cls)
     nn.Module.__init__(instance)
-    instance._turtle_lock = threading.RLock()
+    instance._checkpoint_source_lock = threading.RLock()
     instance.model = model
-    instance.turtle_model = None
+    instance.checkpoint_source = None
     instance.quantize_config = SimpleNamespace(device=torch.device("cpu"))
     return instance
 
@@ -153,6 +153,34 @@ def test_looped_capture_serves_each_layer_its_own_invocations():
         assert len(cache.layer_inputs) == 2
     instance.after_quantize()
     assert instance._looped_per_layer is None
+
+
+def test_looped_capture_keeps_each_processor_cache_on_its_own_capture():
+    """GPTQ + EoRA capture twice; neither cache may be served the other's lists (#6621)."""
+
+    from gptqmodel.looper.forward_executor import ForwardExecutor
+
+    torch.manual_seed(0)
+    model = _SyntheticLoopedModel(loops=2)
+    instance = _wrapper(model, _SyntheticLoopedQModel)
+    # Distinct lengths make each capture identifiable by shape.
+    first_examples = [{"input_ids": torch.randint(0, 32, (1, 6))}]
+    second_examples = [{"input_ids": torch.randint(0, 32, (1, 9))}]
+
+    layers, first_cache = _capture(instance, model, _SyntheticLoopedQModel, first_examples, 2)
+    _, second_cache = _capture(instance, model, _SyntheticLoopedQModel, second_examples, 2)
+
+    for layer in layers:
+        instance.pre_quantize(layer)
+        assert [batch[0].shape[1] for batch in first_cache.layer_inputs] == [6, 6]
+        assert [batch[0].shape[1] for batch in second_cache.layer_inputs] == [9, 9]
+        # The first processor's post-quant replay releases what it was served;
+        # the second processor must still replay every invocation afterwards.
+        for batch_idx in range(len(first_cache.layer_inputs)):
+            ForwardExecutor._release_consumed_input(first_cache.layer_inputs, batch_idx)
+        assert first_cache.layer_inputs == [[], []]
+        assert [batch[0].shape[1] for batch in second_cache.layer_inputs] == [9, 9]
+    instance.after_quantize()
 
 
 @pytest.mark.parametrize(

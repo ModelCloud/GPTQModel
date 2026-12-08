@@ -468,7 +468,7 @@ def oracle_vptq_quantize(weight, hessian, qcfg, target_dtype=torch.float32):
     hessian = hessian.to(device=weight.device, dtype=torch.float64).clone()
     dead = torch.diagonal(hessian) == 0
     if bool(dead.any()):
-        hessian[dead, dead] = 1.0
+        hessian[dead, dead] = hessian.diag()[~dead].mean()
         weight[:, dead] = 0.0
 
     mean_diag = torch.diagonal(hessian).mean()
@@ -489,12 +489,15 @@ def oracle_vptq_quantize(weight, hessian, qcfg, target_dtype=torch.float32):
     kmeans_weight = None
     if qcfg.kmeans_mode == "hessian":
         kmeans_weight = (
-            torch.diagonal(hessian)
+            torch.diagonal(hessian).masked_fill(dead, 0)
             .to(weight.dtype)
             .unsqueeze(0)
             .expand(weight.shape[0], weight.shape[1])
             .contiguous()
         )
+
+    if kmeans_weight is not None and qcfg.enable_norm and int(qcfg.norm_dim) == 0:
+        kmeans_weight = (kmeans_weight.double() * weight_scale.double().square()).to(weight.dtype)
 
     perm = None
     if qcfg.enable_perm:

@@ -235,6 +235,10 @@ class MeasureConfig:
     device: Any = None
     strict: bool = False
     seed: int = 0
+    #: Token positions sampled per row for the logits metrics. ``None`` uses the
+    #: ``KLDConfig.positions`` value, or the library default when no metric names
+    #: a width. Kept here so ``--positions`` applies to RMSE and TOP_K too.
+    positions: Optional[int] = None
 
     def __post_init__(self):
         specs = self.metrics
@@ -261,6 +265,12 @@ class MeasureConfig:
         if not isinstance(self.batch, int) or self.batch <= 0:
             raise ValueError(
                 f"MeasureConfig.batch must be a positive int, got {self.batch!r}"
+            )
+        if self.positions is not None and (
+            not isinstance(self.positions, int) or self.positions <= 0
+        ):
+            raise ValueError(
+                f"MeasureConfig.positions must be a positive int, got {self.positions!r}"
             )
 
     @staticmethod

@@ -8,10 +8,7 @@ import json
 import pytest
 import torch
 from safetensors.torch import load_file, save_file
-from tokenizers import Tokenizer
-from tokenizers.models import WordLevel
 from transformers import DeepseekV2ForCausalLM as NativeModel
-from transformers import PreTrainedTokenizerFast
 from transformers.cache_utils import DynamicCache, DynamicLayer, StaticCache
 from transformers.models.deepseek_v2.modeling_deepseek_v2 import (
     DeepseekV2RotaryEmbedding as NativeRotaryEmbedding,
@@ -30,6 +27,7 @@ from gptqmodel.quantization.config import AWQConfig, QuantizeConfig
 from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 from tests.module_tree.test_deepseek_v2_local_port import tiny_config
+from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
 def config(**overrides):
@@ -46,11 +44,9 @@ def model(**overrides):
 def save_checkpoint(path, hf_model, malicious=False):
     path.mkdir(exist_ok=True)
     hf_model.save_pretrained(path, safe_serialization=True)
-    tokenizer = PreTrainedTokenizerFast(
-        tokenizer_object=Tokenizer(WordLevel({"[UNK]": 3, "[PAD]": 0, "[BOS]": 1, "[EOS]": 2}, unk_token="[UNK]")),
-        pad_token="[PAD]", bos_token="[BOS]", eos_token="[EOS]", unk_token="[UNK]",
-    )
-    tokenizer.save_pretrained(path)
+    # #6386 rejects a tokenizer that cannot encode text; a four-token
+    # `WordLevel` vocabulary is all-special and therefore unusable.
+    write_tiny_tokenizer(path, vocab_size=int(hf_model.config.vocab_size))
     if malicious:
         payload = json.loads((path / "config.json").read_text())
         payload["auto_map"] = {"AutoConfig": "evil.EvilConfig", "AutoModelForCausalLM": "evil.EvilModel"}
@@ -689,7 +685,7 @@ def test_public_quantization_shell_materializes_exact_checkpoint_weights(tmp_pat
         str(path), quantize_config=QuantizeConfig(device="cpu", group_size=-1, offload_to_disk=True),
         dtype=torch.float32,
     )
-    assert wrapped.turtle_model is not None
+    assert wrapped.checkpoint_source is not None
     assert DeepSeekV2QModel.resolve_hf_conversion_map_reversed(wrapped.model) is not None
     wrapped.shell_module_materialize(wrapped.model, torch.device("cpu"), module_path="")
     _convert_model_with_defuser(DeepSeekV2QModel, original, cleanup_original=True)

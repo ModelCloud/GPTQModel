@@ -21,8 +21,10 @@ import pathlib
 
 TESTS_ROOT = pathlib.Path(__file__).resolve().parent
 ATTRIBUTE = "require_load_tokenizer"
-# tests/test_local_model_paths.py has nine doubles, plus the two from #4941.
-MINIMUM_DOUBLES = 11
+# tests/test_local_model_paths.py has nine doubles, plus the #4941 one in
+# test_gguf_load_policy_env_removal.py (the other #4941 double lived in
+# test_lazy_turtle_conversion_cache.py, deleted with LazyTurtle in #6473).
+MINIMUM_DOUBLES = 10
 
 
 def _decorator_names(node: ast.ClassDef):
@@ -85,7 +87,6 @@ def test_every_model_loader_double_declares_require_load_tokenizer():
 def test_the_loader_doubles_from_4941_are_covered():
     covered = {(path.name, node.name) for path, node in _model_loader_doubles()}
     assert ("test_gguf_load_policy_env_removal.py", "DummyQModel") in covered
-    assert ("test_lazy_turtle_conversion_cache.py", "_DummyQModel") in covered
 
 
 def test_base_q_model_declares_the_default_the_doubles_mirror():

@@ -66,8 +66,8 @@ def _writer(tmp_path: Path, model_cls=_TinyModel) -> LlamaQModel:
     )
     writer._module_replacement_prefixes = {"proj"}
     writer._module_replacement_source = SimpleNamespace(
-        model_local_path=str(source),
-        _weight_map={"proj.weight": "model.safetensors"},
+        root=str(source),
+        weight_map={"proj.weight": "model.safetensors"},
     )
     return writer
 

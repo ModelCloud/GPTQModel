@@ -297,7 +297,18 @@ def test_nvfp4_config_and_exact_weight_planes(tmp_path):
     operand = module.fp8_weight_operand()
     assert operand.dtype == torch.float8_e4m3fn and operand.numel() == 128 * 128
     assert not hasattr(module, "_weight_e4m3")
-    assert set(module.state_dict()) == {"qweight", "qzeros", "scales", "g_idx", "activation_global_scale_bits"}
+    state = module.state_dict()
+    # ``qzeros_format`` is a persistent buffer: every in-memory state-dict
+    # transport carries it so a safetensors/plain-dict copy keeps the qzero
+    # word layout. Only the checkpoint writer omits it (see
+    # BaseQuantLinear._write_state_dict_layout_marker). A module built without
+    # a checkpoint format keeps the v1 placeholder.
+    assert set(state) == {
+        "qweight", "qzeros", "scales", "g_idx",
+        "activation_global_scale_bits", "qzeros_format",
+    }
+    assert state["qzeros_format"].dtype == torch.int64
+    assert state["qzeros_format"].item() == 1
     assert nvfp4_global_scale(4 * 448).item() == 1.0
     assert nvfp4_global_scale(6 * 448, recipe="nvidia").item() == 1.0
     assert nvfp4_global_scale(6 * 448, recipe="nvidia_headroom").item() == 1.0

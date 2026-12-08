@@ -63,6 +63,9 @@ class BACKEND(str, Enum):
     QQQ = "qqq"  # marlin-based qqq kernel
     QQQ_TORCH = "qqq_torch"
 
+    # TWLA ternary kernel
+    TWLA_TORCH = "twla_torch"
+
     # AWQ kernels
     AWQ_GEMM = "awq_gemm"
     AWQ_GEMM_TRITON = "awq_gemm_triton"
@@ -88,6 +91,16 @@ class BACKEND(str, Enum):
     VPTQ_TORCH = "vptq_torch"
     VPTQ_CUDA = "vptq_cuda"
 
+    # Tetra kernels
+    TETRA_TORCH = "tetra_torch"
+    LLVQ_TORCH = "llvq_torch"
+    TETRA_TRITON = "tetra_triton"
+
+    # FITQ trellis kernels
+    FITQ_TORCH = "fitq_torch"
+    FITQ_CPU = "fitq_cpu"
+    FITQ_CUDA = "fitq_cuda"
+
     # NF12 (NyoomFloat12) lossless 12-bit BF16 weights
     NF12 = "nf12"
     CPTC = "cptc"
@@ -95,6 +108,9 @@ class BACKEND(str, Enum):
     # MACaQ MXFP4 kernels
     MACAQ_TORCH = "macaq_torch"
     MACAQ_TRITON = "macaq_triton"
+
+    # NVFP4 weight-only kernels
+    NVFP4_TORCH = "nvfp4_torch"
 
     # GGUF kernels / engines
     GGUF_TORCH = "gguf_torch"
@@ -182,18 +198,39 @@ _LEGACY_BACKEND_BY_METHOD = {
     "vptq": {
         BACKEND.TORCH: BACKEND.VPTQ_TORCH,
     },
+    "llvq": {BACKEND.TORCH: BACKEND.LLVQ_TORCH},
+    "tetra": {
+        BACKEND.TORCH: BACKEND.TETRA_TORCH,
+        BACKEND.TRITON: BACKEND.TETRA_TRITON,
+    },
+    "fitq": {
+        BACKEND.TORCH: BACKEND.FITQ_TORCH,
+    },
     "nf12": {
         BACKEND.TORCH: BACKEND.NF12,
     },
     "cptc": {
         BACKEND.TORCH: BACKEND.CPTC,
     },
+    # SINQ reuses the GPTQ-shaped packed layout and the portable Torch
+    # decoder. The generic ``torch`` alias must resolve to the GPTQ kernel
+    # family so explicit backend requests cannot fall through to another
+    # method's Torch kernel.
+    "sinq": {
+        BACKEND.TORCH: BACKEND.GPTQ_TORCH,
+    },
     "macaq": {
         BACKEND.TORCH: BACKEND.MACAQ_TORCH,
         BACKEND.TRITON: BACKEND.MACAQ_TRITON,
     },
+    "nvfp4": {
+        BACKEND.TORCH: BACKEND.NVFP4_TORCH,
+    },
     "qqq": {
         BACKEND.TORCH: BACKEND.QQQ_TORCH,
+    },
+    "twla": {
+        BACKEND.TORCH: BACKEND.TWLA_TORCH,
     },
     # GGUF owns four engines, so the generic aliases must name the matching
     # engine explicitly. They cannot reach the GPTQ-only ``TorchLinear``:

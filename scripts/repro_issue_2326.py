@@ -149,6 +149,7 @@ class _ExecLooper:
     moe_routing_override = None
     moe_routing_bypass = False
     _current_subset = None
+    _quant_device_event_prefix = ModuleLooper._quant_device_event_prefix
     MoERoutingOverrideContext = staticmethod(lambda *args, **kwargs: nullcontext())
     MoELifecycleContext = staticmethod(lambda *args, **kwargs: nullcontext())
     _assign_quant_device_for_module = ModuleLooper._assign_quant_device_for_module

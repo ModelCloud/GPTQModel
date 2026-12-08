@@ -418,7 +418,7 @@ def test_public_plain_awq_pack_infer_and_two_reloads(tmp_path, offload, dtype, l
         offload_to_disk_path=str(tmp_path / "offload"),
     )
     wrapper = GPTQModel.load(str(source), quantize_config=config, backend=BACKEND.TORCH, dtype=dtype)
-    assert (wrapper.turtle_model is not None) is offload
+    assert (wrapper.checkpoint_source is not None) is offload
     assert any(parameter.is_meta for parameter in wrapper.model.parameters()) is offload
     wrapper.quantize(
         CalibrationConfig(

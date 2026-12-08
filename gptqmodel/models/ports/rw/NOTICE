@@ -11,8 +11,8 @@ checkpoint Python implementation or trained weights are redistributed here.
 The runtime imports Transformers' Apache-2.0 Falcon implementation, whose
 copyright notice credits the Falcon authors and HuggingFace Inc. team (2023).
 The Apache-2.0 license text is the repository root LICENSE.
-ModelCloud adds config translation, definition ownership, a narrow eager
-ALiBi bias correction, and regression/qualification tests. Native parameter
+ModelCloud adds config translation, definition ownership, eager attention
+precision and output handling, and regression/qualification tests. Native parameter
 names, projections, decoder computation, caching and generation are reused.
 
 Historical TII Falcon LLM royalty-license text must not be substituted for

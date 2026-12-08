@@ -17,7 +17,6 @@ from gptqmodel.models.ports.native.qwen3_next.configuration_qwen3_next import Qw
 from gptqmodel.models.ports.native.qwen3_next.modeling_qwen3_next import Qwen3NextForCausalLM
 from gptqmodel.models.ports.native.qwen3_omni_moe.configuration_qwen3_omni_moe import Qwen3OmniMoeConfig
 from gptqmodel.models.ports.native.qwen3_omni_moe.modeling_qwen3_omni_moe import Qwen3OmniMoeForConditionalGeneration
-from gptqmodel.nn_modules.converter import MODULE_CONVERTER_MAP
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.utils.model import get_layers_with_prefixes
 
@@ -104,8 +103,6 @@ def _assert_converted_experts(layer, hidden_size: int, *, dtype: torch.dtype = t
 
 
 def test_qwen2_moe_uses_defuser_for_fused_experts():
-    assert "qwen2_moe" not in MODULE_CONVERTER_MAP
-
     model = Qwen2MoeForCausalLM(_make_tiny_moe_config(Qwen2MoeConfig))
     layer = _convert("qwen2_moe", model)[0]
 
@@ -115,8 +112,6 @@ def test_qwen2_moe_uses_defuser_for_fused_experts():
 
 
 def test_qwen3_moe_uses_defuser_for_fused_experts():
-    assert "qwen3_moe" not in MODULE_CONVERTER_MAP
-
     model = Qwen3MoeForCausalLM(_make_tiny_moe_config(Qwen3MoeConfig))
     layer = _convert("qwen3_moe", model)[0]
 
@@ -125,8 +120,6 @@ def test_qwen3_moe_uses_defuser_for_fused_experts():
 
 
 def test_qwen3_next_uses_defuser_for_fused_experts():
-    assert "qwen3_next" not in MODULE_CONVERTER_MAP
-
     model = Qwen3NextForCausalLM(_make_tiny_moe_config(Qwen3NextConfig))
     layer = _convert("qwen3_next", model)[0]
 
@@ -136,8 +129,6 @@ def test_qwen3_next_uses_defuser_for_fused_experts():
 
 
 def test_qwen3_omni_uses_defuser_for_fused_experts():
-    assert "qwen3_omni_moe" not in MODULE_CONVERTER_MAP
-
     model = Qwen3OmniMoeForConditionalGeneration(_make_tiny_qwen3_omni_config())
     layer = _convert("qwen3_omni_moe", model)[0]
 

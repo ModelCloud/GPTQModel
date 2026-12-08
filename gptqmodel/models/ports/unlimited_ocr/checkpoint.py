@@ -67,6 +67,6 @@ def packed_checkpoint_key(name: str) -> str | tuple[str, ...]:
         root = f"model.vision_tower.vision_encoder.encoder.layers.{layer}.self_attn"
         return tuple(f"{root}.{projection}_proj.{parameter}" for projection in "qkv")
 
-    from ....utils.structure import LazyTurtle
+    from ....weight_loader.translate import CheckpointTranslator
 
-    return LazyTurtle.convert_hf_checkpoint_key(name, checkpoint_mapping(), to_runtime=True)
+    return CheckpointTranslator.convert_hf_checkpoint_key(name, checkpoint_mapping(), to_runtime=True)

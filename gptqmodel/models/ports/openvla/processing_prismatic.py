@@ -42,7 +42,7 @@ class PrismaticImageProcessor(BaseImageProcessor):
             from torchvision.transforms import functional as tvf
         except ImportError as exc:
             raise ImportError(
-                "OpenVLA image processing requires torchvision; install with `pip install 'gptqmodel[vision]'` "
+                "OpenVLA image processing requires torchvision; install with `pip install 'gptqmodel[media]'` "
                 "using a torchvision build compatible with your PyTorch installation."
             ) from exc
 

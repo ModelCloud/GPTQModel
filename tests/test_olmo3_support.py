@@ -10,6 +10,7 @@ from transformers import Olmo3Config, Olmo3ForCausalLM
 
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.olmo3 import Olmo3QModel, _prepare_olmo3_replay_kwargs
+from gptqmodel.models.module_plan import split_spec
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 
 
@@ -58,7 +59,7 @@ def test_olmo3_quantization_groups_match_forward_boundaries():
     ]
     role_flags = {}
     for module_spec in Olmo3QModel.module_tree[-1]["self_attn"]:
-        name, flags = Olmo3QModel._parse_module_flags(module_spec)
+        name, flags = split_spec(module_spec)
         role_flags[name] = frozenset(
             flag for flag in flags if not flag.isdigit() and flag not in {"!", "?"}
         )

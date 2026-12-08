@@ -13,12 +13,10 @@ import warnings
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from functools import lru_cache
 from types import MappingProxyType
 from typing import Any, Mapping, Optional
 
 import torch
-from accelerate import init_empty_weights
 from transformers import (  # Auto*/CONFIG_MAPPING: unsupported-model config/support probes only
     CONFIG_MAPPING,
     AutoConfig,
@@ -32,6 +30,9 @@ from transformers.utils import cached_file
 
 from ..utils.logger import setup_logger
 from ..utils.security import RemoteCodeSecurityError, require_remote_code_permission, safety_checks_bypassed
+from ..weight_loader import init_empty_weights
+from .artifact_security import validate_chat_template, validate_template_files
+from .checkpoint_paths import assert_source_read_allowed, validate_relative_checkpoint_path
 
 
 __all__ = [
@@ -52,6 +53,8 @@ __all__ = [
     "resolve_trust_remote_code",
     "set_hf_config_dtype",
     "load_hf_tokenizer",
+    "load_explicit_tokenizer",
+    "tokenizer_is_usable",
     "load_model_config",
     "load_tokenizer",
 ]
@@ -362,7 +365,7 @@ def assert_loaded_model_state(
 
     ``require_materialized`` and the dtype checks are skipped for the
     ``offload_to_disk`` meta shell, which is intentionally meta until its
-    ``LazyTurtle`` materializes each layer. Objects without
+    ``CheckpointSource`` materializes each layer. Objects without
     ``named_parameters`` (the MLX runtime model) only get the default-dtype
     check.
 
@@ -753,32 +756,52 @@ def _iter_local_repo_files(root_dir: str) -> list[str]:
     return repo_files
 
 
-@lru_cache(maxsize=None)
-def _resolve_hf_gguf_artifact(model_id_or_path: str) -> Optional[tuple[str, str]]:
+def _resolve_hf_gguf_artifact(model_id_or_path: str, selection: dict) -> Optional[tuple[str, str]]:
     if os.path.isfile(model_id_or_path) and model_id_or_path.lower().endswith(".gguf"):
-        model_root = os.path.dirname(os.path.abspath(model_id_or_path)) or "."
+        model_root = os.path.dirname(os.path.abspath(model_id_or_path))
         return model_root, os.path.basename(model_id_or_path)
 
+    if os.path.isabs(model_id_or_path) and not os.path.isdir(model_id_or_path):
+        return None
+    subfolder = selection.get("subfolder", "")
     if os.path.isdir(model_id_or_path):
-        inferred_gguf_file = _infer_single_gguf_file(_iter_local_repo_files(model_id_or_path))
-        if inferred_gguf_file is not None:
-            return os.path.normpath(model_id_or_path), inferred_gguf_file
-        return None
+        root = resolve_checkpoint_subfolder(model_id_or_path, subfolder)
+        if os.path.isfile(os.path.join(root, "model.safetensors")):
+            return None
+        files = _iter_local_repo_files(root)
+    else:
+        from huggingface_hub import constants as hub_constants
 
-    try:
-        from .hub import list_repo_files
-    except Exception:
-        return None
+        from . import hub
 
-    try:
-        repo_files = list_repo_files(repo_id=model_id_or_path)
-    except Exception:
-        return None
+        revision = selection.get("_commit_hash") or selection.get("revision")
+        token = selection.get("token", selection.get("use_auth_token"))
+        try:
+            if hub_constants.HF_HUB_OFFLINE or selection.get("local_files_only"):
+                from huggingface_hub.errors import IncompleteSnapshotError
 
-    inferred_gguf_file = _infer_single_gguf_file(repo_files)
-    if inferred_gguf_file is None:
+                try:
+                    snapshot = hub.snapshot_download(
+                        model_id_or_path, revision=revision, token=token, cache_dir=selection.get("cache_dir"),
+                        local_files_only=True,
+                    )
+                except IncompleteSnapshotError as exc:
+                    snapshot = exc.snapshot_path
+                files = _iter_local_repo_files(resolve_checkpoint_subfolder(snapshot, subfolder))
+            else:
+                files = hub.list_repo_files(repo_id=model_id_or_path, revision=revision, token=token)
+                if subfolder:
+                    prefix = subfolder + "/"
+                    files = [name[len(prefix):] for name in files if name.startswith(prefix)]
+        except (OSError, ValueError):
+            # Repo discovery is optional. The actual config/file resolution
+            # reports missing, inaccessible and offline checkpoints.
+            return None
+
+    filename = _infer_single_gguf_file(files)
+    if filename is None:
         return None
-    return model_id_or_path, inferred_gguf_file
+    return os.path.normpath(model_id_or_path), filename
 
 
 def normalize_model_id_or_path_for_hf_gguf(
@@ -796,7 +819,7 @@ def normalize_model_id_or_path_for_hf_gguf(
     if model_id_or_path is None:
         return None
 
-    resolved = _resolve_hf_gguf_artifact(str(model_id_or_path))
+    resolved = _resolve_hf_gguf_artifact(str(model_id_or_path), get_config_selection_kwargs(kwargs))
     if resolved is None:
         return model_id_or_path
 
@@ -818,12 +841,13 @@ def _detect_native_transformers_causallm_support(model_id_or_path: str, **config
         config_load_kwargs,
         api_name="_detect_native_transformers_causallm_support",
     )
+    selected = {**get_config_selection_kwargs(config_selection_kwargs), **get_hf_gguf_load_kwargs(config_load_kwargs)}
+    _validate_selected_gguf(normalized_model_id_or_path, selected)
     try:
         config = AutoConfig.from_pretrained(
             normalized_model_id_or_path,
             trust_remote_code=False,
-            **get_config_selection_kwargs(config_selection_kwargs),
-            **get_hf_gguf_load_kwargs(config_load_kwargs),
+            **selected,
         )
     except Exception as exc:
         log.debug("HF: native transformers support check failed for `%s`: %s", normalized_model_id_or_path, exc)
@@ -844,6 +868,31 @@ def _detect_native_transformers_causallm_support(model_id_or_path: str, **config
     return True, model_type, getattr(model_cls, "__name__", str(model_cls))
 
 
+def _validate_selected_gguf(model_id_or_path, kwargs):
+    filename = kwargs.get("gguf_file")
+    if filename is None:
+        return
+    from .internal_gguf import validate_gguf_file
+
+    validate_relative_checkpoint_path(filename, kind="GGUF filename")
+    selection = get_config_selection_kwargs(kwargs)
+    if os.path.isdir(model_id_or_path):
+        root = resolve_checkpoint_subfolder(model_id_or_path, selection.get("subfolder"))
+        path = os.path.join(root, filename)
+        assert_source_read_allowed(root, path, kind="GGUF checkpoint")
+    else:
+        if "use_auth_token" in selection:
+            selection.setdefault("token", selection.pop("use_auth_token"))
+        path = cached_file(model_id_or_path, filename, **selection)
+        # All later reads from this Hub source must see the inspected revision.
+        from transformers.utils.hub import extract_commit_hash
+
+        commit = extract_commit_hash(path, None)
+        if commit:
+            kwargs["revision"] = commit
+    validate_gguf_file(path)
+
+
 def load_model_config(model_id_or_path, *, trust_remote_code: bool = False, **kwargs):
     """Read config data first, then select package-owned or native config code.
 
@@ -852,7 +901,18 @@ def load_model_config(model_id_or_path, *, trust_remote_code: bool = False, **kw
     """
     from ..models.local import local_model_loader_for_config
 
+    _validate_selected_gguf(model_id_or_path, kwargs)
     payload, _ = PreTrainedConfig.get_config_dict(model_id_or_path, **kwargs)
+    # Historical decision checkpoints declare the backbone in config.json. Only their
+    # task metadata distinguishes them from ordinary text or multimodal checkpoints.
+    if kwargs.get("gguf_file") is None and payload.get("model_type") in {
+        "gemma4", "qwen2", "qwen3_5", "qwen3_5_moe", "qwen3_5_text",
+    }:
+        from ..models.ports.jev import legacy_config
+
+        decision = legacy_config(model_id_or_path, payload, get_config_selection_kwargs(kwargs))
+        if decision is not None:
+            return decision
     loader = local_model_loader_for_config(payload)
     if loader is not None:
         return loader.load_config(model_id_or_path, **kwargs)
@@ -877,6 +937,7 @@ def resolve_trust_remote_code(model_id_or_path: Optional[str], *, trust_remote_c
     from ..models.local import local_model_loader_for_config
 
     if model_id_or_path:
+        _validate_selected_gguf(model_id_or_path, config_load_kwargs)
         payload, _ = PreTrainedConfig.get_config_dict(model_id_or_path, **config_load_kwargs)
         if local_model_loader_for_config(payload) is not None:
             return False
@@ -953,14 +1014,12 @@ def is_transformers_native_config_type(model_type: Optional[str]) -> bool:
 
 
 def load_tokenizer(tokenizer_or_path, *, model_config: Any = None, **kwargs):
-    from tokenicer import Tokenicer
-
     warnings.warn(
         "gptqmodel.utils.hf.load_tokenizer() is deprecated; use Tokenicer.load(..., model_config=...) instead.",
         DeprecationWarning,
         stacklevel=2,
     )
-    return Tokenicer.load(tokenizer_or_path, model_config=model_config, **kwargs)
+    return load_hf_tokenizer(tokenizer_or_path, model_config=model_config, return_tokenicer=True, **kwargs)
 
 
 _REMOTE_ONLY_TOKENIZER_WARNED: set[tuple[str, str]] = set()
@@ -1035,13 +1094,353 @@ def _load_package_tokenizer(path, model_config, *, prefer_serialized_tokenizer=T
     else:
         regex_fix = True
     load_kwargs.setdefault("fix_mistral_regex", regex_fix)
-    tokenizer = NativeTokenizer.from_pretrained(
-        path, model_type=getattr(config, "model_type", None), config=config, **load_kwargs
-    )
+    from tokenicer.legacy import load_legacy_tokenizer
+    from transformers.tokenization_utils_tokenizers import TokenizersBackend
+
+    provider = NativeTokenizer.tokenizer_class(path, model_type=getattr(config, "model_type", None), config=config, **load_kwargs)
+    if provider is TokenizersBackend:
+        legacy = load_legacy_tokenizer(path, model_config=config, **load_kwargs)
+        if legacy is not None:
+            return legacy
+    tokenizer = provider.from_pretrained(path, **load_kwargs)
     _register_vendored_tokenizer(tokenizer)
     return Tokenicer._resolve_serialized_tokenizer(
         path, tokenizer, load_kwargs, prefer_serialized_tokenizer=prefer_serialized_tokenizer
     )
+
+
+# A real text tokenizer can encode ordinary prose. The probes deliberately avoid
+# special tokens so a tokenizer that only knows BOS/EOS cannot pass on them.
+_TOKENIZER_TEXT_PROBES = (
+    "The capital of France is Paris.",
+    "hello world",
+)
+# A usable tokenizer's vocabulary tracks the embedding rows. Embeddings may be
+# padded (Llama-3: 128256 rows for 128000 tokens) and a tiny model may
+# legitimately have a tiny vocabulary, so the comparison is a ratio, never an
+# absolute token count. A vocabulary this far below the embedding is only
+# rejected when every token is special: that is the empty tokenizer Transformers
+# 5 builds for a checkpoint with no tokenizer files (#6361).
+_TOKENIZER_MIN_VOCAB_RATIO = 10
+_TOKENIZER_ASSET_FILES = (
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "vocab.json",
+    "merges.txt",
+    "tokenizer.model",
+    "spiece.model",
+    "sentencepiece.bpe.model",
+)
+_TOKENIZER_SPECIAL_FIELDS = (
+    "pad_token_id",
+    "bos_token_id",
+    "eos_token_id",
+    "pad_token",
+    "bos_token",
+    "eos_token",
+)
+
+
+def _resolve_text_model_config(model_config: Any) -> Any:
+    """Return the text config for a (possibly multimodal) model config."""
+
+    if model_config is None:
+        return None
+    try:
+        from tokenicer import Tokenicer
+
+        return Tokenicer._resolve_text_model_config(model_config)
+    except Exception:
+        return model_config
+
+
+def _model_config_vocab_size(model_config: Any) -> Optional[int]:
+    text_config = _resolve_text_model_config(model_config)
+    if text_config is None:
+        return None
+    vocab_size = getattr(text_config, "vocab_size", None)
+    if isinstance(vocab_size, bool):
+        return None
+    if isinstance(vocab_size, int):
+        return vocab_size if vocab_size > 0 else None
+    try:
+        resolved = int(vocab_size)
+    except (TypeError, ValueError):
+        return None
+    return resolved if resolved > 0 else None
+
+
+def _tokenizer_probe_ids(tokenizer, text: str) -> Optional[list[int]]:
+    """Encode ``text`` with a tokenizer, tolerating both HF entry points."""
+
+    encoded = None
+    try:
+        encoded = tokenizer(text, add_special_tokens=False)
+    except Exception:
+        encoded = None
+    ids = encoded.get("input_ids") if isinstance(encoded, Mapping) else None
+    if ids is None:
+        try:
+            ids = tokenizer.encode(text, add_special_tokens=False)
+        except Exception:
+            return None
+    if ids is None:
+        return None
+    try:
+        resolved = [int(token_id) for token_id in ids]
+    except (TypeError, ValueError):
+        # A custom tokenizer may return a one-row batch; unwrap it once.
+        try:
+            first = ids[0]
+        except (TypeError, IndexError, KeyError):
+            return None
+        if not isinstance(first, (list, tuple)):
+            return None
+        try:
+            resolved = [int(token_id) for token_id in first]
+        except (TypeError, ValueError):
+            return None
+    return resolved
+
+
+def _tokenizer_encodes_text(tokenizer) -> bool:
+    """Whether the tokenizer turns ordinary prose into real text tokens."""
+
+    for text in _TOKENIZER_TEXT_PROBES:
+        ids = _tokenizer_probe_ids(tokenizer, text)
+        if not ids:
+            continue
+        for token_id in ids:
+            try:
+                piece = tokenizer.decode([token_id])
+            except Exception:
+                # We got ids and cannot prove they are whitespace, so do not
+                # reject a tokenizer merely because its decoder is unusual.
+                return True
+            if isinstance(piece, str) and piece.strip():
+                return True
+    return False
+
+
+def _tokenizer_has_only_special_tokens(tokenizer) -> bool:
+    try:
+        vocab = tokenizer.get_vocab()
+    except Exception:
+        return False
+    if not isinstance(vocab, Mapping) or not vocab:
+        return False
+    special_tokens = {
+        token for token in (getattr(tokenizer, "all_special_tokens", None) or ())
+        if isinstance(token, str)
+    }
+    if not special_tokens:
+        return False
+    return all(token in special_tokens for token in vocab)
+
+
+def tokenizer_is_usable(tokenizer, model_config: Any = None) -> bool:
+    """Whether ``tokenizer`` can tokenize text for ``model_config``.
+
+    Transformers 5 no longer raises for a checkpoint directory without
+    tokenizer files; it silently builds a one-token tokenizer that encodes
+    every string to ``[]``. Such a tokenizer cannot drive calibration or
+    generation and must be treated exactly like a missing tokenizer (#6361).
+    """
+
+    if tokenizer is None:
+        return False
+    try:
+        tokenizer_size = len(tokenizer)
+    except Exception:
+        # An object without a vocabulary size is not a tokenizer this check can
+        # judge (a test double, for example); leave its contract alone.
+        return True
+    # One token is the empty-tokenizer signature, not a vocabulary-size floor:
+    # a legitimate model whose vocabulary is in the tens stays well above it.
+    if tokenizer_size <= 1:
+        return False
+    if not _tokenizer_encodes_text(tokenizer):
+        return False
+    config_vocab_size = _model_config_vocab_size(model_config)
+    if (
+        config_vocab_size is not None
+        and tokenizer_size * _TOKENIZER_MIN_VOCAB_RATIO < config_vocab_size
+        and _tokenizer_has_only_special_tokens(tokenizer)
+    ):
+        return False
+    return True
+
+
+def _snapshot_config_special_tokens(model_config: Any):
+    text_config = _resolve_text_model_config(model_config)
+    if text_config is None:
+        return None
+    return text_config, {
+        name: getattr(text_config, name, _MISSING) for name in _TOKENIZER_SPECIAL_FIELDS
+    }
+
+
+def _restore_config_special_tokens(snapshot) -> None:
+    """Undo the pad/bos/eos alignment Tokenicer applied to a config."""
+
+    if snapshot is None:
+        return
+    text_config, values = snapshot
+    for name, value in values.items():
+        if value is _MISSING:
+            try:
+                delattr(text_config, name)
+            except AttributeError:
+                pass
+        else:
+            try:
+                setattr(text_config, name, value)
+            except Exception:
+                pass
+
+
+def _align_config_pad_token(model_config: Any, pad_token_id: Optional[int]) -> None:
+    if pad_token_id is None:
+        return
+    text_config = _resolve_text_model_config(model_config)
+    if text_config is None:
+        return
+    if getattr(text_config, "pad_token_id", None) != pad_token_id:
+        text_config.pad_token_id = pad_token_id
+
+
+def _missing_tokenizer_message(
+        tokenizer_or_path,
+        model_config: Any = None,
+        *,
+        tokenizer: Any = None,
+) -> str:
+    """Actionable error for an unusable (usually missing) tokenizer."""
+
+    is_path = isinstance(tokenizer_or_path, (str, os.PathLike))
+    source = os.fspath(tokenizer_or_path) if is_path else type(tokenizer_or_path).__name__
+    tokenizer_files_present = False
+    if is_path and os.path.isdir(source):
+        location = os.path.abspath(source)
+        tokenizer_files_present = any(
+            os.path.isfile(os.path.join(location, name)) for name in _TOKENIZER_ASSET_FILES
+        )
+        if tokenizer_files_present:
+            problem = f"The tokenizer in `{location}` is unusable: it cannot encode ordinary text"
+        else:
+            problem = (
+                f"Tokenizer files are missing from `{location}`: expected `tokenizer.json`, "
+                "`tokenizer_config.json`, or `vocab.json` (plus the vocabulary files they reference)"
+            )
+    elif is_path:
+        problem = (
+            f"No usable tokenizer could be loaded from `{source}`; its `tokenizer.json`, "
+            "`tokenizer_config.json`, or `vocab.json` is missing or unreadable"
+        )
+    else:
+        problem = (
+            f"The tokenizer supplied via `tokenizer=` (a `{type(tokenizer_or_path).__name__}`) "
+            "is unusable"
+        )
+    details = []
+    if tokenizer is not None:
+        try:
+            details.append(f"{len(tokenizer)} token(s)")
+        except Exception:
+            pass
+    config_vocab_size = _model_config_vocab_size(model_config)
+    if config_vocab_size is not None:
+        details.append(f"model `vocab_size={config_vocab_size}`")
+    if details:
+        problem += f" (loaded tokenizer: {', '.join(details)})"
+    if tokenizer_files_present:
+        return (
+            f"{problem}. The loaded tokenizer produced no text tokens, so calibration would "
+            "see empty rows and `generate()` would fail. Save a working tokenizer next to the "
+            "model, or pass one explicitly: "
+            "`GPTQModel.load(..., tokenizer=AutoTokenizer.from_pretrained(<source>))` or "
+            "`quantize(..., tokenizer=...)`."
+        )
+    return (
+        f"{problem}. Transformers 5 silently builds a one-token tokenizer when a checkpoint "
+        "ships no tokenizer files; it encodes every calibration row to no tokens, makes "
+        "`generate()` fail, and would overwrite the model's pad token. Save the tokenizer next "
+        "to the model, or pass a real tokenizer explicitly: "
+        "`GPTQModel.load(..., tokenizer=AutoTokenizer.from_pretrained(<source>))` or "
+        "`quantize(..., tokenizer=...)`."
+    )
+
+
+def _preferred_pad_tokens(tokenizer) -> Optional[list]:
+    """Pad candidates taken from the supplied tokenizer itself."""
+
+    try:
+        tokenizer_size = len(tokenizer)
+    except Exception:
+        tokenizer_size = None
+    pad_token_id = getattr(tokenizer, "pad_token_id", None)
+    if isinstance(pad_token_id, int) and tokenizer_size is not None and 0 <= pad_token_id < tokenizer_size:
+        return [pad_token_id]
+    eos_token_id = getattr(tokenizer, "eos_token_id", None)
+    if isinstance(eos_token_id, list):
+        eos_token_id = eos_token_id[0] if eos_token_id else None
+    if isinstance(eos_token_id, int) and tokenizer_size is not None and 0 <= eos_token_id < tokenizer_size:
+        return [eos_token_id]
+    pad_token = getattr(tokenizer, "pad_token", None)
+    if isinstance(pad_token, str) and pad_token:
+        return [pad_token]
+    return None
+
+
+def load_explicit_tokenizer(
+        tokenizer,
+        *,
+        model_config: Any = None,
+        trust_remote_code: bool = False,
+        **kwargs,
+):
+    """Wrap a caller-supplied tokenizer and repair the model's pad token.
+
+    The tokenizer's own pad/eos metadata is authoritative. Re-deriving the pad
+    token from ``model_config.pad_token_id`` is what produced ``pad_token: "!"``
+    / ``pad_token_id: 0`` after an empty tokenizer had already written ``0``
+    into the config (#6361).
+    """
+
+    from tokenicer import Tokenicer
+    from transformers import PreTrainedTokenizerBase
+
+    if isinstance(tokenizer, Tokenicer):
+        tokenizer = tokenizer.tokenizer
+    if not isinstance(tokenizer, PreTrainedTokenizerBase):
+        raise ValueError(
+            "Unsupported `tokenizer` type: Expected `PreTrainedTokenizerBase`, "
+            f"actual = `{type(tokenizer)}`."
+        )
+    validate_chat_template(getattr(tokenizer, "chat_template", None), "explicit tokenizer")
+    if model_config is not None and not tokenizer_is_usable(tokenizer, model_config):
+        raise ValueError(_missing_tokenizer_message(tokenizer, model_config, tokenizer=tokenizer))
+
+    # An explicit caller preference wins; otherwise the supplied tokenizer's
+    # own pad/eos metadata decides.
+    pad_tokens = kwargs.pop("pad_tokens", None)
+    if pad_tokens is None:
+        pad_tokens = _preferred_pad_tokens(tokenizer)
+    snapshot = _snapshot_config_special_tokens(model_config)
+    try:
+        tokenicer = Tokenicer.load(
+            tokenizer,
+            model_config=model_config,
+            trust_remote_code=trust_remote_code,
+            pad_tokens=pad_tokens,
+            **kwargs,
+        )
+        validate_chat_template(getattr(tokenicer.tokenizer, "chat_template", None), "normalized tokenizer")
+    except Exception:
+        _restore_config_special_tokens(snapshot)
+        raise
+    _align_config_pad_token(model_config, getattr(tokenicer, "pad_token_id", None))
+    return tokenicer
 
 
 def load_hf_tokenizer(
@@ -1056,6 +1455,7 @@ def load_hf_tokenizer(
 
     from ..models.local import local_model_loader
 
+    source = tokenizer_or_path
     model_type = str(getattr(model_config, "model_type", None) or "").lower()
     loader = local_model_loader(model_type)
     checkpoint_path = isinstance(tokenizer_or_path, (str, os.PathLike))
@@ -1079,6 +1479,9 @@ def load_hf_tokenizer(
             tokenicer_option_names.add(key)
     if checkpoint_path:
         tokenizer_or_path = os.fspath(tokenizer_or_path)
+        _validate_selected_gguf(tokenizer_or_path, kwargs)
+        if os.path.isdir(tokenizer_or_path):
+            validate_template_files(resolve_checkpoint_subfolder(tokenizer_or_path, kwargs.get("subfolder")))
         # Class selection belongs to the package for every definition, including
         # when two checkpoints declare the same tokenizer class name. Tokenicer
         # receives the owned instance and remains the normalization owner.
@@ -1103,13 +1506,27 @@ def load_hf_tokenizer(
         # already selected by our policy so tokenizer initialization cannot
         # import checkpoint AutoConfig code behind a definition-owned port.
         kwargs["config"] = model_config
+    config_snapshot = _snapshot_config_special_tokens(model_config)
     try:
-        tokenicer = Tokenicer.load(
-            tokenizer_or_path,
-            model_config=model_config,
-            trust_remote_code=trust_remote_code,
-            **kwargs,
-        )
+        from transformers import PreTrainedTokenizerBase
+
+        if not checkpoint_path and isinstance(tokenizer_or_path, PreTrainedTokenizerBase):
+            # An explicit tokenizer must repair the model's pad token from its
+            # own metadata: the config may still carry the stale id an earlier
+            # unusable tokenizer wrote (#6361).
+            tokenicer = load_explicit_tokenizer(
+                tokenizer_or_path,
+                model_config=model_config,
+                trust_remote_code=trust_remote_code,
+                **kwargs,
+            )
+        else:
+            tokenicer = Tokenicer.load(
+                tokenizer_or_path,
+                model_config=model_config,
+                trust_remote_code=trust_remote_code,
+                **kwargs,
+            )
     except ValueError as exc:
         # Tokenicer and Transformers both include this option in their
         # remote-code-required errors and expose no dedicated exception type.
@@ -1118,6 +1535,17 @@ def load_hf_tokenizer(
         if remote_tokenizer and not trust_remote_code and "trust_remote_code" in str(exc):
             raise RemoteCodeSecurityError(_remote_only_tokenizer_message(model_type)) from exc
         raise
+    try:
+        validate_chat_template(getattr(tokenicer.tokenizer, "chat_template", None), "loaded tokenizer")
+    except ValueError:
+        _restore_config_special_tokens(config_snapshot)
+        raise
+    if model_config is not None and not tokenizer_is_usable(tokenicer.tokenizer, model_config):
+        # Tokenicer aligns the config pad token while loading. An unusable
+        # tokenizer must not leave that id behind (token 0 is ``"!"`` in the
+        # real Qwen2.5 vocabulary, not a pad token).
+        _restore_config_special_tokens(config_snapshot)
+        raise ValueError(_missing_tokenizer_message(source, model_config, tokenizer=tokenicer.tokenizer))
     # Internal model loads retain the normalized wrapper through construction.
     # Direct callers keep the native-tokenizer return contract by default.
     return tokenicer if return_tokenicer else tokenicer.tokenizer
@@ -1208,6 +1636,43 @@ def _load_sanitized_generation_config(path: str) -> Optional[GenerationConfig]:
     return cfg
 
 
+def _declares_generation_pad_token(path: str) -> bool:
+    """Whether ``generation_config.json`` declares its own ``pad_token_id``.
+
+    An explicit ``null`` counts as declared: it means "this checkpoint has no
+    pad token", which is a different statement from the key being absent. That
+    distinction is what #6402 needs, because the model's derived id must not
+    overwrite either form.
+    """
+
+    declared = _read_generation_config_payload(path)
+    return isinstance(declared, dict) and "pad_token_id" in declared
+
+
+def align_generation_config_pad_token(model: PreTrainedModel, tokenizer) -> bool:
+    """Make a caller-supplied tokenizer own the model's generation pad id.
+
+    ``autofix_hf_model_config`` preserves a ``pad_token_id`` that the
+    checkpoint's ``generation_config.json`` declares, because that file is the
+    checkpoint's generation policy (#6402). A caller-supplied tokenizer is the
+    documented repair for a checkpoint whose own tokenizer was empty or
+    unusable (#6361), so its pad id must win over the stale value that the
+    unusable tokenizer wrote.
+
+    Only the loader knows whether the caller supplied a tokenizer, so it calls
+    this after construction. Returns whether the id changed.
+    """
+
+    pad_token_id = getattr(tokenizer, "pad_token_id", None)
+    generation_config = getattr(model, "generation_config", None)
+    if pad_token_id is None or generation_config is None:
+        return False
+    if getattr(generation_config, "pad_token_id", None) == pad_token_id:
+        return False
+    generation_config.pad_token_id = pad_token_id
+    return True
+
+
 # TODO FIXME! Pre-quantized use AutoModelForCausalLM.from_pretrained() but post-quantized use AutoModelForCausalLM.from_config()
 def autofix_hf_model_config(model: PreTrainedModel, path: str = None):
     if model.can_generate():
@@ -1232,8 +1697,17 @@ def autofix_hf_model_config(model: PreTrainedModel, path: str = None):
                     cfg = GenerationConfig.from_pretrained(pretrained_model_name=path)
                     _sanitize_generation_config(cfg, drop_sampling_fields=False)
                 if cfg != model.generation_config:
-                    # migrated pad_token_id to config
-                    if hasattr(model.generation_config, "pad_token_id"):
+                    # ``generation_config.json`` is the checkpoint's own
+                    # generation policy, so a pad id it declares -- including
+                    # an explicit ``null`` -- survives the load (#6402). Only a
+                    # file that declares no pad id inherits the model's derived
+                    # one. An explicit caller-supplied tokenizer overrides the
+                    # file afterwards through ``align_generation_config_pad_token``
+                    # (#6361), which is a caller decision this function cannot
+                    # observe.
+                    if not _declares_generation_pad_token(path) and hasattr(
+                        model.generation_config, "pad_token_id"
+                    ):
                         cfg.pad_token_id = model.generation_config.pad_token_id
 
                     model.generation_config = cfg
@@ -1330,7 +1804,7 @@ def pin_keep_in_fp32_shell_tensors(model, *, dtype: Optional[torch.dtype]) -> in
     ``from_config(dtype=...)`` runs the constructor under the requested dtype,
     so a module that registers a parameter or buffer without an explicit dtype
     (``DeepseekV3TopkRouter.e_score_correction_bias``) gets that half dtype.
-    ``LazyTurtle`` materializes each leaf from the shell slot's dtype, so the
+    ``CheckpointSource`` materializes each leaf from the shell slot's dtype, so the
     narrowed slot rounds the checkpoint value on the way in and the saved
     checkpoint then stores the half dtype -- which also stops the #5157 reload
     restore from firing (issue #5203). Pinning the shell slots to fp32 here
@@ -1397,8 +1871,7 @@ def build_shell_model(
     else:
         require_remote_code_permission(trust_remote_code)
 
-    del init_kwargs["device_map"]
-    del init_kwargs["_fast_init"]
+    init_kwargs.pop("_fast_init", None)
 
     # All nn.Parameters and buffers are created on 'meta' and initializers are skipped.
     pb = log.spinner(title="Model loading...", interval=0.1)

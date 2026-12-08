@@ -2,7 +2,6 @@
 
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 import torch
@@ -13,6 +12,7 @@ from transformers import LlamaConfig, PreTrainedModel
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization.config import QuantizeConfig, dynamic_get
+from gptqmodel.weight_loader.session import CheckpointSession
 
 
 class _TinyModel(PreTrainedModel):
@@ -85,10 +85,7 @@ def test_dynamic_rule_order_survives_save(
         source = Path(writer.model_local_path)
         save_file({"proj.weight": torch.ones(32, 32)}, source / "model.safetensors")
         writer._module_replacement_prefixes = {"proj"}
-        writer._module_replacement_source = SimpleNamespace(
-            model_local_path=str(source),
-            _weight_map={"proj.weight": "model.safetensors"},
-        )
+        writer._module_replacement_source = CheckpointSession(str(source))
         writer.save_quantized_embeddings(str(output))
     else:
         writer.save_quantized(str(output))
@@ -120,11 +117,9 @@ def test_repeated_module_replacement_save_drops_prior_layout(
             json.dumps({"weight_map": {"proj.weight": shard_name, "norm.weight": shard_name}})
         )
     writer._module_replacement_prefixes = {"proj"}
-    writer._module_replacement_source = SimpleNamespace(
-        model_local_path=str(source),
-        _weight_map={"proj.weight": shard_name, "norm.weight": shard_name},
-        _index_filename=index_name,
-    )
+    # requantize() records the loaded checkpoint as a CheckpointSession (#6473).
+    writer._module_replacement_source = CheckpointSession(str(source))
+    assert writer._module_replacement_source.index_filename == index_name
 
     first = torch.nn.Module()
     first.register_buffer("qweight", torch.tensor([1, 2], dtype=torch.int32))

@@ -56,6 +56,7 @@ class TorchFusedAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
     """Torch fused AWQ variant based on GPTQ fused kernels via CPU int4 packing."""
 
     QUANT_TYPE = "torch_fused_awq"
+    PACK_ARGS = ()  # its QUANT_TYPE never routed pack_module to pack()
 
     # Measured on CPU, torch 2.16.0.dev20261021+cpu: eager=True,
     # graph_breaks=0, dynamo/aot_eager/inductor all reach it for an unbiased

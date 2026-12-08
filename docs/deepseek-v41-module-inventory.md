@@ -7,22 +7,22 @@ vision tower, and aligner. It loads the published dSpark weights under
 reads and decodes only the hashed rows needed by each request.
 
 The package-owned `DeepSeekV41FlashQModel.loader` selects the config and model
-for the published checkpoint. The separate `ports/deepseek_v41` reference
-decoder remains available through the explicit V4.1 calibration API.
+for the published checkpoint.
 
 ```python
 from gptqmodel import GPTQModel
 
 model = GPTQModel.load(
     "deepseek-ai/DeepSeek-V4.1-Flash-1017",
-    device_map="auto",
+    placement="accel",
 )
 ```
 
 Use a local checkpoint directory or a Hugging Face repository ID.
-`device_map="auto"` places whole decoder layers, and an explicit device map can
-pin those layers. The devices must have room for the packed weights and
-execution workspace. On NVIDIA Blackwell, the default backend uses Triton
+`placement="accel"` places whole decoder layers across the visible accelerators,
+and an explicit `Placement` can pin those layers (see
+[WeightLoader and the placement language](weight-loader.md)). The devices must
+have room for the packed weights and execution workspace. On NVIDIA Blackwell, the default backend uses Triton
 block-scaled MMA directly on the published weights. Older NVIDIA GPUs with
 compute capability 8.0 or later use Marlin for tile-aligned projections.
 `backend="marlin"` explicitly requires Marlin for every packed projection.
@@ -73,12 +73,12 @@ Projection names identify the matrices to calibrate and pack.
 
 ```python
 from gptqmodel import GPTQModel
-from gptqmodel.quantization.config import CalibrationConfig, QuantizeConfig
+from gptqmodel.quantization.config import CalibrationConfig, GPTQConfig
 
 model = GPTQModel.load(
     "deepseek-ai/DeepSeek-V4.1-Flash-1017",
-    device_map="auto",
-    quantize_config=QuantizeConfig(bits=4, group_size=128),
+    placement="accel",
+    quantize_config=GPTQConfig(bits=4, group_size=128),
 )
 model.quantize(
     CalibrationConfig(dataset=calibration_rows),
@@ -109,7 +109,7 @@ from gptqmodel.quantization.config import CalibrationConfig
 
 model = GPTQModel.load(
     "deepseek-ai/DeepSeek-V4.1-Flash",
-    device_map="auto",
+    placement="accel",
     quantize_config=EXL3Config(bits=3.5, codebook="q4nx"),
 )
 model.quantize(
@@ -258,7 +258,7 @@ and Engram even if all its attention and expert projections resolve.
 | Stage | Before this integration | Current path |
 | --- | --- | --- |
 | Dispatch | `deepseek_v41` failed config detection on Transformers releases without V4.1. | GPT-QModel selects `DeepSeekV41FlashQModel.loader` from the checkpoint's model type. |
-| Load | `V41Source` provided an explicit calibration API. | `load_checkpoint` validates the backbone, mapped Engram tables, vision, and dSpark keys before binding the runtime. |
+| Load | Only a separate calibration-only reference stack read the checkpoint. | `load_checkpoint` validates the backbone, mapped Engram tables, vision, and dSpark keys before binding the runtime. |
 | Forward | The public loader had no V4.1 runtime. | Engram updates the residual before the decoder block. `V41AttentionState` shares compressed KV and selections between blocks. |
 | Quantization and save | The initial loader recognized the published weight formats. | `quantize_projections` captures the backbone with Engram active. `save_checkpoint` streams untouched weights and writes the GPTQ overlay. |
 | Packed projections | The initial V4.1 runtime decoded each FP4 or FP8 projection into a temporary BF16 matrix. | `V41NativeMXLinear` uses hardware block-scaled MMA on Blackwell. `V41MarlinLinear` supplies the packed fallback on older NVIDIA GPUs, and `V41PackedLinear` provides the Torch path. |

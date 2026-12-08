@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Vendored Transformers 5.23 EXAONE 4 classes and the released EXAONE 4.5 text-config alias.
+"""Vendored Transformers EXAONE 4 classes and the released EXAONE 4.5 text-config alias.
 
-The modeling is the verbatim 5.23 family under ``ports/native/exaone4``; the
+The modeling is the vendored family under ``ports/native/exaone4``; the
 EXAONE 4.5 config performs the same ``exaone4_5_text`` -> ``exaone4`` migration
 for its nested language model.
 """

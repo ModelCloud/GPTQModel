@@ -146,6 +146,22 @@ def test_every_numeric_option_rejects_non_finite_values_through_dynamic(config_c
 
 
 @pytest.mark.cpu
+@pytest.mark.parametrize("field", ("bits", "group_size", "head_bits", "mse"))
+@pytest.mark.parametrize("bad", NON_FINITE)
+def test_exl3_rejects_non_finite_values_for_dropped_dynamic_keys(field, bad):
+    """EXL3 drops its unused dynamic keys, but must not drop their validation (#6362).
+
+    ``group_size``/``sym``/``desc_act``/``mse`` are EXL3-unused and stripped
+    from a rule before serialization (#6216). Stripping a value must not turn
+    a non-finite one into a silent accept: ``NaN``/``inf`` is a caller error
+    for every numeric override, including the keys EXL3 does not apply.
+    """
+
+    with pytest.raises(REJECTED):
+        config_module.EXL3Config(offload_to_disk=False, dynamic={"+:.*": {field: bad}})
+
+
+@pytest.mark.cpu
 @pytest.mark.parametrize(
     "config_cls,override",
     [

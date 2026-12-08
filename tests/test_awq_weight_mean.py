@@ -17,10 +17,9 @@ from torch import nn
 
 from gptqmodel.looper.awq_processor import (
     AWQProcessor,
-    _accumulate_awq_weight_mean,
+    _awq_symmetric_scale_limit,
     _AWQLayerState,
     _AWQScaleGroupError,
-    _compute_awq_weight_mean,
 )
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.models.base import generate_node_for_awq_scaling
@@ -29,6 +28,7 @@ from gptqmodel.models.definitions.mixtral import MixtralQModel
 from gptqmodel.models.definitions.qwen3 import Qwen3QModel
 from gptqmodel.models.definitions.qwen3_moe import Qwen3MoeQModel
 from gptqmodel.models.definitions.qwen3_next import Qwen3NextGPTQ
+from gptqmodel.quantization.awq.search import weight_mean
 from gptqmodel.quantization.config import FORMAT, METHOD, AWQConfig, CalibrationConfig, QuantizeConfig
 
 
@@ -47,20 +47,14 @@ def _compute_legacy_w_mean(layers, group_size):
     return w_scale.mean(0)
 
 def _compute_fast_w_mean(layers, group_size):
-    return _compute_awq_weight_mean(layers, group_size)
+    return weight_mean([layer.weight for layer in layers], group_size)
 
 
 def _compute_fast_w_mean_multi(layer_groups, group_size):
-    total_sum = None
-    total_rows = 0
-    for layers in layer_groups:
-        w_sum, rows = _accumulate_awq_weight_mean(layers, group_size)
-        if total_sum is None:
-            total_sum = w_sum.cpu()
-        else:
-            total_sum += w_sum.cpu()
-        total_rows += rows
-    return (total_sum / total_rows)
+    return weight_mean(
+        [layer.weight for layers in layer_groups for layer in layers],
+        group_size,
+    ).cpu()
 
 
 class _DummyQwen3SelfAttention(nn.Module):
@@ -204,15 +198,23 @@ def _legacy_awq_best_scale(
     try:
         for ratio_index in range(20):
             ratio = ratio_index / 20
+            wide_x = x_mean.to(torch.float64)
             if processor.duo_scaling:
+                dtype = torch.result_type(x_mean, w_mean)
                 scales = (
-                    x_mean.pow(ratio) / (w_mean.pow(1 - ratio) + 1e-4)
+                    wide_x.pow(ratio) / (w_mean.to(torch.float64).pow(1 - ratio) + 1e-4)
                 ).clamp(min=1e-4)
             else:
-                scales = x_mean.pow(ratio).clamp(min=1e-4).view(-1)
+                dtype = x_mean.dtype
+                scales = wide_x.pow(ratio).clamp(min=1e-4).view(-1)
             scales = scales / (scales.max() * scales.min()).sqrt()
+            scales = scales.to(dtype)
+            scales = torch.where(
+                torch.isfinite(scales) & (scales > 0),
+                scales,
+                torch.ones_like(scales),
+            )
             scales_view = scales.view(1, -1).to(device)
-            scales.nan_to_num_(nan=1.0, posinf=1.0, neginf=1.0)
             candidates.append(scales.clone())
 
             for linear in linears2scale:
@@ -318,7 +320,7 @@ def _make_scale_search_processor(*, sym: bool, chunked: bool) -> _TestAWQProcess
         )
     )
     processor._quant_batch_size = 2
-    # Keep the master weights on the module device while forcing `_compute_loss`
+    # Keep the master weights on the module device while forcing the eager scorer
     # to split the twenty-element output into multiple chunks.
     processor.max_chunk_memory = 128
     return processor
@@ -1675,7 +1677,6 @@ def test_awq_search_best_scale_coalesces_cpu_activation_replay():
         group_sizes=None,
         formats=None,
         syms=None,
-        scale_consumers=None,
     ):
         captured["inp_device"] = _inp.device.type
         captured["fp16_output_devices"] = [chunk.device.type for chunk in fp16_output]
@@ -1746,7 +1747,6 @@ def test_awq_search_best_scale_can_disable_chunked_activation_streaming():
         group_sizes=None,
         formats=None,
         syms=None,
-        scale_consumers=None,
     ):
         captured["inp_device"] = _inp.device.type
         captured["fp16_output_type"] = type(fp16_output).__name__
@@ -1802,10 +1802,16 @@ def test_awq_pseudo_quantize_nan_guard_uses_one_host_read():
     torch.manual_seed(0)
     w = torch.randn(16, 8)
 
-    recorder = _ScalarReadRecorder()
-    with recorder:
-        processor.pseudo_quantize_tensor(w)
-    assert recorder.scalar_reads == 1
+    # The symmetric scale limit is cached per process. Count both the first
+    # call after a cold cache and a warm call, so the result cannot depend on
+    # which earlier test happened to fill the cache.
+    _awq_symmetric_scale_limit.cache_clear()
+    for _ in range(2):
+        recorder = _ScalarReadRecorder()
+        with recorder:
+            processor.pseudo_quantize_tensor(w)
+        assert recorder.scalar_reads == 1
+    assert _awq_symmetric_scale_limit.cache_info().misses == 1
 
     nan_weights = w.clone()
     nan_weights[0, 0] = float("nan")
@@ -2112,7 +2118,6 @@ def test_awq_weight_mean_matches_legacy_impl(param_name, device, group_size):
         group_sizes=None,
         formats=None,
         syms=None,
-        scale_consumers=None,
     ):
         assert group_sizes == [self.qcfg.group_size] * len(layers_arg)
         # Per-layer symmetry is resolved and forwarded alongside bits/group_sizes.

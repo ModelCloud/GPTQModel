@@ -12,7 +12,6 @@ from safetensors.torch import save_file
 
 from gptqmodel.looper.checkpoint_store import CheckpointError
 from gptqmodel.looper.gptq_checkpoint import _source_identity
-from gptqmodel.models.base import _QuantizedCheckpointSource
 from gptqmodel.models.writer import (
     _copy_declared_checkpoint_auxiliary_files,
     _save_module_replacement_safetensors,
@@ -25,7 +24,7 @@ from gptqmodel.utils.checkpoint_paths import (
     validate_relative_checkpoint_path,
 )
 from gptqmodel.utils.model import copy_py_files
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader.session import CheckpointSession
 
 
 @pytest.mark.parametrize(
@@ -73,7 +72,7 @@ def test_quantized_checkpoint_source_rejects_unsafe_weight_map(tmp_path, shard_n
     _write_index(source, {"model.layers.0.weight": shard_name})
 
     with pytest.raises(CheckpointPathError):
-        _QuantizedCheckpointSource(str(source))
+        CheckpointSession(str(source))
 
 
 @pytest.mark.parametrize(
@@ -85,7 +84,7 @@ def test_lazy_turtle_weight_map_rejects_unsafe_shard(tmp_path, shard_name):
     _write_index(source, {"model.layers.0.weight": shard_name})
 
     with pytest.raises(CheckpointPathError):
-        LazyTurtle.__new__(LazyTurtle)._load_weight_map(str(source))
+        CheckpointSession(str(source))
 
 
 @pytest.mark.parametrize(
@@ -104,10 +103,10 @@ def test_module_replacement_rejects_unsafe_weight_map(tmp_path, shard_name):
     model.model = torch.nn.Module()
     model.model.layers = torch.nn.ModuleList([torch.nn.Linear(2, 2, bias=False)])
     model.config = types.SimpleNamespace(tie_word_embeddings=False)
-    turtle_model = types.SimpleNamespace(
-        _weight_map={"model.layers.0.weight": shard_name},
-        model_local_path=str(source),
-        _index_filename="model.safetensors.index.json",
+    checkpoint_source = types.SimpleNamespace(
+        weight_map={"model.layers.0.weight": shard_name},
+        root=str(source),
+        index_filename="model.safetensors.index.json",
     )
     save_dir = tmp_path / "out"
     save_dir.mkdir()
@@ -115,7 +114,7 @@ def test_module_replacement_rejects_unsafe_weight_map(tmp_path, shard_name):
     with pytest.raises(CheckpointPathError):
         _save_module_replacement_safetensors(
             model,
-            turtle_model,
+            checkpoint_source,
             ["model.layers.0"],
             save_dir=str(save_dir),
             metadata={"format": "pt"},
@@ -152,6 +151,54 @@ def test_declared_auxiliary_file_copy_rejects_symlink_escape(tmp_path):
         _copy_declared_checkpoint_auxiliary_files(owner, str(save_dir))
 
     assert not (save_dir / "spk_dict.pt").exists()
+
+
+# Independent literals: the files the removed Gemma `copy_checkpoint_auxiliary_files_for_save`
+# hooks copied (silently skipping absent ones) and the Qwen2.5-Omni declaration (warns).
+_DECLARED_AUXILIARY_FILES = {
+    "gemma3": (("preprocessor_config.json", "processor_config.json", "tokenizer_config.json"), False),
+    "gemma4": (("preprocessor_config.json", "processor_config.json"), False),
+    "gemma4_unified": (("preprocessor_config.json", "processor_config.json"), False),
+    "qwen2_5_omni": (("spk_dict.pt",), True),
+}
+
+
+@pytest.mark.parametrize("model_type", sorted(_DECLARED_AUXILIARY_FILES))
+def test_declared_auxiliary_files_copy_exactly_the_declared_set(tmp_path, monkeypatch, model_type):
+    import gptqmodel.models.writer as writer_module
+    from gptqmodel.models.auto import MODEL_MAP
+
+    expected, warns = _DECLARED_AUXILIARY_FILES[model_type]
+    definition = MODEL_MAP[model_type]
+    full_source, empty_source, full, empty = (tmp_path / name for name in ("src", "empty_src", "full", "empty"))
+    for directory in (full_source, empty_source, full, empty):
+        directory.mkdir()
+    for name in {name for names, _ in _DECLARED_AUXILIARY_FILES.values() for name in names} | {"tokenizer.model"}:
+        (full_source / name).write_text(name, encoding="utf-8")
+    owner = types.SimpleNamespace(
+        model_local_path=str(full_source),
+        checkpoint_auxiliary_files=definition.checkpoint_auxiliary_files,
+        warn_missing_checkpoint_auxiliary_files=definition.warn_missing_checkpoint_auxiliary_files,
+    )
+
+    assert _copy_declared_checkpoint_auxiliary_files(owner, str(full)) == list(expected)
+    assert {path.name: path.read_text(encoding="utf-8") for path in full.iterdir()} == {n: n for n in expected}
+
+    # An absent file is skipped; only a definition whose runtime needs it warns.
+    warnings = []
+    monkeypatch.setattr(writer_module.log, "warn", lambda message, *a, **k: warnings.append(message))
+    owner.model_local_path = str(empty_source)
+    assert _copy_declared_checkpoint_auxiliary_files(owner, str(empty)) == []
+    assert not list(empty.iterdir())
+    assert len(warnings) == (len(expected) if warns else 0)
+
+
+def test_no_definition_keeps_a_custom_auxiliary_copy_hook():
+    """The writer copies only declared files, so a per-definition copy hook would be dead code."""
+
+    from gptqmodel.models.auto import MODEL_MAP
+
+    assert [n for n, d in MODEL_MAP.items() if hasattr(d, "copy_checkpoint_auxiliary_files_for_save")] == []
 
 
 def test_auxiliary_hf_blob_symlink_allowed(tmp_path):
@@ -356,3 +403,13 @@ def test_copy_py_files_rejects_symlink_escape(tmp_path):
         copy_py_files(str(save_dir), model_id_or_path=str(source))
 
     assert not (save_dir / "custom.py").exists()
+
+
+def test_shared_blob_store_requires_contained_physical_target(tmp_path):
+    snapshot, path = _shared_blob_snapshot(tmp_path)
+    prefix = tmp_path / "hub" / "blobs" / "bb"
+    outside = tmp_path / "other-store"
+    prefix.rename(outside)
+    prefix.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(CheckpointPathError):
+        assert_source_read_allowed(str(snapshot), str(path))

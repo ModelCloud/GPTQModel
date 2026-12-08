@@ -17,7 +17,6 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 from transformers import initialization as init
-from transformers.activations import ACT2FN
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
@@ -25,9 +24,13 @@ from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
 from transformers.utils import can_return_tuple, logging
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
+from gptqmodel_torch.activations import ACT2FN
+
+from ...dispatch import is_dispatch_cache
 from .configuration_nanbeige import NanbeigeConfig
 
 
@@ -1124,7 +1127,7 @@ class NanbeigePreTrainedModel(PreTrainedModel):
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
     _no_split_modules = ["NanbeigeDecoderLayer"]
-    _skip_keys_device_placement = ["past_key_values"]
+    _skip_keys_device_placement = ["cache"]
     _supports_flash_attn = False
     _supports_sdpa = True
     _supports_attention_backend = False
@@ -1259,12 +1262,13 @@ class NanbeigeModel(NanbeigePreTrainedModel):
 
     @merge_with_config_defaults
     @capture_outputs
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor = None,
         attention_mask: Optional[torch.Tensor] = None,
         position_ids: Optional[torch.LongTensor] = None,
-        past_key_values: Optional[Cache] = None,
+        cache: Optional[Cache] = None,
         inputs_embeds: Optional[torch.FloatTensor] = None,
         use_cache: Optional[bool] = None,
         **kwargs,
@@ -1275,13 +1279,13 @@ class NanbeigeModel(NanbeigePreTrainedModel):
             )
         num_loops = self._get_num_loops()
         double_loop_split = getattr(self.config, "enable_double_loop_split", False)
-        if past_key_values is not None and not isinstance(past_key_values, DynamicCache):
+        if cache is not None and not isinstance(cache, DynamicCache) and not is_dispatch_cache(cache):
             raise ValueError("Nanbeige requires a Transformers DynamicCache, not static/quantized caches.")
-        if past_key_values is not None and not use_cache:
+        if cache is not None and not use_cache:
             raise ValueError("use_cache must be enabled when past_key_values is supplied.")
         input_tensor = input_ids if inputs_embeds is None else inputs_embeds
         batch_size, sequence_length = input_tensor.shape[:2]
-        past_length = self._get_cache_seq_length(past_key_values)
+        past_length = self._get_cache_seq_length(cache)
         if attention_mask is not None:
             if attention_mask.ndim == 2 and attention_mask.shape != (batch_size, past_length + sequence_length):
                 raise ValueError("attention_mask must cover the full cached and new token sequence.")
@@ -1291,21 +1295,25 @@ class NanbeigeModel(NanbeigePreTrainedModel):
             raise ValueError("N-gram hidden-state inputs cannot preserve token history; use input_ids.")
         if (
             self.ngram_embeddings is not None
-            and past_key_values is not None
-            and not isinstance(past_key_values, NgramCache)
+            and cache is not None
+            and not isinstance(cache, NgramCache)
+            and not is_dispatch_cache(cache)
         ):
             if past_length:
                 raise ValueError("N-gram cache has no key/value history with corresponding token context.")
-            past_key_values = NgramCache(self.config)
-        if past_length and self.ngram_embeddings is not None and past_key_values.ngram_context is None:
+            cache = NgramCache(self.config)
+        ngram_context = None
+        if self.ngram_embeddings is not None:
+            if is_dispatch_cache(cache):
+                ngram_context = cache.get_recurrent_state("nanbeige_ngram")
+            elif isinstance(cache, NgramCache):
+                ngram_context = cache.ngram_context
+        if past_length and self.ngram_embeddings is not None and ngram_context is None:
             raise ValueError("N-gram cache has no token history.")
-        if use_cache and past_key_values is None:
-            past_key_values = NgramCache(self.config) if self.ngram_embeddings is not None else DynamicCache()
+        if use_cache and cache is None:
+            cache = NgramCache(self.config) if self.ngram_embeddings is not None else DynamicCache()
         if use_cache and self.config.enable_depth_attention and self.config.loop_share_kv:
             raise ValueError("enable_depth_attention with loop_share_kv does not support use_cache=True/generation.")
-        ngram_context = None
-        if self.ngram_embeddings is not None and isinstance(past_key_values, NgramCache):
-            ngram_context = past_key_values.ngram_context
         ngram_layer_embeddings = None
         if inputs_embeds is None:
             if self.ngram_embeddings is not None:
@@ -1324,8 +1332,12 @@ class NanbeigeModel(NanbeigePreTrainedModel):
                 inputs_embeds = self.embed_tokens(input_ids)
         if self.ngram_embeddings is not None and len(self.ngram_layer_fusion) > 0 and (ngram_layer_embeddings is None):
             raise RuntimeError("N-gram layer fusion requires input_ids and ngram embeddings.")
-        if use_cache and isinstance(past_key_values, NgramCache) and (input_ids is not None):
-            past_key_values.update_ngram_context(input_ids)
+        if use_cache and isinstance(cache, NgramCache) and (input_ids is not None):
+            cache.update_ngram_context(input_ids)
+        elif use_cache and self.ngram_embeddings is not None and is_dispatch_cache(cache):
+            history = input_ids if ngram_context is None else torch.cat((ngram_context, input_ids), -1)
+            width = self.config.emb_neighbor_num - 1
+            cache.update_recurrent_state(history[..., -width:], "nanbeige_ngram")
         if position_ids is None:
             position_ids = torch.arange(
                 past_length, past_length + inputs_embeds.shape[1], device=inputs_embeds.device
@@ -1334,7 +1346,7 @@ class NanbeigeModel(NanbeigePreTrainedModel):
             config=self.config,
             inputs_embeds=inputs_embeds,
             attention_mask=attention_mask,
-            past_key_values=past_key_values,
+            past_key_values=cache,
             position_ids=position_ids,
         )
         hidden_states = inputs_embeds
@@ -1378,7 +1390,7 @@ class NanbeigeModel(NanbeigePreTrainedModel):
                     hidden_states,
                     attention_mask=causal_mask,
                     position_ids=position_ids,
-                    past_key_values=past_key_values,
+                    past_key_values=cache,
                     loop_idx=loop_idx,
                     loop_cache_layer_idx=cache_layer_idx,
                     mhc_loop_idx=mhc_loop_idx,
@@ -1395,7 +1407,7 @@ class NanbeigeModel(NanbeigePreTrainedModel):
         self.hidden_state_tap(hidden_states)
         return BaseModelOutputWithPast(
             last_hidden_state=hidden_states,
-            past_key_values=past_key_values if use_cache else None,
+            past_key_values=cache if use_cache else None,
         )
 
 
@@ -1431,12 +1443,13 @@ class NanbeigeForCausalLM(NanbeigePreTrainedModel, GenerationMixin):
         return self.model
 
     @can_return_tuple
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor = None,
         attention_mask: Optional[torch.Tensor] = None,
         position_ids: Optional[torch.LongTensor] = None,
-        past_key_values: Optional[Cache] = None,
+        cache: Optional[Cache] = None,
         inputs_embeds: Optional[torch.FloatTensor] = None,
         labels: Optional[torch.LongTensor] = None,
         use_cache: Optional[bool] = None,
@@ -1447,7 +1460,7 @@ class NanbeigeForCausalLM(NanbeigePreTrainedModel, GenerationMixin):
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            past_key_values=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,

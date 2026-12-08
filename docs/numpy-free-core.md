@@ -9,9 +9,10 @@ organization. NumPy is the first target because the engine stack
 forcing every downstream consumer to keep it.
 
 NumPy is no longer a base dependency: it was removed from `requirements.txt`
-and is declared only by the `gguf`, `bitblas`, and `mlx` extras. The core
-quantization path never imports it, and the GGUF modules are loaded lazily so
-`gptqmodel.models.loader` / `gptqmodel.utils.hf` do not pull them in.
+and is declared only by the `gguf` and `mlx` extras. (The `bitblas` extra is
+withdrawn for CUDA 13; see [support matrix](support-matrix.md#bitblas-availability).)
+The core quantization path never imports it, and the GGUF modules are loaded
+lazily so `gptqmodel.models.loader` / `gptqmodel.utils.hf` do not pull them in.
 
 This does not yet make `import gptqmodel` succeed in a NumPy-free environment.
 `transformers` hard-imports NumPy at module scope (`transformers/utils/generic.py`)
@@ -176,4 +177,4 @@ The remaining NumPy surface is concentrated and intentional for now:
 | --- | --- |
 | `utils/internal_gguf.py`, `qlinear/gguf.py`, `qlinear/gguf_cpp.py` | GGUF/ggml reader (`np.memmap`, dtype views) and codecs; provided by the `gguf` extra |
 | `qlinear/mlx*.py`, `quantization/mlx_*.py`, `utils/mlx*.py`, `quantization/rco_mlx.py` | NumPy is the `mx.array` ↔ `torch.Tensor` bridge; provided by the `mlx` extra |
-| `qlinear/bitblas.py` | `general_compress` takes a NumPy array; provided by the `bitblas` extra |
+| `qlinear/bitblas.py` | `general_compress` takes a NumPy array; provided by `bitblas` itself (the `gptqmodel[bitblas]` extra is withdrawn for CUDA 13) |

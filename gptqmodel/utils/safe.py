@@ -200,22 +200,19 @@ THREADPOOLCTL = ThreadSafe(_threadpoolctl)
 THREADPOOLCTL.threadpool_limits = threadpool_limits
 GC = ThreadSafe(gc)
 
-_SAFETENSORS_SAVE_LOCK = threading.Lock()
+def safetensors_save_file(tensors, filename, metadata=None):
+    """Publish a tensor dictionary as one atomic DataShoal checkpoint."""
+    from datashoal import SafeTensors
+
+    SafeTensors.save(filename, tensors, metadata=metadata)
 
 
-def safetensors_save_file(*args, **kwargs):
-    """``safetensors.torch.save_file`` serialized behind one process-wide lock.
+def safetensors_load_file(filename, device="cpu"):
+    """Read a PyTorch state dict through the targeted weight loader."""
+    from ..weight_loader import safe_open
 
-    GPT-QModel writes shards and offload bundles from worker threads, and
-    ``save_file`` is not safe to run concurrently on free-threaded Python.
-    GPT-QModel's own writers call this function; ``safetensors`` itself is never
-    replaced, so other libraries in the process keep the original callable.
-    """
-
-    from safetensors.torch import save_file
-
-    with _SAFETENSORS_SAVE_LOCK:
-        return save_file(*args, **kwargs)
+    with safe_open(filename, device=device) as archive:
+        return {name: archive.get_tensor(name) for name in archive.keys()}
 
 
 __all__ = [
@@ -224,4 +221,5 @@ __all__ = [
     "threadpool_limits",
     "GC",
     "safetensors_save_file",
+    "safetensors_load_file",
 ]

@@ -22,6 +22,7 @@ from gptqmodel.models.ports.minicpm_o.processing_minicpmo import (
     MiniCPMVImageProcessor,
 )
 from gptqmodel.models.ports.minicpm_o.tokenization_minicpmo_fast import MiniCPMOTokenizerFast
+from gptqmodel.utils.artifact_security import UnsafeModelArtifactError
 from gptqmodel.utils.security import BYPASS_ENV, RemoteCodeSecurityError
 
 
@@ -564,7 +565,8 @@ def test_failed_config_asset_and_payload_repaired_retry(tmp_path, version):
     (tmp_path / "config.json").write_text(original)
     saved = (tmp_path / "preprocessor_config.json").read_text()
     (tmp_path / "preprocessor_config.json").write_text("{bad")
-    with pytest.raises(json.JSONDecodeError):
+    # #6475: the artifact screen rejects malformed metadata before the load starts.
+    with pytest.raises(UnsafeModelArtifactError, match="invalid JSON"):
         GPTQModel.load(str(tmp_path), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32)
     (tmp_path / "preprocessor_config.json").write_text(saved)
     from safetensors.torch import load_file, save_file

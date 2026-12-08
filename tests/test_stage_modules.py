@@ -4,12 +4,14 @@ import types
 import weakref
 from typing import Dict
 
+import pytest
 import torch
+from module_tree.looper_doubles import ModelDouble, ProcessorDouble
 
 import gptqmodel.looper.stage_subset as stage_subset_module
 from gptqmodel import QuantizeEmbed, QuantizeEmbedConfig
 from gptqmodel.looper.awq_processor import AWQProcessor
-from gptqmodel.looper.extension import LoopExtensions, LoopPlan, LoopStep
+from gptqmodel.looper.extension import LoopContext, LoopExtensions, LoopPlan, LoopStep
 from gptqmodel.looper.forward_executor import ForwardExecutor
 from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.looper.loop_processor import ForwardConfig
@@ -19,7 +21,6 @@ from gptqmodel.looper.paro_processor import ParoProcessor
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.looper.stage_layer import (
     _capture_pristine_group_context,
-    _processor_needs_pristine_group_clone,
     _replay_layer_outputs,
     _should_drain_finalize_futures_synchronously,
     _should_empty_cache_after_sync_finalize,
@@ -31,24 +32,27 @@ from gptqmodel.models.base import BaseQModel
 from gptqmodel.quantization.config import QuantizeConfig
 
 
-class _DummyQModel:
+class _DummyQModel(ModelDouble):
     def __init__(self):
-        self.support_batch_quantize = False
-        self.quantize_config = types.SimpleNamespace(
-            device=None,
-            dense_vram_strategy="exclusive",
-            dense_vram_strategy_devices=None,
-            moe_vram_strategy="exclusive",
-            moe_vram_strategy_devices=None,
-            moe_routing_bypass=lambda: False,
+        model = torch.nn.Module()
+        model.config = types.SimpleNamespace(tie_word_embeddings=False)
+        super().__init__(
+            model=model,
+            support_batch_quantize=False,
+            quantize_config=types.SimpleNamespace(
+                device=None,
+                dense_vram_strategy="exclusive",
+                dense_vram_strategy_devices=None,
+                moe_vram_strategy="exclusive",
+                moe_vram_strategy_devices=None,
+                moe_routing_bypass=lambda: False,
+            ),
+            layer_callback=None,
         )
-        self.model = torch.nn.Module()
-        self.model.config = types.SimpleNamespace(tie_word_embeddings=False)
-        self.layer_callback = None
 
 
 def _make_looper():
-    processors = [types.SimpleNamespace(layer_count=0, pb=None)]
+    processors = [ProcessorDouble(layer_count=0, pb=None)]
     return ModuleLooper(model=_DummyQModel(), processors=processors)
 
 
@@ -65,6 +69,16 @@ class _StageLooperDouble:
 
     def _clear_inflight_layer(self, *_args, **_kwargs):
         pass
+
+
+def test_module_looper_rejects_removed_layer_boundary_checkpoint():
+    """The removed model attribute fails loudly instead of being ignored."""
+
+    model = _DummyQModel()
+    model.quantization_layer_boundary_checkpoint = object()
+
+    with pytest.raises(TypeError, match="LoopExtension"):
+        ModuleLooper(model=model, processors=[])
 
 
 def test_module_looper_preserves_embedding_only_setting():
@@ -109,21 +123,6 @@ def test_cache_inputs_delegates_to_stage_capture(monkeypatch):
     assert captured["kwargs"]["calibration_data"] is data
 
 
-def test_deferred_boundary_prefix_materializes_once_before_publication():
-    looper = _make_looper()
-    model = looper.gptq_model
-    processors = looper.processors
-    calls = []
-
-    class Boundary:
-        def materialize_deferred_prefix(self, **kwargs):
-            calls.append(kwargs)
-
-    looper._materialize_deferred_boundary_prefix(Boundary())
-
-    assert calls == [{"model": model, "processors": processors}]
-
-
 def test_assign_quant_device_prefers_balanced_hint():
     looper = _make_looper()
     looper._quant_devices = [torch.device("cuda:0"), torch.device("cuda:1")]
@@ -158,7 +157,7 @@ def test_forward_preparation_allows_processor_to_materialize_deferred_weight():
     )
     calls = []
 
-    class Processor:
+    class Processor(ProcessorDouble):
         def prepare_runtime_weight_for_forward(self, **kwargs):
             calls.append(kwargs)
             kwargs["module"].module.weight = torch.nn.Parameter(
@@ -292,6 +291,12 @@ class _TinyGptqModel:
     move_input_capture_example = BaseQModel.move_input_capture_example
     prepare_layer_replay_kwargs = BaseQModel.prepare_layer_replay_kwargs
     run_input_capture = BaseQModel.run_input_capture
+    quant_region_timer = None
+    _active_auto_module_decoder_config = BaseQModel._active_auto_module_decoder_config
+    prepare_input_capture_layer = BaseQModel.prepare_input_capture_layer
+    get_input_embeddings = BaseQModel.get_input_embeddings
+    get_input_embeddings_name = BaseQModel.get_input_embeddings_name
+    get_modules_with_direct_meta_tensors = BaseQModel.get_modules_with_direct_meta_tensors
 
     def __init__(self):
         self.layer = _TinyLayer()
@@ -346,7 +351,7 @@ class _RecordingCtx:
         return False
 
 
-class _DummyForwardProcessor:
+class _DummyForwardProcessor(ProcessorDouble):
     num_batches = None
 
     def _set_current_batch_index(self, _idx):
@@ -503,23 +508,6 @@ def test_stage_layer_keeps_async_finalizers_for_non_paro_when_unset():
     ) is False
 
 
-def test_stage_layer_forces_sync_finalizers_for_durable_boundary():
-    looper = types.SimpleNamespace(
-        gptq_model=types.SimpleNamespace(
-            quantize_config=QuantizeConfig(
-                bits=4,
-                group_size=128,
-                wait_for_submodule_finalizers=False,
-            ),
-            quantization_layer_boundary_checkpoint=object(),
-        ),
-        _quant_devices=[torch.device("cuda:0")],
-    )
-
-    assert _should_drain_finalize_futures_synchronously(
-        looper,
-        finalize_tasks=[(types.SimpleNamespace(), None, None, None, None)],
-    ) is True
 def test_stage_layer_forces_sync_finalizers_for_w4a():
     for activation in ("w4afp8", "w4a_nvfp4"):
         looper = types.SimpleNamespace(
@@ -680,14 +668,14 @@ def test_stage_layer_paro_layer_scope_skips_pristine_group_clone():
     processor = object.__new__(ParoProcessor)
     processor.qcfg = types.SimpleNamespace(opt_scope="layer")
 
-    assert _processor_needs_pristine_group_clone(processor) is False
+    assert processor.needs_pristine_layer_clone() is False
 
 
 def test_stage_layer_paro_compute_block_scope_keeps_pristine_group_clone():
     processor = object.__new__(ParoProcessor)
     processor.qcfg = types.SimpleNamespace(opt_scope="compute_block")
 
-    assert _processor_needs_pristine_group_clone(processor) is True
+    assert processor.needs_pristine_layer_clone() is True
 
 
 def test_stage_subset_flush_stays_local_when_work_stays_on_cur_layer_device():
@@ -709,7 +697,7 @@ def test_stage_subset_flush_goes_global_when_work_fans_out_across_devices():
 
 
 def test_subset_pass_without_forward_skips_forward_device_overrides(monkeypatch):
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         forward = ForwardConfig(required=False)
         tasks = {}
 
@@ -719,7 +707,7 @@ def test_subset_pass_without_forward_skips_forward_device_overrides(monkeypatch)
     class DummyLooper(_StageLooperDouble):
         def layer_modules_for_prefix(self, prefix, *, planning=False):
             return None
-        gptq_model = types.SimpleNamespace(
+        gptq_model = ModelDouble(
             quantize_config=QuantizeConfig(bits=4, group_size=128),
         )
 
@@ -778,7 +766,7 @@ def test_subset_pass_without_forward_skips_forward_device_overrides(monkeypatch)
 
 
 def test_subset_pass_restored_capture_skips_forward(monkeypatch):
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         forward = ForwardConfig(
                                            required=True,
                                            replay_after_process=True,
@@ -795,7 +783,7 @@ def test_subset_pass_restored_capture_skips_forward(monkeypatch):
     class DummyLooper(_StageLooperDouble):
         def layer_modules_for_prefix(self, prefix, *, planning=False):
             return None
-        gptq_model = types.SimpleNamespace(
+        gptq_model = ModelDouble(
             quantize_config=QuantizeConfig(bits=4, group_size=128),
         )
 
@@ -851,8 +839,10 @@ def test_subset_pass_restored_capture_skips_forward(monkeypatch):
     assert processor.restored["subset_index"] == 2
 
 
-def test_subset_pass_finishes_zero_route_recovery_before_quant_fanout(monkeypatch):
+@pytest.mark.parametrize("opted_in", [True, False])
+def test_subset_pass_finishes_zero_route_recovery_before_quant_fanout(monkeypatch, opted_in):
     events = []
+    recovery_calls = []
 
     class DummyPB:
         def manual(self):
@@ -910,7 +900,7 @@ def test_subset_pass_finishes_zero_route_recovery_before_quant_fanout(monkeypatc
         layer_index=1,
     )
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         forward = ForwardConfig(
                                            required=True,
                                            replay_after_process=True,
@@ -953,9 +943,12 @@ def test_subset_pass_finishes_zero_route_recovery_before_quant_fanout(monkeypatc
 
     class DummyQModel:
         quantize_config = QuantizeConfig(bits=4, group_size=128)
+        zero_route_recovery = opted_in
+        quant_region_timer = None
 
-        def zero_route_recovery_context(self, **_kwargs):
-            return RecoveryContext()
+    def fake_recovery_context(gptq_model, **kwargs):
+        recovery_calls.append((gptq_model, kwargs))
+        return RecoveryContext()
 
     class DummyLooper(_StageLooperDouble):
         def layer_modules_for_prefix(self, prefix, *, planning=False):
@@ -989,6 +982,9 @@ def test_subset_pass_finishes_zero_route_recovery_before_quant_fanout(monkeypatc
         "_emit_moe_parallel_quant_subset_telemetry",
         lambda **_kwargs: None,
     )
+    monkeypatch.setattr(
+        stage_subset_module, "zero_route_recovery_context", fake_recovery_context
+    )
     plan = SubsetPlan(
         modules={projection.name: projection},
         subset_index=0,
@@ -1010,30 +1006,61 @@ def test_subset_pass_finishes_zero_route_recovery_before_quant_fanout(monkeypatc
         module_chunks=[{projection.name: projection}],
     )
 
-    processed, outputs, _ = stage_subset_module._run_single_subset_pass(
-        looper=DummyLooper(),
-        processor=DummyProcessor(),
-        module=torch.nn.Identity(),
-        plan=plan,
-        layer_inputs=[[torch.zeros(1, 1, 4)]],
-        layer_input_kwargs=[{}],
-        position_ids=[],
-        attention_masks=[],
-        cur_layer_device=torch.device("cpu"),
-        is_lm_head_module=False,
-        layer_descriptor="mtp.1",
-        layer_title="MTP 1",
-        layer_index=1,
-        full={projection.name: projection},
-        fallback=None,
-        shared_kv_cache_dict={},
-        pb=None,
-        logger=DummyLogger(),
-        is_awq_processor=False,
-    )
+    looper = DummyLooper()
+    processor = DummyProcessor()
+    layer = torch.nn.Identity()
+
+    def run_pass():
+        return stage_subset_module._run_single_subset_pass(
+            looper=looper,
+            processor=processor,
+            module=layer,
+            plan=plan,
+            layer_inputs=[[torch.zeros(1, 1, 4)]],
+            layer_input_kwargs=[{}],
+            position_ids=[],
+            attention_masks=[],
+            cur_layer_device=torch.device("cpu"),
+            is_lm_head_module=False,
+            layer_descriptor="mtp.1",
+            layer_title="MTP 1",
+            layer_index=1,
+            full={projection.name: projection},
+            fallback=None,
+            shared_kv_cache_dict={},
+            pb=None,
+            logger=DummyLogger(),
+            is_awq_processor=False,
+        )
+
+    if not opted_in:
+        with pytest.raises(RuntimeError, match="no direct-expert recovery"):
+            run_pass()
+        assert recovery_calls == []
+        assert events == ["forward_prepare", "Forward", "census"]
+        return
+
+    processed, outputs, _ = run_pass()
 
     assert outputs is None
     assert processed == {projection.name: projection}
+    # The looper hands the owning model and the planned tasks to the one
+    # shared recovery implementation.
+    assert len(recovery_calls) == 1
+    recovery_model, recovery_kwargs = recovery_calls[0]
+    assert recovery_model is looper.gptq_model
+    assert recovery_kwargs.keys() == {
+        "looper",
+        "processor",
+        "layer_module",
+        "subset",
+        "task_names",
+    }
+    assert recovery_kwargs["looper"] is looper
+    assert recovery_kwargs["processor"] is processor
+    assert recovery_kwargs["layer_module"] is layer
+    assert recovery_kwargs["subset"] == {projection.name: projection}
+    assert recovery_kwargs["task_names"] == (projection.name,)
     assert events == [
         "forward_prepare",
         "Forward",
@@ -1073,7 +1100,7 @@ def test_subset_pass_restored_recovery_frontier_is_validated_before_fanout(
             events.append("submit")
             return ImmediateFuture(callback(*args))
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         forward = ForwardConfig(
                                            required=True,
                                            replay_after_process=True,
@@ -1098,7 +1125,7 @@ def test_subset_pass_restored_recovery_frontier_is_validated_before_fanout(
     class DummyLooper(_StageLooperDouble):
         def layer_modules_for_prefix(self, prefix, *, planning=False):
             return None
-        gptq_model = types.SimpleNamespace(
+        gptq_model = ModelDouble(
             quantize_config=QuantizeConfig(bits=4, group_size=128),
         )
 
@@ -1174,6 +1201,9 @@ def test_forward_device_override_materializes_meta_fallback_named_module():
     calls = []
 
     class DummyQModel:
+        model = None
+        quant_region_timer = None
+
         def shell_module_materialize(self, **kwargs):
             calls.append(kwargs)
             return torch.nn.Linear(4, 4, bias=False, device=kwargs["device"])
@@ -1271,6 +1301,9 @@ def test_quant_prepare_materializes_meta_source_when_capture_skips_forward():
     calls = []
 
     class DummyQModel:
+        model = None
+        quant_region_timer = None
+
         def shell_module_materialize(self, **kwargs):
             calls.append(kwargs)
             named.state["quant_source_module"] = dense_source
@@ -1347,85 +1380,6 @@ def test_forward_executor_run_single_can_skip_moe_routing_override_for_replay():
 
     assert len(outputs) == 1
     assert override_entries == ["enter"]
-
-
-def test_forward_executor_run_single_streams_outputs_through_model_writer():
-    calls = []
-
-    class Writer:
-        def __init__(self):
-            self.outputs = {}
-
-        def put(self, index, value):
-            self.outputs[index] = value
-
-        def finalize(self):
-            calls.append(("finalize", sorted(self.outputs)))
-            return ("disk-sequence", self.outputs)
-
-    writer = Writer()
-    looper = _make_forward_executor_looper()
-
-    def create_writer(**kwargs):
-        calls.append(("create", kwargs))
-        return writer
-
-    looper.gptq_model.create_quantization_layer_output_writer = create_writer
-    executor = ForwardExecutor(looper)
-    result = _run_executor_single(
-        executor,
-        _DummyForwardProcessor(),
-        apply_moe_config=False,
-    )
-
-    assert result == ("disk-sequence", writer.outputs)
-    assert calls[0] == (
-        "create",
-        {
-            "layer_index": 0,
-            "expected_batches": 1,
-            "progress_stage": None,
-            "apply_moe_config": False,
-        },
-    )
-    assert calls[1] == ("finalize", [0])
-    assert torch.equal(writer.outputs[0][0], torch.zeros(1, 1, 1))
-
-
-def test_forward_executor_run_single_skips_durable_output_batch():
-    class Writer:
-        committed_indices = frozenset({0})
-
-        def put(self, _index, _value):
-            raise AssertionError("durable replay batch was rewritten")
-
-        def finalize(self):
-            return "recovered"
-
-    class NoForward(torch.nn.Module):
-        def forward(self, *_args, **_kwargs):
-            raise AssertionError("durable replay batch was executed")
-
-    looper = _make_forward_executor_looper()
-    looper.gptq_model.create_quantization_layer_output_writer = (
-        lambda **_kwargs: Writer()
-    )
-    result = ForwardExecutor(looper).run_single(
-        module=NoForward(),
-        processor=_DummyForwardProcessor(),
-        layer_inputs=[[torch.zeros(1, 1, 1)]],
-        layer_input_kwargs=[{}],
-        position_ids=[],
-        attention_masks=[None],
-        cur_layer_device=torch.device("cpu"),
-        is_lm_head_module=False,
-        shared_kv_cache_dict={},
-        layer_index=0,
-        need_outputs=True,
-        reuse_kv=False,
-        apply_moe_config=False,
-    )
-    assert result == "recovered"
 
 
 def test_forward_executor_run_single_can_skip_moe_lifecycle_for_replay():
@@ -1549,7 +1503,7 @@ def test_run_layer_stage_invokes_subset_stage(monkeypatch):
         def error(self, *_, **__):
             return None
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         def __init__(self):
             tensor = torch.zeros(1, 1, 1)
             self.forward = ForwardConfig(
@@ -1598,6 +1552,11 @@ def test_run_layer_stage_invokes_subset_stage(monkeypatch):
             return None
 
     class DummyGptqModel:
+        checkpoint_source = None
+        quant_region_timer = None
+        forward_device_for_module = BaseQModel.forward_device_for_module
+        has_forward_device_overrides = BaseQModel.has_forward_device_overrides
+
         def __init__(self):
             self.model = torch.nn.Module()
             self.model.config = types.SimpleNamespace(model_type="llama")
@@ -1770,7 +1729,7 @@ def test_run_layer_stage_stops_after_last_quantized_layer(monkeypatch):
         def error(self, *_, **__):
             return None
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         def __init__(self):
             tensor = torch.zeros(1, 1, 1)
             self.forward = ForwardConfig(
@@ -1819,6 +1778,11 @@ def test_run_layer_stage_stops_after_last_quantized_layer(monkeypatch):
             return None
 
     class DummyGptqModel:
+        checkpoint_source = None
+        quant_region_timer = None
+        forward_device_for_module = BaseQModel.forward_device_for_module
+        has_forward_device_overrides = BaseQModel.has_forward_device_overrides
+
         def __init__(self):
             self.model = torch.nn.Module()
             self.model.config = types.SimpleNamespace(model_type="llama")
@@ -2049,7 +2013,7 @@ def test_run_layer_stage_publishes_exactly_the_planned_steps(monkeypatch):
         def error(self, *_, **__):
             return None
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         def __init__(self):
             tensor = torch.zeros(1, 1, 1)
             self.forward = ForwardConfig(
@@ -2102,6 +2066,11 @@ def test_run_layer_stage_publishes_exactly_the_planned_steps(monkeypatch):
     output_embedding = torch.nn.Linear(64, 64)
 
     class DummyGptqModel:
+        checkpoint_source = None
+        quant_region_timer = None
+        forward_device_for_module = BaseQModel.forward_device_for_module
+        has_forward_device_overrides = BaseQModel.has_forward_device_overrides
+
         def __init__(self):
             self.model = torch.nn.Module()
             self.model.config = types.SimpleNamespace(model_type="llama")
@@ -2360,7 +2329,7 @@ def test_run_layer_stage_reuses_subset_plan_for_replay(monkeypatch):
         def error(self, *_, **__):
             return None
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         def __init__(self):
             self.forward = ForwardConfig(
                                                         required=True,
@@ -2399,6 +2368,11 @@ def test_run_layer_stage_reuses_subset_plan_for_replay(monkeypatch):
             return None
 
     class DummyGptqModel:
+        checkpoint_source = None
+        quant_region_timer = None
+        forward_device_for_module = BaseQModel.forward_device_for_module
+        has_forward_device_overrides = BaseQModel.has_forward_device_overrides
+
         def __init__(self):
             self.model = torch.nn.Module()
             self.model.config = types.SimpleNamespace(model_type="llama")
@@ -3060,7 +3034,7 @@ def test_run_layer_stage_replays_untouched_layer_outputs_when_all_modules_skippe
         def error(self, *_, **__):
             return None
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         def __init__(self, initial_inputs):
             self.forward = ForwardConfig(
                                                         required=True,
@@ -3104,6 +3078,11 @@ def test_run_layer_stage_replays_untouched_layer_outputs_when_all_modules_skippe
             return None
 
     class DummyGptqModel:
+        checkpoint_source = None
+        quant_region_timer = None
+        forward_device_for_module = BaseQModel.forward_device_for_module
+        has_forward_device_overrides = BaseQModel.has_forward_device_overrides
+
         def __init__(self):
             self.model = torch.nn.Module()
             self.model.config = types.SimpleNamespace(model_type="llama")
@@ -3321,7 +3300,7 @@ def test_capture_pristine_group_context_preserves_untouched_layer_io(monkeypatch
 
     monkeypatch.setattr("gptqmodel.looper.stage_layer._replay_layer_outputs", fake_replay_layer_outputs)
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         def uses_grouped_optimization(self):
             return True
 
@@ -3386,7 +3365,7 @@ def test_capture_pristine_group_context_skips_token_embedding_tables(monkeypatch
         lambda *args, **kwargs: replay_calls.append(kwargs) or [],
     )
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         def uses_grouped_optimization(self):
             return True
 
@@ -3434,7 +3413,7 @@ def test_capture_pristine_group_context_replays_output_head_without_decoder_kwar
         fake_replay_layer_outputs,
     )
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         def uses_grouped_optimization(self):
             return True
 
@@ -3484,177 +3463,30 @@ def test_capture_pristine_group_context_replays_output_head_without_decoder_kwar
     )
 
 
-def test_run_layer_stage_catches_up_packed_layer_with_original_forward_topology(
-    monkeypatch,
+@pytest.mark.parametrize(
+    ("layer_count", "resume_cursor", "fail_finalize"),
+    [(3, 1, False), (1, 0, True)],
+)
+def test_run_layer_stage_commits_extension_boundaries_after_finalizers(
+    monkeypatch, layer_count, resume_cursor, fail_finalize
 ):
-    sentinel_inputs = [[torch.tensor([[[2.0]]])]]
-    sentinel_outputs = [[torch.tensor([[[7.0]]])]]
-    replay_calls = []
-    subset_calls = []
+    """Extensions own resume and commit: ``on_start`` selects the first step,
+    ``on_boundary`` sees each later step in plan order after its finalizers,
+    and a failed finalizer re-raises from ``quiesce`` so nothing is committed.
+    """
 
-    def fake_replay(*_args, **kwargs):
-        replay_calls.append(kwargs)
-        return sentinel_outputs
-
-    monkeypatch.setattr(
-        "gptqmodel.looper.stage_layer._replay_layer_outputs", fake_replay
-    )
-    monkeypatch.setattr(
-        "gptqmodel.looper.stage_layer.run_subset_stage",
-        lambda *args, **kwargs: subset_calls.append((args, kwargs)),
-    )
-
-    class DummyPB:
-        def __iter__(self):
-            return iter([0])
-
-        def __len__(self):
-            return 1
-
-        def title(self, *_args, **_kwargs):
-            return self
-
-        def subtitle(self, *_args, **_kwargs):
-            return self
-
-        def draw(self):
-            return self
-
-        def close(self):
-            return None
-
-    class DummyLogger:
-        def debug(self, *_args, **_kwargs):
-            return None
-
-        def info(self, *_args, **_kwargs):
-            return None
-
-        def isEnabledFor(self, *_args, **_kwargs):
-            return False
-
-    class DummyProcessor:
-        def __init__(self):
-            self.inputs_cache = types.SimpleNamespace(
-                layer_inputs=sentinel_inputs,
-                layer_input_kwargs=[{}],
-                position_ids=[],
-                attention_masks=[],
-            )
-            self.log_call_count = 0
-
-        def collect_memory_info(self, _layer_index):
-            return None
-
-        def clear_cache_data(self):
-            self.inputs_cache.layer_inputs = []
-
-        def receive_layer_inputs(self, layer_inputs):
-            self.inputs_cache.layer_inputs = layer_inputs
-
-    class Boundary:
-        def __init__(self, processor):
-            self.processor = processor
-            self.prepared = []
-            self.finalized = []
-            self.committed = []
-
-        def is_catchup_layer(self, layer_index):
-            return layer_index == 0
-
-        def prepare_catchup_layer(self, **kwargs):
-            self.prepared.append(kwargs)
-            return self.processor
-
-        def finalize_catchup_layer(self, **kwargs):
-            self.finalized.append(kwargs)
-
-        def commit_layer(self, **kwargs):
-            self.committed.append(kwargs)
-
-    class DummyGptqModel:
-        def __init__(self, boundary):
-            self.model = torch.nn.Module()
-            self.model.config = types.SimpleNamespace(model_type="test")
-            self.quantize_config = QuantizeConfig(bits=4, group_size=128)
-            self.quantization_layer_boundary_checkpoint = boundary
-            self.lm_head = None
-
-        def should_quantize_layer(self, *_args):
-            return True
-
-        def pre_quantize(self, module, module_path=None):
-            return module
-
-        def post_quantize(self, module):
-            raise AssertionError("packed catch-up used generic post_quantize")
-
-    class DummyLooper(_StageLooperDouble):
-        def layer_modules_for_prefix(self, prefix, *, planning=False):
-            return None
-        def __init__(self):
-            self.processors = [DummyProcessor()]
-            self.boundary = Boundary(self.processors[0])
-            self.gptq_model = DummyGptqModel(self.boundary)
-            self.events = []
-            self.direct_state_calls = []
-            self.native_prepare_calls = []
-
-        def _check_loop_stop(self):
-            return False
-
-        def _emit_layer_complete(self, **kwargs):
-            self.events.append(kwargs)
-
-        def _prepare_layer_direct_state_for_forward(self, *args, **kwargs):
-            self.direct_state_calls.append((args, kwargs))
-
-        def _prepare_named_module_for_forward(self, **kwargs):
-            self.native_prepare_calls.append(kwargs)
-            return kwargs["named_module"].module
-
-    looper = DummyLooper()
-    layers = [torch.nn.Linear(1, 1, bias=False)]
-    run_layer_stage(
-        looper,
-        layers=layers,
-        layer_modules=[["weight"]],
-        planning_layer_modules=[["weight"]],
-        layer_names=["model.layers.0"],
-        fallback=True,
-        shared_kv_cache_dict={},
-        pb=DummyPB(),
-        layer_count=1,
-        region_timer=None,
-        finalize_progress_cls=FinalizeProgressInfo,
-        logger=DummyLogger(),
-    )
-
-    assert len(looper.boundary.prepared) == 1
-    assert len(replay_calls) == 1
-    assert replay_calls[0]["force_serial"] is False
-    assert not subset_calls
-    assert len(looper.direct_state_calls) == 1
-    assert len(looper.native_prepare_calls) == 1
-    assert looper.processors[0].inputs_cache.layer_inputs is sentinel_outputs
-    assert len(looper.boundary.finalized) == 1
-    assert len(looper.boundary.committed) == 1
-    assert looper.boundary.committed[0]["layer_index"] == 0
-    assert [event["submodule_finalized"] for event in looper.events] == [False, True]
-
-
-def test_run_layer_stage_skips_boundary_commit_when_finalize_fails(monkeypatch):
-    """A failed submodule finalizer must not publish a durable layer boundary."""
-
-    layer = torch.nn.Linear(4, 4, bias=False)
-    named = NamedModule(
-        layer,
-        name="self_attn.q_proj",
-        full_name="model.layers.0.self_attn.q_proj",
-        layer_index=0,
-    )
+    layers = [torch.nn.Linear(4, 4, bias=False) for _ in range(layer_count)]
+    subset_layers = []
 
     def fake_run_subset_stage(looper, **kwargs):
+        layer_index = kwargs["layer_index"]
+        subset_layers.append(layer_index)
+        named = NamedModule(
+            layers[layer_index],
+            name="self_attn.q_proj",
+            full_name=f"model.layers.{layer_index}.self_attn.q_proj",
+            layer_index=layer_index,
+        )
         return SubsetStageResult(
             processed_subset={"self_attn.q_proj": named},
             layer_inputs=kwargs["layer_inputs"],
@@ -3724,7 +3556,7 @@ def test_run_layer_stage_skips_boundary_commit_when_finalize_fails(monkeypatch):
         def exception(self, *_, **__):
             return None
 
-    class FailingFinalizeProcessor:
+    class FinalizeProcessor(ProcessorDouble):
         def __init__(self):
             self.forward = ForwardConfig(
                 required=True,
@@ -3751,10 +3583,12 @@ def test_run_layer_stage_skips_boundary_commit_when_finalize_fails(monkeypatch):
             self.inputs_cache.layer_inputs = inputs
 
         def name(self):
-            return "failing"
+            return "finalize"
 
-        def submodule_finalize(self, *_):
-            raise RuntimeError("finalize failed")
+        def submodule_finalize(self, module, *_):
+            if fail_finalize:
+                raise RuntimeError("finalize failed")
+            finalized.append(module.full_name)
 
         def finalize(self, *_):
             return None
@@ -3762,23 +3596,38 @@ def test_run_layer_stage_skips_boundary_commit_when_finalize_fails(monkeypatch):
         def log_plotly(self):
             return None
 
-    class Boundary:
-        def __init__(self):
-            self.committed = []
+    finalized = []
 
-        def commit_layer(self, **kwargs):
-            self.committed.append(kwargs)
+    class Extension:
+        def __init__(self):
+            self.calls = []
+
+        def on_start(self, context):
+            self.calls.append(("start", context.plan))
+            return resume_cursor
+
+        def on_boundary(self, boundary):
+            self.calls.append(("boundary", boundary.step, tuple(finalized)))
+            boundary.quiesce()
+            self.calls.append(("commit", boundary.step))
 
     class DummyGptqModel:
-        def __init__(self, boundary):
+        checkpoint_source = None
+        quant_region_timer = None
+        forward_device_for_module = BaseQModel.forward_device_for_module
+        has_forward_device_overrides = BaseQModel.has_forward_device_overrides
+
+        def __init__(self):
             self.model = torch.nn.Module()
             self.model.config = types.SimpleNamespace(model_type="llama")
+            # The removed attribute forced synchronous finalizers; keep that
+            # drain mode so both trees exercise the same finalize path.
             self.quantize_config = QuantizeConfig(
                 bits=4,
                 group_size=128,
                 offload_to_disk=False,
+                wait_for_submodule_finalizers=True,
             )
-            self.quantization_layer_boundary_checkpoint = boundary
             self.lm_head = None
 
         def pre_quantize(self, module, module_path=None):
@@ -3792,9 +3641,10 @@ def test_run_layer_stage_skips_boundary_commit_when_finalize_fails(monkeypatch):
 
     class DummyLooper(_StageLooperDouble):
         def __init__(self):
-            self.processors = [FailingFinalizeProcessor()]
-            self.boundary = Boundary()
-            self.gptq_model = DummyGptqModel(self.boundary)
+            self.processors = [FinalizeProcessor()]
+            self.extension = Extension()
+            self.extensions = LoopExtensions([self.extension])
+            self.gptq_model = DummyGptqModel()
             self.input_embeddings_name = None
             self.output_embeddings_name = None
             self._quant_devices = [torch.device("cpu")]
@@ -3865,27 +3715,52 @@ def test_run_layer_stage_skips_boundary_commit_when_finalize_fails(monkeypatch):
             }
 
     looper = DummyLooper()
-    logger = DummyLogger()
-    pb = DummyPB(range(1))
-
-    run_layer_stage(
-        looper,
-        layers=[layer],
-        layer_modules=[["self_attn.q_proj"]],
-        planning_layer_modules=[["self_attn.q_proj"]],
-        layer_names=["model.layers.0"],
-        fallback=True,
-        shared_kv_cache_dict={},
-        pb=pb,
-        layer_count=1,
-        region_timer=None,
-        finalize_progress_cls=FinalizeProgressInfo,
-        logger=logger,
+    layer_names = [f"model.layers.{index}" for index in range(layer_count)]
+    plan = LoopPlan(tuple(
+        LoopStep("layer", index, name) for index, name in enumerate(layer_names)
+    ))
+    cursor = looper.extensions.start(
+        LoopContext(plan, looper.gptq_model, tuple(looper.processors), {})
     )
+    assert cursor == resume_cursor
 
-    assert isinstance(looper._stop_exc, RuntimeError)
-    assert looper.boundary.committed == []
-    assert logger.warnings
+    stage_kwargs = {
+        "layers": layers,
+        "layer_modules": [["self_attn.q_proj"]],
+        "planning_layer_modules": [["self_attn.q_proj"]],
+        "layer_names": layer_names,
+        "fallback": True,
+        "shared_kv_cache_dict": {},
+        "pb": DummyPB(range(layer_count)),
+        "layer_count": layer_count,
+        "region_timer": None,
+        "finalize_progress_cls": FinalizeProgressInfo,
+        "logger": DummyLogger(),
+        "plan": plan,
+        "cursor": cursor,
+    }
+    if fail_finalize:
+        with pytest.raises(RuntimeError, match="finalize failed"):
+            run_layer_stage(looper, **stage_kwargs)
+        assert isinstance(looper._stop_exc, RuntimeError)
+    else:
+        run_layer_stage(looper, **stage_kwargs)
+        assert looper._stop_exc is None
+
+    resumed = plan.steps[resume_cursor:]
+    # Steps before the cursor never run; every later step is published once,
+    # in plan order, after its own finalizers.
+    assert subset_layers == [step.index for step in resumed]
+    expected = [("start", plan)]
+    for position, step in enumerate(resumed):
+        done = tuple(
+            f"{name}.self_attn.q_proj"
+            for name in layer_names[resume_cursor : resume_cursor + position + 1]
+        )
+        expected.append(("boundary", step, () if fail_finalize else done))
+        if not fail_finalize:
+            expected.append(("commit", step))
+    assert looper.extension.calls == expected
 
 
 def test_runtime_dynamic_exclusion_records_pattern_under_dynamic_lock():

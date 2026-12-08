@@ -89,7 +89,7 @@ def test_requantize_both_save_reload_and_generate(tmp_path):
 
     model = GPTQModel.load(
         str(_CHECKPOINT),
-        device_map={"": "cuda:0"},
+        placement="cuda:0",
         backend=BACKEND.AUTO,
     )
     input_name = model.get_input_embeddings_name()
@@ -148,7 +148,7 @@ def test_requantize_both_save_reload_and_generate(tmp_path):
 
     reloaded = GPTQModel.load(
         str(output_dir),
-        device_map={"": "cuda:0"},
+        placement="cuda:0",
         backend=BACKEND.AUTO,
     )
     assert isinstance(reloaded.get_input_embeddings(), BaseQuantLinear)

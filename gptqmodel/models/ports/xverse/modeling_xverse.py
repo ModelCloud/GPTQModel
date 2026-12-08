@@ -7,7 +7,6 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 from transformers import GenerationMixin, PreTrainedModel
-from transformers.activations import ACT2FN
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import (
@@ -18,9 +17,13 @@ from transformers.modeling_outputs import (
 )
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils import can_return_tuple
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
+from gptqmodel_torch.activations import ACT2FN
+
+from ...dispatch import is_dispatch_cache
 from .configuration_xverse import XverseConfig
 
 
@@ -194,7 +197,7 @@ class XverseAttention(nn.Module):
         if past_key_values is not None:
             k, v = past_key_values.update(k, v, self.layer_idx)
         attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+            "eager" if kwargs.get("output_attentions") else self.config._attn_implementation, eager_attention_forward
         )
         out, probabilities = attention_interface(
             self, q, k, v, attention_mask,
@@ -238,7 +241,7 @@ class XversePreTrainedModel(PreTrainedModel):
     _no_split_modules = ["XverseDecoderLayer"]
     _supports_sdpa = True
     _supports_attention_backend = True
-    _skip_keys_device_placement = ["past_key_values"]
+    _skip_keys_device_placement = ["cache"]
     _can_record_outputs = {
         "router_logits": OutputRecorder(XverseMoEMLP, index=1),
         "hidden_states": XverseDecoderLayer,
@@ -281,26 +284,27 @@ class XverseModel(XversePreTrainedModel):
 
     @merge_with_config_defaults
     @capture_outputs
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,
         attention_mask=None,
         position_ids=None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         inputs_embeds=None,
         use_cache=None,
         **kwargs,
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
-        if past_key_values is not None and not isinstance(past_key_values, DynamicCache):
+        if cache is not None and not isinstance(cache, DynamicCache) and not is_dispatch_cache(cache):
             raise ValueError("XVERSE supports DynamicCache only")
-        cache = past_key_values
-        if cache is None and use_cache:
-            cache = DynamicCache(config=self.config)
+        active_cache = cache
+        if active_cache is None and use_cache:
+            active_cache = DynamicCache(config=self.config)
         x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
         b, t, _ = x.shape
-        past = cache.get_seq_length() if cache is not None else 0
+        past = active_cache.get_seq_length() if active_cache is not None else 0
         slots = torch.arange(past, past + t, device=x.device)
         if position_ids is None:
             position_ids = slots.unsqueeze(0)
@@ -321,12 +325,12 @@ class XverseModel(XversePreTrainedModel):
             raise ValueError("Invalid XVERSE attention_mask shape")
         for layer in self.layers:
             x = layer(
-                x, attention_mask=mask, position_ids=position_ids, past_key_values=cache, use_cache=use_cache,
+                x, attention_mask=mask, position_ids=position_ids, past_key_values=active_cache, use_cache=use_cache,
                 **kwargs,
             )
         x = self.norm(x)
         output_class = MoeModelOutputWithPast if self.config.num_experts else BaseModelOutputWithPast
-        return output_class(last_hidden_state=x, past_key_values=cache if use_cache else None)
+        return output_class(last_hidden_state=x, cache=active_cache if use_cache else None)
 
 
 class XverseForCausalLM(XversePreTrainedModel, GenerationMixin):
@@ -412,12 +416,13 @@ class XverseForCausalLM(XversePreTrainedModel, GenerationMixin):
         return tokenizer.decode(result[0, ids.shape[-1] :], skip_special_tokens=True)
 
     @can_return_tuple
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,
         attention_mask=None,
         position_ids=None,
-        past_key_values=None,
+        cache=None,
         inputs_embeds=None,
         labels=None,
         use_cache=None,
@@ -428,7 +433,7 @@ class XverseForCausalLM(XversePreTrainedModel, GenerationMixin):
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,

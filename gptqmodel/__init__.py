@@ -38,6 +38,12 @@ from ._rocm_env import apply_default_rocm_blas_env  # noqa: E402
 
 _installed_rocm_blas_env = apply_default_rocm_blas_env()
 
+# Before any Transformers modeling module is imported: Transformers must neither
+# import nor call Accelerate in a GPT-QModel process (see _accelerate_isolation).
+from ._accelerate_isolation import install as _install_accelerate_isolation  # noqa: E402
+
+_install_accelerate_isolation()
+
 from ._banner import get_startup_banner  # noqa: E402
 from .utils.logger import setup_logger  # noqa: E402
 from .utils.rocm import warn_unsupported_rocm  # noqa: E402
@@ -71,6 +77,8 @@ _RETIRED_KERNEL_ENV_VARS = {
     "GPTQMODEL_EXL3_CAPTURE_FRONTIER": "KernelConfig.exl3_capture_frontier",
     "GPTQMODEL_EXL3_CPU_BF16X3": "KernelConfig.cpu_bf16x3_matmul",
     "GPTQMODEL_EXL3_CUDA_ALLOCATION_LIMIT_BYTES": "KernelConfig.exl3_cuda_allocation_limit_bytes",
+    # Located the per-projection EXL3 error journal, which was removed.
+    "GPTQMODEL_EXL3_ERROR_JOURNAL": None,
     "GPTQMODEL_EXL3_HOST_RSS_LIMIT_BYTES": "KernelConfig.exl3_host_rss_limit_bytes",
     "GPTQMODEL_EXL3_MEMORY_TELEMETRY_INTERVAL_BATCHES": "KernelConfig.exl3_memory_telemetry_interval_batches",
     "GPTQMODEL_EXL3_TILE_BATCH": "KernelConfig.exl3_tile_batch",
@@ -459,31 +467,50 @@ from .quantization import (
     AutoDtypeCast,
     AWQConfig,
     BaseQuantizeConfig,
+    BitsAndBytesConfig,
     CalibrationConfig,
+    CodeBookSearchConfig,
     CPTCConfig,
     EBSSConfig,
+    EXL3Config,
+    FITQConfig,
     FOEMConfig,
+    FP8Config,
     G2PTQConfig,
     GGUFConfig,
     GPTAQConfig,
     GPTQConfig,
     JointQConfig,
+    LLVQConfig,
+    MacaqConfig,
     MoEQuantConfig,
     MSEConfig,
+    NF12Config,
     NormConfig,
     NormType,
+    NVFP4Config,
+    OstQuantConfig,
+    ParoConfig,
     QQQConfig,
     QuantizeConfig,
     QuantizeEmbed,
     QuantizeEmbedConfig,
     RTNConfig,
+    SINQConfig,
     TelemetryConfig,
+    TetraConfig,
+    TTBlockfloatConfig,
+    TWLAConfig,
+    VPTQConfig,
     WeightOnlyConfig,
 )
 from .reshard import ShardConfig, ShardLayout, reshard
 from .utils import BACKEND, PROFILE
+from .utils.engram import EngramConfig
 from .utils.leapquant import LeapQuantConfig
 from .utils.p2p import P2PConfig
+from .utils.sealkv import SealKVConfig
+from .utils.turboquant import TurboQuantConfig
 from .version import __version__
 
 

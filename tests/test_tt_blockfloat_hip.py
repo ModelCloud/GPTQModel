@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import sysconfig
 from pathlib import Path
 
 import pytest
@@ -476,6 +477,11 @@ def test_concurrent_first_use_of_the_wmma_dispatch_cache(attempt):
     produces. It runs under ``PYTHON_GIL=0`` because a GIL-enabled interpreter
     would serialize the burst and prove nothing.
     """
+
+    # A GIL-enabled build aborts at startup under PYTHON_GIL=0 ("Disabling the
+    # GIL is not supported by this build") before the script can report it.
+    if not sysconfig.get_config_var("Py_GIL_DISABLED"):
+        pytest.skip("this interpreter cannot disable the GIL")
 
     repo_root = Path(__file__).resolve().parents[1]
     env = dict(os.environ)

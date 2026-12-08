@@ -86,8 +86,10 @@ def test_restore_preserves_non_fp16_bias_dtype(tmp_path, bias_dtype):
 
     assert state["modules"]["proj"]["bias_dtype"] == str(bias_dtype)
     assert model.proj.bias.dtype == bias_dtype
-    index = (tmp_path / "proj" / "index.json").read_text()
-    assert f'"dtype": "{str(bias_dtype).removeprefix("torch.")}"' in index
+    # The restored module is file-backed by its artifact: its bias is the
+    # artifact's bias, at the artifact's dtype (read independently).
+    stored = load_file(str(artifacts["proj"]))["bias"]
+    assert stored.dtype == bias_dtype and torch.equal(model.proj.bias, stored)
 
 
 def test_restore_still_rejects_a_genuinely_different_bias_dtype(tmp_path):

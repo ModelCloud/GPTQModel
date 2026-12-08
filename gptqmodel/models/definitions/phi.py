@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from ..base import BaseQModel
+from ..base import AWQFoldDeclaration, BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
 
@@ -33,3 +33,5 @@ class PhiQModel(BaseQModel):
             "mlp": ("fc1:0:nosrc", "fc2:1"),
         }
     ]
+    # `dense` carries no o role.
+    awq_folds = (AWQFoldDeclaration("self_attn.v_proj", "self_attn.dense"),)

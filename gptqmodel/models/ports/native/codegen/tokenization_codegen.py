@@ -1,5 +1,5 @@
-# Vendored from huggingface/transformers v5.23.0 (Apache-2.0) by GPT-QModel.
-# Do not edit by hand except to keep it on the 5.23 ABI; see docs/transformers5-model-ports.md.
+# Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
+# Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
 # Copyright 2022 The Salesforce authors, The Open AI Team Authors and The HuggingFace Inc. team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -104,6 +104,9 @@ class CodeGenTokenizer(TokenizersBackend):
         return_token_type_ids: bool = False,
         **kwargs,
     ):
+        # ``model_input_names`` is a class-level list; copy it so one instance
+        # cannot leak ``token_type_ids`` (or duplicates) into every other one.
+        self.model_input_names = list(self.model_input_names)
         self.return_token_type_ids = return_token_type_ids
         if self.return_token_type_ids:
             self.model_input_names.append("token_type_ids")

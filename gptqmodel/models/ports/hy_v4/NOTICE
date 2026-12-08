@@ -1,0 +1,3 @@
+Tencent Hy4-preview uses gated sparse attention, index reuse and four-stream hyperconnections.
+Architecture and checkpoint weights: https://huggingface.co/tencent/Hy4-preview
+GPT-QModel uses its existing local Hy4 decoder components.

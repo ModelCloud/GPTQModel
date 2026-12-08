@@ -31,8 +31,10 @@ values into it must not publish ``torch.empty`` weights.
 from __future__ import annotations
 
 import importlib
+import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import List
 
 import pytest
@@ -40,13 +42,16 @@ import torch
 from safetensors.torch import load_file
 
 from gptqmodel import GPTQModel
+from gptqmodel.looper import execution_state, inflight_layer
 from gptqmodel.looper.module_looper import ModuleLooper, StopMainLoop
+from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.weight_only_looper import WeightOnlyLooper
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.quantization import CalibrationConfig, GPTQConfig, RTNConfig
 from gptqmodel.quantization.config import AutoDtypeCast
 from gptqmodel.utils.offload import has_disk_offloaded_modules, is_meta_module
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader.filebacked import FILE_BACKED_ATTR
+from gptqmodel.weight_loader.source import CheckpointSource
 from tests.tiny_remote_models import build_wordlevel_tokenizer
 
 
@@ -305,9 +310,9 @@ def _assert_completed_layer_usable(model: GPTQModel) -> None:
     if any(getattr(module, "QUANT_TYPE", None) is not None for module in layer.modules()):
         return
     assert any(
-        is_meta_module(module) and getattr(module, "_hf_hook", None) is not None
+        getattr(module, FILE_BACKED_ATTR, None) not in (None, "source")
         for module in layer.modules()
-    ), "completed layer is neither quantized nor a live disk shell"
+    ), "completed layer is neither quantized nor file-backed by the run's offload"
 
 
 def _snapshot_completed_layer(model: GPTQModel) -> torch.Tensor:
@@ -323,6 +328,22 @@ def _snapshot_completed_layer(model: GPTQModel) -> torch.Tensor:
     raise AssertionError("no CPU tensor to snapshot after recovery")
 
 
+def _file_backed_modules(model: GPTQModel) -> dict:
+    """Modules whose tensors are views of a file in the run's offload directory.
+
+    Since #6473 ``offload_to_disk`` rebinds finalized modules as file-backed CPU
+    tensors (docs/in-session-model-after-offload.md): no meta placeholders and no
+    offload hooks. Source-backed modules map the original checkpoint instead.
+    """
+
+    backed = {}
+    for name, module in model.model.named_modules():
+        path = getattr(module, FILE_BACKED_ATTR, None)
+        if path not in (None, "source"):
+            backed[name] = Path(path)
+    return backed
+
+
 def _assert_disk_shells_retain_backing(model: GPTQModel) -> None:
     if not has_disk_offloaded_modules(model.model):
         return
@@ -330,16 +351,25 @@ def _assert_disk_shells_retain_backing(model: GPTQModel) -> None:
     assert run_root is not None and Path(run_root).is_dir(), (
         "live disk shells lost their per-run offload root"
     )
-    offloaded = [
-        name
-        for name, module in model.model.named_modules()
-        if is_meta_module(module) and getattr(module, "_hf_hook", None) is not None
-    ]
+    assert _meta_modules(model.model) == []
+    offloaded = _file_backed_modules(model)
     assert offloaded
-    for name in offloaded:
-        assert (Path(run_root) / name / "module.safetensors").is_file(), (
-            f"offload bundle for `{name}` was removed while its shell is live"
+    root = Path(run_root).resolve()
+    for name, path in offloaded.items():
+        assert path.is_file(), (
+            f"offload backing file for `{name}` was removed while the module is live"
         )
+        assert path.resolve().is_relative_to(root), (
+            f"`{name}` is backed by {path}, outside the run root {root}"
+        )
+
+
+def _meta_modules(model: torch.nn.Module) -> List[str]:
+    return [
+        name
+        for name, module in model.named_modules()
+        if is_meta_module(module) and not list(module.children())
+    ]
 
 
 def _checkpoint_tensors(model_dir: str) -> dict:
@@ -365,7 +395,7 @@ def _interrupt_first_materialization_copy(monkeypatch):
 
     state = {"armed": False, "materializing": False, "fired": False}
     original_copy = torch.Tensor.copy_
-    original_materialize = LazyTurtle._copy_checkpoint_tensors_into_submodule
+    original_materialize = CheckpointSource._copy_checkpoint_tensors_into_submodule
 
     def copy_(self, *args, **kwargs):
         if state["materializing"]:
@@ -385,7 +415,7 @@ def _interrupt_first_materialization_copy(monkeypatch):
 
     monkeypatch.setattr(torch.Tensor, "copy_", copy_)
     monkeypatch.setattr(
-        LazyTurtle, "_copy_checkpoint_tensors_into_submodule", materialize
+        CheckpointSource, "_copy_checkpoint_tensors_into_submodule", materialize
     )
     return state
 
@@ -620,9 +650,14 @@ def test_successful_run_control(tiny_model_dir, looper, offload, monkeypatch):
     assert _lingering_hooks(model.model) == []
     assert _inference_tensors(model.model) == []
     assert _non_cpu_tensors(model.model) == []
-    assert not has_disk_offloaded_modules(model.model), (
-        "a successful run must restore the disk-offloaded layers"
+    # A successful run leaves no meta shells; offloaded modules stay file-backed
+    # CPU views whose backing file must outlive them (#4807).
+    assert _meta_modules(model.model) == [], (
+        "a successful run must not leave meta shells behind"
     )
+    if offload and looper == "gptq":
+        assert _file_backed_modules(model), "the offload path was not exercised"
+    _assert_disk_shells_retain_backing(model)
     _assert_grad_forward(model)
 
 
@@ -660,3 +695,48 @@ def test_pack_fault_leaves_no_half_built_kernel(
     _assert_grad_forward(model)
 
 
+
+
+
+@pytest.mark.parametrize(
+    ("looper_cls", "fence_waits", "fence_run", "kept_run", "prefix"),
+    [
+        (ModuleLooper, ["device thread pool", "finalizer watcher threads", "stream device pool"],
+         "quantization run", "run", ""),
+        (WeightOnlyLooper, ["device thread pool", "stream device pool"],
+         "weight-only run", "weight-only run", "weight_only_"),
+    ],
+)
+def test_shared_exit_steps_keep_each_loopers_wording(
+    looper_cls, fence_waits, fence_run, kept_run, prefix, monkeypatch
+):
+    """The shared exit steps still emit each looper's own log and telemetry text."""
+
+    def wedged():
+        raise RuntimeError("wedged")
+
+    logs, events = [], []
+    monkeypatch.setattr(inflight_layer, "DEVICE_THREAD_POOL", SimpleNamespace(wait=wedged))
+    monkeypatch.setattr("gptqmodel.utils.stream.STREAM_DEVICE_POOL", SimpleNamespace(wait=wedged))
+    monkeypatch.setattr(inflight_layer, "has_disk_offloaded_modules", lambda model: True)
+    monkeypatch.setattr(inflight_layer.log, "warning", lambda msg, *a, **kw: logs.append(msg % a))
+    monkeypatch.setattr(inflight_layer.log, "debug", lambda msg, *a, **kw: logs.append(msg))
+    monkeypatch.setattr(execution_state, "emit_device_telemetry", lambda event, **kw: events.append(event))
+
+    looper = object.__new__(looper_cls)
+    looper.gptq_model = SimpleNamespace(model=torch.nn.Linear(1, 1))
+    looper.wait_dangling_threads = wedged
+    looper._make_run_exit_recovery()._fence()
+    looper._release_or_keep_private_offload_root()
+    looper._quant_devices, looper._quant_device_rr, looper._module_device_map = [torch.device("cpu")], 0, {}
+    looper._quant_device_lock = threading.Lock()
+    named = NamedModule(torch.nn.Linear(1, 1), name="proj", full_name="layers.0.proj", layer_index=0)
+    named.state["preferred_quant_device"] = torch.device("cpu")
+    for _ in range(2):
+        looper._assign_quant_device_for_module(named, torch.device("cpu"))
+
+    assert logs == [
+        *(f"failed to drain the {label} while failing the {fence_run}" for label in fence_waits),
+        f"Offload: keeping the per-run directory for the disk-offloaded layers of a cancelled/failed {kept_run}.",
+    ]
+    assert events == [prefix + "quant_device_" + e for e in ("preferred_hint", "assign", "cache_hit")]

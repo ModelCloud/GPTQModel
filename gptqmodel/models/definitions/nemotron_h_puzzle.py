@@ -11,6 +11,13 @@ from .nemotron_h import NemotronHQModel
 class NemotronHPuzzleQModel(NemotronHQModel):
     """Package-owned heterogeneous Nemotron-Labs-3 Puzzle decoder."""
 
+    # Kept on the tree tracker: with the routed experts unrouted, the tracker
+    # plans the shared-expert group and sends it to fallback, while the
+    # declarations skip it because the MoE root captured no rows. It also
+    # preserves the shared-norm `dynamic` exclusion and the latent width edge
+    # (`moe_latent_size == hidden_size`).
+    awq_groups_from_tree_order = True
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.nemotron_h_puzzle.NemotronHPuzzleConfig",
         model_class="gptqmodel.models.ports.nemotron_h_puzzle.NemotronHPuzzleForCausalLM",

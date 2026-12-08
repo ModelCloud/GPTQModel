@@ -1,6 +1,7 @@
 from types import MethodType
 
 import torch
+from module_tree.looper_doubles import ProcessorDouble
 
 import gptqmodel.utils.looper_helpers as looper_helpers
 
@@ -29,7 +30,7 @@ def test_rebinds_shallow_copied_instance_method_to_replica_node():
     assert value == "ok"
 
 
-class _DummyProcessor:
+class _DummyProcessor(ProcessorDouble):
     def __init__(self):
         self.current_batch_index = None
         self._mask_tls = None

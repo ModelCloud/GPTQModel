@@ -8,13 +8,13 @@ from typing import Dict, List, Optional, Set, Tuple, Union
 
 import torch
 import transformers
-from accelerate.utils import has_offloaded_params
 from torch import nn
 
 from ..quantization.rotation.hadamard_utils import apply_online_hadamard
 from ..utils.device_telemetry import emit_device_telemetry
 from ..utils.logger import setup_logger
 from ..utils.p2p import safe_move_to
+from ..weight_loader import has_offloaded_params
 
 
 log = setup_logger()
@@ -617,7 +617,7 @@ def replace_module_with_hooked_tree(module, tree: Union[List,Dict] = [], level: 
                             log.info(f"{level_indent} Hook: follow tree node: {name} -> nest into {name}")
                         replace_module_with_hooked_tree(child, tree=next_node[name],
                                                         level=level + 1, debug=debug)
-                    elif name.isdigit and "#" in next_node:
+                    elif name.isdigit() and "#" in next_node:
                         if debug:
                             log.info(f"{level_indent} Hook: follow tree node: {name} -> nest into {name}")
                         replace_module_with_hooked_tree(child, tree=next_node["#"],

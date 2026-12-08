@@ -1,6 +1,6 @@
-# Vendored from huggingface/transformers v5.23.0 (Apache-2.0) by GPT-QModel.
-# GPT-QModel: modernized to Transformers 5.23 conventions (no legacy return paths).
-# Do not edit by hand except to keep it on the 5.23 ABI; see docs/transformers5-model-ports.md.
+# Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
+# GPT-QModel: modernized to Transformers 5.25 conventions (no legacy return paths).
+# Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
 # Copyright 2026 the HuggingFace Team. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -49,6 +49,7 @@ from transformers.generation.configuration_utils import (
 from transformers.generation.streamers import BaseStreamer
 from transformers.modeling_outputs import ModelOutput
 from transformers.utils import logging
+from transformers.utils.deprecation import deprecate_kwarg
 
 
 logger = logging.get_logger(__name__)
@@ -257,7 +258,7 @@ class DiffusionGemmaGenerationOutput(ModelOutput):
         tokens_per_forward (`torch.LongTensor` of shape (`batch_size`)):
             The number of tokens per forward in this `generate` call, for each member in the batch. This is often
             used as a secondary evaluation metric for text diffusion models.
-        past_key_values (`Cache`):
+        cache (`Cache`):
             The cache used for generation. It can be passed to subsequent calls to `generate` to speed up generation,
             in multi-turn sessions.
         logits (`None`):
@@ -270,7 +271,7 @@ class DiffusionGemmaGenerationOutput(ModelOutput):
 
     sequences: torch.LongTensor
     tokens_per_forward: int | None = None
-    past_key_values: Cache | None = None
+    cache: Cache | None = None
     logits: None = None  # Unused for now, kept in the interface for BC with AR generation
     scores: None = None  # Unused for now, kept in the interface for BC with AR generation
     hidden_states: None = None  # Unused for now, kept in the interface for BC with AR generation
@@ -548,11 +549,12 @@ class DiffusionGemmaGenerationMixin:
     Mixin class for DiffusionGemma generation. Contains all the model-level methods.
     """
 
+    @deprecate_kwarg("past_key_values", "6.0.0", new_name="cache")
     @torch.no_grad()
     def generate(
         self,
         input_ids: torch.LongTensor | None = None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         streamer: BaseStreamer | None = None,
         generation_config: DiffusionGemmaGenerationConfig | None = None,
         logits_processor: LogitsProcessorList | None = None,
@@ -584,7 +586,7 @@ class DiffusionGemmaGenerationMixin:
         Parameters:
             input_ids (*torch.LongTensor* of shape *(batch_size, sequence_length)*, *optional*):
                 The sequence used as a prompt for the generation.
-            past_key_values ([`Cache`], *optional*):
+            cache ([`Cache`], *optional*):
                 Cache object containing the past key values and past attention masks for the decoder. If it is set,
                 `input_ids` and/or `pixel_values` must correspond to uncached data only.
             streamer ([`BaseStreamer`], *optional*):
@@ -647,14 +649,14 @@ class DiffusionGemmaGenerationMixin:
         # over `max_length` (we check against the default value, 256).
         batch_size, cur_len = input_ids.shape
         initial_input_ids_len = cur_len
-        if past_key_values is not None:
-            cur_len += past_key_values.get_seq_length()
+        if cache is not None:
+            cur_len += cache.get_seq_length()
         max_length, max_new_tokens = self._prepare_generated_length(generation_config, cur_len)
         max_new_canvases = math.ceil(max_new_tokens / self.config.canvas_length)
 
         # 0.c. Sanity-checks, before spending time in the generation loop
-        if past_key_values is not None and generation_config.cache_implementation is not None:
-            raise ValueError("Cannot provide both `past_key_values` and `generation_config.cache_implementation`.")
+        if cache is not None and generation_config.cache_implementation is not None:
+            raise ValueError("Cannot provide both `cache` and `generation_config.cache_implementation`.")
         if (
             "pixel_values" not in model_kwargs
             and input_ids is not None
@@ -673,8 +675,8 @@ class DiffusionGemmaGenerationMixin:
         eos_tensor = None
         finished_sequences = torch.zeros(batch_size, dtype=torch.bool, device=device)
         decoder_forward_passes = torch.zeros(batch_size, dtype=torch.int, device=device)
-        if past_key_values is None:
-            past_key_values = self._prepare_cache_for_generation(
+        if cache is None:
+            cache = self._prepare_cache_for_generation(
                 generation_config=generation_config,
                 batch_size=batch_size,
                 max_length=max_length,
@@ -706,9 +708,7 @@ class DiffusionGemmaGenerationMixin:
             streamer.put(input_ids.cpu())
 
         # 0.f performance tuning
-        is_compiling = (
-            past_key_values is not None and past_key_values.is_compileable and not generation_config.disable_compile
-        )
+        is_compiling = cache is not None and cache.is_compileable and not generation_config.disable_compile
         if is_compiling:
             encoder_forward_after_prefill, decoder_forward, sampler, diffusion_stopping_criteria = (
                 self._compile_functions(sampler, diffusion_stopping_criteria)
@@ -726,7 +726,7 @@ class DiffusionGemmaGenerationMixin:
                 input_ids=input_ids,
                 attention_mask=attention_mask,
                 encoder_position_ids=encoder_position_ids,
-                past_key_values=past_key_values,
+                cache=cache,
                 is_prefill=is_prefill,
                 canvas_length=canvas_length,
                 batch_size=batch_size,
@@ -737,17 +737,17 @@ class DiffusionGemmaGenerationMixin:
             encoder_outputs = encoder_forward(
                 input_ids=unprocessed_input_ids,
                 attention_mask=encoder_mask_mapping,
-                past_key_values=past_key_values,
+                cache=cache,
                 position_ids=encoder_position_ids,
                 **model_kwargs,
             )
-            past_key_values = encoder_outputs.past_key_values
+            cache = encoder_outputs.cache
             is_prefill = False
 
             # 1.b. Prepare data for the new denoising loop
             current_canvas, self_conditioning_logits, mask_mapping, finished_denoising = self._prepare_denoiser_inputs(
                 decoder_attention_mask=decoder_attention_mask,
-                past_key_values=past_key_values,
+                cache=cache,
                 sampler=sampler,
                 diffusion_stopping_criteria=diffusion_stopping_criteria,
                 batch_size=batch_size,
@@ -771,7 +771,7 @@ class DiffusionGemmaGenerationMixin:
                     decoder_position_ids=decoder_position_ids,
                     self_conditioning_logits=self_conditioning_logits,
                     mask_mapping=mask_mapping,
-                    past_key_values=past_key_values,
+                    cache=cache,
                     finished_denoising=finished_denoising,
                     cur_step=cur_step,
                     sampler=sampler,
@@ -831,7 +831,7 @@ class DiffusionGemmaGenerationMixin:
                 input_ids, decoder_forward_passes, initial_input_ids_len, generation_config.pad_token_id
             )
             return DiffusionGemmaGenerationOutput(
-                sequences=input_ids, tokens_per_forward=tokens_per_forward, past_key_values=past_key_values
+                sequences=input_ids, tokens_per_forward=tokens_per_forward, cache=cache
             )
         return input_ids
 
@@ -914,7 +914,7 @@ class DiffusionGemmaGenerationMixin:
                     f"and will be removed in v5.13. Please only use one of {STATIC_CACHE_IMPLEMENTATIONS}, "
                     "and the layer structure will be inferred automatically."
                 )
-            past_key_values = self._prepare_static_cache(
+            cache = self._prepare_static_cache(
                 cache_implementation=generation_config.cache_implementation,
                 batch_size=batch_size,
                 max_length=max_length,
@@ -923,23 +923,23 @@ class DiffusionGemmaGenerationMixin:
             cache_config = generation_config.cache_config if generation_config.cache_config is not None else {}
             cache_config.setdefault("config", self.config.get_text_config(decoder=True))
             backend = cache_config.pop("backend", "quanto")
-            past_key_values = QuantizedCache(backend=backend, **cache_config)
+            cache = QuantizedCache(backend=backend, **cache_config)
 
         # Dynamic Caches
         else:
             dynamic_cache_kwargs = {"config": self.config.get_text_config(decoder=True)}
             if generation_config.cache_implementation == "offloaded":
                 dynamic_cache_kwargs["offloading"] = True
-            past_key_values = DynamicCache(**dynamic_cache_kwargs)
+            cache = DynamicCache(**dynamic_cache_kwargs)
 
-        return past_key_values
+        return cache
 
     def _prepare_encoder_inputs(
         self,
         input_ids: torch.Tensor,
         attention_mask: torch.Tensor,
         encoder_position_ids: torch.Tensor,
-        past_key_values: Cache,
+        cache: Cache,
         is_prefill: bool,
         canvas_length: int,
         batch_size: int,
@@ -959,7 +959,7 @@ class DiffusionGemmaGenerationMixin:
             # we only need batch size, seq_length, dtype and device here - so we pass a 0-sized tensor with only the metadata
             inputs_embeds=dummy_input_embeds,
             attention_mask=attention_mask,
-            past_key_values=past_key_values,
+            cache=cache,
             position_ids=encoder_position_ids,
             mm_token_type_ids=model_kwargs.get("mm_token_type_ids"),
         )
@@ -968,7 +968,7 @@ class DiffusionGemmaGenerationMixin:
     def _prepare_denoiser_inputs(
         self,
         decoder_attention_mask: torch.Tensor,
-        past_key_values: Cache,
+        cache: Cache,
         sampler: EntropyBoundSampler,
         diffusion_stopping_criteria: DiffusionGemmaAdaptiveStopping | None,
         batch_size: int,
@@ -993,7 +993,7 @@ class DiffusionGemmaGenerationMixin:
         mask_mapping = self.model.decoder.create_diffusion_decoder_attention_mask(
             config=self.config,
             inputs_embeds=current_canvas.unsqueeze(-1),  # we only need a dummy tensor with the same shape[:2] here
-            past_key_values=past_key_values,
+            cache=cache,
             decoder_attention_mask=decoder_attention_mask,
         )
         finished_denoising = torch.zeros(batch_size, dtype=torch.bool, device=device)
@@ -1011,7 +1011,7 @@ class DiffusionGemmaGenerationMixin:
         decoder_position_ids: torch.LongTensor,
         self_conditioning_logits: torch.Tensor,
         mask_mapping: dict[str, torch.Tensor],
-        past_key_values: Cache,
+        cache: Cache,
         finished_denoising: torch.Tensor,
         cur_step: int,
         sampler: EntropyBoundSampler,
@@ -1032,7 +1032,7 @@ class DiffusionGemmaGenerationMixin:
             decoder_input_ids=current_canvas,
             self_conditioning_logits=self_conditioning_logits,
             decoder_attention_mask=mask_mapping,
-            past_key_values=past_key_values,
+            cache=cache,
             decoder_position_ids=decoder_position_ids,
             **model_kwargs,
         )

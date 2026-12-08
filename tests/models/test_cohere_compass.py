@@ -89,6 +89,8 @@ def test_cohere_compass_pre_quantize_hook_materializes_multimodal_roots():
     model.model.language_model.embed_tokens = nn.Embedding(4, 4)
     model.model.language_model.norm = nn.LayerNorm(4)
     model.model.language_model.rotary_emb = nn.Identity()
+    # The outer replay capture observes the module that owns the decoder layers.
+    model.model.language_model.layers = nn.ModuleList()
     model.model.visual = nn.Linear(4, 4)
 
     qmodel = object.__new__(CohereCompassQModel)
@@ -97,20 +99,21 @@ def test_cohere_compass_pre_quantize_hook_materializes_multimodal_roots():
     qmodel.quantize_config = SimpleNamespace(device=torch.device("cpu"))
     materialized = []
 
-    def shell_module_materialize(module, device):
-        materialized.append((module, device))
+    def shell_module_materialize(module, device, module_path=None):
+        materialized.append((module, device, module_path))
         return module
 
     qmodel.shell_module_materialize = shell_module_materialize
     qmodel.pre_quantize_generate_hook_start()
 
+    cpu = torch.device("cpu")
     assert materialized == [
-        (model.model.language_model.embed_tokens, torch.device("cpu")),
-        (model.model.language_model.norm, torch.device("cpu")),
-        (model.model.language_model.rotary_emb, torch.device("cpu")),
-        (model.model.visual, torch.device("cpu")),
+        (model.model.language_model.embed_tokens, cpu, "model.language_model.embed_tokens"),
+        (model.model.language_model.norm, cpu, "model.language_model.norm"),
+        (model.model.language_model.rotary_emb, cpu, "model.language_model.rotary_emb"),
+        (model.model.visual, cpu, "model.visual"),
     ]
-    qmodel._stop_outer_input_capture()
+    qmodel._stop_outer_replay_capture()
 
 
 def test_cohere_compass_replay_kwargs_follow_layer_attention_type(monkeypatch):
@@ -227,7 +230,7 @@ def test_cohere_compass_isolated_replay_matches_outer_text_loop():
 
         handles.append(layer.register_forward_pre_hook(capture_layer_inputs, with_kwargs=True))
 
-    qmodel._start_outer_input_capture()
+    qmodel._start_outer_replay_capture()
     try:
         with torch.no_grad():
             native_output = language_model(
@@ -245,7 +248,7 @@ def test_cohere_compass_isolated_replay_matches_outer_text_loop():
             layer_input_kwargs={},
         )
     finally:
-        qmodel._stop_outer_input_capture()
+        qmodel._stop_outer_replay_capture()
         for handle in handles:
             handle.remove()
 
@@ -317,7 +320,7 @@ def test_cohere_compass_layer_norm_supports_awq_scale_equivalence():
 
 
 def test_cohere_compass_native_shell_and_processor_match_definition():
-    from accelerate import init_empty_weights
+    from gptqmodel.weight_loader import init_empty_weights
 
     config = AutoConfig.from_pretrained(MODEL_ID, trust_remote_code=False)
     with init_empty_weights(include_buffers=True):

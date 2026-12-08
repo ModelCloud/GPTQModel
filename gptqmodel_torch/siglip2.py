@@ -1,0 +1,46 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Variable-resolution SigLIP2 patch and position embeddings."""
+
+import math
+
+import torch
+from torch import nn
+
+
+class Siglip2VisionEmbeddings(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.config = config
+        self.embed_dim = config.hidden_size
+        self.patch_size = config.patch_size
+        self.num_patches = config.num_patches
+        self.position_embedding_size = math.isqrt(self.num_patches)
+        self.patch_embedding = nn.Linear(config.num_channels * self.patch_size**2, self.embed_dim)
+        self.position_embedding = nn.Embedding(self.num_patches, self.embed_dim)
+
+    @staticmethod
+    def resize_positional_embeddings(positional_embeddings, spatial_shapes, max_length):
+        torch._assert((spatial_shapes > 0).all(), "Spatial dimensions must be positive.")
+        torch._assert((spatial_shapes.prod(-1) <= max_length).all(), "Patch grid exceeds sequence length.")
+        side = positional_embeddings.shape[0]
+        shapes = spatial_shapes.to(device=positional_embeddings.device, dtype=torch.float32)[:, None, :]
+        offsets = torch.arange(max_length, device=shapes.device, dtype=shapes.dtype)[None, :, None]
+        rows = torch.div(offsets, shapes[..., 1:], rounding_mode="floor")
+        cols = offsets - rows * shapes[..., 1:]
+        coords = torch.cat((rows, cols), -1) * (offsets < shapes.prod(-1, keepdim=True))
+
+        # Antialiased bilinear interpolation uses wider tent kernels for downsampling.
+        scale = side / shapes
+        centers = (coords + 0.5) * scale - 0.5
+        source = torch.arange(side, device=centers.device, dtype=centers.dtype)
+        distance = (source - centers.unsqueeze(-1)).abs()
+        weights = (1 - distance / scale.clamp_min(1).unsqueeze(-1)).clamp_min(0)
+        weights = weights / weights.sum(-1, keepdim=True)
+        kernels = weights[:, :, 0, :, None] * weights[:, :, 1, None, :]
+        return kernels.flatten(2).to(positional_embeddings.dtype) @ positional_embeddings.flatten(0, 1)
+
+    def forward(self, pixel_values, spatial_shapes):
+        embedded = self.patch_embedding(pixel_values.to(self.patch_embedding.weight.dtype))
+        grid = self.position_embedding.weight.view(self.position_embedding_size, self.position_embedding_size, -1)
+        return embedded + self.resize_positional_embeddings(grid, spatial_shapes, embedded.shape[1])

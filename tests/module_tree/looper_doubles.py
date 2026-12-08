@@ -1,7 +1,14 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-"""Shared ``gptq_model`` doubles for ``ModuleLooper.create_named_modules``.
+"""Shared looper doubles.
+
+``ProcessorDouble`` is a ``LoopProcessor`` that skips ``__init__`` and takes
+its state as keyword attributes, like the ``SimpleNamespace`` doubles it
+replaces. The looper stages call the optional processor hooks directly, so a
+double must inherit their ``LoopProcessor`` defaults instead of lacking them.
+
+The ``gptq_model`` doubles serve ``ModuleLooper.create_named_modules``.
 
 ``ModuleLooper`` asks the owning model which module the calibration forward
 should run on::
@@ -25,6 +32,11 @@ cast-and-swap path is covered with a full harness in
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+
+import torch.nn as nn
+
+from gptqmodel.looper.loop_processor import LoopProcessor
+from gptqmodel.models.base import BaseQModel
 
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -61,3 +73,52 @@ class NoAutoDtypeCastForward:
         return no_auto_dtype_cast_forward(
             module, device=device, named_module=named_module
         )
+
+
+class ModelDouble(BaseQModel):
+    """Minimal real ``BaseQModel`` for looper tests.
+
+    The looper calls ``BaseQModel`` hooks directly instead of probing for them,
+    so a ``SimpleNamespace`` no longer models a real wrapper. Subclassing
+    ``BaseQModel`` gives every hook its real class default; ``__init__`` skips
+    the loader and seeds only the per-instance state those hooks read.
+    """
+
+    def __init__(
+        self,
+        *,
+        model: "nn.Module | None" = None,
+        quantize_config=None,
+        model_local_path=None,
+        checkpoint_source=None,
+        effective_module_tree=None,
+        quant_region_timer=None,
+        **attrs,
+    ):
+        nn.Module.__init__(self)
+        self.model = model
+        self.quantize_config = quantize_config
+        self.model_local_path = model_local_path
+        self.checkpoint_source = checkpoint_source
+        self.effective_module_tree = effective_module_tree
+        self.quant_region_timer = quant_region_timer
+        for name, value in attrs.items():
+            setattr(self, name, value)
+
+
+class ProcessorDouble(LoopProcessor):
+    """``LoopProcessor`` with only the given attributes and the base hook defaults.
+
+    ``LoopProcessor.__init__`` is deliberately not called: it needs a tokenizer
+    and a ``QuantizeConfig`` and builds the real calibration, lifecycle, lock and
+    result state. These doubles replace ``SimpleNamespace`` processors, so a test
+    sees exactly the attributes it passes plus the class-level hook defaults, and
+    an attribute it does not pass stays missing as before.
+    """
+
+    # Plain attribute instead of the lifecycle property, so a double may assign
+    # ``forward`` and an unset one reads as missing (None), as before.
+    forward = None
+
+    def __init__(self, **attrs):
+        self.__dict__.update(attrs)

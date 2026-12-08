@@ -123,9 +123,26 @@ Observable before/after for the reported pairs:
   compared by width and subtype. A mismatch raises rather than picking one.
 
 `quantize_config.json` stores the resolved width-less `format` token plus
-`bits`. A conflicting request never reaches that file because construction
-fails first, and a payload that still names a conflicting full subtype is
-rejected on `QuantizeConfig.from_quant_config()`.
+`bits`, and `shape_fallback` (see below). A conflicting request never reaches
+that file because construction fails first, and a payload that still names a
+conflicting full subtype is rejected on `QuantizeConfig.from_quant_config()`.
+
+## Row shapes and the block-size fallback
+
+A K-quant or IQ row packs in blocks of 256 (`Q2_0` packs in blocks of 64), so
+a projection whose input width is not a multiple of that block cannot be
+stored byte-exactly. `GGUFConfig` mirrors llama.cpp's `tensor_type_fallback`
+(`llama-quant.cpp`): the module is packed with the block-32 type of the
+closest quality (`Q4_K` -> `Q5_0`, `Q5_K` -> `Q5_1`, `Q6_K` -> `Q8_0`,
+`Q2_K`/`Q3_K`/`TQ*` -> `Q4_0`, `IQ*` -> `IQ4_NL`), one warning names the
+module, the requested type and the width, and the chosen type is written to
+`quantize_config.json` as a per-module `dynamic` override so a reload and
+`package()` resolve exactly the type the checkpoint holds.
+
+`GGUFConfig(shape_fallback=False)` is the strict opt-out: `quantize()` raises
+before any weight is packed and lists every module whose input width does not
+divide the requested type's block. It never pads and never substitutes. The
+flag round-trips through `to_dict()`/`from_quant_config()`.
 
 ## Extension points
 

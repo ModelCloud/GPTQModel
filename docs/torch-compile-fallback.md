@@ -60,8 +60,8 @@ The fix splits the two concerns:
   window: `gptqmodel.utils.torch.install_model_global_state_dtype_guard()`
   wraps it at package import, so every construction path (`from_pretrained`,
   `from_quantized`'s `from_config`, the offload shell, the save-side shell
-  rebuild, the compressed-tensors dequant path, the TT block-float path, the
-  norm-tuning teacher and the DeepSeek-V4 MTP shell) is covered, including a
+  rebuild, the compressed-tensors dequant path, the TT block-float path and the
+  norm-tuning teacher) is covered, including a
   new call site, without wrapping the call. Weight I/O, repacking, dtype casts,
   device placement and kernel post-init stay outside it (#5304).
 - `TorchLinear.optimize()` (`gptqmodel/nn_modules/qlinear/torch.py`) takes the
@@ -220,7 +220,7 @@ once instead of being stored where a callable is required.
 | Control | Scope | Notes |
 | --- | --- | --- |
 | `TorchLinear(..., compile=False)` | one kernel | Skips `torch.compile`; the module is still marked `optimized` so no later `optimize()` retries it |
-| `QuantizeConfig(compile=False)` | every kernel built from that config | Propagated through `quant_linear_init_kwargs()`; runtime-only and never serialized into a checkpoint |
+| `GPTQConfig(compile=False)` | every kernel built from that config | Propagated through `quant_linear_init_kwargs()`; runtime-only and never serialized into a checkpoint |
 | `TORCHDYNAMO_DISABLE=1` | the whole process | PyTorch's own kill switch; `torch_compile` returns the eager callable without importing dynamo |
 
 `compile` is deliberately not persisted. A checkpoint compiled on one host can

@@ -23,9 +23,6 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from tokenizers import Tokenizer
-from tokenizers.models import WordLevel
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel import BACKEND, GPTQModel
 from gptqmodel.models import loader as loader_module
@@ -36,6 +33,7 @@ from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import RTNConfig
 from gptqmodel.utils import model_dequant
 from gptqmodel.utils import tt_blockfloat_quant as tt_module
+from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
 class _Stop(Exception):
@@ -292,14 +290,9 @@ def _write_tiny_rtn_checkpoint(tmp_path: Path) -> Path:
     )
     torch.manual_seed(0)
     LlamaForCausalLM(config).half().eval().save_pretrained(str(source))
-    PreTrainedTokenizerFast(
-        tokenizer_object=Tokenizer(
-            WordLevel({"[UNK]": 0, "[BOS]": 1, "[EOS]": 2}, unk_token="[UNK]")
-        ),
-        unk_token="[UNK]",
-        bos_token="[BOS]",
-        eos_token="[EOS]",
-    ).save_pretrained(str(source))
+    # #6386 rejects a tokenizer that cannot encode ordinary text; an
+    # all-special `WordLevel` vocabulary is unusable.
+    write_tiny_tokenizer(source, vocab_size=config.vocab_size)
 
     qcfg = RTNConfig(bits=4, group_size=32, offload_to_disk=False, device="cpu")
     model = GPTQModel.load(

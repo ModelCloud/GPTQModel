@@ -404,18 +404,116 @@ class VPTQLinear(WeightOnlyQuantLinear):
                 f"VPTQLinear `{self.name}`: unexpected `indices` shape {tuple(self.indices.shape)}; "
                 f"expected {(self.group_num, self.num_indices, self.packed_words)}."
             )
+        centroids = getattr(self, "centroids", None)
+        if centroids is not None:
+            expected_centroids = self.group_num * self.num_centroids * self.vector_len
+            if centroids.weight.numel() < expected_centroids:
+                raise ValueError(
+                    f"VPTQLinear `{self.name}`: `centroids` has {centroids.weight.numel()} elements; "
+                    f"expected at least {expected_centroids}."
+                )
+        if getattr(self, "enable_residual", False):
+            res_centroids = getattr(self, "res_centroids", None)
+            if res_centroids is not None:
+                expected_res = self.group_num * self.num_res_centroids * self.vector_len
+                if res_centroids.weight.numel() < expected_res:
+                    raise ValueError(
+                        f"VPTQLinear `{self.name}`: `res_centroids` has {res_centroids.weight.numel()} elements; "
+                        f"expected at least {expected_res}."
+                    )
         # Outlier codes are codebook rows read by the CUDA kernel. The
         # quantizer bounds them; a checkpoint does not have to.
-        if getattr(self, "enable_outlier", False) and self.outlier_indices.numel() > 0:
-            low = int(self.outlier_indices.min())
-            high = int(self.outlier_indices.max())
-            if low < 0 or high >= self.outlier_num_centroids:
+        if getattr(self, "enable_outlier", False):
+            outlier_num_indices = getattr(self, "outlier_num_indices", None)
+            outlier_size = getattr(self, "outlier_size", None)
+            if outlier_num_indices is not None and outlier_size is not None:
+                expected_outlier_indices = outlier_num_indices * outlier_size
+                if self.outlier_indices.numel() < expected_outlier_indices:
+                    raise ValueError(
+                        f"VPTQLinear `{self.name}`: `outlier_indices` has {self.outlier_indices.numel()} elements; "
+                        f"expected at least {expected_outlier_indices}."
+                    )
+            outlier_centroids = getattr(self, "outlier_centroids", None)
+            if outlier_centroids is not None:
+                expected_outlier_centroids = self.outlier_num_centroids * self.outlier_vector_len
+                if outlier_centroids.weight.numel() < expected_outlier_centroids:
+                    raise ValueError(
+                        f"VPTQLinear `{self.name}`: `outlier_centroids` has {outlier_centroids.weight.numel()} elements; "
+                        f"expected at least {expected_outlier_centroids}."
+                    )
+            if self.outlier_indices.numel() > 0:
+                low = int(self.outlier_indices.min())
+                high = int(self.outlier_indices.max())
+                if low < 0 or high >= self.outlier_num_centroids:
+                    raise ValueError(
+                        f"VPTQLinear `{self.name}`: outlier index is outside "
+                        f"[0, {self.outlier_num_centroids}): got min={low} max={high}."
+                    )
+        if getattr(self, "enable_norm", False):
+            expected_norm = self.in_features if self.norm_dim == 0 else self.out_features
+            if self.weight_scale.numel() < expected_norm:
                 raise ValueError(
-                    f"VPTQLinear `{self.name}`: outlier index is outside "
-                    f"[0, {self.outlier_num_centroids}): got min={low} max={high}."
+                    f"VPTQLinear `{self.name}`: `weight_scale` has {self.weight_scale.numel()} elements; "
+                    f"expected at least {expected_norm}."
                 )
+            if self.weight_bias.numel() < expected_norm:
+                raise ValueError(
+                    f"VPTQLinear `{self.name}`: `weight_bias` has {self.weight_bias.numel()} elements; "
+                    f"expected at least {expected_norm}."
+                )
+        # Non-power-of-two codebooks admit packed bit-patterns >= num_centroids.
+        index_bits = getattr(self, "index_bits", None)
+        group_size = getattr(self, "group_size", None)
+        num_centroids = getattr(self, "num_centroids", None)
+        if (
+            index_bits is not None
+            and group_size is not None
+            and num_centroids is not None
+            and self.indices.numel() > 0
+        ):
+            enable_residual = getattr(self, "enable_residual", False)
+            res_bits = self.res_index_bits if enable_residual else 0
+            num_res_centroids = getattr(self, "num_res_centroids", 0) if enable_residual else 0
+            check_main = num_centroids < (1 << index_bits)
+            check_res = enable_residual and res_bits > 0 and num_res_centroids < (1 << res_bits)
+            if check_main or check_res:
+                main_idx, res_idx = unpack_vptq_indices(
+                    self.indices,
+                    index_bits,
+                    group_size,
+                    res_bits=res_bits,
+                )
+                in_features = getattr(self, "in_features", self.group_num * group_size)
+                outlier_size = getattr(self, "outlier_size", 0) if getattr(self, "enable_outlier", False) else 0
+                main_channels = max(0, in_features - outlier_size)
+                if main_channels > 0:
+                    flat_main = main_idx.permute(1, 0, 2).reshape(self.num_indices, -1)[:, :main_channels]
+                    if check_main and int(flat_main.max()) >= num_centroids:
+                        raise ValueError(
+                            f"VPTQLinear `{self.name}`: packed main index {int(flat_main.max())} "
+                            f"is outside [0, {num_centroids})."
+                        )
+                    if check_res and res_idx is not None:
+                        flat_res = res_idx.permute(1, 0, 2).reshape(self.num_indices, -1)[:, :main_channels]
+                        if int(flat_res.max()) >= num_res_centroids:
+                            raise ValueError(
+                                f"VPTQLinear `{self.name}`: packed residual index {int(flat_res.max())} "
+                                f"is outside [0, {num_res_centroids})."
+                            )
         if self.enable_perm:
-            self.inverse_perm.copy_(torch.argsort(self.perm.to(torch.int64)).to(torch.int32))
+            in_features = getattr(self, "in_features", None)
+            if in_features is not None:
+                if self.perm.numel() != in_features:
+                    raise ValueError(
+                        f"VPTQLinear `{self.name}`: `perm` has {self.perm.numel()} elements; "
+                        f"expected {in_features}."
+                    )
+                if self.inverse_perm.numel() != in_features:
+                    raise ValueError(
+                        f"VPTQLinear `{self.name}`: `inverse_perm` has {self.inverse_perm.numel()} elements; "
+                        f"expected {in_features}."
+                    )
+            self.inverse_perm.copy_(torch.argsort(self.perm.to(torch.int64), stable=True).to(torch.int32))
 
     # ------------------------------------------------------------------
     # packing API
@@ -537,7 +635,7 @@ class VPTQLinear(WeightOnlyQuantLinear):
             if perm is None:
                 raise ValueError(f"VPTQLinear `{self.name}`: missing permutation.")
             self.perm.data.copy_(perm.to(device=device, dtype=torch.int32))
-            self.inverse_perm.copy_(torch.argsort(self.perm.to(torch.int64)).to(torch.int32))
+            self.inverse_perm.copy_(torch.argsort(self.perm.to(torch.int64), stable=True).to(torch.int32))
 
         if bias is not None:
             if getattr(self, "bias", None) is None:

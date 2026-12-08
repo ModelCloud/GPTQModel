@@ -41,6 +41,7 @@ from gptqmodel.models.definitions.gpt_oss import GPTOSSGPTQ
 from gptqmodel.models.definitions.llama4 import Llama4QModel
 from gptqmodel.models.definitions.olmo3 import Olmo3QModel
 from gptqmodel.models.definitions.raon1_mini import Raon1MiniQModel
+from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
 SEQ = 6
@@ -419,10 +420,7 @@ def test_qwen3_5_moe_quantize_batch_size_two_rebuilds_full_attention_mask(
     test owns the padded ``BatchFeature`` and needs no Hub download.
     """
 
-    from tokenizers import Tokenizer
-    from tokenizers.models import WordLevel
-    from tokenizers.pre_tokenizers import Whitespace
-    from transformers import BatchFeature, PreTrainedTokenizerFast
+    from transformers import BatchFeature
 
     from gptqmodel import BACKEND, GPTQModel
     from gptqmodel.models.local import LocalModelLoader
@@ -487,13 +485,9 @@ def test_qwen3_5_moe_quantize_batch_size_two_rebuilds_full_attention_mask(
     torch.manual_seed(0)
     NativeForImageTextToText._from_config(config).eval().save_pretrained(tmp_path)
 
-    # The loader requires tokenizer files even though this test's processor is
-    # a stub; a WordLevel tokenizer keeps the checkpoint self-contained.
-    backend = Tokenizer(WordLevel({f"token_{i}": i for i in range(128)}, unk_token="token_0"))
-    backend.pre_tokenizer = Whitespace()
-    PreTrainedTokenizerFast(
-        tokenizer_object=backend, unk_token="token_0", pad_token="token_0"
-    ).save_pretrained(tmp_path)
+    # The loader requires a usable tokenizer even though this test's processor
+    # is a stub.
+    write_tiny_tokenizer(tmp_path, vocab_size=128)
 
     class _PaddingProcessor:
         def apply_chat_template(self, batch, tokenize=False, add_generation_prompt=True):

@@ -10,7 +10,7 @@ from transformers import PreTrainedConfig
 
 class MiniCPMConfig(PreTrainedConfig):
     model_type = "minicpm"
-    keys_to_ignore_at_inference = ["past_key_values"]
+    keys_to_ignore_at_inference = ["cache"]
 
     def __init__(
         self, vocab_size=32000, hidden_size=4096, intermediate_size=11008,

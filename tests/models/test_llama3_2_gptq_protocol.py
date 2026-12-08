@@ -126,7 +126,20 @@ class _BaseLlama3_2GPTQProtocol(ModelTest):
         assert isinstance(cfg, GPTQConfig)
         assert cfg.quant_method == METHOD.GPTQ
         assert cfg.format == FORMAT.GPTQ
-        assert cfg.dynamic == {f"-:{LAYER0_ONLY_NEGATIVE_MATCH}": {}}
+        # The compiler prefixes every exclusion selector with `.*(?:...)`:
+        # protocol selectors use `pcre.search` while `dynamic` rules are
+        # start-anchored (`pcre.match`), so the emitted key is not textually
+        # equal to `LAYER0_ONLY_NEGATIVE_MATCH` (see
+        # `_compile_negative_match_dynamic` and
+        # `tests/test_protocol_negative_search_4197.py`). Assert the exclusion
+        # contract rather than the emitted string.
+        assert len(cfg.dynamic) == 1
+        (exclusion,) = cfg.dynamic
+        assert exclusion.startswith("-:"), exclusion
+        assert cfg.dynamic_get("model.layers.1.self_attn.q_proj") is False
+        assert cfg.dynamic_get("model.layers.32.mlp.up_proj") is False
+        assert cfg.dynamic_get("model.layers.0.self_attn.q_proj") is not False
+        assert cfg.dynamic_get("model.layers.33.mlp.up_proj") is not False
 
     def _assert_only_first_layer_quantized(self, model):
         layer0_quantized = []

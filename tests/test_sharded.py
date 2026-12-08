@@ -33,7 +33,7 @@ class TestSharded(unittest.TestCase):
     def test_save_and_load(self):
         model = GPTQModel.load(
             self.MODEL_ID,
-            device_map="auto",
+            placement="accel",
         )
 
         tokenizer = AutoTokenizer.from_pretrained(self.MODEL_ID)
@@ -51,7 +51,7 @@ class TestSharded(unittest.TestCase):
 
             model = GPTQModel.load(
                 tmp_dir,
-                device_map="auto",
+                placement="accel",
             )
 
             result = ModelTest.generate_stable_with_limit(
@@ -68,7 +68,7 @@ class TestSharded(unittest.TestCase):
     def test_save_and_load_no_shard(self):
         model = GPTQModel.load(
             self.MODEL_ID,
-            device_map="auto",
+            placement="accel",
         )
 
         tokenizer = AutoTokenizer.from_pretrained(self.MODEL_ID)
@@ -86,7 +86,7 @@ class TestSharded(unittest.TestCase):
 
             model = GPTQModel.load(
                 tmp_dir,
-                device_map="auto",
+                placement="accel",
             )
 
             result = ModelTest.generate_stable_with_limit(

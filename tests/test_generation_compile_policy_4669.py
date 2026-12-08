@@ -73,6 +73,7 @@ class _Harness:
 
     _kernels_support_compile = BaseQModel._kernels_support_compile
     _generation_compile_kwargs = BaseQModel._generation_compile_kwargs
+    _prepare_kv_quant_cache = BaseQModel._prepare_kv_quant_cache
     generate = BaseQModel.generate
 
     def __init__(self, projection: nn.Module):
@@ -263,7 +264,7 @@ def test_kernel_declarations():
     assert MacaqTritonLinear.SUPPORTS_COMPILE is False
     # The portable QQQ/VPTQ forwards trace with zero breaks and their compiled
     # static-cache decode is several times faster than eager (#5102). The
-    # FP16-only QQQ CUDA kernel and the fused VPTQ CUDA kernel stay out: their
+    # non-compilable QQQ CUDA kernel and the fused VPTQ CUDA kernel stay out: their
     # own decode loops recompile and lose.
     assert QQQTorchLinear.SUPPORTS_COMPILE is True
     assert QQQLinear.SUPPORTS_COMPILE is False

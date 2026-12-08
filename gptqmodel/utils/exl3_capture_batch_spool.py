@@ -16,9 +16,12 @@ from pathlib import Path
 from typing import Any
 
 import torch
-import xxhash
-from safetensors import safe_open
-from safetensors.torch import save as serialize_safetensors
+from datashoal import SafeTensors as st
+
+from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
+from ._xxh3 import xxh3_128_file as _xxh3_128_file
+from ._xxh3 import xxh3_128_hexdigest
+from .host import to_cpu
 
 
 CAPTURE_BATCH_SPOOL_SCHEMA = "ds4rt.exl3-capture-batch-spool"
@@ -49,14 +52,6 @@ def canonical_json_bytes(value: Any) -> bytes:
 
 def _sha256(value: Any) -> str:
     return hashlib.sha256(canonical_json_bytes(value)).hexdigest()
-
-
-def _xxh3_128_file(path: Path) -> str:
-    digest = xxhash.xxh3_128()
-    with path.open("rb") as source:
-        while block := source.read(32 * 1024 * 1024):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def _fsync_directory(path: Path) -> None:
@@ -318,10 +313,10 @@ class EXL3CaptureBatchSpool:
             ):
                 raise EXL3CaptureBatchSpoolError("capture batch payload is invalid")
             host = {
-                name: tensor.detach().to(device="cpu").contiguous()
+                name: to_cpu(tensor.detach()).contiguous()
                 for name, tensor in tensors.items()
             }
-            payload = serialize_safetensors(host)
+            payload = st.dumps(host)
             filename = f"batch-{batch_index:09d}.safetensors"
             destination = self.directory / filename
             descriptor, temporary_name = tempfile.mkstemp(
@@ -338,7 +333,7 @@ class EXL3CaptureBatchSpool:
                     "batch_index": batch_index,
                     "file": filename,
                     "bytes": len(payload),
-                    "xxh3_128": xxhash.xxh3_128_hexdigest(payload),
+                    "xxh3_128": xxh3_128_hexdigest(payload),
                     "tensors": {
                         name: _tensor_spec(tensor)
                         for name, tensor in sorted(host.items())

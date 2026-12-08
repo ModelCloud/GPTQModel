@@ -31,7 +31,7 @@ def _tiny_falcon_h1_config():
 
 
 def test_falcon_h1_restores_non_persistent_mup_vector_after_load():
-    """mup_vector is persistent=False, so LazyTurtle leaves it on META."""
+    """mup_vector is persistent=False, so CheckpointSource leaves it on META."""
 
     from transformers.models.falcon_h1.modeling_falcon_h1 import (
         FalconH1ForCausalLM,

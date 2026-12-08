@@ -16,15 +16,19 @@ from torch import nn
 from torch.nn import functional as F
 from transformers import PreTrainedModel
 from transformers import initialization as init
-from transformers.activations import ACT2FN
 from transformers.cache_utils import Cache, LinearAttentionAndFullAttentionLayer, LinearAttentionLayer
 from transformers.generation import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import MoeCausalLMOutputWithPast, MoeModelOutputWithPast
 from transformers.modeling_utils import slice_logits_to_keep
 from transformers.utils import can_return_tuple
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
+
+from gptqmodel.models.dispatch import is_dispatch_cache
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.paged_stream import append_stream, read_stream
 
 from .configuration_hymba import HymbaConfig
 
@@ -210,7 +214,15 @@ class HymbaAttention(nn.Module):
             if self.config.rope:
                 key = _rotate(key, cos, sin)
             if use_cache:
-                key, value = past_key_values.update(key, value, self.layer_idx)
+                if is_dispatch_cache(past_key_values):
+                    streams = []
+                    for name, tensor in (("key", key), ("value", value)):
+                        slot = ("hymba", self.layer_idx, name)
+                        append_stream(past_key_values, slot, tensor.transpose(1, 2))
+                        streams.append(read_stream(past_key_values, slot).transpose(1, 2))
+                    key, value = streams
+                else:
+                    key, value = past_key_values.update(key, value, self.layer_idx)
         key, value = key.to(query.device), value.to(query.device)
         shared = (key, value)
         repeats = self.num_heads // self.num_key_value_heads
@@ -294,7 +306,8 @@ class HymbaBlock(nn.Module):
     def forward(self, hidden_states, past_key_values=None, attention_mask=None, position_ids=None,
                 kv_last_layer=None, use_cache=False, use_swa=False, memory_mask=None, **kwargs):
         cache_layer = past_key_values.layers[self.layer_idx] if use_cache else None
-        continuing = use_cache and cache_layer.has_previous_state[0]
+        paged = is_dispatch_cache(past_key_values)
+        continuing = use_cache and (past_key_values.has_previous_state(self.layer_idx) if paged else cache_layer.has_previous_state[0])
         projected = self.in_proj(hidden_states)
         current_mask = attention_mask[:, -projected.shape[1]:, None].to(projected)
         projected = projected * current_mask
@@ -310,7 +323,7 @@ class HymbaBlock(nn.Module):
         if continuing:
             # k-1 historical inputs plus every current input; works for one-token
             # decode and multi-token continuation alike.
-            history = cache_layer.conv_states[0].to(raw.device)
+            history = (past_key_values.get_conv_state(self.layer_idx) if paged else cache_layer.conv_states[0]).to(raw.device)
             extended = torch.cat((history[..., 1:], raw), dim=-1)
         else:
             extended = F.pad(raw, (self.conv_kernel_size - 1, 0))
@@ -332,8 +345,12 @@ class HymbaBlock(nn.Module):
         )
         if use_cache:
             # The layer keeps the last k raw inputs (zero left-padded on prefill).
-            cache_layer.update_conv_state(raw.detach(), conv_kernel_size=self.conv_kernel_size)
-            cache_layer.update_recurrent_state(state.to(x.dtype).detach())
+            if paged:
+                past_key_values.update_conv_state(raw.detach(), self.layer_idx, conv_kernel_size=self.conv_kernel_size)
+                past_key_values.update_recurrent_state(state.to(x.dtype).detach(), self.layer_idx)
+            else:
+                cache_layer.update_conv_state(raw.detach(), conv_kernel_size=self.conv_kernel_size)
+                cache_layer.update_recurrent_state(state.to(x.dtype).detach())
         mixed = (self.pre_avg_layernorm1(attention) + self.pre_avg_layernorm2(ssm)) / 2
         return self.out_proj(mixed), shared
 
@@ -414,7 +431,7 @@ class HymbaPreTrainedModel(PreTrainedModel):
     # fp32; keep it fp32 under every half dtype so the loaded model is exactly
     # what the constructor intended (#4888).
     _keep_in_fp32_modules_strict = ["A_log"]
-    _skip_keys_device_placement = ["past_key_values"]
+    _skip_keys_device_placement = ["cache"]
     _supports_sdpa = True
     _is_stateful = True
     _can_record_outputs = {
@@ -473,28 +490,38 @@ class HymbaModel(HymbaPreTrainedModel):
 
     @merge_with_config_defaults
     @capture_outputs
-    def forward(self, input_ids=None, attention_mask=None, position_ids=None, past_key_values=None,
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
                 inputs_embeds=None, use_cache=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
-        if past_key_values is not None and not use_cache:
+        if cache is not None and not use_cache:
             raise ValueError("Hymba past_key_values requires use_cache=True")
         embeds = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
         if not embeds.shape[1]:
             raise ValueError("Hymba requires at least one input token")
-        if use_cache and past_key_values is None:
-            past_key_values = HybridMambaAttentionDynamicCache(self.config, embeds.shape[0])
-        if past_key_values is not None and not isinstance(past_key_values, HybridMambaAttentionDynamicCache):
+        if use_cache and cache is None:
+            cache = HybridMambaAttentionDynamicCache(self.config, embeds.shape[0])
+        paged = is_dispatch_cache(cache)
+        if cache is not None and not paged and not isinstance(cache, HybridMambaAttentionDynamicCache):
             raise TypeError("Hymba requires HybridMambaAttentionDynamicCache, not a KV-only cache")
-        context = past_key_values.transaction() if use_cache else nullcontext()
+        context = cache.transaction() if use_cache and not paged else nullcontext()
         with context:
-            return self._forward(embeds, attention_mask, position_ids, past_key_values, use_cache, **kwargs)
+            return self._forward(embeds, attention_mask, position_ids, cache, use_cache, **kwargs)
 
     def _forward(self, embeds, attention_mask, position_ids, cache, use_cache, **kwargs):
         batch, user_length, _ = embeds.shape
-        user_offset = cache.user_seq_length if use_cache else 0
-        past_length = cache.get_seq_length() if use_cache else 0
-        if use_cache:
+        paged = is_dispatch_cache(cache)
+        if paged:
+            user_offset = cache.get_seq_length()
+            count = self.config.num_memory_tokens
+            interval = self.config.memory_tokens_interspersed_every
+            groups = (user_offset + interval - 1) // interval if interval else int(user_offset > 0)
+            past_length = user_offset + groups * count
+        else:
+            user_offset = cache.user_seq_length if use_cache else 0
+            past_length = cache.get_seq_length() if use_cache else 0
+        if use_cache and not paged:
             if cache.signature != cache._signature(self.config) or cache.batch_size != batch:
                 raise ValueError("Hymba cache configuration or batch size mismatch")
             if cache._owner not in (None, id(self)):
@@ -527,7 +554,12 @@ class HymbaModel(HymbaPreTrainedModel):
             positions = positions.gather(1, order)
             memory_mask = memory_mask.gather(1, order)
             gather = inverse.gather(1, gather)
-        if use_cache and past_length:
+        if paged:
+            append_stream(cache, ("hymba", "memory"), memory_mask)
+            memory_mask = read_stream(cache, ("hymba", "memory"))
+            append_stream(cache, ("hymba", "padding"), current_mask)
+            mask = read_stream(cache, ("hymba", "padding"))
+        elif use_cache and past_length:
             mask = torch.cat((cache.padding_mask.to(embeds.device), current_mask), dim=-1)
             memory_mask = torch.cat((cache.memory_mask.to(embeds.device), memory_mask), dim=-1)
         else:
@@ -543,7 +575,7 @@ class HymbaModel(HymbaPreTrainedModel):
             )
         hidden = self.final_layernorm(hidden)
         hidden = hidden.gather(1, gather.to(hidden.device)[..., None].expand(-1, -1, hidden.shape[-1]))
-        if use_cache:
+        if use_cache and not paged:
             cache.padding_mask = mask.detach()
             cache.memory_mask = memory_mask.detach()
             cache.user_token_mask = (user_tokens if cache.user_token_mask is None
@@ -577,18 +609,19 @@ class HymbaForCausalLM(HymbaPreTrainedModel, GenerationMixin):
         return False
 
     @can_return_tuple
-    def forward(self, input_ids=None, attention_mask=None, position_ids=None, past_key_values=None,
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
                 inputs_embeds=None, labels=None, use_cache=None, calc_logits_for_entire_prompt=True,
                 logits_to_keep=0, **kwargs):
         use_cache = self.config.use_cache if use_cache is None else use_cache
-        if use_cache and past_key_values is None:
+        if use_cache and cache is None:
             source = inputs_embeds if inputs_embeds is not None else input_ids
             if source is not None:
-                past_key_values = HybridMambaAttentionDynamicCache(self.config, source.shape[0])
-        context = past_key_values.transaction() if isinstance(past_key_values, HybridMambaAttentionDynamicCache) else nullcontext()
+                cache = HybridMambaAttentionDynamicCache(self.config, source.shape[0])
+        context = cache.transaction() if isinstance(cache, HybridMambaAttentionDynamicCache) else nullcontext()
         with context:
             outputs = self.model(input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
-                                 past_key_values=past_key_values, inputs_embeds=inputs_embeds, use_cache=use_cache,
+                                 past_key_values=cache, inputs_embeds=inputs_embeds, use_cache=use_cache,
                                  **kwargs)
             hidden = outputs.last_hidden_state
             if labels is None:
@@ -615,14 +648,15 @@ class HymbaForCausalLM(HymbaPreTrainedModel, GenerationMixin):
                                              past_key_values=outputs.past_key_values,
                                              hidden_states=outputs.hidden_states, router_logits=outputs.router_logits)
 
-    def prepare_inputs_for_generation(self, input_ids, past_key_values=None, attention_mask=None,
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    def prepare_inputs_for_generation(self, input_ids, cache=None, attention_mask=None,
                                       inputs_embeds=None, **kwargs):
-        past_users = past_key_values.user_seq_length if past_key_values is not None else 0
+        past_users = cache.user_seq_length if cache is not None else 0
         if past_users:
             input_ids = input_ids[:, past_users:] if input_ids.shape[1] > past_users else input_ids[:, -1:]
             inputs_embeds = None
         result = {"inputs_embeds": inputs_embeds} if inputs_embeds is not None else {"input_ids": input_ids}
-        result.update(past_key_values=past_key_values, attention_mask=attention_mask,
+        result.update(past_key_values=cache, attention_mask=attention_mask,
                       use_cache=kwargs.get("use_cache", True),
                       calc_logits_for_entire_prompt=self.config.calc_logits_for_entire_prompt)
         for name in ("output_hidden_states", "output_router_logits", "position_ids"):

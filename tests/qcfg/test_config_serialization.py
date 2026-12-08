@@ -10,16 +10,20 @@ so ``auto_dtype_cast``, ``telemetry``, and ``mse`` stayed raw strings/dicts and
 """
 
 import pytest
+import torch
 
 from gptqmodel.quantization.config import (
     FORMAT,
+    ADMMQConfig,
     AutoDtypeCast,
+    AutoModuleDecoderConfig,
     AWQConfig,
     BitsAndBytesConfig,
     EXL3Config,
     FP8Config,
     GGUFConfig,
     GPTQConfig,
+    MacaqConfig,
     MSEConfig,
     NF12Config,
     ParoConfig,
@@ -172,3 +176,83 @@ def test_bool_fields_still_accept_bools():
     config = GPTQConfig(desc_act=False, sym=False)
     assert config.desc_act is False
     assert config.sym is False
+
+
+# `quantize_config.json` is `json.dumps(to_dict(), indent=2)` without
+# `sort_keys`, so key order is checkpoint format. Expected keys are the literal
+# order the per-class writers produced before `_OUTPUT_FIELDS`, `_META_FIELDS`
+# and `_STRIP_META_KEYS` replaced them.
+_PARO_META_TAIL = (
+    "opt_rotation_epochs opt_finetune_epochs opt_train_samples opt_validation_samples opt_batch_size opt_rotation_lr "
+    "opt_weight_lr opt_quantizer_lr opt_pair_ratio opt_seed opt_optimizer opt_weight_decay opt_betas opt_eps "
+    "opt_amsgrad opt_sgd_momentum opt_sgd_dampening opt_sgd_nesterov opt_fused_rotation opt_gradient_checkpointing "
+    "opt_stage_cudagraph opt_amp opt_best_state_dtype opt_train_on_noisy_inputs opt_scope opt_stage_impl "
+    "opt_pair_impl opt_quantizer_impl opt_channel_scale_clamp_min opt_channel_scale_clamp_max"
+).split()
+_ADMMQ_META_TAIL = (
+    "max_iter rho rho_update update_iter switch_iter early_stop_tol adaptive_penalty stagnation_window stagnation_tol "
+    "refresh_on_stagnation refresh_accept_rel pairswap_mode pairswap_rounds pairswap_pairs pairswap_batch "
+    "pairswap_seed pairswap_condition_threshold"
+).split()
+
+
+@pytest.mark.parametrize(
+    ("cls", "kwargs", "tail"),
+    (
+        (GPTQConfig, {"gsq": {"enabled": True}}, "sym gsq"),
+        (QQQConfig, {}, "sym wbits"),
+        (AWQConfig, {"modules_to_not_convert": ["down_proj"]}, "zero_point sym version modules_to_not_convert"),
+        (ParoConfig, {}, "zero_point sym krot"),
+        (
+            VPTQConfig,
+            {},
+            "sym vector_lens num_centroids num_res_centroids npercent group_num kmeans_mode kmeans_iters kmeans_tol "
+            "kmeans_seed enable_norm norm_dim enable_perm block_size percdamp",
+        ),
+        (
+            MacaqConfig,
+            {},
+            "sym block_size had_block do_flip n_flip_iters fast_flip compile_flip ridge pre_mode pre_alpha exp_screen "
+            "exp_offsets activation_precision macaq_rotation",
+        ),
+        (
+            FP8Config,
+            {"weight_scale_method": "block", "weight_block_size": [128, 128]},
+            "weight_scale_method weight_block_size weight_scale_semantics",
+        ),
+        (BitsAndBytesConfig, {}, "block_size compress_statistics"),
+        (EXL3Config, {"head_bits": 6}, "head_bits out_scales codebook"),
+        (RTNConfig, {}, "sym"),
+    ),
+)
+def test_to_dict_declared_top_level_key_order(cls, kwargs, tail):
+    keys = list(cls(**kwargs).to_dict())
+    assert keys[keys.index("meta") + 1:] == tail.split()
+
+
+def test_to_dict_declared_meta_fields_follow_method_meta():
+    paro = ParoConfig(preprocessors=[AutoModuleDecoderConfig(target_dtype=torch.bfloat16)])
+    assert list(paro.to_dict()["meta"])[-31:] == ["preprocessors"] + _PARO_META_TAIL
+    assert list(ADMMQConfig().to_dict()["meta"])[-18:] == ["hessian"] + _ADMMQ_META_TAIL
+
+
+def test_to_dict_declared_list_fields_are_fresh_lists():
+    vptq = VPTQConfig(vector_lens=(-1, 4))
+    out = vptq.to_dict()
+    assert out["vector_lens"] == [-1, 4] and out["num_centroids"] is not vptq.num_centroids
+    assert ParoConfig(opt_betas=(0.5, 0.6)).to_dict()["meta"]["opt_betas"] == [0.5, 0.6]
+    assert MacaqConfig().to_dict()["exp_offsets"] == [1, 0, -1]
+    exl3 = EXL3Config(bits=2.5, codebook="mul1").to_dict()
+    assert list(exl3)[0] == "bits" and exl3["bits"] == 2.5
+
+
+@pytest.mark.parametrize(
+    ("cls", "kwargs", "meta_keys"),
+    (
+        (EXL3Config, {}, "quantizer fallback telemetry p2p true_sequential"),
+        (GGUFConfig, {"bits": "q4_k_m"}, "quantizer telemetry p2p true_sequential"),
+    ),
+)
+def test_to_dict_strips_execution_only_meta(cls, kwargs, meta_keys):
+    meta = {"quantizer": ["q:1"], "offload_to_disk_path": "/x", "pack_impl": "cpu", "weight_only": {"k": 1}}
+    assert list(cls(meta=meta, **kwargs).to_dict()["meta"]) == meta_keys.split()

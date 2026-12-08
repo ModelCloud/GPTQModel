@@ -217,6 +217,80 @@ def test_diffusion_gemma_router_and_value_folds_are_neutral():
         assert "router.proj" not in consumers, source
 
 
+def _ported_diffusion_gemma_model():
+    """Random-init model from the vendored port and its pinned parity config."""
+
+    import json
+    import tempfile
+    from pathlib import Path
+
+    from gptqmodel.models.loader import _convert_model_with_defuser
+
+    definition = MODEL_MAP["diffusion_gemma"]
+    fixture = Path(__file__).resolve().parents[1] / "fixtures/ports/native_parity/diffusion_gemma.json"
+    payload = json.loads(fixture.read_text(encoding="utf-8"))["config"]
+    with tempfile.TemporaryDirectory() as tmp:
+        Path(tmp, "config.json").write_text(json.dumps(payload), encoding="utf-8")
+        config = definition.loader.load_config(tmp)
+    config._attn_implementation = "eager"
+    config.text_config._attn_implementation = "eager"
+    torch.manual_seed(11)
+    model = definition.loader.from_config(config, dtype=torch.float32).eval()
+    _convert_model_with_defuser(definition, model, cleanup_original=False)
+    with torch.no_grad():
+        # Random init leaves every norm gain at one; move them so a fold
+        # through the wrong tensor cannot cancel by symmetry.
+        for name, parameter in model.named_parameters():
+            if parameter.ndim == 1:
+                parameter.add_(0.1 * torch.randn_like(parameter))
+    return model
+
+
+def test_diffusion_gemma_full_attention_o_proj_is_not_folded_into_the_input_norm():
+    """A layer without `v_proj` has no producer for `o_proj`'s input.
+
+    DiffusionGemma's full-attention layers are `attention_k_eq_v`: they own
+    `q_proj`/`k_proj` but no `v_proj`. The tracker kept `input_layernorm` as
+    `last_module` after the Q/K/V block, the `o_proj` block fell back to it, and
+    the merge emitted `input_layernorm -> [q_proj, k_proj, o_proj]`. `o_proj`
+    reads the attention output, so that fold changed the layer output by ~1e-1.
+    """
+
+    model = _ported_diffusion_gemma_model()
+    definition = MODEL_MAP["diffusion_gemma"]
+    text_config = model.config.text_config
+    text_model = model.model.encoder.language_model
+    hidden = torch.randn(1, 8, text_config.hidden_size)
+    position_ids = torch.arange(8).unsqueeze(0)
+
+    groups = {}
+    for index, layer in enumerate(text_model.layers):
+        layer_type = text_config.layer_types[index]
+        cos, sin = text_model.rotary_emb(hidden, position_ids, layer_type)
+
+        def forward(layer=layer, cos=cos, sin=sin):
+            output = layer(hidden, position_embeddings=(cos, sin), attention_mask=None, position_ids=position_ids)
+            return output[0] if isinstance(output, tuple) else output
+
+        groups[layer_type] = {
+            source: targets for source, targets, _consumers in _assert_neutral(definition, model, layer, forward)
+        }
+
+    full_layer = text_model.layers[text_config.layer_types.index("full_attention")]
+    # The trigger: no `v_proj`, and only data flow (not width) separates
+    # `o_proj` from the input norm.
+    assert full_layer.self_attn.v_proj is None
+    assert full_layer.self_attn.o_proj.in_features == full_layer.input_layernorm.weight.numel()
+    assert groups["full_attention"]["input_layernorm"] == ["self_attn.q_proj", "self_attn.k_proj"]
+    assert groups["sliding_attention"]["input_layernorm"] == [
+        "self_attn.q_proj",
+        "self_attn.k_proj",
+        "self_attn.v_proj",
+    ]
+    for layer_type, plan in groups.items():
+        assert all("self_attn.o_proj" not in targets for targets in plan.values()), layer_type
+
+
 def test_ricursive_folds_preserve_layer_output():
     from ricursive_test_utils import make_model
 

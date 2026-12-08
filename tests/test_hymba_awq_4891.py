@@ -369,7 +369,8 @@ def test_owned_hymba_drops_only_the_gateless_expert_up_to_down_fold():
     nn.Module.__init__(wrapper)
     wrapper.__dict__["model"] = model
     features = _features(layer, plan)
-    generic = BaseQModel.awq_get_modules_for_scaling(wrapper, layer, features, {})
+    derived = BaseQModel.awq_fold_declarations(wrapper, layer)
+    generic = wrapper._awq_nodes_from_declarations(layer, features, {}, derived)
     kept = wrapper.awq_get_modules_for_scaling(layer, features, {})
     names = lambda nodes: [get_op_name(layer, node["prev_op"]) for node in nodes]  # noqa: E731
     assert "moe.experts.0.up_proj" in names(generic)
@@ -377,6 +378,37 @@ def test_owned_hymba_drops_only_the_gateless_expert_up_to_down_fold():
     # in_proj is scored on its own output instead of a whole-mixer replay.
     in_proj = next(node for node in kept if get_op_name(layer, node["prev_op"]) == "input_layernorm")
     assert in_proj["module2inspect"] is layer.mamba.in_proj
+
+
+def test_hymba_fold_variant_keeps_the_derived_unrouted_expert_contract():
+    """A variant of the derived folds hands an unrouted expert to the starved-member fallback.
+
+    The derived ``up_proj -> down_proj`` group of an expert whose ``down_proj``
+    captured no rows reaches the processor, whose starved-member fallback owns it
+    (#4675). Hymba's ``awq_fold_declarations`` filters the derived folds, so it
+    keeps that contract; hand-written declarations (``awq_hand_declared_folds``)
+    skip the group instead (#5995).
+    """
+
+    from tests.test_hymba_local_port import tiny_model
+
+    model = tiny_model(num_experts=3, num_experts_per_tok=2)
+    layer = model.model.layers[0]
+    wrapper = HymbaQModel.__new__(HymbaQModel)
+    nn.Module.__init__(wrapper)
+    wrapper.__dict__["model"] = model
+    features = _features(layer, ModulePlan.from_tree(HymbaQModel.module_tree))
+    features["moe.experts.1.down_proj"] = torch.empty(0)
+    starved = layer.moe.experts[1].up_proj
+    names = lambda nodes: [get_op_name(layer, node["prev_op"]) for node in nodes]  # noqa: E731
+
+    nodes = wrapper.awq_get_modules_for_scaling(layer, features, {})
+    derived = wrapper._awq_nodes_from_declarations(layer, features, {}, BaseQModel.awq_fold_declarations(wrapper, layer))
+    assert names(nodes) == names(derived)
+    assert next(node for node in nodes if node["prev_op"] is starved)["inp"].numel() == 0
+
+    wrapper.__dict__["awq_hand_declared_folds"] = True
+    assert all(node["prev_op"] is not starved for node in wrapper.awq_get_modules_for_scaling(layer, features, {}))
 
 
 @pytest.mark.parametrize("options", [{}, {"num_experts": 3, "num_experts_per_tok": 2},

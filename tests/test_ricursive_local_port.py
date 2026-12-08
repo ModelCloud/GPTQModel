@@ -378,7 +378,7 @@ def test_public_awq_every_linear_dense_owner_and_two_reloads(tmp_path, offload, 
     _tokenizer(tmp_path)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
     wrapper = GPTQModel.load(str(tmp_path), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
-    assert (wrapper.turtle_model is not None) == offload
+    assert (wrapper.checkpoint_source is not None) == offload
     calibration = [{"input_ids": torch.tensor([[4, 5, 6, 7, 8, 9, 10, 11]]),
                     "attention_mask": torch.ones(1, 8, dtype=torch.long)} for _ in range(2)]
     # AWQ scale search folds into these norms; every other dense owner is untouched.
@@ -417,9 +417,12 @@ def test_public_awq_every_linear_dense_owner_and_two_reloads(tmp_path, offload, 
         hook.remove()
     if offload:
         assert "model.layers.0" in materializations
-    # `ffn_clamp_threshold` keeps `up_proj -> down_proj` out; a GQA `v_proj -> o_proj`
-    # group is emitted but dropped by the processor's width check.
-    expected_sources = {"pre_feedforward_layernorm", "self_attn.v_proj"}
+    # `ffn_clamp_threshold` keeps `up_proj -> down_proj` out. The declarations
+    # emit `v_proj -> o_proj` only when the widths match (kv heads == query
+    # heads); the tracker's GQA group was width-dropped.
+    expected_sources = {"pre_feedforward_layernorm"}
+    if kv_heads == 4:
+        expected_sources.add("self_attn.v_proj")
     if not valres:
         expected_sources.add("input_layernorm")
     assert _model().config.ffn_clamp_threshold

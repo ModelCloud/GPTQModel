@@ -21,13 +21,16 @@ from transformers.models.gemma3.modeling_gemma3 import Gemma3RMSNorm
 from transformers.models.llama.modeling_llama import LlamaRMSNorm
 from transformers.models.qwen3_next.modeling_qwen3_next import Qwen3NextRMSNorm
 
-from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.models.definitions.gemma2 import Gemma2QModel
 from gptqmodel.models.definitions.lfm3 import LFM3QModel
 from gptqmodel.models.definitions.qwen3_moe import Qwen3MoeQModel
+from gptqmodel.quantization.awq.fold_rules import OK, check_replay
 from gptqmodel.quantization.awq.quantize.scale import (
     UnresolvableGainOffset,
     apply_scale,
+    scale_fc_fc,
+    scale_fc_fcs,
+    scale_gelu_fc,
     scale_ln_fcs,
 )
 from gptqmodel.quantization.awq.utils.module import get_op_name
@@ -592,7 +595,7 @@ def test_lfm3_attention_operator_norm_fold_is_suppressed():
         "feed_forward.w1",
         "feed_forward.w3",
     ]
-    AWQProcessor._validate_scale_group(
+    verdict, _ = check_replay(
         layer,
         ffn_node["prev_op"],
         ffn_node["layers"],
@@ -600,6 +603,7 @@ def test_lfm3_attention_operator_norm_fold_is_suppressed():
         ffn_node["module2inspect"],
         ffn_node.get("_scale_consumers", []),
     )
+    assert verdict.kind == OK, verdict
 
     qkv = ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"]
     scales = torch.linspace(0.3, 2.0, 32)
@@ -705,3 +709,127 @@ def test_probe_failure_skips_scale_instead_of_guessing_from_source():
     assert torch.equal(block.linear.weight, linear_before)
     assert torch.equal(features["linear"], x)
     assert torch.equal(after, before)
+
+
+def _half_layer_norm(dim: int = 4) -> nn.LayerNorm:
+    norm = nn.LayerNorm(dim).to(torch.float16)
+    with torch.no_grad():
+        norm.weight.fill_(1.0)
+        norm.bias.fill_(1.0)
+    return norm
+
+
+def _half_linear(in_features: int = 4, out_features: int = 4) -> nn.Linear:
+    linear = nn.Linear(in_features, out_features).to(torch.float16)
+    with torch.no_grad():
+        linear.weight.fill_(0.5)
+        linear.bias.fill_(1.0)
+    return linear
+
+
+def _parameter_snapshot(modules):
+    return [
+        (parameter, parameter.detach().clone())
+        for module in modules
+        for parameter in module.parameters()
+    ]
+
+
+def _assert_parameters_unchanged(snapshot):
+    for parameter, before in snapshot:
+        assert torch.equal(parameter, before)
+
+
+def _invalid_scale(kind: str, dim: int = 4) -> torch.Tensor:
+    if kind == "zero":
+        return torch.zeros(dim, dtype=torch.float16)
+    if kind == "inf":
+        return torch.full((dim,), float("inf"), dtype=torch.float16)
+    if kind == "nan":
+        return torch.full((dim,), float("nan"), dtype=torch.float16)
+    raise AssertionError(kind)
+
+
+def _fold_case(kind: str, scales: torch.Tensor):
+    if kind == "ln_fcs":
+        norm = _half_layer_norm()
+        linear = _half_linear()
+        return (lambda: scale_ln_fcs(norm, [linear], scales)), [norm, linear]
+    if kind == "fc_fc":
+        fc1 = _half_linear()
+        fc2 = _half_linear()
+        return (lambda: scale_fc_fc(fc1, fc2, scales)), [fc1, fc2]
+    if kind == "fc_fcs":
+        fc1 = _half_linear()
+        fc2 = _half_linear()
+        fc3 = _half_linear()
+        return (lambda: scale_fc_fcs(fc1, [fc2, fc3], scales)), [fc1, fc2, fc3]
+    if kind == "gelu_fc":
+        fc = _half_linear()
+        return (lambda: scale_gelu_fc(nn.GELU(), fc, scales)), [fc]
+    raise AssertionError(kind)
+
+
+@pytest.mark.parametrize("kind", ["ln_fcs", "fc_fc", "fc_fcs", "gelu_fc"])
+@pytest.mark.parametrize("invalid", ["zero", "inf", "nan"])
+def test_fold_helpers_reject_invalid_scales_before_mutation(kind, invalid):
+    fold, modules = _fold_case(kind, _invalid_scale(invalid))
+    snapshot = _parameter_snapshot(modules)
+
+    with pytest.raises(ValueError, match="channel scales"):
+        fold()
+
+    _assert_parameters_unchanged(snapshot)
+
+
+def test_scale_ln_fcs_rejects_the_reported_zero_scale_case():
+    """A zero scale used to write `inf` into the norm and zero into the linear."""
+
+    norm = _half_layer_norm()
+    linear = _half_linear()
+    snapshot = _parameter_snapshot([norm, linear])
+
+    with pytest.raises(ValueError, match="zero channel scales"):
+        scale_ln_fcs(norm, [linear], torch.zeros(4, dtype=torch.float16))
+
+    _assert_parameters_unchanged(snapshot)
+
+
+def test_scale_ln_fcs_reports_overflow_from_finite_scales():
+    """A finite, non-zero scale can still overflow fp16; fail instead of keeping inf."""
+
+    norm = _half_layer_norm()
+    linear = _half_linear()
+    scales = torch.full((4,), 1e-7, dtype=torch.float16)
+    assert bool(torch.isfinite(scales).all()) and bool((scales != 0).all())
+
+    with pytest.raises(ValueError, match="non-finite parameter"):
+        scale_ln_fcs(norm, [linear], scales)
+
+    assert bool(torch.isinf(norm.weight).any())
+
+
+def test_apply_scale_rejects_invalid_scale_without_mutation():
+    class _Block(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.norm = _half_layer_norm()
+            self.linear = _half_linear()
+
+        def forward(self, hidden_states):
+            return self.linear(self.norm(hidden_states))
+
+    block = _Block()
+    features = {"linear": torch.randn(2, 4, dtype=torch.float16)}
+    features_before = features["linear"].clone()
+    snapshot = _parameter_snapshot([block])
+
+    with pytest.raises(ValueError, match="zero channel scales"):
+        apply_scale(
+            block,
+            [("norm", ["linear"], torch.zeros(4, dtype=torch.float16), None)],
+            input_feat_dict=features,
+        )
+
+    _assert_parameters_unchanged(snapshot)
+    assert torch.equal(features["linear"], features_before)

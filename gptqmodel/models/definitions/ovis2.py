@@ -3,25 +3,23 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from typing import Dict, Optional
+from __future__ import annotations
 
-from PIL import Image
+from typing import TYPE_CHECKING, Optional
+
 from transformers import ProcessorMixin
 
-from ...utils.calibration import batched_conversations
 from ...utils.image import extract_vision_info, fetch_image
-from ...utils.model import MODALITY, move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
+from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..fusable import FusableConfig
 from ..local import LocalModelLoader
-from ._vlm_calibration import (
-    finalize_conversation_batches,
-    pop_conversation_calibration_options,
-    split_calibration_dataset,
-)
+from ._vlm_calibration import prepare_text_template_batch
 from .qwen2 import Qwen2QModel
+
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 
 class Ovis2QModel(BaseQModel):
@@ -52,40 +50,14 @@ class Ovis2QModel(BaseQModel):
     modality = [MODALITY.IMAGE_TO_TEXT]
 
     require_load_processor = True
+    conversation_calibration = True
 
-    def pre_quantize_generate_hook_start(self):
-        self.shell_module_materialize(self.model.model.language_model.embed_tokens, self.quantize_config.device)
-        self.shell_module_materialize(self.model.model.language_model.rotary_emb, self.quantize_config.device)
-        self.shell_module_materialize(self.model.model.vision_tower, self.quantize_config.device)
-        self.shell_module_materialize(self.model.model.visual_embeddings_table, self.quantize_config.device)
-
-    def pre_quantize_generate_hook_end(self):
-        if self.quantize_config.offload_to_disk:
-            offload_to_disk(model=self.model.model.language_model,
-                            module=self.model.model.language_model.embed_tokens,
-                            disk_path=self.quantize_config.offload_to_disk_path,
-                            )
-            offload_to_disk(model=self.model.model.language_model,
-                            module=self.model.model.language_model.rotary_emb,
-                            disk_path=self.quantize_config.offload_to_disk_path,
-                            )
-            offload_to_disk(model=self.model.model,
-                            module=self.model.model.vision_tower,
-                            disk_path=self.quantize_config.offload_to_disk_path,
-                            )
-            offload_to_disk(model=self.model.model,
-                            module=self.model.model.visual_embeddings_table,
-                            disk_path=self.quantize_config.offload_to_disk_path,
-                            )
-            return
-
-        self.model.model.language_model.embed_tokens = move_to(self.model.model.language_model.embed_tokens, device=CPU)
-        self.model.model.language_model.rotary_emb = move_to(self.model.model.language_model.rotary_emb, device=CPU)
-        self.model.model.vision_tower = move_to(self.model.model.vision_tower, device=CPU)
-        self.model.model.visual_embeddings_table = move_to(self.model.model.visual_embeddings_table, device=CPU)
-
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
+    calibration_device_modules = (
+        "model.language_model.embed_tokens",
+        "model.language_model.rotary_emb",
+        "model.vision_tower",
+        "model.visual_embeddings_table",
+    )
 
     def load_processor(self) -> ProcessorMixin:
         return self.__dict__.get("processor") or type(self).loader.load_processor(self.model_local_path)
@@ -106,29 +78,6 @@ class Ovis2QModel(BaseQModel):
             image_inputs = None
         return image_inputs
 
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        label = type(self).__name__
-        pretokenized, conversations = split_calibration_dataset(calibration_dataset, label=label)
-        if pretokenized is not None:
-            return super().prepare_dataset(pretokenized, batch_size=batch_size, **kwargs)
-
-        sort, min_length = pop_conversation_calibration_options(kwargs, label=label)
-        processor = self.load_processor()
-        calib_data = []
-        for batch in batched_conversations(conversations, batch_size, process_func=self.preprocess_dataset):
-            text = processor.apply_chat_template(
-                batch, tokenize=False, add_generation_prompt=True
-            )
-            image_inputs = self.process_vision_info(batch)
-            inputs = processor(
-                text=text,
-                images=image_inputs,
-                videos=None,
-                padding=True,
-                return_tensors="pt",
-            )
-            calib_data.append(inputs)
-        del processor
-        return finalize_conversation_batches(
-            calib_data, sort=sort, min_length=min_length, label=label
-        )
+    @classmethod
+    def prepare_inputs_for_conversations(cls, processor, conversations):
+        return prepare_text_template_batch(processor, conversations, images=cls.process_vision_info(conversations))

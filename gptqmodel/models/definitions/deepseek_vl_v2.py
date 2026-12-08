@@ -3,17 +3,16 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from typing import Any, Dict, Optional
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Optional
 
 import torch
-from PIL import Image
 from torch import nn
-from transformers import ProcessorMixin
 
 from ...utils.calibration import batched_conversations
 from ...utils.image import fetch_image
-from ...utils.model import MODALITY, get_module, move_to
-from ...utils.offload import offload_to_disk
+from ...utils.model import MODALITY, get_module
 from ...utils.torch import as_torch_device
 from .._const import CPU
 from ..base import BaseQModel
@@ -22,7 +21,13 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 
+if TYPE_CHECKING:
+    from PIL import Image
+
+
 class DeepSeekVLV2QModel(BaseQModel):
+    awq_groups_from_tree_order = True
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.deepseek_vl_v2.configuration_deepseek_vl_v2.DeepseekVLV2Config",
         model_class="gptqmodel.models.ports.deepseek_vl_v2.modeling_deepseek_vl_v2.DeepseekVLV2ForCausalLM",
@@ -34,6 +39,8 @@ class DeepSeekVLV2QModel(BaseQModel):
     require_pkgs = ["timm>=1.0.22", "einops>=0.8.1"]
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
+    calibration_vision_module = "vision"
+    calibration_vision_input_keys = ("images",)
 
     dynamic_expert_index = "n_routed_experts"
     pre_lm_head_norm_module = "language.model.norm"
@@ -79,6 +86,13 @@ class DeepSeekVLV2QModel(BaseQModel):
     ]
 
     _direct_parameter_names = ("image_newline", "view_seperator", "view_separator", "tile_indicators")
+
+    calibration_device_modules = (
+        "language.model.embed_tokens",
+        "language.model.norm",
+        "vision",
+        "projector",
+    )
 
     @classmethod
     def extract_layers_node(cls):
@@ -129,69 +143,22 @@ class DeepSeekVLV2QModel(BaseQModel):
         ]
 
     def pre_quantize_generate_hook_start(self):
-        if self.turtle_model is not None:
+        if self.checkpoint_source is not None:
             self.shell_direct_meta_materialize(target_submodule=self.model, device=self.quantize_config.device)
-        language_model = self.model.language.model
-        self.shell_module_materialize(language_model.embed_tokens, self.quantize_config.device)
-        self.shell_module_materialize(language_model.norm, self.quantize_config.device)
-        self.shell_module_materialize(self.model.vision, self.quantize_config.device)
-        self.shell_module_materialize(self.model.projector, self.quantize_config.device)
+        super().pre_quantize_generate_hook_start()
         self._move_direct_parameters(as_torch_device(self.quantize_config.device))
 
     def pre_quantize_generate_hook_end(self):
-        language_model = self.model.language.model
         self._move_direct_parameters(CPU)
-        if self.quantize_config.offload_to_disk:
-            offload_to_disk(
-                model=language_model,
-                module=language_model.embed_tokens,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=language_model,
-                module=language_model.norm,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=self.model,
-                module=self.model.vision,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=self.model,
-                module=self.model.projector,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            return
-
-        language_model.embed_tokens = move_to(language_model.embed_tokens, device=CPU)
-        language_model.norm = move_to(language_model.norm, device=CPU)
-        self.model.vision = move_to(self.model.vision, device=CPU)
-        self.model.projector = move_to(self.model.projector, device=CPU)
+        super().pre_quantize_generate_hook_end()
 
     @staticmethod
     def process_vision_info(conversation: list[dict]) -> Optional[list[Image.Image]]:
         image_inputs = []
         for message in conversation:
             for image in message.get("images", []) or []:
-                if isinstance(image, Image.Image):
-                    image_inputs.append(image.convert("RGB"))
-                else:
-                    image_inputs.append(fetch_image({"image": image}).convert("RGB"))
+                image_inputs.append(fetch_image({"image": image}).convert("RGB"))
         return image_inputs or None
-
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
-
-    def load_processor(self) -> ProcessorMixin:
-        if self.processor is not None:
-            return self.processor
-        tokenizer = getattr(self.tokenizer, "tokenizer", self.tokenizer)
-        return self.loader.load_processor(
-            self.model_local_path,
-            config=self.model.config,
-            tokenizer=tokenizer,
-        )
 
     def _prepare_calibration_batches(self, conversations):
         processor = self.load_processor()
@@ -225,19 +192,6 @@ class DeepSeekVLV2QModel(BaseQModel):
             options=kwargs,
             prepare_conversations=self._prepare_calibration_batches,
         )
-
-    def move_input_capture_example(self, example: Dict[str, Any], data_device: torch.device) -> Dict[str, Any]:
-        example = super().move_input_capture_example(example, data_device)
-        images = example.get("images")
-        if torch.is_tensor(images):
-            first_parameter = next(self.model.vision.parameters(), None)
-            vision_device = getattr(first_parameter, "device", images.device)
-            vision_dtype = getattr(self.model.vision, "dtype", None)
-            if not isinstance(vision_dtype, torch.dtype):
-                vision_dtype = getattr(first_parameter, "dtype", None)
-            if isinstance(vision_dtype, torch.dtype):
-                example["images"] = images.to(device=vision_device, dtype=vision_dtype)
-        return example
 
 
 __all__ = ["DeepSeekVLV2QModel"]

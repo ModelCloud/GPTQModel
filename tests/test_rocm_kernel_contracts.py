@@ -30,9 +30,11 @@ from gptqmodel.utils.backend import BACKEND
 ROCM_KERNELS = set("""
     AllSparkLinear AllSparkAwqLinear AwqGEMMTritonLinear AwqGEMVTritonLinear
     GGUFTritonKernel TorchFP8Linear BitsAndBytesLinear
-    TorchLinear TorchQuantEmbeddings AwqTorchLinear QQQTorchLinear
+    TorchLinear TorchQuantEmbeddings AwqTorchLinear QQQTorchLinear SinqLinear
     GGUFTorchLinear ParoLinear ParoTritonLinear VPTQLinear NF12Linear CPTCLinear
-    MacaqLinear MacaqTritonLinear
+    MacaqLinear MacaqTritonLinear TetraLinear TetraTritonLinear TwlaTorchLinear
+    FITQLinear FITQCudaLinear
+    NVFP4Linear
     AwqGEMVFastTorchLinear LLMAwqTorchLinear
     TTBlockfloatLinear
 """.split())
@@ -48,7 +50,7 @@ OTHER_KERNELS = set("""
     TorchFusedLinear TorchFusedAwqLinear TorchAtenLinear TorchAtenAwqLinear
     TorchCpuAvx512Linear TorchCpuAvx512AwqLinear TorchInt8Linear TorchInt8AwqLinear
     AwqGEMVTorchLinear
-    GGUFCppKernel MlxQuantLinear GPTQMarlinMlxQuantLinear GPTQBitBLASMlxQuantLinear
+    GGUFCppKernel FITQCpuLinear MlxQuantLinear GPTQMarlinMlxQuantLinear GPTQBitBLASMlxQuantLinear
     AwqMlxQuantLinear AWQMarlinMlxQuantLinear AWQBitBLASMlxQuantLinear
     AwqGemvMlxQuantLinear AwqGemvFastMlxQuantLinear LLMAwqMlxQuantLinear
     ParoMlxQuantLinear QQQMlxQuantLinear GGUFMlxQuantLinear

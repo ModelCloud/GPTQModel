@@ -14,7 +14,7 @@ from transformers import Qwen2_5_VLTextConfig as OracleTextConfig
 from transformers.models.qwen2_5_vl.modeling_qwen2_5_vl import Qwen2_5_VLTextModel as OracleTextModel
 
 from gptqmodel import CalibrationConfig
-from gptqmodel.models.definitions.qwen2_5_vl import Qwen2_5_VLQModel
+from gptqmodel.models.definitions.qwen2_5_vl import Qwen2_5_VLQModel, Qwen2_5_VLTextQModel
 from gptqmodel.models.ports.native.qwen2_5_vl.configuration_qwen2_5_vl import Qwen2_5_VLConfig, Qwen2_5_VLTextConfig
 from gptqmodel.models.ports.native.qwen2_5_vl.modeling_qwen2_5_vl import (
     Qwen2_5_VLForConditionalGeneration,
@@ -77,9 +77,9 @@ def test_text_alias_is_exact_native_headless_backbone_and_root_tree():
     assert not hasattr(model, "lm_head") and model.get_output_embeddings() is None
     assert not model.can_generate() and not hasattr(model, "generate")
     assert output.past_key_values.get_seq_length() == 4
-    tree = Qwen2_5_VLQModel._resolve_effective_module_tree(model, None)
-    with Qwen2_5_VLQModel._module_tree_context(tree):
-        assert Qwen2_5_VLQModel.extract_layers_node() == ["layers"]
+    tree = Qwen2_5_VLTextQModel._resolve_effective_module_tree(model, None)
+    with Qwen2_5_VLTextQModel._module_tree_context(tree):
+        assert Qwen2_5_VLTextQModel.extract_layers_node() == ["layers"]
 
 
 def test_composite_remains_exact_native_class():
@@ -123,6 +123,16 @@ def save_tokenizer(path):
         bos_token="[BOS]",
         eos_token="[EOS]",
         unk_token="[UNK]",
+    ).save_pretrained(path)
+
+
+def save_processor(path):
+    from transformers import Qwen2_5_VLProcessor, Qwen2VLImageProcessor, Qwen2VLVideoProcessor
+
+    Qwen2_5_VLProcessor(
+        image_processor=Qwen2VLImageProcessor(patch_size=2, temporal_patch_size=2, merge_size=2),
+        tokenizer=PreTrainedTokenizerFast.from_pretrained(path),
+        video_processor=Qwen2VLVideoProcessor(patch_size=2, temporal_patch_size=2, merge_size=2),
     ).save_pretrained(path)
 
 
@@ -516,6 +526,10 @@ def test_public_awq_packs_all_linears_and_reloads_twice(tmp_path, offload, kv_he
         destination = tmp_path / f"packed-{cycle}"
         wrapped.save(str(destination))
         assert list(destination.glob("*.safetensors")) and not list(destination.glob("*.bin"))
+        # Control: a headless text model has no dense definition-owned linear
+        # tower, so the writer must not invent an exclusion list for it.
+        payload = json.loads((destination / "config.json").read_text())["quantization_config"]
+        assert "modules_to_not_convert" not in payload
         wrapped = GPTQModel.load(
             str(destination),
             backend=BACKEND.TORCH,
@@ -532,3 +546,85 @@ def test_public_awq_packs_all_linears_and_reloads_twice(tmp_path, offload, kv_he
             torch.testing.assert_close(
                 wrapped.model(**calibration[0], use_cache=False).last_hidden_state, expected, atol=0, rtol=0
             )
+
+
+def test_awq_export_publishes_definition_dense_vision_tower(tmp_path):
+    """#6192: AWQ keeps the vision tower dense and must say so in the checkpoint.
+
+    HF's AWQ loader only skips modules named in `modules_to_not_convert`.
+    Without `model.visual`, `replace_with_awq_linear` builds AWQ layers for
+    the dense vision MLPs, so the load fails on kernel shape constraints (or
+    leaves those layers uninitialized when the shapes happen to fit).
+    """
+    from safetensors import safe_open
+    from transformers.quantizers.quantizers_utils import should_convert_module
+
+    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel.quantization import AWQConfig
+
+    source = tmp_path / "source"
+    Qwen2_5_VLQModel.loader.from_config(composite_config(), attn_implementation="eager").eval().save_pretrained(source)
+    save_tokenizer(source)
+    save_processor(source)
+    wrapped = GPTQModel.load(
+        str(source),
+        quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None),
+        backend=BACKEND.TORCH,
+        dtype=torch.float16,
+        attn_implementation="eager",
+    )
+    calibration = [
+        {"input_ids": torch.tensor([[1, 4, 7, 13, 9, 12, 6, 8]]), "attention_mask": torch.ones(1, 8, dtype=torch.long)}
+        for _ in range(2)
+    ]
+    wrapped.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    destination = tmp_path / "awq"
+    wrapped.save(str(destination))
+
+    config_payload = json.loads((destination / "config.json").read_text())["quantization_config"]
+    quantize_payload = json.loads((destination / "quantize_config.json").read_text())
+    declared = config_payload.get("modules_to_not_convert") or []
+    assert declared == (quantize_payload.get("modules_to_not_convert") or [])
+    # The writer may publish the definition container or resolve it to the
+    # concrete dense modules; both name the same tower.
+    assert declared
+    assert all(name == "model.visual" or name.startswith("model.visual.") for name in declared)
+
+    # The exact predicate transformers' `replace_with_awq_linear` uses.
+    for name in (
+        "model.visual.blocks.0.attn.qkv",
+        "model.visual.blocks.0.mlp.gate_proj",
+        "model.visual.merger.mlp.0",
+    ):
+        assert not should_convert_module(name, declared), name
+    assert should_convert_module("model.language_model.layers.0.mlp.gate_proj", declared)
+
+    # Tie the metadata to the published tensors: the tower kept dense weights
+    # while the decoder projections were packed.
+    keys = set()
+    for shard in destination.glob("*.safetensors"):
+        with safe_open(shard, framework="pt") as handle:
+            keys.update(handle.keys())
+    # A definition may rename its keys on save (Qwen VL writes the source
+    # layout `visual.*` / `model.layers.*`), so match the tensor by suffix
+    # instead of pinning the runtime prefix (#6360).
+    def _saved(suffix):
+        return [key for key in keys if key == suffix or key.endswith(f".{suffix}")]
+
+    assert _saved("visual.blocks.0.mlp.gate_proj.weight")
+    assert not any(
+        ".visual." in f".{key}" and key.endswith(("qweight", "qzeros", "scales")) for key in keys
+    )
+    assert _saved("layers.0.mlp.gate_proj.qweight")
+
+    # Reload and re-save through the writer's loaded-checkpoint branch: the
+    # exclusion must survive a round trip and keep the tower dense.
+    reloaded = GPTQModel.load(
+        str(destination), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn_implementation="eager"
+    )
+    assert type(reloaded.model.model.visual.blocks[0].mlp.gate_proj) is torch.nn.Linear
+    assert type(reloaded.model.model.language_model.layers[0].mlp.gate_proj) is not torch.nn.Linear
+    resaved = tmp_path / "resaved"
+    reloaded.save(str(resaved))
+    resaved_payload = json.loads((resaved / "config.json").read_text())["quantization_config"]
+    assert resaved_payload.get("modules_to_not_convert") == declared

@@ -1,0 +1,307 @@
+<!-- SPDX-FileCopyrightText: 2026 ModelCloud.ai
+SPDX-License-Identifier: Apache-2.0 -->
+
+# NVFP4 weight-only quantization
+
+NVFP4 stores each weight as a 4-bit E2M1 code, with one E4M3 block scale per
+16 input columns and one FP32 per-tensor multiplier. GPT-QModel produces that
+layout from a dense model with GPTQ's sequential error-feedback solve; the
+block scale of every 16-column group is chosen by **Schur Replay**
+([arXiv:2609.36654](https://arxiv.org/abs/2609.36654)) or by the max-scaled
+baseline. Activations keep the model's dtype.
+
+## What changed
+
+GPT-QModel already decoded NVFP4 checkpoints written by ModelOpt/torchao
+(`TorchFP4Linear`) and could quantize *activations* to NVFP4 for a GPTQ INT4
+weight. Neither path could produce NVFP4 **weights**.
+
+| Area | Before | After |
+| --- | --- | --- |
+| Weight format | INT4 affine (GPTQ) or MXFP4 (MACaQ); NVFP4 only loadable | `FORMAT.NVFP4` with E2M1 nibbles, E4M3 block scales, FP32 multiplier |
+| Solver | — | GPTQ recursion with a per-group scale selector (`schur_replay` or `max`) |
+| Checkpoint | — | GPT-QModel NVFP4 `weight` / `weight_scale` / `weight_scale_2` |
+| Kernel | `TorchFP4Linear` (load-only) | `NVFP4Linear` packs, runs, and re-saves; fused W4A16 Triton GEMM on accelerators, portable FP32 tile decoder elsewhere |
+| Config | — | `NVFP4Config()` |
+
+## Quantization flow
+
+```mermaid
+flowchart TD
+    A["QuantizeConfig method=nvfp4"] --> B["_resolve_quantize_config_class"]
+    B --> C["NVFP4Config validates bits=4, group_size=16, desc_act=False"]
+    C --> D["QuantizationRunPlan picks ProcessorStep.NVFP4"]
+    D --> E["NVFP4Processor captures X^T X per device"]
+    E --> F["NVFP4Task.quantize"]
+    F --> G["_damped_inverse_factor gives U = chol of inverse H"]
+    G --> H["Per 16-column group: schur_replay_group"]
+    H --> I["Compute conditional curvature from the upper factor and score replay candidates"]
+    I --> J["GPTQ error feedback into the remaining columns"]
+    J --> K["NVFP4QuantResult"]
+    K --> N["Reconstructed weights for calibration replay"]
+    K --> P["NVFP4PackedWeights"]
+    P --> L["NVFP4Linear.pack"]
+    L --> M["Checkpoint: weight, weight_scale, weight_scale_2"]
+```
+
+The selector never needs a second Hessian inverse: `U` is the same factor the
+GPTQ recursion already uses, and each group's conditional curvature
+`S_G = (U_GG^T U_GG)^-1` is computed from the upper-triangular `U_GG` once
+per group. The `max` selector uses the same GPTQ recursion and skips the
+conditional curvature calculation.
+
+## Load and save lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Dense
+    Dense --> Calibrating: quantize starts
+    Calibrating --> Packed: NVFP4Linear.pack
+    Packed --> Packed: fused W4A16 GEMM on an accelerator
+    Packed --> Packed: portable tile decode on CPU or FP32
+    Packed --> Saved: save writes packed NVFP4 tensors
+    Saved --> Packed: GPTQModel.load rebuilds the kernel
+    Packed --> [*]
+```
+
+The saved method is `nvfp4`. GPT-QModel reads `weight_scale` as raw E4M3
+bytes during inference, source materialization for requantization, and dense
+export. ModelOpt exports typed FP8 scales and uses its own checkpoint
+configuration. [ModelOpt exporter](https://github.com/NVIDIA/Model-Optimizer/blob/main/modelopt/torch/export/unified_export_hf.py)
+
+## Execution paths
+
+`NVFP4Linear.forward` chooses one of two paths per call. The fused path runs
+the Triton W4A16 GEMM from `gptqmodel/utils/nvfp4_triton.py`: each K tile of
+the packed weight is decoded inside the kernel, multiplied by the activation
+tile with a BF16/FP16 `tl.dot`, accumulated in FP32, scaled by the
+device-resident global scale, and rounded once after the bias add. The packed
+weight never becomes a dense tensor.
+
+```mermaid
+flowchart TD
+    A["NVFP4Linear.forward(x)"] --> B{"_fused_forward_available(x)"}
+    B -->|yes| C["nvfp4_w4a16_linear"]
+    C --> D["_pick_tiles(rows, n, k)<br/>cached launch tiles"]
+    D --> E["_nvfp4_w4a16_kernel<br/>decode K tile, BF16/FP16 tl.dot, FP32 acc"]
+    E --> F["global scale, bias, one cast to x.dtype"]
+    B -->|"no: CPU, FP32, no Triton, device mismatch, grad"| G["_wide_forward(x, bias)"]
+    G --> H["_decode_tile per output tile<br/>FP32 weight tile, torch.mm"]
+    F --> I["output, dtype = x.dtype"]
+    H --> I
+    classDef fused fill:#e8f5e9,stroke:#2e7d32;
+    classDef fallback fill:#fff4e6,stroke:#b26a00;
+    class C,D,E,F fused;
+    class G,H fallback;
+```
+
+The previous forward had one path. It decoded an output-channel tile to FP32,
+ran `torch.mm`, added the bias, and rounded; every call re-decoded the whole
+layer and could not use the tensor cores.
+
+```mermaid
+flowchart LR
+    A["NVFP4Linear.forward"] --> B["_wide_forward"]
+    B --> C["_decode_tile<br/>packed nibbles to an FP32 weight tile"]
+    C --> D["torch.mm in FP32"]
+    D --> E["bias add and one cast"]
+```
+
+| Forward call | Selected path |
+| --- | --- |
+| FP16/BF16 activation, packed tensors and activation on one CUDA or ROCm device, Triton importable, no grad | `_fused_forward` → `nvfp4_w4a16_linear` |
+| FP32 activation | `_wide_forward`, exact FP32 product and one rounding |
+| CPU, `meta`, or a runtime without Triton | `_wide_forward` |
+| Activation and packed tensors on different devices | `_wide_forward` |
+| `requires_grad` under `torch.enable_grad` | `_wide_forward` |
+
+The fused path is used by both `NVFP4Linear` and the Inkling 2 expert
+projections that already called the shared scaled-WxA16 GEMM.
+
+### Measured throughput
+
+A 0.5B decoder in FP16, batch 1, 512-token prefill and 64-token greedy decode,
+same harness for every row (`scripts/benchmark_nvfp4_throughput.py`; add
+`--portable` for the Torch path):
+
+| Device family | Dense decode tok/s | Fused NVFP4 decode tok/s | Dense prefill tok/s | Fused NVFP4 prefill tok/s |
+| --- | ---: | ---: | ---: | ---: |
+| NVIDIA CUDA | 144.10 | 86.83 | 72,674.57 | 44,117.32 |
+| AMD ROCm | 107.33 | 72.24 | 50,087.16 | 31,658.26 |
+
+The same checkpoint on `origin/main`, which always used the Torch tile
+decoder, measured with the same harness:
+
+| Device family | Decode tok/s | Prefill tok/s |
+| --- | ---: | ---: |
+| NVIDIA CUDA | 28.10 | 11,925.29 |
+| AMD ROCm | 11.70 | 4,909.96 |
+
+| Device family | Decode speedup | Prefill speedup |
+| --- | ---: | ---: |
+| NVIDIA CUDA | 3.1x | 3.7x |
+| AMD ROCm | 6.2x | 6.4x |
+
+The absolute values move between runs; the `origin/main` to fused ratio is
+the meaningful comparison.
+
+### Apple Silicon MLX/Metal
+
+`MlxNVFP4Linear` transfers the three packed checkpoint tensors unchanged.
+The checkpoint's two-nibbles-per-byte storage is already the little-endian
+prefix of MLX's eight-nibbles-per-`uint32` NVFP4 layout, so the weight is a
+plain `uint8 -> uint32` reinterpretation. The per-tensor `weight_scale_2`
+folds into the activation, and MLX's fused NVFP4 Metal matmul decodes each
+E2M1 nibble and E4M3 block scale inside the kernel. A custom Metal GEMV and
+tiled decoder remain as a fallback for MLX builds without the native NVFP4
+mode.
+
+On an M5 Ultra with a synthetic `K=N=4096` layer, FP32 activations, medians
+of 20 warm forwards:
+
+| Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 6.18 ms | 1.66 ms | **0.17 ms** | **10x** |
+| 8 | 6.46 ms | 1.72 ms | **0.18 ms** | **9.4x** |
+| 128 | 7.61 ms | 1.82 ms | **0.25 ms** | **7.2x** |
+
+The one-token path matches the Torch FP32 reference at relative L2
+`1.6e-7`. Wider batches use MLX's matrix units and stay at relative L2
+`4.1e-4`. See [MLX runtime](mlx-runtime.md#nvfp4-linear-dispatch).
+
+## End-to-end scores
+
+Every row below was produced by the current solver (full conditional
+curvature) with the scripts named in this section.
+
+Two scripts score saved checkpoints: `scripts/benchmark_nvfp4_ppl.py` for
+WikiText-2 perplexity and `scripts/benchmark_nvfp4_arc_easy.py` for ARC-Easy
+accuracy. Both reload the checkpoint with `GPTQModel.load` before scoring, so
+the pack/save/load path is included.
+
+The perplexity protocol matches the INT4 comparison in #6063: 24 x 2048
+calibration windows from the WikiText-2 train split, 32768 evaluation tokens
+from the test split in 2048-token windows, and the same tokenizer for every
+row. GPTQ uses `group_size=128`; NVFP4 uses its fixed block of 16. Lower is
+better.
+
+| Model | dtype | FP16/BF16 | GPTQ g128 | NVFP4 max | NVFP4 Schur | Quant s (GPTQ / max / Schur) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| SmolLM2-135M | fp16 | 14.7108 | 18.8363 | 17.2005 | **16.4614** | 42.8 / 85.2 / 147.1 |
+| Qwen2.5-0.5B-Instruct | fp16 | 13.7697 | 14.9897 | 14.5516 | **14.2146** | 23.0 / 168.3 / 234.6 |
+| Llama-3.2-1B-Instruct | bf16 | 13.7819 | — | 14.9419 | **14.4305** | — / 191.9 / 344.1 |
+
+The dense and GPTQ rows reproduce the values reported in #6063
+(14.711 / 18.836 and 13.770 / 14.990), so the harness is directly comparable.
+Schur Replay lowers perplexity by 4.3% / 2.3% / 3.4% versus max-scaled NVFP4
+and by 12.6% / 5.2% versus GPTQ on the first two models. The Llama-3.2-1B
+GPTQ row is omitted because the INT4 baseline for that checkpoint is
+pathological in this build (39.2 in fp16, 45.4 in bf16, against 13.78 dense);
+it does not involve the NVFP4 path.
+
+ARC-Easy (Qwen2.5-0.5B-Instruct, 400 test questions, fixed prompt):
+
+| Config | acc | acc_norm |
+| --- | ---: | ---: |
+| dense | 0.6275 | 0.5950 |
+| GPTQ g128 | 0.5775 | 0.5500 |
+| NVFP4 max | 0.6250 | 0.6150 |
+| NVFP4 Schur | 0.6175 | 0.5750 |
+
+At 400 samples the one-sigma binomial noise is about 2.4 points, so both
+NVFP4 rows are within noise of dense, and the max-versus-Schur gaps
+(0.8 points on `acc`, 4 points on `acc_norm`) stay inside two sigma. The
+perplexity gap is the stronger signal.
+
+Schur Replay costs about 1.4-1.8x the max-scaled solve in these single-process
+runs. That is the portable Torch path, not a tuned kernel; the absolute times
+include calibration, packing and saving and vary with host load, so the ratio
+is the meaningful part.
+
+## Quantization performance
+
+The solver is launch-bound: every input column is one sequential GPTQ step,
+and Schur Replay additionally replays the candidate scales for each 16-column
+group. The portable Torch path therefore spends most of its time in small
+tensor operations, not arithmetic.
+
+`NVFP4Config.half_window` (default 4) sets the candidate window: the incoming
+max-scaled value plus `2 * half_window + 1` proposal-centered E4M3 grid
+points, so `candidates = 2 * half_window + 2` (10 at the default). The solver
+replays each group as a transient `rows x candidates x 16` FP32 tensor and
+walks the 16 columns sequentially because each column's GPTQ error feedback
+feeds the next; the column loop is the algorithm, not launch overhead that can
+be vectorized away. Both the configured path and the public solver functions
+bound `half_window` to `0..32`, which caps a group at 66 candidates (about
+6.6x the default replay tensor) and keeps the transient memory proportional to
+`rows x candidates x 16` rather than open-ended.
+
+Three changes remove the largest per-step overheads without changing the
+discrete payload:
+
+* The E2M1 level, midpoint, tie-code and E4M3 grid tables are cached per
+  device and dtype. Rebuilding them with `new_tensor` issued a synchronous
+  host-to-device copy on every call.
+* One midpoint bucket lookup now produces both the E2M1 code and its value,
+  replacing the adjacent-level gather and the duplicate `searchsorted`.
+* The commit loop stores the rounded unit value and derives the packed codes
+  once from the completed matrix; per-group score diagnostics stay on the
+  device until the final read.
+
+`scripts/benchmark_nvfp4_quantize.py` times the current solver on synthetic
+weights and a positive-definite Hessian. The before column comes from running
+the pre-change solver interleaved with the current one on the same tensors,
+so both see the same clock state. Median of 10 runs after 3 warmup pairs on
+one CUDA host:
+
+| Shape (out x in) | Selector | Before (ms) | After (ms) | Speedup |
+| --- | --- | ---: | ---: | ---: |
+| 896 x 896 | `max` | 311.1 | 76.3 | 4.1x |
+| 896 x 896 | `schur_replay` | 601.5 | 207.6 | 2.9x |
+| 4864 x 896 | `max` | 313.9 | 76.7 | 4.1x |
+| 4864 x 896 | `schur_replay` | 605.5 | 208.2 | 2.9x |
+| 896 x 4864 | `max` | 1894.8 | 444.0 | 4.3x |
+| 896 x 4864 | `schur_replay` | 3556.5 | 1164.4 | 3.1x |
+
+The solver's peak allocation is unchanged on the widest layer tested and grows
+by about 11 MB on an 896 x 896 layer, where the commit loop keeps the rounded
+unit values for the vectorized code pass.
+
+The remaining cost is the one-step-per-column commit and replay loop. A fused
+GPTQ block kernel can replace those launches later; the checkpoint and the
+selected scales are unchanged by this optimization.
+
+## Failure contracts
+
+* `desc_act=True` is rejected: the block scale covers 16 consecutive input
+  columns, and a global activation-order permutation would break the
+  checkpoint layout. `static_groups` is not offered for the same reason.
+* The format fixes `group_size=16` and `bits=4`. A group size of `-1` selects
+  the format's fixed block width.
+* `half_window` must be an integer from 0 to 32, inclusive. `NVFP4Config` and
+  the public solver functions raise `ValueError` for invalid values.
+* `in_features` must be divisible by 16.
+* The LM head is not quantized.
+* Load the checkpoint through `GPTQModel.load`. The writer warns about
+  unsupported loading through plain Transformers.
+* With fallback enabled and triggered, a layer uses max-scaled RTN under an
+  identity metric.
+
+## Storage contract
+
+The module keeps only packed storage: `weight` is `uint8 [out, in/2]`,
+`weight_scale` is `uint8 [out, in/16]`, and `weight_scale_2` is a scalar.
+The fused forward decodes one K tile inside the GEMM and never materializes
+the layer; the portable forward decodes output-channel tiles to FP32,
+multiplies, adds the bias, and rounds once to the activation dtype. No decoded
+weight survives either call.
+
+## Extension points
+
+The portable Torch forward remains the correctness reference on every
+supported family (CPU, NVIDIA CUDA, AMD ROCm) and the only path for FP32.
+The fused Triton GEMM covers FP16/BF16 on both accelerator families without
+`tl.dot_scaled`, CUTLASS or a scale permutation, so the same packed layout
+serves every device. A native CUDA/HIP kernel or a different tile policy can
+be added behind `nvfp4_w4a16_linear` as long as it keeps the packed storage
+and the forward-dtype contract.

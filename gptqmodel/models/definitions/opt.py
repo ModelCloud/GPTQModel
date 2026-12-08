@@ -8,7 +8,7 @@ from typing import List
 import torch
 
 from ...utils.model import get_module_by_name_prefix
-from ..base import BaseQModel
+from ..base import AWQFoldDeclaration, BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
 
@@ -59,6 +59,11 @@ class OptQModel(BaseQModel):
     pre_lm_head_norm_module = "model.decoder.final_layer_norm"
 
     module_tree = _PRE_NORM_TREE
+    # `out_proj` and `fc2` carry no o/down role; `fc2(relu(fc1(x)))` is exact for positive scales.
+    awq_folds = (
+        AWQFoldDeclaration("self_attn.v_proj", "self_attn.out_proj"),
+        AWQFoldDeclaration("fc1", "fc2"),
+    )
 
     @classmethod
     def _resolve_effective_module_tree(cls, model, quantize_config, detector=None):

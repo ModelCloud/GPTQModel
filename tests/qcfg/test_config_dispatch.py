@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import json
+
 import pytest
 import torch
 
@@ -385,3 +387,286 @@ def test_autoawq_gemv_fast_keeps_an_explicit_pack_dtype():
     )
 
     assert cfg.pack_dtype == torch.int32
+
+
+
+# Per-class factory coercion, written out from the former `if target_cls is X`
+# chain: (coerced method, replacement for a foreign format, other kept formats,
+# kwargs normalizer and a payload it accepts).
+_FACTORY_CONTRACT = {
+    "GPTQConfig": (METHOD.GPTQ, None, (), None),
+    "ADMMQConfig": (METHOD.ADMMQ, None, (), None),
+    "AWQConfig": (METHOD.AWQ, None, (), None),
+    "CPTCConfig": (METHOD.CPTC, None, (), None),
+    "ParoConfig": (METHOD.PARO, FORMAT.PARO, (), None),
+    "QQQConfig": (METHOD.QQQ, FORMAT.QQQ, (), None),
+    "VPTQConfig": (METHOD.VPTQ, FORMAT.VPTQ, (), None),
+    "TetraConfig": (METHOD.TETRA, FORMAT.TETRA, (), None),
+    "LLVQConfig": (METHOD.LLVQ, FORMAT.LLVQ, (), None),
+    "FITQConfig": (METHOD.FITQ, FORMAT.FITQ, (), None),
+    "NF12Config": (METHOD.NF12, FORMAT.NF12, (), None),
+    "TTBlockfloatConfig": (METHOD.TT_BLOCKFLOAT, FORMAT.TT_BLOCKFLOAT, (), None),
+    "EXL3Config": (METHOD.EXL3, FORMAT.EXL3, (), None),
+    "MacaqConfig": (METHOD.MACAQ, FORMAT.MXFP4_MACAQ, (FORMAT.MXFP4,), None),
+    "FP8Config": (METHOD.FP8, None, (), ("_normalize_fp8_kwargs", {"format": "e5m2", "weight_block_size": [128, 128]})),
+    "BitsAndBytesConfig": (METHOD.BITSANDBYTES, None, (), ("_normalize_bitsandbytes_kwargs", {"bits": 4, "format": "fp4"})),
+    "RTNConfig": (METHOD.GPTQ, None, (), ("_normalize_rtn_kwargs", {"bits": 4, "weight_only": {"method": "gguf"}})),
+    "GGUFConfig": (METHOD.GGUF, None, (), ("_normalize_gguf_kwargs", {"bits": "q4_k_m"})),
+}
+
+
+@pytest.mark.parametrize("class_name", sorted(_FACTORY_CONTRACT))
+def test_factory_payload_coercion_follows_per_class_contract(class_name, monkeypatch):
+    target_cls = getattr(config_module, class_name)
+    expected_method, forced_format, kept_formats, normalizer = _FACTORY_CONTRACT[class_name]
+    foreign = (METHOD.QQQ if expected_method == METHOD.AWQ else METHOD.AWQ).value
+    normalize = config_module._normalize_quantize_config_payload_for_target_cls
+
+    if normalizer is not None:
+        # The class's own kwargs normalizer runs exactly once, after method coercion.
+        name, extra = normalizer
+        expected = getattr(config_module, name)({**extra, "method": expected_method})
+        expected = config_module._filter_quantize_config_payload_for_target_cls(target_cls, expected)
+        assert config_module._prepare_target_quantize_config_kwargs(target_cls, {"method": foreign, **extra}) == expected
+        return
+
+    logs = []
+    monkeypatch.setattr(config_module.log, "info", lambda msg, *a, **k: logs.append(("info", msg)))
+    monkeypatch.setattr(config_module.log, "warn", lambda msg, *a, **k: logs.append(("warn", msg)))
+    out = normalize(target_cls, {"method": foreign, "format": "GEMV", "weight_only": "kept"})
+    assert out["method"] == expected_method and out["weight_only"] == "kept"
+    assert [level for level, msg in logs if f"`{target_cls.__name__}`" in msg] == ["warn"]
+    format_fixes = [msg for _, msg in logs if "Auto fix `format`" in msg]
+    if forced_format is None:
+        assert out["format"] == "GEMV" and not format_fixes
+        return
+    assert out["format"] == forced_format
+    assert format_fixes == [f"QuantizeConfig: Auto fix `format` to `{forced_format}`"]
+    for kept in (forced_format,) + kept_formats:
+        logs.clear()
+        assert normalize(target_cls, {"method": expected_method.value, "format": kept.value.upper()}) == {
+            "method": expected_method,
+            "format": kept,
+        }
+        assert not logs
+    # An unparseable format is left for the class to reject.
+    assert normalize(target_cls, {"format": "not-a-format"})["format"] == "not-a-format"
+
+
+_GPTQ_FORMATS = (FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P, FORMAT.MARLIN, FORMAT.BITBLAS)
+
+# Per-class answers, written out from the former one-line method overrides:
+# (allowed method, export formats, `desc_act=None` default, weight-only
+# lifecycle, load-only).
+_DECLARED_CONTRACT = {
+    "GPTQConfig": (METHOD.GPTQ, _GPTQ_FORMATS, False, False, False),
+    "ADMMQConfig": (METHOD.ADMMQ, _GPTQ_FORMATS, False, False, False),
+    "OstQuantConfig": (METHOD.OSTQUANT, _GPTQ_FORMATS, False, False, False),
+    "AWQConfig": (
+        METHOD.AWQ,
+        (FORMAT.GEMM, FORMAT.GEMV, FORMAT.GEMV_FAST, FORMAT.MARLIN, FORMAT.BITBLAS, FORMAT.LLM_AWQ),
+        False, False, False,
+    ),
+    "ParoConfig": (METHOD.PARO, (FORMAT.PARO,), True, False, False),
+    "QQQConfig": (METHOD.QQQ, (FORMAT.QQQ,), False, False, False),
+    "TWLAConfig": (METHOD.TWLA, (FORMAT.TWLA,), False, False, False),
+    "VPTQConfig": (METHOD.VPTQ, (FORMAT.VPTQ,), False, False, False),
+    "TetraConfig": (METHOD.TETRA, (FORMAT.TETRA,), False, False, False),
+    "LLVQConfig": (METHOD.LLVQ, (FORMAT.LLVQ,), False, False, False),
+    "FITQConfig": (METHOD.FITQ, (FORMAT.FITQ,), False, False, False),
+    "MacaqConfig": (METHOD.MACAQ, (FORMAT.MXFP4_MACAQ, FORMAT.MXFP4), False, False, False),
+    "NVFP4Config": (METHOD.NVFP4, (FORMAT.NVFP4,), False, False, False),
+    "FP8Config": (METHOD.FP8, (FORMAT.FP8,), False, True, True),
+    "CPTCConfig": (METHOD.CPTC, (FORMAT.CPTC,), False, True, False),
+    "NF12Config": (METHOD.NF12, (FORMAT.NF12,), False, True, False),
+    "TTBlockfloatConfig": (METHOD.TT_BLOCKFLOAT, (FORMAT.TT_BLOCKFLOAT,), False, True, False),
+    "BitsAndBytesConfig": (METHOD.BITSANDBYTES, (FORMAT.BITSANDBYTES,), False, True, False),
+    "EXL3Config": (METHOD.EXL3, (FORMAT.EXL3,), False, False, False),
+    "RTNConfig": (
+        METHOD.GPTQ,
+        (FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P, FORMAT.GEMM, FORMAT.GEMV, FORMAT.GEMV_FAST, FORMAT.LLM_AWQ),
+        False, True, False,
+    ),
+    "SINQConfig": (METHOD.SINQ, (FORMAT.SINQ,), False, True, False),
+    "GGUFConfig": (METHOD.GGUF, (FORMAT.GGUF,), False, True, False),
+}
+
+
+def test_declared_contract_covers_every_concrete_class():
+    assert sorted(_DECLARED_CONTRACT) == sorted(cls.__name__ for cls in config_module._CONCRETE_QUANTIZE_CONFIG_CLASSES)
+
+
+@pytest.mark.parametrize("class_name", sorted(_DECLARED_CONTRACT))
+def test_declared_method_formats_and_lifecycle_match_per_class_contract(class_name):
+    method, formats, desc_act_default, weight_only, load_only = _DECLARED_CONTRACT[class_name]
+    cls = getattr(config_module, class_name)
+    cfg = cls()
+
+    assert cfg.allowed_quant_methods() == (method,)
+    assert cfg.supported_export_formats() == formats
+    assert cfg.default_desc_act() is desc_act_default
+    assert cfg.uses_weight_only_lifecycle() is weight_only
+    assert cfg.requires_calibration_dataset() is (not weight_only)
+    assert cfg.is_load_only() is load_only
+    if class_name != "GGUFConfig":  # GGUF `desc_act` is `init=False`
+        assert cls(desc_act=None).desc_act is desc_act_default
+
+
+def test_third_party_subclass_method_overrides_still_decide():
+    from dataclasses import dataclass
+
+    def subclass(parent, **methods):
+        return dataclass(type(f"User{parent.__name__}", (parent,), {"__module__": __name__, **methods}))
+
+    paro = config_module.ParoConfig
+    assert paro(desc_act=None).desc_act is True
+    assert subclass(paro, default_desc_act=lambda self: False)(desc_act=None).desc_act is False
+    with pytest.raises(ValueError, match=r"`method` must be one of \['awq'\]"):
+        subclass(GPTQConfig, allowed_quant_methods=lambda self: (METHOD.AWQ,))()
+    narrowed = subclass(AWQConfig, supported_export_formats=lambda self: (FORMAT.GEMM,))
+    assert narrowed(format=FORMAT.GEMV).format == FORMAT.GEMM
+    assert AWQConfig(format=FORMAT.GEMV).format == FORMAT.GEMV
+    calibrated_rtn = subclass(RTNConfig, uses_weight_only_lifecycle=lambda self: False)()
+    assert calibrated_rtn.requires_calibration_dataset() is True
+    assert subclass(GPTQConfig, is_load_only=lambda self: True)().is_load_only() is True
+
+
+def test_factory_payload_coercion_gguf_gptq_and_macaq_rotation(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(config_module.log, "warn", lambda msg, *a, **k: warnings.append(msg))
+    normalize = config_module._normalize_quantize_config_payload_for_target_cls
+    assert normalize(GGUFConfig, {"method": "gptq", "bits": 4})["method"] == METHOD.GGUF
+    assert not warnings
+    payload = {"method": "macaq", "macaq_rotation": "hadamard", "rotation": None}
+    macaq = normalize(config_module.MacaqConfig, payload)
+    assert macaq["rotation"] == "hadamard" and "macaq_rotation" not in macaq
+    assert normalize(GPTQConfig, payload)["macaq_rotation"] == "hadamard"
+
+
+# `method == M or format == F` order of the former if-chain, after the GGUF,
+# weight-only, FP8 and bitsandbytes probes. None: no such trigger.
+_RESOLUTION_ORDER = (
+    ("exl3", "exl3", "EXL3Config"),
+    ("paro", "paro", "ParoConfig"),
+    ("vptq", "vptq", "VPTQConfig"),
+    ("tetra", "tetra", "TetraConfig"),
+    ("llvq", "llvq", "LLVQConfig"),
+    ("fitq", "fitq", "FITQConfig"),
+    (None, "mxfp4_macaq", "MacaqConfig"),
+    ("nf12", "nf12", "NF12Config"),
+    ("cptc", "cptc", "CPTCConfig"),
+    ("tt-blockfloat", "tt_blockfloat", "TTBlockfloatConfig"),
+    ("qqq", "qqq", "QQQConfig"),
+    ("admmq", None, "ADMMQConfig"),
+    ("awq", None, "AWQConfig"),
+)
+# Every earlier row's format paired with every later row's method.
+_RESOLUTION_CASES = [
+    ({"method": later_method, "format": earlier_format}, earlier_name)
+    for index, (_, earlier_format, earlier_name) in enumerate(_RESOLUTION_ORDER)
+    for later_method, _, _ in _RESOLUTION_ORDER[index + 1:]
+    if earlier_format is not None and later_method is not None
+]
+
+
+@pytest.mark.parametrize(
+    "payload,expected_name",
+    _RESOLUTION_CASES
+    + [
+        ({"method": "admmq", "format": "gemm"}, "ADMMQConfig"),
+        ({"method": "awq", "format": "gptq"}, "AWQConfig"),
+        ({"method": "gptq", "format": "gemv"}, "AWQConfig"),
+        ({"method": "macaq", "format": "exl3"}, "MacaqConfig"),
+        ({"method": "exl3", "format": "fp8"}, "FP8Config"),
+        ({"method": "paro", "format": "bitsandbytes"}, "BitsAndBytesConfig"),
+        ({"method": "gptq", "format": "marlin"}, "GPTQConfig"),
+        ({"method": "awq", "format": "marlin"}, "AWQConfig"),
+        ({"method": "bogus", "format": "bogus"}, "GPTQConfig"),
+    ],
+)
+def test_quantize_config_class_resolution_order(payload, expected_name):
+    assert config_module._resolve_quantize_config_class(payload).__name__ == expected_name
+
+
+# Non-default constructor kwargs so a reload that drops a class's own
+# normalization (MACaQ `macaq_rotation`, GGUF/BnB/FP8 formats) is visible.
+_SUBCLASS_CONSTRUCTOR_KWARGS = {
+    "AWQConfig": {"format": FORMAT.GEMV, "sym": False},
+    "MacaqConfig": {"rotation": "none"},
+    "FP8Config": {"format": "float8_e5m2"},
+    "BitsAndBytesConfig": {"format": "nf4"},
+    "GGUFConfig": {"bits": "q4_k_m"},
+}
+
+# Legacy payloads without `sym` that go through each class's
+# `_FACTORY_KWARGS_NORMALIZER` or its own method/format coercion.
+_SUBCLASS_LEGACY_PAYLOADS = {
+    "AWQConfig": {"bits": 4, "zero_point": True, "version": "gemm"},
+    "MacaqConfig": {"method": "macaq", "macaq_rotation": "none"},
+    "FP8Config": {"method": "fp8", "fmt": "e5m2"},
+    "BitsAndBytesConfig": {"method": "bitsandbytes", "bnb_quant_type": "nf4"},
+    "GGUFConfig": {"method": "gptq", "bits": 4, "format": "q_k_m"},
+}
+
+
+def _third_party_subclass(parent):
+    from dataclasses import dataclass
+
+    return dataclass(type(f"User{parent.__name__}", (parent,), {"__module__": __name__}))
+
+
+def _capture_warnings(monkeypatch, cls_name):
+    messages = []
+    monkeypatch.setattr(
+        config_module.log, "warn", lambda msg, *a, **k: messages.append(str(msg).replace(f"`{cls_name}`", "`<CLS>`"))
+    )
+    return messages
+
+
+@pytest.mark.parametrize("parent", config_module._CONCRETE_QUANTIZE_CONFIG_CLASSES, ids=lambda cls: cls.__name__)
+def test_third_party_subclass_round_trips_like_its_parent(parent, tmp_path, monkeypatch):
+    sub = _third_party_subclass(parent)
+    kwargs = _SUBCLASS_CONSTRUCTOR_KWARGS.get(parent.__name__, {})
+    original = sub(**kwargs)
+    # The parent built directly, never through a loader, is the oracle.
+    expected = parent(**kwargs).to_dict()
+    assert original.to_dict() == expected
+
+    payload = json.loads(json.dumps(original.to_dict(), indent=2))
+    original.save_pretrained(str(tmp_path))
+    parent_warnings = _capture_warnings(monkeypatch, parent.__name__)
+    parent.from_pretrained(str(tmp_path))
+    sub_warnings = _capture_warnings(monkeypatch, sub.__name__)
+    loaded = [sub.from_quant_config(payload), sub.from_pretrained(str(tmp_path))]
+
+    for cfg in loaded:
+        assert type(cfg) is sub
+        assert cfg.quant_method == original.quant_method
+        assert cfg.format == original.format
+        assert cfg.to_dict() == expected
+    assert not [msg for msg in sub_warnings if "incompatible" in msg]
+    assert sub_warnings == parent_warnings + parent_warnings
+
+
+@pytest.mark.parametrize("class_name", sorted(_SUBCLASS_LEGACY_PAYLOADS))
+def test_third_party_subclass_loads_legacy_payload_like_its_parent(class_name, monkeypatch):
+    parent = getattr(config_module, class_name)
+    sub = _third_party_subclass(parent)
+    payload = _SUBCLASS_LEGACY_PAYLOADS[class_name]
+
+    parent_warnings = _capture_warnings(monkeypatch, parent.__name__)
+    expected = parent.from_quant_config(json.loads(json.dumps(payload)))
+    sub_warnings = _capture_warnings(monkeypatch, sub.__name__)
+    cfg = sub.from_quant_config(json.loads(json.dumps(payload)))
+
+    assert type(expected) is parent and type(cfg) is sub
+    assert cfg.to_dict() == expected.to_dict()
+    assert sub_warnings == parent_warnings
+
+
+def test_every_concrete_quantizer_config_is_public():
+    import gptqmodel
+    from gptqmodel.quantization.config import _CONCRETE_QUANTIZE_CONFIG_CLASSES
+
+    for config_cls in _CONCRETE_QUANTIZE_CONFIG_CLASSES:
+        assert getattr(gptqmodel, config_cls.__name__) is config_cls

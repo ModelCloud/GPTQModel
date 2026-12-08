@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Issue #4387 item 3: FP8 checkpoint load must not widen packed weights.
 
-Accelerate casts every floating checkpoint tensor to the requested model
-dtype.  For an FP8 checkpoint that materializes each packed ``weight`` as
+The checkpoint loader casts every floating checkpoint tensor to the requested
+model dtype.  For an FP8 checkpoint that materializes each packed ``weight`` as
 FP16/BF16 on the target device until the loader re-reads the FP8 bytes, so
 the load peak is roughly twice the resident footprint.  The loader now hands
-Accelerate a temporary checkpoint without the packed weights and restores
+the generic checkpoint loader a view without the packed weights and restores
 those bytes straight from the source checkpoint.
 """
 
@@ -16,17 +16,14 @@ import gc
 import json
 import os
 
-import accelerate
 import pytest
 import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
 
+import gptqmodel.utils.model as model_utils
 from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
-from gptqmodel.utils.model import (
-    _restore_checkpoint_buffers,
-    load_checkpoint_in_model_then_tie_weights,
-)
+from gptqmodel.weight_loader import Placement, WeightLoader
 
 
 class _FP8LoadModel(torch.nn.Module):
@@ -131,34 +128,26 @@ def _checkpoint_keys(path):
         return set(handle.keys())
 
 
-def _capture_accelerate_checkpoint(monkeypatch):
+def _capture_generic_checkpoint(monkeypatch):
     seen = {"calls": 0}
-    real = accelerate.load_checkpoint_in_model
+    real = model_utils._load_with_weight_loader
 
-    def wrapper(model, *args, **kwargs):
+    def wrapper(model, checkpoint, **kwargs):
         seen["calls"] += 1
-        checkpoint = kwargs.get("checkpoint")
-        if checkpoint is None and args:
-            checkpoint = args[0]
         seen["keys"] = _checkpoint_keys(checkpoint)
-        return real(model, *args, **kwargs)
+        return real(model, checkpoint, **kwargs)
 
-    monkeypatch.setattr(accelerate, "load_checkpoint_in_model", wrapper)
+    monkeypatch.setattr(model_utils, "_load_with_weight_loader", wrapper)
     return seen
 
 
-def _old_path_load(model, checkpoint, fp8_dtypes, metadata_names, device_map):
-    """Reproduce the pre-fix load: Accelerate widens FP8, then the loader restores it."""
+def _old_path_load(model, checkpoint, fp8_dtypes, metadata_names, device):
+    """Reproduce the pre-fix load: the generic loader widens FP8, then the loader restores it."""
 
-    accelerate.load_checkpoint_in_model(
-        model,
-        checkpoint=str(checkpoint),
-        dtype=torch.bfloat16,
-        device_map=device_map,
-    )
+    WeightLoader(Placement.single(device), dtype=torch.bfloat16).load(model, str(checkpoint))
     restore = dict(fp8_dtypes)
     restore.update(dict.fromkeys(metadata_names, torch.float32))
-    _restore_checkpoint_buffers(
+    model_utils._restore_checkpoint_buffers(
         model,
         checkpoint,
         restore,
@@ -180,19 +169,19 @@ def _save_sharded(tmp_path, tensors, fp8_names):
     return index
 
 
-def test_fp8_load_keeps_packed_weights_out_of_accelerate(tmp_path, monkeypatch):
+def test_fp8_load_keeps_packed_weights_out_of_generic_loader(tmp_path, monkeypatch):
     model = _FP8LoadModel()
     tensors = _payload(model)
     fp8_dtypes, metadata_names = _load_options(model)
     checkpoint = tmp_path / "model.safetensors"
     save_file(tensors, checkpoint, metadata={"format": "pt"})
 
-    seen = _capture_accelerate_checkpoint(monkeypatch)
-    load_checkpoint_in_model_then_tie_weights(
+    seen = _capture_generic_checkpoint(monkeypatch)
+    model_utils.load_checkpoint_in_model_then_tie_weights(
         model,
         checkpoint=str(checkpoint),
         dtype=torch.bfloat16,
-        device_map={"": "cpu"},
+        placement=Placement.single("cpu"),
         keep_in_fp32_modules=metadata_names,
         fp32_bf16_buffer_names=metadata_names,
         packed_fp8_buffer_dtypes=fp8_dtypes,
@@ -201,10 +190,10 @@ def test_fp8_load_keeps_packed_weights_out_of_accelerate(tmp_path, monkeypatch):
     # #5584: an FP8 checkpoint now takes the lazy placement path, so Accelerate
     # is not called at all; the copy fallback still hands it a checkpoint
     # without the packed weights. Either way it never sees them.
-    accelerate_keys = seen.get("keys", set())
-    assert set(fp8_dtypes).isdisjoint(accelerate_keys)
+    loader_keys = seen.get("keys", set())
+    assert set(fp8_dtypes).isdisjoint(loader_keys)
     if seen["calls"]:
-        assert set(tensors) - set(fp8_dtypes) <= accelerate_keys
+        assert set(tensors) - set(fp8_dtypes) <= loader_keys
     assert all(
         module.weight.dtype == module.fp8_dtype for _, module in _fp8_modules(model)
     )
@@ -212,7 +201,7 @@ def test_fp8_load_keeps_packed_weights_out_of_accelerate(tmp_path, monkeypatch):
 
     reference = _FP8LoadModel()
     _old_path_load(
-        reference, checkpoint, fp8_dtypes, metadata_names, device_map={"": "cpu"}
+        reference, checkpoint, fp8_dtypes, metadata_names, device="cpu"
     )
     _assert_bitwise(model, reference.state_dict())
 
@@ -226,12 +215,12 @@ def test_fp8_load_subset_handles_shards_and_key_conversion(tmp_path, monkeypatch
     fp8_dtypes, metadata_names = _load_options(model)
     index = _save_sharded(tmp_path, tensors, set(fp8_dtypes))
 
-    seen = _capture_accelerate_checkpoint(monkeypatch)
-    load_checkpoint_in_model_then_tie_weights(
+    seen = _capture_generic_checkpoint(monkeypatch)
+    model_utils.load_checkpoint_in_model_then_tie_weights(
         model,
         checkpoint=str(index),
         dtype=torch.bfloat16,
-        device_map={"": "cpu"},
+        placement=Placement.single("cpu"),
         keep_in_fp32_modules=metadata_names,
         fp32_bf16_buffer_names=metadata_names,
         packed_fp8_buffer_dtypes=fp8_dtypes,
@@ -241,10 +230,10 @@ def test_fp8_load_subset_handles_shards_and_key_conversion(tmp_path, monkeypatch
     # #5584: an FP8 checkpoint now takes the lazy placement path, so Accelerate
     # is not called at all; the copy fallback still hands it a checkpoint
     # without the packed weights. Either way it never sees them.
-    accelerate_keys = seen.get("keys", set())
-    assert set(fp8_dtypes).isdisjoint(accelerate_keys)
+    loader_keys = seen.get("keys", set())
+    assert set(fp8_dtypes).isdisjoint(loader_keys)
     if seen["calls"]:
-        assert set(tensors) - set(fp8_dtypes) <= accelerate_keys
+        assert set(tensors) - set(fp8_dtypes) <= loader_keys
     assert all(
         module.weight.dtype == module.fp8_dtype for _, module in _fp8_modules(model)
     )
@@ -271,7 +260,7 @@ def test_fp8_load_peak_drops_and_skips_model_dtype_materialization(tmp_path):
     old_model = _FP8LoadModel(count=count, size=size)
     torch.cuda.empty_cache()
     torch.cuda.reset_peak_memory_stats()
-    _old_path_load(old_model, checkpoint, fp8_dtypes, metadata_names, {"": "cuda"})
+    _old_path_load(old_model, checkpoint, fp8_dtypes, metadata_names, "cuda:0")
     old_peak = torch.cuda.max_memory_allocated()
     del old_model
     gc.collect()
@@ -279,11 +268,11 @@ def test_fp8_load_peak_drops_and_skips_model_dtype_materialization(tmp_path):
 
     new_model = _FP8LoadModel(count=count, size=size)
     torch.cuda.reset_peak_memory_stats()
-    load_checkpoint_in_model_then_tie_weights(
+    model_utils.load_checkpoint_in_model_then_tie_weights(
         new_model,
         checkpoint=str(checkpoint),
         dtype=torch.bfloat16,
-        device_map={"": "cuda"},
+        placement=Placement.single("cuda"),
         keep_in_fp32_modules=metadata_names,
         fp32_bf16_buffer_names=metadata_names,
         packed_fp8_buffer_dtypes=fp8_dtypes,

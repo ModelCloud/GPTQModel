@@ -87,6 +87,19 @@ def word_embeddings_tied(config) -> bool:
 
 
 def _declared_tied_weights_keys(model) -> Dict[str, str]:
+    # `all_tied_weights_keys` is a construction-time cache. Defuser can later
+    # split a fused `gate_up_proj` into `gate_proj`/`up_proj`, which makes that
+    # cache name parameters the live model no longer owns. Expand the model's
+    # declared mapping against the current parameter tree instead, as the
+    # loader's placement and save paths already do.
+    getter = getattr(model, "get_expanded_tied_weights_keys", None)
+    if callable(getter):
+        try:
+            expanded = getter(all_submodels=True)
+        except TypeError:  # pragma: no cover - older signature
+            expanded = getter()
+        if isinstance(expanded, dict) and expanded:
+            return dict(expanded)
     declared = getattr(model, "all_tied_weights_keys", None)
     if isinstance(declared, dict):
         return dict(declared)
@@ -303,8 +316,7 @@ def lm_head_quantization_is_tied(gptq_model, lm_head_name: Optional[str] = None)
 
     # Deferred: `utils/model.py` imports this module, so a module-level import
     # here would be circular.
-    from accelerate.utils import find_tied_parameters
-
+    from ..weight_loader import find_tied_parameters
     from .model import get_module
 
     model = getattr(gptq_model, "model", None)
@@ -341,7 +353,7 @@ def lm_head_quantization_is_tied(gptq_model, lm_head_name: Optional[str] = None)
             if same_storage:
                 return True
 
-    # 2. Accelerate's tied-parameter report (materialized parameters only).
+    # 2. ``find_tied_parameters`` (materialized parameters only).
     if any(
         f"{lm_head_name}.weight" in names
         for names in find_tied_parameters(model)
@@ -356,7 +368,7 @@ def lm_head_quantization_is_tied(gptq_model, lm_head_name: Optional[str] = None)
         # A materialized head either has its own storage or shares it; the
         # identity check above already covered the shared case.
         return False
-    checker = getattr(getattr(gptq_model, "turtle_model", None), "has_checkpoint_tensor", None)
+    checker = getattr(getattr(gptq_model, "checkpoint_source", None), "has_checkpoint_tensor", None)
     if not callable(checker):
         return False
     if not checker(target_model=model, target_submodule=lm_head_module):

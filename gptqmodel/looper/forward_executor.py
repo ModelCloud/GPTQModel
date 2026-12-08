@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import torch
 
@@ -26,7 +26,7 @@ from ..utils.looper_helpers import (
 )
 from ..utils.model import move_to, nested_move_to
 from ..utils.torch import torch_sync
-from .loop_processor import resolve_calibration_keep_mask
+from .input_cache import spill_writer
 
 
 if TYPE_CHECKING:  # pragma: no cover - imports for typing only
@@ -34,6 +34,26 @@ if TYPE_CHECKING:  # pragma: no cover - imports for typing only
 
     from .loop_processor import LoopProcessor
     from .module_looper import ModuleLooper
+
+
+def position_ids_for_batch(
+    position_ids: Optional[Sequence[Optional[torch.Tensor]]],
+    batch_index: int,
+) -> Optional[torch.Tensor]:
+    """Return one calibration batch's captured ``position_ids``, or ``None``.
+
+    Capture keeps ``position_ids`` parallel to ``layer_inputs``: a batch whose
+    first decoder layer received no explicit ids stores ``None`` in its slot
+    (for example a Qwen3-VL row whose mRoPE ids live in the rotary
+    embeddings). Replay then omits the kwarg instead of inventing zeros, so
+    the layer takes the same default path it took during capture. Continuation
+    checkpoints written before the parallel invariant may end early; a missing
+    trailing slot means the same thing as a captured ``None``.
+    """
+
+    if not position_ids or batch_index >= len(position_ids):
+        return None
+    return position_ids[batch_index]
 
 
 class ForwardExecutor:
@@ -48,6 +68,8 @@ class ForwardExecutor:
     def _output_collection(
         self,
         *,
+        processor: "LoopProcessor",
+        ordered_module_names: Optional[List[str]],
         layer_index: int,
         expected_batches: int,
         need_outputs: bool,
@@ -56,26 +78,20 @@ class ForwardExecutor:
     ):
         if not need_outputs:
             return []
-        factory = getattr(
-            self.looper.gptq_model,
-            "create_quantization_layer_output_writer",
-            None,
+        spill_path = getattr(getattr(processor, "calibration", None), "spill_path", None)
+        forward = getattr(processor, "forward", None)
+        # A subset forward whose capture hooks stop each batch early (the
+        # stage's early-stop policy) yields no output a spill could store.
+        stops_early = ordered_module_names is not None and (
+            getattr(forward, "replay_after_process", False)
+            or getattr(forward, "subset_early_stop", False)
         )
-        if callable(factory):
-            result = factory(
+        if spill_path is not None and expected_batches > 0 and not stops_early:
+            return spill_writer(
+                spill_path,
                 layer_index=layer_index,
                 expected_batches=expected_batches,
-                progress_stage=progress_stage,
-                apply_moe_config=apply_moe_config,
             )
-            if result is not None:
-                if not callable(getattr(result, "put", None)) or not callable(
-                    getattr(result, "finalize", None)
-                ):
-                    raise TypeError(
-                        "quantization layer-output writer lacks put/finalize"
-                    )
-                return result
         return []
 
     @staticmethod
@@ -247,7 +263,7 @@ class ForwardExecutor:
         ordered_module_names: Optional[List[str]] = None,
         layer_inputs: List[List[torch.Tensor]],
         layer_input_kwargs: List[Dict[str, torch.Tensor]],
-        position_ids: List[torch.Tensor],
+        position_ids: List[Optional[torch.Tensor]],
         attention_masks: List[torch.Tensor],
         cur_layer_device: torch.device,
         is_lm_head_module: bool,
@@ -371,7 +387,7 @@ class ForwardExecutor:
         ordered_module_names: Optional[List[str]] = None,
         layer_inputs: List[List[torch.Tensor]],
         layer_input_kwargs: List[Dict[str, torch.Tensor]],
-        position_ids: List[torch.Tensor],
+        position_ids: List[Optional[torch.Tensor]],
         attention_masks: List[torch.Tensor],
         cur_layer_device: torch.device,
         is_lm_head_module: bool,
@@ -391,6 +407,8 @@ class ForwardExecutor:
         """Run the forward pass sequentially on the current device."""
 
         outputs = self._output_collection(
+            processor=processor,
+            ordered_module_names=ordered_module_names,
             layer_index=layer_index,
             expected_batches=self.looper._resolve_batch_total(
                 processor.num_batches, layer_inputs
@@ -410,14 +428,7 @@ class ForwardExecutor:
         stage_label = progress_stage or "Forward"
         committed_indices = frozenset(
             getattr(outputs, "committed_indices", frozenset())
-        )
-        capture_committed = getattr(
-            processor, "forward_committed_batch_indices", None
-        )
-        if callable(capture_committed):
-            committed_indices = committed_indices.union(
-                capture_committed(layer_index=layer_index)
-            )
+        ).union(processor.forward_committed_batch_indices(layer_index=layer_index))
 
         for batch_idx in range(total_batches):
             if batch_idx in committed_indices:
@@ -478,13 +489,12 @@ class ForwardExecutor:
                 else:
                     additional_inputs["attention_mask"] = None
 
-                if position_ids:
-                    pos = position_ids[batch_idx]
-                    if pos is not None:
-                        additional_inputs["position_ids"] = move_nested_to_device(pos, device=exec_device)
+                pos = position_ids_for_batch(position_ids, batch_idx)
+                if pos is not None:
+                    additional_inputs["position_ids"] = move_nested_to_device(pos, device=exec_device)
 
                 for key, value in cached_layer_kwargs.items():
-                    if key in ["past_key_values", "past_key_value"]:
+                    if key in ["cache", "past_key_values", "past_key_value"]:
                         continue
                     additional_inputs[key] = move_nested_to_device(value, device=exec_device)
 
@@ -505,8 +515,7 @@ class ForwardExecutor:
                     keep_mask=keep_mask,
                     target_device=exec_device,
                 )
-                calibration_keep_mask = resolve_calibration_keep_mask(
-                    processor,
+                calibration_keep_mask = processor.calibration_keep_mask(
                     keep_mask,
                     batch_index=batch_idx,
                     layer_input=layer_input,
@@ -598,9 +607,7 @@ class ForwardExecutor:
                 if module_output is not None:
                     del module_output
 
-                batch_complete = getattr(processor, "forward_batch_completed", None)
-                if callable(batch_complete):
-                    batch_complete(layer_index=layer_index, batch_index=batch_idx)
+                processor.forward_batch_completed(layer_index=layer_index, batch_index=batch_idx)
 
                 rows_for_batch = batch_row_counts[batch_idx] if batch_idx < len(batch_row_counts) else 0
                 if rows_for_batch <= 0:
@@ -632,7 +639,7 @@ class ForwardExecutor:
         ordered_module_names: Optional[List[str]] = None,
         layer_inputs: List[List[torch.Tensor]],
         layer_input_kwargs: List[Dict[str, torch.Tensor]],
-        position_ids: List[torch.Tensor],
+        position_ids: List[Optional[torch.Tensor]],
         attention_masks: List[torch.Tensor],
         cur_layer_device: torch.device,
         is_lm_head_module: bool,
@@ -671,6 +678,8 @@ class ForwardExecutor:
         )
         stage_label = progress_stage or "Forward"
         output_collection = self._output_collection(
+            processor=processor,
+            ordered_module_names=ordered_module_names,
             layer_index=layer_index,
             expected_batches=total_batches,
             need_outputs=need_outputs,
@@ -679,14 +688,7 @@ class ForwardExecutor:
         )
         committed_indices = frozenset(
             getattr(output_collection, "committed_indices", frozenset())
-        )
-        capture_committed = getattr(
-            processor, "forward_committed_batch_indices", None
-        )
-        if callable(capture_committed):
-            committed_indices = committed_indices.union(
-                capture_committed(layer_index=layer_index)
-            )
+        ).union(processor.forward_committed_batch_indices(layer_index=layer_index))
 
         replica_pb: "ProgressBar" | None = None
         replica_title = ""
@@ -835,8 +837,8 @@ class ForwardExecutor:
                     cached_layer_inputs = layer_inputs[batch_idx]
                     cached_layer_kwargs = layer_input_kwargs[batch_idx]
                     cached_attention_mask = attention_masks[batch_idx]
-                    cached_position_ids = (
-                        position_ids[batch_idx] if position_ids else None
+                    cached_position_ids = position_ids_for_batch(
+                        position_ids, batch_idx
                     )
                     input_devices[batch_idx] = (
                         cached_layer_inputs[0].device
@@ -912,14 +914,7 @@ class ForwardExecutor:
                             self._shared_kv_key(layer_index, batch_idx)
                         ] = nested_move_to(kv_next, device=cur_layer_device)
 
-                    batch_complete = getattr(
-                        processor, "forward_batch_completed", None
-                    )
-                    if callable(batch_complete):
-                        batch_complete(
-                            layer_index=layer_index,
-                            batch_index=batch_idx,
-                        )
+                    processor.forward_batch_completed(layer_index=layer_index, batch_index=batch_idx)
 
                     rows_for_batch = batch_row_counts[batch_idx] if batch_idx < len(batch_row_counts) else 0
                     if rows_for_batch <= 0:

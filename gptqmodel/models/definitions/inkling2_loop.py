@@ -6,11 +6,9 @@
 from typing import Any, Dict, List, Optional
 
 import torch
-from transformers import ProcessorMixin
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
 
 from ...utils.model import MODALITY, move_to
-from ...utils.offload import offload_to_disk
 from .._const import CPU
 from ..base import AWQFoldDeclaration, BaseQModel
 from ..local import LocalModelLoader
@@ -21,7 +19,6 @@ from ..ports.inkling2_loop.experts import (
     Inkling2LoopPackedExperts,
     defuse_packed_experts,
 )
-from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 
 # Every decoder layer takes the attention-residual bank as its second
@@ -127,6 +124,8 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
     )
 
     require_load_processor = True
+    conversation_calibration = True
+    chat_template_kwargs = {"padding": True}
     require_trust_remote_code = False
     layer_modules_strict = False
 
@@ -136,6 +135,15 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
 
     pre_lm_head_norm_module = "model.language_model.norm"
+
+    calibration_device_modules = (
+        "model.language_model.embed_tokens",
+        "model.language_model.final_input",
+        "model.language_model.message_input",
+        "model.vision_tower",
+    )
+
+    awq_hand_declared_folds = True
 
     def awq_fold_declarations(self, layer):
         """Declare the per-expert ``up_proj -> down_proj`` fold.
@@ -312,58 +320,11 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
         # drop the previous run's final banks.
         self._inkling2_loop_capture_index = 0
         self._inkling2_loop_final_block_banks = {}
-        core_model = self.model.model
-        language_model = core_model.language_model
-        self.shell_module_materialize(language_model.embed_tokens, self.quantize_config.device)
-        self.shell_module_materialize(language_model.final_input, self.quantize_config.device)
-        self.shell_module_materialize(language_model.message_input, self.quantize_config.device)
-        self.shell_module_materialize(core_model.vision_tower, self.quantize_config.device)
+        super().pre_quantize_generate_hook_start()
 
-    def pre_quantize_generate_hook_end(self):
-        core_model = self.model.model
-        language_model = core_model.language_model
-        if self.quantize_config.offload_to_disk:
-            offload_to_disk(
-                model=language_model,
-                module=language_model.embed_tokens,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=language_model,
-                module=language_model.final_input,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=language_model,
-                module=language_model.message_input,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=core_model,
-                module=core_model.vision_tower,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            return
-
-        language_model.embed_tokens = move_to(language_model.embed_tokens, device=CPU)
-        language_model.final_input = move_to(language_model.final_input, device=CPU)
-        language_model.message_input = move_to(language_model.message_input, device=CPU)
-        core_model.vision_tower = move_to(core_model.vision_tower, device=CPU)
-
-    @classmethod
-    def prepare_inputs_for_conversations(
-        cls,
-        processor: ProcessorMixin,
-        conversations: list[dict] | list[list[dict]],
-    ):
-        return processor.apply_chat_template(
-            conversations,
-            tokenize=True,
-            add_generation_prompt=True,
-            return_dict=True,
-            return_tensors="pt",
-            padding=True,
-        )
+    @property
+    def _language_model(self):
+        return self.model.model.language_model
 
     def lm_head_pre_quantize_generate_hook(
         self, inputs: List[List[torch.Tensor]]
@@ -384,7 +345,7 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
         if not inputs:
             return inputs
 
-        language_model = self.model.model.language_model
+        language_model = self._language_model
         banks = getattr(self, "_inkling2_loop_final_block_banks", None) or {}
         final_input = self.pre_quantize(language_model.final_input)
         resolved = self._resolved_pre_lm_head_norm_candidates()
@@ -415,15 +376,6 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
             self.post_quantize(final_input)
             self.post_quantize(norm)
         return inputs
-
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        # Route through the shared #4228/#4308 contract: pre-tokenized rows and
-        # columnar mappings keep the base text path, and `concat_size` is
-        # rejected for conversations. The local conversation loop bypassed it
-        # and handed `[{"input_ids": ...}]` rows to `apply_chat_template`.
-        return prepare_vlm_calibration_dataset(
-            self, calibration_dataset, batch_size=batch_size, options=kwargs
-        )
 
     def move_input_capture_example(
         self,
@@ -478,7 +430,7 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
         batch_index = getattr(self, "_looped_capture_batch_index", None)
         if (
             batch_index is not None
-            and layer_idx == len(self.model.model.language_model.layers) - 1
+            and layer_idx == len(self._language_model.layers) - 1
         ):
             # Keep the batch's capture position with its own invocation so the
             # final bank does not follow the replay submission order.
@@ -515,7 +467,7 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
                 additional_inputs["messages"] = move_to(
                     captured_messages, device=target_device
                 )
-            if layer_idx == len(self.model.model.language_model.layers) - 1:
+            if layer_idx == len(self._language_model.layers) - 1:
                 # ``final_input`` consumes the bank after the final decoder
                 # layer appends its input. Record it here because the lm_head
                 # stage runs after every layer replay.
@@ -585,7 +537,7 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
                     dim=-2,
                 )
             carry.layer = layer
-        if layer_idx == len(self.model.model.language_model.layers) - 1:
+        if layer_idx == len(self._language_model.layers) - 1:
             # ``final_input`` consumes the bank after the final decoder layer.
             # The lm_head stage runs once per batch set, so keep one bank per
             # captured batch.

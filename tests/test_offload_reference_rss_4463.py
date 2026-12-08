@@ -14,8 +14,6 @@ from __future__ import annotations
 
 import gc
 import hashlib
-import json
-import os
 import sys
 
 import pytest
@@ -23,8 +21,9 @@ import torch
 from safetensors.torch import save_file
 
 import gptqmodel.utils.offload as offload
-from gptqmodel.utils.offload import offload_to_disk, undo_offload_to_disk
+from gptqmodel.utils.offload import FILE_BACKED_NAME, offload_to_disk
 from gptqmodel.utils.tensor import tensor_buffer
+from gptqmodel.weight_loader.filebacked import FILE_BACKED_ATTR
 
 
 class _Holder(torch.nn.Module):
@@ -41,11 +40,6 @@ def _save_source(model: torch.nn.Module, path) -> None:
     save_file({name: value.detach().clone() for name, value in model.state_dict().items()}, str(path))
 
 
-def _index(path) -> dict:
-    with open(os.path.join(path, "index.json"), encoding="utf-8") as handle:
-        return json.load(handle)
-
-
 def test_chunked_compare_references_source_and_hashes_live_bytes(tmp_path, monkeypatch):
     # An odd chunk size puts chunk boundaries inside elements and leaves a
     # short final chunk.
@@ -58,6 +52,19 @@ def test_chunked_compare_references_source_and_hashes_live_bytes(tmp_path, monke
     _owner, payload = tensor_buffer(expected)
     expected_sha = hashlib.sha256(payload).hexdigest()
 
+    # The chunked proof itself: references the source and hashes the live bytes.
+    index = offload._module_source_reference_index(
+        model.model.embed_tokens,
+        module_name="model.embed_tokens",
+        source_root=str(tmp_path),
+        source_checkpoint=str(source),
+        offload_dir=str(tmp_path / "model.embed_tokens"),
+    )
+    assert index is not None
+    assert index["weight"]["safetensors_file"] == str(source)
+    assert index["weight"]["sha256"] == expected_sha
+
+    # Next consumer: the offload takes the proven reference and writes nothing.
     offload_to_disk(
         module=["model.embed_tokens"],
         model=model,
@@ -65,13 +72,8 @@ def test_chunked_compare_references_source_and_hashes_live_bytes(tmp_path, monke
         source_root=str(tmp_path),
         source_checkpoint=str(source),
     )
-
-    module_dir = tmp_path / "model.embed_tokens"
-    assert sorted(os.listdir(module_dir)) == ["index.json"]
-    entry = _index(module_dir)["weight"]
-    assert entry["safetensors_file"] == str(source)
-    assert entry["sha256"] == expected_sha
-    undo_offload_to_disk(model.model.embed_tokens, device=torch.device("cpu"))
+    assert not (tmp_path / "model.embed_tokens").exists()
+    assert getattr(model.model.embed_tokens, FILE_BACKED_ATTR, None) == "source"
     assert torch.equal(model.model.embed_tokens.weight, expected)
 
 
@@ -96,9 +98,10 @@ def test_chunked_compare_detects_a_single_byte_difference(tmp_path, monkeypatch,
         source_checkpoint=str(source),
     )
 
-    module_dir = tmp_path / "model.embed_tokens"
-    assert "module.safetensors" in os.listdir(module_dir)
-    undo_offload_to_disk(model.model.embed_tokens, device=torch.device("cpu"))
+    # A one-bit difference must fall back to a written file-backed copy.
+    backing = tmp_path / "model.embed_tokens" / FILE_BACKED_NAME
+    assert backing.is_file()
+    assert getattr(model.model.embed_tokens, FILE_BACKED_ATTR, None) == str(backing)
     assert torch.equal(model.model.embed_tokens.weight, expected)
 
 

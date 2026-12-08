@@ -212,6 +212,48 @@ separate launch measured 1.05x cold and 1.00x warm geometric-mean speedup over
 the packed kernel; the 170-SM RTX 5090 warm result in #5873 was not
 re-measured on this host.
 
+## Apple Silicon MLX/Metal
+
+`MlxEXL3Linear` reads the packed trellis directly on Metal. The `3inst`,
+`mcg` and `mul1` codebooks use a row kernel that decodes the overlapping
+16-bit states; `q4nx` and `r4nx` use a second path that unpacks the 64
+zero-prefixed states of each tile, applies the Q4NX nibble-sum or R4NX
+signed-byte map, and reorders the 256 tile weights with the tensor-core
+permutation. The output-side Hadamard and `svh` scaling are applied by a
+separate Metal kernel, as on CUDA.
+
+Up to 48 tokens use a fused GEMV: four lanes share an output column, walk the
+input tiles, decode each needed state inside the kernel and reduce the partial
+dot products in SIMD. Wider batches decode the inner weight; layers up to 16 Mi
+values (64 MB FP32) decode it in one call, while larger layers keep the tiled
+path that frees each output tile.
+
+Synthetic `K=N=4096` layers on an M5 Ultra, FP32 activations, medians of 20
+warm forwards:
+
+| Codebook | Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch | Relative L2 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Q4NX 2.5 bpw | 1 | 18.9 ms | 3.83 ms | **0.32 ms** | **12.0x** | 6.5e-07 |
+| Q4NX 2.5 bpw | 8 | 19.4 ms | 3.96 ms | **0.44 ms** | **9.1x** | 6.6e-07 |
+| Q4NX 2.5 bpw | 32 | 20.1 ms | 4.03 ms | **0.91 ms** | **4.4x** | 8.2e-07 |
+| Q4NX 2.5 bpw | 48 | 21.1 ms | 4.13 ms | **1.44 ms** | **2.9x** | 9.8e-07 |
+| Q4NX 2.5 bpw | 128 | 22.3 ms | 4.45 ms | **2.78 ms** | **1.60x** | 8.4e-04 |
+| Q4NX 2.5 bpw | 512 | 27.8 ms | 4.72 ms | **2.93 ms** | **1.61x** | 8.4e-04 |
+| R4NX 4.0 bpw | 1 | 18.4 ms | 3.68 ms | **0.29 ms** | **12.5x** | 6.3e-07 |
+| R4NX 4.0 bpw | 8 | 18.8 ms | 3.92 ms | **0.42 ms** | **9.4x** | 6.8e-07 |
+| R4NX 4.0 bpw | 32 | 19.5 ms | 3.95 ms | **0.89 ms** | **4.5x** | 8.5e-07 |
+| R4NX 4.0 bpw | 48 | 20.4 ms | 4.08 ms | **1.39 ms** | **2.9x** | 1.0e-06 |
+| R4NX 4.0 bpw | 128 | 21.8 ms | 4.39 ms | **2.51 ms** | **1.75x** | 4.2e-04 |
+| R4NX 4.0 bpw | 512 | 27.2 ms | 4.67 ms | **2.66 ms** | **1.76x** | 4.2e-04 |
+
+The fused GEMV matches the Torch FP32 reference at relative L2 `1e-6`;
+extending it from 8 to 48 tokens makes 16-48-token prompts 1.8-4.7x faster
+than the decoded-weight path and 1e-6 accurate there instead of `8e-4`. The
+one-shot prefill decode is 1.6-1.8x faster than the tiled loop and keeps the
+same relative L2, `8.4e-4` for Q4NX and `4.2e-4` for R4NX. `AUTO` still
+routes EXL3 to the Torch backend on Apple Silicon; select `backend="mlx"`
+explicitly to use these kernels.
+
 ## Runtime policy
 
 ```python
@@ -386,6 +428,14 @@ multiples of 128 and at most 512 rows. Q4NX has no fused ROCm decoder, so it
 keeps the Torch path above the GEMV's batch size. R4NX always reconstructs
 (there is no R4NX GEMM kernel on any backend). CDNA and every non-gfx120x ROCm
 target fall back to reconstruct + hipBLAS.
+
+R4NX quantization encodes tiles with `quantize_tiles_r4nx`
+(`quant/r4nx_quant.cu`), which builds for CUDA and ROCm. It runs the same
+Viterbi as the Torch reference `encode_r4nx_states`: exhaustive at 3.5 and
+4.0 bpw, a 128-prefix beam at 2.5 and 3.0 bpw, and a 32-prefix beam for the
+scale search. It uses the reference's FP32 cost order and its smallest-state
+tie break, so on the same GPU it returns the reference's fields bit for bit.
+CPU tiles and hosts without the extension keep the Torch encoder.
 
 ### AUTO selection on RDNA4
 

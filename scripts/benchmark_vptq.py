@@ -24,12 +24,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
-from datasets import load_dataset
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from gptqmodel import CalibrationConfig, GPTQModel
-from gptqmodel.quantization.config import FORMAT, METHOD, QuantizeConfig, VPTQConfig
+from gptqmodel.quantization.config import FORMAT, GPTQConfig, VPTQConfig
 from gptqmodel.utils.backend import BACKEND
+from gptqmodel.utils.dataset_loader import load_dataset
 
 
 WIKITEXT_DATASET = "Salesforce/wikitext"
@@ -50,7 +50,7 @@ def _device(value: str) -> torch.device:
 
 
 def _load_calibration(tokenizer, blocks: int, block_size: int):
-    dataset = load_dataset(WIKITEXT_DATASET, WIKITEXT_CONFIG, split="train")
+    dataset = load_dataset(WIKITEXT_DATASET, WIKITEXT_CONFIG, local_only=False, split="train")
     text = "\n\n".join(row["text"] for row in dataset)
     input_ids = tokenizer(
         text,
@@ -67,7 +67,7 @@ def _load_calibration(tokenizer, blocks: int, block_size: int):
 
 
 def _load_eval_tokens(tokenizer, max_tokens: int):
-    dataset = load_dataset(WIKITEXT_DATASET, WIKITEXT_CONFIG, split="test")
+    dataset = load_dataset(WIKITEXT_DATASET, WIKITEXT_CONFIG, local_only=False, split="test")
     text = "\n\n".join(row["text"] for row in dataset)
     return tokenizer(
         text,
@@ -91,8 +91,7 @@ def _build_quant_config(name: str):
     if name.startswith("gptq"):
         bits = int(name.removeprefix("gptq"))
         return (
-            QuantizeConfig(
-                method=METHOD.GPTQ,
+            GPTQConfig(
                 format=FORMAT.GPTQ,
                 bits=bits,
                 group_size=128,

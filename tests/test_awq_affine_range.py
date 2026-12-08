@@ -253,3 +253,20 @@ def test_fp16_affine_boundary_gemv_fast_packed_decode_matches_oracle(format, ker
     assert torch.isfinite(decoded_packed).all()
     torch.testing.assert_close(decoded_packed, decoded_ref, rtol=0, atol=0)
     assert (decoded_packed.float() - weight.float()).abs().amax() <= 1.1 * scales_ref.amax()
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("bits", [3, 4, 8])
+def test_standalone_rtn_checkpoint_matches_processor_grid(dtype, bits):
+    from gptqmodel_torch.awq import dequantize_gemm
+    from gptqmodel_torch.awq_quantize import quantize_awq_weight
+
+    weight = torch.linspace(-7, 9, 128).reshape(16, 8).to(dtype).T
+    if dtype == torch.float16:
+        weight[0, :2] = torch.tensor([-65504, 65504], dtype=dtype)
+    processor = _stub(bits)
+    expected, scales, _ = processor.pseudo_quantize_tensor(weight, bits=bits, sym=False, group_size=-1)
+    packed = quantize_awq_weight(weight, bits=bits, group_size=-1)
+    torch.testing.assert_close(packed["scales"], scales.T, rtol=0, atol=0)
+    decoded = dequantize_gemm(**packed, bits=bits, group_size=-1).T
+    torch.testing.assert_close(decoded, expected, rtol=0, atol=0)

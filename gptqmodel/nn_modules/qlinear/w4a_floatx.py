@@ -67,12 +67,12 @@ class W4AFP8Linear(PackableQuantLinear):
     # is an expansion of the native INT4 codes and is rebuilt per call.
     _WEIGHT_CACHE_NAMES: Tuple[str, ...] = ()
 
-    def __init__(self, bits: int, group_size: int, sym: bool, desc_act: bool,
+    def __init__(self, bits: int, group_size: int, desc_act: bool, sym: bool,
                  in_features: int, out_features: int, bias: bool = False,
                  pack_dtype: torch.dtype = torch.int32, register_buffers: bool = True,
                  **kwargs):
         super().__init__(
-            bits=bits, group_size=group_size, sym=sym, desc_act=desc_act,
+            bits=bits, group_size=group_size, desc_act=desc_act, sym=sym,
             in_features=in_features, out_features=out_features, bias=bias,
             pack_dtype=pack_dtype, register_buffers=register_buffers,
             backend=kwargs.pop("backend", BACKEND.GPTQ_W4AFP8),
@@ -135,6 +135,9 @@ class W4AFP8Linear(PackableQuantLinear):
 
     @classmethod
     def validate(cls, **args) -> Tuple[bool, Optional[Exception]]:
+        # Unlike BaseQuantLinear.validate, the Triton probe in
+        # cached_validate_once() runs last, and only once a CUDA device passed
+        # the checks below. Kept as-is; changing it is a selection change.
         ok, err = cls._validate(**args)
         if not ok:
             return ok, err
@@ -152,27 +155,9 @@ class W4AFP8Linear(PackableQuantLinear):
             ordinal = torch.cuda.current_device()
         return cls._validate_compute_capability(ordinal)
 
-    def pack(self, linear, scales, zeros, g_idx, **kwargs):
+    def _register_pack_g_idx(self, g_idx: torch.Tensor) -> None:
         self._invalidate_weight_cache()
-        super().pack(linear, scales, zeros, g_idx, **kwargs)
-        # pack() stores logical zero points. Saved GPTQ-v1 conversion is a
-        # separate serialization step, reversed by the loader before post_init.
-        self.qzero_format(2)
-
-    def pack_block(self, linear, scales, zeros, g_idx, *args, **kwargs):
-        self._invalidate_weight_cache()
-        super().pack_block(linear, scales, zeros, g_idx, *args, **kwargs)
-        self.qzero_format(2)
-
-    def pack_gpu(self, linear, scales, zeros, g_idx, *args, **kwargs):
-        self._invalidate_weight_cache()
-        super().pack_gpu(linear, scales, zeros, g_idx, *args, **kwargs)
-        self.qzero_format(2)
-
-    def pack_original(self, linear, scales, zeros, g_idx=None):
-        self._invalidate_weight_cache()
-        super().pack_original(linear, scales, zeros, g_idx)
-        self.qzero_format(2)
+        super()._register_pack_g_idx(g_idx)
 
     def _load_from_state_dict(self, *args, **kwargs):
         self._invalidate_weight_cache()

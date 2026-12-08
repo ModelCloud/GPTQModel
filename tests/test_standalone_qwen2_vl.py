@@ -1,0 +1,662 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Processor-generated media and paged decoding against production packed Qwen VL."""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+
+
+_QWEN4_ALIASES = {"qwen4_dense": "qwen4", "qwen4dense": "qwen4", "qwen4moe": "qwen4_moe"}
+_QWEN4_ROUTED = {"qwen4_moe", "qwen4_exp", "qwen4moe"}
+
+
+def _source(path, family):
+    if family == "exaone4_5":
+        return _exaone_source(path)
+    if family == "glm_ocr":
+        return _glm_ocr_source(path)
+
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import (
+        PreTrainedTokenizerFast,
+        Qwen2_5_VLConfig,
+        Qwen2_5_VLForConditionalGeneration,
+        Qwen2_5_VLProcessor,
+        Qwen2VLConfig,
+        Qwen2VLForConditionalGeneration,
+        Qwen2VLImageProcessor,
+        Qwen2VLProcessor,
+        Qwen2VLVideoProcessor,
+    )
+
+    torch.manual_seed(525)
+    newer = family == "qwen2_5_vl"
+    config_cls, model_cls, processor_cls = (
+        (Qwen2_5_VLConfig, Qwen2_5_VLForConditionalGeneration, Qwen2_5_VLProcessor)
+        if newer
+        else (Qwen2VLConfig, Qwen2VLForConditionalGeneration, Qwen2VLProcessor)
+    )
+    released_type = _QWEN4_ALIASES.get(family, family)
+    fourth = released_type in {"qwen4", "qwen4_moe", "qwen4_exp"}
+    hybrid = fourth or family.startswith("qwen3_5")
+    third = hybrid or family in {"qwen3_vl", "qwen3_vl_moe"}
+    if third:
+        from transformers import (
+            Qwen3VLConfig,
+            Qwen3VLForConditionalGeneration,
+            Qwen3VLProcessor,
+            Qwen3VLVideoProcessor,
+        )
+
+        config_cls, model_cls, processor_cls = Qwen3VLConfig, Qwen3VLForConditionalGeneration, Qwen3VLProcessor
+    if family == "qwen3_vl_moe":
+        from transformers import Qwen3VLMoeConfig, Qwen3VLMoeForConditionalGeneration
+
+        config_cls, model_cls = Qwen3VLMoeConfig, Qwen3VLMoeForConditionalGeneration
+    if fourth:
+        from gptqmodel.models.ports.qwen4.processing_qwen4 import Qwen4VLProcessor
+
+        processor_cls = Qwen4VLProcessor
+        if released_type == "qwen4":
+            from gptqmodel.models.ports.qwen4 import Qwen4Config, Qwen4ForConditionalGeneration
+
+            config_cls, model_cls = Qwen4Config, Qwen4ForConditionalGeneration
+        elif released_type == "qwen4_exp":
+            from gptqmodel.models.ports.native.qwen4_exp.configuration_qwen4_exp import Qwen4ExpConfig
+            from gptqmodel.models.ports.native.qwen4_exp.modeling_qwen4_exp import Qwen4ExpForConditionalGeneration
+
+            config_cls, model_cls = Qwen4ExpConfig, Qwen4ExpForConditionalGeneration
+        else:
+            from gptqmodel.models.ports.qwen4_moe import Qwen4MoeConfig, Qwen4MoeForConditionalGeneration
+
+            config_cls, model_cls = Qwen4MoeConfig, Qwen4MoeForConditionalGeneration
+    elif hybrid:
+        import transformers
+
+        prefix = "Qwen3_5Moe" if family.endswith("_moe") else "Qwen3_5"
+        config_cls = getattr(transformers, prefix + "Config")
+        model_cls = getattr(transformers, prefix + "ForConditionalGeneration")
+    vision = {
+        "patch_size": 2,
+        "temporal_patch_size": 2,
+        "spatial_merge_size": 2,
+        "depth": 2,
+        "num_heads": 4,
+        "hidden_size": 32,
+    }
+    vision.update(
+        {"window_size": 8, "out_hidden_size": 32, "intermediate_size": 64, "fullatt_block_indexes": [1]}
+        if newer
+        else {"embed_dim": 32, "mlp_ratio": 2}
+    )
+    if third:
+        vision.update(
+            out_hidden_size=32, intermediate_size=64, num_position_embeddings=36, deepstack_visual_indexes=[0, 1]
+        )
+    if hybrid:
+        vision.pop("deepstack_visual_indexes")
+    config = config_cls(
+        vision_config=vision,
+        text_config={
+            "vocab_size": 64,
+            "hidden_size": 32,
+            "intermediate_size": 64,
+            "num_hidden_layers": 2,
+            "num_attention_heads": 4,
+            "num_key_value_heads": 2,
+            **({"head_dim": 16 if hybrid else 8} if third else {}),
+            **(
+                {
+                    "num_experts": 4,
+                    "num_experts_per_tok": 2,
+                    "moe_intermediate_size": 32,
+                    "mlp_only_layers": [1],
+                    "tie_word_embeddings": True,
+                }
+                if family == "qwen3_vl_moe"
+                else {}
+            ),
+            **(
+                {
+                    "layer_types": ["linear_attention", "full_attention"],
+                    "linear_num_key_heads": 2,
+                    "linear_num_value_heads": 4,
+                    "linear_key_head_dim": 8,
+                    "linear_value_head_dim": 8,
+                }
+                if hybrid
+                else {}
+            ),
+            **(
+                {
+                    "num_experts": 4,
+                    "num_experts_per_tok": 2,
+                    "moe_intermediate_size": 32,
+                    "shared_expert_intermediate_size": 32,
+                }
+                if family == "qwen3_5_moe" or family in _QWEN4_ROUTED
+                else {}
+            ),
+            **(
+                {
+                    "indexer_n_heads": 2,
+                    "indexer_kv_heads": 1,
+                    "indexer_head_dim": 16,
+                    "indexer_compress_ratio": 3,
+                    "indexer_budget": 9,
+                    "hc_count": 2,
+                    "hc_lowrank": 8,
+                }
+                if fourth
+                else {}
+            ),
+            **(
+                {
+                    "ple_layer_ids": [1],
+                    "split_ngram_parts": 2,
+                    "ngram_vocab_size_base": 31,
+                    "ple_embed_dim": 16,
+                    "heads_per_ngram": 2,
+                    "make_ngram_vocab_size_divisible_by": 8,
+                }
+                if family in _QWEN4_ROUTED
+                else {}
+            ),
+            "pad_token_id": 0,
+            "bos_token_id": 1,
+            "eos_token_id": 63 if fourth else None,
+            "rope_parameters": {
+                "rope_type": "default",
+                "rope_theta": 10000.0,
+                "mrope_section": [1, 1, 2],
+                **({"partial_rotary_factor": 0.5} if hybrid else {}),
+            },
+        },
+        **({"tie_word_embeddings": True} if family == "qwen3_5" else {}),
+        image_token_id=3,
+        video_token_id=4,
+        vision_start_token_id=5,
+        vision_end_token_id=6,
+    )
+    model = model_cls(config).half().eval()
+    if family.endswith("_moe") or family in _QWEN4_ROUTED:
+        with torch.no_grad():
+            model.model.language_model.layers[0].mlp.gate.weight.zero_()
+    state = None
+    if family in _QWEN4_ROUTED:
+        with torch.no_grad():
+            model.model.language_model.layers[0].ple.conv1d.weight.uniform_(-0.1, 0.1)
+        state = model.state_dict()
+        key = "model.language_model.layers.0.ple.ple_embedding.ngram_embedding"
+        for i, shard in enumerate(state.pop(key + ".weight").chunk(2)):
+            state[f"{key}.shard_{i}.weight"] = shard.contiguous()
+    model.save_pretrained(path / "source", max_shard_size="64KB", save_original_format=not newer, state_dict=state)
+    if family in _QWEN4_ALIASES:
+        config_path = path / "source/config.json"
+        saved = json.loads(config_path.read_text())
+        saved["model_type"] = family
+        if released_type == "qwen4":
+            saved["text_config"]["model_type"] = "qwen4_dense_text"
+        config_path.write_text(json.dumps(saved))
+    if family == "qwen4_exp" or (hybrid and not fourth):
+        # These releases use the outer model type for the nested vision config.
+        config_path = path / "source/config.json"
+        saved = json.loads(config_path.read_text())
+        saved["vision_config"]["model_type"] = family
+        config_path.write_text(json.dumps(saved))
+    if family == "qwen3_vl_moe":
+        manifest = json.loads((path / "source/model.safetensors.index.json").read_text())["weight_map"]
+        assert "model.language_model.layers.0.mlp.experts.gate_up_proj" in manifest
+        assert "model.language_model.layers.1.mlp.gate_proj.weight" in manifest
+    vocab = {
+        "<pad>": 0,
+        "<unk>": 1,
+        "read": 2,
+        "<|image_pad|>": 3,
+        "<|video_pad|>": 4,
+        "<|vision_start|>": 5,
+        "<|vision_end|>": 6,
+        "here": 7,
+    }
+    vocab.update({v: i for i, v in enumerate(("hello", "world", "The", "h", "e", "l", "o", "w", "r", "d"), 8)})
+    vocab.update({str(i): i for i in range(len(vocab), 64)})
+    tok = Tokenizer(models.WordLevel(vocab, unk_token="<unk>"))
+    tok.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=tok,
+        pad_token="<pad>",
+        unk_token="<unk>",
+        extra_special_tokens={
+            "image_token": "<|image_pad|>",
+            "video_token": "<|video_pad|>",
+            "vision_start_token": "<|vision_start|>",
+            "vision_end_token": "<|vision_end|>",
+        },
+    )
+    kwargs = {
+        "patch_size": 2,
+        "temporal_patch_size": 2,
+        "merge_size": 2,
+        "size": {"shortest_edge": 16, "longest_edge": 256},
+    }
+    processor = processor_cls(
+        tokenizer=tokenizer,
+        image_processor=Qwen2VLImageProcessor(**kwargs),
+        video_processor=(Qwen3VLVideoProcessor if third else Qwen2VLVideoProcessor)(**kwargs),
+    )
+    processor.save_pretrained(path / "source")
+    if fourth and family != "qwen4_exp":
+        source = path / "source"
+        compat = source / "tokenizer-compat"
+        compat.mkdir()
+        tokenizer.save_pretrained(compat)
+        (source / "tokenizer.json").unlink()
+        (source / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "Qwen4Tokenizer"}))
+    prompts = []
+    for h, w in ((8, 16), (12, 8)):
+        pixels = torch.randint(0, 256, (3, h, w), dtype=torch.uint8)
+        prompts.append(
+            processor(
+                text=["read <|vision_start|><|image_pad|><|vision_end|> here"], images=[pixels], return_tensors="pt"
+            )
+        )
+    prompts.append(
+        processor(
+            text=["read <|vision_start|><|video_pad|><|vision_end|> here"],
+            videos=[torch.randint(0, 256, (4, 3, 8, 12), dtype=torch.uint8)],
+            video_metadata=[{"fps": 4, "total_num_frames": 4, "frames_indices": [0, 1, 2, 3]}],
+            do_sample_frames=False,
+            return_tensors="pt",
+        )
+    )
+    if third:
+        # Two distinct images produce identical occupied positions and text IDs.
+        alternate = torch.randint(0, 256, (3, 8, 16), dtype=torch.uint8)
+        prompts.append(
+            processor(
+                text=["read <|vision_start|><|image_pad|><|vision_end|> here"], images=[alternate], return_tensors="pt"
+            )
+        )
+        assert torch.equal(prompts[0]["input_ids"], prompts[-1]["input_ids"])
+        prompts.append(
+            processor(
+                text=[
+                    "read <|vision_start|><|video_pad|><|vision_end|> here <|vision_start|><|image_pad|><|vision_end|>"
+                ],
+                images=[alternate],
+                videos=[torch.randint(0, 256, (4, 3, 8, 12), dtype=torch.uint8)],
+                video_metadata=[{"fps": 4, "total_num_frames": 4, "frames_indices": [0, 1, 2, 3]}],
+                do_sample_frames=False,
+                return_tensors="pt",
+            )
+        )
+    _save_prompt_baselines(path, model, prompts)
+
+
+def _exaone_source(path):
+    from tests.test_exaone4_local_port import tiny_model, tiny_processor
+
+    torch.manual_seed(438)
+    model = tiny_model("exaone4_5").half().eval()
+    model.save_pretrained(path / "source", max_shard_size="64KB")
+    processor = tiny_processor()
+    processor.save_pretrained(path / "source")
+    prompts = [
+        processor(
+            text=["t5 <|image_pad|> t9"],
+            images=[torch.randint(0, 256, (3, h, w), dtype=torch.uint8)],
+            return_tensors="pt",
+        )
+        for h, w in ((4, 16), (4, 16), (8, 8))
+    ]
+    assert torch.equal(prompts[0]["input_ids"], prompts[1]["input_ids"])
+    prompts.append(processor(
+        text=["t5 <|image_pad|> t9 <|video_pad|> t11"],
+        images=[torch.randint(0, 256, (3, 4, 16), dtype=torch.uint8)],
+        videos=[torch.randint(0, 256, (4, 3, 4, 8), dtype=torch.uint8)],
+        return_tensors="pt",
+    ))
+    padded = dict(prompts[2])
+    for key in ("input_ids", "attention_mask", "mm_token_type_ids"):
+        if key in padded:
+            padded[key] = torch.nn.functional.pad(padded[key], (2, 0))
+    prompts.append(padded)
+    _save_prompt_baselines(path, model, prompts)
+
+
+def _glm_ocr_source(path):
+    from gptqmodel.models.ports.native.glm46v.image_processing_glm46v import Glm46VImageProcessor
+    from gptqmodel.models.ports.native.glm46v.processing_glm46v import Glm46VProcessor
+    from gptqmodel.models.ports.native.glm46v.video_processing_glm46v import Glm46VVideoProcessor
+    from gptqmodel.models.ports.native.glm_ocr.configuration_glm_ocr import GlmOcrConfig
+    from gptqmodel.models.ports.native.glm_ocr.modeling_glm_ocr import GlmOcrForConditionalGeneration
+    from tests.test_exaone4_local_port import tiny_tokenizer
+
+    torch.manual_seed(405)
+    config = GlmOcrConfig(
+        image_token_id=67,
+        video_token_id=68,
+        text_config={
+            "hidden_size": 32, "intermediate_size": 64, "vocab_size": 128, "num_hidden_layers": 2,
+            "head_dim": 8, "num_attention_heads": 4, "num_key_value_heads": 2,
+            "rope_parameters": {"mrope_section": [2, 1, 1], "rope_type": "default", "rope_theta": 10000.0,
+                                "partial_rotary_factor": 1.0},
+        },
+        vision_config={
+            "hidden_size": 32, "out_hidden_size": 32, "intermediate_size": 64, "depth": 2,
+            "num_heads": 4, "patch_size": 2, "spatial_merge_size": 2, "temporal_patch_size": 2,
+        },
+    )
+    model = GlmOcrForConditionalGeneration._from_config(config, attn_implementation="eager").half().eval()
+    model.save_pretrained(path / "source", max_shard_size="64KB")
+    processor = Glm46VProcessor(
+        tokenizer=tiny_tokenizer(),
+        image_processor=Glm46VImageProcessor(),
+        video_processor=Glm46VVideoProcessor(),
+    )
+    processor.save_pretrained(path / "source")
+
+    def prompt(image_grid, video_grid=None):
+        tokens, inputs = [1, 5], {}
+        for grid, token, grid_name, pixel_name in (
+            (image_grid, 67, "image_grid_thw", "pixel_values"),
+            (video_grid, 68, "video_grid_thw", "pixel_values_videos"),
+        ):
+            if grid is not None:
+                shape = torch.tensor([grid])
+                patches = shape.prod().item()
+                tokens.extend([token] * (patches // 4) + [6])
+                inputs.update({grid_name: shape, pixel_name: torch.randn(patches, 24)})
+        ids = torch.tensor([tokens + [7]])
+        media = (ids == 67).int() + 2 * (ids == 68).int()
+        return dict(input_ids=ids, mm_token_type_ids=media, attention_mask=torch.ones_like(ids), **inputs)
+
+    prompts = [prompt((1, 4, 8)), prompt((1, 2, 4), (2, 4, 4)), prompt((1, 4, 8))]
+    assert torch.equal(prompts[0]["input_ids"], prompts[2]["input_ids"])
+    _save_prompt_baselines(path, model, prompts)
+
+
+def _save_prompt_baselines(path, model, prompts):
+    from safetensors.torch import save_file
+
+    for i, prompt in enumerate(prompts):
+        values = {k: v.contiguous() for k, v in prompt.items() if torch.is_tensor(v)}
+        with torch.inference_mode():
+            baseline = model(**values, use_cache=False).logits
+        save_file(values, path / f"prompt{i}.safetensors")
+        save_file({"logits": baseline[:, values["attention_mask"][0].bool()].float()}, path / f"dense{i}.safetensors")
+
+
+def _glm_ocr_awq_reference(path, device):
+    from safetensors.torch import load_file
+
+    from gptqmodel.models.ports.native.glm_ocr.configuration_glm_ocr import GlmOcrConfig
+    from gptqmodel.models.ports.native.glm_ocr.modeling_glm_ocr import GlmOcrForConditionalGeneration
+
+    config = GlmOcrConfig.from_pretrained(path / "source")
+    quant = json.loads((path / "packed/config.json").read_text())["quantization_config"]
+    group_size = quant["group_size"]
+    state = load_file(path / "packed/model.safetensors", device=device)
+    shifts = torch.tensor([0, 16, 4, 20, 8, 24, 12, 28], device=device)
+
+    def unpack(words):
+        return ((words[..., None] >> shifts) & 15).flatten(-2)
+
+    for key in tuple(state):
+        if key.endswith(".qweight"):
+            name = key.removesuffix(".qweight")
+            scales = state.pop(name + ".scales").repeat_interleave(group_size, dim=0)
+            codes = unpack(state.pop(key))
+            offsets = unpack(state.pop(name + ".qzeros")).repeat_interleave(group_size, dim=0)
+            state[name + ".weight"] = ((codes - offsets) * scales).T.contiguous()
+    # The native module declares a fused dense projection and the standalone
+    # checkpoint stores separately packed operands for its two children.
+    for i in range(config.text_config.num_hidden_layers):
+        prefix = f"model.language_model.layers.{i}.mlp."
+        state[prefix + "gate_up_proj.weight"] = torch.cat([
+            state.pop(prefix + kind + ".weight") for kind in ("gate_proj", "up_proj")
+        ])
+    model = GlmOcrForConditionalGeneration._from_config(config, attn_implementation="eager").to(device, torch.float16)
+    model.load_state_dict(state, strict=True)
+    return model.eval()
+
+
+@torch.inference_mode()
+def _worker(mode, root, device):
+    from safetensors.torch import load_file, save_file
+
+    torch.set_num_threads(1)
+    family = json.loads((root / "source/config.json").read_text())["model_type"]
+    if mode == "standalone":
+        from tests.test_standalone_llama import _block_model_dependencies
+
+        _block_model_dependencies()
+        from gptqmodel_torch import load_checkpoint
+        from gptqmodel_torch.checkpoint import quantize_checkpoint
+
+        if not (root / "packed").exists():
+            fmt = "gptq_v2" if family.endswith("_moe") or family in _QWEN4_ROUTED else "gemm"
+            quantize_checkpoint(root / "source", root / "packed", group_size=16, checkpoint_format=fmt)
+            if family in _QWEN4_ROUTED:
+                from safetensors import safe_open
+
+                with safe_open(root / "packed/model.safetensors", framework="pt") as archive:
+                    assert any(key.endswith(".ngram_embedding.weight") for key in archive.keys())
+                if family != "qwen4_exp":
+                    assert (root / "packed/tokenizer-compat/tokenizer.json").is_file()
+        model = load_checkpoint(root / "packed", dtype=torch.float16, device=device)
+    elif family == "glm_ocr":
+        model = _glm_ocr_awq_reference(root, device)
+    else:
+        from gptqmodel import BACKEND, GPTQModel
+
+        model = GPTQModel.load(
+            str(root / "packed"),
+            backend=BACKEND.TORCH,
+            device=device,
+            dtype=torch.float16,
+            attn_implementation="eager",
+        ).model.eval()
+    prompts = [load_file(path, device=device) for path in sorted(root.glob("prompt*.safetensors"))]
+    results = {}
+    for i, prompt in enumerate(prompts):
+        video = "pixel_values_videos" in prompt
+        pixels, grid = (
+            (prompt["pixel_values_videos"], prompt["video_grid_thw"])
+            if video
+            else (prompt["pixel_values"], prompt["image_grid_thw"])
+        )
+        if family in {"qwen3_vl", "qwen3_vl_moe"}:
+            if mode == "standalone":
+                _, levels = model.model.visual(pixels, grid)
+            else:
+                levels = model.model.visual(pixels, grid_thw=grid).deepstack_features
+            assert len(levels) == 2
+            for level, features in enumerate(levels):
+                results[f"deepstack{i}.{level}"] = features.float().cpu().contiguous()
+        if mode == "standalone":
+            features = model.get_video_features(pixels, grid) if video else model.get_image_features(pixels, grid)
+        else:
+            method = model.model.get_video_features if video else model.model.get_image_features
+            features = torch.cat(method(pixels, grid).pooler_output)
+        if family != "exaone4_5":
+            if mode == "standalone":
+                positions, delta = model._positions(
+                    prompt["input_ids"],
+                    prompt["mm_token_type_ids"],
+                    prompt["attention_mask"],
+                    prompt.get("image_grid_thw"),
+                    prompt.get("video_grid_thw"),
+                    prompt.get("second_per_grid_ts"),
+                )
+            else:
+                positions, delta = model.model.get_rope_index(
+                    input_ids=prompt["input_ids"],
+                    mm_token_type_ids=prompt["mm_token_type_ids"],
+                    attention_mask=prompt["attention_mask"],
+                    image_grid_thw=prompt.get("image_grid_thw"),
+                    video_grid_thw=prompt.get("video_grid_thw"),
+                    second_per_grid_ts=prompt.get("second_per_grid_ts"),
+                )
+            results[f"positions{i}"] = positions
+            results[f"delta{i}"] = delta
+        results[f"features{i}"] = features.float()
+        output = model(**prompt, use_cache=True)
+        mask = prompt["attention_mask"]
+        results[f"prefill{i}"] = output.logits[:, mask[0].bool()].float()
+        continuation_mask = {} if mask.all() else {"attention_mask": torch.nn.functional.pad(mask, (0, 1), value=1)}
+        results[f"decode{i}"] = model(
+            input_ids=torch.tensor([[7]], device=device), cache=output.cache, use_cache=True, **continuation_mask,
+        ).logits.float()
+    if mode == "standalone":
+        if family != "exaone4_5":
+            assert results["delta0"].item() != results["delta1"].item()
+        first = model(**prompts[0], use_cache=True)
+        model(**prompts[1], use_cache=True)
+        continued = model(input_ids=torch.tensor([[7]], device=device), cache=first.cache, use_cache=True)
+        torch.testing.assert_close(continued.logits.float(), results["decode0"], atol=0, rtol=0)
+        engine = model.continuous_dispatch(page_size=3, max_batch_size=2)
+        events = {i: [] for i in range(len(prompts))}
+        for i, p in enumerate(prompts):
+            engine.submit(i, p["input_ids"][0].tolist(), processor_inputs=p, max_new_tokens=4)
+            for rid, t, _ in engine.step():
+                events[rid].append(t)
+        while len(events[len(prompts) - 1]) < 4:
+            for rid, t, _ in engine.step():
+                events[rid].append(t)
+        results["tokens"] = torch.tensor(list(events.values()))
+    else:
+        results["tokens"] = torch.cat(
+            [model.generate(**p, max_new_tokens=4, do_sample=False, eos_token_id=None)[:, -4:] for p in prompts]
+        )
+    save_file({k: v.cpu().contiguous() for k, v in results.items()}, root / f"{mode}.safetensors")
+
+
+@pytest.mark.parametrize(
+    "family",
+    ["exaone4_5", "glm_ocr", "qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe", "qwen4", "qwen4_moe", "qwen4_exp",
+     *_QWEN4_ALIASES],
+)
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
+)
+def test_packed_vl_processor_and_interleaved_decode(tmp_path, family, device):
+    _source(tmp_path, family)
+    _compare_packed(tmp_path, device)
+
+
+def test_qwen3_5_preserves_auxiliary_mtp(tmp_path):
+    from safetensors.torch import load_file, save_file
+
+    from gptqmodel_torch import load_checkpoint
+    from gptqmodel_torch.checkpoint import quantize_checkpoint
+
+    _source(tmp_path, "qwen3_5")
+    source = tmp_path / "source"
+    manifest = source / "model.safetensors.index.json"
+    index = json.loads(manifest.read_text())
+    name = "mtp.fc.weight"
+    tensor = torch.arange(32, dtype=torch.bfloat16).reshape(4, 8)
+    save_file({name: tensor}, source / "mtp.safetensors")
+    index["weight_map"][name] = "mtp.safetensors"
+    index["metadata"]["total_size"] += tensor.numel() * tensor.element_size()
+    manifest.write_text(json.dumps(index))
+    dest = tmp_path / "packed"
+    quantize_checkpoint(source, dest, group_size=16, checkpoint_format="gemm")
+    stored = next(weights[name] for file in dest.glob("*.safetensors") if name in (weights := load_file(file)))
+    torch.testing.assert_close(stored, tensor, atol=0, rtol=0)
+    model = load_checkpoint(dest)
+    assert name not in model.state_dict()
+
+
+def _compare_packed(tmp_path, device):
+    from safetensors.torch import load_file
+
+    for mode in ("standalone", "reference"):
+        subprocess.run(
+            [sys.executable, "-m", "tests.test_standalone_qwen2_vl", mode, str(tmp_path), device],
+            check=True,
+            timeout=180,
+        )
+    got, want = (load_file(tmp_path / f"{mode}.safetensors") for mode in ("standalone", "reference"))
+    family = json.loads((tmp_path / "source/config.json").read_text())["model_type"]
+    if family == "exaone4_5":
+        assert not torch.allclose(got["prefill0"], got["prefill1"], atol=1e-3, rtol=1e-3)
+        torch.testing.assert_close(got["tokens"][2], got["tokens"][4], atol=0, rtol=0)
+        torch.testing.assert_close(got["decode2"], got["decode4"], atol=0.0015, rtol=0.004)
+    if family == "glm_ocr":
+        assert not torch.allclose(got["prefill0"], got["prefill2"], atol=1e-3, rtol=1e-3)
+    for k in got:
+        if family in _QWEN4_ROUTED and device == "cuda" and k.startswith("prefill"):
+            # A near-tie at an intermediate sparse routing boundary can select
+            # another expert or index group with fp16 fused attention.
+            assert (got[k] - want[k]).square().mean().sqrt() < 0.0004
+            torch.testing.assert_close(got[k], want[k], atol=0.004, rtol=0.004)
+            torch.testing.assert_close(got[k][:, -1], want[k][:, -1], atol=0.0015, rtol=0.004)
+            continue
+        torch.testing.assert_close(
+            got[k], want[k], atol=0 if k == "tokens" else 0.0015, rtol=0 if k == "tokens" else 0.004
+        )
+    for i in range(len(list(tmp_path.glob("dense*.safetensors")))):
+        dense = load_file(tmp_path / f"dense{i}.safetensors")["logits"]
+        assert (got[f"prefill{i}"] - dense).square().mean().sqrt() < 0.025
+
+
+@pytest.fixture(scope="module", params=["exaone4_5", "qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe", "qwen4", "qwen4_moe", "qwen4_exp"])
+def production_qwen3_vl(tmp_path_factory, request):
+    from safetensors import safe_open
+
+    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel.quantization import AWQConfig
+
+    root = tmp_path_factory.mktemp("production_qwen3_vl")
+    _source(root, request.param)
+    quant = AWQConfig(bits=4, group_size=16, sym=False, device="cpu", offload_to_disk=False, fallback=None)
+    model = GPTQModel.load(
+        str(root / "source"),
+        quantize_config=quant,
+        backend=BACKEND.TORCH,
+        dtype=torch.float16,
+        attn_implementation="eager",
+    )
+    rows = torch.randint(8, 63, (4, 32), generator=torch.Generator().manual_seed(929))
+    calibration = [{"input_ids": row[None], "attention_mask": torch.ones_like(row[None])} for row in rows]
+    model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.AWQ_TORCH)
+    model.save(str(root / "packed"))
+    keys = set()
+    for file in (root / "packed").glob("*.safetensors"):
+        with safe_open(file, framework="pt") as f:
+            keys.update(f.keys())
+    assert any(k.endswith(".self_attn.q_proj.qweight") for k in keys)
+    assert any("deepstack_merger_list" in k for k in keys) == (request.param in {"qwen3_vl", "qwen3_vl_moe"})
+    if request.param.startswith("qwen3_5"):
+        assert any(k.endswith(".linear_attn.in_proj_qkv.qweight") for k in keys)
+    if request.param.endswith("_moe") or request.param in _QWEN4_ROUTED:
+        assert any(".mlp.experts." in k and k.endswith(".qweight") for k in keys)
+        assert "model.language_model.layers.0.mlp.gate.weight" in keys
+    if request.param == "qwen3_5_moe":
+        assert any(k.endswith(".mlp.shared_expert.gate_proj.qweight") for k in keys)
+    if request.param == "qwen3_vl_moe":
+        assert "model.language_model.layers.1.mlp.gate_proj.weight" in keys
+    return root
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
+)
+def test_production_qwen3_vl_multimodal_decode(production_qwen3_vl, device, tmp_path):
+    # Subprocesses write results privately when shards and processor inputs are shared.
+    for entry in production_qwen3_vl.iterdir():
+        (tmp_path / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
+    _compare_packed(tmp_path, device)
+
+
+if __name__ == "__main__":
+    _worker(sys.argv[1], Path(sys.argv[2]), sys.argv[3])

@@ -255,8 +255,7 @@ def test_float_0_1_mask_container_parity(container):
         pandas = pytest.importorskip("pandas")
         data = pandas.DataFrame(payload)
     else:
-        pytest.importorskip("datasets")
-        from datasets import Dataset
+        from datashoal.hf_compat import Dataset
 
         data = Dataset.from_dict(payload)
 
@@ -268,8 +267,7 @@ def test_float_0_1_mask_container_parity(container):
 def test_hf_dataset_float_0_1_mask_matches_the_dict_form():
     """A `Dataset` is columnar, so the mask convention must survive the split (#5506)."""
 
-    pytest.importorskip("datasets")
-    from datasets import Dataset
+    from datashoal.hf_compat import Dataset
 
     payload = dict(_FLOAT_MASK_PAYLOAD)
     dataset = prepare_calibration_dataset(
@@ -284,8 +282,7 @@ def test_hf_dataset_float_0_1_mask_matches_the_dict_form():
 def test_hf_dataset_all_zero_float_mask_stays_an_additive_attend_all_mask():
     """A `Dataset` column with no 0/1 sentinel is additive, so zero means attend (#5134)."""
 
-    pytest.importorskip("datasets")
-    from datasets import Dataset
+    from datashoal.hf_compat import Dataset
 
     payload = {
         "input_ids": [[1, 2], [3, 4]],
@@ -302,8 +299,7 @@ def test_hf_dataset_all_zero_float_mask_stays_an_additive_attend_all_mask():
 
 
 def test_hf_dataset_additive_mask_keeps_its_negative_sentinel():
-    pytest.importorskip("datasets")
-    from datasets import Dataset
+    from datashoal.hf_compat import Dataset
 
     payload = {
         "input_ids": [[1, 2], [3, 4]],
@@ -321,8 +317,7 @@ def test_hf_dataset_additive_mask_keeps_its_negative_sentinel():
 
 
 def test_hf_dataset_without_an_attention_mask_column_is_unchanged():
-    pytest.importorskip("datasets")
-    from datasets import Dataset
+    from datashoal.hf_compat import Dataset
 
     prepared = prepare_calibration_dataset(
         _qmodel(), Dataset.from_dict({"input_ids": [[1, 2], [3, 4]]}), calibration_data_min_length=0

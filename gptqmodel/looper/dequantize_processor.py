@@ -7,6 +7,7 @@ from typing import Dict, Optional
 
 import torch
 
+from ..looper.input_cache import InputCache
 from ..looper.loop_processor import (
     ForwardConfig,
     LoopProcessor,
@@ -55,6 +56,12 @@ class DequantizeProcessor(LoopProcessor):
 
         self.calibration_dataset = None
         self.num_batches = 0
+
+    def adopt_previous_calibration(self, previous: LoopProcessor) -> None:
+        """Takes an empty dataset and cache: dequantization never forwards."""
+
+        self.set_calibration_dataset([])
+        self.receive_input_cache(InputCache([], [], [], []))
 
     def is_skipped(self, module: NamedModule) -> bool:
         """Report modules the checkpoint's dynamic ``-:`` rules left dense."""
@@ -116,7 +123,7 @@ class DequantizeProcessor(LoopProcessor):
         if isinstance(tp_info, dict):
             pad_cols = int(tp_info.get("pad_cols", 0) or 0)
 
-        wq = m.dequantize_weight().T.to(device=device)
+        wq = m.effective_weight().T.to(device=device)
         if pad_cols:
             pad = wq.new_zeros((wq.shape[0], pad_cols))
             wq = torch.cat((wq, pad), dim=1)

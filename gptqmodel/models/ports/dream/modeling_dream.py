@@ -31,6 +31,7 @@ from transformers.modeling_outputs import BaseModelOutputWithPast, MaskedLMOutpu
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel, slice_logits_to_keep
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, can_return_tuple, logging
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
@@ -182,7 +183,7 @@ class DreamPreTrainedModel(PreTrainedModel):
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
     _no_split_modules = ["DreamDecoderLayer"]
-    _skip_keys_device_placement = ["past_key_values"]
+    _skip_keys_device_placement = ["cache"]
     generation_config_class = DreamGenerationConfig
     _supports_sdpa = True
     _can_record_outputs = {"hidden_states": DreamDecoderLayer, "attentions": DreamAttention}
@@ -221,12 +222,13 @@ class DreamBaseModel(DreamPreTrainedModel):
 
     @merge_with_config_defaults
     @capture_outputs
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: Optional[torch.LongTensor] = None,
         attention_mask: Optional[Union[torch.Tensor, str]] = None,
         position_ids: Optional[torch.LongTensor] = None,
-        past_key_values: Optional[Cache] = None,
+        cache: Optional[Cache] = None,
         inputs_embeds: Optional[torch.FloatTensor] = None,
         use_cache: Optional[bool] = None,
         **kwargs: Unpack[TransformersKwargs],
@@ -237,7 +239,7 @@ class DreamBaseModel(DreamPreTrainedModel):
         if inputs_embeds is None:
             inputs_embeds = self.embed_tokens(input_ids)
 
-        if past_key_values is not None and not isinstance(past_key_values, Cache):
+        if cache is not None and not isinstance(cache, Cache):
             raise TypeError("Dream past_key_values must be a Transformers Cache")
         # Dream attention is bidirectional, so the causal masking_utils builders do not apply.
         if isinstance(attention_mask, str):
@@ -250,11 +252,11 @@ class DreamBaseModel(DreamPreTrainedModel):
                 attention_mask = attention_mask[:, None, None, :].bool()
             elif attention_mask.ndim != 4:
                 raise ValueError("Dream attention_mask must have rank 2 or 4")
-        if use_cache and past_key_values is None:
-            past_key_values = DynamicCache(config=self.config)
+        if use_cache and cache is None:
+            cache = DynamicCache(config=self.config)
 
         if position_ids is None:
-            past_seen_tokens = past_key_values.get_seq_length() if past_key_values is not None else 0
+            past_seen_tokens = cache.get_seq_length() if cache is not None else 0
             position_ids = torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device) + past_seen_tokens
             position_ids = position_ids.unsqueeze(0)
 
@@ -266,7 +268,7 @@ class DreamBaseModel(DreamPreTrainedModel):
                 hidden_states,
                 attention_mask=attention_mask,
                 position_ids=position_ids,
-                past_key_values=past_key_values,
+                past_key_values=cache,
                 use_cache=use_cache,
                 position_embeddings=position_embeddings,
                 **kwargs,
@@ -274,7 +276,7 @@ class DreamBaseModel(DreamPreTrainedModel):
 
         return BaseModelOutputWithPast(
             last_hidden_state=self.norm(hidden_states),
-            past_key_values=past_key_values if use_cache else None,
+            past_key_values=cache if use_cache else None,
         )
 
 
@@ -309,12 +311,13 @@ class DreamModel(DreamGenerationMixin, DreamPreTrainedModel):
         return self.model
 
     @can_return_tuple
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: Optional[torch.LongTensor] = None,
         attention_mask: Optional[Union[torch.Tensor, str]] = None,
         position_ids: Optional[torch.LongTensor] = None,
-        past_key_values: Optional[Cache] = None,
+        cache: Optional[Cache] = None,
         inputs_embeds: Optional[torch.FloatTensor] = None,
         labels: Optional[torch.LongTensor] = None,
         use_cache: Optional[bool] = None,
@@ -325,7 +328,7 @@ class DreamModel(DreamGenerationMixin, DreamPreTrainedModel):
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            past_key_values=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,

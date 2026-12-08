@@ -25,12 +25,12 @@ from pathlib import Path  # noqa: E402
 from typing import Optional  # noqa: E402
 
 import pytest  # noqa: E402
-from datasets import load_dataset  # noqa: E402
 from models.model_test import ModelTest  # noqa: E402
 from parameterized import parameterized  # noqa: E402
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig  # noqa: E402
 from gptqmodel.adapter.adapter import Lora  # noqa: E402
+from gptqmodel.utils.dataset_loader import load_dataset  # noqa: E402
 from gptqmodel.utils.logger import render_table  # noqa: E402
 from gptqmodel.utils.torch import torch_empty_cache  # noqa: E402
 from tests.eval import evaluate, format_eval_result_table  # noqa: E402
@@ -132,7 +132,7 @@ class Test(ModelTest):
 
         calibration_dataset = load_dataset(
             dataset_id,
-            data_files=dataset_files,
+            local_only=False, data_files=dataset_files,
             split="train"
         ).select(range(calibration_dataset_rows))["text"]
 

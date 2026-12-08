@@ -92,6 +92,8 @@ class AllSparkAwqLinear(AWQuantLinear):
     REQUIRES_FORMAT_V2 = False
 
     QUANT_TYPE = "allspark"
+    # PACK_ARGS: inherited from AWQuantLinear. The only packer here is the AWQ
+    # `pack()`; the `pack_impl` route calls pack_original, which this class lacks.
 
     # Measured on sm_80 (A100-class, torch 2.15.0.dev20260928+cu130): eager and an explicit
     # ``torch.cuda.graph`` capture both run with matching output. The packed
@@ -228,6 +230,8 @@ class AllSparkAwqLinear(AWQuantLinear):
         along N. Uses the shared ``pack_awq`` helper so a checkpoint written
         here is byte-compatible with the other AWQ backends.
         """
+        from gptqmodel_torch.awq import awq_affine_codes
+
         from ...quantization.awq.utils.packing_utils import pack_awq, source_weight_out_in
 
         del g_idx
@@ -238,17 +242,19 @@ class AllSparkAwqLinear(AWQuantLinear):
                 "AWQ AllSpark supports group_size=-1 only, got "
                 f"{self.requested_group_size}"
             )
-        scales = scales.t().contiguous()
-        zeros = zeros.t().contiguous()
-
         scale_dtype = self.scales.dtype if getattr(self, "scales", None) is not None else self.compute_dtype
         # Reject an unrepresentable storage cast before replacing module state.
-        stored_scales = scale_to_storage_dtype(scales, scale_dtype).clone()
-        # The checkpoint decodes with the stored scale, so build the affine
-        # offset from that same grid. Mixing the wider source scale into the
-        # offset shifts the zero point whenever the storage cast rounds (#5605).
-        scale_zeros = zeros.float() * stored_scales.float()
-        self.register_buffer("scales", stored_scales)
+        stored_scales = scale_to_storage_dtype(scales, scale_dtype)
+        weight = source_weight_out_in(linear)
+        group_index = torch.arange(self.in_features, device=weight.device) // self.group_size
+        # Use the stored scale grid (#5605) and keep the source weight's
+        # historical promotion with the FP32 affine offset.
+        intweight = awq_affine_codes(
+            weight, stored_scales, zeros, group_index, self.maxq, weight_dtype=weight.dtype,
+        ).t().to(torch.int32).contiguous()
+        qweight, qzeros = pack_awq(intweight, zeros.t().contiguous().to(torch.int32), self.bits)
+
+        self.register_buffer("scales", stored_scales.t().contiguous().clone())
         if linear.bias is not None:
             # Keep the source width; an FP32 bias must stay FP32 through the
             # kernel's FP32 epilogue instead of narrowing to the activation
@@ -257,14 +263,6 @@ class AllSparkAwqLinear(AWQuantLinear):
         else:
             self.bias = None
 
-        weight = source_weight_out_in(linear)
-        group_index = torch.arange(self.in_features, device=weight.device) // self.group_size
-        intweight = torch.round(
-            (weight.t() + scale_zeros.index_select(0, group_index))
-            / stored_scales.index_select(0, group_index).float()
-        ).clamp_(0, self.maxq).to(torch.int32).contiguous()
-
-        qweight, qzeros = pack_awq(intweight, zeros.to(torch.int32), self.bits)
         self.register_buffer("qweight", qweight)
         self.register_buffer("qzeros", qzeros)
         # A re-pack replaces the checkpoint tensors, so any kernel layout built

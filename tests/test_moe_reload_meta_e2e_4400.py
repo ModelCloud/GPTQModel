@@ -10,6 +10,7 @@ from transformers import OlmoeConfig, OlmoeForCausalLM
 from gptqmodel import GPTQModel
 from gptqmodel.models import loader as loader_module
 from gptqmodel.quantization.config import RTNConfig
+from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
 pytestmark = pytest.mark.skipif(
@@ -33,6 +34,8 @@ def _quantized_checkpoint(tmp_path):
     )
     torch.manual_seed(0)
     OlmoeForCausalLM(config).save_pretrained(dense, safe_serialization=True)
+    # #6386: a checkpoint without tokenizer files is rejected at load.
+    write_tiny_tokenizer(dense, vocab_size=config.vocab_size)
 
     model = GPTQModel.load(
         str(dense), quantize_config=RTNConfig(bits=4, group_size=32, device="cpu")

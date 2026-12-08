@@ -7,12 +7,6 @@ description: Use when starting or delegating GPT-QModel work, submitting fixes o
 
 # Agent workspaces and pull requests
 
-> **Contracts first.** Read and honour [`contracts/`](../../../contracts/README.md)
-> before acting. In particular, read the
-> [kernel forward dtype contract](../../../contracts/kernel/forward-dtype.md):
-> one activation dtype per module, and output dtype equals input dtype. A
-> different dtype on a later call is a bug. Contracts outrank this skill.
-
 ## At a glance
 
 Work in a fresh clone; publish as a draft and promote the same PR only after
@@ -27,6 +21,13 @@ worktree. Reuse a parent workspace only on explicit instruction, not merely
 because work was delegated. For issue work, also follow the
 [claim workflow](../gptqmodel-issue-claims/SKILL.md#workflow).
 
+Check the build toolchain before building or testing kernels: if
+`sccache --version` reports anything older than **0.18.0**, upgrade it first
+(official release binary; distro packages ship 0.13). Older sccache breaks
+every CUDA 13.3+ JIT kernel build, so GPT-QModel builds those kernels without
+the compile cache and each fresh cache directory recompiles from scratch. See
+[JIT kernel builds](../../../docs/jit-kernel-builds.md).
+
 ## Contribute fixes and features upstream
 
 Submit every validated bug fix as a PR to the repository that owns the faulty
@@ -38,22 +39,31 @@ integration bug.
 
 | Behavior | Likely upstream repository |
 | --- | --- |
-| GPT-QModel's quantization, packing, loading, kernel dispatch, or other project behavior | [ModelCloud/GPTQModel](https://github.com/ModelCloud/GPTQModel) |
+| Quantization, packing, checkpoint key mappings, weight placement, kernel dispatch, or other GPT-QModel policy | [ModelCloud/GPTQModel](https://github.com/ModelCloud/GPTQModel) |
+| Dataset loading and streaming, SafeTensors validation and serialization, and reusable model-weight indexing, range reads, or shard I/O | [ModelCloud/DataShoal](https://github.com/ModelCloud/DataShoal) |
 | Tokenizer loading, normalization, or template compatibility | [ModelCloud/Tokenicer](https://github.com/ModelCloud/Tokenicer). Follow the [tokenizer skill](../gptqmodel-tokenizer-normalization/SKILL.md). |
+| PCRE pattern compilation, matching, or Python binding behavior | [ModelCloud/PyPcre](https://github.com/ModelCloud/PyPcre) |
+| Evaluation task execution, scoring, or metric aggregation implemented by Evalution | [ModelCloud/Evalution](https://github.com/ModelCloud/Evalution) |
 | Defusing model structures for use by the quantization pipeline | [ModelCloud/Defuser](https://github.com/ModelCloud/Defuser) |
 | Logger or progress API behavior | [ModelCloud/LogBar](https://github.com/ModelCloud/LogBar) |
 | Device discovery, properties, or SMI queries | [ModelCloud/Device-SMI](https://github.com/ModelCloud/Device-SMI) |
 
-Use a task branch in the owning repository and follow its contribution rules.
-Add a focused regression that reproduces the bug and validates the fix there.
-Use the same ownership check for features and test the new public behavior.
-If an upstream fix already exists, link it. If you are blocked from submitting
-a fix, file or link the upstream issue with the reproduction and report the
-blocker.
+When a supported call reproduces a bug in a ModelCloud dependency, upstream
+it immediately, even if discovered during an unrelated GPT-QModel task.
+Capture the affected package version, smallest failing input, and expected
+and observed results. If the dependency satisfies its contract and GPT-QModel
+passes the wrong arguments or misreads the result, fix the caller here.
 
-For any required GPT-QModel integration, link the owning PR, consume the
-upstream release when it is available, and verify the affected GPT-QModel entry
-point. Keep reusable logic in the owning library.
+Open a fix PR in the owning repository with a regression that fails on the
+affected behavior. If the fix needs further investigation or submission is
+blocked, file or update an upstream issue immediately with the reproduction
+and blocker. If an upstream fix already exists, verify it against the same
+input and track its release. Follow the owner's contribution rules.
+
+For mixed changes, keep reusable behavior upstream and model-specific policy
+in GPT-QModel. Link the upstream work from the downstream task, consume the
+fixed release, and verify the original GPT-QModel entry point. If a temporary
+compatibility change is needed, record the release condition for removing it.
 
 ## Open a draft, then mark it ready
 
@@ -75,6 +85,12 @@ point. Keep reusable logic in the owning library.
    for applicable metrics.
 
 ## After marking ready
+
+For each PR that reduces the Transformers dependency, review the final diff
+for duplicated model math, checkpoint handling, cache and dispatch logic, and
+test setup before merging. Reuse equivalent implementations and keep the
+model-specific behavior explicit. Rerun the affected paths after consolidation
+and record the deduplication and verification in the PR description.
 
 For claimed-issue PRs, follow the same PR through these checks:
 

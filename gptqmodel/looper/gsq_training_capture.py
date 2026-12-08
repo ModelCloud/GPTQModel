@@ -242,7 +242,7 @@ def prepare_llama_gsq_capture(layer, cache, *, device=None):
 
         if disk_backed:
             kwargs = clone(cache.kwargs)
-            if kwargs.get('use_cache') or kwargs.get('past_key_values') is not None:
+            if kwargs.get('use_cache') or kwargs.get('past_key_values') is not None or kwargs.get('cache') is not None:
                 raise ValueError('Staged capture requires cache-free calibration')
             if kwargs.get('position_embeddings') is None:
                 raise ValueError('Staged capture requires the actual captured rotary embeddings')
@@ -260,7 +260,7 @@ def prepare_llama_gsq_capture(layer, cache, *, device=None):
             if len(inputs) != 1 or inputs[0].ndim != 3:
                 raise ValueError('Staged capture requires one [batch,tokens,hidden] input per call')
             kwargs = clone(kwargs)
-            if kwargs.get('use_cache') or kwargs.get('past_key_values') is not None:
+            if kwargs.get('use_cache') or kwargs.get('past_key_values') is not None or kwargs.get('cache') is not None:
                 raise ValueError('Staged capture requires cache-free calibration')
             if kwargs.get('position_embeddings') is None:
                 raise ValueError('Staged capture requires the actual captured rotary embeddings')
@@ -450,7 +450,7 @@ def capture_llama_gsq_inputs(
         chunks = []
         for hidden, values in captured:
             values = dict(values)
-            if values.get('use_cache') or values.get('past_key_values') is not None:
+            if values.get('use_cache') or values.get('past_key_values') is not None or values.get('cache') is not None:
                 raise ValueError('Staged capture requires cache-free calibration')
             if values.get('position_embeddings') is None:
                 raise ValueError('Staged capture requires the actual captured rotary embeddings')

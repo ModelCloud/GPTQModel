@@ -135,6 +135,35 @@ padding-equivalent for a causal and for a sliding-window causal mask, because
 Memory cost is one extra mask per additional layer type per calibration batch
 (two types is the common case: one sliding mask plus one causal mask).
 
+## Raw example inputs in definitions
+
+The capture stage hands the same moved example to `begin_input_capture_example`
+and `run_input_capture`. `BaseQModel.begin_input_capture_example` keeps it as
+`self._layer_type_replay_source` until `end_input_capture_example` clears it,
+so a definition that needs a raw input (the 2-D padding mask, the token ids)
+reads that source from its `capture_first_layer_input_kwargs`. It does not
+stash its own copy around `run_input_capture`.
+
+```mermaid
+flowchart TD
+    A["StageInputsCapture.cache_inputs<br/>move_input_capture_example"] --> B["begin_input_capture_example<br/>_layer_type_replay_source = example"]
+    B --> C["run_input_capture(example)"]
+    C --> D["decoder layer 0 pre-hook"]
+    D --> E["capture_first_layer_input_kwargs<br/>mimo_v2: raw attention_mask<br/>glm5_next: input_ids for MTP layer 45"]
+    D --> F["capture_layer_type_replay_kwargs<br/>solar_open2, zdtaichu5: one mask per layer type"]
+    E --> G["end_input_capture_example<br/>_layer_type_replay_source = None"]
+    F --> G
+    E -. "glm5_next: no source or non rank-2 input_ids" .-> X["RuntimeError / ValueError"]
+    style X fill:#ffccc7,stroke:#cf1322
+```
+
+| Definition | Before (`origin/main` before this section) | Now |
+| --- | --- | --- |
+| solar_open2 | `run_input_capture` stash (`solar_open2.py:147`), padding-mask key at capture (`:162`), per-layer `create_causal_mask`/`create_recurrent_attention_mask` in `prepare_layer_replay_kwargs` (`:183`) | base per-layer-type replay; the masks are `torch.equal` to the removed code's |
+| zdtaichu5 | same three pieces (`zdtaichu5.py:122`, `:137`, `:177`); its config's `text_config` already resolves to `llm_config` | base per-layer-type replay |
+| mimo_v2 | `run_input_capture` stash (`mimo_v2.py:178`) | capture reads the source mask |
+| glm5_next | `begin`/`end_input_capture_example` copy of `input_ids` (`glm5_next.py:444`, `:457`) | capture reads and validates the source `input_ids` |
+
 ## Measured effect
 
 Tiny random `gemma3_text` and `gpt_oss`, 2 decoder layers,
@@ -206,7 +235,7 @@ flowchart TD
 ```
 
 The default `offload_to_disk=True` path offloads the base modules after input
-capture. `ln_f`/`wqe` become meta placeholders behind an Accelerate
+capture. `ln_f`/`wqe` become meta placeholders behind a
 `SequentialHook`, which `move_to` did not recognize as an offload hook, so the
 last layer raised the `NotImplementedError`. With `offload_to_disk=False` the
 modules stayed on CPU while `position_ids` moved to `cuda:0`, producing the
@@ -224,7 +253,7 @@ flowchart TD
     F -- no --> H["move_to(ln_f, hidden.device)"]
     F -- yes --> G{"offload hook?<br/>SequentialHook-aware"}
     G -- yes --> I["undo_offload_to_disk(ln_f, device)"]
-    G -- no --> J{"turtle_model available?"}
+    G -- no --> J{"checkpoint_source available?"}
     J -- yes --> K["shell_module_materialize(ln_f, device)"]
     J -- no --> L["move_to raises the existing clear error"]
     I --> H
@@ -250,8 +279,8 @@ Before-lines are from `origin/main`; after-lines are this change.
 
 | Mechanism | Before | After |
 | --- | --- | --- |
-| Final norm | `move_to(norm, device=...)` on a meta offloaded module (`pangu_alpha.py:101`) raised `NotImplementedError` | `_materialize_replay_module` restores through the offload or turtle helper (`pangu_alpha.py:95`, `:132`) |
-| Lazy shell | no materialization path; a meta shell has no hook to restore from | `shell_module_materialize` from `turtle_model` (`pangu_alpha.py:153`) |
+| Final norm | `move_to(norm, device=...)` on a meta offloaded module (`pangu_alpha.py:101`) raised `NotImplementedError` | `_materialize_replay_module` restores through the offload hook or the checkpoint source (`pangu_alpha.py:95`, `:132`) |
+| Lazy shell | no materialization path; a meta shell has no hook to restore from | `shell_module_materialize` from `checkpoint_source` (`pangu_alpha.py:153`) |
 | Query embedding | `wqe(position_ids.to(target_device))` indexed a CPU/meta weight (`pangu_alpha.py:121`) | `wqe` is materialized and placed on `replay_device` first (`pangu_alpha.py:128`) |
 | Target resolution | norm used the hidden device, `wqe` used `target_device` implicitly | `replay_device = target_device` or the hidden/position device when it is `None` (`pangu_alpha.py:117`) |
 
@@ -260,9 +289,9 @@ Before-lines are from `origin/main`; after-lines are this change.
 | Situation | Behaviour |
 | --- | --- |
 | Default offload, `ln_f`/`wqe` meta behind a `SequentialHook` | restored from the offload bundle, hook detached |
-| LazyTurtle shell, meta with no offload hook | materialized from the checkpoint via `shell_module_materialize` |
+| CheckpointSource shell, meta with no offload hook | materialized from the checkpoint via `shell_module_materialize` |
 | Modules already resident on the target device | `move_to` is a no-op; replay values are unchanged |
-| Meta module with neither an offload hook nor a turtle source | `move_to` raises the existing clear `NotImplementedError` |
+| Meta module with neither an offload hook nor a checkpoint source | `move_to` raises the existing clear `NotImplementedError` |
 | `target_device` is `None` | falls back to the hidden-state or position-id device |
 
 The replay math is unchanged. On the resident CPU fixture the `ln_f` output and

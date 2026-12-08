@@ -12,6 +12,7 @@ from torch.nn import CrossEntropyLoss
 from transformers.cache_utils import Cache
 from transformers.modeling_outputs import BaseModelOutput
 from transformers.utils import can_return_tuple
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import ModelOutput
 
 from .configuration_nemotron_labs_diffusion import NemotronLabsDiffusionConfig
@@ -24,7 +25,7 @@ class NemotronLabsDiffusionOutputWithPast(ModelOutput):
     loss: object = None
     logits: torch.Tensor | None = None
     causal_logits: torch.Tensor | None = None
-    past_key_values: Cache | None = None
+    cache: Cache | None = None
     hidden_states: tuple[torch.Tensor, ...] | None = None
     attentions: tuple[torch.Tensor, ...] | None = None
 
@@ -87,6 +88,7 @@ class NemotronLabsDiffusionModel(Ministral3PreTrainedModel, DiffusionGenerationM
 
 
     @can_return_tuple
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor,
@@ -94,7 +96,7 @@ class NemotronLabsDiffusionModel(Ministral3PreTrainedModel, DiffusionGenerationM
         position_ids: Optional[torch.Tensor] = None,
         labels: Optional[torch.LongTensor]       = None,
         split_len: Optional[int]                 = None,
-        past_key_values: Optional[Cache]         = None,
+        cache: Optional[Cache]         = None,
         block_size: Optional[int]                = None,
         eps: float                               = 1e-3,
         is_teacher: bool                        = False,
@@ -143,7 +145,7 @@ class NemotronLabsDiffusionModel(Ministral3PreTrainedModel, DiffusionGenerationM
             noisy_inputs = torch.cat([noisy_inputs, input_ids], dim=1)
 
         enc_out  = self.encoder(
-            past_key_values=past_key_values,
+            past_key_values=cache,
             input_ids=noisy_inputs,
             attention_mask=attention_mask,
             position_ids=position_ids,

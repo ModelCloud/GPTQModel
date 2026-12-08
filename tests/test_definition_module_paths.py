@@ -44,8 +44,8 @@ def _stub_definition(cls, model, model_local_path: str = ""):
         offload_to_disk=False,
         offload_to_disk_path="",
     )
-    instance._turtle_lock = threading.RLock()
-    instance.turtle_model = None
+    instance._checkpoint_source_lock = threading.RLock()
+    instance.checkpoint_source = None
     return instance
 
 
@@ -66,6 +66,7 @@ class _ThinkerTextModel(nn.Module):
         super().__init__()
         self.embed_tokens = nn.Embedding(8, 8)
         self.rotary_emb = nn.Linear(8, 8, bias=False)
+        self.layers = nn.ModuleList()
 
 
 class _ThinkerMultimodalModel(nn.Module):

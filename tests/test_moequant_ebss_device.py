@@ -46,7 +46,7 @@ def _quantizing_wrapper(model: Qwen3MoeForCausalLM, ebss_config: EBSSConfig) -> 
     wrapper = BaseQModel.__new__(BaseQModel)
     torch.nn.Module.__init__(wrapper)
     wrapper.model = model
-    wrapper.turtle_model = None
+    wrapper.checkpoint_source = None
     wrapper.quantize_config = SimpleNamespace(
         moequant=MoEQuantConfig(agq=False, ebss=ebss_config),
         device="cuda:0",

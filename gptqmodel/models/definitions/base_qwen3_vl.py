@@ -3,25 +3,28 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from __future__ import annotations
+
 import itertools
 from collections.abc import Mapping, Sized
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 import torch
-from PIL import Image
 from transformers import ProcessorMixin
 
 from ...utils.calibration import _frame_columns, batched_conversations
 from ...utils.image import extract_vision_info, fetch_image
-from ...utils.model import MODALITY, get_module, move_to, nested_move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
-from ..base import BaseQModel
+from ...utils.model import MODALITY
+from ..base import BaseQModel, outer_replay_key
 from ..local import LocalModelLoader
 from ._vlm_calibration import (
     finalize_conversation_batches,
     pop_conversation_calibration_options,
 )
+
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 
 QWEN_VL_UTILS_INSTALL_HINT = (
@@ -30,8 +33,8 @@ QWEN_VL_UTILS_INSTALL_HINT = (
 )
 
 
-_DEEPSTACK_VISUAL_MASK = "__gptqmodel_deepstack_visual_pos_masks"
-_DEEPSTACK_VISUAL_EMBEDS = "__gptqmodel_deepstack_visual_embeds"
+_DEEPSTACK_VISUAL_MASK = outer_replay_key("visual_pos_masks")
+_DEEPSTACK_VISUAL_EMBEDS = outer_replay_key("deepstack_visual_embeds")
 
 
 class DeepStackReplayMixin:
@@ -42,64 +45,11 @@ class DeepStackReplayMixin:
     first ``len(deepstack_visual_embeds)`` layers. That happens in the model
     loop, not inside a decoder layer, so isolated layer replay never applies it
     and every later layer is calibrated on activations the real model never
-    produces. Capture the outer-loop tensors at the layer-0 hook and apply the
-    residual to the replayed output in place.
+    produces. The base outer-forward capture caches the outer-loop tensors, and
+    the residual is applied to the replayed output in place.
     """
 
-    def _deepstack_language_model(self):
-        raise NotImplementedError
-
-    def _start_deepstack_input_capture(self) -> None:
-        self._stop_deepstack_input_capture()
-        language_model = self._deepstack_language_model()
-
-        def capture_outer_inputs(module, args, kwargs):
-            del args
-            setattr(module, _DEEPSTACK_VISUAL_MASK, kwargs.get("visual_pos_masks"))
-            setattr(module, _DEEPSTACK_VISUAL_EMBEDS, kwargs.get("deepstack_visual_embeds"))
-
-        self._deepstack_input_capture_handle = language_model.register_forward_pre_hook(
-            capture_outer_inputs,
-            with_kwargs=True,
-        )
-
-    def _stop_deepstack_input_capture(self) -> None:
-        handle = getattr(self, "_deepstack_input_capture_handle", None)
-        if handle is not None:
-            handle.remove()
-            delattr(self, "_deepstack_input_capture_handle")
-
-        language_model = self._deepstack_language_model()
-        for name in (_DEEPSTACK_VISUAL_MASK, _DEEPSTACK_VISUAL_EMBEDS):
-            if hasattr(language_model, name):
-                delattr(language_model, name)
-
-    def capture_first_layer_input_kwargs(
-        self,
-        args,
-        kwargs,
-        batch_device,
-        layer_input_kwargs,
-    ):
-        layer_input_kwargs = super().capture_first_layer_input_kwargs(
-            args,
-            kwargs,
-            batch_device,
-            layer_input_kwargs,
-        )
-        language_model = self._deepstack_language_model()
-        visual_pos_masks = getattr(language_model, _DEEPSTACK_VISUAL_MASK, None)
-        deepstack_visual_embeds = getattr(language_model, _DEEPSTACK_VISUAL_EMBEDS, None)
-        if visual_pos_masks is not None and deepstack_visual_embeds is not None:
-            layer_input_kwargs[_DEEPSTACK_VISUAL_MASK] = nested_move_to(
-                visual_pos_masks,
-                device=batch_device,
-            )
-            layer_input_kwargs[_DEEPSTACK_VISUAL_EMBEDS] = nested_move_to(
-                deepstack_visual_embeds,
-                device=batch_device,
-            )
-        return layer_input_kwargs
+    replay_outer_kwargs = ("visual_pos_masks", "deepstack_visual_embeds")
 
     def prepare_layer_replay_kwargs(self, layer, layer_input, additional_inputs, target_device):
         additional_inputs = super().prepare_layer_replay_kwargs(
@@ -136,8 +86,7 @@ class DeepStackReplayMixin:
         if not torch.is_tensor(primary_output):
             return layer_input_kwargs
 
-        language_model = self._deepstack_language_model()
-        deepstack_process = getattr(language_model, "_deepstack_process", None)
+        deepstack_process = getattr(self._outer_replay_module(), "_deepstack_process", None)
         if not callable(deepstack_process):
             return layer_input_kwargs
 
@@ -198,6 +147,9 @@ class BaseQwen3VLGPTQ(DeepStackReplayMixin, BaseQModel):
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
 
+    multimodal_core_required = ("language_model", "visual")
+    multimodal_core_replaces_base_modules = True
+
     require_load_processor = True
 
     # Qwen3.5 requires this field to compute multimodal RoPE, while older
@@ -208,86 +160,12 @@ class BaseQwen3VLGPTQ(DeepStackReplayMixin, BaseQModel):
     def extract_layers_node(cls):
         return ["model.language_model.layers", "language_model.layers"]
 
-    @classmethod
-    def get_base_modules(cls, model):
-        prefix, core_model = cls._resolve_multimodal_layout(model)
-        base_modules = []
-        for name, _ in core_model.named_children():
-            if name != "language_model":
-                base_modules.append(f"{prefix}.{name}" if prefix else name)
-        return base_modules
-
-    @classmethod
-    def _resolve_multimodal_layout(cls, model):
-        for prefix in ("model", ""):
-            core_model = get_module(model, prefix) if prefix else model
-            if core_model is None:
-                continue
-            if hasattr(core_model, "language_model") and hasattr(core_model, "visual"):
-                return prefix, core_model
-
-        raise AttributeError(
-            "Unable to resolve a Qwen VL core model with `language_model` and `visual` modules."
+    def calibration_device_module_paths(self):
+        prefix, _ = self._resolve_multimodal_layout(self.model)
+        prefix = f"{prefix}." if prefix else ""
+        return tuple(
+            f"{prefix}{path}" for path in ("language_model.embed_tokens", "language_model.rotary_emb", "visual")
         )
-
-    def _core_multimodal_model(self):
-        _, core_model = self._resolve_multimodal_layout(self.model)
-        return core_model
-
-    def _deepstack_language_model(self):
-        return self._core_multimodal_model().language_model
-
-    def _materialize_core_module(self, parent, attr_name: str):
-        module = getattr(parent, attr_name)
-        if (
-            "_turtle_lock" not in self.__dict__
-            and "shell_module_materialize" not in self.__dict__
-        ):
-            setattr(
-                parent, attr_name, move_to(module, device=self.quantize_config.device)
-            )
-            return
-        setattr(
-            parent,
-            attr_name,
-            self.shell_module_materialize(module, self.quantize_config.device),
-        )
-
-    def pre_quantize_generate_hook_start(self):
-        core_model = self._core_multimodal_model()
-        self._materialize_core_module(core_model.language_model, "embed_tokens")
-        self._materialize_core_module(core_model.language_model, "rotary_emb")
-        self._materialize_core_module(core_model, "visual")
-        self._start_deepstack_input_capture()
-
-    def pre_quantize_generate_hook_end(self):
-        self._stop_deepstack_input_capture()
-        core_model = self._core_multimodal_model()
-        if self.quantize_config.offload_to_disk:
-            offload_to_disk(
-                model=core_model.language_model,
-                module=core_model.language_model.embed_tokens,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=core_model.language_model,
-                module=core_model.language_model.rotary_emb,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=core_model,
-                module=core_model.visual,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            return
-
-        core_model.language_model.embed_tokens = move_to(
-            core_model.language_model.embed_tokens, device=CPU
-        )
-        core_model.language_model.rotary_emb = move_to(
-            core_model.language_model.rotary_emb, device=CPU
-        )
-        core_model.visual = move_to(core_model.visual, device=CPU)
 
     @staticmethod
     def process_vision_info(
@@ -370,9 +248,6 @@ class BaseQwen3VLGPTQ(DeepStackReplayMixin, BaseQModel):
             # adapters so processor(images=...) can use the return value directly.
             return image_inputs
         return image_inputs, video_inputs
-
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
 
     @staticmethod
     def _processor_image_patch_size(processor: ProcessorMixin) -> Optional[int]:

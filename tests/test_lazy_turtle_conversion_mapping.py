@@ -10,21 +10,10 @@ import torch
 from safetensors.torch import save_file
 from torch import nn
 
+from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.definitions.deepseek_ocr2 import DeepSeekOCR2QModel
-
-
-try:
-    from gptqmodel.models.definitions.deepseek_v4 import (
-        DeepSeekV4QModel,
-        deepseek_v4_mtp_checkpoint_mapping_reversed,
-        deepseek_v4_mtp_module_tree,
-    )
-except ImportError:
-    pytest.skip(
-        "DeepSeek V4 MTP mapping lands in a later stack layer",
-        allow_module_level=True,
-    )
+from gptqmodel.models.definitions.deepseek_v4 import DeepSeekV4QModel
 from gptqmodel.models.definitions.gemma3 import Gemma3ForConditionalGenerationGPTQ
 from gptqmodel.models.definitions.mixtral import MixtralQModel
 from gptqmodel.models.definitions.ovis import OvisQModel
@@ -32,8 +21,11 @@ from gptqmodel.models.definitions.qwen2_5_vl import Qwen2_5_VLQModel
 from gptqmodel.models.definitions.qwen2_audio import Qwen2AudioGPTQ
 from gptqmodel.models.definitions.qwen2_vl import Qwen2VLQModel
 from gptqmodel.models.definitions.qwen3_5_moe_text import Qwen3_5_MoeTextQModel
-from gptqmodel.utils import structure as structure_module
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.models.definitions.qwen4_exp import Qwen4ExpQModel, Qwen4ExpTextQModel
+from gptqmodel.weight_loader import plan
+from gptqmodel.weight_loader import translate as translate_module
+from gptqmodel.weight_loader.source import CheckpointSource
+from gptqmodel.weight_loader.translate import CheckpointTranslator
 from tests.test_ovis_local_port import tiny_config as tiny_ovis_config
 
 
@@ -53,19 +45,22 @@ def _build_lazy_turtle(
     module_tree=None,
     hf_conversion_map_reversed=None,
     target_model: nn.Module | None = None,
-) -> LazyTurtle:
+    definition: type | None = None,
+) -> CheckpointSource:
     model_dir = tmp_path / "source_model"
     model_dir.mkdir()
     shard_name = "model.safetensors"
     save_file(checkpoint_tensors, str(model_dir / shard_name))
     _write_checkpoint_index(model_dir, shard_name, checkpoint_tensors)
-    turtle = LazyTurtle.maybe_create(
+    turtle = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=config or SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
         module_tree=module_tree,
         hf_conversion_map_reversed=hf_conversion_map_reversed,
         target_model=target_model,
+        checkpoint_aliases=getattr(definition, "lazy_checkpoint_aliases", ()),
+        zero_pad_row_suffixes=getattr(definition, "lazy_zero_pad_row_suffixes", ()),
     )
     assert turtle is not None
     return turtle
@@ -296,32 +291,6 @@ class _DeepseekV4DefusedShell(nn.Module):
         self.model.layers = nn.ModuleList([_DefusedLayerShell()])
 
 
-class _DeepseekV4MTPDefusedShell(nn.Module):
-    def __init__(self):
-        super().__init__()
-        self.config = SimpleNamespace(model_type="deepseek_v4")
-        block = nn.Module()
-        block.input_layernorm = nn.LayerNorm(4, elementwise_affine=True, bias=False, device="meta")
-        block.self_attn = nn.Module()
-        block.self_attn.q_a_proj = nn.Linear(4, 3, bias=False, device="meta")
-        block.self_attn.sinks = nn.Parameter(torch.empty(2, device="meta"))
-        block.attn_hc = nn.Module()
-        block.attn_hc.fn = nn.Parameter(torch.empty(2, 4, device="meta"))
-        block.mlp = nn.Module()
-        block.mlp.gate = nn.Module()
-        block.mlp.gate.register_buffer(
-            "e_score_correction_bias", torch.empty(2, device="meta"), persistent=True
-        )
-        block.mlp.experts = nn.ModuleList([_DefusedExpertLeaf(hidden_dim=4, intermediate_dim=3)])
-        block.mlp.shared_experts = _DefusedExpertLeaf(hidden_dim=4, intermediate_dim=3)
-        self.mtp = nn.ModuleList([block])
-        self.mtp.append(nn.Module())
-        terminal = nn.Module()
-        terminal.hc_head = nn.Module()
-        terminal.hc_head.hc_fn = nn.Parameter(torch.empty(2, 4, device="meta"))
-        self.mtp.append(terminal)
-
-
 class _WeightRenamingStub:
     def __init__(self, source_pattern: str, target_pattern: str):
         self.source_patterns = [source_pattern]
@@ -329,7 +298,7 @@ class _WeightRenamingStub:
         self.operations = []
 
 
-# Minimal operation stubs: LazyTurtle only inspects operation names and small
+# Minimal operation stubs: CheckpointSource only inspects operation names and small
 # attributes, so tests do not need to import Transformers internals.
 class Transpose:
     def __init__(self, dim0: int = 0, dim1: int = 1):
@@ -480,50 +449,50 @@ def _renaming_pairs(renamings) -> list[tuple[str, str]]:
     return [(entry.source_patterns[0], entry.target_patterns[0]) for entry in renamings]
 
 
-def _assert_gemma3_alias_resolution(turtle: LazyTurtle) -> None:
-    assert turtle._resolve_checkpoint_module_path("model.language_model") == "language_model.model"
-    assert turtle._resolve_checkpoint_module_path("model.vision_tower") == "vision_tower"
-    assert turtle._resolve_checkpoint_module_path("model.multi_modal_projector") == "multi_modal_projector"
-    assert turtle._resolve_checkpoint_module_path("lm_head") == "language_model.lm_head"
+def _assert_gemma3_alias_resolution(turtle: CheckpointSource) -> None:
+    assert turtle.translator._resolve_checkpoint_module_path("model.language_model") == "language_model.model"
+    assert turtle.translator._resolve_checkpoint_module_path("model.vision_tower") == "vision_tower"
+    assert turtle.translator._resolve_checkpoint_module_path("model.multi_modal_projector") == "multi_modal_projector"
+    assert turtle.translator._resolve_checkpoint_module_path("lm_head") == "language_model.lm_head"
 
     assert (
-        turtle._resolve_checkpoint_tensor_name(
+        turtle.translator._resolve_checkpoint_tensor_name(
             "model.language_model.layers.0.mlp",
             "gate_proj.weight",
         )
         == "language_model.model.layers.0.mlp.gate_proj.weight"
     )
     assert (
-        turtle._resolve_checkpoint_tensor_name(
+        turtle.translator._resolve_checkpoint_tensor_name(
             "wrapper.model.language_model.layers.0.mlp",
             "gate_proj.weight",
         )
         == "language_model.model.layers.0.mlp.gate_proj.weight"
     )
     assert (
-        turtle._resolve_checkpoint_tensor_name(
+        turtle.translator._resolve_checkpoint_tensor_name(
             "model.vision_tower.vision_model.head",
             "weight",
         )
         == "vision_tower.vision_model.head.weight"
     )
     assert (
-        turtle._resolve_checkpoint_tensor_name(
+        turtle.translator._resolve_checkpoint_tensor_name(
             "model.multi_modal_projector",
             "mm_input_projection_weight",
         )
         == "multi_modal_projector.mm_input_projection_weight"
     )
-    assert turtle._resolve_checkpoint_tensor_name("lm_head", "weight") == "language_model.lm_head.weight"
+    assert turtle.translator._resolve_checkpoint_tensor_name("lm_head", "weight") == "language_model.lm_head.weight"
 
 
-def _assert_gemma3_shell_vision_alias_resolution(turtle: LazyTurtle) -> None:
+def _assert_gemma3_shell_vision_alias_resolution(turtle: CheckpointSource) -> None:
     assert (
-        turtle._resolve_checkpoint_module_path("model.vision_tower.embeddings")
+        turtle.translator._resolve_checkpoint_module_path("model.vision_tower.embeddings")
         == "vision_tower.vision_model.embeddings"
     )
     assert (
-        turtle._resolve_checkpoint_tensor_name(
+        turtle.translator._resolve_checkpoint_tensor_name(
             "model.vision_tower.embeddings",
             "patch_embedding.weight",
         )
@@ -531,26 +500,26 @@ def _assert_gemma3_shell_vision_alias_resolution(turtle: LazyTurtle) -> None:
     )
 
 
-def _assert_qwen2_vl_alias_resolution(turtle: LazyTurtle) -> None:
-    assert turtle._resolve_checkpoint_module_path("model.language_model") == "model"
-    assert turtle._resolve_checkpoint_module_path("model.visual") == "visual"
+def _assert_qwen2_vl_alias_resolution(turtle: CheckpointSource) -> None:
+    assert turtle.translator._resolve_checkpoint_module_path("model.language_model") == "model"
+    assert turtle.translator._resolve_checkpoint_module_path("model.visual") == "visual"
 
     assert (
-        turtle._resolve_checkpoint_tensor_name(
+        turtle.translator._resolve_checkpoint_tensor_name(
             "model.language_model.layers.0.mlp",
             "gate_proj.weight",
         )
         == "model.layers.0.mlp.gate_proj.weight"
     )
     assert (
-        turtle._resolve_checkpoint_tensor_name(
+        turtle.translator._resolve_checkpoint_tensor_name(
             "wrapper.model.language_model.layers.0.mlp",
             "gate_proj.weight",
         )
         == "model.layers.0.mlp.gate_proj.weight"
     )
     assert (
-        turtle._resolve_checkpoint_tensor_name(
+        turtle.translator._resolve_checkpoint_tensor_name(
             "model.visual.blocks.0.attn",
             "weight",
         )
@@ -558,21 +527,21 @@ def _assert_qwen2_vl_alias_resolution(turtle: LazyTurtle) -> None:
     )
 
 
-def _assert_qwen2_audio_alias_resolution(turtle: LazyTurtle) -> None:
-    assert turtle._resolve_checkpoint_module_path("model.language_model") == "language_model.model"
-    assert turtle._resolve_checkpoint_module_path("model.audio_tower") == "audio_tower"
-    assert turtle._resolve_checkpoint_module_path("model.multi_modal_projector") == "multi_modal_projector"
-    assert turtle._resolve_checkpoint_module_path("lm_head") == "language_model.lm_head"
+def _assert_qwen2_audio_alias_resolution(turtle: CheckpointSource) -> None:
+    assert turtle.translator._resolve_checkpoint_module_path("model.language_model") == "language_model.model"
+    assert turtle.translator._resolve_checkpoint_module_path("model.audio_tower") == "audio_tower"
+    assert turtle.translator._resolve_checkpoint_module_path("model.multi_modal_projector") == "multi_modal_projector"
+    assert turtle.translator._resolve_checkpoint_module_path("lm_head") == "language_model.lm_head"
 
     assert (
-        turtle._resolve_checkpoint_tensor_name(
+        turtle.translator._resolve_checkpoint_tensor_name(
             "model.language_model.layers.0.self_attn",
             "q_proj.weight",
         )
         == "language_model.model.layers.0.self_attn.q_proj.weight"
     )
     assert (
-        turtle._resolve_checkpoint_tensor_name(
+        turtle.translator._resolve_checkpoint_tensor_name(
             "model.audio_tower.layers.0",
             "fc1.weight",
         )
@@ -581,7 +550,7 @@ def _assert_qwen2_audio_alias_resolution(turtle: LazyTurtle) -> None:
 
 
 def test_lazy_turtle_reverses_transformers_weight_renaming_list():
-    reversed_map = LazyTurtle.reverse_hf_conversion_map(_gemma3_weight_renamings())
+    reversed_map = CheckpointTranslator.reverse_hf_conversion_map(_gemma3_weight_renamings())
 
     assert _renaming_pairs(reversed_map) == [
         ("model.language_model", r"^language_model.model"),
@@ -592,7 +561,7 @@ def test_lazy_turtle_reverses_transformers_weight_renaming_list():
 
 
 def test_lazy_turtle_runtime_to_checkpoint_alias_candidates_do_not_expand_infinitely(tmp_path):
-    reversed_map = LazyTurtle.reverse_hf_conversion_map(
+    reversed_map = CheckpointTranslator.reverse_hf_conversion_map(
         {
             "language_model.model": "language_model",
             "language_model.lm_head": "lm_head",
@@ -607,14 +576,14 @@ def test_lazy_turtle_runtime_to_checkpoint_alias_candidates_do_not_expand_infini
         hf_conversion_map_reversed=reversed_map,
     )
 
-    assert turtle._runtime_to_checkpoint_alias_candidates("language_model.layers.0") == [
+    assert turtle.translator._runtime_to_checkpoint_alias_candidates("language_model.layers.0") == [
         "language_model.layers.0",
         "language_model.model.layers.0",
     ]
 
 
 def test_lazy_turtle_applies_reversed_weight_renamings_with_capturing_groups(tmp_path):
-    reversed_map = LazyTurtle.reverse_hf_conversion_map(
+    reversed_map = CheckpointTranslator.reverse_hf_conversion_map(
         [_WeightRenamingStub(r"(.+)", r"timm_model.\1")]
     )
 
@@ -626,7 +595,7 @@ def test_lazy_turtle_applies_reversed_weight_renamings_with_capturing_groups(tmp
         hf_conversion_map_reversed=reversed_map,
     )
 
-    assert turtle._resolve_checkpoint_tensor_name("timm_model.backbone.conv", "weight") == "backbone.conv.weight"
+    assert turtle.translator._resolve_checkpoint_tensor_name("timm_model.backbone.conv", "weight") == "backbone.conv.weight"
 
 
 def test_inkling2_loop_reverse_map_resolves_message_gates_and_packed_experts(tmp_path):
@@ -652,7 +621,7 @@ def test_inkling2_loop_reverse_map_resolves_message_gates_and_packed_experts(tmp
         tmp_path,
         checkpoint_tensors,
         config=SimpleNamespace(model_type="inkling2_loop"),
-        hf_conversion_map_reversed=LazyTurtle.infer_hf_conversion_map_reversed(
+        hf_conversion_map_reversed=CheckpointTranslator.infer_hf_conversion_map_reversed(
             target_model=SimpleNamespace(
                 _checkpoint_conversion_mapping=Inkling2LoopForConditionalGeneration._checkpoint_conversion_mapping,
             ),
@@ -661,7 +630,7 @@ def test_inkling2_loop_reverse_map_resolves_message_gates_and_packed_experts(tmp
     )
 
     def resolve(runtime_name):
-        candidates = turtle._all_runtime_to_checkpoint_candidates(runtime_name)
+        candidates = turtle.translator._all_runtime_to_checkpoint_candidates(runtime_name)
         return next((candidate for candidate in candidates if candidate in checkpoint_tensors), None)
 
     # Message-gate `down_weight` leaves need their own reverse rules: an
@@ -714,7 +683,7 @@ def test_lazy_turtle_applies_reversed_weight_renamings_inside_module_relative_na
     )
 
     assert (
-        turtle._resolve_checkpoint_tensor_name(
+        turtle.translator._resolve_checkpoint_tensor_name(
             "model.resampler_model",
             "spatial_linear.ln.weight",
         )
@@ -725,7 +694,7 @@ def test_lazy_turtle_applies_reversed_weight_renamings_inside_module_relative_na
 def test_lazy_turtle_applies_one_to_one_weight_converter_aliases(tmp_path):
     # Transpose converters still need a runtime->checkpoint key alias; shape
     # handling is verified later during tensor materialization.
-    reversed_map = LazyTurtle.reverse_hf_conversion_map(
+    reversed_map = CheckpointTranslator.reverse_hf_conversion_map(
         [
             _WeightConverterStub(
                 source_patterns="mlp.gate.weight",
@@ -744,7 +713,7 @@ def test_lazy_turtle_applies_one_to_one_weight_converter_aliases(tmp_path):
     )
 
     assert (
-        turtle._resolve_checkpoint_tensor_name(
+        turtle.translator._resolve_checkpoint_tensor_name(
             "model.layers.0.mlp.text_moe.gate",
             "weight",
         )
@@ -752,8 +721,32 @@ def test_lazy_turtle_applies_one_to_one_weight_converter_aliases(tmp_path):
     )
 
 
+@pytest.mark.parametrize("conditional", [False, True])
+@pytest.mark.parametrize("canonical", [False, True])
+def test_square_transpose_conversion_uses_selected_checkpoint_spelling(tmp_path, conditional, canonical):
+    from transformers.core_model_loading import Transpose as MatrixTranspose
+
+    from gptqmodel.weight_loader.plan import execute
+
+    source = torch.arange(16, dtype=torch.float32).reshape(4, 4)
+    runtime_key = "decoder.block.shared.weight"
+    checkpoint_key = runtime_key if canonical else "backbone.block.expert_weight"
+    turtle = _build_lazy_turtle(
+        tmp_path, {checkpoint_key: source},
+        hf_conversion_map_reversed=[
+            SimpleNamespace(source_patterns=[r"^decoder\."], target_patterns=["backbone."], operations=[]),
+            _WeightConverterStub(source_patterns=r"shared\.weight", target_patterns="expert_weight",
+                                 operations=[MatrixTranspose(-1, -2, check_dims=conditional)]),
+        ],
+    )
+    plan = turtle.translator.plan_tensor("decoder.block.shared", "weight", phase="test", kind="param",
+                                         target_shape=(4, 4))
+    expected = source if canonical or conditional else source.T
+    torch.testing.assert_close(execute(plan, turtle.session), expected, atol=0, rtol=0)
+
+
 def test_lazy_turtle_keeps_split_gate_leaf_name_before_resolving_fused_converter_source(tmp_path):
-    reversed_map = LazyTurtle.reverse_hf_conversion_map(
+    reversed_map = CheckpointTranslator.reverse_hf_conversion_map(
         [
             _WeightConverterStub(
                 source_patterns=[
@@ -775,13 +768,13 @@ def test_lazy_turtle_keeps_split_gate_leaf_name_before_resolving_fused_converter
     )
 
     assert (
-        turtle._resolve_checkpoint_tensor_name(
+        turtle.translator._resolve_checkpoint_tensor_name(
             "model.layers.0.mlp",
             "gate_proj.weight",
         )
         == "model.layers.0.mlp.gate_proj.weight"
     )
-    assert turtle._resolve_checkpoint_tensor_source(
+    assert turtle.translator._resolve_checkpoint_tensor_source(
         "model.layers.0.mlp",
         "gate_proj.weight",
     ) == (
@@ -790,7 +783,7 @@ def test_lazy_turtle_keeps_split_gate_leaf_name_before_resolving_fused_converter
         0,
         0,
     )
-    assert turtle._resolve_checkpoint_tensor_source(
+    assert turtle.translator._resolve_checkpoint_tensor_source(
         "model.layers.0.mlp",
         "up_proj.weight",
     ) == (
@@ -803,7 +796,7 @@ def test_lazy_turtle_keeps_split_gate_leaf_name_before_resolving_fused_converter
 
 def test_lazy_turtle_preserves_chunk_weight_converter_split_info(tmp_path):
     # Chunk maps multiple runtime tensors to slices of the same checkpoint key.
-    reversed_map = LazyTurtle.reverse_hf_conversion_map(
+    reversed_map = CheckpointTranslator.reverse_hf_conversion_map(
         [
             _WeightConverterStub(
                 source_patterns="mlp.moe_statics.e_score_correction_bias",
@@ -824,7 +817,7 @@ def test_lazy_turtle_preserves_chunk_weight_converter_split_info(tmp_path):
         hf_conversion_map_reversed=reversed_map,
     )
 
-    assert turtle._resolve_checkpoint_tensor_source(
+    assert turtle.translator._resolve_checkpoint_tensor_source(
         "model.layers.0.mlp.vision_moe.gate.moe_statics",
         "e_score_correction_bias",
     ) == (
@@ -836,7 +829,7 @@ def test_lazy_turtle_preserves_chunk_weight_converter_split_info(tmp_path):
 
 
 def test_lazy_turtle_materializes_four_way_chunk_converter_slice(tmp_path):
-    reversed_map = LazyTurtle.reverse_hf_conversion_map(
+    reversed_map = CheckpointTranslator.reverse_hf_conversion_map(
         [
             _WeightConverterStub(
                 source_patterns="attn.gqkv_proj.weight",
@@ -860,7 +853,7 @@ def test_lazy_turtle_materializes_four_way_chunk_converter_slice(tmp_path):
         hf_conversion_map_reversed=reversed_map,
     )
 
-    assert turtle._resolve_checkpoint_tensor_source(
+    assert turtle.translator._resolve_checkpoint_tensor_source(
         "model.layers.0.self_attn",
         "q_proj.weight",
     ) == (
@@ -870,7 +863,7 @@ def test_lazy_turtle_materializes_four_way_chunk_converter_slice(tmp_path):
         0,
     )
 
-    materialized = LazyTurtle._transform_checkpoint_tensor(
+    materialized = plan.transform_checkpoint_tensor(
         checkpoint_tensor,
         expert_index=None,
         split_index=1,
@@ -884,7 +877,7 @@ def test_lazy_turtle_materializes_four_way_chunk_converter_slice(tmp_path):
 def test_lazy_turtle_resolves_ernie_text_vision_defused_experts_from_converter(tmp_path):
     # ERNIE VL stores experts as one checkpoint list; runtime exposes separate
     # text and vision expert lists.
-    reversed_map = LazyTurtle.reverse_hf_conversion_map(
+    reversed_map = CheckpointTranslator.reverse_hf_conversion_map(
         [
             _WeightConverterStub(
                 source_patterns=[
@@ -912,14 +905,14 @@ def test_lazy_turtle_resolves_ernie_text_vision_defused_experts_from_converter(t
     )
 
     assert (
-        turtle._resolve_checkpoint_tensor_source(
+        turtle.translator._resolve_checkpoint_tensor_source(
             "model.layers.0.mlp.text_moe.experts.1.gate_proj",
             "weight",
         )[0]
         == "model.layers.0.mlp.experts.1.gate_proj.weight"
     )
     assert (
-        turtle._resolve_checkpoint_tensor_source(
+        turtle.translator._resolve_checkpoint_tensor_source(
             "model.layers.0.mlp.vision_moe.experts.1.up_proj",
             "weight",
         )[0]
@@ -933,7 +926,7 @@ def test_lazy_turtle_uses_transformers_checkpoint_conversion_mapping_for_gemma3(
         if model_type == "gemma3"
         else None
     )
-    monkeypatch.setattr(structure_module, "import_module", lambda name: conversion_mapping_module)
+    monkeypatch.setattr(translate_module, "import_module", lambda name: conversion_mapping_module)
 
     turtle = _build_lazy_turtle(
         tmp_path,
@@ -955,7 +948,7 @@ def test_lazy_turtle_uses_transformers_checkpoint_conversion_mapping_for_qwen2_v
         if model_type == "qwen2_vl"
         else None
     )
-    monkeypatch.setattr(structure_module, "import_module", lambda name: conversion_mapping_module)
+    monkeypatch.setattr(translate_module, "import_module", lambda name: conversion_mapping_module)
 
     turtle = _build_lazy_turtle(
         tmp_path,
@@ -980,7 +973,7 @@ def test_lazy_turtle_uses_transformers_checkpoint_conversion_mapping_for_qwen2_5
         return None
 
     conversion_mapping_module = SimpleNamespace(get_checkpoint_conversion_mapping=_get_checkpoint_conversion_mapping)
-    monkeypatch.setattr(structure_module, "import_module", lambda name: conversion_mapping_module)
+    monkeypatch.setattr(translate_module, "import_module", lambda name: conversion_mapping_module)
 
     turtle = _build_lazy_turtle(
         tmp_path,
@@ -1006,7 +999,7 @@ def test_lazy_turtle_uses_transformers_checkpoint_conversion_mapping_for_qwen2_a
         return None
 
     conversion_mapping_module = SimpleNamespace(get_checkpoint_conversion_mapping=_get_checkpoint_conversion_mapping)
-    monkeypatch.setattr(structure_module, "import_module", lambda name: conversion_mapping_module)
+    monkeypatch.setattr(translate_module, "import_module", lambda name: conversion_mapping_module)
 
     turtle = _build_lazy_turtle(
         tmp_path,
@@ -1025,11 +1018,11 @@ def test_lazy_turtle_uses_transformers_checkpoint_conversion_mapping_for_qwen2_a
 
 
 def test_lfm3_vl_sub_config_model_type_renames_resolve_checkpoint_tensors(tmp_path):
-    """Renames registered under a nested sub-config ``model_type`` reach LazyTurtle.
+    """Renames registered under a nested sub-config ``model_type`` reach CheckpointSource.
 
     Transformers registers the LFM3-VL checkpoint conversions under the text and
     vision sub-configs (``lfm3`` and ``lfm3_vl_vision``), not under the root
-    ``lfm3_vl`` model type. LazyTurtle must scope those maps to the owning
+    ``lfm3_vl`` model type. CheckpointSource must scope those maps to the owning
     submodule; otherwise ``g_proj``/``patch_embed``/``q_norm`` stay on meta.
     """
 
@@ -1102,7 +1095,7 @@ def test_lfm3_vl_sub_config_model_type_renames_resolve_checkpoint_tensors(tmp_pa
     )
 
     def resolve(module_path: str, rel_name: str) -> str:
-        return turtle._resolve_checkpoint_tensor_source(module_path, rel_name)[0]
+        return turtle.translator._resolve_checkpoint_tensor_source(module_path, rel_name)[0]
 
     assert resolve("model.language_model.layers.1.self_attn", "g_proj.weight") == (
         "model.language_model.layers.1.self_attn.gate_proj.weight"
@@ -1120,7 +1113,7 @@ def test_lfm3_vl_sub_config_model_type_renames_resolve_checkpoint_tensors(tmp_pa
 
 
 def test_lazy_turtle_matches_bare_deepseek_v4_rules_with_model_prefix_shell_paths(tmp_path):
-    reversed_map = LazyTurtle.reverse_hf_conversion_map(
+    reversed_map = CheckpointTranslator.reverse_hf_conversion_map(
         [
             _WeightRenamingStub(
                 r"^layers\.(\d+)\.self_attn\.attn_sink$",
@@ -1137,10 +1130,11 @@ def test_lazy_turtle_matches_bare_deepseek_v4_rules_with_model_prefix_shell_path
         },
         hf_conversion_map_reversed=reversed_map,
         target_model=_DeepseekV4DummyModel(),
+        definition=DeepSeekV4QModel,
     )
 
     assert (
-        turtle._resolve_checkpoint_tensor_name(
+        turtle.translator._resolve_checkpoint_tensor_name(
             "model.layers.0.self_attn",
             "sinks",
         )
@@ -1149,7 +1143,7 @@ def test_lazy_turtle_matches_bare_deepseek_v4_rules_with_model_prefix_shell_path
 
 
 def test_lazy_turtle_handles_deepseek_v4_composed_renaming_order_for_attn_sinks(tmp_path):
-    reversed_map = LazyTurtle.reverse_hf_conversion_map(
+    reversed_map = CheckpointTranslator.reverse_hf_conversion_map(
         [
             _WeightRenamingStub(
                 r"^layers\.(\d+)\.attn\.",
@@ -1172,59 +1166,16 @@ def test_lazy_turtle_handles_deepseek_v4_composed_renaming_order_for_attn_sinks(
         },
         hf_conversion_map_reversed=reversed_map,
         target_model=_DeepseekV4DummyModel(),
+        definition=DeepSeekV4QModel,
     )
 
     assert (
-        turtle._resolve_checkpoint_tensor_name(
+        turtle.translator._resolve_checkpoint_tensor_name(
             "model.layers.0.self_attn",
             "sinks",
         )
         == "model.layers.0.attn.attn_sink"
     )
-
-
-def test_lazy_turtle_resolves_explicit_deepseek_v4_mtp_shell_aliases(tmp_path):
-    checkpoint_tensors = {
-        "mtp.0.attn_norm.weight": torch.arange(4, dtype=torch.float32),
-        "mtp.0.attn.attn_sink": torch.arange(2, dtype=torch.float32),
-        "mtp.0.attn.wq_a.weight": torch.arange(12, dtype=torch.float32).reshape(3, 4),
-        "mtp.0.hc_attn_fn": torch.arange(8, dtype=torch.float32).reshape(2, 4),
-        "mtp.0.ffn.gate.bias": torch.arange(2, dtype=torch.float32),
-        "mtp.0.ffn.experts.0.w1.weight": torch.arange(6, dtype=torch.int8).reshape(3, 2),
-        "mtp.0.ffn.experts.0.w1.scale": torch.ones(3, 1, dtype=torch.float32),
-        "mtp.0.ffn.shared_experts.w2.weight": torch.arange(12, dtype=torch.float32).reshape(4, 3),
-        "mtp.2.hc_head_fn": torch.arange(8, dtype=torch.float32).reshape(2, 4),
-    }
-    shell = _DeepseekV4MTPDefusedShell()
-    turtle = _build_lazy_turtle(
-        tmp_path,
-        checkpoint_tensors,
-        module_tree=deepseek_v4_mtp_module_tree(),
-        hf_conversion_map_reversed=deepseek_v4_mtp_checkpoint_mapping_reversed(),
-        target_model=shell,
-    )
-
-    expected = {
-        ("mtp.0.input_layernorm", "weight"): "mtp.0.attn_norm.weight",
-        ("mtp.0.self_attn", "sinks"): "mtp.0.attn.attn_sink",
-        ("mtp.0.self_attn.q_a_proj", "weight"): "mtp.0.attn.wq_a.weight",
-        ("mtp.0.attn_hc", "fn"): "mtp.0.hc_attn_fn",
-        ("mtp.0.mlp.gate", "e_score_correction_bias"): "mtp.0.ffn.gate.bias",
-        ("mtp.0.mlp.experts.0.gate_proj", "weight"): "mtp.0.ffn.experts.0.w1.weight",
-        ("mtp.0.mlp.shared_experts.down_proj", "weight"): "mtp.0.ffn.shared_experts.w2.weight",
-        ("mtp.2.hc_head", "hc_fn"): "mtp.2.hc_head_fn",
-    }
-    for (module_path, leaf), checkpoint_name in expected.items():
-        assert turtle._resolve_checkpoint_tensor_name(module_path, leaf) == checkpoint_name
-
-    tensors = turtle.checkpoint_tensors_for_submodule(
-        target_model=shell,
-        target_submodule=shell.mtp[0].mlp.experts[0].gate_proj,
-        recurse=False,
-    )
-    assert torch.equal(tensors["weight"], checkpoint_tensors["mtp.0.ffn.experts.0.w1.weight"])
-    assert torch.equal(tensors["scale"], checkpoint_tensors["mtp.0.ffn.experts.0.w1.scale"])
-    assert tensors["weight_scale"] is tensors["scale"]
 
 
 def test_lazy_turtle_resolves_deepseek_v4_compressor_indexer_projection_aliases(tmp_path):
@@ -1242,35 +1193,36 @@ def test_lazy_turtle_resolves_deepseek_v4_compressor_indexer_projection_aliases(
         tmp_path,
         checkpoint_tensors,
         target_model=_DeepseekV4DummyModel(),
+        definition=DeepSeekV4QModel,
     )
 
     module_path = "model.layers.0.self_attn"
     assert (
-        turtle._resolve_checkpoint_tensor_name(module_path, "compressor.kv_proj.weight")
+        turtle.translator._resolve_checkpoint_tensor_name(module_path, "compressor.kv_proj.weight")
         == "model.layers.0.self_attn.compressor.wkv.weight"
     )
     assert (
-        turtle._resolve_checkpoint_tensor_name(module_path, "compressor.gate_proj.weight")
+        turtle.translator._resolve_checkpoint_tensor_name(module_path, "compressor.gate_proj.weight")
         == "model.layers.0.self_attn.compressor.wgate.weight"
     )
     assert (
-        turtle._resolve_checkpoint_tensor_name(module_path, "compressor.indexer.kv_proj.weight")
+        turtle.translator._resolve_checkpoint_tensor_name(module_path, "compressor.indexer.kv_proj.weight")
         == "model.layers.0.self_attn.indexer.compressor.wkv.weight"
     )
     assert (
-        turtle._resolve_checkpoint_tensor_name(module_path, "compressor.indexer.gate_proj.weight")
+        turtle.translator._resolve_checkpoint_tensor_name(module_path, "compressor.indexer.gate_proj.weight")
         == "model.layers.0.self_attn.indexer.compressor.wgate.weight"
     )
     assert (
-        turtle._resolve_checkpoint_tensor_name(module_path, "compressor.indexer.q_b_proj.weight")
+        turtle.translator._resolve_checkpoint_tensor_name(module_path, "compressor.indexer.q_b_proj.weight")
         == "model.layers.0.self_attn.indexer.wq_b.weight"
     )
     assert (
-        turtle._resolve_checkpoint_tensor_name(module_path, "compressor.indexer.kv_norm.weight")
+        turtle.translator._resolve_checkpoint_tensor_name(module_path, "compressor.indexer.kv_norm.weight")
         == "model.layers.0.self_attn.indexer.compressor.norm.weight"
     )
     assert (
-        turtle._resolve_checkpoint_tensor_name(module_path, "compressor.indexer.position_bias")
+        turtle.translator._resolve_checkpoint_tensor_name(module_path, "compressor.indexer.position_bias")
         == "model.layers.0.self_attn.indexer.compressor.ape"
     )
 
@@ -1278,9 +1230,9 @@ def test_lazy_turtle_resolves_deepseek_v4_compressor_indexer_projection_aliases(
 def test_lazy_turtle_materializes_deepseek_v4_fused_expert_params_from_w123_checkpoint(tmp_path):
     # Keep coverage for the generic fused-expert converter path. Current
     # DeepSeek-V4 runtime shells are defused by Defuser and are covered by the
-    # test below, but LazyTurtle still needs to support legacy fused shells and
+    # test below, but CheckpointSource still needs to support legacy fused shells and
     # checkpoints when an explicit converter mapping is supplied.
-    reversed_map = LazyTurtle.reverse_hf_conversion_map(
+    reversed_map = CheckpointTranslator.reverse_hf_conversion_map(
         [
             _WeightConverterStub(
                 source_patterns=["experts.*.w1.weight", "experts.*.w3.weight"],
@@ -1309,6 +1261,7 @@ def test_lazy_turtle_materializes_deepseek_v4_fused_expert_params_from_w123_chec
         checkpoint_tensors,
         hf_conversion_map_reversed=reversed_map,
         target_model=_DeepseekV4DummyModel(),
+        definition=DeepSeekV4QModel,
     )
 
     shell = _DeepseekV4Shell()
@@ -1347,6 +1300,7 @@ def test_lazy_turtle_materializes_defused_deepseek_v4_expert_linears_from_w123_a
         checkpoint_tensors,
         module_tree=DeepSeekV4QModel.module_tree,
         target_model=_DeepseekV4DummyModel(),
+        definition=DeepSeekV4QModel,
     )
 
     shell = _DeepseekV4DefusedShell()
@@ -1382,6 +1336,7 @@ def test_lazy_turtle_loads_deepseek_v4_packed_expert_weight_and_scale_by_alias(t
         checkpoint_tensors,
         module_tree=DeepSeekV4QModel.module_tree,
         target_model=_DeepseekV4DummyModel(),
+        definition=DeepSeekV4QModel,
     )
 
     shell = _DeepseekV4DefusedShell()
@@ -1398,7 +1353,7 @@ def test_lazy_turtle_loads_deepseek_v4_packed_expert_weight_and_scale_by_alias(t
 
 
 def test_lazy_turtle_materializes_fused_dense_mlp_from_split_gate_up_checkpoint(tmp_path):
-    reversed_map = LazyTurtle.reverse_hf_conversion_map(
+    reversed_map = CheckpointTranslator.reverse_hf_conversion_map(
         [
             _WeightRenamingStub(
                 r"^language_model\.model\.",
@@ -1444,7 +1399,7 @@ def test_lazy_turtle_materializes_fused_dense_mlp_from_split_gate_up_checkpoint(
 
 
 def test_lazy_turtle_materializes_config_counted_shards_on_cpu_for_no_placement_param(tmp_path):
-    reversed_map = LazyTurtle.reverse_hf_conversion_map(
+    reversed_map = CheckpointTranslator.reverse_hf_conversion_map(
         [
             _WeightConverterStub(
                 source_patterns="ngram_embedding.shard_*.weight",
@@ -1471,6 +1426,7 @@ def test_lazy_turtle_materializes_config_counted_shards_on_cpu_for_no_placement_
         config=shell.config,
         hf_conversion_map_reversed=reversed_map,
         target_model=shell,
+        definition=Qwen4ExpQModel,
     )
 
     ngram_embedding = shell.model.language_model.layers[0].ple.ple_embedding.ngram_embedding
@@ -1488,13 +1444,75 @@ def test_lazy_turtle_materializes_config_counted_shards_on_cpu_for_no_placement_
     qmodel = BaseQModel.__new__(BaseQModel)
     nn.Module.__init__(qmodel)
     qmodel.model = shell
-    qmodel.turtle_model = turtle
+    qmodel.checkpoint_source = turtle
     assert qmodel.has_forward_device_overrides() is True
     assert qmodel.forward_device_for_module(ngram_embedding, torch.device("cuda:0")) == torch.device("cpu")
 
 
+_QWEN4_ROOT_ALIASES = {
+    "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_0.weight":
+        "model.language_model.ngram_embedding.shard_0.weight",
+    "model.layers.1.ple.ple_embedding.ngram_embedding": "model.ngram_embedding",
+    "layers.3.ple.ple_embedding.ngram_heads_offsets": "ple_embedding.ngram_heads_offsets",
+    "model.layers.1.ple.ple_embedding.ngram_embeddingX.weight": "model.ple_embedding.ngram_embeddingX.weight",
+    # Only the first `layers.N.ple.ple_embedding` segment is rewritten.
+    "x.layers.0.ple.ple_embedding.w.layers.1.ple.ple_embedding.ngram_embedding.weight":
+        "x.ple_embedding.w.layers.1.ple.ple_embedding.ngram_embedding.weight",
+}
+# Hand-written expected rewrites per MODEL_MAP key; every other key rewrites nothing.
+_DECLARED_LAZY_ALIASES = {
+    "hy_v4_vl": {
+        "model.language_model.layers.2.attn_hc.fn": "model.layers.2.hc_attn_layer.hc_pre.hc_fn",
+        "model.language_model.layers.2.ffn_hc.scale": "model.layers.2.hc_mlp_layer.hc_pre.hc_scale",
+        "model.language_model.hc_head.hc_base": "model.hc_head.hc_head_base",
+    },
+    "deepseek_v4": {
+        "model.layers.0.self_attn.compressor.indexer.q_b_proj.weight":
+            "model.layers.0.self_attn.indexer.compressor.wq_b.weight",
+    },
+    "qwen4_exp": _QWEN4_ROOT_ALIASES,
+    "qwen4_exp_text": _QWEN4_ROOT_ALIASES,
+    "qwen4": _QWEN4_ROOT_ALIASES,
+    "qwen4_text": _QWEN4_ROOT_ALIASES,
+    "qwen4_moe": _QWEN4_ROOT_ALIASES,
+    "qwen4_moe_text": _QWEN4_ROOT_ALIASES,
+    "qwen4_dense": _QWEN4_ROOT_ALIASES,
+    "qwen4_dense_text": _QWEN4_ROOT_ALIASES,
+    "qwen4moe": _QWEN4_ROOT_ALIASES,
+    "qwen4dense": _QWEN4_ROOT_ALIASES,
+}
+_UNALIASED_PROBES = (
+    "model.layers.1.ple.ple_embedding",
+    "model.layers.x.ple.ple_embedding.w",
+    "model.xlayers.1.ple.ple_embedding.w",
+    "model.layers.0.self_attn.indexer.q_b_proj.weight",
+)
+
+
+def test_lazy_turtle_applies_only_the_declared_checkpoint_aliases_of_each_definition(tmp_path):
+    declaring = {key for key, d in MODEL_MAP.items() if d.lazy_checkpoint_aliases or d.lazy_zero_pad_row_suffixes}
+    assert declaring == set(_DECLARED_LAZY_ALIASES)
+    probes = [name for table in _DECLARED_LAZY_ALIASES.values() for name in table] + list(_UNALIASED_PROBES)
+    for model_type, definition in sorted(MODEL_MAP.items()):
+        (tmp_path / model_type).mkdir()
+        turtle = _build_lazy_turtle(tmp_path / model_type, {"dummy.weight": torch.zeros(1)}, definition=definition)
+        expected = _DECLARED_LAZY_ALIASES.get(model_type, {})
+        for name in probes:
+            want = [name, expected[name]] if name in expected else [name]
+            assert turtle.translator._runtime_to_checkpoint_alias_candidates(name) == want, (model_type, name)
+
+        # Only Qwen4Exp zero-fills the rows a shorter n-gram table lacks.
+        parts = [torch.ones(3, 2), torch.ones(2, 2)]
+        plan.append_zero_pad_rows(module_path="model.layers.1.ple.ple_embedding.ngram_embedding",
+                                  rel_name="weight", parts=parts, target_shape=(8, 2), concat_dim=0,
+                                  zero_pad_row_suffixes=turtle.translator._zero_pad_row_suffixes)
+        padded = [(3, 2), (2, 2), (3, 2)] if model_type.startswith("qwen4") else [(3, 2), (2, 2)]
+        assert [tuple(part.shape) for part in parts] == padded, model_type
+        assert torch.count_nonzero(torch.cat(parts)[5:]) == 0
+
+
 def test_lazy_turtle_pads_qwen4_text_root_ngram_shards_to_shell_shape(tmp_path):
-    reversed_map = LazyTurtle.reverse_hf_conversion_map(
+    reversed_map = CheckpointTranslator.reverse_hf_conversion_map(
         [
             _WeightConverterStub(
                 source_patterns="ngram_embedding.shard_*.weight",
@@ -1524,6 +1542,7 @@ def test_lazy_turtle_pads_qwen4_text_root_ngram_shards_to_shell_shape(tmp_path):
         config=shell.config,
         hf_conversion_map_reversed=reversed_map,
         target_model=shell,
+        definition=Qwen4ExpTextQModel,
     )
     shell_embedding = shell.model.layers[1].ple.ple_embedding.ngram_embedding
     assert shell_embedding.weight.is_meta
@@ -1539,7 +1558,7 @@ def test_lazy_turtle_pads_qwen4_text_root_ngram_shards_to_shell_shape(tmp_path):
     assert torch.equal(shell_embedding.weight[:6], torch.cat(shards, dim=0))
     assert torch.count_nonzero(shell_embedding.weight[6:]) == 0
 
-    # The recursive path is used when LazyTurtle materializes a decoder layer.
+    # The recursive path is used when CheckpointSource materializes a decoder layer.
     layer = shell.model.layers[1]
     turtle.materialize_submodule(
         target_model=shell,
@@ -1566,7 +1585,7 @@ def test_lazy_turtle_pads_qwen4_text_root_ngram_shards_to_shell_shape(tmp_path):
 
 
 def test_lazy_turtle_sync_all_meta_materializes_fused_dense_mlp_from_split_gate_up_checkpoint(tmp_path):
-    reversed_map = LazyTurtle.reverse_hf_conversion_map(
+    reversed_map = CheckpointTranslator.reverse_hf_conversion_map(
         [
             _WeightRenamingStub(
                 r"^language_model\.model\.",
@@ -1604,8 +1623,133 @@ def test_lazy_turtle_sync_all_meta_materializes_fused_dense_mlp_from_split_gate_
     assert torch.equal(weight, torch.cat([gate, up], dim=0))
 
 
+class _SplitShardGateUpShell(nn.Module):
+    """Fused gate/up param and buffer plus one direct param, all on meta in bf16."""
+
+    def __init__(self, gate_up_rows: int = 6, down_rows: int = 4):
+        super().__init__()
+        self.model = nn.Module()
+        layer = nn.Module()
+        layer.mlp = nn.Module()
+        layer.mlp.gate_up_proj = nn.Linear(4, gate_up_rows, bias=False, device="meta", dtype=torch.bfloat16)
+        layer.mlp.down_proj = nn.Linear(3, down_rows, bias=False, device="meta", dtype=torch.bfloat16)
+        layer.mlp.register_buffer("gate_up_scale", torch.empty(6, device="meta", dtype=torch.bfloat16))
+        self.model.layers = nn.ModuleList([layer])
+
+
+def _split_shard_gate_up_turtle(tmp_path, shell):
+    """Write gate and up halves to different shard files so one target reads two shards."""
+
+    generator = torch.Generator().manual_seed(7)
+    prefix = "model.layers.0.mlp."
+    shards = {
+        "model-00001-of-00002.safetensors": {
+            f"{prefix}gate_proj.weight": torch.randn(3, 4, generator=generator),
+            f"{prefix}gate_scale": torch.randn(3, generator=generator),
+            f"{prefix}down_proj.weight": torch.randn(4, 3, generator=generator),
+        },
+        "model-00002-of-00002.safetensors": {
+            f"{prefix}up_proj.weight": torch.randn(3, 4, generator=generator),
+            f"{prefix}up_scale": torch.randn(3, generator=generator),
+        },
+    }
+    model_dir = tmp_path / "source_model"
+    model_dir.mkdir()
+    weight_map = {}
+    for shard_name, tensors in shards.items():
+        save_file(tensors, str(model_dir / shard_name))
+        weight_map.update(dict.fromkeys(tensors, shard_name))
+    (model_dir / "model.safetensors.index.json").write_text(json.dumps({"weight_map": weight_map}), encoding="utf-8")
+    reversed_map = CheckpointTranslator.reverse_hf_conversion_map(
+        [
+            _WeightConverterStub(["mlp.gate_proj.weight", "mlp.up_proj.weight"], "mlp.gate_up_proj.weight",
+                                 [Concatenate(dim=0)]),
+            _WeightConverterStub(["mlp.gate_scale", "mlp.up_scale"], "mlp.gate_up_scale", [Concatenate(dim=0)]),
+        ]
+    )
+    turtle = CheckpointSource.from_checkpoint(
+        model_local_path=str(model_dir),
+        config=SimpleNamespace(_experts_implementation=None),
+        model_init_kwargs={},
+        hf_conversion_map_reversed=reversed_map,
+        target_model=shell,
+    )
+    assert turtle is not None
+    first, second = shards.values()
+    expected = {
+        "model.layers.0.mlp.gate_up_proj.weight": torch.cat(
+            [first[f"{prefix}gate_proj.weight"], second[f"{prefix}up_proj.weight"]]),
+        "model.layers.0.mlp.gate_up_scale": torch.cat([first[f"{prefix}gate_scale"], second[f"{prefix}up_scale"]]),
+        "model.layers.0.mlp.down_proj.weight": first[f"{prefix}down_proj.weight"],
+    }
+    return turtle, {name: value.to(torch.bfloat16) for name, value in expected.items()}
+
+
+def _materialize_split_shard_shell(turtle, shell, path):
+    layer = shell.model.layers[0]
+    if path == "submodule":
+        turtle.materialize_submodule(target_model=shell, target_submodule=layer, module_path="model.layers.0",
+                                     device=torch.device("cpu"), show_progress=False)
+    elif path == "leaves":
+        for name, module in layer.named_modules():
+            turtle.materialize_submodule(target_model=shell, target_submodule=module,
+                                         module_path="model.layers.0" + (f".{name}" if name else ""),
+                                         device=torch.device("cpu"), recurse=False, show_progress=False)
+    elif path == "direct":
+        for name, module in layer.named_modules():
+            turtle.materialize_direct_meta_tensors(target_model=shell, target_submodule=module,
+                                                   module_path="model.layers.0" + (f".{name}" if name else ""),
+                                                   device=torch.device("cpu"))
+    else:
+        turtle.sync_all_meta(shell_model=shell, tie_after=False)
+
+
+@pytest.mark.parametrize("path", ["submodule", "leaves", "direct", "sync_all_meta"])
+def test_lazy_turtle_every_path_reads_concat_and_direct_sources_across_shards_identically(tmp_path, path):
+    # The fused param and buffer each read their halves from two shard files and
+    # the direct param from one; every materialization path must produce the
+    # same bf16 values, in the shell dtype, with buffer persistence unchanged.
+    shell = _SplitShardGateUpShell()
+    turtle, expected = _split_shard_gate_up_turtle(tmp_path, shell)
+
+    _materialize_split_shard_shell(turtle, shell, path)
+
+    state = shell.state_dict()
+    for name, value in expected.items():
+        assert state[name].dtype == torch.bfloat16, name
+        assert state[name].device.type == "cpu", name
+        assert torch.equal(state[name], value), name
+    assert "gate_up_scale" not in shell.model.layers[0].mlp._non_persistent_buffers_set
+
+
+@pytest.mark.parametrize("path", ["submodule", "direct"])
+@pytest.mark.parametrize("broken", ["concat", "direct"])
+def test_lazy_turtle_source_shape_errors_name_the_phase_and_checkpoint(tmp_path, path, broken):
+    shell = _SplitShardGateUpShell(gate_up_rows=7 if broken == "concat" else 6,
+                                   down_rows=5 if broken == "direct" else 4)
+    turtle, _ = _split_shard_gate_up_turtle(tmp_path, shell)
+    prefix = "model.layers.0.mlp"
+    if path == "submodule":
+        where = f"submodule materialization param `mlp.{'gate_up_proj' if broken == 'concat' else 'down_proj'}.weight` " \
+                "under `model.layers.0`"
+    else:
+        where = f"direct-meta sync param `weight` under `{prefix}.{'gate_up_proj' if broken == 'concat' else 'down_proj'}`"
+    if broken == "concat":
+        detail = ("concatenated checkpoint tensor shape does not match target tensor "
+                  f"(checkpoint={prefix}.gate_proj.weight, {prefix}.up_proj.weight, "
+                  "source_shape=(6, 4), target_shape=(7, 4))")
+    else:
+        detail = ("checkpoint tensor could not be reshaped into the target layout "
+                  f"(checkpoint={prefix}.down_proj.weight, source_shape=(4, 3), target_shape=(5, 3))")
+
+    with pytest.raises(RuntimeError) as excinfo:
+        _materialize_split_shard_shell(turtle, shell, path)
+
+    assert str(excinfo.value) == f"CheckpointSource: {where}: {detail}"
+
+
 def test_lazy_turtle_direct_meta_sync_materializes_minimax_m3_shared_expert_gate_up(tmp_path):
-    reversed_map = LazyTurtle.reverse_hf_conversion_map(
+    reversed_map = CheckpointTranslator.reverse_hf_conversion_map(
         [
             _WeightRenamingStub(
                 r"^language_model\.model\.",
@@ -1654,7 +1798,7 @@ def test_lazy_turtle_falls_back_to_legacy_checkpoint_conversion_mapping(tmp_path
     def _raise_import_error(_name: str):
         raise ImportError("transformers.conversion_mapping is unavailable")
 
-    monkeypatch.setattr(structure_module, "import_module", _raise_import_error)
+    monkeypatch.setattr(translate_module, "import_module", _raise_import_error)
 
     turtle = _build_lazy_turtle(
         tmp_path,
@@ -1671,7 +1815,7 @@ def test_lazy_turtle_falls_back_to_legacy_checkpoint_conversion_mapping(tmp_path
 
 
 def test_base_qmodel_prefers_manual_hf_conversion_map_reversed(tmp_path, monkeypatch):
-    manual_renamings = LazyTurtle.reverse_hf_conversion_map(_gemma3_weight_renamings())
+    manual_renamings = CheckpointTranslator.reverse_hf_conversion_map(_gemma3_weight_renamings())
     assert manual_renamings is not None
     monkeypatch.setattr(
         Gemma3ForConditionalGenerationGPTQ,
@@ -1683,7 +1827,7 @@ def test_base_qmodel_prefers_manual_hf_conversion_map_reversed(tmp_path, monkeyp
     def _unexpected_import(_name: str):
         raise AssertionError("manual HF_CONVERSION_MAP_REVERSED should bypass inferred transformers mappings")
 
-    monkeypatch.setattr(structure_module, "import_module", _unexpected_import)
+    monkeypatch.setattr(translate_module, "import_module", _unexpected_import)
 
     resolved = Gemma3ForConditionalGenerationGPTQ.resolve_hf_conversion_map_reversed(target_model=_Gemma3DummyModel())
     assert _renaming_pairs(resolved) == _renaming_pairs(manual_renamings)
@@ -1854,7 +1998,7 @@ def test_lazy_turtle_keeps_module_tree_alias_resolution_for_mixtral(tmp_path):
     )
 
     assert (
-        turtle._resolve_checkpoint_tensor_name(
+        turtle.translator._resolve_checkpoint_tensor_name(
             "model.layers.0.mlp.experts.0",
             "gate_proj.weight",
         )
@@ -1863,7 +2007,7 @@ def test_lazy_turtle_keeps_module_tree_alias_resolution_for_mixtral(tmp_path):
 
 
 def test_lazy_turtle_resolves_fused_qwen3_5_moe_text_experts_through_language_model_prefix(tmp_path):
-    reversed_map = LazyTurtle.reverse_hf_conversion_map({"model.language_model": "model"})
+    reversed_map = CheckpointTranslator.reverse_hf_conversion_map({"model.language_model": "model"})
     assert reversed_map is not None
 
     turtle = _build_lazy_turtle(
@@ -1877,15 +2021,15 @@ def test_lazy_turtle_resolves_fused_qwen3_5_moe_text_experts_through_language_mo
         target_model=_Qwen3_5_MoeTextDummyModel(),
     )
 
-    assert turtle._resolve_checkpoint_tensor_source(
+    assert turtle.translator._resolve_checkpoint_tensor_source(
         "model.layers.0.mlp.experts.0.gate_proj",
         "weight",
     ) == ("model.language_model.layers.0.mlp.experts.gate_up_proj", 0, 0, 1)
-    assert turtle._resolve_checkpoint_tensor_source(
+    assert turtle.translator._resolve_checkpoint_tensor_source(
         "model.layers.0.mlp.experts.1.up_proj",
         "weight",
     ) == ("model.language_model.layers.0.mlp.experts.gate_up_proj", 1, 1, 1)
-    assert turtle._resolve_checkpoint_tensor_source(
+    assert turtle.translator._resolve_checkpoint_tensor_source(
         "model.layers.0.mlp.experts.1.down_proj",
         "weight",
     ) == ("model.language_model.layers.0.mlp.experts.down_proj", 1, None, None)
@@ -1941,106 +2085,6 @@ def test_quant_source_rejects_missing_meta_checkpoint_weight():
         )
 
 
-@pytest.mark.parametrize(
-    ("extension", "payload"),
-    [
-        (".bin", lambda tensors: tensors),
-        (".pt", lambda tensors: {"state_dict": tensors}),
-    ],
-)
-def test_lazy_turtle_converts_non_safetensors_checkpoints_via_full_model_reload(tmp_path, extension, payload):
-    checkpoint_tensors = {
-        "model.layers.0.self_attn.q_proj.weight": torch.arange(4, dtype=torch.float32).reshape(2, 2),
-    }
-    model_dir = tmp_path / f"source_model_{extension[1:]}"
-    model_dir.mkdir()
-    torch.save(payload(checkpoint_tensors), model_dir / f"pytorch_model{extension}")
-
-    _ConvertibleCheckpointModel.reset_tracking()
-    turtle = LazyTurtle.maybe_create(
-        model_local_path=str(model_dir),
-        config=SimpleNamespace(_experts_implementation=None, model_type="dummy"),
-        model_init_kwargs={"device_map": {"": "cpu"}, "trust_remote_code": False},
-        hf_conversion_map_reversed={},
-        target_model=_ConvertibleCheckpointModel(),
-    )
-
-    assert turtle is not None
-    assert Path(turtle.model_local_path) != model_dir
-    assert (Path(turtle.model_local_path) / "model.safetensors").is_file()
-    assert len(_ConvertibleCheckpointModel.from_pretrained_calls) == 1
-    assert len(_ConvertibleCheckpointModel.save_pretrained_calls) == 1
-    assert _ConvertibleCheckpointModel.save_pretrained_calls[0]["safe_serialization"] is True
-    assert "device_map" not in _ConvertibleCheckpointModel.from_pretrained_calls[0]["kwargs"]
-    assert _ConvertibleCheckpointModel.from_pretrained_calls[0]["kwargs"]["low_cpu_mem_usage"] is False
-
-    tensors = turtle._load_checkpoint_tensors_for_module_path(
-        module_path="model.layers.0.self_attn",
-        recurse=True,
-    )
-    assert torch.equal(
-        tensors["q_proj.weight"],
-        checkpoint_tensors["model.layers.0.self_attn.q_proj.weight"],
-    )
-
-
-def test_lazy_turtle_surfaces_transformers_full_reload_failure(tmp_path):
-    checkpoint_tensors = {
-        "model.layers.0.self_attn.q_proj.weight": torch.arange(4, dtype=torch.float32).reshape(2, 2),
-    }
-    model_dir = tmp_path / "source_model_pt_fallback"
-    model_dir.mkdir()
-    torch.save({"state_dict": checkpoint_tensors}, model_dir / "pytorch_model.pt")
-
-    _FailingConvertibleCheckpointModel.reset_tracking()
-    with pytest.raises(RuntimeError, match="cannot open") as excinfo:
-        LazyTurtle.maybe_create(
-            model_local_path=str(model_dir),
-            config=SimpleNamespace(_experts_implementation=None, model_type="dummy"),
-            model_init_kwargs={"device_map": {"": "cpu"}},
-            hf_conversion_map_reversed={},
-            target_model=_FailingConvertibleCheckpointModel(),
-        )
-
-    assert isinstance(excinfo.value.__cause__, RuntimeError)
-    assert "full model reload is unavailable in this test" in str(excinfo.value.__cause__)
-    assert len(_FailingConvertibleCheckpointModel.from_pretrained_calls) == 1
-    assert _FailingConvertibleCheckpointModel.save_pretrained_calls == []
-
-
-def test_lazy_turtle_registers_atexit_cleanup_for_temporary_checkpoint_dir(tmp_path, monkeypatch):
-    checkpoint_tensors = {
-        "model.layers.0.self_attn.q_proj.weight": torch.arange(4, dtype=torch.float32).reshape(2, 2),
-    }
-    model_dir = tmp_path / "source_model_close"
-    model_dir.mkdir()
-    torch.save(checkpoint_tensors, model_dir / "pytorch_model.bin")
-
-    registered = []
-
-    def _register(func, *args, **kwargs):
-        registered.append((func, args, kwargs))
-        return (func, args, kwargs)
-
-    monkeypatch.setattr(structure_module.atexit, "register", _register)
-
-    _ConvertibleCheckpointModel.reset_tracking()
-    turtle = LazyTurtle.maybe_create(
-        model_local_path=str(model_dir),
-        config=SimpleNamespace(_experts_implementation=None, model_type="dummy"),
-        model_init_kwargs={"device_map": {"": "cpu"}},
-        hf_conversion_map_reversed={},
-        target_model=_ConvertibleCheckpointModel(),
-    )
-
-    assert turtle is not None
-    temp_path = Path(turtle.model_local_path)
-    assert temp_path.exists()
-    assert registered == [
-        (structure_module.shutil.rmtree, (str(temp_path),), {"ignore_errors": True}),
-    ]
-
-
 def test_class_keyed_hf_conversion_mapping_is_discovered():
     """Transformers registers some renames under the model class name only."""
 
@@ -2049,10 +2093,10 @@ def test_class_keyed_hf_conversion_mapping_is_discovered():
             super().__init__()
             self.config = SimpleNamespace(model_type="not_a_registered_model_type", architectures=None)
 
-    resolved = LazyTurtle.infer_hf_conversion_map_reversed(target_model=GPTNeoXForCausalLM())
+    resolved = CheckpointTranslator.infer_hf_conversion_map_reversed(target_model=GPTNeoXForCausalLM())
 
     assert _renaming_pairs(resolved) == [("lm_head.", r"^embed_out\.")]
-    assert LazyTurtle.convert_hf_checkpoint_key("lm_head.weight", resolved) == "embed_out.weight"
+    assert CheckpointTranslator.convert_hf_checkpoint_key("lm_head.weight", resolved) == "embed_out.weight"
 
 
 def test_config_architectures_hf_conversion_mapping_is_discovered():
@@ -2064,7 +2108,7 @@ def test_config_architectures_hf_conversion_mapping_is_discovered():
                 architectures=["GPTNeoXForCausalLM"],
             )
 
-    resolved = LazyTurtle.infer_hf_conversion_map_reversed(target_model=Shell())
+    resolved = CheckpointTranslator.infer_hf_conversion_map_reversed(target_model=Shell())
 
     assert _renaming_pairs(resolved) == [("lm_head.", r"^embed_out\.")]
 
@@ -2099,20 +2143,21 @@ def test_gpt_neox_definition_resolves_lm_head_through_class_keyed_mapping(tmp_pa
         module_tree=GPTNeoXQModel.module_tree,
         target_model=model,
     )
-    assert turtle._resolve_checkpoint_tensor_name("lm_head", "weight") == "embed_out.weight"
+    assert turtle.translator._resolve_checkpoint_tensor_name("lm_head", "weight") == "embed_out.weight"
 
 
-def test_maybe_create_surfaces_construction_error(tmp_path, monkeypatch):
+def test_from_checkpoint_surfaces_construction_error(tmp_path, monkeypatch):
     """Issue #4093 item 8: a swallowed cause hid the real .bin conversion error."""
 
     def _boom(self, **kwargs):
         del self, kwargs
         raise AttributeError("'list' object has no attribute 'keys'")
 
-    monkeypatch.setattr(LazyTurtle, "__init__", _boom)
+    monkeypatch.setattr(CheckpointSource, "__init__", _boom)
+    save_file({"w": torch.zeros(1)}, str(tmp_path / "model.safetensors"), metadata={"format": "pt"})
 
     with pytest.raises(RuntimeError, match="cannot open") as excinfo:
-        LazyTurtle.maybe_create(
+        CheckpointSource.from_checkpoint(
             model_local_path=str(tmp_path),
             config=SimpleNamespace(),
         )
@@ -2240,7 +2285,7 @@ def test_deepseek_v4_source_map_would_rename_the_runtime_final_norm():
     mapping = definition.resolve_hf_conversion_map_reversed(target_model=model)
     assert mapping is not None
 
-    assert LazyTurtle.convert_hf_checkpoint_key(
+    assert CheckpointTranslator.convert_hf_checkpoint_key(
         "model.norm.weight", mapping, to_runtime=True
     ) == "model.kv_norm.weight"
     assert "model.kv_norm.weight" not in _shell_tensor_names(model)

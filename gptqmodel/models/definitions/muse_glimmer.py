@@ -3,10 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from typing import Dict
-
 import torch
-from transformers import ProcessorMixin
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
 
 from ...utils.attn_mask import normalize_seq_mask
@@ -14,7 +11,6 @@ from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
-from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 
 class MuseGlimmerQModel(BaseQModel):
@@ -34,6 +30,7 @@ class MuseGlimmerQModel(BaseQModel):
     # at one avoids padding-dependent mask reuse while decoder layers are replayed.
     support_batch_quantize = False
     require_load_processor = True
+    conversation_calibration = True
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
 
     # The attention gate consumes the same hidden states as Q/K/V, while o_proj
@@ -65,36 +62,6 @@ class MuseGlimmerQModel(BaseQModel):
     # Muse Glimmer uses GQA, so the attention output projection cannot reuse an
     # AWQ scale unless its predecessor has the exact compatible shape.
     awq_scale_optimize_shape_dependent_modules = ["self_attn.o_proj"]
-
-    def load_processor(self) -> ProcessorMixin:
-        # BaseQModel already loaded the vendored processor through the loader.
-        return self.processor
-
-    @classmethod
-    def prepare_inputs_for_conversations(
-        cls,
-        processor: ProcessorMixin,
-        conversations: list[dict] | list[list[dict]],
-    ):
-        return processor.apply_chat_template(
-            conversations,
-            tokenize=True,
-            add_generation_prompt=True,
-            return_dict=True,
-            return_tensors="pt",
-        )
-
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
-
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        return prepare_vlm_calibration_dataset(
-            self,
-            calibration_dataset,
-            batch_size=batch_size,
-            options=kwargs,
-            preprocess_func=self.preprocess_dataset,
-        )
 
     def prepare_layer_replay_kwargs(self, layer, layer_input, additional_inputs, target_device):
         additional_inputs = super().prepare_layer_replay_kwargs(

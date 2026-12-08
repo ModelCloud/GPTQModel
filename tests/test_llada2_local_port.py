@@ -782,7 +782,7 @@ def test_21_nonconvergent_refinement_fails_with_explicit_budget(monkeypatch):
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_default_lazy_offload_preserves_strict_fp32_nonzero_bias(tmp_path, dtype):
-    """Shared LazyTurtle precision regression, separate from the decoder port."""
+    """Shared CheckpointSource precision regression, separate from the decoder port."""
     from gptqmodel import BACKEND, GPTQModel
     from gptqmodel.quantization.config import AWQConfig
 

@@ -7,7 +7,6 @@ import torch
 from torch import nn
 
 from ...utils.torch import as_torch_device
-from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 from ._vlm_calibration import prepare_vlm_calibration_dataset
@@ -92,11 +91,6 @@ class Ovis2_6_MoeQModel(Ovis2_5QModel):
         model = self._replay_root_model()
         config = getattr(model, "config", None)
         return getattr(config, "llm_config", None) or super()._layer_type_replay_config()
-
-    def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
-        # Ovis2_5QModel keeps its dense decoder on plain AWQ. These Qwen3-MoE and
-        # Qwen3-Next decoders are qualified for the generic planner directly.
-        return BaseQModel.awq_get_modules_for_scaling(self, module, input_feat, module_kwargs)
 
     def prepare_dataset(self, calibration_dataset, batch_size=1, **kwargs):
         # Rows the Ovis2.6 processor already built (token ids plus

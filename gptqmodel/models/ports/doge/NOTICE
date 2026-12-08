@@ -1,0 +1,4 @@
+Architecture: Wonderful Matrices and the Weight Matrix Dynamics.
+https://arxiv.org/abs/2412.11834
+https://huggingface.co/docs/transformers/model_doc/doge
+GPT-QModel independently implements the decoder using its local components.

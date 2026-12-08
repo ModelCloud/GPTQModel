@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+# GPU=-1
 """Typed backend selection, API forwarding and execution-policy ownership."""
 
 from dataclasses import FrozenInstanceError
@@ -11,9 +12,11 @@ import torch
 import gptqmodel.backend as configs
 from gptqmodel import GPTQModel, MarlinConfig
 from gptqmodel.backend import BACKEND, BackendConfig, RuntimeConfig, TorchConfig
+from gptqmodel.models._const import DEVICE
 from gptqmodel.models.base import resolve_pack_backend
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
 from gptqmodel.quantization import FORMAT, METHOD, QuantizeConfig
+from gptqmodel.quantization import config as qconfig
 from gptqmodel.utils.backend import normalize_backend
 from gptqmodel.utils.backend_config import (
     inherited_quantize_backend,
@@ -200,16 +203,190 @@ def test_an_explicit_quantize_backend_is_not_inherited():
 
 
 def test_a_packable_retained_backend_is_kept():
-    qcfg = _gptq_config()
+    qcfg = QuantizeConfig(bits=4, group_size=128, device="cpu")
+    resolve_quantize_backend(BACKEND.GPTQ_TORCH, qcfg)
+    retained = inherited_quantize_backend(qcfg, BACKEND.AUTO)
+    selected, _ = resolve_quantize_backend(BACKEND.AUTO, qcfg, inherit=True)
+
+    assert selected is BACKEND.GPTQ_TORCH
+    assert (
+        resolve_pack_backend(retained, selected, qcfg, FORMAT.GPTQ, METHOD.GPTQ)
+        is BACKEND.GPTQ_TORCH
+    )
+
+
+@pytest.mark.parametrize("device", [DEVICE.CPU, DEVICE.ROCM])
+def test_an_unselectable_retained_backend_is_not_the_pack_backend(device):
+    """A backend that cannot serve the quantize device falls back to AUTO."""
+
+    qcfg = QuantizeConfig(bits=4, group_size=128, device=device)
     resolve_quantize_backend(BACKEND.TRITON, qcfg)
     retained = inherited_quantize_backend(qcfg, BACKEND.AUTO)
     selected, _ = resolve_quantize_backend(BACKEND.AUTO, qcfg, inherit=True)
 
+    assert retained is BACKEND.TRITON
     assert selected is BACKEND.TRITON
     assert (
         resolve_pack_backend(retained, selected, qcfg, FORMAT.GPTQ, METHOD.GPTQ)
-        is BACKEND.TRITON
+        is BACKEND.AUTO
     )
+
+
+@pytest.mark.parametrize(
+    ("config_cls", "expected"),
+    [(qconfig.AWQConfig, BACKEND.AWQ_GEMM), (qconfig.RTNConfig, BACKEND.AUTO)],
+)
+def test_retained_awq_gemm_uses_the_mixed_width_pack_contract(monkeypatch, config_cls, expected):
+    from gptqmodel.nn_modules.qlinear.gemm_awq import AwqGEMMLinear
+
+    # Exercise the real width gate without the native extension or a GPU.
+    monkeypatch.setattr(AwqGEMMLinear, "cached_validate_once", classmethod(lambda cls: (True, None)))
+    monkeypatch.setattr(AwqGEMMLinear, "validate_device", classmethod(lambda cls, device: None))
+    qcfg = config_cls(
+        bits=4,
+        format=FORMAT.GEMM,
+        device="cpu",
+        offload_to_disk=False,
+        dynamic={"model.layers.0.mlp.down_proj": {"bits": 8}},
+    )
+    backend = BACKEND.AWQ_GEMM
+
+    assert resolve_pack_backend(backend, backend, qcfg, FORMAT.GEMM, qcfg.export_quant_method()) is expected
+
+
+def test_quantize_falls_back_from_an_inherited_auto_trainable_backend(tmp_path):
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    from gptqmodel import CalibrationConfig
+    from gptqmodel.nn_modules.qlinear.qqq import QQQTorchLinear
+    from tests.tiny_tokenizer import write_tiny_tokenizer
+
+    config = LlamaConfig(
+        vocab_size=128,
+        hidden_size=128,
+        intermediate_size=256,
+        num_hidden_layers=1,
+        num_attention_heads=4,
+        num_key_value_heads=4,
+    )
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(0)
+        LlamaForCausalLM(config).save_pretrained(tmp_path)
+    write_tiny_tokenizer(tmp_path, vocab_size=config.vocab_size)
+    qcfg = qconfig.QQQConfig(bits=4, group_size=128, device="cpu", offload_to_disk=False)
+    model = GPTQModel.load(str(tmp_path), qcfg, backend=BACKEND.AUTO_TRAINABLE, dtype=torch.float16)
+    calibration = CalibrationConfig(
+        dataset=[{"input_ids": list(range(start, start + 24))} for start in (4, 23, 49)],
+        min_length=1,
+    )
+
+    with pytest.raises(NotImplementedError, match="does not support training"):
+        model.quantize(calibration, backend=BACKEND.AUTO_TRAINABLE)
+    model.quantize(calibration)
+
+    assert model.quantize_backend is BACKEND.QQQ_TORCH
+    packed = model.model.get_submodule("model.layers.0.self_attn.q_proj")
+    assert isinstance(packed, QQQTorchLinear)
+    assert packed.B.any()
+
+
+# (config factory, quantize device, IS_ROCM, triton_mxfp4_available) -> AUTO pack backend.
+_DEFAULT_PACK_BACKEND_CASES = [
+    (lambda d: qconfig.AWQConfig(format=FORMAT.GEMM, device=d), "cuda:0", False, False, BACKEND.AWQ_GEMM),
+    (lambda d: qconfig.AWQConfig(format=FORMAT.GEMM, device=d), DEVICE.CUDA, True, False, BACKEND.AWQ_TORCH),
+    (lambda d: qconfig.AWQConfig(format=FORMAT.GEMM, device=d), "npu:0", False, False, BACKEND.AWQ_TORCH),
+    (lambda d: qconfig.AWQConfig(bits=8, format=FORMAT.GEMM, device=d), "cuda:0", False, False, BACKEND.AWQ_TORCH),
+    (lambda d: qconfig.RTNConfig(format=FORMAT.GEMM, device=d), "cuda:0", False, False, BACKEND.AWQ_TORCH),
+    (lambda d: qconfig.AWQConfig(format=FORMAT.BITBLAS, device=d), "cuda:0", False, False, BACKEND.AWQ_BITBLAS),
+    (lambda d: qconfig.AWQConfig(format=FORMAT.GEMV, device=d), "cuda:0", False, False, BACKEND.AWQ_GEMV),
+    (lambda d: qconfig.AWQConfig(format=FORMAT.GEMV, device=d), "cuda:0", True, False, BACKEND.AWQ_GEMV_TRITON),
+    (lambda d: qconfig.AWQConfig(format=FORMAT.GEMV, device=d), "cpu", False, False, BACKEND.AWQ_TORCH),
+    (lambda d: qconfig.AWQConfig(format=FORMAT.GEMV_FAST, device=d), "cuda:0", False, False, BACKEND.AWQ_GEMV_FAST),
+    (lambda d: qconfig.AWQConfig(format=FORMAT.LLM_AWQ, device=d), "cuda:0", True, False, BACKEND.AWQ_TORCH),
+    (lambda d: qconfig.AWQConfig(format=FORMAT.LLM_AWQ, device=d), "cpu", False, False, BACKEND.AWQ_TORCH),
+    (lambda d: qconfig.QQQConfig(device=d), torch.device("cuda", 0), False, False, BACKEND.AUTO),
+    (lambda d: qconfig.QQQConfig(device=d), "cuda:0", True, False, BACKEND.QQQ_TORCH),
+    (lambda d: qconfig.QQQConfig(device=d), "npu:0", False, False, BACKEND.QQQ_TORCH),
+    (lambda d: qconfig.MacaqConfig(device=d), "cuda:0", False, True, BACKEND.MACAQ_TRITON),
+    (lambda d: qconfig.MacaqConfig(device=d), "rocm", True, True, BACKEND.MACAQ_TRITON),
+    (lambda d: qconfig.MacaqConfig(device=d), "cuda:0", False, False, BACKEND.MACAQ_TORCH),
+    (lambda d: qconfig.MacaqConfig(device=d), "cpu", False, True, BACKEND.MACAQ_TORCH),
+    (lambda d: qconfig.VPTQConfig(device=d), "cuda:0", False, False, BACKEND.VPTQ_TORCH),
+    (lambda d: qconfig.NF12Config(device=d), "cuda:0", False, False, BACKEND.NF12),
+    (lambda d: qconfig.CPTCConfig(device=d), "cuda:0", False, False, BACKEND.CPTC),
+    (lambda d: qconfig.ParoConfig(device=d), "cuda:0", True, False, BACKEND.PARO_CUDA),
+    (lambda d: qconfig.EXL3Config(device=d), "cuda:0", False, False, BACKEND.EXL3_EXLLAMA_V3),
+    (lambda d: qconfig.GGUFConfig(device=d), "cpu", False, False, BACKEND.AUTO),
+    (lambda d: qconfig.BitsAndBytesConfig(device=d), "cpu", False, False, BACKEND.BITSANDBYTES),
+    (lambda d: qconfig.GPTQConfig(device=d), "cuda:0", False, False, BACKEND.GPTQ_TORCH),
+    (lambda d: qconfig.GPTQConfig(gptaq={}, device=d), DEVICE.ROCM, True, False, BACKEND.GPTQ_TORCH),
+    (lambda d: qconfig.ADMMQConfig(device=d), "cpu", False, False, BACKEND.GPTQ_TORCH),
+    (lambda d: qconfig.RTNConfig(device=d), "cpu", False, False, BACKEND.GPTQ_TORCH),
+]
+
+
+def _auto_pack_backend(monkeypatch, make_config, device, is_rocm, mxfp4):
+    from gptqmodel.models import base
+    from gptqmodel.utils import macaq_triton
+
+    monkeypatch.setattr(base, "IS_ROCM", is_rocm)
+    monkeypatch.setattr(macaq_triton, "triton_mxfp4_available", lambda device=None: mxfp4)
+    qcfg = make_config(device)
+    format_code = qconfig.resolve_quant_format(qcfg.format, qcfg.method)
+    return base.default_pack_backend(qcfg, format_code, qcfg.export_quant_method())
+
+
+@pytest.mark.parametrize(("make_config", "device", "is_rocm", "mxfp4", "expected"), _DEFAULT_PACK_BACKEND_CASES)
+def test_default_pack_backend_per_method_format_and_device(monkeypatch, make_config, device, is_rocm, mxfp4, expected):
+    assert _auto_pack_backend(monkeypatch, make_config, device, is_rocm, mxfp4) is expected
+
+
+def test_default_pack_backend_rejects_non_gemm_awq_on_npu(monkeypatch):
+    with pytest.raises(ValueError, match="NPU AWQ quantization requires FORMAT.GEMM"):
+        _auto_pack_backend(
+            monkeypatch, lambda d: qconfig.AWQConfig(format=FORMAT.GEMV, device=d), "npu:0", False, False
+        )
+
+
+@pytest.mark.parametrize(
+    ("make_config", "device", "requested", "expected"),
+    [
+        (lambda d: qconfig.QQQConfig(device=d), "cpu", BACKEND.AUTO, BACKEND.QQQ_TORCH),
+        (lambda d: qconfig.AWQConfig(format=FORMAT.GEMV, device=d), "cpu", None, BACKEND.AWQ_TORCH),
+        (lambda d: qconfig.ParoConfig(device=d), "cpu", BACKEND.AUTO, BACKEND.PARO_CUDA),
+        (lambda d: qconfig.GPTQConfig(device=d), "cpu", BACKEND.GPTQ_TRITON, BACKEND.GPTQ_TRITON),
+    ],
+)
+def test_quantize_packs_with_the_default_backend(monkeypatch, make_config, device, requested, expected):
+    """quantize() records the AUTO default and validates that same backend."""
+
+    from gptqmodel.models import base
+
+    class Validated(Exception):
+        pass
+
+    seen = {}
+
+    def capture(**kwargs):
+        seen.update(kwargs)
+        raise Validated
+
+    monkeypatch.setattr(base, "IS_ROCM", False)
+    monkeypatch.setattr(base, "select_quant_linear", capture)
+    model = SimpleNamespace(
+        quantize_config=make_config(device),
+        model=SimpleNamespace(dtype=torch.bfloat16),
+        quantized=False,
+        _normalize_embed_quant_config=lambda **kwargs: None,
+        support_batch_quantize=True,
+        _calibration_batch_size=lambda calibration: 1,
+    )
+    with pytest.raises(Validated):
+        base.BaseQModel.quantize(model, backend=requested)
+
+    assert model.quantize_backend is expected
+    assert seen["backend"] is expected
+    assert seen["pack"] is True
 
 
 def test_quantization_rejects_a_caller_legacy_policy_even_after_a_typed_load():

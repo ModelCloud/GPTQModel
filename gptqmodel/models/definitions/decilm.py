@@ -11,6 +11,8 @@ from . import LlamaQModel
 
 
 class DeciLMQModel(LlamaQModel):
+    awq_groups_from_tree_order = True
+
     fusable = None  # No qualified executor for this definition.
 
     require_trust_remote_code = False

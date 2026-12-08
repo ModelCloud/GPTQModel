@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import shutil
 from types import SimpleNamespace
 
 import numpy as np
@@ -11,12 +12,14 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
-from transformers import PreTrainedTokenizerFast
+from transformers import AutoTokenizer, PreTrainedTokenizerFast
 
 from gptqmodel import GPTQModel
 from gptqmodel.models.definitions.deepseek_v41_flash import DeepSeekV41FlashQModel
 from gptqmodel.models.ports.deepseek_v41_flash.attention import V41AttentionState
 from gptqmodel.models.ports.deepseek_v41_flash.modeling import DeepSeekV41FlashForCausalLM
+from gptqmodel.utils.hf import INTERNAL_CHECKPOINT_SELECTION_KWARG, CheckpointSelection
+from gptqmodel.weight_loader import Placement
 
 
 @pytest.fixture
@@ -185,6 +188,63 @@ def test_v41_public_load_uses_package_classes(v41_checkpoint, monkeypatch):
     assert isinstance(model, DeepSeekV41FlashQModel)
     assert type(model.model) is DeepSeekV41FlashForCausalLM
     assert type(model.model.config) is DeepSeekV41FlashForCausalLM.config_class
+
+
+def test_v41_load_accepts_an_explicit_tokenizer(v41_checkpoint):
+    """#6403: the strict load-argument check must consume ``tokenizer=``.
+
+    ``DeepSeekV41FlashQModel.from_quantized`` rejects every kwarg it does not
+    read, so the ``tokenizer=`` override added by #6361 has to be popped before
+    that check. A supplied tokenizer replaces the checkpoint's own.
+    """
+    checkpoint_tokenizer = AutoTokenizer.from_pretrained(v41_checkpoint)
+    assert checkpoint_tokenizer.pad_token_id == 2
+
+    explicit = AutoTokenizer.from_pretrained(v41_checkpoint)
+    explicit.pad_token = "t20"
+    assert explicit.pad_token_id == 20
+
+    model = GPTQModel.load(v41_checkpoint, device="cpu", tokenizer=explicit)
+
+    assert isinstance(model, DeepSeekV41FlashQModel)
+    # The checkpoint tokenizer pads with id 2; only the supplied tokenizer
+    # pads with 20, so this proves the override was honoured, not ignored.
+    assert model.model.tokenizer.pad_token_id == 20
+    assert model.model.tokenizer.pad_token == "t20"
+
+
+def test_v41_load_reuses_the_public_checkpoint_selection(v41_checkpoint, tmp_path_factory):
+    """The definition must consume the loader's immutable selection hand-off.
+
+    The public entry points resolve one `CheckpointSelection` and pass it to
+    the definition under an internal kwarg. Rejecting that kwarg broke every
+    V4.1 load; ignoring the record would read the parent directory instead of
+    the selected nested checkpoint. Both directories hold a valid checkpoint,
+    but only the nested one carries the marker asserted below.
+    """
+    parent = tmp_path_factory.mktemp("v41_nested")
+    shutil.copytree(v41_checkpoint, parent, dirs_exist_ok=True)
+    root_config = json.loads((parent / "config.json").read_text(encoding="utf-8"))
+    root_config["text_config"]["rms_norm_eps"] = 1e-19
+    (parent / "config.json").write_text(json.dumps(root_config), encoding="utf-8")
+    shutil.copytree(v41_checkpoint, parent / "nested")
+
+    model = GPTQModel.load(str(parent), subfolder="nested", device="cpu")
+
+    assert isinstance(model, DeepSeekV41FlashQModel)
+    assert model.model_local_path == str(parent / "nested")
+    assert model.model.config.text_config.rms_norm_eps == pytest.approx(1e-20)
+
+    # The record, not the forwarded kwargs, is the source of truth: this call
+    # names the nested directory only through the hand-off.
+    selection = CheckpointSelection.from_selection_kwargs(
+        str(parent), {"subfolder": "nested"},
+    ).materialize(parent)
+    direct = DeepSeekV41FlashQModel.from_quantized(
+        str(parent), device="cpu", **{INTERNAL_CHECKPOINT_SELECTION_KWARG: selection},
+    )
+    assert direct.model_local_path == str(parent / "nested")
+    assert direct.model.config.text_config.rms_norm_eps == pytest.approx(1e-20)
 
 
 def test_v41_module_plan_accounts_for_loaded_decoder_weights(model):
@@ -440,7 +500,7 @@ def test_v41_cuda_load_runs_packed_projections(v41_checkpoint, monkeypatch):
         pytest.skip(marlin_runtime_error(torch.bfloat16))
 
     source = GPTQModel.load(v41_checkpoint, device="cpu").model
-    loaded = GPTQModel.load(v41_checkpoint, device_map="auto", max_memory={device.index: "1GiB"}).model
+    loaded = GPTQModel.load(v41_checkpoint, placement=Placement.budget({str(device): "1GiB"})).model
     reference = GPTQModel.load(v41_checkpoint, device=device, backend="torch").model
     assert isinstance(reference.layers[1].attn.wq_a, layers.V41PackedLinear)
     assert torch.equal(
@@ -451,8 +511,9 @@ def test_v41_cuda_load_runs_packed_projections(v41_checkpoint, monkeypatch):
     def dense_decode(*args, **kwargs):
         pytest.fail("A CUDA projection decoded the entire packed weight")
 
-    monkeypatch.setattr(layers, "dequantize_fp8", dense_decode)
-    monkeypatch.setattr(layers, "dequantize_deepseek_v4_fp4_expert", dense_decode)
+    from gptqmodel_torch.deepseek_v41 import layers as torch_layers
+
+    monkeypatch.setattr(torch_layers, "decode_weight", dense_decode)
     names = ("attn.wq_a", "attn.wo_a", "attn.indexer.wq_b", "ffn.experts.0.w1")
     generator = torch.Generator().manual_seed(13)
     fp4_levels = torch.tensor([0, .5, 1, 1.5, 2, 3, 4, 6, 0, -.5, -1, -1.5, -2, -3, -4, -6]).double()
@@ -867,3 +928,23 @@ def test_v41_q4nx_native_routing_matches_expert_order(v41_checkpoint, bits):
             ids, rw = layer.gate(values, None)
             assert routed_q4nx(layer, values, ids, rw) is None
             assert torch.isfinite(layer(x, None)).all()
+
+
+@pytest.mark.parametrize("v41_checkpoint", [128], indirect=True)
+def test_v41_cpu_budget_placement_loads_packed_checkpoint(v41_checkpoint):
+    """A ``Placement.budget`` sizes the int8/uint8 packed V4.1 tensors and loads."""
+
+    reference = GPTQModel.load(v41_checkpoint, device="cpu").model
+    loaded = GPTQModel.load(v41_checkpoint, placement=Placement.budget({"cpu": "1GiB"})).model
+
+    packed = loaded.layers[1].attn.wq_a
+    assert packed.weight.dtype in (torch.int8, torch.uint8, torch.float8_e4m3fn)
+    assert {tensor.device.type for tensor in loaded.state_dict().values()} == {"cpu"}
+    for name, tensor in reference.state_dict().items():
+        assert torch.equal(loaded.state_dict()[name].view(torch.uint8), tensor.view(torch.uint8)), name
+
+
+@pytest.mark.parametrize("v41_checkpoint", [128], indirect=True)
+def test_v41_budget_that_cannot_hold_a_unit_raises_the_fit_error(v41_checkpoint):
+    with pytest.raises(ValueError, match="does not fit"):
+        GPTQModel.load(v41_checkpoint, placement=Placement.budget({"cpu": "1KiB"}))

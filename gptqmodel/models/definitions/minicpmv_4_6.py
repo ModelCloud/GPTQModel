@@ -3,22 +3,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from typing import Dict
-
 from transformers import ProcessorMixin
 
-from ...utils.calibration import batched_conversations
 from ...utils.model import MODALITY, move_to, nested_move_to
 from ...utils.offload import offload_to_disk
 from .._const import CPU
 from ..base import BaseQModel
 from ..fusable import FusableConfig
 from ..local import LocalModelLoader
-from ._vlm_calibration import (
-    finalize_conversation_batches,
-    pop_conversation_calibration_options,
-    split_calibration_dataset,
-)
 from .qwen3_5 import Qwen3_5QModel
 
 
@@ -71,52 +63,25 @@ class MiniCPMV4_6QModel(BaseQModel):
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
     require_load_processor = True
+    conversation_calibration = True
     require_trust_remote_code = False
     layer_modules_strict = False
 
     def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
-        nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
-        if getattr(module, "block_type", None) != "linear_attention":
-            return nodes
-
-        # Transformers 5.23 Qwen3_5DecoderLayer feeds input_layernorm to all
-        # four DeltaNet input projections. Missing self_attn alternatives and
-        # the *later*, per-head gated norm are not execution boundaries here.
-        # Keep the generic absent-block barrier; bind this native edge directly.
-        attn = module.linear_attn
-        internal = {id(child) for child in attn.modules()}
-        nodes = [node for node in nodes
-                 if node["prev_op"] is not module.input_layernorm
-                 and id(node["prev_op"]) not in internal
-                 and not any(id(target) in internal for target in node["layers"])]
-        feature = "linear_attn.in_proj_qkv"
-        if feature not in input_feat:
-            return nodes
-        kwargs = dict(module_kwargs or {})
-        per_feature = kwargs.pop("_awq_feature_kwargs", {})
-        kwargs.update(per_feature.get(feature, {}))
-        # The decoder calls the same cache `past_key_values`; DeltaNet calls
-        # it `cache_params`. Never silently lose a captured recurrent state.
-        if "past_key_values" in kwargs:
-            kwargs.setdefault("cache_params", kwargs.pop("past_key_values"))
-        node = {
-            "prev_op": module.input_layernorm,
-            "layers": [attn.in_proj_qkv, attn.in_proj_z],
-            "inp": input_feat[feature],
-            "module2inspect": attn,
-            "kwargs": kwargs,
-            "_input_feature_name": feature,
-            "_scale_consumers": ["linear_attn.in_proj_b", "linear_attn.in_proj_a"],
-        }
-        # No internal DeltaNet fold: convolution, recurrent mixing and gated
-        # per-head RMS normalization separate the inputs from out_proj.
-        return self._filter_awq_scaling_sources(module, [node, *nodes])
+        # Every layer plans from the fold declarations. On DeltaNet layers the
+        # `:in=x` tags fold input_layernorm into in_proj_qkv and in_proj_z with
+        # in_proj_b/a compensated, and nothing folds inside the DeltaNet
+        # (convolution, recurrence and the gated per-head norm separate its
+        # inputs from out_proj). The input group searches on in_proj_qkv's
+        # capture: without one (a `dynamic` exclusion) it is not planned.
+        nodes = self._awq_nodes_from_declarations(module, input_feat, module_kwargs, self.awq_fold_declarations(module))
+        return [node for node in nodes if node["_input_feature_name"] != "linear_attn.in_proj_z"]
 
     def awq_module_replay_inputs(self, module, x, module_kwargs):
         x, kwargs = super().awq_module_replay_inputs(module, x, module_kwargs)
         # Calibration is an uncached prefill. A mutable recurrent/KV cache
         # would advance on the reference and again on each candidate replay.
-        if any(kwargs.get(key) is not None for key in ("cache_params", "past_key_values")):
+        if any(kwargs.get(key) is not None for key in ("cache", "cache_params", "past_key_values")):
             raise NotImplementedError("MiniCPM-V 4.6 AWQ requires uncached calibration context")
         if getattr(module, "layer_type", None) == "linear_attention":
             if x.ndim != 3:
@@ -163,19 +128,6 @@ class MiniCPMV4_6QModel(BaseQModel):
         self.model.model.vision_tower = move_to(self.model.model.vision_tower, device=CPU)
         self.model.model.merger = move_to(self.model.model.merger, device=CPU)
 
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
-
-    def load_processor(self) -> ProcessorMixin:
-        processor = getattr(self, "processor", None)
-        if processor is not None:
-            return processor
-        return self.loader.load_processor(
-            self.model_local_path,
-            config=self.model.config,
-            tokenizer=getattr(self.tokenizer, "tokenizer", self.tokenizer),
-        )
-
     @classmethod
     def prepare_inputs_for_conversations(
         cls,
@@ -194,27 +146,6 @@ class MiniCPMV4_6QModel(BaseQModel):
             max_slice_nums=36,
         )
         return inputs
-
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        label = type(self).__name__
-        pretokenized, conversations = split_calibration_dataset(calibration_dataset, label=label)
-        if pretokenized is not None:
-            return super().prepare_dataset(pretokenized, batch_size=batch_size, **kwargs)
-
-        sort, min_length = pop_conversation_calibration_options(kwargs, label=label)
-        processor = self.load_processor()
-        calib_data = []
-        for batch in batched_conversations(conversations, batch_size, process_func=self.preprocess_dataset):
-            calib_data.append(
-                self.prepare_inputs_for_conversations(
-                    processor,
-                    batch,
-                )
-            )
-        del processor
-        return finalize_conversation_batches(
-            calib_data, sort=sort, min_length=min_length, label=label
-        )
 
     def move_input_capture_example(self, example, data_device):
         for key, value in example.items():

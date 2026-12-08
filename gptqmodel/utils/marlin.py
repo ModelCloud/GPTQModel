@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.metadata
 import json
 import math
 import os
@@ -20,8 +19,8 @@ from shutil import which
 from typing import Callable, Dict, List, Optional, Tuple, Union
 
 import torch
-from filelock import FileLock
 
+from .._file_lock import FileLock
 from ..utils.logger import setup_logger
 from .cache import gptqmodel_cache_dir
 from .cpp import (
@@ -144,14 +143,12 @@ def _marlin_generated_dir(fingerprint: str | None = None) -> Path:
 def _marlin_generation_fingerprint(generator: Path) -> str:
     """Fingerprint the inputs that determine the generated kernel sources."""
 
-    try:
-        jinja2_version = importlib.metadata.version("jinja2")
-    except importlib.metadata.PackageNotFoundError:  # pragma: no cover - generation itself requires jinja2
-        jinja2_version = "missing"
+    from datashoal.templates import renderer_fingerprint
+
     payload = {
         "cache_version": _MARLIN_GENERATED_CACHE_VERSION,
         "generator_sha256": hashlib.sha256(generator.read_bytes()).hexdigest(),
-        "jinja2_version": jinja2_version,
+        "renderer_sha256": renderer_fingerprint(),
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
 
@@ -160,7 +157,7 @@ def _marlin_generation_lock() -> FileLock:
     lock_path = _marlin_cache_dir() / "locks" / "marlin-generated.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     return FileLock(
-        str(lock_path),
+        lock_path,
         timeout=_MARLIN_GENERATED_CACHE_LOCK_TIMEOUT_SECONDS,
     )
 
@@ -880,7 +877,7 @@ def _transform_param(layer: torch.nn.Module, name: Optional[str],
 
 def marlin_sort_g_idx(
         g_idx: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
-    g_idx_sort_indices = torch.argsort(g_idx).to(torch.int)
+    g_idx_sort_indices = torch.argsort(g_idx, stable=True).to(torch.int)
     return g_idx[g_idx_sort_indices], g_idx_sort_indices
 
 

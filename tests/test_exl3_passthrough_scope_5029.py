@@ -29,7 +29,8 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 
 from gptqmodel.models import writer
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader.session import CheckpointSession
+from gptqmodel.weight_loader.source import CheckpointSource
 
 
 class _FakeEXL3(torch.nn.Module):
@@ -125,15 +126,15 @@ def _storage():
 
 
 def _owner(snapshot, model, *, aliases=None):
-    turtle = LazyTurtle(
-        model_local_path=str(snapshot),
+    turtle = CheckpointSource(
+        session=CheckpointSession(str(snapshot)),
         config=SimpleNamespace(model_type="llama"),
         module_tree=None,
         target_model=None,
     )
     if aliases is not None:
         turtle.checkpoint_source_aliases = aliases
-    return SimpleNamespace(model=model, turtle_model=turtle)
+    return SimpleNamespace(model=model, checkpoint_source=turtle)
 
 
 def test_unloaded_source_layers_are_not_republished(tmp_path):

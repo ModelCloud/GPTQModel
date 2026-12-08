@@ -125,6 +125,10 @@ def test_mla_scale_groups_only_contain_consumers_of_the_fold_source():
 
     nodes = qmodel.awq_get_modules_for_scaling(layer, _features(DeepSeekV2QModel, layer, hf_model.config), {})
     assert nodes
+    # kv_lora_rank + qk_rope_head_dim == heads * v_head_dim here, so a width
+    # check alone would fold kv_a_proj_with_mqa into o_proj. o_proj reads the
+    # attention output; the tree marks both kv projections `nosrc`.
+    assert not [node for node in nodes if layer.self_attn.o_proj in node["layers"]]
 
     folded_names = set()
     norm_groups = 0

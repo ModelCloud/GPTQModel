@@ -5,7 +5,12 @@ from os import fspath
 
 from ...quantization.config import METHOD, QuantizeConfig
 from ...utils.backend import BACKEND, PROFILE, normalize_backend
-from ...utils.hf import get_config_selection_kwargs, load_hf_tokenizer, normalize_torch_dtype_kwarg
+from ...utils.hf import (
+    INTERNAL_CHECKPOINT_SELECTION_KWARG,
+    get_config_selection_kwargs,
+    load_hf_tokenizer,
+    normalize_torch_dtype_kwarg,
+)
 from ...utils.model import MODALITY
 from .._const import DEFAULT_MAX_SHARD_SIZE
 from ..base import BaseQModel
@@ -60,7 +65,7 @@ class DeepSeekV41FlashQModel(BaseQModel):
     def from_quantized(
         cls,
         model_id_or_path,
-        device_map=None,
+        placement=None,
         device=None,
         backend=BACKEND.AUTO,
         adapter=None,
@@ -70,9 +75,13 @@ class DeepSeekV41FlashQModel(BaseQModel):
         kernel=None,
         p2p=None,
         runtime=None,
-        max_memory=None,
         **kwargs,
     ):
+        from ..loader import _reject_accelerate_placement_kwargs, resolve_accel_device
+
+        _reject_accelerate_placement_kwargs("DeepSeekV41FlashQModel.from_quantized", kwargs)
+        device = resolve_accel_device(device)
+        checkpoint_selection = kwargs.pop(INTERNAL_CHECKPOINT_SELECTION_KWARG, None)
         if adapter is not None or any(kwargs.pop(name, None) for name in (
             "allow_remote_adapter", "adapter_revision", "adapter_sha256",
         )):
@@ -92,17 +101,33 @@ class DeepSeekV41FlashQModel(BaseQModel):
         kwargs.pop("code_revision", None)
         normalize_torch_dtype_kwarg(kwargs, api_name="DeepSeekV41FlashQModel.from_quantized")
         dtype = kwargs.pop("dtype", "auto")
+        # A caller-supplied tokenizer replaces the checkpoint's own (#6361).
+        # It must be popped before the strict-argument check below, which
+        # rejects every load kwarg this definition does not consume.
+        explicit_tokenizer = kwargs.pop("tokenizer", None)
         selection = get_config_selection_kwargs(kwargs)
         unsupported = set(kwargs) - selection.keys()
         if unsupported:
             raise TypeError(f"Unsupported DeepSeek V4.1 Flash load arguments: {', '.join(sorted(unsupported))}")
+        # The public entry points resolve the checkpoint selection once and hand
+        # the immutable record to the definition. Reuse that record instead of
+        # rebuilding it from the forwarded kwargs, so the config, shards, and
+        # tokenizer all read the checkpoint the caller actually selected.
+        if checkpoint_selection is not None:
+            selection = checkpoint_selection.hub_kwargs
         model, local_path, selection = load_checkpoint(
-            model_id_or_path, selection=selection, dtype=dtype, device=device, device_map=device_map, max_memory=max_memory,
+            model_id_or_path, selection=selection, dtype=dtype, device=device, placement=placement,
             backend=backend, loader=cls.loader, kernel=kernel,
         )
-        tokenizer = load_hf_tokenizer(
-            model_id_or_path, model_config=model.config, trust_remote_code=tokenizer_trust, **selection,
-        )
+        if explicit_tokenizer is not None:
+            # Same validation and pad-token repair as a checkpoint tokenizer.
+            tokenizer = load_hf_tokenizer(
+                explicit_tokenizer, model_config=model.config, trust_remote_code=tokenizer_trust,
+            )
+        else:
+            tokenizer = load_hf_tokenizer(
+                model_id_or_path, model_config=model.config, trust_remote_code=tokenizer_trust, **selection,
+            )
         model.initialize_engram(tokenizer)
         quantized = bool(model.config.gptqmodel_v41_projections)
         quantize_config = QuantizeConfig.from_quant_config(model.config.quantization_config) if quantized else None

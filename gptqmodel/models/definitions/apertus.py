@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from transformers import ProcessorMixin
+from types import SimpleNamespace
 
 from ...utils.looper_helpers import normalize_device_like
 from ...utils.model import MODALITY, move_to
@@ -12,10 +12,11 @@ from .._const import CPU
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
-from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 
 class ApertusQModel(BaseQModel):
+    awq_groups_from_tree_order = True
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
@@ -61,12 +62,50 @@ class Apertus1p5TextQModel(ApertusQModel):
 class Apertus1p5QModel(BaseQModel):
     """Apertus 1.5 multimodal wrapper with an Apertus language backbone."""
 
+    awq_groups_from_tree_order = True
+
+    # The released checkpoint stores the vision tokenizer encoder with the
+    # EMU3.5/U-ViT layout (`encoder.down.{stage}.block.{i}.resnet_child`,
+    # `encoder.down.{stage}.attn.{i}`, `encoder.down.{stage}.downsample`), while
+    # the port exposes the equivalent `encoder.stages.{stage}.layers.{i}.resnet`,
+    # `...layers.{i}.attention` and `...stages.{stage}.downsample` modules. The
+    # extra `resnet` hop and the `stages`/`layers` <-> `down`/`block` renames
+    # cannot be inferred, so every encoder stage tensor resolved to no
+    # checkpoint source and CheckpointSource silently left it on `meta`; the first
+    # `resnet.norm1` then failed with "Tensor on device meta is not on the
+    # expected device" during input capture. Declare the 1:1 map explicitly.
+    HF_CONVERSION_MAP_REVERSED = (
+        SimpleNamespace(
+            source_patterns=[
+                r"^model\.vision_tokenizer\.encoder\.stages\.(\d+)\.layers\.(\d+)\.resnet\.(.+)$"
+            ],
+            target_patterns=[r"^model.vision_tokenizer.encoder.down.\1.block.\2.\3"],
+            operations=[],
+        ),
+        SimpleNamespace(
+            source_patterns=[
+                r"^model\.vision_tokenizer\.encoder\.stages\.(\d+)\.layers\.(\d+)\.attention\.(.+)$"
+            ],
+            target_patterns=[r"^model.vision_tokenizer.encoder.down.\1.attn.\2.\3"],
+            operations=[],
+        ),
+        SimpleNamespace(
+            source_patterns=[
+                r"^model\.vision_tokenizer\.encoder\.stages\.(\d+)\.downsample\.(.+)$"
+            ],
+            target_patterns=[r"^model.vision_tokenizer.encoder.down.\1.downsample.\2"],
+            operations=[],
+        ),
+    )
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.apertus.configuration_apertus1p5.Apertus1p5Config",
         model_class="gptqmodel.models.ports.apertus.modeling_apertus1p5.Apertus1p5ForConditionalGeneration",
         processor_class="gptqmodel.models.ports.apertus.processing_apertus1p5.Apertus1p5Processor",
     )
     require_load_processor = True
+    conversation_calibration = True
+    chat_template_kwargs = {"add_generation_prompt": False, "processor_kwargs": {"padding": True}}
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
 
     pre_lm_head_norm_module = "model.language_model.norm"
@@ -145,26 +184,6 @@ class Apertus1p5QModel(BaseQModel):
             self.model_local_path,
             config=self.model.config,
             tokenizer=getattr(self.tokenizer, "tokenizer", self.tokenizer),
-        )
-
-    @classmethod
-    def prepare_inputs_for_conversations(
-        cls,
-        processor: ProcessorMixin,
-        conversations: list[dict] | list[list[dict]],
-    ):
-        return processor.apply_chat_template(
-            conversations,
-            add_generation_prompt=False,
-            tokenize=True,
-            return_dict=True,
-            return_tensors="pt",
-            processor_kwargs={"padding": True},
-        )
-
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        return prepare_vlm_calibration_dataset(
-            self, calibration_dataset, batch_size=batch_size, options=kwargs
         )
 
 

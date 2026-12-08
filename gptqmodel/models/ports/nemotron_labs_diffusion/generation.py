@@ -78,6 +78,23 @@ class DiffusionGenerationMixin:
 
         Returns (output_ids, nfe) — output_ids includes the prompt.
         """
+        blocks = self._generate_blocks(
+            prompt_ids, max_new_tokens, block_length, threshold, causal_context, temperature,
+            eos_token_id, max_thinking_tokens, end_think_token_id, input_ids=input_ids,
+            inputs=inputs, attention_mask=attention_mask,
+        )
+        while True:
+            try:
+                next(blocks)
+            except StopIteration as done:
+                return done.value
+
+    def _generate_blocks(
+        self, prompt_ids=None, max_new_tokens=128, block_length=32, threshold=None, causal_context=True,
+        temperature=0.0, eos_token_id=None, max_thinking_tokens=None, end_think_token_id=None, *,
+        input_ids=None, inputs=None, attention_mask=None, initial_cache=None,
+    ):
+        """Advance one denoising pass at a time and yield committed blocks."""
         candidates = [value for value in (prompt_ids, input_ids, inputs) if value is not None]
         if len(candidates) != 1:
             raise ValueError("Specify exactly one of prompt_ids, input_ids or inputs")
@@ -105,7 +122,7 @@ class DiffusionGenerationMixin:
         # Initial causal prefill produces the KV cache and the next-block seed.
         if causal_context:
             diffusion_lm = False
-        output = self(prompt_ids, diffusion_lm=diffusion_lm, use_cache=True, use_causal_mask=causal_context)
+        output = self(prompt_ids, diffusion_lm=diffusion_lm, use_cache=True, use_causal_mask=causal_context, cache=initial_cache)
         past_key_values = output.past_key_values
         if causal_context:
             diffusion_lm = True
@@ -118,6 +135,7 @@ class DiffusionGenerationMixin:
             else:
                 next_token = torch.argmax(last_logit, dim=-1, keepdim=True)
 
+        yield None
         for num_block in range(num_blocks):
             mask_block = torch.full(
                 (B, block_length), mask_id, dtype=prompt_ids.dtype, device=prompt_ids.device,
@@ -172,6 +190,7 @@ class DiffusionGenerationMixin:
                 cur = x_accum[:, block_slice].clone()
                 cur[transfer_idx] = x0[transfer_idx]
                 x_accum[:, block_slice] = cur
+                yield None
 
                 if eos_token_id is not None:
                     block_tokens = x_accum[:, block_slice]
@@ -203,6 +222,7 @@ class DiffusionGenerationMixin:
                 else:
                     next_token = torch.argmax(last_logit, dim=-1, keepdim=True)
 
+            yield x_accum[:, block_slice]
             if eos_token_id is not None:
                 gen_so_far = x_accum[:, prompt_ids.size(1):]
                 is_eos = gen_so_far == eos_token_id

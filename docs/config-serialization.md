@@ -1,8 +1,20 @@
 # Quantization config serialization
 
-GPT-QModel has two config entry points that must not be confused:
+For a known method, import its configuration class directly from `gptqmodel`.
+For example, use `GPTQConfig(bits=4)`, `AWQConfig(bits=4)`, or `LLVQConfig()`.
+Each constructor supplies its method and default checkpoint format.
 
-- `QuantizeConfig(...)` is the user-facing factory. A misspelled or
+| Quantization family | Public configuration classes |
+| --- | --- |
+| GPTQ and related solvers | `GPTQConfig`, `ADMMQConfig`, `OstQuantConfig`, `QQQConfig`, `TWLAConfig` |
+| AWQ and rotation-based methods | `AWQConfig`, `ParoConfig` |
+| Vector and trellis formats | `VPTQConfig`, `TetraConfig`, `LLVQConfig`, `FITQConfig`, `CPTCConfig`, `EXL3Config` |
+| Floating-point and block formats | `MacaqConfig`, `NVFP4Config`, `NF12Config`, `TTBlockfloatConfig`, `FP8Config` |
+| Other weight formats and encoders | `RTNConfig`, `SINQConfig`, `GGUFConfig`, `BitsAndBytesConfig` |
+
+For runtime method selection or serialized checkpoint data, use the corresponding entry point.
+
+- `QuantizeConfig(...)` selects the concrete config from the supplied fields. A misspelled or
   method-incompatible keyword is a user error, so it fails closed.
 - `from_quant_config(...)` reads `quantize_config.json` from an existing
   checkpoint. It stays lenient so old checkpoints keep loading.
@@ -37,6 +49,99 @@ normalisers. `backend` and `zero_point` are serialized compatibility keys; the
 factory accepts them so `QuantizeConfig(**config.to_dict())` keeps working, and
 `zero_point` is translated to `sym`.
 
+## Per-class factory coercion
+
+Both `_prepare_target_quantize_config_kwargs` (the factory) and
+`from_quant_config` call `_normalize_quantize_config_payload_for_target_cls`.
+That function reads `_METHOD`, `_FACTORY_FORMATS` and
+`_FACTORY_KWARGS_NORMALIZER` through normal attribute lookup, so a subclass
+that does not redeclare them inherits its parent's values.
+
+```mermaid
+flowchart TD
+    A["payload, target_cls"] --> B{"target_cls is MacaqConfig<br/>and macaq_rotation set"}
+    B -->|yes| C["rotation = macaq_rotation"]
+    B -->|no| D
+    C --> D{"_FACTORY_FORMATS non-empty<br/>and format parses"}
+    D -->|"format not in _FACTORY_FORMATS"| E["log.info Auto fix format<br/>format = _FACTORY_FORMATS[0]"]
+    D -->|"kept or unparseable"| F
+    E --> F{"method parses and<br/>!= _METHOD, GPTQ if None"}
+    F -->|"GGUFConfig + gptq"| G["silent coerce"]
+    F -->|other| H["log.warn Auto-fix method"]
+    F -->|"equal or unparseable"| I
+    G --> I["_FACTORY_KWARGS_NORMALIZER if set"]
+    H --> I
+```
+
+| Class | `_METHOD` | `_FACTORY_FORMATS` | `_FACTORY_KWARGS_NORMALIZER` |
+| --- | --- | --- | --- |
+| base classes | `None`, coerced to `GPTQ` | `()` | `None` |
+| GPTQ, RTN | `GPTQ` | `()` | `None` (RTN: `_normalize_rtn_kwargs`) |
+| ADMMQ, AWQ, CPTC | own method | `()` | `None` |
+| Paro, QQQ, VPTQ, NF12, TT block-float, EXL3 | own method | `<X>_EXPORT_FORMATS` | `None` |
+| MACaQ | `MACAQ` | `MACAQ_EXPORT_FORMATS` | `None` |
+| FP8, BitsAndBytes, GGUF | own method | `()` | `_normalize_{fp8,bitsandbytes,gguf}_kwargs` |
+
+`_resolve_quantize_config_class` keeps its probe order. Its
+`method == M or format == F` steps are the ordered
+`_METHOD_OR_FORMAT_CONFIG_CLASSES` rows.
+
+## Declared method, export formats and lifecycle
+
+Each concrete class declares its per-method data as class attributes. Five
+`BaseQuantizeConfig` methods read them, and `__post_init__` and the callers
+(`models/base.py`, `quantization_run_plan.py`) call those methods. A
+subclass that overrides one of the methods still decides, because
+`__post_init__` calls the method, not the attribute.
+
+| Method | Reads | Base default | Classes that declare it |
+| --- | --- | --- | --- |
+| `allowed_quant_methods()` | `_METHOD` | `None` → every `METHOD` | every concrete class (RTN: `GPTQ`) |
+| `supported_export_formats()` | `_EXPORT_FORMATS` | `None` → `QUANT_METHOD_FORMAT_MAPPING[method]` | all but CPTC; ADMM-Q inherits GPTQ's |
+| `default_desc_act()` | `_DEFAULT_DESC_ACT` | `True` (Paro) | all others: `False` |
+| `uses_weight_only_lifecycle()` | `_WEIGHT_ONLY_LIFECYCLE` | `False` | RTN, GGUF, FP8, BnB, CPTC, NF12, TT block-float: `True` |
+| `is_load_only()` | `_LOAD_ONLY` | `False` | FP8: `True` |
+
+These stay methods because they compute from instance fields:
+`ADMMQConfig.export_quant_method` and `CPTCConfig.requires_calibration_dataset`
+(it returns `yaqa`), plus the normalizing `_resolve_checkpoint_format` of FP8,
+BnB and GGUF. NF12 and TT block-float return a constant format from it.
+
+## Declared `to_dict()` fields
+
+`quantize_config.json` is `json.dumps(to_dict(), indent=2)` without
+`sort_keys`, so key order is part of the format. `BaseQuantizeConfig.to_dict()`
+writes the shared keys, then appends the attributes a class names in
+`_META_FIELDS` and `_OUTPUT_FIELDS`, in tuple order, through
+`_write_declared_fields`. Names in `_LIST_SERIALIZED_FIELDS` are written as a
+fresh list. The hooks keep only computed, constant or conditional keys.
+
+```mermaid
+flowchart TD
+    A["to_dict"] --> B["shared meta keys"]
+    B --> C["_update_meta_payload"]
+    C --> D["_META_FIELDS"]
+    D --> E["shared top-level keys + meta"]
+    E --> F["_OUTPUT_FIELDS"]
+    F --> G["_update_output_payload"]
+    G --> H["dynamic overrides"]
+    H -->|"key no config owns"| X["ValueError"]
+    H --> I["drop None and empty values"]
+    I --> J["dict_scale_dtype_to_str"]
+    J --> K["pop _STRIP_META_KEYS<br/>drop meta if empty"]
+    classDef fail fill:#ffd6d6,stroke:#c00000,color:#000
+    class X fail
+```
+
+VPTQ, MACaQ, FP8, BnB and EXL3 declare `_OUTPUT_FIELDS`; Paro and ADMM-Q
+declare `_META_FIELDS`; EXL3 and GGUF declare `_STRIP_META_KEYS`
+(`_EXECUTION_ONLY_META_KEYS`, plus `fallback` for GGUF).
+
+`_lift_serialized_meta_fields` reads `_SERIALIZED_META_FIELD_NAMES`, which
+includes `_PARO_OPT_FIELDS` and `_ADMMQ_SOLVER_FIELDS`. A name added to either
+tuple is therefore written to `meta` and lifted back by both
+`from_quant_config` and `QuantizeConfig(**config.to_dict())`.
+
 ## EXL3 normalisation
 
 ```mermaid
@@ -62,7 +167,7 @@ re-save raised `TypeError: asdict() should be called on dataclass instances`.
 flowchart TD
     A["from_quantized device and device_map"] --> B["_normalize_requested_device_map"]
     B -->|"device_map is cpu or cuda:N string"| C["map to empty-key device map"]
-    B -->|"accelerate keyword"| D["keep keyword string"]
+    B -->|"Accelerate-style keyword"| D["keep keyword string"]
     B --> E{"device also set?"}
     E -->|"yes"| F["_validate_device_and_device_map_agree"]
     F -->|"family mismatch"| G["ValueError"]

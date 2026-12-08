@@ -20,7 +20,6 @@ from __future__ import annotations
 import copy
 import hashlib
 import inspect
-import math
 import threading
 import time
 from contextlib import nullcontext
@@ -35,8 +34,6 @@ from torch.nn import Module
 from torch.utils.checkpoint import checkpoint as torch_checkpoint
 
 from ..looper.loop_processor import (
-    DTYPE_SIZE_COLUMN,
-    MODULE_FEATURE_COLUMN,
     CalibrationTypes,
     CheckpointSupport,
     ForwardConfig,
@@ -48,15 +45,7 @@ from ..looper.loop_processor import (
 from ..looper.named_module import NamedModule
 from ..models import BaseQModel
 from ..models.writer import (
-    PROCESS_LOG_FWD_TIME,
-    PROCESS_LOG_LAYER,
-    PROCESS_LOG_MODULE,
-    PROCESS_LOG_NAME,
-    PROCESS_LOG_TIME,
     PROCESS_USED_MEMORY,
-    QUANT_LOG_DAMP,
-    QUANT_LOG_LOSS,
-    QUANT_LOG_NSAMPLES,
 )
 from ..nn_modules.hooked_linear import (
     HookedLinear,
@@ -76,7 +65,6 @@ from ..quantization.config import (
 )
 from ..quantization.paro.optimization import (
     _activate_stage_params,
-    _backward_scalar_loss,
     _fold_epoch_loss,
     _normalize_group_size,
     _normalize_opt_impl,
@@ -85,8 +73,10 @@ from ..quantization.paro.optimization import (
     _ParoOptimLinear,
     _quantizer_sym_for_impl,
     _resolve_best_state_snapshot_dtype,
+    _resolve_stage_use_amp,
     _result_from_model,
     _sample_activation_rows,
+    _scaled_train_step,
     build_paro_optimizer,
     build_random_rotation_buffers,
     build_random_rotation_buffers_reference,
@@ -96,13 +86,12 @@ from ..quantization.paro.optimization import (
 from ..utils.fallback import normalize_fallback, resolve_threshold, should_use_fallback
 from ..utils.logger import log_time_block, setup_logger
 from ..utils.model import (
-    create_quant_module,
     get_module_by_name_prefix,
     install_quant_module,
     move_to,
     nested_move_to,
     pack_module,
-    recurse_setattr,
+    set_module,
 )
 from ..utils.module_locks import parent_module_lock
 from ..utils.paro import prewarm_paro_rotation_extension
@@ -237,6 +226,10 @@ class _LayerShardLoader:
 
 class ParoProcessor(LoopProcessor):
     """Standalone Paro lifecycle: capture, optimize, export, then pack."""
+
+    heavy_finalize = True
+    offloads_finalized_modules = True
+    uses_awq_layer_modules = True
 
     lifecycle = ProcessorLifecycleConfig(
         forward=ForwardConfig(
@@ -643,28 +636,15 @@ class ParoProcessor(LoopProcessor):
     def _log_quant_result(self, module: NamedModule, feat: torch.Tensor, val_loss: float, duration: float) -> None:
         """Append one quantization log row using the same format as other processors."""
         n_samples = 0 if feat.numel() == 0 else feat.reshape(-1, feat.shape[-1]).shape[0]
-
-        stat = {
-            PROCESS_LOG_NAME: self.name(),
-            PROCESS_LOG_LAYER: module.layer_index,
-            PROCESS_LOG_MODULE: module.name,
-            MODULE_FEATURE_COLUMN: self.module_feature_summary(module),
-            DTYPE_SIZE_COLUMN: self.module_dtype_size_summary(module),
-            QUANT_LOG_LOSS: f"{val_loss:.10f}",
-            QUANT_LOG_NSAMPLES: f"{n_samples}",
-            QUANT_LOG_DAMP: "",
-            PROCESS_LOG_TIME: f"{duration:.3f}",
-            PROCESS_LOG_FWD_TIME: self.formatted_fwd_time(),
-            PROCESS_USED_MEMORY: self.device_memory_report(),
-        }
-
-        with self.lock:
-            self.durations.append(duration)
-            self.avg_losses.append(val_loss)
-        self.module_names.append(f"layer-{module.layer_index}-{module.name}")
-        self.log.append(stat)
-
-        self.log_new_row(stat)
+        self.record_stat_row(
+            module,
+            loss=val_loss,
+            nsamples=n_samples,
+            damp="",
+            duration=duration,
+            extra={PROCESS_USED_MEMORY: self.device_memory_report()},
+            dynamic=False,
+        )
 
     def _quantize_one_module(
         self,
@@ -1130,7 +1110,7 @@ class ParoProcessor(LoopProcessor):
         optim_modules: dict[str, _ParoOptimLinear] = {}
         for named_module in group_modules:
             optim_module = self._build_group_optim_linear(named_module)
-            recurse_setattr(layer_clone, named_module.name, optim_module)
+            set_module(layer_clone, named_module.name, optim_module)
             optim_modules[named_module.name] = optim_module
 
         return layer_clone, optim_modules
@@ -1138,7 +1118,7 @@ class ParoProcessor(LoopProcessor):
     def _get_root_rotary(self) -> Optional[nn.Module]:
         """Return the model rotary module used to refresh grouped layer replay kwargs."""
         model = getattr(self, "model", None)
-        if self.gptq_model is not None and model is not None and getattr(self.gptq_model, "rotary_embedding", None):
+        if self.gptq_model is not None and model is not None and self.gptq_model.rotary_embedding:
             rotary, _ = get_module_by_name_prefix(model, [self.gptq_model.rotary_embedding])
             return rotary
         if model is None:
@@ -1292,7 +1272,7 @@ class ParoProcessor(LoopProcessor):
             if cached_prepared is not None:
                 return dict(cached_prepared)
 
-        skip_kwargs = {"past_key_values", "past_key_value"}
+        skip_kwargs = {"cache", "past_key_values", "past_key_value"}
 
         if cache:
             kwargs_cache = getattr(self, "_group_forward_kwargs_cache", None)
@@ -1396,14 +1376,12 @@ class ParoProcessor(LoopProcessor):
                 module_kwargs["position_ids"] = _LayerShardLoader._tensor_to_device(position_ids, target_device)
 
         module_kwargs["use_cache"] = False
-        prepare_replay_kwargs = getattr(self.gptq_model, "prepare_layer_replay_kwargs", None)
-        if prepare_replay_kwargs is not None:
-            module_kwargs = prepare_replay_kwargs(
-                layer=layer,
-                layer_input=layer_inputs if layer_inputs is not None else [x],
-                additional_inputs=module_kwargs,
-                target_device=target_device,
-            )
+        module_kwargs = self.gptq_model.prepare_layer_replay_kwargs(
+            layer=layer,
+            layer_input=layer_inputs if layer_inputs is not None else [x],
+            additional_inputs=module_kwargs,
+            target_device=target_device,
+        )
         module_kwargs = self._normalize_group_runtime_metadata(module_kwargs)
         if prepared_cache_key is not None and prepared_cache is not None:
             prepared_cache[prepared_cache_key] = dict(module_kwargs)
@@ -2199,8 +2177,10 @@ class ParoProcessor(LoopProcessor):
         optimizer_name = _normalize_opt_optimizer(getattr(self.qcfg, "opt_optimizer", "adamw"))
         normalized_groups = self._normalize_group_optimizer_param_groups(param_groups)
 
-        opt_device = next(layer.parameters()).device
-        use_amp = opt_device.type == "cuda"
+        stage_param = next(layer.parameters())
+        opt_device = stage_param.device
+        # Grouped scopes honour `opt_amp` (and its ROCm auto-off) like module scope.
+        use_amp = _resolve_stage_use_amp(stage_param, getattr(self.qcfg, "opt_amp", None))
         with _activate_stage_params(layer, normalized_groups):
             if epochs <= 0 or not normalized_groups:
                 train_loss = self._evaluate_group_layer(
@@ -2232,7 +2212,6 @@ class ParoProcessor(LoopProcessor):
             base_lrs = [float(group["lr"]) for group in optimizer.param_groups]
             scaler = torch.amp.GradScaler(enabled=use_amp)
             active_prefixes = tuple(optim_modules.keys())
-            any(optim_module.theta.requires_grad for optim_module in optim_modules.values())
             best_state_dtype = _resolve_best_state_snapshot_dtype(
                 best_state_dtype=getattr(self.qcfg, "opt_best_state_dtype", "fp32"),
                 device=opt_device,
@@ -2269,18 +2248,12 @@ class ParoProcessor(LoopProcessor):
                         target = self._prepare_group_target(target_batch, device=preds.device, dtype=preds.dtype)
                         loss = F.smooth_l1_loss(preds, target)
 
-                    _backward_scalar_loss(scaler.scale(loss))
-                    scaler.step(optimizer)
-                    scaler.update()
-                    optimizer.zero_grad(set_to_none=True)
-
                     global_step += 1
-                    cosine_ratio = 0.5 * (1.0 + math.cos(math.pi * min(global_step, total_steps) / total_steps))
-                    for group, base_lr in zip(optimizer.param_groups, base_lrs):
-                        group["lr"] = (base_lr / 20.0) + ((base_lr - (base_lr / 20.0)) * cosine_ratio)
-
-                    self._reset_group_angles(optim_modules)
-                    epoch_loss = _fold_epoch_loss(epoch_loss, loss)
+                    epoch_loss = _scaled_train_step(
+                        optimizer, scaler, loss, epoch_loss,
+                        base_lrs=base_lrs, step=global_step, total_steps=total_steps,
+                        angle_modules=optim_modules.values(),
+                    )
                     batch_count += 1
 
                 last_train_loss = 0.0 if epoch_loss is None else float(epoch_loss.item()) / max(1, batch_count)
@@ -2368,8 +2341,10 @@ class ParoProcessor(LoopProcessor):
         optimizer_name = _normalize_opt_optimizer(getattr(self.qcfg, "opt_optimizer", "adamw"))
         normalized_groups = self._normalize_group_optimizer_param_groups(param_groups)
 
-        opt_device = next(layer.parameters()).device
-        use_amp = opt_device.type == "cuda"
+        stage_param = next(layer.parameters())
+        opt_device = stage_param.device
+        # Grouped scopes honour `opt_amp` (and its ROCm auto-off) like module scope.
+        use_amp = _resolve_stage_use_amp(stage_param, getattr(self.qcfg, "opt_amp", None))
         with _activate_stage_params(layer, normalized_groups):
             if epochs <= 0 or not normalized_groups:
                 train_loss = self._evaluate_group_layer_streamed(
@@ -2440,19 +2415,12 @@ class ParoProcessor(LoopProcessor):
                             )
                             loss = F.smooth_l1_loss(preds, target)
 
-                            _backward_scalar_loss(scaler.scale(loss))
-                            scaler.step(optimizer)
-                            scaler.update()
-                            optimizer.zero_grad(set_to_none=True)
-
                             global_step += 1
-                            cosine_ratio = 0.5 * (1.0 + math.cos(math.pi * min(global_step, total_steps) / total_steps))
-                            for group, base_lr in zip(optimizer.param_groups, base_lrs):
-                                group["lr"] = (base_lr / 20.0) + ((base_lr - (base_lr / 20.0)) * cosine_ratio)
-
-                            if needs_angle_reset:
-                                self._reset_group_angles(optim_modules)
-                            epoch_loss = _fold_epoch_loss(epoch_loss, loss)
+                            epoch_loss = _scaled_train_step(
+                                optimizer, scaler, loss, epoch_loss,
+                                base_lrs=base_lrs, step=global_step, total_steps=total_steps,
+                                angle_modules=optim_modules.values() if needs_angle_reset else (),
+                            )
                             batch_count += 1
 
                 last_train_loss = 0.0 if epoch_loss is None else float(epoch_loss.item()) / max(1, batch_count)
@@ -2511,7 +2479,7 @@ class ParoProcessor(LoopProcessor):
 
             for named_module in group_modules:
                 optim_module = self._build_group_optim_linear(named_module)
-                recurse_setattr(layer, named_module.name, optim_module)
+                set_module(layer, named_module.name, optim_module)
                 optim_modules[named_module.name] = optim_module
 
             self._materialize_live_layer_autograd_tensors(layer)
@@ -2990,40 +2958,22 @@ class ParoProcessor(LoopProcessor):
         layers = {module.full_name: model.model.get_submodule(module.full_name)}
         module_label = getattr(module, "full_name", getattr(module, "name", ""))
 
-        with log_time_block(
-            "create_quant_module",
-            logger=log,
-            module_name=module_label,
-        ):
-            with parent_module_lock(module.full_name):
-                qmodule = create_quant_module(
-                    name=module.full_name,
-                    linear_cls=quant_linear_cls,
-                    bits=self.qcfg.runtime_bits,
-                    desc_act=self.qcfg.desc_act,
-                    dynamic=self.qcfg.dynamic,
-                    group_size=self.qcfg.group_size,
-                    module=model.model,
-                    submodule=module,
-                    sym=self.qcfg.sym,
-                    device=self.qcfg.device,
-                    lm_head_name=model.lm_head,
-                    pack_dtype=self.qcfg.pack_dtype,
-                    format=self.format,
-                    register_buffers=False,
-                    # The optimizer built this module's buffers from the
-                    # per-module config, so the packed layer must be
-                    # constructed from the same one: a top-level `krot`/
-                    # `kernel` silently resized or rerouted the copy (#5659).
-                    init_kwargs=(
-                        module_qcfg.quant_linear_init_kwargs()
-                        if isinstance(module_qcfg, BaseQuantizeConfig)
-                        else self.qcfg.quant_linear_init_kwargs()
-                    ),
-                    resolved_module_config=resolved_cfg,
-                    install=False,
-                )
-
+        with parent_module_lock(module.full_name):
+            qmodule = self.build_quant_module(
+                module,
+                model,
+                quant_linear_cls,
+                format=self.format,
+                # The optimizer built this module's buffers from the
+                # per-module config, so the packed layer must be
+                # constructed from the same one: a top-level `krot`/
+                # `kernel` silently resized or rerouted the copy (#5659).
+                init_kwargs=(
+                    module_qcfg.quant_linear_init_kwargs()
+                    if isinstance(module_qcfg, BaseQuantizeConfig)
+                    else self.qcfg.quant_linear_init_kwargs()
+                ),
+            )
         if qmodule is None:
             raise RuntimeError(
                 f"ParoProcessor: module `{module.full_name}` resolved to an excluded "
@@ -3105,12 +3055,7 @@ class ParoProcessor(LoopProcessor):
         model.quantize_config.method = METHOD.PARO
         super().finalize(model=model, **kwargs)
 
-    def verify_calibration_dataset(self, processor_index: int) -> bool:
-        """Require calibration data because Paro always needs activation replay."""
-        del processor_index
-        if self.calibration_dataset is None:
-            raise ValueError("ParoProcessor's calibration_dataset must be provided.")
-        return True
+    calibration_dataset_owner = "ParoProcessor"
 
     @classmethod
     def name(cls) -> str:

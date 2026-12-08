@@ -1,13 +1,74 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-"""Validation for GPTQ activation-order group indices."""
+"""Canonical derivation and validation for GPTQ group indices."""
 
 from __future__ import annotations
 
 from typing import Optional
 
 import torch
+
+
+def canonical_g_idx(
+    in_features: int,
+    group_size: int,
+    *,
+    device=None,
+    dtype: torch.dtype = torch.int32,
+) -> torch.Tensor:
+    """Return the plain contiguous group mapping ``arange(in) // group_size``.
+
+    This is the only derivation of a ``desc_act=False`` group index: the
+    constructor placeholder for a packed GPTQ layer and the HF bridge's repair
+    of a checkpoint that omitted ``g_idx`` both call it. ``group_size=-1`` is
+    per-channel quantization, so every row belongs to group 0.
+    """
+
+    group = int(group_size) if group_size is not None and int(group_size) > 0 else int(in_features)
+    return (torch.arange(int(in_features), device=device, dtype=torch.int64) // group).to(dtype)
+
+
+def has_group_layout(
+    g_idx: Optional[torch.Tensor],
+    in_features: int,
+    group_size: int,
+    *,
+    allow_negative_wrap: bool = True,
+) -> bool:
+    """Return whether ``g_idx`` is a real assignment of rows to quantization groups.
+
+    A checkpoint-valid ``g_idx`` has one entry per input row, and the entries
+    are a permutation of ``canonical_g_idx``: every full group owns exactly
+    ``group_size`` rows and the trailing partial group owns the remainder.
+    Activation order (``desc_act=True``) only reorders the rows, so the same
+    counts hold.
+
+    This is the check the HF bridge uses to tell a loaded index from the
+    uninitialized storage Transformers leaves behind for a checkpoint that
+    omitted ``g_idx``. Garbage (all zeros on CUDA, random ``int32`` on CPU)
+    fails the range or the group-count test, while a genuine third-party
+    permutation keeps its counts and is preserved.
+
+    ``allow_negative_wrap`` matches the Triton/pack contract: a negative index
+    addresses the group axis from the end (``-1`` is the last group).
+    """
+
+    if not isinstance(g_idx, torch.Tensor) or g_idx.numel() != int(in_features):
+        return False
+    if in_features == 0:
+        return True
+
+    group = int(group_size) if group_size is not None and int(group_size) > 0 else int(in_features)
+    num_groups = (int(in_features) + group - 1) // group
+    values = g_idx.to(torch.long)
+    if allow_negative_wrap:
+        values = torch.where(values < 0, values + num_groups, values)
+    if int(values.min()) < 0 or int(values.max()) >= num_groups:
+        return False
+
+    expected = canonical_g_idx(in_features, group, device=values.device, dtype=torch.long)
+    return torch.equal(values.reshape(-1).sort().values, expected.sort().values)
 
 
 def validate_g_idx_bounds(
@@ -42,4 +103,4 @@ def validate_g_idx_bounds(
         )
 
 
-__all__ = ["validate_g_idx_bounds"]
+__all__ = ["canonical_g_idx", "has_group_layout", "validate_g_idx_bounds"]

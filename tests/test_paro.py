@@ -9,6 +9,7 @@
 
 import copy
 import inspect
+import math
 import sys
 import threading
 import time
@@ -19,6 +20,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 import torch.nn.functional as F
+from module_tree.looper_doubles import ModelDouble
 
 import gptqmodel.looper.paro_processor as paro_processor_module
 import gptqmodel.utils.paro as paro_utils_module
@@ -639,6 +641,54 @@ def test_paro_fast_stage_honors_explicit_amp_override_on_cuda(
 
     assert train_loss == 0.0
     assert val_loss == 0.0
+    assert calls == [expected_use_amp, expected_use_amp]
+
+
+@pytest.mark.parametrize("runner", ["group", "group_streamed"])
+@pytest.mark.parametrize(
+    ("is_rocm", "opt_amp", "expected_use_amp"),
+    [
+        (False, None, True),
+        (False, False, False),
+        (False, True, True),
+        (True, None, False),
+        (True, False, False),
+        (True, True, True),
+    ],
+)
+def test_paro_group_stage_honors_opt_amp_on_cuda(
+    monkeypatch, runner, is_rocm, opt_amp, expected_use_amp
+):
+    """Guard that compute_block/layer stages resolve AMP from `opt_amp` like module scope."""
+    calls = []
+
+    class _CudaLayer(torch.nn.Module):
+        # The stage reads its device from the layer's first parameter.
+        def parameters(self, recurse=True):
+            yield SimpleNamespace(device=torch.device("cuda"), requires_grad=False)
+
+    def fake_evaluate(*_args, use_amp, **_kwargs):
+        calls.append(use_amp)
+        return 0.0
+
+    monkeypatch.setattr(paro_optimization, "IS_ROCM", is_rocm)
+    processor = object.__new__(ParoProcessor)
+    processor.qcfg = SimpleNamespace(opt_stage_impl="fast", opt_amp=opt_amp)
+    if runner == "group":
+        processor._evaluate_group_layer = fake_evaluate
+        empty = {"input_batches": [], "input_kwargs": [], "target_batches": [], "position_ids": [], "attention_masks": []}
+        losses = processor._run_group_stage(
+            _CudaLayer(), optim_modules={}, param_groups=[], epochs=0,
+            **{f"{key}_{name}": value for key, value in empty.items() for name in ("train", "val")},
+        )
+    else:
+        processor._evaluate_group_layer_streamed = fake_evaluate
+        losses = processor._run_group_stage_streamed(
+            _CudaLayer(), optim_modules={}, replay_batches_train=[], replay_batches_val=[],
+            param_groups=[], epochs=0,
+        )
+
+    assert losses == (0.0, 0.0)
     assert calls == [expected_use_amp, expected_use_amp]
 
 
@@ -4435,7 +4485,7 @@ def test_paro_processor_group_stage_skips_redundant_initial_train_eval(monkeypat
 
     processor = object.__new__(ParoProcessor)
     processor.qcfg = SimpleNamespace(opt_stage_impl="fast")
-    processor.gptq_model = None
+    processor.gptq_model = ModelDouble()
     processor.model = None
     calls = []
 
@@ -4486,7 +4536,7 @@ def test_paro_processor_group_stage_defers_best_state_snapshot_until_first_val(m
 
     processor = object.__new__(ParoProcessor)
     processor.qcfg = SimpleNamespace(opt_stage_impl="fast")
-    processor.gptq_model = None
+    processor.gptq_model = ModelDouble()
     processor.model = None
     layer = _ToyLayer()
     input_batch = [[torch.randn(2, 4)]]
@@ -4510,6 +4560,89 @@ def test_paro_processor_group_stage_defers_best_state_snapshot_until_first_val(m
     )
 
     assert layer.state_dict_calls == 1
+
+
+@pytest.mark.parametrize("runner", ["fast", "reference", "group", "group_streamed"])
+def test_paro_stage_loops_share_one_cosine_lr_step(monkeypatch, runner):
+    """Guard every eager Paro stage loop to step once per batch on one cosine LR decay to base/20 with angle resets."""
+
+    class _Toy(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.theta = torch.nn.Parameter(torch.zeros(4))
+            self.weight = torch.nn.Parameter(torch.eye(4))
+            self.resets = 0
+
+        def forward(self, x, **_kwargs):
+            return (x + self.theta) @ self.weight
+
+        def reset_masked_angles(self):
+            self.resets += 1
+
+    seen_lrs = []
+    original_build = paro_optimization.build_paro_optimizer
+
+    def recording_build(*args, **kwargs):
+        optimizer = original_build(*args, **kwargs)
+        optimizer.register_step_pre_hook(lambda opt, *_: seen_lrs.append([g["lr"] for g in opt.param_groups]))
+        return optimizer
+
+    monkeypatch.setattr(paro_optimization, "build_paro_optimizer", recording_build)
+    monkeypatch.setattr(paro_processor_module, "build_paro_optimizer", recording_build)
+
+    torch.manual_seed(0)
+    model = _Toy()
+    inputs, targets = torch.randn(6, 4), torch.randn(6, 4)
+    base_lrs, epochs, batches = [0.05, 0.01], 2, 3
+    param_groups = [{"params": [model.theta], "lr": base_lrs[0]}, {"params": [model.weight], "lr": base_lrs[1]}]
+
+    if runner in {"fast", "reference"}:
+        run_stage = paro_optimization._run_stage_gptqmodel_impl if runner == "fast" else paro_optimization._run_stage_reference
+        run_stage(
+            model=model, inputs_train=inputs, targets_train=targets, inputs_val=inputs, targets_val=targets,
+            param_groups=param_groups, epochs=epochs, batch_size=2, optimizer_name="adamw",
+        )
+    else:
+        processor = object.__new__(ParoProcessor)
+        processor.qcfg = SimpleNamespace(opt_stage_impl="fast")
+        rows = [(inputs[i:i + 2], targets[i:i + 2]) for i in range(0, 6, 2)]
+        if runner == "group":
+            processor._forward_group_batch_train = lambda layer, *, input_batch, **_kw: layer(input_batch[0])
+            processor._evaluate_group_layer = lambda *_args, **_kwargs: 0.0
+            split = {
+                "input_batches": [[x] for x, _ in rows], "input_kwargs": [{} for _ in rows],
+                "target_batches": [[y] for _, y in rows], "position_ids": [None for _ in rows],
+                "attention_masks": [None for _ in rows],
+            }
+            processor._run_group_stage(
+                model, optim_modules={"toy": model}, param_groups=param_groups, epochs=epochs,
+                **{f"{key}_{name}": value for key, value in split.items() for name in ("train", "val")},
+            )
+        else:
+            processor._gradient_checkpointing_enabled = lambda: False
+            processor._forward_replay_batch = lambda layer, *, replay_batch, cache_kwargs: layer(replay_batch.inputs[0])
+            processor._evaluate_group_layer_streamed = lambda *_args, **_kwargs: 0.0
+            replay = [
+                paro_processor_module._ParoReplayBatch(
+                    inputs=[x], input_kwargs={}, target=y, position_ids=None, attention_mask=None, row_count=2,
+                )
+                for x, y in rows
+            ]
+            processor._run_group_stage_streamed(
+                model, optim_modules={"toy": model}, replay_batches_train=replay, replay_batches_val=replay,
+                param_groups=param_groups, epochs=epochs,
+            )
+
+    total_steps = epochs * batches
+    expected = [
+        [base * (0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * step / total_steps))) for base in base_lrs]
+        for step in range(total_steps)
+    ]
+    assert len(seen_lrs) == total_steps
+    for seen, want in zip(seen_lrs, expected):
+        assert seen == pytest.approx(want, rel=1e-12)
+    # One masked-angle reset per optimizer step plus the final reset after the best-state restore.
+    assert model.resets == total_steps + 1
 
 
 def test_paro_processor_group_dataset_for_device_caches_per_device():
@@ -5067,7 +5200,7 @@ def test_paro_processor_caches_group_forward_signature_flags(monkeypatch):
             return self.linear(x)
 
     processor = object.__new__(ParoProcessor)
-    processor.gptq_model = None
+    processor.gptq_model = ModelDouble()
     processor.model = None
     layer = _ToyLayer()
     signature_calls = []
@@ -5112,7 +5245,7 @@ def test_paro_processor_caches_group_forward_base_kwargs(monkeypatch):
             return self.linear(x)
 
     processor = object.__new__(ParoProcessor)
-    processor.gptq_model = None
+    processor.gptq_model = ModelDouble()
     processor.model = None
     layer = _ToyLayer()
     move_calls = []
@@ -5167,7 +5300,7 @@ def test_paro_processor_caches_full_group_forward_kwargs(monkeypatch):
             return x + position_ids.unsqueeze(-1).to(dtype=x.dtype)
 
     processor = object.__new__(ParoProcessor)
-    processor.gptq_model = None
+    processor.gptq_model = ModelDouble()
     processor.model = None
     layer = _ToyLayer()
     rotary = _FakeRotary()
@@ -5227,7 +5360,7 @@ def test_paro_processor_caches_rotary_position_embeddings_across_distinct_inputs
             return (base.cos(), base.sin())
 
     processor = object.__new__(ParoProcessor)
-    processor.gptq_model = None
+    processor.gptq_model = ModelDouble()
     processor.model = None
     layer = _ToyLayer()
     rotary = _FakeLlamaRotaryEmbedding()
@@ -5288,7 +5421,7 @@ def test_paro_processor_streamed_group_forward_kwargs_skip_redundant_moves(monke
             return self.linear(x)
 
     processor = object.__new__(ParoProcessor)
-    processor.gptq_model = None
+    processor.gptq_model = ModelDouble()
     processor.model = None
     layer = _ToyLayer()
     moved_values = []
@@ -5339,7 +5472,7 @@ def test_paro_processor_group_forward_kwargs_drop_past_key_values():
             return self.linear(x)
 
     processor = object.__new__(ParoProcessor)
-    processor.gptq_model = None
+    processor.gptq_model = ModelDouble()
     processor.model = None
     layer = _ToyLayer()
 
@@ -5417,7 +5550,7 @@ def test_paro_processor_prepare_group_forward_kwargs_normalizes_inference_positi
                 return (torch.randn(1, 2, 4), torch.randn(1, 2, 4))
 
     processor = object.__new__(ParoProcessor)
-    processor.gptq_model = None
+    processor.gptq_model = ModelDouble()
     processor.model = None
     layer = _ToyLayer()
     rotary = _FakeLlamaRotaryEmbedding()
@@ -5523,7 +5656,7 @@ def test_paro_processor_optimize_group_runs_on_toy_layer():
         dynamic_get=_dynamic_get,
         resolve_module_config=_default_resolved_module_config,
     )
-    processor.gptq_model = SimpleNamespace(support_batch_quantize=True)
+    processor.gptq_model = ModelDouble(support_batch_quantize=True)
     processor._batch_tls = threading.local()
     processor.inputs_cache = InputCache(
         layer_inputs=[[x]],
@@ -5617,7 +5750,7 @@ def test_paro_processor_layer_scope_streams_without_device_dataset(monkeypatch):
         dynamic_get=_dynamic_get,
         resolve_module_config=_default_resolved_module_config,
     )
-    processor.gptq_model = SimpleNamespace(support_batch_quantize=True)
+    processor.gptq_model = ModelDouble(support_batch_quantize=True)
     processor._batch_tls = threading.local()
     processor.inputs_cache = InputCache(
         layer_inputs=[[x]],
@@ -5719,7 +5852,7 @@ def test_paro_processor_layer_scope_skips_angle_reset_when_theta_frozen(monkeypa
         dynamic_get=_dynamic_get,
         resolve_module_config=_default_resolved_module_config,
     )
-    processor.gptq_model = SimpleNamespace(support_batch_quantize=True)
+    processor.gptq_model = ModelDouble(support_batch_quantize=True)
     processor.model = None
     processor.lock = threading.Lock()
     processor.calculate_w_wq_diff = False
@@ -5740,11 +5873,13 @@ def test_paro_processor_layer_scope_skips_angle_reset_when_theta_frozen(monkeypa
     )
 
     reset_calls = []
+    original_reset = paro_processor_module._ParoOptimLinear.reset_masked_angles
 
-    def counting_reset(optim_modules):
-        reset_calls.append(tuple(sorted(optim_modules)))
+    def counting_reset(optim_module):
+        reset_calls.append(optim_module)
+        original_reset(optim_module)
 
-    monkeypatch.setattr(processor, "_reset_group_angles", counting_reset)
+    monkeypatch.setattr(paro_processor_module._ParoOptimLinear, "reset_masked_angles", counting_reset)
 
     results, val_loss = processor._optimize_group(state, [q_proj, k_proj, v_proj])
 
@@ -5802,7 +5937,7 @@ def test_paro_processor_optimize_group_reenables_grad_inside_inference_mode():
         dynamic_get=_dynamic_get,
         resolve_module_config=_default_resolved_module_config,
     )
-    processor.gptq_model = SimpleNamespace(support_batch_quantize=True)
+    processor.gptq_model = ModelDouble(support_batch_quantize=True)
     processor._batch_tls = threading.local()
     processor.inputs_cache = InputCache(
         layer_inputs=[[x]],
@@ -5885,7 +6020,7 @@ def test_paro_processor_compute_block_scope_strips_hooked_linear_wrappers():
         dynamic_get=_dynamic_get,
         resolve_module_config=_default_resolved_module_config,
     )
-    processor.gptq_model = SimpleNamespace(support_batch_quantize=True)
+    processor.gptq_model = ModelDouble(support_batch_quantize=True)
     processor._batch_tls = threading.local()
     processor.inputs_cache = InputCache(
         layer_inputs=[[x]],
@@ -5989,7 +6124,7 @@ def test_paro_processor_layer_scope_strips_hooked_linear_wrappers():
         dynamic_get=_dynamic_get,
         resolve_module_config=_default_resolved_module_config,
     )
-    processor.gptq_model = SimpleNamespace(support_batch_quantize=True)
+    processor.gptq_model = ModelDouble(support_batch_quantize=True)
     processor.model = None
     processor.lock = threading.Lock()
     processor.calculate_w_wq_diff = False
@@ -6120,7 +6255,7 @@ def test_paro_processor_layer_scope_restores_live_layer_dtype_after_fp32_trainin
         dynamic_get=_dynamic_get,
         resolve_module_config=_default_resolved_module_config,
     )
-    processor.gptq_model = SimpleNamespace(support_batch_quantize=True)
+    processor.gptq_model = ModelDouble(support_batch_quantize=True)
     processor.model = None
     processor._batch_tls = threading.local()
     processor.inputs_cache = InputCache(

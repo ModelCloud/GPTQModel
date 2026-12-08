@@ -1,0 +1,549 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Torch-oracle tests for the NVFP4 packed kernel and code tables."""
+
+from __future__ import annotations
+
+from unittest import mock
+
+import pytest
+import torch
+
+import gptqmodel.nn_modules.qlinear.nvfp4 as nvfp4_module
+from gptqmodel.quantization.nvfp4 import (
+    NVFP4_BLOCK,
+    _e2m1_levels,
+    decode_e4m3_codes,
+    dequantize_nvfp4,
+    e2m1_codes,
+    e4m3_positive_values,
+    encode_e4m3_codes,
+    gptq_nvfp4_quantize,
+    pack_e2m1_codes,
+    project_e4m3_scale,
+    round_e2m1,
+    unpack_e2m1_codes,
+)
+from gptqmodel.utils.nvfp4_triton import nvfp4_w4a16_available
+
+
+def _quantized(rows: int = 32, columns: int = 64, seed: int = 0, selector: str = "schur_replay"):
+    generator = torch.Generator().manual_seed(seed)
+    weight = torch.randn(rows, columns, generator=generator)
+    hessian = torch.eye(columns) * 1.3
+    result = gptq_nvfp4_quantize(weight, hessian, selector=selector)
+    return weight, result
+
+
+def _oracle(result, x: torch.Tensor, bias: torch.Tensor | None = None) -> torch.Tensor:
+    """Independent dense oracle: decode, multiply in FP32, add bias, cast once."""
+
+    codes = torch.stack((result.packed % 16, result.packed // 16), dim=-1).flatten(-2)
+    levels = torch.tensor([
+        0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0,
+        -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0,
+    ])
+    scales = result.scale_codes.view(torch.float8_e4m3fn).float() * result.global_scale
+    dense = levels[codes.long()] * scales.repeat_interleave(NVFP4_BLOCK, dim=-1)
+    output = x.reshape(-1, dense.shape[1]).float() @ dense.t()
+    if bias is not None:
+        output = output + bias.float()
+    return output.reshape(*x.shape[:-1], dense.shape[0]).to(x.dtype)
+
+
+def _fused_device():
+    if not torch.cuda.is_available():
+        return None
+    device = torch.device("cuda", torch.cuda.current_device())
+    return device if nvfp4_w4a16_available(device) else None
+
+
+_FUSED_DEVICE = _fused_device()
+
+
+@pytest.mark.parametrize(
+    ("value", "expected_code"),
+    [
+        (0.0, 0x0),
+        (0.25, 0x0),
+        (0.26, 0x1),
+        (0.5, 0x1),
+        (0.74, 0x1),
+        (0.75, 0x2),
+        (1.25, 0x2),
+        (1.75, 0x4),
+        (2.5, 0x4),
+        (3.5, 0x6),
+        (5.0, 0x6),
+        (6.0, 0x7),
+        (9.0, 0x7),
+        (-0.5, 0x9),
+        (-6.0, 0xF),
+    ],
+)
+def test_e2m1_codes_pin_rounding_thresholds(value, expected_code):
+    codes = e2m1_codes(torch.tensor([value], dtype=torch.float32))
+    assert int(codes.item()) == expected_code
+    # The code must decode back to the value ``round_e2m1`` selects.
+    levels = torch.tensor((0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0))
+    magnitude = levels[(int(codes.item()) & 0x07)]
+    decoded = -magnitude if int(codes.item()) & 0x08 else magnitude
+    assert float(decoded) == float(round_e2m1(torch.tensor([value]))[0])
+
+
+def test_pack_unpack_roundtrip_is_exact():
+    generator = torch.Generator().manual_seed(1)
+    codes = torch.randint(0, 16, (7, 32), generator=generator, dtype=torch.uint8)
+    packed = pack_e2m1_codes(codes)
+    assert packed.shape == (7, 16)
+    assert packed.dtype == torch.uint8
+    assert torch.equal(unpack_e2m1_codes(packed), codes)
+    # Low nibble first: column 0 in bits 0-3, column 1 in bits 4-7.
+    assert int(packed[0, 0]) == int(codes[0, 0]) | (int(codes[0, 1]) << 4)
+
+
+def test_e4m3_code_roundtrip_covers_the_126_point_grid():
+    grid = e4m3_positive_values()
+    global_scale = torch.tensor(0.25, dtype=torch.float32)
+    effective = grid * global_scale
+    codes = encode_e4m3_codes(effective, global_scale)
+    assert codes.dtype == torch.uint8
+    assert int(codes.min()) == 1 and int(codes.max()) == 126
+    assert torch.allclose(decode_e4m3_codes(codes) * global_scale, effective, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("non_finite", [float("inf"), float("-inf"), float("nan")])
+def test_e4m3_encode_rejects_non_finite_scales(non_finite):
+    """A non-finite scale has no nearest E4M3 code and must be rejected."""
+
+    with pytest.raises(ValueError, match="finite scales"):
+        encode_e4m3_codes(torch.tensor([1.0, non_finite]), torch.tensor(1.0))
+
+
+@pytest.mark.parametrize("non_finite", [float("inf"), float("-inf"), float("nan")])
+def test_e4m3_encode_rejects_non_finite_global_scale(non_finite):
+    with pytest.raises(ValueError, match="finite global scale"):
+        encode_e4m3_codes(torch.tensor([1.0]), torch.tensor(non_finite))
+
+
+def test_e4m3_encode_rejects_float64_scale_that_overflows_float32():
+    """Validation must see the float32 values that reach the grid search."""
+
+    with pytest.raises(ValueError, match="finite scales"):
+        encode_e4m3_codes(torch.tensor([1e300], dtype=torch.float64), torch.tensor(1.0))
+
+
+def test_e4m3_encode_keeps_finite_saturation():
+    """Finite values at and above the maximum still saturate to code 126."""
+
+    codes = encode_e4m3_codes(torch.tensor([448.0, 1e9]), torch.tensor(1.0))
+    assert codes.tolist() == [126, 126]
+
+
+@pytest.mark.parametrize("non_finite", [float("inf"), float("-inf"), float("nan")])
+def test_e4m3_projection_rejects_non_finite_scales(non_finite):
+    with pytest.raises(ValueError, match="finite scales"):
+        project_e4m3_scale(torch.tensor([non_finite]), torch.tensor(1.0))
+
+
+def test_e4m3_decode_keeps_code_127_nan_instead_of_clamping_to_448():
+    """E4M3 code 127 is NaN; 126 is the largest finite positive scale."""
+
+    smallest_positive = float(e4m3_positive_values()[0])
+    decoded = decode_e4m3_codes(torch.tensor([0, 1, 126, 127, 128, 255], dtype=torch.uint8))
+
+    assert float(decoded[0]) == smallest_positive
+    assert float(decoded[1]) == smallest_positive
+    assert float(decoded[2]) == 448.0
+    # 127 is the format's NaN, and a positive block scale cannot use the
+    # sign-bit codes either, so none of them may become a finite 448.
+    assert torch.isnan(decoded[3:]).all()
+
+
+@pytest.mark.parametrize("invalid_code", [127, 128, 255])
+def test_nvfp4_linear_rejects_invalid_scale_code_on_load(invalid_code):
+    """A corrupt checkpoint scale code must fail the load with the module name."""
+
+    module = nvfp4_module.NVFP4Linear(bits=4, in_features=32, out_features=2)
+    module.name = "model.layers.0.self_attn.q_proj"
+    module.weight_scale[0, 0] = invalid_code
+
+    with pytest.raises(ValueError, match="model.layers.0.self_attn.q_proj"):
+        module.post_init()
+
+    # The largest finite code is still accepted by the same module.
+    module.weight_scale[0, 0] = 126
+    module.post_init()
+
+
+@pytest.mark.parametrize(
+    "scale_2",
+    [float("nan"), float("inf"), float("-inf"), 0.0, -1.0],
+)
+def test_nvfp4_linear_rejects_invalid_weight_scale_2_on_load(scale_2):
+    """A corrupt per-tensor multiplier must fail the load with the module name."""
+
+    module = nvfp4_module.NVFP4Linear(bits=4, in_features=32, out_features=2)
+    module.name = "model.layers.0.self_attn.q_proj"
+    module.weight_scale_2.fill_(scale_2)
+
+    with pytest.raises(
+        ValueError, match="weight_scale_2 must be finite and positive"
+    ) as excinfo:
+        module.post_init()
+    assert "model.layers.0.self_attn.q_proj" in str(excinfo.value)
+
+    # A finite positive multiplier is accepted by the same module.
+    module.weight_scale_2.fill_(1.0)
+    module.post_init()
+
+
+def test_decode_reproduces_the_solver_reconstruction():
+    _, result = _quantized()
+    decoded = dequantize_nvfp4(result.packed, result.scale_codes, result.global_scale)
+    assert decoded.dtype == torch.float32
+    assert torch.equal(decoded, result.weight)
+    assert decoded.shape == (32, 64)
+
+
+@pytest.mark.parametrize("selector", ["max", "schur_replay"])
+@pytest.mark.parametrize("magnitude", [2688.0 * 2.0**-132, 6.0 * 2.0**-149])
+def test_subnormal_global_scale_keeps_the_packed_reconstruction(selector, magnitude):
+    weight = torch.zeros(2, NVFP4_BLOCK)
+    weight[0, :2] = torch.tensor([magnitude, -magnitude])
+    result = gptq_nvfp4_quantize(weight, torch.eye(NVFP4_BLOCK), selector=selector)
+
+    assert 0 < result.global_scale < torch.finfo(torch.float32).tiny
+    assert result.packed[0, 0].item() == 0xF7
+    assert result.packed[1].count_nonzero().item() == 0
+    scales = result.scale_codes.view(torch.float8_e4m3fn).double() * result.global_scale.double()
+    decoded_magnitude = (scales.float() * 6.0)[0, 0]
+    torch.testing.assert_close(decoded_magnitude, weight[0, 0], rtol=1e-6, atol=0)
+    decoded = dequantize_nvfp4(result.packed, result.scale_codes, result.global_scale)
+    torch.testing.assert_close(decoded, result.weight, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
+def test_kernel_forward_matches_dense_oracle(dtype):
+    _, result = _quantized()
+    module = nvfp4_module.NVFP4Linear(
+        bits=4, in_features=64, out_features=32, bias=False, dtype=dtype
+    )
+    module.pack(nvfp4_result=result)
+    x = torch.randn(5, 64, dtype=dtype)
+    output = module(x)
+    assert output.dtype == dtype
+    assert output.shape == (5, 32)
+    torch.testing.assert_close(output, _oracle(result, x), rtol=2e-3, atol=2e-3)
+
+
+def test_forward_is_stable_and_keeps_packed_storage():
+    _, result = _quantized()
+    module = nvfp4_module.NVFP4Linear(bits=4, in_features=64, out_features=32, dtype=torch.bfloat16)
+    module.pack(nvfp4_result=result)
+    x = torch.randn(4, 64, dtype=torch.bfloat16)
+    first = module(x)
+    second = module(x)
+    assert torch.equal(first, second)
+    # Persistent state stays packed: no dense [out, in] tensor is retained.
+    dense_shapes = {
+        name: tuple(tensor.shape)
+        for name, tensor in module.state_dict().items()
+    }
+    assert dense_shapes["weight"] == (32, 32)
+    assert module.weight.dtype == torch.uint8
+    assert module.weight_scale.dtype == torch.uint8
+    assert tuple(module.weight_scale.shape) == (32, 64 // NVFP4_BLOCK)
+    assert module.weight_scale_2.dtype == torch.float32
+    assert not any(shape == (32, 64) for shape in dense_shapes.values())
+
+
+_E2M1_LEVELS = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
+
+
+def test_repeated_forwards_reuse_the_cached_e2m1_table():
+    """Three forwards must not rebuild the E2M1 codebook for every tile."""
+
+    _, result = _quantized(rows=8, columns=32, seed=7, selector="max")
+    module = nvfp4_module.NVFP4Linear(bits=4, in_features=32, out_features=8)
+    module.pack(nvfp4_result=result)
+    x = torch.randn(3, 32)
+    expected = _oracle(result, x)
+
+    _e2m1_levels.cache_clear()
+    original_tensor = torch.tensor
+    constructions = []
+
+    def counting_tensor(data, *args, **kwargs):
+        if isinstance(data, tuple) and tuple(data) == _E2M1_LEVELS:
+            constructions.append(1)
+        return original_tensor(data, *args, **kwargs)
+
+    with mock.patch.object(torch, "tensor", counting_tensor):
+        outputs = [module(x) for _ in range(3)]
+
+    # The first forward populates the process-wide cache; later forwards reuse it.
+    assert len(constructions) == 1
+    assert torch.equal(outputs[0], outputs[1])
+    assert torch.equal(outputs[1], outputs[2])
+    torch.testing.assert_close(outputs[0], expected, rtol=1e-6, atol=1e-6)
+
+
+def test_load_quant_result_cannot_repack_a_used_kernel():
+    _, first = _quantized(seed=1, selector="max")
+    _, replacement = _quantized(seed=2, selector="max")
+    module = nvfp4_module.NVFP4Linear(bits=4, in_features=64, out_features=32)
+    module.load_quant_result(first)
+    x = torch.randn(2, 64, dtype=torch.float32)
+    expected = module(x)
+
+    with pytest.raises(RuntimeError, match="after the module's first forward"):
+        module.load_quant_result(replacement)
+
+    assert torch.equal(module.weight, first.packed)
+    torch.testing.assert_close(module(x), expected, rtol=0, atol=0)
+
+
+def test_bias_is_added_once_after_the_fp32_reduction():
+    _, result = _quantized()
+    module = nvfp4_module.NVFP4Linear(bits=4, in_features=64, out_features=32, bias=True, dtype=torch.bfloat16)
+    # An FP32 bias whose BF16 rounding would lose the exact cancellation value.
+    bias = torch.full((32,), -65536.0, dtype=torch.float32)
+    module.pack(linear=type("Source", (), {"bias": bias})(), nvfp4_result=result)
+    x = torch.randn(3, 64, dtype=torch.bfloat16)
+    output = module(x)
+    assert output.dtype == torch.bfloat16
+    torch.testing.assert_close(output, _oracle(result, x, bias), rtol=2e-3, atol=2e-3)
+    assert module.bias.dtype == torch.float32
+    assert torch.equal(module.bias, bias)
+
+
+def test_checkpoint_loader_preserves_wide_bias_for_bf16_forward(tmp_path):
+    from safetensors.torch import save_file
+
+    from gptqmodel.utils.model import load_checkpoint_in_model_then_tie_weights
+
+    weight = torch.zeros(1, NVFP4_BLOCK)
+    weight[0, 0] = 6.0
+    result = gptq_nvfp4_quantize(weight, torch.eye(NVFP4_BLOCK), selector="max")
+    source = nvfp4_module.NVFP4Linear(bits=4, in_features=NVFP4_BLOCK, out_features=1, bias=True)
+    linear = torch.nn.Linear(NVFP4_BLOCK, 1)
+    linear.bias.data.fill_(-1537.0)
+    source.pack(linear=linear, nvfp4_result=result)
+
+    class CheckpointModel(torch.nn.Sequential):
+        def tie_weights(self, *, missing_keys):
+            assert not missing_keys
+
+    checkpoint = tmp_path / "model.safetensors"
+    save_file(CheckpointModel(source).state_dict(), checkpoint, metadata={"format": "pt"})
+    target = nvfp4_module.NVFP4Linear(bits=4, in_features=NVFP4_BLOCK, out_features=1, bias=True)
+    load_checkpoint_in_model_then_tie_weights(
+        CheckpointModel(target), checkpoint=str(checkpoint), dtype=torch.bfloat16
+    )
+    target.post_init()
+    x = torch.zeros(1, NVFP4_BLOCK, dtype=torch.bfloat16)
+    x[0, 0] = 256.0
+
+    assert target.bias.dtype == torch.float32
+    assert torch.equal(target.bias, linear.bias)
+    assert torch.equal(target.weight_scale_2, result.global_scale)
+    torch.testing.assert_close(target(x), torch.tensor([[-1.0]], dtype=x.dtype), rtol=0, atol=0)
+
+
+def test_state_dict_roundtrip_reproduces_the_forward():
+    _, result = _quantized()
+    source = nvfp4_module.NVFP4Linear(bits=4, in_features=64, out_features=32, dtype=torch.bfloat16)
+    source.pack(nvfp4_result=result)
+    x = torch.randn(6, 64, dtype=torch.bfloat16)
+    expected = source(x)
+
+    target = nvfp4_module.NVFP4Linear(bits=4, in_features=64, out_features=32, dtype=torch.bfloat16)
+    target.load_state_dict(source.state_dict())
+    target.post_init()
+    assert torch.equal(target(x), expected)
+    # Reload preserves the packed payload.
+    assert torch.equal(target.weight, source.weight)
+    assert torch.equal(target.weight_scale, source.weight_scale)
+    assert torch.equal(target.weight_scale_2, source.weight_scale_2)
+
+
+def test_post_init_rejects_a_wrong_packed_shape():
+    module = nvfp4_module.NVFP4Linear(bits=4, in_features=64, out_features=32, dtype=torch.bfloat16)
+    with pytest.raises(ValueError):
+        module.weight = torch.zeros((32, 16), dtype=torch.uint8)
+        module.post_init()
+
+
+def test_kernel_declares_the_nvfp4_contract():
+    assert nvfp4_module.NVFP4Linear.QUANT_TYPE == "nvfp4"
+    assert nvfp4_module.NVFP4Linear.SUPPORTS_BITS == [4]
+    assert nvfp4_module.NVFP4Linear.SUPPORTS_IN_FEATURES_DIVISIBLE_BY == [NVFP4_BLOCK]
+    assert nvfp4_module.NVFP4Linear.CHECKPOINT_REQUIRED_BUFFERS == (
+        "weight",
+        "weight_scale",
+        "weight_scale_2",
+    )
+    with pytest.raises(ValueError):
+        nvfp4_module.NVFP4Linear(bits=4, in_features=64, out_features=32, block_size=32)
+
+
+def test_checkpoint_tensor_rules_match_the_packed_layout():
+    from gptqmodel.nn_modules.qlinear._checkpoint_layout import nvfp4_tensor_rules
+
+    rules = nvfp4_tensor_rules({"in_features": 64, "out_features": 32, "bias": True})
+    assert set(rules) == {"weight", "weight_scale", "weight_scale_2", "bias"}
+    assert rules["weight"].shape[0].accepts(32)
+    assert rules["weight"].shape[1].accepts(32)
+    assert rules["weight_scale"].shape[1].accepts(4)
+    assert rules["weight_scale_2"].shape == ()
+    assert rules["weight"].dtypes == frozenset({torch.uint8})
+    assert rules["weight_scale_2"].dtypes == frozenset({torch.float32})
+    with pytest.raises(ValueError):
+        nvfp4_tensor_rules(
+            {"in_features": 64, "out_features": 32, "options": {"block_size": 32}}
+        )
+
+
+@pytest.mark.parametrize("transition", ["half", "copy", "copy-inference", "assign"])
+def test_checkpoint_precision_before_first_forward(transition):
+    source = nvfp4_module.NVFP4Linear(bits=4, in_features=16, out_features=1, bias=True, bias_dtype=torch.float32)
+    source.weight[0, 0] = 0x04  # First E2M1 weight is 2.
+    source.weight_scale.fill_(0x38)  # E4M3 scale of 1.
+    source.weight_scale_2.fill_(1 + 2**-12)
+    source.bias.fill_(-65553)
+    if transition == "half":
+        target = torch.nn.Sequential(source).half()[0]
+    else:
+        with torch.inference_mode(transition == "copy-inference"):
+            target = nvfp4_module.NVFP4Linear(
+                bits=4, in_features=16, out_features=1, bias=True,
+                bias_dtype=torch.float32 if transition == "copy-inference" else torch.float16,
+            )
+        target.load_state_dict(source.state_dict(), assign=transition == "assign")
+
+    x = torch.zeros(1, 16, dtype=torch.float16)
+    x[0, 0] = 32768
+    # Exact product is 65552. Both the scale and bias matter for cancellation.
+    torch.testing.assert_close(target(x), torch.tensor([[-1.0]], dtype=x.dtype), atol=0, rtol=0)
+    assert target.bias_dtype == torch.float32
+    saved = target.state_dict()
+    torch.testing.assert_close(saved["weight_scale_2"], torch.tensor(1 + 2**-12), atol=0, rtol=0)
+    torch.testing.assert_close(saved["bias"], torch.tensor([-65553.0]), atol=0, rtol=0)
+
+
+def test_bias_free_meta_construction_and_materialization():
+    with torch.device("meta"):
+        module = nvfp4_module.NVFP4Linear(bits=4, in_features=16, out_features=1)
+    assert all(t.is_meta for t in module.buffers())
+
+    module.to_empty(device="cpu")
+    _, result = _quantized(rows=1, columns=16, selector="max")
+    module.pack(nvfp4_result=result)
+    x = torch.eye(16)
+    torch.testing.assert_close(module(x), _oracle(result, x), rtol=0, atol=0)
+
+
+@pytest.mark.skipif(_FUSED_DEVICE is None, reason="fused NVFP4 kernel unavailable")
+def test_fused_forward_is_selected_on_accelerator(monkeypatch):
+    _, result = _quantized(seed=11)
+    module = nvfp4_module.NVFP4Linear(
+        bits=4, in_features=64, out_features=32, dtype=torch.bfloat16
+    ).to(_FUSED_DEVICE)
+    module.pack(nvfp4_result=result)
+    x = torch.randn(5, 64, device=_FUSED_DEVICE, dtype=torch.bfloat16)
+    calls = []
+    real = nvfp4_module.nvfp4_w4a16_linear
+
+    def spy(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(nvfp4_module, "nvfp4_w4a16_linear", spy)
+    output = module(x)
+    assert calls == [1]
+    torch.testing.assert_close(
+        output,
+        _oracle(result, x.cpu()).to(_FUSED_DEVICE),
+        rtol=2e-3,
+        atol=2e-3,
+    )
+
+
+@pytest.mark.skipif(_FUSED_DEVICE is None, reason="fused NVFP4 kernel unavailable")
+def test_portable_forward_remains_available(monkeypatch):
+    _, result = _quantized(seed=12)
+    module = nvfp4_module.NVFP4Linear(
+        bits=4, in_features=64, out_features=32, dtype=torch.bfloat16
+    ).to(_FUSED_DEVICE)
+    module.pack(nvfp4_result=result)
+    x = torch.randn(5, 64, device=_FUSED_DEVICE, dtype=torch.bfloat16)
+    calls = []
+    monkeypatch.setattr(nvfp4_module, "nvfp4_w4a16_available", lambda device=None: False)
+    monkeypatch.setattr(nvfp4_module, "nvfp4_w4a16_linear", lambda *args, **kwargs: calls.append(1))
+    output = module(x)
+    assert calls == []
+    torch.testing.assert_close(
+        output,
+        _oracle(result, x.cpu()).to(_FUSED_DEVICE),
+        rtol=2e-3,
+        atol=2e-3,
+    )
+
+
+@pytest.mark.skipif(_FUSED_DEVICE is None, reason="fused NVFP4 kernel unavailable")
+def test_fp32_forward_keeps_the_exact_path(monkeypatch):
+    _, result = _quantized(seed=13)
+    module = nvfp4_module.NVFP4Linear(
+        bits=4, in_features=64, out_features=32, dtype=torch.float32
+    ).to(_FUSED_DEVICE)
+    module.pack(nvfp4_result=result)
+    x = torch.randn(5, 64, device=_FUSED_DEVICE, dtype=torch.float32)
+    calls = []
+    monkeypatch.setattr(nvfp4_module, "nvfp4_w4a16_linear", lambda *args, **kwargs: calls.append(1))
+    output = module(x)
+    assert calls == []
+    assert output.dtype is torch.float32
+    torch.testing.assert_close(
+        output,
+        _oracle(result, x.cpu()).to(_FUSED_DEVICE),
+        rtol=2e-3,
+        atol=2e-3,
+    )
+
+
+@pytest.mark.skipif(_FUSED_DEVICE is None, reason="fused NVFP4 kernel unavailable")
+def test_fused_forward_keeps_packed_storage():
+    _, result = _quantized(seed=14)
+    module = nvfp4_module.NVFP4Linear(
+        bits=4, in_features=64, out_features=32, dtype=torch.bfloat16
+    ).to(_FUSED_DEVICE)
+    module.pack(nvfp4_result=result)
+    expected = {
+        name: (tensor.shape, tensor.dtype, tensor.device)
+        for name, tensor in module._buffers.items()
+    }
+    x = torch.randn(5, 64, device=_FUSED_DEVICE, dtype=torch.bfloat16)
+    with torch.inference_mode():
+        module(x)
+        module(x)
+    assert {
+        name: (tensor.shape, tensor.dtype, tensor.device)
+        for name, tensor in module._buffers.items()
+    } == expected
+    assert module.weight.dtype is torch.uint8
+    assert module.weight.numel() == 32 * 64 // 2
+    assert module.weight_scale.dtype is torch.uint8
+    dense_numel = 32 * 64
+    assert not any(
+        torch.is_tensor(value) and value.numel() >= dense_numel
+        for value in vars(module).values()
+    )
+
+
+def test_fused_availability_aliases_reject_cpu():
+    from gptqmodel.utils.nvfp4_triton import mxfp8_w8a16_available
+
+    for device in (torch.device("cpu"), "meta"):
+        assert nvfp4_w4a16_available(device) is False
+        assert mxfp8_w8a16_available(device) is False

@@ -24,6 +24,7 @@ from gptqmodel.models.ports.nemotron_omni.modeling import NemotronH_Omni_Reasoni
 from gptqmodel.models.ports.nemotron_omni.processing import NemotronOmniProcessor
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
+from gptqmodel.utils.artifact_security import UnsafeModelArtifactError
 from gptqmodel.utils.hf import load_model_config
 from tests.port_assets import read_port_json
 
@@ -357,12 +358,11 @@ def test_source_format_load_conversion_and_corrupt_tensor_repair_retry(tmp_path)
     with torch.inference_mode():
         torch.testing.assert_close(actual.model(**image_inputs()).logits, expected(**image_inputs()).logits,
                                    atol=1e-6, rtol=1e-6)
-    from safetensors import SafetensorError
-
     tensor_path = tmp_path / "model.safetensors"
     saved = tensor_path.read_bytes()
     tensor_path.write_bytes(b"broken safetensors header")
-    with pytest.raises((SafetensorError, OSError), match="header|safetensors"):
+    # #6475: the artifact screen rejects the corrupt shard before safetensors parses it.
+    with pytest.raises(UnsafeModelArtifactError, match="invalid header"):
         GPTQModel.load(str(tmp_path), dtype=torch.float32, device="cpu")
     tensor_path.write_bytes(saved)
     repaired = GPTQModel.load(str(tmp_path), dtype=torch.float32, device="cpu")

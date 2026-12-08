@@ -38,10 +38,12 @@ import sys
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Mapping
 from functools import lru_cache
 from typing import Dict, List, Optional, Sequence, Tuple, Type, Union
 
 import torch
+from packaging.version import InvalidVersion, Version
 
 from gptqmodel.adapter.adapter import Adapter
 
@@ -70,13 +72,26 @@ from .torch import (
 )
 
 
-ACCELERATE_DEVICE_MAP_KEYWORDS = {"auto", "balanced", "sequential"}
-ACCELERATE_DEVICE_MAP_PREFIXES = ("balanced_low_",)
-ACCELERATE_OFFLOAD_TARGETS = {"disk", "meta"}
+# Transformers' own ``device_map`` vocabulary. GPT-QModel APIs never accept a
+# ``device_map``; these only interpret the map Transformers / Optimum hand the
+# HF bridge (``hf_select_quant_linear*``) when a user loads through plain
+# Transformers.
+_HF_DEVICE_MAP_KEYWORDS = {"auto", "balanced", "sequential"}
+_HF_DEVICE_MAP_PREFIXES = ("balanced_low_",)
+_HF_OFFLOAD_TARGETS = {"disk", "meta"}
 
 
 message_logged = False
 log = setup_logger()
+
+
+# PR #2983 changed the GPTQ ``qzeros`` width from ``out_features // 32 * bits``
+# (floor) to ``ceil(out_features * bits / 32)``. v7.3.4 is the first release
+# that contains it, so an older ``meta.quantizer`` marker identifies a
+# checkpoint whose symmetric ``qzeros`` tail may be missing.
+FIRST_VERSION_WITH_CEIL_QZEROS = "7.3.4"
+_HF_LEGACY_QZEROS_CLASSES: Dict[tuple, Type[BaseQuantLinear]] = {}
+_HF_LEGACY_QZEROS_CLASSES_LOCK = threading.RLock()
 
 
 # A selector device is deliberately kept separate from ``DEVICE``.  DEVICE is
@@ -164,7 +179,7 @@ def _as_selector_device(value) -> SelectorDevice:
     if isinstance(value, torch.device):
         return value
     if isinstance(value, int):
-        # Accelerate uses integer device-map values as ordinals in the active
+        # Integer device-map values are ordinals in the active
         # accelerator namespace (CUDA/ROCm, XPU, or NPU), not always CUDA.
         accelerator_type = _current_accelerator_type()
         if accelerator_type is None:
@@ -409,8 +424,8 @@ def expand_selector_device_family(
     ``single_capability_group`` keeps the expansion inside the first device's
     compute-capability group. The default placement uses it: without a
     placement argument a mixed-generation host must still load, and the caller
-    can always ask for the full span with ``device``/``device_map``/
-    ``max_memory`` (#4705).
+    can always ask for the full span with ``device=`` / ``placement=``
+    (including ``Placement.budget(...)``) (#4705).
     """
     targets = _selector_devices(device)
     assert targets is not None
@@ -580,13 +595,13 @@ def infer_quant_methods(cls: Type[BaseQuantLinear]) -> List[METHOD]:
     ]
 
 
-def get_kernel_backends(cls: Type[BaseQuantLinear]) -> List[BACKEND]:
+def get_kernel_backends(cls: Type[BaseQuantLinear], quant_method: Optional[METHOD] = None) -> List[BACKEND]:
+    """Return declared backends, resolving legacy aliases for the requested method."""
     backends = []
     for backend in cls.SUPPORTS_BACKENDS:
-        if isinstance(backend, BACKEND):
-            backends.append(backend)
-        else:
-            backends.append(BACKEND(str(backend).lower()))
+        if not isinstance(backend, BACKEND):
+            backend = BACKEND(str(backend).lower())
+        backends.append(normalize_backend(backend, quant_method=quant_method))
     return backends
 
 
@@ -631,7 +646,7 @@ def get_kernel_for_backend(backend: BACKEND, quant_method: METHOD, fmt: FORMAT) 
     backend = normalize_backend(backend, quant_method=quant_method)
     matches = []
     for cls in _registry_kernel_classes():
-        if backend not in get_kernel_backends(cls):
+        if backend not in get_kernel_backends(cls, quant_method):
             continue
         if not _declares_method(cls, quant_method):
             continue
@@ -864,6 +879,29 @@ def _registry_kernel_classes() -> List[Type[BaseQuantLinear]]:
         return classes
 
 
+def get_kernel_inventory() -> List[Type[BaseQuantLinear]]:
+    """Return the inventory of kernel classes eligible for selection.
+
+    This is the public view of the registry that :func:`get_kernel_for_backend`,
+    the AUTO maps and the portable fallback all read: the shipped kernels
+    discovered under ``gptqmodel.nn_modules.qlinear`` plus every class passed to
+    :func:`register_kernel`.
+
+    Use it to confirm that a downstream registration took effect::
+
+        from gptqmodel.utils.importer import get_kernel_inventory, register_kernel
+
+        register_kernel(MyLinear)
+        assert MyLinear in get_kernel_inventory()
+
+    For introspection of every ``BaseQuantLinear`` subclass in the interpreter,
+    including unregistered out-of-package classes that are *not* selectable, use
+    ``iter_quant_linear_kernels()`` instead.
+    """
+
+    return _registry_kernel_classes()
+
+
 _REGISTRY_BUILD_LOCK = threading.Lock()
 _REGISTRY_BUILD_OWNER = None
 
@@ -902,8 +940,8 @@ def _build_kernel_support_maps_cached():
         if not isinstance(supports_formats, dict):
             raise ValueError(f"{cls.__name__}.SUPPORTS_FORMATS must be a dict of FORMAT -> priority.")
 
-        for backend in get_kernel_backends(cls):
-            for method in infer_quant_methods(cls):
+        for method in infer_quant_methods(cls):
+            for backend in get_kernel_backends(cls, method):
                 for fmt, priority in supports_formats.items():
                     if not isinstance(fmt, FORMAT):
                         fmt = FORMAT(str(fmt).lower())
@@ -1071,13 +1109,32 @@ def _kernel_declaration_triples(
     if not getattr(cls, "SUPPORTS_METHODS", None):
         raise ValueError(f"{cls.__name__}.SUPPORTS_METHODS must declare at least one method.")
 
+    # Normalize and validate every format/priority pair before returning a
+    # triple, using the same rules the map builder applies. Registration must
+    # be at least as strict as the builder: a class whose priority is not an
+    # int used to register successfully and then make *every* later lookup
+    # raise, leaving the process unable to select any kernel.
+    normalized_formats = {}
+    for fmt, priority in formats.items():
+        if not isinstance(fmt, FORMAT):
+            try:
+                fmt = FORMAT(str(fmt).lower())
+            except ValueError as exc:
+                raise ValueError(
+                    f"{cls.__name__}.SUPPORTS_FORMATS key `{fmt!r}` is not a FORMAT: {exc}"
+                ) from exc
+        if not isinstance(priority, int):
+            raise ValueError(
+                f"{cls.__name__}.SUPPORTS_FORMATS[{fmt}] priority must be an int, "
+                f"got `{priority!r}`."
+            )
+        normalized_formats[fmt] = priority
+
     triples = []
     seen = set()
-    for backend in get_kernel_backends(cls):
-        for method in infer_quant_methods(cls):
-            for fmt in formats:
-                if not isinstance(fmt, FORMAT):
-                    fmt = FORMAT(str(fmt).lower())
+    for method in infer_quant_methods(cls):
+        for backend in get_kernel_backends(cls, method):
+            for fmt in normalized_formats:
                 triple = (backend, method, fmt)
                 if triple in seen:
                     continue
@@ -1100,7 +1157,9 @@ def register_kernel(cls: Type[BaseQuantLinear]) -> Type[BaseQuantLinear]:
 
     Registration publishes membership and invalidates the derived AUTO maps
     under the registry lock. The backend/method/format triples the class
-    declares must be unclaimed: a class may not replace a shipped owner (or a
+    declares must be unclaimed after method-specific backend alias resolution.
+    Each class must satisfy the same capability declarations required by
+    kernel validation. A class may not replace a shipped owner (or a
     previously registered one) by reusing its triple. A conflict raises
     ``ValueError`` naming both owners and leaves the inventory unchanged.
 
@@ -1108,6 +1167,12 @@ def register_kernel(cls: Type[BaseQuantLinear]) -> Type[BaseQuantLinear]:
     explicit-only reader that is skipped by AUTO but remains reachable through
     ``get_kernel_for_backend()`` and, when it declares ``PORTABLE_FALLBACK``,
     through the portable fallback.
+
+    ``SUPPORTS_BACKEND_SELECTION = False`` is a hard opt-out, not a default:
+    registration rejects such a class instead of overriding it. That flag marks
+    a class the selector must never pick (a quantized-embeddings module, a
+    compile-only probe), so letting an explicit registration inject it would
+    defeat the reason it exists.
     """
 
     global _REGISTRY_BUILD_OWNER
@@ -1117,9 +1182,22 @@ def register_kernel(cls: Type[BaseQuantLinear]) -> Type[BaseQuantLinear]:
             f"register_kernel() expects a BaseQuantLinear subclass, got `{cls!r}`."
         )
 
+    # ``SUPPORTS_BACKEND_SELECTION = False`` is a hard exclusion the discovery
+    # walk honours, so registration must not be able to undo it: a class the
+    # selector is forbidden to pick would otherwise re-enter the inventory
+    # through ``_REGISTERED_KERNELS``.
+    if not getattr(cls, "SUPPORTS_BACKEND_SELECTION", True):
+        raise ValueError(
+            f"Cannot register kernel `{cls.__name__}`: it declares "
+            "`SUPPORTS_BACKEND_SELECTION = False`, which removes it from backend "
+            "selection. Clear that flag (and check the class really is a "
+            "selectable linear kernel) before registering it."
+        )
+
     # Validate the declarations before taking any lock so a malformed class
     # cannot publish a partially built inventory entry.
     triples = _kernel_declaration_triples(cls)
+    cls.verify_supports_params()
 
     # A kernel module must not mutate the registry while the map builder is
     # importing it: the build lock is not re-entrant. Registration from a
@@ -1288,15 +1366,15 @@ if env_flag("GPTQMODEL_DEBUG_KERNEL_MAPS", default="0"):
     debug_print_kernel_maps()
 
 
-def _is_accelerate_device_map_keyword(value: str) -> bool:
+def _is_hf_device_map_keyword(value: str) -> bool:
     lowered = value.strip().lower()
-    if lowered in ACCELERATE_DEVICE_MAP_KEYWORDS:
+    if lowered in _HF_DEVICE_MAP_KEYWORDS:
         return True
-    return any(lowered.startswith(prefix) for prefix in ACCELERATE_DEVICE_MAP_PREFIXES)
+    return any(lowered.startswith(prefix) for prefix in _HF_DEVICE_MAP_PREFIXES)
 
 
-def _is_accelerate_offload_target(value: str) -> bool:
-    return value.strip().lower() in ACCELERATE_OFFLOAD_TARGETS
+def _is_hf_offload_target(value: str) -> bool:
+    return value.strip().lower() in _HF_OFFLOAD_TARGETS
 
 
 def _validate_selector_device_families(
@@ -1321,9 +1399,12 @@ def _validate_selector_device_families(
             for device, capability in device_capabilities
             if capability is not None
         )
+        # GPTQModel.load rejects `max_memory` (#6473); the Transformers bridge
+        # shares this message and still takes it (#6569).
         remedy = hint or (
             "Place the model on one capability group with `device=\"cuda:N\"`, "
-            "a `max_memory` budget that names one card, or a "
+            "a `placement=Placement.budget({...})` that names one card "
+            "(`max_memory` with Transformers' `from_pretrained`), or a "
             "`CUDA_VISIBLE_DEVICES` list."
         )
         raise ValueError(
@@ -1332,7 +1413,7 @@ def _validate_selector_device_families(
         )
 
 
-def _accelerate_keyword_device(
+def _all_accelerators_device(
     accelerator, *, defer_placement: bool = False
 ) -> SelectorDevice | tuple[SelectorDevice, ...]:
     if accelerator is None:
@@ -1373,14 +1454,14 @@ def hf_normalize_device_device_map(
     """Normalize the placement a Transformers/Optimum quantizer hook receives.
 
     Transformers calls ``preprocess_model`` before it resolves the map from
-    ``max_memory``, so an accelerate keyword map (``"auto"``, ``"balanced"``,
+    ``max_memory``, so an Accelerate-style keyword map (``"auto"``, ``"balanced"``,
     ``"sequential"``) is not a placement yet. Expanding it to every visible GPU
     made kernel selection refuse budgets that never touch the other card
     (#5084). Keep the accelerator *family* instead: a family selector makes
     every kernel validate against all visible devices, rather than picking a
     kernel for a card the budget may exclude.
     """
-    return normalize_device_device_map(
+    return _normalize_device_selection(
         device=device,
         device_map=device_map,
         default=DEVICE.CPU,
@@ -1388,7 +1469,92 @@ def hf_normalize_device_device_map(
     )
 
 
-def normalize_device_device_map(
+def coerce_placement(placement):
+    """A :class:`~gptqmodel.weight_loader.Placement` from the public ``placement=`` forms.
+
+    ``None``; a ``Placement``; one target (``"accel"``, ``"accel:auto"``,
+    ``"accel:0"``, ``"cuda:1"``, ``"cpu>accel:0"``, ``torch.device``); or a
+    mapping of module path -> target in the Placement language.
+    """
+
+    from ..weight_loader import Placement
+
+    if placement is None or isinstance(placement, Placement):
+        return placement
+    if isinstance(placement, (str, torch.device)):
+        return Placement.single(placement)
+    if isinstance(placement, Mapping):
+        return Placement(placement)
+    raise TypeError(
+        "`placement` must be a gptqmodel.weight_loader.Placement, a target string "
+        f"('accel', 'accel:0', 'cpu>accel:0', ...) or a mapping of module path -> target; got {type(placement).__name__}."
+    )
+
+
+def placement_execution_devices(placement) -> Optional[List[torch.device]]:
+    """Concrete execution devices of a placement; ``None`` for ``accel:auto``.
+
+    A budget policy executes on its accelerator budgets (CPU when it names none).
+    """
+
+    from ..weight_loader import Target
+    from ..weight_loader.placement import DISK
+
+    devices: List[torch.device] = []
+    for target in placement.rules.values():
+        if target.is_auto:
+            return None
+        if target.is_budget:
+            for label, _size in target.budgets:
+                if label in ("cpu", DISK):
+                    continue
+                devices.append(Target.parse(label).execution)
+            if not devices:
+                devices.append(torch.device("cpu"))
+            continue
+        devices.append(target.execution)
+    unique: List[torch.device] = []
+    for device in devices:
+        if device not in unique:
+            unique.append(device)
+    return unique
+
+
+def normalize_device_placement(
+    device,
+    placement,
+    default: Optional[SelectorDevice] = None,
+    *,
+    validate_families: bool = True,
+    defer_policy: bool = False,
+) -> SelectorDevice | tuple[SelectorDevice, ...]:
+    """Normalize a public ``device`` / ``placement`` pair for kernel selection.
+
+    An explicit ``device`` wins. ``accel:auto`` may land on any visible
+    accelerator, so it selects like the full accelerator set (or, with
+    ``defer_policy``, the family) -- the kernel must be valid wherever the
+    policy binds (#5084). Offloaded targets select on their execution device.
+    """
+
+    if device is not None or placement is None:
+        return _normalize_device_selection(
+            device, None, default, validate_families=validate_families,
+        )
+    devices = placement_execution_devices(coerce_placement(placement))
+    if devices is None:
+        normalized = _all_accelerators_device(_current_accelerator(), defer_placement=defer_policy)
+        if normalized == DEVICE.CUDA and IS_ROCM:
+            normalized = DEVICE.ROCM
+        return normalized
+    return _normalize_device_selection(
+        None,
+        {str(index): str(target) for index, target in enumerate(devices)},
+        default,
+        validate_families=validate_families,
+    )
+
+
+def _normalize_device_selection(
     device: Optional[Union[str, int, torch.device, DEVICE]],
     device_map: Optional[Union[str, Dict]],
     default: Optional[SelectorDevice] = None,
@@ -1396,14 +1562,14 @@ def normalize_device_device_map(
     validate_families: bool = True,
     defer_keyword_placement: bool = False,
 ) -> SelectorDevice | tuple[SelectorDevice, ...]:
-    """Normalize a public ``device``/``device_map`` pair.
+    """Normalize a ``device`` / device-map pair (the HF bridge's and the shared core).
 
     ``validate_families`` enforces the single compute-capability group that the
     inference kernel selection requires (#4632/#4705/#4734). A quantization load
     selects no inference kernel for its device pool, so its entry points pass
     ``False`` and a pool may span generations (#4875).
 
-    ``defer_keyword_placement`` returns an accelerate keyword map
+    ``defer_keyword_placement`` returns an Accelerate-style keyword map
     (``"auto"``/``"balanced"``/``"sequential"``) as the accelerator family
     instead of expanding it to every visible GPU. Callers that receive the map
     before ``max_memory`` is applied cannot know the placement, so they must
@@ -1416,8 +1582,8 @@ def normalize_device_device_map(
     if device is None:
         if device_map is not None:
             if isinstance(device_map, str):
-                if _is_accelerate_device_map_keyword(device_map):
-                    return _accelerate_keyword_device(
+                if _is_hf_device_map_keyword(device_map):
+                    return _all_accelerators_device(
                         accelerator, defer_placement=defer_keyword_placement
                     )
                 devices = (device_map,)
@@ -1430,11 +1596,11 @@ def normalize_device_device_map(
                 if map_device is None:
                     continue
                 if isinstance(map_device, str):
-                    if _is_accelerate_device_map_keyword(map_device) or map_device == "auto":
-                        return _accelerate_keyword_device(
+                    if _is_hf_device_map_keyword(map_device) or map_device == "auto":
+                        return _all_accelerators_device(
                             accelerator, defer_placement=defer_keyword_placement
                         )
-                    if _is_accelerate_offload_target(map_device):
+                    if _is_hf_offload_target(map_device):
                         continue
                 candidate = _as_selector_device(map_device)
                 if candidate not in normalized_devices:
@@ -1519,7 +1685,7 @@ def device_map_uses_cpu(device_map) -> bool:
     some layers to CPU, and those kernels need CUDA during `post_init` (#5022).
 
     An integer is a device ordinal, not a CPU placement; `"disk"` and other
-    accelerate offload spellings are not CPU-resident either.
+    offload spellings are not CPU-resident either.
     """
 
     if not isinstance(device_map, dict):
@@ -1538,7 +1704,7 @@ def device_map_uses_cpu(device_map) -> bool:
 def is_offload_placement(value) -> bool:
     """Whether one resolved device-map entry offloads its layer to CPU or disk.
 
-    An integer is a device ordinal, not an offload. `"disk"` is accelerate's
+    An integer is a device ordinal, not an offload. `"disk"` is the
     disk-offload spelling and is not CPU-resident, but it still leaves the layer
     without tensors during `post_init` (#5194).
     """
@@ -1646,10 +1812,11 @@ def _needs_shape_safe_gptq_kernel(
     Transformers/Optimum cannot supply the width, so refusing the whole
     checkpoint (the first shape-blind guard) also rejected every group-aligned
     model and broke plain-HF loading (#6326). Resolve the uncertainty the other
-    way: keep the caller's explicit backend, but for an AUTO selection fall
-    back to the portable Torch kernel, which pads a partial group. That kernel
-    builds every width, so the plain-HF path keeps working for both
-    group-aligned and partial-group checkpoints.
+    way: keep the caller's explicit backend, but for an AUTO selection hand the
+    caller a per-layer dispatcher that uses the portable Torch kernel (which
+    pads a partial group) only for the widths that need it. That keeps the
+    plain-HF path working for both group-aligned and partial-group checkpoints
+    without downgrading every aligned layer (#6336).
     """
 
     if in_features is not None:
@@ -1665,6 +1832,376 @@ def _needs_shape_safe_gptq_kernel(
     if not issubclass(kernel_cls, PackedGroupedQuantLinear):
         return False
     return getattr(kernel_cls, "SUPPORTS_AUTO_PADDING", False) is not True
+
+
+class _ShapeAwareKernelMeta(type):
+    """Make ``isinstance`` accept either concrete kernel a dispatcher builds.
+
+    Optimum passes the bridge result to ``isinstance(module, quant_linear)``
+    (to skip an already-replaced layer) and to ``get_layers`` (to collect the
+    layers it created). The dispatcher builds instances of the AUTO kernel or
+    of the auto-padding fallback, never of itself, so it answers for both.
+    """
+
+    def __instancecheck__(cls, instance):
+        return isinstance(instance, cls._auto_kernel) or isinstance(
+            instance, cls._padding_kernel
+        )
+
+
+def _shape_aware_gptq_kernel(
+    *,
+    auto_kernel: Type[BaseQuantLinear],
+    padding_kernel: Type[BaseQuantLinear],
+    group_size: int,
+) -> Type[BaseQuantLinear]:
+    """Return a per-layer dispatcher for a shape-blind grouped GPTQ selection.
+
+    ``PackedGroupedQuantLinear.validate`` rejects a layer whose ``in_features``
+    is not a multiple of ``group_size`` unless the kernel pads the partial
+    group, but Transformers/Optimum select one class before any layer exists.
+    Returning the AUTO kernel for every layer crashes a partial-group
+    checkpoint (#6149); returning the portable auto-padding kernel for every
+    layer silently downgrades every group-aligned layer (#6336: Marlin is
+    1.3-2.5x faster than Torch for CUDA decode, and the Torch kernel also
+    compiles each layer at load time).
+
+    The dispatcher keeps the already-selected AUTO class and builds it for
+    layers whose shape the kernel's declared contract accepts (a complete
+    group plus any in/out divisibility rule); only a layer that the AUTO
+    kernel cannot build is handed to the pre-selected auto-padding fallback.
+    The per-layer decision is a few modulo tests, so kernel selection still
+    runs a constant number of times per checkpoint, not once per module.
+    """
+
+    group = None if group_size is None else int(group_size)
+
+    class _ShapeAwareKernel(auto_kernel, metaclass=_ShapeAwareKernelMeta):
+        _auto_kernel = auto_kernel
+        _padding_kernel = padding_kernel
+        _group_size = group
+
+        def __new__(cls, *args, **kwargs):
+            in_features = kwargs.get("in_features")
+            out_features = kwargs.get("out_features")
+            if in_features is None and len(args) > 4:
+                # ``(bits, group_size, desc_act, sym, in_features, ...)``
+                in_features = args[4]
+            if out_features is None and len(args) > 5:
+                out_features = args[5]
+            return cls.kernel_for_width(in_features, out_features)(*args, **kwargs)
+
+        @classmethod
+        def _auto_kernel_shape_error(
+            cls,
+            in_features: int,
+            out_features: Optional[int],
+        ) -> Optional[str]:
+            """Why the AUTO kernel cannot build this layer shape, or ``None``.
+
+            ``PackedGroupedQuantLinear.validate`` enforces both the partial
+            group rule and the declared in/out divisibility lists, but the
+            shape-blind bridge selection cannot see a layer. Mirror those
+            checks here so an AUTO kernel that passes model-wide validation
+            (``out_features`` is unknown then) is not built for a layer whose
+            real width it rejects. For example, the CPU AVX512 kernel requires
+            ``out_features % 32 == 0``; without this check a model whose
+            intermediate width is 1744 crashed during layer replacement
+            instead of using the portable Torch kernel.
+            """
+
+            if (
+                cls._group_size not in (None, -1, 0)
+                and in_features % cls._group_size != 0
+            ):
+                return (
+                    f"a partial group (in_features={in_features}, "
+                    f"group_size={cls._group_size})"
+                )
+            for attr, dim, name in (
+                ("SUPPORTS_IN_FEATURES_DIVISIBLE_BY", in_features, "in_features"),
+                ("SUPPORTS_OUT_FEATURES_DIVISIBLE_BY", out_features, "out_features"),
+            ):
+                if dim is None:
+                    continue
+                divisors = getattr(cls._auto_kernel, attr, None) or ()
+                if any(dim % divisor != 0 for divisor in divisors):
+                    return f"`{name}={dim}` (must be divisible by {list(divisors)})"
+            return None
+
+        @classmethod
+        def kernel_for_width(
+            cls,
+            in_features: Optional[int],
+            out_features: Optional[int] = None,
+        ) -> Type[BaseQuantLinear]:
+            """Concrete kernel class for one layer width (no selection work).
+
+            A missing width keeps the shape-safe fallback: the caller cannot
+            prove the group is complete, so the padding kernel is the only
+            class that always builds. A missing ``out_features`` skips only
+            that divisibility check; the caller's kernel constructor still
+            validates it.
+            """
+
+            if in_features is None:
+                return cls._padding_kernel
+            error = cls._auto_kernel_shape_error(in_features, out_features)
+            if error is None:
+                return cls._auto_kernel
+            log.info.once(
+                f"Kernel: `{cls._auto_kernel.__name__}` cannot build {error}; "
+                f"using `{cls._padding_kernel.__name__}` for that layer."
+            )
+            return cls._padding_kernel
+
+    _ShapeAwareKernel.__name__ = f"ShapeAware{auto_kernel.__name__}"
+    _ShapeAwareKernel.__qualname__ = _ShapeAwareKernel.__name__
+    return _ShapeAwareKernel
+
+
+def _shape_safe_gptq_selection(
+    kernel_cls: Type[BaseQuantLinear],
+    *,
+    select_kwargs: Dict[str, any],
+    group_size: int,
+    in_features: Optional[int],
+    quant_method: METHOD,
+    backend: Optional[BACKEND],
+    device_map,
+    pack: Optional[bool],
+    wrap_kernel=None,
+) -> Type[BaseQuantLinear]:
+    """Keep #6327's shape-safe fallback without downgrading aligned layers.
+
+    Select the portable auto-padding kernel once per checkpoint, then hand the
+    caller a dispatcher that uses it only for the layers the AUTO kernel
+    cannot build: a partial group (#6336) or a width its declared in/out
+    divisibility rule rejects.
+
+    ``wrap_kernel`` is the bridge's construction-time compatibility wrapper
+    (the legacy floor-width ``qzeros`` subclass, #6178). It runs before the
+    dispatcher is built and is applied to both concrete kernels, so a wrapped
+    layer keeps its wrapper whichever width branch builds it.
+    """
+
+    if wrap_kernel is not None:
+        kernel_cls = wrap_kernel(kernel_cls)
+
+    if not _needs_shape_safe_gptq_kernel(
+        kernel_cls=kernel_cls,
+        group_size=group_size,
+        in_features=in_features,
+        quant_method=quant_method,
+        backend=backend,
+    ):
+        return kernel_cls
+
+    padding_kwargs = dict(select_kwargs)
+    padding_kwargs["cpu_offload"] = auto_cpu_offload(BACKEND.GPTQ_TORCH, device_map)
+    padding_kernel = select_quant_linear(
+        backend=BACKEND.GPTQ_TORCH,
+        pack=pack,
+        **padding_kwargs,
+    )
+    if padding_kernel is kernel_cls:
+        return kernel_cls
+    if wrap_kernel is not None:
+        padding_kernel = wrap_kernel(padding_kernel)
+
+    log.info(
+        f"Kernel: shape-blind AUTO selection keeps `{kernel_cls.__name__}` for "
+        f"layers it can build and uses `{padding_kernel.__name__}` for a partial "
+        f"group or a rejected width (group_size={group_size}); the decision is "
+        "per layer."
+    )
+    return _shape_aware_gptq_kernel(
+        auto_kernel=kernel_cls,
+        padding_kernel=padding_kernel,
+        group_size=group_size,
+    )
+
+
+def _hf_legacy_qzeros_layout(meta) -> bool:
+    """Whether a HF checkpoint predates the ceil-sized GPTQ ``qzeros`` layout.
+
+    Saved checkpoints carry ``meta.quantizer``. GPT-QModel 5.x also kept the
+    legacy ``v2``/``v2_alpha`` switches there. Only a positive legacy marker
+    selects the compatibility path: a current checkpoint without producer
+    metadata keeps its exact ``qzeros`` load and shape validation.
+    """
+
+    if not isinstance(meta, dict):
+        return False
+    if "v2" in meta or "v2_alpha" in meta:
+        return True
+    quantizers = meta.get("quantizer")
+    if isinstance(quantizers, str):
+        quantizers = [quantizers]
+    if not quantizers:
+        return False
+    for entry in quantizers:
+        if not isinstance(entry, str):
+            continue
+        producer, separator, version_text = entry.partition(":")
+        if not separator or producer.strip().lower() != "gptqmodel":
+            continue
+        try:
+            return Version(version_text.strip()) < Version(
+                FIRST_VERSION_WITH_CEIL_QZEROS
+            )
+        except InvalidVersion:
+            return True
+    return False
+
+
+def _hf_legacy_qzeros_quant_linear(
+        cls: Type[BaseQuantLinear],
+        *,
+        sym: bool,
+) -> Type[BaseQuantLinear]:
+    """Return a package-owned subclass that defers symmetric ``qzeros``.
+
+    Transformers' core loader compares the model buffer shape with the
+    checkpoint tensor before any module hook runs, so a legacy floor-width
+    ``qzeros`` cannot be padded there. A symmetric GPTQ zero point is a
+    constant, so the bridge omits ``qzeros`` from the expected state dict
+    during loading and regenerates it in ``hf_gptqmodel_post_init``. This
+    accepts both the legacy and current widths without changing validation for
+    asymmetric checkpoints.
+    """
+
+    key = (cls, bool(sym))
+    with _HF_LEGACY_QZEROS_CLASSES_LOCK:
+        cached = _HF_LEGACY_QZEROS_CLASSES.get(key)
+        if cached is not None:
+            return cached
+        # ``verify_supports_params`` inspects ``cls.__dict__``; copy the
+        # declared capability set so the generated subclass passes the same
+        # kernel contract as its parent.
+        namespace = {
+            name: getattr(cls, name)
+            for name in dir(cls)
+            if name.startswith("SUPPORTS") and not callable(getattr(cls, name))
+        }
+        namespace.update(
+            {
+                "__module__": cls.__module__,
+                # Keep the parent's name: callers and tests identify kernels by
+                # ``type(module).__name__``, and this is a construction-time
+                # compatibility wrapper, not a new kernel.
+                "__qualname__": cls.__qualname__,
+                "_HF_LEGACY_QZEROS": True,
+                "_HF_CHECKPOINT_SYM": bool(sym),
+                "_HF_DEFER_SYM_QZEROS": bool(sym),
+                # Never advertise the generated subclass as a second kernel for
+                # the same backend/format; it is only a construction-time
+                # wrapper around the selected parent class.
+                "SUPPORTS_BACKEND_SELECTION": False,
+            }
+        )
+        legacy_cls = type(cls.__name__, (cls,), namespace)
+        _HF_LEGACY_QZEROS_CLASSES[key] = legacy_cls
+        return legacy_cls
+
+
+def _hf_pack_backend(
+        backend: Optional[BACKEND],
+        *,
+        quant_method: METHOD,
+        format: FORMAT,
+        pack: Optional[bool],
+        select_kwargs: Dict[str, any],
+) -> Optional[BACKEND]:
+    """Resolve the HF bridge's single ``backend`` for a packing call.
+
+    Transformers and Optimum expose one ``backend`` field for both the packing
+    call and the saved ``quantization_config``. Marlin and ExLlamaV2 are
+    inference-only kernels: they consume already-packed tensors and have no
+    pack API, so forwarding the request to ``pack=True`` failed only after the
+    whole calibration had run (#6191). Pack with the method default instead,
+    exactly as an explicit AUTO request does; the saved config keeps the
+    requested backend, so a reload selects it for inference.
+
+    The requested kernel is validated first without the pack gate. A contract
+    the backend genuinely cannot serve (bits, group size, device, ...) still
+    raises its clear error before calibration instead of packing a checkpoint
+    that the saved backend cannot reload.
+    """
+
+    if not pack or backend in (None, BACKEND.AUTO, BACKEND.AUTO_TRAINABLE):
+        return backend
+    try:
+        kernel = get_kernel_for_backend(backend, quant_method, format)
+    except ValueError:
+        # Unknown or ambiguous backend: let the packing selection report it.
+        return backend
+    if _supports_pack_api(kernel):
+        return backend
+    # Skip the pack gate so the explicit request's real contract mismatch is
+    # reported rather than a generic "cannot pack" after calibration.
+    select_quant_linear(backend=backend, pack=False, **select_kwargs)
+    log.warning(
+        "HF bridge: backend `%s` (`%s`) cannot pack quantized weights; "
+        "packing with the method default backend instead. The saved "
+        "quantization config keeps `%s` for inference.",
+        backend,
+        kernel.__name__,
+        backend,
+    )
+    return BACKEND.AUTO
+
+
+def _hf_select(*, meta, pack, device_map, backend, **contract) -> Type[BaseQuantLinear]:
+    """Shared body of both public HF selectors.
+
+    ``contract`` holds the normalized ``select_quant_linear`` arguments:
+    bits, group_size, desc_act, sym, device, format, quant_method,
+    pack_dtype, dtype, in_features and out_features.
+    """
+
+    method, sym = contract["quant_method"], contract["sym"]
+    if contract["dtype"] is None:
+        contract["dtype"] = _hf_default_activation_dtype(contract["device"], backend=backend, pack=pack)
+    select_kwargs = {
+        **contract,
+        "allow_marlin": True,  # TODO: remove this after marlin padding is fixed
+        "dynamic": None,
+        "adapter": None,
+        "cpu_offload": auto_cpu_offload(backend, device_map),
+    }
+    backend = _hf_pack_backend(
+        backend,
+        quant_method=method,
+        format=contract["format"],
+        pack=pack,
+        select_kwargs=select_kwargs,
+    )
+    select_kwargs["cpu_offload"] = auto_cpu_offload(backend, device_map)
+    kernel_cls = select_quant_linear(backend=backend, pack=pack, **select_kwargs)
+
+    def wrap_kernel(cls):
+        # Legacy floor-width ``qzeros`` is a load-only GPTQ concern (#6178).
+        if method == METHOD.GPTQ and not pack and _hf_legacy_qzeros_layout(meta):
+            # Symmetric checkpoints defer the redundant constant qzeros. An
+            # asymmetric checkpoint needs the real tensor, so only mark it when
+            # a producer marker identifies it as a saved checkpoint; the
+            # constructor then rejects a legacy width it cannot recover.
+            if sym or (isinstance(meta, dict) and meta.get("quantizer")):
+                return _hf_legacy_qzeros_quant_linear(cls, sym=sym)
+        return cls
+
+    return _shape_safe_gptq_selection(
+        kernel_cls,
+        select_kwargs=select_kwargs,
+        group_size=contract["group_size"],
+        in_features=contract["in_features"],
+        quant_method=method,
+        backend=backend,
+        device_map=device_map,
+        pack=pack,
+        wrap_kernel=wrap_kernel,
+    )
 
 
 # public/stable api exposed to transformer/optimum
@@ -1687,55 +2224,25 @@ def hf_select_quant_linear(
     validated by the kernel. Pass them whenever the caller knows the layer
     shape. Without ``in_features`` an AUTO selection that would return a
     grouped kernel whose ``in_features % group_size == 0`` contract cannot be
-    checked (``MarlinLinear`` and other non-auto-padding kernels) falls back to
-    the portable auto-padding Torch kernel instead of refusing the checkpoint.
-    A ``group_size`` of ``-1`` is per-channel and has no partial-group
-    contract, so it keeps the normal AUTO selection.
+    checked (``MarlinLinear`` and other non-auto-padding kernels) returns a
+    per-layer dispatcher: group-aligned layers keep that AUTO kernel and only
+    a layer with a partial group, or a width the AUTO kernel's declared
+    divisibility contract rejects, uses the portable auto-padding Torch kernel
+    (#6336). A ``group_size`` of ``-1`` is per-channel and has no
+    partial-group contract, so it keeps the normal AUTO selection.
     """
 
-    # convert hf string backend to backend.enum
+    # v1 is GPTQ-only: it always packs int32 words, never reads
+    # ``meta["pack_dtype"]`` and takes no ``dtype``.
     backend = normalize_backend(backend, quant_method=METHOD.GPTQ)
+    device = hf_normalize_device_device_map(None, device_map) if device_map is not None else DEVICE.CPU
+    return _hf_select(
+        bits=bits, group_size=group_size, desc_act=desc_act, sym=sym,
+        format=FORMAT(checkpoint_format.lower()), quant_method=METHOD.GPTQ, pack_dtype=torch.int32, dtype=None,
+        meta=meta, pack=pack, device=device, device_map=device_map, backend=backend,
+        in_features=in_features, out_features=out_features,
+    )
 
-    if device_map is not None:
-        device = hf_normalize_device_device_map(None, device_map)
-    else:
-        device = DEVICE.CPU
-
-    dtype = _hf_default_activation_dtype(device, backend=backend, pack=pack)
-
-    select_kwargs = {
-        "bits": bits,
-        "group_size": group_size,
-        "desc_act": desc_act,
-        "sym": sym,
-        "backend": backend,
-        "device": device,
-        "format": FORMAT(checkpoint_format.lower()),
-        "quant_method": METHOD.GPTQ,
-        "pack": pack,
-        "allow_marlin": True, # TODO: remove this after marlin padding is fixed
-        "dynamic": None,
-        "pack_dtype": torch.int32,
-        "dtype": dtype,
-        "adapter": None,
-        "cpu_offload": auto_cpu_offload(backend, device_map),
-        "in_features": in_features,
-        "out_features": out_features,
-    }
-    kernel_cls = select_quant_linear(**select_kwargs)
-    if _needs_shape_safe_gptq_kernel(
-        kernel_cls=kernel_cls,
-        group_size=group_size,
-        in_features=in_features,
-        quant_method=METHOD.GPTQ,
-        backend=backend,
-    ):
-        # The caller cannot supply a width. Prefer the portable auto-padding
-        # kernel over refusing a checkpoint whose widths may all be aligned.
-        select_kwargs["backend"] = BACKEND.GPTQ_TORCH
-        select_kwargs["cpu_offload"] = auto_cpu_offload(BACKEND.GPTQ_TORCH, device_map)
-        kernel_cls = select_quant_linear(**select_kwargs)
-    return kernel_cls
 
 # public/stable api exposed to transformer/optimum
 def hf_select_quant_linear_v2(
@@ -1754,16 +2261,10 @@ def hf_select_quant_linear_v2(
         in_features: Optional[int] = None,
         out_features: Optional[int] = None,
 ) -> Type[BaseQuantLinear]:
-    """Select the kernel class Transformers/Optimum instantiate per layer.
+    """Like :func:`hf_select_quant_linear`, for any quant method.
 
-    ``in_features``/``out_features`` describe the layer being replaced and are
-    validated by the kernel. Pass them whenever the caller knows the layer
-    shape. Without ``in_features`` an AUTO selection that would return a
-    grouped kernel whose ``in_features % group_size == 0`` contract cannot be
-    checked (``MarlinLinear`` and other non-auto-padding kernels) falls back to
-    the portable auto-padding Torch kernel instead of refusing the checkpoint.
-    A ``group_size`` of ``-1`` is per-channel and has no partial-group
-    contract, so it keeps the normal AUTO selection.
+    Also takes the activation ``dtype``, the AWQ ``zero_point`` (overrides
+    ``sym``) and ``meta["pack_dtype"]``; GEMV_FAST and llm-awq pack int16.
     """
 
     # convert hf string backend to backend.enum
@@ -1798,59 +2299,24 @@ def hf_select_quant_linear_v2(
     pack_dtype_override = None
     if meta is not None:
         pack_dtype_override = meta.get("pack_dtype", None)
-    # GEMV_FAST checkpoints are packed as int16; default to int32 otherwise.
-    default_pack_dtype = torch.int16 if method == METHOD.AWQ and fmt == FORMAT.GEMV_FAST else torch.int32
-    pack_dtype = _normalize_dtype(pack_dtype_override, "pack_dtype") if pack_dtype_override is not None else default_pack_dtype
-
-    if device_map is not None:
-        device = hf_normalize_device_device_map(None, device_map)
-    else:
-        device = DEVICE.CPU
-
-    if normalized_dtype is None:
-        normalized_dtype = _hf_default_activation_dtype(device, backend=backend, pack=pack)
-
+    pack_dtype = (
+        _normalize_dtype(pack_dtype_override, "pack_dtype")
+        if pack_dtype_override is not None
+        else _default_pack_dtype(method, fmt)
+    )
     if fmt == FORMAT.LLM_AWQ:
-        # llm-awq uses torch.int16 to pack qweight
+        # llm-awq always stores int16 `qweight`, so a stale meta value must not
+        # select a kernel that cannot read the layout.
         pack_dtype = torch.int16
 
-    effective_sym = sym
-    if zero_point is not None:
-        effective_sym = not bool(zero_point)
-
-    select_kwargs = {
-        "bits": bits,
-        "group_size": group_size,
-        "desc_act": desc_act,
-        "sym": effective_sym,
-        "backend": backend,
-        "device": device,
-        "format": fmt,
-        "quant_method": method,
-        "pack": pack,
-        "allow_marlin": True,  # TODO: remove this after marlin padding is fixed
-        "dynamic": None,
-        "pack_dtype": pack_dtype,
-        "dtype": normalized_dtype,
-        "adapter": None,
-        "cpu_offload": auto_cpu_offload(backend, device_map),
-        "in_features": in_features,
-        "out_features": out_features,
-    }
-    kernel_cls = select_quant_linear(**select_kwargs)
-    if _needs_shape_safe_gptq_kernel(
-        kernel_cls=kernel_cls,
-        group_size=group_size,
-        in_features=in_features,
-        quant_method=method,
-        backend=backend,
-    ):
-        # The caller cannot supply a width. Prefer the portable auto-padding
-        # kernel over refusing a checkpoint whose widths may all be aligned.
-        select_kwargs["backend"] = BACKEND.GPTQ_TORCH
-        select_kwargs["cpu_offload"] = auto_cpu_offload(BACKEND.GPTQ_TORCH, device_map)
-        kernel_cls = select_quant_linear(**select_kwargs)
-    return kernel_cls
+    device = hf_normalize_device_device_map(None, device_map) if device_map is not None else DEVICE.CPU
+    return _hf_select(
+        bits=bits, group_size=group_size, desc_act=desc_act,
+        sym=sym if zero_point is None else not bool(zero_point),
+        format=fmt, quant_method=method, pack_dtype=pack_dtype, dtype=normalized_dtype,
+        meta=meta, pack=pack, device=device, device_map=device_map, backend=backend,
+        in_features=in_features, out_features=out_features,
+    )
 
 
 # auto select the correct/optimal QuantLinear class
@@ -1921,6 +2387,23 @@ def _dynamic_bits_supported(kernel: Type[BaseQuantLinear], bits: int, dynamic) -
     return True
 
 
+def _default_pack_dtype(quant_method: METHOD, format: FORMAT) -> torch.dtype:
+    """Return the default pack dtype for kernel selection.
+
+    GEMV_FAST and llm-awq use int16 words. Tenstorrent block-float and
+    plain MXFP4 use uint8 payloads. Keep int32 as the default elsewhere.
+    """
+
+    if quant_method == METHOD.AWQ and format in (FORMAT.GEMV_FAST, FORMAT.LLM_AWQ):
+        return torch.int16
+    if (quant_method, format) in (
+        (METHOD.TT_BLOCKFLOAT, FORMAT.TT_BLOCKFLOAT),
+        (METHOD.MACAQ, FORMAT.MXFP4),
+    ):
+        return torch.uint8
+    return torch.int32
+
+
 def select_quant_linear(
         bits,
         group_size: int,
@@ -1933,7 +2416,7 @@ def select_quant_linear(
         pack: bool = False,
         allow_marlin: bool = True,  # TODO: remove this after marlin padding is fixed
         dynamic=None,
-        pack_dtype: torch.dtype = None,
+        pack_dtype: Optional[torch.dtype] = None,
         dtype: Optional[torch.dtype] = None,
         multi_select: bool = False, # return all valid kernels
         adapter: Optional[Adapter] = None,
@@ -1946,6 +2429,8 @@ def select_quant_linear(
         format = FORMAT(format.lower())
     if isinstance(quant_method, str):
         quant_method = METHOD(quant_method.lower())
+    if pack_dtype is None:
+        pack_dtype = _default_pack_dtype(quant_method, format)
     backend = normalize_backend(backend, quant_method=quant_method)
     if device is not None:
         if isinstance(device, int):
@@ -1956,7 +2441,16 @@ def select_quant_linear(
             _validate_selector_device_families(targets)
             device = targets[0] if len(targets) == 1 else targets
 
-    concrete_bits = _normalize_quant_bits(bits, format_value=format)
+    if quant_method == METHOD.FITQ:
+        # FITQ rates are code types, not an integer bit grid: t2p5/t3p5 are
+        # 2.5/3.5 bits per weight. Validate the code type and keep the exact
+        # rate for the kernel contract instead of rounding it away.
+        from ..quantization.config import fitq_code_name
+
+        fitq_code_name(bits)
+        concrete_bits = float(bits)
+    else:
+        concrete_bits = _normalize_quant_bits(bits, format_value=format)
     bits = quant_bits_width(concrete_bits)
     gguf_qtype = None
     if quant_method == METHOD.GGUF:
@@ -2002,6 +2496,23 @@ def select_quant_linear(
         and selector_families == {DEVICE.CPU}
     )
     auto_inference_only_fallback = None
+    # The kernel contract every candidate is validated against.
+    contract = {
+        "bits": bits,
+        "group_size": group_size,
+        "desc_act": desc_act,
+        "sym": sym,
+        "pack_dtype": pack_dtype,
+        "dtype": dtype,
+        "dynamic": dynamic,
+        "trainable": trainable,
+        "adapter": adapter,
+        "in_features": in_features,
+        "out_features": out_features,
+    }
+
+    def supports_sharded_load(cls) -> bool:
+        return getattr(cls, "SUPPORTS_SHARDED_LOAD", getattr(cls, "SUPPORTS_SHARDS", True))
 
     def validate_candidate(cls, **kwargs):
         if gguf_qtype is not None and not cls.supports_gguf_qtype(concrete_bits):
@@ -2016,7 +2527,7 @@ def select_quant_linear(
         # the correct capability rather than the process's current device.
         if cpu_offload:
             # A device map with CPU entries runs `post_init` on the
-            # CPU-resident layers; Accelerate only moves them to the execution
+            # CPU-resident layers; the offload hook only moves them to the execution
             # device for `forward`. A kernel that needs CUDA during
             # `post_init` (Marlin, ExLlamaV2, ...) would load and then fail, so
             # reject it here. The declaration is separate from
@@ -2066,10 +2577,10 @@ def select_quant_linear(
         # we keep the original base contract with the full dynamic map so callers
         # asking for one representative kernel get a model-wide-compatible answer.
         if multi_select:
-            contracts = list(_iter_dynamic_contracts(dynamic, bits, group_size, desc_act, sym, pack_dtype, format))
+            layer_contracts = list(_iter_dynamic_contracts(dynamic, bits, group_size, desc_act, sym, pack_dtype, format))
         for k, cls in allow_quant_linears:
             if not allow_marlin and marlin_backends.intersection(
-                get_kernel_backends(cls) if getattr(cls, "SUPPORTS_BACKENDS", None) else ()
+                get_kernel_backends(cls, quant_method) if getattr(cls, "SUPPORTS_BACKENDS", None) else ()
             ):
                 if os.environ.get("DEBUG"):
                     log.info(f"skip {k} because Marlin selection is disabled")
@@ -2082,10 +2593,7 @@ def select_quant_linear(
                 if os.environ.get("DEBUG"):
                     log.info(f"skip {k} for unsupported device `{device}`")
                 continue
-            supports_sharded_load = getattr(
-                cls, "SUPPORTS_SHARDED_LOAD", getattr(cls, "SUPPORTS_SHARDS", True)
-            )
-            if is_sharded and not supports_sharded_load:
+            if is_sharded and not supports_sharded_load(cls):
                 if os.environ.get("DEBUG"):
                     log.info(f"skip {k} because sharded checkpoints are not supported")
                 continue
@@ -2093,36 +2601,14 @@ def select_quant_linear(
             validated = False
             contract_err = None
             if multi_select:
-                for contract in contracts:
-                    validated, contract_err = validate_candidate(cls,
-                        bits=contract["bits"],
-                        group_size=contract["group_size"],
-                        desc_act=contract["desc_act"],
-                        sym=contract["sym"],
-                        pack_dtype=contract["pack_dtype"],
-                        dtype=dtype,
-                        dynamic=None,
-                        trainable=trainable,
-                        adapter=adapter,
-                        in_features=in_features,
-                        out_features=out_features,
+                for layer_contract in layer_contracts:
+                    validated, contract_err = validate_candidate(
+                        cls, **{**contract, **layer_contract, "dynamic": None}
                     )
                     if validated:
                         break
             else:
-                validated, contract_err = validate_candidate(cls,
-                    bits=bits,
-                    group_size=group_size,
-                    desc_act=desc_act,
-                    sym=sym,
-                    pack_dtype=pack_dtype,
-                    dtype=dtype,
-                    dynamic=dynamic,
-                    trainable=trainable,
-                    adapter=adapter,
-                    in_features=in_features,
-                    out_features=out_features,
-                )
+                validated, contract_err = validate_candidate(cls, **contract)
             if not validated:
                 last_err = contract_err
                 if os.environ.get("DEBUG"):
@@ -2139,14 +2625,7 @@ def select_quant_linear(
                         log.info(f"skip {k} because AUTO prefers a trainable CPU kernel")
                     continue
 
-            if pack:
-                if _supports_pack_api(cls):
-                    log.info(f"{'Packing ' if pack else ''}Kernel: Auto-selection: adding candidate `{cls.__name__}`")
-                    validated_qlinears.append(cls)
-                    if not multi_select:
-                        log.info(f"Kernel: selected -> `{cls.__name__}`.")
-                        return cls
-            else:
+            if not pack or _supports_pack_api(cls):
                 log.info(f"{'Packing ' if pack else ''}Kernel: Auto-selection: adding candidate `{cls.__name__}`")
                 validated_qlinears.append(cls)
                 if not multi_select:
@@ -2175,19 +2654,7 @@ def select_quant_linear(
                 else None
             )
             if portable is not None:
-                portable_ok, portable_err = validate_candidate(portable,
-                    bits=bits,
-                    group_size=group_size,
-                    desc_act=desc_act,
-                    sym=sym,
-                    pack_dtype=pack_dtype,
-                    dtype=dtype,
-                    dynamic=dynamic,
-                    trainable=trainable,
-                    adapter=adapter,
-                    in_features=in_features,
-                    out_features=out_features,
-                )
+                portable_ok, portable_err = validate_candidate(portable, **contract)
                 if portable_ok:
                     log.info(
                         f"Kernel: AUTO has no kernel for `{format}` on `{sorted(f.value for f in selector_families)}`; "
@@ -2206,10 +2673,7 @@ def select_quant_linear(
     # Handle the case where backend is not AUTO.
     qlinear = get_kernel_for_backend(backend, quant_method, format)
 
-    supports_sharded_load = getattr(
-        qlinear, "SUPPORTS_SHARDED_LOAD", getattr(qlinear, "SUPPORTS_SHARDS", True)
-    )
-    if is_sharded and not supports_sharded_load:
+    if is_sharded and not supports_sharded_load(qlinear):
         raise ValueError(f"Selected backend `{backend}` with kernel `{qlinear.__name__}` does not support sharded checkpoints.")
 
     # AWQ resolves the pack kernel per module
@@ -2228,19 +2692,7 @@ def select_quant_linear(
     ):
         gate_dynamic = None
 
-    validate, err = validate_candidate(qlinear,
-        bits=bits,
-        group_size=group_size,
-        desc_act=desc_act,
-        sym=sym,
-        pack_dtype=pack_dtype,
-        dtype=dtype,
-        dynamic=gate_dynamic,
-        trainable=trainable,
-        adapter=adapter,
-        in_features=in_features,
-        out_features=out_features,
-    )
+    validate, err = validate_candidate(qlinear, **{**contract, "dynamic": gate_dynamic})
 
     log.info(f"{'Packing ' if pack else ''}Kernel: selected: `{qlinear.__name__}`")
     if not validate:

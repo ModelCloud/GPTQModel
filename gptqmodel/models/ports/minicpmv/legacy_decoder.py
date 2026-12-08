@@ -13,6 +13,7 @@ import math
 from torch import nn
 from transformers.modeling_outputs import CausalLMOutputWithPast
 from transformers.utils import can_return_tuple
+from transformers.utils.deprecation import deprecate_kwarg
 
 from ..native.llama.modeling_llama import LlamaDecoderLayer, LlamaForCausalLM, LlamaModel
 
@@ -47,10 +48,11 @@ class MiniCPMForCausalLM(LlamaForCausalLM):
         self.post_init()
 
     @can_return_tuple
-    def forward(self, input_ids=None, attention_mask=None, position_ids=None, past_key_values=None,
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
                 inputs_embeds=None, labels=None, use_cache=None, logits_to_keep=0, **kwargs):
         outputs = self.model(input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
-                             past_key_values=past_key_values, inputs_embeds=inputs_embeds,
+                             past_key_values=cache, inputs_embeds=inputs_embeds,
                              use_cache=use_cache, **kwargs)
         hidden = outputs.last_hidden_state
         indices = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep

@@ -15,6 +15,7 @@ import pytest
 import torch
 
 from gptqmodel.nn_modules.qlinear.qqq import QQQLinear, QQQTorchLinear
+from gptqmodel.weight_loader import Placement
 from tests.accelerator_gates import requires_nvidia_cuda
 
 
@@ -154,7 +155,7 @@ def test_accelerate_load_keeps_the_bias_width(tmp_path):
         model,
         checkpoint=str(checkpoint),
         dtype=torch.bfloat16,
-        device_map={"": "cpu"},
+        placement=Placement.single("cpu"),
     )
 
     assert model.proj.bias.dtype is torch.bfloat16

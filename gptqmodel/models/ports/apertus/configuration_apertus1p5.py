@@ -107,7 +107,7 @@ class Apertus1p5TextConfig(PreTrainedConfig):
     ```"""
 
     model_type = "apertus1p5_text"
-    keys_to_ignore_at_inference = ["past_key_values"]
+    keys_to_ignore_at_inference = ["cache"]
     default_theta = 12000000.0
     base_model_tp_plan = {
         "layers.*.self_attn.q_proj": "colwise",
@@ -222,7 +222,7 @@ class Apertus1p5Config(PreTrainedConfig):
     ```"""
 
     model_type = "apertus1p5"
-    keys_to_ignore_at_inference = ["past_key_values"]
+    keys_to_ignore_at_inference = ["cache"]
     sub_configs_defaults = {
         "text_config": Apertus1p5TextConfig,
         "vision_config": Apertus1p5VisionTokenizerConfig,
@@ -237,6 +237,18 @@ class Apertus1p5Config(PreTrainedConfig):
     image_token_offset: int = 131272
     audio_token_offset: int = 262344
     tie_word_embeddings: bool = False
+
+    def __post_init__(self, **kwargs):
+        # The released multimodal config calls these encoder sections tokenizers.
+        legacy_vision = kwargs.pop("vision_tokenizer_config", None)
+        legacy_audio = kwargs.pop("audio_tokenizer_config", None)
+        if self.vision_config is None:
+            self.vision_config = legacy_vision
+        if self.audio_config is None and legacy_audio is not None:
+            self.audio_config = dict(legacy_audio)
+            if self.audio_config.get("model_type") == "wavtokenizer":
+                self.audio_config["model_type"] = "wavtokenizer_encoder"
+        super().__post_init__(**kwargs)
 
     def validate_architecture(self):
         super().validate_architecture()

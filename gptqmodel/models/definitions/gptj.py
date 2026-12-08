@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from ..base import BaseQModel
+from ..base import AWQFoldDeclaration, BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
 
@@ -33,3 +33,5 @@ class GptJQModel(BaseQModel):
             "mlp": ("fc_in:0:nosrc", "fc_out:1"),
         }
     ]
+    # `out_proj` carries no o role.
+    awq_folds = (AWQFoldDeclaration("attn.v_proj", "attn.out_proj"),)

@@ -289,7 +289,7 @@ def test_actual_public_hostile_load_image_cache_and_two_saves(tmp_path, monkeypa
 ])
 def test_native_layout_cache_and_safetensors(tmp_path, implementation, kv_heads, dtype):
     config = tiny_config(kv_heads=kv_heads, bias=True, dtype=dtype)
-    model = UnlimitedOCRQModel.loader.from_config(config, attn_implementation=implementation).to(dtype=dtype).eval()
+    model = UnlimitedOCRQModel.loader.from_config(config, attn_implementation=implementation, dtype=dtype).eval()
     ids = torch.tensor([[4, 5, 6, 7, 8, 9]])
     with torch.inference_mode():
         first = model(ids, use_cache=True)

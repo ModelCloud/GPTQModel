@@ -1,0 +1,14 @@
+These independent GPT-QModel decoder variants reuse package-owned architecture
+components. Model metadata, checkpoint inventories, architecture descriptions
+and observable behavior in Transformers 5.25.1 informed their implementation.
+The original model authors and checkpoint publications are:
+
+Arcee AI, AFM-4.5B: https://huggingface.co/arcee-ai/AFM-4.5B
+SK Telecom, A.X K1: https://huggingface.co/skt/A.X-K1
+Google, VaultGemma: https://huggingface.co/google/vaultgemma-1b
+Mistral AI, Ministral: https://huggingface.co/mistralai/Ministral-8B-Instruct-2410
+NAVER Cloud, HyperCLOVA X: https://huggingface.co/naver-hyperclovax/HyperCLOVAX-SEED-Think-14B
+Tencent, Youtu-LLM: https://huggingface.co/tencent/Youtu-LLM-2B
+Aleph Alpha, Kolibri-1: https://huggingface.co/Aleph-Alpha/Kolibri-1
+NVIDIA, Nemotron: https://huggingface.co/nvidia/Nemotron-4-340B-Base
+Nemotron Hugging Face format: https://huggingface.co/thhaus/nemotron3-8b

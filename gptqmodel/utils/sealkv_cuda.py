@@ -1,0 +1,574 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""CUDA kernels for SealKV trellis encoding, replay and packed single-query attention."""
+
+import torch
+
+
+try:
+    import triton.language as tl
+
+    from .triton_jit import jit
+except ImportError:
+    tl = None
+
+
+def supported(tensor):
+    return (
+        tl is not None
+        and torch.version.cuda is not None
+        and tensor.is_cuda
+        and tensor.ndim > 0
+        and 8 <= tensor.shape[-1] <= 256
+        and tensor.shape[-1].bit_count() == 1
+        and torch.cuda.get_device_capability(tensor.device)[0] >= 8
+    )
+
+
+if tl is not None:
+
+    @jit
+    def _encode_kernel(X, BOOK, BACK, OUT, D: tl.constexpr, B: tl.constexpr):
+        row = tl.program_id(0)
+        states: tl.constexpr = 1 << (10 - B)
+        branches: tl.constexpr = 1 << B
+        index = tl.arange(0, 1024)
+        state_ids = tl.arange(0, states)
+        book = tl.load(BOOK + index)
+        errors = tl.full((states,), 0, tl.float32)
+        for i in tl.static_range(10 // B + 1):
+            x = tl.load(X + row * D + 10 // B - i)
+            delta = book - x
+            costs = tl.gather(errors, index >> B, 0) + delta * delta
+            errors = tl.min(tl.reshape(costs, (branches, states)), 0)
+        boundary = tl.argmin(errors, 0)
+        errors = tl.where(state_ids == boundary, 0.0, float("inf"))
+        for i in range(D):
+            coord = D - 1 - i
+            delta = book - tl.load(X + row * D + coord)
+            costs = tl.gather(errors, index >> B, 0) + delta * delta
+            transitions = tl.reshape(costs, (branches, states))
+            errors = tl.min(transitions, 0)
+            choice = tl.argmin(transitions, 0)
+            tl.store(BACK + (row * D + coord) * states + state_ids, choice.to(tl.uint8))
+        tl.debug_barrier()
+        state = boundary
+        for group in range(D // 8):
+            word = tl.full((), 0, tl.uint32)
+            for lane in tl.static_range(8):
+                word |= (state.to(tl.uint32) & (branches - 1)) << (lane * B)
+                choice = tl.load(BACK + (row * D + group * 8 + lane) * states + state)
+                state = (choice.to(tl.int32) * states + state) >> B
+            for byte in tl.static_range(B):
+                tl.store(OUT + (row * (D // 8) + group) * B + byte, (word >> (8 * byte)).to(tl.uint8))
+
+    @jit
+    def _replay_kernel(
+        CODES,
+        MEAN,
+        SCALE,
+        STEP,
+        BOOK,
+        SIGNS,
+        OUT,
+        D: tl.constexpr,
+        B: tl.constexpr,
+        TOKENS: tl.constexpr,
+        LOG_D: tl.constexpr,
+    ):
+        row = tl.program_id(0)
+        col = tl.arange(0, D)
+        nbytes: tl.constexpr = D * B // 8
+        byte = col * B // 8
+        shift = col * B % 8
+        base = CODES + row.to(tl.int64) * nbytes
+        window = tl.load(base + byte).to(tl.int32)
+        window |= tl.load(base + ((byte + 1) % nbytes)).to(tl.int32) << 8
+        window |= tl.load(base + ((byte + 2) % nbytes)).to(tl.int32) << 16
+        code = (window >> shift) & 1023
+        head = row // TOKENS
+        packed_mean = tl.load(MEAN + head * (D // 2) + col // 2).to(tl.int32)
+        level = ((packed_mean >> ((col % 2) * 4)) & 15) - 8
+        value = tl.load(BOOK + code) * tl.load(SCALE + row).to(tl.float32)
+        value += level * tl.load(STEP + head).to(tl.float32)
+        value *= tl.load(SIGNS + col)
+        for stage in tl.static_range(LOG_D):
+            stride = 1 << stage
+            partner = tl.gather(value, col ^ stride, 0)
+            value = tl.where((col & stride) == 0, value + partner, partner - value)
+        tl.store(OUT + row.to(tl.int64) * D + col, value * (D**-0.5))
+
+
+def _check_book(book, device):
+    if book.device != device or book.dtype != torch.float32 or book.shape != (1024,) or not book.is_contiguous():
+        raise ValueError("SealKV CUDA requires a contiguous 1024-entry FP32 codebook on the input device")
+
+
+def encode(rows, bits, book):
+    if bits not in (2, 3, 4) or rows.dtype != torch.float32 or not supported(rows):
+        raise ValueError("SealKV CUDA encode requires FP32 rows with supported geometry and 2, 3 or 4 bits")
+    _check_book(book, rows.device)
+    width = rows.shape[-1]
+    flat = rows.contiguous().view(-1, width)
+    payload = rows.new_empty((len(flat), width * bits // 8), dtype=torch.uint8)
+    if not rows.numel():
+        return payload.reshape(*rows.shape[:-1], width * bits // 8)
+    # Limit backtrace workspace to 16 MiB at the largest supported geometry.
+    batch = min(256, len(flat))
+    back = rows.new_empty((batch, width, 1 << (10 - bits)), dtype=torch.uint8)
+    with torch.cuda.device(rows.device):
+        for start in range(0, len(flat), batch):
+            count = min(batch, len(flat) - start)
+            _encode_kernel[(count,)](flat[start:], book, back, payload[start:], width, bits, enable_fp_fusion=False)
+    return payload.view(*rows.shape[:-1], -1)
+
+
+def replay(chunk, name, bits, book, signs, dtype):
+    codes = chunk[name + "_codes"]
+    width = signs.numel()
+    if (
+        bits not in (2, 3, 4)
+        or signs.shape != (width,)
+        or signs.dtype != torch.float32
+        or not signs.is_contiguous()
+        or signs.device != codes.device
+        or not supported(signs)
+        or dtype not in (torch.float16, torch.bfloat16, torch.float32)
+        or codes.ndim != 4
+        or codes.shape[-1] != width * bits // 8
+        or codes.dtype != torch.uint8
+        or not codes.is_contiguous()
+    ):
+        raise ValueError("Invalid SealKV CUDA packed row layout")
+    _check_book(book, codes.device)
+    batch, heads, tokens = codes.shape[:-1]
+    for field, shape, field_dtype in (
+        ("_mean", (batch, heads, 1, width // 2), torch.uint8),
+        ("_scale", (batch, heads, tokens, 1), torch.bfloat16),
+        ("_step", (batch, heads, 1, 1), torch.bfloat16),
+    ):
+        tensor = chunk[name + field]
+        if (
+            tensor.shape != shape
+            or tensor.dtype != field_dtype
+            or tensor.device != codes.device
+            or not tensor.is_contiguous()
+        ):
+            raise ValueError(f"Invalid SealKV CUDA {field} layout")
+    out = codes.new_empty((*codes.shape[:-1], width), dtype=dtype)
+    if not out.numel():
+        return out
+    with torch.cuda.device(codes.device):
+        _replay_kernel[(out.numel() // width,)](
+            codes,
+            chunk[name + "_mean"],
+            chunk[name + "_scale"],
+            chunk[name + "_step"],
+            book,
+            signs,
+            out,
+            width,
+            bits,
+            codes.shape[-2],
+            width.bit_length() - 1,
+            enable_fp_fusion=False,
+        )
+    return out
+
+
+if tl is not None:
+
+    @jit
+    def _hadamard_vector(x, col, LOG_D: tl.constexpr):
+        for stage in tl.static_range(LOG_D):
+            stride = 1 << stage
+            if len(x.shape) == 2:
+                partner = tl.gather(x, tl.broadcast_to((col ^ stride)[None, :], x.shape), 1)
+            else:
+                partner = tl.gather(x, col ^ stride, 0)
+            x = tl.where((col & stride) == 0, x + partner, partner - x)
+        return x
+
+    @jit
+    def _rotate_rows(X, SIGNS, OUT, D: tl.constexpr, LOG_D: tl.constexpr, INVERSE: tl.constexpr):
+        row = tl.program_id(0)
+        col = tl.arange(0, D)
+        offset = row.to(tl.int64) * D + col
+        values = tl.load(X + offset).to(tl.float32)
+        signs = tl.load(SIGNS + col)
+        if INVERSE:
+            values *= signs
+        values = _hadamard_vector(values, col, LOG_D) * (D**-0.5)
+        if not INVERSE:
+            values *= signs
+        tl.store(OUT + offset, values)
+
+    @jit
+    def _unseal_tile(CODES, MEANS, SCALES, STEPS, BOOK, record, token, col, valid, B: tl.constexpr, D: tl.constexpr):
+        nbytes: tl.constexpr = B * D // 8
+        if D >= 32 and B != 3:
+            words: tl.constexpr = B * D // 32
+            w = tl.arange(0, words)
+            base = CODES.to(tl.pointer_type(tl.uint32)) + ((record * 16 + token) * words)[:, None]
+            payload = tl.load(base + w[None, :], valid[:, None], 0)
+            index = tl.broadcast_to((col * B // 32)[None, :], (token.shape[0], D))
+            lo = tl.gather(payload, index, 1)
+            hi = tl.gather(payload, (index + 1) % words, 1)
+            shift = (col * B % 32)[None, :]
+            code = ((lo >> shift) | tl.where(shift > 22, hi << ((32 - shift) % 32), 0)) & 1023
+        else:
+            byte = col * B // 8
+            codes = CODES + ((record * 16 + token) * nbytes)[:, None]
+            lo = tl.load(codes + byte[None, :], valid[:, None], 0).to(tl.int32)
+            hi = tl.load(codes + ((byte + 1) % nbytes)[None, :], valid[:, None], 0).to(tl.int32)
+            word = lo | (hi << 8)
+            if B == 3:
+                extra = tl.load(codes + ((byte + 2) % nbytes)[None, :], valid[:, None], 0).to(tl.int32)
+                word |= extra << 16
+            code = (word >> ((col * B % 8)[None, :])) & 1023
+        mean = tl.load(MEANS + (record * (D // 2))[:, None] + (col // 2)[None, :], valid[:, None], 0)
+        level = ((mean.to(tl.int32) >> ((col % 2) * 4)[None, :]) & 15) - 8
+        scale = tl.load(SCALES + record * 16 + token, valid, 0).to(tl.float32)
+        step = tl.load(STEPS + record, valid, 0).to(tl.float32)
+        decoded = tl.load(BOOK + code)
+        return decoded * scale[:, None] + level * step[:, None]
+
+    @jit
+    def _attention_tile(
+        SK,
+        SV,
+        TK,
+        TV,
+        KC,
+        KM,
+        KS,
+        KT,
+        VC,
+        VM,
+        VS,
+        VT,
+        BOOK,
+        MASK,
+        q,
+        qrow,
+        kvrow,
+        split,
+        sub,
+        lane,
+        col,
+        blocks,
+        tail,
+        BH: tl.constexpr,
+        QH: tl.constexpr,
+        GROUP: tl.constexpr,
+        D: tl.constexpr,
+        KB: tl.constexpr,
+        VB: tl.constexpr,
+        SM_B,
+        SM_H,
+        SM_T,
+        MASK_KIND: tl.constexpr,
+        SCALE: tl.constexpr,
+        T: tl.constexpr,
+        G: tl.constexpr,
+        STRIP: tl.constexpr,
+        QTYPE: tl.constexpr,
+    ):
+        if G > 1:
+            g = tl.arange(0, G)
+        if split < 128 // T:
+            pos = split * T + lane
+            valid = pos < 128
+            offset = ((kvrow.to(tl.int64) * 128 + pos) * D)[:, None] + col[None, :]
+            k = tl.load(SK + offset).to(tl.float32)
+            v = tl.load(SV + offset).to(tl.float32)
+        elif split < 384 // T:
+            t = (split - 128 // T) * T + lane
+            valid = t < tail
+            pos = 128 + blocks * 16 + t
+            offset = ((kvrow.to(tl.int64) * tail + t) * D)[:, None] + col[None, :]
+            k = tl.load(TK + offset, valid[:, None], 0).to(tl.float32)
+            v = tl.load(TV + offset, valid[:, None], 0).to(tl.float32)
+        else:
+            t = ((split - 384 // T) * STRIP + sub) * T + lane
+            pos = 128 + t
+            valid = t < blocks * 16
+            record = (t // 16).to(tl.int64) * BH + kvrow
+            k = _unseal_tile(KC, KM, KS, KT, BOOK, record, t % 16, col, valid, KB, D)
+            v = _unseal_tile(VC, VM, VS, VT, BOOK, record, t % 16, col, valid, VB, D)
+        if G > 1:
+            score = tl.dot(q.to(QTYPE), tl.trans(k.to(QTYPE))) * SCALE
+        else:
+            score = tl.sum(k * q[None, :], 1) * SCALE
+        if MASK_KIND:
+            head_offset = (qrow // QH).to(tl.int64) * SM_B + (qrow % QH).to(tl.int64) * SM_H
+            if G > 1:
+                mask = tl.load(
+                    MASK + head_offset[:, None] + pos.to(tl.int64)[None, :] * SM_T,
+                    (g[:, None] < GROUP) & valid[None, :],
+                    0,
+                )
+            else:
+                mask = tl.load(MASK + head_offset + pos.to(tl.int64) * SM_T, valid, 0)
+            if MASK_KIND == 1:
+                valid = valid & mask
+            else:
+                score += mask.to(tl.float32)
+        score = tl.where(valid, score, -float("inf"))
+        if G > 1:
+            m = tl.max(score, 1)
+            p = tl.exp(score - tl.where(m == -float("inf"), 0.0, m)[:, None])
+            total = tl.sum(p, 1)
+            accum = tl.dot(p.to(QTYPE), v.to(QTYPE))
+        else:
+            m = tl.max(score, 0)
+            p = tl.exp(score - tl.where(m == -float("inf"), 0.0, m))
+            total = tl.sum(p, 0)
+            accum = tl.sum(p[:, None] * v, 0)
+        return m, total, accum
+
+    @jit
+    def _attention_split(
+        Q,
+        QR,
+        SK,
+        SV,
+        TK,
+        TV,
+        KC,
+        KM,
+        KS,
+        KT,
+        VC,
+        VM,
+        VS,
+        VT,
+        BOOK,
+        SIGNS,
+        MASK,
+        PART,
+        LSE,
+        blocks,
+        tail,
+        splits,
+        BH: tl.constexpr,
+        QH: tl.constexpr,
+        GROUP: tl.constexpr,
+        D: tl.constexpr,
+        LOG_D: tl.constexpr,
+        KB: tl.constexpr,
+        VB: tl.constexpr,
+        SM_B,
+        SM_H,
+        SM_T,
+        MASK_KIND: tl.constexpr,
+        SCALE: tl.constexpr,
+        T: tl.constexpr,
+        G: tl.constexpr,
+        ROTATED: tl.constexpr,
+        STRIP: tl.constexpr,
+    ):
+        split = tl.program_id(0)
+        if G > 1:
+            kvrow = tl.program_id(1)
+            g = tl.arange(0, G)
+            qrow = kvrow * GROUP + g
+        else:
+            qrow = tl.program_id(1)
+            kvrow = qrow // GROUP
+        col = tl.arange(0, D)
+        lane = tl.arange(0, T)
+        qptr = Q
+        if ROTATED and split >= 384 // T:
+            qptr = QR
+        if G > 1:
+            q = tl.load(qptr + qrow.to(tl.int64)[:, None] * D + col[None, :], g[:, None] < GROUP, 0).to(tl.float32)
+        else:
+            q = tl.load(qptr + qrow.to(tl.int64) * D + col).to(tl.float32)
+        if not ROTATED and split >= 384 // T:
+            q = _hadamard_vector(q, col, LOG_D) * (D**-0.5) * tl.load(SIGNS + col)
+        m, total, accum = _attention_tile(
+            SK,
+            SV,
+            TK,
+            TV,
+            KC,
+            KM,
+            KS,
+            KT,
+            VC,
+            VM,
+            VS,
+            VT,
+            BOOK,
+            MASK,
+            q,
+            qrow,
+            kvrow,
+            split,
+            0,
+            lane,
+            col,
+            blocks,
+            tail,
+            BH,
+            QH,
+            GROUP,
+            D,
+            KB,
+            VB,
+            SM_B,
+            SM_H,
+            SM_T,
+            MASK_KIND,
+            SCALE,
+            T,
+            G,
+            STRIP,
+            Q.dtype.element_ty,
+        )
+        if STRIP > 1 and split >= 384 // T:
+            for sub in range(1, STRIP):
+                tile_m, tile_sum, tile_v = _attention_tile(
+                    SK,
+                    SV,
+                    TK,
+                    TV,
+                    KC,
+                    KM,
+                    KS,
+                    KT,
+                    VC,
+                    VM,
+                    VS,
+                    VT,
+                    BOOK,
+                    MASK,
+                    q,
+                    qrow,
+                    kvrow,
+                    split,
+                    sub,
+                    lane,
+                    col,
+                    blocks,
+                    tail,
+                    BH,
+                    QH,
+                    GROUP,
+                    D,
+                    KB,
+                    VB,
+                    SM_B,
+                    SM_H,
+                    SM_T,
+                    MASK_KIND,
+                    SCALE,
+                    T,
+                    G,
+                    STRIP,
+                    Q.dtype.element_ty,
+                )
+                maximum = tl.maximum(m, tile_m)
+                safe = tl.where(maximum == -float("inf"), 0.0, maximum)
+                old_weight = tl.exp(m - safe)
+                new_weight = tl.exp(tile_m - safe)
+                total = total * old_weight + tile_sum * new_weight
+                if G > 1:
+                    accum = accum * old_weight[:, None] + tile_v * new_weight[:, None]
+                else:
+                    accum = accum * old_weight + tile_v * new_weight
+                m = maximum
+        if ROTATED:
+            if split < 384 // T:
+                accum = _hadamard_vector(accum, col, LOG_D) * (D**-0.5) * tl.load(SIGNS + col)
+        elif split >= 384 // T:
+            accum = _hadamard_vector(accum * tl.load(SIGNS + col), col, LOG_D) * (D**-0.5)
+        out_row = qrow.to(tl.int64) * splits + split
+        if G > 1:
+            tl.store(PART + out_row[:, None] * D + col[None, :], accum, g[:, None] < GROUP)
+            tl.store(LSE + 2 * out_row, m, g < GROUP)
+            tl.store(LSE + 2 * out_row + 1, total, g < GROUP)
+        else:
+            tl.store(PART + out_row * D + col, accum)
+            tl.store(LSE + 2 * out_row, m)
+            tl.store(LSE + 2 * out_row + 1, total)
+
+    @jit
+    def _attention_merge(PART, LSE, OUT, splits, D: tl.constexpr, S: tl.constexpr, C: tl.constexpr):
+        qrow = tl.program_id(0)
+        col = tl.program_id(1) * C + tl.arange(0, C)
+        s = tl.arange(0, S)
+        idx = qrow.to(tl.int64) * splits + s
+        lse = tl.load(LSE + 2 * idx, s < splits, -float("inf"))
+        mass = tl.load(LSE + 2 * idx + 1, s < splits, 0.0)
+        m = tl.max(lse, 0)
+        p = tl.exp(lse - tl.where(m == -float("inf"), 0.0, m))
+        total = tl.sum(p * mass, 0)
+        v = tl.load(PART + idx[:, None] * D + col[None, :], s[:, None] < splits, 0)
+        out = tl.sum(v * p[:, None], 0) / tl.where(total > 0.0, total, 1.0)
+        tl.store(OUT + qrow.to(tl.int64) * D + col, out)
+
+
+def _packed_attention(query, sink, tail, arena, blocks, book, signs, kb, vb, mask, scale):
+    batch, qheads, _, dim = query.shape
+    heads = sink["k"].shape[1]
+    # Long contexts amortize one intermediate write over four 64-token tiles.
+    strip = 4 if blocks >= 2048 else 1
+    splits = 6 + (blocks + 4 * strip - 1) // (4 * strip)
+    partials = query.new_empty((batch * qheads, splits, dim), dtype=torch.float32)
+    lse = partials.new_empty((batch * qheads, splits, 2))
+    out = torch.empty_like(query, memory_format=torch.contiguous_format)
+    mask_kind = 0 if mask is None else (1 if mask.dtype == torch.bool else 2)
+    strides = (
+        (0, 0, 0)
+        if mask is None
+        else (mask.stride(0) if mask.shape[0] > 1 else 0, mask.stride(1) if mask.shape[1] > 1 else 0, mask.stride(-1))
+    )
+    with torch.cuda.device(query.device):
+        group = qheads // heads
+        grouped = query.dtype in (torch.bfloat16, torch.float16) and 1 < group <= 16 and dim >= 16
+        # Amortize separate query and output rotations over long contexts.
+        rotated = 384 + blocks * 16 >= 8192
+        q = query.contiguous()
+        qr = torch.empty_like(q) if rotated else q
+        merged = torch.empty_like(q, dtype=torch.float32) if rotated else out
+        if rotated:
+            _rotate_rows[(batch * qheads,)](q, signs, qr, dim, dim.bit_length() - 1, False)
+        _attention_split[(splits, batch * (heads if grouped else qheads))](
+            q,
+            qr,
+            sink["k"],
+            sink["v"],
+            tail["k"],
+            tail["v"],
+            *(arena[n + suffix] for n in ("k", "v") for suffix in ("_codes", "_mean", "_scale", "_step")),
+            book,
+            signs,
+            mask if mask is not None else query,
+            partials,
+            lse,
+            blocks,
+            tail["k"].shape[-2],
+            splits,
+            batch * heads,
+            qheads,
+            qheads // heads,
+            dim,
+            dim.bit_length() - 1,
+            kb,
+            vb,
+            *strides,
+            mask_kind,
+            scale,
+            64,
+            16 if grouped else 1,
+            rotated,
+            strip,
+        )
+        split_width = 1 << (splits - 1).bit_length()
+        columns = min(16, dim, 65536 // split_width)
+        _attention_merge[(batch * qheads, dim // columns)](partials, lse, merged, splits, dim, split_width, columns)
+        if rotated:
+            _rotate_rows[(batch * qheads,)](merged, signs, out, dim, dim.bit_length() - 1, True)
+    return out

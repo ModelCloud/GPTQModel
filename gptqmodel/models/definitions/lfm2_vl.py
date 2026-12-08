@@ -4,27 +4,19 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
 from types import SimpleNamespace
-from typing import Dict
 
 import torch
-from transformers import ProcessorMixin
 from transformers.masking_utils import create_causal_mask
 
-from ...utils.calibration import batched_conversations
-from ...utils.model import MODALITY, move_to, nested_move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
+from ...utils.model import MODALITY, nested_move_to
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
-from ._vlm_calibration import (
-    finalize_conversation_batches,
-    pop_conversation_calibration_options,
-    split_calibration_dataset,
-)
 
 
 class LFM2VLQModel(BaseQModel):
+    awq_groups_from_tree_order = True
+
     fusable = FusableConfig("lfm2_vl").merge(LlamaFusableConfig())
 
     loader = LocalModelLoader(
@@ -70,91 +62,18 @@ class LFM2VLQModel(BaseQModel):
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
     require_load_processor = True
+    conversation_calibration = True
+    chat_template_kwargs = {"padding": True}
     require_trust_remote_code = False
     layer_modules_strict = False
 
-    def pre_quantize_generate_hook_start(self):
-        language_model = self.model.model.language_model
-        self.shell_module_materialize(language_model.embed_tokens, self.quantize_config.device)
-        self.shell_module_materialize(language_model.rotary_emb, self.quantize_config.device)
-        self.shell_module_materialize(language_model.embedding_norm, self.quantize_config.device)
-        self.shell_module_materialize(self.model.model.vision_tower, self.quantize_config.device)
-        self.shell_module_materialize(self.model.model.multi_modal_projector, self.quantize_config.device)
-
-    def pre_quantize_generate_hook_end(self):
-        language_model = self.model.model.language_model
-        if self.quantize_config.offload_to_disk:
-            offload_to_disk(
-                model=language_model,
-                module=language_model.embed_tokens,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=language_model,
-                module=language_model.rotary_emb,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=language_model,
-                module=language_model.embedding_norm,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=self.model.model,
-                module=self.model.model.vision_tower,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=self.model.model,
-                module=self.model.model.multi_modal_projector,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            return
-
-        language_model.embed_tokens = move_to(language_model.embed_tokens, device=CPU)
-        language_model.rotary_emb = move_to(language_model.rotary_emb, device=CPU)
-        language_model.embedding_norm = move_to(language_model.embedding_norm, device=CPU)
-        self.model.model.vision_tower = move_to(self.model.model.vision_tower, device=CPU)
-        self.model.model.multi_modal_projector = move_to(self.model.model.multi_modal_projector, device=CPU)
-
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
-
-    def load_processor(self) -> ProcessorMixin:
-        # BaseQModel already loaded the vendored processor with the normalized
-        # tokenizer through this definition's loader.
-        return self.processor
-
-    @classmethod
-    def prepare_inputs_for_conversations(
-        cls,
-        processor: ProcessorMixin,
-        conversations: list[dict] | list[list[dict]],
-    ):
-        return processor.apply_chat_template(
-            conversations,
-            add_generation_prompt=True,
-            padding=True,
-            return_tensors="pt",
-            return_dict=True,
-            tokenize=True,
-        )
-
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        label = type(self).__name__
-        pretokenized, conversations = split_calibration_dataset(calibration_dataset, label=label)
-        if pretokenized is not None:
-            return super().prepare_dataset(pretokenized, batch_size=batch_size, **kwargs)
-
-        sort, min_length = pop_conversation_calibration_options(kwargs, label=label)
-        processor = self.load_processor()
-        calib_data = []
-        for batch in batched_conversations(conversations, batch_size, process_func=self.preprocess_dataset):
-            calib_data.append(self.prepare_inputs_for_conversations(processor, batch))
-        del processor
-        return finalize_conversation_batches(
-            calib_data, sort=sort, min_length=min_length, label=label
-        )
+    calibration_device_modules = (
+        "model.language_model.embed_tokens",
+        "model.language_model.rotary_emb",
+        "model.language_model.embedding_norm",
+        "model.vision_tower",
+        "model.multi_modal_projector",
+    )
 
     def move_input_capture_example(self, example, data_device):
         for key, value in example.items():

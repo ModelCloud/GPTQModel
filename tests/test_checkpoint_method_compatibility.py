@@ -45,6 +45,7 @@ def test_unsupported_checkpoint_fails_before_model_or_disk_mutation(
     model = SimpleNamespace(
         quantize_config=config,
         model=linear,
+        quantized=False,
         _normalize_embed_quant_config=lambda **kwargs: None,
     )
     weights = {key: tensor.clone() for key, tensor in linear.state_dict().items()}

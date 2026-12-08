@@ -24,7 +24,7 @@ import pytest
 import torch
 
 from gptqmodel import GPTQModel
-from gptqmodel.looper import weight_only_looper as weight_only_looper_module
+from gptqmodel.looper import inflight_layer as run_exit_module
 from gptqmodel.looper.weight_only_looper import WeightOnlyLooper
 from gptqmodel.quantization import config as C
 
@@ -159,15 +159,18 @@ def test_failure_branch_restores_the_inflight_layer(monkeypatch):
     looper.processor = type(
         "_Processor",
         (),
-        {"release_failed_run": staticmethod(lambda: calls.append("release"))},
+        {
+            "release_failed_run": staticmethod(lambda: calls.append("release")),
+            "release_run_workspace": staticmethod(lambda: calls.append("workspace")),
+        },
     )()
     monkeypatch.setattr(
-        weight_only_looper_module,
+        run_exit_module,
         "rehome_failed_run_kernels",
         lambda _model: calls.append("kernels"),
     )
     monkeypatch.setattr(
-        weight_only_looper_module, "release_private_offload_root", lambda _model: None
+        run_exit_module, "release_private_offload_root", lambda _model: None
     )
 
     with pytest.raises(RuntimeError, match="layer failure"):
@@ -175,6 +178,7 @@ def test_failure_branch_restores_the_inflight_layer(monkeypatch):
 
     assert calls[0] == "inflight", calls
     assert "release" in calls and "kernels" in calls, calls
+    assert calls[-1] == "workspace", calls
 
 
 def test_success_path_clears_the_tracker():

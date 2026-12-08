@@ -11,7 +11,7 @@ from transformers import PretrainedConfig
 
 class ExaoneConfig(PretrainedConfig):
     model_type = "exaone"
-    keys_to_ignore_at_inference = ["past_key_values"]
+    keys_to_ignore_at_inference = ["cache"]
     attribute_map = {
         "num_hidden_layers": "num_layers",
         "hidden_act": "activation_function",
@@ -23,7 +23,7 @@ class ExaoneConfig(PretrainedConfig):
         num_layers=32, num_attention_heads=32, num_key_value_heads=None,
         intermediate_size=None, activation_function="silu", rope_theta=10000.0,
         rope_scaling=None, rope_parameters=None, embed_dropout=0.0,
-        attention_dropout=0.0, layer_norm_epsilon=1e-5, initializer_range=0.02,
+        attention_dropout=0.0, attention_bias=False, mlp_bias=False, layer_norm_epsilon=1e-5, initializer_range=0.02,
         use_cache=True, bos_token_id=0, eos_token_id=2, pad_token_id=None,
         tie_word_embeddings=True, **kwargs,
     ):
@@ -34,14 +34,14 @@ class ExaoneConfig(PretrainedConfig):
         self.num_attention_heads = num_attention_heads
         self.num_key_value_heads = num_key_value_heads or num_attention_heads
         self.head_dim = kwargs.pop("head_dim", hidden_size // num_attention_heads)
-        if hidden_size % num_attention_heads or self.head_dim != hidden_size // num_attention_heads:
-            raise ValueError("EXAONE 3 requires head_dim = hidden_size / num_attention_heads")
-        if self.head_dim % 2 or num_attention_heads % self.num_key_value_heads:
+        if self.head_dim <= 0 or self.head_dim % 2 or num_attention_heads % self.num_key_value_heads:
             raise ValueError("EXAONE 3 requires even head_dim and divisible grouped-query heads")
         self.intermediate_size = intermediate_size or 4 * hidden_size
         self.activation_function = kwargs.pop("hidden_act", activation_function)
         self.embed_dropout = embed_dropout
         self.attention_dropout = attention_dropout
+        self.attention_bias = attention_bias
+        self.mlp_bias = mlp_bias
         self.layer_norm_epsilon = kwargs.pop("rms_norm_eps", layer_norm_epsilon)
         self.initializer_range = initializer_range
         self.use_cache = use_cache

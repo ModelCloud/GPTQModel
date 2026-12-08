@@ -1,0 +1,367 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+from __future__ import annotations
+
+import hashlib
+import math
+import weakref
+
+import pytest
+import torch
+
+from gptqmodel.quantization.config import NVFP4Config
+from gptqmodel.quantization.nvfp4 import (
+    NVFP4_BLOCK,
+    NVFP4_MAX_HALF_WINDOW,
+    NVFP4Task,
+    _candidate_indices,
+    _damped_inverse_factor,
+    _e2m1_index,
+    _e2m1_index_finite,
+    _e2m1_values_finite,
+    e4m3_positive_values,
+    gptq_nvfp4_quantize,
+    max_scale_per_block,
+    nvfp4_global_scale,
+    round_e2m1,
+    schur_replay_group,
+)
+
+
+def _spd_hessian(columns: int, seed: int = 0) -> torch.Tensor:
+    generator = torch.Generator().manual_seed(seed)
+    samples = torch.randn(columns, 4 * columns, generator=generator)
+    hessian = samples @ samples.T / samples.shape[1]
+    hessian.diagonal().add_(0.05)
+    return hessian
+
+
+def _manual_commit(
+    weight: torch.Tensor,
+    u: torch.Tensor,
+    scales: torch.Tensor,
+    block: int = NVFP4_BLOCK,
+) -> torch.Tensor:
+    work = weight.clone()
+    for group in range(weight.shape[1] // block):
+        start = group * block
+        for offset in range(block):
+            column = start + offset
+            q = round_e2m1(work[:, column] / scales[:, group]) * scales[:, group]
+            error = (work[:, column] - q) / u[column, column]
+            work[:, column:] -= error[:, None] * u[column, column:]
+    return work
+
+
+def _objective(quantized: torch.Tensor, weight: torch.Tensor, hessian: torch.Tensor) -> float:
+    delta = quantized - weight
+    return (torch.trace(delta @ hessian @ delta.T) / weight.shape[0]).item()
+
+
+def test_e4m3_grid_is_the_126_positive_finite_values():
+    grid = e4m3_positive_values()
+    assert grid.numel() == 126
+    assert torch.all(grid > 0)
+    assert torch.all(grid[1:] > grid[:-1])
+    assert torch.equal(grid.to(torch.float8_e4m3fn).to(torch.float32), grid)
+    assert float(grid[-1]) == 448.0
+
+
+def test_round_e2m1_midpoints_are_round_to_nearest_even():
+    values = torch.tensor(
+        [-0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5,
+         3.0, 3.5, 4.0, 5.0, 6.0, 7.0, -0.25, -0.75, -1.25, -5.0],
+        dtype=torch.float32,
+    )
+    expected = torch.tensor(
+        [-0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.5, 2.0, 2.0, 2.0,
+         3.0, 4.0, 4.0, 4.0, 6.0, 6.0, -0.0, -1.0, -1.0, -4.0],
+        dtype=torch.float32,
+    )
+    assert torch.equal(round_e2m1(values), expected)
+    assert torch.equal(round_e2m1(values).signbit(), expected.signbit())
+
+
+def test_global_scale_and_zero_tensor():
+    weight = torch.zeros(4, 32)
+    global_scale = nvfp4_global_scale(weight.abs().amax())
+    assert torch.isfinite(global_scale)
+    assert float(global_scale) == 1.0
+    result = gptq_nvfp4_quantize(weight, torch.eye(32), selector="schur_replay")
+    assert torch.equal(result.weight, weight)
+    assert torch.all(result.scales > 0)
+
+
+def test_commit_matches_manual_max_commit():
+    generator = torch.Generator().manual_seed(7)
+    weight = torch.randn(8, 32, generator=generator)
+    hessian = _spd_hessian(32, seed=7)
+    result = gptq_nvfp4_quantize(weight, hessian, selector="max")
+    u = _damped_inverse_factor(hessian, 0.01)
+    assert torch.allclose(
+        result.weight, _manual_commit(weight, u, result.scales), rtol=1e-5, atol=1e-7
+    )
+
+
+def test_schur_commit_matches_manual_commit_and_keeps_group_guarantee():
+    generator = torch.Generator().manual_seed(11)
+    weight = torch.randn(16, 64, generator=generator) * 0.1
+    hessian = _spd_hessian(64, seed=11)
+    result = gptq_nvfp4_quantize(weight, hessian, selector="schur_replay")
+    u = _damped_inverse_factor(hessian, 0.01)
+    assert torch.allclose(
+        result.weight, _manual_commit(weight, u, result.scales), rtol=1e-5, atol=1e-7
+    )
+    assert result.stats is not None
+    tolerance = 1e-5 * max(1.0, abs(result.stats.old_score))
+    assert result.stats.new_score <= result.stats.old_score + tolerance
+    hessian = hessian.double()
+    hessian.diagonal().add_(0.01 * hessian.diagonal().mean())
+    delta = result.weight.double() - weight.double()
+    assert result.stats.new_score == pytest.approx(
+        ((delta @ hessian) * delta).sum().item(), rel=1e-6, abs=1e-8
+    )
+
+
+def test_group_scores_use_the_upper_factor():
+    generator = torch.Generator().manual_seed(13)
+    weight = torch.randn(4, NVFP4_BLOCK, generator=generator)
+    u = torch.eye(NVFP4_BLOCK)
+    u.diagonal(offset=1).fill_(0.5)
+    scale_2 = nvfp4_global_scale(weight.abs().amax())
+    old_scale = max_scale_per_block(weight, scale_2).squeeze(1)
+
+    selected, old_score, new_score = schur_replay_group(weight, u, old_scale, scale_2)
+
+    # Replay's column errors solve U.T @ error = weight - reconstructed.
+    # The Schur objective is their squared L2 norm for each row.
+    curvature = torch.linalg.inv(u.double().T @ u.double())
+    assert curvature[0, 1].abs() > 0.25
+    for scales, scores in ((old_scale, old_score), (selected, new_score)):
+        reconstructed = _manual_commit(weight, u, scales[:, None])
+        residual = (reconstructed - weight).double()
+        oracle = ((residual @ curvature) * residual).sum(-1)
+        torch.testing.assert_close(scores.double(), oracle, rtol=1e-6, atol=1e-8)
+
+
+def test_task_releases_reconstructed_weight_after_solve():
+    layer = torch.nn.Linear(NVFP4_BLOCK, 4, bias=False)
+    task = NVFP4Task(layer)
+    task.add_batch(torch.eye(NVFP4_BLOCK))
+    result, _, _ = task.quantize()
+    reconstructed = weakref.ref(result.weight)
+    task.free()
+    del result
+
+    assert reconstructed() is None
+
+
+def test_schur_replay_does_not_regress_the_synthetic_gptq_objective():
+    generator = torch.Generator().manual_seed(23)
+    weight = torch.randn(32, 128, generator=generator) * 0.05
+    hessian = _spd_hessian(128, seed=23)
+    baseline = gptq_nvfp4_quantize(weight, hessian, selector="max")
+    replay = gptq_nvfp4_quantize(weight, hessian, selector="schur_replay")
+    baseline_objective = _objective(baseline.weight, weight, hessian)
+    replay_objective = _objective(replay.weight, weight, hessian)
+    assert replay_objective <= baseline_objective + 1e-6 * max(1.0, baseline_objective)
+    assert replay.stats is not None
+    assert replay.stats.new_score <= replay.stats.old_score + 1e-5 * max(
+        1.0, abs(replay.stats.old_score)
+    )
+
+
+def test_bad_shapes_and_selectors_are_rejected():
+    with pytest.raises(ValueError):
+        gptq_nvfp4_quantize(torch.zeros(4), torch.eye(4))
+    with pytest.raises(ValueError):
+        gptq_nvfp4_quantize(torch.zeros(4, 32), torch.eye(16))
+    with pytest.raises(ValueError):
+        gptq_nvfp4_quantize(torch.zeros(4, 30), torch.eye(30))
+    with pytest.raises(ValueError):
+        gptq_nvfp4_quantize(torch.zeros(4, 32), torch.eye(32), selector="unknown")
+
+
+def test_quantizer_keeps_the_pinned_multigroup_payload():
+    """Pin the discrete payload across the cached-table and commit rewrite."""
+
+    generator = torch.Generator().manual_seed(101)
+    weight = torch.randn(12, 64, generator=generator) * 0.03
+    hessian = _spd_hessian(64, seed=101)
+    result = gptq_nvfp4_quantize(weight, hessian, selector="schur_replay")
+
+    assert result.stats is not None
+    assert result.stats.changed_groups == 29
+    assert result.stats.groups == 48
+    assert hashlib.sha256(result.packed.numpy().tobytes()).hexdigest() == (
+        "2a7e1cce77c53fb15add1e64cf51fa4e3f35811ff8d580ccc8c30c08d0a33e18"
+    )
+    assert hashlib.sha256(result.scale_codes.numpy().tobytes()).hexdigest() == (
+        "386ababa2977565b7b4063591379637d38e0176809ccbd80b5328f8eb9b3d597"
+    )
+
+
+def test_schur_scores_stay_finite_for_large_finite_weights():
+    """Scores must not overflow once a row's weights approach the FP32 range.
+
+    Squaring the unnormalized residual exceeds the work dtype above roughly
+    ``1e19``.  Every candidate then scores ``+inf`` and the selector silently
+    keeps the incoming max scale.  A power-of-two rescale of the same layer is
+    an exact transform of the objective, so the discrete payload must not
+    change while the reported scores stay finite and scale with it.
+    """
+
+    generator = torch.Generator().manual_seed(101)
+    weight = torch.randn(12, 64, generator=generator) * 0.03
+    hessian = _spd_hessian(64, seed=101)
+    base = gptq_nvfp4_quantize(weight, hessian, selector="schur_replay")
+    assert base.stats is not None
+    assert base.stats.changed_groups > 0
+
+    exponent = 100
+    scaled_weight = weight * math.ldexp(1.0, exponent)
+    scaled = gptq_nvfp4_quantize(scaled_weight, hessian, selector="schur_replay")
+
+    assert scaled.stats is not None
+    assert math.isfinite(scaled.stats.old_score)
+    assert math.isfinite(scaled.stats.new_score)
+    assert scaled.stats.changed_groups == base.stats.changed_groups
+    assert torch.equal(scaled.packed, base.packed)
+    assert torch.equal(scaled.scale_codes, base.scale_codes)
+    assert scaled.stats.old_score == pytest.approx(
+        math.ldexp(base.stats.old_score, 2 * exponent), rel=1e-12
+    )
+    assert scaled.stats.new_score == pytest.approx(
+        math.ldexp(base.stats.new_score, 2 * exponent), rel=1e-12
+    )
+
+
+@pytest.mark.parametrize("magnitude", [1e20, 1e25, 1e30, 1e37])
+def test_schur_scores_stay_finite_at_large_weight_magnitudes(magnitude):
+    generator = torch.Generator().manual_seed(5)
+    weight = torch.randn(4, 64, generator=generator) * magnitude
+    hessian = _spd_hessian(64, seed=5)
+
+    result = gptq_nvfp4_quantize(weight, hessian, selector="schur_replay")
+
+    assert result.stats is not None
+    assert math.isfinite(result.stats.old_score)
+    assert math.isfinite(result.stats.new_score)
+    assert result.stats.new_score <= result.stats.old_score + 1e-5 * abs(
+        result.stats.old_score
+    )
+
+
+def test_finite_rounding_path_matches_the_public_rounding():
+    values = torch.linspace(-8.0, 8.0, 200001)
+    values = torch.cat(
+        (values, torch.tensor([float("inf"), float("-inf")], dtype=values.dtype))
+    )
+
+    assert torch.equal(_e2m1_index_finite(values), _e2m1_index(values))
+    assert torch.equal(_e2m1_values_finite(values), round_e2m1(values))
+
+
+def test_finite_replay_path_matches_the_public_path():
+    generator = torch.Generator().manual_seed(31)
+    weight = torch.randn(37, NVFP4_BLOCK, generator=generator) * 0.05
+    u = torch.triu(torch.randn(NVFP4_BLOCK, NVFP4_BLOCK, generator=generator))
+    u = u + torch.eye(NVFP4_BLOCK) * 2.0
+    global_scale = nvfp4_global_scale(weight.abs().amax())
+    old_scale = max_scale_per_block(weight, global_scale).squeeze(1)
+    grid = e4m3_positive_values() * global_scale
+
+    public = schur_replay_group(weight, u, old_scale, global_scale, grid=grid)
+    finite = schur_replay_group(
+        weight, u, old_scale, global_scale, grid=grid, finite=True
+    )
+
+    assert torch.equal(finite[0], public[0])
+    assert torch.equal(finite[1], public[1])
+    assert torch.equal(finite[2], public[2])
+
+
+def _small_replay_inputs(rows: int = 4, seed: int = 0):
+    generator = torch.Generator().manual_seed(seed)
+    weight = torch.randn(rows, NVFP4_BLOCK, generator=generator) * 0.05
+    u = torch.triu(torch.randn(NVFP4_BLOCK, NVFP4_BLOCK, generator=generator))
+    u = u + torch.eye(NVFP4_BLOCK) * 2.0
+    global_scale = nvfp4_global_scale(weight.abs().amax())
+    old_scale = max_scale_per_block(weight, global_scale).squeeze(1)
+    grid = e4m3_positive_values() * global_scale
+    return weight, u, old_scale, global_scale, grid
+
+
+_INVALID_HALF_WINDOWS = [-1, NVFP4_MAX_HALF_WINDOW + 1, 100000, -0.5, 32.5, 4.0, True, "4", math.inf]
+
+
+@pytest.mark.parametrize("half_window", _INVALID_HALF_WINDOWS)
+def test_replay_rejects_invalid_half_window(half_window):
+    weight, u, old_scale, global_scale, grid = _small_replay_inputs()
+    with pytest.raises(ValueError, match="half_window"):
+        schur_replay_group(
+            weight,
+            u,
+            old_scale,
+            global_scale,
+            grid=grid,
+            half_window=half_window,
+        )
+
+
+@pytest.mark.parametrize("half_window", _INVALID_HALF_WINDOWS)
+def test_solver_rejects_invalid_half_window(half_window):
+    weight, _, _, _, _ = _small_replay_inputs()
+    with pytest.raises(ValueError, match="half_window"):
+        gptq_nvfp4_quantize(weight, torch.eye(NVFP4_BLOCK), half_window=half_window)
+
+
+@pytest.mark.parametrize("half_window", _INVALID_HALF_WINDOWS)
+def test_config_rejects_invalid_half_window(half_window):
+    with pytest.raises(ValueError, match="half_window"):
+        NVFP4Config(half_window=half_window, offload_to_disk=False)
+
+
+def test_task_does_not_coerce_a_mutated_half_window():
+    cfg = NVFP4Config(offload_to_disk=False)
+    task = NVFP4Task(torch.nn.Linear(NVFP4_BLOCK, 4, bias=False), qcfg=cfg)
+    task.add_batch(torch.eye(NVFP4_BLOCK))
+    cfg.half_window = 32.5
+
+    with pytest.raises(ValueError, match="half_window"):
+        task.quantize()
+
+
+@pytest.mark.parametrize("half_window", [0, NVFP4_MAX_HALF_WINDOW])
+def test_half_window_bounds_are_accepted(half_window):
+    weight, u, old_scale, global_scale, grid = _small_replay_inputs()
+    selected, old_score, new_score = schur_replay_group(
+        weight,
+        u,
+        old_scale,
+        global_scale,
+        grid=grid,
+        half_window=half_window,
+    )
+    cfg = NVFP4Config(half_window=half_window, offload_to_disk=False)
+    result = gptq_nvfp4_quantize(weight, torch.eye(NVFP4_BLOCK), half_window=cfg.half_window)
+
+    assert cfg.half_window == half_window
+    assert torch.isfinite(result.weight).all()
+    assert torch.isfinite(selected).all()
+    assert torch.all(selected > 0)
+    assert torch.isfinite(old_score).all()
+    assert torch.isfinite(new_score).all()
+
+
+@pytest.mark.parametrize("half_window", [0, 1, 4, NVFP4_MAX_HALF_WINDOW])
+def test_candidate_count_is_two_half_window_plus_two(half_window):
+    weight, _, old_scale, _, grid = _small_replay_inputs()
+    indices = _candidate_indices(
+        old_scale.clone(), old_scale, grid, half_window
+    )
+
+    assert indices.shape == (weight.shape[0], 2 * half_window + 2)
+    assert int(indices.min()) >= 0
+    assert int(indices.max()) < grid.numel()

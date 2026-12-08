@@ -1,5 +1,5 @@
-# Vendored from huggingface/transformers v5.23.0 (Apache-2.0) by GPT-QModel.
-# Do not edit by hand except to keep it on the 5.23 ABI; see docs/transformers5-model-ports.md.
+# Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
+# Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
 # Copyright 2026 the HuggingFace Team. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -61,8 +61,9 @@ class MuseGlimmerProcessor(ProcessorMixin):
         vision_data = {}
         if image_sizes is not None:
             merge_size = self.image_processor.merge_size
+            images_kwargs = self._merge_kwargs(**kwargs)["images_kwargs"]
             num_image_patches = [
-                self.image_processor.get_number_of_image_patches(height, width, kwargs)
+                self.image_processor.get_number_of_image_patches(height, width, images_kwargs)
                 for height, width in image_sizes
             ]
             num_image_tokens = [patches // merge_size**2 for patches in num_image_patches]

@@ -165,7 +165,7 @@ def test_loop_processor_accepts_unsized_calibration_dataset(monkeypatch, tmp_pat
 
 
 def test_loop_processor_accepts_hf_iterable_dataset(monkeypatch, tmp_path):
-    datasets = pytest.importorskip("datasets")
+    from datashoal import hf_compat as datasets
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(LoopProcessor, "_init_device_smi_handles", lambda _self: {})
@@ -175,7 +175,7 @@ def test_loop_processor_accepts_hf_iterable_dataset(monkeypatch, tmp_path):
         {"input_ids": torch.arange(16), "attention_mask": torch.ones(16, dtype=torch.long)},
         {"input_ids": torch.arange(32), "attention_mask": torch.ones(32, dtype=torch.long)},
     ]
-    stream = datasets.IterableDataset.from_generator(
+    stream = datasets.IterableDataset(
         lambda: ({"text": text} for text in ("a", "b"))
     )
     assert isinstance(stream, datasets.IterableDataset)

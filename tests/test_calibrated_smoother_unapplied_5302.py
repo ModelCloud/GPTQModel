@@ -19,6 +19,7 @@ the fix. The end-to-end assertions use the model weights rather than the config
 so a future regression cannot pass by only rejecting or only accepting.
 """
 
+import re
 from functools import partial
 
 import pytest
@@ -178,7 +179,10 @@ def test_rtn_smoother_still_changes_the_quantized_weights():
     smooth_w, smooth_s, smooth_z = packed(SmoothMAD(k=1.0))
 
     assert not torch.equal(plain_w, smooth_w), "the smoother must reach the packed weights"
-    assert not torch.equal(plain_s, smooth_s), "the smoother must reach the scales"
+    # SmoothMAD may only trim a weight within half a grid step (#6174). On
+    # these Gaussian rows every group extreme lies farther outside the k=1
+    # window, so it is kept and the scale grid matches the plain run.
+    assert torch.equal(plain_s, smooth_s), "SmoothMAD must keep the group extremes that set the scales"
     # Symmetric 4-bit stores a fixed zero point of 8 in every group, so the
     # zero tensor is not a signal here; the weights and scales are.
     assert torch.equal(plain_z, smooth_z)
@@ -212,7 +216,9 @@ def test_gptq_fallback_smoother_still_changes_the_fallback_grid():
     smoothed = fallback_grid(SmoothMAD(k=1.0, group_size_threshold=16))
 
     assert not torch.equal(plain[0], smoothed[0]), "the fallback smoother must reach the weights"
-    assert not torch.equal(plain[1], smoothed[1]), "the fallback smoother must reach the scales"
+    # As in the RTN control, SmoothMAD keeps the group extremes (#6174), so the
+    # fallback grid's scales match the plain fallback.
+    assert torch.equal(plain[1], smoothed[1]), "SmoothMAD must keep the group extremes that set the scales"
 
 
 # --- load path: a pre-fix checkpoint must still load ------------------------
@@ -297,3 +303,65 @@ def test_calibration_config_is_untouched():
 
     calibration = CalibrationConfig(dataset=["a b c d"])
     assert calibration.dataset == ["a b c d"]
+
+
+# --- construction, `dynamic` rules and checkpoint load share one rule set ----
+
+
+#: Class -> (rejects a top-level `smoother`, rejects `fallback.smooth`), listed
+#: by hand from #5302 and #5401 so a drifted rule fails here.
+SMOOTHER_MATRIX = {
+    "GPTQConfig": (True, False),
+    "ADMMQConfig": (True, False),
+    "QQQConfig": (True, False),
+    "AWQConfig": (True, True),
+    "ParoConfig": (True, True),
+    "VPTQConfig": (True, True),
+    "MacaqConfig": (True, True),
+    "EXL3Config": (True, True),
+    "RTNConfig": (False, True),
+    "GGUFConfig": (False, True),
+    "BitsAndBytesConfig": (False, True),
+    "FP8Config": (True, True),
+    "NF12Config": (True, True),
+    "TTBlockfloatConfig": (True, True),
+    "CPTCConfig": (True, True),
+}
+
+
+@pytest.mark.parametrize("name", sorted(SMOOTHER_MATRIX))
+@pytest.mark.parametrize("key", ["smoother", "fallback"])
+def test_construction_dynamic_rule_and_checkpoint_load_agree(name, key):
+    cls = getattr(C, name)
+    rejected = SMOOTHER_MATRIX[name][key == "fallback"]
+    field = "smoother" if key == "smoother" else "fallback.smooth"
+
+    def value():
+        return "mad" if key == "smoother" else {"strategy": "rtn", "smooth": "mad"}
+
+    builds = [(lambda: cls(**{key: value()}), field)]
+    if name != "MacaqConfig":  # MACaQ refuses both keys in `dynamic` before this check
+        builds.append((lambda: cls(dynamic={"r": {key: value()}}), f"dynamic['r'].{field}"))
+    for build, label in builds:
+        if rejected:
+            with pytest.raises(ValueError, match=re.escape(f"`{label}` is not ") + "(applied|supported) by the"):
+                build()
+        else:
+            build()
+
+    if name == "CPTCConfig":
+        # The checkpoint drop resolves weight-only classes from an explicit
+        # list that does not name CPTC, so its load path is not covered here.
+        return
+    payload = cls().to_dict()
+    payload[key] = value()
+    if key in payload.get("meta", {}):
+        payload["meta"][key] = value()
+    payload["dynamic"] = {"r": {key: value()}}
+
+    restored = QuantizeConfig.from_quant_config(payload)
+
+    assert type(restored) is cls
+    smoother = restored.smoother if key == "smoother" else restored.fallback.smooth
+    assert (smoother is None) is rejected
+    assert (key in restored.dynamic["r"]) is not rejected

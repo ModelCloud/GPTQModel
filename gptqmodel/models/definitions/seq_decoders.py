@@ -1,0 +1,93 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+from ..base import BaseQModel
+from ..local import DecoderCheckpointLoader
+
+
+class StandaloneDecoderLoader(DecoderCheckpointLoader):
+    def validate_checkpoint(self, config):
+        super().validate_checkpoint(config)
+        if not config.architectures and (not getattr(config, "is_decoder", False) or config.is_encoder_decoder):
+            task = self.model_class.rsplit(".", 1)[-1]
+            raise ValueError(f"This quantization definition requires a standalone {task} checkpoint.")
+
+
+def _loader(family):
+    prefix = "gptqmodel.models.ports.seq_decoders."
+    return StandaloneDecoderLoader(config_class=prefix + family + "Config", model_class=prefix + family + "ForCausalLM")
+
+
+class BartQModel(BaseQModel):
+    loader = StandaloneDecoderLoader(config_class="gptqmodel.models.ports.native.bart.configuration_bart.BartConfig",
+                                     model_class="gptqmodel.models.ports.native.bart.modeling_bart.BartForCausalLM")
+    module_tree = ["model", "decoder", "layers", "#", {
+        "self_attn_layer_norm:!": (), "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "out_proj:1"),
+        "encoder_attn_layer_norm:!": (), "encoder_attn:!": (),
+        "final_layer_norm:!": (), "fc1": ("fc1",), "fc2": ("fc2",),
+    }]
+
+    def awq_fold_declarations(self, layer):
+        # The standalone calibration dataset executes self-attention and the FFN.
+        # Cross-attention retains its trained weights for callers supplying encoder states.
+        return []
+
+
+class WhisperDecoderQModel(BartQModel):
+    loader = StandaloneDecoderLoader(config_class="gptqmodel.models.ports.native.whisper.configuration_whisper.WhisperConfig",
+                                     model_class="gptqmodel.models.ports.native.whisper.modeling_whisper.WhisperForCausalLM")
+    pre_lm_head_norm_module = "model.decoder.layer_norm"
+    lm_head = "proj_out"
+
+
+class WhisperConditionalQModel(WhisperDecoderQModel):
+    loader = DecoderCheckpointLoader(
+        config_class=WhisperDecoderQModel.loader.config_class,
+        model_class="gptqmodel.models.ports.native.whisper.modeling_whisper.WhisperForConditionalGeneration",
+    )
+    module_tree = [*WhisperDecoderQModel.module_tree[:-1], {
+        **WhisperDecoderQModel.module_tree[-1],
+        "encoder_attn:!": ("q_proj:!", "k_proj:!", "v_proj:!", "out_proj:!"),
+    }]
+
+
+def whisper_definition(architectures):
+    if architectures == ["WhisperForConditionalGeneration"]:
+        return WhisperConditionalQModel
+    return WhisperDecoderQModel
+
+
+class BigBirdPegasusQModel(BartQModel):
+    loader = _loader("BigBirdPegasus")
+
+
+class BlenderbotQModel(BartQModel):
+    loader = _loader("Blenderbot")
+
+
+class BlenderbotSmallQModel(BartQModel):
+    loader = _loader("BlenderbotSmall")
+
+
+class MarianQModel(BartQModel):
+    loader = _loader("Marian")
+
+
+class MBartQModel(BartQModel):
+    loader = _loader("MBart")
+
+
+class MvpQModel(BartQModel):
+    loader = _loader("Mvp")
+
+
+class PegasusQModel(BartQModel):
+    loader = _loader("Pegasus")
+
+
+class PLBartQModel(BartQModel):
+    loader = _loader("PLBart")
+
+
+class TrOCRQModel(BartQModel):
+    loader = _loader("TrOCR")
+    lm_head = "output_projection"

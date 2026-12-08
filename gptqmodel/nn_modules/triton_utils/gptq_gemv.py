@@ -152,10 +152,11 @@ def block_k_for(in_features: int, arch=None) -> int:
 
 @triton_jit
 def _gptq_gemv_kernel(
-    x_ptr, qweight_ptr, scales_ptr, qzeros_ptr, g_idx_ptr, out_ptr,
+    x_ptr, qweight_ptr, scales_ptr, qzeros_ptr, g_idx_ptr, input_scale_ptr, out_ptr,
     in_features: tl.constexpr, out_features: tl.constexpr,
     num_groups: tl.constexpr, block_k: tl.constexpr, block_n: tl.constexpr,
     bits: tl.constexpr,
+    has_input_scale: tl.constexpr,
 ):
     pack_factor: tl.constexpr = 32 // bits
     maxq: tl.constexpr = (1 << bits) - 1
@@ -184,7 +185,16 @@ def _gptq_gemv_kernel(
         ).to(tl.float32)
         codes = (weight_words >> ((rows[:, None] % pack_factor) * bits)) & maxq
         zeros = (zero_words >> ((cols[None, :] % pack_factor) * bits)) & maxq
-        weights = ((codes - zeros).to(tl.float32) * scales).to(x_ptr.dtype.element_ty).to(tl.float32)
+        weights = (codes - zeros).to(tl.float32) * scales
+        if has_input_scale:
+            # Fold into FP32 weights before the reduction. Scaling an
+            # activation first can overflow even when its contribution fits.
+            input_scale = tl.load(
+                input_scale_ptr + rows, row_mask, other=1.0,
+            ).to(tl.float32)
+            weights = weights * input_scale[:, None]
+        else:
+            weights = weights.to(x_ptr.dtype.element_ty).to(tl.float32)
         accumulator += activations[:, None] * weights
 
     result = tl.sum(accumulator, axis=0)
@@ -193,19 +203,24 @@ def _gptq_gemv_kernel(
 
 def gptq_gemv(x: torch.Tensor, qweight: torch.Tensor, scales: torch.Tensor,
               qzeros: torch.Tensor, g_idx: torch.Tensor,
-              out_dtype: torch.dtype = None, bits: int = 4) -> torch.Tensor:
+              out_dtype: torch.dtype = None, bits: int = 4, *,
+              input_scale: torch.Tensor | None = None) -> torch.Tensor:
     in_features = x.shape[1]
     out_features = qweight.shape[1]
     cfg = launch_config(x.device)
     block_k = block_k_for(in_features, x.device)
     block_n = cfg.block_n
+    # An unused scale pointer keeps one kernel signature; the constexpr below
+    # removes the load entirely for ordinary GPTQ calls.
+    input_scale_ptr = x if input_scale is None else input_scale
     output = torch.empty(
         (x.shape[0], out_features), device=x.device, dtype=x.dtype if out_dtype is None else out_dtype,
     )
     with torch.cuda.device(x.device):
         _gptq_gemv_kernel[(triton.cdiv(out_features, block_n), x.shape[0])](
-            x, qweight, scales, qzeros, g_idx, output,
+            x, qweight, scales, qzeros, g_idx, input_scale_ptr, output,
             in_features, out_features, scales.shape[0], block_k, block_n, bits,
+            input_scale is not None,
             num_warps=cfg.num_warps,
         )
     return output

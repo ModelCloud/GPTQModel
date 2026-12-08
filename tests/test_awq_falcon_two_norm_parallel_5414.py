@@ -74,9 +74,12 @@ def test_two_norm_parallel_groups_use_their_branch_norm():
     )
     groups = _groups_by_source(layer, nodes)
 
+    # The declarations do not emit the tracker's width-dropped
+    # `query_key_value -> dense` candidate (the fused QKV output is wider than
+    # the attention output projection's input), so only the two norm folds
+    # remain.
     assert groups == {
         "ln_attn": {"self_attention.query_key_value"},
-        "self_attention.query_key_value": {"self_attention.dense"},
         "ln_mlp": {"mlp.dense_h_to_4h"},
     }
     # The attention output projection must never scale the MLP input.
@@ -115,8 +118,9 @@ def test_sequential_control_keeps_the_post_attention_norm_group():
     _, layer, nodes = _tiny_falcon(parallel_attn=False, new_decoder_architecture=False)
     groups = _groups_by_source(layer, nodes)
 
+    # As above, the width-dropped `query_key_value -> dense` candidate is not
+    # part of the declaration plan.
     assert groups == {
         "input_layernorm": {"self_attention.query_key_value"},
-        "self_attention.query_key_value": {"self_attention.dense"},
         "post_attention_layernorm": {"mlp.dense_h_to_4h"},
     }

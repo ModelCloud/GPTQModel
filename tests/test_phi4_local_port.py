@@ -12,6 +12,7 @@ from gptqmodel.models.definitions.phi4 import Phi4MMGPTQ
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.phi4.configuration_phi4 import Phi4MMConfig
 from gptqmodel.models.ports.phi4.modeling_phi4 import Phi4MMForCausalLM
+from gptqmodel.utils.artifact_security import UnsafeModelArtifactError
 from tests.port_assets import iter_port_assets, read_port_asset
 
 
@@ -438,7 +439,8 @@ def test_public_owned_model_tokenizer_processor_and_asset_repair(tmp_path, monke
     asset.write_text("{broken")
     with pytest.raises(json.JSONDecodeError):
         Phi4MMGPTQ.loader.load_processor(path, tokenizer=wrapped.tokenizer, trust_remote_code=trust)
-    with pytest.raises(json.JSONDecodeError):
+    # #6475: GPTQModel.load screens checkpoint metadata before the processor parses it.
+    with pytest.raises(UnsafeModelArtifactError, match="invalid JSON"):
         GPTQModel.load(
             str(path), device="cpu", dtype=torch.float32, trust_remote_code=trust, attn_implementation="eager"
         )

@@ -3,13 +3,10 @@
 
 import json
 
-import accelerate
 import pytest
 import torch
 from safetensors.torch import save_file
-from tokenizers import Tokenizer
-from tokenizers.models import WordLevel
-from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+from transformers import LlamaConfig, LlamaForCausalLM
 
 from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
@@ -19,6 +16,8 @@ from gptqmodel.utils.model import (
     convert_gptq_v2_to_v1_format,
     validate_checkpoint_qweights,
 )
+from gptqmodel.weight_loader import Placement, WeightLoader
+from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
 QWEIGHT_KEY = "model.layers.0.self_attn.q_proj.qweight"
@@ -89,13 +88,9 @@ def _save_checkpoint(path, format, sharded, missing=None, tied=False, stale_inde
     config.architectures = ["LlamaForCausalLM"]
     config.save_pretrained(path)
     qcfg.save_pretrained(str(path))
-    tokenizer = PreTrainedTokenizerFast(
-        tokenizer_object=Tokenizer(WordLevel({"[UNK]": 0, "[BOS]": 1, "[EOS]": 2}, unk_token="[UNK]")),
-        unk_token="[UNK]",
-        bos_token="[BOS]",
-        eos_token="[EOS]",
-    )
-    tokenizer.save_pretrained(path)
+    # #6386 rejects a tokenizer that cannot encode text; a three-token
+    # `WordLevel` vocabulary is all-special and therefore unusable.
+    write_tiny_tokenizer(path, vocab_size=config.vocab_size)
     return state
 
 
@@ -155,7 +150,7 @@ def test_shared_quantized_module_loads_through_saved_alias(tmp_path):
     save_file(state, str(checkpoint), metadata={"format": "pt"})
 
     validate_checkpoint_qweights(model, checkpoint, FORMAT.GPTQ_V2)
-    accelerate.load_checkpoint_in_model(model, str(checkpoint), device_map={"": "cpu"})
+    WeightLoader(Placement.single("cpu")).load(model, str(checkpoint))
 
     assert model.first is model.second
     torch.testing.assert_close(model.first.qweight, state["second.qweight"])

@@ -39,10 +39,9 @@ flowchart TD
     A[GPTQModel.load quantized MoE] --> B[model.save]
     B --> C[get_model_with_quantize]
     C --> D[from_config keeps fused 3-D experts]
-    D --> E[_meta_fused_expert_params<br/>fused projections -> meta]
-    E --> F[_convert_model_with_defuser<br/>same conversion as the load path]
-    F --> G[_materialize_meta_expert_linears<br/>empty host storage]
-    G --> H[make_quant replaces per-expert nn.Linear]
+    D --> E["_defuse_export_shell<br/>fused projections -> meta, Defuser split,<br/>empty host storage"]
+    E --> S["_select_export_shell_modules<br/>declared leaves, embeddings, lm_head"]
+    S --> H[make_quant replaces per-expert nn.Linear]
     H --> I[load_checkpoint_in_model fills packed weights]
     I --> J{checkpoint quantized key<br/>has no shell slot?}
     J -- yes --> K[raise ValueError<br/>no checkpoint written]
@@ -50,11 +49,18 @@ flowchart TD
     style K fill:#ffebee
 ```
 
-The defuse sequence is the one already used by the quantized-load path
-(`gptqmodel/models/loader.py`): park the fused tensors on `meta` so Defuser does
-not copy them to the host, split them into per-expert linears, then give those
-shells empty host storage. `make_quant` replaces them with the quantized
-kernels, and the checkpoint loader fills the packed bytes.
+`from_quantized` and `get_model_with_quantize` call the same two helpers in
+`gptqmodel/models/loader.py`, so the load and re-save shells cannot drift.
+`_defuse_export_shell` parks the fused tensors on `meta` so Defuser does not
+copy them to the host, splits them into per-expert linears, then gives those
+shells empty host storage. `_select_export_shell_modules` picks the modules
+`make_quant` replaces: declared layer leaves of the effective module tree
+(after `dynamic` `-:` rules and Optimum inclusions), plus checkpoint-quantized
+embedding endpoints and `lm_head` when `qcfg.lm_head` is set. The loader passes
+the definition class with its effective-tree context; the writer passes the
+model instance, which binds its own effective tree. `make_quant` replaces the
+selected modules with the quantized kernels, and the checkpoint loader fills
+the packed bytes.
 
 ## Fail-closed contract
 

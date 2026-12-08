@@ -95,8 +95,12 @@ def test_public_load_selects_definition_owned_processor(tmp_path, monkeypatch, t
     checkpoint = tmp_path / subfolder
     checkpoint.mkdir(exist_ok=True)
     InternLMForCausalLM(config).eval().save_pretrained(checkpoint)
+    # #6386 rejects a tokenizer that cannot encode ordinary text: without an
+    # `unk_token` a `WordLevel` model maps unknown words to nothing.
     tokenizer = PreTrainedTokenizerFast(
-        tokenizer_object=Tokenizer(WordLevel({"<pad>": 0, "<s>": 1, "</s>": 2, "hello": 3})),
+        tokenizer_object=Tokenizer(
+            WordLevel({"<pad>": 0, "<s>": 1, "</s>": 2, "hello": 3}, unk_token="<pad>")
+        ),
         pad_token="<pad>", bos_token="<s>", eos_token="</s>",
     )
     tokenizer.save_pretrained(checkpoint)

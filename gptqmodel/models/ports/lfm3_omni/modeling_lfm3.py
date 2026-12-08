@@ -20,7 +20,6 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 from transformers import initialization as init
-from transformers.activations import ACT2FN
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.integrations.accelerate import force_accelerate_hooks
@@ -35,9 +34,12 @@ from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_u
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, auto_docstring, torch_compilable_check
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.import_utils import is_tracing
 from transformers.utils.output_capturing import capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
 
 from .configuration_lfm3 import Lfm3Config
 
@@ -368,7 +370,13 @@ class Lfm3ShortConv(nn.Module):
         use_precomputed_states = past_key_values is not None and past_key_values.has_previous_state(self.layer_idx)
         use_kernels = 2 <= self.conv_kernel_size <= 4
 
-        if use_precomputed_states and seq_len == 1 and not past_key_values.layers[self.layer_idx].record_past:
+        # Request-owned pages gather a temporary batch of convolution states.
+        # Update those states through the cache API so each row is written back.
+        inplace_decode = use_precomputed_states and seq_len == 1 and not getattr(
+            past_key_values, "is_paged_dispatch_cache", False
+        )
+        if inplace_decode and not past_key_values.layers[self.layer_idx].record_past:
+            past_key_values.increase_count(self.layer_idx, state_idx=0)
             conv_state = past_key_values.layers[self.layer_idx].conv_states[0]
             if use_kernels:
                 hidden_states = causal_conv1d_update(
@@ -519,7 +527,7 @@ class Lfm3PreTrainedModel(PreTrainedModel):
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
     _no_split_modules = ["Lfm3DecoderLayer"]
-    _skip_keys_device_placement = ["past_key_values"]
+    _skip_keys_device_placement = ["cache"]
     _supports_flash_attn = True
     _supports_sdpa = True
     _supports_flex_attn = True
@@ -591,12 +599,13 @@ class Lfm3Model(Lfm3PreTrainedModel):
     @merge_with_config_defaults
     @capture_outputs
     @auto_docstring
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
         attention_mask: torch.Tensor | None = None,
         position_ids: torch.LongTensor | None = None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         inputs_embeds: torch.FloatTensor | None = None,
         use_cache: bool | None = None,
         **kwargs: Unpack[TransformersKwargs],
@@ -617,14 +626,14 @@ class Lfm3Model(Lfm3PreTrainedModel):
         if inputs_embeds is None:
             inputs_embeds = self.embed_tokens(input_ids)
 
-        if use_cache and past_key_values is None:
-            past_key_values = DynamicCache(config=self.config)
-        filled = past_key_values is not None and (
-            past_key_values.get_seq_length() > 0
+        if use_cache and cache is None:
+            cache = DynamicCache(config=self.config)
+        filled = cache is not None and (
+            cache.get_seq_length() > 0
             if any(t != "conv" for t in self.config.layer_types)
-            else past_key_values.has_previous_state()
+            else cache.has_previous_state()
         )
-        packed_cache = getattr(past_key_values, "lfm3_packed", None)
+        packed_cache = getattr(cache, "lfm3_packed", None)
         if isinstance(packed_cache, torch.Tensor) or packed_cache:
             # Reset layers have no history to mix. Ordinary caches carry a Python `False` and skip this, so the decode
             # steps do no tensor work here; only a compiled packed prefill leaves a tensor flag, and `filled` stays
@@ -636,11 +645,11 @@ class Lfm3Model(Lfm3PreTrainedModel):
             if isinstance(packed_cache, torch.Tensor):
                 torch_compilable_check(~packed_cache, packed_message)
                 if not is_tracing(packed_cache):
-                    past_key_values.lfm3_packed = bool(packed_cache)
+                    cache.lfm3_packed = bool(packed_cache)
             elif packed_cache:
                 raise ValueError(packed_message)
             else:
-                past_key_values.lfm3_packed = False
+                cache.lfm3_packed = False
 
         # The mask utilities detect packing only with `attention_mask=None`, so a multi-token forward with explicit
         # positions drops the all-ones mask tokenizers emit (a data-dependent check, hence not when traced).
@@ -655,7 +664,7 @@ class Lfm3Model(Lfm3PreTrainedModel):
             attention_mask = None
         seq_idx = None
         if position_ids is None:
-            past_seen_tokens = past_key_values.get_seq_length() if past_key_values is not None else 0
+            past_seen_tokens = cache.get_seq_length() if cache is not None else 0
             position_ids = torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device) + past_seen_tokens
             position_ids = position_ids.unsqueeze(0)
         elif explicit_positions and not isinstance(attention_mask, dict):
@@ -691,25 +700,25 @@ class Lfm3Model(Lfm3PreTrainedModel):
                     # or may not isolate documents, so the cache records the packing and is never continued
                     steps = torch.diff(position_ids, dim=-1)
                     packed = ((steps != 1) & ~((steps == 0) & (position_ids[:, :-1] == 0))).any()
-                if past_key_values is not None:
+                if cache is not None:
                     # resolved here, where the prefill already syncs, so the decode steps carry a Python flag: no
                     # per-step host sync, data-dependent op or CUDA-graph output on the cache
-                    past_key_values.lfm3_packed = packed if is_tracing(position_ids) else bool(packed)
+                    cache.lfm3_packed = packed if is_tracing(position_ids) else bool(packed)
 
         if not isinstance(causal_mask_mapping := attention_mask, dict):
             mask_kwargs = {
                 "config": self.config,
                 "inputs_embeds": inputs_embeds,
                 "attention_mask": attention_mask,
-                "past_key_values": past_key_values,
+                "past_key_values": cache,
                 "position_ids": position_ids,
             }
             # The mask utilities only isolate packed documents without a cache, and an empty cache adds nothing.
             layer_types = self.config.layer_types
-            if seq_idx is not None and past_key_values is not None:
+            if seq_idx is not None and cache is not None:
                 attention_layer = next((i for i, t in enumerate(layer_types) if t != "conv"), None)
-                if attention_layer is not None and past_key_values.get_seq_length(attention_layer) == 0:
-                    if past_key_values.is_compileable:
+                if attention_layer is not None and cache.get_seq_length(attention_layer) == 0:
+                    if cache.is_compileable:
                         # static layers always return their full length, so the masks are sized by the cache, which
                         # isolates neither documents nor positional-only left padding
                         torch_compilable_check(
@@ -735,7 +744,7 @@ class Lfm3Model(Lfm3PreTrainedModel):
                 attention_mask=causal_mask_mapping[layer_type],
                 position_embeddings=position_embeddings.get(layer_type),
                 position_ids=position_ids,
-                past_key_values=past_key_values,
+                past_key_values=cache,
                 seq_idx=seq_idx,
                 **kwargs,
             )
@@ -744,7 +753,7 @@ class Lfm3Model(Lfm3PreTrainedModel):
 
         return BaseModelOutputWithPast(
             last_hidden_state=hidden_states,
-            past_key_values=past_key_values,
+            past_key_values=cache,
         )
 
 

@@ -20,9 +20,16 @@ from eager_ssm_kernels import eager_torch_ssm_kernels
 from torch import nn
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel.looper.awq_processor import AWQProcessor, _AWQScaleGroupError
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.quantization.awq.fold_rules import (
+    FALLBACK,
+    check_replay,
+    gain_width,
+    reads_width,
+    source_width,
+    weight_reads,
+)
 from gptqmodel.quantization.awq.quantize.scale import apply_scale, is_foldable_source
 from gptqmodel.quantization.awq.utils.module import get_op_name
 
@@ -467,11 +474,11 @@ def test_parallel_norm_group_cannot_score_only_attention(family):
     assert "self_attn.q_proj" in names
     assert "mlp.gate_proj" in names
     assert node["module2inspect"] is layer.self_attn
-    with pytest.raises(_AWQScaleGroupError, match="mlp.gate_proj"):
-        AWQProcessor._validate_scale_group(
-            layer, node["prev_op"], node["layers"], node["inp"],
-            node["module2inspect"], node.get("_scale_consumers"),
-        )
+    verdict, _ = check_replay(
+        layer, node["prev_op"], node["layers"], node["inp"],
+        node["module2inspect"], node.get("_scale_consumers"),
+    )
+    assert verdict.kind == FALLBACK and "mlp.gate_proj" in verdict.reason
 
 
 @pytest.mark.parametrize("family", sorted(FAMILIES))
@@ -614,8 +621,12 @@ def test_excluded_projection_is_never_a_fold_source(family):
             )
     # `falcon_mamba` declares every projection `:nosrc`, so it has no Linear
     # source at all and is quantized plainly. Apertus and LFM3 text fold
-    # only through input norms for the tested layouts.
-    assert checked or family in PLAIN_QUANTIZATION_FAMILIES or family in {"falcon_mamba", "apertus", "lfm3"}, family
+    # only through input norms for the tested layouts. Falcon, Bloom,
+    # GPT-BigCode, GPT-NeoX and MPT plan from their fold declarations now;
+    # their only former Linear source was a width-dropped fused-QKV guess.
+    assert checked or family in PLAIN_QUANTIZATION_FAMILIES or family in {
+        "falcon_mamba", "apertus", "lfm3", "falcon", "bloom", "gpt_bigcode", "gpt_neox", "mpt",
+    }, family
 
 
 # Jamba's decoder is attention-interleaved, so the default cache cannot be used
@@ -739,3 +750,41 @@ def test_declared_non_source_flags_are_present(module_path, class_name, leaf):
     assert spec is not None, f"{class_name}: `{leaf}` is not declared in the module tree"
     declared = {AWQ_NO_SCALE_SOURCE_FLAG, POST_NORM_FLAG.lstrip(":")} & set(spec.flags)
     assert declared, f"{class_name}: `{leaf}` must declare `:nosrc` or `:postnorm` (flags={spec.flags})"
+
+
+def test_planner_width_predicates_keep_their_weight_type_checks():
+    """The planner reads gains and router columns from ``nn.Parameter`` only;
+    ``source_width`` (fold legality) also accepts a plain tensor and Linear rows."""
+
+    tensor_gain, router, plain_router = nn.Module(), nn.Module(), nn.Module()
+    tensor_gain.weight = torch.ones(8)
+    router.weight = nn.Parameter(torch.ones(3, 8))
+    plain_router.weight = torch.ones(3, 8)
+    linear = nn.Linear(8, 4)
+    assert gain_width(nn.LayerNorm(8)) == 8
+    assert gain_width(tensor_gain) is None and source_width(tensor_gain) == 8
+    assert gain_width(linear) is None and source_width(linear) == 4
+    assert reads_width(router, 8) and weight_reads(router, 8) and not reads_width(router, 4)
+    assert not reads_width(plain_router, 8) and not weight_reads(plain_router, 8)
+    # A Linear consumer of a norm run is judged by `in_features`; a MoE-root
+    # child by its weight columns.
+    linear.in_features = 5
+    assert reads_width(linear, 5) and not weight_reads(linear, 5) and weight_reads(linear, 8)
+
+
+@pytest.mark.parametrize("family", ["llama", "qwen2_moe"])
+def test_planner_node_kwargs_merge_their_feature_kwargs(family):
+    _, qmodel, layers, tree = _tiny_model(family)
+    layer = layers[0]
+    features = _features(layer, ModulePlan.from_tree(tree))
+    module_kwargs = {
+        "use_cache": False,
+        "position_ids": "layer",
+        "_awq_feature_kwargs": {name: {"position_ids": name} for name in features},
+    }
+    nodes = qmodel.awq_get_modules_for_scaling(layer, features, module_kwargs)
+    assert nodes
+    for node in nodes:
+        feature = node["_input_feature_name"]
+        expected = feature if feature in features else "layer"
+        assert node["kwargs"] == {"use_cache": False, "position_ids": expected}

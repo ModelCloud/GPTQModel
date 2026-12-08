@@ -1,0 +1,516 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+import math
+
+import pytest
+import torch
+
+from gptqmodel import FITQConfig
+from gptqmodel.nn_modules.qlinear.fitq import FITQLinear
+from gptqmodel.quantization import fitq as fitq_quant
+from gptqmodel.quantization.config import FITQ_VALID_BITS, METHOD, Fallback, fitq_code_name
+from gptqmodel.quantization.fitq import FITQ, hessian_error, refit_row_scales
+
+
+def test_config_maps_rates_to_code_types():
+    assert FITQConfig().bits == 3
+    assert fitq_code_name(2.5) == "t2p5"
+    assert fitq_code_name("3.5") == "t3p5"
+    assert FITQConfig(bits=6).method == METHOD.FITQ
+    for bad in (1, 7, 2.75, True):
+        with pytest.raises(ValueError):
+            FITQConfig(bits=bad)
+    with pytest.raises(ValueError):
+        FITQConfig(group_size=128)
+    with pytest.raises(ValueError):
+        FITQConfig(keep=0)
+    with pytest.raises(ValueError):
+        FITQConfig(scale_grid=(1.0, -1.0))
+
+
+@pytest.mark.parametrize("bits", FITQ_VALID_BITS)
+def test_supported_bit_widths_reports_every_valid_rate(bits):
+    config = FITQConfig(bits=bits)
+    assert config.bits == bits
+    assert config.supported_bit_widths() == FITQ_VALID_BITS
+
+
+def test_dynamic_overrides_only_bits():
+    cfg = FITQConfig(bits=3, dynamic={r"+:.*down.*": {"bits": 3.5}})
+    assert cfg.dynamic[r"+:.*down.*"]["bits"] == 3.5
+    with pytest.raises(ValueError):
+        FITQConfig(bits=3, dynamic={r"+:.*down.*": {"group_size": 64}})
+
+
+def _linear(n=64, k=128, seed=0):
+    torch.manual_seed(seed)
+    lin = torch.nn.Linear(k, n, bias=True)
+    x = torch.randn(512, k) @ (0.1 * torch.randn(k, k) + torch.eye(k))
+    return lin, x
+
+
+@pytest.mark.parametrize("bits", (2.5, 3, 3.5))
+def test_quantize_and_module_forward_agree(bits):
+    lin, x = _linear()
+    q = FITQ(lin, FITQConfig(bits=bits, keep=32), bits=bits)
+    q.add_batch(x)
+    result, _, loss = q.quantize()
+    assert 0 < loss < 0.1
+    module = FITQLinear(bits=bits, in_features=128, out_features=64, bias=True)
+    module.pack(lin, fitq_result=result)
+    module.validate_meta()
+    expected = torch.nn.functional.linear(x[:8], result.quantized_weight.float(), lin.bias)
+    torch.testing.assert_close(module(x[:8]), expected, rtol=1e-5, atol=1e-5)
+    # Integer buffers keep the fp16 row scales and the fp32 unit bit-exact.
+    assert torch.equal(module.s_row_f16(), result.s_row)
+    assert module.unit == result.unit
+
+
+def test_fallback_threshold_skips_hessian_compensation(monkeypatch):
+    lin, _ = _linear(n=32, k=64, seed=5)
+    q = FITQ(lin, FITQConfig(bits=3, keep=16), bits=3)
+    q.fallback = Fallback()
+    q.expected_nsamples = 10000.0
+    q.nsamples = 1
+
+    calls = []
+    original = fitq_quant.recover_damped_hessian_factor
+
+    def record(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(fitq_quant, "recover_damped_hessian_factor", record)
+    result, err = q.quantize_weight(
+        lin.weight.data.float(), torch.eye(64, dtype=torch.float64)
+    )
+
+    assert result.stats["fallback"] is True
+    assert q.fallback_used is True
+    assert calls == []
+    assert math.isfinite(err)
+    assert float(result.quantized_weight.abs().max()) > 0
+
+    # The fallback payload must still pack into the FITQ runtime.
+    module = FITQLinear(bits=3, in_features=64, out_features=32, bias=True)
+    module.pack(lin, fitq_result=result)
+    x = torch.randn(4, 64)
+    expected = torch.nn.functional.linear(x, result.quantized_weight.float(), lin.bias)
+    torch.testing.assert_close(module(x), expected, rtol=1e-5, atol=1e-5)
+
+
+def test_fallback_threshold_keeps_hessian_path_when_covered(monkeypatch):
+    lin, _ = _linear(n=32, k=64, seed=5)
+    q = FITQ(lin, FITQConfig(bits=3, keep=16), bits=3)
+    q.fallback = Fallback()
+    q.expected_nsamples = 10000.0
+    q.nsamples = 9000
+
+    calls = []
+    original = fitq_quant.recover_damped_hessian_factor
+
+    def record(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(fitq_quant, "recover_damped_hessian_factor", record)
+    result, err = q.quantize_weight(
+        lin.weight.data.float(), torch.eye(64, dtype=torch.float64)
+    )
+
+    assert result.stats["fallback"] is False
+    assert q.fallback_used is False
+    assert len(calls) == 1
+    assert math.isfinite(err)
+
+
+def test_row_scale_refit_is_optimal_for_fixed_codes():
+    torch.manual_seed(0)
+    w = torch.randn(32, 64, dtype=torch.float64)
+    # Real codes approximate the weight; keep each row's optimal scale positive.
+    codes = w / 0.4 + 0.3 * torch.randn(32, 64, dtype=torch.float64)
+    s_row = torch.full((32,), 0.5, dtype=torch.float16)
+    a = torch.randn(64, 64, dtype=torch.float64)
+    h = a @ a.t() + torch.eye(64, dtype=torch.float64)
+    fit = refit_row_scales(w, codes * 0.5, s_row, h).to(torch.float64)
+
+    def err(scale):
+        e = w - codes * scale[:, None]
+        return ((e @ h) * e).sum(1)
+
+    assert bool((err(fit) <= err(torch.full((32,), 0.5, dtype=torch.float64)) + 1e-9).all())
+    assert bool((err(fit) <= err(fit * 1.01) + 1e-9).all())
+    assert bool((err(fit) <= err(fit * 0.99) + 1e-9).all())
+
+
+def test_row_scale_refit_does_not_saturate():
+    w = torch.full((2, 16), 70000.0, dtype=torch.float64)
+    codes = torch.ones_like(w)
+    s_row = torch.ones(2, dtype=torch.float16)
+    fit = refit_row_scales(w, codes, s_row, torch.eye(16, dtype=torch.float64))
+    assert not bool(torch.isfinite(fit).all())
+
+
+@pytest.mark.parametrize("weight", (65000.0, 100000.0, 1e6, 3e38))
+def test_row_scale_overflow_is_rejected(weight):
+    """A row scale beyond fp16 must fail, not silently saturate at 65504."""
+
+    torch.manual_seed(0)
+    lin = torch.nn.Linear(32, 32, bias=False)
+    lin.weight.data.fill_(weight)
+    x = torch.randn(64, 32)
+    q = FITQ(lin, FITQConfig(bits=4), bits=4)
+    q.add_batch(x)
+    with pytest.raises(ValueError, match="fp16 maximum") as excinfo:
+        q.quantize()
+    if weight == 3e38:
+        # The rotated RMS overflows before it can be compared with the fp16 limit.
+        assert "non-finite" in str(excinfo.value)
+
+
+def test_representable_row_scale_stays_finite():
+    torch.manual_seed(0)
+    lin = torch.nn.Linear(32, 32, bias=False)
+    lin.weight.data.fill_(1.0)
+    x = torch.randn(64, 32)
+    q = FITQ(lin, FITQConfig(bits=4), bits=4)
+    q.add_batch(x)
+    result, _, loss = q.quantize()
+    assert bool(torch.isfinite(result.s_row.float()).all())
+    assert 0 < loss < 0.1
+
+
+def _float64_hessian_error(error, hessian, reference):
+    error64 = error.double()
+    hessian64 = hessian.double()
+    reference64 = reference.double()
+    num = ((error64 @ hessian64) * error64).sum()
+    den = ((reference64 @ hessian64) * reference64).sum().clamp_min(1e-30)
+    return float(num / den)
+
+
+@pytest.mark.parametrize("scale", (1e18, 1.9e19, 1e25))
+def test_hessian_error_stays_finite_for_large_operands(scale):
+    torch.manual_seed(0)
+    error = torch.randn(16, 32) * scale
+    reference = torch.randn(16, 32) * scale
+    a = torch.randn(32, 32)
+    hessian = a @ a.t() + torch.eye(32)
+    value = hessian_error(error, hessian, reference)
+    expected = _float64_hessian_error(error, hessian, reference)
+    assert math.isfinite(value)
+    assert value == pytest.approx(expected, rel=1e-5)
+
+
+def _record_hessian_errors(monkeypatch):
+    records = []
+    original = fitq_quant.hessian_error
+
+    def wrapped(error, hessian, reference):
+        value = original(error, hessian, reference)
+        records.append((value, _float64_hessian_error(error, hessian, reference)))
+        return value
+
+    monkeypatch.setattr(fitq_quant, "hessian_error", wrapped)
+    return records
+
+
+@pytest.mark.parametrize("calibration_scale", (1e17, 1e18, 1e19))
+def test_scale_grid_evaluates_every_candidate_with_overflowing_hessian(
+    monkeypatch, calibration_scale
+):
+    weight_scale = 1e4
+    lin = torch.nn.Linear(32, 32, bias=False)
+    with torch.no_grad():
+        lin.weight.fill_(weight_scale)
+    q = FITQ(
+        lin,
+        FITQConfig(bits=3, keep=32, scale_grid=(1.0, 2.0), refit_scales=False),
+        bits=3,
+    )
+    # The weight row scales fit fp16, but these Hessians overflow the raw FP32
+    # quadratic forms.
+    q.add_batch(torch.eye(32) * calibration_scale)
+    records = _record_hessian_errors(monkeypatch)
+    result, _, loss = q.quantize()
+    assert len(records) == 2
+    assert all(math.isfinite(value) for value, _ in records)
+    assert math.isfinite(result.stats["hessian_relative_error"])
+    assert math.isfinite(loss)
+
+
+def test_scale_grid_selects_the_finite_best_candidate(monkeypatch):
+    weight_scale = 1e4
+    calibration_scale = 1e17
+    grid = (0.5, 1.0)
+    lin = torch.nn.Linear(32, 32, bias=False)
+    with torch.no_grad():
+        lin.weight.fill_(weight_scale)
+    q = FITQ(
+        lin,
+        FITQConfig(bits=3, keep=32, scale_grid=grid, refit_scales=False),
+        bits=3,
+    )
+    # The raw FP32 quadratic forms overflow on this Hessian even though the
+    # weights themselves are representable.
+    q.add_batch(torch.eye(32) * calibration_scale)
+    records = _record_hessian_errors(monkeypatch)
+    result, _, loss = q.quantize()
+    assert len(records) == len(grid)
+    actual = [value for value, _ in records]
+    expected = [value for _, value in records]
+    assert all(math.isfinite(value) for value in actual)
+    assert len(set(expected)) == len(grid)
+    best = min(range(len(grid)), key=expected.__getitem__)
+    # The finite winner is the second candidate; the NaN path selected the first.
+    assert best == 1
+    assert result.stats["scale_factor"] == grid[best]
+    assert result.stats["hessian_relative_error"] == pytest.approx(expected[best], rel=1e-5)
+    assert math.isfinite(loss)
+
+
+def test_metadata_cache_follows_state_dict_loads():
+    lin, x = _linear()
+    q = FITQ(lin, FITQConfig(bits=3, keep=32), bits=3)
+    q.add_batch(x)
+    result, _, _ = q.quantize()
+    packed = FITQLinear(bits=3, in_features=128, out_features=64, bias=True)
+    packed.pack(lin, fitq_result=result)
+    fresh = FITQLinear(bits=3, in_features=128, out_features=64, bias=True)
+    # The first forward caches the default (unrotated) metadata ...
+    fresh(x[:2])
+    assert fresh.rot_in == 1
+    # ... and a checkpoint load must replace it, not serve the stale entry.
+    fresh.load_state_dict(packed.state_dict())
+    assert (fresh.rot_in, fresh.rot_out, fresh.unit) == (packed.rot_in, packed.rot_out, packed.unit)
+    torch.testing.assert_close(fresh(x[:8]), packed(x[:8]))
+
+
+def test_forward_keeps_no_decoded_weight_cache():
+    """The Torch path must not retain a dense decoded weight between calls."""
+
+    lin, x = _linear()
+    q = FITQ(lin, FITQConfig(bits=3, keep=32), bits=3)
+    q.add_batch(x)
+    result, _, _ = q.quantize()
+    module = FITQLinear(bits=3, in_features=128, out_features=64, bias=True)
+    module.pack(lin, fitq_result=result)
+
+    module(x[:8])
+    module(x[:8])
+
+    # A persistent dense W~ is forbidden; the packed tiles are the only weight.
+    assert not hasattr(module, "_weight_cache")
+    dense = [
+        name
+        for name, value in vars(module).items()
+        if isinstance(value, torch.Tensor)
+        and value.dim() == 2
+        and tuple(value.shape) == (module.out_features, module.in_features)
+    ]
+    assert dense == []
+    assert tuple(module.iter_runtime_weight_tensors()) == ()
+
+
+def test_tiled_forward_matches_full_decode_across_tiles():
+    """Tile-row decode must reproduce the full-matrix product, without a cache."""
+
+    module = FITQLinear(bits=3, in_features=512, out_features=1024, bias=False)
+    # Shrink the tile so the fixture crosses several boundaries cheaply.
+    module.DECODE_TILE_VALUES = 1 << 15
+    generator = torch.Generator().manual_seed(0)
+    module.fitq_streams.copy_(
+        torch.randint(-(2**31), 2**31 - 1, module.fitq_streams.shape, generator=generator, dtype=torch.int32)
+    )
+    module.fitq_s_row.copy_(torch.full((module.out_features,), 1.0, dtype=torch.float16).view(torch.int16))
+
+    calls = []
+    decode = module._rotated_rows
+
+    def record(start, end):
+        calls.append((start, end))
+        return decode(start, end)
+
+    module._rotated_rows = record
+    x = torch.randn(2, module.in_features)
+    expected = torch.nn.functional.linear(x, module.dequantize_weight())
+    actual = module(x)
+
+    # The fixture must cross a tile boundary, otherwise tiling is not exercised.
+    assert len(calls) > 1
+    assert not hasattr(module, "_weight_cache")
+    torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-5)
+
+
+def _constant_linear(value, size=32):
+    lin = torch.nn.Linear(size, size, bias=False)
+    with torch.no_grad():
+        lin.weight.fill_(float(value))
+    return lin
+
+
+@pytest.mark.parametrize("bits,value", ((4, 1e-6), (4, 1e-8), (4, 1e-12), (3, 1e-6)))
+def test_constant_weight_below_scale_floor_is_rejected(bits, value):
+    # s_row is fp16; a row below 2^-14 would be clamped to the floor and its
+    # decoded values amplified far beyond the source weight. Reject it instead.
+    lin = _constant_linear(value)
+    q = FITQ(lin, FITQConfig(bits=bits, keep=32), bits=bits)
+    q.add_batch(torch.eye(32, dtype=torch.float32))
+    with pytest.raises(RuntimeError, match="fp16 scale floor"):
+        q.quantize()
+
+
+def test_constant_weight_below_scale_floor_is_rejected_with_refit():
+    lin = _constant_linear(1e-6)
+    q = FITQ(lin, FITQConfig(bits=4, keep=32, refit_scales=True), bits=4)
+    q.add_batch(torch.eye(32, dtype=torch.float32))
+    with pytest.raises(RuntimeError, match="fp16 scale floor"):
+        q.quantize()
+
+
+def test_constant_weight_above_scale_floor_stays_bounded():
+    value = 1e-4
+    lin = _constant_linear(value)
+    q = FITQ(lin, FITQConfig(bits=4, keep=32), bits=4)
+    q.add_batch(torch.eye(32, dtype=torch.float32))
+    result, _, loss = q.quantize()
+    assert 0 < loss < 1.0
+    assert result.quantized_weight.abs().max().item() < 10 * value
+
+
+def test_zero_weight_quantizes_to_an_exact_zero_record():
+    lin = _constant_linear(0.0)
+    q = FITQ(lin, FITQConfig(bits=4, keep=32), bits=4)
+    q.add_batch(torch.eye(32, dtype=torch.float32))
+    result, _, loss = q.quantize()
+    assert loss == 0.0
+    assert not bool(torch.count_nonzero(result.s_row))
+    assert not bool(torch.count_nonzero(result.quantized_weight))
+
+    module = FITQLinear(bits=4, in_features=32, out_features=32, bias=False)
+    module.pack(lin, fitq_result=result)
+    x = torch.randn(8, 32)
+    torch.testing.assert_close(module(x), torch.zeros_like(x))
+
+
+def test_fitq_inference_checkpoint_assignment_and_reload():
+    layer = FITQLinear(bits=3, in_features=16, out_features=16)
+    with torch.inference_mode():
+        state = {key: tensor.clone() for key, tensor in layer.state_dict().items()}
+        state["fitq_meta"][1:3] = 16
+        state["fitq_s_row"].view(torch.float16).fill_(1)
+        layer.load_state_dict(state, assign=True)
+        x = torch.eye(16)
+        before = layer(x)
+        updated = {key: tensor.clone() for key, tensor in state.items()}
+        updated["fitq_sign_in"].bitwise_not_()
+        layer.load_state_dict(updated)
+        torch.testing.assert_close(layer(x), -before)
+        assert before.abs().max() > 0
+
+
+def test_fitq_preserves_checkpoint_bias_through_pre_forward_cast():
+    layer = FITQLinear(bits=3, in_features=16, out_features=16, bias=True)
+    layer.bias.fill_(1.001)
+    expected = layer.bias.clone()
+    layer.bfloat16()
+    torch.testing.assert_close(layer.state_dict()["bias"], expected, rtol=0, atol=0)
+    torch.testing.assert_close(layer(torch.zeros(1, 16)), expected[None], rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("field,value", [(0, -1), (0, 99), (1, 3), (3, 0x7FC00000)])
+def test_fitq_checkpoint_metadata_checked_by_first_forward(field, value):
+    layer = FITQLinear(bits=6, in_features=16, out_features=16)
+    layer.fitq_meta[field] = value
+    with pytest.raises(ValueError, match="FITQLinear"):
+        layer(torch.ones(1, 16))
+
+
+@pytest.mark.parametrize("bad", (float("nan"), float("inf"), float("-inf")))
+def test_post_init_rejects_non_finite_row_scale(bad):
+    layer = FITQLinear(bits=3, in_features=16, out_features=16)
+    layer.post_init()
+
+    layer.fitq_s_row.view(torch.float16)[0] = bad
+    with pytest.raises(ValueError, match="buffer `fitq_s_row`"):
+        layer.post_init()
+
+
+def test_post_init_rejects_negative_row_scale():
+    layer = FITQLinear(bits=3, in_features=16, out_features=16)
+    layer.fitq_s_row.view(torch.float16)[0] = -1.0
+    with pytest.raises(ValueError, match="buffer `fitq_s_row`"):
+        layer.post_init()
+
+
+def test_post_init_accepts_zero_row_scale():
+    layer = FITQLinear(bits=3, in_features=16, out_features=16)
+    assert torch.equal(layer.s_row_f16(), torch.zeros(16, dtype=torch.float16))
+    layer.post_init()
+    assert bool(torch.isfinite(layer(torch.ones(1, 16))).all())
+
+
+def test_checkpoint_load_rejects_non_finite_row_scale():
+    source = FITQLinear(bits=3, in_features=16, out_features=16)
+    state = {key: value.clone() for key, value in source.state_dict().items()}
+    state["fitq_s_row"].view(torch.float16)[0] = float("nan")
+
+    restored = FITQLinear(bits=3, in_features=16, out_features=16)
+    restored.load_state_dict(state)
+    with pytest.raises(ValueError, match="buffer `fitq_s_row`"):
+        restored.post_init()
+
+
+@pytest.mark.parametrize("field,value", [(0, -1), (0, 99), (1, 3), (3, 0x7FC00000)])
+def test_fitq_checkpoint_metadata_checked_at_post_init(field, value):
+    layer = FITQLinear(bits=6, in_features=16, out_features=16)
+    layer.fitq_meta[field] = value
+    with pytest.raises(ValueError, match="FITQLinear"):
+        layer.post_init()
+
+
+@pytest.mark.parametrize(
+    "name,bad",
+    [
+        ("fitq_streams", lambda layer: layer.fitq_streams[:1]),
+        ("fitq_streams", lambda layer: layer.fitq_streams.to(torch.int64)),
+        ("fitq_s_row", lambda layer: layer.fitq_s_row[:-1]),
+        ("fitq_s_row", lambda layer: layer.fitq_s_row.to(torch.int32)),
+        ("fitq_sign_in", lambda layer: layer.fitq_sign_in[:1]),
+        ("fitq_sign_in", lambda layer: layer.fitq_sign_in.to(torch.float32)),
+        ("fitq_sign_out", lambda layer: layer.fitq_sign_out[:1]),
+        ("fitq_sign_out", lambda layer: layer.fitq_sign_out.to(torch.float32)),
+        ("fitq_meta", lambda layer: layer.fitq_meta[:3]),
+        ("fitq_meta", lambda layer: layer.fitq_meta.to(torch.float32)),
+    ],
+    ids=[
+        "streams-shape",
+        "streams-dtype",
+        "s-row-shape",
+        "s-row-dtype",
+        "sign-in-shape",
+        "sign-in-dtype",
+        "sign-out-shape",
+        "sign-out-dtype",
+        "meta-shape",
+        "meta-dtype",
+    ],
+)
+def test_post_init_rejects_invalid_buffer_layout(name, bad):
+    layer = FITQLinear(bits=3, in_features=64, out_features=64)
+    setattr(layer, name, bad(layer))
+    with pytest.raises(ValueError, match=rf"buffer `{name}`"):
+        layer.post_init()
+
+
+def test_post_init_rejects_buffer_dtype_after_assign_load():
+    source = FITQLinear(bits=3, in_features=64, out_features=64)
+    state = {key: value.clone() for key, value in source.state_dict().items()}
+    state["fitq_streams"] = state["fitq_streams"].to(torch.int64)
+
+    restored = FITQLinear(bits=3, in_features=64, out_features=64)
+    restored.load_state_dict(state, assign=True)
+    assert restored.fitq_streams.dtype == torch.int64
+    with pytest.raises(ValueError, match="buffer `fitq_streams`"):
+        restored.post_init()

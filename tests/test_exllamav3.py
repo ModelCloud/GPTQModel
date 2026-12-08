@@ -167,6 +167,84 @@ def test_exllamav3_config_serialization_omits_machine_local_execution_state():
     }.intersection(payload["meta"])
 
 
+@pytest.mark.parametrize(
+    "make_config",
+    [
+        lambda meta: EXL3Config(bits=3.0, meta=meta),
+        lambda meta: QuantizeConfig(bits=4, group_size=128, meta=meta),
+    ],
+    ids=["exl3", "gptq"],
+)
+def test_retired_ds4rt_meta_keys_warn_once_and_are_not_saved(monkeypatch, make_config):
+    import gptqmodel.quantization.config as config_module
+
+    class _RecordingLog:
+        def __init__(self, inner):
+            self.inner = inner
+            self.warnings = []
+
+        def warn(self, message, *args, **kwargs):
+            self.warnings.append(message)
+
+        def __getattr__(self, name):
+            return getattr(self.inner, name)
+
+    recorder = _RecordingLog(config_module.log)
+    monkeypatch.setattr(config_module, "log", recorder)
+    monkeypatch.setattr(config_module, "_WARNED_RETIRED_META_KEYS", set(), raising=False)
+
+    def retired_meta():
+        return {
+            "ds4rt_error_ledger": {
+                "family_join": {"source_revision": "test"},
+                "run": {
+                    "projection_checkpoint": {"root": "/tmp/projections"},
+                    "projection_checkpoint_seed": {"files": []},
+                    "remote_workers": {"token_env": "UNUSED"},
+                },
+            },
+            "ds4rt_inline_mixed": {"namespace": "base"},
+            "ds4rt_inline_mixed_by_namespace": {"base": {}},
+            "quantizer": "gptqmodel-pinned",
+        }
+
+    meta = retired_meta()
+    cfg = make_config(meta)
+    make_config(retired_meta())
+
+    retired = {
+        "meta.ds4rt_error_ledger.run.projection_checkpoint_seed",
+        "meta.ds4rt_error_ledger.run.remote_workers",
+        "meta.ds4rt_inline_mixed",
+        "meta.ds4rt_inline_mixed_by_namespace",
+    }
+    warned = [
+        name
+        for message in recorder.warnings
+        for name in retired
+        if f"`{name}` is retired and has no effect" in message
+    ]
+    # Two configs carrying the same switches warn once per switch.
+    assert sorted(warned) == sorted(retired)
+
+    saved = cfg.to_dict()["meta"]
+    assert "ds4rt_inline_mixed" not in saved
+    assert "ds4rt_inline_mixed_by_namespace" not in saved
+    # Only the retired nested switches leave the provenance; their siblings stay.
+    assert saved["ds4rt_error_ledger"] == {
+        "family_join": {"source_revision": "test"},
+        "run": {"projection_checkpoint": {"root": "/tmp/projections"}},
+    }
+    assert saved["quantizer"] == "gptqmodel-pinned"
+    # The live config keeps what the caller passed.
+    assert cfg.meta == retired_meta()
+    assert meta == retired_meta()
+
+    recorder.warnings.clear()
+    make_config({"ds4rt_error_ledger": {"run": {}}, "quantizer": "x"})
+    assert not [message for message in recorder.warnings if "is retired" in message]
+
+
 def test_exllamav3_config_accepts_and_round_trips_auto_module_decoder():
     cfg = EXL3Config(
         bits=2.0,
@@ -195,30 +273,85 @@ def test_exllamav3_serializes_standard_bits_as_json_integer():
     assert type(payload["head_bits"]) is int
 
 
-def test_exllamav3_module_include_is_a_positive_allowlist_and_round_trips():
+def test_exllamav3_module_include_is_retired_and_ignored(monkeypatch):
+    import gptqmodel.quantization.config as config_module
+
+    class _RecordingLog:
+        def __init__(self, inner):
+            self.inner = inner
+            self.warnings = []
+
+        def warn(self, message, *args, **kwargs):
+            self.warnings.append(message)
+
+        def __getattr__(self, name):
+            return getattr(self.inner, name)
+
+    recorder = _RecordingLog(config_module.log)
+    monkeypatch.setattr(config_module, "log", recorder)
+    monkeypatch.setattr(config_module, "_WARNED_RETIRED_EXL3_FIELDS", set(), raising=False)
+
     routed_expert_pattern = (
         r"^model\.layers\.\d+\.mlp\.experts\.\d+\."
         r"(?:gate_proj|up_proj|down_proj)$"
     )
     cfg = EXL3Config(bits=2.0, module_include=[routed_expert_pattern])
 
-    assert cfg.module_is_included("model.layers.7.mlp.experts.31.gate_proj")
-    assert not cfg.module_is_included("model.layers.7.mlp.shared_experts.gate_proj")
-    assert not cfg.module_is_included("model.layers.7.self_attn.q_a_proj")
-    assert not cfg.module_is_included("lm_head")
+    # Keep the value on the object so the quantize-time guard can reject it.
+    assert cfg.module_include == [routed_expert_pattern]
+    assert "module_include" not in cfg.to_dict()
+    assert sum("`module_include` is retired" in message for message in recorder.warnings) == 1
 
-    reloaded = QuantizeConfig.from_quant_config(cfg.to_dict())
+    # A checkpoint written while the allowlist was live still loads; a re-save drops it.
+    legacy = EXL3Config(bits=2.0).to_dict()
+    legacy["module_include"] = [routed_expert_pattern]
+    reloaded = QuantizeConfig.from_quant_config(legacy)
+
     assert isinstance(reloaded, EXL3Config)
     assert reloaded.module_include == [routed_expert_pattern]
-    assert reloaded.module_is_included("model.layers.42.mlp.experts.255.down_proj")
-    assert not reloaded.module_is_included(
-        "model.layers.42.mlp.shared_experts.down_proj"
+    assert "module_include" not in reloaded.to_dict()
+    assert sum("`module_include` is retired" in message for message in recorder.warnings) == 1
+
+
+def test_exllamav3_module_include_rejected_at_quantize_setup():
+    from gptqmodel.looper.exllamav3_processor import (
+        EXL3Processor,
+        clone_exllamav3_config_for_module,
     )
 
+    pattern = r"^model\.layers\.\d+\.mlp\.experts\.\d+\.gate_proj$"
+    cfg = EXL3Config(bits=2.0, module_include=[pattern])
+    message = "EXL3Config.module_include was retired"
 
-def test_exllamav3_module_include_rejects_invalid_regex():
-    with pytest.raises(ValueError, match="invalid module_include pattern"):
-        EXL3Config(bits=2.0, module_include=["("])
+    with pytest.raises(ValueError, match=message):
+        EXL3Processor(None, cfg, None)
+
+    with pytest.raises(ValueError, match=message):
+        clone_exllamav3_config_for_module(
+            cfg, "model.layers.0.mlp.experts.0.gate_proj"
+        )
+
+
+def test_exllamav3_dynamic_negative_rule_replaces_module_include_allowlist():
+    rule = r"-:^(?!model\.layers\.\d+\.mlp\.experts\.).*"
+    cfg = EXL3Config(bits=2, dynamic={rule: {}})
+
+    included = [
+        "model.layers.7.mlp.experts.31.gate_proj",
+        "model.layers.42.mlp.experts.255.down_proj",
+    ]
+    excluded = [
+        "model.layers.7.mlp.shared_experts.gate_proj",
+        "model.layers.7.self_attn.q_a_proj",
+        "lm_head",
+    ]
+
+    for name in included:
+        assert cfg.dynamic_get(name) is not False
+        assert cfg.resolve_module_config(name).excluded is False
+    for name in excluded:
+        assert cfg.dynamic_get(name) is False
+        assert cfg.resolve_module_config(name).excluded is True
 
 
 def test_exllamav3_rejects_fractional_bits():

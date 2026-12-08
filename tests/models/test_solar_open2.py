@@ -17,7 +17,8 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.solar_open2 import SolarOpen2Config, SolarOpen2ForCausalLM
 from gptqmodel.quantization.config import VramStrategy
 from gptqmodel.utils.hf import build_shell_model
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader.session import CheckpointSession
+from gptqmodel.weight_loader.source import CheckpointSource
 
 
 MODEL_PATH = Path("/monster/data/model/Solar-Open2-250B")
@@ -60,6 +61,8 @@ def test_solar_open2_model_type_selects_definition(monkeypatch):
 def test_solar_open2_replay_rebuilds_full_and_linear_attention_masks():
     model = _tiny_model()
     wrapper = SolarOpen2QModel.__new__(SolarOpen2QModel)
+    torch.nn.Module.__init__(wrapper)
+    wrapper.model = model
     hidden_states = torch.zeros(1, 6, model.config.hidden_size)
     padding_mask = torch.tensor([[1, 1, 1, 1, 0, 0]], dtype=torch.bool)
     full_layer = model.model.layers[0]
@@ -75,13 +78,15 @@ def test_solar_open2_replay_rebuilds_full_and_linear_attention_masks():
         **mask_kwargs,
         layer_idx=full_layer.self_attn.layer_idx,
     )
-    wrapper.__dict__["_solar_open2_capture_padding_mask"] = padding_mask
-    captured_kwargs = wrapper.capture_first_layer_input_kwargs(
+    # The base capture rebuilds every declared layer type from the raw 2-D mask.
+    wrapper.begin_input_capture_example({"attention_mask": padding_mask}, torch.device("cpu"))
+    captured_kwargs = wrapper.capture_layer_type_replay_kwargs(
         args=(hidden_states,),
         kwargs={"attention_mask": captured_full_mask},
         batch_device=torch.device("cpu"),
         layer_input_kwargs={},
     )
+    wrapper.end_input_capture_example()
     base_inputs = {
         "attention_mask": captured_full_mask,
         "past_key_values": None,
@@ -119,13 +124,12 @@ def test_solar_open2_lazy_turtle_materializes_released_expert_weights(tmp_path):
         SolarOpen2QModel.loader,
         config=copy.deepcopy(source.config),
         trust_remote_code=False,
-        device_map={"": "cpu"},
         _fast_init=True,
     )
     _convert_model_with_defuser(SolarOpen2QModel, shell, cleanup_original=False)
     assert isinstance(shell.model.layers[0].mlp.experts, torch.nn.ModuleList)
-    turtle = LazyTurtle(
-        model_local_path=str(tmp_path),
+    turtle = CheckpointSource(
+        session=CheckpointSession(str(tmp_path)),
         config=shell.config,
         model_init_kwargs={},
         module_tree=SolarOpen2QModel.module_tree,

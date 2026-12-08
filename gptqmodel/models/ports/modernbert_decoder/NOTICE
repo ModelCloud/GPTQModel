@@ -1,0 +1,3 @@
+Independent ModernBERT Decoder implementation based on the architecture and
+published checkpoint schema described at
+https://huggingface.co/docs/transformers/model_doc/modernbert-decoder.

@@ -7,6 +7,7 @@ import threading
 
 import pytest
 import torch
+from module_tree.looper_doubles import ProcessorDouble
 from torch.nn import functional as F
 from transformers.cache_utils import Cache, CacheLayerMixin
 
@@ -512,7 +513,9 @@ def test_awq_actual_plain_fallback_consumes_all_declared_projections_without_fol
     for index, layer in enumerate(model.model.layers):
         targets = {name: module for name, module in layer.named_modules()
                    if isinstance(module, torch.nn.Linear) and wrapper.module_plan().find(name).quantize}
-        assert wrapper.awq_get_modules_for_scaling(layer, {}, {}) == []
+        featureless = wrapper.awq_get_modules_for_scaling(layer, {}, {})
+        assert featureless
+        assert all(node["inp"] is None for node in featureless)
         state = _AWQLayerState(
             modules={name: NamedModule(module, name=name, full_name=f"model.layers.{index}.{name}", layer_index=index)
                      for name, module in targets.items()},
@@ -539,8 +542,6 @@ def test_awq_actual_plain_fallback_consumes_all_declared_projections_without_fol
 @pytest.mark.parametrize("sources", [[[0, 1, 2]], [[0, 2]]])
 @torch.no_grad()
 def test_actual_calibration_worker_preserves_native_layer_masks_and_shared_kv(sources):
-    from types import SimpleNamespace
-
     from gptqmodel.utils.looper_helpers import forward_batch_worker
 
     # Layer 0 is global; layer 1/2 are local. Capture exactly the first-layer
@@ -566,7 +567,7 @@ def test_actual_calibration_worker_preserves_native_layer_masks_and_shared_kv(so
                   for key, value in captured["kwargs"].items()}
         attention, positions = kwargs.pop("attention_mask"), kwargs.pop("position_ids")
         hidden, previous = captured["hidden"][batch:batch + 1], None
-        processor = SimpleNamespace(_set_current_batch_index=lambda index: None)
+        processor = ProcessorDouble(_set_current_batch_index=lambda index: None)
         for i, layer in enumerate(model.model.layers):
             _, hidden, previous = forward_batch_worker(
                 layer, processor, batch, [hidden], kwargs, attention, positions,

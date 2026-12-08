@@ -6,9 +6,11 @@ from __future__ import annotations
 
 import contextvars
 import copy
+import dataclasses
 import difflib
+import functools
 import inspect
-import json
+import itertools
 import os
 import threading
 import time
@@ -17,14 +19,12 @@ import weakref
 from collections import defaultdict
 from collections.abc import Mapping
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
 from itertools import count
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Set, Tuple, Type, Union
 
 import pcre
 import torch
 import torch.nn as nn
-from tokenicer import Tokenicer
 from transformers import (  # Auto*: unsupported-model fallback only (see BaseQModel.loader)
     AutoModelForCausalLM,
     AutoProcessor,
@@ -34,6 +34,8 @@ from transformers import (  # Auto*: unsupported-model fallback only (see BaseQM
 )
 
 from .. import DEVICE_THREAD_POOL
+from .._accelerate_isolation import isolate as _isolate_from_accelerate
+from .._tokenicer_import import Tokenicer, render_chat
 from ..adapter.adapter import Adapter
 from ..nn_modules.exllamav3 import ExllamaV3Linear
 from ..nn_modules.exllamav3_torch import ExllamaV3TorchLinear
@@ -47,6 +49,15 @@ from ..nn_modules.qlinear.fp4 import TorchFP4Linear
 from ..nn_modules.qlinear.fp8 import TorchFP8Linear
 from ..nn_modules.qlinear.lookahead import configure_default_lookahead
 from ..nn_modules.qlinear.torch import TorchLinear
+from ..quantization.awq.fold_rules import (
+    DROP,
+    RAISE,
+    declared_fold,
+    gain_width,
+    planned_group,
+    reads_width,
+    weight_reads,
+)
 from ..quantization.awq.quantize.scale import is_foldable_source
 from ..quantization.awq.utils.module import get_op_name
 from ..quantization.config import (
@@ -89,7 +100,8 @@ from ..quantization.rotation.rotation import (
     rotate_model,
     validate_rotation_dimensions,
 )
-from ..utils.attn_mask import normalize_seq_mask
+from ..utils.artifact_security import UnsafeModelArtifactError, validate_chat_template
+from ..utils.attn_mask import normalize_seq_mask, position_ids_from_mask
 from ..utils.backend import (
     BACKEND,
     awq_gemm_pack_backend,
@@ -115,18 +127,20 @@ from ..utils.calibration import (
     auto_batch_size,
     prepare_calibration_dataset,
 )
-from ..utils.checkpoint_paths import resolve_checkpoint_path
 from ..utils.device import get_device
 from ..utils.device_telemetry import emit_device_telemetry, with_quantization_device_telemetry
+from ..utils.fd_limit import ensure_nofile_limit
 from ..utils.hf import (
     CheckpointSelection,
     autofix_hf_model_config,
     get_config_selection_kwargs,
+    load_explicit_tokenizer,
     load_model_config,
     resolve_checkpoint_subfolder,
     resolve_trust_remote_code,
 )
-from ..utils.importer import _supports_pack_api, select_quant_linear
+from ..utils.host import module_to_cpu
+from ..utils.importer import _dynamic_bits_supported, select_quant_linear
 from ..utils.kv_cache import KVCacheEstimate, estimate_kv_cache
 from ..utils.logger import QuantizationRegionTimer, format_quantize_summary, setup_logger
 from ..utils.looper_helpers import normalize_device_like, select_forward_devices
@@ -138,12 +152,15 @@ from ..utils.model import (
     get_module,
     get_module_by_name_prefix,
     get_module_name,
+    get_module_parent,
     has_cpu_offload_hooks,
-    move_module_to_cpu_pinned,
     move_to,
+    nested_move_to,
+    set_module,
     warn_fused_unit_dynamic_conflicts,
 )
 from ..utils.model_dequant import infer_block_shape
+from ..utils.offload import offload_to_disk
 from ..utils.p2p import safe_module_to
 from ..utils.quant_metadata import UnsupportedMetadata, describe_unsupported_metadata, find_unsupported_metadata
 from ..utils.resource_budget import (
@@ -154,30 +171,28 @@ from ..utils.resource_budget import (
 )
 from ..utils.rocm import IS_ROCM, quant_blas_backend
 from ..utils.structure import (
-    LazyTurtle,
-    _get_parent_and_leaf_by_path,
-    _get_qualified_name,
-    _resolve_qualified_name,
-    alias_direct_meta_from_turtle_for_submodule,
-    alias_from_turtle_for_submodule,
     restore_init_owned_rotary_buffers,
 )
-from ..utils.tied_weights import (
-    lm_head_is_tied,
-    lm_head_quantization_is_tied,
-    word_embeddings_tied,
-)
+from ..utils.tied_weights import lm_head_quantization_is_tied
 from ..utils.torch import (
     TORCH_HAS_COMPILE,
     as_torch_device,
     dynamo_is_compiling,
     dynamo_traced_frames,
     model_execution_device_scope,
+    model_global_state_lock,
     release_compile_trace_garbage,
     release_pinned_host_cache,
     torch_compile,
     torch_empty_cache,
 )
+from ..weight_loader.session import CheckpointSession
+from ..weight_loader.source import (
+    CheckpointSource,
+    materialize_direct_meta_from_source,
+    materialize_submodule_from_source,
+)
+from ..weight_loader.translate import CheckpointTranslator
 from ._const import (
     CPU,
     DEFAULT_MAX_SHARD_SIZE,
@@ -186,28 +201,25 @@ from ._const import (
     META,
     normalize_device,
 )
+from .awq_folds import AWQFoldDeclaration, canonical_awq_folds, merge_by_source
 from .fusable import FusableConfig, require_fusable_config
 from .loader import ModelLoader, _setup_rotation_online_had, model_load_lock
 from .local import LocalModelLoader, local_model_loader_for_config
-from .module_plan import ModulePlan
+from .module_plan import ModulePlan, iter_variants, split_spec
 from .quantization_run_plan import ProcessorStep, QuantizationRunPlan, processor_class
 from .shared_input import SharedInputPlan, build_shared_input_plan
 from .writer import ModelWriter
 
 
 if TYPE_CHECKING:
+    from datashoal.hf_compat import Dataset as HFDatasetType
+    from datashoal.hf_compat import IterableDataset as HFIterableDatasetType
+
     from ..looper.checkpoint_store import CheckpointConfig
+    from ..looper.named_module import NamedModule
     from ..measure.config import MeasureConfig
     from ..measure.report import MeasurementReport
     from .fusion import FusionPlanner
-
-    try:
-        from datasets import Dataset as HFDatasetType
-        from datasets import IterableDataset as HFIterableDatasetType
-    except Exception:  # pragma: no cover - optional dependency
-        HFDatasetType = HFIterableDatasetType = object
-
-    from ..looper.named_module import NamedModule
 
 
 # Files a checkpoint uses to declare a processor. A checkpoint written before
@@ -225,8 +237,9 @@ PROCESSOR_METADATA_FILES = (
 # Processor steps whose quantization GEMMs must run on rocBLAS to be
 # reproducible across processes (issues #4075, #4092, #4123, #4460).
 #
-# GPTQ, QQQ, VPTQ, MACaQ and EoRA accumulate an input
+# GPTQ, TWLA, QQQ, VPTQ, MACaQ, NVFP4 and EoRA accumulate an input
 # Hessian/Gram from the calibration activations; EXL3 reuses GPTQ's capture.
+# TWLA derives from GPTQ and solves E2M Stage II against the same Hessian.
 # EoRA runs after the primary, so an AWQ + EoRA plan would otherwise keep its
 # adapter Gram on hipBLASLt and produce a different adapter per process (#4614).
 # Paro accumulates no Hessian, but its rotation optimization runs
@@ -236,10 +249,15 @@ PROCESSOR_METADATA_FILES = (
 # faster hipBLASLt kernels. AWQ and weight-only (RTN) keep hipBLASLt.
 _DETERMINISTIC_BLAS_PROCESSOR_STEPS = frozenset({
     ProcessorStep.GPTQ,
+    ProcessorStep.TWLA,
     ProcessorStep.G2PTQ,
     ProcessorStep.QQQ,
     ProcessorStep.VPTQ,
+    ProcessorStep.TETRA,
+    ProcessorStep.LLVQ,
+    ProcessorStep.FITQ,
     ProcessorStep.MACAQ,
+    ProcessorStep.NVFP4,
     ProcessorStep.PARO,
     ProcessorStep.EXL3,
     ProcessorStep.EORA,
@@ -298,6 +316,41 @@ def validate_rotation_model_support(model_def) -> None:
     supported = ", ".join(sorted(ROTATION_SUPPORTED_MODEL_TYPES))
     raise ValueError(
         f"rotation is not supported for model {type(model_def).__name__} "
+        f"(model_type={model_type!r}); supported model types: {supported}. "
+        "No weights were modified."
+    )
+
+
+# Model types whose definition class declares `supports_ost`. The OSTQuant
+# transformation math assumes the plain Llama/Qwen2 decoder layout: an
+# `x * w` RMSNorm, a residual stream, and separate q/k/v/o + gate/up/down
+# projections. Like rotation, the opt-in is per model type and is never
+# inherited. tests/test_ostquant_config.py keeps this set in sync with the
+# declarations.
+OST_SUPPORTED_MODEL_TYPES = frozenset({"llama", "qwen2"})
+
+
+def ost_supported(model_def) -> bool:
+    """Whether this exact definition class opted into the OSTQuant stage."""
+
+    declared = type(model_def).__dict__.get("supports_ost", False)
+    if not isinstance(declared, frozenset):
+        return False
+    config = getattr(getattr(model_def, "model", None), "config", None)
+    return getattr(config, "model_type", None) in declared
+
+
+def validate_ost_model_support(model_def) -> None:
+    """Fail before any weight is touched when OSTQuant is not opted in."""
+
+    if ost_supported(model_def):
+        return
+
+    config = getattr(getattr(model_def, "model", None), "config", None)
+    model_type = getattr(config, "model_type", None)
+    supported = ", ".join(sorted(OST_SUPPORTED_MODEL_TYPES))
+    raise ValueError(
+        f"OSTQuant is not supported for model {type(model_def).__name__} "
         f"(model_type={model_type!r}); supported model types: {supported}. "
         "No weights were modified."
     )
@@ -959,59 +1012,6 @@ class _CompiledModelForward:
         return f"<compiled model forward {self._compiled!r}>"
 
 
-class _QuantizedCheckpointSource:
-    """Expose an on-disk quantized checkpoint through the shard-map interface.
-
-    Module-replacement saves use this lightweight source when a model was loaded
-    through the regular quantized loader and therefore has no LazyTurtle.
-    """
-
-    def __init__(self, model_local_path: str, checkpoint_file_name: Optional[str] = None):
-        from safetensors import safe_open
-
-        # The loader has already selected the basename (including legacy GPTQ
-        # names) and whether it is sharded. Do not rediscover a different file.
-        if checkpoint_file_name is None:
-            checkpoint_file_name = os.path.join(model_local_path, "model.safetensors.index.json")
-            if not os.path.exists(checkpoint_file_name):
-                checkpoint_file_name = os.path.join(model_local_path, "model.safetensors")
-        checkpoint_file_name = os.path.abspath(checkpoint_file_name)
-        self.model_local_path = os.path.dirname(checkpoint_file_name)
-        self._index_filename = None
-        if checkpoint_file_name.endswith(".safetensors.index.json"):
-            with open(checkpoint_file_name, "r", encoding="utf-8") as handle:
-                index = json.load(handle)
-            weight_map = index.get("weight_map", {})
-            if not isinstance(weight_map, dict) or not weight_map:
-                raise ValueError(f"Checkpoint index at `{checkpoint_file_name}` has an empty or invalid `weight_map`.")
-            self._weight_map = {
-                str(tensor_name): str(shard_name)
-                for tensor_name, shard_name in weight_map.items()
-            }
-            # Validate shard headers before any tuning; this maps files but does
-            # not load checkpoint tensors into CPU/GPU memory.
-            for shard_name in set(self._weight_map.values()):
-                # A `weight_map` entry is untrusted: an absolute or `..` shard
-                # name would later be joined to the output directory. Validate
-                # it before the header probe so the source path is contained
-                # lexically; HF blob symlinks must keep resolving.
-                shard_path = resolve_checkpoint_path(
-                    self.model_local_path,
-                    shard_name,
-                    kind="checkpoint weight_map shard",
-                    follow_symlinks=False,
-                )
-                with safe_open(shard_path, framework="pt", device="cpu"):
-                    pass
-            self._index_filename = os.path.basename(checkpoint_file_name)
-            return
-
-        if not checkpoint_file_name.endswith(".safetensors"):
-            raise NotImplementedError("Module replacement save currently supports safetensors checkpoints only.")
-        with safe_open(checkpoint_file_name, framework="pt", device="cpu") as handler:
-            self._weight_map = dict.fromkeys(handler.keys(), os.path.basename(checkpoint_file_name))
-
-
 class _ClassPropertyDescriptor:
     def __init__(self, fget, fset=None):
         self.fget = fget
@@ -1026,6 +1026,15 @@ def classproperty(func):
     if not isinstance(func, (classmethod, staticmethod)):
         func = classmethod(func)
     return _ClassPropertyDescriptor(func)
+
+
+def _module_input_width(module) -> Optional[int]:
+    """Input channels of a 2-D weight module (``Conv1D`` stores ``[in, out]``)."""
+
+    weight = getattr(module, "weight", None)
+    if not isinstance(weight, torch.Tensor) or weight.ndim != 2:
+        return None
+    return int(weight.shape[0] if type(module).__name__ == "Conv1D" else weight.shape[1])
 
 
 def generate_node_for_awq_scaling(inp, prev_op, module_kwargs, nodes_size, subset, module2inspect):
@@ -1095,62 +1104,6 @@ CAPTURE_ONLY_FLAG = ":?"
 # second consumer between the leaf and the quantized block (see
 # docs/awq-scaling-groups.md).
 AWQ_NO_SCALE_SOURCE_FLAG = "nosrc"
-# A definition may declare the qualified AWQ folds of a concrete layer variant
-# instead of letting the generic planner select them from tree order. The
-# declaration is resolved against the constructed layer before scale search or
-# any weight mutation; a malformed path is rejected with the layer and path.
-# ``None`` keeps the generic planner in charge and ``[]`` declares that no fold
-# is qualified, so the layer is explicitly quantized plainly.
-@dataclass(frozen=True)
-class AWQFoldDeclaration:
-    """One qualified AWQ fold for a concrete layer variant.
-
-    Paths are relative to the decoder layer. ``source`` is divided by the
-    searched channel scale, ``targets`` are the quantized projections that read
-    that output and receive the scale, and ``consumers`` are additional
-    non-quantized modules that read the same output and must be compensated.
-    """
-
-    source: str
-    targets: Tuple[str, ...]
-    consumers: Tuple[str, ...] = ()
-
-    def __post_init__(self):
-        object.__setattr__(self, "targets", _awq_fold_paths(self.targets))
-        object.__setattr__(self, "consumers", _awq_fold_paths(self.consumers))
-
-
-def _awq_fold_paths(value) -> Tuple[str, ...]:
-    """Normalize one declared path or a sequence of paths to a tuple.
-
-    A declaration accepts either spelling, so the length is intentionally
-    caller-defined: ``"a.b"`` and ``["a.b"]`` both mean one path.
-    """
-
-    if isinstance(value, str):
-        return (value,)
-    if value is None:
-        return ()
-    try:
-        return tuple(value)
-    except TypeError:
-        return (value,)
-
-
-def _awq_common_parent(paths: Sequence[str]) -> str:
-    """Deepest module path that contains every declared target path."""
-
-    if not paths:
-        return ""
-    split = [path.split(".") for path in paths]
-    common = []
-    for parts in zip(*split):
-        if len(set(parts)) != 1:
-            break
-        common.append(parts[0])
-    return ".".join(common)
-
-
 class AWQFoldDeclarationError(ValueError):
     """A definition's declared AWQ fold does not resolve against the layer."""
 
@@ -1173,6 +1126,11 @@ NORM_FLAG = ":norm"
 # next quantized projection, so AWQ must not fold the consumer's input scale
 # into it.
 POST_NORM_FLAG = ":postnorm"
+# Marks a non-quantized module that is part of the layer's forward graph but
+# does not read the run's fold source. Gemma 4's MoE router applies its own
+# weightless norm to the pre-norm residual, so it must not receive the scale of
+# the norm that feeds the routed experts.
+AWQ_NO_SCALE_CONSUMER_FLAG = "noconsumer"
 NON_QUANTIZE_FLAGS = (NOT_QUANTIZE_FLAG, CAPTURE_ONLY_FLAG)
 
 
@@ -1184,7 +1142,9 @@ log = setup_logger()
 # must use a kernel that supports the model's final device (issues #4381,
 # #6170). GPTQ's TRITON packer is CUDA-only; its portable counterpart is
 # ``TorchLinear``, which reads the same packed layout.
-_IN_SESSION_KERNEL_METHODS = frozenset({METHOD.AWQ, METHOD.GPTQ, METHOD.QQQ, METHOD.GGUF})
+_IN_SESSION_KERNEL_METHODS = frozenset(
+    {METHOD.AWQ, METHOD.GPTQ, METHOD.QQQ, METHOD.TWLA, METHOD.GGUF}
+)
 
 
 def _kernel_supports_device(kernel, device) -> bool:
@@ -1225,40 +1185,39 @@ def select_in_session_quant_linear(qcfg, device, backend=BACKEND.AUTO):
 
 
 def _backend_can_pack(backend, qcfg, format_code, quant_method) -> bool:
-    """Whether ``backend`` names a kernel with a pack API for this config.
+    """Whether the packing selector accepts an inherited backend for this config."""
 
-    Selection without ``pack=True`` returns the backend's kernel whatever its
-    capabilities; ``_supports_pack_api`` then answers the packing question
-    without the "cannot pack quantized weights" error the validated call
-    raises (#6154).
-    """
-
-    kernel = select_quant_linear(
-        bits=qcfg.runtime_bits,
-        dynamic=qcfg.dynamic,
-        group_size=qcfg.group_size,
-        desc_act=qcfg.desc_act,
-        sym=qcfg.sym,
-        backend=backend,
-        format=format_code,
-        quant_method=quant_method,
-        device=normalize_device(qcfg.device),
-        pack=False,
-        pack_dtype=qcfg.pack_dtype,
-    )
-    return _supports_pack_api(kernel)
+    device = normalize_device(qcfg.device)
+    try:
+        kernel = select_quant_linear(
+            bits=qcfg.runtime_bits,
+            dynamic=qcfg.dynamic,
+            group_size=qcfg.group_size,
+            desc_act=qcfg.desc_act,
+            sym=qcfg.sym,
+            backend=backend,
+            format=format_code,
+            quant_method=quant_method,
+            device=device,
+            pack=True,
+            pack_dtype=qcfg.pack_dtype,
+        )
+    except (ValueError, NotImplementedError, ImportError) as exc:
+        # AUTO_TRAINABLE can propagate a candidate's validation error directly.
+        log.debug("Quantize: retained backend `%s` failed pack validation (%s).", backend, exc)
+        return False
+    # Calibrated AWQ can switch packers for individual GEMM modules. The
+    # weight-only looper uses the selected kernel for every AWQ GEMM module.
+    if quant_method == METHOD.AWQ and format_code == FORMAT.GEMM and qcfg.uses_weight_only_lifecycle():
+        return _dynamic_bits_supported(kernel, qcfg.runtime_bits, qcfg.dynamic)
+    return True
 
 
 def resolve_pack_backend(retained_backend, backend, qcfg, format_code, quant_method):
-    """The backend ``quantize()`` packs with, given what the load retained.
+    """Keep a retained load backend when it passes packing validation.
 
-    An inference-only kernel (Marlin, ExLlamaV2, ...) selected for the dense
-    load has no pack API. Inheriting it as the packing backend made the
-    documented ``load(..., backend=MarlinConfig(...))`` + ``quantize()`` flow
-    fail before calibration (#6154). Pack with the method default instead,
-    exactly as an un-retained AUTO request does; an explicit
-    ``quantize(backend=...)`` is not inherited, so it still raises at the pack
-    validation.
+    A rejected inherited backend falls back to the method default (#6154).
+    Explicit quantize requests go directly to the normal pack validation.
     """
 
     if retained_backend is None or _backend_can_pack(backend, qcfg, format_code, quant_method):
@@ -1271,17 +1230,102 @@ def resolve_pack_backend(retained_backend, backend, qcfg, format_code, quant_met
     return BACKEND.AUTO
 
 
-def _switch_quant_linear_class(module: BaseQuantLinear, target_cls) -> None:
+def _quant_device_type(device) -> str:
+    """Torch runtime type of ``quantize_config.device`` (``DEVICE.ROCM`` -> ``"cuda"``)."""
+
+    if isinstance(device, (DEVICE, torch.device)):
+        return device.type
+    return str(device).split(":")[0].lower()
+
+
+# AUTO pack backend of each method whose choice depends on neither format nor
+# device. Methods absent here and from `default_pack_backend` pack as GPTQ.
+_METHOD_PACK_BACKEND = {
+    METHOD.VPTQ: BACKEND.VPTQ_TORCH,
+    METHOD.TETRA: BACKEND.TETRA_TORCH,
+    METHOD.LLVQ: BACKEND.LLVQ_TORCH,
+    METHOD.FITQ: BACKEND.FITQ_TORCH,
+    METHOD.NF12: BACKEND.NF12,
+    METHOD.CPTC: BACKEND.CPTC,
+    METHOD.PARO: BACKEND.PARO_CUDA,
+    METHOD.EXL3: BACKEND.EXL3_EXLLAMA_V3,
+    METHOD.GGUF: BACKEND.AUTO,
+    METHOD.BITSANDBYTES: BACKEND.BITSANDBYTES,
+    METHOD.TWLA: BACKEND.TWLA_TORCH,
+}
+
+
+def default_pack_backend(qcfg, format_code, export_quant_method) -> BACKEND:
+    """The backend an AUTO ``quantize()`` packs with.
+
+    AWQ picks by format and device: each ``awq_*_pack_backend`` helper says why
+    its native kernel is CUDA-only. QQQ packs with the portable kernel on
+    ROCm, CPU and NPU. The AUTO selector checks native runtime availability
+    for other targets.
+    """
+
+    device_type = _quant_device_type(qcfg.device)
+    if export_quant_method == METHOD.AWQ:
+        if device_type == "npu" and format_code != FORMAT.GEMM:
+            raise ValueError(
+                "NPU AWQ quantization requires FORMAT.GEMM so the AwqTorchLinear runtime can run on NPU; "
+                f"actual format is `{format_code}`."
+            )
+        if format_code == FORMAT.GEMM:
+            weight_only = qcfg.uses_weight_only_lifecycle()
+            return awq_gemm_pack_backend(
+                device_type=device_type, is_rocm=IS_ROCM, weight_only=weight_only, bits=qcfg.runtime_bits
+            )
+        if format_code == FORMAT.BITBLAS:
+            return BACKEND.AWQ_BITBLAS
+        if format_code == FORMAT.GEMV:
+            return awq_gemv_pack_backend(device_type=device_type, is_rocm=IS_ROCM)
+        if format_code in [FORMAT.GEMV_FAST, FORMAT.LLM_AWQ]:
+            return awq_gemv_fast_pack_backend(device_type=device_type, is_rocm=IS_ROCM)
+        raise ValueError(f"Unsupported FORMAT: `{qcfg.format}` with `METHOD.AWQ`")
+    if qcfg.method == METHOD.QQQ:
+        return BACKEND.QQQ_TORCH if IS_ROCM or device_type in ("cpu", "npu") else BACKEND.AUTO
+    if qcfg.method == METHOD.MACAQ:
+        from ..utils.macaq_triton import triton_mxfp4_available
+
+        if device_type in ("cuda", "rocm") and triton_mxfp4_available(qcfg.device):
+            return BACKEND.MACAQ_TRITON
+        return BACKEND.MACAQ_TORCH
+    if qcfg.method == METHOD.NVFP4:
+        return BACKEND.NVFP4_TORCH
+    return _METHOD_PACK_BACKEND.get(qcfg.method, BACKEND.GPTQ_TORCH)
+
+
+def _switch_quant_linear_class(module: BaseQuantLinear, target_cls, *, post_init: bool = True) -> None:
     """Reinterpret one packed module with another layout-compatible kernel.
 
     The portable Torch kernels read the same packed buffers as their
     accelerator-only counterparts (AWQ GEMM, QQQ, GGUF). Swapping the class
     keeps the packed state and hooks intact while changing only the compute
     path, which is exactly the kernel switch the in-session model needs.
+
+    ``post_init=False`` installs the target class and its runtime state but
+    leaves initialization to the caller. The HF bridge uses it for a layer
+    whose persistent tensors are still in the offload hook's weights map, so the
+    normal post-init loop can materialize and initialize it exactly once.
     """
 
+    # The HF bridge's #6178 compatibility wrapper keeps checkpoint-format
+    # markers on the generated subclass, not on the instance. They describe the
+    # checkpoint (a deferred symmetric ``qzeros`` buffer), not the compute
+    # kernel, so a class swap must carry them over: the post-load bridge keys
+    # its deferred-buffer materialization off ``_HF_DEFER_SYM_QZEROS`` and
+    # would silently skip a reselected layer after ``__class__`` drops it.
+    checkpoint_markers = tuple(
+        name
+        for name in ("_HF_LEGACY_QZEROS", "_HF_CHECKPOINT_SYM", "_HF_DEFER_SYM_QZEROS")
+        if getattr(module, name, False)
+    )
+
     module.__class__ = target_cls
-    # An accelerate offload hook captures the previous class's bound ``forward``
+    for name in checkpoint_markers:
+        setattr(module, name, True)
+    # An offload hook captures the previous class's bound ``forward``
     # in ``_old_forward`` and calls it from its wrapper, so a class swap alone
     # would keep executing the accelerator-only kernel (#4947). Rebind the
     # captured forward to the target class.
@@ -1303,12 +1347,13 @@ def _switch_quant_linear_class(module: BaseQuantLinear, target_cls) -> None:
             if isinstance(scales, torch.Tensor) and scales.dtype in (torch.float16, torch.bfloat16)
             else torch.float16
         )
-    clear = getattr(module, "clear_weight_cache", None)
-    if callable(clear):
-        clear()
-    post_init = getattr(module, "post_init", None)
-    if callable(post_init):
-        post_init()
+    if post_init:
+        clear = getattr(module, "clear_weight_cache", None)
+        if callable(clear):
+            clear()
+        initialize = getattr(module, "post_init", None)
+        if callable(initialize):
+            initialize()
 
 
 def _module_has_runtime_layout(module: BaseQuantLinear) -> bool:
@@ -1494,6 +1539,17 @@ def _module_owns_direct_meta_tensors(module: nn.Module) -> bool:
 # selecting the entry for the layer being replayed and dropping the key again.
 _LAYER_TYPE_REPLAY_KWARGS_KEY = "_gptqmodel_layer_type_replay_kwargs"
 
+
+def outer_replay_key(name: str) -> str:
+    """Cached layer-kwargs key of the outer decoder-stack kwarg `name`.
+
+    See `BaseQModel.replay_outer_kwargs`. The leading underscore keeps the key
+    out of AWQ module forwards (`AWQProcessor._sanitize_kwargs`).
+    """
+
+    return f"_gptqmodel_outer_{name}"
+
+
 # `transformers` names the windowed attention layer type this string; every other
 # declared type (`full_attention`, `hybrid`, ...) uses the plain causal mask.
 _LAYER_TYPE_SLIDING = "sliding_attention"
@@ -1576,12 +1632,8 @@ def _with_capture_position_ids(
         derive = not _model_computes_own_position_ids(model)
     if not derive:
         return example
-    # Exactly what `generate()` does: running positions for real tokens, 1 for
-    # pad slots (attention masks those out).
-    position_ids = mask.long().cumsum(-1) - 1
-    position_ids.masked_fill_(mask == 0, 1)
     derived = dict(example)
-    derived["position_ids"] = position_ids
+    derived["position_ids"] = position_ids_from_mask(mask)
     return derived
 
 
@@ -1598,6 +1650,117 @@ def _already_prepared_calibration_dataset(calibration_dataset, **_kwargs):
     return calibration_dataset
 
 
+def _global_state_reader(method):
+    """Run a model entry point on the shared global-state side.
+
+    A lazy inductor compile owns the writer while it traces, and AOTAutograd's
+    ``make_fx`` patches ``torch.nn.Module.__call__`` process-wide for the
+    duration. Every module call inside this forward must therefore hold the
+    reader, or another thread's trace sees it as an uninstalled submodule and
+    raises ``NameError`` (#6331). Readers are shared, so concurrent forwards
+    still overlap; only a trace (and a load's dtype window) excludes them.
+    """
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with model_global_state_lock().reader():
+            return method(self, *args, **kwargs)
+
+    return wrapper
+
+
+
+def resolve_calibration_attention_sinks(
+    model_cls, quantize_config, calibration: CalibrationConfig, model_config=None,
+) -> CalibrationConfig:
+    """Resolve ``CalibrationConfig.exclude_attention_sinks=None`` to the model default.
+
+    Off unless the model definition itself (its own class body, not a base
+    class) lists the run's quantization method in
+    ``attention_sink_exclusion_methods`` and, if it also defines
+    ``attention_sink_exclusion_applies(model_config)``, that predicate accepts
+    the checkpoint. A definition opts in only for the checkpoints where the
+    exclusion was measured to help, so no other model's quantization changes
+    (issue #6498). An explicit ``True`` / ``False`` always wins. Weight-only
+    runs (no calibration rows) and staged GSQ (which does not support the
+    option) resolve to ``False``.
+    """
+
+    if calibration.exclude_attention_sinks is not None:
+        return calibration
+    methods = model_cls.__dict__.get("attention_sink_exclusion_methods", ())
+    staged_gsq = getattr(quantize_config, "gsq_training", None)
+    enabled = bool(
+        getattr(quantize_config, "method", None) in methods
+        and quantize_config.requires_calibration_dataset()
+        and not (staged_gsq is not None and getattr(staged_gsq, "enabled", False))
+    )
+    if enabled and "attention_sink_exclusion_applies" in model_cls.__dict__:
+        enabled = bool(getattr(model_cls, "attention_sink_exclusion_applies")(model_config))
+    if enabled:
+        log.info(
+            "Calibration: %s excludes BOS attention-sink tokens from calibration statistics by "
+            "default for %s (issue #6498); pass `CalibrationConfig(exclude_attention_sinks=False)` "
+            "to keep them.",
+            model_cls.__name__,
+            getattr(quantize_config.method, "value", quantize_config.method),
+        )
+    return dataclasses.replace(calibration, exclude_attention_sinks=enabled)
+
+
+def _generate_prompt_device(model: nn.Module) -> torch.device:
+    """Device a tokenized text prompt is moved to before ``model.generate``.
+
+    ``model.device`` is the first parameter's device. Under a whole-model
+    ``disk>`` (or offload-hook ``cpu>``) placement every parameter is a meta
+    placeholder, so the prompt would be built on ``meta`` and Transformers
+    fails on its special-token tensors. Use the execution device of the input
+    embedding's hook instead, then the first materialized tensor.
+    """
+
+    device = getattr(model, "device", torch.device("cpu"))
+    if getattr(device, "type", None) != "meta":
+        return device
+
+    from ..weight_loader import SequentialHook
+
+    get_input_embeddings = getattr(model, "get_input_embeddings", None)
+    embedding = get_input_embeddings() if callable(get_input_embeddings) else None
+    pending = [getattr(embedding, "_hf_hook", None)]
+    while pending:
+        hook = pending.pop()
+        if hook is None:
+            continue
+        if isinstance(hook, SequentialHook):
+            pending.extend(hook.hooks)
+            continue
+        execution = getattr(hook, "execution_device", None)
+        if execution is not None:
+            execution = torch.device(execution)
+            if execution.type != "meta":
+                return execution
+    for tensor in itertools.chain(model.parameters(), model.buffers()):
+        if tensor.device.type != "meta":
+            return tensor.device
+    return torch.device("cpu")
+
+
+def _qcfg_field(config, *names):
+    """Return the first present ``quantization_config`` field, dict or object."""
+    quant_config = getattr(config, "quantization_config", None)
+    for name in names:
+        value = quant_config.get(name) if isinstance(quant_config, dict) else getattr(quant_config, name, None)
+        if value is not None:
+            return value
+    return None
+
+
+def _direct_scale(checkpoint_tensors):
+    """Return the checkpoint's direct weight scale under either stored name."""
+    scale = checkpoint_tensors.get("weight_scale")
+    return scale if isinstance(scale, torch.Tensor) else checkpoint_tensors.get("scale")
+
+
 class BaseQModel(nn.Module):
     # Class-method APIs remain available to model definitions.  Calls through
     # an instance are wrapped in ``__getattribute__`` below so they resolve
@@ -1609,8 +1772,6 @@ class BaseQModel(nn.Module):
         "extract_layers_node",
         "_iter_module_tree_variants",
         "_expand_module_tree_prefixes",
-        "_collect_moe_modules_from_tree",
-        "get_moe_modules",
         "is_moe_module",
         "get_moe_module_name",
         "get_norm_modules",
@@ -1656,18 +1817,47 @@ class BaseQModel(nn.Module):
     # Preserve adapter-supplied position_embeddings during AWQ replay instead of rebuilding them from the root rotary.
     awq_preserve_explicit_position_embeddings = False
 
+    # AWQ folds the role-derived default (`awq_folds.canonical_awq_folds`) cannot name, as layer-relative data:
+    # a projection without a v/o/up/down role, or a norm the block walk does not reach. They are added to the
+    # derived folds and merged by source (`awq_fold_declarations`).
+    awq_folds: Tuple[AWQFoldDeclaration, ...] = ()
+
+    # True when `awq_fold_declarations` writes the definition's folds itself (PanGu, Inkling) rather than
+    # returning the derived folds or a config variant of them. A routed expert's empty `down` capture then
+    # skips its fold (#5995); a derived fold keeps it for the processor's starved-member fallback (#4675).
+    awq_hand_declared_folds = False
+
+    # True keeps the definition's AWQ scaling groups on the tree-order tracker
+    # (`_awq_generic_get_modules_for_scaling`) because its fold declarations do not yet reproduce them.
+    # tests/module_tree/test_awq_fold_inventory.py::TRACKER_PLANNED names the divergence of each one.
+    awq_groups_from_tree_order = False
+
     # Some definitions require an explicit request to execute checkpoint Python.
     require_trust_remote_code = None
 
     # some models require extra python packages and/or specific version of pkgs such as transformer version(internalm require '<=4.42.2')
     require_pkgs: Optional[List[str]] = None
 
-    # some models require a specific dtype, such as float16
-    require_dtype: Optional[str|torch.dtype] = None
     require_fast_init: bool = True
 
     # some models require Processor? For example, Qwen2VLImageProcessor.
     require_load_processor = False
+
+    # Model-config fields this definition accepts as a quantized-load override.
+    # The unquantized load forwards caller kwargs to the config constructor;
+    # this list gives the quantized load the same config-only options without
+    # weakening the typo check for unknown kwargs.
+    quantized_load_config_kwargs: Tuple[str, ...] = ()
+
+    # Conversation calibration (VLM/omni): chat rows go through the processor
+    # (`prepare_inputs_for_conversations`) under the shared #4228 contract in
+    # `definitions/_vlm_calibration.py`; token rows keep the text path.
+    conversation_calibration: bool = False
+    accept_processor_calibration_rows: bool = False
+
+    # Extra keyword arguments for the base `prepare_inputs_for_conversations`
+    # call to `processor.apply_chat_template`; entries override its defaults.
+    chat_template_kwargs: Mapping[str, Any] = types.MappingProxyType({})
 
     # Some checkpoints ship no tokenizer at all (Decision Transformer offline-RL
     # models). A definition that sets this to False is loaded without one; the
@@ -1682,6 +1872,13 @@ class BaseQModel(nn.Module):
     #                     `states`/`actions`/`returns_to_go`/`timesteps`).
     calibration_inputs: str = "token_ids"
 
+    # Dotted attribute path under `self.model` of the vision tower. When set,
+    # `move_input_capture_example` casts the tensors under
+    # `calibration_vision_input_keys` to the tower's dtype and first-parameter
+    # device after the generic move.
+    calibration_vision_module: Optional[str] = None
+    calibration_vision_input_keys: Tuple[str, ...] = ("pixel_values",)
+
     # TODO: use a better name and what if the value is not at the config root?
     # allow dynamic expert n-count layer extraction
     # so moe model defs do not need to write out 64 layers if expert size is 64 (Qwen2Moe)
@@ -1693,6 +1890,10 @@ class BaseQModel(nn.Module):
     # prefixes (for example ``mlp.experts``) and values are config attributes.
     # Entries not matching a key continue to use ``dynamic_expert_index``.
     dynamic_expert_indices: Optional[Dict[str, str]] = None
+
+    # Learned-router MoE: EXL3 route-coverage top-up runs
+    # `utils.exl3_router_candidates.zero_route_recovery_context` on this model.
+    zero_route_recovery = False
 
     # Policy exception: only a model with no MODEL_MAP definition reaches this
     # default; it runs Transformers' own (or checkpoint) code, never a port.
@@ -1737,23 +1938,36 @@ class BaseQModel(nn.Module):
 
     modality: List[MODALITY] = [MODALITY.TEXT]
 
-    quant_override_files: Dict[str, Union[str | Dict[str, Any]]] = {}
-
     # Non-weight checkpoint files (paths relative to the selected checkpoint
     # directory) that the model needs next to its weights. The writer copies
     # each declared file when saving a quantized checkpoint; a definition
     # declares only the files its own runtime consumes, for example a speaker
-    # dictionary that `generate()` reads at load time.
+    # dictionary that `generate()` reads at load time. A declared file the
+    # source does not ship is skipped, with a warning unless
+    # `warn_missing_checkpoint_auxiliary_files` is False (optional assets).
     checkpoint_auxiliary_files: Tuple[str, ...] = ()
+    warn_missing_checkpoint_auxiliary_files: bool = True
+
+    # Non-decoder modules the calibration forward runs on the quantize device
+    # (embeddings, final norms, rotary, vision/audio towers, projectors), as
+    # dotted paths under `self.model` in materialize/release order. The base
+    # `pre_quantize_generate_hook_start` materializes them and
+    # `pre_quantize_generate_hook_end` releases them; override
+    # `calibration_device_module_paths()` only when a path depends on layout.
+    calibration_device_modules: Tuple[str, ...] = ()
+
+    # Kwargs of the decoder stack's forward (the owner of the layer list) that
+    # replay needs but the first-layer hook never sees, e.g. the raw padding
+    # mask or DeepStack embeds. The base capture hooks cache each one, `None`
+    # included, under `outer_replay_key(name)` for the definition's replay hooks.
+    replay_outer_kwargs: Tuple[str, ...] = ()
 
     # Module paths that own meta params/buffers directly, not under child modules.
     modules_with_direct_meta_tensors: List[str] = []
-    direct_meta_modules: List[str] = []  # Backward-compatible alias.
 
     server = None
 
-    support_offload_to_disk = True
-    # Optional runtime->checkpoint overrides for LazyTurtle. Prefer reversed
+    # Optional runtime->checkpoint overrides for CheckpointSource. Prefer reversed
     # `WeightRenaming` entries; legacy runtime->checkpoint dicts are still accepted.
     HF_CONVERSION_MAP_REVERSED: Optional[Any] = None
 
@@ -1777,10 +1991,18 @@ class BaseQModel(nn.Module):
 
     # Some encoder/decoder checkpoints tie toward the checkpoint-owned decoder.
     # Their encoder capture path must materialize without immediately re-tying.
-    turtle_materialize_tie_weights = True
+    checkpoint_source_tie_weights = True
 
     # Multimodal wrappers can reuse the checkpoint rules of their text model.
     hf_conversion_model_type_alias: Optional[str] = None
+
+    # Extra runtime->checkpoint key rewrites `(regex, replacement)` CheckpointSource
+    # tries on every candidate name, for layouts the conversion map cannot express.
+    lazy_checkpoint_aliases: Tuple[Tuple[str, str], ...] = ()
+
+    # Tensor-name suffixes whose checkpoint table may have fewer rows than the
+    # shell's; CheckpointSource zero-fills the missing rows.
+    lazy_zero_pad_row_suffixes: Tuple[str, ...] = ()
 
     def __init__(
         self,
@@ -1792,8 +2014,8 @@ class BaseQModel(nn.Module):
         load_quantized_model: bool = False,
         trust_remote_code: bool = False,
         model_local_path: str = None,
-        # Lazy turtle is the checkpoint-backed source used to materialize shell modules on demand.
-        turtle_model: Optional[LazyTurtle] = None,
+        # The checkpoint source is the checkpoint-backed source used to materialize shell modules on demand.
+        checkpoint_source: Optional[CheckpointSource] = None,
         effective_module_tree: Optional[Any] = None,
         fusion_enabled: bool = False,
         processor_load_kwargs: Optional[Dict[str, Any]] = None,
@@ -1892,12 +2114,6 @@ class BaseQModel(nn.Module):
             if dynamic_cache_prepared else dynamic_override_cache_stats(getattr(quantize_config, "dynamic", None))
         )
         self.model = self.after_model_load(model, load_quantized_model=load_quantized_model)
-        # Hooks Transformers' ``from_pretrained(device_map=...)`` attached are
-        # stock Accelerate hooks that flush the device cache on every offloaded
-        # forward. Rebind them on this model instance only.
-        from ..utils.offload_hooks import adopt_align_device_hooks
-
-        adopt_align_device_hooks(self.model)
         # transformers 5 materializes checkpoint-absent non-persistent buffers
         # with `torch.empty_like`, and only re-derives native rotary buffers in
         # the default `_init_weights`. Restore constructor-owned rotary buffers
@@ -1929,7 +2145,7 @@ class BaseQModel(nn.Module):
                 layer_modules=planning_layer_modules,
                 layer_prefixes=self.extract_layers_node(),
             )
-        self.turtle_model = turtle_model
+        self.checkpoint_source = checkpoint_source
         # Captures forward-role auto-decoder choices for regression tests and debug logs.
         self.auto_module_decoder_events: List[Dict[str, Any]] = []
         self.auto_dtype_cast_events: List[Dict[str, Any]] = []
@@ -1938,7 +2154,7 @@ class BaseQModel(nn.Module):
             if isinstance(tokenizer, Tokenicer):
                 self.tokenizer = tokenizer
             elif isinstance(tokenizer, PreTrainedTokenizerBase):
-                self.tokenizer = Tokenicer.load(
+                self.tokenizer = load_explicit_tokenizer(
                     tokenizer,
                     trust_remote_code=trust_remote_code,
                     model_config=getattr(self.model, "config", None),
@@ -1954,11 +2170,21 @@ class BaseQModel(nn.Module):
         # auto-fix model config erors
         if isinstance(self.model, PreTrainedModel):
             autofix_hf_model_config(self.model, path=self.model_local_path)
+        # `generation_config.pad_token_id` is part of the checkpoint's own
+        # generation policy and is deliberately left alone here: an explicit id
+        # must survive the load, and `None` means "no pad token", not "inherit
+        # the tokenizer's" (#6402).
+        #
+        # The stale-id repair #6361 needed already happened before this point:
+        # `load_explicit_tokenizer` aligns `config.pad_token_id` with a
+        # caller-supplied tokenizer, and the model derives its generation
+        # config from that repaired model config. Copying the tokenizer's id
+        # over `generation_config` here would undo both.
         # Reject activation-quantized checkpoints at load time so the rest of
         # the floatx decoder stack can continue assuming dense activations.
         self._configure_modelopt_runtime()
 
-        self._turtle_lock = threading.RLock()
+        self._checkpoint_source_lock = threading.RLock()
 
         # compat: state to assist in checkpoint_format gptq(v1) to gptq_v2 conversion
         # stores all per-layer quant stats such as avg loss and processing time
@@ -2132,14 +2358,7 @@ class BaseQModel(nn.Module):
     def _iter_module_tree_variants(cls, module_tree=None) -> List[List[Any]]:
         """Normalize module_tree into one or more complete tree variants."""
 
-        tree = _module_tree_for_class(cls) if module_tree is None else module_tree
-        if not isinstance(tree, (list, tuple)):
-            return []
-
-        if tree and all(isinstance(item, (list, tuple)) for item in tree):
-            return [list(item) for item in tree]
-
-        return [list(tree)]
+        return iter_variants(_module_tree_for_class(cls) if module_tree is None else module_tree)
 
     @classmethod
     def _expand_module_tree_prefixes(cls, tree=None) -> List[str]:
@@ -2161,41 +2380,13 @@ class BaseQModel(nn.Module):
         return [".".join(path)] if path else []
 
     @classmethod
-    def _parse_module_aliases(cls, module_spec: str) -> List[str]:
-        """
-        Parse a module specification into its ordered runtime/checkpoint aliases.
-
-        The first alias is the runtime shell name. Any later aliases are
-        alternate checkpoint names declared directly in the model definition.
-        """
-        parts = module_spec.split(":") if isinstance(module_spec, str) else []
-        name = parts[0] if parts else module_spec
-        if not isinstance(name, str):
-            return [name]
-        aliases = [alias for alias in name.split("|") if alias]
-        return aliases or [name]
-
-    @classmethod
-    def _parse_module_flags(cls, module_spec: str) -> tuple[str, List[str]]:
-        """
-        Parse a module specification into module name and flags.
-        Example: "gate:moe:!" -> ("gate", ["moe", "!"])
-        """
-        parts = module_spec.split(":") if isinstance(module_spec, str) else []
-        aliases = cls._parse_module_aliases(module_spec) if isinstance(module_spec, str) else [module_spec]
-        name = aliases[0] if aliases else module_spec
-        flags = [p for p in parts[1:] if p]
-        return name, flags
-
-    @classmethod
     def has_moe_flag(cls, module_spec: str) -> bool:
         """
         Check if a module specification has the :moe flag.
         """
         if not isinstance(module_spec, str):
             return False
-        _, flags = cls._parse_module_flags(module_spec)
-        return MOE_FLAG.lstrip(":") in flags
+        return MOE_FLAG.lstrip(":") in split_spec(module_spec)[1]
 
     @classmethod
     def resolve_hf_conversion_map_reversed(cls, target_model: Optional[nn.Module] = None) -> Optional[Any]:
@@ -2205,78 +2396,15 @@ class BaseQModel(nn.Module):
 
         model_type_alias = getattr(cls, "hf_conversion_model_type_alias", None)
         if model_type_alias:
-            inferred_map = LazyTurtle.infer_hf_conversion_map_reversed(
+            inferred_map = CheckpointTranslator.infer_hf_conversion_map_reversed(
                 target_model=target_model,
                 model_type=model_type_alias,
             )
             if inferred_map is not None:
                 return copy.deepcopy(inferred_map)
 
-        inferred_map = LazyTurtle.infer_hf_conversion_map_reversed(target_model=target_model)
+        inferred_map = CheckpointTranslator.infer_hf_conversion_map_reversed(target_model=target_model)
         return copy.deepcopy(inferred_map) if inferred_map is not None else None
-
-    @classmethod
-    def _collect_moe_modules_from_tree(cls, tree_node, parent_path="", parent_is_moe=False) -> Set[str]:
-        """
-        Recursively collect all module paths that have the :moe flag.
-        Returns a set of full module paths (e.g., "mlp", "mlp.experts", "mlp.shared_experts").
-        """
-        moe_modules = set()
-
-        if isinstance(tree_node, dict):
-            for key, value in tree_node.items():
-                # Skip the layer index placeholder
-                if key == "#":
-                    # Recursively process the value if it's a dict
-                    if isinstance(value, dict):
-                        moe_modules.update(cls._collect_moe_modules_from_tree(value, parent_path, parent_is_moe))
-                    continue
-
-                # Build full path
-                module_name, _ = cls._parse_module_flags(key) if isinstance(key, str) else (key, [])
-                if parent_path:
-                    full_path = f"{parent_path}.{module_name}"
-                else:
-                    full_path = module_name
-
-                # Check if this key has :moe flag
-                is_moe = cls.has_moe_flag(key) if isinstance(key, str) else False
-                if is_moe or parent_is_moe:
-                    moe_modules.add(full_path)
-
-                # Recursively process nested structures
-                if isinstance(value, (dict, tuple, list)):
-                    moe_modules.update(
-                        cls._collect_moe_modules_from_tree(value, full_path, parent_is_moe or is_moe)
-                    )
-
-        elif isinstance(tree_node, (tuple, list)):
-            for item in tree_node:
-                if isinstance(item, str) and cls.has_moe_flag(item):
-                    module_name, _ = cls._parse_module_flags(item)
-                    if parent_path:
-                        moe_modules.add(f"{parent_path}.{module_name}")
-                    else:
-                        moe_modules.add(module_name)
-                elif isinstance(item, dict):
-                    moe_modules.update(cls._collect_moe_modules_from_tree(item, parent_path, parent_is_moe))
-
-        return moe_modules
-
-    @classmethod
-    def get_moe_modules(cls) -> Set[str]:
-        """
-        Get all MoE module paths from the model's module_tree.
-        Returns a set of module paths that have the :moe flag.
-
-        Example: {"mlp", "mlp.experts", "mlp.shared_experts", "mlp.gate"}
-        """
-        if _module_tree_for_class(cls) is None:
-            return set()
-        moe_modules = set()
-        for tree in cls._iter_module_tree_variants():
-            moe_modules.update(cls._collect_moe_modules_from_tree(tree))
-        return moe_modules
 
     @classmethod
     def is_moe_module(cls, module_path: str) -> bool:
@@ -2328,83 +2456,10 @@ class BaseQModel(nn.Module):
             The names of MoE modules (without flags), or ``None`` when no
             module tree is available.
         """
-        if _module_tree_for_class(cls) is None:
+        tree = _module_tree_for_class(cls)
+        if tree is None:
             return None
-
-        found_names = []
-        for tree in cls._iter_module_tree_variants():
-            layer_structure = None
-            found_hash = False
-            for item in tree:
-                if item == "#":
-                    found_hash = True
-                    continue
-                if found_hash and isinstance(item, dict):
-                    layer_structure = item
-                    break
-
-            if layer_structure is None:
-                continue
-
-            for key in layer_structure.keys():
-                if cls.has_moe_flag(key):
-                    module_name, _ = cls._parse_module_flags(key)
-                    if module_name not in found_names:
-                        found_names.append(module_name)
-
-        return found_names
-
-    @classmethod
-    def _collect_norm_modules_from_tree(
-        cls,
-        tree_node,
-        parent_path: str = "",
-        flag: str = NORM_FLAG,
-    ) -> List[str]:
-        """Collect layer-relative paths of modules tagged with ``flag``."""
-        flag_name = flag.lstrip(":")
-        found = []
-        if isinstance(tree_node, dict):
-            for key, value in tree_node.items():
-                if key == "#":
-                    continue
-                module_name, flags = cls._parse_module_flags(key)
-                path = f"{parent_path}.{module_name}" if parent_path else module_name
-                if flag_name in flags:
-                    found.append(path)
-                found.extend(cls._collect_norm_modules_from_tree(value, path, flag))
-        elif isinstance(tree_node, (tuple, list)):
-            for item in tree_node:
-                if isinstance(item, dict):
-                    found.extend(cls._collect_norm_modules_from_tree(item, parent_path, flag))
-                    continue
-                if not isinstance(item, str):
-                    continue
-                module_name, flags = cls._parse_module_flags(item)
-                if flag_name not in flags:
-                    continue
-                # Same leaf rule as the layer walker: a child named like its parent is the parent.
-                if parent_path == module_name or parent_path.endswith(f".{module_name}"):
-                    found.append(parent_path)
-                else:
-                    found.append(f"{parent_path}.{module_name}" if parent_path else module_name)
-        return found
-
-    @classmethod
-    def _collect_flagged_layer_modules(cls, flag: str) -> List[str]:
-        """Collect the deduplicated layer-relative paths tagged with ``flag``."""
-        names = []
-        for tree in cls._iter_module_tree_variants():
-            found_hash = False
-            for item in tree:
-                if item == "#":
-                    found_hash = True
-                elif found_hash and isinstance(item, dict):
-                    for name in cls._collect_norm_modules_from_tree(item, flag=flag):
-                        if name not in names:
-                            names.append(name)
-                    break
-        return names
+        return [spec.template for spec in ModulePlan.from_tree(tree).moe_roots()]
 
     @classmethod
     def get_norm_modules(cls) -> List[str]:
@@ -2415,7 +2470,7 @@ class BaseQModel(nn.Module):
 
         Example (Qwen3): ["input_layernorm", "self_attn.q_norm", "self_attn.k_norm", "post_attention_layernorm"]
         """
-        return cls._collect_flagged_layer_modules(NORM_FLAG)
+        return list(ModulePlan.from_tree(_module_tree_for_class(cls)).flagged(NORM_FLAG))
 
     @classmethod
     def get_post_norm_modules(cls) -> List[str]:
@@ -2425,7 +2480,7 @@ class BaseQModel(nn.Module):
         output never feeds the next quantized projection. AWQ must not fold a
         consumer's input scale into them.
         """
-        return cls._collect_flagged_layer_modules(POST_NORM_FLAG)
+        return list(ModulePlan.from_tree(_module_tree_for_class(cls)).flagged(POST_NORM_FLAG))
 
     def awq_post_norm_modules(self, layer: nn.Module) -> Set[str]:
         """Layer-relative post-norms for ``layer``.
@@ -2442,12 +2497,16 @@ class BaseQModel(nn.Module):
         return set(self.get_post_norm_modules())
 
     @classmethod
-    def has_norm_flag(cls, module_spec: str) -> bool:
-        """Check if a module specification has the `:norm` flag."""
-        if not isinstance(module_spec, str):
-            return False
-        _, flags = cls._parse_module_flags(module_spec)
-        return NORM_FLAG.lstrip(":") in flags
+    def get_awq_no_scale_consumer_modules(cls) -> List[str]:
+        """Layer-relative modules declared as non-consumers of a fold source.
+
+        A module in this set is executed in the same non-quantized run as a
+        fold source but reads a different tensor (Gemma 4's MoE router reads
+        the pre-norm residual). ``_norm_scale_consumers`` must not multiply its
+        input columns by the source's scale.
+        """
+
+        return list(ModulePlan.from_tree(_module_tree_for_class(cls)).flagged(AWQ_NO_SCALE_CONSUMER_FLAG))
 
     def _pre_lm_head_norm_candidates(self) -> List[str]:
         """Return the declared pre-lm-head norm paths as a flat candidate list.
@@ -2916,18 +2975,63 @@ class BaseQModel(nn.Module):
         calibration_dataset_concat_size: Optional[int] = None,
         calibration_dataset_sort: Optional[str] = None,
         batch_size: int = 1,
-        calibration_data_min_length: int = 10,
+        calibration_data_min_length: Optional[int] = None,
         calibration_concat_separator: Optional[str] = None,
     ):
+        options = {
+            "calibration_dataset_concat_size": calibration_dataset_concat_size,
+            "calibration_dataset_sort": calibration_dataset_sort,
+            "calibration_concat_separator": calibration_concat_separator,
+        }
+        # Unset keeps each path's default: 10 tokens for token rows, and no
+        # length filter for processor-prepared conversation batches.
+        if calibration_data_min_length is not None:
+            options["calibration_data_min_length"] = calibration_data_min_length
+        if self.conversation_calibration:
+            from .definitions._vlm_calibration import prepare_vlm_calibration_dataset
+
+            return prepare_vlm_calibration_dataset(
+                self,
+                calibration_dataset,
+                batch_size=batch_size,
+                options=options,
+                preprocess_func=self.preprocess_dataset,
+                accept_processor_rows=self.accept_processor_calibration_rows,
+            )
         return prepare_calibration_dataset(
-            self,
-            calibration_dataset=calibration_dataset,
-            calibration_dataset_concat_size=calibration_dataset_concat_size,
-            calibration_dataset_sort=calibration_dataset_sort,
-            batch_size=batch_size,
-            calibration_data_min_length=calibration_data_min_length,
-            calibration_concat_separator=calibration_concat_separator,
-            logger=log,
+            self, calibration_dataset=calibration_dataset, batch_size=batch_size, logger=log, **options
+        )
+
+    def preprocess_dataset(self, sample):
+        """Per-row hook applied to each conversation before batching."""
+        return sample
+
+    def load_processor(self):
+        """Return the processor BaseQModel loaded, or load it through the definition's loader."""
+        processor = self.__dict__.get("processor")
+        if processor is not None:
+            return processor
+        return type(self).loader.load_processor(
+            self.model_local_path,
+            config=self.model.config,
+            tokenizer=getattr(self.tokenizer, "tokenizer", self.tokenizer),
+        )
+
+    @classmethod
+    def prepare_inputs_for_conversations(cls, processor, conversations):
+        """Build one calibration batch with the processor's chat template."""
+        # Copy per call: `apply_chat_template` fills nested dicts such as
+        # `processor_kwargs` in place, which must not leak into the class attribute.
+        return render_chat(
+            processor,
+            conversations,
+            **{
+                "tokenize": True,
+                "add_generation_prompt": True,
+                "return_dict": True,
+                "return_tensors": "pt",
+                **copy.deepcopy(dict(cls.chat_template_kwargs)),
+            },
         )
 
     def calibrate_activations(self, samples: List[torch.Tensor], *, progress=None) -> Dict[str, Any]:
@@ -2973,6 +3077,72 @@ class BaseQModel(nn.Module):
             return
 
         warn_fused_unit_dynamic_conflicts(module_names, self.quantize_config)
+
+    def _validate_gguf_shape_fallback(self) -> None:
+        """Refuse a GGUF run that would need llama.cpp's block-size fallback.
+
+        ``GGUFConfig(shape_fallback=False)`` is the strict opt-out: a row whose
+        input width is not a multiple of the requested type's block cannot be
+        packed byte-exactly, and the default would demote it to the block-32
+        type llama.cpp uses. The strict mode never pads and never substitutes,
+        so it refuses here, before any weight is touched, and names every
+        affected module.
+        """
+
+        from transformers.pytorch_utils import Conv1D
+
+        from ..nn_modules.qlinear.gguf import (
+            _GGUF_BITS_ALIAS_TO_TENSOR_QTYPE,
+            _GGUF_TYPE_INFO,
+        )
+        from ..quantization.config import clone_weight_only_config_for_module
+        from ..utils.model import get_layers_with_prefixes
+
+        layers, layer_names = get_layers_with_prefixes(
+            self.model, self.extract_layers_node()
+        )
+        plan = self.module_plan()
+        affected = []
+        for layer, layer_name in zip(layers, layer_names):
+            prefix = f"{layer_name}."
+            for relative_name, module in layer.named_modules():
+                if not relative_name:
+                    continue
+                if isinstance(module, nn.Linear):
+                    in_features = int(module.in_features)
+                elif isinstance(module, Conv1D):
+                    in_features = int(module.weight.shape[0])
+                else:
+                    continue
+                spec = plan.find(relative_name)
+                if spec is None or not spec.quantize:
+                    continue
+                full_name = f"{prefix}{relative_name}"
+                resolved = clone_weight_only_config_for_module(
+                    self.quantize_config, full_name
+                )
+                if resolved is None:
+                    continue
+                alias = resolved.runtime_bits.to_string()
+                qtype = _GGUF_BITS_ALIAS_TO_TENSOR_QTYPE.get(alias)
+                if qtype is None:
+                    continue
+                block_size = _GGUF_TYPE_INFO[qtype]["block_size"]
+                if in_features % block_size != 0:
+                    affected.append((full_name, in_features, qtype, block_size))
+        if not affected:
+            return
+        listing = ", ".join(
+            f"`{name}` (ncols={ncols}, requested {qtype}, block {block})"
+            for name, ncols, qtype, block in affected
+        )
+        raise ValueError(
+            "GGUFConfig: `shape_fallback=False` refuses to pad or substitute a row whose "
+            f"input width does not divide the requested ggml block size. {len(affected)} "
+            f"module(s) would need the fallback: {listing}. Re-quantize with the default "
+            "`shape_fallback=True` to use llama.cpp's block-32 fallback type, or pick a type "
+            "whose block divides these widths."
+        )
 
     def budget(self, *, reserve: float = 0.1, dtype: Optional[torch.dtype] = None) -> ResourceBudget:
         """What this model costs on the current device.
@@ -3127,6 +3297,7 @@ class BaseQModel(nn.Module):
         return model.to(target)
 
     @with_quantization_device_telemetry
+    @_isolate_from_accelerate
     def quantize(
         self,
         calibration: Optional[CalibrationConfig] = None,
@@ -3154,6 +3325,7 @@ class BaseQModel(nn.Module):
         ``measure_weight_error`` requests the direct-pack weight-error MAE; it
         reconstructs each dense weight and never changes the packed payload.
         """
+        ensure_nofile_limit()
         run_started = time.perf_counter()
         if calibration is None:
             calibration = CalibrationConfig()
@@ -3166,6 +3338,9 @@ class BaseQModel(nn.Module):
             raise ValueError(
                 "quantize() binds the model's dataset preparer; pass an unbound CalibrationConfig."
             )
+        calibration = resolve_calibration_attention_sinks(
+            type(self), self.quantize_config, calibration, getattr(getattr(self, "model", None), "config", None)
+        )
         if self.quantize_config.is_load_only():
             raise ValueError(
                 "FP8 is load-only: GPT-QModel no longer quantizes or exports FP8 "
@@ -3220,6 +3395,17 @@ class BaseQModel(nn.Module):
                     "embedding (QuantizeEmbed.INPUT/BOTH). Load a quantized "
                     "checkpoint and use `requantize(embed_quant_mode=...)`."
                 )
+
+        # `EXL3Config.head_bits` implies head quantization. A tied output head
+        # cannot be packed separately, so resolve the request against the
+        # loaded model before calibration is prepared: an implied request
+        # warns and leaves the head tied, while an explicit `lm_head=True`
+        # raises here instead of after the long setup (#6347).
+        resolve_tied_lm_head = getattr(
+            self.quantize_config, "resolve_tied_lm_head", None
+        )
+        if not self.quantized and callable(resolve_tied_lm_head):
+            resolve_tied_lm_head(tied=lm_head_quantization_is_tied(self))
 
         if fuse is not None and type(fuse) is not bool:
             raise TypeError("Fusion enabled must be bool")
@@ -3339,88 +3525,7 @@ class BaseQModel(nn.Module):
 
         preferred_backend = requested_backend
         if preferred_backend in (None, BACKEND.AUTO):
-            quant_device = self.quantize_config.device
-            if isinstance(quant_device, DEVICE):
-                quant_device_type = quant_device.type
-            elif isinstance(quant_device, torch.device):
-                quant_device_type = quant_device.type
-            else:
-                quant_device_type = str(quant_device).split(":")[0].lower()
-
-            if export_quant_method == METHOD.AWQ:
-                if quant_device_type == "npu" and format_code != FORMAT.GEMM:
-                    raise ValueError(
-                        "NPU AWQ quantization requires FORMAT.GEMM so the AwqTorchLinear runtime can run on NPU; "
-                        f"actual format is `{format_code}`."
-                    )
-                if format_code == FORMAT.GEMM:
-                    # The native AWQ GEMM extension is CUDA-only, so weight-only
-                    # exports and ROCm/XPU/NPU/CPU hosts pack with the portable
-                    # torch kernel, which emits the identical AWQ GEMM layout.
-                    preferred_backend = awq_gemm_pack_backend(
-                        device_type=quant_device_type,
-                        is_rocm=IS_ROCM,
-                        weight_only=self.quantize_config.uses_weight_only_lifecycle(),
-                        bits=self.quantize_config.runtime_bits,
-                    )
-                elif format_code == FORMAT.BITBLAS:
-                    preferred_backend = BACKEND.AWQ_BITBLAS
-                elif format_code == FORMAT.GEMV:
-                    # The native GEMV extension is CUDA-only. ROCm packs the
-                    # identical GEMV layout with the portable Triton kernel
-                    # instead of selecting a class its runtime cannot build; a
-                    # CPU-only host has neither accelerator kernel and packs
-                    # with the portable Torch GEMV reader (issue #4554).
-                    preferred_backend = awq_gemv_pack_backend(
-                        device_type=quant_device_type, is_rocm=IS_ROCM
-                    )
-                elif format_code in [FORMAT.GEMV_FAST, FORMAT.LLM_AWQ]:
-                    # The native GEMV_FAST extension is CUDA-only. A host
-                    # without it -- CPU only (#4736) or ROCm, where hipcc
-                    # rejects the extension (#5109) -- packs the identical
-                    # interleaved layout with the portable Torch reader and
-                    # keeps it as the in-session kernel.
-                    preferred_backend = awq_gemv_fast_pack_backend(
-                        device_type=quant_device_type, is_rocm=IS_ROCM
-                    )
-                else:
-                    raise ValueError(f"Unsupported FORMAT: `{self.quantize_config.format}` with `METHOD.AWQ`")
-            elif self.quantize_config.method == METHOD.QQQ:
-                # QQQ's Marlin-derived W4A8 kernel is CUDA-only in practice: its
-                # extension is built from CUDA inline PTX that hipify cannot
-                # translate, so it cannot be compiled by hipcc on gfx120*.  CPU,
-                # NPU and ROCm hosts must use the portable torch implementation
-                # instead of selecting a backend that fails validation.
-                preferred_backend = (
-                    BACKEND.QQQ_TORCH
-                    if IS_ROCM or quant_device_type in ("cpu", "npu")
-                    else BACKEND.QQQ
-                )
-            elif self.quantize_config.method == METHOD.VPTQ:
-                preferred_backend = BACKEND.VPTQ_TORCH
-            elif self.quantize_config.method == METHOD.NF12:
-                preferred_backend = BACKEND.NF12
-            elif self.quantize_config.method == METHOD.CPTC:
-                preferred_backend = BACKEND.CPTC
-            elif self.quantize_config.method == METHOD.MACAQ:
-                from ..utils.macaq_triton import triton_mxfp4_available
-
-                preferred_backend = (
-                    BACKEND.MACAQ_TRITON
-                    if quant_device_type in ("cuda", "rocm")
-                    and triton_mxfp4_available(quant_device)
-                    else BACKEND.MACAQ_TORCH
-                )
-            elif self.quantize_config.method == METHOD.PARO:
-                preferred_backend = BACKEND.PARO_CUDA
-            elif self.quantize_config.method == METHOD.EXL3:
-                preferred_backend = BACKEND.EXL3_EXLLAMA_V3
-            elif self.quantize_config.method == METHOD.GGUF:
-                preferred_backend = BACKEND.AUTO
-            elif self.quantize_config.method == METHOD.BITSANDBYTES:
-                preferred_backend = BACKEND.BITSANDBYTES
-            else:
-                preferred_backend = BACKEND.GPTQ_TORCH
+            preferred_backend = default_pack_backend(self.quantize_config, format_code, export_quant_method)
 
         # Record the effective pack backend so the weight-only finalize path can
         # tell an AUTO request (which may fall back per module) from an explicit
@@ -3440,19 +3545,18 @@ class BaseQModel(nn.Module):
             ):
                 raise ValueError("EXL3 q4nx quantization requires NVIDIA CUDA.")
 
-            quant_device = self.quantize_config.device
-            if isinstance(quant_device, DEVICE):
-                quant_device_type = quant_device.type
-            elif isinstance(quant_device, torch.device):
-                quant_device_type = quant_device.type
-            else:
-                quant_device_type = str(quant_device).split(":")[0].lower()
-
-            if quant_device_type != "cuda":
+            if _quant_device_type(self.quantize_config.device) != "cuda":
                 raise ValueError("EXL3 quantization requires a CUDA/HIP quantization device.")
         else:
+            pack_device = self.quantize_config.device
+            pack_activation_dtype = None
+            if export_quant_method == METHOD.QQQ:
+                pack_activation_dtype = getattr(self.model, "dtype", None)
+            else:
+                pack_device = normalize_device(pack_device)
+
             # Validate quant linear before quantization starts
-            _ = select_quant_linear(
+            pack_kernel = select_quant_linear(
                 bits=self.quantize_config.runtime_bits,
                 dynamic=self.quantize_config.dynamic,
                 group_size=self.quantize_config.group_size,
@@ -3461,30 +3565,41 @@ class BaseQModel(nn.Module):
                 backend=preferred_backend,
                 format=format_code,
                 quant_method=export_quant_method,
-                device=normalize_device(self.quantize_config.device),
+                device=pack_device,
+                dtype=pack_activation_dtype,
                 pack=True,
                 pack_dtype=self.quantize_config.pack_dtype,
             )
+            if export_quant_method == METHOD.QQQ and preferred_backend == BACKEND.AUTO:
+                preferred_backend = pack_kernel.SUPPORTS_BACKENDS[0]
+                self.quantize_backend = preferred_backend
 
         # Use the provided tokenizer if one is passed to quantize()
         if tokenizer is not None:
             if isinstance(tokenizer, PreTrainedTokenizerBase):
-                # TODO FIX ME...this is a bug
-                self.tokenizer = Tokenicer.load(
+                # The supplied tokenizer's own pad metadata is authoritative.
+                # Re-deriving it from `model_config.pad_token_id` reused the id
+                # an earlier unusable tokenizer had written (`0` -> `"!"` in
+                # Qwen2.5 instead of `<|endoftext|>`) (#6361).
+                self.tokenizer = load_explicit_tokenizer(
                     tokenizer,
                     trust_remote_code=self.trust_remote_code,
                     model_config=getattr(self.model, "config", None),
                 )
+                generation_config = getattr(self.model, "generation_config", None)
+                pad_token_id = getattr(self.tokenizer, "pad_token_id", None)
+                if generation_config is not None and pad_token_id is not None:
+                    generation_config.pad_token_id = pad_token_id
             else:
                 raise ValueError(
                     f"Unsupported `tokenizer` type: Expected `PreTrainedTokenizerBase`, actual = `{type(tokenizer)}`.")
 
         if format_code == FORMAT.BITBLAS:
-            from ..nn_modules.qlinear.bitblas import BITBLAS_AVAILABLE, BITBLAS_INSTALL_HINT
+            from ..nn_modules.qlinear.bitblas import BITBLAS_AVAILABLE, bitblas_unavailable_reason
             # ``is False`` (not ``not``) keeps the pre-lazy semantics: an
             # explicit ``None``/``0`` override means "unknown", not "absent".
             if BITBLAS_AVAILABLE is False:
-                raise ValueError(BITBLAS_INSTALL_HINT)
+                raise ValueError(bitblas_unavailable_reason())
 
         # overwrite quantize_config.adapter
         if adapter is not None:
@@ -3510,7 +3625,8 @@ class BaseQModel(nn.Module):
                     sym=self.quantize_config.sym,
                     pack=True,
                     dynamic=self.quantize_config.dynamic,
-                    device=normalize_device(self.quantize_config.device),
+                    device=pack_device,
+                    dtype=pack_activation_dtype,
                     pack_dtype=self.quantize_config.pack_dtype,
                     multi_select=False,
                     backend=preferred_backend,
@@ -3581,13 +3697,13 @@ class BaseQModel(nn.Module):
         prepared_calibration_dataset = None
         prepared_adapter_dataset = None
         if rotation and not run_plan.weight_only:
-            prepared_calibration_dataset = self._prepare_calibration_before_rotation(
+            prepared_calibration_dataset = self._prepare_calibration_before_mutation(
                 calibration=calibration,
                 batch_size=batch_size,
                 field="dataset",
             )
             if calibration.adapter_dataset is not None:
-                prepared_adapter_dataset = self._prepare_calibration_before_rotation(
+                prepared_adapter_dataset = self._prepare_calibration_before_mutation(
                     calibration=calibration,
                     batch_size=batch_size,
                     field="adapter_dataset",
@@ -3623,6 +3739,43 @@ class BaseQModel(nn.Module):
                                             embedding_name=self.get_input_embeddings_name(),
                                             **module_name_args)
 
+        # OSTQuant learns its equivalent transformations and fuses them before
+        # the GPTQ loop. The fusion mutates the model in place, so validate
+        # every input and prepare the calibration batches first, exactly like
+        # rotation above.
+        is_ostquant = self.quantize_config.method == METHOD.OSTQUANT
+        if is_ostquant:
+            from ..quantization.ost import ostquant_ready
+
+            if embed_quant_config is not None:
+                raise NotImplementedError(
+                    "OSTQuant does not support `embed_quant_config`; the stage "
+                    "transforms the decoder projections only."
+                )
+            if self.quantize_config.adapter is not None:
+                raise NotImplementedError(
+                    "OSTQuant does not support EoRA adapter generation."
+                )
+            validate_ost_model_support(self)
+            ostquant_ready(self)
+            if run_plan.weight_only:
+                raise ValueError("OSTQuant requires calibrated quantization.")
+            prepared_calibration_dataset = self._prepare_calibration_before_mutation(
+                calibration=calibration,
+                batch_size=batch_size,
+                field="dataset",
+            )
+
+        # GGUF rows pack in blocks, so a projection whose input width is not a
+        # multiple of the requested type's block cannot be stored byte-exactly.
+        # The default mirrors llama.cpp's `tensor_type_fallback`; the strict
+        # opt-out refuses before any weight is packed and names every module.
+        if (
+            self.quantize_config.method == METHOD.GGUF
+            and not self.quantize_config.shape_fallback
+        ):
+            self._validate_gguf_shape_fallback()
+
         # Warn before the (possibly long) quantization run: inference engines
         # (vLLM, SGLang) fuse these modules and resolve `dynamic` from the fused
         # module name only, so a checkpoint saved with a partial rule fails to
@@ -3638,7 +3791,8 @@ class BaseQModel(nn.Module):
         # 332/795 differing tensors across processes. Paro accumulates no
         # Hessian, but hipBLASLt selects its rotation-optimization GEMM kernels
         # per process, so seeded runs diverged (issue #4460); rocBLAS is the
-        # documented speed-for-reproducibility trade-off. AWQ and RTN keep
+        # documented speed-for-reproducibility trade-off. OSTQuant shares the
+        # pin across transform training and GPTQ calibration. AWQ and RTN keep
         # hipBLASLt, which is 8-14x faster for their fp16/bf16 GEMMs on
         # gfx1201. Every run pins its backend for the whole run; a concurrent
         # run that needs the other one waits rather than flipping it mid-run
@@ -3648,6 +3802,10 @@ class BaseQModel(nn.Module):
             or (run_plan.method == METHOD.CPTC and self.quantize_config.requires_calibration_dataset())
         )
         with blas_context:
+            if is_ostquant:
+                from ..quantization.ost import apply_ostquant
+
+                self.ostquant_stats = apply_ostquant(self, prepared_calibration_dataset)
             if run_plan.weight_only:
                 if calibration.exclude_attention_sinks and not self.quantize_config.requires_calibration_dataset():
                     log.warn(
@@ -3834,11 +3992,11 @@ class BaseQModel(nn.Module):
                 "`backend=BACKEND.TORCH` and call `requantize(norm=...)`."
             )
 
-        if self.load_quantized_model and self.turtle_model is None:
+        if self.load_quantized_model and self.checkpoint_source is None:
             # Resolve persistence before embedding packing or norm updates can
             # mutate the loaded model. Revalidate on each requantize() call.
-            self._module_replacement_source = _QuantizedCheckpointSource(
-                str(self.model_local_path), checkpoint_file_name=getattr(self, "checkpoint_file_name", None)
+            self._module_replacement_source = CheckpointSession(
+                str(self.model_local_path), checkpoint_file=getattr(self, "checkpoint_file_name", None)
             )
 
         norm_names = None
@@ -3943,7 +4101,7 @@ class BaseQModel(nn.Module):
             )
 
         if tokenizer is not None:
-            self.tokenizer = Tokenicer.load(
+            self.tokenizer = load_explicit_tokenizer(
                 tokenizer,
                 trust_remote_code=self.trust_remote_code,
                 model_config=getattr(self.model, "config", None),
@@ -3973,13 +4131,14 @@ class BaseQModel(nn.Module):
             teacher_config = load_model_config(teacher, trust_remote_code=teacher_trust)
             teacher_loader = local_model_loader_for_config(teacher_config.to_dict()) or AutoModelForCausalLM
             with model_load_lock():
+                # Loaded on CPU then moved: a ``device_map`` would make
+                # transformers require Accelerate.
                 teacher = teacher_loader.from_pretrained(
                     teacher,
                     config=teacher_config,
                     dtype=self.model.dtype,
-                    device_map={"": device},
                     trust_remote_code=teacher_trust,
-                )
+                ).to(device)
         try:
             stats = tune_norm_params(self.model, teacher, batches, names, norm)
         finally:
@@ -4230,7 +4389,7 @@ class BaseQModel(nn.Module):
                 "MoEQuant EBSS generates its own calibration data; do not pass "
                 "`CalibrationConfig.dataset` when `moequant.ebss` is enabled."
             )
-        if getattr(self, "turtle_model", None) is not None:
+        if getattr(self, "checkpoint_source", None) is not None:
             raise ValueError(
                 "MoEQuant EBSS requires materialized model weights; this model is still a "
                 "lazy checkpoint shell. Load it with "
@@ -4265,20 +4424,21 @@ class BaseQModel(nn.Module):
         )
         return replace(calibration, dataset=tokens)
 
-    def _prepare_calibration_before_rotation(
+    def _prepare_calibration_before_mutation(
         self,
         *,
         calibration: CalibrationConfig,
         batch_size: int,
         field: str,
     ):
-        """Validate and prepare one calibration input before the model rotates.
+        """Validate and prepare one calibration input before the model mutates.
 
         Mirrors the checks ``LoopProcessor.__init__`` applies, but runs before
-        ``fuse_layer_norms``/``rotate_model`` so a calibration-data error cannot
-        leave the in-session model rotated (#4935). The returned batches are the
-        exact ones the processors would have prepared, so ``quantize()`` reuses
-        them instead of tokenizing the corpus twice.
+        ``fuse_layer_norms``/``rotate_model`` or the OSTQuant fusion so a
+        calibration-data error cannot leave the in-session model mutated
+        (#4935). The returned batches are the exact ones the processors would
+        have prepared, so ``quantize()`` reuses them instead of tokenizing the
+        corpus twice.
         """
 
         from ..looper.loop_processor import (
@@ -4508,6 +4668,103 @@ class BaseQModel(nn.Module):
             # branch releases again; that is idempotent.
             release_failed_run_processors(processors)
             raise
+        finally:
+            # OSTQuant may have replaced the fused model with a meta shell
+            # backed by a temporary checkpoint. The loop's exit recovery has
+            # materialized every module by now, so the temporary payload is no
+            # longer needed.
+            if getattr(self, "_ost_staged_checkpoint", None) is not None:
+                from ..quantization.ost.stage import release_staged_checkpoint
+
+                release_staged_checkpoint(self)
+
+    def _calibrate_sinq_awq(self, *, calibration: CalibrationConfig, batch_size: int):
+        """Run the A-SINQ activation-aware scale search before the looper mutates layers."""
+
+        from ..quantization.config import SINQConfig
+
+        qcfg = self.quantize_config
+        if not isinstance(qcfg, SINQConfig) or not qcfg.awq:
+            return None
+        if calibration.dataset is None:
+            raise ValueError(
+                "SINQConfig.awq=True requires CalibrationConfig.dataset; "
+                "pass the calibration rows to quantize() for A-SINQ."
+            )
+
+        prepared = self._prepare_calibration_before_mutation(
+            calibration=calibration,
+            batch_size=batch_size,
+            field="dataset",
+        )
+        if prepared is None or len(prepared) == 0:
+            raise ValueError("A-SINQ calibration dataset is empty after preparation.")
+
+        from ..quantization.sinq_awq import compute_sinq_awq_scales
+
+        parameters = list(self.model.parameters())
+        if not parameters:
+            raise ValueError("A-SINQ calibration requires a model with parameters.")
+        original_device = parameters[0].device
+        if original_device.type == "meta":
+            raise RuntimeError(
+                "A-SINQ calibration requires materialized model weights; "
+                "the model is still on the meta device."
+            )
+
+        configured = qcfg.device
+        if configured is not None and str(configured).strip().lower() not in (
+            "",
+            "auto",
+            "none",
+        ):
+            if isinstance(configured, torch.device):
+                target_device = configured
+            elif hasattr(configured, "to_torch_device"):
+                target_device = configured.to_torch_device()
+            elif str(configured).strip().lower() in ("rocm", "hip"):
+                # ROCm reuses Torch's `cuda` namespace; the public DEVICE enum
+                # spells the family `rocm`, which `torch.device` rejects.
+                target_device = torch.device("cuda", torch.cuda.current_device())
+            else:
+                target_device = torch.device(configured)
+        elif torch.cuda.is_available():
+            target_device = torch.device("cuda", torch.cuda.current_device())
+        else:
+            target_device = original_device
+
+        use_cache = getattr(self.model.config, "use_cache", None)
+        was_training = self.model.training
+        moved = original_device != target_device
+        try:
+            if moved:
+                self.model.to(target_device)
+            self.model.eval()
+            self.model.config.use_cache = False
+            stats = compute_sinq_awq_scales(
+                self.model,
+                prepared,
+                qcfg,
+                device=target_device,
+                max_samples=qcfg.awq_samples,
+                grid=qcfg.awq_grid,
+                logger=log,
+            )
+        finally:
+            if use_cache is not None:
+                self.model.config.use_cache = use_cache
+            if was_training:
+                self.model.train()
+            if moved:
+                self.model.to(original_device)
+
+        self.sinq_awq_stats = stats
+        log.info(stats.summary())
+        if not stats.scales:
+            log.warn(
+                "A-SINQ: no linear layer produced a scale; every layer will use plain SINQ."
+            )
+        return stats.scales
 
     def _quantize_weight_only(
         self,
@@ -4521,6 +4778,7 @@ class BaseQModel(nn.Module):
     ):
         from ..looper.loop_processor import release_failed_run_processors
         from ..looper.weight_only_looper import WeightOnlyLooper
+        from ..quantization.config import SINQConfig
 
         if run_plan is None:
             from ..adapter.adapter import Lora
@@ -4540,14 +4798,21 @@ class BaseQModel(nn.Module):
         if self.quantize_config.method == METHOD.CPTC and self.quantize_config.requires_calibration_dataset():
             from ..quantization.cptc_hessian import collect_model_hessian_sketches
 
-            batches = self._prepare_calibration_before_rotation(
+            batches = self._prepare_calibration_before_mutation(
                 calibration=calibration, batch_size=run_plan.batch_size, field="dataset",
             )
             sketches = collect_model_hessian_sketches(
                 self, batches, exclude_attention_sinks=calibration.exclude_attention_sinks,
             )
-        elif calibration.dataset is not None:
+        elif calibration.dataset is not None and not (
+            isinstance(self.quantize_config, SINQConfig) and self.quantize_config.awq
+        ):
             log.info("Weight-only quantization selected; ignoring provided calibration dataset.")
+
+        sinq_awq_scales = self._calibrate_sinq_awq(
+            calibration=calibration,
+            batch_size=run_plan.batch_size,
+        )
 
         processor = None
         try:
@@ -4556,6 +4821,7 @@ class BaseQModel(nn.Module):
                 qcfg=self.quantize_config,
                 measure_weight_error=measure_weight_error,
                 cptc_hessian_sketches=sketches,
+                sinq_awq_scales=sinq_awq_scales,
             )
 
             gc_context = (
@@ -4612,8 +4878,7 @@ class BaseQModel(nn.Module):
         # Use the provided tokenizer if one is passed to quantize()
         if tokenizer is not None:
             if isinstance(tokenizer, PreTrainedTokenizerBase):
-                # TODO FIX ME...this is a bug
-                self.tokenizer = Tokenicer.load(
+                self.tokenizer = load_explicit_tokenizer(
                     tokenizer,
                     trust_remote_code=self.trust_remote_code,
                     model_config=getattr(self.model, "config", None),
@@ -4704,8 +4969,22 @@ class BaseQModel(nn.Module):
                 f"{self.model.__class__.__name__} does not support the to() method"
             )
 
+    @_global_state_reader
     def forward(self, *args, **kwargs):
         return self.model(*args, **kwargs)
+
+    def __call__(self, *args, **kwargs):
+        # ``model(...)`` enters through ``nn.Module.__call__``, which is exactly
+        # what make_fx's tracer patches process-wide. Take the reader before
+        # that dispatch and call the original implementation directly so a
+        # concurrent trace cannot see this model as an uninstalled submodule
+        # (#6331). ``_wrapped_call_impl`` is the function behind
+        # ``nn.Module.__call__``; it still runs hooks and ``forward``.
+        with model_global_state_lock().reader():
+            wrapped = getattr(torch.nn.Module, "_wrapped_call_impl", None)
+            if wrapped is None:  # pragma: no cover - torch < 2.0
+                return super().__call__(*args, **kwargs)
+            return wrapped(self, *args, **kwargs)
 
     def move_input_capture_example(
         self,
@@ -4735,7 +5014,25 @@ class BaseQModel(nn.Module):
                 example, _module_weight_dtype(getattr(self, "model", None))
             )
 
-        return self.finalize_input_capture_example(example)
+        example = self.finalize_input_capture_example(example)
+
+        vision_path = getattr(self, "calibration_vision_module", None)
+        if vision_path is not None:
+            for key in self.calibration_vision_input_keys:
+                value = example.get(key)
+                if not torch.is_tensor(value):
+                    continue
+                tower = functools.reduce(getattr, vision_path.split("."), self.model)
+                first_parameter = next(tower.parameters(), None)
+                vision_dtype = getattr(tower, "dtype", None)
+                if not isinstance(vision_dtype, torch.dtype):
+                    vision_dtype = getattr(first_parameter, "dtype", None)
+                if vision_dtype is not None:
+                    example[key] = value.to(
+                        device=getattr(first_parameter, "device", value.device),
+                        dtype=vision_dtype,
+                    )
+        return example
 
     def finalize_input_capture_example(
         self,
@@ -4937,13 +5234,172 @@ class BaseQModel(nn.Module):
             merged["disable_compile"] = True
         return merged
 
+    def _prepare_kv_quant_cache(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+        """Return generation kwargs with the selected packed KV cache injected.
+
+        The policy is runtime state (``self.kv_quant``), so a fresh packed cache
+        is built for every call that does not already carry one.  Generation
+        paths that cannot keep the packed cache authoritative fail here instead
+        of silently falling back to a dense cache.
+        """
+
+        config = getattr(self, "kv_quant", None)
+        if config is None:
+            return kwargs
+        if getattr(self, "_mlx_runtime", False):
+            return kwargs
+        if getattr(self, "_runtime_generate", None) is not None:
+            raise ValueError(
+                "KV-cache quantization is not supported by runtime generation; "
+                "load the model with a supported softmax-attention implementation instead."
+            )
+        if getattr(self, "state_quant", None) is not None:
+            raise ValueError(
+                "KV-cache quantization and LeapQuant recurrent-state "
+                "quantization cannot be combined yet."
+            )
+
+        model_config = getattr(self.model, "config", None)
+        if model_config is None:
+            raise ValueError("KV-cache quantization requires a model config")
+        if getattr(model_config, "is_encoder_decoder", False):
+            raise ValueError("KV-cache quantization supports decoder-only models only")
+
+        generation_config = kwargs.get("generation_config")
+        model_generation_config = getattr(self.model, "generation_config", None)
+
+        def _option(name):
+            # Transformers 5.23 fills unset call-config fields from the model
+            # defaults before applying explicit keyword overrides.
+            if name in kwargs:
+                return kwargs[name]
+            value = getattr(generation_config, name, None)
+            if value is not None:
+                return value
+            return getattr(model_generation_config, name, None)
+
+        if _option("use_cache") is False:
+            return kwargs
+
+        cache_implementation = _option("cache_implementation")
+        if cache_implementation not in (None, "dynamic"):
+            raise ValueError(
+                "KV-cache quantization only supports the dynamic cache; "
+                f"got cache_implementation={cache_implementation!r}."
+            )
+
+        if _option("compile_config") is not None or _option("disable_compile") is False:
+            raise ValueError(
+                "KV-cache quantization does not support compiled or "
+                "static-cache generation yet; pass `disable_compile=True`."
+            )
+
+        for name in ("assistant_model", "assistant_early_exit", "prompt_lookup_num_tokens", "custom_generate"):
+            if _option(name) is not None:
+                raise ValueError(f"KV-cache quantization does not support {name} generation.")
+        for name in ("is_assistant", "use_mtp"):
+            if _option(name):
+                raise ValueError(f"KV-cache quantization does not support {name} generation.")
+
+        from ..utils.sealkv import SealKVConfig, SealKVDynamicCache
+        from ..utils.turboquant import TurboQuantDynamicCache, make_kv_quant_cache
+
+        merged = dict(kwargs)
+        legacy_cache = merged.pop("past_key_values", None)
+        existing = merged.get("cache", legacy_cache)
+        if existing is not None:
+            expected = SealKVDynamicCache if isinstance(config, SealKVConfig) else TurboQuantDynamicCache
+            if not isinstance(existing, expected):
+                raise ValueError(
+                    f"KV-cache quantization requires a {expected.__name__}; "
+                    f"got {type(existing).__name__}. Build one with "
+                    "`make_kv_quant_cache(model.config, config)`."
+                )
+            if existing.turbo_config != config:
+                raise ValueError(
+                    "KV-cache quantization policy does not match the supplied "
+                    f"cache: model has {config}, cache has {existing.turbo_config}."
+                )
+
+        merged["cache"] = existing if existing is not None else make_kv_quant_cache(model_config, config)
+        if cache_implementation == "dynamic":
+            # Supplying a Cache object fulfills the dynamic-cache request.
+            # Transformers rejects a cache object together with a selector.
+            merged["cache_implementation"] = None
+        return merged
+
+    def continuous_batcher(self, **kwargs):
+        """Start a continuous generation worker for this model."""
+        from gptqmodel_torch.dispatch import ContinuousBatcher
+        from gptqmodel_torch.musicgen_dispatch import MusicgenBatcher, MusicgenDispatch
+        from gptqmodel_torch.speech_dispatch import SpeechBatcher, SpeechDispatch
+
+        dispatcher = self.continuous_dispatch(**kwargs)
+        if isinstance(dispatcher, MusicgenDispatch):
+            return MusicgenBatcher(dispatcher)
+        if isinstance(dispatcher, SpeechDispatch):
+            return SpeechBatcher(dispatcher)
+        return ContinuousBatcher(dispatcher)
+
+    def continuous_dispatch(self, *, page_size=16, max_batch_size=8, max_prefix_pages=256, generation_kwargs=None):
+        """Schedule native decoding with model-specific cache and generation semantics."""
+        from gptqmodel_torch.conditional_dispatch import ConditionalDispatchAdapter
+        from gptqmodel_torch.diffusion_dispatch import DiffusionDispatch, supports_diffusion_dispatch
+        from gptqmodel_torch.dispatch import ContinuousDispatch
+        from gptqmodel_torch.musicgen_dispatch import MUSICGEN_MODEL_TYPES, MusicgenDispatch
+        from gptqmodel_torch.speech_dispatch import SPEECH_MODEL_TYPES
+
+        from .dispatch import create_speech_dispatch, resolve_dispatch_model
+
+        model = self.model
+        if model.training:
+            raise ValueError("Continuous inference requires evaluation mode")
+        if getattr(self, "kv_quant", None) is not None:
+            raise ValueError("Native continuous dispatch currently requires unquantized KV")
+        devices = {tensor.device for tensor in (*model.parameters(), *model.buffers())}
+        if len(devices) != 1 or next(iter(devices)).type not in {"cpu", "cuda"} or has_cpu_offload_hooks(model):
+            raise ValueError("Native token dispatch requires a single resident CPU or GPU model")
+        device = next(iter(devices))
+        diffusion = supports_diffusion_dispatch(model)
+        if model.config.model_type in MUSICGEN_MODEL_TYPES:
+            return MusicgenDispatch(model, page_size=page_size, max_batch_size=max_batch_size,
+                                   generation_kwargs=generation_kwargs, forward_context=model_global_state_lock().reader)
+        if generation_kwargs and not diffusion:
+            raise ValueError("generation_kwargs is supported by the native diffusion sampler")
+        if model.config.model_type in SPEECH_MODEL_TYPES:
+            return create_speech_dispatch(model, max_batch_size=max_batch_size, forward_context=model_global_state_lock().reader)
+        if diffusion:
+            return DiffusionDispatch(model, page_size=page_size, max_batch_size=max_batch_size,
+                                     generation_kwargs=generation_kwargs, forward_context=model_global_state_lock().reader)
+
+        adapter = resolve_dispatch_model(model, forward=self.forward)
+        encoder_decoder = (
+            getattr(model.config, "is_encoder_decoder", False)
+            and callable(getattr(model, "get_encoder", None))
+            and type(model).__name__.endswith(("ForConditionalGeneration", "ForCausalLM"))
+        )
+        if adapter is None and not encoder_decoder:
+            raise ValueError(f"{type(model).__name__} has no supported generative decoding head")
+        config = model.config.get_text_config(decoder=True)
+        conditional = ConditionalDispatchAdapter(model, device=device)
+        return ContinuousDispatch(
+            adapter if adapter is not None else self.forward, device=device, dtype=model.dtype, vocab_size=getattr(config, "vocab_size", None),
+            layer_count=getattr(config, "num_hidden_layers", 0), conditional=conditional,
+            model_masks=encoder_decoder or adapter.model_masks, replay_prefix=bool(adapter and adapter.replay_prefix),
+            requires_source=encoder_decoder, full_prefill=getattr(adapter, "full_prefill", False),
+            page_size=page_size, max_batch_size=max_batch_size, max_prefix_pages=max_prefix_pages,
+            forward_context=model_global_state_lock().reader,
+        )
+
+    @_global_state_reader
+    @_isolate_from_accelerate
     def generate(self, inputs=None, **kwargs):
         # Torch/XLA represents a slice as an in-place view update during graph
         # construction. Inference tensors cannot receive a version counter, so
         # ``torch.inference_mode`` fails before model math on the TT PJRT path.
         # no_grad keeps autograd disabled without changing tensor semantics.
         #
-        # The same constraint applies to an Accelerate CPU-offload hook: its
+        # The same constraint applies to a ``CpuOffload`` hook: its
         # per-forward ``Module._apply`` materializes parameters and buffers, and
         # under ``torch.inference_mode`` those become inference tensors without
         # a version counter. Dynamo reads version counters when it traces the
@@ -4965,6 +5421,14 @@ class BaseQModel(nn.Module):
 
             runtime_generate = getattr(self, "_runtime_generate", None)
             if runtime_generate is not None:
+                kv_config = getattr(self, "kv_quant", None)
+                if kv_config is not None:
+                    if not getattr(self, "_mlx_runtime", False):
+                        raise ValueError(
+                            "KV-cache quantization is not supported by runtime generation; "
+                            "load the model with a supported softmax-attention implementation instead."
+                        )
+                    kwargs["kv"] = kv_config
                 return self._generate_with_runtime(runtime_generate, inputs=inputs, **kwargs)
 
             def _normalize_generate_attention_mask(input_ids, attention_mask):
@@ -4986,8 +5450,11 @@ class BaseQModel(nn.Module):
                         inputs.get("input_ids"),
                         inputs["attention_mask"],
                     )
-                inputs = inputs.to(self.model.device)
-                return self.model.generate(**inputs, **self._generation_compile_kwargs(kwargs))
+                inputs = inputs.to(_generate_prompt_device(self.model))
+                return self.model.generate(
+                    **inputs,
+                    **self._prepare_kv_quant_cache(self._generation_compile_kwargs(kwargs)),
+                )
 
             if hasattr(inputs, "get") and not torch.is_tensor(inputs):
                 if "attention_mask" in inputs:
@@ -4997,7 +5464,11 @@ class BaseQModel(nn.Module):
                     )
                 # A caller may put generation options in the mapping, so the
                 # policy has to see both sides before it injects a default.
-                return self.model.generate(**self._generation_compile_kwargs({**inputs, **kwargs}))
+                return self.model.generate(
+                    **self._prepare_kv_quant_cache(
+                        self._generation_compile_kwargs({**inputs, **kwargs})
+                    )
+                )
 
             if "attention_mask" in kwargs:
                 kwargs["attention_mask"] = _normalize_generate_attention_mask(
@@ -5005,12 +5476,16 @@ class BaseQModel(nn.Module):
                     kwargs["attention_mask"],
                 )
 
-            return self.model.generate(inputs=inputs, **self._generation_compile_kwargs(kwargs))
+            return self.model.generate(
+                inputs=inputs,
+                **self._prepare_kv_quant_cache(self._generation_compile_kwargs(kwargs)),
+            )
 
     def prepare_inputs_for_generation(self, *args, **kwargs):
         """shortcut for model.prepare_inputs_for_generation"""
         return self.model.prepare_inputs_for_generation(*args, **kwargs)
 
+    @_isolate_from_accelerate
     def save(
             self,
             save_dir: str,
@@ -5094,20 +5569,11 @@ class BaseQModel(nn.Module):
                         meta_quantizer=meta_quantizer,
                         eora_path=eora_path,
                         split_by=split_by)
-
-                # overwrite quant_override_files
-                for name, value in self.quant_override_files.items():
-                    json_path = os.path.join(save_dir, name)
-                    with open(json_path, "w", encoding="utf-8") as f:
-                        if isinstance(value, str):
-                            f.write(value)
-                        else:
-                            f.write(json.dumps(value))
             else:
                 self.save_pretrained(save_dir=save_dir, **kwargs)
         finally:
             # The per-run offload bundles are *not* released here: the quantized
-            # modules stay on meta with an accelerate hook that reads them, so an
+            # modules stay on meta with an offload hook that reads them, so an
             # in-session forward after `save()` still needs them. Teardown, a
             # failed run, or rebinding releases the directory (#4368).
             if timer is not None and start_time is not None:
@@ -5134,179 +5600,6 @@ class BaseQModel(nn.Module):
             if isinstance(preprocessor, AutoModuleDecoderConfig):
                 return preprocessor
         return None
-
-    def materialize_passthrough_modules_for_save(self) -> int:
-        """Decode passthrough floatx modules in-place before saving when configured."""
-
-        decoder_cfg = self._active_auto_module_decoder_config()
-        if decoder_cfg is None or decoder_cfg.passthrough_save_policy != "decode":
-            return 0
-
-        decoded_count = 0
-        for module_name, module in list(self.model.named_modules()):
-            if isinstance(module, BaseQuantLinear) or not hasattr(module, "weight"):
-                continue
-
-            checkpoint_tensors = None
-            if isinstance(self.turtle_model, LazyTurtle):
-                checkpoint_tensors = self.turtle_model.checkpoint_tensors_for_submodule(
-                    target_model=self.model,
-                    target_submodule=module,
-                    recurse=False,
-                    module_path=module_name,
-                )
-            if not checkpoint_tensors:
-                checkpoint_tensors = dict(module.state_dict(keep_vars=True))
-            weight = checkpoint_tensors.get("weight")
-            if not isinstance(weight, torch.Tensor):
-                continue
-
-            decoder_kind = self._decoder_weight_format(
-                weight=weight,
-                checkpoint_tensors=checkpoint_tensors,
-                result_shape=tuple(getattr(module.weight, "shape", weight.shape)),
-                module_name=module_name,
-            )
-            if decoder_kind is None:
-                continue
-
-            decoded_module = self._build_decoder_quant_source_module(
-                module,
-                checkpoint_tensors=checkpoint_tensors,
-                target_dtype=decoder_cfg.target_dtype,
-                module_name=module_name,
-            )
-            self._replace_live_submodule(
-                module, decoded_module, module_path=module_name
-            )
-            decoded_count += 1
-
-        return decoded_count
-
-    def materialize_passthrough_modules_for_eval(
-        self,
-        device: torch.device,
-        *,
-        respect_forward_policy: bool = False,
-    ) -> int:
-        """Materialize passthrough floatx modules into live evaluation modules."""
-
-        decoder_cfg = self._active_auto_module_decoder_config()
-        if decoder_cfg is None:
-            return 0
-
-        target_device = torch.device(device)
-        decoded_count = 0
-        for module_name, module in list(self.model.named_modules()):
-            if isinstance(module, BaseQuantLinear) or not hasattr(module, "weight"):
-                continue
-
-            checkpoint_tensors = None
-            if isinstance(self.turtle_model, LazyTurtle):
-                checkpoint_tensors = self.turtle_model.checkpoint_tensors_for_submodule(
-                    target_model=self.model,
-                    target_submodule=module,
-                    recurse=False,
-                    module_path=module_name,
-                )
-            if not checkpoint_tensors:
-                checkpoint_tensors = dict(module.state_dict(keep_vars=True))
-            weight = checkpoint_tensors.get("weight")
-            if not isinstance(weight, torch.Tensor):
-                continue
-
-            decoder_kind = self._decoder_weight_format(
-                weight=weight,
-                checkpoint_tensors=checkpoint_tensors,
-                result_shape=tuple(getattr(module.weight, "shape", weight.shape)),
-                module_name=module_name,
-            )
-            if decoder_kind is None:
-                continue
-
-            forward_module = None
-            if respect_forward_policy and decoder_cfg.passthrough_forward_policy != "decode":
-                if decoder_kind == "fp8" and device_supports_dtype(target_device, weight.dtype, require_validation=False):
-                    forward_module = self._build_fp8_forward_module(
-                        target_submodule=module,
-                        checkpoint_tensors=checkpoint_tensors,
-                        device=target_device,
-                        target_dtype=decoder_cfg.target_dtype,
-                    )
-                elif decoder_kind == "fp4" and device_supports_native_fp4(target_device, require_validation=False):
-                    forward_module = self._build_fp4_forward_module(
-                        target_submodule=module,
-                        checkpoint_tensors=checkpoint_tensors,
-                        device=target_device,
-                        target_dtype=decoder_cfg.target_dtype,
-                    )
-
-            if forward_module is None:
-                decoded_module = self._build_decoder_quant_source_module(
-                    module,
-                    checkpoint_tensors=checkpoint_tensors,
-                    target_dtype=decoder_cfg.target_dtype,
-                    module_name=module_name,
-                )
-                forward_module = self._build_decoder_forward_module(
-                    quant_source=decoded_module,
-                    device=target_device,
-                )
-            self._replace_live_submodule(
-                module, forward_module, module_path=module_name
-            )
-            decoded_count += 1
-
-        return decoded_count
-
-    def decoded_passthrough_state_dict_entries_for_save(self) -> tuple[Dict[str, torch.Tensor], List[str]]:
-        """Return dense state-dict entries that should replace native passthrough tensors on save."""
-
-        decoder_cfg = self._active_auto_module_decoder_config()
-        if decoder_cfg is None or decoder_cfg.passthrough_save_policy != "decode":
-            return {}, []
-
-        decoded_entries: Dict[str, torch.Tensor] = {}
-        decoded_prefixes: List[str] = []
-        for module_name, module in list(self.model.named_modules()):
-            if not module_name or isinstance(module, BaseQuantLinear) or not hasattr(module, "weight"):
-                continue
-
-            checkpoint_tensors = None
-            if isinstance(self.turtle_model, LazyTurtle):
-                checkpoint_tensors = self.turtle_model.checkpoint_tensors_for_submodule(
-                    target_model=self.model,
-                    target_submodule=module,
-                    recurse=False,
-                    module_path=module_name,
-                )
-            if not checkpoint_tensors:
-                checkpoint_tensors = dict(module.state_dict(keep_vars=True))
-            weight = checkpoint_tensors.get("weight")
-            if not isinstance(weight, torch.Tensor):
-                continue
-
-            decoder_kind = self._decoder_weight_format(
-                weight=weight,
-                checkpoint_tensors=checkpoint_tensors,
-                result_shape=tuple(getattr(module.weight, "shape", weight.shape)),
-                module_name=module_name,
-            )
-            if decoder_kind is None:
-                continue
-
-            decoded_module = self._build_decoder_quant_source_module(
-                module,
-                checkpoint_tensors=checkpoint_tensors,
-                target_dtype=decoder_cfg.target_dtype,
-                module_name=module_name,
-            )
-            decoded_prefixes.append(module_name)
-            for key, tensor in decoded_module.state_dict().items():
-                decoded_entries[f"{module_name}.{key}"] = tensor.detach().cpu()
-
-        return decoded_entries, decoded_prefixes
-
 
     # returns all the loaded qlinear types, returns empty [] if non-found
     def kernels(self) -> List[Type[BaseQuantLinear]]:
@@ -5468,15 +5761,22 @@ class BaseQModel(nn.Module):
 
         return self
 
+    @_isolate_from_accelerate
     def serve(self,
                host: str = "127.0.0.1",
                port: int = 80,
                async_mode: bool = False,
                api_key: Optional[Union[str, List[str]]] = None,
-               allowed_hosts: Optional[List[str]] = None):
+               allowed_hosts: Optional[List[str]] = None,
+               continuous_batching: bool = False):
         from ..utils.openai_server import OpenAiServer
-        self.server = OpenAiServer(model=self, api_key=api_key, allowed_hosts=allowed_hosts)
-        self.server.start(host=host, port=port, async_mode=async_mode)
+        self.server = OpenAiServer(model=self, api_key=api_key, allowed_hosts=allowed_hosts,
+                                   continuous_batching=continuous_batching)
+        try:
+            self.server.start(host=host, port=port, async_mode=async_mode)
+        except BaseException:
+            self.serve_shutdown()
+            raise
 
     def serve_shutdown(self):
         server = self.server
@@ -5511,7 +5811,9 @@ class BaseQModel(nn.Module):
         if not self.require_load_processor:
             return None
         try:
-            return self._load_required_processor(model_local_path)
+            processor = self._load_required_processor(model_local_path)
+        except UnsafeModelArtifactError:
+            raise
         except (OSError, ValueError) as exc:
             if self._checkpoint_declares_processor(model_local_path):
                 raise
@@ -5527,6 +5829,11 @@ class BaseQModel(nn.Module):
                 f"Multimodal image/audio input is unavailable for this checkpoint. ({exc})"
             )
             return None
+
+        validate_chat_template(getattr(processor, "chat_template", None), "loaded processor")
+        tokenizer = getattr(processor, "tokenizer", None)
+        validate_chat_template(getattr(tokenizer, "chat_template", None), "processor tokenizer")
+        return processor
 
     def _load_required_processor(self, model_local_path: str):
         """Load the processor this definition declares as required."""
@@ -5585,6 +5892,11 @@ class BaseQModel(nn.Module):
         if config is not None and not isinstance(config, LeapQuantConfig):
             raise TypeError(f"state_quant must be a LeapQuantConfig or None, got {type(config).__name__}")
 
+        if config is not None and getattr(self, "kv_quant", None) is not None:
+            raise ValueError(
+                "KV-cache quantization and LeapQuant recurrent-state "
+                "quantization cannot be combined yet."
+            )
         targets = []
         if getattr(self, "_runtime_generate", None) is None:
             targets = [module for module in self.model.modules() if getattr(module, "supports_state_quant", False)]
@@ -5597,6 +5909,74 @@ class BaseQModel(nn.Module):
         for module in targets:
             module._gptqmodel_state_quant = config
         self.state_quant = config
+        return self
+
+    def enable_kv_quant(self, config=None):
+        """Enable or disable softmax-attention KV-cache quantization.
+
+        ``config`` is a :class:`gptqmodel.TurboQuantConfig`, a :class:`gptqmodel.SealKVConfig`, or ``None`` to
+        restore the dense cache.  The policy is runtime-only: it is never
+        written into a checkpoint and does not change ``quant_method``.  Call
+        this before the first generation; an already-created cache keeps the
+        policy it was built with. The MLX runtime installs both policies into
+        ``mlx_lm`` generation through ``SealKVMlxCache`` and
+        ``TurboQuantMlxCache``.
+        """
+
+        from ..utils.sealkv import SealKVConfig
+        from ..utils.turboquant import TurboQuantConfig
+
+        if config is not None and not isinstance(config, (TurboQuantConfig, SealKVConfig)):
+            raise TypeError(
+                f"kv must be a TurboQuantConfig, SealKVConfig or None, got {type(config).__name__}"
+            )
+        if config is not None and getattr(self, "state_quant", None) is not None:
+            raise ValueError(
+                "KV-cache quantization and LeapQuant recurrent-state "
+                "quantization cannot be combined yet."
+            )
+        if getattr(self, "_mlx_runtime", False):
+            from ..utils.turboquant import TurboQuantConfig
+
+            if config is not None and not isinstance(
+                config, (SealKVConfig, TurboQuantConfig)
+            ):
+                raise ValueError(
+                    "MLX runtime generation supports SealKVConfig and "
+                    "TurboQuantConfig KV-cache quantization"
+                )
+            self.kv_quant = config
+            return
+        if config is not None:
+            if getattr(self, "_runtime_generate", None) is not None:
+                raise ValueError(
+                    "KV-cache quantization is not supported by runtime generation"
+                )
+            model_config = getattr(self.model, "config", None)
+            if model_config is None:
+                raise ValueError("KV-cache quantization requires a model config")
+            if getattr(model_config, "is_encoder_decoder", False):
+                raise ValueError(
+                    "KV-cache quantization supports decoder-only models only"
+                )
+            supports_dynamic_cache = getattr(self.model, "_supports_default_dynamic_cache", None)
+            if supports_dynamic_cache is None or not supports_dynamic_cache():
+                raise ValueError(
+                    f"{type(self.model).__name__} cannot use KV-cache "
+                    "quantization: the model must support the standard dynamic cache."
+                )
+            # Validate the attention layout at load time so an unsupported
+            # cache layout fails before the first generation, not mid-decode.
+            from ..utils.turboquant import make_kv_quant_cache
+
+            try:
+                make_kv_quant_cache(model_config, config)
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"{type(self.model).__name__} cannot use KV-cache "
+                    f"quantization: {exc}"
+                ) from exc
+        self.kv_quant = config
         return self
 
     @classmethod
@@ -5656,14 +6036,34 @@ class BaseQModel(nn.Module):
                 released = bool(release()) or released
         return released
 
+    def calibration_device_module_paths(self) -> Tuple[str, ...]:
+        return self.calibration_device_modules
+
     def pre_quantize_generate_hook_start(self):
-        pass
+        for path in self.calibration_device_module_paths():
+            parent, name = get_module_parent(self.model, path)
+            module = self.shell_module_materialize(
+                getattr(parent, name),
+                self.quantize_config.device,
+                module_path=path,
+            )
+            setattr(parent, name, module)
+        self._start_outer_replay_capture()
 
     def pre_quantize_generate_hook_end(self):
-        if self.quantize_config.offload_to_disk:
-            # This hook is now disabled as it's handled by the ModuleLooper after input capture.
-            # offload_to_disk(model=self.model, module=self.get_base_modules(model=self.model), disk_path=self.quantize_config.offload_to_disk_path)
-            pass
+        self._stop_outer_replay_capture()
+        for path in self.calibration_device_module_paths():
+            parent, name = get_module_parent(self.model, path)
+            module = getattr(parent, name)
+            if self.quantize_config.offload_to_disk:
+                # The offload directory is named relative to the immediate parent.
+                offload_to_disk(
+                    model=parent,
+                    module=module,
+                    disk_path=self.quantize_config.offload_to_disk_path,
+                )
+            else:
+                setattr(parent, name, move_to(module, device=CPU))
 
     def prepare_input_capture_layer(
         self,
@@ -5722,6 +6122,42 @@ class BaseQModel(nn.Module):
         self._layer_type_replay_source = None
         self._layer_type_replay_rotary = None
 
+    def _outer_replay_module(self) -> nn.Module:
+        """The decoder stack whose forward feeds every layer: the owner of the layer list."""
+
+        for path in self.extract_layers_node():
+            try:
+                self.model.get_submodule(path)
+            except AttributeError:
+                continue
+            return self.model.get_submodule(path.rpartition(".")[0])
+        raise ValueError(
+            f"{type(self).__name__}: none of the layer paths {self.extract_layers_node()!r} "
+            "resolves, so `replay_outer_kwargs` has no decoder stack to observe."
+        )
+
+    def _start_outer_replay_capture(self) -> None:
+        """Record `replay_outer_kwargs` from every outer decoder-stack forward."""
+
+        self._stop_outer_replay_capture()
+        names = self.replay_outer_kwargs
+        if not names:
+            return
+
+        def capture(_module, _args, kwargs):
+            self._outer_replay_inputs = {name: kwargs.get(name) for name in names}
+
+        self._outer_replay_handle = self._outer_replay_module().register_forward_pre_hook(
+            capture,
+            with_kwargs=True,
+        )
+
+    def _stop_outer_replay_capture(self) -> None:
+        handle = self.__dict__.pop("_outer_replay_handle", None)
+        if handle is not None:
+            handle.remove()
+        self.__dict__.pop("_outer_replay_inputs", None)
+
     def capture_first_layer_input_kwargs(
         self,
         args: tuple[Any, ...],
@@ -5729,8 +6165,15 @@ class BaseQModel(nn.Module):
         batch_device: torch.device,
         layer_input_kwargs: Dict[str, Any],
     ) -> Dict[str, Any]:
-        """Allow model definitions to persist extra first-layer replay metadata during calibration capture."""
+        """Cache `replay_outer_kwargs`; definitions may persist more first-layer replay metadata."""
 
+        outer_inputs = self.__dict__.get("_outer_replay_inputs") or {}
+        # Read through getattr: test doubles borrow this unbound method.
+        for name in getattr(self, "replay_outer_kwargs", ()):
+            layer_input_kwargs[outer_replay_key(name)] = nested_move_to(
+                outer_inputs.get(name),
+                device=batch_device,
+            )
         return layer_input_kwargs
 
     @staticmethod
@@ -5839,7 +6282,7 @@ class BaseQModel(nn.Module):
             "config": text_config,
             "inputs_embeds": hidden_states,
             "attention_mask": raw_attention_mask,
-            "past_key_values": None,
+            "cache": None,
             "position_ids": position_ids,
         }
         if getattr(text_config, "use_bidirectional_attention", False):
@@ -6266,7 +6709,7 @@ class BaseQModel(nn.Module):
             return None
         norm, norm_name = resolved[0] if resolved else (None, None)
         try:
-            head_name = _get_qualified_name(self.model, head)
+            head_name = get_module_name(self.model, head, allow_root=False)
         except ValueError:
             head_name = self.lm_head
         return norm, norm_name, head, head_name
@@ -6324,7 +6767,7 @@ class BaseQModel(nn.Module):
                 # The module was disk-offloaded by this run (the pre-lm-head
                 # norm on a loaded checkpoint, for example). Restoring it from
                 # its bundle is the only source of real weights: a loaded
-                # model has no lazy turtle source for `shell_module_materialize`
+                # model has no checkpoint source for `shell_module_materialize`
                 # to read (#6231).
                 return module
             if self._materialize_floatx_layer_shell(
@@ -6350,7 +6793,7 @@ class BaseQModel(nn.Module):
         """Materialize one lazy layer without copying packed floatx storage into dense shells.
 
         Layer staging happens before its quantizable children have ``NamedModule``
-        plans.  A regular LazyTurtle materialization therefore attempts to copy
+        plans.  A regular CheckpointSource materialization therefore attempts to copy
         an NVFP4 packed tensor into the dense ``nn.Linear.weight`` parameter.
         Decode only those leaf shells long enough to construct the layer; the
         later module-local forward plan still reloads the original checkpoint
@@ -6358,7 +6801,7 @@ class BaseQModel(nn.Module):
         """
 
         decoder_cfg = self._active_auto_module_decoder_config()
-        if decoder_cfg is None or not isinstance(self.turtle_model, LazyTurtle):
+        if decoder_cfg is None or not isinstance(self.checkpoint_source, CheckpointSource):
             return False
 
         device = as_torch_device(device)
@@ -6367,7 +6810,7 @@ class BaseQModel(nn.Module):
         # Resolve the layer path once, then derive every child path from its
         # ``named_modules()`` walk.  Looking each child up in the whole model
         # made floatx shell materialization grow with layer depth.
-        layer_path = _resolve_qualified_name(self.model, module, module_path)
+        layer_path = get_module_name(self.model, module, module_path, allow_root=False)
         module_paths: Dict[int, str] = {}
         for relative_name, candidate in module.named_modules():
             full_name = (
@@ -6381,8 +6824,8 @@ class BaseQModel(nn.Module):
                 continue
             module_name = module_paths.get(id(submodule))
             if module_name is None:
-                module_name = _get_qualified_name(self.model, submodule)
-            checkpoint_tensors = self.turtle_model.checkpoint_tensors_for_submodule(
+                module_name = get_module_name(self.model, submodule, allow_root=False)
+            checkpoint_tensors = self.checkpoint_source.checkpoint_tensors_for_submodule(
                 target_model=self.model,
                 target_submodule=submodule,
                 recurse=False,
@@ -6426,11 +6869,11 @@ class BaseQModel(nn.Module):
     def forward_device_for_module(self, module: nn.Module, planned_device: torch.device) -> torch.device:
         """Apply model-declared placement exclusions to subset replay planning."""
 
-        turtle_model = self.turtle_model
-        if not isinstance(turtle_model, LazyTurtle):
+        checkpoint_source = self.checkpoint_source
+        if not isinstance(checkpoint_source, CheckpointSource):
             return planned_device
 
-        # LazyTurtle matches exclusions by dotted parameter path, not module type.
+        # CheckpointSource matches exclusions by dotted parameter path, not module type.
         module_paths = getattr(self, "_forward_module_paths_by_id", None)
         if module_paths is None or id(module) not in module_paths:
             module_paths = {id(candidate): name for name, candidate in self.model.named_modules() if name}
@@ -6440,16 +6883,16 @@ class BaseQModel(nn.Module):
             return planned_device
         # Check only tensors owned by this leaf; descendants receive their own plan entry.
         for rel_name, _ in module.named_parameters(recurse=False):
-            if turtle_model.is_no_placement_tensor(module_path, rel_name):
+            if checkpoint_source.is_no_placement_tensor(module_path, rel_name):
                 return torch.device(CPU)
         return planned_device
 
     def has_forward_device_overrides(self) -> bool:
         """Return whether replay must preserve model-declared tensor placement."""
 
-        turtle_model = self.turtle_model
-        return isinstance(turtle_model, LazyTurtle) and bool(
-            getattr(turtle_model, "_no_placement_params", ())
+        checkpoint_source = self.checkpoint_source
+        return isinstance(checkpoint_source, CheckpointSource) and bool(
+            getattr(checkpoint_source, "_no_placement_params", ())
         )
 
     def post_quantize(self, module: nn.Module) -> nn.Module:
@@ -6458,8 +6901,8 @@ class BaseQModel(nn.Module):
             # GB10 can stall in the pageable CUDA device-to-host copy used by
             # Module.to('cpu') during post-quant layer offload. Keep its staged
             # copies small; the default path uses a larger pinned chunk.
-            return move_module_to_cpu_pinned(module, chunk_bytes=1024 * 1024)
-        return move_module_to_cpu_pinned(module)
+            return module_to_cpu(module, keep_meta=True, chunk_bytes=1024 * 1024)
+        return module_to_cpu(module, keep_meta=True)
 
     def after_quantize(self) -> None:
         """Run model-specific finalization after the complete quantization loop."""
@@ -6475,14 +6918,11 @@ class BaseQModel(nn.Module):
         """Replace one live model submodule in place and return the replacement.
 
         ``module_path`` lets callers that already hold the dotted name skip the
-        full-tree scan in ``_get_qualified_name``.
+        full-tree scan in ``get_module_name``.
         """
 
-        module_path = _resolve_qualified_name(
-            self.model, current_submodule, module_path
-        )
-        parent, leaf = _get_parent_and_leaf_by_path(self.model, module_path)
-        setattr(parent, leaf, replacement)
+        module_path = get_module_name(self.model, current_submodule, module_path, allow_root=False)
+        set_module(self.model, module_path, replacement)
         return replacement
 
     def _maybe_auto_dtype_cast_forward_module(
@@ -6583,9 +7023,7 @@ class BaseQModel(nn.Module):
         weight = None if checkpoint_tensors is None else checkpoint_tensors.get("weight")
         if isinstance(weight, torch.Tensor) and hasattr(quant_source, "weight"):
             result_shape = tuple(getattr(quant_source.weight, "shape", weight.shape))
-            direct_scale = checkpoint_tensors.get("weight_scale")
-            if not isinstance(direct_scale, torch.Tensor):
-                direct_scale = checkpoint_tensors.get("scale")
+            direct_scale = _direct_scale(checkpoint_tensors)
             is_mx_block_scale = isinstance(direct_scale, torch.Tensor) and direct_scale.dtype in {
                 torch.uint8, getattr(torch, "float8_e8m0fnu", None)
             }
@@ -6687,11 +7125,7 @@ class BaseQModel(nn.Module):
     def _decoder_block_size(self) -> Optional[tuple[int, int]]:
         """Read the checkpoint's floatx block size metadata when present."""
 
-        quant_config = getattr(getattr(self.model, "config", None), "quantization_config", None)
-        if isinstance(quant_config, dict):
-            block_size = quant_config.get("weight_block_size")
-        else:
-            block_size = getattr(quant_config, "weight_block_size", None)
+        block_size = _qcfg_field(getattr(self.model, "config", None), "weight_block_size")
         if isinstance(block_size, (list, tuple)) and len(block_size) == 2:
             return int(block_size[0]), int(block_size[1])
         return None
@@ -6713,12 +7147,7 @@ class BaseQModel(nn.Module):
         if cached is not None:
             return cached
 
-        config = self._decoder_source_config()
-        quant_config = getattr(config, "quantization_config", None)
-        if isinstance(quant_config, dict):
-            declared = quant_config.get("weight_scale_semantics")
-        else:
-            declared = getattr(quant_config, "weight_scale_semantics", None)
+        declared = _qcfg_field(self._decoder_source_config(), "weight_scale_semantics")
 
         semantics = "multiplier" if declared is None else str(declared).strip().lower()
         if semantics not in {"multiplier", "inverse"}:
@@ -6732,15 +7161,17 @@ class BaseQModel(nn.Module):
     def _decoder_declared_floatx_format(self) -> str:
         """Read flat and compressed-tensors group format labels."""
 
-        quant_config = getattr(getattr(self.model, "config", None), "quantization_config", None)
+        config = getattr(self.model, "config", None)
+        quant_config = getattr(config, "quantization_config", None)
         if not isinstance(quant_config, dict):
             return str(
-                getattr(quant_config, "format", "")
-                or getattr(quant_config, "quant_algo", "")
-                or getattr(quant_config, "quant_method", "")
+                _qcfg_field(config, "format")
+                or _qcfg_field(config, "quant_algo")
+                or _qcfg_field(config, "quant_method")
+                or ""
             ).lower()
         labels = [
-            str(quant_config.get(key) or "").lower()
+            str(_qcfg_field(config, key) or "").lower()
             for key in ("format", "quant_algo", "variant", "quant_method")
         ]
         groups = quant_config.get("config_groups")
@@ -6756,11 +7187,7 @@ class BaseQModel(nn.Module):
     def _decoder_quant_method_name(self) -> str:
         """Return the checkpoint quantizer family declared in model config."""
 
-        quant_config = getattr(getattr(self.model, "config", None), "quantization_config", None)
-        if isinstance(quant_config, dict):
-            value = quant_config.get("quant_method")
-        else:
-            value = getattr(quant_config, "quant_method", None)
+        value = _qcfg_field(getattr(self.model, "config", None), "quant_method")
         return str(value or "").strip().lower()
 
     def _uses_modelopt_runtime(self) -> bool:
@@ -6782,8 +7209,8 @@ class BaseQModel(nn.Module):
         if found is not None:
             return found
 
-        if isinstance(self.turtle_model, LazyTurtle):
-            keys = self.turtle_model._weight_map.keys()
+        if isinstance(self.checkpoint_source, CheckpointSource):
+            keys = self.checkpoint_source.weight_map.keys()
         else:
             keys = self.model.state_dict().keys()
         if any(str(name).endswith((".input_scale", ".k_scale", ".v_scale")) for name in keys):
@@ -6798,7 +7225,7 @@ class BaseQModel(nn.Module):
 
         # A ModelOpt FP8/NVFP4 checkpoint can be a *source* for a fresh
         # weight-only quantization.  In that path the loader has already
-        # installed the decoder and LazyTurtle supplies dense BF16 weights one
+        # installed the decoder and CheckpointSource supplies dense BF16 weights one
         # module at a time, so ModelOpt's original activation metadata is never
         # used for runtime execution.
         if self._active_auto_module_decoder_config() is not None:
@@ -6876,9 +7303,7 @@ class BaseQModel(nn.Module):
     ) -> Optional[torch.Tensor]:
         """Resolve NVFP4 weight scales, including ModelOpt's secondary global scale."""
 
-        direct_scale = checkpoint_tensors.get("weight_scale")
-        if not isinstance(direct_scale, torch.Tensor):
-            direct_scale = checkpoint_tensors.get("scale")
+        direct_scale = _direct_scale(checkpoint_tensors)
         if not isinstance(direct_scale, torch.Tensor):
             return None
         is_mx_block_scale = direct_scale.dtype == getattr(torch, "float8_e8m0fnu", None) or (
@@ -6891,6 +7316,10 @@ class BaseQModel(nn.Module):
                 format_name="MXFP4",
             )
         else:
+            if direct_scale.dtype == torch.uint8 and self._decoder_quant_method_name() == METHOD.NVFP4.value:
+                from ..quantization.nvfp4 import decode_e4m3_codes
+
+                direct_scale = decode_e4m3_codes(direct_scale)
             scale = self._decoder_scale_tensor(
                 scale_tensor=direct_scale,
                 result_shape=result_shape,
@@ -6905,9 +7334,9 @@ class BaseQModel(nn.Module):
     def _decoder_source_config(self) -> Any:
         """Keep checkpoint encoding metadata after the output config changes."""
 
-        turtle_config = getattr(getattr(self, "turtle_model", None), "config", None)
-        if turtle_config is not None:
-            return turtle_config
+        checkpoint_source_config = getattr(getattr(self, "checkpoint_source", None), "config", None)
+        if checkpoint_source_config is not None:
+            return checkpoint_source_config
         return self.__dict__.get("_source_model_config", getattr(self.model, "config", None))
 
     def _decoder_weight_format(
@@ -6931,9 +7360,7 @@ class BaseQModel(nn.Module):
             return "fp8"
         if is_fp4_packed_dtype(weight.dtype):
             return "fp4"
-        direct_scale = checkpoint_tensors.get("weight_scale")
-        if not isinstance(direct_scale, torch.Tensor):
-            direct_scale = checkpoint_tensors.get("scale")
+        direct_scale = _direct_scale(checkpoint_tensors)
         if weight.dtype not in {torch.uint8, torch.int8} or not isinstance(direct_scale, torch.Tensor):
             return None
         if (
@@ -6946,11 +7373,10 @@ class BaseQModel(nn.Module):
         if isinstance(checkpoint_tensors.get("weight_scale_2"), torch.Tensor):
             return "fp4"
 
-        quant_config = getattr(getattr(self.model, "config", None), "quantization_config", None)
-        if isinstance(quant_config, dict):
-            format_name = quant_config.get("format") or quant_config.get("quant_method")
-        else:
-            format_name = getattr(quant_config, "format", None) or getattr(quant_config, "quant_method", None)
+        config = getattr(self.model, "config", None)
+        format_name = _qcfg_field(config, "format")
+        if not format_name:
+            format_name = _qcfg_field(config, "quant_method")
         if str(format_name or "").strip().lower() in {"nvfp4", "fp4", "mxfp4"} or "mxfp4" in self._decoder_declared_floatx_format():
             return "fp4"
         return None
@@ -7068,9 +7494,7 @@ class BaseQModel(nn.Module):
         else:
             # ModelOpt-style FP8 checkpoints store direct scales instead of inverse scales;
             # normalize them here so TorchFP8Linear can use one consistent metadata form.
-            direct_scale = checkpoint_tensors.get("weight_scale")
-            if not isinstance(direct_scale, torch.Tensor):
-                direct_scale = checkpoint_tensors.get("scale")
+            direct_scale = _direct_scale(checkpoint_tensors)
             compact_block_size = self._fp8_compact_block_size(weight=weight, scale=direct_scale)
             if compact_block_size is not None:
                 scale = direct_scale
@@ -7252,8 +7676,8 @@ class BaseQModel(nn.Module):
                     "target_dtype": decoder_config.target_dtype,
                 }
                 named_module.state["auto_module_decoder"] = decoder_plan
-        turtle_model = self.turtle_model
-        if not isinstance(decoder_plan, dict) or turtle_model is None:
+        checkpoint_source = self.checkpoint_source
+        if not isinstance(decoder_plan, dict) or checkpoint_source is None:
             return target_submodule
 
         # A subset may request the same module again before its quantization
@@ -7261,7 +7685,7 @@ class BaseQModel(nn.Module):
         if named_module.state.get("auto_module_decoder_forward_mode") in {"native", "decode"}:
             return target_submodule
 
-        checkpoint_tensors = turtle_model.checkpoint_tensors_for_submodule(
+        checkpoint_tensors = checkpoint_source.checkpoint_tensors_for_submodule(
             target_model=self.model,
             target_submodule=target_submodule,
             recurse=False,
@@ -7377,18 +7801,6 @@ class BaseQModel(nn.Module):
         )
         return replacement
 
-    def move_embed(self, device: str):
-        for embed_module_name in self.get_base_modules(self.model):
-            embed_module, _ = get_module_by_name_prefix(self.model, embed_module_name)
-            if embed_module is not None:
-                self.shell_module_materialize(
-                    target_submodule=embed_module,
-                    device=device,
-                )
-
-    def awq_skip_modules_for_scaling(self) -> bool:
-        pass
-
     @classmethod
     def awq_input_feature_aggregation(cls, module_name: str) -> Optional[Dict[str, Any]]:
         """Declare bounded token-row aggregation for every AWQ module.
@@ -7422,13 +7834,16 @@ class BaseQModel(nn.Module):
             "mode": "token_rows",
         }
 
-    def awq_fold_declarations(self, layer) -> Optional[Sequence[AWQFoldDeclaration]]:
+    def awq_fold_declarations(self, layer) -> Sequence[AWQFoldDeclaration]:
         """Declare the qualified AWQ folds of one concrete layer variant.
 
-        Return ``None`` (the default) to let the generic planner select sources
-        from the module tree, ``[]`` to declare that no fold is qualified so the
-        layer is quantized plainly, or one :class:`AWQFoldDeclaration` per fold.
-        Paths are relative to ``layer``. The declaration is resolved against the
+        The default is the module plan's role-derived folds plus the
+        definition's ``awq_folds`` data (``canonical_awq_folds``). A definition
+        overrides this only for a config or layer-variant condition: return
+        ``[]`` to declare that no fold is qualified so the layer is quantized
+        plainly, a filter of ``super()``'s folds, or its own
+        :class:`AWQFoldDeclaration` list (``awq_hand_declared_folds``). Paths are
+        relative to ``layer``. The declaration is resolved against the
         constructed layer before scale search or weight mutation; a path that
         does not resolve, a target that the module tree does not quantize, or a
         target/consumer claimed by two sources raises
@@ -7438,7 +7853,13 @@ class BaseQModel(nn.Module):
         declaration can only fold modules the plan already quantizes.
         """
 
-        return None
+        return canonical_awq_folds(
+            self._awq_module_plan(),
+            layer,
+            self.full_layer_modules(self.model.config, is_awq_quantize=True, include_capture_only=True),
+            gqa_shape_gate=self.awq_scale_optimize_shape_dependent_modules or (),
+            declared=self.awq_folds,
+        )
 
     def _awq_declaration_layer_label(self, layer) -> str:
         try:
@@ -7489,410 +7910,149 @@ class BaseQModel(nn.Module):
                 layer_name=layer_label,
             ) from exc
 
-    @staticmethod
-    def _awq_declared_module(layer, path, kind: str, *, layer_name: str, declaration_index: int):
-        if not isinstance(path, str) or not path:
-            raise AWQFoldDeclarationError(
-                layer,
-                path if isinstance(path, str) else f"<declaration {declaration_index}>.{kind}",
-                f"{kind} must be a non-empty layer-relative path",
-                layer_name=layer_name,
-            )
+    def _awq_module_plan(self):
         try:
-            return layer.get_submodule(path)
-        except AttributeError as exc:
-            raise AWQFoldDeclarationError(
-                layer,
-                path,
-                f"{kind} does not resolve on this layer",
-                layer_name=layer_name,
-            ) from exc
-
-    @staticmethod
-    def _awq_fold_source_width(module) -> Optional[int]:
-        weight = getattr(module, "weight", None)
-        if not isinstance(weight, torch.Tensor):
-            return None
-        if weight.ndim == 1:
-            return int(weight.numel())
-        if weight.ndim == 2 and isinstance(module, nn.Linear):
-            return int(weight.shape[0])
-        return None
+            return self.module_plan()
+        except RuntimeError:
+            effective_tree = getattr(self, "effective_module_tree", None)
+            return ModulePlan.from_tree(
+                effective_tree if effective_tree is not None else _module_tree_for_class(type(self))
+            )
 
     def _resolve_awq_fold_declarations(self, layer, declarations):
         """Resolve declared fold paths against ``layer`` before any mutation."""
 
-        try:
-            plan = self.module_plan()
-        except RuntimeError:
-            effective_tree = getattr(self, "effective_module_tree", None)
-            plan = ModulePlan.from_tree(
-                effective_tree
-                if effective_tree is not None
-                else _module_tree_for_class(type(self))
-            )
+        plan = self._awq_module_plan()
         layer_label = self._awq_declaration_layer_label(layer)
         resolved = []
-        declared_sources: Set[str] = set()
-        target_owner: Dict[str, str] = {}
-        consumer_owner: Dict[str, str] = {}
-
+        claimed: Dict[str, str] = {}
         for index, raw in enumerate(declarations):
-            declaration = self._awq_coerce_fold_declaration(
-                raw, layer, index, layer_label
-            )
-            source_path = declaration.source
-            if not isinstance(source_path, str) or not source_path:
-                raise AWQFoldDeclarationError(
-                    layer,
-                    f"<declaration {index}>.source",
-                    "source must be a non-empty layer-relative path",
-                    layer_name=layer_label,
-                )
-            if source_path in declared_sources:
-                raise AWQFoldDeclarationError(
-                    layer,
-                    source_path,
-                    "source is declared more than once",
-                    layer_name=layer_label,
-                )
-            source = self._awq_declared_module(
-                layer,
-                source_path,
-                "source",
-                layer_name=layer_label,
-                declaration_index=index,
-            )
-            source_spec = plan.find(source_path)
-            if source_spec is None:
-                raise AWQFoldDeclarationError(
-                    layer,
-                    source_path,
-                    "source is not declared by the module tree",
-                    layer_name=layer_label,
-                )
-            if AWQ_NO_SCALE_SOURCE_FLAG in source_spec.flags:
-                raise AWQFoldDeclarationError(
-                    layer,
-                    source_path,
-                    "source is declared `nosrc` and cannot absorb a fold",
-                    layer_name=layer_label,
-                )
-            if not is_foldable_source(source):
-                raise AWQFoldDeclarationError(
-                    layer,
-                    source_path,
-                    f"source {type(source).__name__} is not a foldable scale source",
-                    layer_name=layer_label,
-                )
-            source_weight = getattr(source, "weight", None)
-            if (
-                not source_spec.quantize
-                and isinstance(source_weight, torch.Tensor)
-                and source_weight.ndim == 2
-            ):
-                raise AWQFoldDeclarationError(
-                    layer,
-                    source_path,
-                    "non-quantized Linear source would not be compensated",
-                    layer_name=layer_label,
-                )
-            source_width = self._awq_fold_source_width(source)
-            if source_width is None:
-                raise AWQFoldDeclarationError(
-                    layer,
-                    source_path,
-                    "source has no per-channel gain width",
-                    layer_name=layer_label,
-                )
-            if not declaration.targets:
-                raise AWQFoldDeclarationError(
-                    layer,
-                    source_path,
-                    "declaration has no targets",
-                    layer_name=layer_label,
-                )
-            targets = []
-            target_names = []
-            for target_path in declaration.targets:
-                target = self._awq_declared_module(
-                    layer,
-                    target_path,
-                    "target",
-                    layer_name=layer_label,
-                    declaration_index=index,
-                )
-                target_spec = plan.find(target_path)
-                if target_spec is None or not target_spec.quantize:
-                    raise AWQFoldDeclarationError(
-                        layer,
-                        target_path,
-                        "target is not a quantized module in the module tree",
-                        layer_name=layer_label,
-                    )
-                if not isinstance(target, nn.Linear):
-                    raise AWQFoldDeclarationError(
-                        layer,
-                        target_path,
-                        f"target {type(target).__name__} is not an nn.Linear",
-                        layer_name=layer_label,
-                    )
-                if target_path == source_path:
-                    raise AWQFoldDeclarationError(
-                        layer,
-                        target_path,
-                        "target is the fold source",
-                        layer_name=layer_label,
-                    )
-                previous = target_owner.get(target_path)
-                if previous is not None:
-                    reason = (
-                        "target is declared twice"
-                        if previous == source_path
-                        else f"target is already scaled by source `{previous}`"
-                    )
-                    raise AWQFoldDeclarationError(
-                        layer,
-                        target_path,
-                        reason,
-                        layer_name=layer_label,
-                    )
-                target_width = int(target.weight.shape[1])
-                if target_width != source_width:
-                    raise AWQFoldDeclarationError(
-                        layer,
-                        target_path,
-                        f"target input width {target_width} does not match "
-                        f"source width {source_width}",
-                        layer_name=layer_label,
-                    )
-                target_owner[target_path] = source_path
-                targets.append(target)
-                target_names.append(target_path)
-
-            if len(targets) > 1 and not _awq_common_parent(target_names):
-                raise AWQFoldDeclarationError(
-                    layer,
-                    target_names[0],
-                    "multi-target fold has no common parent module for search replay",
-                    layer_name=layer_label,
-                )
-
-            consumers = []
-            for consumer_path in declaration.consumers:
-                consumer = self._awq_declared_module(
-                    layer,
-                    consumer_path,
-                    "consumer",
-                    layer_name=layer_label,
-                    declaration_index=index,
-                )
-                consumer_spec = plan.find(consumer_path)
-                if consumer_spec is not None and consumer_spec.quantize:
-                    raise AWQFoldDeclarationError(
-                        layer,
-                        consumer_path,
-                        "consumer is a quantized module; declare it in targets",
-                        layer_name=layer_label,
-                    )
-                if consumer_path == source_path:
-                    raise AWQFoldDeclarationError(
-                        layer,
-                        consumer_path,
-                        "consumer is the fold source",
-                        layer_name=layer_label,
-                    )
-                previous = target_owner.get(consumer_path) or consumer_owner.get(
-                    consumer_path
-                )
-                if previous is not None:
-                    reason = (
-                        "consumer is already a scaled target"
-                        if consumer_path in target_owner
-                        else f"consumer is already claimed by source `{previous}`"
-                    )
-                    raise AWQFoldDeclarationError(
-                        layer,
-                        consumer_path,
-                        reason,
-                        layer_name=layer_label,
-                    )
-                weight = getattr(consumer, "weight", None)
-                if not isinstance(weight, torch.Tensor) or weight.ndim != 2:
-                    raise AWQFoldDeclarationError(
-                        layer,
-                        consumer_path,
-                        "consumer has no 2-D weight to compensate",
-                        layer_name=layer_label,
-                    )
-                if int(weight.shape[1]) != source_width:
-                    raise AWQFoldDeclarationError(
-                        layer,
-                        consumer_path,
-                        f"consumer input width {int(weight.shape[1])} does not "
-                        f"match source width {source_width}",
-                        layer_name=layer_label,
-                    )
-                consumer_owner[consumer_path] = source_path
-                consumers.append(consumer_path)
-
-            declared_sources.add(source_path)
-            resolved.append((declaration, source, targets, consumers))
-
+            declaration = self._awq_coerce_fold_declaration(raw, layer, index, layer_label)
+            verdict = declared_fold(layer, plan, declaration, index, claimed)
+            if verdict.kind == RAISE:
+                raise AWQFoldDeclarationError(layer, verdict.path, verdict.reason, layer_name=layer_label)
+            claimed.update(dict.fromkeys(declaration.targets + declaration.consumers, declaration.source))
+            source = layer.get_submodule(declaration.source)
+            targets = [layer.get_submodule(path) for path in declaration.targets]
+            resolved.append((declaration, source, targets, list(declaration.consumers)))
         return resolved
 
     @staticmethod
     def _awq_module_kwargs_for_feature(module_kwargs, feature_name):
+        """A group's forward kwargs: the layer kwargs updated with the
+        ``_awq_feature_kwargs`` entry captured for ``feature_name``."""
+
         if module_kwargs is None:
             return None
-        if isinstance(module_kwargs, Mapping):
-            per_feature = module_kwargs.get("_awq_feature_kwargs", {})
-            kwargs = {
-                key: value
-                for key, value in module_kwargs.items()
-                if key != "_awq_feature_kwargs"
-            }
-        else:
-            per_feature = {}
-            kwargs = {}
-        if feature_name and isinstance(per_feature, Mapping):
-            specific = per_feature.get(feature_name)
-            if isinstance(specific, Mapping):
-                kwargs.update(specific)
+        if not isinstance(module_kwargs, Mapping):
+            return {}
+        per_feature = module_kwargs.get("_awq_feature_kwargs", {})
+        kwargs = {key: value for key, value in module_kwargs.items() if key != "_awq_feature_kwargs"}
+        specific = per_feature.get(feature_name) if feature_name and isinstance(per_feature, Mapping) else None
+        if isinstance(specific, Mapping):
+            kwargs.update(specific)
         return kwargs
 
-    def _awq_nodes_from_declarations(
-        self, layer, input_feat, module_kwargs, declarations
-    ):
-        """Translate resolved declarations into the existing scaling nodes."""
+    def _awq_nodes_from_declarations(self, layer, input_feat, module_kwargs, declarations):
+        """Translate the layer's fold declarations into the processor's scaling nodes.
+
+        A group searches on the source's output as its first captured reader
+        saw it. A gate/up group under a MoE root reads the root capture instead
+        when it holds rows (#4760); otherwise the first target with a capture
+        is used, so a dense prefix layer keeps its own target (#4903) and a
+        seeded-but-empty root does not hide the routed-expert capture. A group
+        with no captured rows still keeps the node, with ``inp=None``: its
+        targets are quantized plainly by the processor's fallback check, but
+        the node keeps the whole target set, so an excluded reader cannot be
+        left out of a sibling branch's fold (#6630). Derived folds keep a
+        routed expert's empty ``down`` capture, so the processor's
+        starved-member fallback owns the unrouted expert (#4675); hand-written
+        declarations (``awq_hand_declared_folds``) skip it (#5995).
+        """
 
         resolved = self._resolve_awq_fold_declarations(layer, declarations)
-        if not resolved:
-            # An explicit empty plan is plain quantization: do not pay for the
-            # generic planner and do not emit any scale group.
-            return []
-        # Capture/replay inputs are owned by the existing planner: the feature
-        # tensor, its per-feature kwargs and the replay module were captured in
-        # the calibration pass that produced them. Reuse them when the declared
-        # source has a generic node whose feature belongs to this declaration.
-        #
-        # A generic node can have been selected for a target the declaration
-        # removed (PanGu's top-query block: the generic `ln_1` node reads
-        # `q_proj`'s `custom_query`, while the declaration folds only k/v).
-        # That tensor is not the declared source's output, so scoring the fold
-        # on it learns scales from the wrong activation. A declared target's
-        # captured input *is* the source's output, so re-derive the feature
-        # from the declared targets whenever the generic feature is not one.
-        generic_by_source = {}
-        for generic_node in self._awq_generic_get_modules_for_scaling(
-            layer, input_feat, module_kwargs
-        ):
-            prev_op = generic_node.get("prev_op")
-            if prev_op is not None:
-                generic_by_source.setdefault(id(prev_op), generic_node)
-        nodes = []
+        folds = merge_by_source([declaration for declaration, *_ in resolved])
+        plan = self._awq_module_plan()
         layer_label = self._awq_declaration_layer_label(layer)
-        for declaration, source, targets, consumers in resolved:
-            target_names = list(declaration.targets)
-            generic = generic_by_source.get(id(source))
-            generic_feature = (
-                generic.get("_input_feature_name") if generic is not None else None
-            )
-            declared_features = [
-                name
-                for name in target_names
-                if input_feat.get(name) is not None and input_feat[name].numel() > 0
-            ]
-            if (
-                generic is not None
-                and generic.get("inp") is not None
-                and generic["inp"].numel() > 0
-                and generic_feature in target_names
-            ):
-                feature_name = generic_feature
-                inp = generic["inp"]
-                node_kwargs = generic.get("kwargs")
-                module2inspect = generic.get("module2inspect")
-            elif declared_features:
-                # Re-derive the declared source's captured output from one of
-                # its declared consumers instead of the generic node's feature,
-                # which may belong to a removed target.
-                feature_name = declared_features[0]
-                inp = input_feat[feature_name]
-                node_kwargs = self._awq_module_kwargs_for_feature(
-                    module_kwargs, feature_name
-                )
-                module2inspect = (
-                    generic.get("module2inspect") if generic is not None else None
-                )
-                if generic is not None:
-                    log.debug(
-                        "awq_get_modules_for_scaling: declared fold `%s` uses "
-                        "target `%s`'s captured input instead of generic feature `%s`",
-                        declaration.source,
-                        feature_name,
-                        generic_feature,
-                    )
+        nodes = []
+        for fold in folds:
+            # Use the merged declaration: `merge_by_source` unions the targets
+            # of every declaration that reads the same source, and one source
+            # has exactly one scaling group.
+            source = layer.get_submodule(fold.source)
+            targets = [layer.get_submodule(path) for path in fold.targets]
+            consumers = list(fold.consumers)
+            first = fold.targets[0]
+            root = next((spec.template for spec in plan.moe_roots() if first.startswith(f"{spec.template}.")), None)
+            root_feat = input_feat.get(root) if root and {"gate", "up"} & set(plan.roles(first)) else None
+            if root_feat is not None and root_feat.numel() > 0:
+                feature = root
             else:
-                # An explicit declaration that degrades to plain quantization
-                # must not be silent: name the layer and every target that had
-                # no captured activation. This is a warning, not an error: the
-                # declaration is structurally valid (the paths resolve and the
-                # plan quantizes them), and a target can legitimately not run
-                # during calibration. The rest of AWQ already treats a missing
-                # capture as a skipped group and falls back to plain
-                # quantization, so aborting the whole run here would add a new
-                # failure mode for a data condition the pipeline handles.
-                log.warning(
-                    "awq_get_modules_for_scaling: skipping declared fold `%s` on "
-                    "layer %s; none of its targets %s captured an input feature; "
-                    "they fall back to plain quantization",
-                    declaration.source,
-                    layer_label,
-                    target_names,
-                )
-                continue
-            if module2inspect is not None:
-                inside = {id(module) for module in module2inspect.modules()}
-                if not all(id(target) in inside for target in targets):
-                    module2inspect = None
+                # The tracker's feature precedence: the first reader of the
+                # source with a capture. The fold's target order is the
+                # definition's block order, so this is the first member of the
+                # first block the processor captured.
+                feature = next((path for path in fold.targets if path in input_feat), None)
+            inp = input_feat.get(feature) if feature is not None else None
             if inp is None or inp.numel() == 0:
-                log.warning(
-                    "awq_get_modules_for_scaling: skipping declared fold `%s` on "
-                    "layer %s; target `%s` captured no activations; it falls back "
-                    "to plain quantization",
-                    declaration.source,
-                    layer_label,
-                    feature_name,
+                # #6630: an absent (dynamic-excluded) or empty (unrouted) reader
+                # still reads the source. Keep the node with no search input so
+                # the processor's fallback check sees the starved member and
+                # does not fold the source without it; a node without a
+                # captured member is dropped by the processor's fallback and
+                # the whole group quantizes plainly. The derived routed-expert
+                # `down` group keeps its empty capture for #4675.
+                missing = (
+                    f"`{feature}` captured no activations"
+                    if feature is not None
+                    else f"no reader of {list(fold.targets)} captured activations"
                 )
-                continue
-            if module2inspect is None and len(targets) > 1:
-                module2inspect, _ = get_module_by_name_prefix(
-                    layer, _awq_common_parent(target_names)
-                )
+                if self.awq_hand_declared_folds:
+                    log.warning(
+                        "awq_get_modules_for_scaling: skipping declared fold `%s` on layer %s; %s; "
+                        "its targets fall back to plain quantization",
+                        fold.source,
+                        layer_label,
+                        missing,
+                    )
+                    continue
+                if not (feature is not None and plan.is_expert(feature) and "down" in plan.roles(feature)):
+                    log.warning(
+                        "awq_get_modules_for_scaling: keeping declared fold `%s` on layer %s without a search "
+                        "input; %s, so its targets fall back to plain quantization",
+                        fold.source,
+                        layer_label,
+                        missing,
+                    )
+                    inp = None
+            boundary = layer.get_submodule(fold.boundary) if fold.boundary else None
             node, _ = generate_node_for_awq_scaling(
                 inp=inp,
                 prev_op=source,
-                module_kwargs=node_kwargs,
+                module_kwargs=self._awq_module_kwargs_for_feature(module_kwargs, feature),
                 nodes_size=len(nodes),
                 subset=targets,
-                module2inspect=module2inspect,
+                module2inspect=boundary,
             )
-            node["_input_feature_name"] = feature_name
+            node["_input_feature_name"] = feature
             if consumers:
-                node["_scale_consumers"] = list(consumers)
+                node["_scale_consumers"] = consumers
+            if fold.span_roots:
+                # Sibling branches of one norm: score the members the boundary
+                # replays and fold the same scale into the rest (#4741).
+                inside = {id(child) for child in boundary.modules()}
+                node["_awq_search_layers"] = [target for target in targets if id(target) in inside]
+                node["_awq_allow_outside_fold"] = True
+            if fold.partial_replay:
+                node["_awq_allow_partial_replay"] = True
             nodes.append(node)
-        nodes = self._merge_shared_source_nodes(layer, nodes)
         return self._filter_awq_scaling_sources(layer, nodes)
 
     def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
-        declarations = self.awq_fold_declarations(module)
-        if declarations is not None:
-            return self._awq_nodes_from_declarations(
-                module, input_feat, module_kwargs, declarations
-            )
-        return self._awq_generic_get_modules_for_scaling(
-            module, input_feat, module_kwargs
+        if self.awq_groups_from_tree_order:
+            return self._awq_generic_get_modules_for_scaling(module, input_feat, module_kwargs)
+        return self._awq_nodes_from_declarations(
+            module, input_feat, module_kwargs, self.awq_fold_declarations(module)
         )
 
     def _awq_generic_get_modules_for_scaling(self, module, input_feat, module_kwargs):
@@ -7900,16 +8060,6 @@ class BaseQModel(nn.Module):
         last_module = None  # most recent norm obj (from a '!...' block)
         last_module_name = None
         last_module_root = None  # self_attn.* has root == self_attn, mlp.* has root == mlp
-        if isinstance(module_kwargs, dict):
-            per_feature_kwargs = module_kwargs.get("_awq_feature_kwargs", {})
-            base_module_kwargs = {
-                key: value
-                for key, value in module_kwargs.items()
-                if key != "_awq_feature_kwargs"
-            }
-        else:
-            per_feature_kwargs = {}
-            base_module_kwargs = module_kwargs
 
         if self.model.config is not None and self.dynamic_expert_index is not None:
             self.get_num_experts(self.model.config)
@@ -7970,10 +8120,8 @@ class BaseQModel(nn.Module):
                 return False
             if norm_type_of(candidate_module) is None:
                 return False
-            weight = getattr(candidate_module, "weight", None)
-            if not isinstance(weight, nn.Parameter) or weight.ndim != 1:
-                return False
-            return input_width is None or weight.numel() == input_width
+            width = gain_width(candidate_module)
+            return width is not None and (input_width is None or width == input_width)
 
         last_gain_norm = None
         # The last norm-like module, even when it cannot absorb a fold (a
@@ -8043,7 +8191,7 @@ class BaseQModel(nn.Module):
                 return last_gain_norm
             if allow_block_norm and last_norm_candidate is not None:
                 return last_norm_candidate
-            if shared_source is not None and _norm_width(shared_source) == input_width:
+            if shared_source is not None and gain_width(shared_source) == input_width:
                 return shared_source
             if refuse_last_module_fallback:
                 # Nothing in this run produces the consumer's input and the
@@ -8056,17 +8204,9 @@ class BaseQModel(nn.Module):
             # case - `o_proj` reads the attention output, not the input norm, so
             # the last-module fallback would fold a wrong-width scale into
             # `input_layernorm`. Refuse the fold and leave that group unscaled.
-            if last_module is not None and _norm_width(last_module) is not None:
-                return last_module if _norm_width(last_module) == input_width else None
+            if last_module is not None and gain_width(last_module) is not None:
+                return last_module if gain_width(last_module) == input_width else None
             return last_module
-
-        def _norm_width(candidate_module) -> int | None:
-            """Return the gain width of a norm-like module, else ``None``."""
-
-            weight = getattr(candidate_module, "weight", None)
-            if isinstance(weight, nn.Parameter) and weight.ndim == 1:
-                return int(weight.numel())
-            return None
 
         def _norm_scale_consumers(prev_op_module, input_width: int | None, extra_names=(), block=()):
             """Non-quantized modules in this run that read ``prev_op``'s output.
@@ -8085,35 +8225,30 @@ class BaseQModel(nn.Module):
             they are collected from ``block`` as well.
             """
 
-            width = _norm_width(prev_op_module)
+            width = gain_width(prev_op_module)
             if width is None or input_width is None or width != input_width:
                 return []
             consumers = []
+            no_scale_consumers = set(self.get_awq_no_scale_consumer_modules())
             for candidate_name, candidate_module in pending_nonquant:
-                if candidate_module is prev_op_module or candidate_name in post_norm_modules:
+                if (
+                    candidate_module is prev_op_module
+                    or candidate_name in post_norm_modules
+                    or candidate_name in no_scale_consumers
+                ):
                     continue
-                if isinstance(candidate_module, nn.Linear):
-                    if candidate_module.in_features == width:
-                        consumers.append(candidate_name)
-                    continue
-                weight = getattr(candidate_module, "weight", None)
-                if isinstance(weight, nn.Parameter) and weight.ndim == 2 and weight.shape[1] == width:
+                if reads_width(candidate_module, width):
                     consumers.append(candidate_name)
             for raw_name in block:
                 if all(flag not in raw_name for flag in NON_QUANTIZE_FLAGS):
                     continue
                 candidate_name = strip_non_quantize_flags(raw_name)
-                if candidate_name in consumers:
+                if candidate_name in consumers or candidate_name in no_scale_consumers:
                     continue
                 candidate_module, _ = get_module_by_name_prefix(module, candidate_name)
                 if candidate_module is None or candidate_module is prev_op_module:
                     continue
-                if isinstance(candidate_module, nn.Linear):
-                    if candidate_module.in_features == width:
-                        consumers.append(candidate_name)
-                    continue
-                weight = getattr(candidate_module, "weight", None)
-                if isinstance(weight, nn.Parameter) and weight.ndim == 2 and weight.shape[1] == width:
+                if reads_width(candidate_module, width):
                     consumers.append(candidate_name)
             for extra_name in extra_names:
                 if extra_name not in consumers:
@@ -8141,6 +8276,13 @@ class BaseQModel(nn.Module):
             non-quantized run. A router is always a direct child of the MoE block
             with a 2-D ``weight`` of the block-input width; taking it from the
             module hierarchy keeps the rule structural instead of name-based.
+
+            Every expert family under the root reads that input through its
+            gate/up projections. A family kept dense (GLM-5.3's
+            ``shared_experts`` declared ``gate_proj:!``/``up_proj:!``) is not a
+            fold target, so its declared non-quantized gate/up leaves are
+            consumers too; without them the folded norm scale changes the
+            dense branch's output.
             """
 
             moe_root = _block_moe_root(block)
@@ -8149,26 +8291,33 @@ class BaseQModel(nn.Module):
             root_module, _ = get_module_by_name_prefix(module, moe_root)
             if root_module is None:
                 return []
+            readers = [
+                (f"{moe_root}.{child_name}", child)
+                for child_name, child in root_module.named_children()
+            ]
+            no_scale_consumers = set(self.get_awq_no_scale_consumer_modules())
+            for child_name, child in root_module.named_modules():
+                child_path = f"{moe_root}.{child_name}"
+                spec = plan.find(child_path) if child_name else None
+                if (
+                    spec is not None
+                    and not spec.quantize
+                    and {"gate", "up"} & set(spec.roles)
+                    and child_path not in no_scale_consumers
+                ):
+                    readers.append((child_path, child))
             consumers = []
-            for child_name, child in root_module.named_children():
+            for child_path, child in readers:
                 if any(child is excluded_module for excluded_module in excluded):
                     continue
-                child_path = f"{moe_root}.{child_name}"
+                if child_path in consumers:
+                    continue
                 spec = plan.find(child_path)
                 if spec is not None and spec.quantize:
                     continue
-                weight = getattr(child, "weight", None)
-                if isinstance(weight, nn.Parameter) and weight.ndim == 2 and weight.shape[1] == width:
+                if weight_reads(child, width):
                     consumers.append(child_path)
             return consumers
-
-        def _module_kwargs_for_feature(feature_name: str | None):
-            kwargs_for_feature = dict(base_module_kwargs)
-            if feature_name and isinstance(per_feature_kwargs, dict):
-                feature_specific_kwargs = per_feature_kwargs.get(feature_name)
-                if isinstance(feature_specific_kwargs, dict):
-                    kwargs_for_feature.update(feature_specific_kwargs)
-            return kwargs_for_feature
 
         full_layer_modules = self.full_layer_modules(
             self.model.config,
@@ -8251,7 +8400,7 @@ class BaseQModel(nn.Module):
             block_parents = set()
             for name in block:
                 if all(flag not in name for flag in NON_QUANTIZE_FLAGS):
-                    spec = plan.find(self._parse_module_flags(name)[0])
+                    spec = plan.find(split_spec(name)[0])
                     if spec is not None:
                         block_input_tags.update(flag[3:] for flag in spec.flags if flag.startswith("in="))
                         block_parents.add(spec.parent)
@@ -8296,7 +8445,7 @@ class BaseQModel(nn.Module):
                     subset = [m]
                     feature_name = name
                     n, root = generate_node_for_awq_scaling(inp=input_feat[name], prev_op=prev_op,
-                                                            module_kwargs=_module_kwargs_for_feature(feature_name), nodes_size=len(nodes),
+                                                            module_kwargs=self._awq_module_kwargs_for_feature(module_kwargs, feature_name), nodes_size=len(nodes),
                                                             subset=subset, module2inspect=None)
                     n["_input_feature_name"] = feature_name
                     if root is not None and last_module_root != root:
@@ -8389,9 +8538,18 @@ class BaseQModel(nn.Module):
                     inp = input_feat.get(feature_name)
 
                     if inp is None:
-                        pending_nonquant.clear()
-                        log.debug("awq_get_modules_for_scaling: skipping block %s due to missing input features", block)
-                        skip_block = True
+                        # The layer owns this block but captured none of its
+                        # modules: a `dynamic` `-:` rule excluded them (or the
+                        # looper pruned them). They still read their source, so
+                        # the block is planned from the modules' input width
+                        # and kept with `inp=None`. Merged into a captured
+                        # sibling group of the same norm, the processor sees the
+                        # missing member and does not fold that norm; alone, the
+                        # group is dropped after merging. Skipping the block here
+                        # folded the norm into the sibling branch only (Falcon's
+                        # parallel `mlp` excluded) or rerouted the sibling to a
+                        # wrong source (`self_attention` excluded).
+                        log.debug("awq_get_modules_for_scaling: block %s captured no input features", block)
                     elif inp.numel() == 0:
                         # An empty feature means the declared MoE-root capture
                         # never ran. A zero-width "source" also makes every
@@ -8422,7 +8580,10 @@ class BaseQModel(nn.Module):
                 input_width = None
                 scale_consumers = []
                 if not skip_block:
-                    input_width = inp.shape[-1] if inp.dim() > 0 else None
+                    if inp is None:
+                        input_width = _module_input_width(subset[0])
+                    else:
+                        input_width = inp.shape[-1] if inp.dim() > 0 else None
                     allow_block_norm = is_moe_family and has_gate_up_roles
                     shared_source = shared_input_sources.get(shared_tag) if shared_tag else None
                     prev_op = _select_prev_op(
@@ -8511,7 +8672,7 @@ class BaseQModel(nn.Module):
 
                 if not skip_block:
                     n, root = generate_node_for_awq_scaling(inp=inp, prev_op=prev_op,
-                                                            module_kwargs=_module_kwargs_for_feature(feature_name), nodes_size=len(nodes),
+                                                            module_kwargs=self._awq_module_kwargs_for_feature(module_kwargs, feature_name), nodes_size=len(nodes),
                                                             subset=subset, module2inspect=module2inspect)
                     n["_input_feature_name"] = feature_name
                     if scale_consumers:
@@ -8553,7 +8714,18 @@ class BaseQModel(nn.Module):
                 assert {"gate", "up"} & set(block_roles[block[last_up_proj_index]])
             else:
                 candidate_name = strip_non_quantize_flags(block[-1])
-            _try_update_last_module(candidate_name)
+            if not _try_update_last_module(candidate_name) and not block_absent:
+                # This layer owns the block, but its last declaration resolves
+                # to no module: MiMo-V2's `self_attn.attention_sink_bias:!` is a
+                # parameter, and an alternative layout may lack the declared
+                # module. The block's output producer is then unknown, so clear
+                # the tracker. Keeping the source from before the block folded
+                # `self_attn.o_proj` into `input_layernorm`; walking back to an
+                # earlier entry is not safe either (Hymba's mixer block ends with
+                # unrelated `:!` norms). A block this layer does not own at all
+                # keeps the tracker for its sibling branch (#4759).
+                last_module = None
+                last_module_name = None
 
         def format_nodes(nodes):
             out = []
@@ -8576,7 +8748,28 @@ class BaseQModel(nn.Module):
 
         # print("DEBUG AWQ NODES:", format_nodes(nodes))
         nodes = self._merge_shared_source_nodes(module, nodes)
-        return self._filter_awq_scaling_sources(module, nodes)
+        # A group whose first block captured nothing has no search input, so its
+        # source is not folded at all, matching a declared fold whose first
+        # branch captured nothing. Its captured siblings merged into it above,
+        # so they lose the fold too instead of folding without the excluded
+        # reader.
+        kept = []
+        for node in nodes:
+            if node.get("inp") is not None:
+                kept.append(node)
+                continue
+            targets = [get_op_name(module, target) for target in node.get("layers") or []]
+            captured = [name for name in targets if name in input_feat]
+            if captured:
+                log.warning(
+                    "awq_get_modules_for_scaling: not folding `%s`; its first reader block captured no input "
+                    "features (excluded by `dynamic`?), so %s quantize without a scale",
+                    get_op_name(module, node["prev_op"]),
+                    captured[:6],
+                )
+            else:
+                log.debug("awq_get_modules_for_scaling: skipping uncaptured block %s", targets[:6])
+        return self._filter_awq_scaling_sources(module, kept)
 
     def _merge_shared_source_nodes(self, layer_module, nodes):
         """Fold every group that shares one gain norm into a single scale group.
@@ -8659,88 +8852,29 @@ class BaseQModel(nn.Module):
         return merged
 
     def _filter_awq_scaling_sources(self, layer_module, nodes):
-        """Drop scaling groups whose ``prev_op`` cannot be folded without changing the layer output.
+        """Drop the planned groups ``fold_rules.planned_group`` rejects.
 
-        ``awq_get_modules_for_scaling`` selects ``prev_op`` from tree order, which
-        cannot see a residual add, a parallel branch, or a non-homogeneous
-        activation between the candidate and the consumer. A definition marks
-        those leaves with the ``nosrc`` tree flag; folding a scale into them
-        changes the decoder layer output, so the group is skipped here and the
-        consumer falls back to plain quantization (the processor falls back to
-        ``_quantize_layer_fallback`` when no group survives).
-
-        The flag is a declaration of the definition's forward data flow, so it
-        is validated by the ``apply_scale`` output-preservation invariant in
-        ``tests/test_awq_scaling_groups.py`` for every family that uses it.
+        The consumers of a dropped group fall back to plain quantization (the
+        processor falls back to ``_quantize_layer_fallback`` when no group
+        survives). ``nosrc`` is a declaration of the definition's forward data
+        flow, so it is validated by the ``apply_scale`` output-preservation
+        invariant in ``tests/test_awq_scaling_groups.py`` for every family that
+        uses it.
         """
 
         if not nodes:
             return nodes
-        try:
-            plan = self.module_plan()
-        except RuntimeError:
-            effective_tree = getattr(self, "effective_module_tree", None)
-            plan = ModulePlan.from_tree(
-                effective_tree if effective_tree is not None else _module_tree_for_class(type(self))
-            )
-
+        plan = self._awq_module_plan()
         kept = []
         for node in nodes:
-            prev_op = node.get("prev_op")
-            prev_name = None
-            if prev_op is not None:
-                try:
-                    prev_name = get_op_name(layer_module, prev_op)
-                except Exception:
-                    prev_name = None
-            spec = plan.find(prev_name) if prev_name else None
-            if spec is not None and AWQ_NO_SCALE_SOURCE_FLAG in spec.flags:
-                log.debug(
-                    "awq_get_modules_for_scaling: skipping scaling group with declared non-source prev_op `%s`",
-                    prev_name,
-                )
-                continue
-            # An excluded projection is not a compensated producer: dividing its
-            # output rows changes a module that stays in the source dtype and
-            # nothing multiplies it back, so the group cannot be
-            # output-preserving. Only a gain norm (1-D gain, divided through
-            # `scale_ln_fcs`) or a projection the plan quantizes may absorb a
-            # fold. #4651: Jamba's excluded `mamba.dt_proj` became the source
-            # for `mamba.x_proj` and was rescaled by up to 70%.
-            source_weight = getattr(prev_op, "weight", None)
-            if (
-                spec is not None
-                and not spec.quantize
-                and isinstance(source_weight, torch.Tensor)
-                and source_weight.ndim == 2
-            ):
-                log.debug(
-                    "awq_get_modules_for_scaling: skipping scaling group with non-quantized prev_op `%s`",
-                    prev_name,
-                )
-                continue
-            # A gain norm can only absorb the consumer's input scale when its
-            # width matches that input. A stale tracker entry (for example a
-            # norm followed by a projection the definition does not list) would
-            # otherwise reach apply_scale and fail on the shape mismatch.
-            gain = getattr(prev_op, "weight", None)
-            consumers = node.get("layers") or []
-            if (
-                isinstance(gain, torch.Tensor)
-                and gain.ndim == 1
-                and consumers
-                and isinstance(consumers[0], nn.Linear)
-                and gain.numel() != consumers[0].weight.shape[1]
-            ):
-                log.debug(
-                    "awq_get_modules_for_scaling: skipping scaling group with width-mismatched prev_op `%s`",
-                    prev_name,
-                )
+            verdict = planned_group(layer_module, plan, node)
+            if verdict.kind == DROP:
+                log.debug("awq_get_modules_for_scaling: skipping scaling group from `%s`: %s", verdict.path, verdict.reason)
                 continue
             kept.append(node)
         return kept
 
-    # Materialize the target shell module from the lazy turtle source on the requested device.
+    # Materialize the target shell module from the checkpoint source on the requested device.
     def shell_module_materialize(
             self,
             target_submodule: torch.nn.Module,
@@ -8753,7 +8887,7 @@ class BaseQModel(nn.Module):
         device = as_torch_device(device)
         if module_path is None and named_module is not None:
             module_path = named_module.full_name
-        with self._turtle_lock:
+        with self._checkpoint_source_lock:
             if role == "forward" and named_module is not None and named_module.state.get("auto_dtype_cast_source_spec") is not None:
                 return target_submodule
             if role == "quant_source" and named_module is not None:
@@ -8774,8 +8908,8 @@ class BaseQModel(nn.Module):
                     quant_source_template = named_module.state.get("decoder_quant_source_template")
                     if not isinstance(quant_source_template, nn.Module):
                         quant_source_template = target_submodule
-                    if not isinstance(checkpoint_tensors, dict) and isinstance(self.turtle_model, LazyTurtle):
-                        checkpoint_tensors = self.turtle_model.checkpoint_tensors_for_submodule(
+                    if not isinstance(checkpoint_tensors, dict) and isinstance(self.checkpoint_source, CheckpointSource):
+                        checkpoint_tensors = self.checkpoint_source.checkpoint_tensors_for_submodule(
                             target_model=self.model,
                             target_submodule=quant_source_template,
                             recurse=False,
@@ -8816,9 +8950,9 @@ class BaseQModel(nn.Module):
                     safe_module_to(module, device)
                 return module
 
-            turtle_model = self.turtle_model
-            if role == "forward" and named_module is not None and isinstance(turtle_model, LazyTurtle):
-                checkpoint_tensors = turtle_model.checkpoint_tensors_for_submodule(
+            checkpoint_source = self.checkpoint_source
+            if role == "forward" and named_module is not None and isinstance(checkpoint_source, CheckpointSource):
+                checkpoint_tensors = checkpoint_source.checkpoint_tensors_for_submodule(
                     target_model=self.model,
                     target_submodule=target_submodule,
                     recurse=False,
@@ -8841,18 +8975,18 @@ class BaseQModel(nn.Module):
                             named_module=named_module,
                         )
 
-            if turtle_model is None:
+            if checkpoint_source is None:
                 if get_device(target_submodule) != device:
                     safe_module_to(target_submodule, device)
                 module = target_submodule
             else:
-                module = alias_from_turtle_for_submodule(
+                module = materialize_submodule_from_source(
                     target_model=self.model,
-                    turtle_model=turtle_model,
+                    checkpoint_source=checkpoint_source,
                     target_submodule=target_submodule,
                     device=device,
                     module_path=module_path,
-                    tie_weights=self.turtle_materialize_tie_weights,
+                    tie_weights=self.checkpoint_source_tie_weights,
                 )
 
             if role == "forward" and named_module is not None:
@@ -8874,12 +9008,12 @@ class BaseQModel(nn.Module):
     ):
         if device is not None:
             device = as_torch_device(device)
-        with self._turtle_lock:
-            if self.turtle_model is None:
+        with self._checkpoint_source_lock:
+            if self.checkpoint_source is None:
                 return None
-            return alias_direct_meta_from_turtle_for_submodule(
+            return materialize_direct_meta_from_source(
                 target_model=self.model,
-                turtle_model=self.turtle_model,
+                checkpoint_source=self.checkpoint_source,
                 target_submodule=target_submodule,
                 device=device,
                 module_path=module_path,
@@ -8946,9 +9080,6 @@ class BaseQModel(nn.Module):
         alias_seq = count()
         group_seq = count()
 
-        def _parse_token(token: str) -> tuple[str, List[str]]:
-            return cls._parse_module_flags(token)
-
         def _group_from_flags(flags: List[str]) -> int:
             for flag in flags:
                 if flag.isdigit():
@@ -8967,7 +9098,7 @@ class BaseQModel(nn.Module):
             """Process entries recursively to handle nested dict structures for MoE"""
             groups: defaultdict[int, List[tuple]] = defaultdict(list)
 
-            parent_name, parent_flags = _parse_token(parent_token)
+            parent_name, parent_flags = split_spec(parent_token)
             parent_rel_group = _group_from_flags(parent_flags)
             parent_group = parent_group_offset + parent_rel_group
             parent_has_bang = "!" in parent_flags
@@ -9000,7 +9131,7 @@ class BaseQModel(nn.Module):
             # Handle tuple/list of strings (traditional format)
             if isinstance(entries, (tuple, list)):
                 for ent in entries:
-                    child_name, child_flags = _parse_token(ent)
+                    child_name, child_flags = split_spec(ent)
 
                     has_bang = "!" in child_flags
                     capture_only = "?" in child_flags
@@ -9038,7 +9169,7 @@ class BaseQModel(nn.Module):
                 for sub_parent, sub_entries in entries.items():
                     if isinstance(sub_entries, (tuple, list)):
                         for ent in sub_entries:
-                            _, ent_flags = _parse_token(ent)
+                            _, ent_flags = split_spec(ent)
                             max_current_group = max(max_current_group, _group_from_flags(ent_flags))
 
                 # Process nested entries with appropriate group offset
@@ -9181,7 +9312,7 @@ class BaseQModel(nn.Module):
         """
         out = []
         seen = set()
-        module_names = cls.modules_with_direct_meta_tensors or cls.direct_meta_modules or []
+        module_names = cls.modules_with_direct_meta_tensors or []
         for module_name in module_names:
             module = get_module(model, module_name)
             if isinstance(module, nn.Module) and module_name not in seen:
@@ -9208,9 +9339,34 @@ class BaseQModel(nn.Module):
                 out.append(module_name)
         return out
 
+    # A multimodal wrapper nests the decoder under a container that also owns
+    # the vision/audio towers. Definitions declare the container's child
+    # attributes here; `_resolve_multimodal_layout` finds the wrapper and
+    # `get_base_modules` contributes the wrapper's non-`language_model`
+    # children. With `multimodal_core_replaces_base_modules` those children
+    # are the whole list (the decoder's own base modules are staged through
+    # `calibration_device_module_paths`); otherwise they extend the tree list.
+    multimodal_core_required: tuple[str, ...] = ()
+    multimodal_core_replaces_base_modules = False
+
+    # Definitions whose base modules also include every root child except
+    # `language_model` (the decoder wrapper) declare this instead of
+    # overriding `get_base_modules`.
+    base_modules_include_root_siblings = False
+
     @classmethod
-    def get_direct_meta_modules(cls, model: nn.Module):
-        return cls.get_modules_with_direct_meta_tensors(model)
+    def _resolve_multimodal_layout(cls, model: nn.Module, required: tuple[str, ...] | None = None):
+        """Return ``(prefix, core_model)`` for the wrapper that owns ``required`` children."""
+        required = tuple(cls.multimodal_core_required if required is None else required)
+        if not required:
+            raise AttributeError("No multimodal core attributes are declared for this definition.")
+        for prefix in ("model", ""):
+            core_model = get_module(model, prefix) if prefix else model
+            if core_model is None:
+                continue
+            if all(hasattr(core_model, name) for name in required):
+                return prefix, core_model
+        raise AttributeError(f"Unable to resolve a multimodal core model with {required} modules.")
 
     @classmethod
     def get_base_modules(cls, model: nn.Module):
@@ -9218,87 +9374,60 @@ class BaseQModel(nn.Module):
         Return list of base modules directly under the root path but not the layer container.
         """
         all_prefix_paths = cls._module_tree_prefix_paths()
-        if not all_prefix_paths:
-            return []
-
-        exclude_by_parent: Dict[tuple[str, ...], set[str]] = {}
-        for parts in all_prefix_paths:
-            for i in range(len(parts) - 1):
-                parent_path = parts[: i + 1]
-                # Each tree reserves the next path segment for layer traversal.
-                exclude_by_parent.setdefault(parent_path, set()).add(parts[i + 1])
-
         out = []
         seen = set()
-        for parts in all_prefix_paths:
-            for i in range(len(parts) - 1):
-                path = parts[: i + 1]
-                base = model
-                exclude = exclude_by_parent.get(path, set())
+        if all_prefix_paths:
+            exclude_by_parent: Dict[tuple[str, ...], set[str]] = {}
+            for parts in all_prefix_paths:
+                for i in range(len(parts) - 1):
+                    parent_path = parts[: i + 1]
+                    # Each tree reserves the next path segment for layer traversal.
+                    exclude_by_parent.setdefault(parent_path, set()).add(parts[i + 1])
 
-                for node in path:
-                    base = getattr(base, node, None)
+            for parts in all_prefix_paths:
+                for i in range(len(parts) - 1):
+                    path = parts[: i + 1]
+                    base = model
+                    exclude = exclude_by_parent.get(path, set())
+
+                    for node in path:
+                        base = getattr(base, node, None)
+                        if base is None:
+                            break
                     if base is None:
-                        break
-                if base is None:
-                    continue
-
-                for name, _ in base.named_children():
-                    # print("name", base, name, exclude)
-                    if name in exclude:
                         continue
-                    full_name = ".".join((*path, name))
+
+                    for name, _ in base.named_children():
+                        # print("name", base, name, exclude)
+                        if name in exclude:
+                            continue
+                        full_name = ".".join((*path, name))
+                        if full_name in seen:
+                            continue
+                        seen.add(full_name)
+                        out.append(full_name)
+        if cls.base_modules_include_root_siblings:
+            for name, _ in model.named_children():
+                if name != "language_model" and name not in seen:
+                    seen.add(name)
+                    out.append(name)
+        if cls.multimodal_core_required:
+            prefix, core_model = cls._resolve_multimodal_layout(model)
+            core_children = [
+                f"{prefix}.{name}" if prefix else name
+                for name, _ in core_model.named_children()
+                if name != "language_model"
+            ]
+            if cls.multimodal_core_replaces_base_modules:
+                out = core_children
+                seen = set(out)
+            else:
+                for full_name in core_children:
                     if full_name in seen:
                         continue
                     seen.add(full_name)
                     out.append(full_name)
         return out
-
-    def generate_layers_modules_tree_simple(self, node):
-        """
-        Recursively walk a nested list/dict structure and:
-          1. Drop dict entries where *all* values are ':!' or ':?' flagged.
-          2. Remove ':!' / ':?' and ':<digit>' markers from strings.
-        """
-
-        # If it's a list, recurse into each element
-        if isinstance(node, list):
-            return [self.generate_layers_modules_tree_simple(x) for x in node]
-
-        # If it's a dict, process each key -> value
-        if isinstance(node, dict):
-            new_dict = {}
-            for k, v in node.items():
-                clean_key = self._parse_module_flags(k)[0] if isinstance(k, str) else k
-                # Expand tuple-of-strings blocks (special handling)
-                if isinstance(v, (tuple, list)) and all(isinstance(x, str) for x in v):
-                    # Rule 1: check if ALL entries are :!
-                    if all(any(p in {"!", "?"} for p in x.split(":")[1:]) for x in v):
-                        continue  # skip this parent entirely
-
-                    # Rule 2: strip :! and :digit markers
-                    cleaned = tuple(self._parse_module_flags(x)[0] for x in v)
-                    new_dict[clean_key] = cleaned
-                else:
-                    # Recurse deeper
-                    new_dict[clean_key] = self.generate_layers_modules_tree_simple(v)
-            return new_dict
-
-        # If it's a plain string (unlikely here), strip markers
-        if isinstance(node, str):
-            return self._parse_module_flags(node)[0]
-
-        # For other types, return as-is
-        return node
-
-    def tied_word_embedding(self) -> bool:
-        # The load-time snapshot resolves tying from the decoder config and the
-        # checkpoint, so a composite wrapper's default flag cannot claim a tie
-        # the checkpoint does not have (#4799).
-        resolved = lm_head_is_tied(self.model, self.lm_head)
-        if resolved is not None:
-            return resolved
-        return word_embeddings_tied(getattr(self.model, "config", None))
 
     # Direct children that carry the token embedding or the language head. The
     # structural `nn.Module` check is the real guard; these names only break
@@ -9476,19 +9605,24 @@ class BaseQModel(nn.Module):
         if quant_method not in {
             METHOD.GPTQ,
             METHOD.ADMMQ,
+            METHOD.OSTQUANT,
             METHOD.GGUF,
             METHOD.FP8,
             METHOD.BITSANDBYTES,
             METHOD.EXL3,
             METHOD.PARO,
             METHOD.VPTQ,
+            METHOD.TETRA,
+            METHOD.LLVQ,
+            METHOD.FITQ,
             METHOD.MACAQ,
+            METHOD.TWLA,
             METHOD.NF12,
             METHOD.CPTC,
         }:
             log.warn(
                 f"Module Tree AutoCompat: Failed, quant_method={quant_method}, "
-                "only support GPTQ/ADMMQ/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/MACAQ/NF12/CPTC"
+                "only support GPTQ/ADMMQ/OSTQUANT/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/LLVQ/FITQ/MACAQ/TWLA/NF12/CPTC"
             )
             return None
 

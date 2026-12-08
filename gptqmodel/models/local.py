@@ -7,9 +7,10 @@ from importlib import import_module
 
 
 _OPTIONAL_MODULE_EXTRAS = {
-    "torchvision": "vision",
-    "timm": "vision",
-    "einops": "vision",
+    "PIL": "media",
+    "torchvision": "media",
+    "timm": "media",
+    "einops": "media",
     "cv2": "video",
     "qwen_vl_utils": "video",
     "soundfile": "audio",
@@ -82,10 +83,23 @@ class LocalModelLoader:
             if not module.startswith("gptqmodel.") or not name.isidentifier():
                 raise ValueError(f"Local model classes must belong to gptqmodel: {path!r}")
 
+    def validate_checkpoint(self, config):
+        """Reject a declared prediction-only head when restoring a causal LM."""
+        task = self.model_class.rsplit(".", 1)[-1]
+        architectures = getattr(config, "architectures", None)
+        if task.endswith(("ForCausalLM", "LMHeadModel")) and architectures and all(
+            architecture.endswith(("ForSequenceClassification", "ForTokenClassification",
+                                   "ForQuestionAnswering", "ForMultipleChoice", "ForNextSentencePrediction"))
+            for architecture in architectures
+        ):
+            raise ValueError(f"Checkpoint declares {architectures}, but this definition loads {task}.")
+
     def load_config(self, model_id_or_path, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
-        return _local_class(self.config_class).from_pretrained(model_id_or_path, **kwargs)
+        config = _local_class(self.config_class).from_pretrained(model_id_or_path, **kwargs)
+        self.validate_checkpoint(config)
+        return config
 
     def from_config(self, config, **kwargs):
         kwargs.pop("trust_remote_code", None)
@@ -97,6 +111,10 @@ class LocalModelLoader:
         kwargs.pop("code_revision", None)
         if kwargs.get("config") is None:
             kwargs["config"] = self.load_config(model_id_or_path, **kwargs)
+        else:
+            self.validate_checkpoint(kwargs["config"])
+        # GPT-QModel supplies its own kernels. Keep Hub kernelization opt-in at load.
+        kwargs.setdefault("use_kernels", False)
         return _local_class(self.model_class).from_pretrained(model_id_or_path, **kwargs)
 
     def load_processor(self, model_id_or_path, **kwargs):
@@ -126,6 +144,14 @@ def local_model_loader(model_type):
     return loader if isinstance(loader, LocalModelLoader) else None
 
 
+def is_legacy_ministral(payload):
+    # The original Ministral 2410 config used the Mistral model type but explicitly
+    # alternated full-context and sliding-window layers.
+    schedule = payload.get("layer_types")
+    return (payload.get("model_type") == "mistral" and isinstance(schedule, list)
+            and "full_attention" in schedule and "sliding_attention" in schedule)
+
+
 def local_model_loader_for_config(payload):
     """Select trusted package metadata without executing checkpoint code.
 
@@ -134,6 +160,12 @@ def local_model_loader_for_config(payload):
     package-declared loader; partial matches and conflicting declarations fail
     before either trust handling or a Transformers dynamic-module lookup.
     """
+    if payload.get("model_type") == "whisper":
+        from .definitions.seq_decoders import whisper_definition
+
+        return whisper_definition(payload.get("architectures")).loader
+    if is_legacy_ministral(payload):
+        return local_model_loader("ministral")
     if "model_type" in payload:
         return local_model_loader(payload["model_type"])
     architectures = payload.get("architectures")
@@ -157,3 +189,12 @@ def local_model_loader_for_config(payload):
     if any(not isinstance(name, str) for name in architectures) or len(candidates) != 1 or not names.issubset(candidates[0].config_architectures):
         raise ValueError("Ambiguous or conflicting package model architectures in checkpoint config")
     return candidates[0]
+
+
+class DecoderCheckpointLoader(LocalModelLoader):
+    """A shared config identifies this decoder, an encoder, or other prediction heads."""
+
+    def validate_checkpoint(self, config):
+        task = self.model_class.rsplit(".", 1)[-1]
+        if config.architectures and task not in config.architectures:
+            raise ValueError(f"This quantization definition requires a standalone {task} checkpoint.")

@@ -12,8 +12,6 @@ from typing import Optional
 import torch
 
 from ..looper.loop_processor import (
-    DTYPE_SIZE_COLUMN,
-    MODULE_FEATURE_COLUMN,
     CheckpointSupport,
     ForwardConfig,
     LoopProcessor,
@@ -25,15 +23,11 @@ from ..looper.named_module import NamedModule
 from ..models import BaseQModel
 from ..models._const import CPU, normalize_device
 from ..models.writer import (
-    PROCESS_LOG_FWD_TIME,
     PROCESS_LOG_LAYER,
     PROCESS_LOG_MODULE,
-    PROCESS_LOG_NAME,
     PROCESS_LOG_TIME,
     PROCESS_USED_MEMORY,
-    QUANT_LOG_DAMP,
     QUANT_LOG_LOSS,
-    QUANT_LOG_NSAMPLES,
 )
 from ..nn_modules.qlinear.torch import TorchQuantEmbeddings
 from ..quantization.config import (
@@ -44,20 +38,24 @@ from ..quantization.config import (
     GGUFConfig,
     NF12Config,
     RTNConfig,
+    SINQConfig,
     clone_weight_only_config_for_module,
     resolve_quant_format,
 )
 from ..quantization.rtn import RTN
+from ..quantization.sinq import SINQ
 from ..utils.backend import BACKEND
 from ..utils.importer import select_quant_linear
 from ..utils.logger import log_time_block, setup_logger
-from ..utils.model import create_quant_module, install_quant_module, pack_module
+from ..utils.model import pack_module
 from ..utils.module_locks import parent_module_lock
 
 
 log = setup_logger()
 
-WeightOnlyProcessorConfig = RTNConfig | GGUFConfig | BitsAndBytesConfig | NF12Config | CPTCConfig
+WeightOnlyProcessorConfig = (
+    RTNConfig | SINQConfig | GGUFConfig | BitsAndBytesConfig | NF12Config | CPTCConfig
+)
 
 
 def _mean_abs_error(reference: torch.Tensor, dequantized: torch.Tensor) -> float:
@@ -79,6 +77,8 @@ class WeightOnlyProcessor(LoopProcessor):
         ),
         checkpointing=CheckpointSupport.PRIMARY,
     )
+    # WeightOnlyLooper packs every subset before its boundary.
+    checkpoint_subset_boundaries = True
 
     def __init__(
         self,
@@ -88,6 +88,7 @@ class WeightOnlyProcessor(LoopProcessor):
         *,
         measure_weight_error: bool = False,
         cptc_hessian_sketches=None,
+        sinq_awq_scales: Optional[dict[str, torch.Tensor]] = None,
     ):
         """Initialize the processor for weight-only quantization.
 
@@ -105,6 +106,7 @@ class WeightOnlyProcessor(LoopProcessor):
         self.lock = threading.Lock()
         self.measure_weight_error = bool(measure_weight_error)
         self.cptc_hessian_sketches = cptc_hessian_sketches
+        self.sinq_awq_scales = sinq_awq_scales or {}
 
     def is_skipped(self, module: NamedModule) -> bool:
         """Report whether dynamic configuration excludes this module."""
@@ -138,7 +140,10 @@ class WeightOnlyProcessor(LoopProcessor):
 
         resolved_cfg = get_resolved_module_config(module) or self.qcfg.resolve_module_config(module.full_name)
         qcfg_clone = clone_weight_only_config_for_module(
-            self.qcfg, module.full_name, resolved_cfg=resolved_cfg,
+            self.qcfg,
+            module.full_name,
+            resolved_cfg=resolved_cfg,
+            in_features=module.state.get("in_features"),
         )
         if qcfg_clone is None:
             return None
@@ -156,7 +161,16 @@ class WeightOnlyProcessor(LoopProcessor):
             damp_percent = 0.0
             nsamples = 0
         else:
-            task = RTN(module=module, qcfg=qcfg_clone)
+            awq_scale = (
+                self.sinq_awq_scales.get(module.full_name)
+                if isinstance(qcfg_clone, SINQConfig)
+                else None
+            )
+            task = (
+                SINQ(module=module, qcfg=qcfg_clone, awq_scale=awq_scale)
+                if isinstance(qcfg_clone, SINQConfig)
+                else RTN(module=module, qcfg=qcfg_clone)
+            )
             wq, q_scales, q_zeros, q_g_idx, duration, avg_loss, damp_percent, nsamples = task.quantize()
             if getattr(task, "gsq_diagnostics", None) is not None:
                 module.state["gsq_diagnostics"] = task.gsq_diagnostics
@@ -169,25 +183,28 @@ class WeightOnlyProcessor(LoopProcessor):
                 },
             )
             del q_scales, q_zeros, q_g_idx
+            if isinstance(qcfg_clone, SINQConfig):
+                sinq_scale = getattr(task, "sinq_scale", None)
+                if sinq_scale is None:
+                    raise RuntimeError(
+                        f"SINQ quantizer produced no `sinq_scale` for `{module.full_name}`."
+                    )
+                module.stream_state_payload_to_cpu({"sinq_scale": sinq_scale})
+                del sinq_scale
 
-        stat = {
-            PROCESS_LOG_NAME: self.name(),
-            PROCESS_LOG_LAYER: module.layer_index,
-            PROCESS_LOG_MODULE: module.name,
-            MODULE_FEATURE_COLUMN: self.module_feature_summary(module),
-            DTYPE_SIZE_COLUMN: self.module_dtype_size_summary(module),
-            QUANT_LOG_LOSS: avg_loss if isinstance(avg_loss, str) else f"{avg_loss:.10f}",
-            QUANT_LOG_NSAMPLES: f"{nsamples}",
-            QUANT_LOG_DAMP: f"{damp_percent:.5f}",
-            PROCESS_LOG_TIME: f"{duration:.3f}",
-            PROCESS_LOG_FWD_TIME: self.formatted_fwd_time(),
-            PROCESS_USED_MEMORY: self.device_memory_report(),
-            "lifecycle": "weight_only",
-        }
-
-        with self.lock:
-            self.log.append(stat)
-        self.log_new_row(stat)
+        self.record_stat_row(
+            module,
+            loss=avg_loss,
+            nsamples=nsamples,
+            damp=f"{damp_percent:.5f}",
+            duration=duration,
+            extra={
+                PROCESS_USED_MEMORY: self.device_memory_report(),
+                "lifecycle": "weight_only",
+            },
+            dynamic=False,
+            track=False,
+        )
 
         if not self._uses_direct_pack(qcfg_clone):
             # The packers recover integer codes from `linear.weight`. When the
@@ -251,10 +268,17 @@ class WeightOnlyProcessor(LoopProcessor):
                 q_zeros = module.state.pop("q_zeros").clone()
                 q_scales = module.state.pop("q_scales").clone()
                 q_g_idx = module.state.pop("q_g_idx").clone()
+                sinq_scale = (
+                    module.state.pop("sinq_scale", None)
+                    if isinstance(active_qcfg, SINQConfig)
+                    else None
+                )
 
             assert q_zeros.device == CPU
             assert q_scales.device == CPU
             assert q_g_idx.device == CPU
+            if sinq_scale is not None:
+                assert sinq_scale.device == CPU
 
         layers = {module.full_name: model.model.get_submodule(module.full_name)}
         # Exact FP32 reconstruction kept by the quantizer when the replay copy
@@ -275,27 +299,10 @@ class WeightOnlyProcessor(LoopProcessor):
         last_error = None
         for candidate in self._quant_linear_candidates(model, active_qcfg):
             try:
-                with log_time_block("create_quant_module", logger=log, module_name=module_label):
-                    with parent_module_lock(parent_key):
-                        qmodule = create_quant_module(
-                            name=module.full_name,
-                            linear_cls=candidate,
-                            bits=active_qcfg.runtime_bits,
-                            desc_act=active_qcfg.desc_act,
-                            dynamic=active_qcfg.dynamic,
-                            group_size=active_qcfg.group_size,
-                            module=model.model,
-                            submodule=module,
-                            sym=active_qcfg.sym,
-                            device=active_qcfg.device,
-                            lm_head_name=model.lm_head,
-                            pack_dtype=active_qcfg.pack_dtype,
-                            format=resolve_quant_format(active_qcfg.format, active_qcfg.method),
-                            register_buffers=False,
-                            init_kwargs=active_qcfg.quant_linear_init_kwargs(),
-                            resolved_module_config=get_resolved_module_config(module),
-                            install=False,
-                        )
+                with parent_module_lock(parent_key):
+                    qmodule = self.build_quant_module(
+                        module, model, candidate, qcfg=active_qcfg, init_kwargs=active_qcfg.quant_linear_init_kwargs()
+                    )
             except NotImplementedError as error:
                 # A validated kernel can still refuse the module's concrete
                 # layout. Retry the next AUTO candidate instead of aborting.
@@ -353,7 +360,7 @@ class WeightOnlyProcessor(LoopProcessor):
             if self.measure_weight_error:
                 diagnostic_start = time.perf_counter()
                 reference_weight = qmodule._weight_to_matrix(original_layer).detach()
-                dequant_weight = qmodule.dequantize_weight()
+                dequant_weight = qmodule.effective_weight()
                 # GGUF exposes [in, out]. The other direct packers use [out, in].
                 if active_qcfg.method == METHOD.GGUF:
                     dequant_weight = dequant_weight.T
@@ -368,10 +375,7 @@ class WeightOnlyProcessor(LoopProcessor):
                 self._update_logged_stat(module, **{QUANT_LOG_LOSS: f"{active_qcfg.method.value}: {mean_abs_err:.7f}"})
             module.state.pop("tp_pad_info", None)
             module.state.pop("quant_source_module", None)
-            with parent_module_lock(parent_key):
-                install_quant_module(model.model, module.full_name, qmodule)
-            # Drop the float weight only after the tree no longer references it.
-            module.unregister_parameter("weight")
+            self.publish_quant_module(module, model, qmodule)
             return
 
         pack_start = time.perf_counter() if timer is not None else None
@@ -392,6 +396,7 @@ class WeightOnlyProcessor(LoopProcessor):
                     lock=self.lock,
                     quantize_config=active_qcfg,
                     device=module.state.get("quant_device"),
+                    q_scales_extra=sinq_scale,
                 )
         if timer is not None and pack_start is not None:
             timer.record(
@@ -403,10 +408,7 @@ class WeightOnlyProcessor(LoopProcessor):
         del q_scales, q_zeros, q_g_idx
         module.state.pop("tp_pad_info", None)
         module.state.pop("quant_source_module", None)
-        with parent_module_lock(parent_key):
-            install_quant_module(model.model, module.full_name, qmodule)
-        # Drop the float weight only after the tree no longer references it.
-        module.unregister_parameter("weight")
+        self.publish_quant_module(module, model, qmodule)
 
     def finalize(self, model: BaseQModel, **kwargs):
         """Marks the model quantized and runs shared processor finalization."""
@@ -425,6 +427,8 @@ class WeightOnlyProcessor(LoopProcessor):
             return "weight_only_nf12"
         if self.qcfg.method == METHOD.CPTC:
             return "weight_only_cptc"
+        if self.qcfg.method == METHOD.SINQ:
+            return "weight_only_sinq"
         return "weight_only_rtn"
 
 __all__ = ["WeightOnlyProcessor"]

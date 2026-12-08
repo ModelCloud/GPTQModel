@@ -1,0 +1,4 @@
+Fuyu was developed by Adept. This independent implementation uses the public
+patch projection design, checkpoint metadata and package-owned Persimmon decoder.
+Architecture: https://www.adept.ai/blog/fuyu-8b
+Release: https://huggingface.co/adept/fuyu-8b

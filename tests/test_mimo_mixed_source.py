@@ -30,7 +30,7 @@ from gptqmodel.utils.model_dequant import (
     dequantize_model,
     detect_format,
 )
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader.source import CheckpointSource
 
 
 def source_config(tp: int = 4) -> dict:
@@ -337,10 +337,10 @@ def test_input_capture_recognizes_expert_only_mixed_source(tmp_path: Path) -> No
     layer.mlp.experts[0].gate_proj = projection
     harness = SourceHarness(source_config())
     harness.model = shell
-    harness.turtle_model = LazyTurtle.maybe_create(
+    harness.checkpoint_source = CheckpointSource.from_checkpoint(
         model_local_path=str(tmp_path),
         config=shell.config,
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
         target_model=shell,
     )
     harness._active_auto_module_decoder_config = AutoModuleDecoderConfig
@@ -391,10 +391,10 @@ def test_module_decoder_and_lazy_materialization_agree(
     layer = shell.model.layers[0]
     layer.self_attn = nn.Module()
     layer.self_attn.qkv_proj = nn.Linear(64, 88, bias=False, device="meta", dtype=dtype)
-    turtle = LazyTurtle.maybe_create(
+    turtle = CheckpointSource.from_checkpoint(
         model_local_path=str(tmp_path),
         config=shell.config,
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
         target_model=shell,
     )
 
@@ -418,7 +418,7 @@ def test_module_decoder_and_lazy_materialization_agree(
         layer.self_attn.qkv_proj.weight, expected.to(dtype), atol=0, rtol=0
     )
     harness = SourceHarness(source_config())
-    harness.turtle_model = turtle
+    harness.checkpoint_source = turtle
     # The writer replaces the runtime config before gathering passthrough weights.
     harness.model.config = SimpleNamespace(
         model_type="mimo_v2", quantization_config={"quant_method": "gptq"}

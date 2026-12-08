@@ -8,11 +8,12 @@ import tempfile
 from pathlib import Path
 
 import torch
-from safetensors import safe_open
-from safetensors.torch import load, save, save_file
+from datashoal import SafeTensors as st
 
 from ..utils.device_telemetry import emit_device_telemetry
-from .input_cache import InputCache
+from ..utils.host import to_cpu
+from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
+from .input_cache import DiskBackedLayerOutputSequence, InputCache
 
 
 def _tensor_version(tensor):
@@ -32,6 +33,9 @@ class ContinuationCodec:
         names = {}
         storage_ranges = {}
         active = set()
+        # Batches read from a spilled cache stay alive until the encode ends,
+        # so a later tensor cannot reuse an id already in ``names``.
+        spilled = []
 
         def register(value):
             name = names.get(id(value))
@@ -40,7 +44,7 @@ class ContinuationCodec:
             name = str(len(tensors))
             tensor = value.detach()
             if tensor.device.type != "cpu":
-                tensor = tensor.to(device="cpu")
+                tensor = to_cpu(tensor)
             if not tensor.is_contiguous():
                 tensor = tensor.contiguous()
             storage = tensor.untyped_storage().data_ptr()
@@ -94,6 +98,10 @@ class ContinuationCodec:
                     "checkpoint_device_metadata_captured", device=str(device)
                 )
                 return ["device", str(device)]
+            if isinstance(value, DiskBackedLayerOutputSequence):
+                # Stored as the in-memory list it stands for.
+                value = list(value)
+                spilled.append(value)
             if id(value) in active:
                 raise TypeError("cyclic continuation state is unsupported")
             active.add(id(value))
@@ -132,13 +140,13 @@ class ContinuationCodec:
     @staticmethod
     def dumps(state) -> bytes:
         tensors, metadata = ContinuationCodec._encode(state)
-        return save(tensors, metadata=metadata)
+        return st.dumps(tensors, metadata=metadata)
 
     @staticmethod
     def dump_file(state, path):
         """Write the continuation straight to ``path`` without a second buffer."""
         tensors, metadata = ContinuationCodec._encode(state)
-        save_file(tensors, path, metadata=metadata)
+        st.save(path, tensors, metadata=metadata)
 
     @staticmethod
     def sha256(state, directory) -> str:
@@ -163,15 +171,9 @@ class ContinuationCodec:
 
     @staticmethod
     def loads(data: bytes):
-        # safetensors exposes metadata through safe_open for files, but this
-        # codec operates on verified bytes, so parse its length-prefixed header.
-        header_size = int.from_bytes(data[:8], "little")
-        if header_size > len(data) - 8 or header_size < 2:
-            raise ValueError("invalid continuation header")
-        header = json.loads(data[8 : 8 + header_size])
-        document = ContinuationCodec._document(header["__metadata__"])
-        tensors = load(data)
-        return ContinuationCodec._decode(document["tree"], tensors.__getitem__)
+        with st.loads(data) as archive:
+            document = ContinuationCodec._document(archive.wire.metadata)
+            return ContinuationCodec._decode(document["tree"], archive.torch)
 
     @staticmethod
     def load_file(path):
@@ -227,8 +229,7 @@ class ContinuationCodec:
                         and tensor.shape == expected_shape
                         and _tensor_version(stored) == expected_version
                         and torch.equal(
-                            tensor.detach()
-                            .cpu()
+                            to_cpu(tensor.detach())
                             .contiguous()
                             .reshape(-1)
                             .view(torch.uint8),

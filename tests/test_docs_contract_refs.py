@@ -140,9 +140,9 @@ CONTRACT_REFS = (
      "_release_capture_hooks", SYMBOL_CITATION),
     ("docs/cancelled-run-contract.md", "gptqmodel/utils/offload.py",
      "ensure_version_counters", SYMBOL_CITATION),
-    ("docs/cancelled-run-contract.md", "gptqmodel/utils/structure.py",
+    ("docs/cancelled-run-contract.md", "gptqmodel/weight_loader/source.py",
      "_copy_checkpoint_tensors_into_submodule", SYMBOL_CITATION),
-    ("docs/cancelled-run-contract.md", "gptqmodel/utils/structure.py",
+    ("docs/cancelled-run-contract.md", "gptqmodel/weight_loader/source.py",
      "_publish_checkpoint_param_", SYMBOL_CITATION),
     ("docs/gguf-kernel-selection.md", "gptqmodel/looper/weight_only_processor.py",
      "submodule_finalize", SYMBOL_CITATION),
@@ -160,8 +160,6 @@ CONTRACT_REFS = (
      "_build_exllamav3_checkpoint_passthrough_state_dict", SYMBOL_CITATION),
     ("docs/native-checkpoint-export.md", "gptqmodel/models/writer.py",
      "_exllamav3_checkpoint_passthrough_plan", SYMBOL_CITATION),
-    ("docs/native-checkpoint-export.md", "gptqmodel/models/writer.py",
-     "_validated_save_state_overlay", SYMBOL_CITATION),
     ("docs/qqq-activation-grid.md", "gptqmodel/nn_modules/qlinear/qqq.py",
      "QQQLinear", SYMBOL_CITATION),
     ("docs/qqq-activation-grid.md", "gptqmodel/nn_modules/qlinear/qqq_triton.py",
@@ -214,17 +212,19 @@ NOT_EXECUTED_BLOCKS = {
     ("docs/backend-selection.md", 0): (
         "8ee58317f214", "loads placeholder Hub ids (`org/model`); no checkpoint is available in CI"),
     ("docs/calibration-config.md", 0): (
-        "e024d016d3fd", "downloads `Qwen/Qwen3-0.6B`; `calibration_texts` comes from the prose"),
+        "1da583cef122", "downloads `Qwen/Qwen3-0.6B`; `calibration_texts` comes from the prose"),
     ("docs/cptc.md", 0): (
          "0f0fa22a03ab", "uses placeholder `path/to/...` checkpoint paths and CUDA"),
     ("docs/cptc.md", 1): (
         "03deebec97b0", "uses placeholder `path/to/...` checkpoint paths and CUDA"),
+    ("docs/fitq.md", 0): (
+        "6bdc43e3254f", "downloads a model and quantizes it; `calibration` comes from the prose"),
     ("docs/deepseek-v41-module-inventory.md", 0): (
-         "2e2628cb8a7e", "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint"),
+         "863f3df49ef0", "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint"),
     ("docs/deepseek-v41-module-inventory.md", 1): (
-        "1ddb1f3f2a77", "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint"),
+        "59ada4cdb13d", "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint"),
     ("docs/deepseek-v41-module-inventory.md", 2): (
-        "d90fcf096863", "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint"),
+        "039238412659", "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint"),
     ("docs/eora/README.md", 0): (
          "bcffc6a9c8de", "downloads a Hub model and adapter"),
     ("docs/exl3-native-decode.md", 1): (
@@ -241,7 +241,8 @@ NOT_EXECUTED_BLOCKS = {
          "8c7893b8fb13",
          "continuation snippet: `model_path`, `calibration_data`, and `output_path` are defined in the prose; CUDA"),
     ("docs/hf_packing_api.md", 1): (
-         "12964d5cda1f", "continuation snippet: `linear`, `scales`, and `g_idx` are defined in the prose"),
+         "1f0f998865c6",
+         "continuation snippet: `linear`, `scales`, `zeros`, and `g_idx` are defined in the prose"),
     ("docs/hf_packing_api.md", 2): (
          "8df2db12455d", "continuation snippet: `gptq_module` is defined in the prose; CUDA"),
     ("docs/hf_packing_api.md", 3): (
@@ -256,8 +257,12 @@ NOT_EXECUTED_BLOCKS = {
           "15c7fe2f9691", "downloads placeholder Hub ids (`org/model`)"),
     ("docs/leapquant.md", 0): (
           "f9394a1e68c6", "downloads `Kimi/Kimi-K3`; the prompt is the literal `...`"),
+    ("docs/turboquant.md", 0): (
+          "0f69774dd1bf", "downloads `meta-llama/Llama-3.1-8B-Instruct`; the prompt is the literal `...`"),
+    ("docs/turboquant.md", 1): (
+          "d027f10723e9", "continuation snippet: `model` is defined in the prose"),
     ("docs/looper-checkpoint-redesign.md", 0): (
-          "659a2215dbe3", "continuation snippet: `model` and `calibration` are defined in the prose"),
+          "5bfa4c88654e", "continuation snippet: `model` and `calibration` are defined in the prose"),
     ("docs/macaq.md", 0): (
           "b6a5cce91c44", "downloads `meta-llama/Llama-3.2-1B-Instruct` and needs CUDA"),
     ("docs/marlin_scratch.md", 0): (
@@ -266,6 +271,9 @@ NOT_EXECUTED_BLOCKS = {
            "9c1a875cef6e", "downloads two Hub models and needs CUDA; `texts` comes from the prose"),
     ("docs/measurement.md", 2): (
            "a11e98262e31", "continuation snippet: `tokenizer` and `texts` are defined in the prose"),
+    ("docs/measurement.md", 3): (
+           "e564a2d98dc7",
+           "continuation snippet: `texts`, `tokenizer`, `reference_model` and the candidates are defined in the prose"),
     ("docs/mlx-runtime.md", 0): (
            "8199fd1e0562", "requires the optional `mlx` package; its inputs are defined in the prose"),
     ("docs/moequant.md", 0): (
@@ -302,8 +310,17 @@ NOT_EXECUTED_BLOCKS = {
             "continuation snippet: `extensions`, `model`, `processors`, and `looper` are defined in the prose; `run_layer_stage(...)` is a literal placeholder"),
     ("docs/rocm-rdna4.md", 0): (
             "6886c23788fe", "downloads placeholder Hub id (`org/model`); `calibration_dataset` comes from the prose"),
+    ("docs/sinq.md", 0): (
+            "95b0967ccdd1", "downloads `Qwen/Qwen3-0.6B` and needs CUDA"),
+    ("docs/sinq.md", 1): (
+            "819f6ca9e28e",
+            "downloads `Qwen/Qwen2.5-0.5B-Instruct` and needs accelerator calibration"),
     ("docs/tenstorrent.md", 1): (
             "c8803cfe9ce5", "continuation snippet: `chain`, `hidden`, and `mesh` are defined in the prose"),
+    ("docs/weight-loader.md", 0): (
+        "e6128ef91ece", "placement map for a two-accelerator host (`accel:0`, `accel:1`); no model is loaded"),
+    ("docs/weight-loader.md", 1): (
+        "752a7d1e6630", "continuation snippet: `model` is defined in the prose; placeholder `/path/to/checkpoint`"),
 }
 
 PYTHON_BLOCK = re.compile(r"```python\n(.*?)```", re.S)
@@ -589,6 +606,58 @@ def test_eora_generation_saves_where_the_readme_loads():
         assert load in save_paths, (
             f"README loads the adapter from {load!r} but saves it to {save_paths!r}"
         )
+
+
+# Accelerate's placement keywords, removed from GPT-QModel's loaders in #6473.
+REMOVED_LOADER_KWARGS = ("device_map", "max_memory", "offload_folder", "offload_state_dict", "offload_buffers")
+GPTQMODEL_LOADERS = ("load", "from_pretrained", "from_quantized")
+
+
+@pytest.mark.parametrize("api", GPTQMODEL_LOADERS)
+@pytest.mark.parametrize("kwarg", REMOVED_LOADER_KWARGS)
+def test_gptqmodel_loaders_reject_accelerate_placement_kwargs(api, kwarg):
+    """The keyword the docs guard below forbids really is rejected (#6507)."""
+
+    from gptqmodel import GPTQModel
+
+    extra = {"quantize_config": QuantizeConfig()} if api == "from_pretrained" else {}
+    with pytest.raises(TypeError, match=rf"`{kwarg}`.*placement"):
+        getattr(GPTQModel, api)("/nonexistent/checkpoint", **extra, **{kwarg: "auto"})
+
+
+def test_doc_loader_examples_use_placement_not_device_map():
+    """No doc example passes a removed placement keyword to a GPT-QModel loader (#6507).
+
+    Skip-listed blocks (checkpoint downloads, CUDA) never execute here, so a
+    removed keyword in them would only surface when a reader copies the block.
+    This check is static and covers every block, executed or not.
+    """
+
+    offenders = []
+    for rel in (*DOC_FILES, "README.md"):
+        for index, block in enumerate(_python_blocks(rel)):
+            try:
+                tree = ast.parse(block)
+            except SyntaxError:
+                continue  # test_every_doc_python_block_compiles reports it
+            for node in ast.walk(tree):
+                if not (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in GPTQMODEL_LOADERS
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "GPTQModel"
+                ):
+                    continue
+                for keyword in node.keywords:
+                    if keyword.arg in REMOVED_LOADER_KWARGS:
+                        offenders.append(
+                            f"{rel} block {index} line {node.lineno}: GPTQModel.{node.func.attr}({keyword.arg}=...)"
+                        )
+    assert not offenders, (
+        "GPT-QModel loaders take `placement=` (docs/weight-loader.md); these examples raise TypeError:\n"
+        + "\n".join(offenders)
+    )
 
 
 def test_eora_scripts_leave_the_allocator_default_to_gptqmodel():

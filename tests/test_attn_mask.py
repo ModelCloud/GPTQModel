@@ -16,6 +16,12 @@ def test_normalize_seq_mask_binary_mask():
     assert keep.tolist() == [[True, False, True]]
 
 
+def test_compression_mask_keeps_only_valid_tokens_in_the_replayed_suffix():
+    counts = torch.tensor([[0, 0, 1, 2, 2], [0, 1, 1, 1, 2]])
+    keep = normalize_seq_mask({"compression": counts}, seq_len=3)
+    assert keep.tolist() == [[True, True, False], [False, False, True]]
+
+
 def test_normalize_seq_mask_additive_zero_keep():
     mask = torch.tensor([[[[0.0, -10000.0, 0.0]]]])
 

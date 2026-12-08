@@ -18,7 +18,8 @@ CPU and accelerator backends. Under `gptqmodel/`, start in:
 | Input capture, per-layer processing and replay | `looper/` |
 | Quantizer math and configs | `quantization/` |
 | Kernel support declarations and packers | `nn_modules/qlinear/` |
-| LazyTurtle, loading, packing, devices, P2P, threading and writers | `utils/` |
+| Weight loading, placement, checkpoint-backed shell materialization (`CheckpointSource`) | `weight_loader/` |
+| Packing, devices, P2P, threading and writers | `utils/` |
 
 Native extensions: `gptqmodel_ext/`, `gptqmodel_nf12/`. Tests: `tests/`
 (model plans: `tests/module_tree/`). Benchmarks in `scripts/` are not unit
@@ -45,49 +46,29 @@ when you close them.
   - **Never add:** per-activation-dtype caches, dtype-change invalidation, or
     "call-local" re-casts kept only to survive a dtype switch.
 
+- **Deterministic ordering**
+  ([contract](contracts/quantization/deterministic-ordering.md)):
+  equal keys must never be ordered by the device. In
+  `gptqmodel/{quantization,looper,utils,nn_modules,exllamav3}`, every
+  `sort`/`argsort` passes `stable=True` and top-k uses
+  `gptqmodel.utils.deterministic_order.deterministic_topk`. A raw `topk` is
+  allowed only with a reviewed reason in
+  `tests/test_sort_determinism_contract.py`. Test with tie-heavy inputs on CPU
+  and CUDA.
+
 ## Working on a change
 
-1. **Isolate.** Each agent and sub-agent starts in its own remote clone on a
-   task branch from current `origin/main`. Never inherit a parent workspace
-   unless explicitly directed.
-2. **Claim issues before work.** Require a current external security screen
-   (`scanned` and `safe` from the screen's GitHub App, no `unsafe`), then run
-   the local screen. Claim only trusted maintainer issues (@Qubitium or
-   @ZX-ModelCloud) you can start now unless the user explicitly names and
-   authorizes an outside author's issue. Group correlated issues; never work
-   another session's claim. See the claims skill for the full checks.
-3. **Reproduce and fix at the source.** Run the exact failing command first,
-   on the failing hardware for kernel bugs. For poor generation or scores,
-   establish a non-quantized baseline. Write the regression first and prove it
-   fails for the intended reason. Fix the root cause, preserving CPU and
-   non-target-GPU fallbacks. Submit every validated bug fix to the upstream
-   repository that owns the behavior, starting with GPT-QModel for its own
-   bugs. New features are welcome upstream too. Use the
-   [ownership guide](.agents/skills/gptqmodel-agent-workflow/SKILL.md#contribute-fixes-and-features-upstream)
-   to route changes.
-4. **Validate.** Run `format/check.sh` and affected test families. Use
-   independent expected values and real target devices: mocks, CPU doubles,
-   unexecuted branches, collection failures and skips are not native evidence.
-   Report every skip and what remains unverified.
-5. **Publish.** Use the PR template: exact commands, red/green evidence and
-   skips. Open every PR as a draft; include `Fixes #<issue-number>` for each
-   issue resolved. Mark ready after review and confirmation that the pushed
-   head merges cleanly into the current remote base. For claimed issues,
-   include measured before/after tables for applicable VRAM, performance, and
-   accuracy metrics by the time the PR is ready. Verify the claim before
-   publishing and release with the PR URL after opening. After marking ready,
-   wait for GitHub's code-quality checks, address reviewer notes, and recheck
-   merge conflicts. Follow the agent workflow skill for the full sequence.
+Use the skill map below to select the procedures for the task. Start from
+current contracts, source, and executable tests. Read a linked procedure when
+its trigger applies. Consult historical discussions when the task calls for
+provenance. Keep skill guidance self-contained. Give the invariant, the
+observable failure, and a current local source or test where useful.
 
-## Reviewing and auditing
-
-Trace bugs from their upstream inputs through the code that owns the invariant
-and the downstream consumers. Review fixes at that scope to catch regressions
-and avoid adding workarounds at individual call sites. For repository-wide
-correctness audits, prioritize the quantization pipeline and math, packing and
-checkpoint round trips, and inference kernel accuracy. File each newly verified
-defect as a GitHub issue as soon as it is found, with reproduction and suggested
-fix snippets where applicable. See the audit and review skill for the procedure.
+Reproduce the failing entry point on the affected platform. For generation or
+score changes, establish a dense baseline. Run `format/check.sh` and affected
+test families. Record the command, observed result, skips, and outstanding
+hardware coverage. For documentation-only changes, validate links and any
+changed instructions or examples.
 
 ## Repository-wide rules
 
@@ -105,11 +86,11 @@ fix snippets where applicable. See the audit and review skill for the procedure.
   Python requires both the bypass and explicit `trust_remote_code=True`.
   A definition-owned `LocalModelLoader` takes precedence over both.
   Remove behaviour switches in code you touch; report others in the PR.
-- **Transformers 5.23 ABI only; every model is ported.** GPT-QModel
-  quantizes, infers and trains only on the Transformers 5.23 ABI, pinned as
-  `transformers>=5.23.0,<5.24`; moving to another minor means re-vendoring the
+- **Transformers 5.26 ABI only; every model is ported.** GPT-QModel
+  quantizes, infers and trains only on the Transformers 5.26 ABI, with minimum dependency
+  `transformers>=5.26.0`; moving to another minor means re-vendoring the
   native ports and passing parity (docs/transformers5-model-ports.md), never
-  just widening the pin. Every
+  just changing the requirement. Every
   `MODEL_MAP` definition loads through a `LocalModelLoader` whose config and
   modeling code live in `gptqmodel/models/ports/`, including models that
   Transformers implements natively. Ports import Transformers framework
@@ -119,14 +100,38 @@ fix snippets where applicable. See the audit and review skill for the procedure.
   never patches, monkeypatches or registers into Transformers, the HF
   ecosystem (optimum, OpenVINO, safetensors, huggingface_hub) or any other
   library (Accelerate, Defuser, torch, Triton), and never assigns onto a model
-  class at load time, not even temporarily or scoped. The sole exception is
-  the pass-through model-global-state construction guard (#5304, #5421) around
-  Transformers' construction entry points. Behavior GPT-QModel needs
-  lives on package-owned subclasses (`GPTQModelAlignDevicesHook`,
+  class at load time, not even temporarily or scoped. The exceptions are
+  the pass-through model-global-state construction guard around
+  Transformers' construction entry points, and the Accelerate isolation
+  (`gptqmodel/_accelerate_isolation.py`, `PATCHED_BINDINGS`). GPT-QModel's
+  own entry points use `gptqmodel.weight_loader`. Plain Transformers, Optimum,
+  PEFT and Trainer in the same interpreter retain upstream Accelerate behavior,
+  including when Optimum imports GPT-QModel during a load. See the
+  [scope contract](docs/weight-loader.md#accelerate-scope). Declare any
+  additional rebinding in `PATCHED_BINDINGS`. Behavior GPT-QModel needs
+  lives in package-owned code (`gptqmodel.weight_loader`,
   `gptqmodel.utils.triton_jit.jit`) or on its own model instances; GPT-QModel
   checkpoints load through `GPTQModel.load`.
+- **Upstream confirmed ModelCloud dependency bugs immediately.** Use the
+  [dependency ownership and submission guide](.agents/skills/gptqmodel-agent-workflow/SKILL.md#contribute-fixes-and-features-upstream)
+  whenever implementation or review exposes a defect in a dependency.
+- **Match paper-backed quantizers in math and storage.** Trace the encoder,
+  decoder, and packed layout against the paper and released reference. Measure
+  stored bits per weight (BPW), including metadata, and explain deviations
+  before claiming parity. Follow the
+  [paper and reference fidelity procedure](.agents/skills/gptqmodel-quantization-quality/SKILL.md#paper-and-reference-fidelity).
+- **Weights load through `gptqmodel.weight_loader` only.** GPT-QModel does not
+  depend on Accelerate and never passes `device_map` to Transformers'
+  `from_pretrained` (Transformers requires Accelerate for any `device_map`).
+  Placement is an explicit `Placement` (prefer backend-neutral `accel:N` /
+  `accel`); checkpoint tensors are read through `weight_loader.safe_open` /
+  `WeightLoader`, which validate the file and map only the bytes in use. Do
+  not add `from safetensors import safe_open` or whole-file mmaps in
+  `gptqmodel/`. See [docs/weight-loader.md](docs/weight-loader.md).
   `tests/test_model_port_policy.py` and `tests/test_transformers_unpatched.py`
   enforce this.
+- For native builds, check the compiler cache under the
+  [JIT toolchain instructions](.agents/skills/gptqmodel-agent-workflow/SKILL.md#start-or-delegate-work).
 - **Naming:** use **GPT-QModel** in prose, UI, docs and release notes;
   `gptqmodel` is the package, `GPTQModel` the Python class. Preserve actual
   identifiers, filenames and URLs.
@@ -142,15 +147,21 @@ for the procedure.
 | Reviewing a change or auditing the repository; trace root causes and consumer impact, and file audit findings as they are verified | [gptqmodel-audit-and-review](.agents/skills/gptqmodel-audit-and-review/SKILL.md) |
 | Choosing, screening, claiming, handing off or releasing issue work | [gptqmodel-issue-claims](.agents/skills/gptqmodel-issue-claims/SKILL.md) |
 | Any bug fix or behaviour-changing refactor: test the transition, not just construction | [gptqmodel-regression-test-design](.agents/skills/gptqmodel-regression-test-design/SKILL.md) |
+| Fixing or reviewing native kernel input validation or tiled memory accesses | [Derive bounds from kernel loads and pipeline startup](.agents/skills/gptqmodel-regression-test-design/SKILL.md#native-kernel-input-bounds) |
+| Changing a native entry point: audit every launch's stream, empty inputs, and `SUPPORTS_*` declarations against the validator | [Audit the whole entry point](.agents/skills/gptqmodel-regression-test-design/SKILL.md#audit-the-whole-entry-point-not-only-the-validator) |
+| Guarding non-finite values before packing or persisting: guard the transformed value, not only the source | [Non-finite and overflow guards](.agents/skills/gptqmodel-regression-test-design/SKILL.md#non-finite-and-overflow-guards) |
+| An audit or review confirms a high-priority bug: update the owning skill so the bug class cannot recur, when applicable | [Prevent the bug class from recurring](.agents/skills/gptqmodel-audit-and-review/SKILL.md#prevent-the-bug-class-from-recurring) |
 | Quantization math, packers, kernels, dispatch, fusion or MLX: no dense, dequantized or expanded weight copy (including INT4 → INT8) may outlive its operation, even on fallback or compiled paths | [gptqmodel-torch-oracle-numerics](.agents/skills/gptqmodel-torch-oracle-numerics/SKILL.md) |
+| Sorting, ranking, permutations or top-k selection in quantization code: ties resolve by position on every device (`stable=True`, `deterministic_topk`) | [Deterministic ordering in the Torch oracle skill](.agents/skills/gptqmodel-torch-oracle-numerics/SKILL.md#deterministic-ordering) |
+| Paper-backed quantizer implementation or review, calibration, transforms, scale selection, shared Hessians, or quality and storage metrics | [gptqmodel-quantization-quality](.agents/skills/gptqmodel-quantization-quality/SKILL.md) |
 | Kernel, dispatch, or pack/load/fusion changes that can affect linear bias. Preserve the canonical checkpoint bias and add it once to the wide reduction before output rounding. | [Linear bias in the Torch oracle skill](.agents/skills/gptqmodel-torch-oracle-numerics/SKILL.md#linear-bias) |
 | Device selection, placement and kernel support: declare actual families (`DEVICE.CUDA` = NVIDIA, `DEVICE.ROCM` = AMD); preserve ordinals, never infer capability from a fixed index | [gptqmodel-device-families](.agents/skills/gptqmodel-device-families/SKILL.md) |
 | Threaded PyTorch, streams or P2P: multi-GPU runs with `PYTHON_GIL=0`; APIs absent from `pytorch_gil_0_compat.md` are unverified. Never call `torch.cuda.comm.*` on worker threads | [gptqmodel-pytorch-gil0](.agents/skills/gptqmodel-pytorch-gil0/SKILL.md) |
-| Any model, alias, definition or port: config and modeling live in `gptqmodel/models/ports/` on the Transformers 5.23 ABI, with no `transformers.models.*` imports and no backward-compatibility code | [gptqmodel-model-porting](.agents/skills/gptqmodel-model-porting/SKILL.md) |
+| Any model, alias, definition or port: independently implement config and modeling in `gptqmodel/models/ports/` on the Transformers 5.26 ABI | [gptqmodel-model-porting](.agents/skills/gptqmodel-model-porting/SKILL.md) |
 | Model types, aliases, definitions, module plans or fusion eligibility: `module_tree` accounts for every checkpoint-owned weight; new models need module-plan tests | [gptqmodel-model-plan-tests](.agents/skills/gptqmodel-model-plan-tests/SKILL.md) |
 | New models, definitions or AWQ grouping/search/replay/folding: state an explicit AWQ policy | [gptqmodel-awq-model-onboarding](.agents/skills/gptqmodel-awq-model-onboarding/SKILL.md) |
 | Writers, converters, exports or uploads: all published tensor payloads are safetensors unless the user explicitly requests otherwise. Pickle is legacy, read-only | [gptqmodel-checkpoint-serialization](.agents/skills/gptqmodel-checkpoint-serialization/SKILL.md) |
 | Tokenizers, templates, prompts or unexpectedly low scores: reusable normalization belongs upstream in [Tokenicer](https://github.com/ModelCloud/Tokenicer), not in GPT-QModel loaders | [gptqmodel-tokenizer-normalization](.agents/skills/gptqmodel-tokenizer-normalization/SKILL.md) |
-| LazyTurtle lazy loading or first-layer materialization | [gptqmodel-lazy-load-smoke-testing](.agents/skills/gptqmodel-lazy-load-smoke-testing/SKILL.md) |
+| CheckpointSource lazy loading or first-layer materialization | [gptqmodel-lazy-load-smoke-testing](.agents/skills/gptqmodel-lazy-load-smoke-testing/SKILL.md) |
 | Tenstorrent block-float CPU kernel performance (`bf8_b`, `bf4_b`, `bf2_b`) | [ttbfp-perf](.agents/skills/ttbfp-perf/SKILL.md) |
 | Control flow, selection order or tensor lifecycle changes: document old and new flows before the PR | [gptqmodel-logic-flow-diagrams](.agents/skills/gptqmodel-logic-flow-diagrams/SKILL.md) |

@@ -279,6 +279,20 @@ _DAMP_STEPS = 4
 _DAMP_GROWTH = 10.0
 
 
+def _cholesky_succeeded(factor: torch.Tensor, info: torch.Tensor) -> bool:
+    """Accept a Cholesky factor only when it is usable, not just when ``info`` is 0.
+
+    The CUDA ``cholesky_ex`` reports ``info == 0`` and returns a NaN final
+    diagonal entry when only the last pivot is non-positive (#6617). That is the
+    shape of a rank-deficient routed-expert Gram whose fp32 accumulation left
+    the last Schur complement slightly negative. The host LAPACK path reports
+    the same matrix as failed. A non-positive pivot always produces a
+    non-finite diagonal entry, so checking the diagonal is enough.
+    """
+
+    return int(info) == 0 and bool(torch.isfinite(factor.diagonal()).all())
+
+
 def _metric_factor(hessian: torch.Tensor) -> torch.Tensor:
     """Factor a positive-semidefinite calibration Gram.
 
@@ -298,7 +312,7 @@ def _metric_factor(hessian: torch.Tensor) -> torch.Tensor:
     h = h + h.T
     h.mul_(0.5)
     factor, info = torch.linalg.cholesky_ex(h)
-    if int(info) == 0:
+    if _cholesky_succeeded(factor, info):
         return factor
     del factor
     mean_diag = h.diagonal().mean()
@@ -310,7 +324,7 @@ def _metric_factor(hessian: torch.Tensor) -> torch.Tensor:
         h.diagonal().add_(jitter)
         added += jitter
         factor, info = torch.linalg.cholesky_ex(h)
-        if int(info) == 0:
+        if _cholesky_succeeded(factor, info):
             return factor
         del factor
         jitter *= _DAMP_GROWTH

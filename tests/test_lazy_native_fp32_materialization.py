@@ -41,7 +41,7 @@ def test_public_awq_native_fp32_pack_and_two_reloads(tmp_path, dtype, offload):
     )
     model = GPTQModel.load(str(native), quantize_config=config, backend=BACKEND.TORCH,
                           dtype=dtype, attn_implementation="eager", trust_remote_code=False)
-    assert (model.turtle_model is not None) is offload
+    assert (model.checkpoint_source is not None) is offload
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
         backend=BACKEND.TORCH,

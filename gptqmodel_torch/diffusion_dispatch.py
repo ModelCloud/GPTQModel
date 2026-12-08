@@ -1,0 +1,335 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Dispatch finalized tokens from native text diffusion samplers."""
+
+from collections import deque
+from contextlib import nullcontext
+from dataclasses import dataclass
+from operator import index
+from threading import Lock
+
+import torch
+
+
+def supports_diffusion_dispatch(model):
+    family = getattr(getattr(model, "config", None), "model_type", "").lower()
+    if family == "diffusion_gemma":
+        return callable(getattr(model, "_denoising_step", None))
+    if family == "nemotron_labs_diffusion":
+        return callable(getattr(model, "_generate_blocks", None))
+    if family == "dream":
+        return callable(getattr(model, "diffusion_generate", None))
+    return family == "llada2_moe" and callable(getattr(model, "generate", None))
+
+
+@dataclass(eq=False)
+class _Request:
+    ident: object
+    tokens: tuple
+    budget: int
+    eos: frozenset
+    produced: int = 0
+
+
+class _EncoderLayerKV:
+    """Grow full-attention storage in pages, or retain a bounded sliding tail."""
+
+    def __init__(self, window, max_length, page_size):
+        self.window = window
+        self.max_length = max_length
+        self.page_size = page_size
+        self.seen = self.length = 0
+        self._keys = self._values = None
+
+    @property
+    def keys(self):
+        return None if self._keys is None else self._keys[:, :, : self.length]
+
+    @property
+    def values(self):
+        return None if self._values is None else self._values[:, :, : self.length]
+
+    def append(self, keys, values):
+        total = self.length + keys.size(2)
+        self.seen += keys.size(2)
+        if self.window is not None:
+            if self.length:
+                keys = torch.cat((self.keys, keys), dim=2)
+                values = torch.cat((self.values, values), dim=2)
+            self.length = min(total, self.window - 1)
+            # Clone the tail so a long prefill backing tensor is released.
+            self._keys = keys[:, :, total - self.length :].clone()
+            self._values = values[:, :, total - self.length :].clone()
+            return keys, values
+
+        if self._keys is None or self._keys.size(2) < total:
+            old_capacity = self._keys.size(2) if self._keys is not None else 0
+            capacity = min(
+                self.max_length, max(old_capacity * 2, (total + self.page_size - 1) // self.page_size * self.page_size)
+            )
+
+            def grow(source, previous):
+                buf = source.new_empty((*source.shape[:2], capacity, source.size(-1)))
+                if previous is not None:
+                    buf[:, :, : self.length].copy_(previous)
+                return buf
+
+            self._keys = grow(keys, self.keys)
+            self._values = grow(values, self.values)
+        self._keys[:, :, self.length : total].copy_(keys)
+        self._values[:, :, self.length : total].copy_(values)
+        self.length = total
+        return self.keys, self.values
+
+
+class BlockDiffusionCache:
+    """Committed encoder KV. Mutable canvas keys never enter these per-layer stores."""
+
+    is_compileable = False
+
+    def __init__(self, config, max_length, page_size, *, full_cache=False):
+        self.is_full_block_cache = full_cache
+        kinds = ["full_attention"] * config.num_hidden_layers if full_cache else config.layer_types
+        self.layers = [
+            _EncoderLayerKV(config.sliding_window if kind == "sliding_attention" else None, max_length, page_size)
+            for kind in kinds
+        ]
+
+    def get_seq_length(self, layer_idx=0):
+        return self.layers[layer_idx].seen
+
+    get_query_offset = get_seq_length
+
+    def get_mask_sizes(self, query_length, layer_idx=0):
+        layer = self.layers[layer_idx]
+        return layer.length + query_length, layer.seen - layer.length
+
+    def update(self, key_states, value_states, layer_idx, **kwargs):
+        return self.layers[layer_idx].append(key_states, value_states)
+
+
+def _gemma_canvases(model, ids, budget, eos, options, page_size):
+    """Yield between encoder and denoiser passes, and expose only accepted complete canvases."""
+
+    batch, prompt_length = ids.shape
+    width = model.config.canvas_length
+    device = ids.device
+    opts = dict(options)
+    config, kwargs = model._prepare_generation_config(
+        opts.pop("generation_config", None), max_new_tokens=budget, **opts
+    )
+    # A cohort owns this cache. The encoder appends immutable prompt/committed canvas keys.
+    # Each denoiser pass reads those keys and computes fresh bidirectional keys for the draft.
+    text_config = model.config.get_text_config(decoder=True)
+    cache = BlockDiffusionCache(text_config, prompt_length + budget, page_size)
+    sampler = model._prepare_sampler(config)
+    processor = model._prepare_logits_processor(config)
+    adaptive_stop = model._prepare_diffusion_stopping_criteria(config)
+    mask = torch.ones_like(ids, dtype=torch.bool)
+    query_mask = torch.nn.functional.pad(mask, (0, width), value=True)
+    position = torch.arange(prompt_length, device=device, dtype=torch.int32)[None]
+    next_position = torch.arange(prompt_length, prompt_length + width, device=device, dtype=torch.int32)[None]
+    length = prompt_length
+    for start in range(0, budget, width):
+        tokens = ids if start == 0 else ids[:, -width:]
+        enc_mask = {}
+        for layer, kind in enumerate(text_config.layer_types):
+            if kind in enc_mask:
+                continue
+            length_kv, offset = cache.get_mask_sizes(tokens.size(1), layer)
+            keys = torch.arange(offset, offset + length_kv, device=device)
+            query = position[..., None]
+            valid = keys <= query
+            if kind == "sliding_attention":
+                valid = valid & (keys > query - text_config.sliding_window)
+            bias = torch.zeros(valid.shape, dtype=model.dtype, device=device)
+            enc_mask[kind] = bias.masked_fill_(~valid, torch.finfo(model.dtype).min)[:, None]
+
+        cache = model.model.encoder(
+            input_ids=tokens, attention_mask=enc_mask, cache=cache, position_ids=position, **kwargs
+        ).cache
+        yield None
+        draft, signal, dec_mask, stable = model._prepare_denoiser_inputs(
+            query_mask, cache, sampler, adaptive_stop, batch, device, kwargs
+        )
+        best = draft
+        for step in range(config.max_denoising_steps, 0, -1):
+            draft, best, signal, stable = model._denoising_step(
+                model.forward,
+                draft,
+                best,
+                ids,
+                next_position,
+                signal,
+                dec_mask,
+                cache,
+                stable,
+                step,
+                sampler,
+                processor,
+                adaptive_stop,
+                **kwargs,
+            )
+            if step == 1 or stable.all():
+                break
+            yield None
+        ids = torch.cat((ids, best), dim=1)
+        yield best[:, : budget - start]
+        length, query_mask, mask, position, next_position = model._prepare_kwargs_for_next_canvas(
+            mask, query_mask, next_position, width, length
+        )
+
+
+def _nemotron_blocks(model, ids, budget, eos, options, page_size):
+    opts = dict(options)
+    if "block_length" not in opts:
+        # The native sampler requires a whole number of blocks. Choose a divisor
+        # of the requested budget when the caller did not specify a width.
+        from math import gcd
+        opts["block_length"] = gcd(budget, model.config.block_size)
+    if len(eos) == 1:
+        opts["eos_token_id"] = next(iter(eos))
+    cache = BlockDiffusionCache(model.config, ids.size(1) + budget, page_size, full_cache=True)
+    yield from model._generate_blocks(ids, max_new_tokens=budget, initial_cache=cache, **opts)
+
+
+def _native_refinement(model, ids, budget, eos, options, page_size):
+    """Dream refines a bidirectional sequence; LLaDA2 uses its checkpoint's version-specific edit loop."""
+    if model.config.model_type.lower() == "dream":
+        output = model.diffusion_generate(ids, max_new_tokens=budget, **options)
+        sequences = getattr(output, "sequences", output)
+        yield sequences[:, ids.size(1) :]
+        return
+    options = dict(options)
+    # All versions expose the same public entry point, but preview returns the prompt as well.
+    options["eos_id"] = next(iter(eos)) if len(eos) == 1 else None
+    options["eos_early_stop"] = False
+    mask_id = getattr(model.config, "mask_token_id", None)
+    if mask_id is not None:
+        options.setdefault("mask_id", mask_id)
+    output = model.generate(ids, gen_length=budget, **options)
+    if model.config.llada_version == "2.0-mini-preview":
+        output = output[:, ids.size(1) :]
+    yield output
+
+
+class DiffusionDispatch:
+    """Token-event dispatcher for DiffusionGemma, Dream and LLaDA2 text generation.
+
+    Submit equal-length prompts with the same budget and EOS set to batch compatible native
+    samplers. LLaDA2's native edit loop accepts one prompt. Gemma advances one encoder or
+    denoising pass per cohort per step. Dream and LLaDA2 finish the native refinement loop
+    before emitting tokens. Each emitted tuple is (request_id, token_id, finished).
+    """
+
+    def __init__(self, model, *, max_batch_size=8, page_size=16, generation_kwargs=None, forward_context=nullcontext):
+        if not supports_diffusion_dispatch(model):
+            raise ValueError("model does not expose a supported native diffusion sampler")
+        self.max_batch_size = index(max_batch_size)
+        if self.max_batch_size < 1:
+            raise ValueError("max_batch_size must be positive")
+        self.page_size = index(page_size)
+        if self.page_size < 1:
+            raise ValueError("page_size must be positive")
+        self.forward_context = forward_context
+        self.model = model
+        self.device = torch.device(model.device)
+        self.stream = torch.cuda.current_stream(self.device) if self.device.type == "cuda" else None
+        self.family = model.config.model_type.lower()
+        text_config = getattr(model.config, "text_config", model.config)
+        self.vocab_size = text_config.vocab_size
+        self.options = dict(generation_kwargs or {})
+        self._waiting = deque()
+        self._requests = {}
+        self._cohorts = []
+        self._lock = Lock()
+
+    def submit(self, request_id, input_ids, *, max_new_tokens, eos_token_ids=()):
+        tokens = tuple(map(index, input_ids))
+        budget = index(max_new_tokens)
+        eos = frozenset(map(index, eos_token_ids))
+        if self.family == "nemotron_labs_diffusion" and not eos:
+            configured = self.options.get("eos_token_id", getattr(self.model.config, "eos_token_id", None))
+            if configured is not None:
+                eos = frozenset([configured] if isinstance(configured, int) else configured)
+        if not tokens or budget < 1:
+            raise ValueError("a nonempty prompt and positive max_new_tokens are required")
+        if any(not 0 <= token < self.vocab_size for token in (*tokens, *eos)):
+            raise ValueError("token ID outside model vocabulary")
+        with self._lock:
+            if request_id in self._requests:
+                raise ValueError("duplicate request ID")
+            req = _Request(request_id, tokens, budget, eos)
+            self._requests[request_id] = req
+            self._waiting.append(req)
+
+    def cancel(self, request_id):
+        with self._lock:
+            request = self._requests.pop(request_id, None)
+            if request is None:
+                return False
+            self._waiting = deque(row for row in self._waiting if row is not request)
+            self._prune()
+            return True
+
+    def _live(self, row):
+        return self._requests.get(row.ident) is row
+
+    def _prune(self):
+        for rows, iterator in self._cohorts[:]:
+            if not any(map(self._live, rows)):
+                iterator.close()
+                self._cohorts.remove((rows, iterator))
+
+    def _admit(self):
+        room = self.max_batch_size - sum(len(rows) for rows, _ in self._cohorts)
+        while self._waiting and room:
+            first = self._waiting.popleft()
+            rows = [first]
+            if self.family != "llada2_moe":
+                for other in list(self._waiting):
+                    if len(rows) == room:
+                        break
+                    if (len(other.tokens), other.budget, other.eos) == (len(first.tokens), first.budget, first.eos):
+                        rows.append(other)
+                        self._waiting.remove(other)
+            ids = torch.tensor([r.tokens for r in rows], device=self.device)
+            sampler = {"diffusion_gemma": _gemma_canvases, "nemotron_labs_diffusion": _nemotron_blocks}.get(
+                self.family, _native_refinement
+            )
+            self._cohorts.append(
+                (rows, sampler(self.model, ids, first.budget, first.eos, self.options, self.page_size))
+            )
+            room -= len(rows)
+
+    @torch.inference_mode()
+    def step(self):
+        stream_scope = torch.cuda.stream(self.stream) if self.stream is not None else nullcontext()
+        with self._lock, self.forward_context(), stream_scope:
+            try:
+                self._admit()
+                events = []
+                for rows, sampler in self._cohorts:
+                    block = next(sampler)
+                    if block is None:
+                        continue
+                    for row, values in zip(rows, block.tolist(), strict=True):
+                        if not self._live(row):
+                            continue
+                        for i, token in enumerate(values):
+                            row.produced += 1
+                            final_native_token = self.family not in {"diffusion_gemma", "nemotron_labs_diffusion"} and i == len(values) - 1
+                            done = row.produced == row.budget or token in row.eos or final_native_token
+                            events.append((row.ident, token, done))
+                            if done:
+                                del self._requests[row.ident]
+                                break
+                self._prune()
+                return events
+            except Exception:
+                for _, sampler in self._cohorts:
+                    sampler.close()
+                self._cohorts.clear()
+                self._waiting.clear()
+                self._requests.clear()
+                raise

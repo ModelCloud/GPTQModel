@@ -327,7 +327,7 @@ def test_maybe_generate_ebss_passes_quantize_device_and_layer_prefixes(monkeypat
     wrapper = BaseQModel.__new__(BaseQModel)
     torch.nn.Module.__init__(wrapper)
     wrapper.model = model
-    wrapper.turtle_model = None
+    wrapper.checkpoint_source = None
     wrapper.quantize_config = SimpleNamespace(
         moequant=MoEQuantConfig(
             agq=False,

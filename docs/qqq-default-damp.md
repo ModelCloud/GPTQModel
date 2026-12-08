@@ -53,4 +53,4 @@ for existing QQQ users, not a no-op.
 ## Validation
 
 `tests/test_qqq_config.py::test_qqq_default_damp_percent_matches_gptq` pins the
-default for both `QQQConfig` and `QuantizeConfig(... method=METHOD.QQQ)`.
+default for `QQQConfig`.

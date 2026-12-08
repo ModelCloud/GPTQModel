@@ -42,11 +42,13 @@ class TestBrumby(ModelTest):
             "acc": {"value": 0.71, "floor_pct": 0.05, "ceil_pct": 0.10},
         },
     }
+    # Fast mode quantizes only the first decoder layer and scores 32 ARC rows, so
+    # this baseline is measured under that configuration, not the full-model card.
     EVAL_TASKS_FAST = {
         "arc_challenge": {
             "evalution_batch_size": 8,
             "evalution_suite_kwargs": {"max_rows": 32},
-            "acc": {"value": 0.89, "floor_pct": 0.10, "ceil_pct": 1.0},
+            "acc": {"value": 0.53125, "floor_pct": 0.10, "ceil_pct": 1.0},
         },
     }
 

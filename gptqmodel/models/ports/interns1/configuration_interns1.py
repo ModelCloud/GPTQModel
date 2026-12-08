@@ -102,8 +102,8 @@ class InternS1VisionConfig(PretrainedConfig):
         initializer_range=0.02,
         norm_type="layer_norm",
         layer_norm_eps=1e-06,
-        image_size=[448, 448],
-        patch_size=[14, 14],
+        image_size=None,
+        patch_size=None,
         num_channels=3,
         use_mask_token=False,
         use_absolute_position_embeddings=True,
@@ -128,10 +128,12 @@ class InternS1VisionConfig(PretrainedConfig):
         self.layer_norm_eps = layer_norm_eps
         self.drop_path_rate = drop_path_rate
 
+        image_size = [448, 448] if image_size is None else image_size
+        patch_size = [14, 14] if patch_size is None else patch_size
         image_size = image_size if isinstance(image_size, (list, tuple)) else (image_size, image_size)
         patch_size = patch_size if isinstance(patch_size, (list, tuple)) else (patch_size, patch_size)
-        self.image_size = image_size
-        self.patch_size = patch_size
+        self.image_size = list(image_size)
+        self.patch_size = list(patch_size)
 
         self.num_channels = num_channels
         self.use_mask_token = use_mask_token

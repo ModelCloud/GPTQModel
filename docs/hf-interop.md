@@ -68,7 +68,7 @@ multimodal families store language weights under `model.layers.*` and vision
 weights under `visual.*`. Transformers 5 exposes them as
 `model.language_model.layers.*` and `model.visual.*`.
 
-The LazyTurtle quantization path already applied the model's checkpoint
+The CheckpointSource quantization path already applied the model's checkpoint
 conversion map. The quantized load path did not, so `GPTQModel.load` rejected
 the checkpoint as missing every `qweight`.
 
@@ -91,7 +91,7 @@ converter is used in three places:
 | Call site | Direction | Purpose |
 | --- | --- | --- |
 | `validate_checkpoint_qweights` | runtime to checkpoint | Accept the legacy spelling of a serialized module |
-| v1 `load_checkpoint_in_model_then_tie_weights` | checkpoint to runtime | Remap legacy keys before Accelerate assigns tensors |
+| v1 `load_checkpoint_in_model_then_tie_weights` | checkpoint to runtime | Remap legacy keys before the checkpoint loader assigns tensors |
 | non-v1 `load_checkpoint_in_model_then_tie_weights` | checkpoint to runtime | Same, for AWQ/GPTQ_V2 and other formats |
 
 The map is idempotent: a checkpoint already written with runtime keys does not
@@ -152,8 +152,15 @@ unknown name, `supports_quant_method` only warns
 `from_pretrained` then random-initializes every linear layer. GPT-QModel
 publishes several layouts Transformers does not implement (`bitsandbytes`,
 `exl3`, `qqq`, `paro`, `macaq`, `nf12`, `tt-blockfloat`) plus the
-deliberate `gptqmodel_gguf` alias. FP8 has no alias: a loaded production FP8
+deliberate `gptqmodel_gguf` and `gptqmodel_sinq` aliases. The plain `sinq`
+name is owned by Transformers 5.23's `SinqHfQuantizer`, which expects the
+official `W_q` / `meta` layout, so GPT-QModel publishes the non-colliding
+`gptqmodel_sinq` alias instead. FP8 has no alias: a loaded production FP8
 checkpoint keeps its own `quant_method: "fp8"`, which Transformers implements.
+SINQ checkpoints also write
+`"gptqmodel": {"load_with": "GPTQModel.load", "hf_compatible": false}` to
+`config.json` and `quantize_config.json` so a reader can detect the required
+loader without guessing from `quant_method` alone.
 
 GPT-QModel registers no refusing quantizer for these names: plain Transformers
 keeps its own warn-and-random-init behaviour. The names live in the single
@@ -178,7 +185,7 @@ flowchart TD
 GPT-QModel no longer writes FP8 checkpoints: FP8 is load-only, and the
 checkpoints it loads are production FP8 (`FineGrainedFP8`, DeepSeek/Qwen block
 scales, NVIDIA ModelOpt, MXFP8, NVFP8) that publish the standard `fp8` name.
-`_serialize_export_quant_method` therefore only has to special-case GGUF.
+`_serialize_export_quant_method` therefore has to special-case GGUF and SINQ.
 Transformers 5 registers `bitsandbytes_4bit` and `bitsandbytes_8bit`, not the
 plain `bitsandbytes` that GPT-QModel writes, so that name is in the table like
 the other GPT-QModel-only layouts. The per-format table also appears in
@@ -187,6 +194,8 @@ the other GPT-QModel-only layouts. The per-format table also appears in
 | Situation | Behaviour |
 | --- | --- |
 | Checkpoint with `quant_method: exl3` in plain Transformers | warning + random Linear weights (Transformers' own behaviour) |
+| Checkpoint with `quant_method: gptqmodel_sinq` in plain Transformers | warning + random Linear weights; `SinqHfQuantizer` is not selected |
+| Checkpoint with `quant_method: sinq` in plain Transformers | `SinqHfQuantizer`, which expects the official `W_q` / `meta` layout |
 | Same checkpoint through `GPTQModel.load` | loads |
 | `quant_method` Transformers already implements | its own quantizer |
 | save of a GPT-QModel-only layout | `hf_compat_warnings` entry naming `GPTQModel.load` |
@@ -196,7 +205,7 @@ the other GPT-QModel-only layouts. The per-format table also appears in
 Transformers calls the quantizer's layer replacement *before* it resolves
 `device_map="auto"` from `max_memory`, and it never forwards `max_memory` to
 the quantizer. `hf_select_quant_linear{,_v2}` therefore receive an unresolved
-accelerate keyword, not a placement.
+Accelerate-style keyword, not a placement.
 
 Previously `hf_normalize_device_device_map` expanded the keyword to every
 visible GPU and validated the result, so on a host whose GPUs span
@@ -204,7 +213,7 @@ compute-capability groups the load was refused before `max_memory` was
 considered, even when the budget named one card. `GPTQModel.load` resolves the
 budget itself (#4632/#4747).
 
-`hf_normalize_device_device_map` now normalizes an accelerate keyword to the
+`hf_normalize_device_device_map` now normalizes an Accelerate-style keyword to the
 accelerator *family* (`defer_keyword_placement`) instead of a concrete ordinal
 (#5084). A family selector makes kernel selection validate the candidate
 against every visible device, so whichever card the budget names is served; a
@@ -232,7 +241,72 @@ flowchart TD
 GPT-QModel no longer hooks the Transformers load after dispatch, so a
 *resolved* mixed-capability `hf_device_map` is not refused on that path.
 
+### Post-dispatch reselection for CPU/disk offload
+
+Transformers dispatches before it calls `hf_gptqmodel_post_init`, so AUTO can
+still hold `MarlinLinear` / `AwqMarlinLinear` on layers that Accelerate then
+offloads to CPU or disk. The bridge recognizes Accelerate's offload hooks and
+weights maps as well as `gptqmodel.weight_loader`'s (`_hook_types`), because a
+plain-Transformers `device_map` load is dispatched by Accelerate while
+`GPTQModel.load` uses its own placement (see
+[WeightLoader: Accelerate scope](weight-loader.md#accelerate-scope)). Marlin's `post_init` needs resident CUDA tensors and
+a writable in-memory snapshot, so the bridge reinterprets only the layers that
+cannot initialize; all-GPU layers and the writable CPU snapshot path (#5022)
+stay on Marlin (#6152).
+
+```mermaid
+flowchart TD
+    A["hf_gptqmodel_post_init after dispatch"] --> B{"kernel declares<br/>OFFLOAD_REPLACEMENT?"}
+    B -->|"no"| C["shared gptqmodel_post_init"]
+    B -->|"yes"| D{"resolved placement cpu or disk?"}
+    D -->|"no"| C
+    D -->|"yes"| E{"payload is meta?"}
+    E -->|"no"| F["swap to CPU Torch kernel"]
+    E -->|"yes"| G{"writable in-memory snapshot?"}
+    G -->|"yes"| H["keep Marlin and repack snapshot"]
+    G -->|"no"| I["convert v1 qzeros and swap to Triton/Torch"]
+    F --> C
+    H --> C
+    I --> C
+    style C fill:#d9f2d9,stroke:#2e7d32
+    style H fill:#d9f2d9,stroke:#2e7d32
+    style I fill:#d9f2d9,stroke:#2e7d32
+```
+
+| Situation | Behaviour |
+| --- | --- |
+| All-GPU resolved map | Marlin kept |
+| CPU-mapped layer with a writable in-memory snapshot | Marlin kept; #5022 repacks the snapshot |
+| Disk-backed layer | v1 qzeros converted into the map; layer swapped to `TritonV2Linear` / `AwqGEMMTritonLinear` |
+| All-CPU resident map, no dispatch hook | Layer swapped to `TorchLinear` / `AwqTorchLinear` |
+| Explicit `BACKEND.MARLIN` on a GPU-resident map | Marlin kept |
+
+The v1-to-v2 zero-point conversion runs in Optimum before this bridge, but an
+offloaded layer is meta then and the in-place `qzeros` copy is a no-op. The
+bridge converts the materialized tensor and publishes it back into the offload
+map, moving a disk-backed `qzeros` entry into the loader's writable in-memory
+state. The disk file itself is never rewritten.
+
 ## 7. Per-layer shape and kernel validation
+
+Both public selectors only normalize their own arguments and then share one
+body, `_hf_select` (`gptqmodel/utils/importer.py`). Each keeps its argument
+errors and their order; everything after normalization is the same code.
+
+```mermaid
+flowchart TD
+    V1["hf_select_quant_linear"] --> N1["GPTQ only, FORMAT(checkpoint_format.lower())<br/>pack_dtype int32, no dtype, meta pack_dtype ignored"]
+    V2["hf_select_quant_linear_v2"] --> N2["method and format enums, dtype, meta pack_dtype<br/>GEMV_FAST and llm-awq int16, zero_point sets sym"]
+    N1 --> S["_hf_select"]
+    N2 --> S
+    S --> D["no dtype: _hf_default_activation_dtype"]
+    D --> P["_hf_pack_backend"]
+    P --> Q["select_quant_linear"]
+    Q --> W["_shape_safe_gptq_selection<br/>GPTQ legacy qzeros wrapper"]
+    N1 -.->|"bad format"| E["ValueError"]
+    N2 -.->|"bad method, format or dtype"| E
+    style E fill:#f8d7da,stroke:#b02a37
+```
 
 `hf_select_quant_linear{,_v2}` return one kernel class for every replaced
 layer, so a kernel whose constructor rejects some widths can only be chosen
@@ -321,3 +395,9 @@ keeps its shape-blind `bool(candidates)` contract when no width is supplied.
 | `tests/test_hf_bridge_mixed_capability_5084.py` | A keyword map is not validated before `max_memory`; an explicit mixed map is |
 | `tests/test_hf_packing_api.py::test_hf_bridge_forwards_in_features_to_kernel_validation` | `in_features` reaches kernel validation; Marlin is skipped for a partial group and kept for a divisible width |
 | `tests/test_hf_bridge_missing_shape_6149.py` | Without `in_features`, an unvalidatable Marlin selection raises an actionable `ValueError`; a supplied width and `group_size=-1` keep their previous selection |
+| `tests/test_hf_bridge_cpu_offload_5022.py::test_hf_post_init_all_cpu_reselects_marlin` | An all-CPU map swaps Marlin for the CPU Torch kernel for GPTQ and AWQ |
+| `tests/test_hf_bridge_cpu_offload_5022.py::test_hf_post_init_disk_offloaded_marlin_reselects` | A disk-backed map swaps Marlin, materializes from the real map and restores meta |
+| `tests/test_hf_bridge_cpu_offload_5022.py::test_hf_post_init_disk_offload_converts_v1_qzeros` | A v1 checkpoint's disk-backed `qzeros` reach the map as v2 words |
+| `tests/test_hf_bridge_cpu_offload_5022.py::test_hf_post_init_cpu_snapshot_converts_v1_qzeros_before_repack` | The kept-Marlin CPU snapshot is repacked from converted v2 words |
+| `tests/test_hf_bridge_cpu_offload_5022.py::test_hf_reselect_keeps_all_gpu_marlin` | An all-GPU map keeps Marlin |
+| `tests/test_hf_bridge_cpu_offload_5022.py::test_hf_reselect_keeps_writable_cpu_offload_snapshot` | The #5022 in-memory snapshot path keeps Marlin |

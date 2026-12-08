@@ -9,6 +9,8 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 
 class DeepSeekV3QModel(BaseQModel):
+    awq_groups_from_tree_order = True
+
     shared_input_verified_model_types = frozenset({"deepseek_v3"})
 
     # Standalone Kimi-K2 uses the same architecture but has no native AutoConfig alias.

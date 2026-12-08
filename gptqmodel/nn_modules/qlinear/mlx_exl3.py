@@ -8,10 +8,19 @@ from functools import lru_cache
 import mlx.core as mx
 from mlx import nn
 
+from ...quantization import mlx_exl3_q4nx as _q4nx
 from ...quantization.mlx_exl3_hadamard import _exl3_hadamard_kernel
 
 
 _CODEBOOK_IDS = {"3inst": 0, "mcg": 1, "mul1": 2}
+_Q4NX_CODEBOOKS = ("q4nx", "r4nx")
+_Q4NX_RATES = (2.5, 3, 3.5)
+_R4NX_RATES = (2.5, 3, 3.5, 4.0)
+_Q4NX_TILE_COLUMNS = 512
+# A dense inner weight at or below this size (16 Mi values, 64 MB FP32)
+# is cheaper to decode in one call than through the tiled loop, which forces an
+# evaluation per output tile.
+_Q4NX_FULL_DECODE_VALUES = 16 * 1024 * 1024
 _ROW_THREADS = 64
 _FUSED_ROW_THREADS = 128
 _PREFILL_THREADS = 128
@@ -271,28 +280,86 @@ class MlxEXL3Linear(nn.Module):
 
     def __init__(self, in_features, out_features, bits, codebook="3inst", bias=False):
         super().__init__()
-        if codebook == "q4nx":
-            raise ValueError("Q4NX inference on Apple Silicon requires BACKEND.EXL3_TORCH.")
-        if bits not in range(1, 9):
+        self.q4nx_family = codebook in _Q4NX_CODEBOOKS
+        if self.q4nx_family:
+            rates = _Q4NX_RATES if codebook == "q4nx" else _R4NX_RATES
+            if bits not in rates:
+                supported = ", ".join(f"{rate:g}" for rate in rates)
+                raise ValueError(
+                    f"EXL3 {codebook} supports {supported} bpw, got {bits}"
+                )
+        elif bits not in range(1, 9):
             raise ValueError("EXL3 MLX inference supports integer bit rates from 1 through 8")
-        if codebook not in _CODEBOOK_IDS:
+        if not self.q4nx_family and codebook not in _CODEBOOK_IDS:
             raise ValueError(f"Unsupported EXL3 codebook: {codebook}")
         if in_features <= 0 or in_features % 128:
             raise ValueError("EXL3 input features must be a positive multiple of 128")
-        if out_features <= 0 or out_features % 128:
+        if out_features <= 0:
+            raise ValueError("EXL3 output features must be positive")
+        if not self.q4nx_family and out_features % 128:
             raise ValueError("EXL3 output features must be a positive multiple of 128")
         self.in_features = int(in_features)
         self.out_features = int(out_features)
-        self.bits = int(bits)
+        self.bits = bits if self.q4nx_family else int(bits)
         self.codebook = codebook
-        self.trellis = mx.zeros(
-            (in_features // 16, out_features // 16, bits * 16), dtype=mx.int16,
-        )
+        if self.q4nx_family:
+            self.stored_out_features = ((out_features + 127) // 128) * 128
+            words = 4 * int(4 * bits)
+            self.kv = words // 4
+            trellis_shape = (in_features // 16, self.stored_out_features // 16, words)
+        else:
+            self.stored_out_features = self.out_features
+            trellis_shape = (in_features // 16, self.out_features // 16, self.bits * 16)
+        self.trellis = mx.zeros(trellis_shape, dtype=mx.int16)
         self.suh = mx.ones((in_features,), dtype=mx.float16)
-        self.svh = mx.ones((out_features,), dtype=mx.float16)
+        self.svh = mx.ones((self.stored_out_features,), dtype=mx.float16)
         if bias:
             self.bias = mx.zeros((out_features,), dtype=mx.float16)
         self.freeze()
+
+    def _q4nx_forward(self, x):
+        rows = x.size // self.in_features
+        flat = _hadamard_128(
+            x.reshape(rows, self.in_features).astype(mx.float32) * self.suh,
+        )
+        if rows <= _q4nx.GEMV_MAX_TOKENS:
+            output = _q4nx.q4nx_gemv_mlx(
+                flat,
+                self.trellis,
+                kv=self.kv,
+                codebook=self.codebook,
+                in_features=self.in_features,
+                out_features=self.stored_out_features,
+            )
+            output = _hadamard_128(output) * self.svh[None, :]
+            output = output[:, : self.out_features]
+            if "bias" in self:
+                output = output + self.bias
+            return output
+        if self.in_features * self.stored_out_features <= _Q4NX_FULL_DECODE_VALUES:
+            inner = _q4nx.decode_inner_weight(
+                self.trellis, self.kv, codebook=self.codebook,
+            )
+            output = _hadamard_128(mx.matmul(flat, inner)) * self.svh[None, :]
+            output = output[:, : self.out_features]
+            if "bias" in self:
+                output = output + self.bias
+            return output
+        output = mx.zeros((rows, self.out_features), dtype=mx.float32)
+        tiles = self.stored_out_features // 16
+        for start in range(0, tiles, _Q4NX_TILE_COLUMNS // 16):
+            end = min(start + _Q4NX_TILE_COLUMNS // 16, tiles)
+            inner = _q4nx.decode_inner_weight(
+                self.trellis[:, start:end], self.kv, codebook=self.codebook,
+            )
+            tile = _hadamard_128(mx.matmul(flat, inner))
+            tile = tile * self.svh[start * 16 : end * 16][None, :]
+            columns = min(end * 16, self.out_features) - start * 16
+            output[:, start * 16 : start * 16 + columns] = tile[:, :columns]
+            mx.eval(output)
+        if "bias" in self:
+            output = output + self.bias
+        return output
 
     def __call__(self, x):
         if x.shape[-1] != self.in_features:
@@ -302,6 +369,9 @@ class MlxEXL3Linear(nn.Module):
             return mx.zeros(output_shape, dtype=x.dtype)
         if x.dtype not in (mx.float16, mx.bfloat16, mx.float32):
             raise ValueError(f"Unsupported EXL3 activation dtype: {x.dtype}")
+
+        if self.q4nx_family:
+            return self._q4nx_forward(x).reshape(output_shape).astype(x.dtype)
 
         rows = x.size // self.in_features
         padded_rows = ((rows + 15) // 16) * 16

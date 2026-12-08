@@ -2,7 +2,6 @@
 # SPDX-FileCopyrightText: 2024-2025 qubitium@modelcloud.ai
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
-from transformers import ProcessorMixin
 
 from gptqmodel.models.moe_lifecycle import GateUpDownMoELifecycleHooks
 
@@ -90,13 +89,3 @@ class Qwen3_5_MoeQModel(BaseQwen3VLGPTQ):
             },
         },
     ]
-
-    def load_processor(self) -> ProcessorMixin:
-        processor = getattr(self, "processor", None)
-        if processor is not None:
-            return processor
-        return self.loader.load_processor(
-            self.model_local_path,
-            config=self.model.config,
-            tokenizer=getattr(self.tokenizer, "tokenizer", self.tokenizer),
-        )

@@ -20,6 +20,7 @@ from gptqmodel.nn_modules.qlinear.macaq import MacaqLinear
 from gptqmodel.quantization.macaq import macaq_quantize_weight
 from gptqmodel.utils import macaq_triton
 from gptqmodel.utils.model import load_checkpoint_in_model_then_tie_weights
+from gptqmodel.weight_loader import Placement
 
 
 IN_FEATURES = 32
@@ -105,7 +106,7 @@ def test_checkpoint_round_trip_restores_the_wide_bias(tmp_path):
         target,
         checkpoint=str(checkpoint),
         dtype=torch.bfloat16,
-        device_map={"": "cpu"},
+        placement=Placement.single("cpu"),
     )
 
     assert target.proj.bias.dtype == torch.float32

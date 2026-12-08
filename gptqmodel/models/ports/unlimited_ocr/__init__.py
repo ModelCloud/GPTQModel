@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Vendored Transformers 5.23 generative task; the package path also binds the legacy alias."""
+"""Vendored Transformers generative task; the package path also binds the legacy alias."""
 
 from transformers import PreTrainedConfig
 from transformers import TokenizersBackend as UnlimitedOcrTokenizer
@@ -41,7 +41,7 @@ class UnlimitedOcrProcessor:
 
 
 class UnlimitedOcrForConditionalGeneration:
-    """Loader boundary only; successful construction returns the vendored 5.23 class."""
+    """Loader boundary only; successful construction returns the vendored class."""
 
     @staticmethod
     def _validate_attention(config, kwargs):

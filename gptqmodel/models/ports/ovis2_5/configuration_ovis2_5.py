@@ -37,6 +37,18 @@ class Ovis2_5_Config(PreTrainedConfig):
 
     def __init__(self, llm_config=None, vit_config=None, visual_vocab_size=65536,
                  hidden_size=None, min_pixels=448 * 448, max_pixels=None, **kwargs):
+        # Community checkpoints retain the original tensors and describe the
+        # same towers through the Transformers text_config/vision_config schema.
+        if "text_config" in kwargs or "vision_config" in kwargs:
+            if llm_config is not None or vit_config is not None:
+                raise ValueError("Ovis checkpoint mixes native and legacy tower configurations")
+            from .native_ovis import Ovis2_5VisionConfig
+
+            llm_config = kwargs.pop("text_config")
+            vision = Ovis2_5VisionConfig.from_dict(kwargs.pop("vision_config"))
+            vit_config = vision.navit_config()
+            visual_vocab_size = vision.vocab_size
+            kwargs["native_media_inputs"] = True
         llm_config = {} if llm_config is None else llm_config
         vit_config = {} if vit_config is None else vit_config
         if isinstance(llm_config, dict):

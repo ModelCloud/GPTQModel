@@ -25,7 +25,7 @@ def _is_vendored(cls):
 
 def test_lazy_mapping_enumerates_the_registry_table():
     mapping = auto.CONFIG_MAPPING
-    table = auto._registry.CONFIG
+    table = auto._local.CONFIG
     assert len(mapping) == len(table)
     assert list(mapping) == list(table)
     assert list(mapping.keys()) == list(table.keys())

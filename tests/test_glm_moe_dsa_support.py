@@ -6,17 +6,17 @@ import pytest
 import torch
 from defuser import convert_model
 from safetensors.torch import save_file
+from transformers.masking_utils import create_compression_mask
 from transformers.models.glm_moe_dsa.configuration_glm_moe_dsa import GlmMoeDsaConfig
 from transformers.models.glm_moe_dsa.modeling_glm_moe_dsa import (
     GlmMoeDsaForCausalLM,
 )
 
 from gptqmodel.models import auto
-from gptqmodel.models.definitions.deepseek_v4 import DeepSeekV4MTPQuantizationModel
 from gptqmodel.models.definitions.glm_moe_dsa import GlmMoeDsaQModel
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 from gptqmodel.utils.exl3_router_candidates import learned_router_ranked_choices
-from gptqmodel.utils.structure import LazyTurtle, alias_from_turtle_for_submodule
+from gptqmodel.weight_loader.source import CheckpointSource, materialize_submodule_from_source
 
 
 _UPSTREAM_GLM5_MODELING_SIGNATURE = {
@@ -98,7 +98,7 @@ def _tiny_glm_moe_dsa_config(num_hidden_layers: int = 4) -> GlmMoeDsaConfig:
     )
 
 
-def _build_lazy_turtle(tmp_path: Path, model: GlmMoeDsaForCausalLM) -> LazyTurtle:
+def _build_lazy_turtle(tmp_path: Path, model: GlmMoeDsaForCausalLM) -> CheckpointSource:
     # Persist a tiny real GLM checkpoint so the test exercises the checkpoint-backed lazy path.
     model_dir = tmp_path / "glm_source_model"
     model_dir.mkdir()
@@ -109,10 +109,10 @@ def _build_lazy_turtle(tmp_path: Path, model: GlmMoeDsaForCausalLM) -> LazyTurtl
         json.dumps({"weight_map": dict.fromkeys(state_dict, shard_name)}),
         encoding="utf-8",
     )
-    source = LazyTurtle.maybe_create(
+    source = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert source is not None
     return source
@@ -152,35 +152,11 @@ def test_glm_moe_dsa_module_tree_expands_dense_and_sparse_paths():
     assert "mlp.shared_experts.down_proj" in flat_modules
 
 
-def test_glm_moe_dsa_preserves_checkpoint_only_mtp_and_delegates_recovery(
-    monkeypatch,
-):
+def test_glm_moe_dsa_preserves_checkpoint_only_mtp_and_opts_into_recovery():
     assert GlmMoeDsaQModel.out_of_model_tensors == {
         "prefixes": ["model.layers.78"]
     }
-    sentinel = object()
-    observed = {}
-
-    def fake_recovery(self, **kwargs):
-        observed["self"] = self
-        observed.update(kwargs)
-        return sentinel
-
-    monkeypatch.setattr(
-        DeepSeekV4MTPQuantizationModel,
-        "zero_route_recovery_context",
-        fake_recovery,
-    )
-    model_def = GlmMoeDsaQModel.__new__(GlmMoeDsaQModel)
-    kwargs = {
-        "looper": object(),
-        "processor": object(),
-        "layer_module": torch.nn.Module(),
-        "subset": {},
-        "task_names": (),
-    }
-    assert model_def.zero_route_recovery_context(**kwargs) is sentinel
-    assert observed == {"self": model_def, **kwargs}
+    assert GlmMoeDsaQModel.zero_route_recovery is True
 
 
 def test_glm_moe_dsa_tiny_model_matches_definition():
@@ -246,7 +222,7 @@ def test_glm_moe_dsa_replay_propagates_topk_indices_to_shared_indexer_layer():
     position_ids = torch.arange(hidden_states.shape[1], dtype=torch.long).unsqueeze(0)
     position_embeddings = model.model.rotary_emb(hidden_states, position_ids=position_ids)
     # Direct layer calls bypass the model's causal-mask preparation.
-    causal_mask = torch.ones(8, 8, dtype=torch.bool).tril().unsqueeze(0).unsqueeze(0)
+    causal_mask = create_compression_mask(config, hidden_states, attention_mask=None)
     layer_kwargs = {
         "attention_mask": causal_mask,
         "position_ids": position_ids,
@@ -288,9 +264,9 @@ def test_glm_moe_dsa_lazy_turtle_restores_rotary_buffers_from_module_init(tmp_pa
     )
 
     turtle = _build_lazy_turtle(tmp_path, source_model)
-    alias_from_turtle_for_submodule(
+    materialize_submodule_from_source(
         target_model=shell_model,
-        turtle_model=turtle,
+        checkpoint_source=turtle,
         target_submodule=shell_model.model.rotary_emb,
         device=torch.device("cpu"),
     )

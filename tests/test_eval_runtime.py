@@ -52,7 +52,12 @@ class TestEvalRuntime(unittest.TestCase):
            acc_norm_score = metrics.get('accuracy,loglikelihood_norm')
 
            # self.assertGreaterEqual(acc_score, self.acc_score, "acc score does not match expected result")
-           self.assertGreaterEqual(acc_norm_score, 0.3400, "acc_norm score does not match expected result")
+           # 0.337884 measured on GPU 3 (1172 ARC-Challenge samples) at
+           # aff56aa1a, the last main commit before #6473; the same score at
+           # d2dfb9385 (5.23 port), 0071b1aa0 (pre-port) and with #6676. The
+           # 0.34 gate is 0.15 binomial SE above that score (SE=0.0138); keep
+           # a floor 1.3 SE below it so a >5% regression still fails.
+           self.assertGreaterEqual(acc_norm_score, 0.3200, "acc_norm score does not match expected result")
 
     def test_eval_path(self):
        if not requires_nvidia_cuda():

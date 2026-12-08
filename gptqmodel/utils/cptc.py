@@ -15,6 +15,7 @@ from .cpp import (
     default_torch_ops_build_root,
     jit_disable_fma_contraction_flag,
 )
+from .cptc_cpu import cpu_ops
 from .logger import setup_logger
 
 
@@ -70,3 +71,12 @@ def native_ops(device: torch.device):
         log.warn.once(f"CPTC native extension unavailable, using Torch: {_EXTENSION.last_error_message()}")
         return None
     return _EXTENSION.namespace_object()
+
+
+def encoder_ops(device: torch.device, *, bits: int, trellis_depth: int):
+    """Resolve the native encoder, skipping CPU JIT for independent symbols."""
+    if not isinstance(device, torch.device):
+        device = torch.device(device)
+    if device.type == "cpu":
+        return cpu_ops() if trellis_depth > bits else None
+    return native_ops(device)

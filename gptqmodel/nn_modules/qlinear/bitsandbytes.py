@@ -10,9 +10,10 @@ from typing import Dict, Optional, Tuple
 
 import torch
 import torch.nn as nn
-import transformers
 from packaging import version
 from torch.nn.modules.conv import _ConvNd
+
+from gptqmodel_torch.layout import is_transformers_conv1d
 
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
@@ -22,6 +23,7 @@ from ...quantization.config import (
 )
 from ...utils.backend import BACKEND
 from ...utils.cpu_features import cpu_bf16x3_matmul, has_avx512_bf16
+from ...utils.host import to_cpu
 from ...utils.kernel import resolve_kernel_config
 from ...utils.logger import setup_logger
 from . import WeightOnlyQuantLinear
@@ -255,7 +257,7 @@ def _triton_backend():
 
 
 def _mlx_array_to_cpu_tensor(value) -> torch.Tensor:
-    return torch.from_dlpack(value).cpu().contiguous()
+    return to_cpu(torch.from_dlpack(value)).contiguous()
 
 
 def _quantize_4bit_weight_mlx_to_torch(
@@ -430,7 +432,7 @@ def _int8_fp32_epilogue_scale(
     # multiplied by values below one: no intermediate can overflow.
     scaled = mm_out.to(torch.float32) * (row_mant / 127.0) * (col_mant / 127.0)
     # ``ldexp`` launches on the *current* CUDA device and faults when the
-    # operands live on another one (a ``device_map`` split, or a caller that
+    # operands live on another one (a multi-device placement, or a caller that
     # left ``cuda:0`` current while this layer sits on ``cuda:1``) (#5263).
     with tensor_device_context(scaled):
         return torch.ldexp(scaled, row_exp + col_exp)
@@ -533,7 +535,7 @@ def _weight_to_matrix(linear: nn.Module) -> torch.Tensor:
     weight = linear.weight.detach()
     if isinstance(linear, _ConvNd):
         weight = weight.flatten(1)
-    if isinstance(linear, transformers.pytorch_utils.Conv1D):
+    if is_transformers_conv1d(linear):
         weight = weight.T
     return weight
 
@@ -594,6 +596,9 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
         "weight_quant_state",
         "weight_scb",
     )
+    # The 4-bit QuantState is JSON bytes whose length depends on the serialized
+    # `nested_offset` float, so the template-sized buffer can be a few bytes short.
+    VARIABLE_SHAPE_BUFFERS = ("weight_quant_state",)
 
     # Measured on RTX 4090 (sm_89), RTX 5090 (sm_120) and Radeon R9700
     # (gfx1201) with torch 2.15/2.16: dynamo, aot_eager, inductor and
@@ -1064,7 +1069,7 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
         self._cpu_packing_disabled = False
         bnb = import_bitsandbytes()
         weight = _apply_optional_smoother(
-            _weight_to_matrix(linear).to(device="cpu").clone(),
+            to_cpu(_weight_to_matrix(linear)).clone(),
             smooth=smooth,
             group_size=self.smooth_block_size(),
             maxq=2 ** int(self.bits) - 1,
@@ -1116,7 +1121,7 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
             # the forward epilogue casts it once, after the exact INT32 product.
             # The 4-bit kernel still takes its bias at the compute dtype.
             bias_dtype = self.compute_dtype if self.is_4bit else torch.float32
-            bias = linear.bias.detach().to(device="cpu", dtype=bias_dtype).contiguous()
+            bias = to_cpu(linear.bias.detach(), dtype=bias_dtype).contiguous()
             if "bias" in self._buffers:
                 self._buffers["bias"] = bias
             else:

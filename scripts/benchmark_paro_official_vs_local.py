@@ -15,7 +15,7 @@ from typing import Any
 
 import torch
 import torch.nn.functional as F
-from safetensors.torch import load_file, save_file
+from gptqmodel.utils.safe import safetensors_load_file as load_file, safetensors_save_file as save_file
 from tabulate import tabulate
 from torch import nn
 from transformers import AutoModelForCausalLM, AutoTokenizer

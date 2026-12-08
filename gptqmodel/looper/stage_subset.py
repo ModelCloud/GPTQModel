@@ -15,11 +15,11 @@ MoE chunking, coverage handling, and device routing are easier to reason about.
 
 from __future__ import annotations
 
+import functools
 import logging
 import os
 import threading
 import time
-from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Literal, Optional, Tuple
 
@@ -44,6 +44,7 @@ from ..quantization.config import (
 )
 from ..utils.device import get_device
 from ..utils.device_telemetry import emit_device_telemetry
+from ..utils.exl3_router_candidates import zero_route_recovery_context
 from ..utils.logger import setup_logger
 from ..utils.looper_helpers import normalize_device_like, select_forward_devices
 from ..utils.python import has_gil_control, has_gil_disabled
@@ -108,6 +109,8 @@ class SubsetPlan:
     module_chunks: List[Dict[str, NamedModule]]
     ordered_module_names: List[str] = field(default_factory=list)
     restore_forward_device_overrides: bool = True
+    # Position in layer_module_groups(); empty groups get no plan.
+    group_index: int = 0
 
     def __post_init__(self) -> None:
         """Freeze an explicit ordered module list for forward replay decisions."""
@@ -160,14 +163,24 @@ class SubsetStageResult:
     plan: Optional[SubsetPlan]
 
 
-def _collect_worker_results(futures, prior_error: Optional[BaseException] = None):
-    """Resolve every submitted worker before propagating the first error."""
+def _collect_worker_results(
+    futures,
+    prior_error: Optional[BaseException] = None,
+    on_result: Optional[Callable[[Any], None]] = None,
+):
+    """Resolve every submitted worker before propagating the first error.
+
+    ``on_result`` sees each result in submission order as soon as it resolves.
+    """
 
     results = []
     worker_error = None
     for future in futures:
         try:
-            results.append(future.result())
+            result = future.result()
+            if on_result is not None:
+                on_result(result)
+            results.append(result)
         except _WORKER_FAILURES as exc:
             if worker_error is None:
                 worker_error = exc
@@ -451,6 +464,7 @@ def build_subset_plan(
     fallback,
     layer_inputs: List[List[torch.Tensor]],
     planning_layer_modules: Optional[List[List[str]]] = None,
+    group_index: int = 0,
 ) -> SubsetPlan:
     """Plan subset execution before any hooks, forwards, or quant work begin.
 
@@ -566,29 +580,12 @@ def build_subset_plan(
                             forward_device_map[module_name] = target_device
 
     # A model may keep selected leaf modules on CPU even while replaying their layer on GPU.
-    placement_override = getattr(looper.gptq_model, "forward_device_for_module", None)
-    placement_override_active = getattr(looper.gptq_model, "has_forward_device_overrides", None)
-    placement_override_active = (
-        callable(placement_override)
-        and callable(placement_override_active)
-        and placement_override_active()
-    )
+    placement_override = looper.gptq_model.forward_device_for_module
+    placement_override_active = looper.gptq_model.has_forward_device_overrides()
 
     if moe_strategy_active and moe_groups and moe_devices:
         for module_name, named_module in subset.items():
             preferred_device = forward_device_map.get(module_name)
-            distributed_device = normalize_device_like(
-                named_module.state.get("distributed_quant_device")
-            )
-            if distributed_device is not None:
-                if distributed_device not in moe_devices:
-                    raise ValueError(
-                        "Distributed expert quantization assigned "
-                        f"{module_name} to {distributed_device}, outside the "
-                        f"configured MoE device pool {moe_devices}."
-                    )
-                preferred_device = distributed_device
-                forward_device_map[module_name] = distributed_device
             if preferred_device is not None:
                 named_module.state["preferred_quant_device"] = preferred_device
 
@@ -676,7 +673,29 @@ def build_subset_plan(
         calibration_coverage_policy=calibration_coverage_policy,
         module_chunks=module_chunks,
         restore_forward_device_overrides=restore_forward_device_overrides,
+        group_index=group_index,
     )
+
+
+def layer_module_groups(
+    looper: "ModuleLooper",
+    processor: LoopProcessor,
+    layer_modules: List[List[str]],
+    layers_prefix: Optional[str],
+) -> List[List[str]]:
+    """Return the module-name groups a decoder layer runs as subsets, in order.
+
+    Concurrent tree branches may declare different quantizable leaves.  Use
+    the branch that owns this layer instead of the flat union so a text layer
+    is never asked to resolve a vision-only leaf (and vice versa).
+    """
+    branch_layer_modules = looper.layer_modules_for_prefix(layers_prefix, planning=False)
+    if branch_layer_modules is not None:
+        layer_modules = branch_layer_modules
+    if processor.forward.all_modules_in_single_pass:
+        # Native-style processors consume one merged replay over the whole layer.
+        return [sum(layer_modules, [])]
+    return layer_modules
 
 
 def build_layer_subset_plans(
@@ -696,30 +715,20 @@ def build_layer_subset_plans(
 ) -> List[SubsetPlan]:
     """Build every subset plan for one processor before layer execution starts."""
 
-    # Concurrent tree branches may declare different quantizable leaves.  Use
-    # the branch that owns this layer instead of the flat union so a text layer
-    # is never asked to resolve a vision-only leaf (and vice versa).
-    branch_layer_modules = looper.layer_modules_for_prefix(layers_prefix, planning=False)
-    if branch_layer_modules is not None:
-        layer_modules = branch_layer_modules
     branch_planning_modules = looper.layer_modules_for_prefix(layers_prefix, planning=True)
     if branch_planning_modules is not None:
         planning_layer_modules = branch_planning_modules
 
-    forward = processor.forward
     if embedding_module_name is not None:
         module_name_groups = [[embedding_module_name]]
+    elif is_lm_head_module:
+        module_name_groups = [[looper.gptq_model.lm_head]]
     else:
-        module_name_groups = [[looper.gptq_model.lm_head]] if is_lm_head_module else layer_modules
-
-    if forward.all_modules_in_single_pass:
-        # Native-style processors consume one merged replay over the whole layer.
-        # Build one plan up front so the layer stage does not keep re-deriving
-        # merged subset state while it is also coordinating execution.
-        module_name_groups = [sum(module_name_groups, [])]
+        module_name_groups = layer_module_groups(looper, processor, layer_modules, layers_prefix)
 
     subsets: List[Dict[str, NamedModule]] = []
-    for names in module_name_groups:
+    group_indices: List[int] = []
+    for group_index, names in enumerate(module_name_groups):
         subset = looper.create_named_modules(
             module,
             full,
@@ -735,6 +744,7 @@ def build_layer_subset_plans(
         # exclusions so execution only sees real work.
         if subset:
             subsets.append(subset)
+            group_indices.append(group_index)
 
     # Lazy packed checkpoints can leave forward-only (`:!`) linear leaves on
     # META because no quantization subset preprocesses them. Wrap only those
@@ -774,8 +784,9 @@ def build_layer_subset_plans(
             fallback=fallback,
             layer_inputs=layer_inputs,
             planning_layer_modules=planning_layer_modules,
+            group_index=group_index,
         )
-        for index, subset in enumerate(subsets)
+        for index, (subset, group_index) in enumerate(zip(subsets, group_indices))
     ]
 
 
@@ -880,6 +891,12 @@ def _emit_shared_input_hessian_dedup_telemetry(
     )
 
 
+def _processor_name(processor: LoopProcessor) -> str:
+    """Return the display name subset events and logs report for ``processor``."""
+
+    return processor.name() if hasattr(processor, "name") else type(processor).__name__
+
+
 def _run_single_subset_pass(
     looper: "ModuleLooper",
     processor: LoopProcessor,
@@ -921,6 +938,7 @@ def _run_single_subset_pass(
     subset_index = plan.subset_index
     subset_total = plan.subset_total
     forward = processor.forward
+    processor_name = _processor_name(processor)
     calibration_coverage_policy = plan.calibration_coverage_policy
     forward_row_counts = plan.forward_row_counts
     batch_count = plan.batch_count
@@ -929,17 +947,9 @@ def _run_single_subset_pass(
         plan.execute_forward if execute_forward is None else execute_forward
     )
     capture_restored = False
-    restore_capture = getattr(
-        processor, "restore_subset_capture_frontier", None
-    )
-    if (
-        execute_forward
-        and not plan.need_forward_outputs
-        and not forward.capture_layer_context
-        and callable(restore_capture)
-    ):
+    if execute_forward and not plan.need_forward_outputs and not forward.capture_layer_context:
         capture_restored = bool(
-            restore_capture(
+            processor.restore_subset_capture_frontier(
                 layer_index=layer_index,
                 subset_index=subset_index,
                 subset_total=subset_total,
@@ -949,17 +959,13 @@ def _run_single_subset_pass(
         if capture_restored:
             execute_forward = False
     if execute_forward and not capture_restored:
-        restore_capture_batches = getattr(
-            processor, "restore_subset_capture_batches", None
+        processor.restore_subset_capture_batches(
+            layer_index=layer_index,
+            subset_index=subset_index,
+            subset_total=subset_total,
+            expected_batches=batch_count,
+            subset=subset,
         )
-        if callable(restore_capture_batches):
-            restore_capture_batches(
-                layer_index=layer_index,
-                subset_index=subset_index,
-                subset_total=subset_total,
-                expected_batches=batch_count,
-                subset=subset,
-            )
 
     handle = []
 
@@ -1158,7 +1164,7 @@ def _run_single_subset_pass(
                 layer_index,
                 subset_index + 1,
                 subset_total,
-                getattr(processor, "name", type(processor).__name__),
+                processor_name,
                 len(subset),
             )
         else:
@@ -1167,7 +1173,7 @@ def _run_single_subset_pass(
                 layer_index,
                 subset_index + 1,
                 subset_total,
-                getattr(processor, "name", type(processor).__name__),
+                processor_name,
                 len(subset),
             )
 
@@ -1194,11 +1200,7 @@ def _run_single_subset_pass(
         execute_forward and forward.capture_layer_context
     )
     if capture_layer_forward_context:
-        subset_capture_override = getattr(
-            processor, "capture_layer_forward_context_during_subset", None
-        )
-        if callable(subset_capture_override):
-            capture_layer_forward_context = bool(subset_capture_override())
+        capture_layer_forward_context = bool(processor.capture_layer_forward_context_during_subset())
     need_outputs = execute_forward and (
         plan.need_forward_outputs or capture_layer_forward_context
     )
@@ -1206,9 +1208,7 @@ def _run_single_subset_pass(
     forward_source = f"{layer_descriptor}:subset{subset_index + 1}/{subset_total}"
     if execute_forward:
         try:
-            install_affinity_hooks = getattr(processor, "install_moe_affinity_hooks", None)
-            if callable(install_affinity_hooks):
-                install_affinity_hooks(module, subset, handle, model=looper.gptq_model)
+            processor.install_moe_affinity_hooks(module, subset, handle, model=looper.gptq_model)
             if subset_event_cb:
                 subset_event_cb(
                     stage="forward_start",
@@ -1216,7 +1216,7 @@ def _run_single_subset_pass(
                     subset_index=subset_index,
                     subset_total=subset_total,
                     module_names=subset_names,
-                    processor=getattr(processor, "name", type(processor).__name__),
+                    processor=processor_name,
                 )
         except BaseException:
             _release_capture_hooks()
@@ -1255,82 +1255,61 @@ def _run_single_subset_pass(
 
     forward_outputs = None
     if execute_forward:
-        capture_context_factory = getattr(
-            processor,
-            "subset_forward_capture_context",
-            None,
-        )
         try:
+            # The scale-probe, capture and zero-route recovery forwards replay the same batches.
+            run_forward_batches = functools.partial(
+                looper._run_forward_batches,
+                module=module,
+                processor=processor,
+                ordered_module_names=subset_names,
+                layer_inputs=layer_inputs,
+                layer_input_kwargs=layer_input_kwargs,
+                position_ids=position_ids,
+                attention_masks=attention_masks,
+                cur_layer_device=cur_layer_device,
+                is_lm_head_module=is_lm_head_module,
+                layer_index=layer_index,
+                progress_rows_per_batch=forward_row_counts,
+                progress_total_rows=plan.forward_total_rows,
+                preserve_module_devices=preserve_devices,
+            )
             # Build the capture context inside the guarded region so a failing
             # factory cannot strand the installed hooks (#4470).
-            capture_context = (
-                capture_context_factory(layer_module=module, subset=subset)
-                if callable(capture_context_factory)
-                else nullcontext()
-            )
+            capture_context = processor.subset_forward_capture_context(layer_module=module, subset=subset)
             # MoE lifecycle hooks need to know which subset is currently active.
             # Replay-only passes can disable that when they only need outputs.
             if disable_moe_hooks:
                 looper._current_subset = None
             else:
                 looper._current_subset = subset
-            begin_scale_probe = getattr(processor, "begin_activation_scale_probe", None)
-            end_scale_probe = getattr(processor, "end_activation_scale_probe", None)
             probing_scales = bool(
                 getattr(getattr(processor, "qcfg", None), "activation_mode", None) == "w4a_nvfp4"
-                and callable(begin_scale_probe)
-                and begin_scale_probe(subset, layer=module)
+                and processor.begin_activation_scale_probe(subset, layer=module)
             )
             if probing_scales:
                 try:
-                    looper._run_forward_batches(
-                        module=module,
-                        processor=processor,
+                    run_forward_batches(
                         current_subset=None if disable_moe_hooks else subset,
-                        ordered_module_names=subset_names,
-                        layer_inputs=layer_inputs,
-                        layer_input_kwargs=layer_input_kwargs,
-                        position_ids=position_ids,
-                        attention_masks=attention_masks,
-                        cur_layer_device=cur_layer_device,
-                        is_lm_head_module=is_lm_head_module,
                         shared_kv_cache_dict={},
-                        layer_index=layer_index,
                         need_outputs=False,
                         reuse_kv=False,
                         progress_pb=None,
                         progress_title=f"{forward_msg} (NVFP4 scale probe)",
                         progress_stage="NVFP4 scale probe",
-                        progress_rows_per_batch=forward_row_counts,
-                        progress_total_rows=plan.forward_total_rows,
                         force_serial=plan.subset_forward_serial,
-                        preserve_module_devices=preserve_devices,
                     )
                 finally:
-                    end_scale_probe(subset, layer=module)
+                    processor.end_activation_scale_probe(subset, layer=module)
             with capture_context:
-                forward_outputs = looper._run_forward_batches(
-                    module=module,
-                    processor=processor,
+                forward_outputs = run_forward_batches(
                     current_subset=None if disable_moe_hooks else subset,
-                    ordered_module_names=subset_names,
-                    layer_inputs=layer_inputs,
-                    layer_input_kwargs=layer_input_kwargs,
-                    position_ids=position_ids,
-                    attention_masks=attention_masks,
-                    cur_layer_device=cur_layer_device,
-                    is_lm_head_module=is_lm_head_module,
                     shared_kv_cache_dict=shared_kv_cache_dict,
-                    layer_index=layer_index,
                     need_outputs=need_outputs,
                     reuse_kv=reuse_kv,
                     progress_pb=forward_pb,
                     progress_title=forward_msg,
                     progress_stage="Forward",
-                    progress_rows_per_batch=forward_row_counts,
-                    progress_total_rows=plan.forward_total_rows,
                     force_serial=plan.subset_forward_serial,
-                    preserve_module_devices=preserve_devices,
                 )
         except BaseException:
             # A cancellation (StopMainLoop/StopForward) or a forward failure
@@ -1348,19 +1327,9 @@ def _run_single_subset_pass(
             if forward_pb is not None:
                 forward_pb.close()
 
-        plan_zero_recovery = getattr(
-            processor, "plan_subset_zero_route_recovery", None
-        )
-        zero_recovery_tasks = (
-            plan_zero_recovery(subset=subset, layer_module=module)
-            if callable(plan_zero_recovery)
-            else ()
-        )
+        zero_recovery_tasks = processor.plan_subset_zero_route_recovery(subset=subset, layer_module=module)
         if zero_recovery_tasks:
-            recovery_context_factory = getattr(
-                looper.gptq_model, "zero_route_recovery_context", None
-            )
-            if not callable(recovery_context_factory):
+            if not looper.gptq_model.zero_route_recovery:
                 raise RuntimeError(
                     "EXL3 route-coverage top-up is enabled but the model has no "
                     "direct-expert recovery implementation"
@@ -1385,12 +1354,11 @@ def _run_single_subset_pass(
                     subset_index=subset_index,
                     subset_total=subset_total,
                     module_names=list(zero_recovery_tasks),
-                    processor=getattr(
-                        processor, "name", type(processor).__name__
-                    ),
+                    processor=processor_name,
                 )
             try:
-                with recovery_context_factory(
+                with zero_route_recovery_context(
+                    looper.gptq_model,
                     looper=looper,
                     processor=processor,
                     layer_module=module,
@@ -1398,38 +1366,18 @@ def _run_single_subset_pass(
                     task_names=zero_recovery_tasks,
                 ) as replay_required:
                     if replay_required is not False:
-                        looper._run_forward_batches(
-                            module=module,
-                            processor=processor,
+                        run_forward_batches(
                             current_subset=subset,
-                            ordered_module_names=subset_names,
-                            layer_inputs=layer_inputs,
-                            layer_input_kwargs=layer_input_kwargs,
-                            position_ids=position_ids,
-                            attention_masks=attention_masks,
-                            cur_layer_device=cur_layer_device,
-                            is_lm_head_module=is_lm_head_module,
                             shared_kv_cache_dict=shared_kv_cache_dict,
-                            layer_index=layer_index,
                             need_outputs=False,
                             reuse_kv=reuse_kv,
                             progress_pb=recovery_pb,
                             progress_title=recovery_msg,
                             progress_stage="Zero-route recovery",
-                            progress_rows_per_batch=forward_row_counts,
-                            progress_total_rows=plan.forward_total_rows,
                             force_serial=True,
-                            preserve_module_devices=preserve_devices,
                             apply_moe_config=False,
                         )
-                finish_zero_recovery = getattr(
-                    processor, "finish_subset_zero_route_recovery", None
-                )
-                if not callable(finish_zero_recovery):
-                    raise RuntimeError(
-                        "EXL3 route-coverage top-up lost its completion validator"
-                    )
-                finish_zero_recovery(
+                processor.finish_subset_zero_route_recovery(
                     subset=subset,
                     task_names=zero_recovery_tasks,
                 )
@@ -1442,9 +1390,7 @@ def _run_single_subset_pass(
                     subset_index=subset_index,
                     subset_total=subset_total,
                     module_names=list(zero_recovery_tasks),
-                    processor=getattr(
-                        processor, "name", type(processor).__name__
-                    ),
+                    processor=processor_name,
                 )
 
     # The capture hooks are still installed here. A cancellation in this
@@ -1481,7 +1427,7 @@ def _run_single_subset_pass(
                 subset_index=subset_index,
                 subset_total=subset_total,
                 module_names=subset_names,
-                processor=getattr(processor, "name", type(processor).__name__),
+                processor=processor_name,
             )
 
         fwd_time = (time.perf_counter() - fwd_start) if fwd_start is not None else 0.0
@@ -1512,22 +1458,14 @@ def _run_single_subset_pass(
         )
 
     if execute_forward and not capture_restored:
-        commit_capture = getattr(
-            processor, "commit_subset_capture_frontier", None
+        processor.commit_subset_capture_frontier(
+            layer_index=layer_index,
+            subset_index=subset_index,
+            subset_total=subset_total,
+            subset=subset,
         )
-        if callable(commit_capture):
-            commit_capture(
-                layer_index=layer_index,
-                subset_index=subset_index,
-                subset_total=subset_total,
-                subset=subset,
-            )
 
-    validate_capture_readiness = getattr(
-        processor, "validate_subset_capture_readiness", None
-    )
-    if callable(validate_capture_readiness):
-        validate_capture_readiness(subset=subset, layer_module=module)
+    processor.validate_subset_capture_readiness(subset=subset, layer_module=module)
 
     forward_flush_device = _resolve_forward_flush_device(plan, cur_layer_device)
     if looper.gptq_model.quantize_config.gc_mode == GcMode.ON_STAGE_END:
@@ -1620,6 +1558,33 @@ def _run_single_subset_pass(
     processed_subset: Dict[str, NamedModule] = {}
     futures = []
 
+    # A result stored by an interrupted attempt replaces process() when the
+    # module's weight and calibration statistic are unchanged.
+    extensions = getattr(looper, "extensions", None)
+    results = extensions.module_results if extensions else None
+    result_keys: Dict[str, str] = {}
+    reused: Dict[str, NamedModule] = {}
+    if results is not None:
+        for name in active_subset_names:
+            named_module = subset[name]
+            key = results.result_key(processor, named_module)
+            if key is None:
+                continue
+            stored = results.load_result(key)
+            if stored is None:
+                result_keys[name] = key
+            else:
+                processor.load_module_result_state_dict(named_module, stored)
+                reused[name] = named_module
+
+    def save_result(result):
+        name, named_module = result
+        key = result_keys.get(name)
+        if key is not None:
+            state = processor.module_result_state_dict(named_module)
+            if state is not None:
+                results.save_result(key, state)
+
     if subset_event_cb:
         subset_event_cb(
             stage="quant_start",
@@ -1627,7 +1592,7 @@ def _run_single_subset_pass(
             subset_index=subset_index,
             subset_total=subset_total,
             module_names=active_subset_names,
-            processor=getattr(processor, "name", type(processor).__name__),
+            processor=processor_name,
         )
 
     @torch.inference_mode()
@@ -1658,7 +1623,7 @@ def _run_single_subset_pass(
                 f"module weight on {actual_device}, thread target {target_device}."
             )
 
-        timer = getattr(looper.gptq_model, "quant_region_timer", None)
+        timer = looper.gptq_model.quant_region_timer
         start = time.perf_counter() if timer else None
         try:
             if DEBUG_ON and logger.isEnabledFor(logging.DEBUG):
@@ -1701,6 +1666,8 @@ def _run_single_subset_pass(
     submission_error = None
     try:
         for name in active_subset_names:
+            if name in reused:
+                continue
             named_module = subset[name]
             # Launch processing for every module in the subset; tasks may run in
             # parallel as allowed by the device thread pool.
@@ -1727,9 +1694,14 @@ def _run_single_subset_pass(
     except _WORKER_FAILURES as exc:
         submission_error = exc
 
-    for name, named_module in _collect_worker_results(
-        futures, prior_error=submission_error
-    ):
+    for name, named_module in [
+        *reused.items(),
+        *_collect_worker_results(
+            futures,
+            prior_error=submission_error,
+            on_result=save_result if result_keys else None,
+        ),
+    ]:
         # Collect results in submission order so the final subset map preserves
         # deterministic iteration for downstream consumers.
         if isinstance(named_module, NamedModule) and named_module.state.get(
@@ -1750,7 +1722,7 @@ def _run_single_subset_pass(
             subset_index=subset_index,
             subset_total=subset_total,
             module_names=active_subset_names,
-            processor=getattr(processor, "name", type(processor).__name__),
+            processor=processor_name,
         )
 
     used_data_parallel = False
@@ -1863,9 +1835,7 @@ def run_subset_stage(
     """
     logger = log or setup_logger()
 
-    processor_name = (
-        processor.name() if hasattr(processor, "name") else type(processor).__name__
-    )
+    processor_name = _processor_name(processor)
     processor_name_lower = processor_name.lower()
     is_awq_processor = processor_name_lower.startswith("awq")
 

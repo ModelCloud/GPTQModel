@@ -246,7 +246,7 @@ def _dequantize_group_layout(
             raise ValueError(
                 f"Activation permutation has {input_perm.numel()} entries for {rows.shape[0]} decoded rows"
             )
-        rows = rows.index_select(0, torch.argsort(input_perm.long()))
+        rows = rows.index_select(0, torch.argsort(input_perm.long(), stable=True))
     return rows
 
 
@@ -623,8 +623,8 @@ class TorchInt8Linear(GPTQQuantLinear):
         self,
         bits: int,
         group_size: int,
-        sym: bool,
         desc_act: bool,
+        sym: bool,
         in_features: int,
         out_features: int,
         bias: bool = False,
@@ -790,7 +790,7 @@ class TorchInt8Linear(GPTQQuantLinear):
         if self.in_features is not None:
             keep = min(keep, self.in_features)
         input_perm = getattr(self, INT8_INPUT_PERM_BUFFER_NAME, None)
-        inverse_input_perm = None if input_perm is None else torch.argsort(input_perm.long())
+        inverse_input_perm = None if input_perm is None else torch.argsort(input_perm.long(), stable=True)
         return {
             "panels": panels,
             "keep": keep,

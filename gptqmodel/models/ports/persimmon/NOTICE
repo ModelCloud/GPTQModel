@@ -1,0 +1,3 @@
+Independent implementation following Adept's Persimmon architecture and
+the released tensor layouts at https://huggingface.co/adept/persimmon-8b-base.
+Partial rotary embeddings and the feed-forward projection reuse GPT-QModel components.

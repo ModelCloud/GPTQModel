@@ -40,7 +40,7 @@ def prepare_model_for_bitblas_load(
         quant_linear_class,
         dtype,
         model_save_name,
-        device_map,
+        placement,
         sym: bool,
         desc_act: bool,
         load_checkpoint_in_model: bool,
@@ -54,7 +54,7 @@ def prepare_model_for_bitblas_load(
             model,
             dtype=dtype,
             checkpoint=model_save_name,
-            device_map=device_map,
+            placement=placement,
         )
     else:
         # Loading the GPTQ checkpoint to do the conversion.
@@ -66,7 +66,7 @@ def prepare_model_for_bitblas_load(
                 model,
                 dtype=dtype,
                 checkpoint=model_save_name,
-                device_map=device_map,
+                placement=placement,
             )
         # Convert model to bitblas, repacking weights into BitBLAS format.
         model = convert_to_bitblas(model, quant_linear_class, qcfg, sym, desc_act, repack=True, dtype=dtype)

@@ -3,11 +3,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from ..base import BaseQModel
+from ..base import AWQFoldDeclaration, BaseQModel
 from ..local import LocalModelLoader
+from ..ports.exaone.checkpoint import NATIVE_CHECKPOINT_ALIASES
 
 
 class ExaOneQModel(BaseQModel):
+    HF_CONVERSION_MAP_REVERSED = NATIVE_CHECKPOINT_ALIASES
+    awq_groups_from_tree_order = True
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.exaone.configuration_exaone.ExaoneConfig",
         model_class="gptqmodel.models.ports.exaone.modeling_exaone.ExaoneForCausalLM",
@@ -34,3 +38,8 @@ class ExaOneQModel(BaseQModel):
             "mlp": ("c_fc_0:0", "c_fc_1:0", "c_proj:1"),
         }
     ]
+    # `out_proj` and `c_proj` carry no o/down role; `c_proj` reads `act(c_fc_0(x)) * c_fc_1(x)`, linear in `c_fc_1`.
+    awq_folds = (
+        AWQFoldDeclaration("attn.attention.v_proj", "attn.attention.out_proj"),
+        AWQFoldDeclaration("mlp.c_fc_1", "mlp.c_proj"),
+    )

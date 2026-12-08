@@ -457,7 +457,7 @@ def test_public_image_awq_scaled_quantize_pack_infer_and_reload(tmp_path, versio
     assert len(packed) == 7
     assert all(name.startswith("llm.model.layers.0.") for name in packed)
     assert all(module.qweight.dtype == torch.int32 for module in packed.values())
-    # LazyTurtle's offload path starts with meta shells. Materialize the float
+    # CheckpointSource's offload path starts with meta shells. Materialize the float
     # exclusions before comparing/inference; the reference is the saved source,
     # never a pre-quantization meta shell.
     model.pre_quantize_generate_hook_start()

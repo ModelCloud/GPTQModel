@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Historical RW configuration and a narrow native Falcon ALiBi repair."""
+"""Historical RW configuration and native Falcon modeling."""
 
 from ..native.falcon.configuration_falcon import FalconConfig
 from .configuration_rw import RWConfig

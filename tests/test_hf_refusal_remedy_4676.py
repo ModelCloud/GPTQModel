@@ -19,10 +19,11 @@ from gptqmodel._quant_methods import (
     REFUSED_HF_QUANT_METHOD_REMEDIES,
     REFUSED_HF_QUANT_METHOD_SUPPORT_ROWS,
     REFUSED_HF_QUANT_METHODS,
+    SINQ_EXPORT_QUANT_METHOD,
     refused_hf_load_remedy,
 )
 from gptqmodel.models.writer import hf_compat_warnings
-from gptqmodel.quantization import METHOD
+from gptqmodel.quantization import FORMAT, METHOD, SINQConfig
 
 
 pytestmark = [pytest.mark.cpu]
@@ -86,3 +87,14 @@ def test_packed_gguf_save_time_warning_names_a_working_loader():
     assert len(gguf) == 1
     assert "vLLM" not in gguf[0]
     assert "`GPTQModel.load`" in gguf[0]
+
+
+def test_packed_sinq_save_time_warning_names_a_working_loader():
+    warnings = hf_compat_warnings(SINQConfig(), FORMAT.SINQ)
+
+    assert len(warnings) == 1
+    assert SINQ_EXPORT_QUANT_METHOD in warnings[0]
+    assert "SinqHfQuantizer" in warnings[0]
+    assert "vLLM" not in warnings[0]
+    assert "`GPTQModel.load`" in warnings[0]
+    assert REFUSED_HF_QUANT_METHODS[SINQ_EXPORT_QUANT_METHOD] == "SINQ"

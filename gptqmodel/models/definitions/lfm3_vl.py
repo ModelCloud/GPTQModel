@@ -4,16 +4,12 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
 from collections.abc import Mapping
-from typing import Dict
 
 from transformers import BatchFeature, ProcessorMixin
 
-from ...utils.model import MODALITY, move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
+from ...utils.model import MODALITY
 from ..base import BaseQModel, generate_node_for_awq_scaling
 from ..local import LocalModelLoader
-from ._vlm_calibration import prepare_vlm_calibration_dataset
 from .lfm3 import LFM3QModel
 
 
@@ -69,8 +65,18 @@ class LFM3VLQModel(LFM3QModel):
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
     require_load_processor = True
+    conversation_calibration = True
+    chat_template_kwargs = {"padding": True}
     require_trust_remote_code = False
     layer_modules_strict = False
+
+    calibration_device_modules = (
+        "model.language_model.embed_tokens",
+        "model.language_model.rotary_emb",
+        "model.language_model.embedding_norm",
+        "model.vision_tower",
+        "model.multi_modal_projector",
+    )
 
     def _language_model(self):
         return self.model.model.language_model
@@ -78,58 +84,8 @@ class LFM3VLQModel(LFM3QModel):
     def _text_config(self):
         return self.model.model.language_model.config
 
-    def pre_quantize_generate_hook_start(self):
-        core_model = self.model.model
-        language_model = core_model.language_model
-        self.shell_module_materialize(
-            language_model.embed_tokens,
-            self.quantize_config.device,
-            module_path="model.language_model.embed_tokens",
-        )
-        self.shell_module_materialize(
-            language_model.rotary_emb,
-            self.quantize_config.device,
-            module_path="model.language_model.rotary_emb",
-        )
-        self.shell_module_materialize(
-            language_model.embedding_norm,
-            self.quantize_config.device,
-            module_path="model.language_model.embedding_norm",
-        )
-        self.shell_module_materialize(
-            core_model.vision_tower,
-            self.quantize_config.device,
-            module_path="model.vision_tower",
-        )
-        self.shell_module_materialize(
-            core_model.multi_modal_projector,
-            self.quantize_config.device,
-            module_path="model.multi_modal_projector",
-        )
-        self._start_outer_input_capture()
-
-    def pre_quantize_generate_hook_end(self):
-        self._stop_outer_input_capture()
-        core_model = self.model.model
-        language_model = core_model.language_model
-        modules = (
-            (language_model, "embed_tokens"),
-            (language_model, "rotary_emb"),
-            (language_model, "embedding_norm"),
-            (core_model, "vision_tower"),
-            (core_model, "multi_modal_projector"),
-        )
-        if self.quantize_config.offload_to_disk:
-            for parent, name in modules:
-                offload_to_disk(
-                    model=parent,
-                    module=getattr(parent, name),
-                    disk_path=self.quantize_config.offload_to_disk_path,
-                )
-            return
-
-        for parent, name in modules:
-            setattr(parent, name, move_to(getattr(parent, name), device=CPU))
+    # The declared side modules replace the text definition's own staging.
+    pre_quantize_generate_hook_start = BaseQModel.pre_quantize_generate_hook_start
 
     def load_processor(self) -> ProcessorMixin:
         return self.loader.load_processor(
@@ -146,6 +102,9 @@ class LFM3VLQModel(LFM3QModel):
         if isinstance(example, Mapping) and not isinstance(example, dict):
             example = dict(example)
         super().begin_input_capture_example(example=example, batch_device=batch_device)
+
+    # VL keeps the role-derived folds that LFM3's text variant omits.
+    awq_fold_declarations = BaseQModel.awq_fold_declarations
 
     def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
         # The tree suppresses the generic o_proj fold through the input norm.
@@ -169,32 +128,8 @@ class LFM3VLQModel(LFM3QModel):
         nodes.append(node)
         return nodes
 
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
-
-    @classmethod
-    def prepare_inputs_for_conversations(
-        cls,
-        processor: ProcessorMixin,
-        conversations: list[dict] | list[list[dict]],
-    ):
-        return processor.apply_chat_template(
-            conversations,
-            add_generation_prompt=True,
-            return_tensors="pt",
-            return_dict=True,
-            tokenize=True,
-            padding=True,
-        )
-
     def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        calib_data = prepare_vlm_calibration_dataset(
-            self,
-            calibration_dataset,
-            batch_size=batch_size,
-            options=kwargs,
-            preprocess_func=self.preprocess_dataset,
-        )
+        calib_data = super().prepare_dataset(calibration_dataset, batch_size=batch_size, **kwargs)
         for batch in calib_data:
             if isinstance(batch, BatchFeature):
                 # Native patch embeddings consume the model dtype. BatchFeature

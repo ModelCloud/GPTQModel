@@ -3,18 +3,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from typing import Dict
-
 from transformers import ProcessorMixin
 
 from ...utils.audio import process_audio_info
-from ...utils.model import move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
 from ..base import BaseQModel
 from ..fusable import FusableConfig
 from ..local import LocalModelLoader
-from ._vlm_calibration import prepare_vlm_calibration_dataset
 from .qwen2 import Qwen2QModel
 
 
@@ -46,45 +40,20 @@ class Qwen2AudioGPTQ(BaseQModel):
     ]
 
     require_load_processor = True
+    conversation_calibration = True
 
-    def pre_quantize_generate_hook_start(self):
-        core_model = self.model.model
-        language_model = core_model.language_model
-        self.shell_module_materialize(core_model.audio_tower, self.quantize_config.device)
-        self.shell_module_materialize(core_model.multi_modal_projector, self.quantize_config.device)
-        self.shell_module_materialize(language_model.embed_tokens, self.quantize_config.device)
-        self.shell_module_materialize(language_model.rotary_emb, self.quantize_config.device)
-
-    def pre_quantize_generate_hook_end(self):
-        core_model = self.model.model
-        language_model = core_model.language_model
-        if self.quantize_config.offload_to_disk:
-            for module in (core_model.audio_tower, core_model.multi_modal_projector):
-                offload_to_disk(
-                    model=core_model,
-                    module=module,
-                    disk_path=self.quantize_config.offload_to_disk_path,
-                )
-            for module in (language_model.embed_tokens, language_model.rotary_emb):
-                offload_to_disk(
-                    model=language_model,
-                    module=module,
-                    disk_path=self.quantize_config.offload_to_disk_path,
-                )
-            return
-
-        core_model.audio_tower = move_to(core_model.audio_tower, device=CPU)
-        core_model.multi_modal_projector = move_to(core_model.multi_modal_projector, device=CPU)
-        language_model.embed_tokens = move_to(language_model.embed_tokens, device=CPU)
-        language_model.rotary_emb = move_to(language_model.rotary_emb, device=CPU)
-
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
+    calibration_device_modules = (
+        "model.audio_tower",
+        "model.multi_modal_projector",
+        "model.language_model.embed_tokens",
+        "model.language_model.rotary_emb",
+    )
 
     def load_processor(self) -> ProcessorMixin:
         return self.__dict__.get("processor") or type(self).loader.load_processor(self.model_local_path)
 
-    def _prepare_calibration_batch(self, processor, batch):
+    @classmethod
+    def prepare_inputs_for_conversations(cls, processor, batch):
         text = processor.apply_chat_template(batch, tokenize=False, add_generation_prompt=True)
         audio_inputs = process_audio_info(batch, use_audio_in_video=False)
         return processor(
@@ -92,21 +61,6 @@ class Qwen2AudioGPTQ(BaseQModel):
             audio=audio_inputs if audio_inputs else None,
             padding=True,
             return_tensors="pt",
-        )
-
-    def prepare_dataset(
-        self, calibration_dataset, calibration_dataset_concat_size=None, batch_size: int = 1, **kwargs
-    ):
-        options = dict(kwargs)
-        if calibration_dataset_concat_size is not None:
-            options["calibration_dataset_concat_size"] = calibration_dataset_concat_size
-        return prepare_vlm_calibration_dataset(
-            self,
-            calibration_dataset,
-            batch_size=batch_size,
-            options=options,
-            prepare_batch=self._prepare_calibration_batch,
-            preprocess_func=self.preprocess_dataset,
         )
 
 

@@ -393,6 +393,9 @@ def pack_mxfp4_from_signed_index(
     # A block holding a NaN/Inf value has no finite E8M0 exponent. Casting the
     # non-finite exponent to int folds it into a plausible one (0 on CUDA), so
     # write the format's NaN code (0xFF) instead and let it reach the output.
+    # Weight quantization rejects non-finite source weights before this point
+    # (#6822); this branch remains for activation blocks, which intentionally
+    # propagate a NaN/Inf block through the MXFP4 round trip (#4344).
     biased = torch.where(
         torch.isfinite(log2_scale), biased, torch.full_like(biased, 255.0)
     )
@@ -659,6 +662,13 @@ def macaq_quantize_weight(
     (the default).
     """
 
+    # The D1 pre-scale rejects non-finite statistics, but ``pre_mode="none"``
+    # and the no-calibration fallback bypass it. Reject the source weight here
+    # so a NaN/Inf value can never be persisted as an E8M0 0xFF checkpoint that
+    # ``MacaqLinear._validate_loaded_state`` then refuses to load (#6822).
+    if not bool(torch.isfinite(weight).all()):
+        raise ValueError("MACaQ: source weight contains non-finite values")
+
     device = weight.device
     weight = weight.float()
     hessian = hessian.float()
@@ -692,6 +702,14 @@ def macaq_quantize_weight(
         bh_bf16 = torch.eye(had_block, device=device, dtype=torch.bfloat16)
         rotated_weight = weight
         rotated_hessian = hessian
+
+    # A finite source can still overflow to Inf through the D1 pre-scale divide
+    # or the Hadamard sums near the float max. Reject it here too, so no
+    # non-finite block reaches the packer and becomes an E8M0 0xFF scale.
+    if not bool(torch.isfinite(rotated_weight).all()):
+        raise ValueError(
+            "MACaQ: transformed weight contains non-finite values (pre-scale or rotation overflow)"
+        )
 
     # `weight` and `hessian` are only read above: the rotated copies are what
     # the rest of the recipe consumes. Drop the pre-scaled temporaries now so
@@ -926,6 +944,11 @@ class Macaq:
         start = time.time()
         hessian = self.materialize_hessian(self.dev)
         weight = self._layer_weight().to(self.dev)
+        # Checked before the Hessian/fallback handling so a NaN/Inf weight gets
+        # this error rather than an unrelated "no usable calibration" one;
+        # macaq_quantize_weight repeats it for direct callers.
+        if not bool(torch.isfinite(weight).all()):
+            raise ValueError("MACaQ: source weight contains non-finite values")
         if hessian.shape != (self.columns, self.columns):
             raise ValueError(
                 f"MACaQ: Hessian shape {tuple(hessian.shape)} does not match "
@@ -988,6 +1011,7 @@ class Macaq:
         duration = time.time() - start
         result.stats.update(
             loss=loss,
+            loss_status="ok" if math.isfinite(loss) else "unreliable_energy",
             nsamples=self.nsamples,
             duration=duration,
             fallback=fallback_used,
@@ -1022,6 +1046,7 @@ class Macaq:
         denominator = (weight.to(torch.float64) @ metric * weight.to(torch.float64)).sum()
         # Divide by the reference energy itself: an absolute floor turned
         # total signal loss on a small reference into a near-zero error (#5635).
-        return relative_error_from_energies(
-            float(error.item()), float(denominator.item())
-        )
+        numerator, reference = float(error), float(denominator)
+        if not all(math.isfinite(value) and value >= 0 for value in (numerator, reference)):
+            return math.inf
+        return relative_error_from_energies(numerator, reference)

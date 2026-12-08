@@ -5,22 +5,24 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 import torch
-from accelerate.utils import has_offloaded_params
-from PIL import Image
-from transformers import ProcessorMixin
 from transformers.masking_utils import create_causal_mask
 
 from ...utils.image import extract_vision_info, fetch_image
-from ...utils.model import MODALITY, get_module, move_to
+from ...utils.model import MODALITY, move_to
 from ...utils.offload import is_meta_module, offload_to_disk
+from ...weight_loader import has_offloaded_params
 from .._const import CPU
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
-from ._vlm_calibration import prepare_vlm_calibration_dataset
+from ._vlm_calibration import prepare_text_template_batch
+
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 
 class Ernie4_5_VLMoeQModel(BaseQModel):
@@ -33,6 +35,7 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
     )
 
     require_load_processor = True
+    conversation_calibration = True
     require_trust_remote_code = False
     # Deliberately non-strict: one tree serves both dense and sparse layers, so
     # each decoder layer legitimately misses the other branch's specs. A dense
@@ -52,6 +55,9 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
     pre_lm_head_norm_module = ["model.language_model.norm", "language_model.norm", "model.norm"]
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
+
+    multimodal_core_required = ("language_model", "vision_tower")
+    multimodal_core_replaces_base_modules = True
 
     module_tree = [
         "model",
@@ -97,34 +103,11 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
     def extract_layers_node(cls):
         return ["model.language_model.layers"]
 
-    @classmethod
-    def _resolve_multimodal_layout(cls, model):
-        for prefix in ("model", ""):
-            core_model = get_module(model, prefix) if prefix else model
-            if core_model is None:
-                continue
-            if hasattr(core_model, "language_model") and hasattr(core_model, "vision_tower"):
-                return prefix, core_model
-
-        raise AttributeError(
-            "Unable to resolve an ERNIE 4.5 VL MoE layout. Expected either "
-            "`model.language_model + model.vision_tower`."
-        )
-
-    @classmethod
-    def get_base_modules(cls, model):
-        prefix, core_model = cls._resolve_multimodal_layout(model)
-        base_modules = []
-        for name, _ in core_model.named_children():
-            if name != "language_model":
-                base_modules.append(f"{prefix}.{name}" if prefix else name)
-        return base_modules
-
     def _materialize_module(self, parent, attr_name: str):
         module = getattr(parent, attr_name, None)
         if module is None:
             return
-        if "_turtle_lock" not in self.__dict__ and "shell_module_materialize" not in self.__dict__:
+        if "_checkpoint_source_lock" not in self.__dict__ and "shell_module_materialize" not in self.__dict__:
             setattr(parent, attr_name, move_to(module, device=self.quantize_config.device))
             return
         setattr(parent, attr_name, self.shell_module_materialize(module, self.quantize_config.device))
@@ -135,7 +118,7 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
             return
         if is_meta_module(module) and not has_offloaded_params(module):
             # Some or all leaves never left the checkpoint: they are still on
-            # `meta` and there is no Accelerate hook to restore them.
+            # `meta` and there is no dispatch hook to restore them.
             # `move_to()` deliberately raises for that state, so a whole-module
             # move is not available, and `offload_to_disk()` silently returns
             # for it (it cannot serialize leaves that have no storage). Release
@@ -395,12 +378,6 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
             image_inputs = None
         return image_inputs
 
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
-
-    def load_processor(self) -> ProcessorMixin:
-        return self.processor
-
     def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
         nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
         mlp = getattr(module, "mlp", None)
@@ -430,28 +407,9 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
                 node["_scale_consumers"] = consumers + [name for name in routers if name not in consumers]
         return nodes
 
-    def _prepare_calibration_batch(self, processor, batch):
-        text = processor.apply_chat_template(
-            batch, tokenize=False, add_generation_prompt=True
-        )
-        image_inputs = self.process_vision_info(batch)
-        return processor(
-            text=text,
-            images=image_inputs,
-            videos=None,
-            padding=True,
-            return_tensors="pt",
-        )
-
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        return prepare_vlm_calibration_dataset(
-            self,
-            calibration_dataset,
-            batch_size=batch_size,
-            options=kwargs,
-            prepare_batch=self._prepare_calibration_batch,
-            preprocess_func=self.preprocess_dataset,
-        )
+    @classmethod
+    def prepare_inputs_for_conversations(cls, processor, conversations):
+        return prepare_text_template_batch(processor, conversations, images=cls.process_vision_info(conversations))
 
 
 __all__ = ["Ernie4_5_VLMoeQModel"]

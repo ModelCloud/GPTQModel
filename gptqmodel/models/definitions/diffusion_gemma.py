@@ -8,7 +8,6 @@ from typing import Any, Dict
 
 import torch
 from torch import nn
-from transformers import ProcessorMixin
 from transformers.pytorch_utils import id_tensor_storage
 
 from ...nn_modules.qlinear import BaseQuantLinear
@@ -18,7 +17,6 @@ from ...utils.torch import torch_empty_cache
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
-from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 
 _DIFFUSION_GEMMA_MASKS = "__gptqmodel_diffusion_gemma_attention_masks"
@@ -204,9 +202,10 @@ class DiffusionGemmaQModel(BaseQModel):
         tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
     )
     require_load_processor = True
+    conversation_calibration = True
     support_batch_quantize = False
     layer_modules_strict = False
-    turtle_materialize_tie_weights = False
+    checkpoint_source_tie_weights = False
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
 
@@ -215,7 +214,7 @@ class DiffusionGemmaQModel(BaseQModel):
     rotary_embedding = "model.encoder.language_model.rotary_emb"
 
     # Released checkpoints store tied text weights only under the decoder. The
-    # quantization shell captures the encoder, so LazyTurtle must source those
+    # quantization shell captures the encoder, so CheckpointSource must source those
     # tensors from the decoder namespace while materializing one layer at a time.
     HF_CONVERSION_MAP_REVERSED = (
         SimpleNamespace(
@@ -286,7 +285,7 @@ class DiffusionGemmaQModel(BaseQModel):
         # Checkpoints store the packed encoder leaves once. Share their
         # modules before loading. Declare the remaining parameter ties in
         # metadata so tie_weights can select the populated side after loading.
-        # Sharing dense storage now would let Accelerate retie to a sibling
+        # Sharing dense storage now would let the checkpoint loader retie to a sibling
         # whose checkpoint key was absent and discard the populated value.
         _sync_decoder_quantized_modules(model)
         _refresh_tied_weight_metadata(model, loading_quantized=True)
@@ -377,7 +376,12 @@ class DiffusionGemmaQModel(BaseQModel):
         mask_mapping = additional_inputs.pop(_DIFFUSION_GEMMA_MASKS, None)
         layer_type = getattr(getattr(layer, "self_attn", None), "layer_type", None)
         if isinstance(mask_mapping, dict) and layer_type in mask_mapping:
-            additional_inputs["attention_mask"] = move_to(mask_mapping[layer_type], device=target_device)
+            mask = mask_mapping[layer_type]
+            # A layer type without padding needs no mask; keep the model's
+            # ``None`` instead of passing it through ``move_to``.
+            additional_inputs["attention_mask"] = (
+                None if mask is None else move_to(mask, device=target_device)
+            )
 
         rotary, _ = get_module_by_name_prefix(self.model, [self.rotary_embedding])
         if rotary is None or layer_type is None:
@@ -404,35 +408,6 @@ class DiffusionGemmaQModel(BaseQModel):
             device=target_device,
         )
         return additional_inputs
-
-    def load_processor(self) -> ProcessorMixin:
-        processor = getattr(self, "processor", None)
-        if processor is not None:
-            return processor
-        return self.loader.load_processor(
-            self.model_local_path,
-            config=self.model.config,
-            tokenizer=getattr(self.tokenizer, "tokenizer", self.tokenizer),
-        )
-
-    @classmethod
-    def prepare_inputs_for_conversations(
-        cls,
-        processor: ProcessorMixin,
-        conversations: list[dict] | list[list[dict]],
-    ):
-        return processor.apply_chat_template(
-            conversations,
-            tokenize=True,
-            add_generation_prompt=True,
-            return_dict=True,
-            return_tensors="pt",
-        )
-
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        return prepare_vlm_calibration_dataset(
-            self, calibration_dataset, batch_size=batch_size, options=kwargs
-        )
 
     def move_input_capture_example(
         self,

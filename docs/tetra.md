@@ -1,0 +1,338 @@
+# Tetra 2-bit block quantization
+
+Tetra ([arXiv:2609.35465](https://arxiv.org/abs/2609.35465)) stores one
+24-weight block in a single 48-bit word. The word is a Leech-lattice point
+`y_j = p + 2 c_j + 4 k_j` with `sum_j k_j == p (mod 2)`: `c` is one of the
+4,096 Golay codewords, the three disjoint octads turn that code into a
+64-state trellis, and a shared 4,096-row table stores the 2,048 cheapest rank
+vectors of each parity class. Two gain levels and one scale per output row
+finish the reconstruction, so a checkpoint needs about 2.0 bits per weight for
+the quantized projections.
+
+This page documents how GPT-QModel builds the tables, quantizes, stores and
+executes a Tetra checkpoint. The implementation is derived from the paper; no
+reference source was copied.
+
+## Quantization flow
+
+```mermaid
+flowchart TD
+    A["GPTQModel.load with TetraConfig"] --> B["TetraProcessor"]
+    B --> C["Calibration capture: H = mean x^T x per module"]
+    C --> D["Shared-input dedup: sibling projections adopt one Hessian"]
+    D --> E["Tetra.quantize_weight"]
+    E --> F{"should_use_fallback(fallback, nsamples, expected_nsamples)?"}
+    F -- yes --> G["Rotate W; fit row scales and gain centroids"]
+    G --> H["Encode each 24-column block independently"]
+    H --> P
+    F -- no --> I["Build rotation Q = Q_odd x H_m x D"]
+    I --> J["Rotate W and H"]
+    J --> K["Row scale = RMS block norm"]
+    K --> L["Fit two gain centroids by Lloyd-Max"]
+    L --> M["Damped inverse-Cholesky factor U, H^-1 = U^T U"]
+    M --> N{"24-column block loop"}
+    N --> O["Encode block: two trial scales, shrink grid, both parities, trellis join, rank repair"]
+    O --> Q["Decode the chosen word and form the block error"]
+    Q --> R["Compensate: W_rest -= E U_QQ^-1 U_Qq"]
+    R --> N
+    N --> S["Tail columns left unquantized and compensated"]
+    S --> P["TetraQuantResult: codes, row_scales, gain_centroids, tail, rotation"]
+    P --> T["TetraLinear.pack"]
+    T --> U["Save checkpoint"]
+```
+
+The encoder searches two trial scales (`1.0` and `1.14` times the
+shape-gain scale) and a short shrink grid. `search_effort` selects the grid:
+
+| Effort | Scale ratios | Shrinks | Relative MSE on Gaussian blocks | Measured encode time |
+| --- | --- | --- | --- | --- |
+| `fast` | `1.0` | `1.0, 0.7` | 10.9% | ~10 us / block |
+| `balanced` (default) | `1.0, 1.14` | `1.0, 0.7` | 9.6% | ~20 us / block |
+| `paper` | `1.0, 1.14` | `1.0, 0.88, 0.7, 0.55` | 9.2% | ~38 us / block |
+
+The gain-centroid fit is deterministic: when a layer has more block gains than
+the sampling limit, it uses a stratified sample of the sorted gains instead of
+the global RNG, so re-quantizing the same weights and configuration produces
+bit-identical centroids.
+
+Block norms are computed in tiles of whole blocks using up to 16 MiB of
+float64 weight scratch, including for rows wider than that budget. The fit
+keeps one gain per block for filtering and sorting.
+
+The rank repair is a two-stage batched local search: single-coordinate moves
+of up to two ranks and pairs of unit moves, then the same singles with pairs
+of two-rank moves. Every candidate of a stage is evaluated in one tensor, so
+the repair costs a handful of kernels instead of one per candidate. A rank
+vector that neither stage resolves falls back to the canonical table row for
+its class. At the cutoff cost, the lexicographic rank order determines table
+membership. The encoder keeps word zero when it gives the smallest
+reconstruction error.
+
+## Inference flow
+
+Two kernels read the same checkpoint. `TetraLinear` is the portable Torch
+decoder; `TetraTritonLinear` (`BACKEND.TETRA_TRITON`) is the fused Triton
+decoder. On Apple silicon, `MlxTetraLinear` (`BACKEND.MLX`) decodes the same
+packed words with Metal trellis/rank tables and fuses the block dot product for
+short token batches. Layers up to 16 Mi values (64 MB FP32) decode their weight
+in one call for prefill instead of looping over output tiles, which is 1.8-3.9x
+faster at 128-512 tokens.
+kernel. The fused path is explicit-only: AUTO keeps the portable kernel until
+the fused kernel has a measured model-level decode win.
+
+### Portable decoder
+
+```mermaid
+flowchart TD
+    A["x in activation dtype"] --> B["Cast to FP32 and rotate: Q x"]
+    B --> C{"codes present?"}
+    C -- no --> E["Zero block contribution"]
+    C -- yes --> D{"CPU and threads at most 8?"}
+    D -- no --> F["Decode the whole layer once"]
+    F --> G["F.linear over full layer"]
+    D -- yes --> H["Decode bounded row tile"]
+    H --> I["F.linear over tile"]
+    I --> J{"more rows?"}
+    J -- yes --> H
+    J -- no --> K["Concatenate tile outputs"]
+    E --> L["Add rotated tail columns"]
+    G --> L
+    K --> L
+    L --> M["Add bias once in FP32"]
+    M --> N["Cast to the input dtype"]
+```
+
+On CPU, `forward` decodes bounded row tiles rather than the whole layer.
+`DECODE_TILE_VALUES` bounds a tile to about one million FP32 values (4 MiB),
+so a 4,096-wide layer decodes 257 rows per tile and releases the tile after
+its `F.linear`. The full-layer decode remains for non-CPU devices and for CPU
+thread pools wider than `DECODE_TILE_MAX_THREADS` (8), where per-tile parallel
+setup measured slower than one wide decode. `tetra_decode_weights` builds the
+24-wide lattice points once and fuses the gain and row scale into one
+multiply; it matches `tetra_decode_words` within one rounding step.
+
+| Aspect (4,096 x 4,096 layer) | Before | After |
+| --- | ---: | ---: |
+| Decoded FP32 scratch per forward | 63.7 MiB | 4.0 MiB |
+| Decode passes per forward | 1 full layer | 16 bounded tiles |
+| batch=1 forward, 8 torch threads | 396.6 ms | 198.6 ms |
+| prefill 512 rows, 8 torch threads | 395.9 ms | 225.1 ms |
+
+Timings are medians of three interleaved runs on a shared CPU host with
+synthetic packed codes; absolute values vary with host load.
+
+### Fused Triton decoder
+
+```mermaid
+flowchart LR
+    A[x in activation dtype] --> B[Fused Triton launch]
+    B --> C[Row tile: sign diagonal]
+    C --> D[Walsh-Hadamard inside each power-of-two chunk]
+    D --> E[Small orthogonal chunk mix]
+    E --> F[Rotated tile stays in registers]
+    F --> G[Decode one 48-bit word into 24 coordinates]
+    G --> H[FP32 dot accumulate]
+    H --> I{more 24-wide blocks?}
+    I -- yes --> G
+    I -- no --> J[Add the rotated tail columns]
+    J --> K[Add bias once in FP32]
+    K --> L[Cast to the input dtype]
+```
+
+The fused kernel never writes the rotated activation to global memory: the
+sign diagonal, Walsh-Hadamard stages and small orthogonal mix run in registers
+for the row tile, and the same program immediately consumes them. Each packed
+word is decoded field by field into a 32-wide register tile (the last eight
+lanes are zero, because Triton block dimensions are powers of two) and
+accumulated with `tl.dot` in FP32. The portable decoder's separate `Q x`
+tensor and dense FP32 weight tile do not exist on this path.
+The chunk mix reads the original rotation matrix dimensions. A one-dimensional
+launch grid indexes the input rows and output tiles, including batches with
+more than 65,535 flattened rows.
+
+The table records what the fused kernel replaces:
+
+| Stage | Portable `TetraLinear` | Fused `TetraTritonLinear` |
+| --- | --- | --- |
+| Activation rotation | `_rotate_activations` materializes a `Q x` tensor | signs, WHT and small block run in registers inside the launch |
+| Weight reconstruction | `_decode_rows` materializes one bounded FP32 row tile per CPU GEMM (`_decode_weights` on the full-layer path) | each 48-bit word is decoded into a 32-wide register tile per block |
+| Reduction | `F.linear` over the dense tile | FP32 `tl.dot` accumulation over the same 24-wide blocks |
+| Retained state | packed buffers only | packed buffers only |
+
+`TetraLinear` and `TetraTritonLinear` keep only the packed payload: `codes`
+(`uint8` `[out, nblocks, 6]`, little-endian words), `row_scales`,
+`gain_centroids`, `rotation_signs`, `rotation_small` and the optional `tail`.
+No module attribute, cache or compiled constant retains a dense weight.
+
+Both kernels follow the
+[forward-dtype contract](../contracts/kernel/forward-dtype.md): the first
+forward fixes the activation dtype, every later forward must use it, and the
+output dtype equals the input dtype. The rotation and reductions run in FP32
+under autocast and round once after the bias add.
+
+### Coverage and fallback
+
+- `TetraTritonLinear` declares `CUDA` and `ROCM` only. Other device families
+  select `TetraLinear` (or the portable `*Torch` backend) instead.
+- The fused kernel covers padded rows up to 8,192 columns and up to 128 padded
+  rotation chunks. The chunk mix loads a square tile, so an odd width such as
+  1,025 can exceed the chunk limit even when its row fits. The module uses
+  the portable decoder when either limit is exceeded.
+- The wide-row fallback and the device fallback are explicit. A caller that
+  requests `BACKEND.TETRA_TRITON` on a CPU-only host is rejected by the
+  device contract instead of silently running another method's kernel.
+
+### Calibration-coverage fallback
+
+`Tetra.quantize_weight` checks the module's configured `Fallback.threshold`
+against the calibration tokens it actually saw (`nsamples`) and the run's
+total (`expected_nsamples`) before it converts, rotates or factors the
+Hessian. A module below the threshold takes the data-independent path: the
+weight is still rotated and encoded with the same 24-column codec, but the
+Hessian is neither rotated nor factored and a block's error is not fed into
+later blocks. Tetra has no separate scalar grid, so this per-block path is
+its RTN strategy; other `FallbackStrategy` values do not change the codec.
+The decision is recorded in `fallback_used` and
+`TetraQuantResult.stats["fallback"]`; `stats["damp"]` is `0.0`.
+
+```mermaid
+flowchart TD
+    A["Tetra.quantize_weight(W, H)"] --> B{"should_use_fallback(fallback, nsamples, expected_nsamples)?"}
+    B -- yes --> C["Rotate W; fit row scales and gain centroids"]
+    C --> D["Encode each 24-column block independently"]
+    D --> E["fallback_used = True; stats.fallback = True; damp = 0.0"]
+    B -- no --> F{"H usable?"}
+    F -- no --> G["H = identity; fallback_used = True"]
+    F -- yes --> H["Rotate H; fallback_used = False"]
+    G --> I["Damped inverse-Cholesky factor"]
+    H --> I
+    I --> J["Encode blocks with error feedback"]
+    J --> K["stats.fallback = fallback_used"]
+```
+
+| Aspect | Before | After |
+| --- | --- | --- |
+| Threshold | Read into `self.fallback`, never evaluated by `quantize_weight` | Evaluated before the Hessian path with `should_use_fallback` |
+| Low-coverage module | Identity Hessian, Hessian rotation, damped factor and block error feedback still ran | No Hessian rotation, factor or error feedback; blocks encoded independently |
+| Zero-coverage module | Same Hessian work on an identity Hessian | Threshold path applies with the default `0.5%` threshold |
+| Reporting | `fallback_used` set only for an unusable Hessian | `fallback_used` and `stats["fallback"]` cover both threshold and unusable-Hessian cases |
+
+## Checkpoint lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Packed: TetraLinear.pack
+    Packed --> Saved: save
+    Saved --> Loaded: GPTQModel.load
+    Loaded --> Locked: first forward
+    Locked --> Locked: same-dtype forward
+    Locked --> Error: different activation dtype
+```
+
+The writer publishes safetensors only. `codes`, `row_scales`,
+`gain_centroids`, `rotation_signs` and `rotation_small` are required. The
+checkpoint also includes `tail` when `in_features % 24 != 0` and `bias` for
+biased projections. The loader restores the rotation from the checkpoint's
+sign vector and small orthogonal block.
+
+## Configuration
+
+```python
+from gptqmodel.quantization.config import TetraConfig
+
+config = TetraConfig(
+    bits=2,              # fixed
+    search_effort="balanced",
+    rotation_seed=1234,
+    percdamp=0.01,
+)
+```
+
+Tetra is a fixed 2-bit, 24-weight-block format. `bits != 2`, `group_size != -1`,
+`desc_act=True` and `sym=False` are rejected at construction instead of being
+silently ignored. Set Tetra options globally and use `dynamic` rules to
+exclude projections. The quantizer uses the calibration Hessian for block
+error feedback. Modules below `fallback.threshold` (the default `Fallback()`
+uses `0.5%`) skip the Hessian rotation, factor and feedback and encode each
+block independently; a module with no usable Hessian instead substitutes the
+identity Hessian. Both cases record `fallback_used`.
+
+## Failure contracts
+
+- The encoder only emits rank vectors that are members of the shared table;
+  a word that fails that check raises instead of producing a checkpoint.
+- A block whose target is zero encodes to word zero and reconstructs to zero.
+- Tail columns are never quantized: the encoder stops at the last full
+  24-wide block and lets the remaining columns absorb the earlier blocks'
+  error feedback. They are stored verbatim, so the rotated reconstruction
+  reproduces them exactly.
+- The fused kernel decodes each word into a register tile and keeps no dense
+  weight. It preserves the same output-dtype rule; a row wider than the fused
+  coverage limit falls back to the portable decoder, which also retains no
+  dense weight after the forward.
+
+## Measured behavior
+
+The e2e model is `unsloth/Llama-3.2-1B-Instruct` (1.24B parameters). At this
+scale 2 bits is a realistic operating point rather than a toy rate, and its
+2,048- and 8,192-wide projections are `24k + 8`, so every layer exercises the
+unquantized-tail path. WikiText-2 perplexity with 128 x 512 calibration tokens
+and 32,768 evaluation tokens (`scripts/benchmark_tetra_ppl.py`):
+
+| Row | Bits | Group | PPL | Quantize time | Checkpoint |
+| --- | --- | --- | --- | --- |
+| Dense FP16 | 16 | - | 13.78 | - | - |
+| GPTQ | 4 | 128 | 16.43 | 50 s | 985 MiB |
+| GPTQ | 3 | 128 | 23.03 | 45 s | 868 MiB |
+| GPTQ | 2 | 128 | 3.6e4 | 54 s | 751 MiB |
+| RTN | 2 | 128 | 2.6e5 | 7 s | 751 MiB |
+| Tetra (`balanced`) | 2.0 | 24-weight blocks | 30.27 | 1856 s | 747 MiB |
+
+At 2 bits the scalar baselines collapse: GPTQ with 128-wide groups (2.27 bpw
+effective) reaches PPL 3.6e4 and RTN 2.6e5, while Tetra at 2.0 bpw stays
+within 2.2x of FP16 and within 1.4x of GPTQ at 3 bits (3.27 bpw).
+
+`Qwen/Qwen2.5-0.5B-Instruct` under the same protocol is a scaling check:
+
+| Row | Bits | Group | PPL | Quantize time | Checkpoint |
+| --- | --- | --- | --- |
+| Dense FP16 | 16 | - | 13.77 | - | - |
+| GPTQ | 4 | 128 | 14.97 | 39 s | 438 MiB |
+| GPTQ | 3 | 128 | 23.02 | 40 s | 395 MiB |
+| Tetra (`balanced`) | 2.0 | 24-weight blocks | 27.58 | 600 s | 357 MiB |
+
+The checkpoint column counts the whole file, including the embeddings, which
+Tetra leaves unquantized. Quantize time is wall-clock for the whole
+`quantize()` call: load, calibration capture, encoding and save. Wall-clock
+varies with host and device load; the per-block rates below are the throughput
+reference.
+
+At the layer level, error feedback onto the unquantized tail matters: on
+Qwen2.5-0.5B layer 0 the held-out output error is 0.0384 relative with the
+feedback and 0.0493 without it.
+
+On an otherwise idle device, a 4,096 x 4,096 projection with the full
+quantizer, including the GPTQ block pass, runs at about 21 us per 24-weight
+block for `balanced` and about 10 us for `fast`; a shared device can be two to
+three times slower. Extrapolated to a 4B-parameter model (about 167M blocks)
+that is roughly one hour single-GPU for `balanced` and about half an hour when
+the looper splits layers across two GPUs; `fast` is about half that. These are
+extrapolations from measured per-block rates, not a full 4B run.
+
+## Extension points
+
+- `gptqmodel/quantization/tetra_codec.py` owns the tables, the trellis, the
+  rank repair and the encode/decode primitives.
+- `gptqmodel/quantization/tetra.py` owns the rotation, the gain fit and the
+  GPTQ-style block loop.
+- `gptqmodel/nn_modules/qlinear/tetra_torch.py` owns the runtime and the
+  checkpoint buffer set.
+- `gptqmodel/quantization/tetra_triton_kernel.py` owns the fused rotation +
+  48-bit decode + GEMM kernel.
+- `gptqmodel/nn_modules/qlinear/tetra_triton.py` owns the fused runtime and
+  the wide-row fallback.
+- `gptqmodel/looper/tetra_processor.py` wires the quantizer into the looper.
+
+A native kernel belongs in a new `Tetra*Linear` subclass with its own
+`SUPPORTS_DEVICES` declaration, and must keep the same checkpoint buffers so a
+portable and a native module can read one file.

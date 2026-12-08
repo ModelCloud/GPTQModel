@@ -11,6 +11,9 @@ recursive-include gptqmodel_ext/cutlass_extensions *.h *.hpp *.cuh *.cu *.cpp *.
 recursive-include gptqmodel_ext/paro *.h *.cuh *.cu *.cpp
 recursive-include gptqmodel_ext/qqq *.h *.cuh *.cu *.cpp
 recursive-include gptqmodel_ext/cptc *.cu *.cpp
+recursive-include gptqmodel_ext/cptc_cpu *.h *.cpp
+recursive-include gptqmodel_ext/fitq *.cu *.cpp
+recursive-include gptqmodel_ext/fitq_cpu *.h *.cpp
 recursive-include gptqmodel_ext/vptq *.h *.cuh *.cu *.cpp
 recursive-include gptqmodel_ext/nf12 *.h *.cuh *.cu *.cpp *.txt *.map README.md NOTICE LICENSE
 include gptqmodel_ext/nf12/CMakeLists.txt
@@ -57,3 +60,4 @@ prune gptqmodel_ext/ttbfp/tests
 prune gptqmodel_ext/ttbfp/tools
 prune tests/
 prune format/
+include gptqmodel/utils/_xxh3_blocks.cpp

@@ -3,24 +3,23 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from typing import Any, Dict, Optional
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Optional
 
 import torch
-from PIL import Image
-from transformers import ProcessorMixin
 
-from ...utils.calibration import batched_conversations
 from ...utils.image import extract_vision_info, fetch_image
-from ...utils.model import MODALITY, get_module, move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
+from ...utils.model import MODALITY, move_to
+from ...weight_loader.translate import CheckpointTranslator
 from ..base import BaseQModel
 from ..local import LocalModelLoader
-from ._vlm_calibration import (
-    finalize_conversation_batches,
-    pop_conversation_calibration_options,
-    split_calibration_dataset,
-)
+from ._vlm_calibration import prepare_text_template_batch
+
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 
 class BaseQwen2VLGPTQ(BaseQModel):
@@ -29,6 +28,25 @@ class BaseQwen2VLGPTQ(BaseQModel):
         model_class="gptqmodel.models.ports.native.auto.NativeForImageTextToText",
         processor_class="gptqmodel.models.ports.native.auto.NativeProcessor",
         tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
+    )
+
+    # Transformers 5 builds the composite with the decoder under
+    # `model.language_model.*` and the vision tower under `model.visual.*`, but
+    # a Qwen2-VL / Qwen2.5-VL checkpoint stores `model.layers.*`, `visual.*`
+    # and `lm_head.*` (the `Qwen2VLForConditionalGeneration` conversion map).
+    # Write and read that source layout so SGLang and vLLM, which only map the
+    # checkpoint layout, can load a GPT-QModel checkpoint (issue #6360).
+    HF_CONVERSION_MAP_REVERSED = (
+        SimpleNamespace(
+            source_patterns=[r"^model\.visual\.(.+)$"],
+            target_patterns=[r"^visual.\1"],
+            operations=[],
+        ),
+        SimpleNamespace(
+            source_patterns=[r"^model\.language_model\.(.+)$"],
+            target_patterns=[r"^model.\1"],
+            operations=[],
+        ),
     )
 
     pre_lm_head_norm_module = ["model.language_model.norm", "language_model.norm"]
@@ -48,75 +66,65 @@ class BaseQwen2VLGPTQ(BaseQModel):
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
 
+    multimodal_core_required = ("language_model", "visual")
+    multimodal_core_replaces_base_modules = True
+
     require_load_processor = True
+    conversation_calibration = True
+
+    @classmethod
+    def checkpoint_key_for_save(cls, name: str) -> str:
+        """Write checkpoint keys in the source HF layout (issue #6360)."""
+        return CheckpointTranslator.convert_hf_checkpoint_key(name, cls.HF_CONVERSION_MAP_REVERSED)
+
+    @classmethod
+    def checkpoint_key_for_load(cls, name: str) -> str:
+        """Map a source-layout checkpoint key back onto the runtime module."""
+        # Checkpoints written before this definition had a save mapping use
+        # the runtime layout. The reversed `model.` rule is broad enough to
+        # also match those names, so keep them verbatim.
+        if name.startswith(("model.language_model.", "model.visual.")):
+            return name
+        return CheckpointTranslator.convert_hf_checkpoint_key(
+            name,
+            cls.HF_CONVERSION_MAP_REVERSED,
+            to_runtime=True,
+        )
+
+    def prepare_quantize_config_for_save(self, quantize_config) -> None:
+        # Qwen2-VL / Qwen2.5-VL keep their vision tower (and the projector it
+        # owns) in the source dtype. SGLang and vLLM's GPTQ loaders use
+        # `dynamic` `-:` rules to decide which layers stay unquantized, so
+        # without this rule they allocate GPTQ layers for `visual.blocks.*`
+        # and fail on the dense weights (issue #6360). The optional `model.`
+        # prefix also matches the runtime module names.
+        model = getattr(self, "model", None)
+        if model is None:
+            return
+        try:
+            self._resolve_multimodal_layout(model)
+        except AttributeError:
+            # A headless `qwen2_vl_text` / `qwen2_5_vl_text` backbone has no
+            # vision tower to exclude.
+            return
+        dynamic = dict(quantize_config.dynamic or {})
+        dynamic.setdefault(r"-:(?:model\.)?visual\..*", {})
+        quantize_config.dynamic = dynamic
 
     @classmethod
     def extract_layers_node(cls):
         return ["model.language_model.layers", "language_model.layers"]
 
-    @classmethod
-    def get_base_modules(cls, model):
-        prefix, core_model = cls._resolve_multimodal_layout(model)
-        base_modules = []
-        for name, _ in core_model.named_children():
-            if name != "language_model":
-                base_modules.append(f"{prefix}.{name}" if prefix else name)
-        return base_modules
-
-    @classmethod
-    def _resolve_multimodal_layout(cls, model):
-        for prefix in ("model", ""):
-            core_model = get_module(model, prefix) if prefix else model
-            if core_model is None:
-                continue
-            if hasattr(core_model, "language_model") and hasattr(core_model, "visual"):
-                return prefix, core_model
-
-        raise AttributeError("Unable to resolve a Qwen VL core model with `language_model` and `visual` modules.")
-
     def _core_multimodal_model(self):
         _, core_model = self._resolve_multimodal_layout(self.model)
         return core_model
 
-    def _materialize_core_module(self, parent, attr_name: str):
-        module = getattr(parent, attr_name)
-        if "_turtle_lock" not in self.__dict__ and "shell_module_materialize" not in self.__dict__:
-            setattr(parent, attr_name, move_to(module, device=self.quantize_config.device))
-            return
-        setattr(
-            parent,
-            attr_name,
-            self.shell_module_materialize(module, self.quantize_config.device),
+    def calibration_device_module_paths(self):
+        prefix, _ = self._resolve_multimodal_layout(self.model)
+        prefix = f"{prefix}." if prefix else ""
+        return tuple(
+            f"{prefix}{path}" for path in ("language_model.embed_tokens", "language_model.rotary_emb", "visual")
         )
-
-    def pre_quantize_generate_hook_start(self):
-        core_model = self._core_multimodal_model()
-        language_model = core_model.language_model
-        self._materialize_core_module(core_model, "visual")
-        self._materialize_core_module(language_model, "embed_tokens")
-        self._materialize_core_module(language_model, "rotary_emb")
-
-    def pre_quantize_generate_hook_end(self):
-        core_model = self._core_multimodal_model()
-        language_model = core_model.language_model
-        if self.quantize_config.offload_to_disk:
-            offload_to_disk(model=language_model,
-                            module=language_model.embed_tokens,
-                            disk_path=self.quantize_config.offload_to_disk_path,
-                            )
-            offload_to_disk(model=language_model,
-                            module=language_model.rotary_emb,
-                            disk_path=self.quantize_config.offload_to_disk_path,
-                            )
-            offload_to_disk(model=core_model,
-                            module=core_model.visual,
-                            disk_path=self.quantize_config.offload_to_disk_path,
-                            )
-            return
-
-        language_model.embed_tokens = move_to(language_model.embed_tokens, device=CPU)
-        language_model.rotary_emb = move_to(language_model.rotary_emb, device=CPU)
-        core_model.visual = move_to(core_model.visual, device=CPU)
 
     @staticmethod
     def _flatten_multimodal_features(features: Any) -> torch.Tensor:
@@ -342,42 +350,6 @@ class BaseQwen2VLGPTQ(BaseQModel):
             image_inputs = None
         return image_inputs
 
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
-
-    def load_processor(self) -> ProcessorMixin:
-        processor = self.__dict__.get("processor")
-        if processor is not None:
-            return processor
-        return self.loader.load_processor(
-            self.model_local_path,
-            config=self.model.config,
-            tokenizer=getattr(self.tokenizer, "tokenizer", self.tokenizer),
-        )
-
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        label = type(self).__name__
-        pretokenized, conversations = split_calibration_dataset(calibration_dataset, label=label)
-        if pretokenized is not None:
-            return super().prepare_dataset(pretokenized, batch_size=batch_size, **kwargs)
-
-        sort, min_length = pop_conversation_calibration_options(kwargs, label=label)
-        processor = self.load_processor()
-        calib_data = []
-        for batch in batched_conversations(conversations, batch_size, process_func=self.preprocess_dataset):
-            text = processor.apply_chat_template(
-                batch, tokenize=False, add_generation_prompt=True
-            )
-            image_inputs = self.process_vision_info(batch)
-            inputs = processor(
-                text=text,
-                images=image_inputs,
-                videos=None,
-                padding=True,
-                return_tensors="pt",
-            )
-            calib_data.append(inputs)
-        del processor
-        return finalize_conversation_batches(
-            calib_data, sort=sort, min_length=min_length, label=label
-        )
+    @classmethod
+    def prepare_inputs_for_conversations(cls, processor, conversations):
+        return prepare_text_template_batch(processor, conversations, images=cls.process_vision_info(conversations))

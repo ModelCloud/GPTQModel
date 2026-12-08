@@ -44,7 +44,7 @@ from gptqmodel import GPTQModel
 checkpoint = {checkpoint!r}
 placement = {placement!r}
 if isinstance(placement, dict):
-    model = GPTQModel.load(checkpoint, device_map=placement, dtype=torch.float16)
+    model = GPTQModel.load(checkpoint, placement=placement, dtype=torch.float16)
 else:
     model = GPTQModel.load(checkpoint, device=placement, dtype=torch.float16)
 

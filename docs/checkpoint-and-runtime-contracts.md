@@ -96,7 +96,7 @@ raised from a compiler frame reach the caller.
 
 ## 4. Checkpoint buffer dtype
 
-`accelerate.load_checkpoint_in_model(dtype=...)` casts every floating buffer to
+`weight_loader.load_checkpoint_in_model(dtype=...)` casts every floating buffer to
 the model dtype. A quantized module's buffers are quantization state, not
 activation operands: rounding QQQ's FP16 `s_group` / FP32 `s_channel` to BF16
 changes the effective int8 weights, and rounding any scale changes the
@@ -118,6 +118,7 @@ buffers load exactly without further code.
 | `AwqTorchLinear` | `()` | the bias is added after an FP32 reduction |
 | `ParoLinear` | `("bias",)` | restores the default its `AwqTorchLinear` base drops; forward adds an activation-dtype runtime bias |
 | `MacaqLinear` | `("BH", "pre_scale")` | Hadamard block and pre-scale are built in `compute_dtype` and multiply activations; the bias is added after the FP32 reduction |
+| `TetraLinear` | `()` | the FP32 decode/rotation state and the bias are consumed after an FP32 reduction |
 | `ExllamaV3Linear`, `ExllamaV3TorchLinear` | `()` | `suh`/`svh` must stay FP16 for the Hadamard kernels |
 | `XLALinear` | `()` | a bias outside the BF16 grid is kept in FP32 and added after the wide reduction |
 
@@ -131,7 +132,7 @@ Names already chosen by those paths are not re-decided.
 
 ```mermaid
 flowchart TD
-    A["accelerate.load_checkpoint_in_model<br/>casts floating tensors to dtype"] --> B["_checkpoint_tensor_dtypes<br/>safetensors headers only"]
+    A["weight_loader.load_checkpoint_in_model<br/>casts floating tensors to dtype"] --> B["_checkpoint_tensor_headers<br/>stored dtypes, read once"]
     B --> C["for each model.named_modules()"]
     C --> D{"module declares<br/>MODEL_DTYPE_BUFFERS?"}
     D -- "no, and not re-save shell" --> S["skip module"]
@@ -309,6 +310,32 @@ flowchart TD
   behavior for callers that build the tables on demand.
 - `tests/test_hf_post_init_unpack_shift_5843.py` covers the 2/4/8-bit and
   continuous 3-bit tables, packed-forward parity, and the meta transition.
+
+## 8. One checkpoint header read per load
+
+`load_checkpoint_in_model_then_tie_weights` reads the safetensors headers once
+with `_checkpoint_tensor_headers` (`{key: (shape, dtype name)}`; file,
+directory or index, malformed shards skipped) and shares them with the legacy
+`qzeros` sizing, the variable-buffer sizing and the section 4 dtype restore; a
+key-converted temporary copy is read once more. Kernels name data-dependent
+buffers in `VARIABLE_SHAPE_BUFFERS` (`NF12Linear`: `nf12_escapes`,
+`nf12_exp_base`; `BitsAndBytesLinear`: `weight_quant_state`), replacing the
+suffix list keyed by `QUANT_TYPE` (#6458).
+
+```mermaid
+flowchart TD
+    A["_checkpoint_tensor_headers(checkpoint)"] --> Q["_prepare_legacy_qzeros_buffers"]
+    A --> C{"converted copy?"}
+    C -- "yes" --> H["_checkpoint_tensor_headers(converted)"] --> L["load_headers"]
+    C -- "no" --> L
+    L --> V["_prepare_variable_quant_buffers"]
+    L --> D["checkpoint_dtypes for the dtype restore"]
+    V --> K{"name in the owning module's<br/>VARIABLE_SHAPE_BUFFERS?"}
+    K -- "yes" --> R["register_buffer at the stored shape"]
+    K -- "no" --> S["unchanged: the loader checks the shape"]
+    classDef error fill:#f9d5d5,stroke:#af3b3b,color:#222
+    class S error
+```
 
 ## Not in scope
 

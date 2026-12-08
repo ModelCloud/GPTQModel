@@ -3,13 +3,15 @@
 
 from __future__ import annotations
 
+import math
 import os
 from typing import Optional, Tuple
 
 import torch
 import torch.nn as nn
-import transformers
 from torch.nn.modules.conv import _ConvNd
+
+from gptqmodel_torch.layout import is_transformers_conv1d
 
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
@@ -33,12 +35,13 @@ from ...utils.fp8_block_triton import (
     fp8_block_gemv_payload_supported,
     triton_fp8_available,
 )
+from ...utils.host import to_cpu
 from ...utils.logger import setup_logger
 from ...utils.rocm import IS_ROCM
 from ...utils.torch import TORCH_HAS_COMPILE, dynamo_is_compiling, torch_compile
 from . import WeightOnlyQuantLinear
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import autocast_active, matmul_fp32_reduce
+from ._numerics import autocast_active, fp32_epilogue_context, matmul_fp32_reduce
 
 
 log = setup_logger()
@@ -53,6 +56,17 @@ _FP8_ACTIVATION_QUANT_METHODS = ("none", "per_token")
 _FUSED_DECODE_MAX_ROWS = 64
 _FUSED_DECODE_MAX_ROWS_WIDE = 192
 _FUSED_DECODE_WIDE_OUT_FEATURES = 2048
+
+#: Fraction of the FP32 maximum a row's unscaled FP8 reduction may reach
+#: before the lean epilogue rescales that row's activations by a power of two.
+#: The unscaled codes carry the inverse weight scale, so a large inverse scale
+#: (or a small multiplier) makes the reduction much larger than the
+#: decoded-weight result; a BF16 activation near its maximum can then overflow
+#: FP32 before the epilogue divides it back into range.
+_LEAN_UNSCALED_HEADROOM = 0.25
+
+#: Keep even a BF16 subnormal times the smallest FP8 code normal in FP32.
+_LEAN_SMALL_ACTIVATION_BOOST = 2.0**32
 
 
 #: ``(hip?, device index, output dtype) -> bool`` answers for the row-wise
@@ -276,7 +290,7 @@ def _probe_native_fp8_cast(
 
     codes = torch.arange(256, dtype=torch.uint8).view(fp8_dtype)
     expected = codes.to(out_dtype)
-    actual = codes.to(device).to(out_dtype).to("cpu")
+    actual = to_cpu(codes.to(device).to(out_dtype))
     return _compare_fp8_casts(expected, actual)
 
 
@@ -389,7 +403,7 @@ def _weight_to_matrix(linear: nn.Module) -> torch.Tensor:
     weight = linear.weight.detach()
     if isinstance(linear, _ConvNd):
         weight = weight.flatten(1)
-    if isinstance(linear, transformers.pytorch_utils.Conv1D):
+    if is_transformers_conv1d(linear):
         weight = weight.T
     return weight
 
@@ -499,6 +513,9 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         # (#5592). ``post_init`` warms it, so a captured/traced forward only
         # reads it (#5195).
         self._decoded_weight_cache: Optional[tuple] = None
+        # Host verdict for the current scale payload. Resolve it eagerly so
+        # captured forwards can validate the payload without a device read.
+        self._scaled_mm_weight_scale_cache: Optional[tuple] = None
 
         super().__init__(
             bits=bits,
@@ -536,14 +553,12 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         self._warm_runtime_decisions()
 
     def _warm_runtime_decisions(self) -> None:
-        """Measure the two device-to-host decisions ``forward`` must not make.
+        """Measure the device-to-host decisions ``forward`` must not make.
 
-        The rowwise ``_scaled_mm`` contract probe and the decoded-weight FP16
-        range bound both read device memory on the host. Doing that from
-        ``forward`` broke a first-call CUDA-graph capture and a
-        ``torch.compile(fullgraph=True)`` trace (#5195), so both are resolved
-        here, in plain eager code. A capture/trace context is left untouched:
-        it falls back for that call and asks again eagerly.
+        The rowwise ``_scaled_mm`` contract, the decoded-weight range bound
+        and the FP32 multiplier verdict can require device-to-host reads.
+        Resolve them in eager code. During capture or tracing, an unresolved
+        decision uses the fallback until an eager call can measure it (#5195).
         """
 
         if _probe_must_wait():
@@ -558,6 +573,10 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
 
         if self.activation_quant_method != "per_token" or weight.device.type != "cuda":
             return
+        if self.weight_scale_method in {"tensor", "row"}:
+            # Resolve the multiplier's representability now: ``forward`` must
+            # not synchronise the device to answer it (#5195).
+            self._scaled_mm_weight_scale_is_finite(device=weight.device)
         for out_dtype in self._scaled_mm_out_dtypes():
             _scaled_mm_row_scale_supported(weight.device, out_dtype)
 
@@ -816,8 +835,8 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                     target_device=torch.device("cpu"), target_dtype=torch.float32
                 )
         weight = dequantize_fp8(
-            self.weight.to(device="cpu"),
-            scale_inv=scale_inv.to(device="cpu", dtype=torch.float32),
+            to_cpu(self.weight),
+            scale_inv=to_cpu(scale_inv, dtype=torch.float32),
             scale_semantics=self.weight_scale_semantics,
             axis=None if self.weight_scale_method == "block" else (0 if self.weight_scale_method == "row" else 0),
             target_dtype=target_dtype,
@@ -826,13 +845,19 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             weight = weight.to(device=target_device)
         return weight.transpose(0, 1).contiguous()
 
-    def _scaled_mm_weight_scale(self, *, device: torch.device) -> torch.Tensor:
+    def _scaled_mm_weight_multiplier(self, *, device: torch.device) -> torch.Tensor:
+        """The per-column weight multiplier in FP32, before layout expansion."""
+
         scale_inv = self.weight_scale_inv
         if scale_inv.device != device:
             scale_inv = scale_inv.to(device=device)
         scale = scale_inv.to(torch.float32)
         if self.weight_scale_semantics == "inverse":
             scale = torch.reciprocal(scale)
+        return scale
+
+    def _scaled_mm_weight_scale(self, *, device: torch.device) -> torch.Tensor:
+        scale = self._scaled_mm_weight_multiplier(device=device)
         if self.weight_scale_method == "tensor":
             # Rowwise ``_scaled_mm`` scaling requires a per-column scale_b even
             # when the weight scale itself is per-tensor.
@@ -840,6 +865,29 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         if self.weight_scale_method == "row":
             return scale.view(1, -1).contiguous()
         raise NotImplementedError("scaled_mm is only used for tensorwise or rowwise FP8 scales.")
+
+    def _scaled_mm_weight_scale_is_finite(self, *, device: torch.device) -> bool:
+        """Whether the FP32 weight multiplier handed to ``_scaled_mm`` is finite.
+
+        The FP32 reciprocal of a finite inverse scale such as ``2**-128``
+        overflows. Key the host verdict on the current payload so a warm
+        forward can use it without a device-to-host read.
+        """
+
+        cache = self._scaled_mm_weight_scale_cache
+        if _is_compiling():
+            # Dynamo cannot guard the payload's pointer and mutation version.
+            # The wide epilogue divides by the live inverse scale in FP64.
+            return self.weight_scale_semantics == "multiplier" and cache is not None and cache[1]
+        key = (device, self._scale_payload_key())
+        if cache is not None and cache[0] == key:
+            return cache[1]
+        if _probe_must_wait():
+            # Capture can compare host metadata but must defer a fresh read.
+            return False
+        finite = bool(torch.isfinite(self._scaled_mm_weight_multiplier(device=device)).all())
+        self._scaled_mm_weight_scale_cache = (key, finite)
+        return finite
 
     def _quantize_input_for_scaled_mm(self, x_flat: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         fp8_max = torch.finfo(self.fp8_dtype).max
@@ -921,7 +969,10 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             )
         )
 
-    def _scale_payload_key(self) -> tuple:
+    # Read the real buffer's metadata when tracing a fixed checkpoint. Dynamo
+    # cannot compare a traced data_ptr() or branch on a traced tensor version.
+    @torch.compiler.assume_constant_result
+    def _scale_payload_key(self) -> Optional[tuple]:
         """Identity of the current inverse-scale payload, in-place edits included.
 
         ``id``/``data_ptr`` catch a rebind (including a ``_buffers[...]`` write,
@@ -931,6 +982,9 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         scale change cannot leave a stale answer behind (#5592).
         """
 
+        if torch.compiler.is_exporting():
+            # Export may substitute fake buffers with no accessible storage.
+            return None
         scale = self.weight_scale_inv
         return (
             id(scale),
@@ -958,16 +1012,7 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         """Whether the range-bound cache still describes the current scale payload."""
 
         cache = self._decoded_weight_cache
-        if cache is None:
-            return False
-        if _probe_must_wait():
-            # Comparing the payload key calls ``data_ptr()``, which dynamo
-            # rejects inside a graph ("Data pointer comparison"). The eager
-            # warm-up (``post_init``/``_apply``) publishes the facts for the
-            # current payload before a capture or trace, so the cached entry is
-            # that payload's answer.
-            return True
-        return cache[0] == self._scale_payload_key()
+        return cache is not None and cache[0] == self._scale_payload_key()
 
     def _decoded_weight_absmax_bound(self) -> Optional[float]:
         """Upper bound on ``|decoded weight|`` without materialising it.
@@ -978,15 +1023,16 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         the wide path.
         """
         cache = self._decoded_weight_cache
-        if _probe_must_wait():
-            # Establishing the bound copies the scale to the host, which a
-            # capture or trace forbids. Use what the eager warm-up published;
-            # a cold cache keeps the exact wide path (#5195).
-            return None if cache is None else cache[1]
         scale = self.weight_scale_inv
         key = self._scale_payload_key()
+        if key is None:
+            return None
         if cache is not None and cache[0] == key:
             return cache[1]
+        if _probe_must_wait():
+            # A cold or stale cache would require a host read. Use the wide
+            # path during capture or tracing and refresh the bound eagerly.
+            return None
         bound: Optional[float] = None
         smallest_scale: Optional[float] = None
         try:
@@ -994,7 +1040,7 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         except (TypeError, ValueError):
             code_max = None
         if code_max is not None and scale.numel() > 0:
-            scale_abs = scale.detach().to(device="cpu", dtype=torch.float32).abs()
+            scale_abs = to_cpu(scale.detach(), dtype=torch.float32).abs()
             smallest_scale = float(scale_abs.min())
             if self.weight_scale_semantics == "multiplier":
                 bound = code_max * float(scale_abs.max())
@@ -1004,30 +1050,32 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         return bound
 
     def _weights_fit_activation_dtype(self, dtype: torch.dtype) -> bool:
-        """Whether every decoded weight stays finite in *dtype* when narrowed."""
-        if dtype == torch.bfloat16:
-            # BF16 keeps the FP32 exponent range, so an FP32-decoded weight
-            # cannot overflow it.
-            return True
-        if dtype != torch.float16:
-            return False
-        if not self._decoded_weight_bound_ready and _probe_must_wait():
-            # Establishing the bound copies the scale to the host. While
-            # capturing/tracing, keep the exact wide path instead (#5195).
+        """Whether every decoded weight stays finite in *dtype* when narrowed.
+
+        An exponent range is not sufficient. BF16 spans the FP32 exponent
+        range but keeps only 8 significand bits, so a finite FP32 value just
+        above BF16's maximum rounds to ``inf`` when narrowed. Check the decoded
+        bound against the target dtype's own finite maximum, as FP16 already
+        does.
+        """
+        if dtype not in (torch.float16, torch.bfloat16):
             return False
         bound = self._decoded_weight_absmax_bound()
-        return bound is not None and bound <= float(torch.finfo(torch.float16).max)
+        return bound is not None and bound <= float(torch.finfo(dtype).max)
 
     def _native_gemm_eligible(
-        self, x_flat: torch.Tensor, device_type: str | None = None
+        self,
+        x_flat: torch.Tensor,
+        device_type: str | None = None,
+        *,
+        check_weight_range: bool = True,
     ) -> bool:
-        """Whether the decoded weight can stay in the activation dtype.
+        """Whether both GEMM operands can use the activation dtype.
 
-        A bias stored wider than the activation dtype is deliberately not part
-        of this decision: ``matmul_fp32_reduce`` keeps such a bias in the FP32
-        epilogue, so a biased layer gets the same native GEMM as a bias-free
-        one (#4681). ``device_type`` is overridable for tests; callers pass the
-        real tensor device.
+        By default, the decoded weights must fit. The BF16 row/tensor
+        epilogue can skip this check because its GEMM uses the FP8 codes.
+        A wide checkpoint bias stays in the FP32 epilogue (#4681).
+        ``device_type`` can stand in for an accelerator in CPU tests.
         """
 
         device_type = x_flat.device.type if device_type is None else device_type
@@ -1035,7 +1083,7 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             x_flat.dtype in (torch.float16, torch.bfloat16)
             and device_type == "cuda"
             and not autocast_active(device_type)
-            and self._weights_fit_activation_dtype(x_flat.dtype)
+            and (not check_weight_range or self._weights_fit_activation_dtype(x_flat.dtype))
         )
 
     def _inverse_scales_are_nonzero(self) -> bool:
@@ -1077,13 +1125,11 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
     def _lean_epilogue_eligible(self, x_flat: torch.Tensor) -> bool:
         """Whether the scale can move from the weight into an output epilogue.
 
-        This is the range-safe CUDA W8A16 case only. The FP8 codes are cast
-        straight to the activation dtype, the GEMM runs on the transposed view
-        with an FP32 output, and a row/tensor scale is applied to that output.
-        Keeping the unscaled product in FP32 is what makes the epilogue safe:
-        the codes carry the inverse scale, so the unscaled product can be
-        larger than the activation dtype's finite range even when the decoded
-        weight is in range.
+        Row and tensor scales apply to the FP32 product. The BF16 GEMM
+        sees only the FP8 codes, so a decoded weight can exceed BF16 or FP32
+        range while the scaled product stays finite. Block scales apply to
+        the weight before GEMM and require the decoded weight to fit. FP16
+        retains its decoded-weight range check for all scale methods.
 
         Everything this gate rejects keeps the existing dequantize-then-matmul
         path bit-for-bit: a device whose measured native FP8 cast is not
@@ -1097,11 +1143,12 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             return False
         if self.fp8_format == "float8_e8m0fnu":
             return False
-        if not self._native_gemm_eligible(x_flat):
+        if self.weight_scale_method not in {"row", "tensor", "block"}:
+            return False
+        check_weight_range = x_flat.dtype == torch.float16 or self.weight_scale_method == "block"
+        if not self._native_gemm_eligible(x_flat, check_weight_range=check_weight_range):
             return False
         if not _native_fp8_cast_supported(x_flat.device, self.fp8_dtype, x_flat.dtype):
-            return False
-        if self.weight_scale_method not in {"row", "tensor", "block"}:
             return False
         if torch.is_grad_enabled() and (
             x_flat.requires_grad
@@ -1220,16 +1267,18 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
 
         ``_forward_block_decode`` decodes into the activation dtype before the
         FP32-reduced GEMM, so it inherits the finite-range requirement of the
-        native GEMM. FP32 and BF16 keep the FP32 exponent range and cannot
-        overflow; only FP16 needs the decoded-weight bound that
-        ``_weights_fit_activation_dtype`` establishes. A payload above it keeps
-        the exact reference path, which decodes and multiplies in FP32 and
-        narrows only the result.
+        native GEMM. FP32 is the decode dtype itself, so it adds no narrowing.
+        FP16 and BF16 both need the decoded-weight bound that
+        ``_weights_fit_activation_dtype`` establishes: BF16 shares FP32's
+        exponent range but not its mantissa, so a finite FP32 value just above
+        BF16's maximum rounds to ``inf`` when narrowed. A payload above it
+        keeps the exact reference path, which decodes and multiplies in FP32
+        and narrows only the result.
         """
 
-        if dtype in (torch.float32, torch.bfloat16):
+        if dtype == torch.float32:
             return True
-        if dtype == torch.float16:
+        if dtype in (torch.float16, torch.bfloat16):
             return self._weights_fit_activation_dtype(dtype)
         return False
 
@@ -1255,8 +1304,9 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         decoded weight would overflow the activation dtype on that rounding.
         What it cannot do is run inside a traced/exported graph: the launch is
         an opaque Python call, so ``torch.compile``/``export`` keep the Torch
-        decode and its exact graph behaviour. CUDA-graph capture is fine; the
-        launch is graph-safe.
+        decode and its exact graph behaviour. CUDA-graph capture can use a
+        plan warmed for the current payload. Autocast uses the wide Torch path
+        so it cannot narrow GEMM operands after the range check.
 
         ``fused`` selects the W8A16 product that folds the decode into the
         GEMM. It needs the exact divisible 128-wide block layout, a range-safe
@@ -1265,7 +1315,7 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         followed by ``matmul_fp32_reduce``.
         """
 
-        if self.weight_scale_method != "block" or _is_compiling():
+        if self.weight_scale_method != "block" or _is_compiling() or autocast_active(x_flat.device.type):
             return False
         if not x_flat.is_contiguous() or x_flat.device != self.weight.device:
             return False
@@ -1276,7 +1326,7 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             return False
         if not fused:
             return True
-        if not fused_ok or autocast_active(x_flat.device.type):
+        if not fused_ok:
             return False
         limit = (
             _FUSED_DECODE_MAX_ROWS_WIDE
@@ -1393,34 +1443,72 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                 blocks.div_(scale[:, None, :, None])
             return matmul_fp32_reduce(x_flat, codes.t(), bias=bias)
 
-        output = torch.mm(
-            x_flat.reshape(-1, x_flat.shape[-1]),
-            codes.t(),
-            out_dtype=torch.float32,
-        )
+        activations, restore = self._prescale_lean_activations(x_flat)
+        output = torch.mm(activations, codes.t(), out_dtype=torch.float32)
+        if restore is not None:
+            output, small_output = output.chunk(2, dim=0)
         scale = self.weight_scale_inv
         if scale.device != device or scale.dtype != torch.float32:
             scale = scale.to(device=device, dtype=torch.float32)
         if self.weight_scale_method == "row":
             scale = scale.view(-1)
-        if self.weight_scale_semantics == "multiplier":
-            output = output * scale
-        else:
-            output = output / scale
+        scale_output = torch.mul if self.weight_scale_semantics == "multiplier" else torch.div
+        scaled = scale_output(output, scale)
         if bias is not None:
-            if bias.device != device:
-                bias = bias.to(device=device)
-            output = output + bias.to(dtype=torch.float32)
-        return output.to(x_flat.dtype)
+            bias = bias.to(device=device, dtype=torch.float32)
+            scaled = scaled + bias
+        if restore is None:
+            return scaled.to(x_flat.dtype)
+
+        # Restoring the magnitude or applying the weight scale in FP32 could
+        # overflow before bias cancellation or underflow before a later gain.
+        restored = output.double() * restore + small_output.double() / _LEAN_SMALL_ACTIVATION_BOOST
+        restored = scale_output(restored, scale)
+        if bias is not None:
+            restored = restored + bias
+        return torch.where(restore > 1, restored.to(x_flat.dtype), scaled.to(x_flat.dtype))
+
+    def _prescale_lean_activations(
+        self, x_flat: torch.Tensor
+    ) -> tuple[torch.Tensor, Optional[torch.Tensor]]:
+        """Prepare two BF16 operands whose contributions are restored separately.
+
+        Feed both parts to one GEMM so no device value controls launch or
+        allocation. The second part keeps small activations from vanishing
+        when an outlier in the same row forces the first part to shrink.
+        """
+        if x_flat.dtype != torch.bfloat16 or x_flat.numel() == 0:
+            return x_flat, None
+
+        fp8 = torch.finfo(self.fp8_dtype)
+        fp32 = torch.finfo(torch.float32)
+        # Bound |x|max * |code|max * K, leaving headroom for the FP32 sum.
+        safe_exponent = math.floor(
+            math.log2(fp32.max * _LEAN_UNSCALED_HEADROOM / (fp8.max * max(self.in_features, 1)))
+        )
+        magnitude = x_flat.detach().abs()
+        row_max = magnitude.amax(dim=1, keepdim=True).float()
+        exponent = (torch.ceil(torch.log2(row_max)) - safe_exponent).clamp_min(0)
+        # Preserve ordinary, zero, and non-finite rows in the main operand.
+        exponent = torch.where(torch.isfinite(row_max), exponent, 0.0)
+        restore = torch.exp2(exponent)
+
+        # Keep products with the smallest nonzero FP8 code out of the FP32
+        # subnormal range whenever a row needs shifting. The low-magnitude
+        # part uses a positive shift so even the smallest BF16 input survives.
+        min_activation = fp32.tiny / (fp8.tiny * fp8.eps)
+        small = (restore > 1) & (magnitude < restore * min_activation)
+        large_part = x_flat.masked_fill(small, 0.0).mul_(restore.reciprocal().to(x_flat.dtype))
+        small_part = x_flat.masked_fill(~small, 0.0).mul_(_LEAN_SMALL_ACTIVATION_BOOST)
+        return torch.cat((large_part, small_part), dim=0), restore
 
     def _forward_dequant_matmul(
         self, x_flat: torch.Tensor, bias: torch.Tensor | None = None
     ) -> torch.Tensor:
         # Block scales cannot move into an output epilogue, so a block-scaled
         # payload takes a fused product (no decoded temporary at all) or the
-        # single-pass Triton decode here. Both run before the range-safe gate
-        # because that gate owns the row/tensor epilogue and the FP32 fallback,
-        # not this block layout.
+        # single-pass Triton decode here. Each checks its range before
+        # narrowing weights. Other payloads use the Torch paths below.
         if self._block_decode_eligible(x_flat, fused=True):
             return self._forward_block_gemv(x_flat, bias=bias)
         if self._block_decode_eligible(x_flat, fused=False):
@@ -1478,6 +1566,12 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         # whole reset: the value can never outlive its key (#5592).
         self._fp8_block_plan = None
         self._decoded_weight_cache = None
+        self._scaled_mm_weight_scale_cache = None
+
+    def clear_weight_cache(self) -> None:
+        """Clear runtime decisions after a packed payload update."""
+
+        self._invalidate_compiled()
 
     def _apply(self, fn, recurse=True):
         # Module.to()/half()/bfloat16() normally cast every floating buffer.
@@ -1512,6 +1606,24 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         super()._load_from_state_dict(*args, **kwargs)
         self._invalidate_compiled()
 
+    def _forward_quantized_wide_matmul(self, x_flat: torch.Tensor) -> torch.Tensor:
+        """Reduce FP8 codes in FP32 and apply their scales in FP64."""
+
+        x_q, scale_a = self._quantize_input_for_scaled_mm(x_flat)
+        weight_codes = self.weight.to(device=x_flat.device, dtype=torch.float32)
+        # A scaled weight or dot product can exceed FP32 range even when the
+        # biased result fits. The unscaled FP8 dot product has FP32 headroom.
+        with fp32_epilogue_context(x_flat.device.type):
+            output = torch.mm(x_q.float(), weight_codes.t()).double()
+        output.mul_(scale_a)
+        scale = self.weight_scale_inv.to(device=x_flat.device, dtype=torch.float64).reshape(1, -1)
+        if self.weight_scale_semantics == "inverse":
+            output.div_(scale)
+        else:
+            output.mul_(scale)
+        # With a bias, forward adds it in FP64 before the output cast.
+        return output if self.bias is not None else output.to(x_flat.dtype)
+
     def _forward_scaled_mm(self, x_flat: torch.Tensor) -> torch.Tensor:
         weight = self.weight if self.weight.device == x_flat.device else self.weight.to(device=x_flat.device)
         x_q, scale_a = self._quantize_input_for_scaled_mm(x_flat)
@@ -1536,17 +1648,20 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             bias = bias.to(device=x_flat.device)
 
         if self._can_use_scaled_mm(x_flat):
-            try:
-                output = self._forward_scaled_mm(x_flat)
-            except Exception as exc:
-                self._scaled_mm_hard_disabled = True
-                log.warn.once(
-                    f"FP8 `torch._scaled_mm` is unavailable for `{self.fp8_format}` on "
-                    f"{x_flat.device} ({type(exc).__name__}: {exc}); "
-                    "falling back to dequantize + matmul for the rest of the process."
-                )
-                output = self._forward_dequant_matmul(x_flat, bias=bias)
-                bias = None
+            if self._scaled_mm_weight_scale_is_finite(device=x_flat.device):
+                try:
+                    output = self._forward_scaled_mm(x_flat)
+                except Exception as exc:
+                    self._scaled_mm_hard_disabled = True
+                    log.warn.once(
+                        f"FP8 `torch._scaled_mm` is unavailable for `{self.fp8_format}` on "
+                        f"{x_flat.device} ({type(exc).__name__}: {exc}); "
+                        "falling back to dequantize + matmul for this layer."
+                    )
+                    output = self._forward_dequant_matmul(x_flat, bias=bias)
+                    bias = None
+            else:
+                output = self._forward_quantized_wide_matmul(x_flat)
         elif self._compiled_forward is not None:
             try:
                 output = self._compiled_forward(x_flat, bias=bias)

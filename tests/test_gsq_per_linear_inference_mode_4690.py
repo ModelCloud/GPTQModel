@@ -22,10 +22,6 @@ from pathlib import Path
 
 import pytest
 import torch
-from tokenizers import Tokenizer
-from tokenizers.models import WordLevel
-from tokenizers.pre_tokenizers import Whitespace
-from tokenizers.trainers import WordLevelTrainer
 from transformers import PreTrainedTokenizerFast
 from transformers.models.qwen2.modeling_qwen2 import Qwen2Config, Qwen2ForCausalLM
 
@@ -33,6 +29,7 @@ from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig, GSQConfig
 from gptqmodel.quantization.gsq_scalar import refine_affine_scalar
+from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
 pytestmark = [pytest.mark.cpu]
@@ -106,21 +103,12 @@ def test_normal_inputs_still_return_normal_tensors():
     assert not fitted.g_idx.is_inference()
 
 
-def _build_local_tokenizer(model_dir: Path) -> PreTrainedTokenizerFast:
-    tokenizer = Tokenizer(WordLevel(unk_token="[UNK]"))
-    tokenizer.pre_tokenizer = Whitespace()
-    trainer = WordLevelTrainer(special_tokens=["[PAD]", "[UNK]", "[BOS]", "[EOS]"])
-    tokenizer.train_from_iterator(_CALIBRATION_TEXTS, trainer=trainer)
-
-    fast_tokenizer = PreTrainedTokenizerFast(
-        tokenizer_object=tokenizer,
-        bos_token="[BOS]",
-        eos_token="[EOS]",
-        unk_token="[UNK]",
-        pad_token="[PAD]",
-    )
-    fast_tokenizer.save_pretrained(model_dir)
-    return fast_tokenizer
+def _build_local_tokenizer(model_dir: Path, vocab_size: int) -> PreTrainedTokenizerFast:
+    # #6386 rejects a tokenizer that cannot encode ordinary text; a `WordLevel`
+    # vocabulary trained only on the calibration sentences is all-special to
+    # the guard's probe. The shared byte-level BPE encodes both.
+    write_tiny_tokenizer(model_dir, vocab_size=vocab_size)
+    return PreTrainedTokenizerFast.from_pretrained(model_dir)
 
 
 def _build_tiny_qwen2_fixture(model_dir: Path) -> PreTrainedTokenizerFast:
@@ -138,7 +126,7 @@ def _build_tiny_qwen2_fixture(model_dir: Path) -> PreTrainedTokenizerFast:
         eos_token_id=2,
     )
     Qwen2ForCausalLM(config).save_pretrained(model_dir)
-    return _build_local_tokenizer(model_dir)
+    return _build_local_tokenizer(model_dir, config.vocab_size)
 
 
 def _build_calibration_dataset(tokenizer: PreTrainedTokenizerFast) -> list[dict[str, object]]:

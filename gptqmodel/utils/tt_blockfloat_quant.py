@@ -62,7 +62,9 @@ from typing import List, Optional, Sequence, Tuple, Union
 
 import torch
 
+from ..quantization.quantizer import _neutralize_dead_columns
 from .calibration import iter_calibration_windows
+from .torch_linalg import cholesky_upper
 
 
 #: Canonical name per width. Use these outside the ttnn call site.
@@ -564,9 +566,7 @@ def gptq_solve_blockfloat(
 
     h = hessian.detach().to(torch.float32).clone()
     # Damp as GPTQ does, so a rank-deficient Hessian still inverts.
-    dead = torch.diag(h) == 0
-    h[dead, dead] = 1.0
-    w[:, dead] = 0.0
+    _neutralize_dead_columns(h, w)
     mean = torch.mean(torch.diag(h))
     h += torch.eye(in_features, dtype=h.dtype) * (damp * mean)
 
@@ -583,7 +583,7 @@ def gptq_solve_blockfloat(
     except Exception:  # pragma: no cover - singular Hessian
         hinv = torch.linalg.pinv(h)
     try:
-        hinv = torch.linalg.cholesky(hinv, upper=True)
+        hinv = cholesky_upper(hinv)
     except Exception:
         # Damping left the inverse non-positive-definite (a rank-deficient
         # Hessian). Nudge the diagonal so the factor exists rather than falling
@@ -591,7 +591,7 @@ def gptq_solve_blockfloat(
         # avoid.
         eye = torch.eye(in_features, dtype=hinv.dtype)
         jitter = torch.finfo(hinv.dtype).eps * torch.diag(hinv).abs().mean()
-        hinv = torch.linalg.cholesky(hinv + eye * jitter.clamp_min(1e-12), upper=True)
+        hinv = cholesky_upper(hinv + eye * jitter.clamp_min(1e-12))
 
     # The hardware fixes one exponent per 16-wide block of a row, so derive those
     # exponents from the *original* weights before the solve starts. Recomputing
@@ -680,23 +680,21 @@ def _gptq_solve_blockfloat_out(
     # float64 for the factorisation: an 8192-wide damped Hessian loses enough in
     # float32 that the Cholesky of its inverse can fail on real activations.
     h = hessian.detach().to(torch.float64).clone()
-    dead = torch.diag(h) == 0
-    h[dead, dead] = 1.0
-    w[:, dead] = 0.0
+    _neutralize_dead_columns(h, w)
     perm = None
     if act_order:
-        perm = torch.argsort(torch.diag(h), descending=True)
+        perm = torch.argsort(torch.diag(h), descending=True, stable=True)
         w = w[:, perm]
         h = h[perm][:, perm]
     h += torch.eye(in_features, dtype=h.dtype) * (damp * torch.mean(torch.diag(h)))
     try:
         hinv = torch.cholesky_inverse(torch.linalg.cholesky(h))
-        hinv = torch.linalg.cholesky(hinv, upper=True)
+        hinv = cholesky_upper(hinv)
     except Exception:
         hinv = torch.linalg.inv(h)
         eye = torch.eye(in_features, dtype=hinv.dtype)
         jitter = torch.finfo(torch.float32).eps * torch.diag(hinv).abs().mean()
-        hinv = torch.linalg.cholesky(hinv + eye * jitter.clamp_min(1e-12), upper=True)
+        hinv = cholesky_upper(hinv + eye * jitter.clamp_min(1e-12))
     hinv = hinv.to(torch.float32)
 
     q = torch.zeros_like(w)
@@ -715,7 +713,7 @@ def _gptq_solve_blockfloat_out(
         if i2 < in_features:
             w[:, i2:] -= err1 @ hinv[i1:i2, i2:]
     if perm is not None:
-        q = q[:, torch.argsort(perm)]
+        q = q[:, torch.argsort(perm, stable=True)]
     return q
 
 
@@ -1037,7 +1035,7 @@ def _quantize_sequential(
                     {
                         k: v
                         for k, v in kwargs.items()
-                        if k not in ("hidden_states", "past_key_values", "past_key_value", "use_cache")
+                        if k not in ("hidden_states", "cache", "past_key_values", "past_key_value", "use_cache")
                     },
                 )
             )
@@ -1503,24 +1501,27 @@ def save_blockfloat_checkpoint(
 
 
 def _load_blockfloat_payload(checkpoint_dir: str) -> dict:
-    """Read the tensor payload, preferring safetensors over the legacy pickle."""
+    """Read the safetensors tensor payload. A legacy pickle payload is refused."""
 
     import os
 
     safetensors_path = os.path.join(checkpoint_dir, BLOCKFLOAT_PAYLOAD)
     if os.path.isfile(safetensors_path):
-        from safetensors.torch import load_file
+        from gptqmodel.utils.safe import safetensors_load_file as load_file
 
         return load_file(safetensors_path)
 
     legacy_path = os.path.join(checkpoint_dir, BLOCKFLOAT_PAYLOAD_LEGACY)
     if os.path.isfile(legacy_path):
-        return torch.load(legacy_path, map_location="cpu")
+        from ..weight_loader import UnsafeCheckpointError
 
-    raise FileNotFoundError(
-        f"no {BLOCKFLOAT_PAYLOAD} (or legacy {BLOCKFLOAT_PAYLOAD_LEGACY}) in "
-        f"{checkpoint_dir}"
-    )
+        # Pickle payloads are never loaded (unpickling can execute code).
+        raise UnsafeCheckpointError(
+            f"{legacy_path}: legacy pickle block-float payload. GPT-QModel does not load pickle "
+            f"payloads; re-save the checkpoint so it ships {BLOCKFLOAT_PAYLOAD}."
+        )
+
+    raise FileNotFoundError(f"no {BLOCKFLOAT_PAYLOAD} in {checkpoint_dir}")
 
 
 def load_blockfloat_into_model(model, checkpoint_dir: str) -> dict:
@@ -1772,7 +1773,7 @@ def read_hf_weight_map(checkpoint_dir: str) -> dict:
 
     single = os.path.join(checkpoint_dir, SINGLE_SHARD_FILE)
     if os.path.isfile(single):
-        from safetensors import safe_open
+        from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
 
         with safe_open(single, framework="pt") as handle:
             return dict.fromkeys(handle.keys(), SINGLE_SHARD_FILE)
@@ -1794,8 +1795,7 @@ def load_hf_state_dict(checkpoint_dir: str) -> dict:
 
     import os
 
-    from safetensors import SafetensorError
-    from safetensors.torch import load_file
+    from gptqmodel.utils.safe import safetensors_load_file as load_file
 
     weight_map = read_hf_weight_map(checkpoint_dir)
     by_shard: dict = {}
@@ -1813,7 +1813,7 @@ def load_hf_state_dict(checkpoint_dir: str) -> dict:
             )
         try:
             tensors = load_file(path)
-        except SafetensorError as exc:
+        except ValueError as exc:
             raise ValueError(
                 f"{checkpoint_dir}: {shard!r} is not a readable safetensors file "
                 f"({exc}). A truncated download is the usual cause."

@@ -15,6 +15,7 @@ from collections.abc import Sequence
 from types import SimpleNamespace
 
 import torch
+from module_tree.looper_doubles import ProcessorDouble
 
 from gptqmodel.looper.forward_executor import ForwardExecutor
 from gptqmodel.looper.stage_layer import _replay_layer_outputs
@@ -97,7 +98,7 @@ class _StubLooper:
         del processor, mask, padding_mask
 
 
-class _Processor:
+class _Processor(ProcessorDouble):
     def __init__(
         self,
         num_batches: int = NUM_BATCHES,

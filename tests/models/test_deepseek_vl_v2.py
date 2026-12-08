@@ -30,24 +30,25 @@ def test_deepseek_vl_v2_pre_quantize_hook_materializes_base_modules():
     qmodel = object.__new__(DeepSeekVLV2QModel)
     nn.Module.__init__(qmodel)
     qmodel.model = model
-    qmodel.turtle_model = None
+    qmodel.checkpoint_source = None
     qmodel.quantize_config = SimpleNamespace(device=torch.device("cpu"))
     qmodel._direct_parameter_names = ()
     materialized = []
 
-    def shell_module_materialize(module, device):
-        materialized.append((module, device))
+    def shell_module_materialize(module, device, module_path=None):
+        materialized.append((module, device, module_path))
         return module
 
     qmodel.shell_module_materialize = shell_module_materialize
 
     qmodel.pre_quantize_generate_hook_start()
 
+    cpu = torch.device("cpu")
     assert materialized == [
-        (model.language.model.embed_tokens, torch.device("cpu")),
-        (model.language.model.norm, torch.device("cpu")),
-        (model.vision, torch.device("cpu")),
-        (model.projector, torch.device("cpu")),
+        (model.language.model.embed_tokens, cpu, "language.model.embed_tokens"),
+        (model.language.model.norm, cpu, "language.model.norm"),
+        (model.vision, cpu, "vision"),
+        (model.projector, cpu, "projector"),
     ]
 
 

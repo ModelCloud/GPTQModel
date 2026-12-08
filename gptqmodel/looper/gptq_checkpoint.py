@@ -18,19 +18,22 @@ from pathlib import Path
 
 import torch
 import transformers
-from safetensors import safe_open
-from safetensors.torch import save
+from datashoal import SafeTensors as st
 
 from ..adapter.adapter import Lora
 from ..quantization.config import METHOD, resolve_model_rotation
+from ..utils.auto_dtype_cast import AutoNF12HookedLinear
 from ..utils.checkpoint_paths import (
     CheckpointPathError,
     assert_source_read_allowed,
     resolve_checkpoint_path,
 )
 from ..utils.device_telemetry import emit_device_telemetry
-from ..utils.offload import attach_disk_offload_hook, set_submodule
+from ..utils.host import to_cpu
+from ..utils.model import set_module
+from ..utils.offload import _materialize_meta_nonpersistent_buffers
 from ..utils.tensor import tensor_bytes
+from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
 from .checkpoint_devices import checkpoint_device_topology
 from .checkpoint_modules import (
     is_packed_module,
@@ -113,7 +116,7 @@ def _checkpoint_identity_value(value, *, preserve_mapping_order=False):
             "path": value.path,
         }
     if isinstance(value, torch.Tensor):
-        tensor = value.detach().to(device="cpu").contiguous()
+        tensor = to_cpu(value.detach()).contiguous()
         raw = tensor_bytes(tensor)
         return {
             "dtype": str(tensor.dtype),
@@ -310,6 +313,11 @@ CHECKPOINT_MODEL_TYPES = frozenset({"llama", "qwen2", "qwen3_moe"})
 
 def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None):
     config = model.quantize_config
+    if config.method == METHOD.OSTQUANT:
+        raise NotImplementedError(
+            "OSTQuant does not support `checkpoint` resume; the transform "
+            "stage runs on the full model before the first layer is packed."
+        )
     if (
         config.method not in set(METHOD)
         or not config.true_sequential
@@ -419,10 +427,21 @@ class QuantizationCheckpointAdapter:
             },
         }
 
-    def capture(self):
+    def capture(self, pending=None):
+        """Capture a quiesced boundary.
+
+        ``pending`` holds the processed but not yet finalized modules of the
+        running layer at a subset step; their results resume that layer.
+        """
         artifacts = {}
         module_configs = {}
+        # Forward-only NF12 views of untouched source weights inside a running
+        # layer (subset steps): the resumed run rebuilds them from the source.
+        transient = []
         for name, module in self.model.model.named_modules():
+            if isinstance(module, AutoNF12HookedLinear):
+                transient.append(name)
+                continue
             if not is_packed_module(module):
                 continue
             bundle = self._artifacts.get(
@@ -436,9 +455,9 @@ class QuantizationCheckpointAdapter:
                     bundle_tensor_schema(bundle)
                 )
             else:
-                artifacts[name] = save(
+                artifacts[name] = st.dumps(
                     {
-                        key: value.detach().cpu().contiguous()
+                        key: to_cpu(value.detach()).contiguous()
                         for key, value in module.state_dict().items()
                     }
                 )
@@ -462,6 +481,12 @@ class QuantizationCheckpointAdapter:
         processor_states = [
             processor.continuation_state_dict() for processor in self.processors
         ]
+        pending_results = {}
+        for name, module in (pending or {}).items():
+            result = self.processor.module_result_state_dict(module)
+            if result is None:
+                raise CheckpointError(f"no subset-boundary result for {name}")
+            pending_results[name] = result
         # Scaling methods also mutate non-quantized weights (e.g. layer norms).
         # Preserve every materialized direct parameter/buffer, including device
         # tags; untouched lazy meta tensors remain backed by the source model.
@@ -469,7 +494,10 @@ class QuantizationCheckpointAdapter:
         dense_aliases = {}
         tensor_owners = {}
         for name, module in self.model.model.named_modules():
-            if any(name == packed or name.startswith(packed + ".") for packed in module_configs):
+            if any(
+                name == owner or name.startswith(owner + ".")
+                for owner in (*module_configs, *transient)
+            ):
                 continue
             values = {
                 key: value
@@ -505,6 +533,8 @@ class QuantizationCheckpointAdapter:
                 "python_rng": random.getstate(),
                 "numpy_rng": numpy_rng,
             }
+            if pending_results:
+                state["pending"] = pending_results
             # The caller serializes immediately while the boundary is quiescent;
             # preserve source device tags until the codec writes CPU-owned copies.
         emit_device_telemetry(
@@ -641,43 +671,22 @@ class QuantizationCheckpointAdapter:
                 }
                 if bundle_tensor_schema(artifacts[name]) != expected:
                     raise CheckpointError(f"checkpoint tensor schema differs: {name}")
-            if module_config.get("kind") == "exl3":
-                # EXL3's writer reads scalar codebook metadata from its
-                # buffers. Its normal boundary state is materialized CPU,
-                # unlike the disk-offloaded BaseQuantLinear lifecycle.
-                with safe_open(artifacts[name], framework="pt", device="cpu") as tensors:
-                    module.load_state_dict(
-                        {key: tensors.get_tensor(key) for key in tensors.keys()},  # noqa: SIM118 -- safe_open is not iterable
-                        assign=True,
-                    )
             restored[name] = module
-        # These files are disposable per-attempt indexes, never checkpoint
-        # generations. Packed modules remain meta until the normal save path
-        # resolves their offload references; no original-weight replay occurs.
+        # Restored modules are file-backed by their checkpoint artifact: the
+        # module's own ``_load_from_state_dict`` converts the checkpoint layout
+        # (e.g. GPTQ v1 qzeros) into its live layout, large tensors stay
+        # zero-copy views of the artifact (weight_loader targeted mmaps), and no
+        # meta placeholder or offload hook is left behind (#4562, #4380).
         for name, module in restored.items():
-            directory = self.offload / name
-            directory.mkdir(parents=True, exist_ok=True)
-            bundle = artifacts[name]
-            with bundle.open("rb") as stream:
-                header_size = int.from_bytes(stream.read(8), "little")
-                header = json.loads(stream.read(header_size))
-            index = {}
-            for key, tensor in module.state_dict().items():
-                start, end = header[key]["data_offsets"]
-                index[key] = {
-                    "dtype": str(tensor.dtype).removeprefix("torch."),
-                    "shape": list(tensor.shape),
-                    "safetensors_file": str(bundle.absolute()),
-                    "weight_name": key,
-                    "data_offsets": [8 + header_size + start, 8 + header_size + end],
-                }
-            (directory / "index.json").write_text(json.dumps(index))
-            set_submodule(self.model.model, name, module)
-            # The #4498 contract materializes disk-offloaded modules at loop
-            # exit. A resumed module is meta with no hook, so register it with
-            # the same hook the loop installs; otherwise it stays meta and the
-            # in-session forward fails silently (issue #4562).
-            attach_disk_offload_hook(module, str(directory))
+            with safe_open(artifacts[name], framework="pt", device="cpu") as tensors:
+                module.load_state_dict(
+                    {key: tensors.get_tensor(key) for key in tensors.keys()},  # noqa: SIM118 -- not iterable
+                    assign=True,
+                )
+            # state_dict() omits non-persistent buffers, so a template built on
+            # meta still holds them there (#4777).
+            _materialize_meta_nonpersistent_buffers(module)
+            set_module(self.model.model, name, module)
         for module, key, value, parameter, requires_grad in dense_targets:
             setattr(
                 module,
@@ -697,6 +706,7 @@ class QuantizationCheckpointAdapter:
         )
         for processor, processor_state in zip(self.processors, state["processors"]):
             processor.load_continuation_state_dict(processor_state)
+        self.restored_results = dict(state.get("pending", {}))
         self.shared_state.clear()
         self.shared_state.update(state["shared_state"])
         torch.random.set_rng_state(state["rng"])

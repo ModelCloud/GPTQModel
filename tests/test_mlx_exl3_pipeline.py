@@ -62,20 +62,8 @@ def _pipeline_oracle(
     codebook,
     force_output_scales=None,
 ):
-    if sample_count and not np.any(hessian):
-        fallback = True
-        transformed_hessian = None
-        factor = None
-        diagonal = np.zeros(hessian.shape[0], dtype=np.float32)
-    else:
-        fallback, transformed_hessian, factor, diagonal_tensor = (
-            _torch_finalize_hessian_oracle(
-                hessian,
-                input_signs[:, 0],
-                sample_count=sample_count,
-            )
-        )
-        diagonal = diagonal_tensor.numpy()
+    diagonal = np.diag(hessian) / max(1, sample_count)
+    fallback = not sample_count or bool(diagonal.mean() < 1e-20)
     apply_output_scales, regularized, input_scales, output_scales = (
         _torch_regularize_transforms_oracle(
             weight,
@@ -86,6 +74,13 @@ def _pipeline_oracle(
             fallback=fallback,
         )
     )
+    if not fallback:
+        signed = input_scales[:, 0].astype(np.float64)
+        signed /= np.sqrt(np.mean(signed**2))
+        effective = hessian * np.outer(abs(signed), abs(signed))
+        fallback, _, factor, _ = _torch_finalize_hessian_oracle(
+            effective, np.sign(signed), sample_count=sample_count, dtype=torch.float64
+        )
     global_scale, _ = _torch_global_scale_search_oracle(
         _torch_gss_sample_oracle(regularized),
         bits=bits,
@@ -105,26 +100,23 @@ def _pipeline_oracle(
             bits=bits,
             codebook=codebook,
         )
-        error = torch.from_numpy(regularized - quantized)
-        source = torch.from_numpy(regularized)
-        proxy_error = float(
-            (torch.sum(error * error) / torch.sum(source * source).clamp_min(1e-8)).item()
-        )
     else:
         quantized, encoded = _torch_ldlq_oracle(
             regularized,
-            factor.numpy(),
+            factor.float().numpy(),
             bits=bits,
             codebook=codebook,
         )
-        error = torch.from_numpy(regularized - quantized)
-        source = torch.from_numpy(regularized)
-        numerator = torch.sum(error * (transformed_hessian @ error))
-        denominator = torch.sum(source * (transformed_hessian @ source))
-        proxy_error = float((numerator / denominator.clamp_min(1e-8)).item())
-
     reconstructed = _torch_hadamard_oracle(quantized, 0) * input_scales
     reconstructed = _torch_hadamard_oracle(reconstructed, 1) * output_scales
+    source = weight.astype(np.float64)
+    delta = source - reconstructed
+    if fallback:
+        numerator, denominator = np.square(delta).sum(), np.square(source).sum()
+    else:
+        numerator = (delta * (hessian.astype(np.float64) @ delta)).sum()
+        denominator = (source * (hessian.astype(np.float64) @ source)).sum()
+    proxy_error = numerator / denominator if denominator else 0.0
     trellis = _torch_pack_trellis_oracle(encoded, bits).numpy()
     return (
         reconstructed,

@@ -205,7 +205,7 @@ def test_legacy_checkpoint_conversion_is_complete_and_exact(tmp_path):
 
 
 def test_default_offload_to_disk_quantizes_legacy_lfm3_vl_checkpoint(tmp_path):
-    """The default LazyTurtle path applies the nested LFM3/LFM3-VL conversion maps.
+    """The default CheckpointSource path applies the nested LFM3/LFM3-VL conversion maps.
 
     Without the sub-config lookups, ``gate_proj``/``patchifier``/``q_layernorm``
     are never renamed and those modules stay on the meta device, so quantization
@@ -222,7 +222,7 @@ def test_default_offload_to_disk_quantizes_legacy_lfm3_vl_checkpoint(tmp_path):
     assert qcfg.offload_to_disk is True
     wrapper = GPTQModel.load(str(source), quantize_config=qcfg, backend=BACKEND.TORCH,
                              dtype=torch.float16, attn_implementation="eager")
-    assert wrapper.turtle_model is not None
+    assert wrapper.checkpoint_source is not None
     samples = [[{"role": "user", "content": [
         {"type": "text", "text": "t5 t6 t7 t8"},
         {"type": "image", "image": Image.new("RGB", (4, 4), (100, 40, 20))},

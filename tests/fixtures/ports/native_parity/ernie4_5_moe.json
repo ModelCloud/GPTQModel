@@ -32,6 +32,7 @@
   "num_attention_heads": 2,
   "num_hidden_layers": 2,
   "num_key_value_heads": 2,
+  "num_nextn_predict_layers": null,
   "output_attentions": false,
   "output_hidden_states": false,
   "output_router_logits": false,
@@ -45,7 +46,7 @@
   },
   "router_aux_loss_coef": 0.001,
   "tie_word_embeddings": false,
-  "transformers_version": "5.23.0",
+  "transformers_version": "5.25.1",
   "use_bias": false,
   "use_cache": true,
   "vocab_size": 99

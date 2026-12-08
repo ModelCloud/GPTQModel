@@ -9,104 +9,77 @@ import torch
 
 from ...utils.device import get_device
 from ...utils.model import get_module_by_name_prefix, move_to, nested_move_to
-from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
 from . import LlamaQModel
 from ._kv_shared_replay import (
+    kv_shared_attention_folds,
     rebuild_kv_shared_replay_states,
-    retarget_kv_shared_attention_groups,
 )
 
 
 _GEMMA4_ALL_PER_LAYER_INPUTS = "__gptqmodel_gemma4_all_per_layer_inputs"
 
-_GEMMA4_PROCESSOR_AUXILIARY_FILES = (
-    "preprocessor_config.json",
-    "processor_config.json",
-)
 
+def _gemma4_decoder_block():
+    """Return the Gemma 4 decoder block with optional attention and per-layer input modules."""
 
-def _copy_gemma4_processor_auxiliary_files(model_def, save_dir: str) -> None:
-    """Copy the source checkpoint's processor configuration into the quantized output.
-
-    Gemma 4 composite checkpoints declare their image/audio preprocessors in
-    ``processor_config.json``. The writer only persists a processor it loaded,
-    and these definitions load none, so the source file is the declared
-    auxiliary set that must survive quantization.
-    """
-
-    import os
-    import shutil
-
-    from ...utils.checkpoint_paths import assert_auxiliary_copy_allowed
-
-    source_root = model_def.model_local_path
-    for filename in _GEMMA4_PROCESSOR_AUXILIARY_FILES:
-        source = os.path.join(source_root, filename)
-        if not os.path.isfile(source):
-            continue
-        assert_auxiliary_copy_allowed(source_root, source, kind="processor auxiliary file")
-        shutil.copy2(source, os.path.join(save_dir, filename))
+    return {
+        "input_layernorm": ("input_layernorm:!",),
+        "self_attn": (
+            "q_norm:!",
+            "q_proj:0:in=x",
+            "k_norm:!",
+            "k_proj:0:in=x",
+            "v_norm:!",
+            # MHA configs pass v through a scale-free `v_norm`, so v_proj's
+            # output is not o_proj's input.
+            "v_proj:0:in=x:nosrc",
+            "o_proj:1",
+        ),
+        "post_attention_layernorm": ("post_attention_layernorm:!",),
+        "pre_feedforward_layernorm": ("pre_feedforward_layernorm:!",),
+        "mlp": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+        # Both norms sit on a residual branch: `post_feedforward_layernorm`
+        # is added to the residual before the per-layer input block, and
+        # `post_per_layer_input_norm(per_layer_projection(...))` is added to
+        # that block's residual. The per-layer input gate reads the
+        # post-residual hidden state, and its output passes through GELU and
+        # a multiply, so neither norm may absorb a consumer's input scale.
+        "post_feedforward_layernorm": ("post_feedforward_layernorm:!:postnorm",),
+        "per_layer_input_gate": ("per_layer_input_gate:0",),
+        # Applied to `per_layer_projection`'s output before that block's
+        # residual add, so it is a post-norm too.
+        "post_per_layer_input_norm": ("post_per_layer_input_norm:!:postnorm",),
+        "per_layer_projection": ("per_layer_projection:1",),
+        # `enable_moe_block=True` adds a routed expert branch beside the
+        # dense MLP. The experts read this norm, not
+        # `pre_feedforward_layernorm`; declaring it after the expert block
+        # let the tracker anchor the routed gate/up group on the dense
+        # norm and merge both branches into one non-neutral fold.
+        "pre_feedforward_layernorm_2": ("pre_feedforward_layernorm_2:!",),
+        # `enable_moe_block=True` adds a routed expert branch beside the
+        # dense MLP. The router is a tiny gate and keeps its dtype; it
+        # reads the pre-norm residual, not the norm that feeds the experts,
+        # so it is not a scale consumer of that fold source.
+        "router": {
+            "proj": ("proj:!:noconsumer",),
+            "scale": ("scale:!",),
+            "per_expert_scale": ("per_expert_scale:!",),
+        },
+        "experts:moe": {
+            "#": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+        },
+        # MoE-only norms. They are checkpoint-owned and never quantized.
+        "post_feedforward_layernorm_1": ("post_feedforward_layernorm_1:!:postnorm",),
+        "post_feedforward_layernorm_2": ("post_feedforward_layernorm_2:!:postnorm",),
+    }
 
 
 def _gemma4_module_tree():
     """Return the Gemma 4 decoder traversal with optional attention and per-layer input modules."""
 
-    return [
-        "model",
-        "layers",
-        "#",
-        {
-            "input_layernorm": ("input_layernorm:!",),
-            "self_attn": (
-                "q_norm:!",
-                "q_proj:0:in=x",
-                "k_norm:!",
-                "k_proj:0:in=x",
-                "v_norm:!",
-                # MHA configs pass v through a scale-free `v_norm`, so v_proj's
-                # output is not o_proj's input.
-                "v_proj:0:in=x:nosrc",
-                "o_proj:1",
-            ),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "pre_feedforward_layernorm": ("pre_feedforward_layernorm:!",),
-            "mlp": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
-            # Applied to the MLP output before the residual add; the per-layer
-            # input gate reads the post-residual hidden state, not this norm.
-            "post_feedforward_layernorm": ("post_feedforward_layernorm:!:postnorm",),
-            "per_layer_input_gate": ("per_layer_input_gate:0",),
-            # Applied to `per_layer_projection`'s output before that block's
-            # residual add, so it is a post-norm too.
-            "post_per_layer_input_norm": ("post_per_layer_input_norm:!:postnorm",),
-            "per_layer_projection": ("per_layer_projection:1",),
-            # `enable_moe_block=True` adds a routed expert branch beside the
-            # dense MLP. The router is a tiny gate and keeps its dtype.
-            "router": {
-                "proj": ("proj:!",),
-                "scale": ("scale:!",),
-                "per_expert_scale": ("per_expert_scale:!",),
-            },
-            "experts:moe": {
-                "#": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
-            },
-            # MoE-only norms. They are checkpoint-owned and never quantized.
-            "pre_feedforward_layernorm_2": ("pre_feedforward_layernorm_2:!",),
-            "post_feedforward_layernorm_1": ("post_feedforward_layernorm_1:!:postnorm",),
-            "post_feedforward_layernorm_2": ("post_feedforward_layernorm_2:!:postnorm",),
-        },
-    ]
-
-
-def _capture_gemma4_positional_inputs(model_def, args, kwargs, batch_device):
-    """Preserve Gemma 4 per-layer adapter inputs that flow through decoder layers positionally."""
-
-    layer_input = super(type(model_def), model_def).capture_first_layer_positional_inputs(args, kwargs, batch_device)
-    per_layer_input = args[1] if len(args) > 1 else kwargs.get("per_layer_input")
-    if per_layer_input is not None:
-        layer_input.append(move_to(per_layer_input, device=batch_device))
-    return layer_input
+    return ["model", "layers", "#", _gemma4_decoder_block()]
 
 
 def _prepare_gemma4_replay_kwargs(model_def, layer, layer_input, additional_inputs, target_device):
@@ -323,11 +296,8 @@ class Gemma4TextQModel(LlamaQModel):
         x, module_kwargs = super().awq_module_replay_inputs(module, x, module_kwargs)
         return _gemma4_awq_replay_inputs(self, module, x, module_kwargs)
 
-    def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
-        """Keep a KV-shared consumer's fold on the projection that reads the norm."""
-
-        nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
-        return retarget_kv_shared_attention_groups(nodes)
+    def awq_fold_declarations(self, layer):
+        return kv_shared_attention_folds(layer, super().awq_fold_declarations(layer))
 
     @classmethod
     def get_num_experts(cls, model_config):
@@ -338,7 +308,11 @@ class Gemma4TextQModel(LlamaQModel):
     def capture_first_layer_positional_inputs(self, args, kwargs, batch_device):
         """Keep Gemma 4 per-layer adapter inputs when decoder layers are replayed in isolation."""
 
-        return _capture_gemma4_positional_inputs(self, args, kwargs, batch_device)
+        layer_input = super().capture_first_layer_positional_inputs(args, kwargs, batch_device)
+        per_layer_input = args[1] if len(args) > 1 else kwargs.get("per_layer_input")
+        if per_layer_input is not None:
+            layer_input.append(move_to(per_layer_input, device=batch_device))
+        return layer_input
 
     def capture_first_layer_input_kwargs(self, args, kwargs, batch_device, layer_input_kwargs):
         """Persist Gemma 4 per-layer adapter tensors for later decoder replays."""
@@ -367,26 +341,16 @@ class Gemma4TextQModel(LlamaQModel):
         super().pre_quantize_generate_hook_end()
 
 
-class Gemma4ForConditionalGenerationGPTQ(BaseQModel):
+class Gemma4ForConditionalGenerationGPTQ(Gemma4TextQModel):
     """Quantization definition for composite Gemma 4 checkpoints."""
-    loader = LocalModelLoader(
-        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
-        model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
-    )
     fusable = FusableConfig("gemma4").merge(Gemma4TextQModel.fusable)
 
-
-    defuser_generic_experts = True
-    dynamic_expert_index = "num_experts"
-    # Gemma 4 composite checkpoints share the same decoder quirks as the text-only model.
-    layer_modules_strict = False
-    support_batch_quantize = False
     pre_lm_head_norm_module = "model.language_model.norm"
     rotary_embedding = "model.language_model.rotary_emb"
-
-    @classmethod
-    def get_num_experts(cls, model_config):
-        return super().get_num_experts(model_config) or 0
+    # The writer persists only a processor it loaded, and this definition loads
+    # none, so keep the source image/audio preprocessor declarations.
+    checkpoint_auxiliary_files = ("preprocessor_config.json", "processor_config.json")
+    warn_missing_checkpoint_auxiliary_files = False
 
     @classmethod
     def after_defuser_conversion(cls, model):
@@ -394,96 +358,10 @@ class Gemma4ForConditionalGenerationGPTQ(BaseQModel):
         # repaired audio tower is what a quantized load validates (#6184).
         _restore_gemma4_audio_positional_encoding(model)
 
-    def copy_checkpoint_auxiliary_files_for_save(self, save_dir: str) -> None:
-        """Keep the source processor configuration for image and audio inputs."""
-
-        _copy_gemma4_processor_auxiliary_files(self, save_dir)
-
     module_tree = [
         "model",
         "language_model",
         "layers",
         "#",
-        {
-            "input_layernorm": ("input_layernorm:!",),
-            "self_attn": (
-                "q_norm:!",
-                "q_proj:0:in=x",
-                "k_norm:!",
-                "k_proj:0:in=x",
-                "v_norm:!",
-                # MHA configs pass v through a scale-free `v_norm`, so v_proj's
-                # output is not o_proj's input. Same declaration as the text
-                # tree in `_gemma4_module_tree`.
-                "v_proj:0:in=x:nosrc",
-                "o_proj:1",
-            ),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "pre_feedforward_layernorm": ("pre_feedforward_layernorm:!",),
-            "mlp": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
-            # Both norms sit on a residual branch: `post_feedforward_layernorm`
-            # is added to the residual before the per-layer input block, and
-            # `post_per_layer_input_norm(per_layer_projection(...))` is added to
-            # that block's residual. The per-layer input gate reads the
-            # post-residual hidden state, and its output passes through GELU and
-            # a multiply, so neither norm may absorb a consumer's input scale.
-            "post_feedforward_layernorm": ("post_feedforward_layernorm:!:postnorm",),
-            "per_layer_input_gate": ("per_layer_input_gate:0",),
-            "post_per_layer_input_norm": ("post_per_layer_input_norm:!:postnorm",),
-            "per_layer_projection": ("per_layer_projection:1",),
-            "router": {
-                "proj": ("proj:!",),
-                "scale": ("scale:!",),
-                "per_expert_scale": ("per_expert_scale:!",),
-            },
-            "experts:moe": {
-                "#": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
-            },
-            "pre_feedforward_layernorm_2": ("pre_feedforward_layernorm_2:!",),
-            "post_feedforward_layernorm_1": ("post_feedforward_layernorm_1:!:postnorm",),
-            "post_feedforward_layernorm_2": ("post_feedforward_layernorm_2:!:postnorm",),
-        },
+        _gemma4_decoder_block(),
     ]
-
-    def awq_module_replay_inputs(self, module, x, module_kwargs):
-        """Supply the producer's K/V when AWQ replays a KV-shared consumer attention."""
-
-        x, module_kwargs = super().awq_module_replay_inputs(module, x, module_kwargs)
-        return _gemma4_awq_replay_inputs(self, module, x, module_kwargs)
-
-    def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
-        """Keep a KV-shared consumer's fold on the projection that reads the norm."""
-
-        nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
-        return retarget_kv_shared_attention_groups(nodes)
-
-    def capture_first_layer_positional_inputs(self, args, kwargs, batch_device):
-        """Keep Gemma 4 per-layer adapter inputs when decoder layers are replayed in isolation."""
-
-        return _capture_gemma4_positional_inputs(self, args, kwargs, batch_device)
-
-    def capture_first_layer_input_kwargs(self, args, kwargs, batch_device, layer_input_kwargs):
-        """Persist Gemma 4 per-layer adapter tensors for later decoder replays."""
-
-        layer_input_kwargs = super().capture_first_layer_input_kwargs(args, kwargs, batch_device, layer_input_kwargs)
-        language_model = _resolve_gemma4_language_model(self)
-        all_per_layer_inputs = getattr(language_model, "_gptqmodel_cached_all_per_layer_inputs", None)
-        if all_per_layer_inputs is not None:
-            layer_input_kwargs[_GEMMA4_ALL_PER_LAYER_INPUTS] = move_to(all_per_layer_inputs, device=batch_device)
-        return layer_input_kwargs
-
-    def prepare_layer_replay_kwargs(self, layer, layer_input, additional_inputs, target_device):
-        """Refresh Gemma 4 layer kwargs during cached replay."""
-
-        additional_inputs = super().prepare_layer_replay_kwargs(
-            layer, layer_input, additional_inputs, target_device
-        )
-        return _prepare_gemma4_replay_kwargs(self, layer, layer_input, additional_inputs, target_device)
-
-    def pre_quantize_generate_hook_start(self):
-        _disable_unused_gemma4_full_length_kv_store(self)
-        _patch_gemma4_per_layer_input_capture(self)
-
-    def pre_quantize_generate_hook_end(self):
-        _restore_gemma4_per_layer_input_capture(self)
-        super().pre_quantize_generate_hook_end()

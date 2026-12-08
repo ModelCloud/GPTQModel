@@ -89,7 +89,7 @@
    "vocab_size": 99
   },
   "tie_word_embeddings": false,
-  "transformers_version": "5.23.0",
+  "transformers_version": "5.25.1",
   "video_token_index": 5,
   "vision_config": {
    "_name_or_path": "",

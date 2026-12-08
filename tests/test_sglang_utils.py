@@ -179,7 +179,7 @@ def test_loader_sglang_kwargs_pass_only_resolved_dtype():
     result = loader._build_sglang_runtime_kwargs(
         kwargs={"dtype": "wrong", "foo": "bar"},
         device=torch.device("cuda:1"),
-        requested_device_map=None,
+        requested_placement=None,
         resolved_dtype=torch.float32,
     )
     assert result["dtype"] is torch.float32

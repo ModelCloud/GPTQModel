@@ -26,12 +26,11 @@ from gptqmodel.exllamav3.modules.quant.exl3_lib.quantize import (
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.quantization.config import EXL3Config, Fallback, FallbackStrategy
 from gptqmodel.quantization.gptq import GPTQ
-from gptqmodel.utils.exl3_projection_checkpoint import build_projection_request
-from gptqmodel.utils.exl3_remote import (
+from gptqmodel.utils.exl3_diagnostics import (
     EXL3_HESSIAN_CAPTURE_CONTRACT,
     validate_exl3_hessian_metrics,
-    validate_remote_inputs,
 )
+from gptqmodel.utils.exl3_projection_checkpoint import build_projection_request
 
 
 WIDTH = 128
@@ -394,12 +393,12 @@ def _packed_tensors(weight: torch.Tensor, bits: int) -> dict[str, torch.Tensor]:
     }
 
 
-def _process_processor(journal_path) -> processor_module.EXL3Processor:
+def _process_processor() -> processor_module.EXL3Processor:
     processor = processor_module.EXL3Processor.__new__(processor_module.EXL3Processor)
     processor.qcfg = EXL3Config(bits=4)
     processor.tasks = {}
     processor.lm_head_name = "lm_head"
-    processor.error_journal_path = str(journal_path)
+    processor.lock = threading.Lock()
     processor._stats_lock = threading.Lock()
     processor.durations = []
     processor.avg_losses = []
@@ -409,7 +408,6 @@ def _process_processor(journal_path) -> processor_module.EXL3Processor:
     processor.formatted_fwd_time = lambda: "0.000"
     processor.device_memory_report = lambda: "test"
     processor.log_new_row = lambda *args, **kwargs: None
-    processor._remote_client_for_run = lambda _provenance: None
     return processor
 
 
@@ -423,7 +421,7 @@ def test_unrouted_expert_is_packed_end_to_end(tmp_path, monkeypatch):
     capture.expected_nsamples = EXPECTED_TOKENS
     capture.quantizer.configure(perchannel=True)
 
-    processor = _process_processor(tmp_path / "error-journal.jsonl")
+    processor = _process_processor()
     processor.tasks[module.name] = _task_entry(capture, fallback=Fallback())
 
     observed: dict[str, object] = {}
@@ -437,6 +435,7 @@ def test_unrouted_expert_is_packed_end_to_end(tmp_path, monkeypatch):
         return None, 0.01, _packed_tensors(weight, int(quant_args["K"]))
 
     monkeypatch.setattr(processor_module, "quantize_exl3", fake_quantize_exl3)
+    monkeypatch.chdir(tmp_path)
 
     stat = processor.process(module)
 
@@ -446,11 +445,14 @@ def test_unrouted_expert_is_packed_end_to_end(tmp_path, monkeypatch):
     # The starved expert is packed and staged, not dropped or aborted.
     assert module.module.weight.is_meta
     assert module.state["trellis"].shape == (WIDTH // 16, WIDTH // 16, observed["bits"] * 16)
-    assert stat["exl3_error_ledger_record"]["quantizer_metrics"]["quantizer_path"] == "fallback"
+    assert stat["exl3_module"] == EXPERT_FULL_NAME
+    assert stat["loss_kind"] == "unweighted_reconstruction_mse"
     assert processor.log[-1]["exl3_projection_checkpoint_hit"] is False
+    # No per-projection side file (the removed error journal) lands in the cwd.
+    assert list(tmp_path.iterdir()) == []
 
 
-def _remote_contract() -> dict[str, object]:
+def _quantizer_contract() -> dict[str, object]:
     return {
         "bits": 4,
         "codebook": "mcg",
@@ -463,40 +465,26 @@ def _remote_contract() -> dict[str, object]:
     }
 
 
-def _remote_request(*, sample_count: int, uncalibrated: bool):
+def _projection_request(*, sample_count: int, uncalibrated: bool):
     weight = torch.randn(WIDTH, WIDTH) * 0.02
     hessian = torch.eye(WIDTH)
-    request = build_projection_request(
+    return build_projection_request(
         module_full_name=EXPERT_FULL_NAME,
         layer_index=0,
         input_weight=weight,
         hessian=hessian,
         sample_count=sample_count,
-        quantizer_contract=_remote_contract(),
+        quantizer_contract=_quantizer_contract(),
         family_join=None,
         route_evidence=None,
         uncalibrated=uncalibrated,
     )
-    return request, {"input_weight": weight, "hessian": hessian}
 
 
-class TestRemoteContract:
-    def test_uncalibrated_request_may_carry_no_samples(self):
-        request, tensors = _remote_request(sample_count=0, uncalibrated=True)
-
-        assert request["uncalibrated"] is True
-        validate_remote_inputs(request, tensors)
-
-    def test_zero_samples_without_the_flag_is_rejected(self):
-        request, tensors = _remote_request(sample_count=0, uncalibrated=False)
-
-        assert "uncalibrated" not in request
-        with pytest.raises(ValueError, match="contract is invalid"):
-            validate_remote_inputs(request, tensors)
-
+class TestUncalibratedContract:
     def test_uncalibrated_flag_changes_the_request_identity(self):
-        calibrated, _ = _remote_request(sample_count=4, uncalibrated=False)
-        uncalibrated, _ = _remote_request(sample_count=4, uncalibrated=True)
+        calibrated = _projection_request(sample_count=4, uncalibrated=False)
+        uncalibrated = _projection_request(sample_count=4, uncalibrated=True)
 
         assert calibrated["request_sha256"] != uncalibrated["request_sha256"]
 

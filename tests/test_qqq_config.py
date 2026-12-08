@@ -8,6 +8,7 @@ from gptqmodel import QQQConfig, QuantizeConfig
 from gptqmodel.nn_modules.qlinear.qqq import QQQLinear, QQQTorchLinear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.quantization.qqq import QQQ
+from tests.accelerator_gates import requires_nvidia_cuda
 
 
 def test_qqq_config_defaults_to_no_activation_order():
@@ -37,32 +38,53 @@ def test_qqq_default_damp_percent_matches_gptq():
 def test_qqq_processor_kernel_selection_follows_supports_dtypes(monkeypatch):
     """Issue #4074 item 2: the in-memory kernel must match the model dtype.
 
-    ``QQQLinear`` declares FP16 only and the reload path rejects it for BF16.
-    The quantization path must use the same ``SUPPORTS_DTYPES`` rule instead of
-    always picking the CUDA kernel.
+    ``QQQLinear`` declares the 16-bit activation dtypes its epilogue can write
+    (FP16 and BF16); the portable kernel remains the fallback for other dtypes.
+    The quantization path must use the same ``SUPPORTS_DTYPES`` rule as the
+    reload path instead of always picking the CUDA kernel.
     """
     from gptqmodel.looper import qqq_processor
     from gptqmodel.utils.backend import BACKEND
 
+    target = torch.device("cuda", 1)
+
+    def validate_target(cls, device):
+        assert device == target
+
+    monkeypatch.setattr(qqq_processor.sys, "platform", "linux")
     monkeypatch.setattr(qqq_processor, "IS_ROCM", False)
+    monkeypatch.setattr(QQQLinear, "cached_validate_once", classmethod(lambda cls: (True, None)))
+    monkeypatch.setattr(QQQLinear, "validate_device", classmethod(validate_target))
     processor = object.__new__(qqq_processor.QQQProcessor)
-    processor.qcfg = QQQConfig(bits=4, group_size=128, offload_to_disk=False, device="cuda:0")
+    processor.qcfg = QQQConfig(bits=4, group_size=128, offload_to_disk=False, device=target)
     processor.requested_backend = BACKEND.AUTO
 
     assert processor._quant_linear_kernel(dtype=torch.bfloat16) == (
-        QQQTorchLinear,
-        BACKEND.QQQ_TORCH,
+        QQQLinear,
+        BACKEND.QQQ,
     )
     assert processor._quant_linear_kernel(dtype=torch.float16) == (
         QQQLinear,
         BACKEND.QQQ,
+    )
+    assert processor._quant_linear_kernel(dtype=torch.float32) == (
+        QQQTorchLinear,
+        BACKEND.QQQ_TORCH,
+    )
+
+    monkeypatch.setattr(QQQLinear, "cached_validate_once", classmethod(
+        lambda cls: (False, ImportError("native QQQ runtime unavailable"))
+    ))
+    assert processor._quant_linear_kernel(dtype=torch.bfloat16) == (
+        QQQTorchLinear,
+        BACKEND.QQQ_TORCH,
     )
 
     # An explicit native-kernel request for a dtype it cannot run is an
     # actionable error, not a late NotImplementedError in the first forward.
     processor.requested_backend = BACKEND.QQQ
     with pytest.raises(NotImplementedError, match="QQQ_TORCH"):
-        processor._quant_linear_kernel(dtype=torch.bfloat16)
+        processor._quant_linear_kernel(dtype=torch.float32)
 
 
 def test_qqq_config_serializes_vllm_weight_bits_alias():
@@ -226,8 +248,8 @@ def test_qqq_linear_rejects_activation_order():
             QQQLinear,
             id="native_qqq",
             marks=pytest.mark.skipif(
-                not torch.cuda.is_available(),
-                reason="QQQLinear requires CUDA",
+                not requires_nvidia_cuda(),
+                reason="QQQLinear requires NVIDIA CUDA (ROCm rejects it)",
             ),
         ),
         pytest.param(QQQTorchLinear, id="torch_qqq"),

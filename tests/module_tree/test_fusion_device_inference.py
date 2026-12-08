@@ -182,7 +182,7 @@ def test_symmetric_int4_fusion_inference_on_actual_device(executor, method, dtyp
     record_property("model_storage_delta_bytes", fused_storage["model_tensor_storage_bytes"] - original_storage["model_tensor_storage_bytes"])
     record_property("packed_paths", ",".join(sorted(packed_paths)))
     record_property("hardware", torch.cuda.get_device_name(device) if device.type != "cpu" else "x86_64 CPU")
-    record_property("torch", torch.__version__)
+    record_property("torch", str(torch.__version__))
     record_property("hip", str(torch.version.hip))
 
 

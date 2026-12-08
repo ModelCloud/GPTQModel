@@ -81,7 +81,7 @@
   "time_step_max": 0.1,
   "time_step_min": 0.001,
   "topk_group": 1,
-  "transformers_version": "5.23.0",
+  "transformers_version": "5.25.1",
   "use_bias": false,
   "use_cache": true,
   "use_conv_bias": true,

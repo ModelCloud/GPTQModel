@@ -1,6 +1,6 @@
-# Vendored from huggingface/transformers v5.23.0 (Apache-2.0) by GPT-QModel.
-# Do not edit by hand except to keep it on the 5.23 ABI; see docs/transformers5-model-ports.md.
-# GPT-QModel: modernized to Transformers 5.23 conventions (no legacy return paths).
+# Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
+# Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
+# GPT-QModel: modernized to Transformers 5.25 conventions (no legacy return paths).
 # Copyright 2024 Zyphra Technologies and the HuggingFace Inc. team. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -53,7 +53,6 @@ class ZambaConfig(PreTrainedConfig):
     """
 
     model_type = "zamba"
-    keys_to_ignore_at_inference = ["past_key_values"]
     attribute_map = {"layer_types": "layers_block_type", "head_dim": "attention_head_dim"}
 
     vocab_size: int = 32000

@@ -22,7 +22,7 @@ module and the file independently correct.
 | --- | --- | --- |
 | Live packed buffer read by a `REQUIRES_FORMAT_V2` kernel | v2 (logical) | `module.qzeros`, `module.qzero_format() == 2` |
 | Published checkpoint / `state_dict()` / `save_pretrained()` | the export format: v1 for `FORMAT.GPTQ`, v2 for `FORMAT.GPTQ_V2` | `module._checkpoint_format_on_disk` |
-| Disk-offload bundle | the checkpoint format (it is written from `state_dict()`) | `_bundle_module_state_dict` |
+| Disk offload (file-backed module) | the live layout: the module's own tensors are written as they are and rebound as views | `file_back_module` |
 | Reload of a v1 checkpoint | converted v1 -> v2 in memory | `convert_gptq_v1_to_v2_format` |
 
 `pack_module` now sets `_checkpoint_format_on_disk = FORMAT.GPTQ` and leaves
@@ -45,10 +45,10 @@ flowchart TD
     E -- "forward" --> F["TorchLinear decodes v2 words directly"]
     E -- "state_dict / save_pretrained" --> G["checkpoint_layout_qzeros converts a copy to v1"]
     E -- "save() / sharded save" --> H["get_state_dict_for_save converts live buffers"]
-    E -- "offload_to_disk" --> I["_bundle_module_state_dict uses state_dict, so the bundle is v1"]
+    E -- "offload_to_disk" --> I["file_back_module stores the live v2 words; no layout round trip"]
+    I --> F
     G --> J["v1 safetensors checkpoint"]
     H --> J
-    I --> J
     J --> K["loader converts v1 -> v2 for a REQUIRES_FORMAT_V2 kernel"]
     K --> F
 ```

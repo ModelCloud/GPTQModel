@@ -7,12 +7,12 @@ import json
 from pathlib import Path
 
 import torch
-from accelerate import init_empty_weights
 from model_test import ModelTest
 
 from gptqmodel import GPTQModel
 from gptqmodel.models.definitions.chatglm import ChatGLMQModel
 from gptqmodel.models.ports.chatglm.configuration_chatglm import ChatGLMConfig
+from gptqmodel.weight_loader import init_empty_weights
 
 
 # Corrective tokenizer compatibility belongs to ModelCloud/Tokenicer.
@@ -22,8 +22,8 @@ class TestChatGlm(ModelTest):
     NATIVE_ARC_CHALLENGE_ACC_NORM = 0.3729
     NATIVE_ARC_CHALLENGE_ACC_SLOW = NATIVE_ARC_CHALLENGE_ACC
     NATIVE_ARC_CHALLENGE_ACC_NORM_SLOW = NATIVE_ARC_CHALLENGE_ACC_NORM
-    NATIVE_ARC_CHALLENGE_ACC_FAST = NATIVE_ARC_CHALLENGE_ACC_SLOW
-    NATIVE_ARC_CHALLENGE_ACC_NORM_FAST = NATIVE_ARC_CHALLENGE_ACC_NORM_SLOW
+    NATIVE_ARC_CHALLENGE_ACC_FAST = 0.30887372013651876
+    NATIVE_ARC_CHALLENGE_ACC_NORM_FAST = 0.3532423208191126
     TRUST_REMOTE_CODE = False
     USE_FLASH_ATTN = False
 

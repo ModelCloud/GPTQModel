@@ -24,6 +24,12 @@ from transformers.generation.configuration_utils import GenerationMode
 
 
 _EPS = 1e-12
+# Relative diagonal jitter used only to recover from a failed float32 ``eigh``
+# on a numerically rank-deficient Gram matrix. It is applied to the normalized
+# Gram, so it is far below the float32 resolution of a healthy O(1) diagonal
+# (adding it there is a floating-point no-op) and far below the 1e-6 relative
+# singular-value floor applied by ``_fit_compensator``.
+_EIGH_JITTER = 1e-24
 _SUPPORTED_BITS = (4, 6, 8)
 _SUPPORTED_BUFFER_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
 _FORMAT_VERSION = 2
@@ -202,7 +208,17 @@ def _thin_singular_pairs(matrix: torch.Tensor) -> tuple[torch.Tensor, torch.Tens
     # largest diagonal entry so the decomposition sees O(1) values, then
     # rescale the singular values.
     scale = gram.diagonal(dim1=-2, dim2=-1).amax(dim=-1, keepdim=True).clamp_min(_EPS)
-    values, vectors = torch.linalg.eigh(gram / scale.unsqueeze(-1))
+    normalized = gram / scale.unsqueeze(-1)
+    try:
+        values, vectors = torch.linalg.eigh(normalized)
+    except torch.linalg.LinAlgError:
+        # Some LAPACK backends (NVPL on aarch64) fail instead of returning NaN
+        # when a rank-deficient Gram matrix has leading subnormal eigenvalues.
+        # A diagonal jitter restores strict definiteness without moving the
+        # retained directions: for healthy O(1) diagonals it is absorbed by
+        # rounding, so batch elements that already converged are unchanged.
+        eye = torch.eye(normalized.shape[-1], dtype=normalized.dtype, device=normalized.device)
+        values, vectors = torch.linalg.eigh(normalized + eye * _EIGH_JITTER)
     return vectors.flip(-1), (values.flip(-1).clamp_min(0.0) * scale).sqrt()
 
 
@@ -1082,7 +1098,7 @@ class LeapQuantGenerationMixin(GenerationMixin):
     def _prepare_cache_for_generation(
         self, generation_config, model_kwargs, generation_mode, batch_size, max_cache_length,
     ) -> None:
-        cache = model_kwargs.get("past_key_values")
+        cache = model_kwargs.get("cache")
         decoder = self.get_decoder()
         state_quant = getattr(decoder, "_gptqmodel_state_quant", None)
         create_packed = cache is None and generation_config.use_cache and state_quant is not None
@@ -1096,7 +1112,7 @@ class LeapQuantGenerationMixin(GenerationMixin):
             if create_packed:
                 if generation_config.cache_implementation not in (None, "dynamic"):
                     raise ValueError("LeapQuant requires a dynamic generation cache")
-                model_kwargs["past_key_values"] = make_leapquant_cache(decoder.config, state_quant)
+                model_kwargs["cache"] = make_leapquant_cache(decoder.config, state_quant)
                 return
 
         super()._prepare_cache_for_generation(

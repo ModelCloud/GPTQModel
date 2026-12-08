@@ -1,0 +1,3 @@
+The model architecture and checkpoint schema are described at
+https://huggingface.co/docs/transformers/model_doc/granitemoeshared
+GPT-QModel independently implements the decoder using its local components.

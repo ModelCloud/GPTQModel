@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+import threading
 import types
 import warnings
 
@@ -16,8 +17,8 @@ from torch import nn
 from transformers import PreTrainedTokenizerFast
 
 from gptqmodel.models.definitions import base_qwen2_5_omni, base_qwen2_vl
-from gptqmodel.utils import structure as structure_module
 from gptqmodel.utils.hf import load_hf_tokenizer, load_tokenizer
+from gptqmodel.weight_loader import translate as translate_module
 
 
 def test_qwen2_vl_image_only_process_vision_info_returns_image_list():
@@ -49,21 +50,32 @@ def test_qwen2_vl_resolves_hf_conversion_map_reversed_for_language_model_shell(m
         if model_type == "qwen2_vl"
         else None
     )
-    monkeypatch.setattr(structure_module, "import_module", lambda name: conversion_mapping_module)
+    monkeypatch.setattr(translate_module, "import_module", lambda name: conversion_mapping_module)
+    # The definition now pins an explicit save/load map (#6360); clear it so
+    # this test still exercises the transformers conversion-mapping fallback.
+    monkeypatch.setattr(base_qwen2_vl.BaseQwen2VLGPTQ, "HF_CONVERSION_MAP_REVERSED", None)
 
     target_model = types.SimpleNamespace(config=types.SimpleNamespace(model_type="qwen2_vl"))
     resolved = base_qwen2_vl.BaseQwen2VLGPTQ.resolve_hf_conversion_map_reversed(target_model=target_model)
 
-    assert base_qwen2_vl.BaseQwen2VLGPTQ.support_offload_to_disk is True
     assert [(entry.source_patterns[0], entry.target_patterns[0]) for entry in resolved] == [
         ("model.language_model", r"(?<!_)model(?!\.(language_model|visual))"),
     ]
 
 
+def _module(**children):
+    """An nn.Module tree: the declared side-module paths resolve through registered children."""
+    module = nn.Module()
+    for name, child in children.items():
+        setattr(module, name, child)
+    return module
+
+
 def test_qwen2_vl_pre_quantize_hooks_use_inner_model_layout():
     instance = object.__new__(base_qwen2_vl.BaseQwen2VLGPTQ)
-    instance.model = types.SimpleNamespace(
-        language_model=types.SimpleNamespace(
+    nn.Module.__init__(instance)
+    instance.model = _module(
+        language_model=_module(
             embed_tokens=nn.Embedding(4, 4),
             rotary_emb=nn.Identity(),
         ),
@@ -74,6 +86,8 @@ def test_qwen2_vl_pre_quantize_hooks_use_inner_model_layout():
         offload_to_disk=False,
         offload_to_disk_path="/tmp/unused",
     )
+    instance._checkpoint_source_lock = threading.RLock()
+    instance.checkpoint_source = None
 
     instance.pre_quantize_generate_hook_start()
     instance.pre_quantize_generate_hook_end()
@@ -106,8 +120,9 @@ def test_qwen2_vl_layout_resolution_supports_nested_wrapper():
 
 def test_qwen2_vl_pre_quantize_hooks_materialize_meta_modules():
     instance = object.__new__(base_qwen2_vl.BaseQwen2VLGPTQ)
-    instance.model = types.SimpleNamespace(
-        language_model=types.SimpleNamespace(
+    nn.Module.__init__(instance)
+    instance.model = _module(
+        language_model=_module(
             embed_tokens=nn.Embedding(4, 4, device="meta"),
             rotary_emb=nn.Linear(4, 4, device="meta"),
         ),
@@ -121,7 +136,7 @@ def test_qwen2_vl_pre_quantize_hooks_materialize_meta_modules():
 
     materialized = {}
 
-    def fake_materialize(module, device):
+    def fake_materialize(module, device, module_path=None):
         replacement = nn.Linear(4, 4) if isinstance(module, nn.Linear) else nn.Embedding(4, 4)
         materialized[id(module)] = (replacement, device)
         return replacement

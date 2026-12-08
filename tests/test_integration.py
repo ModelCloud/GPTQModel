@@ -40,7 +40,7 @@ class TestIntegration(unittest.TestCase):
     def _test_load_quantized_model_gptq_v1(self, device_map):
         model_id_or_path = "/monster/data/model/TinyLlama-1.1B-Chat-v1.0"
         tokenizer = AutoTokenizer.from_pretrained(model_id_or_path)
-        model = AutoModelForCausalLM.from_pretrained(model_id_or_path, device_map=device_map)
+        model = AutoModelForCausalLM.from_pretrained(model_id_or_path).to(device_map)
 
         self.assertInference(model=model, tokenizer=tokenizer)
 
@@ -49,7 +49,7 @@ class TestIntegration(unittest.TestCase):
 
     def _test_load_quantized_model_gptq_v2(self, device_map):
         model_id_or_path = "/monster/data/model/TinyLlama-1.1B-Chat-v1.0"
-        model = AutoModelForCausalLM.from_pretrained(model_id_or_path, device_map=device_map)
+        model = AutoModelForCausalLM.from_pretrained(model_id_or_path).to(device_map)
 
         tokenizer = AutoTokenizer.from_pretrained(model_id_or_path)
 
@@ -64,15 +64,15 @@ class TestIntegration(unittest.TestCase):
         dataset = [
             "gptqmodel is an easy-to-use model quantization library with user-friendly apis, based on GPTQ algorithm."]
         gptq_config = GPTQConfig(bits=4, dataset=dataset, tokenizer=tokenizer)
-        quantized_model = AutoModelForCausalLM.from_pretrained(model_id, device_map=device_map, use_safetensors=False,
-                                                               quantization_config=gptq_config)
+        quantized_model = AutoModelForCausalLM.from_pretrained(model_id, use_safetensors=False,
+                                                               quantization_config=gptq_config).to(device_map)
 
         with tempfile.TemporaryDirectory() as tmp_dir:
             quantized_model.save_pretrained(tmp_dir)
             tokenizer.save_pretrained(tmp_dir)
             del quantized_model
 
-            model = AutoModelForCausalLM.from_pretrained(tmp_dir, device_map=device_map)
+            model = AutoModelForCausalLM.from_pretrained(tmp_dir).to(device_map)
 
             generate_str = ModelTest.generate_stable_with_limit(
                 model,
@@ -144,8 +144,7 @@ class TestIntegration(unittest.TestCase):
         model_name = "ModelCloud/opt-125m-llm-awq"
         model = AutoModelForCausalLM.from_pretrained(
             model_name,
-            device_map="cuda",
-        )
+        ).to("cuda")
         tokenizer = AutoTokenizer.from_pretrained(model_name)
 
         with torch.no_grad():

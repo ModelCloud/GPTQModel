@@ -19,11 +19,36 @@ from gptqmodel.models.definitions.muse_glimmer import MuseGlimmerQModel
 from gptqmodel.utils.model import MODALITY
 
 
+def _visible_accelerator_memory_gib() -> float:
+    if not torch.cuda.is_available():
+        return 0.0
+    return sum(
+        torch.cuda.get_device_properties(index).total_memory
+        for index in range(torch.cuda.device_count())
+    ) / float(2**30)
+
+
+# Fast-mode compat quantization only quantizes the first two of 52 decoder
+# layers, so the saved checkpoint keeps ~58 GB of bf16 weights (29.78 B params
+# minus the 0.97 B quantized to 4-bit). A single 48 GiB RTX 4090 cannot hold
+# that; the reload needs >=56 GiB of visible accelerator memory.
+MUSE_GLIMMER_MIN_ACCELERATOR_GIB = 56.0
+
+
+def _muse_glimmer_reload_needs_more_memory() -> bool:
+    # Slow mode quantizes every decoder layer (~17 GB checkpoint), which fits
+    # a 48 GiB card; only the fast-mode partial checkpoint is too large.
+    mode = os.environ.get("GPTQMODEL_MODEL_TEST_MODE", "fast").strip().lower()
+    if mode not in {"", "fast"}:
+        return False
+    return _visible_accelerator_memory_gib() < MUSE_GLIMMER_MIN_ACCELERATOR_GIB
+
+
 def test_muse_glimmer_model_type_selects_definition(monkeypatch):
     fake_config = SimpleNamespace(model_type="muse_glimmer")
 
     monkeypatch.setattr(auto, "resolve_trust_remote_code", lambda path, trust_remote_code=False: trust_remote_code)
-    monkeypatch.setattr(auto.AutoConfig, "from_pretrained", lambda *args, **kwargs: fake_config)
+    monkeypatch.setattr(auto, "load_model_config", lambda *args, **kwargs: fake_config)
 
     assert auto.check_and_get_model_definition("/tmp/muse-glimmer") is MuseGlimmerQModel
 
@@ -159,6 +184,13 @@ def test_muse_glimmer_replay_matches_dense_text_forward():
     torch.testing.assert_close(replay_output, dense_output, rtol=0, atol=0)
 
 
+@pytest.mark.skipif(
+    _muse_glimmer_reload_needs_more_memory(),
+    reason=(
+        "Muse-Glimmer-30B fast-mode checkpoint keeps ~58 GB of bf16 weights; "
+        "needs >=56 GiB of visible accelerator memory (a 48 GiB RTX 4090 cannot hold it)"
+    ),
+)
 class TestMuseGlimmer(ModelTest):
     NATIVE_MODEL_ID = "/monster/data/model/Muse-Glimmer-30B"  # meta-models/Muse-Glimmer-30B
     USE_FLASH_ATTN = False
@@ -167,6 +199,10 @@ class TestMuseGlimmer(ModelTest):
     EVAL_BATCH_SIZE = 1
     LOAD_BACKEND = BACKEND.AUTO
     MODEL_COMPAT_FAST_LAYER_POSITION = "first"
+    # When the host does have enough total memory, let the reload spread the
+    # checkpoint across every visible accelerator instead of pinning it to
+    # cuda:0 (2x48 GiB hosts only fit it that way).
+    EVAL_SINGLE_GPU = False
 
     def test_muse_glimmer(self):
         with self.model_compat_test_context():

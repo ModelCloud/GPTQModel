@@ -1,20 +1,25 @@
 from __future__ import annotations
 
+import copy
 import gc
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import torch
 from safetensors.torch import save_file
 
+from gptqmodel import CalibrationConfig
+from gptqmodel.looper.forward_executor import ForwardExecutor
 from gptqmodel.looper.input_cache import (
     DiskBackedLayerOutputSequence,
     DiskBackedLayerOutputWriter,
-    TensorLifetimeDiagnostic,
+    spill_writer,
 )
+from gptqmodel.looper.loop_processor import ForwardConfig
 
 
 def test_disk_backed_layer_outputs_are_sharded_and_random_access(tmp_path):
@@ -159,50 +164,117 @@ def test_open_sequence_rechecks_shard_hash_on_every_read(tmp_path, shard_batches
             _ = sequence[shard_batches - 1]
 
 
-def test_disk_backed_layer_outputs_report_issued_tensor_lifetime(tmp_path):
-    root = tmp_path / "activations"
+def test_spilled_batches_read_back_on_the_device_they_were_written_from(tmp_path):
     writer = DiskBackedLayerOutputWriter(
-        root,
+        tmp_path / "activations",
         layer_index=0,
-        expected_batches=1,
-        provenance={"plan": "lifetime"},
+        expected_batches=2,
+        provenance={"plan": "devices"},
+        shard_batches=1,
     )
-    writer.put(0, [torch.zeros(2, 4)])
+    batches = [torch.randn(1, 3, 4), torch.randn(1, 5, 4)]
+    for index, batch in enumerate(batches):
+        writer.put(index, [batch])
     sequence = writer.finalize()
+    assert [sequence.batch_placement(index) for index in range(2)] == [
+        (True, torch.device("cpu")),
+        (True, torch.device("cpu")),
+    ]
+    for index, batch in enumerate(batches):
+        assert torch.equal(sequence[index][0], batch)
 
-    retained = sequence[0]
-    live = sequence.lifetime_diagnostic()
-    assert live["issued"] == 1
-    assert live["alive_tensors"] == 1
-    assert live["alive_storage_bytes"] == 2 * 4 * 4
+    # The recorded device is what a reader gets back, not the CPU staging copy.
+    meta = DiskBackedLayerOutputSequence.open(
+        writer.destination, devices=[torch.device("meta")] * 2
+    )
+    assert meta.batch_placement(1) == (True, torch.device("meta"))
+    assert meta[1][0].device.type == "meta"
+    assert meta[1][0].shape == batches[1].shape
+    # A reopened sequence has no record and reads CPU, as before.
+    assert DiskBackedLayerOutputSequence.open(writer.destination)[0][0].device.type == "cpu"
 
-    del retained
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_spilled_batches_keep_their_dtype(tmp_path, dtype):
+    writer = spill_writer(tmp_path, layer_index=0, expected_batches=1)
+    batch = torch.randn(2, 3, 4).to(dtype)
+    writer.put(0, [batch])
+    sequence = writer.finalize()
+    assert sequence[0][0].dtype == dtype
+    assert torch.equal(sequence[0][0], batch)
+
+
+def test_spill_writer_rejected_geometry_leaves_no_directory(tmp_path):
+    with pytest.raises(ValueError, match="geometry"):
+        spill_writer(tmp_path, layer_index=0, expected_batches=0)
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires cuda:0")
+def test_spilled_cuda_batch_reads_back_on_cuda(tmp_path):
+    writer = spill_writer(tmp_path, layer_index=3, expected_batches=1)
+    batch = torch.randn(2, 3, 4, device="cuda:0")
+    writer.put(0, [batch])
+    sequence = writer.finalize()
+    assert sequence.batch_placement(0) == (True, batch.device)
+    assert torch.equal(sequence[0][0], batch)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires pinned memory")
+def test_spilled_pinned_batch_is_not_retained(tmp_path):
+    import weakref
+
+    writer = spill_writer(tmp_path, layer_index=0, expected_batches=1)
+    batch = torch.randn(2, 3, 4, pin_memory=True)
+    assert batch.is_pinned()
+    expected = batch.clone()
+    batch_ref = weakref.ref(batch)
+    writer.put(0, [batch])
+    del batch
     gc.collect()
-    released = sequence.lifetime_diagnostic()
-    assert released == {
-        "issued": 1,
-        "alive_tensors": 0,
-        "alive_storage_bytes": 0,
-    }
+    # The writer stages one batch at a time; after the shard flush it holds no
+    # reference to the pinned tensor, so the caller's allocation is released.
+    assert batch_ref() is None
+    sequence = writer.finalize()
+    assert torch.equal(sequence[0][0], expected)
 
 
-def test_tensor_lifetime_diagnostic_does_not_retain_nested_inputs():
-    layer_inputs = [[torch.zeros(2, 4)], [torch.ones(3, 4)]]
-    diagnostic = TensorLifetimeDiagnostic(layer_inputs)
+def test_spill_writer_files_live_exactly_as_long_as_their_sequence(tmp_path, monkeypatch):
+    def no_fsync(_descriptor):
+        raise AssertionError("spill files are scratch space and never fsync")
 
-    live = diagnostic.lifetime_diagnostic()
-    assert live["issued"] == 2
-    assert live["alive_tensors"] == 2
-    assert live["alive_storage_bytes"] == (2 * 4 + 3 * 4) * 4
-
-    del layer_inputs
+    monkeypatch.setattr(os, "fsync", no_fsync)
+    first = spill_writer(tmp_path, layer_index=1, expected_batches=2)
+    second = spill_writer(tmp_path, layer_index=1, expected_batches=2)
+    # Two passes over the same layer never share files.
+    assert first.parent != second.parent
+    assert first.parent.parent == tmp_path.resolve()
+    first.put(0, [torch.ones(1, 2, 4)])
+    first.put(1, [torch.zeros(1, 2, 4)])
+    sequence = first.finalize()
+    root = first.parent
+    # No resume journal either: only the manifest and the batch files.
+    assert sorted(path.name for path in first.destination.iterdir()) == [
+        "manifest.json",
+        "outputs-000000.safetensors",
+        "outputs-000001.safetensors",
+    ]
+    del first
     gc.collect()
-    released = diagnostic.lifetime_diagnostic()
-    assert released == {
-        "issued": 2,
-        "alive_tensors": 0,
-        "alive_storage_bytes": 0,
-    }
+    assert copy.deepcopy(sequence) is sequence
+    assert torch.equal(sequence[0][0], torch.ones(1, 2, 4))
+    assert root.is_dir()
+    del sequence
+    gc.collect()
+    assert not root.exists()
+
+    # A pass that fails before finalize leaves nothing behind either.
+    second.put(0, [torch.ones(1, 2, 4)])
+    abandoned = second.parent
+    del second
+    gc.collect()
+    assert not abandoned.exists()
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_disk_backed_layer_outputs_resume_complete_shards(tmp_path):
@@ -332,3 +404,40 @@ def test_disk_backed_layer_outputs_resume_after_finalize_rename_crash(tmp_path, 
     assert torch.equal(sequence[0][0], torch.zeros(1, 2))
     assert torch.equal(sequence[1][0], torch.ones(1, 2))
     assert not (writer.destination / "progress.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("forward", "ordered_module_names", "spills"),
+    [
+        # Layer replay: every batch produces the next layer's input.
+        (ForwardConfig(), None, True),
+        # Native capture subset forward: no hook stops it early.
+        (ForwardConfig(replay_after_process=False), ["mlp.down_proj"], True),
+        # Hooked subset forwards stop each batch early and produce no output.
+        (ForwardConfig(), ["mlp.down_proj"], False),
+        (ForwardConfig(replay_after_process=False, subset_early_stop=True), ["mlp.down_proj"], False),
+    ],
+)
+def test_forward_executor_spills_only_complete_passes(tmp_path, forward, ordered_module_names, spills):
+    executor = ForwardExecutor(SimpleNamespace(gptq_model=SimpleNamespace()))
+
+    def collection(spill_path, need_outputs=True):
+        return executor._output_collection(
+            processor=SimpleNamespace(calibration=CalibrationConfig(spill_path=spill_path), forward=forward),
+            ordered_module_names=ordered_module_names,
+            layer_index=2,
+            expected_batches=3,
+            need_outputs=need_outputs,
+            progress_stage=None,
+            apply_moe_config=False,
+        )
+
+    assert collection(None) == []
+    assert collection(tmp_path, need_outputs=False) == []
+    outputs = collection(tmp_path)
+    assert isinstance(outputs, DiskBackedLayerOutputWriter) is spills
+    if spills:
+        assert outputs.layer_index == 2 and outputs.expected_batches == 3
+        assert outputs.parent.parent == tmp_path.resolve()
+    else:
+        assert outputs == []

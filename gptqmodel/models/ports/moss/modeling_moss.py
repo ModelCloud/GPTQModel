@@ -13,11 +13,14 @@ from torch import nn
 from torch.nn import functional as F
 from transformers import PreTrainedModel
 from transformers import initialization as init
-from transformers.activations import ACT2FN
 from transformers.cache_utils import Cache, DynamicCache, DynamicLayer
 from transformers.generation import GenerationMixin
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
+from transformers.utils.deprecation import deprecate_kwarg
 
+from gptqmodel_torch.activations import ACT2FN
+
+from ...dispatch import is_dispatch_cache
 from .configuration_moss import MossConfig
 
 
@@ -153,7 +156,8 @@ class MossModel(MossPreTrainedModel):
     def set_input_embeddings(self, embeddings):
         self.wte = embeddings
 
-    def forward(self, input_ids=None, past_key_values=None, attention_mask=None,
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    def forward(self, input_ids=None, cache=None, attention_mask=None,
                 token_type_ids=None, position_ids=None, head_mask=None, inputs_embeds=None,
                 use_cache=None, output_attentions=None, output_hidden_states=None, return_dict=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
@@ -164,21 +168,21 @@ class MossModel(MossPreTrainedModel):
         return_dict = self.config.return_dict if return_dict is None else return_dict
         hidden = self.wte(input_ids) if inputs_embeds is None else inputs_embeds
         batch, length, _ = hidden.shape
-        if past_key_values is None:
-            past_key_values = MossCache(self.config) if use_cache else None
-        elif type(past_key_values) is DynamicCache and past_key_values.get_seq_length() == 0:
+        if cache is None:
+            cache = MossCache(self.config) if use_cache else None
+        elif type(cache) is DynamicCache and cache.get_seq_length() == 0:
             # GenerationMixin creates a standard empty cache before first forward.
-            if past_key_values.offloading:
+            if cache.offloading:
                 raise ValueError("MOSS offloaded caches have not been qualified")
-            past_key_values = MossCache(self.config)
-        elif not isinstance(past_key_values, MossCache):
+            cache = MossCache(self.config)
+        elif not isinstance(cache, MossCache) and not is_dispatch_cache(cache):
             raise ValueError("MOSS requires MossCache to preserve FP32 K and compute-dtype V")
-        past_length = past_key_values.get_seq_length() if past_key_values is not None else 0
+        past_length = cache.get_seq_length() if cache is not None else 0
         key_length = past_length + length
         if key_length > self.config.n_positions:
             raise ValueError("MOSS sequence exceeds n_positions")
-        if past_key_values is not None and any(
-            past_key_values.get_seq_length(i) != past_length for i in range(self.config.n_layer)
+        if cache is not None and any(
+            cache.get_seq_length(i) != past_length for i in range(self.config.n_layer)
         ):
             raise ValueError("MOSS cache layers have inconsistent lengths")
         if position_ids is None:
@@ -203,7 +207,7 @@ class MossModel(MossPreTrainedModel):
         for i, block in enumerate(self.h):
             if output_hidden_states:
                 states += (hidden,)
-            hidden, weights = block(hidden, layer_past=past_key_values, attention_mask=attention_mask,
+            hidden, weights = block(hidden, layer_past=cache, attention_mask=attention_mask,
                                     position_ids=position_ids, head_mask=None if head_mask is None else head_mask[i],
                                     use_cache=use_cache, output_attentions=output_attentions)
             if output_attentions:
@@ -212,7 +216,7 @@ class MossModel(MossPreTrainedModel):
         if output_hidden_states:
             states += (hidden,)
         result = BaseModelOutputWithPast(last_hidden_state=hidden,
-                                        past_key_values=past_key_values if use_cache else None,
+                                        past_key_values=cache if use_cache else None,
                                         hidden_states=states, attentions=attentions)
         return result if return_dict else result.to_tuple()
 
@@ -226,12 +230,13 @@ class MossForCausalLM(MossPreTrainedModel, GenerationMixin):
         self.lm_head = nn.Linear(config.n_embd, config.vocab_size)
         self.post_init()
 
-    def forward(self, input_ids=None, past_key_values=None, attention_mask=None,
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    def forward(self, input_ids=None, cache=None, attention_mask=None,
                 token_type_ids=None, position_ids=None, head_mask=None, inputs_embeds=None,
                 labels=None, use_cache=None, output_attentions=None, output_hidden_states=None,
                 return_dict=None, logits_to_keep=0, **kwargs):
         return_dict = self.config.return_dict if return_dict is None else return_dict
-        outputs = self.transformer(input_ids=input_ids, past_key_values=past_key_values,
+        outputs = self.transformer(input_ids=input_ids, past_key_values=cache,
                                    attention_mask=attention_mask, token_type_ids=token_type_ids,
                                    position_ids=position_ids, head_mask=head_mask, inputs_embeds=inputs_embeds,
                                    use_cache=use_cache, output_attentions=output_attentions,

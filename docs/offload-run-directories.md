@@ -11,7 +11,7 @@ write the first model's weights ([#4202], [PR #4297]).
 The run directory is scratch space owned by the model that created it. It is
 removed when that model is collected, when the quantization run fails, and
 before the same model binds another run. A successful `save()` does **not**
-remove it, because export-only reference offloads (EXL3) and save overlays
+remove it, because export-only reference offloads (EXL3)
 still resolve through it. The in-session model does not read it: the loop
 materializes every disk-offloaded module back into memory before
 `quantize()` returns ([in-session model after offload](in-session-model-after-offload.md)). The automatic
@@ -64,10 +64,7 @@ still works for it.
 `save_quantized()` resolves every remaining meta module through
 `get_state_dict_for_save(model, offload_root=...)`. After [#4450] the loop
 restores every hooked module into memory, so for ordinary runs nothing is meta
-and nothing is read from the run directory. EXL3 reference offloads
-(`offload_to_safetensors_reference`) are the exception: they stay meta by
-design and their index lives in the run directory, so a second `save()` still
-needs it. The directory is released at teardown. Because the in-session model
+and nothing is meta. File-backed modules map files inside the run directory, so it is kept until the model is released. The directory is released at teardown. Because the in-session model
 no longer reads it, the teardown finalizer can delete it while a caller keeps
 using `model.model` (`tests/test_offload_quantized_modules_restored_4450.py`).
 

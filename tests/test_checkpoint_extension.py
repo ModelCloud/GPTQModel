@@ -151,3 +151,24 @@ def test_changed_plan_rejected(tmp_path):
         pytest.raises(CheckpointError, match="execution_plan"),
     ):
         extension.prepare(changed, {})
+
+
+@pytest.mark.parametrize(
+    "processors",
+    [
+        (type("Layered", (), {"checkpoint_subset_boundaries": False})(),),
+        (
+            type("Subset", (), {"checkpoint_subset_boundaries": True})(),
+            type("Subset", (), {"checkpoint_subset_boundaries": True})(),
+        ),
+    ],
+    ids=["no-subset-boundaries", "processor-chain"],
+)
+def test_subset_interval_rejects_processors_without_subset_boundaries(tmp_path, processors):
+    from types import SimpleNamespace
+
+    adapter = Adapter()
+    adapter.bind = lambda context: pytest.fail("rejected before the adapter binds")
+    with CheckpointExtension(CheckpointConfig(tmp_path, interval="subset:1"), adapter) as extension:
+        with pytest.raises(NotImplementedError, match="subset"):
+            extension.on_start(SimpleNamespace(plan=PLAN, processors=processors))

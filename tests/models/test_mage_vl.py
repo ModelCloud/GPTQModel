@@ -129,7 +129,7 @@ def test_mage_vl_processor_prepares_image_calibration_sample():
 
 @pytest.mark.skipif(not MODEL_PATH.exists(), reason="Mage-VL model not found")
 def test_mage_vl_native_shell_matches_definition_tree():
-    from accelerate import init_empty_weights
+    from gptqmodel.weight_loader import init_empty_weights
 
     config = MageVLQModel.loader.load_config(MODEL_PATH)
     with init_empty_weights(include_buffers=True):

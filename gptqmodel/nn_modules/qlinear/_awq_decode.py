@@ -6,6 +6,7 @@
 import torch
 
 from ...utils.torch import dynamo_is_compiling
+from ._decode_dtype import extremes_fit_dtype, scale_magnitude_extremes
 from ._numerics import needs_wide_bias_epilogue, scales_narrowed_by
 from ._runtime_cache import tensor_cache_key
 
@@ -39,6 +40,9 @@ class AwqDecodeRangeMixin:
     _decode_range_key = None
     _decode_range_fits = True
     _decode_range_fits_by_dtype = None
+    # ``tensor_cache_key`` of the scales ``_decode_range_fits_by_dtype``
+    # describes, so an eager forward can reuse those answers too.
+    _decode_range_fits_by_dtype_key = None
 
     def _stored_decode_range_fits(self, dtype: torch.dtype) -> bool:
         """Whether every representable decoded weight stays in ``dtype``'s range."""
@@ -63,7 +67,16 @@ class AwqDecodeRangeMixin:
                 return False
             return precomputed.get(dtype, False)
 
-        key = (tensor_cache_key(scales), dtype, self.bits)
+        scales_key = tensor_cache_key(scales)
+        precomputed = getattr(self, "_decode_range_fits_by_dtype", None)
+        if (
+            precomputed is not None
+            and dtype in precomputed
+            and scales_key == self._decode_range_fits_by_dtype_key
+        ):
+            return precomputed[dtype]
+
+        key = (scales_key, dtype, self.bits)
         if key == self._decode_range_key:
             return self._decode_range_fits
 
@@ -73,7 +86,6 @@ class AwqDecodeRangeMixin:
         # Keep the compiled-region answer in step with an eager recompute (a
         # caller that mutates the scales in place and calls an eager forward
         # before compiling).
-        precomputed = getattr(self, "_decode_range_fits_by_dtype", None)
         if precomputed is not None:
             precomputed[dtype] = fits
         return fits
@@ -89,17 +101,7 @@ class AwqDecodeRangeMixin:
         a CUDA-graph capture.
         """
 
-        span = (1 << self.bits) - 1
-        magnitude = self.scales.detach().abs()
-        converted = magnitude.to(dtype)
-        # One reduction (one host sync), not three: this also runs for every
-        # dtype on each device/dtype move.
-        representable = (
-            converted.isfinite()
-            & (converted * span).isfinite()
-            & ~((magnitude > 0) & (converted == 0))
-        )
-        return bool(representable.all())
+        return extremes_fit_dtype(scale_magnitude_extremes(self.scales), self.bits, dtype)
 
     def _refresh_decode_range_fits(self) -> None:
         """Recompute the per-dtype answers read inside a compiled graph.
@@ -117,11 +119,32 @@ class AwqDecodeRangeMixin:
         scales = getattr(self, "scales", None)
         if scales is None or scales.numel() == 0 or scales.device.type == "meta":
             self._decode_range_fits_by_dtype = dict.fromkeys(_DECODE_RANGE_DTYPES, True)
+            self._decode_range_fits_by_dtype_key = None
             return
-        self._decode_range_fits_by_dtype = {
-            dtype: self._compute_decode_range_fits(dtype)
-            for dtype in _DECODE_RANGE_DTYPES
-        }
+        carried = self.__dict__.get("_decode_range_carry")
+        if carried is not None and carried[0] == (scales.dtype, tuple(scales.shape)):
+            self._decode_range_fits_by_dtype = dict(carried[1])
+        else:
+            extremes = scale_magnitude_extremes(scales)
+            self._decode_range_fits_by_dtype = {
+                dtype: extremes_fit_dtype(extremes, self.bits, dtype)
+                for dtype in _DECODE_RANGE_DTYPES
+            }
+        self._decode_range_fits_by_dtype_key = tensor_cache_key(scales)
+
+    def _decode_range_snapshot(self):
+        """The per-dtype answers, if they describe the live scales; else ``None``."""
+
+        scales = getattr(self, "scales", None)
+        answers = getattr(self, "_decode_range_fits_by_dtype", None)
+        if (
+            not answers
+            or not isinstance(scales, torch.Tensor)
+            or scales.device.type == "meta"
+            or self._decode_range_fits_by_dtype_key != tensor_cache_key(scales)
+        ):
+            return None
+        return (scales.dtype, tuple(scales.shape)), dict(answers)
 
     def _checkpoint_scale_dtype(self) -> torch.dtype | None:
         """The stored scale dtype, ignoring a runtime in-place widening.

@@ -31,7 +31,6 @@ import torch.nn.functional as F
 from torch import nn
 from transformers import PreTrainedModel
 from transformers import initialization as init
-from transformers.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
@@ -39,8 +38,11 @@ from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils import can_return_tuple
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..native.deepseek_v2.modeling_deepseek_v2 import DeepseekV2RMSNorm
 from ..native.llama.modeling_llama import eager_attention_forward, rotate_half
@@ -442,7 +444,7 @@ class DeepseekV2PreTrainedModel(PreTrainedModel):
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
     _no_split_modules = ["DeepseekV2DecoderLayer"]
-    _skip_keys_device_placement = ["past_key_values"]
+    _skip_keys_device_placement = ["cache"]
     _supports_sdpa = True
     _supports_flex_attn = True
     _supports_attention_backend = True
@@ -473,18 +475,19 @@ class DeepseekV2Model(DeepseekV2PreTrainedModel):
 
     @merge_with_config_defaults
     @capture_outputs
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
-        self, input_ids=None, attention_mask=None, position_ids=None, past_key_values=None,
+        self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
         inputs_embeds=None, use_cache=None, **kwargs,
     ):
         if (input_ids is None) ^ (inputs_embeds is not None):
             raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
         if inputs_embeds is None:
             inputs_embeds = self.embed_tokens(input_ids)
-        if use_cache and past_key_values is None:
-            past_key_values = DynamicCache(config=self.config)
+        if use_cache and cache is None:
+            cache = DynamicCache(config=self.config)
         length = inputs_embeds.shape[1]
-        past = past_key_values.get_seq_length() if past_key_values is not None else 0
+        past = cache.get_seq_length() if cache is not None else 0
         if attention_mask is not None and attention_mask.ndim == 2 and attention_mask.shape[-1] < past + length:
             raise ValueError("attention_mask must cover cached and current tokens")
         if position_ids is None:
@@ -496,7 +499,7 @@ class DeepseekV2Model(DeepseekV2PreTrainedModel):
                 position_ids = torch.arange(past, past + length, device=inputs_embeds.device).unsqueeze(0)
         causal_mask = create_causal_mask(
             config=self.config, inputs_embeds=inputs_embeds, attention_mask=attention_mask,
-            past_key_values=past_key_values, position_ids=position_ids,
+            past_key_values=cache, position_ids=position_ids,
         )
         hidden_states = inputs_embeds
         seq_len = max(past + length, int(position_ids.max()) + 1)
@@ -504,9 +507,9 @@ class DeepseekV2Model(DeepseekV2PreTrainedModel):
         for layer in self.layers:
             hidden_states = layer(
                 hidden_states, attention_mask=causal_mask, position_embeddings=position_embeddings,
-                position_ids=position_ids, past_key_values=past_key_values, use_cache=use_cache, **kwargs,
+                position_ids=position_ids, past_key_values=cache, use_cache=use_cache, **kwargs,
             )
-        return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden_states), past_key_values=past_key_values)
+        return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden_states), past_key_values=cache)
 
 
 class DeepseekV2ForCausalLM(DeepseekV2PreTrainedModel, GenerationMixin):

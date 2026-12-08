@@ -6,6 +6,7 @@
 import copy
 import functools
 import inspect
+import itertools
 import math
 import re
 import threading
@@ -21,6 +22,16 @@ import transformers
 from torch import nn
 from torch.nn import Module
 
+from gptqmodel_torch.awq_quantize import _awq_affine_qparams, _awq_bound_affine_codes, _quantize_affine_groups
+from gptqmodel_torch.awq_search import (
+    ScaleSearchError,
+    activation_mean,
+    candidate_scales,
+    replay_mse,
+    search,
+    weight_mean,
+)
+
 from .._alloc_conf import clamp_budget_below_allocator_split
 from ..looper.loop_processor import (
     DTYPE_SIZE_COLUMN,
@@ -33,6 +44,7 @@ from ..looper.loop_processor import (
     active_padding_mask,
     bind_resolved_module_config,
     get_resolved_module_config,
+    snapshot_eora_reconstructed_weight,
 )
 from ..looper.named_module import NamedModule
 from ..models import BaseQModel
@@ -48,9 +60,15 @@ from ..models.writer import (
     QUANT_LOG_NSAMPLES,
 )
 from ..nn_modules.qlinear.gemm_awq import AwqGEMMLinear
-from ..nn_modules.qlinear.gemv_awq import AwqGEMVLinear
-from ..nn_modules.qlinear.gemv_fast_awq import AwqGEMVFastLinear, LLMAwqLinear
+from ..nn_modules.qlinear.gemv_awq import AwqGEMVLinear, AwqGEMVTorchLinear
+from ..nn_modules.qlinear.gemv_fast_awq import (
+    AwqGEMVFastLinear,
+    AwqGEMVFastTorchLinear,
+    LLMAwqLinear,
+    LLMAwqTorchLinear,
+)
 from ..nn_modules.qlinear.torch_awq import AwqTorchLinear
+from ..quantization.awq.fold_rules import DROP, OK, RAISE, check_layer, check_replay
 from ..quantization.awq.quantize.scale import apply_clip, apply_scale
 from ..quantization.awq.utils.module import append_str_prefix, get_op_by_name, get_op_name
 from ..quantization.awq.utils.packing_utils import source_weight_out_in
@@ -70,6 +88,7 @@ from ..quantization.quantizer import narrowing_loses_codes
 from ..utils.attn_mask import (
     align_single_head_capture,
     exclude_attention_sinks,
+    is_compression_count_mask,
     normalize_seq_mask,
 )
 from ..utils.ctx import ctx
@@ -560,161 +579,6 @@ class _AWQTokenRowOwner:
         return list(range(len(inputs)))
 
 
-def _accumulate_awq_weight_mean(
-    layers: List[nn.Linear],
-    group_size: int | List[int],
-) -> Tuple[torch.Tensor, int]:
-    """Accumulates normalized per-channel weight sums across a group of linears.
-
-    A scaling group is anchored on one source tensor (a norm, a linear or a
-    MoE block), not on one device. With ``VramStrategy.BALANCED`` the routed
-    experts of a norm-anchored MoE group live on every device of the MoE pool,
-    so each member's reduction is gathered onto the accumulator's device
-    instead of relying on an implicit same-device add.
-    """
-
-    if not layers:
-        raise ValueError("Expected at least one linear layer to compute the AWQ weight mean.")
-
-    first_weight = layers[0].weight.detach()
-    num_channels = first_weight.shape[1]
-    group_sizes = (
-        [group_size] * len(layers)
-        if isinstance(group_size, int)
-        else list(group_size)
-    )
-    if len(group_sizes) != len(layers):
-        raise ValueError("Expected one AWQ group size per linear layer.")
-
-    w_sum = torch.zeros(num_channels, dtype=torch.float32, device=first_weight.device)
-    row_count = 0
-
-    for layer, configured_group_size in zip(layers, group_sizes):
-        weight = layer.weight.detach()
-        if weight.shape[1] != num_channels:
-            raise ValueError(
-                f"Expected consistent in_features across layers ({num_channels}), "
-                f"got {weight.shape[1]} for layer {layer}."
-            )
-        effective_group_size = (
-            configured_group_size if configured_group_size > 0 else num_channels
-        )
-        if num_channels % effective_group_size != 0:
-            raise ValueError(
-                f"Expected in_features ({num_channels}) to be divisible by "
-                f"group_size ({effective_group_size})."
-            )
-
-        rows = weight.shape[0]
-        weight_abs = weight.abs().to(dtype=torch.float32)
-        weight_view = weight_abs.reshape(rows, -1, effective_group_size)
-        group_scale = weight_view.amax(dim=2, keepdim=True)
-        weight_view.div_(group_scale.add_(1e-6))
-        # `to()` is a no-op on the accumulator's own device, so a single-device
-        # group keeps the previous allocation-free add.
-        w_sum += weight_abs.sum(dim=0, dtype=torch.float32).to(w_sum.device)
-        row_count += rows
-
-    return w_sum, row_count
-
-
-def _compute_awq_weight_mean(
-    layers: List[nn.Linear],
-    group_size: int | List[int],
-) -> torch.Tensor:
-    """Returns the average normalized per-channel weight magnitude for AWQ scaling."""
-
-    w_sum, row_count = _accumulate_awq_weight_mean(layers, group_size)
-    first_weight = layers[0].weight.detach()
-    if row_count == 0:
-        return torch.zeros(first_weight.shape[1], dtype=first_weight.dtype, device=first_weight.device)
-    return (w_sum / row_count).to(first_weight.dtype)
-
-
-def _awq_affine_qparams(
-    w: torch.Tensor,
-    bits: int,
-    *,
-    scaled_zero_offset: bool = False,
-    minimum: Optional[torch.Tensor] = None,
-    maximum: Optional[torch.Tensor] = None,
-):
-    """Choose affine metadata whose used codes can be decoded in the input dtype."""
-
-    zero = torch.zeros_like(w[:, :1])
-    if maximum is None:
-        maximum = w.amax(dim=1, keepdim=True)
-    if minimum is None:
-        minimum = w.amin(dim=1, keepdim=True)
-    maximum = torch.maximum(maximum, zero)
-    minimum = torch.minimum(minimum, zero)
-    max_code = (1 << bits) - 1
-    limits = torch.finfo(w.dtype)
-    # Strategy bounds are selected in a wide dtype so a finite FP16 range can
-    # neither overflow `center + sigma * deviation` nor its subtraction. Narrow
-    # only the resulting scale: even STDCLIP's widest FP16 interval (6 * std,
-    # and std <= 65504) gives 393024 / 15 = 26202, which is representable. RTN
-    # bounds arrive in `w.dtype` and keep the original expression exactly.
-    wide = torch.promote_types(minimum.dtype, maximum.dtype)
-    scales = (maximum.to(wide) - minimum.to(wide)).clamp(min=1e-5) / max_code
-    if wide != w.dtype:
-        scales = scales.to(w.dtype)
-
-    # A finite input range can overflow its low-precision subtraction. The
-    # maximum code can also decode outside the dtype even when the scale itself
-    # is finite (for example 15 * 4368 > FP16_MAX).
-    scale_limit = limits.max / max_code
-    repair_mask = ~torch.isfinite(scales) | (scales.float() > scale_limit)
-    repair = bool(repair_mask.any())
-    if repair:
-        wide_scales = (
-            maximum.float() / max_code - minimum.float() / max_code
-        ).clamp(min=1e-5 / max_code)
-        scales = torch.where(~torch.isfinite(scales), wide_scales.to(w.dtype), scales)
-
-        # One-sided groups can keep their endpoint code by lowering the scale
-        # one representable step below the largest safe scale.
-        one_sided = (minimum == 0) | (maximum == 0)
-        safe_scale = torch.tensor(
-            scale_limit * (1 - limits.eps), dtype=w.dtype, device=w.device
-        )
-        scales = torch.where(
-            one_sided & (scales.float() > scale_limit),
-            safe_scale,
-            scales,
-        )
-
-    zeros = (-torch.round(minimum / scales)).clamp_(0, max_code)
-    if repair and scaled_zero_offset:
-        # GEMV-fast stores -scale * zero in FP16. Both that offset and every
-        # possible decoded code must fit, including after zero-point rounding.
-        for _ in range(max_code + 1):
-            distance = torch.maximum(zeros, max_code - zeros).float().clamp(min=1)
-            safe_scale = (
-                (limits.max / distance) * (1 - limits.eps)
-            ).to(w.dtype)
-            scales = torch.where(scales < safe_scale, scales, safe_scale)
-            zeros = (-torch.round(minimum / scales)).clamp_(0, max_code)
-            distance = torch.maximum(zeros, max_code - zeros).float()
-            offset_wide = -scales.float() * zeros.float()
-            offset_exact = offset_wide.to(w.dtype).float() == offset_wide
-            # A rounded offset biases zero-valued weights in the native half
-            # FMA. For boundary groups, move down to the nearest scale whose
-            # offset is exactly representable in the checkpoint dtype.
-            needs_step = (scales.float() * distance > limits.max) | (repair_mask & ~offset_exact)
-            if not bool(needs_step.any()):
-                break
-            scales = torch.where(
-                needs_step,
-                (scales.float() * (1 - limits.eps)).to(w.dtype),
-                scales,
-            )
-        else:
-            raise ValueError("AWQ scaled zero point cannot be represented")
-
-    return scales.to(w.dtype), zeros.to(w.dtype), repair
-
-
 def _awq_strategy_bounds_typed(
     values: torch.Tensor, strategy: FallbackStrategy, sigma: float
 ) -> Tuple[torch.Tensor, torch.Tensor]:
@@ -772,18 +636,6 @@ def _awq_strategy_bounds(
     return _awq_strategy_bounds_typed(w.to(wide), strategy, sigma)
 
 
-def _awq_bound_affine_codes(
-    codes: torch.Tensor, zeros: torch.Tensor, scales: torch.Tensor, max_code: int
-) -> torch.Tensor:
-    """Move an overflowing endpoint code one step into the finite range."""
-
-    limit = torch.finfo(codes.dtype).max
-    decoded = (codes.float() - zeros.float()) * scales.float()
-    codes = torch.where(decoded < -limit, codes + 1, codes)
-    codes = torch.where(decoded > limit, codes - 1, codes)
-    return codes.clamp_(0, max_code)
-
-
 def _awq_symmetric_decode_dtype(
     dtype: torch.dtype, fmt: Optional[FORMAT]
 ) -> torch.dtype:
@@ -802,7 +654,7 @@ def _awq_symmetric_decode_dtype(
 
 
 @functools.lru_cache(maxsize=None)
-def _awq_symmetric_scale_limit(decode_dtype: torch.dtype, factor: int) -> float:
+def _awq_symmetric_scale_limit(decode_dtype: torch.dtype, factor: int) -> torch.Tensor:
     """Largest ``decode_dtype`` scale whose top code decodes finitely.
 
     A symmetric group decodes code ``c`` as ``c * scale``, so its checkpoint is
@@ -823,19 +675,25 @@ def _awq_symmetric_scale_limit(decode_dtype: torch.dtype, factor: int) -> float:
     non-finite one in ``scaled_zero_offset``; that check is strictly stronger
     than this bound, so it stays their fail-closed guard and no scale is
     lowered here on its behalf.
+
+    The limit is a 0-d CPU tensor computed without a host read, so the
+    pseudo-quantize exit guard stays the only scalar read whether or not this
+    cache is already warm. It is built outside inference mode so the cached
+    tensor stays usable by later autograd-enabled callers.
     """
 
-    zero = torch.zeros((), dtype=decode_dtype)
-    limit = torch.tensor(
-        float(torch.finfo(decode_dtype).max) / factor, dtype=torch.float64
-    ).to(decode_dtype)
-    # The float64 division can land one step above the bound and the narrow
-    # cast can round up to it, so step down until the top product is finite.
-    for _ in range(2):
-        if bool(torch.isfinite(limit * factor)):
-            break
-        limit = torch.nextafter(limit, zero)
-    return float(limit)
+    with torch.inference_mode(False):
+        zero = torch.zeros((), dtype=decode_dtype)
+        limit = torch.tensor(
+            float(torch.finfo(decode_dtype).max) / factor, dtype=torch.float64
+        ).to(decode_dtype)
+        # The float64 division can land one step above the bound and the narrow
+        # cast can round up to it, so step down until the top product is finite.
+        for _ in range(2):
+            limit = torch.where(
+                torch.isfinite(limit * factor), limit, torch.nextafter(limit, zero)
+            )
+    return limit
 
 
 def _awq_symmetric_code_bound(
@@ -955,6 +813,87 @@ _ROTARY_UNRESOLVED = object()
 #: A resolved `None` must be cached too: configs without a limit are common.
 _POSITION_LIMIT_UNRESOLVED = object()
 
+
+@dataclass(frozen=True)
+class _RotaryReplayPlan:
+    """The forward arguments a rotary needs beyond ``(x, position_ids)``."""
+
+    parameters: Tuple[str, ...]
+    required_extra: Tuple[str, ...]
+
+
+@functools.lru_cache(maxsize=None)
+def _cached_rotary_plan(forward: Callable) -> _RotaryReplayPlan:
+    """Resolve one rotary forward implementation's replay plan, once."""
+
+    try:
+        signature = inspect.signature(forward)
+    except (TypeError, ValueError):
+        return _RotaryReplayPlan((), ())
+    parameters = tuple(
+        name for name in signature.parameters if name not in ("self", "cls")
+    )
+    positional = [
+        signature.parameters[name]
+        for name in parameters
+        if signature.parameters[name].kind in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        )
+    ]
+    consumed = {parameter.name for parameter in positional[:2]}
+    required_extra = []
+    for name in parameters:
+        parameter = signature.parameters[name]
+        if name in consumed:
+            continue
+        if parameter.kind in (
+            inspect.Parameter.VAR_POSITIONAL,
+            inspect.Parameter.VAR_KEYWORD,
+        ):
+            continue
+        if parameter.default is not inspect.Parameter.empty:
+            continue
+        required_extra.append(name)
+    return _RotaryReplayPlan(parameters, tuple(required_extra))
+
+
+def _rotary_replay_plan(rotary: nn.Module) -> _RotaryReplayPlan:
+    """The cached replay plan for ``rotary``'s forward implementation.
+
+    ``_get_rotary_for_device`` deep-copies a rotary per device and AWQ prepares
+    the replay scaffolding once per chunk, so resolving the plan from the
+    underlying function keeps this off the per-batch path.
+    """
+
+    forward = getattr(rotary, "forward", None)
+    if forward is None:
+        return _RotaryReplayPlan((), ())
+    return _cached_rotary_plan(getattr(forward, "__func__", forward))
+
+
+def _rotary_sequence_length(position_ids, seq_len: Optional[int]) -> Optional[int]:
+    """The sequence length a native decoder passes to its rotary embedding.
+
+    DeepSeek-V2/VL2 call ``rotary(x, position_ids, seq_len)`` with
+    ``seq_len = max(past + length, int(position_ids.max()) + 1)``. AWQ replays
+    prefill activations without a cache prefix, so the equivalent is the
+    activation length or one past the highest replayed position.
+    """
+
+    if not torch.is_tensor(position_ids) or int(position_ids.numel()) == 0:
+        return None if seq_len is None else int(seq_len)
+    try:
+        highest = int(position_ids.max())
+    except (RuntimeError, TypeError):
+        # Meta tensors and other non-readable layouts keep the activation
+        # length; only a real replay can expose a position beyond it.
+        return None if seq_len is None else int(seq_len)
+    if seq_len is None:
+        return highest + 1
+    return max(int(seq_len), highest + 1)
+
+
 #: Wrapper segments that own their own positional embeddings. A vision tower's
 #: rotary embedding (for example `model.visual.rotary_pos_emb` on Qwen2-VL)
 #: never builds the decoder's `position_embeddings`.
@@ -1049,6 +988,19 @@ def _is_recurrent_attention_layer_type(layer_type: Optional[str]) -> bool:
     return builder is create_recurrent_attention_mask
 
 
+# Portable Torch kernel that packs the *same* checkpoint layout as each AWQ
+# format. A shape fallback must stay inside its format: `AwqTorchLinear` writes
+# the GEMM layout, so using it for a GEMV/GEMV_FAST/LLM_AWQ module would put a
+# GEMM-layout module into a checkpoint whose loader reads every module in the
+# format's own layout.
+_AWQ_PORTABLE_KERNEL_BY_FORMAT = {
+    FORMAT.GEMM: AwqTorchLinear,
+    FORMAT.GEMV: AwqGEMVTorchLinear,
+    FORMAT.GEMV_FAST: AwqGEMVFastTorchLinear,
+    FORMAT.LLM_AWQ: LLMAwqTorchLinear,
+}
+
+
 def _kernel_shape_supported(
     kernel, in_features: int, out_features: int, group_size: Optional[int] = None
 ) -> bool:
@@ -1105,6 +1057,9 @@ def _resolve_module_sym(qcfg, module_name: Optional[str], resolved_cfg=None) -> 
 
 class AWQProcessor(LoopProcessor):
     """Captures activations and quantizes layers with the AWQ scaling workflow."""
+
+    offloads_finalized_modules = True
+    uses_awq_layer_modules = True
 
     lifecycle = ProcessorLifecycleConfig(
         forward=ForwardConfig(
@@ -1190,7 +1145,10 @@ class AWQProcessor(LoopProcessor):
         # Entries are keyed by (batch, id(source), source._version) and validated by
         # a weakref so a recycled id can never alias a different tensor.
         self._capture_host_cache: Dict[Tuple[Any, int, int], Tuple[Any, torch.Tensor]] = {}
-        self._capture_sampled_cache: Dict[Any, torch.Tensor] = {}
+        # The plan-sampled rows of each host copy, validated the same way: a
+        # host copy can be freed mid-batch and its address handed to the next
+        # module's copy, so the pointer key alone is not an identity.
+        self._capture_sampled_cache: Dict[Any, Tuple[Tuple[Any, ...], torch.Tensor]] = {}
         self._token_row_plans: Dict[Tuple[int, Optional[int]], _TokenRowPlan] = {}
         self._reservoir_locks: Dict[str, threading.Lock] = {}
         self._token_row_owners: Dict[str, _AWQTokenRowOwner] = {}
@@ -1280,10 +1238,16 @@ class AWQProcessor(LoopProcessor):
         if rotary_device is not None:
             return rotary_device
 
+        # A stateless rotary (phi4mm's LongRoPE) derives its frequencies from
+        # the input on every call, so it has no device of its own and runs
+        # wherever the input lives. `get_device` would report CPU for it and
+        # pull a CUDA replay's position embeddings onto the CPU.
         try:
-            return get_device(rotary)
+            tensors = itertools.chain(rotary.parameters(), rotary.buffers())
+            tensor = next(tensors, None)
         except Exception:
             return fallback
+        return fallback if tensor is None else tensor.device
 
     def _get_rotary_for_device(self, target_device: Optional[torch.device]) -> Optional[nn.Module]:
         """Returns a rotary module copy materialized on the requested device."""
@@ -1293,7 +1257,8 @@ class AWQProcessor(LoopProcessor):
             return rotary
 
         target_device = torch.device(target_device)
-        if self._get_rotary_device(rotary) == target_device:
+        # A stateless rotary already runs on whatever device its input uses.
+        if self._get_rotary_device(rotary, target_device) == target_device:
             return rotary
 
         cache_key = str(target_device)
@@ -1307,7 +1272,7 @@ class AWQProcessor(LoopProcessor):
                 self._rotary_cache.clear()
                 self._rotary_source_id = source_id
 
-            if self._get_rotary_device(rotary) == target_device:
+            if self._get_rotary_device(rotary, target_device) == target_device:
                 return rotary
 
             cached = self._rotary_cache.get(cache_key)
@@ -1402,6 +1367,7 @@ class AWQProcessor(LoopProcessor):
                     out_features=out_features,
                     group_size=group_size,
                     resolved_cfg=resolved_cfg,
+                    target_format=target_format,
                 )
         # The format-only selection above cannot see the module shape, and a
         # per-channel GEMM module only packs when `out_features` is a multiple
@@ -1414,6 +1380,7 @@ class AWQProcessor(LoopProcessor):
             out_features=out_features,
             group_size=group_size,
             resolved_cfg=resolved_cfg,
+            target_format=target_format,
         )
 
     def _portable_kernel_for_shape(
@@ -1425,8 +1392,9 @@ class AWQProcessor(LoopProcessor):
         out_features: Optional[int],
         group_size: Optional[int] = None,
         resolved_cfg=None,
+        target_format: Optional[FORMAT] = None,
     ):
-        """Fall back to ``AwqTorchLinear`` when ``kernel`` rejects the shape.
+        """Fall back to the format's portable kernel when ``kernel`` rejects the shape.
 
         A model-wide kernel is selected once, before any module shape is known,
         but the CUDA GEMM/GEMV kernels only pack some output widths
@@ -1438,16 +1406,24 @@ class AWQProcessor(LoopProcessor):
         selects a compatible kernel per layer at load, so the saved checkpoint
         stays loadable.
 
-        Only the portable kernel is used as a fallback: when it also rejects the
-        shape the original kernel is returned so the real, module-specific
-        error still surfaces.
+        Only the portable kernel of ``target_format`` is used as a fallback.
+        ``AwqTorchLinear`` writes the GEMM layout only, so a GEMV, GEMV_FAST or
+        LLM_AWQ module falls back to that format's own Torch kernel, never to
+        ``AwqTorchLinear``: the loader reads every module of a checkpoint in the
+        checkpoint's format. When the portable kernel also rejects the shape,
+        the original kernel is returned so the real, module-specific error
+        still surfaces.
         """
 
-        if kernel is AwqTorchLinear or in_features is None or out_features is None:
+        portable = _AWQ_PORTABLE_KERNEL_BY_FORMAT.get(
+            target_format if target_format is not None else self.format,
+            AwqTorchLinear,
+        )
+        if kernel is portable or in_features is None or out_features is None:
             return kernel
         if _kernel_shape_supported(kernel, in_features, out_features, group_size):
             return kernel
-        if not _kernel_shape_supported(AwqTorchLinear, in_features, out_features, group_size):
+        if not _kernel_shape_supported(portable, in_features, out_features, group_size):
             # Neither kernel packs the shape: keep the requested one so the
             # module-specific error still names it.
             return kernel
@@ -1458,9 +1434,9 @@ class AWQProcessor(LoopProcessor):
             module_name or "<model-wide>",
             in_features,
             out_features,
-            AwqTorchLinear.__name__,
+            portable.__name__,
         )
-        return AwqTorchLinear
+        return portable
 
     def _module_bits(self, module_name: Optional[str], *, resolved_cfg=None) -> int:
         """Resolve the AWQ width this module is staged and packed at.
@@ -2008,11 +1984,19 @@ class AWQProcessor(LoopProcessor):
                 sampled_cache = {}
                 self._capture_sampled_cache = sampled_cache
 
-            sampled_key = (share_key, quota) if share_key is not None else None
+            # The host pointer in ``share_key`` is only an identity while that
+            # host copy lives. A routed expert's host copy dies as soon as the
+            # next expert's capture replaces it in the host cache, and the
+            # allocator can give the following expert's copy the same address,
+            # so a bare key hit replayed another expert's rows. Require the
+            # entry to name this live host tensor, as the sibling caches do.
+            sampled_key = None
             sampled = None
-            if sampled_key is not None:
+            if share_key is not None:
                 with self.lock:
-                    sampled = sampled_cache.get(sampled_key)
+                    sampled_key, sampled = self._sibling_capture_get(
+                        sampled_cache, [feature], extra=(share_key, quota)
+                    )
 
             if sampled is None:
                 if quota <= 0 or local_idx is None or len(local_idx) == 0:
@@ -2023,7 +2007,9 @@ class AWQProcessor(LoopProcessor):
                     sampled = feature.reshape(-1, hidden).index_select(0, local_idx).unsqueeze(0)
                 if sampled_key is not None and sampled is not None:
                     with self.lock:
-                        sampled_cache[sampled_key] = sampled
+                        self._sibling_capture_put(
+                            sampled_cache, sampled_key, [feature], sampled
+                        )
 
             if quota > 0 and local_idx is not None and len(local_idx) > 0:
                 row_indices = (
@@ -2316,7 +2302,7 @@ class AWQProcessor(LoopProcessor):
                             budget_cap,
                             largest=False,
                         ).indices
-                        order, _ = torch.sort(order)
+                        order, _ = torch.sort(order, stable=True)
                     carried = (
                         buffer[:previous_used].index_select(0, order).clone(),
                         entry["reservoir_priorities"][:previous_used].index_select(0, order).clone(),
@@ -3498,6 +3484,9 @@ class AWQProcessor(LoopProcessor):
 
         if row_count <= 0:
             return None
+        if isinstance(mask, dict) and "sliding_attention" in mask:
+            sliding = mask["sliding_attention"]
+            mask = sliding if sliding is not None else normalize_seq_mask(mask)
         if mask is None and exclude_sinks:
             if not torch.is_tensor(sink_positions) or sink_positions.dim() != 2:
                 return None
@@ -3642,6 +3631,11 @@ class AWQProcessor(LoopProcessor):
             mask = mask_overrides[int(batch_index)]
         elif 0 <= int(batch_index) < len(masks):
             mask = masks[int(batch_index)]
+        positions = getattr(cache, "position_ids", None) or []
+        if 0 <= batch_index < len(positions) and torch.is_tensor(positions[batch_index]):
+            seq_len = positions[batch_index].shape[-1]
+            if is_compression_count_mask(mask, seq_len):
+                mask = normalize_seq_mask(mask, seq_len)
         structure = self._token_row_source_structure(
             mask,
             row_count,
@@ -3804,6 +3798,8 @@ class AWQProcessor(LoopProcessor):
         positions = torch.zeros((packed_count,), dtype=torch.long)
         # A captured mask that described an [S, S] attention grid, as opposed
         # to a planar [batch, seq] keep mask.
+        compression_documents = None
+        sliding_compression = False
         grid_mask = False
         form = None
         mask_dtype = None
@@ -3830,6 +3826,23 @@ class AWQProcessor(LoopProcessor):
                     mask = mask_overrides[int(batch_index)]
                 elif 0 <= int(batch_index) < len(masks):
                     mask = masks[int(batch_index)]
+            source_length = None
+            if batch_index is not None and 0 <= batch_index < len(cached_position_ids):
+                cached_positions = cached_position_ids[batch_index]
+                if torch.is_tensor(cached_positions):
+                    source_length = cached_positions.shape[-1]
+            sliding_compression = isinstance(mask, dict) and "sliding_attention" in mask
+            if sliding_compression or is_compression_count_mask(mask, source_length):
+                if compression_documents is None:
+                    compression_documents = torch.zeros((packed_count, 2), dtype=torch.long)
+                if sliding_compression:
+                    sliding = mask["sliding_attention"]
+                    if sliding is None:
+                        grid_mask = True
+                        form = self._MASK_FORM_ADDITIVE
+                    mask = sliding if sliding is not None else normalize_seq_mask(mask)
+                else:
+                    mask = normalize_seq_mask(mask, seq_len=source_length)
             if torch.is_tensor(mask):
                 if mask.dim() >= 3:
                     grid_mask = True
@@ -3862,6 +3875,9 @@ class AWQProcessor(LoopProcessor):
                 if form is None:
                     form = structure_form
 
+            if compression_documents is not None:
+                compression_documents[packed_indices, 0] = source_index
+                compression_documents[packed_indices, 1] = documents
             same_document = documents.unsqueeze(1) == documents.unsqueeze(0)
             allowed[
                 packed_indices.unsqueeze(1), packed_indices.unsqueeze(0)
@@ -3922,6 +3938,14 @@ class AWQProcessor(LoopProcessor):
             additive = torch.zeros((packed_count, packed_count), dtype=dtype)
             additive.masked_fill_(~allowed, torch.finfo(dtype).min)
             attention_mask = additive.unsqueeze(0).unsqueeze(0)
+        if compression_documents is not None:
+            # A compression group cannot span two calibration documents. Preserve
+            # their boundaries so each compressor sees only its own packed rows.
+            _, lengths = compression_documents.unique_consecutive(dim=0, return_counts=True)
+            replay_mask = {"awq_document_lengths": lengths.tolist()}
+            if sliding_compression:
+                replay_mask["sliding_attention"] = attention_mask
+            attention_mask = replay_mask
         return {
             **token_aligned,
             "attention_mask": attention_mask,
@@ -4441,8 +4465,16 @@ class AWQProcessor(LoopProcessor):
             refreshed["position_ids"] = pos_for_rotary
             if rotary is not None:
                 try:
-                    pe = rotary(x_for_rotary, pos_for_rotary)
-                    refreshed["position_embeddings"] = pe
+                    pe = self._build_position_embeddings(
+                        rotary,
+                        x_for_rotary,
+                        pos_for_rotary,
+                        {},
+                        None,
+                        seq_len,
+                    )
+                    if pe is not None:
+                        refreshed["position_embeddings"] = pe
                 except Exception as exc:
                     # Cache refresh can proceed without precomputed rotary embeddings; log for debugging.
                     log.debug(
@@ -4661,13 +4693,14 @@ class AWQProcessor(LoopProcessor):
             entry["kwargs"] = self._sanitize_kwargs(entry_kwargs, inspect_module)
             sanitized_module_config.append(entry)
 
-        self._validate_scale_group_conflicts(layer_module_ref, sanitized_module_config)
+        verdicts = check_layer(layer_module_ref, sanitized_module_config)
+        if verdicts[0].kind == RAISE:
+            raise _AWQScaleGroupError(verdicts[0].reason)
         filtered_module_config: List[Dict] = []
         skipped_groups: List[Tuple[List[str], List[str]]] = []
         fallback_names = set()
-        for cfg in sanitized_module_config:
+        for cfg, verdict in zip(sanitized_module_config, verdicts):
             layers_sample = cfg.get("layers") or []
-            prev_module = cfg.get("prev_op")
 
             layer_names = [
                 get_op_name(layer_module_ref, layer) if isinstance(layer, torch.nn.Module) else str(layer)
@@ -4722,31 +4755,8 @@ class AWQProcessor(LoopProcessor):
                     fallback_names.update(layer_names)
                     continue
 
-            first_layer_module = layers_sample[0] if layers_sample else None
-            # Some configs alias prev_op to the first layer (e.g. gate_proj); treat that as valid
-            same_module = prev_module is first_layer_module
-            if (
-                isinstance(prev_module, nn.Linear)
-                and isinstance(first_layer_module, nn.Linear)
-                and not same_module
-                and prev_module.weight.shape[0] != first_layer_module.weight.shape[1]
-            ):
-                try:
-                    prev_name = get_op_name(layer_module_ref, prev_module)
-                except Exception:
-                    prev_name = str(prev_module)
-                try:
-                    first_name = get_op_name(layer_module_ref, first_layer_module)
-                except Exception:
-                    first_name = str(first_layer_module)
-                log.debug(
-                    "AWQProcessor: layer %s skipping scaling group due to dimension mismatch prev_op=%s shape=%s first_layer=%s shape=%s",
-                    layer_index,
-                    prev_name,
-                    tuple(prev_module.weight.shape),
-                    first_name,
-                    tuple(first_layer_module.weight.shape),
-                )
+            if verdict.kind == DROP:
+                log.debug("AWQProcessor: layer %s skipping scaling group due to %s", layer_index, verdict.reason)
                 continue
 
             missing_layers = [name for name in search_layer_names if name not in input_feat]
@@ -4954,7 +4964,9 @@ class AWQProcessor(LoopProcessor):
             if n in named_childs
         }
 
-        named_childs = {name: named for name, named in named_childs.items() if name in input_feat and name not in fallback_names}
+        # A projection with no captured rows still quantizes plainly; the clip
+        # search skips it because it has no calibration row to clip against.
+        named_childs = {name: named for name, named in named_childs.items() if name not in fallback_names}
 
         self.apply_quant(named_childs, scales_list)
 
@@ -4973,101 +4985,6 @@ class AWQProcessor(LoopProcessor):
             self.apply_quant(fallback_named_childs, scales_list=[])
 
         self._finalize_quantized_layer(state, fallback_task_names=set(named_childs))
-
-    @staticmethod
-    def _validate_scale_group_conflicts(module, groups):
-        """Reject overlapping folds before any group can modify the layer."""
-
-        sources = set()
-        targets = set()
-        for group in groups:
-            source = group.get("prev_op")
-            source_weight = getattr(source, "weight", None)
-            source_key = id(source_weight) if isinstance(source_weight, torch.Tensor) else id(source)
-            if source_key in sources:
-                source_name = get_op_name(module, source)
-                raise _AWQScaleGroupError(f"AWQ: source `{source_name}` has multiple scaling groups; merge them first.")
-            sources.add(source_key)
-            group_targets = list(group.get("layers") or [])
-            group_targets.extend(get_op_by_name(module, name) for name in group.get("_scale_consumers") or [])
-            for target in group_targets:
-                target_weight = getattr(target, "weight", None)
-                target_key = id(target_weight) if isinstance(target_weight, torch.Tensor) else id(target)
-                if target_key in targets:
-                    target_name = get_op_name(module, target)
-                    raise _AWQScaleGroupError(f"AWQ: target `{target_name}` has overlapping scaling groups or tied weights.")
-                targets.add(target_key)
-
-    @staticmethod
-    def _validate_scale_group(
-        module, prev_op, layers, inp, module2inspect, scale_consumers, extra_layers=None,
-        allow_outside_fold=False,
-    ):
-        """Check exact bindings, widths and the existing replay boundary.
-
-        ``extra_layers`` are fold-only members: they must still bind and match
-        the source width, but the search does not score them, so they are not
-        replayed targets. They normally also have to live inside the replay
-        boundary; ``allow_outside_fold`` lifts that for a group the tree
-        declares across sibling branches of one norm (Falcon-H1's attention and
-        Mamba mixer). Those members read the same tensor, so the same folded
-        scale is correct for them even though this replay cannot score them.
-
-        ``allow_outside_fold`` lifts the boundary for the group's scale
-        consumers too. A Cohere2-MoE group carries the MoE router as a consumer
-        of the shared `input_layernorm`; the router lives in the sibling MoE
-        branch, so it can never run inside the `self_attn` replay. The fold is
-        still exact for it - it reads the same normed tensor - and
-        ``apply_scale`` compensates every declared consumer through its
-        consumer map. Only members the search scores are replayed (#4898).
-        """
-
-        try:
-            source_name = get_op_name(module, prev_op)
-            inspect_name = get_op_name(module, module2inspect)
-            targets = [(get_op_name(module, layer), layer) for layer in layers]
-            consumers = [(name, get_op_by_name(module, name)) for name in scale_consumers or ()]
-        except ValueError as exc:
-            raise _AWQScaleGroupError(f"AWQ: scaling group does not resolve on the live layer: {exc}") from exc
-        if not targets or not isinstance(inp, torch.Tensor) or inp.ndim < 2 or inp.numel() == 0:
-            raise _AWQScaleGroupError(f"AWQ: source `{source_name}` requires targets and nonempty replay features.")
-        width = inp.shape[-1]
-        weights = set()
-        seen = {id(layer) for layer in layers}
-        extra = []
-        for layer in extra_layers or ():
-            if id(layer) in seen:
-                continue
-            seen.add(id(layer))
-            extra.append((get_op_name(module, layer), layer))
-        for name, target in targets + extra + consumers:
-            weight = getattr(target, "weight", None)
-            if not isinstance(weight, torch.Tensor) or weight.ndim != 2 or weight.shape[1] != width:
-                raise _AWQScaleGroupError(f"AWQ: target `{name}` does not accept the {width}-channel source input.")
-            if id(weight) in weights:
-                raise _AWQScaleGroupError(f"AWQ: duplicate or tied target `{name}` in one scaling group.")
-            weights.add(id(weight))
-        source_weight = getattr(prev_op, "weight", None)
-        if isinstance(source_weight, torch.Tensor) and prev_op is not layers[0]:
-            if source_weight.ndim in (1, 2) and source_weight.shape[0] != width:
-                raise _AWQScaleGroupError(f"AWQ: source `{source_name}` cannot produce {width} channels.")
-        inspection_modules = {id(child) for child in module2inspect.modules()}
-        checked = targets if allow_outside_fold else targets + extra + consumers
-        outside = [name for name, target in checked if id(target) not in inspection_modules]
-        if outside:
-            raise _AWQScaleGroupError(
-                f"AWQ: replay boundary `{inspect_name}` does not contain targets {outside} for source "
-                f"`{source_name}`; a matching replay input and boundary are required."
-            )
-        if allow_outside_fold:
-            # Consumers outside the boundary are folded, not replayed: they are
-            # compensated through ``apply_scale``'s consumer map.
-            consumers = [
-                (name, consumer)
-                for name, consumer in consumers
-                if id(consumer) in inspection_modules
-            ]
-        return targets + consumers
 
     def _replay_moe_routing_override(self) -> Optional[int]:
         """Resolve the MoE top-k override that produced the captured features.
@@ -5310,10 +5227,12 @@ class AWQProcessor(LoopProcessor):
         # Every member that must receive the folded scale, including members the
         # search drops below. Defaults to the searched members themselves.
         fold_layers = list(fold_layers) if fold_layers is not None else list(layers)
-        replay_targets = self._validate_scale_group(
+        verdict, replay_targets = check_replay(
             module, prev_op, layers, inp, module2inspect, scale_consumers,
-            extra_layers=fold_layers, allow_outside_fold=allow_outside_fold,
+            fold_layers=fold_layers, span_roots=allow_outside_fold,
         )
+        if verdict.kind != OK:
+            raise _AWQScaleGroupError(verdict.reason)
         kwargs = dict(kwargs)
         if "use_cache" in kwargs:
             kwargs.pop("use_cache")
@@ -5361,7 +5280,7 @@ class AWQProcessor(LoopProcessor):
 
         member_names, resolved_cfgs, group_sizes, formats = resolve_members(layers)
         default_format = self._module_format(None)
-        w_mean = _compute_awq_weight_mean(layers, group_sizes)
+        w_mean = weight_mean([layer.weight for layer in layers], group_sizes)
 
         # [STEP 2]: Compute per-channel mean of the input activation with chunking
         # Stream directly on the source device to avoid creating full CPU copies while still enforcing
@@ -5370,29 +5289,10 @@ class AWQProcessor(LoopProcessor):
         # bound to this frame would stay live through the FP reference and every candidate replay
         # (#5765).
         num_channels = inp.shape[-1]
-        inp_flat = inp.reshape(-1, num_channels)
-        num_elements = inp_flat.size(0)
-        float32_size = torch.tensor([], dtype=torch.float32).element_size()
-        element_size_bytes = float32_size  # accumulation happens in FP32
-
-        # Calculate chunk size dynamically based on the available memory budget (default 1 GiB).
-        chunk_size = int(self.max_chunk_memory // (element_size_bytes * num_channels))
-        chunk_size = min(chunk_size, num_elements)
-        chunk_size = max(chunk_size, 1)
-
-        # Use float32 for sum calculation
-        x_sum = torch.zeros(num_channels, dtype=torch.float32, device=inp.device)
-
-        for i in range(0, num_elements, chunk_size):
-            end = min(i + chunk_size, num_elements)
-            # Accumulate each chunk in FP32 to balance precision and memory usage. The magnitude is
-            # materialized for the current chunk only, so the peak stays at the chunk bound.
-            chunk_sum = inp_flat[i:end].abs().to(torch.float32).sum(dim=0)
-            x_sum += chunk_sum
-
-        x_mean = (x_sum / num_elements).to(inp.dtype)
-        # Release the reduction scaffolding before the reference and candidate replays run.
-        del x_sum, inp_flat
+        # The chunk size follows the available memory budget (default 1 GiB);
+        # the helper materializes the magnitude for one chunk at a time.
+        chunk_rows = int(self.max_chunk_memory // (torch.float32.itemsize * num_channels))
+        x_mean = activation_mean(inp, chunk_rows)
 
         # [STEP 3]: Compute output of module
         module_kwargs = self._sanitize_kwargs(kwargs, module2inspect)
@@ -5481,7 +5381,7 @@ class AWQProcessor(LoopProcessor):
                 )
                 layers = executed_layers
                 member_names, resolved_cfgs, group_sizes, formats = resolve_members(layers)
-                w_mean = _compute_awq_weight_mean(layers, group_sizes)
+                w_mean = weight_mean([layer.weight for layer in layers], group_sizes)
 
         # [STEP 4]: Compute loss
         best_scale_kwargs = {
@@ -5503,12 +5403,6 @@ class AWQProcessor(LoopProcessor):
         }
         if any(module_format != default_format for module_format in formats):
             best_scale_kwargs["formats"] = formats
-
-        consumer_modules = None
-        if scale_consumers:
-            consumer_modules = [get_op_by_name(module, name) for name in scale_consumers]
-        if consumer_modules:
-            best_scale_kwargs["scale_consumers"] = consumer_modules
 
         # The candidate grid only reads the native routed output, so skip the
         # all-experts observation wrapper and keep the top-k override.
@@ -5545,12 +5439,16 @@ class AWQProcessor(LoopProcessor):
             if _clip_search_skips(name, plan):
                 continue
 
-            features = input_feat[name]
-            if features.numel() == 0:
-                # No calibration sample reached this projection (a subset
-                # early-stop used to starve a sibling, #4679). Clip search needs
-                # at least one token row; leave the module unclipped instead of
-                # reshaping an empty tensor.
+            features = input_feat.get(name)
+            if features is None or features.numel() == 0:
+                # No calibration sample reached this projection: a subset
+                # early-stop used to starve a sibling (#4679), and a
+                # featureless layer or a dynamically excluded reader leaves
+                # the key absent. Clip search needs at least one token row;
+                # leave the module unclipped instead of reshaping an empty
+                # tensor or raising for a missing key. The caller still
+                # quantizes it, so this warning is the user-visible
+                # low-coverage signal.
                 log.warn(
                     "AWQ: module `%s` received no calibration samples; skipping clip search.",
                     name,
@@ -5973,15 +5871,9 @@ class AWQProcessor(LoopProcessor):
                 w = (codes - zeros) * scales
                 zeros = zeros.view(org_w_shape[0], -1)
         elif not sym:
-            max_int = 2**bits - 1
-            scales, zeros, repair = _awq_affine_qparams(
-                w,
-                bits,
-                scaled_zero_offset=effective_format in (FORMAT.GEMV_FAST, FORMAT.LLM_AWQ),
+            codes, scales, zeros = _quantize_affine_groups(
+                w, bits, scaled_zero_offset=effective_format in (FORMAT.GEMV_FAST, FORMAT.LLM_AWQ)
             )
-            codes = torch.clamp(torch.round(w / scales) + zeros, 0, max_int)
-            if repair:
-                codes = _awq_bound_affine_codes(codes, zeros, scales, max_int)
             if narrowing_loses_codes(input_dtype, bits, sym):
                 # See the strategy branch above: the packer must not recover
                 # codes from a BF16-rounded 8-bit asymmetric reconstruction.
@@ -6167,7 +6059,6 @@ class AWQProcessor(LoopProcessor):
         group_sizes: Optional[int | List[int]] = None,
         formats: Optional[FORMAT | List[FORMAT]] = None,
         syms: Optional[bool | List[bool]] = None,
-        scale_consumers: Optional[List[nn.Module]] = None,
     ):
         """
         Compute loss and select best scales
@@ -6177,15 +6068,7 @@ class AWQProcessor(LoopProcessor):
         X: inputs from calib dataset    | X
         W: original weights in FP16     | layer
         s: per channel scaling factor   | s^-1 * X
-
-        ``scale_consumers`` are non-quantized modules that read the same normed
-        input as ``linears2scale``. They stay unchanged: replay uses the original
-        input and folds the inverse scale into the quantized weights instead.
         """
-        n_grid = 20
-        history = []
-        best_scales = None
-        best_error = None
         if bits is None or isinstance(bits, int):
             layer_bits = [self.qcfg.runtime_bits if bits is None else bits] * len(linears2scale)
         else:
@@ -6297,177 +6180,96 @@ class AWQProcessor(LoopProcessor):
                 for chunk in self._iter_reference_output_chunks(x, fp16_output)
             ]
 
-        try:
-            for ratio in range(n_grid):
-                # create new scales
-                ratio = ratio / n_grid
-
-                # NOTE: s^-1 * x is fused here, according to paper
-                if self.duo_scaling:
-                    scales = (x_mean.pow(ratio) / (w_mean.pow(1 - ratio) + 1e-4)).clamp(min=1e-4)
-                else:
-                    scales = x_mean.pow(ratio).clamp(min=1e-4).view(-1)
-                scales = scales / (scales.max() * scales.min()).sqrt()
-                scales_view = scales.view(1, -1).to(device)
-
-                # Avoid scaling values that overflow. The in-place `nan_to_num_` replaces the
-                # two masked assignments (four kernels: two predicates plus two index writes)
-                # with one elementwise pass, and keeps them in place so `scales_view`, which
-                # aliases `scales` whenever the scales are already on the module device, still
-                # observes the fixups.
-                scales.nan_to_num_(nan=1.0, posinf=1.0, neginf=1.0)
-
-                # Q(W * s)
-                # Temporarily apply the candidate scale, quantize the in-flight weights without allocating,
-                # and rely on the master copy to restore the original FP values after evaluation.
-                # `apply_scaled_weights` rebuilds the product from that master, so the
-                # restore the previous iteration needed is folded into this step.
-                apply_scaled_weights(scales_view)
-                for fc, module_bits, module_group_size, module_format, module_sym in zip(
-                    linears2scale, layer_bits, layer_group_sizes, layer_formats, layer_syms
+        # Both paths share one objective (Q(W * s) / s, replay, float64 MSE) and
+        # differ only in the replay iterator: the chunked path streams prepared
+        # micro-batches, the legacy eager path splits one dense candidate output.
+        # Each iterator yields chunks already moved/cast to the scoring device, so
+        # the reduction runs the same ops in the same order per path.
+        if use_chunked_scale_search:
+            def replay_pairs():
+                for ref_chunk, int_w_output in zip(
+                    reference_chunks,
+                    self._iter_prepared_forward_outputs(
+                        prepared_x,
+                        module2inspect,
+                        prepared_kwargs,
+                        batch_size=replay_batch_size,
+                    ),
+                    strict=True,
                 ):
-                    quantize_kwargs = {
-                        "bits": module_bits,
-                        "group_size": module_group_size,
-                        "sym": module_sym,
-                    }
-                    if module_format != default_format:
-                        quantize_kwargs["format"] = module_format
-                    self._pseudo_quantize_tensor_into(
-                        fc.weight,
-                        fc.weight,
-                        **quantize_kwargs,
-                    )
-                    fc.weight.div_(scales_view.to(fc.weight.device))
-
-                # W * X
-                if use_chunked_scale_search:
-                    # Compare chunked reference outputs against chunked quantized outputs
-                    # so reconstruction loss is accumulated without assembling the full
-                    # output activation on GPU.
-                    #
-                    # The running sum stays on the device in float64 and is only
-                    # materialized once per ratio. Reducing each micro-batch chunk
-                    # with `.item()` stalls the stream after every chunk forward and
-                    # leaves the GPU idle between them. Accumulating in float64 keeps
-                    # the reduction bit-identical to the previous host-side sum.
-                    sq_sum = None
-                    total_elements = 0
-                    for ref_chunk, int_w_output in zip(
-                        reference_chunks,
-                        self._iter_prepared_forward_outputs(
-                            prepared_x,
-                            module2inspect,
-                            prepared_kwargs,
-                            batch_size=replay_batch_size,
-                        ),
-                        strict=True,
-                    ):
-                        int_w_output = int_w_output.clip(torch.finfo(int_w_output.dtype).min, torch.finfo(int_w_output.dtype).max)
-                        ref_chunk = ref_chunk.to(device=int_w_output.device, dtype=int_w_output.dtype)
-                        diff = (ref_chunk - int_w_output).float()
-                        chunk_sq = diff.pow(2).sum().double()
-                        sq_sum = chunk_sq if sq_sum is None else sq_sum + chunk_sq
-                        total_elements += diff.numel()
-
-                    if sq_sum is None:
-                        loss = torch.zeros((), dtype=torch.float64, device=device)
-                    else:
-                        # A Python scalar denominator selects a CUDA division path
-                        # that rounds one ULP away from host IEEE division. A
-                        # float64 device denominator keeps the legacy loss exact.
-                        loss = sq_sum / torch.tensor(
-                            max(total_elements, 1),
-                            dtype=torch.float64,
-                            device=sq_sum.device,
-                        )
-                else:
-                    # Legacy eager scoring path: compute one dense quantized output tensor
-                    # and evaluate loss against the dense FP reference tensor.
-                    int_w_output = self._module_forward(x, module2inspect, kwargs)
                     int_w_output = int_w_output.clip(torch.finfo(int_w_output.dtype).min, torch.finfo(int_w_output.dtype).max)
-                    loss = self._compute_loss(fp16_output, int_w_output, device)
-
-                # Keep the whole grid on the device. Comparing a 0-D loss in Python
-                # forces a host synchronization after every ratio; instead, update
-                # the running minimum and its scale tensor with the same strict `<`
-                # predicate the host loop used, which also preserves the first
-                # minimum on ties. The scalar is read once after the grid.
-                history.append(loss)
-                if best_error is None:
-                    best_error = torch.full(
-                        (),
-                        float("inf"),
-                        dtype=loss.dtype,
-                        device=loss.device,
+                    yield (
+                        ref_chunk.to(device=int_w_output.device, dtype=int_w_output.dtype),
+                        int_w_output,
                     )
-                    # The first candidate can alias the local scales tensor; every
-                    # later replacement writes through `where` into that tensor.
-                    best_scales = scales
-                    improved = loss < best_error
-                    torch.where(improved, loss, best_error, out=best_error)
-                else:
-                    improved = loss < best_error
-                    torch.where(improved, loss, best_error, out=best_error)
-                    torch.where(improved, scales, best_scales, out=best_scales)
 
-        finally:
-            restore_weights()
-            orig_weights.clear()
+            # The chunked loop normalized by max(total_elements, 1).
+            denominator_floor = 1
+        else:
+            def replay_pairs():
+                int_w_output = self._module_forward(x, module2inspect, kwargs)
+                int_w_output = int_w_output.clip(torch.finfo(int_w_output.dtype).min, torch.finfo(int_w_output.dtype).max)
+                fp16_flat = fp16_output.view(-1)
+                int_w_flat = int_w_output.view(-1)
+                chunk_size = self.max_chunk_memory // (fp16_output.element_size() * 2)
+                chunk_size = min(chunk_size, fp16_flat.size(0))
+                for fp16_chunk, int_w_chunk in zip(
+                    torch.split(fp16_flat, chunk_size),
+                    torch.split(int_w_flat, chunk_size),
+                ):
+                    yield fp16_chunk.to(device), int_w_chunk.to(device)
 
-        best_error_value = best_error.item()
-        if best_error_value == float("inf"):
-            log.debug([loss.item() for loss in history])
+            # The eager scorer divided by the exact element count.
+            denominator_floor = 0
+
+        def objective(scales: torch.Tensor) -> torch.Tensor:
+            # NOTE: s^-1 * x is fused here, according to paper
+            scales_view = scales.view(1, -1).to(device)
+
+            # Q(W * s)
+            # Temporarily apply the candidate scale, quantize the in-flight weights without allocating,
+            # and rely on the master copy to restore the original FP values after evaluation.
+            # `apply_scaled_weights` rebuilds the product from that master, so the
+            # restore the previous iteration needed is folded into this step.
+            apply_scaled_weights(scales_view)
+            for fc, module_bits, module_group_size, module_format, module_sym in zip(
+                linears2scale, layer_bits, layer_group_sizes, layer_formats, layer_syms
+            ):
+                quantize_kwargs = {
+                    "bits": module_bits,
+                    "group_size": module_group_size,
+                    "sym": module_sym,
+                }
+                if module_format != default_format:
+                    quantize_kwargs["format"] = module_format
+                self._pseudo_quantize_tensor_into(
+                    fc.weight,
+                    fc.weight,
+                    **quantize_kwargs,
+                )
+                fc.weight.div_(scales_view.to(fc.weight.device))
+
+            return replay_mse(replay_pairs(), device=device, denominator_floor=denominator_floor)
+
+        try:
+            best_scales, best_error, _history = search(
+                objective,
+                candidate_scales(x_mean, w_mean, duo_scaling=self.duo_scaling),
+            )
+        except ScaleSearchError as exc:
+            log.debug([loss.item() for loss in exc.history])
             module_name = type(module2inspect).__name__
             width = int(linears2scale[0].weight.shape[1]) if linears2scale else 0
             raise _AWQScaleGroupError(
                 f"AWQ: scale search for {module_name} (input width {width}) produced "
-                f"no finite reconstruction loss across {len(history)} candidates; "
+                f"no finite reconstruction loss across {len(exc.history)} candidates; "
                 "every replay output was NaN or infinite."
-            )
+            ) from exc
+        finally:
+            restore_weights()
+            orig_weights.clear()
 
-        return best_scales.detach().cpu(), best_error_value
-
-    @torch.inference_mode()
-    def _compute_loss(
-            self,
-            fp16_output: torch.Tensor,
-            int_w_output: torch.Tensor,
-            device: torch.device,
-    ):
-        """Computes chunked mean-squared reconstruction loss under a memory cap."""
-
-        loss = None
-        fp16_output_flat = fp16_output.view(-1)
-        int_w_output_flat = int_w_output.view(-1)
-        num_elements = fp16_output_flat.size(0)
-        element_size_bytes = fp16_output.element_size()
-
-        # Calculate chunk size dynamically based on max_chunk_memory
-        # Divide the max_chunk_memory by twice the element size
-        chunk_size = self.max_chunk_memory // (element_size_bytes * 2)
-        chunk_size = min(chunk_size, num_elements)
-
-        # Split the computation into chunks
-        fp16_chunks = torch.split(fp16_output_flat, chunk_size)
-        int_w_chunks = torch.split(int_w_output_flat, chunk_size)
-
-        # Compute the loss for each chunk
-        for fp16_chunk, int_w_chunk in zip(fp16_chunks, int_w_chunks):
-            chunk_loss = (fp16_chunk.to(device) - int_w_chunk.to(device)).float().pow(2).sum().double()
-            loss = chunk_loss if loss is None else loss + chunk_loss
-
-        # Normalize the loss by the total number of elements
-        if loss is None:
-            loss = torch.zeros((), dtype=torch.float64, device=device)
-        # Match the chunked path and the old host division bit-for-bit.
-        loss = loss / torch.tensor(
-            num_elements,
-            dtype=torch.float64,
-            device=loss.device,
-        )
-
-        return loss
+        return best_scales, best_error
 
     @torch.inference_mode()
     def _module_forward(
@@ -6653,6 +6455,7 @@ class AWQProcessor(LoopProcessor):
                 pos_for_rotary,
                 rotary_kwargs,
                 module_kwargs.get("position_embeddings"),
+                seq_len,
             )
             if built_embeddings is None:
                 # This rotary keys its buffers by a label the attention does not
@@ -6730,10 +6533,7 @@ class AWQProcessor(LoopProcessor):
     def _rotary_layer_type_parameter(rotary: nn.Module) -> Optional[str]:
         """Name of the per-layer-type selector ``rotary.forward`` accepts."""
 
-        try:
-            parameters = inspect.signature(rotary.forward).parameters
-        except (TypeError, ValueError):
-            return None
+        parameters = _rotary_replay_plan(rotary).parameters
         for name in ("layer_type", "attention_type"):
             if name in parameters:
                 return name
@@ -6754,6 +6554,39 @@ class AWQProcessor(LoopProcessor):
         return ()
 
     @classmethod
+    def _call_rotary(
+            cls,
+            rotary: nn.Module,
+            x: torch.Tensor,
+            position_ids: torch.Tensor,
+            kwargs: Optional[Dict[str, Any]],
+            seq_len: Optional[int],
+    ):
+        """Call a rotary with every required replay argument it declares.
+
+        The replay always supplies the first two positional arguments
+        (``x``/``position_ids``). DeepSeek-V2/VL2 additionally require the
+        decoder's ``seq_len``; derive it the way their native forward does.
+        Any other required argument has no native source in the captured
+        context, so report the unsupported replay instead of leaking a bare
+        ``TypeError`` past the scale-group fallback (#6631).
+        """
+
+        call_kwargs = dict(kwargs or {})
+        for name in _rotary_replay_plan(rotary).required_extra:
+            if name in call_kwargs:
+                continue
+            if name == "seq_len":
+                call_kwargs["seq_len"] = _rotary_sequence_length(position_ids, seq_len)
+                continue
+            raise _AWQScaleGroupError(
+                f"AWQ: the root rotary {type(rotary).__name__} requires replay "
+                f"argument `{name}` that the replay cannot derive; "
+                "the scale group cannot be scored."
+            )
+        return rotary(x, position_ids, **call_kwargs)
+
+    @classmethod
     def _build_position_embeddings(
             cls,
             rotary: nn.Module,
@@ -6761,6 +6594,7 @@ class AWQProcessor(LoopProcessor):
             position_ids: torch.Tensor,
             selector_kwargs: Optional[Dict[str, Any]],
             captured,
+            seq_len: Optional[int] = None,
     ):
         """Rebuild the cos/sin scaffolding without changing its container.
 
@@ -6769,6 +6603,8 @@ class AWQProcessor(LoopProcessor):
         must stay a mapping so the attention can index its own rope type. When
         the selector cannot be resolved and the container is not a mapping,
         return ``None`` and let the caller keep or drop the captured value.
+        Rotaries that require the decoder's ``seq_len`` (DeepSeek-V2/VL2) get
+        the same value their native forward computes for the replayed rows.
         """
 
         parameter_name = cls._rotary_layer_type_parameter(rotary)
@@ -6786,11 +6622,13 @@ class AWQProcessor(LoopProcessor):
                     kwargs = dict(selector_kwargs or {})
                     if parameter_name is not None:
                         kwargs[parameter_name] = key
-                    built[key] = rotary(x, position_ids, **kwargs)
+                    built[key] = cls._call_rotary(
+                        rotary, x, position_ids, kwargs, seq_len
+                    )
                 return built
         if selector_kwargs is None:
             return None
-        return rotary(x, position_ids, **selector_kwargs)
+        return cls._call_rotary(rotary, x, position_ids, selector_kwargs, seq_len)
 
     def _rotary_layer_type_kwargs(
             self, rotary: nn.Module, module: torch.nn.Module
@@ -6914,6 +6752,35 @@ class AWQProcessor(LoopProcessor):
         processor's own assertions keep propagating, and the configured
         plain-quantization fallback still handles a group that cannot be scored.
         """
+
+        mask = module_kwargs.get("attention_mask")
+        if isinstance(mask, dict) and "awq_document_lengths" in mask:
+            outputs = []
+            start = 0
+            for length in mask["awq_document_lengths"]:
+                end = start + length
+                counts = torch.arange(length + 1, device=x.device).unsqueeze(0)
+                document_mask = counts
+                if "sliding_attention" in mask:
+                    document_mask = {
+                        "sliding_attention": mask["sliding_attention"][..., start:end, start:end].to(x.device),
+                        "compression": counts,
+                    }
+                kwargs = dict(module_kwargs, attention_mask=document_mask)
+                for key in ("position_ids", *_AWQ_TOKEN_ALIGNED_KWARGS):
+                    if torch.is_tensor(kwargs.get(key)):
+                        kwargs[key] = kwargs[key][..., start:end]
+                embeddings = kwargs.get("position_embeddings")
+                if isinstance(embeddings, dict):
+                    kwargs["position_embeddings"] = {
+                        kind: tuple(t[..., start:end, :] for t in pair) for kind, pair in embeddings.items()
+                    }
+                elif isinstance(embeddings, tuple):
+                    kwargs["position_embeddings"] = tuple(t[..., start:end, :] for t in embeddings)
+                result = self._invoke_replay_module(module, x[:, start:end], kwargs)
+                outputs.append(result[0] if isinstance(result, tuple) else result)
+                start = end
+            return torch.cat(outputs, dim=1)
 
         try:
             return module(x, **module_kwargs)
@@ -7181,10 +7048,17 @@ class AWQProcessor(LoopProcessor):
                 named_module.state.update({
                     "w_wq_diff": w_wq_diff,
                 })
-
-            named_module.state.update({
-                "wq": wq,  # fp16, quantized weight but not int4 (packed qweight)
-            })
+                # EoRA's forward pass rematerializes the dense module from the
+                # checkpoint into the live parameter storage. Keep an
+                # independent copy so the packer still packs the scaled
+                # fake-quantized weight instead of the checkpoint source.
+                named_module.state.update({
+                    "wq": snapshot_eora_reconstructed_weight(wq),
+                })
+            else:
+                named_module.state.update({
+                    "wq": wq,  # fp16, quantized weight but not int4 (packed qweight)
+                })
 
             if isinstance(tp_info, dict):
                 named_module.state.pop("tp_pad_info", None)
@@ -7280,6 +7154,37 @@ class AWQProcessor(LoopProcessor):
                 sanitized_kwargs[k] = v
         return sanitized_kwargs
 
+    def _validate_module_pack_shape(self, module: NamedModule, resolved_cfg) -> None:
+        """Reject a module that no kernel of its checkpoint format can pack.
+
+        GEMV_FAST and LLM_AWQ interleave ``out_features`` in 128-wide tiles, so
+        a GQA ``k_proj``/``v_proj`` (4 x 48 = 192) or DeepSeek-V2's
+        ``kv_a_proj_with_mqa`` (576) has no representation in those layouts.
+        The pack step used to discover this only in finalize, after the layer
+        was calibrated. Report the module and the ways out up front instead.
+        """
+
+        in_features = int(getattr(module, "in_features", 0) or 0)
+        out_features = int(getattr(module, "out_features", 0) or 0)
+        if in_features <= 0 or out_features <= 0:
+            return
+        kernel = self._resolve_qlinear_kernel(
+            module.full_name,
+            resolved_cfg=resolved_cfg,
+            in_features=in_features,
+            out_features=out_features,
+        )
+        if _kernel_shape_supported(kernel, in_features, out_features):
+            return
+        target_format = self._module_format(module.full_name, resolved_cfg=resolved_cfg)
+        raise ValueError(
+            f"AWQ FORMAT.{target_format.name} cannot pack module `{module.full_name}` "
+            f"({in_features} -> {out_features}): `{kernel.__name__}` requires in_features "
+            f"divisible by {list(getattr(kernel, 'SUPPORTS_IN_FEATURES_DIVISIBLE_BY', []))} and "
+            f"out_features divisible by {list(getattr(kernel, 'SUPPORTS_OUT_FEATURES_DIVISIBLE_BY', []))}. "
+            "Quantize with FORMAT.GEMM, or exclude the module with a `-:` dynamic rule."
+        )
+
     def preprocess(self, module: NamedModule, fallback=None, **kwargs):
         """Registers a module with its layer state and initializes input capture buckets."""
 
@@ -7288,6 +7193,9 @@ class AWQProcessor(LoopProcessor):
         if resolved_cfg.excluded:
             return
         bind_resolved_module_config(module, resolved_cfg)
+        # Fail on the first module the checkpoint format cannot pack, before
+        # its layer is calibrated, instead of inside finalize.
+        self._validate_module_pack_shape(module, resolved_cfg)
 
         # Track the most recent preference so the processor can decide whether
         # to fall back to simple quantization when activations are missing.
@@ -7577,13 +7485,7 @@ class AWQProcessor(LoopProcessor):
 
         super().finalize(model=model, **kwargs)
 
-    def verify_calibration_dataset(self, processor_index: int) -> bool:
-        """Ensures AWQ received calibration data before the quantization loop starts."""
-
-        if self.calibration_dataset is None:
-            raise ValueError("GPTQProcessor's calibration_dataset must be provided.")
-        else:
-            return True
+    calibration_dataset_owner = "GPTQProcessor"
 
     @classmethod
     def name(cls) -> str:

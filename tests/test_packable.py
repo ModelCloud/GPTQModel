@@ -65,7 +65,12 @@ class TestPackable(unittest.TestCase):
         # TORCH runs on either device; CUDA-only backends were skipped above.
         load_device = "cuda" if backend != BACKEND.TORCH_FUSED and torch.cuda.is_available() else "cpu"
         model = GPTQModel.load(self.model_id, backend=backend, device=load_device)
-        model = convert_gptq_v2_to_v1_format(model, model.quantize_config, self.QLINEAR_DICT[backend])
+        if backend != BACKEND.MARLIN:
+            # Marlin's post_init replaces qweight/scales/qzeros/g_idx with its runtime
+            # tile layout (symmetric qzeros become an empty placeholder), so there are
+            # no checkpoint words to convert; the rows below only assert that the
+            # repack happened. Saving goes through GPTQModel.save, not this helper.
+            model = convert_gptq_v2_to_v1_format(model, model.quantize_config, self.QLINEAR_DICT[backend])
 
         module = find_modules(model.model, [self.QLINEAR_DICT[backend]])[self.TARGET]
         state_dict = module.state_dict()

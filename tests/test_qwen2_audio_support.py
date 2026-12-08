@@ -28,12 +28,13 @@ from transformers import (
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
 from gptqmodel.models import auto
-from gptqmodel.models.definitions import qwen2_audio as qwen2_audio_definition
+from gptqmodel.models import base as base_module
 from gptqmodel.models.definitions.qwen2_audio import Qwen2AudioGPTQ
 from gptqmodel.models.ports.native.qwen2_audio.modeling_qwen2_audio import (
     Qwen2AudioForConditionalGeneration as NativeQwen2AudioForConditionalGeneration,
 )
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+from gptqmodel.weight_loader.translate import CheckpointTranslator
 
 
 AUDIO_TOKEN = "<|AUDIO|>"
@@ -132,7 +133,7 @@ def test_qwen2_audio_model_type_selects_definition(tmp_path):
 def test_lazy_turtle_maps_nested_qwen2_audio_model_keys_to_checkpoint():
     # Transformers also applies the `Qwen2AudioModel` class map inside the
     # nested `model.` submodule: the checkpoint stores the text decoder as
-    # `language_model.model.*`. Without that scoped rule LazyTurtle looked for
+    # `language_model.model.*`. Without that scoped rule CheckpointSource looked for
     # `language_model.embed_tokens.weight` and left embed_tokens on meta.
     from gptqmodel.models.ports.native.qwen2_audio.configuration_qwen2_audio import (
         Qwen2AudioConfig as NativeQwen2AudioConfig,
@@ -140,13 +141,12 @@ def test_lazy_turtle_maps_nested_qwen2_audio_model_keys_to_checkpoint():
     from gptqmodel.models.ports.native.qwen2_audio.modeling_qwen2_audio import (
         Qwen2AudioForConditionalGeneration as NativeQwen2AudioForConditionalGeneration,
     )
-    from gptqmodel.utils.structure import LazyTurtle
 
     config = NativeQwen2AudioConfig(**_tiny_qwen2_audio_config().to_diff_dict())
     with torch.device("meta"):
         model = NativeQwen2AudioForConditionalGeneration(config)
 
-    renamings = LazyTurtle.infer_hf_conversion_map_reversed(target_model=model)
+    renamings = CheckpointTranslator.infer_hf_conversion_map_reversed(target_model=model)
 
     def to_checkpoint(name):
         for renaming in renamings:
@@ -234,7 +234,7 @@ def _fake_qwen2_audio_qmodel():
     qmodel = object.__new__(Qwen2AudioGPTQ)
     nn.Module.__init__(qmodel)
     qmodel.model = model
-    qmodel.turtle_model = None
+    qmodel.checkpoint_source = None
     qmodel._direct_parameter_names = ()
     return qmodel, model
 
@@ -244,7 +244,7 @@ def test_qwen2_audio_pre_quantize_hook_materializes_audio_stack():
     qmodel.quantize_config = SimpleNamespace(device=torch.device("cpu"))
     materialized = []
 
-    def shell_module_materialize(module, device):
+    def shell_module_materialize(module, device, module_path=None):
         materialized.append((module, device))
         return module
 
@@ -273,7 +273,7 @@ def test_qwen2_audio_pre_quantize_hook_end_offloads_audio_stack(monkeypatch):
     def offload_to_disk(model, module, disk_path):
         offloaded.append((model, module, disk_path))
 
-    monkeypatch.setattr(qwen2_audio_definition, "offload_to_disk", offload_to_disk)
+    monkeypatch.setattr(base_module, "offload_to_disk", offload_to_disk)
 
     qmodel.pre_quantize_generate_hook_end()
 

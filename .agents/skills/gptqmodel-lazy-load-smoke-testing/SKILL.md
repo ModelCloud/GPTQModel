@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 name: gptqmodel-lazy-load-smoke-testing
-description: End-to-end smoke test for GPT-QModel's lazy checkpoint load (LazyTurtle) and first-layer materialization through StageInputsCapture.cache_inputs. Use when verifying lazy-load behavior, first-layer input capture, shell_module_materialize module_path propagation, or CPU-only GPTQ quantization from a tiny fixture.
+description: End-to-end smoke test for GPT-QModel's lazy checkpoint load (CheckpointSource) and first-layer materialization through StageInputsCapture.cache_inputs. Use when verifying lazy-load behavior, first-layer input capture, shell_module_materialize module_path propagation, or CPU-only GPTQ quantization from a tiny fixture.
 ---
 
 # GPT-QModel lazy-load smoke testing
@@ -10,13 +10,12 @@ description: End-to-end smoke test for GPT-QModel's lazy checkpoint load (LazyTu
 ## At a glance
 
 For changes to `gptqmodel/looper/{module_looper,stage_inputs_capture}.py`,
-`gptqmodel/models/base.py` or `gptqmodel/utils/structure.py`, run the snippets
+`gptqmodel/models/base.py` or `gptqmodel/weight_loader/{source,translate,plan,session}.py`, run the snippets
 below in order from the repository root (no committed smoke script). The tiny
 CPU Llama must lazy-load, pass the dotted `model.layers.0` path to
 `shell_module_materialize`, materialize real parameters/buffers rather than
 `meta`, quantize, save, reload and generate without NaNs or `AttributeError`.
-This smoke test does not replace a [focused regression](../gptqmodel-regression-test-design/SKILL.md);
-extend `tests/test_stage_inputs_capture.py` for path-resolution bugs.
+For path-resolution changes, run the [input-capture tests](../../../tests/test_stage_inputs_capture.py).
 
 ## Environment prerequisites
 
@@ -96,7 +95,7 @@ model = GPTQModel.load(
     quantize_config=qcfg,
     backend=BACKEND.TORCH,
 )
-assert model.turtle_model is not None
+assert model.checkpoint_source is not None
 ```
 
 ## Capture the materialization path
@@ -117,9 +116,9 @@ model.quantize(
     backend=BACKEND.GPTQ_TORCH,
 )
 
-first_call_args, first_call_kwargs = calls[0]
-module_path = first_call_kwargs.get("module_path")
-assert module_path == "model.layers.0", module_path
+assert any(kwargs.get("module_path") == "model.layers.0"
+           and kwargs.get("target_submodule") is model.model.model.layers[0]
+           for _, kwargs in calls)
 ```
 
 ## Verify first-layer materialization
@@ -145,19 +144,23 @@ qmodel = GPTQModel.load(
     device="cpu",
 )
 in_ids = torch.tensor([[2, 5, 11]])
+with torch.inference_mode():
+    logits = qmodel.model(input_ids=in_ids).logits
+assert torch.isfinite(logits).all()
 out = qmodel.generate(
     input_ids=in_ids,
     attention_mask=torch.ones_like(in_ids),
+    min_new_tokens=4,
     max_new_tokens=4,
     do_sample=False,
 )
 assert out.shape == (1, in_ids.shape[1] + 4)
-assert not torch.isnan(out).any()
+assert ((out >= 0) & (out < logits.shape[-1])).all()
 ```
 
 ## Expected log signals
 
-- `Loader: using checkpoint-backed lazy turtle source for /tmp/...`
+- `Loader: using checkpoint-backed source for /tmp/...`
 - `ModuleLooper: capturing layer inputs from N calibration batches`
 
 The assertions above, not log lines, are the pass criteria.

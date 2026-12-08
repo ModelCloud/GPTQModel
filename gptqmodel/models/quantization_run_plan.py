@@ -26,8 +26,13 @@ class ProcessorStep(str, Enum):
     GPTQ = "gptq"
     G2PTQ = "g2ptq"
     QQQ = "qqq"
+    TWLA = "twla"
     VPTQ = "vptq"
+    TETRA = "tetra"
+    LLVQ = "llvq"
+    FITQ = "fitq"
     MACAQ = "macaq"
+    NVFP4 = "nvfp4"
     AWQ = "awq"
     PARO = "paro"
     EXL3 = "exl3"
@@ -40,9 +45,17 @@ _CALIBRATED_PRIMARY = {
     # ADMM-Q shares the GPTQ calibration processor and swaps only the
     # per-module weight solver.
     METHOD.ADMMQ: ProcessorStep.GPTQ,
+    # OSTQuant fuses its transformations before the GPTQ calibration loop and
+    # then shares the GPTQ processor unchanged.
+    METHOD.OSTQUANT: ProcessorStep.GPTQ,
     METHOD.QQQ: ProcessorStep.QQQ,
+    METHOD.TWLA: ProcessorStep.TWLA,
     METHOD.VPTQ: ProcessorStep.VPTQ,
+    METHOD.TETRA: ProcessorStep.TETRA,
+    METHOD.LLVQ: ProcessorStep.LLVQ,
+    METHOD.FITQ: ProcessorStep.FITQ,
     METHOD.MACAQ: ProcessorStep.MACAQ,
+    METHOD.NVFP4: ProcessorStep.NVFP4,
     METHOD.AWQ: ProcessorStep.AWQ,
     METHOD.PARO: ProcessorStep.PARO,
     METHOD.EXL3: ProcessorStep.EXL3,
@@ -55,9 +68,14 @@ _CHECKPOINT_ROLE_BY_STEP = {
     ProcessorStep.GPTQ: "primary",
     ProcessorStep.G2PTQ: "primary",
     ProcessorStep.QQQ: "primary",
+    ProcessorStep.TWLA: "primary",
+    ProcessorStep.TETRA: "primary",
+    ProcessorStep.LLVQ: "primary",
+    ProcessorStep.FITQ: "primary",
     ProcessorStep.AWQ: "primary",
     ProcessorStep.PARO: "primary",
     ProcessorStep.MACAQ: "primary",
+    ProcessorStep.NVFP4: "primary",
     ProcessorStep.EXL3: "primary",
     ProcessorStep.WEIGHT_ONLY: "primary",
     ProcessorStep.EORA: "secondary",
@@ -68,8 +86,13 @@ _PROCESSOR_TYPES = {
     ProcessorStep.GPTQ: ("gptq_processor", "GPTQProcessor"),
     ProcessorStep.G2PTQ: ("g2ptq_processor", "G2PTQProcessor"),
     ProcessorStep.QQQ: ("qqq_processor", "QQQProcessor"),
+    ProcessorStep.TWLA: ("twla_processor", "TwlaProcessor"),
     ProcessorStep.VPTQ: ("vptq_processor", "VPTQProcessor"),
+    ProcessorStep.TETRA: ("tetra_processor", "TetraProcessor"),
+    ProcessorStep.LLVQ: ("llvq_processor", "LLVQProcessor"),
+    ProcessorStep.FITQ: ("fitq_processor", "FITQProcessor"),
     ProcessorStep.MACAQ: ("macaq_processor", "MacaqProcessor"),
+    ProcessorStep.NVFP4: ("nvfp4_processor", "NVFP4Processor"),
     ProcessorStep.AWQ: ("awq_processor", "AWQProcessor"),
     ProcessorStep.PARO: ("paro_processor", "ParoProcessor"),
     ProcessorStep.EXL3: ("exllamav3_processor", "EXL3Processor"),
@@ -206,6 +229,10 @@ class QuantizationRunPlan:
             checkpoint_chain_supported,
         )
 
+        if self.method == METHOD.OSTQUANT:
+            # The GPTQ processor can resume its own state, but the preceding
+            # model-wide OST fusion is absent from layer checkpoints.
+            return False
         roles = tuple(
             CheckpointSupport(
                 _CHECKPOINT_ROLE_BY_STEP.get(step, CheckpointSupport.UNSUPPORTED.value)

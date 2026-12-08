@@ -3,6 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from collections.abc import Mapping
+
+from ...quantization import METHOD
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
@@ -23,6 +26,26 @@ class LlamaQModel(BaseQModel):
         remote_tokenizer_model_types=("yi", "stablelm_epoch"),
     )
 
+    # Llama 3's BOS token is a massive-activation attention sink; left in the
+    # GPTQ Hessian it dominates layer 0 `down_proj` and wrecks the whole model
+    # (issue #6498: Llama-3.2-1B wikitext2 PPL 53.9 -> 15.0 with it excluded).
+    # Only Llama 3 checkpoints: TinyLlama (Llama 2 architecture, same
+    # definition) gets slightly worse with it (9.02 -> 9.14). Not inherited:
+    # each definition opts in only where it was measured. QQQ builds the same
+    # Hessian without group-aware ordering, so the sink is worse there:
+    # Llama-3.2-1B QQQ4 wikitext2 PPL 1105 kept vs 11.5 excluded.
+    attention_sink_exclusion_methods = (METHOD.GPTQ, METHOD.QQQ)
+
+    @staticmethod
+    def attention_sink_exclusion_applies(config) -> bool:
+        """Llama 3.x checkpoints, identified by their ``llama3`` RoPE scaling."""
+
+        for name in ("rope_parameters", "rope_scaling"):
+            rope = getattr(config, name, None)
+            if isinstance(rope, Mapping) and rope.get("rope_type") == "llama3":
+                return True
+        return False
+
     @classmethod
     def _resolve_effective_module_tree(cls, model, quantize_config, detector=None):
         tree = super()._resolve_effective_module_tree(model, quantize_config, detector=detector)
@@ -39,13 +62,13 @@ class LlamaQModel(BaseQModel):
             tree[-1]["self_attn"] = tuple(dict.fromkeys((*tree[-1]["self_attn"], *extras)))
         return tree
 
-    def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
+    def awq_fold_declarations(self, layer):
         config = self.model.config
         if (config.model_type in {"longllama", "stablelm_epoch", "yi"}
                 or (config.model_type == "cohere" and config.use_qk_norm)
                 or (config.model_type == "stablelm" and config.qk_layernorm)):
             return []
-        return super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
+        return super().awq_fold_declarations(layer)
 
     # Model-wide rotation fuses `input_layernorm` into q/k/v and
     # `post_attention_layernorm` into gate/up, then resets both norms to unit
@@ -57,6 +80,12 @@ class LlamaQModel(BaseQModel):
     # `gptqmodel.models.base.rotation_supported` and
     # docs/rotation-model-support.md.
     supports_rotation = frozenset({"llama"})
+
+    # OSTQuant learns and fuses orthogonal/scaling transforms around the same
+    # plain decoder layout: an `x * w` RMSNorm and a post-attention norm that
+    # feeds the MLP. The declaration is per model type and is never inherited;
+    # see `gptqmodel.models.base.ost_supported`.
+    supports_ost = frozenset({"llama"})
 
     fusable = FusableConfig((
         "llama", "cohere", "cohere2", "gemma", "granite", "helium", "mistral",

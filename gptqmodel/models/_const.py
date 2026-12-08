@@ -81,9 +81,6 @@ class DEVICE(str, Enum):
         idx = self.index
         return torch.device(self.type if idx is None else f"{self.type}:{idx}")
 
-    def to_device_map(self):
-        return {"": DEVICE.CUDA if self == DEVICE.ROCM else self}
-
 
 class PLATFORM(str, Enum):
     ALL = "all"  # All platform

@@ -1,0 +1,111 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Aria's grouped routed linear layers and always-active shared feed-forward experts."""
+
+import torch
+from torch import nn
+from transformers.integrations import use_experts_implementation
+from transformers.modeling_layers import GradientCheckpointingLayer
+
+from gptqmodel_torch.activations import ACT2FN
+
+from ..native.llama.configuration_llama import LlamaConfig
+from ..native.llama.modeling_llama import (
+    LlamaAttention,
+    LlamaDecoderLayer,
+    LlamaForCausalLM,
+    LlamaModel,
+    LlamaPreTrainedModel,
+    LlamaRMSNorm,
+    LlamaRotaryEmbedding,
+)
+from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeMLP
+
+
+class AriaTextConfig(LlamaConfig):
+    model_type = "aria_text"
+    intermediate_size: int = 4096
+    pad_token_id: int | None = 2
+    moe_num_experts: int = 8
+    moe_topk: int = 2
+    moe_num_shared_experts: int = 2
+
+
+@use_experts_implementation(is_transposed=True)
+class AriaExperts(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.num_experts = config.moe_num_experts
+        self.act_fn = ACT2FN[config.hidden_act]
+        self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, config.hidden_size, 2 * config.intermediate_size))
+        self.down_proj = nn.Parameter(torch.empty(self.num_experts, config.intermediate_size, config.hidden_size))
+
+    def forward(self, x, indices, scores):
+        result = torch.zeros_like(x)
+        for expert in indices.unique().tolist():
+            rows, slots = torch.where(indices == expert)
+            gate, up = (x[rows] @ self.gate_up_proj[expert]).chunk(2, dim=-1)
+            output = (self.act_fn(gate) * up) @ self.down_proj[expert]
+            result.index_add_(0, rows, (output * scores[rows, slots, None]).to(result.dtype))
+        return result
+
+
+class AriaTextMoE(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.top_k = config.moe_topk
+        self.router = nn.Linear(config.hidden_size, config.moe_num_experts, bias=False)
+        self.shared_experts = Qwen3MoeMLP(config, config.intermediate_size * config.moe_num_shared_experts)
+        self.experts = AriaExperts(config)
+
+    def forward(self, x):
+        tokens = x.flatten(0, -2)
+        logits, indices = self.router(tokens).topk(self.top_k, dim=-1)
+        scores = logits.softmax(dim=-1, dtype=torch.float32).to(tokens.dtype)
+        return self.shared_experts(x) + self.experts(tokens, indices, scores).view_as(x)
+
+
+class AriaTextDecoderLayer(GradientCheckpointingLayer):
+    forward = LlamaDecoderLayer.forward
+
+    def __init__(self, config, idx):
+        super().__init__()
+        self.self_attn = LlamaAttention(config, idx)
+        self.mlp = AriaTextMoE(config)
+        self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attention_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
+
+
+class AriaTextModel(LlamaPreTrainedModel):
+    config_class = AriaTextConfig
+    _no_split_modules = ["AriaTextDecoderLayer"]
+    _can_record_outputs = {"hidden_states": AriaTextDecoderLayer, "attentions": LlamaAttention}
+    forward = LlamaModel.forward
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList(AriaTextDecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.norm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.rotary_emb = LlamaRotaryEmbedding(config)
+        self.gradient_checkpointing = False
+        self.post_init()
+
+    def _init_weights(self, module):
+        super()._init_weights(module)
+        if isinstance(module, AriaExperts):
+            nn.init.normal_(module.gate_up_proj, std=self.config.initializer_range)
+            nn.init.normal_(module.down_proj, std=self.config.initializer_range)
+
+
+class AriaTextForCausalLM(LlamaForCausalLM):
+    config_class = AriaTextConfig
+    _no_split_modules = AriaTextModel._no_split_modules
+    _can_record_outputs = AriaTextModel._can_record_outputs
+
+    def __init__(self, config):
+        LlamaPreTrainedModel.__init__(self, config)
+        self.model = AriaTextModel(config)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab_size
+        self.post_init()

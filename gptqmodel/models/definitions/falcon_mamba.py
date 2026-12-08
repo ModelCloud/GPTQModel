@@ -50,7 +50,7 @@ class FalconMambaQModel(BaseQModel):
 
                 target_dtype = buffer.dtype if isinstance(buffer, torch.Tensor) else torch.float32
                 # FalconMambaMixer registers these as fixed all-ones non-persistent buffers.
-                # LazyTurtle's template fallback cannot rebuild them offline because
+                # CheckpointSource's template fallback cannot rebuild them offline because
                 # FalconMambaMixer.__init__() lazily loads hub kernels during construction.
                 mixer.register_buffer(
                     name,

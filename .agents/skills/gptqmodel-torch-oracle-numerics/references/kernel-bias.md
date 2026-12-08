@@ -18,17 +18,14 @@ the wrapper and any direct launcher whose bias contract changes.
   and off where supported. Converting a rounded GEMM output to FP32 preserves
   its rounding error.
   [GPTQ wide-bias fallback](../../../../docs/low-precision-bias-epilogue.md#portable-gptq-fallback),
-  [INT8 cancellation tests](../../../../tests/test_int8_bias_cancellation.py),
-  [MLX scaled reduction fix #4539](https://github.com/ModelCloud/GPTQModel/pull/4539),
-  [AWQ autocast report #5613](https://github.com/ModelCloud/GPTQModel/issues/5613).
+  [INT8 cancellation tests](../../../../tests/test_int8_bias_cancellation.py).
 - Cross the affected decode, prefill, and portable fallback paths with absent
   bias, representable bias, and a genuinely inexact wide bias. FP16 and BF16
   are incomparable, so use a value that exercises the gate for each dtype.
   FP32 `0.1` is inexact in both, while `65536` fits in BF16 only. Assert that
   eligible controls still use the intended native path. A policy test can
   pin eligibility, and an actual launch is needed for native accuracy.
-  [AllSpark cast tests](../../../../tests/test_allspark_bias_width.py),
-  [FP8 native GEMM fix #4716](https://github.com/ModelCloud/GPTQModel/pull/4716).
+  [AllSpark cast tests](../../../../tests/test_allspark_bias_width.py).
 - For split-K, force multiple nonempty partitions and use distinct nonzero
   bias values by output column. Check the final bias contribution and cover
   padded output columns where supported. When changing the native bias width,
@@ -36,7 +33,6 @@ the wrapper and any direct launcher whose bias contract changes.
   budget with the kernel pointer type and stage offsets. Check for overlap
   with live reduction scratch and repeat the target-device forward against
   the oracle to expose corrupted tiles.
-  [Marlin stage fix #4819](https://github.com/ModelCloud/GPTQModel/pull/4819),
   [Marlin layout and determinism tests](../../../../tests/kernels/test_marlin_tile_determinism_4735.py).
 
 ## Packing, loading, and fusion
@@ -54,8 +50,7 @@ the wrapper and any direct launcher whose bias contract changes.
   involved. Include offload or resume when that is the changed entry point.
   [AWQ pack/load tests](../../../../tests/test_awq_pack_bias_representability.py),
   [FP8 in-session/reload test](../../../../tests/test_fp8_bias_dtype_4575.py),
-  [Checkpoint resume tests](../../../../tests/test_checkpoint_bias_dtype_4324.py),
-  [QQQ packing report #5603](https://github.com/ModelCloud/GPTQModel/issues/5603).
+  [Checkpoint resume tests](../../../../tests/test_checkpoint_bias_dtype_4324.py).
 - Use different bias values across output columns to detect permutations.
   For changed fusion, compare each output slice to its unfused oracle, include
   padded widths and bias-free slices where supported, and verify the source
@@ -73,13 +68,11 @@ the wrapper and any direct launcher whose bias contract changes.
   bias or its eligibility, test live updates through the supported mutation
   paths, including `.data` writes where supported because they bypass version
   counters.
-  [VPTQ compile and replay tests](../../../../tests/test_vptq.py),
-  [Paro warmup fix #5350](https://github.com/ModelCloud/GPTQModel/pull/5350).
+  [VPTQ compile and replay tests](../../../../tests/test_vptq.py).
 - When training is supported and the epilogue or its gate changes, freeze the
   other operands, make only the bias trainable, and compare its gradient
   with an independent sum of nonuniform upstream gradients over the broadcast
   axes. Check that frozen bias and `no_grad` retain eligible fused paths.
   If a custom autograd forward feeds an in-place adapter add, exercise that
   consumer and backward for affected 2-D and batched outputs.
-  [FP8 bias-gradient fix #5497](https://github.com/ModelCloud/GPTQModel/pull/5497),
   [In-place training tests](../../../../tests/test_training_kernel_inplace_4974.py).

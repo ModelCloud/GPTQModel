@@ -13,6 +13,7 @@ from transformers import initialization as init
 from transformers.modeling_outputs import CausalLMOutputWithPast
 from transformers.modeling_utils import PreTrainedModel
 from transformers.utils import can_return_tuple
+from transformers.utils.deprecation import deprecate_kwarg
 
 from .configuration_locateanything import LocateAnythingConfig, normalize_attn_implementation
 from .generate_utils import build_token_ids, handle_pattern, select_multi_position
@@ -154,6 +155,7 @@ class LocateAnythingForConditionalGeneration(LocateAnythingPreTrainedModel):
         return kept
 
     @can_return_tuple
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         pixel_values: torch.Tensor | None = None,
@@ -162,7 +164,7 @@ class LocateAnythingForConditionalGeneration(LocateAnythingPreTrainedModel):
         position_ids: torch.LongTensor | None = None,
         image_grid_hws: torch.Tensor | None = None,
         image_flags: torch.Tensor | None = None,
-        past_key_values=None,
+        cache=None,
         labels: torch.LongTensor | None = None,
         use_cache: bool | None = None,
         **kwargs,
@@ -179,7 +181,7 @@ class LocateAnythingForConditionalGeneration(LocateAnythingPreTrainedModel):
             image_token_index=self.image_token_index,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            past_key_values=cache,
             use_cache=use_cache,
             **kwargs,
         )

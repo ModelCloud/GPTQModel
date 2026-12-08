@@ -211,6 +211,26 @@ def test_real_module_plan_keeps_unquantized_consumers_and_live_owners():
     assert plan.find("linear_attn.in_proj_qkv_decoy") is None
 
 
+@pytest.mark.parametrize("excluded", ["linear_attn.in_proj_qkv", "linear_attn.in_proj_z"])
+@torch.inference_mode()
+def test_input_group_searches_on_in_proj_qkv_capture(excluded):
+    """A `dynamic` exclusion removes a projection's capture, not the module.
+
+    Without an in_proj_qkv capture the input group is not planned (in_proj_z
+    quantizes plainly); without an in_proj_z capture it still searches on
+    in_proj_qkv and the processor skips its missing member.
+    """
+
+    case = _case()
+    del case.features[excluded]
+    groups = [g for g in _groups(case) if g["prev_op"] is case.layer.input_layernorm]
+    if excluded == "linear_attn.in_proj_qkv":
+        assert groups == []
+    else:
+        assert [g["_input_feature_name"] for g in groups] == ["linear_attn.in_proj_qkv"]
+        assert groups[0]["layers"] == [case.layer.linear_attn.in_proj_qkv, case.layer.linear_attn.in_proj_z]
+
+
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("heads", [1, 2])
 @torch.inference_mode()

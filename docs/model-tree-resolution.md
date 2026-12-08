@@ -107,6 +107,7 @@ flowchart LR
     Q --> Q4["shared_expert_containers"]
     Q --> Q5["expert_root / same_moe_family"]
     Q --> Q6["is_expert / concrete_paths"]
+    Q --> Q7["flagged(':norm') etc."]
     style S fill:#d9f7be,stroke:#237804
 ```
 
@@ -202,6 +203,33 @@ flowchart TD
     FIND -->|"undeclared"| REJECT["False / None"]
     style REJECT fill:#ffa39e,stroke:#a8071a
 ```
+
+### One token grammar
+
+`module_plan.py` owns the token grammar: `split_aliases()` (`name|alias:flag:...`),
+`split_spec()` (first alias plus flags), `join_path()` and `iter_variants()`.
+`ModulePlan`, `shared_input.collect_leaf_specs()`, `BaseQModel` and
+`CheckpointSource._build_moe_alias_specs()` all import it, so a token has one reading.
+`BaseQModel`'s flag and MoE-root queries are answered from the compiled plan
+instead of separate tree walkers (#6398):
+
+```mermaid
+flowchart LR
+    T["_module_tree_for_class(cls)<br/>class or instance-bound tree"] --> P["ModulePlan.from_tree()"]
+    P --> F["plan.flagged(flag)<br/>declaration order<br/>no '#' expert paths"]
+    P --> R["plan.moe_roots()"]
+    F --> N["get_norm_modules()<br/>:norm"]
+    F --> PN["get_post_norm_modules()<br/>:postnorm"]
+    F --> NC["get_awq_no_scale_consumer_modules()<br/>noconsumer"]
+    R --> MN["get_moe_module_name()<br/>incl. dotted keys such as mixer.experts"]
+    style P fill:#d9f7be,stroke:#237804,stroke-width:2px
+```
+
+| Query | Before | Now |
+| --- | --- | --- |
+| token parse | four copies: `module_plan`, `shared_input`, `BaseQModel._parse_module_flags`/`_parse_module_aliases`, `CheckpointSource._parse_module_spec` | `split_spec()` / `split_aliases()` |
+| `:norm` / `:postnorm` / `noconsumer` | `_collect_flagged_layer_modules()` tree walk | `ModulePlan.flagged()` |
+| MoE roots | first-layer-dict key scan in `get_moe_module_name()` | `ModulePlan.moe_roots()` |
 
 ## What each subsystem asks
 
@@ -426,6 +454,27 @@ decoder layers and re-runs the fold-preservation invariant there.
 | Router / conv | undeclared | `:!` |
 | Omni fold sources | inherited none | the same `:nosrc` set as Nemotron-H |
 
+### Headless text aliases are separate definitions
+
+A `*_text` alias whose checkpoint is the bare decoder (`Qwen2VLTextModel`,
+`Qwen2_5_VLTextModel`) is a different layout from its composite: layers sit at
+the root and there is no vision tower or processor. `MODEL_MAP` selects the
+definition, so the layout is never re-detected inside hooks.
+
+```mermaid
+flowchart LR
+    CFG["config.json model_type"] --> MAP["MODEL_MAP"]
+    MAP -->|"qwen2_vl / qwen2_5_vl"| COMP["Qwen2VLQModel / Qwen2_5_VLQModel<br/>model.language_model.layers + visual"]
+    MAP -->|"qwen2_vl_text / qwen2_5_vl_text"| TEXT["Qwen2VLTextQModel / Qwen2_5_VLTextQModel<br/>root layers, text-only"]
+    TEXT -->|"subclass"| COMP
+```
+
+| Aspect | Before | After |
+| --- | --- | --- |
+| Text alias definition | composite class, 19 `_is_text_model(model)` branches | `*TextQModel` subclass declaring its tree, norm, modality |
+| Text hooks | branch to `BaseQModel` per call | bound once on the text class |
+| GPTAQ/FOEM capture reuse (#5831) | not generic | not generic (inherits the composite `run_input_capture`) |
+
 ### Checkpoint weight coverage
 
 The tree is also the oracle for every checkpoint-owned weight inside a decoder
@@ -600,3 +649,4 @@ tagging every definition would allow the map to be deleted.
 | `tests/test_afmoe_support.py`, `tests/test_k2_horizon_support.py` | real MoE definitions resolve without name overrides |
 | `tests/module_tree/test_flash_model_tree_consumption.py` | real Flash-family meta models: quantizable specs, every checkpoint weight owner, roles, MoE hooks, looper helpers, Ripple custom code |
 | `tests/module_tree/test_nemotron_h_model_tree.py` | Nemotron-H and Omni share one decoder declaration; the Omni inventory resolves on the remote `language_model.backbone` decoder and keeps the fold-preservation invariant |
+| `tests/module_tree/test_qwen_vl_text_definitions.py` | `qwen2_vl_text` / `qwen2_5_vl_text` select their text definitions and keep the former tree, base modules, hooks and capture-reuse answer |

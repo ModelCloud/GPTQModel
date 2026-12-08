@@ -16,7 +16,9 @@ from transformers import initialization as init
 from transformers.cache_utils import DynamicCache
 from transformers.generation import LogitsProcessor, LogitsProcessorList
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
+from transformers.utils.deprecation import deprecate_kwarg
 
+from ...dispatch import is_dispatch_cache
 from .configuration_qwen import QWenConfig
 
 
@@ -213,11 +215,12 @@ class QWenModel(QWenPreTrainedModel):
     def set_input_embeddings(self, value):
         self.wte = value
 
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,
         attention_mask=None,
-        past_key_values=None,
+        cache=None,
         inputs_embeds=None,
         use_cache=None,
         output_attentions=None,
@@ -235,19 +238,19 @@ class QWenModel(QWenPreTrainedModel):
         return_dict = c.return_dict if return_dict is None else return_dict
         output_attentions = c.output_attentions if output_attentions is None else output_attentions
         output_hidden_states = c.output_hidden_states if output_hidden_states is None else output_hidden_states
-        legacy = isinstance(past_key_values, tuple)
+        legacy = isinstance(cache, tuple)
         if legacy:
-            old = past_key_values
-            past_key_values = QWenCache()
-            past_key_values.ntk_alpha = getattr(old, "ntk_alpha", None)
+            old = cache
+            cache = QWenCache()
+            cache.ntk_alpha = getattr(old, "ntk_alpha", None)
             for idx, (key, value) in enumerate(old):
-                past_key_values.update(key.transpose(1, 2), value.transpose(1, 2), idx)
-            if c.use_dynamic_ntk and past_key_values.ntk_alpha is None:
+                cache.update(key.transpose(1, 2), value.transpose(1, 2), idx)
+            if c.use_dynamic_ntk and cache.ntk_alpha is None:
                 raise ValueError("Dynamic NTK continuation requires Qwen cache-owned ntk_alpha metadata")
-        if past_key_values is not None and not isinstance(past_key_values, QWenCache):
+        if cache is not None and not isinstance(cache, QWenCache) and not is_dispatch_cache(cache):
             raise ValueError("Original Qwen requires QWenCache, not a foreign/static/offloaded cache")
-        cache = past_key_values if past_key_values is not None else (QWenCache() if use_cache else None)
-        past_length = cache.get_seq_length() if cache is not None else 0
+        active_cache = cache if cache is not None else (QWenCache() if use_cache else None)
+        past_length = active_cache.get_seq_length() if active_cache is not None else 0
         x = self.wte(input_ids) if inputs_embeds is None else inputs_embeds
         batch, length, _ = x.shape
         total = past_length + length
@@ -262,7 +265,7 @@ class QWenModel(QWenPreTrainedModel):
         # Upstream ignores position_ids/token_type_ids for rotary lookup; use
         # physical prefix offsets, including left padding, just as the source.
         if past_length:
-            alpha = cache.ntk_alpha
+            alpha = active_cache.ntk_alpha
             if alpha is None or alpha.shape[0] != batch:
                 raise ValueError("Qwen cache NTK metadata does not match this batch")
         else:
@@ -272,8 +275,8 @@ class QWenModel(QWenPreTrainedModel):
                 if attention_mask is not None and attention_mask.ndim == 2 and total > c.seq_length:
                     sizes = attention_mask.sum(-1).float().to(x.device)
                 alpha = (2 ** torch.ceil(torch.log2(sizes.clamp_min(1) / c.seq_length) + 1) - 1).clamp_min(1)
-            if cache is not None:
-                cache.ntk_alpha = alpha
+            if active_cache is not None:
+                active_cache.ntk_alpha = alpha
         hidden, attentions = (() if output_hidden_states else None), (() if output_attentions else None)
         x = self.drop(x)
         for idx, block in enumerate(self.h):
@@ -287,7 +290,7 @@ class QWenModel(QWenPreTrainedModel):
                 positions=positions,
                 ntk_alpha=alpha,
                 attention_mask=attention_mask,
-                past_key_values=cache,
+                past_key_values=active_cache,
                 output_attentions=output_attentions,
                 head_mask=mask,
             )
@@ -296,10 +299,10 @@ class QWenModel(QWenPreTrainedModel):
         x = self.ln_f(x)
         if output_hidden_states:
             hidden += (x,)
-        result_cache = cache if use_cache else None
+        result_cache = active_cache if use_cache else None
         if legacy and result_cache is not None:
             result_cache = QWenLegacyCache(
-                [(layer.keys.transpose(1, 2), layer.values.transpose(1, 2)) for layer in cache.layers], alpha
+                [(layer.keys.transpose(1, 2), layer.values.transpose(1, 2)) for layer in active_cache.layers], alpha
             )
         output = BaseModelOutputWithPast(
             last_hidden_state=x, past_key_values=result_cache, hidden_states=hidden, attentions=attentions
@@ -350,11 +353,12 @@ class QWenLMHeadModel(QWenPreTrainedModel, GenerationMixin):
     def set_output_embeddings(self, value):
         self.lm_head = value
 
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,
         attention_mask=None,
-        past_key_values=None,
+        cache=None,
         inputs_embeds=None,
         labels=None,
         logits_to_keep=0,
@@ -364,7 +368,7 @@ class QWenLMHeadModel(QWenPreTrainedModel, GenerationMixin):
         result = self.transformer(
             input_ids=input_ids,
             attention_mask=attention_mask,
-            past_key_values=past_key_values,
+            past_key_values=cache,
             inputs_embeds=inputs_embeds,
             return_dict=True,
             **kwargs,

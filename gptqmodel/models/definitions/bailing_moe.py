@@ -9,6 +9,8 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 
 class BailingMoeQModel(BaseQModel):
+    awq_groups_from_tree_order = True
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.bailing_moe.configuration_bailing.BailingConfig",
         model_class="gptqmodel.models.ports.bailing_moe.modeling_bailing.BailingForCausalLM",

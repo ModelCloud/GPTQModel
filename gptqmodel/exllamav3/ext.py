@@ -101,6 +101,7 @@ def _source_files() -> list[str]:
         "quant/hadamard.cu",
         "quant/pack.cu",
         "quant/quantize.cu",
+        "quant/r4nx_quant.cu",
         "quant/reconstruct.cu",
         "quant/util.cu",
     ]
@@ -121,7 +122,7 @@ def _source_files() -> list[str]:
         # NVIDIA-only `exl3_gemm_kernel.cuh` path and the small-batch GEMV
         # handles decode-sized batches, in both the fp16 and the int8-activation
         # variants. The MoE and Q4NX quantizer kernels in this directory are
-        # CUDA-only for now.
+        # CUDA-only for now; the R4NX quantizer above builds on both.
         source_files += [
             "quant/exl3_gemm_hip.cu",
             "quant/exl3_gemv.cu",
@@ -196,6 +197,7 @@ _EXLLAMAV3_TORCH_OPS_EXTENSION = TorchOpsJitExtension(
         "reconstruct_r4nx",
         "pack_trellis_r4nx",
         "unpack_trellis_r4nx",
+        "quantize_tiles_r4nx",
         "quantize_tiles_frac",
         "pack_trellis_frac",
         "unpack_trellis_frac",
@@ -470,6 +472,9 @@ class _ExllamaV3TorchOpsFacade:
 
     def pack_trellis_q4nx(self, packed: torch.Tensor, suffixes: torch.Tensor, kv: int) -> None:
         _runtime_op("pack_trellis_q4nx")(packed, suffixes, kv)
+
+    def quantize_tiles_r4nx(self, tiles, output, suffixes, kv, scale_search) -> None:
+        _runtime_op("quantize_tiles_r4nx")(tiles, output, suffixes, int(kv), bool(scale_search))
 
     def pack_trellis_r4nx(self, packed: torch.Tensor, suffixes: torch.Tensor, kv: int) -> None:
         _runtime_op("pack_trellis_r4nx")(packed, suffixes, int(kv))

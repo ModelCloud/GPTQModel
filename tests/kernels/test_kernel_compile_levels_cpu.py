@@ -46,8 +46,10 @@ from gptqmodel.nn_modules.qlinear.torch_fused import TorchFusedLinear
 from gptqmodel.nn_modules.qlinear.torch_fused_awq import TorchFusedAwqLinear
 from gptqmodel.nn_modules.qlinear.torch_int8 import TorchInt8Linear
 from gptqmodel.nn_modules.qlinear.tt_blockfloat import TTBlockfloatLinear
+from gptqmodel.nn_modules.qlinear.twla import TwlaTorchLinear
 from gptqmodel.nn_modules.qlinear.vptq_torch import VPTQLinear
 from gptqmodel.quantization import FORMAT
+from gptqmodel.quantization.twla import pack_trits
 from tests.fp8_test_utils import pack_fp8_module
 from tests.kernels.compile_probe import probe
 
@@ -261,6 +263,33 @@ def _pack_ttbfp():
     return module.eval()
 
 
+def _pack_twla():
+    module = TwlaTorchLinear(
+        bits=2,
+        in_features=IN_FEATURES,
+        out_features=OUT_FEATURES,
+        bias=False,
+        group_size=GROUP_SIZE,
+        sym=False,
+        desc_act=False,
+        dtype=DTYPE,
+        bias_dtype=DTYPE,
+        register_buffers=False,
+    )
+    groups = IN_FEATURES // GROUP_SIZE
+    trits = torch.zeros(OUT_FEATURES, IN_FEATURES, dtype=torch.int8)
+    module.pack(
+        linear=_dense(),
+        qweight=pack_trits(trits),
+        scales=torch.full((groups, OUT_FEATURES), 0.1, dtype=torch.float16),
+        shifts=torch.zeros((groups, OUT_FEATURES), dtype=torch.float16),
+        g_idx=torch.arange(IN_FEATURES, dtype=torch.int32) // GROUP_SIZE,
+        kotms_enabled=True,
+        act_bits=16,
+    )
+    return module.eval()
+
+
 def _pack_vptq():
     module = VPTQLinear(
         bits=1,
@@ -326,6 +355,7 @@ CASES = [
     Case(AwqGEMVFastTorchLinear, lambda: _pack_awq(AwqGEMVFastTorchLinear, bias=True)),
     Case(GGUFTorchLinear, _pack_gguf),
     Case(TTBlockfloatLinear, _pack_ttbfp),
+    Case(TwlaTorchLinear, _pack_twla),
     Case(TorchFP8Linear, _pack_fp8),
     Case(
         BitsAndBytesLinear,

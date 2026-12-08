@@ -953,3 +953,47 @@ def test_hooked_linear_preserves_native_capture_switch(monkeypatch):
     set_w4a_replay_enabled(hooked, True)
     with pytest.raises(AssertionError, match="Native capture rounded"):
         hooked(x)
+
+
+@NVFP4_HARDWARE
+def test_headroom_probe_keeps_the_fp32_replay_carrier():
+    """The scale probe and the capture pass must feed one carrier dtype.
+
+    The down projection is a packed single-dtype kernel stand-in during
+    calibration. The headroom probe skips the QDQ, so it used to hand the
+    model-dtype MLP product to that stand-in and lock it to BF16; the FP32
+    capture operand then raised from the forward-dtype contract. The probe
+    must skip only the rounding, never the FP32 replay carrier.
+    """
+    from gptqmodel.utils.auto_dtype_cast import AutoNF12HookedLinear, eligible_source_module
+
+    torch.manual_seed(8127)
+    config = LlamaConfig(vocab_size=32, hidden_size=128, intermediate_size=256,
+                         num_hidden_layers=1, num_attention_heads=4, num_key_value_heads=4,
+                         max_position_embeddings=128)
+    model = LlamaForCausalLM(config).to(device="cuda", dtype=torch.bfloat16).eval()
+    qcfg = QuantizeConfig(
+        bits=4, group_size=128, sym=True, desc_act=False,
+        activation={"mode": "w4a_nvfp4", "recipe": "nvidia_headroom"},
+    )
+    install_w4a_llama_replay(model, qcfg)
+    # Materialize the down projection exactly like the calibration path: the
+    # dense replay module is wrapped, then packed into the AUTO_NF12 stand-in.
+    layer = model.model.layers[0]
+    hooked = HookedLinear.from_linear(layer.mlp.down_proj)
+    assert eligible_source_module(hooked, "cuda") is not None
+    packed = AutoNF12HookedLinear.from_linear(hooked)
+    layer.mlp.down_proj = packed
+    ids = torch.arange(8, device="cuda")[None]
+
+    # Probe pass: the stand-in sees the true product, already on the replay
+    # carrier. The capture pass below is what raises on the unfixed code.
+    packed._w4a_headroom_probe = True
+    with torch.inference_mode():
+        model(input_ids=ids, use_cache=False)
+
+    packed._w4a_headroom_probe = False
+    packed._w4a_activation_global_scale = 0.25
+    with torch.inference_mode():
+        model(input_ids=ids, use_cache=False)
+    assert packed._forward_dtype_lock == torch.float32
