@@ -486,6 +486,40 @@ def _round_with_exponents(
     return (out[..., :last] if pad else out).contiguous()
 
 
+def _inverse_upper_factor(h: torch.Tensor) -> torch.Tensor:
+    """Return ``chol_upper(H^-1)``, through Metal when this host can do it.
+
+    The Metal kernel computes the same object in one Cholesky plus a triangular
+    inverse and lands closer to the FP64 reference than the ``inv`` plus upper
+    Cholesky pair it replaces, so it is preferred wherever it applies. Anything
+    the kernel rejects -- an asymmetric or non-FP32 Hessian, a factor that is
+    not finite -- falls through to the torch sequence unchanged.
+    """
+
+    try:
+        from ..utils import mlx_linalg
+
+        if mlx_linalg.metal_factor_supported(h):
+            return mlx_linalg.inverse_cholesky_factor(h)
+    except Exception:  # pragma: no cover - Metal unavailable or not positive definite
+        pass
+
+    try:
+        hinv = torch.linalg.inv(h)
+    except Exception:  # pragma: no cover - singular Hessian
+        hinv = torch.linalg.pinv(h)
+    try:
+        return cholesky_upper(hinv)
+    except Exception:
+        # Damping left the inverse non-positive-definite (a rank-deficient
+        # Hessian). Nudge the diagonal so the factor exists rather than falling
+        # back to the plain inverse, which is the update this function exists to
+        # avoid.
+        eye = torch.eye(hinv.shape[0], dtype=hinv.dtype, device=hinv.device)
+        jitter = torch.finfo(hinv.dtype).eps * torch.diag(hinv).abs().mean()
+        return cholesky_upper(hinv + eye * jitter.clamp_min(1e-12))
+
+
 def gptq_solve_blockfloat(
     weight: torch.Tensor,
     hessian: torch.Tensor,
@@ -578,20 +612,7 @@ def gptq_solve_blockfloat(
     # This is not the same as ``triu(cholesky(H))``: that is the lower factor of
     # H, whose ``triu`` keeps only the diagonal and disables error feedback
     # entirely. The factor has to be taken of the inverse, and it is upper.
-    try:
-        hinv = torch.linalg.inv(h)
-    except Exception:  # pragma: no cover - singular Hessian
-        hinv = torch.linalg.pinv(h)
-    try:
-        hinv = cholesky_upper(hinv)
-    except Exception:
-        # Damping left the inverse non-positive-definite (a rank-deficient
-        # Hessian). Nudge the diagonal so the factor exists rather than falling
-        # back to the plain inverse, which is the update this function exists to
-        # avoid.
-        eye = torch.eye(in_features, dtype=hinv.dtype)
-        jitter = torch.finfo(hinv.dtype).eps * torch.diag(hinv).abs().mean()
-        hinv = cholesky_upper(hinv + eye * jitter.clamp_min(1e-12))
+    hinv = _inverse_upper_factor(h)
 
     # The hardware fixes one exponent per 16-wide block of a row, so derive those
     # exponents from the *original* weights before the solve starts. Recomputing

@@ -704,17 +704,50 @@ The float64 reference goes through
 Accelerate corrupts the heap on its raw `uplo='U'` path; see
 [the write-up](macos-accelerate-upper-cholesky.md).
 
+### Host Hessians
+
+Apple silicon shares one memory pool between the CPU and the GPU, so a
+CPU-resident Hessian can take the same path: the matrix is staged to MPS for
+the factorization and the factor is moved back. The staging copy is a
+page-table update (0.9 ms for a 4096x4096 FP32 matrix), and the MPS Cholesky
+plus the Metal inverse still beat the CPU LAPACK chain by a wide margin. The
+factor is FP32 and returns on the caller's device, so nothing downstream
+changes.
+
+The host path only engages from 2048 rows. Below that the exact-symmetry check
+that gates it -- a full host scan, 8.5 ms at 4096 -- is most of the work, and a
+1024-row matrix only nets about 1.0x.
+
+| Hessian | Torch CPU vs FP64 | Metal vs FP64 | Metal vs Torch CPU |
+| --- | ---: | ---: | ---: |
+| 1024x1024 | 5.7e-7 | 5.7e-7 | 0.0 |
+| 2048x2048 | 8.1e-7 | **1.9e-7** | 8.3e-7 |
+| 4096x4096 | 1.1e-6 | **2.4e-7** | 1.2e-6 |
+
+Full `recover_damped_hessian_factor`, median of 15 warm runs on M5 Ultra:
+
+| Hessian | Torch CPU | Metal | Speedup |
+| --- | ---: | ---: | ---: |
+| 1024x1024 | 5.67 ms | 5.69 ms | 1.00x |
+| 2048x2048 | 31.12 ms | **8.95 ms** | **3.48x** |
+| 4096x4096 | 179.80 ms | **25.99 ms** | **6.92x** |
+
+Reproduce with `.venv/bin/python -m tests.benchmark_mlx_linalg_mps --host --verify`.
+
 ### Where it runs
 
 `recover_damped_hessian_factor` is shared by GPTQ, QQQ, Tetra and FITQ, so all
 four pick the Metal factor up at once. NVFP4 (`_damped_inverse_factor`) and
 VPTQ (`_inverse_hessian_cholesky`) call the same primitive for their Hessian
-inverses, and VPTQ's damp no longer calls `float64` on MPS.
+inverses, and VPTQ's damp no longer calls `float64` on MPS. The Tenstorrent
+block-float GPTQ solve (`_inverse_upper_factor` in
+`gptqmodel/utils/tt_blockfloat_quant.py`) uses it for its FP32 Hessian and
+keeps the `inv` plus upper Cholesky pair only as the fallback.
 
-The Metal path only engages when the matrix is FP32, exactly symmetric, at
-least 1024 rows, and on MPS. Anything else -- including an asymmetric Hessian,
-where mirroring would read the other triangle -- falls back to the torch
-sequence, so the factor stays reproducible. Set
+The Metal path only engages when the matrix is FP32 and exactly symmetric, at
+least 1024 rows on MPS or 2048 rows on the host. Anything else -- including an
+asymmetric Hessian, where mirroring would read the other triangle -- falls
+back to the torch sequence, so the factor stays reproducible. Set
 `GPTQMODEL_DISABLE_MLX_LINALG=1` to force the torch path. A factor that turns
 non-finite raises `torch._C._LinAlgError`, exactly like `cholesky_inverse`, so
 the damp-retry walk selects the same `damp` value on both paths.

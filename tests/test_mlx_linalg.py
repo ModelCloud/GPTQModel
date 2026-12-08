@@ -177,15 +177,20 @@ def test_inverse_cholesky_factor_rejects_singular_input():
 def test_metal_factor_supported_gates(monkeypatch):
     monkeypatch.delenv(DISABLE_ENV, raising=False)
     H = _spd(1024, seed=5).float()
+    host = _spd(2048, seed=5).float()
 
     assert metal_factor_supported(H.to("mps")) is True
-    assert metal_factor_supported(H) is False  # CPU stays on the torch path
+    assert metal_factor_supported(host) is True  # host Hessians are staged to MPS
+    assert metal_factor_supported(H) is False  # below MIN_HOST_METAL_DIM
     assert metal_factor_supported(_spd(512, seed=5).float().to("mps")) is False  # below MIN_METAL_DIM
     assert metal_factor_supported(H.double()) is False  # FP64 unsupported
 
     asymmetric = H.clone()
     asymmetric[0, 1] += 1e-3
     assert metal_factor_supported(asymmetric.to("mps")) is False
+    asymmetric_host = host.clone()
+    asymmetric_host[0, 1] += 1e-3
+    assert metal_factor_supported(asymmetric_host) is False
 
     monkeypatch.setenv(DISABLE_ENV, "1")
     assert metal_factor_supported(H.to("mps")) is False
@@ -213,6 +218,47 @@ def test_recover_damped_hessian_factor_matches_torch_sequence(monkeypatch):
     assert metal_damp == torch_damp
     assert torch.equal(metal_factor, torch.triu(metal_factor))
     assert _rel(metal_factor, torch_factor) < 1e-6
+
+
+def test_recover_damped_hessian_factor_stages_a_host_hessian(monkeypatch):
+    """A CPU-resident Hessian takes the Metal path and stays on the host."""
+
+    n = 2048
+    H = _spd(n, seed=10).float()
+
+    monkeypatch.setenv(DISABLE_ENV, "1")
+    torch_factor, torch_damp = recover_damped_hessian_factor(
+        H.clone(), damp_percent=0.01, damp_auto_increment=0.0, name="test"
+    )
+
+    monkeypatch.setenv(DISABLE_ENV, "0")
+    assert metal_factor_supported(H) is True
+    metal_factor, metal_damp = recover_damped_hessian_factor(
+        H.clone(), damp_percent=0.01, damp_auto_increment=0.0, name="test"
+    )
+
+    assert metal_factor.device.type == "cpu"
+    assert metal_damp == torch_damp
+    assert torch.equal(metal_factor, torch.triu(metal_factor))
+    assert _rel(metal_factor, torch_factor) < 1e-6
+
+
+def test_blockfloat_inverse_upper_factor_matches_the_torch_sequence(monkeypatch):
+    """The Tenstorrent block-float solve uses the same Metal factor."""
+
+    from gptqmodel.utils.tt_blockfloat_quant import _inverse_upper_factor
+
+    H = _spd(2048, seed=11).float()
+
+    monkeypatch.setenv(DISABLE_ENV, "1")
+    expected = _inverse_upper_factor(H)
+    monkeypatch.setenv(DISABLE_ENV, "0")
+    assert metal_factor_supported(H) is True
+    actual = _inverse_upper_factor(H)
+
+    assert actual.device.type == "cpu"
+    assert torch.equal(actual, torch.triu(actual))
+    assert _rel(actual, expected) < 1e-6
 
 
 def test_recover_damped_hessian_factor_keeps_the_retry_walk(monkeypatch):
