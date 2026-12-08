@@ -104,7 +104,9 @@ def decode_weight(
     return weight.astype(mx.float32)
 
 
-VPTQ_GEMV_MAX_TOKENS = 8
+# The fused kernel decodes codes in registers, so it stays ahead of a decoded
+# weight multiply up to these row counts on an M5 Ultra.
+VPTQ_GEMV_MAX_TOKENS = 48
 _GEMV_THREADS = 128
 _GEMV_LANES = 32
 
@@ -223,7 +225,9 @@ def vptq_gemv_mlx(
     if x.ndim != 2 or x.shape[1] != in_features:
         raise ValueError("VPTQ GEMV input does not match the layer width")
     if not 1 <= rows <= VPTQ_GEMV_MAX_TOKENS:
-        raise ValueError("VPTQ GEMV handles one to eight tokens")
+        raise ValueError(
+            f"VPTQ GEMV handles one to {VPTQ_GEMV_MAX_TOKENS} tokens"
+        )
     if x.dtype != mx.float32:
         raise ValueError("VPTQ GEMV needs float32 activations")
     if centroids.dtype != mx.float16:

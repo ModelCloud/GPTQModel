@@ -120,16 +120,30 @@ def test_mlx_llvq_forward_matches_torch(in_features, out_features):
     )
 
 
-def test_mlx_llvq_prefill_path_matches_torch():
+def test_mlx_llvq_dense_prefill_path_matches_torch(monkeypatch):
+    from gptqmodel.nn_modules.qlinear import mlx_llvq
+
     linear = _torch_linear(384, 33, tail=False, bias=False, seed=11)
     x = torch.randn(17, 384)
     expected = linear(x)
+    monkeypatch.setattr(mlx_llvq, "GEMV_MAX_TOKENS", 0)
     actual = _mlx_linear(linear)(mx.array(x.numpy()))
     mx.eval(actual)
     # MLX's matrix units reduce FP32 products; compare the dense path with the
     # same tolerance used by the other packed MLX prefill kernels.
     np.testing.assert_allclose(
         np.array(actual), expected.detach().numpy(), rtol=0, atol=2e-2,
+    )
+
+
+def test_mlx_llvq_wide_gemv_matches_torch():
+    linear = _torch_linear(384, 33, tail=False, bias=False, seed=13)
+    x = torch.randn(64, 384)
+    expected = linear(x)
+    actual = _mlx_linear(linear)(mx.array(x.numpy()))
+    mx.eval(actual)
+    np.testing.assert_allclose(
+        np.array(actual), expected.detach().numpy(), rtol=0, atol=2e-5,
     )
 
 

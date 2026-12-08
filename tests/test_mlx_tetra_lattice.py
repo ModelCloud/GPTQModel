@@ -100,6 +100,31 @@ def test_mlx_tetra_forward_matches_torch(in_features, out_features):
     )
 
 
+def test_mlx_tetra_wide_gemv_matches_torch():
+    linear = _torch_linear(384, 33, tail=False, bias=False, seed=13)
+    x = torch.randn(64, 384)
+    expected = linear(x)
+    actual = _mlx_linear(linear)(mx.array(x.numpy()))
+    mx.eval(actual)
+    np.testing.assert_allclose(
+        np.array(actual), expected.detach().numpy(), rtol=0, atol=5e-5,
+    )
+
+
+def test_mlx_tetra_dense_prefill_path_matches_torch(monkeypatch):
+    from gptqmodel.nn_modules.qlinear import mlx_tetra
+
+    linear = _torch_linear(384, 33, tail=False, bias=False, seed=11)
+    x = torch.randn(17, 384)
+    expected = linear(x)
+    monkeypatch.setattr(mlx_tetra, "GEMV_MAX_TOKENS", 0)
+    actual = _mlx_linear(linear)(mx.array(x.numpy()))
+    mx.eval(actual)
+    np.testing.assert_allclose(
+        np.array(actual), expected.detach().numpy(), rtol=0, atol=2e-2,
+    )
+
+
 def test_mlx_tetra_registry_and_auto_selection():
     selected = select_quant_linear(
         bits=2, group_size=-1, desc_act=False, sym=True,

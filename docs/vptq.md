@@ -415,7 +415,7 @@ target GPU.
 `MlxVPTQLinear` transfers the packed 32-bit index stream and every codebook
 the checkpoint carries: the main centroids, the residual codebook, the
 outlier codebook and its indices, the optional per-channel norm, and the
-input permutation. One to eight tokens use a fused Metal GEMV: a SIMD group
+input permutation. Up to 48 tokens use a fused Metal GEMV: a SIMD group
 shares an output row, each lane unpacks a strided slice of the 32-bit index
 stream and reads only the codebook lane that row needs, and the group reduces
 the partial sums. The dense weight is never materialized. Wider batches
@@ -430,12 +430,15 @@ group 128, median of 30):
 | ---: | ---: | ---: | ---: | ---: |
 | 1 | 5.85 ms | **0.22 ms** | **26.6x** | 2.4e-07 |
 | 8 | 6.52 ms | **0.25 ms** | **26.1x** | 1.2e-06 |
+| 16 | 6.46 ms | **0.31 ms** | **20.7x** | 1.2e-06 |
+| 48 | 6.65 ms | **0.60 ms** | **11.1x** | 1.2e-06 |
 | 128 | 7.24 ms | **0.94 ms** | **7.7x** | 4.2e-04 |
 
 Torch MPS is not usable as a baseline: the VPTQ range check in
 `_refresh_codebook_range_fits` calls `double()`, which MPS does not support.
 The fused path accumulates in FP32 rather than on the matrix units, so the
-eight-token error also drops from `4.1e-4` to `1.2e-6`. With residual,
+token error drops from `4.1e-4` to `1.2e-6` for every batch inside the window
+(up to 48 tokens). With residual,
 outlier, norm and permutation enabled, the same layer drops from 2.08 ms to
 0.31 ms at one token and 2.20 ms to 0.35 ms at eight.
 

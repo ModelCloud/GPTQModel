@@ -224,18 +224,21 @@ path measured 0.644 ms and 9.655 ms on the same shapes. See
 `MlxLLVQLinear` keeps the six-byte shell words, row scales, gain centroids and
 Tetra-style rotation state from the checkpoint. The Metal decoder walks the
 same Leech-lattice suffix tables as the portable codec and unranks each 47-bit
-shape index on the GPU. One token through eight tokens use a fused GEMV: four
-lanes cooperate on each output row, decode a block per lane and reduce the
-partial dot products in SIMD. Wider batches decode output-row tiles into FP32
-and call MLX's matrix multiply. The signed Walsh-Hadamard input rotation is a
+shape index on the GPU. Up to 64 tokens use a fused GEMV: four lanes cooperate on each output
+row, decode a block per lane and reduce the partial dot products in SIMD.
+Wider batches decode output-row tiles into FP32 and call MLX's matrix multiply.
+On an M5 Ultra a 4096 x 4096 layer runs 2.0x/1.4x/1.2x faster than the decoded
+path at 16/32/48 tokens, at relative L2 `1.1e-6` instead of `7.7e-4`. The signed Walsh-Hadamard input rotation is a
 separate Metal kernel; the small odd rotation factor is contracted explicitly
 in FP32 so it stays bit-comparable to the Torch path.
 
 ### Tetra and CPTC linear dispatch
 
 `MlxTetraQuantLinear` and `MlxCPTCLinear` follow the same split as LLVQ:
-short calls fuse block decode into a four-lane GEMV, and wider batches decode
-output-row tiles into FP32 before MLX's matrix multiply. Tetra keeps its
+calls up to 64 tokens fuse block decode into a four-lane GEMV, and wider
+batches decode output-row tiles into FP32 before MLX's matrix multiply. At 32
+tokens the fused path is 2.3x (Tetra) and 1.9x (CPTC) faster than the decoded
+path, at relative L2 `1.1e-6` instead of `7.7e-4`. Tetra keeps its
 three-plane shell/trellis words and gain centroids. CPTC keeps the packed
 tail-biting trellis bytes, the 64-entry E2M5 table, the two 16-bit permutation
 coefficients and the per-block scales, and reconstructs each 128- or 256-value
@@ -310,21 +313,26 @@ See [SINQ](sinq.md#apple-silicon-mlxmetal).
 
 `MlxTWLALinear` keeps the packed INT32 ternary words, per-group scales and
 shifts, and the two Kronecker factors. The optional rotation and per-group
-activation quantizer run as MLX ops. One to eight tokens use a fused Metal
-GEMV: a SIMD group shares an output column, each lane decodes a strided slice
-of the packed trits, and the group reduces the per-group partials. Wider
-batches decode one group at a time and multiply it on Metal, so the packed
-weight is never expanded to a dense layer.
+activation quantizer run as MLX ops. A single-group layer (`group_size` -1)
+uses a fused Metal GEMV up to 48 tokens; a grouped layer uses it up to 16,
+where the per-group loop starts to lose to decoding. A SIMD group shares an
+output column, each lane decodes a strided slice of the packed trits, and the
+group reduces the per-group partials. Wider batches decode one group at a time
+and multiply it on Metal, so the packed weight is never expanded to a dense
+layer.
 
 | Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch |
 | ---: | ---: | ---: | ---: | ---: |
 | 1 | 11.05 ms | 3.59 ms | **0.24 ms** | **14.7x** |
 | 8 | 12.34 ms | 4.13 ms | **0.30 ms** | **13.8x** |
+| 16 | 13.25 ms | 3.94 ms | **0.56 ms** | **7.0x** |
+| 48 | 14.09 ms | 4.03 ms | **1.35 ms** | **3.0x** |
 | 128 | 15.94 ms | 4.48 ms | **1.48 ms** | **3.0x** |
 
-The fused path is 5.0x faster than the former group loop at one token and
-4.3x at eight; it matches the Torch FP32 reference at relative L2 `2.2e-7`
-and `2.9e-7`. The 128-token dense path stays at `7.1e-4`; KOTMS rotation
+The fused path is 5.0x faster than the former group loop at one token, 4.3x
+at eight and 2.3x at sixteen; it matches the Torch FP32 reference at relative
+L2 `2.2e-7`, `2.9e-7` and `2.9e-7`. The 48-token and 128-token dense paths
+stay at `7.1e-4`; KOTMS rotation
 stays at `1.9e-3` and 4-bit activation quantization at `1.7e-2`. See
 [TWLA](twla.md#apple-silicon-mlxmetal).
 
@@ -333,8 +341,8 @@ stays at `1.9e-3` and 4-bit activation quantization at `1.7e-2`. See
 `MlxVPTQLinear` transfers the packed 32-bit index stream and every codebook the
 checkpoint carries: the main centroids, the residual codebook, the outlier
 codebook and its indices, the optional per-channel norm, and the input
-permutation. One to eight tokens use a fused Metal GEMV: a SIMD group shares
-an output row, each lane unpacks a strided slice of the index stream and reads
+permutation. Up to 48 tokens use a fused Metal GEMV: a SIMD group shares an
+output row, each lane unpacks a strided slice of the index stream and reads
 only the codebook lane that row needs, and the group reduces the partial sums.
 Wider batches rebuild the dense weight and use MLX's matrix multiply. The
 decoded weight is bit-exact against `VPTQLinear.dequantize` for every
@@ -344,11 +352,13 @@ combination of those features.
 | ---: | ---: | ---: | ---: | ---: |
 | 1 | 5.85 ms | **0.22 ms** | **26.6x** | 2.4e-07 |
 | 8 | 6.52 ms | **0.25 ms** | **26.1x** | 1.2e-06 |
+| 16 | 6.46 ms | **0.31 ms** | **20.7x** | 1.2e-06 |
+| 48 | 6.65 ms | **0.60 ms** | **11.1x** | 1.2e-06 |
 | 128 | 7.24 ms | **0.94 ms** | **7.7x** | 4.2e-04 |
 
 Torch MPS cannot serve as a baseline because VPTQ's range check calls
 `double()`, which MPS does not support. The fused path removes the matrix-unit
-rounding at eight tokens (`4.1e-4` to `1.2e-6`). See
+rounding up to 48 tokens (`4.1e-4` to `1.2e-6`). See
 [VPTQ](vptq.md#apple-silicon-mlxmetal).
 
 ### EXL3 Q4NX and R4NX dispatch
@@ -378,9 +388,10 @@ the Torch backend on Apple Silicon, so select `backend="mlx"` explicitly. See
 
 `MlxTTBlockfloatLinear` and `MlxTTBlockfloatEmbedding` read the Tenstorrent
 `bf4_b`/`bf8_b` storage directly: packed mantissa codes plus one int8 exponent
-per 16 values. One to eight tokens use a fused Metal GEMV that expands each
-code inside the kernel; wider batches decode FP32 and use MLX's matrix
-multiply. Embeddings gather only the requested packed rows, and a tied head
+per 16 values. Up to 48 tokens (`bf4_b`) or 16 tokens (`bf8_b`) use a fused
+Metal GEMV that expands each code inside the kernel; wider batches decode FP32
+and use MLX's matrix multiply. The limits follow the decode cost: 8-bit
+expansion is cheap, so its window is narrower. Embeddings gather only the requested packed rows, and a tied head
 uses `embed_tokens.as_linear()`. Both layouts are supported: `block_axis="in"`
 stores `[out, in]` blocked along inputs, while `block_axis="out"` stores
 `W^T [in, out]` blocked along outputs.
@@ -389,9 +400,13 @@ stores `[out, in]` blocked along inputs, while `block_axis="out"` stores
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `bf4_b` | 1 | 4.89 ms | 2.76 ms | **0.25 ms** | **11.0x** | 5.6e-07 |
 | `bf4_b` | 8 | 5.39 ms | 1.84 ms | **0.36 ms** | **5.1x** | 1.2e-06 |
+| `bf4_b` | 16 | 5.50 ms | 1.81 ms | **0.39 ms** | **4.7x** | 1.3e-06 |
+| `bf4_b` | 32 | 5.47 ms | 1.82 ms | **0.59 ms** | **3.1x** | 1.2e-06 |
+| `bf4_b` | 48 | 5.66 ms | 1.82 ms | **0.78 ms** | **2.3x** | 1.2e-06 |
 | `bf4_b` | 128 | 6.01 ms | 1.68 ms | **1.34 ms** | **1.25x** | 4.2e-04 |
 | `bf8_b` | 1 | 3.39 ms | 1.42 ms | **0.25 ms** | **5.6x** | 5.9e-07 |
 | `bf8_b` | 8 | 3.95 ms | 1.50 ms | **0.34 ms** | **4.4x** | 1.3e-06 |
+| `bf8_b` | 16 | 4.00 ms | 1.39 ms | **0.37 ms** | **3.7x** | 1.2e-06 |
 | `bf8_b` | 128 | 4.78 ms | 1.30 ms | **0.67 ms** | **1.9x** | 4.2e-04 |
 
 Decode is bit-exact against `TTBlockfloatLinear.dequantize`. See

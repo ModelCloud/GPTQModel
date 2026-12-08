@@ -9,7 +9,10 @@ from functools import lru_cache
 import mlx.core as mx
 
 
-TWLA_GEMV_MAX_TOKENS = 8
+# One group per token makes the fused kernel cheap; with many groups its
+# per-group loop only pays off for very short batches.
+TWLA_GEMV_MAX_TOKENS = 16
+TWLA_GEMV_MAX_TOKENS_SINGLE = 48
 _GEMV_THREADS = 128
 _GEMV_LANES = 16
 
@@ -106,8 +109,14 @@ def twla_gemv_mlx(
     rows = x.shape[0]
     if x.ndim != 2 or x.shape[1] != in_features:
         raise ValueError("TWLA GEMV input does not match the layer width")
-    if not 1 <= rows <= TWLA_GEMV_MAX_TOKENS:
-        raise ValueError("TWLA GEMV handles one to eight tokens")
+    limit = (
+        TWLA_GEMV_MAX_TOKENS_SINGLE if group_size is None or group_size <= 0
+        else TWLA_GEMV_MAX_TOKENS
+    )
+    if not 1 <= rows <= limit:
+        raise ValueError(
+            f"TWLA GEMV handles one to {limit} tokens for this group size"
+        )
     if x.dtype != mx.float32:
         raise ValueError("TWLA GEMV needs float32 activations")
     if qweight.dtype != mx.int32:
@@ -165,4 +174,8 @@ def twla_gemv_mlx(
     )[0]
 
 
-__all__ = ["TWLA_GEMV_MAX_TOKENS", "twla_gemv_mlx"]
+__all__ = [
+    "TWLA_GEMV_MAX_TOKENS",
+    "TWLA_GEMV_MAX_TOKENS_SINGLE",
+    "twla_gemv_mlx",
+]

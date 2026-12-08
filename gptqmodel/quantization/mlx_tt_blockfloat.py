@@ -14,11 +14,18 @@ import mlx.core as mx
 
 
 BLOCKFLOAT_BLOCK = 16
-GEMV_MAX_TOKENS = 8
+# The fused kernel stays ahead of a decoded weight up to these row counts;
+# 8-bit codes decode cheaply, so their window is narrower.
+GEMV_MAX_TOKENS = 16
+GEMV_MAX_TOKENS_BY_BITS = {4: 48, 8: 16}
 _GEMV_LANES = 4
 _GEMV_THREADS = 256
 
 _MANTISSA_BITS = {2: 0, 4: 2, 8: 6}
+
+
+def gemv_max_tokens(bits):
+    return GEMV_MAX_TOKENS_BY_BITS.get(int(bits), GEMV_MAX_TOKENS)
 
 
 def _levels(bits: int) -> int:
@@ -157,6 +164,8 @@ def blockfloat_gemv_mlx(x, codes, exponents, *, bits, in_features, out_features,
 __all__ = [
     "BLOCKFLOAT_BLOCK",
     "GEMV_MAX_TOKENS",
+    "GEMV_MAX_TOKENS_BY_BITS",
+    "gemv_max_tokens",
     "blockfloat_gemv_mlx",
     "decode_weight",
     "unpack_codes",

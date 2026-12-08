@@ -134,7 +134,7 @@ def test_mlx_vptq_decode_matches_torch(config):
     {"perm": True},
     {"vec": (4, 8), "cents": (16, 256), "npercent": 0.1},
 ], ids=["plain", "residual", "norm", "perm", "outlier"])
-@pytest.mark.parametrize("rows", [1, 5, 17])
+@pytest.mark.parametrize("rows", [1, 5, 17, 64])
 def test_mlx_vptq_forward_matches_torch(config, rows):
     module = _linear(**config)
     x = torch.randn(rows, module.in_features)
@@ -158,7 +158,7 @@ def test_mlx_vptq_forward_matches_torch(config, rows):
         "npercent": 0.1, "norm": True, "perm": True,
     },
 ], ids=["plain", "residual", "norm0", "norm1", "perm", "outlier", "all"])
-@pytest.mark.parametrize("rows", [1, 2, 5, 8])
+@pytest.mark.parametrize("rows", [1, 2, 5, 8, 48])
 def test_mlx_vptq_gemv_matches_dense(config, rows):
     module = _linear(**config)
     linear = _mlx_linear(module)

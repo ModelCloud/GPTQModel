@@ -7,7 +7,11 @@ from __future__ import annotations
 import mlx.core as mx
 from mlx import nn
 
-from ...quantization.mlx_twla import TWLA_GEMV_MAX_TOKENS, twla_gemv_mlx
+from ...quantization.mlx_twla import (
+    TWLA_GEMV_MAX_TOKENS,
+    TWLA_GEMV_MAX_TOKENS_SINGLE,
+    twla_gemv_mlx,
+)
 
 
 _TRITS_PER_WORD = 16
@@ -147,7 +151,11 @@ class MlxTWLALinear(nn.Module):
             flat, self.act_bits, self.act_clip, self.group_size,
         )
 
-        if rows <= TWLA_GEMV_MAX_TOKENS:
+        gemv_limit = (
+            TWLA_GEMV_MAX_TOKENS_SINGLE if self.group_size <= 0
+            else TWLA_GEMV_MAX_TOKENS
+        )
+        if rows <= gemv_limit:
             output = twla_gemv_mlx(
                 flat,
                 self.qweight,

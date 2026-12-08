@@ -83,7 +83,7 @@ def test_mlx_blockfloat_decode_is_exact(bits, block_axis):
 
 @pytest.mark.parametrize("bits", [4, 8])
 @pytest.mark.parametrize("block_axis", ["in", "out"])
-@pytest.mark.parametrize("rows", [1, 5, 17])
+@pytest.mark.parametrize("rows", [1, 5, 16, 17, 48, 64])
 def test_mlx_blockfloat_forward_matches_torch(bits, block_axis, rows):
     module = _linear(bits=bits, block_axis=block_axis)
     x = torch.randn(rows, module.in_features)
