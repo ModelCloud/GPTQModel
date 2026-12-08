@@ -32,8 +32,8 @@ class _HunyuanMLP(GatedMLP):
         )
         self.act_fn = ACT2FN[config["hidden_act"]]
 
-    def forward(self, x):
-        return super().forward(x, self.act_fn)
+    def forward(self, x, activation=None):
+        return super().forward(x, self.act_fn if activation is None else activation)
 
 
 class _HunyuanLayer(_Layer):
