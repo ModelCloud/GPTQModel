@@ -415,25 +415,29 @@ R4NX. `AUTO` keeps EXL3 on the Torch backend on Apple Silicon, so select
 `MlxTTBlockfloatLinear` and `MlxTTBlockfloatEmbedding` read the Tenstorrent
 `bf4_b`/`bf8_b` storage directly: packed mantissa codes plus one int8 exponent
 per 16 values. Up to 48 tokens (`bf4_b`) or 16 tokens (`bf8_b`) use a fused
-Metal GEMV that expands each code inside the kernel; wider batches decode FP32
-and use MLX's matrix multiply. The limits follow the decode cost: 8-bit
-expansion is cheap, so its window is narrower. Embeddings gather only the requested packed rows, and a tied head
+Metal GEMV that expands each code inside the kernel; wider batches expand the
+packed stream and apply the block exponent in a single Metal pass, then use
+MLX's matrix multiply. The limits follow the decode cost: 8-bit expansion is
+cheap, so its window is narrower. Embeddings gather only the requested packed rows, and a tied head
 uses `embed_tokens.as_linear()`. Both layouts are supported: `block_axis="in"`
 stores `[out, in]` blocked along inputs, while `block_axis="out"` stores
 `W^T [in, out]` blocked along outputs.
 
 | Format | Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch | Relative L2 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `bf4_b` | 1 | 4.89 ms | 2.76 ms | **0.25 ms** | **11.0x** | 5.6e-07 |
-| `bf4_b` | 8 | 5.39 ms | 1.84 ms | **0.36 ms** | **5.1x** | 1.2e-06 |
-| `bf4_b` | 16 | 5.50 ms | 1.81 ms | **0.39 ms** | **4.7x** | 1.3e-06 |
-| `bf4_b` | 32 | 5.47 ms | 1.82 ms | **0.59 ms** | **3.1x** | 1.2e-06 |
-| `bf4_b` | 48 | 5.66 ms | 1.82 ms | **0.78 ms** | **2.3x** | 1.2e-06 |
-| `bf4_b` | 128 | 6.01 ms | 1.68 ms | **1.34 ms** | **1.25x** | 4.2e-04 |
-| `bf8_b` | 1 | 3.39 ms | 1.42 ms | **0.25 ms** | **5.6x** | 5.9e-07 |
-| `bf8_b` | 8 | 3.95 ms | 1.50 ms | **0.34 ms** | **4.4x** | 1.3e-06 |
-| `bf8_b` | 16 | 4.00 ms | 1.39 ms | **0.37 ms** | **3.7x** | 1.2e-06 |
-| `bf8_b` | 128 | 4.78 ms | 1.30 ms | **0.67 ms** | **1.9x** | 4.2e-04 |
+| `bf4_b` | 1 | 4.88 ms | 1.72 ms | **0.24 ms** | **7.2x** | 6.1e-07 |
+| `bf4_b` | 8 | 5.35 ms | 1.67 ms | **0.27 ms** | **6.1x** | 5.6e-07 |
+| `bf4_b` | 16 | 5.36 ms | 1.78 ms | **0.40 ms** | **4.4x** | 1.2e-06 |
+| `bf4_b` | 32 | 5.41 ms | 1.80 ms | **0.60 ms** | **3.0x** | 1.2e-06 |
+| `bf4_b` | 48 | 5.49 ms | 1.82 ms | **0.79 ms** | **2.3x** | 1.2e-06 |
+| `bf4_b` | 128 | 6.01 ms | 1.89 ms | **0.38 ms** | **4.9x** | 4.1e-04 |
+| `bf4_b` | 512 | 10.86 ms | 2.38 ms | **0.51 ms** | **4.7x** | 4.2e-04 |
+| `bf8_b` | 1 | 3.39 ms | 1.36 ms | **0.23 ms** | **5.9x** | 6.5e-07 |
+| `bf8_b` | 8 | 3.91 ms | 1.35 ms | **0.27 ms** | **5.1x** | 5.9e-07 |
+| `bf8_b` | 16 | 3.91 ms | 1.41 ms | **0.39 ms** | **3.6x** | 1.2e-06 |
+| `bf8_b` | 32 | 3.92 ms | 1.41 ms | **0.38 ms** | **3.8x** | 4.2e-04 |
+| `bf8_b` | 128 | 4.76 ms | 1.49 ms | **0.40 ms** | **3.7x** | 4.1e-04 |
+| `bf8_b` | 512 | 9.73 ms | 1.99 ms | **0.52 ms** | **3.9x** | 4.2e-04 |
 
 Decode is bit-exact against `TTBlockfloatLinear.dequantize`. See
 [Tenstorrent block-float](tenstorrent.md#apple-silicon-mlxmetal).

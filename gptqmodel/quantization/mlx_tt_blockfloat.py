@@ -10,6 +10,8 @@ packing is the one in :mod:`gptqmodel.utils.tt_blockfloat_quant`.
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 import mlx.core as mx
 
 
@@ -66,17 +68,64 @@ def decode_weight(packed, exponents, bits: int, *, shape, block: int = BLOCKFLOA
         raise ValueError(
             f"stored width {shape[1]} must be a multiple of the block size {block}"
         )
+    rows, columns = int(shape[0]), int(shape[1])
     levels = _levels(bits)
     offset = 2 * levels - 1
-    codes = unpack_codes(packed, bits, shape)
-    rows, columns = int(shape[0]), int(shape[1])
-    blocked = codes.astype(mx.float32).reshape(rows, columns // block, block)
-    scale = mx.exp(exponents.astype(mx.float32) * 0.6931471805599453)[..., None]
-    weight = (blocked - float(offset)) * (1.0 / levels) * scale
-    weight = weight.reshape(rows, columns)
+    weight = _decode_kernel(bits)(
+        inputs=[
+            packed,
+            exponents,
+            mx.array([float(offset), 1.0 / levels], dtype=mx.float32),
+        ],
+        template=[
+            ("ROWS", rows),
+            ("COLS", columns),
+            ("KT", columns // int(block)),
+            ("BLOCK", int(block)),
+            ("BITS", int(bits)),
+        ],
+        grid=((rows * columns + 255) // 256 * 256, 1, 1),
+        threadgroup=(256, 1, 1),
+        output_shapes=[(rows, columns)],
+        output_dtypes=[mx.float32],
+    )[0]
     if block_axis == "out":
         weight = weight.T
-    return weight.astype(mx.float32)
+    return weight
+
+
+_DECODE_SOURCE = r"""
+    // One thread per logical weight value: expand the packed mantissa code and
+    // apply the block exponent in a single pass.  The previous formulation
+    // materialised a uint32 then a uint8 code matrix first, which is ~3x the
+    // traffic of the FP32 result it was building.
+    uint index = thread_position_in_grid.x;
+    if (index >= ROWS * COLS) return;
+    uint row = index / COLS;
+    uint col = index % COLS;
+    uint code;
+    if (BITS == 8) {
+        code = uint(packed[index]);
+    } else if (BITS == 4) {
+        uint byte = uint(packed[index >> 1]);
+        code = (index & 1u) ? (byte >> 4u) : (byte & 15u);
+    } else {
+        uint byte = uint(packed[index >> 2]);
+        code = (byte >> (2u * (index & 3u))) & 3u;
+    }
+    float scale = metal::exp(float(exponents[row * KT + col / BLOCK]) * 0.6931471805599453f);
+    Out[index] = (float(code) - params[0]) * params[1] * scale;
+"""
+
+
+@lru_cache(maxsize=3)
+def _decode_kernel(bits: int):
+    return mx.fast.metal_kernel(
+        name=f"gptqmodel_tt_blockfloat_decode_b{bits}",
+        input_names=["packed", "exponents", "params"],
+        output_names=["Out"],
+        source=_DECODE_SOURCE,
+    )
 
 
 _GEMV_SOURCE = r"""
