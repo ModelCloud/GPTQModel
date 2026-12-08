@@ -191,7 +191,7 @@ def _run(mode, checkpoint, device, destination):
         from gptqmodel import BACKEND, GPTQModel
         from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
-        attention = "sdpa" if family in ("youtu", "telechat", "nanbeige", "doge") else "eager"
+        attention = "sdpa" if family in ("youtu", "telechat", "nanbeige", "doge", "lfm3") else "eager"
         wrapped = GPTQModel.load(
             str(checkpoint), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn_implementation=attention
         )
@@ -256,8 +256,8 @@ def _run(mode, checkpoint, device, destination):
         "phimoe", "internlm", "internlm2", "baichuan", "deci", "nemotron-nas", "telechat", "mobilellm",
         "nanbeige", "xverse", "doge", "gpt_pangu",
     )
-    lfm2 = family in {"lfm2", "lfm2_moe"}
-    conv_hybrid = lfm2 or family in {"falcon_h1", "bamba", "jamba", "zamba", "nemotron_h", "granitemoehybrid"}
+    lfm = family in {"lfm2", "lfm2_moe", "lfm3"}
+    conv_hybrid = lfm or family in {"falcon_h1", "bamba", "jamba", "zamba", "nemotron_h", "granitemoehybrid"}
     stream_reference = qwen4 or cached_reference or conv_hybrid or family in {
         "mamba2", "modernbert-decoder", "roformer", "electra", "megatron-bert", "rembert", "roc_bert", "youtu",
         "big_bird", "nanochat", "ctrl",
@@ -307,17 +307,18 @@ def _run(mode, checkpoint, device, destination):
                 if hasattr(layer, "mamba") or hasattr(layer, "mamba_decoder") or getattr(layer, "block_type", None) == "linear_attention":
                     outputs[f"conv{i}"] = cache.get_conv_state(i).float().cpu().contiguous()
                     outputs[f"ssm{i}"] = cache.get_recurrent_state(i).float().cpu().contiguous()
-                if lfm2 and hasattr(layer, "conv"):
+                if lfm and hasattr(layer, "conv"):
                     outputs[f"conv{i}"] = cache.get_conv_state(i).float().cpu().contiguous()
     if conv_hybrid:
         from tests.test_standalone_falcon_h1 import compare_request_state, padding_probe
 
         outputs.update(padding_probe(
             model, device, absolute_positions=family == "bamba" and mode == "reference", recurrent_only=recurrent_only,
-            prefix=1 if lfm2 else 3,
+            prefix=1 if lfm else 3,
         ))
         if mode == "standalone":
-            compare_request_state(model, device)
+            state_tolerance = {"atol": 5e-3, "rtol": 1e-2} if family == "lfm3" else {}
+            compare_request_state(model, device, **state_tolerance)
     if family == "roc_bert":
         from tests.test_standalone_bert import conditioned_rocbert_probe
 

@@ -164,6 +164,18 @@ class _DeciPlan(CalibrationPlan):
         return groups
 
 
+class _LfmPlan(CalibrationPlan):
+    def layer_groups(self, layer):
+        if hasattr(layer, "conv"):
+            operator = (("conv.in_proj",), ("conv.out_proj",))
+        else:
+            operator = (_GROUPS[0], (f"self_attn.{layer.self_attn.output_projection_name}",))
+        return (*operator, ("feed_forward.w1", "feed_forward.w3"), ("feed_forward.w2",))
+
+    def replay(self, model, layer, hidden, positions, mask):
+        return layer(hidden, positions, mask, None, None)
+
+
 class _PanguPlan(CalibrationPlan):
     def layer_groups(self, layer):
         if layer.top_query:
@@ -203,6 +215,7 @@ _CALIBRATION_PLANS = dict.fromkeys((
 ), _GATED)
 _CALIBRATION_PLANS.update(dict.fromkeys(("qwen2_vl_text", "qwen2_5_vl_text"), CalibrationPlan(layers="layers")))
 _CALIBRATION_PLANS.update(dict.fromkeys(("deci", "nemotron-nas"), _DeciPlan()))
+_CALIBRATION_PLANS.update(dict.fromkeys(("lfm2", "lfm3"), _LfmPlan()))
 _CALIBRATION_PLANS.update(dict.fromkeys(("apertus", "apertus1p5_text", "arcee", "jais2", "nemotron"), _TWO_PROJECTION))
 _CALIBRATION_PLANS.update(dict.fromkeys(("falcon", "refinedweb", "refinedwebmodel"), _FALCON))
 _CALIBRATION_PLANS.update(dict.fromkeys(("gpt2", "gpt-sw3", "gpt_bigcode"), _GPT2))

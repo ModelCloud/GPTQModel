@@ -11,7 +11,10 @@ from tests.test_standalone_falcon_h1 import compare_hybrid_checkpoint
 from tests.test_standalone_llama import convert_sharded
 
 
-@pytest.fixture(scope="module", params=["convert", "convert_gptq_v2"], ids=["awq", "gptq"])
+@pytest.fixture(
+    scope="module", params=["convert", "convert_gptq_v2", "calibrate_gptq_v2"],
+    ids=["awq", "gptq", "calibrated_gptq"],
+)
 def packed(request, tmp_path_factory):
     from tokenizers import Tokenizer, models
     from transformers import PreTrainedTokenizerFast
