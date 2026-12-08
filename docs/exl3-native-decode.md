@@ -212,6 +212,39 @@ separate launch measured 1.05x cold and 1.00x warm geometric-mean speedup over
 the packed kernel; the 170-SM RTX 5090 warm result in #5873 was not
 re-measured on this host.
 
+## Apple Silicon MLX/Metal
+
+`MlxEXL3Linear` reads the packed trellis directly on Metal. The `3inst`,
+`mcg` and `mul1` codebooks use a row kernel that decodes the overlapping
+16-bit states; `q4nx` and `r4nx` use a second path that unpacks the 64
+zero-prefixed states of each tile, applies the Q4NX nibble-sum or R4NX
+signed-byte map, and reorders the 256 tile weights with the tensor-core
+permutation. The output-side Hadamard and `svh` scaling are applied by a
+separate Metal kernel, as on CUDA.
+
+One to eight tokens use a fused GEMV: four lanes share an output column, walk
+the input tiles, decode each needed state inside the kernel and reduce the
+partial dot products in SIMD. Wider batches decode output tiles into FP32 and
+call MLX's matrix multiply.
+
+Synthetic `K=N=4096` layers on an M5 Ultra, FP32 activations, medians of 20
+warm forwards:
+
+| Codebook | Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Q4NX 2.5 bpw | 1 | 18.9 ms | 3.86 ms | **0.38 ms** | **10.2x** |
+| Q4NX 2.5 bpw | 8 | 19.5 ms | 4.19 ms | **0.44 ms** | **9.5x** |
+| Q4NX 2.5 bpw | 128 | 22.5 ms | 4.68 ms | **4.54 ms** | **1.03x** |
+| R4NX 4.0 bpw | 1 | 18.4 ms | 3.80 ms | **0.30 ms** | **12.8x** |
+| R4NX 4.0 bpw | 8 | 19.0 ms | 4.09 ms | **0.42 ms** | **9.8x** |
+| R4NX 4.0 bpw | 128 | 21.9 ms | 4.65 ms | **4.42 ms** | **1.05x** |
+
+The fused GEMV matches the Torch FP32 reference at relative L2 `1.3e-6`.
+Prefill decodes the dense weight tile once and stays at relative L2 `8.4e-4`
+for Q4NX and `4.2e-4` for R4NX, so it is decode-bound and lands at Torch MPS
+parity. `AUTO` still routes EXL3 to the Torch backend on Apple Silicon; select
+`backend="mlx"` explicitly to use these kernels.
+
 ## Runtime policy
 
 ```python

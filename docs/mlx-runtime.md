@@ -313,6 +313,29 @@ The weight-only path matches the Torch FP32 reference at relative L2
 `7.1e-4`; KOTMS rotation stays at `1.9e-3` and 4-bit activation quantization
 at `1.7e-2`. See [TWLA](twla.md#apple-silicon-mlxmetal).
 
+### EXL3 Q4NX and R4NX dispatch
+
+`MlxEXL3Linear` already ran the `3inst`, `mcg` and `mul1` codebooks on Metal.
+It now also handles `q4nx` and `r4nx`: the packed 16x16 tiles are unpacked to
+their 64 zero-prefixed states, decoded with the Q4NX nibble-sum or R4NX
+signed-byte map, reordered with the tensor-core permutation, and multiplied on
+Metal. One to eight tokens use a fused GEMV that decodes each needed state
+inside the kernel; wider batches decode FP32 tiles before the matrix multiply.
+
+| Codebook | Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Q4NX 2.5 bpw | 1 | 18.9 ms | 3.86 ms | **0.38 ms** | **10.2x** |
+| Q4NX 2.5 bpw | 8 | 19.5 ms | 4.19 ms | **0.44 ms** | **9.5x** |
+| Q4NX 2.5 bpw | 128 | 22.5 ms | 4.68 ms | **4.54 ms** | **1.03x** |
+| R4NX 4.0 bpw | 1 | 18.4 ms | 3.80 ms | **0.30 ms** | **12.8x** |
+| R4NX 4.0 bpw | 8 | 19.0 ms | 4.09 ms | **0.42 ms** | **9.8x** |
+| R4NX 4.0 bpw | 128 | 21.9 ms | 4.65 ms | **4.42 ms** | **1.05x** |
+
+The fused GEMV matches the Torch FP32 reference at relative L2 `1.3e-6`;
+prefill stays at `8.4e-4` for Q4NX and `4.2e-4` for R4NX. `AUTO` keeps EXL3 on
+the Torch backend on Apple Silicon, so select `backend="mlx"` explicitly. See
+[EXL3 native decode](exl3-native-decode.md#apple-silicon-mlxmetal).
+
 ### SealKV codec on Metal
 
 The Torch `SealKVLayer` uses the MLX codec when its device is MPS. Encoding is

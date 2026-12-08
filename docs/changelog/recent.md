@@ -9,7 +9,7 @@ Release highlights from 7.8.0 onward.
 Unreleased.
 
   * **LLVQ** adds native 2-bit Leech-lattice shape–gain checkpoints, attention-sink exclusion during calibration, and accelerated CUDA encoding and inference. On NVIDIA GB10, balanced quantization of Llama 3.2 1B fell from 42m07s to 9m30s with identical checkpoint tensors. [LLVQ](../llvq.md) · [Benchmark](https://github.com/ModelCloud/GPTQModel/pull/6869)
-  * **MLX** adds native Metal packed inference for the LLVQ, Tetra, CPTC, NVFP4, SINQ and TWLA codebooks, with fused short-token decode and FP32 rotation epilogues, plus an MLX/Metal SealKV encode and replay codec for MPS caches. [MLX runtime](../mlx-runtime.md#macaq-nf12-fitq-llvq-tetra-cptc-nvfp4-sinq-and-twla-metal-kernels)
+  * **MLX** adds native Metal packed inference for the LLVQ, Tetra, CPTC, NVFP4, SINQ and TWLA codebooks and the EXL3 Q4NX/R4NX trellises, with fused short-token decode and FP32 rotation epilogues, plus an MLX/Metal SealKV encode and replay codec for MPS caches. [MLX runtime](../mlx-runtime.md#macaq-nf12-fitq-llvq-tetra-cptc-nvfp4-sinq-and-twla-metal-kernels)
   * **Standalone PyTorch** supports checkpoint conversion, packed inference, and calibrated GPTQ across supported model families without installing Transformers. Coverage varies by architecture and operation. [Coverage matrix](../standalone-transformers-coverage.md)
   * **Generation** adds continuous batching with native paged KV prefix sharing on supported decoders. [Continuous decoding](../../README.md#continuous-decoding-with-a-native-kv-cache)
   * **Qwen4 MoE** supports separate quantization of tagged n-gram embedding tables through `EngramConfig`. [Implementation and usage](https://github.com/ModelCloud/GPTQModel/pull/6849)
