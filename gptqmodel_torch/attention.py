@@ -40,13 +40,21 @@ def doge_attention_bias(value, mask, queries, groups, decay, project_decay, keep
     return repeat_kv(bias, value.size(1) * groups // bias.size(1))
 
 
-def eager_gqa(query, key, value, attention_mask, scaling, groups, dropout, training):
+def eager_gqa(query, key, value, attention_mask, scaling, groups, dropout, training, *, sinks=None):
     """Return sequence-major context and the post-dropout attention weights."""
     keys = repeat_kv(key, groups)
     scores = (query @ keys.transpose(-1, -2)) * scaling
     if attention_mask is not None:
-        scores = scores + attention_mask
+        if attention_mask.dtype == torch.bool:
+            scores = scores.masked_fill(~attention_mask, torch.finfo(scores.dtype).min)
+        else:
+            scores = scores + attention_mask
     weights = F.softmax(scores, dim=-1, dtype=torch.float32).to(query.dtype)
     weights = F.dropout(weights, p=dropout, training=training)
     result = weights @ repeat_kv(value, groups)
+    if sinks is not None:
+        # A learned sink contributes to the denominator with a zero value vector.
+        evidence = scores.float().logsumexp(dim=-1, keepdim=True)
+        share = (evidence - sinks.view(1, -1, 1, 1)).sigmoid().to(result.dtype)
+        result = torch.where(evidence.isneginf(), 0, result * share)
     return result.transpose(1, 2).contiguous(), weights

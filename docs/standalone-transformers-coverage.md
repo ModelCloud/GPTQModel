@@ -168,6 +168,25 @@ The integrated and standalone Llama decoders share gated MLP, weighted RMS norma
 
 The standalone `lfm2` causal decoder uses the hybrid paged cache. Attention layers store KV pages. Short-convolution layers retain each request's last `conv_L_cache` projected inputs and share the causal depthwise operation with Mamba. The AWQ and GPTQ v2 checkpoint routes keep depthwise convolution weights dense.
 
+Granite SWASH uses the Granite multipliers and shared grouped-query attention with one learned sink per head. Each layer selects its own window and rotary base. A base of zero skips rotation. The standalone dispatcher retains full history for full-attention layers and gathers only the visible history for each sliding layer.
+
+| Checkpoint model type | Previous standalone route | Current standalone route |
+| --- | --- | --- |
+| `granite_swa` | Unsupported | AWQ GEMM and GPTQ checkpoint loading, weight-only conversion, and calibrated GPTQ |
+| `granitemoe_swa` | Unsupported | AWQ GEMM and GPTQ checkpoint loading and weight-only conversion, including optional shared experts |
+
+```mermaid
+flowchart LR
+    A[Standalone checkpoint loader] --> B[Granite SWA layer schedule]
+    B --> C[Layer rotary base or NoPE]
+    B --> D[Full or sliding paged KV]
+    C --> E[Grouped attention with learned sinks]
+    D --> E
+    E --> F[Dense MLP or routed and shared experts]
+```
+
+The published BF16 headers match 242 canonical source tensors for the 2B dense checkpoint and 4,314 for the 3B MoE checkpoint after expert-bank normalization. The published sizes have 168 and 4,200 packable projections respectively. [Granite SWASH 2B checkpoint](https://huggingface.co/ibm-granite/granite-swash-2b/tree/af1e3227100b61088eead48389ab5409b5d0e39c), [Granite SWASH 3B-A600M checkpoint](https://huggingface.co/ibm-granite/granite-swash-3b-a600m/tree/568a94fcfeff42a8cab9ee2ffea89fde12071282)
+
 NanoChat uses the shared paged attention path with reversed rotary sine, unweighted RMS normalization, and capped output logits. Its calibrated GPTQ plan packs both feed-forward projections and all four attention projections. The standalone decoder accepts prepared token IDs.
 
 Zamba keeps one copy of its shared attention block, with separate KV and recurrent state for every layer that calls it. TeleChat retains per-head fused key and value weights and uses the same length-dependent rotary tables as the integrated model. A.X-K1 and GLM-4.7-Flash use the shared compressed MLA cache with their own expert routing and checkpoint layouts. BitNet keeps online activation quantization and accepts the floating-point latent-weight conversion route. BigBird causal checkpoints use the BERT runtime with `original_full` attention.

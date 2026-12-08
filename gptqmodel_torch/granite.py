@@ -4,7 +4,11 @@
 
 import math
 
-from .llama import _Layer, _StandaloneDecoder
+import torch
+from torch import nn
+
+from .attention import eager_gqa
+from .llama import _Attention, _Layer, _StandaloneDecoder, _rope_config, _rotary
 
 
 class _GraniteLayer(_Layer):
@@ -24,9 +28,10 @@ class StandaloneGranite(_StandaloneDecoder):
 
     family = "granite"
     layer_class = _GraniteLayer
+    supports_sliding_attention = False
 
     def __init__(self, config):
-        if config.get("sliding_window") is not None:
+        if not self.supports_sliding_attention and config.get("sliding_window") is not None:
             raise ValueError("Dense Granite requires full attention")
         for name in ("attention_multiplier", "residual_multiplier", "embedding_multiplier", "logits_scaling"):
             value = config.get(name, 1.0)
@@ -43,3 +48,57 @@ class StandaloneGranite(_StandaloneDecoder):
 
     def project_logits(self, hidden):
         return super().project_logits(hidden) / self.logits_scaling
+
+
+class _GraniteSWAAttention(_Attention):
+    def __init__(self, config, index, heads, kv_heads, head_dim, group):
+        super().__init__(config, index, heads, kv_heads, head_dim, group)
+        self.sinks = nn.Parameter(torch.zeros(heads))
+        self.theta = config["layer_rope_theta"][index]
+
+    def position_qk(self, query, key, rotations):
+        return super().position_qk(query, key, rotations.get(self.theta))
+
+    def attend(self, query, key, value, mask):
+        queries, keys = query.size(-2), key.size(-2)
+        if mask is None and queries > 1:
+            mask = torch.ones(queries, keys, dtype=torch.bool, device=query.device).tril_(keys - queries)
+        result, _ = eager_gqa(
+            query, key, value, mask, self.scale, self.repeats, 0.0, False, sinks=self.sinks,
+        )
+        return result.transpose(1, 2)
+
+
+class _GraniteSWASchedule:
+    supports_sliding_attention = True
+
+    def __init__(self, config):
+        config = {"sliding_window": 128, "rms_norm_eps": 1e-5, **config}
+        count = config["num_hidden_layers"]
+        if config.get("layer_types") is None:
+            config["layer_types"] = ["sliding_attention" if i % 4 else "full_attention" for i in range(count)]
+        theta = config.get("layer_rope_theta")
+        if theta is None:
+            theta = [_rope_config(config)["theta"]] * count
+        if not isinstance(theta, (list, tuple)) or len(theta) != count or any(
+            type(value) not in (int, float) or not math.isfinite(value) or value < 0 for value in theta
+        ):
+            raise ValueError("layer_rope_theta must declare one nonnegative finite base per Granite SWA layer")
+        config["layer_rope_theta"] = theta
+        super().__init__(config)
+        self.layer_rope = {base: {**self.rope, "theta": base} for base in dict.fromkeys(theta) if base}
+
+    def rotary_embeddings(self, position_ids, dtype):
+        return {base: _rotary(position_ids, self.head_dim, rope, dtype) for base, rope in self.layer_rope.items()}
+
+
+class _GraniteSWALayer(_GraniteLayer):
+    attention_class = _GraniteSWAAttention
+
+
+class StandaloneGraniteSWA(_GraniteSWASchedule, StandaloneGranite):
+    family = "granite_swa"
+    layer_class = _GraniteSWALayer
+
+    def __init__(self, config):
+        super().__init__({"tie_word_embeddings": True, **config})
