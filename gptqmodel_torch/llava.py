@@ -262,16 +262,11 @@ class _ImageTokenDecoder(nn.Module):
         unsupported = vision_options.keys() - self.vision_options
         if unsupported:
             raise TypeError(f"Unsupported image arguments {sorted(unsupported)}")
-        if pixel_values is None:
+        embeds = self.media_embeddings(input_ids, pixel_values, **vision_options)
+        if embeds is None:
             return self._text_forward(
                 input_ids, position_ids=position_ids, attention_mask=attention_mask, cache=cache, use_cache=use_cache
             )
-        if input_ids.ndim != 2:
-            raise ValueError("input_ids must have shape [batch, sequence]")
-        features = self.get_image_features(pixel_values, **vision_options)
-        embeds = self.get_input_embeddings()(input_ids)
-        mask = input_ids == self.image_token_id
-        embeds = self.merge_features(embeds, mask, features)
         return self._text_forward(
             inputs_embeds=embeds,
             position_ids=position_ids,
@@ -279,6 +274,15 @@ class _ImageTokenDecoder(nn.Module):
             cache=cache,
             use_cache=use_cache,
         )
+
+    def media_embeddings(self, input_ids, pixel_values, **vision_options):
+        if pixel_values is None:
+            return None
+        if input_ids.ndim != 2:
+            raise ValueError("input_ids must have shape [batch, sequence]")
+        features = self.get_image_features(pixel_values, **vision_options)
+        embeds = self.get_input_embeddings()(input_ids)
+        return self.merge_features(embeds, input_ids == self.image_token_id, features)
 
     @staticmethod
     def merge_features(embeds, slots, features):
