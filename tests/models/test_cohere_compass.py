@@ -469,3 +469,51 @@ class TestCohereCompass(ModelTest):
             self.check_results(task_results)
         finally:
             self._cleanup_quantized_model(model, enabled=self.DELETE_QUANTIZED_MODEL)
+
+
+def test_cohere_compass_deepstack_replay_applies_masked_residual():
+    """The replay hook and the port forward must share one DeepStack residual helper.
+
+    A regression that removes ``_deepstack_process`` from the native port used to
+    surface only after a full multimodal quantization run.
+    """
+    from gptqmodel.models.definitions.cohere_compass import (
+        _DEEPSTACK_VISUAL_EMBEDS,
+        _DEEPSTACK_VISUAL_MASK,
+    )
+    from gptqmodel.models.ports.native.cohere_compass.modeling_cohere_compass import (
+        CohereCompassTextModel,
+    )
+
+    port_stack = CohereCompassTextModel.__new__(CohereCompassTextModel)
+    nn.Module.__init__(port_stack)
+    port_stack.layers = nn.ModuleList()
+
+    wrapper = nn.Module()
+    wrapper.model = nn.Module()
+    wrapper.model.language_model = port_stack
+
+    qmodel = CohereCompassQModel.__new__(CohereCompassQModel)
+    nn.Module.__init__(qmodel)
+    qmodel.model = wrapper
+
+    hidden = torch.tensor([[[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]], dtype=torch.float16)
+    expected = hidden.clone()
+    expected[0, 1] = expected[0, 1] + torch.tensor([10.0, 20.0], dtype=hidden.dtype)
+    mask = torch.tensor([[False, True, False]])
+    residual = torch.tensor([[10.0, 20.0]], dtype=torch.float32)
+    layer = SimpleNamespace(self_attn=SimpleNamespace(layer_idx=0))
+    layer_input_kwargs = {
+        _DEEPSTACK_VISUAL_MASK: mask,
+        _DEEPSTACK_VISUAL_EMBEDS: [residual],
+    }
+
+    returned = qmodel.update_layer_replay_kwargs_from_output(
+        layer,
+        hidden,
+        layer_input_kwargs,
+        target_device=torch.device("cpu"),
+    )
+
+    assert returned is layer_input_kwargs
+    torch.testing.assert_close(hidden, expected)

@@ -127,7 +127,7 @@ class CohereAttention(nn.Module):
         if position_embeddings is not None:
             query, key = self.apply_rotary(query, key, *position_embeddings)
         if cache is not None:
-            key, value = cache.update(key, value, self.layer_idx)
+            key, value = cache.update(key, value, self.layer_idx, kwargs=kwargs)
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         context, weights = attend(
             self,
