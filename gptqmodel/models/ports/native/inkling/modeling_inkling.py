@@ -210,6 +210,7 @@ class InklingTopkRouter(nn.Module):
         chosen = torch.cat((routed.gather(-1, ids), logits[:, self.num_experts :]), -1)
         log_weights = F.logsigmoid(chosen)
         weights = (log_weights - log_weights.logsumexp(-1, keepdim=True)).exp() * self.route_scale * self.global_scale
+        weights = weights.to(hidden_states.dtype)
         return routed, weights[:, : self.top_k].contiguous(), ids, weights[:, self.top_k :].contiguous()
 
 
