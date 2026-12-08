@@ -303,10 +303,10 @@ projection-fusion inventory classifies CPTC as a separate format.
 ### Apple Silicon MLX/Metal
 
 `MlxCPTCLinear` transfers the four packed checkpoint tensors unchanged and
-decodes them with `mx.fast.metal_kernel`. One to eight tokens use a fused
-GEMV: four lanes cooperate on each output row, decode a 128- or 256-value
-window per lane and reduce the partial dot products in SIMD. Wider batches
-decode output-row tiles into FP32 and call MLX's matrix multiply. Both paths
+decodes them with `mx.fast.metal_kernel`. Up to 64 tokens use a fused GEMV:
+four lanes cooperate on each output row, decode a 128- or 256-value window per
+lane and reduce the partial dot products in SIMD. Wider batches decode
+output-row tiles into FP32 and call MLX's matrix multiply. Both paths
 guard columns past `in_features` when the block width does not divide it.
 
 Both CPTC layouts are transferable. A YAQA checkpoint keeps its tile-packed
@@ -317,8 +317,11 @@ applies the inverse output rotation and bias. The Hadamard port uses the same
 such as 3072.
 
 On an M5 Ultra with a synthetic `K=N=4096`, 4-bit, block-128 layer, MLX
-measured 0.39 ms, 0.53 ms and 2.18 ms at 1, 8 and 128 tokens for the direct
-layout; the portable Torch MPS fallback measured 21.1 ms, 22.2 ms and 22.8 ms.
+measured 0.39 ms, 0.53 ms, 1.15 ms and 1.46 ms at 1, 8, 32 and 48 tokens for
+the direct layout, against 1.84 ms at 64 tokens; the portable Torch MPS
+fallback measured 21.1 ms, 22.2 ms and 22.8 ms across that range. The wider
+fused window is 1.9x faster than the decoded path at 32 tokens and 1.5x at
+48, at relative L2 `1.2e-6` instead of `7.7e-4`.
 For YAQA the same geometry measured 0.85 ms, 0.82 ms and 0.99 ms against
 6.67 ms, 7.46 ms and 7.43 ms on Torch MPS. The fused GEMV matches the Torch CPU
 reference at FP32 rounding scale, and prefill stays at relative L2 `7.6e-4`.

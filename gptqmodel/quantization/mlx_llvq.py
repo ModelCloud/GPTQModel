@@ -17,7 +17,9 @@ from functools import lru_cache
 import numpy as np
 
 
-GEMV_MAX_TOKENS = 8
+# The fused kernel decodes codes in registers, so it stays ahead of a decoded
+# weight multiply up to these row counts on an M5 Ultra.
+GEMV_MAX_TOKENS = 64
 _GEMV_ROWS = 32
 _GEMV_LANES = 4
 _DECODE_THREADS = 256

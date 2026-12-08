@@ -9,9 +9,9 @@ from mlx import nn
 
 from ...quantization.mlx_tt_blockfloat import (
     BLOCKFLOAT_BLOCK,
-    GEMV_MAX_TOKENS,
     blockfloat_gemv_mlx,
     decode_weight,
+    gemv_max_tokens,
     unpack_codes,
 )
 
@@ -74,7 +74,7 @@ class MlxTTBlockfloatLinear(nn.Module):
     def _linear(self, flat):
         rows = flat.shape[0]
         if (
-            rows <= GEMV_MAX_TOKENS
+            rows <= gemv_max_tokens(self.bits)
             and self.block_axis == "in"
             and self.block == BLOCKFLOAT_BLOCK
         ):
@@ -187,7 +187,7 @@ class MlxTTBlockfloatEmbedding(nn.Module):
         rows = x.size // self.embedding_dim
         flat = x.reshape(rows, self.embedding_dim).astype(mx.float32)
         if (
-            rows <= GEMV_MAX_TOKENS
+            rows <= gemv_max_tokens(self.bits)
             and self.block_axis == "in"
             and self.block == BLOCKFLOAT_BLOCK
         ):

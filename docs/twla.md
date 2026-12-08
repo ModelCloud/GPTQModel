@@ -246,11 +246,13 @@ the output to the activation dtype.
 
 `MlxTWLALinear` transfers the packed INT32 ternary words, per-group scales
 and shifts, and the two Kronecker factors unchanged. It applies the optional
-rotation and per-group activation quantizer with MLX ops. One to eight tokens
-then run a fused Metal GEMV: a SIMD group shares an output column, each lane
-decodes a strided slice of the packed trits, and the group reduces the
-per-group partials. Wider batches decode one group at a time and multiply it on
-Metal. The packed weight is never expanded to a dense layer.
+rotation and per-group activation quantizer with MLX ops. A single-group
+layer (`group_size` -1) runs a fused Metal GEMV up to 48 tokens; a grouped
+layer runs it up to 16, where the per-group loop starts to lose to decoding. A
+SIMD group shares an output column, each lane decodes a strided slice of the
+packed trits, and the group reduces the per-group partials. Wider batches
+decode one group at a time and multiply it on Metal. The packed weight is
+never expanded to a dense layer.
 
 On an M5 Ultra with a synthetic `K=N=4096`, 2-bit ternary, group-128 layer
 without rotation and `act_bits=16`, median of 30:
@@ -259,11 +261,14 @@ without rotation and `act_bits=16`, median of 30:
 | ---: | ---: | ---: | ---: | ---: |
 | 1 | 11.05 ms | 3.59 ms | **0.24 ms** | **14.7x** |
 | 8 | 12.34 ms | 4.13 ms | **0.30 ms** | **13.8x** |
+| 16 | 13.25 ms | 3.94 ms | **0.56 ms** | **7.0x** |
+| 48 | 14.09 ms | 4.03 ms | **1.35 ms** | **3.0x** |
 | 128 | 15.94 ms | 4.48 ms | **1.48 ms** | **3.0x** |
 
-The fused path is 5.0x faster than the former group loop at one token and
-4.3x at eight. It matches the Torch FP32 reference at relative L2 `2.2e-7`
-(one token) and `2.9e-7` (eight); the 128-token dense path stays at `7.1e-4`.
+The fused path is 5.0x faster than the former group loop at one token, 4.3x
+at eight and 2.3x at sixteen. It matches the Torch FP32 reference at relative
+L2 `2.2e-7`, `2.9e-7` and `2.9e-7`; the 48-token and 128-token dense paths
+stay at `7.1e-4`.
 With KOTMS rotation the path stays at relative L2 `1.9e-3`; with 4-bit
 activation quantization it stays at `1.7e-2`. See
 [MLX runtime](mlx-runtime.md#twla-linear-dispatch).

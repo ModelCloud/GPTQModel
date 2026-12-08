@@ -99,6 +99,31 @@ def test_mlx_cptc_prefill_path_matches_torch():
     )
 
 
+def test_mlx_cptc_wide_gemv_matches_torch():
+    linear = _linear(512, 33, bits=4, block_size=128, bias=False)
+    x = torch.randn(64, 512)
+    expected = linear(x)
+    actual = _mlx_linear(linear)(mx.array(x.numpy()))
+    mx.eval(actual)
+    np.testing.assert_allclose(
+        np.array(actual), expected.detach().numpy(), rtol=0, atol=5e-4,
+    )
+
+
+def test_mlx_cptc_dense_prefill_path_matches_torch(monkeypatch):
+    from gptqmodel.nn_modules.qlinear import mlx_cptc
+
+    linear = _linear(512, 33, bits=4, block_size=128, bias=False)
+    x = torch.randn(17, 512)
+    expected = linear(x)
+    monkeypatch.setattr(mlx_cptc, "GEMV_MAX_TOKENS", 0)
+    actual = _mlx_linear(linear)(mx.array(x.numpy()))
+    mx.eval(actual)
+    np.testing.assert_allclose(
+        np.array(actual), expected.detach().numpy(), rtol=0, atol=1e-1,
+    )
+
+
 def test_mlx_cptc_registry_and_auto_selection():
     selected = select_quant_linear(
         bits=4, group_size=-1, desc_act=False, sym=True,
