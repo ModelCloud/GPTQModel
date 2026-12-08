@@ -1,0 +1,408 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Exact-FP32 Metal linear algebra for Apple Silicon quantization.
+
+``torch.linalg`` on MPS is a mixed bag.  Apple's Cholesky is quick, but
+``cholesky_inverse`` costs about twice as much as the factorization it
+inverts, and GPT-QModel spends *both* on every Hessian.  The kernels here
+replace the expensive tail of that sequence on Metal.
+
+Accuracy comes first, because this runs inside the quantization solver where
+an inexact Hessian factor silently corrupts every weight in the layer.
+
+* ``mx.matmul`` is **not** true FP32 on Apple GPUs: a 4096-wide FP32 product
+  is off by ~7.7e-4 relative to FP64, which is far too coarse for a
+  factorization.  :func:`fp32_gemm` instead builds every product from
+  ``simdgroup_matrix<float>`` tiles and is **bit-identical** to ``torch`` CPU
+  FP32 for every shape tested, so a factorization built on it never trades
+  precision for speed.
+* :func:`inverse_lower` reproduces exactly the same mathematical object as
+  ``torch.linalg.solve_triangular(L, I)`` but with a divide-and-conquer
+  recursion over dense exact-FP32 GEMMs (2.7x faster than
+  ``torch.cholesky_inverse`` on M5 Ultra).
+* :func:`inverse_cholesky_factor` returns the GPT-QModel Hessian factor
+  ``U`` with ``U^T U = H^-1`` and ``U`` upper triangular -- the object
+  produced by the classic ``cholesky -> cholesky_inverse -> cholesky(upper)``
+  sequence.  Using the reversal identity
+
+      ``chol_upper(H^-1) = P @ inv(chol_lower(P @ H @ P)) @ P``
+
+  (``P`` the anti-diagonal permutation) turns that three-factorization
+  sequence into one Cholesky plus one Metal triangular inverse.  The identity
+  is exact: it matches the torch chain to 1e-16 in FP64.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+
+
+try:  # CPU-only hosts must still be able to import the quantization pipeline.
+    import mlx.core as mx
+except ImportError:  # pragma: no cover - non-Apple installs
+    mx = None
+
+
+#: Smallest Hessian side length where the Metal path beats the torch MPS chain.
+MIN_METAL_DIM = 1024
+
+#: Env switch to force the pure-torch sequence (``1`` disables the Metal path).
+DISABLE_ENV = "GPTQMODEL_DISABLE_MLX_LINALG"
+
+
+#: Tile width of the GEMM kernel and of the diagonal blocks inverted in one launch.
+BLOCK = 32
+
+_GEMM_SOURCE = r"""
+    uint tid = thread_position_in_threadgroup.x;
+    uint sg = tid >> 5;
+    uint ar = sg >> 1;
+    uint ac = sg & 1u;
+    uint row0 = threadgroup_position_in_grid.y * 32u;
+    uint col0 = threadgroup_position_in_grid.x * 32u;
+    threadgroup float As[32][17];
+    threadgroup float Bs[16][33];
+    simdgroup_float8x8 c00 = make_filled_simdgroup_matrix<float, 8>(0.0f);
+    simdgroup_float8x8 c01 = make_filled_simdgroup_matrix<float, 8>(0.0f);
+    simdgroup_float8x8 c10 = make_filled_simdgroup_matrix<float, 8>(0.0f);
+    simdgroup_float8x8 c11 = make_filled_simdgroup_matrix<float, 8>(0.0f);
+    for (uint k0 = 0; k0 < K; k0 += 16u) {
+        for (uint i = tid; i < 512u; i += 128u) {
+            uint r = i >> 4;
+            uint c = i & 15u;
+            As[r][c] = A[(row0 + r) * LDA + k0 + c];
+        }
+        for (uint i = tid; i < 512u; i += 128u) {
+            uint r = i >> 5;
+            uint c = i & 31u;
+            uint kk = k0 + r;
+            uint nn = col0 + c;
+            Bs[r][c] = BTRANS ? B[nn * LDB + kk] : B[kk * LDB + nn];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint kk = 0; kk < 16u; kk += 8u) {
+            simdgroup_float8x8 a0, a1, b0, b1;
+            simdgroup_load(a0, &As[ar * 16u][kk], 17u);
+            simdgroup_load(a1, &As[ar * 16u + 8u][kk], 17u);
+            simdgroup_load(b0, &Bs[kk][ac * 16u], 33u);
+            simdgroup_load(b1, &Bs[kk][ac * 16u + 8u], 33u);
+            simdgroup_multiply_accumulate(c00, a0, b0, c00);
+            simdgroup_multiply_accumulate(c01, a0, b1, c01);
+            simdgroup_multiply_accumulate(c10, a1, b0, c10);
+            simdgroup_multiply_accumulate(c11, a1, b1, c11);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    uint r0 = row0 + ar * 16u;
+    uint c0 = col0 + ac * 16u;
+    simdgroup_store(c00, &C[r0 * N + c0], N);
+    simdgroup_store(c01, &C[r0 * N + c0 + 8u], N);
+    simdgroup_store(c10, &C[(r0 + 8u) * N + c0], N);
+    simdgroup_store(c11, &C[(r0 + 8u) * N + c0 + 8u], N);
+"""
+
+_BLOCK_INVERSE_SOURCE = r"""
+    // One threadgroup per BxB diagonal block.  Lane j owns column j of the
+    // inverse, so the forward substitution never crosses lanes.
+    threadgroup float Lm[B][BP];
+    threadgroup float Xm[B][BP];
+    uint lane = thread_position_in_threadgroup.x;
+    uint blk = threadgroup_position_in_grid.x;
+    uint origin = blk * B;
+    ulong base = ulong(blk) * B * B;
+    for (uint k = lane; k < B * B; k += 32u) {
+        uint r = k / B;
+        uint c = k % B;
+        Lm[r][c] = A[(origin + r) * STRIDE + (origin + c)];
+        Xm[r][c] = 0.0f;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint i = 0; i < B; ++i) {
+        float acc = (i == lane) ? 1.0f : 0.0f;
+        for (uint k = 0; k < i; ++k) acc -= Lm[i][k] * Xm[k][lane];
+        Xm[i][lane] = acc / Lm[i][i];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint k = lane; k < B * B; k += 32u) {
+        uint r = k / B;
+        uint c = k % B;
+        Out[base + ulong(k)] = (c <= r) ? Xm[r][c] : 0.0f;
+    }
+"""
+
+
+def _require_mlx():
+    if mx is None:  # pragma: no cover - non-Apple installs
+        raise RuntimeError("mlx.core is not installed")
+    return mx
+
+
+@lru_cache(maxsize=1)
+def _gemm_kernel():
+    _require_mlx()
+    return mx.fast.metal_kernel(
+        name="gptqmodel_mlx_linalg_gemm_v2",
+        input_names=["A", "B"],
+        output_names=["C"],
+        source=_GEMM_SOURCE,
+    )
+
+
+@lru_cache(maxsize=1)
+def _block_inverse_kernel():
+    _require_mlx()
+    return mx.fast.metal_kernel(
+        name="gptqmodel_mlx_linalg_block_inverse_v2",
+        input_names=["A"],
+        output_names=["Out"],
+        source=_BLOCK_INVERSE_SOURCE,
+    )
+
+
+def fp32_gemm(a, b, *, transpose_b: bool = False):
+    """Return ``a @ b`` (or ``a @ b.T``) in true FP32 on Metal.
+
+    The result is bit-identical to ``torch`` CPU FP32 matmul, which is what
+    makes it safe inside a factorization.  ``M`` and ``N`` must be multiples
+    of 32 and ``K`` a multiple of 16.
+    """
+
+    m, k = a.shape
+    if transpose_b:
+        n, ldb = b.shape
+    else:
+        n, ldb = b.shape[1], b.shape[1]
+    if m % 32 or n % 32 or k % 16:
+        raise ValueError(
+            f"fp32_gemm needs M,N multiples of 32 and K a multiple of 16, got {m}x{k}x{n}"
+        )
+    return _gemm_kernel()(
+        inputs=[a, b],
+        template=[
+            ("K", int(k)),
+            ("N", int(n)),
+            ("LDA", int(a.shape[1])),
+            ("LDB", int(ldb)),
+            ("BTRANS", bool(transpose_b)),
+        ],
+        grid=((n // 32) * 128, m // 32, 1),
+        threadgroup=(128, 1, 1),
+        output_shapes=[(m, n)],
+        output_dtypes=[mx.float32],
+    )[0]
+
+
+def inverse_diagonal_blocks(lower):
+    """Invert every ``BLOCK``-wide diagonal block of a lower factor in one launch.
+
+    Returns the packed ``(n // BLOCK, BLOCK, BLOCK)`` inverses.  Keeping them
+    packed avoids materializing an ``n x n`` block-diagonal matrix that is
+    almost entirely zeros.
+    """
+
+    n = lower.shape[0]
+    if n % BLOCK:
+        raise ValueError(f"matrix size must be a multiple of {BLOCK}, got {n}")
+    blocks = n // BLOCK
+    packed = _block_inverse_kernel()(
+        inputs=[lower],
+        template=[("B", BLOCK), ("BP", BLOCK + 1), ("STRIDE", int(n))],
+        grid=(blocks * BLOCK, 1, 1),
+        threadgroup=(BLOCK, 1, 1),
+        output_shapes=[(blocks, BLOCK, BLOCK)],
+        output_dtypes=[mx.float32],
+    )[0]
+    return packed
+
+
+def inverse_lower(lower, *, diag=None):
+    """Return ``lower``-inverse for a lower-triangular FP32 factor.
+
+    Uses the divide-and-conquer identity
+    ``[[A,0],[B,C]]^-1 = [[A^-1,0],[-C^-1 B A^-1, C^-1]]`` so every step is a
+    dense exact-FP32 GEMM; the diagonal blocks come from one batched launch.
+    """
+
+    n = lower.shape[0]
+    if n % BLOCK:
+        raise ValueError(f"matrix size must be a multiple of {BLOCK}, got {n}")
+    diag = inverse_diagonal_blocks(lower) if diag is None else diag
+    zero_dtype = mx.float32
+
+    def recurse(lo: int, hi: int):
+        width = hi - lo
+        if width <= BLOCK:
+            return mx.contiguous(diag[lo // BLOCK])
+        half = (width // 2 + BLOCK - 1) // BLOCK * BLOCK
+        left = recurse(lo, lo + half)
+        right = recurse(lo + half, hi)
+        cross = mx.contiguous(lower[lo + half:hi, lo:lo + half])
+        corner = -fp32_gemm(fp32_gemm(right, cross), left)
+        top = mx.concatenate(
+            [left, mx.zeros((half, width - half), dtype=zero_dtype)], axis=1,
+        )
+        bottom = mx.concatenate([corner, right], axis=1)
+        return mx.concatenate([top, bottom], axis=0)
+
+    return recurse(0, n)
+
+
+# ---------------------------------------------------------------------------
+# Torch bridge: the quantization pipeline is written against torch tensors.
+# ---------------------------------------------------------------------------
+
+
+def _to_mx(tensor):
+    """Move a torch tensor to MLX.
+
+    ``mx.array(mps_tensor)`` silently reads the wrong memory (it treats the
+    buffer as host data), so the MPS path must go through DLPack.  The torch
+    tensor must outlive the MLX array it feeds, which every caller here does.
+    """
+
+    import torch
+
+    tensor = tensor.detach().float().contiguous()
+    # The copy above is asynchronous on MPS and ``from_dlpack`` reads the raw
+    # buffer, so the barrier has to come *after* it: synchronising first lets
+    # MLX consume a half-written tensor (all zeros in practice).
+    if tensor.device.type == "mps":
+        torch.mps.synchronize()
+    try:
+        # Zero-copy: the DLPack capsule keeps ``tensor`` alive for as long as
+        # MLX holds the view, and every caller keeps the source factor in
+        # scope until the inverse has been evaluated.
+        return mx.from_dlpack(tensor)
+    except Exception:  # pragma: no cover - older MLX without DLPack consumers
+        return mx.array(tensor.cpu().numpy())
+
+
+def _to_torch(array, like):
+    """Move an MLX array back to ``like``'s device and dtype."""
+
+    import torch
+
+    mx.eval(array)
+    # Flush MLX's command queue before torch touches the same Metal device.
+    mx.synchronize()
+    return torch.from_dlpack(array).to(device=like.device, dtype=like.dtype)
+
+
+def reversed_cholesky(H):
+    """Return ``chol_lower(P @ H @ P)`` for the anti-diagonal permutation ``P``."""
+
+    import torch
+
+    return torch.linalg.cholesky(H.flip(0).flip(1))
+
+
+def reversed_cholesky_ex(H):
+    """``cholesky_ex`` variant of :func:`reversed_cholesky` (never raises)."""
+
+    import torch
+
+    factor, info = torch.linalg.cholesky_ex(H.flip(0).flip(1), check_errors=False)
+    return factor, info
+
+
+def inverse_from_reversed_cholesky(factor, like):
+    """Finish ``chol_upper(H^-1)`` from ``chol_lower(P @ H @ P)``.
+
+    ``like`` supplies the destination device and dtype.  ``factor`` must stay
+    alive for the duration of the call: the MPS hand-off is zero-copy.
+    """
+
+    import os as _os
+    _t = _os.environ.get("MX_LINALG_TRACE") == "1"
+    if _t: print("TRACE to_mx", flush=True)
+    source = _to_mx(factor)
+    if _t: print("TRACE eval", flush=True)
+    # Evaluate while ``factor`` still owns the buffer backing ``source``.
+    mx.eval(source)
+    if _t: print("TRACE inverse_lower", flush=True)
+    inverse = inverse_lower(source)
+    if _t: print("TRACE to_torch", flush=True)
+    # ``P @ X @ P`` is a single two-axis flip, never a pair of dense products.
+    return _to_torch(inverse, like).flip((0, 1))
+
+
+def metal_factor_supported(H, *, min_dim: int = MIN_METAL_DIM) -> bool:
+    """Whether the Metal inverse-Cholesky path reproduces the torch result for ``H``.
+
+    The reversal identity reads the mirrored triangle of ``H``, so it is only
+    exactly equivalent for an exactly symmetric matrix; anything else falls
+    back to the torch sequence rather than silently changing the factor.
+    """
+
+    import torch
+
+    if mx is None or H.device.type != "mps":
+        return False
+    if H.dtype is not torch.float32 or H.dim() != 2 or H.shape[0] != H.shape[1]:
+        return False
+    if H.shape[0] < min_dim:
+        return False
+    from ..utils.env import env_flag
+
+    if env_flag(DISABLE_ENV, "0"):
+        return False
+    return bool(torch.equal(H, H.mT))
+
+
+def _pad_to_block(H):
+    """Embed ``H`` in a ``BLOCK``-aligned matrix with an identity tail."""
+
+    import torch
+
+    n = H.shape[0]
+    pad = (-n) % BLOCK
+    if pad == 0:
+        return H, n
+    padded = torch.zeros((n + pad, n + pad), dtype=H.dtype, device=H.device)
+    padded[:n, :n] = H
+    tail = torch.arange(n, n + pad, device=H.device)
+    padded[tail, tail] = 1.0
+    return padded, n
+
+
+def inverse_cholesky_factor(H):
+    """Return the GPT-QModel Hessian factor ``U`` with ``U^T U = H^-1``.
+
+    ``U`` is upper triangular and equals the classic
+    ``cholesky(cholesky_inverse(cholesky(H)), upper=True)`` result, computed
+    with a single Cholesky plus a Metal triangular inverse.  ``H`` must be
+    symmetric positive definite FP32; the caller keeps ownership of ``H``.
+    """
+
+    import os as _os
+
+    import torch
+    _t = _os.environ.get("MX_LINALG_TRACE") == "1"
+    if _t: print("TRACE pad", flush=True)
+    padded, n = _pad_to_block(H)
+    if _t: print("TRACE chol", flush=True)
+    factor = reversed_cholesky(padded)
+    if _t: print("TRACE inv-begin", flush=True)
+    result = inverse_from_reversed_cholesky(factor, H)[:n, :n]
+    if _t: print("TRACE inv-done", flush=True)
+    if not bool(torch.isfinite(result).all().item()):
+        # ``cholesky_inverse`` raises on a singular factor; the Metal kernel
+        # propagates inf/nan, so keep the failure mode identical for callers
+        # that use it to drive a damp retry.
+        raise torch._C._LinAlgError("non-finite inverse Cholesky factor")
+    return result
+
+
+__all__ = [
+    "BLOCK",
+    "DISABLE_ENV",
+    "MIN_METAL_DIM",
+    "fp32_gemm",
+    "inverse_cholesky_factor",
+    "inverse_diagonal_blocks",
+    "inverse_from_reversed_cholesky",
+    "inverse_lower",
+    "metal_factor_supported",
+    "reversed_cholesky",
+    "reversed_cholesky_ex",
+]

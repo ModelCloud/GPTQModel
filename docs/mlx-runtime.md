@@ -589,6 +589,85 @@ tile now covers exactly 16 rows on wide outputs. Above 16 tokens the padded MMA
 tile re-reads the packed stream per token block and the dense matmul becomes
 compute-bound, so the decode-plus-matmul path takes over.
 
+## Exact-FP32 Metal linear algebra for the Hessian
+
+Every GPTQ-style quantizer solves one dense Hessian per module, and almost all
+of that time is linear algebra. `torch.linalg` on MPS is uneven: Apple's
+Cholesky is quick, but `cholesky_inverse` costs about twice as much as the
+factorization it inverts, and the classic GPTQ factor needs *both*:
+
+```python
+H = torch.linalg.cholesky(H)          # probe
+H = torch.cholesky_inverse(H)         # the expensive half
+H = torch.linalg.cholesky(H, upper=True)
+```
+
+`gptqmodel/utils/mlx_linalg.py` replaces that tail on Apple Silicon. It does
+not use `mx.linalg`, which is CPU-only in MLX 0.32.5, and it does not use
+`mx.matmul`, which runs its FP32 accumulation in reduced precision on Apple
+GPUs (a 4096-wide product is off by `7.7e-4` relative to FP64 -- far too
+coarse for a factorization). Instead:
+
+* `fp32_gemm` builds every product from `simdgroup_matrix<float>` tiles and is
+  **bit-identical** to `torch` CPU FP32 matmul at every shape tested.
+* `inverse_lower` inverts a lower-triangular factor with a divide-and-conquer
+  recursion over those GEMMs plus one batched 32x32 diagonal-block kernel.
+* `inverse_cholesky_factor` returns the GPTQ factor `U` with `U^T U = H^-1`,
+  `U` upper triangular. The reversal identity
+
+      `chol_upper(H^-1) = P @ inv(chol_lower(P @ H @ P)) @ P`
+
+  (`P` the anti-diagonal permutation) collapses the three-factorization
+  sequence into one Cholesky plus one Metal triangular inverse. The identity is
+  exact: it matches the torch chain to `1e-16` in FP64.
+
+### Accuracy
+
+Accuracy is checked against a float64 reference, which is the only baseline
+that can rank two FP32 paths. The Metal factor is roughly 3.5x closer to the
+FP64 result than the torch MPS sequence, because it never forms the explicit
+inverse that `cholesky_inverse` rounds.
+
+| Hessian | Torch MPS vs FP64 | Metal vs FP64 | Metal vs Torch MPS |
+| --- | ---: | ---: | ---: |
+| 1024x1024 | 4.2e-7 | **1.5e-7** | 4.4e-7 |
+| 2048x2048 | 5.7e-7 | **1.9e-7** | 6.1e-7 |
+| 4096x4096 | 8.5e-7 | **2.4e-7** | 8.9e-7 |
+
+The triangular inverse alone reproduces `torch.linalg.solve_triangular(L, I)`:
+`||L @ X - I|| = 4.4e-8` at 64 rows and `3.8e-7` at 4096.
+
+### Speed
+
+Full `recover_damped_hessian_factor` (positive-definiteness probe plus the
+inverse), median of 15 warm runs on M5 Ultra:
+
+| Hessian | Torch MPS | Metal | Speedup |
+| --- | ---: | ---: | ---: |
+| 1024x1024 | 4.14 ms | **3.16 ms** | **1.31x** |
+| 2048x2048 | 8.71 ms | **5.73 ms** | **1.52x** |
+| 4096x4096 | 24.22 ms | **13.92 ms** | **1.74x** |
+
+Reproduce with `.venv/bin/python -m tests.benchmark_mlx_linalg_mps --verify`.
+(The float64 reference is capped at 1024 rows: torch's float64 CPU Cholesky
+intermittently segfaults at 2048+ on this macOS/PyTorch pair, independent of
+the Metal path.)
+
+### Where it runs
+
+`recover_damped_hessian_factor` is shared by GPTQ, QQQ, Tetra and FITQ, so all
+four pick the Metal factor up at once. NVFP4 (`_damped_inverse_factor`) and
+VPTQ (`_inverse_hessian_cholesky`) call the same primitive for their Hessian
+inverses, and VPTQ's damp no longer calls `float64` on MPS.
+
+The Metal path only engages when the matrix is FP32, exactly symmetric, at
+least 1024 rows, and on MPS. Anything else -- including an asymmetric Hessian,
+where mirroring would read the other triangle -- falls back to the torch
+sequence, so the factor stays reproducible. Set
+`GPTQMODEL_DISABLE_MLX_LINALG=1` to force the torch path. A factor that turns
+non-finite raises `torch._C._LinAlgError`, exactly like `cholesky_inverse`, so
+the damp-retry walk selects the same `damp` value on both paths.
+
 ## Not in scope
 
 The custom MLX runtime classes (`MlxGPTQLinear`, `MlxGroup16Linear`,

@@ -112,6 +112,18 @@ def _is_memory_allocation_failure(exc: BaseException) -> bool:
     return "out of memory" in text
 
 
+def _mlx_linalg():
+    """Import the Metal linear algebra lazily.
+
+    Loading ``mlx.core`` initializes Metal; a CPU or CUDA run must not pay for
+    it just because the quantizers import this module.
+    """
+
+    from ..utils import mlx_linalg
+
+    return mlx_linalg
+
+
 def _finite_value_limit(weight_dtype: torch.dtype) -> Optional[float]:
     """Largest magnitude a weight grid may reconstruct in ``weight_dtype``.
 
@@ -704,9 +716,27 @@ def recover_damped_hessian_factor(
     reproducible from the original matrix. ``damp_auto_increment == 0`` is
     the explicit no-recovery control: one attempt, then ``None``.
 
+    On Apple Silicon the factor is produced by the Metal path in
+    :mod:`gptqmodel.utils.mlx_linalg`: the reversal identity
+    ``chol_upper(H^-1) = P inv(chol_lower(P H P)) P`` collapses the classic
+    ``cholesky -> cholesky_inverse -> cholesky`` triple into one Cholesky plus
+    an exact-FP32 triangular inverse. It is both faster and measurably closer
+    to the FP64 reference than the torch MPS sequence, and it falls back to
+    that sequence whenever the matrix is not exactly symmetric FP32.
+
     Returns ``(factor, used_damp)``; ``(None, 1.0)`` when no candidate works.
     ``H`` is mutated in place, ending on the last diagonal floor tried.
     """
+
+    # The Metal path is probed once per Hessian: it needs an exactly
+    # symmetric FP32 matrix and is only a win above a minimum size.
+    metal_supported = None
+
+    def use_metal() -> bool:
+        nonlocal metal_supported
+        if metal_supported is None:
+            metal_supported = _mlx_linalg().metal_factor_supported(H)
+        return metal_supported
 
     # Capture a writable view of the Hessian diagonal so we can restore it between attempts.
     diag_view = H.diagonal()
@@ -729,6 +759,17 @@ def recover_damped_hessian_factor(
                     block_size=npu_block_size,
                 )
 
+            if use_metal():
+                # Same positive-definiteness probe, taken on the mirrored
+                # matrix so the factor feeds the Metal inverse directly.
+                factor, info = _mlx_linalg().reversed_cholesky_ex(H)
+                info_value = int(info.item())
+                if info_value != 0:
+                    last_error = f"torch.linalg.cholesky_ex info={info_value}"
+                    del factor
+                    return None
+                return factor
+
             # ``cholesky_ex`` reports a non positive-definite input through
             # ``info`` instead of raising, so failed probes stay cheap.
             H2, info = torch.linalg.cholesky_ex(H, check_errors=False)
@@ -749,6 +790,14 @@ def recover_damped_hessian_factor(
 
         if H.device.type == "npu":
             return cholesky_result
+        if use_metal():
+            factor = _mlx_linalg().inverse_from_reversed_cholesky(cholesky_result, H)
+            # ``cholesky_inverse`` raises on a singular factor; the Metal
+            # kernel propagates inf/nan instead, so fail the candidate here to
+            # keep the damp-retry walk identical.
+            if not bool(torch.isfinite(factor).all().item()):
+                raise torch._C._LinAlgError("non-finite Hessian inverse factor")
+            return factor
         if H.device.type in ("cpu", "cuda"):
             # cholesky_inverse permits the factor as its output.
             # Reuse that buffer while keeping H intact for damp retries.

@@ -602,6 +602,10 @@ def _damped_inverse_factor(hessian: torch.Tensor, damp_percent: float) -> torch.
         work = hessian.clone()
         work.diagonal().add_(value * diagonal.mean())
         try:
+            from ..utils import mlx_linalg
+
+            if mlx_linalg.metal_factor_supported(work):
+                return mlx_linalg.inverse_cholesky_factor(work)
             cholesky = torch.linalg.cholesky(work)
             inverse = torch.cholesky_inverse(cholesky)
             return torch.linalg.cholesky(inverse, upper=True)
