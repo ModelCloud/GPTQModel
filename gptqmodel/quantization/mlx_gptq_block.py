@@ -42,6 +42,7 @@ _SOURCE = r"""
     // two.  Two columns apart, a slot is only rewritten after a barrier every
     // lane has passed since its read, so the reuse is ordered.
     threadgroup float shared_delta[2];
+    threadgroup float shared_value[2];
     float scale = scales[row];
     float zero = zeros[row];
     // Lane j owns column j in a register.  The in-block propagation only ever
@@ -60,15 +61,29 @@ _SOURCE = r"""
             float scaled = raw / d;
             quantized[base + i] = q;
             scaled_error[base + i] = scaled;
+            if (HAS_CORRECTION) {
+                pre_update[base + i] = w;
+            }
             // The loss term is the same elementwise expression the eager loop
             // builds with ``raw.square() / diagonal.square()`` and then halves;
             // folding it here saves two passes over the block per group.
             losses[base + i] = ((raw * raw) / (d * d)) * 0.5f;
             shared_delta[i & 1u] = scaled;
+            shared_value[i & 1u] = w;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         float delta = shared_delta[i & 1u];
-        if (lane >= i) {
+        if (HAS_CORRECTION) {
+            // GPTAQ subtracts the activation correction from the same step:
+            // ``w -= delta * Hinv[i, j] - value * P[i, j]``, with ``value`` the
+            // column's pre-update working weight, exactly like the eager loop.
+            float value = shared_value[i & 1u];
+            if (lane >= i) {
+                float step = delta * hinv[i * B + lane];
+                float fix = value * correction[i * B + lane];
+                w = w - (step - fix);
+            }
+        } else if (lane >= i) {
             // Two roundings, exactly like ``mul`` then ``sub`` in torch: a
             // contracted FMA would change the last bit of the weight.
             float step = delta * hinv[i * B + lane];
@@ -99,8 +114,14 @@ def _kernel(block: int):
         raise RuntimeError("mlx.core is not installed")
     return mx.fast.metal_kernel(
         name=_KERNEL_NAME,
-        input_names=["weight", "hinv", "scales", "zeros"],
-        output_names=["quantized", "updated", "losses", "scaled_error"],
+        input_names=["weight", "hinv", "scales", "zeros", "correction"],
+        output_names=[
+            "quantized",
+            "updated",
+            "losses",
+            "scaled_error",
+            "pre_update",
+        ],
         source=_SOURCE,
     )
 
@@ -152,17 +173,26 @@ def gptq_block_update_mlx(
     start: int,
     stop: int,
     maxq: int,
+    correction=None,
 ):
     """Run one block segment of the GPTQ column loop on Metal.
 
     ``weight`` is the ``[rows, block]`` FP32 block, ``hinv`` its
     ``[block, block]`` inverse-Hessian diagonal block, and ``scales``/``zeros``
     are the per-row grid parameters in force for columns ``[start, stop)``.
-    Returns ``(quantized, updated, losses, scaled_error)`` on the caller's
-    device, all ``[rows, block]``. ``losses`` already carries the eager loop's
-    ``raw**2 / diagonal**2 / 2`` term, so the caller only has to sum it.
+    Returns ``(quantized, updated, losses, scaled_error, pre_update)`` on the
+    caller's device, all ``[rows, block]``. ``losses`` already carries the eager
+    loop's ``raw**2 / diagonal**2 / 2`` term, so the caller only has to sum it.
 
-    Only the ``[start, stop)`` columns of the three column-wise outputs are
+    ``correction`` is GPTAQ's ``[block, block]`` activation-correction block.
+    When it is given the update subtracts ``delta * Hinv[i, j] -
+    value * correction[i, j]`` exactly like the eager GPTAQ loop, and
+    ``pre_update`` holds each column's working weight before its own update
+    (the eager loop's ``W1_pre``), which the inter-block propagation needs.
+    Without it the plain GPTQ update runs and ``pre_update`` is left
+    uninitialized.
+
+    Only the ``[start, stop)`` columns of the column-wise outputs are
     meaningful; the rest of those buffers is left as allocated. ``updated``
     covers the whole block, because the in-block error propagation reaches
     every column at or after ``start``, exactly like the eager loop.
@@ -186,7 +216,21 @@ def gptq_block_update_mlx(
             return tensor.reshape(rows)
         return tensor.reshape(1).expand(rows)
 
-    inputs = [weight, hinv, per_row(scales).float(), per_row(zeros).float()]
+    has_correction = correction is not None
+    if has_correction:
+        if correction.shape != (block, block):
+            raise ValueError("correction must match the block shape")
+    else:
+        # The kernel never reads this when the template flag is off.
+        correction = weight.new_zeros(1)
+
+    inputs = [
+        weight,
+        hinv,
+        per_row(scales).float(),
+        per_row(zeros).float(),
+        correction,
+    ]
     kernel = _kernel(block)
     inputs, _backing = _to_mx(inputs)
     outputs = kernel(
@@ -196,11 +240,12 @@ def gptq_block_update_mlx(
             ("START", int(start)),
             ("STOP", int(stop)),
             ("MAXQ", int(maxq)),
+            ("HAS_CORRECTION", int(has_correction)),
         ],
         grid=(block * rows, 1, 1),
         threadgroup=(block, 1, 1),
-        output_shapes=[(rows, block), (rows, block), (rows, block), (rows, block)],
-        output_dtypes=[mx.float32, mx.float32, mx.float32, mx.float32],
+        output_shapes=[(rows, block)] * 5,
+        output_dtypes=[mx.float32] * 5,
     )
     # Every output must be evaluated before the input buffers are released:
     # the hand-off is zero-copy.

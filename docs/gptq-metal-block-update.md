@@ -103,3 +103,36 @@ loop, as does CUDA, which has its own fused kernel.
 
 Set `GPTQMODEL_DISABLE_MLX_GPTQ_BLOCK=1` to force the eager loop. The switch is
 checked per layer, so a run can mix both paths without changing results.
+
+## GPTAQ
+
+GPTAQ adds one term to the same loop: the update becomes
+
+```
+w -= delta * Hinv[i, j] - value * correction[i, j]
+```
+
+with `value` the column's pre-update working weight and `correction` the
+activation-correction block. The kernel takes both through a `HAS_CORRECTION`
+template flag, broadcasts `value` alongside `delta` in a second double-buffered
+scalar, and emits `pre_update` (the eager loop's `W1_pre`) so the trailing
+propagation can apply the matching `W1_pre @ correction` term.
+
+The propagation itself stays in torch, exactly like the plain GPTQ path, which
+is what keeps the result bit-identical. `mlx_gptaq`'s whole-weight kernel, by
+contrast, runs the propagation in MLX and lands about `1e-7` relative away from
+torch across groups — accurate, but not something to swap in silently.
+
+GPTAQ shares the tail with the eager path, so the `desc_act` /
+`act_group_aware` permutation restore, `g_idx` construction, narrowing and
+packing are unchanged. Only static groups, the MSE shrink grid, TP padding and
+a block size that differs from the group keep the eager loop.
+
+| Layer | Metal block update | Eager column loop | Speedup |
+| --- | ---: | ---: | ---: |
+| 1024x1024 | **17.9 ms** | 138.0 ms | **7.71x** |
+| 2048x2048 | **39.6 ms** | 273.0 ms | **6.90x** |
+| 4096x4096 | **83.9 ms** | 559.3 ms | **6.67x** |
+
+Square layers, 64 calibration rows, 4-bit group 128, alpha 0.25, median of 3
+runs. Weights and `avg_loss` are bit-identical in every row.
