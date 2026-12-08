@@ -3,6 +3,7 @@
 """Released Nemotron Omni metadata cannot select checkpoint Python."""
 
 import json
+import logging
 import re
 from pathlib import Path
 
@@ -350,6 +351,20 @@ def legacy_checkpoint(path):
     config["sound_config"]["model_type"] = "parakeet"
     (path / "config.json").write_text(json.dumps(config))
     return model, marker, state
+
+
+def test_released_namespace_load_report_ignores_unused_tensors(tmp_path, caplog):
+    legacy_checkpoint(tmp_path)
+    with caplog.at_level(logging.WARNING):
+        model = GPTQModel.load(str(tmp_path), dtype=torch.float32, device="cpu").model
+    report = "\n".join(
+        record.getMessage() for record in caplog.records if "LOAD REPORT" in record.getMessage()
+    )
+    assert "UNEXPECTED" not in report
+    assert "MISSING" not in report
+    # Derived from the vision config, so the load must restore it instead of
+    # keeping the empty storage Transformers allocates for a missing buffer.
+    assert torch.equal(model.vision_model.summary_idxs, torch.tensor([0, 1]))
 
 
 def test_source_format_load_conversion_and_corrupt_tensor_repair_retry(tmp_path):
