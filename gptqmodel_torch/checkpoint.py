@@ -17,12 +17,12 @@ from tempfile import TemporaryDirectory
 
 import torch
 from datashoal import SafeTensors
-from datashoal.torch_ranges import CheckpointIndex
 
 from .awq_quantize import quantize_awq_weight
 from .checkpoint_metadata import checkpoint_config as checkpoint_config
 from .checkpoint_metadata import source_file as _source_file
 from .checkpoint_metadata import unique_object as _unique_object
+from .datashoal_limits import CheckpointIndex
 
 
 _SHARD_BYTES = 256 * 1024**2
