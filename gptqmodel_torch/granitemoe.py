@@ -7,7 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from .checkpoint import CheckpointIndexView
-from .granite import StandaloneGranite, _GraniteSWAAttention, _GraniteSWASchedule
+from .granite import StandaloneGranite, _GraniteSWAAttention
 from .llama import _MLP, _Attention, _positive_int, _RMSNorm, packed_linear
 from .mixtral import apply_experts, normalize_expert_index
 
@@ -124,9 +124,7 @@ class _GraniteMoeSWALayer(_GraniteMoeLayer):
     attention_class = _GraniteSWAAttention
 
 
-class StandaloneGraniteMoeSWA(_GraniteSWASchedule, StandaloneGraniteMoeShared):
+class StandaloneGraniteMoeSWA(StandaloneGraniteMoeShared):
     family = "granitemoe_swa"
     layer_class = _GraniteMoeSWALayer
-
-    def __init__(self, config):
-        super().__init__({"rms_norm_eps": 1e-6, **config})
+    uses_swa_schedule = True
