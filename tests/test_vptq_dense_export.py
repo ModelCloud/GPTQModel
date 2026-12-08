@@ -51,15 +51,17 @@ def _source(tmp_path, *, bias=False):
     return path
 
 
-def _quantize(source):
-    config = VPTQConfig(
-        bits=2,
-        group_size=32,
-        vector_lens=[-1, 8],
-        num_centroids=[-1, 16],
-        num_res_centroids=[-1, 4],
-        device="cpu",
-    )
+def _quantize(source, **overrides):
+    kwargs = {
+        "bits": 2,
+        "group_size": 32,
+        "vector_lens": [-1, 8],
+        "num_centroids": [-1, 16],
+        "num_res_centroids": [-1, 4],
+        "device": "cpu",
+    }
+    kwargs.update(overrides)
+    config = VPTQConfig(**kwargs)
     model = GPTQModel.load(
         str(source), quantize_config=config, dtype=torch.float16, backend=BACKEND.TORCH
     )
@@ -153,3 +155,31 @@ def test_vptq_dense_export_resume_keeps_the_same_tensors(tmp_path):
     assert set(first) == set(second)
     for name, tensor in first.items():
         assert torch.equal(second[name], tensor), name
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"enable_norm": True, "enable_perm": True},
+        {
+            "vector_lens": [4, 8],
+            "num_centroids": [8, 16],
+            "npercent": 0.1,
+        },
+    ],
+    ids=["norm-perm", "outlier"],
+)
+def test_vptq_dense_export_covers_the_optional_codebook_buffers(
+    tmp_path, overrides
+):
+    model = _quantize(_source(tmp_path), **overrides)
+    expected, _ = _kernel_state(model)
+
+    checkpoint = tmp_path / "checkpoint"
+    model.save_quantized(str(checkpoint))
+    dense = tmp_path / "dense"
+    dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu")
+    state = _read_dense(dense)
+
+    for name, weight in expected.items():
+        assert torch.equal(state[name], weight), name
