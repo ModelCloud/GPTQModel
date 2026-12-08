@@ -381,30 +381,29 @@ rounding up to 48 tokens (`4.1e-4` to `1.2e-6`). See
 It now also handles `q4nx` and `r4nx`: the packed 16x16 tiles are unpacked to
 their 64 zero-prefixed states, decoded with the Q4NX nibble-sum or R4NX
 signed-byte map, reordered with the tensor-core permutation, and multiplied on
-Metal. Up to 48 tokens use a fused GEMV that decodes each needed state inside
-the kernel. Wider batches decode the inner weight once when it fits 16 Mi values
-(64 MB FP32); larger layers decode 2048 output columns at a time. A 11008-column
-layer drops from 12.0 ms to 7.9 ms at 128 tokens, where decoding the whole inner
-weight in one call is only marginally faster and peaks near 1.9 GB.
+Metal. Up to 32 tokens use a fused GEMV that decodes each needed state inside
+the kernel. Wider batches decode the inner weight once when it fits 48 Mi values
+(192 MB FP32); larger layers decode 4096 output columns at a time. The decode
+gathers a 256-entry byte table instead of shifting int64 products, which takes a
+4096 x 11008 layer from 8.03 ms to 2.66 ms at 128 tokens and from 8.16 ms to
+2.95 ms at 512.
 
 | Codebook | Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch | Relative L2 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Q4NX 2.5 bpw | 1 | 18.9 ms | 3.83 ms | **0.32 ms** | **12.0x** | 6.5e-07 |
-| Q4NX 2.5 bpw | 8 | 19.4 ms | 3.96 ms | **0.44 ms** | **9.1x** | 6.6e-07 |
+| Q4NX 2.5 bpw | 1 | 18.9 ms | 4.77 ms | **0.33 ms** | **14.6x** | 1.2e-06 |
+| Q4NX 2.5 bpw | 8 | 19.4 ms | 4.03 ms | **0.44 ms** | **9.1x** | 1.3e-06 |
 | Q4NX 2.5 bpw | 32 | 20.1 ms | 4.03 ms | **0.91 ms** | **4.4x** | 8.2e-07 |
-| Q4NX 2.5 bpw | 48 | 21.1 ms | 4.13 ms | **1.44 ms** | **2.9x** | 9.8e-07 |
-| Q4NX 2.5 bpw | 128 | 22.3 ms | 4.45 ms | **2.78 ms** | **1.60x** | 8.4e-04 |
-| Q4NX 2.5 bpw | 512 | 27.8 ms | 4.72 ms | **2.93 ms** | **1.61x** | 8.4e-04 |
-| R4NX 4.0 bpw | 1 | 18.4 ms | 3.68 ms | **0.29 ms** | **12.5x** | 6.3e-07 |
-| R4NX 4.0 bpw | 8 | 18.8 ms | 3.92 ms | **0.42 ms** | **9.4x** | 6.8e-07 |
-| R4NX 4.0 bpw | 32 | 19.5 ms | 3.95 ms | **0.89 ms** | **4.5x** | 8.5e-07 |
-| R4NX 4.0 bpw | 48 | 20.4 ms | 4.08 ms | **1.39 ms** | **2.9x** | 1.0e-06 |
-| R4NX 4.0 bpw | 128 | 21.8 ms | 4.39 ms | **2.51 ms** | **1.75x** | 4.2e-04 |
-| R4NX 4.0 bpw | 512 | 27.2 ms | 4.67 ms | **2.66 ms** | **1.76x** | 4.2e-04 |
+| Q4NX 2.5 bpw | 128 | 22.4 ms | 4.58 ms | **1.11 ms** | **4.1x** | 8.4e-04 |
+| Q4NX 2.5 bpw | 512 | 27.9 ms | 4.88 ms | **1.28 ms** | **3.8x** | 8.4e-04 |
+| R4NX 4.0 bpw | 1 | 18.5 ms | 3.73 ms | **0.29 ms** | **12.9x** | 1.3e-06 |
+| R4NX 4.0 bpw | 8 | 18.9 ms | 4.01 ms | **0.42 ms** | **9.6x** | 1.3e-06 |
+| R4NX 4.0 bpw | 32 | 19.5 ms | 3.95 ms | **0.88 ms** | **4.5x** | 8.5e-07 |
+| R4NX 4.0 bpw | 128 | 21.9 ms | 4.57 ms | **1.14 ms** | **4.0x** | 4.2e-04 |
+| R4NX 4.0 bpw | 512 | 27.5 ms | 4.84 ms | **1.30 ms** | **3.7x** | 4.2e-04 |
 
-The fused GEMV matches the Torch FP32 reference at relative L2 `1e-6` and now
-covers up to 48 tokens; decoded prefill stays at `8.4e-4` for Q4NX and `4.2e-4`
-for R4NX. `AUTO` keeps EXL3 on the Torch backend on Apple Silicon, so select
+The fused GEMV matches the Torch FP32 reference at relative L2 `1e-6` and
+covers 32 tokens; decoded prefill stays at `8.4e-4` for Q4NX and `4.2e-4` for
+R4NX. `AUTO` keeps EXL3 on the Torch backend on Apple Silicon, so select
 `backend="mlx"` explicitly. See
 [EXL3 native decode](exl3-native-decode.md#apple-silicon-mlxmetal).
 
