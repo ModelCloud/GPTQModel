@@ -8,6 +8,7 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
+from tests.piece_model_fixture import write_test_piece_model
 from tests.port_assets import PORTS, read_port_json
 from tests.test_standalone_llama import _CALIBRATION_IDS, compare_decoding, convert_sharded
 
@@ -18,7 +19,6 @@ _FIXTURE = PORTS / "pangu_alpha/fixtures"
 @pytest.fixture(scope="module", params=["convert", "calibrate_gptq_v2"])
 def packed_pangu(request, tmp_path_factory):
     pytest.importorskip("jieba", reason="The integrated PanGu reference loader requires jieba")
-    spm = pytest.importorskip("sentencepiece")
 
     from gptqmodel.models.ports.pangu_alpha import GPTPanguConfig, GPTPanguForCausalLM
     from gptqmodel.models.ports.pangu_alpha.tokenization_pangu import GPTPanguTokenizer
@@ -38,12 +38,8 @@ def packed_pangu(request, tmp_path_factory):
         model.transformer.ln_f.bias.uniform_(-0.08, 0.08)
         model.transformer.wqe.weight.mul_(2.0)
     model.save_pretrained(dense, max_shard_size="48KB")
-    corpus = root / "corpus.txt"
-    corpus.write_text("The quick brown fox jumps over the lazy dog.\n" * 8)
-    spm.SentencePieceTrainer.train(
-        input=str(corpus), model_prefix=str(dense / "vocab"), vocab_size=64, hard_vocab_limit=False, minloglevel=2,
-    )
-    GPTPanguTokenizer(dense / "vocab.model", eos_token="</s>", pad_token="<unk>").save_pretrained(dense)
+    vocabulary = write_test_piece_model(dense / "vocab.model")
+    GPTPanguTokenizer(vocabulary, eos_token="</s>", pad_token="<unk>").save_pretrained(dense)
     output = convert_sharded(dense, root / "packed", request.param)
     assert (output / "vocab.model").read_bytes() == (dense / "vocab.model").read_bytes()
     return output

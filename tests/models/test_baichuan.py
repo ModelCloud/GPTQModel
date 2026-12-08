@@ -3,8 +3,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-import importlib.util
-
 from model_test import ModelTest
 
 
@@ -26,8 +24,4 @@ class TestBaiChuan(ModelTest):
     ASSERT_INFERENCE = True
 
     def test_baichuan(self):
-        # Tokenizer normalization belongs to Tokenicer; modeling is package-owned.
-        if importlib.util.find_spec("sentencepiece") is None:
-            self.skipTest("Baichuan tokenizer requires sentencepiece")
-
         self.quantize_and_evaluate()

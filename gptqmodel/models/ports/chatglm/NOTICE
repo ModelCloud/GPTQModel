@@ -9,6 +9,5 @@ LICENSE). The model rotary helper also retains the labml.ai MIT notice in
 LICENSE.rope. No trained model weights are included; checkpoint weight licenses
 remain separate.
 
-SentencePiece and TikToken are separately installed dependencies, not vendored
-here. Tests fetch only the hash-pinned tokenizer data assets; runtime never
-downloads or imports checkpoint Python.
+Tokenicer reads the legacy vocabulary assets. Tests fetch only hash-pinned
+tokenizer data assets. The runtime loads tokenizer code from the package.
