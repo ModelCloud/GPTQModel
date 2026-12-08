@@ -7,10 +7,10 @@ from types import SimpleNamespace
 import pytest
 from model_test import ModelTest
 from PIL import Image
-from transformers import AutoModelForImageTextToText
 
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.llava import LlavaQModel
+from gptqmodel.models.local import LocalModelLoader
 
 
 def test_llava_model_type_selects_image_text_definition(monkeypatch):
@@ -20,13 +20,17 @@ def test_llava_model_type_selects_image_text_definition(monkeypatch):
         lambda path, trust_remote_code=False: trust_remote_code,
     )
     monkeypatch.setattr(
-        auto.AutoConfig,
-        "from_pretrained",
+        auto,
+        "load_model_config",
         lambda *args, **kwargs: SimpleNamespace(model_type="llava"),
     )
 
     assert auto.check_and_get_model_definition("/tmp/llava") is LlavaQModel
-    assert LlavaQModel.loader is AutoModelForImageTextToText
+    assert isinstance(LlavaQModel.loader, LocalModelLoader)
+    assert (
+        LlavaQModel.loader.model_class
+        == "gptqmodel.models.ports.native.auto.NativeForImageTextToText"
+    )
 
 
 def test_llava_definition_targets_the_nested_llama_decoder():
