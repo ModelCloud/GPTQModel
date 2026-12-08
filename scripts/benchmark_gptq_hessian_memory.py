@@ -13,6 +13,7 @@ import torch
 
 from gptqmodel.quantization.config import GPTQConfig
 from gptqmodel.quantization.gptq import GPTQ
+from gptqmodel.utils.torch_linalg import cholesky_upper
 
 
 def allocating_reference(hessian: torch.Tensor, damp_percent: float) -> torch.Tensor:
@@ -20,7 +21,7 @@ def allocating_reference(hessian: torch.Tensor, damp_percent: float) -> torch.Te
     original = diagonal.clone()
     diagonal.add_(damp_percent * torch.mean(original))
     chol = torch.linalg.cholesky(hessian)
-    factor = torch.linalg.cholesky(torch.cholesky_inverse(chol), upper=True)
+    factor = cholesky_upper(torch.cholesky_inverse(chol))
     diagonal.copy_(original)
     return factor
 

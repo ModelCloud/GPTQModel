@@ -64,6 +64,7 @@ import torch
 
 from ..quantization.quantizer import _neutralize_dead_columns
 from .calibration import iter_calibration_windows
+from .torch_linalg import cholesky_upper
 
 
 #: Canonical name per width. Use these outside the ttnn call site.
@@ -582,7 +583,7 @@ def gptq_solve_blockfloat(
     except Exception:  # pragma: no cover - singular Hessian
         hinv = torch.linalg.pinv(h)
     try:
-        hinv = torch.linalg.cholesky(hinv, upper=True)
+        hinv = cholesky_upper(hinv)
     except Exception:
         # Damping left the inverse non-positive-definite (a rank-deficient
         # Hessian). Nudge the diagonal so the factor exists rather than falling
@@ -590,7 +591,7 @@ def gptq_solve_blockfloat(
         # avoid.
         eye = torch.eye(in_features, dtype=hinv.dtype)
         jitter = torch.finfo(hinv.dtype).eps * torch.diag(hinv).abs().mean()
-        hinv = torch.linalg.cholesky(hinv + eye * jitter.clamp_min(1e-12), upper=True)
+        hinv = cholesky_upper(hinv + eye * jitter.clamp_min(1e-12))
 
     # The hardware fixes one exponent per 16-wide block of a row, so derive those
     # exponents from the *original* weights before the solve starts. Recomputing
@@ -688,12 +689,12 @@ def _gptq_solve_blockfloat_out(
     h += torch.eye(in_features, dtype=h.dtype) * (damp * torch.mean(torch.diag(h)))
     try:
         hinv = torch.cholesky_inverse(torch.linalg.cholesky(h))
-        hinv = torch.linalg.cholesky(hinv, upper=True)
+        hinv = cholesky_upper(hinv)
     except Exception:
         hinv = torch.linalg.inv(h)
         eye = torch.eye(in_features, dtype=hinv.dtype)
         jitter = torch.finfo(torch.float32).eps * torch.diag(hinv).abs().mean()
-        hinv = torch.linalg.cholesky(hinv + eye * jitter.clamp_min(1e-12), upper=True)
+        hinv = cholesky_upper(hinv + eye * jitter.clamp_min(1e-12))
     hinv = hinv.to(torch.float32)
 
     q = torch.zeros_like(w)

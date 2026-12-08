@@ -25,6 +25,7 @@ from typing import Optional
 import torch
 
 from ..utils.logger import setup_logger
+from ..utils.torch_linalg import cholesky_upper
 
 
 log = setup_logger()
@@ -608,7 +609,7 @@ def _damped_inverse_factor(hessian: torch.Tensor, damp_percent: float) -> torch.
                 return mlx_linalg.inverse_cholesky_factor(work)
             cholesky = torch.linalg.cholesky(work)
             inverse = torch.cholesky_inverse(cholesky)
-            return torch.linalg.cholesky(inverse, upper=True)
+            return cholesky_upper(inverse)
         except (torch._C._LinAlgError, RuntimeError) as exc:
             last_error = exc
     raise RuntimeError("NVFP4 Hessian inverse failed after increasing damping") from last_error

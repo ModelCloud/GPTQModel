@@ -8,9 +8,9 @@ only meaningful if the factor stays at least as accurate as the sequence it
 replaces. Speed is the median of warm runs of the full
 ``recover_damped_hessian_factor`` (probe plus inverse).
 
-The float64 reference is capped at 1024 rows because torch's float64 CPU
-Cholesky intermittently segfaults at 2048+ on this macOS/PyTorch pair. Larger
-sizes compare the two FP32 paths against each other instead.
+The float64 reference is computed through ``cholesky_upper`` because macOS
+Accelerate corrupts the heap on its raw ``uplo='U'`` path for float64
+(see docs/macos-accelerate-upper-cholesky.md).
 
     .venv/bin/python -m tests.benchmark_mlx_linalg_mps --verify
 """
@@ -25,9 +25,7 @@ import time
 import numpy as np
 import torch
 
-
-#: Above this size the FP64 CPU reference is skipped (torch segfaults here).
-FP64_REFERENCE_MAX = 1024
+from gptqmodel.utils.torch_linalg import cholesky_upper
 
 
 def _relative(actual, expected) -> float:
@@ -38,7 +36,7 @@ def _relative(actual, expected) -> float:
 
 def _reference_factor(H: torch.Tensor) -> torch.Tensor:
     factor = torch.linalg.cholesky(H)
-    return torch.linalg.cholesky(torch.cholesky_inverse(factor), upper=True)
+    return cholesky_upper(torch.cholesky_inverse(factor))
 
 
 def _median_ms(fn, iterations: int) -> float:
@@ -72,13 +70,11 @@ def main() -> None:
         torch.manual_seed(0)
         a = torch.randn(n, n, dtype=torch.float64)
         base = a @ a.T + n * torch.eye(n, dtype=torch.float64)
-        reference = None
-        if n <= FP64_REFERENCE_MAX:
-            # The recovery damps the diagonal itself; build the reference from
-            # the same damped matrix so the error is not just the damping.
-            damped = base.clone()
-            damped.diagonal().add_(0.01 * damped.diagonal().mean())
-            reference = _reference_factor(damped)
+        # The recovery damps the diagonal itself; build the reference from the
+        # same damped matrix so the error is not just the damping.
+        damped = base.clone()
+        damped.diagonal().add_(0.01 * damped.diagonal().mean())
+        reference = _reference_factor(damped)
         H = base.float().to("mps")
 
         os.environ["GPTQMODEL_DISABLE_MLX_LINALG"] = "1"
@@ -95,22 +91,17 @@ def main() -> None:
             args.iterations,
         )
 
-        if reference is None:
-            accuracy_rows.append((n, None, None, _relative(metal_factor, torch_factor)))
-        else:
-            torch_error = _relative(torch_factor, reference)
-            metal_error = _relative(metal_factor, reference)
-            accuracy_rows.append((n, torch_error, metal_error, _relative(metal_factor, torch_factor)))
-            if args.verify and metal_error > torch_error * 1.25:
-                raise SystemExit(f"accuracy regressed at n={n}: {metal_error:.2e} vs {torch_error:.2e}")
+        torch_error = _relative(torch_factor, reference)
+        metal_error = _relative(metal_factor, reference)
+        accuracy_rows.append((n, torch_error, metal_error, _relative(metal_factor, torch_factor)))
+        if args.verify and metal_error > torch_error * 1.25:
+            raise SystemExit(f"accuracy regressed at n={n}: {metal_error:.2e} vs {torch_error:.2e}")
         speed_rows.append((n, torch_ms, metal_ms, torch_ms / metal_ms))
 
     print("| Hessian | Torch MPS vs FP64 | Metal vs FP64 | Metal vs Torch MPS |")
     print("| --- | ---: | ---: | ---: |")
     for n, torch_error, metal_error, cross in accuracy_rows:
-        left = "-" if torch_error is None else f"{torch_error:.1e}"
-        right = "-" if metal_error is None else f"{metal_error:.1e}"
-        print(f"| {n}x{n} | {left} | {right} | {cross:.1e} |")
+        print(f"| {n}x{n} | {torch_error:.1e} | {metal_error:.1e} | {cross:.1e} |")
 
     print()
     print("| Hessian | Torch MPS | Metal | Speedup |")

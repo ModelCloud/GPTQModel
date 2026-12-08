@@ -31,6 +31,7 @@ from ..utils.kernel import resolve_kernel_config
 from ..utils.logger import setup_logger
 from ..utils.p2p import p2p_all_enabled, safe_move_to
 from ..utils.rocm import quant_blas_backend
+from ..utils.torch_linalg import cholesky_upper
 from .conv_padding import conv_padding_pairs, pad_mode
 from .fallback_smooth import (
     affine_range_with_zero,
@@ -802,11 +803,8 @@ def recover_damped_hessian_factor(
             # cholesky_inverse permits the factor as its output.
             # Reuse that buffer while keeping H intact for damp retries.
             torch.cholesky_inverse(cholesky_result, out=cholesky_result)
-            return torch.linalg.cholesky(cholesky_result, upper=True)
-        return torch.linalg.cholesky(
-            torch.cholesky_inverse(cholesky_result),
-            upper=True,
-        )
+            return cholesky_upper(cholesky_result)
+        return cholesky_upper(torch.cholesky_inverse(cholesky_result))
 
     def try_factor(current_diag: torch.Tensor, mean: torch.Tensor, damp: float):
         """Return the finished inverse factor for one grid value, or ``None``.
