@@ -12,6 +12,11 @@
    (``getattr(transformers, <non-literal>)``, ``import_module("transformers.models...")``),
    except the commented ``DYNAMIC_TRANSFORMERS_LOOKUP_EXCEPTIONS``. The runtime
    counterpart is tests/test_no_transformers_family_imports.py.
+6. Nothing in ``gptqmodel/`` imports the upstream ``safetensors`` package.
+   Checkpoints are read through ``gptqmodel.weight_loader``, which validates the
+   shard and maps only the bytes in use. ``safetensors`` is not a declared
+   dependency (DataShoal owns SafeTensors I/O), so a direct import would also
+   make ``import gptqmodel`` depend on a transitive package.
 
 The ``PENDING_*`` sets list today's violators. They may only shrink: an entry
 that no longer violates fails the test so it gets removed. They must be empty
@@ -379,3 +384,72 @@ def test_transformers_requirement_starts_at_the_vendored_release():
     (requirement,) = [Requirement(line) for line in lines if re.match(r"transformers\b", line.strip())]
     assert str(requirement.specifier) == f">={vendored}", requirement
     assert Version(transformers.__version__) in requirement.specifier, transformers.__version__
+
+
+# Upstream SafeTensors package. `gptqmodel/` reads checkpoints through
+# `gptqmodel.weight_loader` only (see docs/weight-loader.md).
+SAFETENSORS_MODULE = "safetensors"
+
+
+def _upstream_safetensors_imports(path):
+    """Return the upstream ``safetensors`` import statements in ``path``.
+
+    Relative imports are skipped: ``from . import safetensors_free`` is package
+    code, not the upstream package.
+    """
+
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except SyntaxError:
+        return set()
+    found = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == SAFETENSORS_MODULE or alias.name.startswith(f"{SAFETENSORS_MODULE}."):
+                    found.add(f"import {alias.name}")
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if node.level == 0 and (
+                module == SAFETENSORS_MODULE or module.startswith(f"{SAFETENSORS_MODULE}.")
+            ):
+                names = ", ".join(sorted(alias.name for alias in node.names))
+                found.add(f"from {module} import {names}")
+    return found
+
+
+def _package_safetensors_imports():
+    found = {}
+    for path in sorted(PACKAGE.rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        hits = sorted(_upstream_safetensors_imports(path))
+        if hits:
+            found[path.relative_to(PACKAGE).as_posix()] = hits
+    return found
+
+
+def test_package_never_imports_upstream_safetensors():
+    found = _package_safetensors_imports()
+    assert not found, (
+        "gptqmodel/ must read checkpoints through gptqmodel.weight_loader "
+        f"(targeted, validated reads), not upstream safetensors: {found}"
+    )
+
+
+def test_safetensors_import_guard_detects_violations(tmp_path):
+    sample = tmp_path / "sample.py"
+    sample.write_text(
+        "from safetensors import safe_open\n"
+        "from safetensors.torch import load_file\n"
+        "import safetensors\n"
+        "import safetensors.torch\n"
+        "from . import safetensors_free\n"
+        "from .safetensors_free import helper\n"
+    )
+    assert _upstream_safetensors_imports(sample) == {
+        "from safetensors import safe_open",
+        "from safetensors.torch import load_file",
+        "import safetensors",
+        "import safetensors.torch",
+    }
