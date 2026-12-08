@@ -64,7 +64,7 @@ class MiMoMTPLayers(nn.Module):
             self.input_layernorm(hidden_states),
             attention_mask=attention_mask,
             position_embeddings=position_embeddings,
-            past_key_values=past_key_values,
+            cache=kwargs.pop("cache", past_key_values),
             position_ids=position_ids,
             use_cache=use_cache,
             **kwargs,

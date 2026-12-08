@@ -185,6 +185,7 @@ def _validate(config, family):
         "deepseek_v3": "DeepseekV3",
         "deepseek_v32": "DeepseekV32",
         "kimi_k2": "DeepseekV3",
+        "mimo": "MiMo",
         "qwen2_moe": "Qwen2Moe",
         "qwen3_moe": "Qwen3Moe",
         "cohere2_moe": "Cohere2Moe",
@@ -201,7 +202,7 @@ def _validate(config, family):
     mixed_schedule = family in (
         "cohere2", "cohere2_moe", "cohere_compass_text", "cwm", "granite_swa", "granitemoe_swa", "mellum",
     )
-    is_qwen = family in ("qwen2", "qwen2_moe", "qwen3")
+    is_qwen = family in ("mimo", "qwen2", "qwen2_moe", "qwen3")
     if not isinstance(config, dict) or config.get("model_type") != family:
         raise ValueError(f"Standalone{title} requires model_type='{family}'")
     if config.get("architectures") and config["architectures"] != [title + "ForCausalLM"]:
@@ -219,7 +220,7 @@ def _validate(config, family):
         raise ValueError(f"Standalone{title} requires full causal attention")
     if not is_qwen and window is not None:
         _positive_int(window, "sliding_window")
-    if family in ("qwen2", "qwen3") and any(
+    if family in ("mimo", "qwen2", "qwen3") and any(
         config.get(key) for key in ("mlp_bias", "num_experts", "num_local_experts", "vision_config")
     ):
         raise ValueError(f"Standalone{title} requires the dense text decoder")
@@ -258,7 +259,8 @@ def _validate(config, family):
         if name in config and type(config[name]) is not bool:
             raise ValueError(f"{name} must be a boolean")
     hidden, heads = config["hidden_size"], config["num_attention_heads"]
-    configured_kv = config.get("num_key_value_heads", {"mistral": 8, "qwen2": 32, "qwen3": 32}.get(family, heads))
+    default_kv = {"mimo": 32, "mistral": 8, "qwen2": 32, "qwen3": 32}.get(family, heads)
+    configured_kv = config.get("num_key_value_heads", default_kv)
     kv_heads = _positive_int(heads if configured_kv is None else configured_kv, "num_key_value_heads")
     if heads % kv_heads:
         raise ValueError("num_attention_heads must be divisible by num_key_value_heads")
@@ -423,7 +425,7 @@ class _Attention(nn.Module):
         self.scale = None
         self.repeats = heads // kv_heads
         width = config["hidden_size"]
-        qwen2 = config["model_type"] in ("qwen2", "qwen2_moe")
+        qwen2 = config["model_type"] in ("mimo", "qwen2", "qwen2_moe")
         bias = qwen2 or config.get("attention_bias", False)
         self.q_proj = packed_linear(config, width, heads * head_dim, group, bias)
         self.k_proj = packed_linear(config, width, kv_heads * head_dim, group, bias)
@@ -880,6 +882,21 @@ class StandaloneQwen3(_StandaloneDecoder):
     family = "qwen3"
 
 
+class StandaloneMiMo(StandaloneQwen2):
+    """MiMo text decoding with the original Qwen2 projection layout."""
+
+    family = "mimo"
+
+    def __init__(self, config):
+        count = config.get("num_nextn_predict_layers", 0)
+        if type(count) is not int or count < 0:
+            raise ValueError("num_nextn_predict_layers must be a nonnegative integer")
+        if config.get("use_mrope"):
+            raise ValueError("Standalone MiMo requires one-dimensional rotary positions")
+        super().__init__(config)
+        self.auxiliary_tensor_prefixes = tuple(f"model.mtp_layers.{index}." for index in range(count))
+
+
 _DECODERS = {
     "hunyuan_v1_dense": (".hunyuan", "StandaloneHunyuan"),
     "hunyuan_v1_moe": (".hunyuan", "StandaloneHunyuanMoe"),
@@ -1009,6 +1026,7 @@ _DECODERS = {
     "llava": (".llava", "StandaloneLlava"),
     "mamba": (".mamba", "StandaloneMamba"),
     "mamba2": (".mamba2", "StandaloneMamba2"),
+    "mimo": StandaloneMiMo,
     "minicpm": (".minicpm", "StandaloneMiniCPM"),
     "mobilellm": (".mobilellm", "StandaloneMobileLLM"),
     "ministral": (".ministral3", "StandaloneMinistral"),
