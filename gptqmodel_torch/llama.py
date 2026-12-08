@@ -201,6 +201,7 @@ def _validate(config, family):
     }.get(family, family.capitalize())
     mixed_schedule = family in (
         "cohere2", "cohere2_moe", "cohere_compass_text", "cwm", "granite_swa", "granitemoe_swa", "mellum",
+        "dots1",
     )
     is_qwen = family in ("mimo", "qwen2", "qwen2_moe", "qwen3")
     if not isinstance(config, dict) or config.get("model_type") != family:
@@ -434,7 +435,9 @@ class _Attention(nn.Module):
             bias and not qwen2 and config["model_type"] not in ("helium", "stablelm", "glm", "glm4", "glm4_moe")
         )
         self.add_module(self.output_projection_name, packed_linear(config, heads * head_dim, width, group, out_bias))
-        self.per_head_qk_norm = config["model_type"] in ("qwen3", "qwen3_moe", "mellum", "apertus", "apertus1p5_text", "doge")
+        self.per_head_qk_norm = config["model_type"] in (
+            "qwen3", "qwen3_moe", "mellum", "apertus", "apertus1p5_text", "doge", "dots1",
+        )
         if config["model_type"] == "glm4_moe":
             self.per_head_qk_norm = config.get("use_qk_norm", False)
         if self.per_head_qk_norm:
@@ -944,6 +947,7 @@ _DECODERS = {
     "bloom": (".bloom", "StandaloneBloom"),
     "diffllama": (".diffllama", "StandaloneDiffLlama"),
     "doge": (".doge", "StandaloneDoge"),
+    "dots1": (".dots1", "StandaloneDots1"),
     "deepseek_v2": (".deepseek", "StandaloneDeepseekV2"),
     "axk1": (".axk1", "StandaloneAXK1"),
     "deepseek_v3": (".deepseek", "StandaloneDeepseekV3"),

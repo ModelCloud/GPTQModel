@@ -4,15 +4,8 @@
 
 from .checkpoint import CheckpointIndexView, rename_checkpoint_keys, split_checkpoint_rows
 from .decoder_variants import _partial_rotary_width, _PartialRotaryAttention
-from .deepseek import _DeepseekLayer, _GroupedExpertDecoder, _RoutedMLP, _validate_groups
+from .deepseek import _DeepseekLayer, _fp32_router_keys, _GroupedExpertDecoder, _validate_groups
 from .llama import _positive_int, _rotary
-
-
-def _fp32_router_keys(model):
-    return {"e_score_correction_bias"} | {
-        f"model.layers.{i}.mlp.gate.weight" for i, layer in enumerate(model.model.layers)
-        if isinstance(layer.mlp, _RoutedMLP)
-    }
 
 
 class _Glm4MoeLayer(_DeepseekLayer):
