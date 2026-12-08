@@ -1103,11 +1103,22 @@ class VPTQ:
     def _inverse_hessian_cholesky(self, hessian: torch.Tensor) -> torch.Tensor:
         """Return `U` with `U^T U = (H + damp * mean(diag(H)) I)^-1`, `U` upper."""
 
-        damp = torch.diagonal(hessian).mean().to(torch.float64) * float(self.qcfg.percdamp)
+        # Keep the damp on-device so per-module passes do not serialize on a
+        # host scalar read. MPS has no float64 tensors, so it stays in float32;
+        # every other backend keeps the float64 promotion it always used.
+        diagonal_mean = torch.diagonal(hessian).mean()
+        if hessian.device.type == "mps":
+            damp = diagonal_mean * float(self.qcfg.percdamp)
+        else:
+            damp = diagonal_mean.to(torch.float64) * float(self.qcfg.percdamp)
         damped = hessian.clone()
         damped.diagonal().add_(damp.to(dtype=damped.dtype))
 
         try:
+            from ..utils import mlx_linalg
+
+            if mlx_linalg.metal_factor_supported(damped):
+                return mlx_linalg.inverse_cholesky_factor(damped)
             cholesky = torch.linalg.cholesky(damped)
         except RuntimeError as exc:
             raise RuntimeError(
