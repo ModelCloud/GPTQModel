@@ -14,7 +14,11 @@ from ...quantization.mlx_nvfp4 import (
 )
 
 
-_PREFILL_ROWS = 512
+# Each tile costs one forced evaluation, so wide layers want wide tiles. A
+# decoded weight at or below 72 Mi values (288 MB FP32) is cheaper to rebuild
+# in one call than through the tiled loop.
+_PREFILL_ROWS = 2048
+_FULL_DECODE_VALUES = 72 * 1024 * 1024
 
 
 class MlxNVFP4Linear(nn.Module):
@@ -85,6 +89,14 @@ class MlxNVFP4Linear(nn.Module):
         return output
 
     def _prefill(self, x):
+        if self.in_features * self.out_features <= _FULL_DECODE_VALUES:
+            weight = nvfp4_decode_mlx(
+                self.weight,
+                self.weight_scale,
+                self.weight_scale_2,
+                in_features=self.in_features,
+            )
+            return mx.matmul(x, weight.transpose())
         output = mx.zeros((x.shape[0], self.out_features), dtype=mx.float32)
         for start in range(0, self.out_features, _PREFILL_ROWS):
             end = min(start + _PREFILL_ROWS, self.out_features)

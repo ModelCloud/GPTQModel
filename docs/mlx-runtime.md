@@ -292,8 +292,11 @@ per-tensor multiplier. The two-nibbles-per-byte checkpoint is the
 little-endian prefix of MLX's eight-nibbles-per-`uint32` NVFP4 layout, so the
 weight is a `uint8 -> uint32` reinterpretation with no repack. The multiplier
 folds into the activation, and `mx.quantized_matmul(..., mode="nvfp4")`
-decodes the block scales on the matrix units. A custom Metal GEMV and tiled
-decoder remain as a fallback for MLX builds without native NVFP4 support.
+decodes the block scales on the matrix units. A custom Metal GEMV and a
+decoded-weight path remain as a fallback for MLX builds without native NVFP4
+support; the fallback decodes the inner weight in one call when it fits 72 Mi
+values (288 MB FP32) and tiles at 2048 rows otherwise, which takes a
+4096 x 14336 layer from 6.09 ms to 0.94 ms at 128 tokens.
 
 | Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch |
 | ---: | ---: | ---: | ---: | ---: |
