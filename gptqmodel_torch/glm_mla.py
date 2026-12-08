@@ -2,8 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """GLM decoders with multi-head latent attention."""
 
-from .deepseek import StandaloneDeepseekV3
-from .glm4_moe import _fp32_router_keys
+from .deepseek import StandaloneDeepseekV3, _fp32_router_keys
 
 
 class StandaloneGlm4MoeLite(StandaloneDeepseekV3):

@@ -126,6 +126,13 @@ class _RoutedMLP(nn.Module):
         return result if self.shared_experts is None else result + self.shared_experts(hidden)
 
 
+def _fp32_router_keys(model):
+    return {"e_score_correction_bias"} | {
+        f"model.layers.{i}.mlp.gate.weight" for i, layer in enumerate(model.model.layers)
+        if isinstance(layer.mlp, _RoutedMLP)
+    }
+
+
 class _DeepseekLayer(_Layer):
     attention_class = _LatentAttention
     routed_mlp_class = _RoutedMLP

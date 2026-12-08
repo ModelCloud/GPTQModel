@@ -235,6 +235,22 @@ The released Nanbeige4.2 decoder uses two visits to the same physical layer stac
 
 Dense Doge retains learned residual gains and derives attention biases from the current and cached values. The cache retains the full history because `keep_window_size` ranks keys by their learned scores. Equal scores retain the earlier keys, including in a padded batch. Standalone conversion supports AWQ and calibrated GPTQ for the Doge-20M layout with per-KV-head masks and Q/K normalization. The product-key MoE and older Doge layouts are outside this route.
 
+The `dots1` route combines grouped-query attention with per-head Q/K normalization and DeepSeek's sigmoid routing. It converts dense and expert projections to INT4 AWQ GEMM or GPTQ v2 and runs continuous decoding with paged KV. Use group size 64 for the released 10,944-channel dense feed-forward projections and 1,408-channel expert projections.
+
+| Checkpoint | Previous standalone route | Current standalone route |
+| --- | --- | --- |
+| dots.llm1 | Unsupported | `StandaloneDots1` with full or sliding paged attention |
+
+```mermaid
+flowchart LR
+    A[Dense or split expert checkpoint] --> B[Pack projections]
+    B --> C[StandaloneDots1]
+    C --> D[Shared grouped-query paged attention]
+    C --> E[Shared sigmoid expert routing]
+```
+
+All 67 shard headers in each pinned base and instruction release match 24,231 tensors and 23,858 packable projections. The shared tensor name and shape inventory has SHA-256 `2f2b826227a253543d7a12793130798ed3c00bcca847dad69e1937b84cc58294`. The verified base repository is `dots-studio/dots.llm1.base`. The separate `rednote-hilab` base index references missing shards. [Pinned base checkpoint](https://huggingface.co/dots-studio/dots.llm1.base/tree/e73576bb6d3b810e616a949aa8f785d6940cbe51) · [Pinned instruction checkpoint](https://huggingface.co/rednote-hilab/dots.llm1.inst/tree/d18d3ecfbb3c030d4be5fd911521d2d714bf7718)
+
 North Micro Vision uses the Cohere Compass text decoder and shared DeepStack feature injection. Pass processor-prepared `pixel_values` and `image_grid_thw` with the expanded prompt IDs. Continuous dispatch keeps the image state request-local through prefill.
 
 MPT preserves fused QKV, ALiBi, and the checkpoint's optional projection clipping. InternLM 1 keeps unrotated keys in the paged cache so every visible key can be rotated using the request's current NTK base. Its original checkpoint owns the per-layer rotary frequency buffers. InternLM2 and InternLM2.5 keep queries grouped with their corresponding key and value heads. All three use request-local rotary positions and calibrated GPTQ plans that follow their respective split or fused projections. LFM2 and InternLM2 share the packed feed-forward implementation for the `w1`, `w3`, and `w2` checkpoint projections.
