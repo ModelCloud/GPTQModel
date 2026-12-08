@@ -21,6 +21,8 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from gptqmodel_torch.hunyuan_layers import hunyuan_rope_parameters
+
 
 @auto_docstring(checkpoint="tencent/Hunyuan-7B-Instruct")
 @strict
@@ -60,6 +62,10 @@ class HunYuanDenseV1Config(PreTrainedConfig):
     def __post_init__(self, **kwargs):
         if self.num_key_value_heads is None:
             self.num_key_value_heads = self.num_attention_heads
+        if self.head_dim is None:
+            self.head_dim = self.hidden_size // self.num_attention_heads
+        parameters = kwargs.pop("rope_scaling", None) or self.rope_parameters
+        self.rope_parameters = hunyuan_rope_parameters(parameters, kwargs.get("rope_theta", self.default_theta), self.head_dim)
         super().__post_init__(**kwargs)
 
 
