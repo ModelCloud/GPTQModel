@@ -75,7 +75,7 @@ class MiniMaxLightningAttention(nn.Module):
         self.layer_idx = layer_idx
         self.num_attention_heads = config.num_attention_heads
         self.num_hidden_layers = config.num_hidden_layers
-        self.head_dim = config.head_dim
+        self.head_dim = getattr(config, "head_dim", None) or config.hidden_size // config.num_attention_heads
         self.block_size = config.block_size
         self.layer_type = "linear_attention"
         width = self.num_attention_heads * self.head_dim
