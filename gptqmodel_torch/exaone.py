@@ -9,11 +9,13 @@ import torch
 from torch import nn
 
 from .checkpoint import rename_checkpoint_keys
+from .deepseek import _RoutedMLP, _validate_groups
 from .exaone_keys import checkpoint_key_mapping
 from .gpt2 import _Transformer
 from .llama import (
     _MLP,
     _Attention,
+    _Layer,
     _positive_float,
     _positive_int,
     _RMSNorm,
@@ -22,6 +24,7 @@ from .llama import (
     packed_linear,
 )
 from .ministral3 import StandaloneMinistral
+from .mixtral import normalize_expert_index
 from .nn import rotary_cos_sin
 from .olmo2 import _Layer as _PostNormLayer
 
@@ -200,6 +203,21 @@ class _Exaone4Layer(_PostNormLayer):
         self.post_feedforward_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
 
 
+def _exaone_attention_types(settings, count):
+    if settings["sliding_window"] is None:
+        return ["full_attention"] * count
+    pattern = settings.get("sliding_window_pattern", 4)
+    if type(pattern) is int:
+        period = _positive_int(pattern, "sliding_window_pattern")
+        return ["sliding_attention" if (i + 1) % period else "full_attention" for i in range(count)]
+    if not isinstance(pattern, str) or not pattern or set(pattern) - {"L", "G"}:
+        raise ValueError("Invalid EXAONE sliding_window_pattern")
+    return [
+        "sliding_attention" if pattern[i % len(pattern)] == "L" else "full_attention"
+        for i in range(count)
+    ]
+
+
 class StandaloneExaone4(StandaloneMinistral):
     family = "exaone4"
     layer_class = _Exaone4Layer
@@ -223,13 +241,83 @@ class StandaloneExaone4(StandaloneMinistral):
         }
         if settings.get("layer_types") is None:
             count = _positive_int(settings["num_hidden_layers"], "num_hidden_layers")
-            if settings["sliding_window"] is None:
-                schedule = ["full_attention"] * count
-            else:
-                period = _positive_int(settings.get("sliding_window_pattern", 4), "sliding_window_pattern")
-                schedule = ["full_attention" if (i + 1) % period == 0 else "sliding_attention" for i in range(count)]
-            settings["layer_types"] = schedule
+            settings["layer_types"] = _exaone_attention_types(settings, count)
         super().__init__(settings)
         for layer, window in zip(self.model.layers, self.layer_windows):
             layer.self_attn.is_sliding = window is not None
         self.config["model_type"] = config["model_type"]
+
+
+class _ExaoneMoeLayer(_Layer):
+    attention_class = _Exaone4Attention
+
+    def __init__(self, config, index, heads, kv_heads, head_dim, group):
+        if config["mlp_layer_types"][index] == "sparse":
+            self.mlp_class = _RoutedMLP
+        super().__init__(config, index, heads, kv_heads, head_dim, group)
+        self.self_attn.is_sliding = config["layer_types"][index] == "sliding_attention"
+
+
+class StandaloneExaoneMoe(_StandaloneDecoder):
+    family = "exaone_moe"
+    layer_class = _ExaoneMoeLayer
+    auxiliary_tensor_prefixes = ("mtp.",)
+
+    def __init__(self, config):
+        settings = {
+            "rms_norm_eps": 1e-5,
+            "sliding_window": 4096,
+            "moe_intermediate_size": 1024,
+            "num_experts_per_tok": 8,
+            "n_group": 1,
+            "topk_group": 1,
+            "norm_topk_prob": True,
+            "routed_scaling_factor": 2.5,
+            **config,
+            "n_routed_experts": config.get("n_routed_experts", config.get("num_experts", 64)),
+            "n_shared_experts": config.get("n_shared_experts", config.get("num_shared_experts", 1)),
+        }
+        if any(settings.get(key) for key in ("attention_bias", "mlp_bias")):
+            raise ValueError("K-EXAONE requires bias-free projections")
+        if settings.get("scoring_func", "sigmoid") != "sigmoid" or settings.get("topk_method", "noaux_tc") != "noaux_tc":
+            raise ValueError("K-EXAONE requires sigmoid routing with expert score correction")
+        if any(settings.get("swiglu_limits") or ()):
+            raise ValueError("Standalone K-EXAONE requires unclipped SwiGLU")
+        count = _positive_int(settings.get("num_hidden_layers"), "num_hidden_layers")
+        if settings.get("layer_types") is None:
+            settings["layer_types"] = _exaone_attention_types(settings, count)
+        if settings.get("mlp_layer_types") is None:
+            prefix = settings.get("first_k_dense_replace", 1)
+            if type(prefix) is not int or not 0 <= prefix <= count:
+                raise ValueError("Invalid K-EXAONE first_k_dense_replace")
+            settings["mlp_layer_types"] = ["dense"] * prefix + ["sparse"] * (count - prefix)
+        mlp_types = settings["mlp_layer_types"]
+        if not isinstance(mlp_types, list) or len(mlp_types) != count or any(
+            kind not in ("dense", "sparse") for kind in mlp_types
+        ):
+            raise ValueError("K-EXAONE requires a dense or sparse MLP for each layer")
+        _positive_int(settings["n_shared_experts"], "num_shared_experts")
+        _positive_int(settings["moe_intermediate_size"], "moe_intermediate_size")
+        _validate_groups(settings)
+        super().__init__(settings)
+        explicit = settings.get("sliding_windows")
+        if explicit is not None and explicit != [value or 0 for value in self.layer_windows]:
+            raise ValueError("Standalone K-EXAONE requires one window size across its sliding layers")
+        self.keep_in_fp32 = {
+            f"model.layers.{index}.mlp.gate.{name}"
+            for index, kind in enumerate(mlp_types)
+            if kind == "sparse"
+            for name in ("weight", "e_score_correction_bias")
+        }
+
+    def normalize_checkpoint_index(self, index):
+        def rename(name):
+            if name.endswith(".mlp.e_score_correction_bias"):
+                return name.removesuffix("e_score_correction_bias") + "gate.e_score_correction_bias"
+            return name
+
+        index = rename_checkpoint_keys(index, rename, self.family)
+        return normalize_expert_index(
+            index, self.config["n_routed_experts"], self.config["hidden_size"],
+            self.config["moe_intermediate_size"], self.family,
+        )

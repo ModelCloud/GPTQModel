@@ -164,6 +164,7 @@ def _validate(config, family):
         "ernie4_5_moe": "Ernie4_5_Moe",
         "hunyuan_v1_dense": "HunYuanDenseV1",
         "hunyuan_v1_moe": "HunYuanMoEV1",
+        "exaone_moe": "ExaoneMoe",
         "mobilellm": "MobileLLM",
         "bitnet": "BitNet",
         "diffllama": "DiffLlama",
@@ -200,7 +201,7 @@ def _validate(config, family):
         "granitemoeshared": "GraniteMoeShared",
     }.get(family, family.capitalize())
     mixed_schedule = family in (
-        "cohere2", "cohere2_moe", "cohere_compass_text", "cwm", "granite_swa", "granitemoe_swa", "mellum",
+        "cohere2", "cohere2_moe", "cohere_compass_text", "cwm", "exaone_moe", "granite_swa", "granitemoe_swa", "mellum",
     )
     is_qwen = family in ("mimo", "qwen2", "qwen2_moe", "qwen3")
     if not isinstance(config, dict) or config.get("model_type") != family:
@@ -898,6 +899,7 @@ class StandaloneMiMo(StandaloneQwen2):
 
 
 _DECODERS = {
+    "exaone_moe": (".exaone", "StandaloneExaoneMoe"),
     "hunyuan_v1_dense": (".hunyuan", "StandaloneHunyuan"),
     "hunyuan_v1_moe": (".hunyuan", "StandaloneHunyuanMoe"),
     "ernie4_5": (".ernie45", "StandaloneErnie45"),
