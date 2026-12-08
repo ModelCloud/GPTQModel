@@ -19,6 +19,7 @@ import torch
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD, SINQ_SUPPORTED_GROUP_SIZES
 from ...quantization import fitq_codec as codec
+from ...quantization.cptc_yaqa import TILE_COLUMNS
 from ...utils.backend import BACKEND
 from ...utils.mlx_packing import (
     repack_awq,
@@ -1458,14 +1459,30 @@ class CPTCMlxQuantLinear(_MlxDenseContract, CPTCLinear):
     def source_compatible(cls, module):
         if not super().source_compatible(module):
             return False
+        if (
+            module.cptc_packed.ndim != 3
+            or module.cptc_packed.dtype != torch.uint8
+            or tuple(module.cptc_table.shape) != (module.spec.table_size,)
+            or module.cptc_table.dtype != torch.uint8
+            or tuple(module.cptc_coeffs.shape) != (2,)
+            or tuple(module.cptc_scale_bits.shape) != module.cptc_packed.shape[:2]
+        ):
+            return False
+        if not module.yaqa:
+            return True
+        if module.tile_rows < 1 or module.in_features % TILE_COLUMNS:
+            return False
+        if module.out_features % module.tile_rows:
+            return False
+        expected = (
+            module.out_features // module.tile_rows,
+            module.in_features // TILE_COLUMNS,
+            module.spec.block_bytes,
+        )
         return (
-            not module.yaqa
-            and module.cptc_packed.ndim == 3
-            and module.cptc_packed.dtype == torch.uint8
-            and tuple(module.cptc_table.shape) == (module.spec.table_size,)
-            and module.cptc_table.dtype == torch.uint8
-            and tuple(module.cptc_coeffs.shape) == (2,)
-            and tuple(module.cptc_scale_bits.shape) == module.cptc_packed.shape[:2]
+            tuple(module.cptc_packed.shape) == expected
+            and tuple(module.cptc_input_signs.shape) == (module.in_features,)
+            and tuple(module.cptc_output_signs.shape) == (module.out_features,)
         )
 
     @classmethod
@@ -1482,6 +1499,17 @@ class CPTCMlxQuantLinear(_MlxDenseContract, CPTCLinear):
             "trellis_depth": module.spec.trellis_depth,
             "table_q": module.spec.table_q,
             "block_size": module.spec.block_size,
+            "yaqa": bool(module.yaqa),
+            "input_signs": (
+                module.cptc_input_signs.detach().to("cpu", torch.float32).numpy()
+                if module.yaqa else None
+            ),
+            "output_signs": (
+                module.cptc_output_signs.detach().to("cpu", torch.float32).numpy()
+                if module.yaqa else None
+            ),
+            "tile_rows": int(module.tile_rows),
+            "tile_columns": TILE_COLUMNS,
             "bias": (
                 None if module.bias is None
                 else module.bias.detach().to("cpu", torch.float32).numpy()

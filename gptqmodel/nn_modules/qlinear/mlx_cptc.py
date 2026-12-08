@@ -10,7 +10,9 @@ from mlx import nn
 from ...quantization.mlx_cptc import (
     GEMV_MAX_TOKENS,
     cptc_decode_mlx,
+    cptc_decode_yaqa_mlx,
     cptc_gemv_mlx,
+    hadamard_mlx,
 )
 
 
@@ -34,6 +36,11 @@ class MlxCPTCLinear(nn.Module):
         table_q,
         block_size,
         bias=None,
+        yaqa=False,
+        input_signs=None,
+        output_signs=None,
+        tile_rows=1,
+        tile_columns=16,
     ):
         super().__init__()
         if in_features <= 0 or out_features <= 0:
@@ -46,6 +53,14 @@ class MlxCPTCLinear(nn.Module):
         self.trellis_depth = int(trellis_depth)
         self.table_q = int(table_q)
         self.block_size = int(block_size)
+        self.yaqa = bool(yaqa)
+        self.tile_rows = int(tile_rows)
+        self.tile_columns = int(tile_columns)
+        if self.yaqa:
+            if input_signs is None or output_signs is None:
+                raise ValueError("CPTC YAQA needs input and output signs")
+            self.input_signs = mx.array(input_signs).astype(mx.float32)
+            self.output_signs = mx.array(output_signs).astype(mx.float32)
         self.packed = mx.array(packed).astype(mx.uint8)
         self.table = mx.array(table).astype(mx.uint8)
         self.coefficients = mx.array(coefficients).astype(mx.int32)
@@ -55,6 +70,43 @@ class MlxCPTCLinear(nn.Module):
                 raise ValueError("CPTC bias does not match the output width")
             self.bias = mx.array(bias).astype(mx.float32)
         self.freeze()
+
+    def _decoded_tiles(self):
+        if not self.yaqa:
+            return cptc_decode_mlx(
+                self.packed,
+                self.table,
+                self.coefficients,
+                self.scales,
+                bits=self.bits,
+                trellis_depth=self.trellis_depth,
+                table_q=self.table_q,
+                block_size=self.block_size,
+                in_features=self.in_features,
+            )
+        return cptc_decode_yaqa_mlx(
+            self.packed,
+            self.table,
+            self.coefficients,
+            self.scales,
+            bits=self.bits,
+            trellis_depth=self.trellis_depth,
+            table_q=self.table_q,
+            block_size=self.block_size,
+            in_features=self.in_features,
+            out_features=self.out_features,
+            tile_rows=self.tile_rows,
+            tile_columns=self.tile_columns,
+        )
+
+    def _weight(self):
+        weight = self._decoded_tiles()
+        if not self.yaqa:
+            return weight
+        rows = hadamard_mlx(weight, transpose=True) * self.input_signs
+        return (
+            hadamard_mlx(rows.T, transpose=True).T * self.output_signs[:, None]
+        )
 
     def _prefill(self, x):
         output = mx.zeros((x.shape[0], self.out_features), dtype=mx.float32)
@@ -88,6 +140,14 @@ class MlxCPTCLinear(nn.Module):
         original_dtype = x.dtype
         rows = x.size // self.in_features
         main = x.reshape(rows, self.in_features).astype(mx.float32)
+        if self.yaqa:
+            rotated = hadamard_mlx(main * self.input_signs)
+            weight = self._decoded_tiles()
+            output = mx.matmul(rotated, weight.T)
+            output = hadamard_mlx(output, transpose=True) * self.output_signs
+            if "bias" in self:
+                output = output + self.bias
+            return output.reshape(output_shape).astype(original_dtype)
         if rows <= GEMV_MAX_TOKENS:
             output = cptc_gemv_mlx(
                 main,

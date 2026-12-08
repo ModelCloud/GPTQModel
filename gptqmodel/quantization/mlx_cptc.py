@@ -201,8 +201,70 @@ def cptc_decode_mlx(packed, table, coeffs, scales, *, bits, trellis_depth,
     )[0]
 
 
+def hadamard_mlx(x, *, transpose: bool = False):
+    """Apply the normalized Hadamard transform used by CPTC YAQA."""
+
+    import mlx.core as mx
+
+    from ..quantization.rotation.hadamard_utils import get_hadK
+
+    width = x.shape[-1]
+    hadk, k = get_hadK(width, transpose)
+    values = x.astype(mx.float32).reshape(-1, width, 1)
+    while values.shape[1] > k:
+        values = values.reshape(
+            values.shape[0], values.shape[1] // 2, 2, values.shape[2],
+        )
+        left = values[:, :, 0, :]
+        right = values[:, :, 1, :]
+        values = mx.stack((left + right, left - right), axis=2).reshape(
+            values.shape[0], values.shape[1], -1,
+        )
+    if k > 1:
+        values = mx.matmul(mx.array(hadk.numpy()), values)
+    return values.reshape(x.shape) / (width ** 0.5)
+
+
+def cptc_decode_yaqa_mlx(
+    packed,
+    table,
+    coeffs,
+    scales,
+    *,
+    bits,
+    trellis_depth,
+    table_q,
+    block_size,
+    in_features,
+    out_features,
+    tile_rows,
+    tile_columns,
+):
+    """Decode the tile-packed CPTC YAQA weight into its rotated basis."""
+
+
+    rows = out_features // tile_rows
+    columns = in_features // tile_columns
+    decoded = cptc_decode_mlx(
+        packed,
+        table,
+        coeffs,
+        scales,
+        bits=bits,
+        trellis_depth=trellis_depth,
+        table_q=table_q,
+        block_size=block_size,
+        in_features=columns * block_size,
+    )
+    return decoded.reshape(
+        rows, columns, tile_rows, tile_columns,
+    ).transpose(0, 2, 1, 3).reshape(out_features, in_features)
+
+
 __all__ = [
     "GEMV_MAX_TOKENS",
     "cptc_decode_mlx",
+    "cptc_decode_yaqa_mlx",
     "cptc_gemv_mlx",
+    "hadamard_mlx",
 ]

@@ -455,6 +455,13 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
             weights[f"{name}.table"] = mx.array(payload["table"]).astype(mx.uint8)
             weights[f"{name}.coefficients"] = mx.array(payload["coefficients"]).astype(mx.int32)
             weights[f"{name}.scales"] = mx.array(payload["scales"]).astype(mx.float32)
+            if payload["yaqa"]:
+                weights[f"{name}.input_signs"] = mx.array(
+                    payload["input_signs"]
+                ).astype(mx.float32)
+                weights[f"{name}.output_signs"] = mx.array(
+                    payload["output_signs"]
+                ).astype(mx.float32)
             weights[f"{name}.bias"] = (
                 mx.zeros((module.out_features,), dtype=mx.float32)
                 if payload["bias"] is None else mx.array(payload["bias"]).astype(mx.float32)
@@ -720,6 +727,11 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
                     table_q=payload["table_q"],
                     block_size=payload["block_size"],
                     bias=payload["bias"],
+                    yaqa=payload["yaqa"],
+                    input_signs=payload["input_signs"],
+                    output_signs=payload["output_signs"],
+                    tile_rows=payload["tile_rows"],
+                    tile_columns=payload["tile_columns"],
                 )
             if path in nvfp4_native:
                 payload = nvfp4_native[path]

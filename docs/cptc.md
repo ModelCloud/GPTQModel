@@ -309,12 +309,19 @@ window per lane and reduce the partial dot products in SIMD. Wider batches
 decode output-row tiles into FP32 and call MLX's matrix multiply. Both paths
 guard columns past `in_features` when the block width does not divide it.
 
-Only the non-YAQA CPTC layout is transferable. A YAQA checkpoint fails source
-compatibility and stays on the Torch backend. On an M5 Ultra with a synthetic
-`K=N=4096`, 4-bit, block-128 layer, MLX measured 0.39 ms, 0.53 ms and 2.18 ms
-at 1, 8 and 128 tokens; the portable Torch MPS fallback measured 21.1 ms,
-22.2 ms and 22.8 ms. The fused GEMV matches the Torch CPU reference at FP32
-rounding scale, and the 128-token prefill path stays at relative L2 `7.6e-4`.
+Both CPTC layouts are transferable. A YAQA checkpoint keeps its tile-packed
+weights and the input/output sign vectors; the forward applies the normalized
+Hadamard input rotation, decodes the tile layout, multiplies on Metal, then
+applies the inverse output rotation and bias. The Hadamard port uses the same
+`get_hadK` factorization as the Torch path, including non-power-of-two widths
+such as 3072.
+
+On an M5 Ultra with a synthetic `K=N=4096`, 4-bit, block-128 layer, MLX
+measured 0.39 ms, 0.53 ms and 2.18 ms at 1, 8 and 128 tokens for the direct
+layout; the portable Torch MPS fallback measured 21.1 ms, 22.2 ms and 22.8 ms.
+For YAQA the same geometry measured 0.85 ms, 0.82 ms and 0.99 ms against
+6.67 ms, 7.46 ms and 7.43 ms on Torch MPS. The fused GEMV matches the Torch CPU
+reference at FP32 rounding scale, and prefill stays at relative L2 `7.6e-4`.
 See [MLX runtime](mlx-runtime.md#tetra-and-cptc-linear-dispatch).
 
 ## Measurements
