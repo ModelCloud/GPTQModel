@@ -37,6 +37,7 @@ from ..utils.fallback import should_use_fallback
 from ..utils.logger import setup_logger
 from ..utils.p2p import safe_move_to
 from ..utils.quant_metrics import relative_error_from_energies
+from ..utils.torch_linalg import cholesky_upper
 from ..utils.vptq import (
     vptq_group_for_column,
     vptq_group_setting,
@@ -1133,8 +1134,7 @@ class VPTQ:
         # output, so reusing the factor buffer avoids one more `n x n`
         # temporary; the alias is bitwise identical to the out-of-place call.
         torch.cholesky_inverse(cholesky, out=cholesky)
-        torch.linalg.cholesky(cholesky, upper=True, out=cholesky)
-        return cholesky
+        return cholesky_upper(cholesky, out=cholesky)
 
     @torch.no_grad()
     def _vptq_pass(

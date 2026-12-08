@@ -631,8 +631,8 @@ inverse that `cholesky_inverse` rounds.
 | Hessian | Torch MPS vs FP64 | Metal vs FP64 | Metal vs Torch MPS |
 | --- | ---: | ---: | ---: |
 | 1024x1024 | 4.2e-7 | **1.5e-7** | 4.4e-7 |
-| 2048x2048 | 5.7e-7 | **1.9e-7** | 6.1e-7 |
-| 4096x4096 | 8.5e-7 | **2.4e-7** | 8.9e-7 |
+| 2048x2048 | 5.8e-7 | **1.9e-7** | 6.1e-7 |
+| 4096x4096 | 8.6e-7 | **2.4e-7** | 8.9e-7 |
 
 The triangular inverse alone reproduces `torch.linalg.solve_triangular(L, I)`:
 `||L @ X - I|| = 4.4e-8` at 64 rows and `3.8e-7` at 4096.
@@ -644,14 +644,15 @@ inverse), median of 15 warm runs on M5 Ultra:
 
 | Hessian | Torch MPS | Metal | Speedup |
 | --- | ---: | ---: | ---: |
-| 1024x1024 | 4.14 ms | **3.16 ms** | **1.31x** |
-| 2048x2048 | 8.71 ms | **5.73 ms** | **1.52x** |
-| 4096x4096 | 24.22 ms | **13.92 ms** | **1.74x** |
+| 1024x1024 | 4.36 ms | **3.26 ms** | **1.34x** |
+| 2048x2048 | 8.71 ms | **5.69 ms** | **1.53x** |
+| 4096x4096 | 24.23 ms | **14.07 ms** | **1.72x** |
 
 Reproduce with `.venv/bin/python -m tests.benchmark_mlx_linalg_mps --verify`.
-(The float64 reference is capped at 1024 rows: torch's float64 CPU Cholesky
-intermittently segfaults at 2048+ on this macOS/PyTorch pair, independent of
-the Metal path.)
+The float64 reference goes through
+[`cholesky_upper`](../gptqmodel/utils/torch_linalg.py) because macOS
+Accelerate corrupts the heap on its raw `uplo='U'` path; see
+[the write-up](macos-accelerate-upper-cholesky.md).
 
 ### Where it runs
 
