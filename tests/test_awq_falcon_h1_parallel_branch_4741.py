@@ -22,6 +22,7 @@ import logging
 import pytest
 import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
+from safetensors.torch import load_file
 from test_awq_scaling_groups import _BASE_CONFIG, _features, _field_names, _tiny_model
 from transformers import AutoConfig, AutoModelForCausalLM
 
@@ -83,6 +84,29 @@ def _tiny_falcon_h1_checkpoint(directory):
     # `WordLevel` vocabulary is empty and therefore unusable.
     write_tiny_tokenizer(directory, vocab_size=config.vocab_size)
     assert MODEL_MAP["falcon_h1"] is not None
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16], ids=["bf16", "fp16"])
+def test_falcon_h1_checkpoint_load_preserves_fp32_a_log(tmp_path, dtype):
+    _tiny_falcon_h1_checkpoint(tmp_path)
+    checkpoint = load_file(tmp_path / "model.safetensors")
+    transitions = {name: weight for name, weight in checkpoint.items() if name.endswith(".mamba.A_log")}
+    assert transitions
+
+    model = GPTQModel.load(
+        str(tmp_path),
+        AWQConfig(bits=4, group_size=32, device="cpu", offload_to_disk=False),
+        backend=BACKEND.TORCH,
+        dtype=dtype,
+    )
+    for name, weight in transitions.items():
+        parameter = model.model.get_parameter(name)
+        assert parameter.dtype == torch.float32
+        torch.testing.assert_close(parameter, weight, rtol=0, atol=0)
+
+    assert {
+        parameter.dtype for name, parameter in model.model.named_parameters() if name not in transitions
+    } == {dtype}
 
 
 class _RecordHandler(logging.Handler):
