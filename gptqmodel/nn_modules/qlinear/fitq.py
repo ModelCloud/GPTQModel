@@ -476,9 +476,10 @@ class FITQCpuLinear(FITQLinear):
 
 
 GEMV_MAX_TOKENS = 8
-# Fused decode + tensor-core GEMM up to this many tokens; above it the decoded bf16
-# matrix is amortized over enough token tiles that dequant + vendor GEMM wins
-# (measured on RTX 4090 and Radeon AI PRO R9700).
+# Fused decode + tensor-core GEMM up to this many tokens for fp16/bf16
+# activations; above it the decoded matrix is amortized over enough token tiles
+# that dequant + vendor GEMM wins (measured on RTX 4090 and Radeon AI PRO R9700).
+# FP32 activations skip the tensor-core path and use the fp32 prefill GEMM.
 MMA_MAX_TOKENS = 64
 
 
@@ -493,10 +494,13 @@ def _chunk(width: int, block: int) -> int:
 class FITQCudaLinear(FITQLinear):
     """FITQ linear with native CUDA / ROCm RDNA4 kernels (``gptqmodel_ext/fitq``).
 
-    Up to 8 tokens use a register-decode GEMV; up to 64 a fused tile-decode +
-    tensor-core GEMM (mma.sync on NVIDIA, WMMA on RDNA4). Neither materializes
-    the weight. Larger batches decode the tiles to a bf16 workspace and run one
-    vendor GEMM, amortizing the decode over the batch. Both paths share the native input
+    Up to 8 tokens use a register-decode GEMV with fp32 FMA. Up to 64 tokens
+    use a fused tile-decode + tensor-core GEMM in the activation dtype
+    (``mma.sync`` on NVIDIA, WMMA on RDNA4): fp16 activations use fp16 tensor
+    cores and bf16 activations use bf16. Neither path materializes the weight.
+    Larger batches decode the tiles to the activation dtype and run one vendor
+    GEMM, amortizing the decode over the batch; fp32 activations keep an fp32
+    GEMM instead of being rounded to bf16. Both paths share the native input
     rotation and the fused epilogue (centre, row scale, inverse output
     rotation, bias, cast).
     """

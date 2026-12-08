@@ -154,8 +154,15 @@ flowchart TD
 | `FITQLinear` | `fitq_torch` | any | Rotate x, decode one bounded row tile of W~ at a time, `F.linear` per tile, unrotate. No decoded weight is retained. CPU, CUDA, ROCm, MPS. |
 | `FITQCpuLinear` | `fitq_cpu` | any | Rotate x, decode one bounded row tile of W~ with the native CPU op, `F.linear` per tile, unrotate. No decoded weight is retained; falls back to the Torch decode when the extension cannot be built. |
 | `FITQCudaLinear` | `fitq_cuda` | 1-8 | GEMV: each warp decodes a tile row in registers; fp32 FMA with x~ staged in shared memory. |
-| | | 9-64 | Fused tile decode into shared memory as exact bf16 integers, then `mma.sync.m16n8k16` (SM80+) or `v_wmma_f32_16x16x16_bf16` (gfx1200/gfx1201). On GB10 the accumulator block is specialized to `ceil(M / 8)` token tiles instead of a fixed 64 tokens. |
-| | | > 64 | Decode to a bf16 workspace, vendor GEMM. |
+| | | 9-64 (fp16/bf16) | Fused tile decode into shared memory as exact integers, then `mma.sync.m16n8k16` (SM80+) or `v_wmma_f32_16x16x16_f16`/`v_wmma_f32_16x16x16_bf16` (gfx1200/gfx1201) in the activation dtype. On GB10 the accumulator block is specialized to `ceil(M / 8)` token tiles instead of a fixed 64 tokens. |
+| | | 9-64 (fp32) | Decode `W~` to an fp32 workspace and run one fp32 vendor GEMM; no tensor-core rounding. |
+| | | > 64 | Decode to the activation dtype (fp32, fp16 or bf16) and run one vendor GEMM. |
+
+The native forward computes in the activation dtype. GEMV always accumulates
+in fp32. For 9 tokens and above, fp16 and bf16 activations use fp16 and bf16
+tensor cores respectively, while fp32 activations use an fp32 vendor GEMM and
+are never rounded to bf16. The fp16/bf16 outputs are compared with the fp32
+Torch path at the same output dtype; bf16 is bounded by its output rounding.
 
 ### Torch path weight lifetime
 
@@ -258,18 +265,25 @@ GB10 is consumer Blackwell: it has no `tcgen05`, so FITQ keeps the warp-level
 
 ```mermaid
 flowchart TD
-    A["fitq_forward: M tokens"] --> B{"M <= gemv_max (8)?"}
-    B -- yes --> C["fitq_gemv"]
-    B -- no --> D{"M <= mma_max (64)?"}
-    D -- yes --> E["fitq_mma"]
-    D -- no --> F["fitq_dequant + at::mm"]
+    A["fitq_forward: M tokens, activation dtype"] --> B{"M <= gemv_max (8)?"}
+    B -- yes --> C["fitq_gemv: fp32 FMA"]
+    B -- no --> D{"dtype != fp32 and M <= mma_max (64)?"}
+    D -- yes --> E["fitq_mma: fp16/bf16 tensor cores"]
+    D -- no --> F["fitq_dequant to activation dtype + at::mm"]
     C --> G{"SM 12.1 (GB10)?"}
     G -- yes --> H["_splits: 32 K tiles/split (rows <= 2)<br/>16 K tiles/split (rows >= 4)<br/>>= 8 blocks/SM"]
     G -- no --> I["_splits: 2 blocks/SM"]
     E --> J{"SM 12.1 (GB10)?"}
-    J -- yes --> K["mma_kernel(FAMILY, MT): MT = ceil(M/8)<br/>target 48/64/128 K tiles/split"]
-    J -- no --> L["mma_kernel(FAMILY, 8): 2 blocks/SM"]
+    J -- yes --> K["mma_kernel(FAMILY, MT, dtype): MT = ceil(M/8)<br/>target 48/64/128 K tiles/split"]
+    J -- no --> L["mma_kernel(FAMILY, 8, dtype): 2 blocks/SM"]
+    F --> M["fp32: fp32 GEMM<br/>fp16/bf16: dtype GEMM"]
 ```
+
+| Aspect | Before | After |
+| --- | --- | --- |
+| 9-64 tokens | `x~` and exact integer weights always bf16 | fp16 tensor cores for fp16, bf16 for bf16, fp32 GEMM for fp32 |
+| More than 64 tokens | bf16 workspace for every activation dtype | activation-dtype workspace; fp32 keeps fp32 |
+| FP32 result | silently bf16 arithmetic | fp32 arithmetic |
 
 Synthetic t3 matrices, `FITQCudaLinear` forward replayed from a CUDA graph on
 a 48-SM GB10 (24 MiB L2, 273 GB/s):
@@ -431,4 +445,4 @@ solver.
   container itself are not implemented; embeddings and the output head stay
   unquantized.
 * The A8 activation route (`FORMAT.md` §9.2) is not implemented; inference is
-  A16 (fp32/bf16 activations).
+  A16 (fp16/bf16/fp32 activations).
