@@ -104,7 +104,7 @@ def test_lfm3_radix_prefix_restores_convolution_and_sliding_kv(packed):
                 tokens.append(token)
                 if done:
                     return tokens
-        pytest.fail("LFM3 dispatch did not complete")
+        raise AssertionError("LFM3 dispatch did not complete")
 
     decode(dispatch, "first")
     expected = decode(model.continuous_dispatch(page_size=2, max_prefix_pages=0), "second")
