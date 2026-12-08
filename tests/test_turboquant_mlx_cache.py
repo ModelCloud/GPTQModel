@@ -239,3 +239,29 @@ def test_mlx_generate_builds_turboquant_prompt_cache(monkeypatch):
     cache = captured["prompt_cache"]
     assert len(cache) == 2
     assert all(isinstance(item, TurboQuantMlxCache) for item in cache)
+
+
+def test_mlx_turboquant_cache_runs_through_llama_attention():
+    from mlx_lm.models.llama import Model, ModelArgs
+
+    args = ModelArgs(
+        model_type="llama", hidden_size=64, intermediate_size=128,
+        num_hidden_layers=2, num_attention_heads=2, num_key_value_heads=2,
+        rms_norm_eps=1e-5, vocab_size=128, head_dim=32,
+        max_position_embeddings=512,
+    )
+    model = Model(args)
+    cache = [
+        TurboQuantMlxCache(TurboQuantConfig(), 32, dtype=mx.float32)
+        for _ in range(len(model.layers))
+    ]
+    tokens = mx.array([[1, 2, 3, 4]])
+    logits = model(tokens, cache=cache)
+    mx.eval(logits)
+    assert logits.shape == (1, 4, 128)
+    assert np.isfinite(np.array(logits)).all()
+
+    logits = model(mx.array([[5, 6, 7, 8]]), cache=cache)
+    mx.eval(logits)
+    assert logits.shape == (1, 4, 128)
+    assert np.isfinite(np.array(logits)).all()
