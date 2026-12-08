@@ -21,7 +21,9 @@ Q4NX_ALPHA = 1.0 / math.sqrt(42.5)
 R4NX_ALPHA = 7.0 / 512.0
 _UINT32_MASK = 0xFFFFFFFF
 _STEPS = 64
-GEMV_MAX_TOKENS = 8
+# The fused GEMV walks the trellis directly, so it beats a decoded weight
+# multiply up to roughly 56 rows on an M5 Ultra; 48 keeps a margin.
+GEMV_MAX_TOKENS = 48
 _GEMV_LANES = 4
 _GEMV_THREADS = 256
 
