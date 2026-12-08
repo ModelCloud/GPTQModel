@@ -88,7 +88,7 @@ def _mlx_linear(linear):
     (True, 4, 128),
     (True, 4, -1),
 ])
-@pytest.mark.parametrize("rows", [1, 4, 16])
+@pytest.mark.parametrize("rows", [1, 2, 5, 8, 16])
 def test_mlx_twla_forward_matches_torch(kotms, act_bits, group_size, rows):
     linear = _linear(kotms=kotms, act_bits=act_bits, group_size=group_size)
     x = torch.randn(rows, linear.in_features)

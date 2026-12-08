@@ -7,6 +7,8 @@ from __future__ import annotations
 import mlx.core as mx
 from mlx import nn
 
+from ...quantization.mlx_twla import TWLA_GEMV_MAX_TOKENS, twla_gemv_mlx
+
 
 _TRITS_PER_WORD = 16
 
@@ -145,18 +147,30 @@ class MlxTWLALinear(nn.Module):
             flat, self.act_bits, self.act_clip, self.group_size,
         )
 
-        output = mx.zeros((rows, self.out_features), dtype=mx.float32)
-        for group in range(self.num_groups):
-            start = 0 if self.group_size == -1 else group * self.group_size
-            end = self.in_features if self.group_size == -1 else min(
-                start + self.group_size, self.in_features,
+        if rows <= TWLA_GEMV_MAX_TOKENS:
+            output = twla_gemv_mlx(
+                flat,
+                self.qweight,
+                self.scales,
+                self.shifts,
+                group_size=self.group_size,
+                in_features=self.in_features,
+                out_features=self.out_features,
+                bias=self.bias if "bias" in self else None,
             )
-            if end <= start:
-                continue
-            weight = self._decode_group(group, start, end)
-            output = output + mx.matmul(flat[:, start:end], weight)
-        if "bias" in self:
-            output = output + self.bias
+        else:
+            output = mx.zeros((rows, self.out_features), dtype=mx.float32)
+            for group in range(self.num_groups):
+                start = 0 if self.group_size == -1 else group * self.group_size
+                end = self.in_features if self.group_size == -1 else min(
+                    start + self.group_size, self.in_features,
+                )
+                if end <= start:
+                    continue
+                weight = self._decode_group(group, start, end)
+                output = output + mx.matmul(flat[:, start:end], weight)
+            if "bias" in self:
+                output = output + self.bias
         return output.reshape(output_shape).astype(original_dtype)
 
 
