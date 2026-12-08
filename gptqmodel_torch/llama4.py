@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import torch
 from torch import nn
 
+from .attention import eager_gqa
 from .checkpoint import CheckpointIndexView, TransposedCheckpointWeight
 from .llama import _AppendCache, _Attention, _positive_int, _RMSNorm, _StandaloneDecoder, packed_linear
 from .llama4_layers import Llama4Router, Llama4TextMLP, _rotate
@@ -78,6 +79,23 @@ class _Llama4Attention(_Attention):
             positions = torch.arange(1, x.size(1) + 1, device=x.device)[None, :] + offset
             gain = (1 + self.attn_scale * torch.log1p(positions // self.floor_scale))[:, None, :, None].to(x.dtype)
         return super().forward(x, (rotations, gain), mask, cache)
+
+    def attend(self, q, k, v, mask):
+        # Match the native port's eager attention exactly. SDPA rounds the
+        # context differently, and a ~1e-4 difference is enough to flip a
+        # near-tied MoE router expert, which then changes the token logits.
+        context, _ = eager_gqa(
+            q,
+            k,
+            v,
+            mask,
+            self.scale if self.scale is not None else self.head_dim**-0.5,
+            self.repeats,
+            0.0,
+            self.training,
+            causal=mask is None and q.size(2) > 1,
+        )
+        return context.transpose(1, 2)
 
 
 class _Llama4Layer(nn.Module):
