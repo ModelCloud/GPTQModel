@@ -288,6 +288,8 @@ def _validate(config, family):
     group = packed_group_size(config)
     if is_qwen:
         windows = _qwen_windows(config)
+    elif family == "exaone_moe" and config.get("sliding_windows") is not None:
+        windows = tuple(window or None for window in config["sliding_windows"])
     elif mixed_schedule:
         windows = _explicit_layer_windows(config["layer_types"], config["num_hidden_layers"], window, title)
     else:

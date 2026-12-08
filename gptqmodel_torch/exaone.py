@@ -23,6 +23,7 @@ from .llama import (
     _validate,
     packed_linear,
 )
+from .llama_layers import clamped_glu
 from .ministral3 import StandaloneMinistral
 from .mixtral import normalize_expert_index
 from .nn import rotary_cos_sin
@@ -248,11 +249,29 @@ class StandaloneExaone4(StandaloneMinistral):
         self.config["model_type"] = config["model_type"]
 
 
+class _ExaoneClampedMLP(_MLP):
+    def __init__(self, config, group):
+        super().__init__(config, group)
+        self.limit = config["layer_swiglu_limit"]
+
+    def forward(self, x):
+        return self.down_proj(clamped_glu(self.gate_proj(x), self.up_proj(x), self.activation, self.limit))
+
+
+class _ExaoneClampedExperts(_RoutedMLP):
+    expert_class = _ExaoneClampedMLP
+
+
 class _ExaoneMoeLayer(_Layer):
     attention_class = _Exaone4Attention
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
-        if config["mlp_layer_types"][index] == "sparse":
+        limit = config["swiglu_limits"][index]
+        sparse = config["mlp_layer_types"][index] == "sparse"
+        if limit:
+            self.mlp_class = _ExaoneClampedExperts if sparse else _ExaoneClampedMLP
+            config = {**config, "layer_swiglu_limit": limit}
+        elif sparse:
             self.mlp_class = _RoutedMLP
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.self_attn.is_sliding = config["layer_types"][index] == "sliding_attention"
@@ -281,11 +300,28 @@ class StandaloneExaoneMoe(_StandaloneDecoder):
             raise ValueError("K-EXAONE requires bias-free projections")
         if settings.get("scoring_func", "sigmoid") != "sigmoid" or settings.get("topk_method", "noaux_tc") != "noaux_tc":
             raise ValueError("K-EXAONE requires sigmoid routing with expert score correction")
-        if any(settings.get("swiglu_limits") or ()):
-            raise ValueError("Standalone K-EXAONE requires unclipped SwiGLU")
         count = _positive_int(settings.get("num_hidden_layers"), "num_hidden_layers")
+        windows = settings.get("sliding_windows")
+        if windows is not None:
+            if not isinstance(windows, list) or len(windows) != count or any(
+                type(window) is not int or window < 0 for window in windows
+            ):
+                raise ValueError("K-EXAONE requires one nonnegative sliding window per layer")
+            kinds = ["sliding_attention" if window else "full_attention" for window in windows]
+            if settings.get("layer_types") not in (None, kinds):
+                raise ValueError("K-EXAONE layer_types must agree with sliding_windows")
+            settings["layer_types"] = kinds
+            settings["sliding_window"] = max(windows) or None
         if settings.get("layer_types") is None:
             settings["layer_types"] = _exaone_attention_types(settings, count)
+        limits = settings.get("swiglu_limits")
+        if limits is None:
+            limits = [settings.get("swiglu_limit") or 0] * count
+        if not isinstance(limits, list) or len(limits) != count or any(
+            type(limit) not in (int, float) or not math.isfinite(limit) or limit < 0 for limit in limits
+        ):
+            raise ValueError("K-EXAONE requires one nonnegative SwiGLU limit per layer")
+        settings["swiglu_limits"] = limits
         if settings.get("mlp_layer_types") is None:
             prefix = settings.get("first_k_dense_replace", 1)
             if type(prefix) is not int or not 0 <= prefix <= count:
@@ -300,9 +336,6 @@ class StandaloneExaoneMoe(_StandaloneDecoder):
         _positive_int(settings["moe_intermediate_size"], "moe_intermediate_size")
         _validate_groups(settings)
         super().__init__(settings)
-        explicit = settings.get("sliding_windows")
-        if explicit is not None and explicit != [value or 0 for value in self.layer_windows]:
-            raise ValueError("Standalone K-EXAONE requires one window size across its sliding layers")
         self.keep_in_fp32 = {
             f"model.layers.{index}.mlp.gate.{name}"
             for index, kind in enumerate(mlp_types)

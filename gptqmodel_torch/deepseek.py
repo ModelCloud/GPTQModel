@@ -92,6 +92,8 @@ class _LatentAttention(nn.Module):
 
 
 class _RoutedMLP(nn.Module):
+    expert_class = _MLP
+
     def __init__(self, config, group):
         super().__init__()
         self.config = config
@@ -101,10 +103,11 @@ class _RoutedMLP(nn.Module):
         if not self.v2:
             self.gate.register_buffer("e_score_correction_bias", torch.zeros(count))
         expert = dict(config, intermediate_size=config["moe_intermediate_size"])
-        self.experts = nn.ModuleList(_MLP(expert, group) for _ in range(count))
+        self.experts = nn.ModuleList(self.expert_class(expert, group) for _ in range(count))
         shared = config["n_shared_experts"]
         self.shared_experts = (
-            _MLP(dict(expert, intermediate_size=shared * expert["intermediate_size"]), group) if shared else None
+            self.expert_class(dict(expert, intermediate_size=shared * expert["intermediate_size"]), group)
+            if shared else None
         )
 
     def forward(self, hidden):

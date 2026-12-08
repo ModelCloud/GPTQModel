@@ -324,11 +324,12 @@ flowchart LR
 
 The 33B release's safetensors headers match 1,049 main tensor names and shapes, with 15 auxiliary tensors under `mtp.*`. The canonical main name and shape inventory has SHA-256 `24748407c52b13572552abbe77a88e07ffef90804223109335bfbb74bb25a23e`. [Pinned EXAONE 4.5 checkpoint](https://huggingface.co/LGAI-EXAONE/EXAONE-4.5-33B/tree/04a56cce97bc69861bd8120bad4ebf9f03c1856d)
 
-The `exaone_moe` route supports K-EXAONE 236B with local rotary attention, global attention, and FP32 expert routing. Weight-only conversion supports INT4 AWQ GEMM and GPTQ v2 and preserves the dense `mtp.*` payload. The 750B revision requires layer-specific sliding windows and clipped SwiGLU.
+The `exaone_moe` route supports K-EXAONE 236B and K-EXAONE 2.0 750B with local rotary attention, global attention, and FP32 expert routing. Weight-only conversion supports INT4 AWQ GEMM and GPTQ v2 and preserves the dense `mtp.*` payload. The 750B revision sets each layer's attention window and applies clipped SwiGLU to routed and shared experts in its final 16 layers. [K-EXAONE 2.0 technical report](https://arxiv.org/html/2608.04505v1#S2)
 
 | Checkpoint | Previous route | Standalone route |
 | --- | --- | --- |
 | K-EXAONE 236B | Integrated loader | `StandaloneExaoneMoe` with paged continuous decoding |
+| K-EXAONE 2.0 750B | Unsupported by the standalone loader | The same decoder with layer-specific windows and SwiGLU limits |
 
 ```mermaid
 flowchart LR
@@ -339,6 +340,8 @@ flowchart LR
 ```
 
 The 96 published shard headers match 18,673 main tensors and 15 auxiliary tensors, with 18,384 packable projections. The canonical main name and shape inventory has SHA-256 `b2053e713d510d2cfee45ea98bf941f89b7489ebf07b8f0ace23da6c264580a8`. [Pinned K-EXAONE 236B checkpoint](https://huggingface.co/LGAI-EXAONE/K-EXAONE-236B-A23B/tree/61e6d578eb102b578e5704e2916ac841df9eca0a)
+
+For the 750B release, all 17 shard headers match 59,381 main tensors and 15 auxiliary tensors, with 58,914 packable projections. The canonical main name and shape inventory has SHA-256 `3da21009ed6422d10532c25d9e5cdfcc54ca8fe008399fdca92805bf5d733da7`. [Pinned K-EXAONE 2.0 checkpoint](https://huggingface.co/LGAI-EXAONE/K-EXAONE-2.0-750B-A37B/tree/fec0c8dd25fdd20ffd09869d5af5277966d5523d)
 
 The `glm_ocr` route uses the packed GLM-4 text layers with three-axis positions, the shared patch attention with per-head query and key normalization, and a convolutional spatial merger. Supply flattened patches, grid tensors and `mm_token_type_ids` from a compatible processor. Prefill keeps the position offset with each request so interleaved generation can continue after either image or video inputs.
 
