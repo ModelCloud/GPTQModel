@@ -74,11 +74,14 @@ Two kernels read the same checkpoint. `TetraLinear` is the portable Torch
 decoder; `TetraTritonLinear` (`BACKEND.TETRA_TRITON`) is the fused Triton
 decoder. On Apple silicon, `MlxTetraLinear` (`BACKEND.MLX`) decodes the same
 packed words with Metal trellis/rank tables and fuses the block dot product for
-short token batches. Layers up to 72 Mi values (288 MB FP32) decode their
-weight in one call for prefill instead of looping over output tiles, and wider
-layers decode 2048 output rows per tile instead of 512. A 4096 x 14336 MLP
-layer runs at 1.33 ms and 2.09 ms at 128 and 512 tokens, 5.3x and 3.8x faster
-than before.
+short token batches. The fused GEMV accumulates in FP32, so it is the exact
+path and carries eight tokens on any shape and sixteen on a layer at least
+twice as wide as it is deep; wider batches decode the weight and use MLX's
+matrix multiply, which is 1.8x faster at 32 tokens on a square layer. Layers up
+to 72 Mi values (288 MB FP32) decode their weight in one call for prefill
+instead of looping over output tiles, and wider layers decode 2048 output rows
+per tile instead of 512. A 4096 x 14336 MLP layer runs at 1.33 ms and 2.09 ms
+at 128 and 512 tokens, 5.3x and 3.8x faster than before.
 kernel. The fused path is explicit-only: AUTO keeps the portable kernel until
 the fused kernel has a measured model-level decode win.
 
