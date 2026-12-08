@@ -8,7 +8,7 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
-from tests.test_standalone_llama import _worker
+from tests.test_standalone_llama import _worker, assert_greedy_decoding
 
 
 @pytest.fixture(scope="module", params=["gemma", "gemma2"])
@@ -64,7 +64,7 @@ def test_blocked_gemma_quantized_generation(gemma_checkpoint, tmp_path, device):
     expected = load_file(reference.with_suffix(".safetensors"))["logits"]
     for logits in load_file(actual.with_suffix(".safetensors")).values():
         torch.testing.assert_close(logits, expected, atol=1e-3, rtol=2e-3)
-    assert json.loads(actual.read_text()) == json.loads(reference.read_text())
+    assert_greedy_decoding(actual, reference)
 
 
 @torch.inference_mode()

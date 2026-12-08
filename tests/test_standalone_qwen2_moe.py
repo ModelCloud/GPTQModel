@@ -2,13 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Packed routed and shared expert inference against the Qwen2 MoE production loader."""
 
-import json
 
 import pytest
 import torch
 from safetensors.torch import load_file
 
-from tests.test_standalone_llama import _worker
+from tests.test_standalone_llama import _worker, assert_greedy_decoding
 
 
 @pytest.fixture(scope="module", params=["convert", "convert_gptq_v2"])
@@ -57,4 +56,4 @@ def test_qwen2_moe_quantized_shared_router(qwen2_moe_checkpoint, tmp_path, devic
     expected = load_file(reference.with_suffix(".safetensors"))["logits"]
     for logits in load_file(actual.with_suffix(".safetensors")).values():
         torch.testing.assert_close(logits, expected, atol=1e-3, rtol=2e-3)
-    assert json.loads(actual.read_text()) == json.loads(reference.read_text())
+    assert_greedy_decoding(actual, reference)

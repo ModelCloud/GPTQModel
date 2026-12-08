@@ -39,7 +39,7 @@ def test_gptq_reference_and_blocked_reload(tmp_path, fmt, device):
     from tokenizers import Tokenizer, models
     from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-    from tests.test_standalone_llama import _worker
+    from tests.test_standalone_llama import _worker, assert_greedy_decoding
 
     config = LlamaConfig(vocab_size=96, hidden_size=64, intermediate_size=128, num_hidden_layers=2,
                          num_attention_heads=4, num_key_value_heads=2, max_position_embeddings=128)
@@ -62,7 +62,7 @@ quantize_checkpoint(sys.argv[1], sys.argv[2], group_size=32, checkpoint_format=s
     _worker("standalone", packed, device, actual)
     torch.testing.assert_close(load_file(actual.with_suffix(".safetensors"))["logits"],
                                load_file(reference.with_suffix(".safetensors"))["logits"], atol=1e-3, rtol=2e-3)
-    assert json.loads(actual.read_text()) == json.loads(reference.read_text())
+    assert_greedy_decoding(actual, reference)
 
 
 @pytest.mark.parametrize("desc_act,corrupt", [(False, False), (True, False), (True, True)])

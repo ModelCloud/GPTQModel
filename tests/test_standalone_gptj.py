@@ -2,12 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compare standalone GPT-J's interleaved rotary and biased output head to production."""
 
-import json
 
 import pytest
 import torch
 
-from tests.test_standalone_llama import _worker
+from tests.test_standalone_llama import _worker, assert_greedy_decoding
 
 
 @pytest.fixture(scope="module")
@@ -71,7 +70,7 @@ def test_gptj_cached_logits_and_interleaved_greedy(packed_gptj, device, tmp_path
     assert set(outputs) == {"logits", "streamed"}
     for logits in outputs.values():
         torch.testing.assert_close(logits, expected, atol=1e-3, rtol=2e-3)
-    assert json.loads(actual.read_text()) == json.loads(reference.read_text())
+    assert_greedy_decoding(actual, reference)
 
 
 @torch.inference_mode()

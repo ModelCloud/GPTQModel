@@ -2,12 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Exercise Starcoder2's checkpoint schema and full/sliding paged decoding."""
 
-import json
 
 import pytest
 import torch
 
-from tests.test_standalone_llama import _worker
+from tests.test_standalone_llama import _worker, assert_greedy_decoding
 
 
 @pytest.fixture(scope="module", params=[None, 3], ids=["full", "window_3"])
@@ -77,4 +76,4 @@ def test_starcoder2_logits_and_interleaved_greedy(packed_starcoder2, device, tmp
     assert set(outputs) == {"logits", "streamed"}
     for logits in outputs.values():
         torch.testing.assert_close(logits, expected, atol=1e-3, rtol=2e-3)
-    assert json.loads(actual.read_text()) == json.loads(reference.read_text())
+    assert_greedy_decoding(actual, reference)
