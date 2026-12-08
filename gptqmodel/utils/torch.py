@@ -1027,12 +1027,19 @@ def _install_class_wide_patch_guards() -> None:
         if original is None or getattr(original, "_gptqmodel_global_state_guarded", False):
             continue
 
-        def guarded(original=original):
-            with model_global_state_lock():
-                with original():
-                    yield
+        def make_guarded(original):
+            @contextmanager
+            def guarded(*args, **kwargs):
+                with model_global_state_lock():
+                    # ``apply_patches(mapping)`` takes the registered mapping as
+                    # an argument; ``no_tie_weights()`` takes none. Forward both
+                    # forms instead of calling every guard with no arguments.
+                    with original(*args, **kwargs):
+                        yield
 
-        wrapper = contextmanager(guarded)
+            return guarded
+
+        wrapper = make_guarded(original)
         wrapper._gptqmodel_global_state_guarded = True
         wrapper._gptqmodel_original = original
         setattr(module, name, wrapper)
