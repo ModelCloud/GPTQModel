@@ -1068,7 +1068,7 @@
     "default": {
       "layers": {
         "model.language_model.layers": [
-        {"layers": "0-15", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"], "boundary": "self_attn", "feature": "self_attn.q_proj", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.gate_proj", "mlp.up_proj"], "boundary": "mlp", "feature": "mlp.gate_proj", "status": "ok"}, {"source": "mlp.up_proj", "targets": ["mlp.down_proj"], "boundary": null, "feature": "mlp.down_proj", "status": "ok"}]}
+        {"layers": "0-15", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"], "boundary": "self_attn", "feature": "self_attn.q_proj", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.gate_up_proj"], "boundary": "mlp", "feature": "mlp.gate_up_proj", "status": "ok"}]}
         ]
       }
     }
