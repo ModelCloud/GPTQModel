@@ -89,7 +89,7 @@ def test_package_owned_dream_bpe_tokenizer_loads_without_auto_map(tmp_path, monk
                "pad_token_id": 0, "mask_token_id": 7, "max_position_embeddings": 32}
     (tmp_path / "config.json").write_text(json.dumps(payload))
     (tmp_path / "vocab.json").write_text(json.dumps({"<|endoftext|>": 0, "a": 1, "b": 2, "ab": 4}))
-    (tmp_path / "merges.txt").write_text("#version: 0.2\n")
+    (tmp_path / "merges.txt").write_text("#version: 0.2\na b\n")
     (tmp_path / "tokenization_dream.py").write_text("raise RuntimeError('checkpoint Python must not run')\n")
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({
         "tokenizer_class": "DreamTokenizer",
