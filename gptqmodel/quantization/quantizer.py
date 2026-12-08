@@ -451,6 +451,27 @@ def quantize(
         return (x > scale / 2).float() * scale + (x < zero / 2).float() * zero
 
     scale, zero = _replace_zero_scale(scale, zero)
+    return quantize_prepared(
+        x, scale, zero, maxq, requires_groupwise_processing, code_lo=code_lo, code_hi=code_hi,
+    )
+
+
+def quantize_prepared(
+    x,
+    scale,
+    zero,
+    maxq,
+    requires_groupwise_processing: bool,
+    *,
+    code_lo: torch.Tensor | None = None,
+    code_hi: torch.Tensor | None = None,
+):
+    """Round ``x`` onto an already sanitized ``(scale, zero)`` grid.
+
+    :func:`quantize` calls :func:`_replace_zero_scale` first; a caller that
+    quantizes many columns against one fitted group can pay that once and use
+    this entry point instead.
+    """
 
     if requires_groupwise_processing:
         q = torch.clamp(
@@ -747,6 +768,8 @@ class Quantizer(nn.Module):
         # the checkpoint: they mirror the fitted grid, they are not new state.
         self.register_buffer("code_lo", None, persistent=False)
         self.register_buffer("code_hi", None, persistent=False)
+        # ``(key, safe_scale, safe_zero)`` for :meth:`_prepared_grid`.
+        self._prepared_grid_cache = None
 
         self.name=name
 
@@ -846,6 +869,11 @@ class Quantizer(nn.Module):
         finite range; leave it ``None`` for callers that keep the FP32
         reconstruction.
         """
+        # A refit rewrites ``scale``/``zero``, and the shrink paths do it in
+        # place, so drop the identity-keyed prepared grid here instead of
+        # relying on the buffer ids changing.
+        self._prepared_grid_cache = None
+
         dev = x.device
         if self.maxq.device != dev:
             self.maxq = self.maxq.to(dev)
@@ -1025,15 +1053,55 @@ class Quantizer(nn.Module):
         # ``maxq`` is a device tensor, so passing it into the elementwise helper
         # would make its ``maxq < 0`` branch and clamp bounds read the scalar back
         # to the host on every block.  ``_maxq_value`` mirrors it exactly.
-        return quantize(
+        if self._maxq_value < 0:
+            return quantize(
+                x,
+                self.scale,
+                self.zero,
+                self._maxq_value,
+                self.requires_groupwise_processing(),
+                code_lo=self.code_lo,
+                code_hi=self.code_hi,
+            )
+        scale, zero = self._prepared_grid()
+        return quantize_prepared(
             x,
-            self.scale,
-            self.zero,
+            scale,
+            zero,
             self._maxq_value,
             self.requires_groupwise_processing(),
             code_lo=self.code_lo,
             code_hi=self.code_hi,
         )
+
+    def _prepared_grid(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return the fitted ``(scale, zero)`` with zero scales replaced.
+
+        ``_replace_zero_scale`` is seven tiny ops.  The block loop quantizes one
+        column at a time and refits the grid once per group, so a
+        dispatch-bound device paid those ops once per column for the same two
+        tensors.  :meth:`find_params` clears the cache on entry -- including the
+        paths that shrink the grid in place -- and a device move replaces the
+        buffers; :meth:`_load_from_state_dict` clears it too, since a checkpoint
+        copy writes into the existing buffers.  A stale grid cannot be reused.
+        """
+
+        scale, zero = self.scale, self.zero
+        key = (id(scale), id(zero))
+        cached = getattr(self, "_prepared_grid_cache", None)
+        if cached is not None and cached[0] == key:
+            return cached[1], cached[2]
+        safe_scale, safe_zero = _replace_zero_scale(scale, zero)
+        self._prepared_grid_cache = (key, safe_scale, safe_zero)
+        return safe_scale, safe_zero
+
+    def _load_from_state_dict(self, *args, **kwargs):
+        # A checkpoint copy writes into the existing ``scale``/``zero`` buffers,
+        # so their ids do not change and the identity key would keep a stale
+        # grid. ``find_params`` also clears the cache, but a load need not be
+        # followed by a refit.
+        self._prepared_grid_cache = None
+        return super()._load_from_state_dict(*args, **kwargs)
 
     # def enabled(self):
     #     return self.maxq > 0
