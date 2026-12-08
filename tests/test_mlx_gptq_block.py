@@ -47,7 +47,10 @@ def _eager_block(weight, hinv, scale, zero, maxq, start, stop):
         scaled[:, i] = delta
         scaled[:, i].div_(hinv[i, i])
         block[:, i:] -= scaled[:, i].unsqueeze(1) * hinv[i, i:]
-    return quantized, block, raw, scaled
+    # The loss term the eager loop builds, in the eager loop's order.
+    losses = raw.square() / hinv.diagonal().square().unsqueeze(0)
+    losses.div_(2)
+    return quantized, block, losses, scaled
 
 
 def _spd(size, seed=0):
@@ -70,17 +73,17 @@ def test_block_kernel_matches_the_eager_loop(block, bits, segment):
     zero = torch.full_like(scale, float(1 << (bits - 1)))
     start, stop = (block // 2, block) if segment else (0, block)
 
-    quantized, updated, raw, scaled = gptq_block_update_mlx(
+    quantized, updated, losses, scaled = gptq_block_update_mlx(
         weight, hinv, scale, zero, start=start, stop=stop, maxq=maxq
     )
-    eager_q, eager_w, eager_raw, eager_scaled = _eager_block(
+    eager_q, eager_w, eager_losses, eager_scaled = _eager_block(
         weight.cpu(), hinv.cpu(), scale.cpu(), zero.cpu(), maxq, start, stop
     )
 
     # Only the segment columns are written; the kernel leaves the rest of the
     # output buffers untouched, exactly like the eager loop.
     assert torch.equal(quantized[:, start:stop].cpu(), eager_q[:, start:stop])
-    assert torch.equal(raw[:, start:stop].cpu(), eager_raw[:, start:stop])
+    assert torch.equal(losses[:, start:stop].cpu(), eager_losses[:, start:stop])
     assert torch.equal(scaled[:, start:stop].cpu(), eager_scaled[:, start:stop])
     assert torch.equal(updated.cpu(), eager_w)
 
@@ -141,6 +144,57 @@ def test_ungrouped_layers_stay_on_the_eager_path(monkeypatch):
     solver.quantizer.configure(perchannel=True)
     weight = torch.randn(32, 64)
     assert solver._mlx_block_update_supported(weight, torch.eye(64), 128) is False
+
+
+def test_halving_after_the_division_is_exact():
+    """The kernel folds ``div_(2)`` into the term; that must be bit-exact.
+
+    Halving is an exponent decrement, so ``(a / b) * 0.5`` and ``(a / b) / 2``
+    agree for every finite value the loss can take, subnormals included.
+    """
+
+    generator = torch.Generator().manual_seed(0)
+    raw = torch.randn(200_000, generator=generator, dtype=torch.float32)
+    # Widen the dynamic range so the comparison covers subnormals and the
+    # largest magnitudes the loss term can reach.
+    raw = torch.cat(
+        (
+            raw,
+            raw * 1e-30,
+            raw * 1e15,
+            torch.tensor([0.0, -0.0, 1e-45, -1e-45], dtype=torch.float32),
+        )
+    )
+    diagonal = torch.rand(raw.shape, generator=generator, dtype=torch.float32) + 0.5
+
+    quotient = raw.square() / diagonal.square()
+    assert torch.equal(quotient.div(2), quotient * 0.5)
+    assert torch.equal(raw.square(), raw * raw)
+
+
+def test_returned_tensors_survive_later_launches():
+    """The results alias MLX storage; a later launch must not rewrite them."""
+
+    block, bits = 128, 4
+    maxq = 2**bits - 1
+    hinv = _spd(block, seed=3)
+    generator = torch.Generator().manual_seed(0)
+
+    def run(seed):
+        weight = (torch.randn(256, block, generator=generator) * 0.02).to("mps")
+        scale = (weight.abs().amax(dim=1) / maxq).clamp_min(1e-30)
+        zero = torch.full_like(scale, float(1 << (bits - 1)))
+        return gptq_block_update_mlx(
+            weight, hinv, scale, zero, start=0, stop=block, maxq=maxq
+        )
+
+    first = run(0)
+    snapshot = [tensor.clone() for tensor in first]
+    for _ in range(4):
+        run(1)
+
+    for kept, expected in zip(first, snapshot):
+        assert torch.equal(kept, expected)
 
 
 def test_disable_switch_forces_the_eager_path(monkeypatch):

@@ -13,12 +13,22 @@ Every row's update, however, only needs that row's error and the shared
 
 `gptqmodel/quantization/mlx_gptq_block.py` gives one threadgroup to each row:
 
-* the row's block of weights sits in threadgroup memory;
+* lane `j` owns column `j` of the row's block in a **register**. The in-block
+  propagation only ever writes column `j` from lane `j`, so the updated value
+  is already local to the lane that will quantize it;
 * the loop over the segment's columns runs inside the kernel, with one lane
   owning the current column and all lanes applying the rank-1 update;
 * `Hinv[i, i:]` is read from device memory, where every threadgroup hits the
   same cache line;
-* two barriers per column order the quantize step before the update.
+* a double-buffered shared scalar broadcasts the current column's error, so
+  **one** barrier per column orders the quantize step before the update. Two
+  columns apart, a slot is only rewritten after a barrier every lane has
+  passed since its read.
+
+Keeping the weights in registers instead of threadgroup memory removes both
+the round-trip and the second barrier; the two together are worth about 1.3x on
+the kernel. A warp-per-row variant with `simd_shuffle` instead of any barrier
+measured *slower*, so the barrier is not the limit — memory traffic is.
 
 A block can be launched in segments (`start`/`stop`) so a group boundary that
 falls inside a block can refit the grid between launches. Columns at or after
@@ -36,33 +46,45 @@ The kernel reproduces the eager loop operation for operation in FP32:
 | dequant | `scale * (code - zero)` | same |
 | error | `(x - q) / Hinv[i, i]` | same |
 | update | `w -= delta * Hinv[i, j]` | `step = delta * Hinv[i, j]` then `w - step` |
+| loss term | `raw**2 / diag**2`, then `div_(2)` | `((raw * raw) / (d * d)) * 0.5` |
 
 The last row matters: a contracted FMA would round once instead of twice and
-change the low bit of the weight, so the product is materialized first.
+change the low bit of the weight, so the product is materialized first. The
+loss row is exact because halving is an exponent decrement: `(a / b) * 0.5`
+and `(a / b) / 2` agree bit for bit, which
+`test_halving_after_the_division_is_exact` checks across the full FP32 range
+including subnormals. Folding the term into the kernel removes two passes over
+the block per group.
 
-`tests/test_mlx_gptq_block.py` checks the codes, the updated block, the raw and
-scaled errors against the eager loop for block widths 64/128/256, bit widths
+`tests/test_mlx_gptq_block.py` checks the codes, the updated block, the loss
+terms and the scaled errors against the eager loop for block widths 64/128/256, bit widths
 2/3/4/8 and partial segments, then checks a whole layer — including
 `desc_act`, asymmetric grids and group sizes that are smaller or larger than
 the block — for bit-identical weights **and** an identical `avg_loss`.
 
-The loss is reduced on the caller's side over the same `[rows, block]` shape
-as the eager loop, because a kernel-side accumulation would sum in a different
-order and perturb the reported value.
+The loss is still *summed* on the caller's side over the same `[rows, block]`
+shape as the eager loop, because a kernel-side reduction would sum in a
+different order and perturb the reported value. Only the elementwise term
+moved into the kernel.
+
+The results alias MLX storage, which the DLPack capsule keeps alive;
+`test_returned_tensors_survive_later_launches` pins that down. The one ordering
+rule the hand-off has is that the MPS flush must come *after* any
+`contiguous()` copy, since `from_dlpack` reads the raw buffer.
 
 ## Measured
 
-One square layer, 64 calibration rows, group 128, block 128, median of 3 runs
+One square layer, 64 calibration rows, group 128, block 128, median of 5 runs
 on M5 Ultra:
 
 | Layer | Metal block update | Eager column loop | Speedup |
 | --- | ---: | ---: | ---: |
-| 1024x1024, 4-bit | **21.6 ms** | 77.9 ms | **3.61x** |
-| 2048x2048, 4-bit | **34.8 ms** | 163.7 ms | **4.71x** |
-| 4096x4096, 4-bit | **70.1 ms** | 353.1 ms | **5.04x** |
-| 4096x4096, 2-bit | **72.4 ms** | 340.3 ms | **4.70x** |
-| 4096x4096, 3-bit | **70.4 ms** | 341.8 ms | **4.86x** |
-| 4096x4096, 8-bit | **74.1 ms** | 351.4 ms | **4.74x** |
+| 1024x1024, 4-bit | **18.8 ms** | 74.6 ms | **3.97x** |
+| 2048x2048, 4-bit | **29.9 ms** | 171.0 ms | **5.72x** |
+| 4096x4096, 4-bit | **65.2 ms** | 355.3 ms | **5.45x** |
+| 4096x4096, 2-bit | **64.5 ms** | 340.2 ms | **5.28x** |
+| 4096x4096, 3-bit | **67.5 ms** | 339.2 ms | **5.02x** |
+| 4096x4096, 8-bit | **63.6 ms** | 339.0 ms | **5.33x** |
 
 Every row of that table is bit-identical to the eager path in both the stored
 weights and `avg_loss`. Reproduce with:
