@@ -295,6 +295,10 @@ The `mistral3` route supports Mistral Small 3.1 with a dense language decoder an
 
 LFM2-VL projects SigLIP2 image features into the existing LFM2 text decoder. Pass the checkpoint processor's pixel tensors, spatial shapes, and pixel masks with the prompt IDs. The CPU and CUDA tests cover independent requests and two images in one request.
 
+LFM3-VL uses the packed LFM3 text decoder and the same paged attention and convolution history. Pass expanded prompt IDs with flattened `pixel_values` and `image_grid_thw` for images, `pixel_values_videos` and `video_grid_thw` for video, or both. Continuous dispatch accepts those tensors through `processor_inputs`. The media tower runs during each request's prefill, and decoding continues from its own KV pages and convolution state.
+
+Weight-only INT4 conversion packs the 142 language projections, leaving the vision tower and projector in floating point. The 424-tensor release inventory has SHA-256 `88032d932236bec6dae859d25cb938b3391ef35aa0528ca6ec16682e2628e88b`. [Pinned LFM3-VL-2B release](https://huggingface.co/LiquidAI/LFM3-VL-2B/tree/2c4698d322e04fd09df81e41d9a21dbe88b438ea)
+
 DeciLM and Nemotron-NAS use the key and value head count, projection groups, and residual blocks declared for each layer. The standalone cache handles windowed layers and distinguishes retained sink tokens from the sliding window. Dynamic NTK prefill processes the full prompt for each request so it uses the intended rotary base from the first token. Jamba retains Mamba-v1 state for recurrent layers and KV pages for attention layers.
 
 The registered TrOCR, MVP, and BigBird-Pegasus causal heads can condition on prepared encoder hidden states. RoCBert accepts prompt-aligned shape and pronunciation IDs along with tokens, preserving those features for each request. GLM-4 MoE and Sarvam-30B use the released expert layouts, and Sarvam's fused source query, key, and value rows are read as bounded safetensors ranges. Youtu uses DeepSeek-style latent KV and a separate calibration group for each low-rank projection input.

@@ -1034,6 +1034,7 @@ _DECODERS = {
     "lfm2": (".lfm2", "StandaloneLfm2"),
     "lfm2_moe": (".lfm2_moe", "StandaloneLfm2Moe"),
     "lfm3": (".lfm3", "StandaloneLfm3"),
+    "lfm3_vl": (".lfm3_vl", "StandaloneLfm3Vl"),
     "llama": StandaloneLlama,
     "llama4": (".llama4", "StandaloneLlama4"),
     "llama4_text": (".llama4", "StandaloneLlama4Text"),
