@@ -154,6 +154,23 @@ def test_inverse_lower_rejects_unaligned_size():
         inverse_lower(mx.zeros((48, 48)))
 
 
+def test_assemble_blocks_matches_the_block_matrix():
+    """The fused assembly must reproduce ``[[left, 0], [corner, right]]``."""
+
+    from gptqmodel.utils.mlx_linalg import _assemble_blocks
+
+    left = mx.array(np.arange(9, dtype=np.float32).reshape(3, 3))
+    corner = mx.array(np.arange(15, dtype=np.float32).reshape(5, 3)) + 100.0
+    right = mx.array(np.arange(25, dtype=np.float32).reshape(5, 5)) + 200.0
+    expected = np.block(
+        [
+            [np.array(left), np.zeros((3, 5), dtype=np.float32)],
+            [np.array(corner), np.array(right)],
+        ]
+    )
+    np.testing.assert_array_equal(np.array(_assemble_blocks(left, corner, right)), expected)
+
+
 # ---------------------------------------------------------------------------
 # The quantizer's inverse-Cholesky factor
 # ---------------------------------------------------------------------------
