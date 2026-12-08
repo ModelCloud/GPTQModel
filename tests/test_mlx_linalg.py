@@ -149,6 +149,55 @@ def test_inverse_lower_agrees_across_base_block_widths(monkeypatch):
     assert _rel(wide, narrow) < 1e-6
 
 
+def test_inverse_lower_batches_a_whole_level(monkeypatch):
+    """The narrow levels must share launches instead of one triple per node.
+
+    1024 rows is 4 recursion levels above the 64-wide base, so a depth-first
+    walk issues 46 launches (2 GEMMs plus 1 assembly per node, plus the batched
+    diagonal inverse).  Batching the levels at or below 512 collapses those to
+    13.  Pinning the count keeps a future refactor from quietly walking the
+    tree node by node again.
+    """
+
+    calls = []
+    original = mx.fast.metal_kernel
+
+    class Counting:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __call__(self, *args, **kwargs):
+            calls.append(kwargs.get("name"))
+            return self._inner(*args, **kwargs)
+
+    def counting_kernel(**kwargs):
+        return Counting(original(**kwargs))
+
+    lower = mx.array(torch.linalg.cholesky(_spd(1024, seed=11)).float().numpy())
+    mx.eval(inverse_lower(lower))
+    monkeypatch.setattr(mx.fast, "metal_kernel", counting_kernel)
+    try:
+        mx.eval(inverse_lower(lower))
+    finally:
+        # ``lru_cache`` holds the kernels built above, so drop them to re-count.
+        for name in ("_gemm_kernel", "_batched_gemm_kernel", "_block_inverse_kernel",
+                     "_assemble_kernel", "_batched_assemble_kernel"):
+            getattr(mlx_linalg, name).cache_clear()
+    assert len(calls) <= 13, f"{len(calls)} launches: {calls}"
+
+
+@pytest.mark.parametrize("n", [512, 1024])
+def test_inverse_lower_agrees_across_batch_switch(monkeypatch, n):
+    """Batching a level may not change a single bit of the result."""
+
+    lower = mx.array(torch.linalg.cholesky(_spd(n, seed=12)).float().numpy())
+    monkeypatch.setattr(mlx_linalg, "BATCH_SWITCH", mlx_linalg.BLOCK)
+    depth_first = np.array(inverse_lower(lower))
+    monkeypatch.setattr(mlx_linalg, "BATCH_SWITCH", n)
+    batched = np.array(inverse_lower(lower))
+    np.testing.assert_array_equal(batched, depth_first)
+
+
 def test_inverse_lower_rejects_unaligned_size():
     with pytest.raises(ValueError):
         inverse_lower(mx.zeros((48, 48)))

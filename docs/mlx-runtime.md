@@ -670,6 +670,13 @@ coarse for a factorization). Instead:
   substitution is sequential in the block width, so a wider base case costs
   more than the recursion level it removes, while 64 halves the number of
   GEMM dispatches (254 to 126 at 4096 rows).
+* Levels at or below 512 rows run *batched*. Node count doubles as the
+  recursion narrows, so those levels hold 56 of the 127 nodes at 4096 rows, and
+  merging a level into one GEMM pair plus one assembly replaces three launches
+  per node with three per level. The triangular inverse drops from 190 Metal
+  launches to 31 at 4096 rows (46 to 13 at 1024, 94 to 19 at 2048) with the
+  identical arithmetic: each node's tiles still accumulate over `k` in the same
+  order, so the result is bit-for-bit the recursion's.
 * `inverse_cholesky_factor` returns the GPTQ factor `U` with `U^T U = H^-1`,
   `U` upper triangular. The reversal identity
 
@@ -702,14 +709,16 @@ inverse), median of 15 warm runs on M5 Ultra:
 
 | Hessian | Torch MPS | Metal | Speedup |
 | --- | ---: | ---: | ---: |
-| 1024x1024 | 4.13 ms | **2.71 ms** | **1.52x** |
-| 2048x2048 | 8.68 ms | **4.79 ms** | **1.81x** |
-| 4096x4096 | 24.29 ms | **12.51 ms** | **1.94x** |
+| 1024x1024 | 4.09 ms | **2.61 ms** | **1.57x** |
+| 2048x2048 | 8.80 ms | **4.41 ms** | **2.00x** |
+| 4096x4096 | 24.76 ms | **11.28 ms** | **2.19x** |
 
-The triangular inverse on its own takes 5.2 ms at 4096 rows, against a 2.5 ms
-floor for the exact-FP32 GEMMs it issues (46 GFLOP at the 18 TF the kernel
-reaches on a 4096-wide product). The remainder is block assembly, which
-overlaps the GEMMs rather than adding to them.
+The triangular inverse on its own takes 4.2 ms at 4096 rows (5.5 ms before the
+narrow levels were batched), against a 2.5 ms floor for the exact-FP32 GEMMs it
+issues (46 GFLOP at the 18 TF the kernel reaches on a 4096-wide product). The
+remainder is block assembly, which overlaps the GEMMs rather than adding to
+them. At 1024 and 2048 rows the inverse takes 0.65 ms and 1.26 ms, 1.17x and
+1.21x the depth-first walk.
 
 ### Memory
 
@@ -725,6 +734,9 @@ the peak footprint. Three things keep that graph small:
 * The anti-diagonal permutation `P @ X @ P` is folded into the last assembly
   launch, so the factor arrives already reversed and never costs a second
   full-size buffer on the torch side.
+* Only the level stacks that the depth-first walk reads stay resident once the
+  batched pass is done, so batching the narrow levels adds one 512-wide stack
+  (4 MB at 4096 rows) rather than the whole bottom of the tree.
 * ATen returns the Cholesky factor as a transposed view, so its contiguous
   buffer holds the *upper* factor. The hand-off takes `factor.mT` (which is
   contiguous) and the kernels read it transposed, which removes a full-size
