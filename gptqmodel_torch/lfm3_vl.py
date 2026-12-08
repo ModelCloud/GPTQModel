@@ -16,6 +16,13 @@ from .nn import apply_rotary
 from .qwen2_vl import _vision_grid, _vision_rotary
 
 
+_VISION_ALIASES = (
+    (".patchifier.", ".patch_embed."),
+    (".self_attn.q_layernorm.", ".self_attn.q_norm."),
+    (".self_attn.k_layernorm.", ".self_attn.k_norm."),
+)
+
+
 def _block_order(grid, merge):
     frames, rows, columns, width = grid.shape
     return grid.reshape(frames, rows // merge, merge, columns // merge, merge, width).transpose(2, 3)
@@ -141,7 +148,7 @@ class _MediaProjector(nn.Module):
         super().__init__()
         hidden = config.get("projector_hidden_size", 4096)
         bias = config.get("projector_bias", True)
-        self.layer_norm = nn.LayerNorm(vision.width, eps=1e-6)
+        self.layer_norm = nn.LayerNorm(vision.width, eps=config.get("projector_layer_norm_eps", 1e-6))
         self.linear_1 = nn.Linear(vision.width * vision.merge**2, hidden, bias=bias)
         self.linear_2 = nn.Linear(hidden, text_width, bias=bias)
         self.activation = ACT2FN[config.get("projector_hidden_act", "gelu")]
@@ -152,6 +159,7 @@ class _MediaProjector(nn.Module):
 
 
 class StandaloneLfm3Vl(_ImageTokenDecoder):
+    text_decoder_class = StandaloneLfm3
     vision_options = frozenset({"image_grid_thw", "pixel_values_videos", "video_grid_thw"})
 
     def __init__(self, config):
@@ -168,13 +176,15 @@ class StandaloneLfm3Vl(_ImageTokenDecoder):
         self.model = nn.Module()
         self.model.vision_tower = _VisionTower(config["vision_config"])
         self.model.multi_modal_projector = _MediaProjector(config, self.model.vision_tower, text["hidden_size"])
-        self._attach_decoder(text, StandaloneLfm3)
+        self._attach_decoder(text, self.text_decoder_class)
 
     def media_embeddings(
         self, input_ids, pixel_values, *, image_grid_thw=None, pixel_values_videos=None, video_grid_thw=None,
     ):
         media = ((self.image_token_id, pixel_values, image_grid_thw),
                  (self.video_token_id, pixel_values_videos, video_grid_thw))
+        if any((pixels is None) != (grid is None) for _, pixels, grid in media):
+            raise ValueError("Supply patch values and the corresponding grid together")
         if all(pixels is None for _, pixels, _ in media):
             return None
         if input_ids.ndim != 2:
@@ -189,8 +199,11 @@ class StandaloneLfm3Vl(_ImageTokenDecoder):
     @staticmethod
     def normalize_checkpoint_index(index):
         index = StandaloneLfm3.normalize_checkpoint_index(_normalize_image_checkpoint_index(index))
-        return rename_checkpoint_keys(index, lambda name: name.replace(
-            ".patchifier.", ".patch_embed."
-        ).replace(".self_attn.q_layernorm.", ".self_attn.q_norm.").replace(
-            ".self_attn.k_layernorm.", ".self_attn.k_norm."
-        ) if name.startswith("model.vision_tower.") else name, "LFM3-VL")
+
+        def rename(name):
+            if name.startswith("model.vision_tower."):
+                for checkpoint, runtime in _VISION_ALIASES:
+                    name = name.replace(checkpoint, runtime)
+            return name
+
+        return rename_checkpoint_keys(index, rename, "LFM3-VL")

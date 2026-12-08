@@ -299,6 +299,24 @@ LFM3-VL uses the packed LFM3 text decoder and the same paged attention and convo
 
 Weight-only INT4 conversion packs the 142 language projections, leaving the vision tower and projector in floating point. The 424-tensor release inventory has SHA-256 `88032d932236bec6dae859d25cb938b3391ef35aa0528ca6ec16682e2628e88b`. [Pinned LFM3-VL-2B release](https://huggingface.co/LiquidAI/LFM3-VL-2B/tree/2c4698d322e04fd09df81e41d9a21dbe88b438ea)
 
+LFM3-Omni uses the same vision tower and a shared LFM3 text decoder with its own rotary layout. Weight-only INT4 AWQ GEMM and GPTQ v2 quantize the 142 language projections. The encoder, speech depth decoder, codebooks, and media projectors retain floating-point weights. The converter preserves the published checkpoint names and copies the bundled `audio_tokenizer` weights and config when present. The 665-tensor main inventory has SHA-256 `f228494247acc3ca3454009d999608b11ed782caad83bf08a5c8b3fe20059e1d`. [Pinned LFM3-Omni-2B release](https://huggingface.co/LiquidAI/LFM3-Omni-2B/tree/8a1db8d1217a2d50931d2b2e65038c9b362e2a83)
+
+Pass expanded prompt IDs with prepared image and video tensors as in LFM3-VL. `Lfm3OmniWaveformProcessor.from_checkpoint(path)` accepts mono 16 kHz PCM and returns `input_features` and `feature_attention_mask` for audio placeholders. Each group of up to eight valid spectrogram frames consumes one audio placeholder. To replay generated speech as part of a prompt, pass `audio_out_codes` with one row per output-speech placeholder and one column per codebook.
+
+```mermaid
+flowchart LR
+    A[PCM frames and vision patches] --> B[Request-local media prefill]
+    B --> C[LFM3 paged decoder]
+    C --> D[Text token IDs]
+    C --> E[Speech codebooks]
+    E --> C
+    E --> F[LiquidCodec PCM]
+```
+
+Continuous dispatch accepts `generation_mode="text"`, `"audio"`, `"interleaved"`, or `"auto"`. Text events carry integer token IDs. Speech events carry an `OmniAudioFrame` with codebook IDs in checkpoint order and an `is_eos` flag. Each request retains its own speech state and KV pages. Text-only prompts can reuse radix prefixes. Conditioned requests keep their prefill state private to the request. Speech defaults to greedy scoring with deterministic codebook reveal order. Set `audio_seed` for request-local randomized reveal order or use `audio_temperature` to sample codes.
+
+Load speech synthesis with `LiquidCodec.from_checkpoint(path, device=device)`. Pass integer codebooks as `[batch, codebooks, frames]` to `decode`, excluding terminal speech frames. Use a separate `codec.new_stream()` for each live output and set `finalize=True` on its final chunk. The codec emits float32 PCM at its configured 24 kHz rate. Use `dtype=torch.float32` for inference that needs closer cross-runtime agreement near scalar quantizer thresholds.
+
 DeciLM and Nemotron-NAS use the key and value head count, projection groups, and residual blocks declared for each layer. The standalone cache handles windowed layers and distinguishes retained sink tokens from the sliding window. Dynamic NTK prefill processes the full prompt for each request so it uses the intended rotary base from the first token. Jamba retains Mamba-v1 state for recurrent layers and KV pages for attention layers.
 
 The registered TrOCR, MVP, and BigBird-Pegasus causal heads can condition on prepared encoder hidden states. RoCBert accepts prompt-aligned shape and pronunciation IDs along with tokens, preserving those features for each request. GLM-4 MoE and Sarvam-30B use the released expert layouts, and Sarvam's fused source query, key, and value rows are read as bounded safetensors ranges. Youtu uses DeepSeek-style latent KV and a separate calibration group for each low-rank projection input.

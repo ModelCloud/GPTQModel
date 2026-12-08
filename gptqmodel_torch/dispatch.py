@@ -395,7 +395,7 @@ class ContinuousDispatch:
         if self.replay_prefix and requests[0].context is None:
             ids = torch.tensor([r.tokens[: r.position + length] for r in requests], device=device)
             logits = self.forward(input_ids=ids, attention_mask=torch.ones_like(ids), cache=None).logits
-            return logits[:, -1].argmax(-1).tolist()
+            return self._text_choices(logits[:, -1])
         for req in requests:
             total = req.position + length
             pages = (total + self.page_size - 1) // self.page_size - req.first_page
@@ -404,10 +404,7 @@ class ContinuousDispatch:
         if self.model_masks or requests[0].context is not None:
             mask = ids.new_ones(len(requests), positions[0] + length)
             if requests[0].context is not None:
-                logits = self.conditional.forward_step(
-                    input_ids=ids, attention_mask=mask, cache=cache, context=requests[0].context, position=positions[0]
-                )
-                return logits.argmax(-1).tolist()
+                return self._conditioned_choices(requests[0], ids, mask, cache)
             logits = self.forward(input_ids=ids, attention_mask=mask, cache=cache, use_cache=True).logits
         else:
             pos = torch.tensor(positions, device=device)[:, None]
@@ -429,7 +426,19 @@ class ContinuousDispatch:
             logits = self.forward(
                 input_ids=ids, position_ids=pos, attention_mask=mask, cache=cache, use_cache=True
             ).logits
-        return logits[:, -1].argmax(-1).tolist()
+        return self._text_choices(logits[:, -1])
+
+    def _text_choices(self, logits):
+        return logits.argmax(-1).tolist()
+
+    def _conditioned_choices(self, request, ids, mask, cache):
+        logits = self.conditional.forward_step(
+            input_ids=ids, attention_mask=mask, cache=cache, context=request.context, position=request.position,
+        )
+        return self._text_choices(logits)
+
+    def _unpack_choice(self, request, token):
+        return token, token, token in request.eos
 
     def _advance(self):
         groups = defaultdict(list)
@@ -481,10 +490,11 @@ class ContinuousDispatch:
                 self._publish_page(req)
             self._release_old_pages(req)
             if req.position == len(req.tokens):
-                req.tokens.append(token)
+                token_id, event, stop = self._unpack_choice(req, token)
+                req.tokens.append(token_id)
                 req.remaining -= 1
-                done = not req.remaining or token in req.eos
-                output.append((ident, token, done))
+                done = not req.remaining or stop
+                output.append((ident, event, done))
                 if done:
                     del self._active[ident]
                     self._ids.remove(ident)
@@ -556,7 +566,7 @@ class ContinuousBatcher:
         self._worker = Thread(target=self._run, name="gptqmodel-decode", daemon=True)
         self._worker.start()
 
-    def submit(self, input_ids, *, max_new_tokens, eos_token_ids=(), processor_inputs=None):
+    def submit(self, input_ids, *, max_new_tokens, eos_token_ids=(), processor_inputs=None, **dispatch_options):
         from concurrent.futures import Future
 
         future = Future()
@@ -569,7 +579,8 @@ class ContinuousBatcher:
 
             devices = {t.device for t in tree_leaves(processor_inputs) if torch.is_tensor(t) and t.is_cuda}
             ready = tuple(torch.cuda.current_stream(d).record_event() for d in devices)
-        request = (future, tuple(map(index, input_ids)), max_new_tokens, tuple(eos_token_ids), processor_inputs, ready)
+        request = (future, tuple(map(index, input_ids)), max_new_tokens, tuple(eos_token_ids),
+                   processor_inputs, ready, dispatch_options)
         with self._condition:
             if self._closed:
                 raise RuntimeError("continuous batcher is closed")
@@ -594,7 +605,7 @@ class ContinuousBatcher:
                     future.cancel()
                 self.dispatcher = None
                 return
-            for future, tokens, budget, eos, processor_inputs, ready in pending:
+            for future, tokens, budget, eos, processor_inputs, ready, options in pending:
                 if future.cancelled():
                     continue
                 try:
@@ -607,7 +618,7 @@ class ContinuousBatcher:
                             if torch.is_tensor(tensor) and tensor.is_cuda:
                                 tensor.record_stream(torch.cuda.current_stream(tensor.device))
                     extra = {} if processor_inputs is None else {"processor_inputs": processor_inputs}
-                    self.dispatcher.submit(future, tokens, max_new_tokens=budget, eos_token_ids=eos, **extra)
+                    self.dispatcher.submit(future, tokens, max_new_tokens=budget, eos_token_ids=eos, **extra, **options)
                     active[future] = []
                 except Exception as error:
                     try:

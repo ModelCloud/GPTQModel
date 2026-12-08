@@ -156,7 +156,7 @@ def _explicit_layer_windows(types, count, window, title):
     return tuple(window if kind == "sliding_attention" else None for kind in types)
 
 
-def _validate(config, family):
+def _validate(config, family, *, dense_projections=False):
     title = {
         "apertus1p5_text": "Apertus1p5Text",
         "minicpm": "MiniCPM",
@@ -286,7 +286,7 @@ def _validate(config, family):
         raise ValueError(f"Standalone{title} requires a uniform attention schedule matching sliding_window")
     if family != "cohere2_moe" or config.get("rms_norm_eps") is not None:
         _positive_float(config.get("rms_norm_eps", 1e-6), "rms_norm_eps")
-    group = packed_group_size(config)
+    group = None if dense_projections else packed_group_size(config)
     if is_qwen:
         windows = _qwen_windows(config)
     elif family == "exaone_moe" and config.get("sliding_windows") is not None:
@@ -343,7 +343,9 @@ def packed_group_size(config):
 
 
 def packed_linear(config, in_features, out_features, group_size, bias):
-    """Construct a projection with the checkpoint's packed tensor layout."""
+    """Construct a checkpoint projection, with no group size for dense backbones."""
+    if group_size is None:
+        return nn.Linear(in_features, out_features, bias=bias)
     quant = config["quantization_config"]
     if str(quant.get("quant_method") or quant.get("method")).lower() == "gptq":
         from .gptq import GPTQLinear
@@ -648,16 +650,21 @@ class _StandaloneDecoder(nn.Module):
     dispatch_full_prefill = False
     chunked_attention = False
     backbone_only = False
+    dense_projections = False
+    accepts_input_ids = True
 
     def __init__(self, config: dict):
         super().__init__()
-        heads, kv_heads, self.head_dim, group, self.rope, self.layer_windows = _validate(config, self.family)
+        heads, kv_heads, self.head_dim, group, self.rope, self.layer_windows = _validate(
+            config, self.family, dense_projections=self.dense_projections,
+        )
         self.mixed_windows = len(set(self.layer_windows)) > 1
         self.window = None if self.mixed_windows else self.layer_windows[0]
         self.config = config.copy()
         backbone = self if self.backbone_only else nn.Module()
         width = config["hidden_size"]
-        backbone.add_module(self.token_embedding_name, nn.Embedding(config["vocab_size"] + self.extra_input_tokens, width))
+        if self.accepts_input_ids:
+            backbone.add_module(self.token_embedding_name, nn.Embedding(config["vocab_size"] + self.extra_input_tokens, width))
         backbone.layers = nn.ModuleList(
             self.layer_class(config, i, heads, kv_heads, self.head_dim, group)
             for i in range(config["num_hidden_layers"])
@@ -805,22 +812,26 @@ class _StandaloneDecoder(nn.Module):
         return x
 
     def continuous_dispatch(self, *, page_size=16, max_batch_size=8, max_prefix_pages=256):
+        return ContinuousDispatch(self, **self._dispatch_settings(
+            page_size=page_size, max_batch_size=max_batch_size, max_prefix_pages=max_prefix_pages,
+        ))
+
+    def _dispatch_settings(self, *, page_size=16, max_batch_size=8, max_prefix_pages=256):
         if self.training or self.device.type not in {"cuda", "cpu"}:
             raise ValueError("Continuous dispatch requires an evaluation-mode CPU or CUDA model")
-        return ContinuousDispatch(
-            self,
-            device=self.device,
-            dtype=self.dtype,
-            vocab_size=self.config["vocab_size"] + self.extra_input_tokens,
-            layer_count=len(self.layer_windows),
-            page_size=page_size,
-            max_batch_size=max_batch_size,
-            max_prefix_pages=max_prefix_pages,
-            full_prefill=self.dispatch_full_prefill,
-            model_masks=self.dispatch_model_masks,
-            sliding_window=self.window,
-            layer_windows=self.layer_windows if self.mixed_windows else None,
-        )
+        return {
+            "device": self.device,
+            "dtype": self.dtype,
+            "vocab_size": self.config["vocab_size"] + self.extra_input_tokens,
+            "layer_count": len(self.layer_windows),
+            "page_size": page_size,
+            "max_batch_size": max_batch_size,
+            "max_prefix_pages": max_prefix_pages,
+            "full_prefill": self.dispatch_full_prefill,
+            "model_masks": self.dispatch_model_masks,
+            "sliding_window": self.window,
+            "layer_windows": self.layer_windows if self.mixed_windows else None,
+        }
 
     def continuous_batcher(self, **kwargs):
         return ContinuousBatcher(self.continuous_dispatch(**kwargs))
@@ -1034,6 +1045,7 @@ _DECODERS = {
     "lfm2": (".lfm2", "StandaloneLfm2"),
     "lfm2_moe": (".lfm2_moe", "StandaloneLfm2Moe"),
     "lfm3": (".lfm3", "StandaloneLfm3"),
+    "lfm3_omni": (".lfm3_omni", "StandaloneLfm3Omni"),
     "lfm3_vl": (".lfm3_vl", "StandaloneLfm3Vl"),
     "llama": StandaloneLlama,
     "llama4": (".llama4", "StandaloneLlama4"),
