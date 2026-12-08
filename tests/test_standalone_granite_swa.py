@@ -79,7 +79,6 @@ def test_sink_attention_matches_explicit_zero_value(device, dtype):
     generator = torch.Generator(device=device).manual_seed(284)
     query = torch.randn(1, 4, 3, 8, device=device, generator=generator).to(dtype)
     key, value = torch.randn(2, 1, 2, 5, 8, device=device, generator=generator).to(dtype)
-    value = value / 4
     mask = torch.tensor(
         [[False, False, False, False, False], [True, True, True, False, False], [False, True, True, True, True]],
         device=device,
@@ -90,8 +89,11 @@ def test_sink_attention_matches_explicit_zero_value(device, dtype):
     heads = torch.tensor([0, 0, 1, 1], device=device)
     scores = ((query @ key[:, heads].transpose(-1, -2)) * scale).float().masked_fill(~mask, -torch.inf)
     sink_column = sinks[None, :, None, None].expand(1, -1, query.size(-2), -1)
-    expected_weights = torch.cat((scores, sink_column), dim=-1).softmax(dim=-1)[..., :-1].to(dtype)
-    expected = (expected_weights @ value[:, heads]).transpose(1, 2)
+    probabilities = torch.cat((scores, sink_column), dim=-1).softmax(dim=-1)[..., :-1]
+    share = probabilities.sum(dim=-1, keepdim=True)
+    # Keep the native rounding points at the conditional softmax and the final scale.
+    conditional = probabilities / torch.where(share > 0, share, 1)
+    expected = ((conditional.to(dtype) @ value[:, heads]) * share.to(dtype)).transpose(1, 2)
     for attention_mask in (mask, torch.zeros_like(mask, dtype=dtype).masked_fill(~mask, -torch.inf)):
         actual, _ = eager_gqa(query, key, value, attention_mask, scale, 2, 0.0, False, sinks=sinks)
         tolerance = 1e-6 if dtype == torch.float32 else 2e-3
