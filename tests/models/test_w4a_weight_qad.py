@@ -564,11 +564,14 @@ def test_teacher_disk_cache_without_posix_advice_remains_lossless(tmp_path, monk
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("rounded", [False, True])
-# The replay path packs NVFP4 activations with CUDA-only PTX, so the CUDA lane
-# needs an NVIDIA build; the CPU lane still runs on every host.
+# Only the rounded replay path packs NVFP4 activations with CUDA-only PTX.
+# The unrounded CUDA lane and every CPU lane still run on a HIP host.
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
-    not requires_nvidia_cuda(), reason="CUDA required"))])
+    not torch.cuda.is_available(), reason="CUDA required"))])
 def test_nonreentrant_checkpointing_preserves_replay_outputs_and_latent_gradients(monkeypatch, dtype, rounded, device):
+    if device == "cuda" and rounded and not requires_nvidia_cuda():
+        pytest.skip("rounded replay packs NVFP4 activations with NVIDIA-only PTX")
+
     from types import SimpleNamespace
 
     from transformers import LlamaConfig, LlamaForCausalLM
