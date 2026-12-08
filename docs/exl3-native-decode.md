@@ -225,8 +225,9 @@ separate Metal kernel, as on CUDA.
 Up to 48 tokens use a fused GEMV: four lanes share an output column, walk the
 input tiles, decode each needed state inside the kernel and reduce the partial
 dot products in SIMD. Wider batches decode the inner weight; layers up to 16 Mi
-values (64 MB FP32) decode it in one call, while larger layers keep the tiled
-path that frees each output tile.
+values (64 MB FP32) decode it in one call, while larger layers decode 2048
+output columns per tile. Widening the tile from 512 columns takes a 11008-column
+layer from 12.0 ms to 7.9 ms at 128 tokens.
 
 Synthetic `K=N=4096` layers on an M5 Ultra, FP32 activations, medians of 20
 warm forwards:

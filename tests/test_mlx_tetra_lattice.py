@@ -148,6 +148,19 @@ def test_mlx_tetra_full_and_tiled_prefill_match(monkeypatch):
     np.testing.assert_allclose(tiled, full, rtol=0, atol=1e-6)
 
 
+def test_mlx_tetra_wide_tiled_prefill_matches_full(monkeypatch):
+    from gptqmodel.nn_modules.qlinear import mlx_tetra
+
+    # 4160 outputs span two 2048-row tiles plus a remainder tile.
+    linear = _torch_linear(128, 4160, tail=False, bias=False, seed=23)
+    module = _mlx_linear(linear)
+    x = mx.array(torch.randn(64, 128).numpy())
+    full = np.array(module(x))
+    monkeypatch.setattr(mlx_tetra, "_FULL_DECODE_VALUES", 0)
+    tiled = np.array(module(x))
+    np.testing.assert_allclose(tiled, full, rtol=0, atol=1e-5)
+
+
 def test_mlx_tetra_registry_and_auto_selection():
     selected = select_quant_linear(
         bits=2, group_size=-1, desc_act=False, sym=True,

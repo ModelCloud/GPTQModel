@@ -226,9 +226,9 @@ Tetra-style rotation state from the checkpoint. The Metal decoder walks the
 same Leech-lattice suffix tables as the portable codec and unranks each 47-bit
 shape index on the GPU. Up to 64 tokens use a fused GEMV: four lanes cooperate
 on each output row, decode a block per lane and reduce the partial dot products
-in SIMD. Wider batches decode the inner weight; layers up to 16 Mi values
-(64 MB FP32) decode it in one call, while larger layers keep the tile loop that
-frees each output tile. On an M5 Ultra a 4096 x 4096 layer runs 2.0x/1.4x/1.2x
+in SIMD. Wider batches decode the inner weight; layers up to 72 Mi values
+(288 MB FP32) decode it in one call, while larger layers decode 2048 output
+rows at a time so each forced evaluation covers a wide tile. On an M5 Ultra a 4096 x 4096 layer runs 2.0x/1.4x/1.2x
 faster than the decoded path at 16/32/48 tokens, at relative L2 `1.1e-6`
 instead of `7.7e-4`. The signed Walsh-Hadamard input rotation is a
 separate Metal kernel; the small odd rotation factor is contracted explicitly
@@ -238,14 +238,15 @@ in FP32 so it stays bit-comparable to the Torch path.
 
 `MlxTetraQuantLinear` and `MlxCPTCLinear` follow the same split as LLVQ:
 calls up to 64 tokens fuse block decode into a four-lane GEMV, and wider
-batches decode the inner weight. Layers up to 16 Mi values (64 MB FP32) decode
-it in one call; larger layers decode output-row tiles into FP32 before MLX's
+batches decode the inner weight. Layers up to 72 Mi values (288 MB FP32) decode
+it in one call; larger layers decode 2048 output rows at a time before MLX's
 matrix multiply. At 32 tokens the fused path is 2.3x (Tetra) and 1.9x (CPTC)
 faster than the decoded path, at relative L2 `1.1e-6` instead of `7.7e-4`; the
 one-shot prefill is 3.0x (LLVQ), 3.9x (Tetra) and 5.4x (CPTC) faster than the
 tile loop at 128 tokens, and 1.8x, 1.8x and 4.2x at 512, with prefill accuracy
-unchanged. Tetra keeps its
-three-plane shell/trellis words and gain centroids. CPTC keeps the packed
+unchanged. Widening the tile from 512 to 2048 rows adds 2.3-2.8x on the wide
+layers that stay above the one-shot cap. Tetra keeps its three-plane
+shell/trellis words and gain centroids. CPTC keeps the packed
 tail-biting trellis bytes, the 64-entry E2M5 table, the two 16-bit permutation
 coefficients and the per-block scales, and reconstructs each 128- or 256-value
 window inside the kernel. CPTC YAQA checkpoints transfer their tile-packed
@@ -375,7 +376,9 @@ their 64 zero-prefixed states, decoded with the Q4NX nibble-sum or R4NX
 signed-byte map, reordered with the tensor-core permutation, and multiplied on
 Metal. Up to 48 tokens use a fused GEMV that decodes each needed state inside
 the kernel. Wider batches decode the inner weight once when it fits 16 Mi values
-(64 MB FP32); larger layers keep the tiled path that frees each output tile.
+(64 MB FP32); larger layers decode 2048 output columns at a time. A 11008-column
+layer drops from 12.0 ms to 7.9 ms at 128 tokens, where decoding the whole inner
+weight in one call is only marginally faster and peaks near 1.9 GB.
 
 | Codebook | Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch | Relative L2 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
