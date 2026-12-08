@@ -255,6 +255,7 @@ class FalconH1PreTrainedModel(NativePreTrainedModel):
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
     _no_split_modules = ["FalconH1DecoderLayer"]
+    _keep_in_fp32_modules_strict = ["A_log"]
     _supports_sdpa = True
     _supports_attention_backend = True
     _can_record_outputs = {"hidden_states": FalconH1DecoderLayer, "attentions": FalconH1Attention}
