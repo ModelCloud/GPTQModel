@@ -166,6 +166,25 @@ PanGu-α uses the classic GPT backbone and learned position embeddings. Its fina
 
 The integrated and standalone Llama decoders share gated MLP, weighted RMS normalization, and attention head operations. The integrated eager attention adapter preserves the attention weights it returns to callers. The standalone attention path uses PyTorch SDPA. Both Qwen hybrid paths use the same gated-delta update and convolution state operations. Standalone DeepSeek V2, DeepSeek V3, and Kimi-K2 store compressed latent KV and a rotary key in the paged cache.
 
+ERNIE 4.5 text decoders use interleaved rotary positions and the shared paged KV cache. The MoE route preserves the FP32 routing weights and score correction, supports dense and routed layer schedules, and retains the checkpoint's draft tensors during conversion. Ordinary generation loads the main decoder layers.
+
+| Model type | Previous standalone route | Current standalone route |
+| --- | --- | --- |
+| `ernie4_5` | Unsupported | Packed text decoding, weight-only conversion, and calibrated GPTQ |
+| `ernie4_5_moe` | Unsupported | Packed text decoding and weight-only conversion with routed and shared experts |
+
+```mermaid
+flowchart LR
+    A[Standalone checkpoint loader] --> B[ERNIE interleaved rotary attention]
+    B --> C[Paged KV]
+    C --> D[Dense MLP or FP32 expert router]
+    D --> E[Text logits]
+```
+
+The published 0.3B dense checkpoint matches 164 decoder tensors with 126 packable projections. The nine shards in the 21B-A3B MoE release match 5,492 decoder tensors, 5,380 packable projections and 12 draft tensors. [Dense release](https://huggingface.co/baidu/ERNIE-4.5-0.3B-PT/tree/b565cf6caebdb7a1eadf00100857b1ed5e044f12), [MoE release](https://huggingface.co/baidu/ERNIE-4.5-21B-A3B-PT/tree/87db95487941cb39592ee0abca3b9155a6d19c5c)
+
+The installed standalone wheel converted the released 0.3B checkpoint to INT4 AWQ. Its BF16 prefill and cached chunk logits matched the integrated eager route bitwise on CPU and NVIDIA GB10. The CUDA AWQ projection keeps split reductions and any stored bias in FP32 before rounding to the activation dtype.
+
 The standalone `lfm2` causal decoder uses the hybrid paged cache. Attention layers store KV pages. Short-convolution layers retain each request's last `conv_L_cache` projected inputs and share the causal depthwise operation with Mamba. The AWQ and GPTQ v2 checkpoint routes keep depthwise convolution weights dense.
 
 Granite SWASH uses the Granite multipliers and shared grouped-query attention with one learned sink per head. Each layer selects its own window and rotary base. A base of zero skips rotation. The standalone dispatcher retains full history for full-attention layers and gathers only the visible history for each sliding layer.

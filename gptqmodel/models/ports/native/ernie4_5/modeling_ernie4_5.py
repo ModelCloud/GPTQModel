@@ -5,6 +5,8 @@
 import torch
 from torch import nn
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import eager_gqa
+from gptqmodel_torch.ernie45_layers import ernie_rotary_qk
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
@@ -45,30 +47,12 @@ class Ernie4_5RotaryEmbedding(nn.Module):
         return (phase.cos() * self.attention_scaling).to(x.dtype), (phase.sin() * self.attention_scaling).to(x.dtype)
 
 
-def rotate_half(x):
-    return torch.stack((-x[..., 1::2], x[..., ::2]), dim=-1).flatten(-2)
-
-
 def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
-    width = cos.shape[-1] // 2
-    cos = cos[..., :width].repeat_interleave(2, dim=-1).unsqueeze(unsqueeze_dim)
-    sin = sin[..., :width].repeat_interleave(2, dim=-1).unsqueeze(unsqueeze_dim)
-    return q * cos + rotate_half(q) * sin, k * cos + rotate_half(k) * sin
-
-
-def repeat_kv(hidden_states, n_rep):
-    return hidden_states.repeat_interleave(n_rep, dim=1) if n_rep != 1 else hidden_states
+    return ernie_rotary_qk(q, k, cos.unsqueeze(unsqueeze_dim), sin.unsqueeze(unsqueeze_dim))
 
 
 def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    key = repeat_kv(key, module.num_key_value_groups)
-    value = repeat_kv(value, module.num_key_value_groups)
-    scores = (query @ key.transpose(-2, -1)) * scaling
-    if attention_mask is not None:
-        scores = scores + attention_mask
-    weights = scores.softmax(dim=-1, dtype=torch.float32).to(query.dtype)
-    weights = nn.functional.dropout(weights, dropout, training=module.training)
-    return (weights @ value).transpose(1, 2).contiguous(), weights
+    return eager_gqa(query, key, value, attention_mask, scaling, module.num_key_value_groups, dropout, module.training)
 
 
 class Ernie4_5Attention(nn.Module):

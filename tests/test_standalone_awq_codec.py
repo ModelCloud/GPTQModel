@@ -104,3 +104,30 @@ def test_standalone_quantization_rejects_invalid_inputs():
     weight[1, 2] = float("nan")
     with pytest.raises(ValueError, match="finite"):
         quantize_awq_weight(weight, group_size=4)
+
+
+def test_standalone_awq_cuda_rounds_once_after_reduction():
+    import pytest
+    import torch
+
+    from gptqmodel_torch.awq import awq_linear, pack_awq
+
+    if not torch.cuda.is_available() or torch.version.hip is not None or not torch.cuda.is_bf16_supported():
+        pytest.skip("NVIDIA CUDA BF16 required")
+    generator = torch.Generator(device="cuda").manual_seed(402)
+    width, outputs, group = 3072, 256, 128
+    codes = torch.randint(16, (width, outputs), generator=generator, device="cuda")
+    zero = torch.randint(16, (width // group, outputs), generator=generator, device="cuda")
+    scales = (torch.rand(zero.shape, generator=generator, device="cuda") / 128).to(torch.bfloat16)
+    values = torch.randn(9, width, generator=generator, device="cuda", dtype=torch.bfloat16)
+    weight = ((codes - zero.repeat_interleave(group, 0)) * scales.repeat_interleave(group, 0)).contiguous()
+    packed_weight, packed_zero = pack_awq(codes, zero, 4)
+    bias = torch.randn(outputs, generator=generator, device="cuda")
+    with torch.inference_mode():
+        for offset in (None, bias):
+            if offset is None:
+                expected = torch.mm(values, weight, out_dtype=torch.float32)
+            else:
+                expected = torch.addmm(offset, values, weight, out_dtype=torch.float32)
+            actual = awq_linear(values, packed_weight, packed_zero, scales, bits=4, group_size=group, bias=offset)
+            torch.testing.assert_close(actual, expected.to(values.dtype), atol=0, rtol=0)

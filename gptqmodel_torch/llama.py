@@ -159,6 +159,8 @@ def _validate(config, family):
     title = {
         "apertus1p5_text": "Apertus1p5Text",
         "minicpm": "MiniCPM",
+        "ernie4_5": "Ernie4_5",
+        "ernie4_5_moe": "Ernie4_5_Moe",
         "mobilellm": "MobileLLM",
         "bitnet": "BitNet",
         "diffllama": "DiffLlama",
@@ -209,7 +211,7 @@ def _validate(config, family):
     window = config.get("sliding_window", 4096 if family == "mistral" else None)
     if family in (
         "llama", "jais2", "glm", "glm4", "helium", "seed_oss", "stablelm", "apertus", "apertus1p5_text",
-        "minicpm", "mobilellm", "nanbeige",
+        "minicpm", "mobilellm", "nanbeige", "ernie4_5", "ernie4_5_moe",
     ) and window is not None:
         raise ValueError(f"Standalone{title} requires full causal attention")
     if not is_qwen and window is not None:
@@ -873,6 +875,8 @@ class StandaloneQwen3(_StandaloneDecoder):
 
 
 _DECODERS = {
+    "ernie4_5": (".ernie45", "StandaloneErnie45"),
+    "ernie4_5_moe": (".ernie45", "StandaloneErnie45Moe"),
     "llava_qwen2": (".fastvlm.model", "StandaloneLlavaQwen2"),
     "fuyu": (".fuyu", "StandaloneFuyu"),
     "apertus": (".apertus", "StandaloneApertus"),

@@ -86,11 +86,8 @@ class _GraniteSWAAttention(_Attention):
         return super().position_qk(query, key, rotations.get(self.theta))
 
     def attend(self, query, key, value, mask):
-        queries, keys = query.size(-2), key.size(-2)
-        if mask is None and queries > 1:
-            mask = torch.ones(queries, keys, dtype=torch.bool, device=query.device).tril_(keys - queries)
         result, _ = eager_gqa(
-            query, key, value, mask, self.scale, self.repeats, 0.0, False, sinks=self.sinks,
+            query, key, value, mask, self.scale, self.repeats, 0.0, False, sinks=self.sinks, causal=True,
         )
         return result.transpose(1, 2)
 
