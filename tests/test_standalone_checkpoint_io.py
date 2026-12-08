@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -180,3 +181,45 @@ def test_optional_config_rejects_escape_and_invalid_data(tmp_path):
     (source / "generation_config.json").write_text("[]")
     with pytest.raises(ValueError, match="object"):
         checkpoint.checkpoint_config(source, "generation_config.json", optional=True)
+
+
+def test_standalone_checkpoint_index_uses_the_model_weight_materialization_budget(tmp_path, monkeypatch):
+    """A tensor above DataShoal's archive default must still materialize.
+
+    The standalone loader built its index with the 1 GiB archive default, so a
+    checkpoint storing one larger tensor (Apertus 1.5 keeps a 2.04 GiB bf16
+    embedding) raised ``Tensor copy exceeds max_materialized_bytes``. Shrink the
+    archive default and the read window so the copy branch such a tensor takes
+    is reachable without a >1 GiB fixture.
+    """
+
+    import datashoal.torch_ranges as torch_ranges
+    from datashoal.safetensors import TensorLimits
+
+    from gptqmodel_torch.datashoal_limits import MODEL_WEIGHT_MATERIALIZATION_BYTES
+
+    small = replace(TensorLimits(), max_materialized_bytes=64)
+    index_defaults = dict(torch_ranges.CheckpointIndex.__init__.__kwdefaults__)
+    index_defaults["limits"] = small
+    monkeypatch.setattr(torch_ranges.CheckpointIndex.__init__, "__kwdefaults__", index_defaults)
+    load_defaults = dict(torch_ranges.CheckpointIndex.load.__kwdefaults__)
+    load_defaults["window_bytes"] = 4096
+    monkeypatch.setattr(torch_ranges.CheckpointIndex.load, "__kwdefaults__", load_defaults)
+
+    value = torch.arange(2048, dtype=torch.float32).reshape(64, 32)  # 8 KiB, above the 4 KiB window
+    save_file({"embed.weight": value}, tmp_path / "model.safetensors")
+
+    index = checkpoint._checkpoint_index(tmp_path)
+    assert index.limits.max_materialized_bytes == MODEL_WEIGHT_MATERIALIZATION_BYTES
+    assert index.refs["embed.weight"].limits.max_materialized_bytes == MODEL_WEIGHT_MATERIALIZATION_BYTES
+
+    loaded = dict(checkpoint.checkpoint_tensors(tmp_path))
+    torch.testing.assert_close(loaded["embed.weight"], value, atol=0, rtol=0)
+
+    explicit = checkpoint.CheckpointIndex(
+        [str(tmp_path / "model.safetensors")],
+        limits=replace(TensorLimits(), max_materialized_bytes=4096),
+    )
+    assert explicit.limits.max_materialized_bytes == 4096
+    with pytest.raises(ValueError, match="max_materialized_bytes"):
+        list(explicit.load(["embed.weight"], zero_copy=False))
