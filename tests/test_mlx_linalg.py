@@ -101,6 +101,23 @@ def test_inverse_diagonal_blocks_matches_float64(n):
         assert _rel(block, expected[start:start + mlx_linalg.BLOCK, start:start + mlx_linalg.BLOCK]) < 1e-6
 
 
+@pytest.mark.parametrize("n", [64, 256, 1024])
+def test_inverse_diagonal_blocks_wider_base_case_matches_float64(n):
+    lower = torch.linalg.cholesky(_spd(n, seed=3))
+    width = mlx_linalg.INVERSE_BLOCK
+    blocks = inverse_diagonal_blocks(mx.array(lower.float().numpy()), width=width)
+    expected = torch.linalg.inv(lower)
+    for index in range(n // width):
+        start = index * width
+        block = np.array(blocks[index])
+        assert _rel(block, expected[start:start + width, start:start + width]) < 1e-6
+
+
+def test_inverse_diagonal_blocks_rejects_oversized_width():
+    with pytest.raises(ValueError):
+        inverse_diagonal_blocks(mx.zeros((256, 256)), width=256)
+
+
 @pytest.mark.parametrize("n", [64, 512, 1024])
 def test_inverse_lower_is_an_accurate_left_inverse(n):
     lower = torch.linalg.cholesky(_spd(n, seed=1))
@@ -110,6 +127,26 @@ def test_inverse_lower_is_an_accurate_left_inverse(n):
     residual = lower.float().numpy().astype(np.float64) @ actual.astype(np.float64)
     assert np.linalg.norm(residual - np.eye(n)) / np.linalg.norm(np.eye(n)) < 1e-6
     assert np.allclose(np.triu(actual, 1), 0.0)
+
+
+@pytest.mark.parametrize("n", [96, 160])
+def test_inverse_lower_handles_sizes_between_block_and_base_case(n):
+    """96 and 160 are 32-aligned but not 64-aligned, so the base case falls back."""
+
+    lower = torch.linalg.cholesky(_spd(n, seed=4))
+    actual = np.array(inverse_lower(mx.array(lower.float().numpy())))
+    residual = lower.float().numpy().astype(np.float64) @ actual.astype(np.float64)
+    assert np.linalg.norm(residual - np.eye(n)) / np.linalg.norm(np.eye(n)) < 1e-6
+
+
+def test_inverse_lower_agrees_across_base_block_widths(monkeypatch):
+    n = 512
+    lower = mx.array(torch.linalg.cholesky(_spd(n, seed=5)).float().numpy())
+    monkeypatch.setattr(mlx_linalg, "INVERSE_BLOCK", mlx_linalg.BLOCK)
+    narrow = np.array(inverse_lower(lower))
+    monkeypatch.setattr(mlx_linalg, "INVERSE_BLOCK", mlx_linalg.BLOCK * 2)
+    wide = np.array(inverse_lower(lower))
+    assert _rel(wide, narrow) < 1e-6
 
 
 def test_inverse_lower_rejects_unaligned_size():

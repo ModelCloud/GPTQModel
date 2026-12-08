@@ -60,8 +60,15 @@ MIN_HOST_METAL_DIM = 2048
 DISABLE_ENV = "GPTQMODEL_DISABLE_MLX_LINALG"
 
 
-#: Tile width of the GEMM kernel and of the diagonal blocks inverted in one launch.
+#: Tile width of the GEMM kernel and the minimum alignment of the recursion.
 BLOCK = 32
+
+#: Width of the diagonal blocks inverted by the divide-and-conquer base case.
+#: Every extra level of recursion costs two GEMM launches per node, and the
+#: bottom level at 4096 rows is 128 launches on its own, so the base case is
+#: twice the GEMM tile.  The substitution is sequential in the block width, so
+#: 64 is where the wider base case stops paying for itself.
+INVERSE_BLOCK = 64
 
 _GEMM_SOURCE = r"""
     uint tid = thread_position_in_threadgroup.x;
@@ -113,30 +120,29 @@ _GEMM_SOURCE = r"""
 
 _BLOCK_INVERSE_SOURCE = r"""
     // One threadgroup per BxB diagonal block.  Lane j owns column j of the
-    // inverse, so the forward substitution never crosses lanes.
+    // inverse, so the forward substitution never crosses lanes.  Only the
+    // factor needs staging; the column is lane-private and stays in registers.
+    // That halves the threadgroup footprint, which is what lets B double: the
+    // original formulation needed two Bx(B+1) arrays, 33 KB at 64.
     threadgroup float Lm[B][BP];
-    threadgroup float Xm[B][BP];
+    float Xm[B];
     uint lane = thread_position_in_threadgroup.x;
     uint blk = threadgroup_position_in_grid.x;
     uint origin = blk * B;
     ulong base = ulong(blk) * B * B;
-    for (uint k = lane; k < B * B; k += 32u) {
+    for (uint k = lane; k < B * B; k += B) {
         uint r = k / B;
         uint c = k % B;
         Lm[r][c] = A[(origin + r) * STRIDE + (origin + c)];
-        Xm[r][c] = 0.0f;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint i = 0; i < B; ++i) {
         float acc = (i == lane) ? 1.0f : 0.0f;
-        for (uint k = 0; k < i; ++k) acc -= Lm[i][k] * Xm[k][lane];
-        Xm[i][lane] = acc / Lm[i][i];
+        for (uint k = 0; k < i; ++k) acc -= Lm[i][k] * Xm[k];
+        Xm[i] = acc / Lm[i][i];
     }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint k = lane; k < B * B; k += 32u) {
-        uint r = k / B;
-        uint c = k % B;
-        Out[base + ulong(k)] = (c <= r) ? Xm[r][c] : 0.0f;
+    for (uint r = 0; r < B; ++r) {
+        Out[base + ulong(r) * B + lane] = (lane <= r) ? Xm[r] : 0.0f;
     }
 """
 
@@ -202,30 +208,32 @@ def fp32_gemm(a, b, *, transpose_b: bool = False):
     )[0]
 
 
-def inverse_diagonal_blocks(lower):
-    """Invert every ``BLOCK``-wide diagonal block of a lower factor in one launch.
+def inverse_diagonal_blocks(lower, *, width: int = BLOCK):
+    """Invert every ``width``-wide diagonal block of a lower factor in one launch.
 
-    Returns the packed ``(n // BLOCK, BLOCK, BLOCK)`` inverses.  Keeping them
+    Returns the packed ``(n // width, width, width)`` inverses.  Keeping them
     packed avoids materializing an ``n x n`` block-diagonal matrix that is
     almost entirely zeros.
     """
 
     n = lower.shape[0]
-    if n % BLOCK:
-        raise ValueError(f"matrix size must be a multiple of {BLOCK}, got {n}")
-    blocks = n // BLOCK
+    if n % width:
+        raise ValueError(f"matrix size must be a multiple of {width}, got {n}")
+    if width > INVERSE_BLOCK:
+        raise ValueError(f"block width must not exceed {INVERSE_BLOCK}, got {width}")
+    blocks = n // width
     packed = _block_inverse_kernel()(
         inputs=[lower],
-        template=[("B", BLOCK), ("BP", BLOCK + 1), ("STRIDE", int(n))],
-        grid=(blocks * BLOCK, 1, 1),
-        threadgroup=(BLOCK, 1, 1),
-        output_shapes=[(blocks, BLOCK, BLOCK)],
+        template=[("B", int(width)), ("BP", int(width) + 1), ("STRIDE", int(n))],
+        grid=(blocks * width, 1, 1),
+        threadgroup=(width, 1, 1),
+        output_shapes=[(blocks, width, width)],
         output_dtypes=[mx.float32],
     )[0]
     return packed
 
 
-def inverse_lower(lower, *, diag=None):
+def inverse_lower(lower):
     """Return ``lower``-inverse for a lower-triangular FP32 factor.
 
     Uses the divide-and-conquer identity
@@ -236,14 +244,15 @@ def inverse_lower(lower, *, diag=None):
     n = lower.shape[0]
     if n % BLOCK:
         raise ValueError(f"matrix size must be a multiple of {BLOCK}, got {n}")
-    diag = inverse_diagonal_blocks(lower) if diag is None else diag
+    base = INVERSE_BLOCK if n % INVERSE_BLOCK == 0 else BLOCK
+    diag = inverse_diagonal_blocks(lower, width=base)
     zero_dtype = mx.float32
 
     def recurse(lo: int, hi: int):
         width = hi - lo
-        if width <= BLOCK:
-            return mx.contiguous(diag[lo // BLOCK])
-        half = (width // 2 + BLOCK - 1) // BLOCK * BLOCK
+        if width <= base:
+            return mx.contiguous(diag[lo // base])
+        half = (width // 2 + base - 1) // base * base
         left = recurse(lo, lo + half)
         right = recurse(lo + half, hi)
         cross = mx.contiguous(lower[lo + half:hi, lo:lo + half])
@@ -434,6 +443,7 @@ def inverse_cholesky_factor(H):
 __all__ = [
     "BLOCK",
     "DISABLE_ENV",
+    "INVERSE_BLOCK",
     "MIN_METAL_DIM",
     "MIN_HOST_METAL_DIM",
     "fp32_gemm",

@@ -661,7 +661,11 @@ coarse for a factorization). Instead:
 * `fp32_gemm` builds every product from `simdgroup_matrix<float>` tiles and is
   **bit-identical** to `torch` CPU FP32 matmul at every shape tested.
 * `inverse_lower` inverts a lower-triangular factor with a divide-and-conquer
-  recursion over those GEMMs plus one batched 32x32 diagonal-block kernel.
+  recursion over those GEMMs plus one batched diagonal-block kernel. The
+  recursion stops at 64-wide blocks, which is twice the GEMM tile: the
+  substitution is sequential in the block width, so a wider base case costs
+  more than the recursion level it removes, while 64 halves the number of
+  GEMM dispatches (254 to 126 at 4096 rows).
 * `inverse_cholesky_factor` returns the GPTQ factor `U` with `U^T U = H^-1`,
   `U` upper triangular. The reversal identity
 
@@ -694,9 +698,14 @@ inverse), median of 15 warm runs on M5 Ultra:
 
 | Hessian | Torch MPS | Metal | Speedup |
 | --- | ---: | ---: | ---: |
-| 1024x1024 | 4.36 ms | **3.26 ms** | **1.34x** |
-| 2048x2048 | 8.71 ms | **5.69 ms** | **1.53x** |
-| 4096x4096 | 24.23 ms | **14.07 ms** | **1.72x** |
+| 1024x1024 | 4.13 ms | **2.82 ms** | **1.46x** |
+| 2048x2048 | 8.68 ms | **5.14 ms** | **1.69x** |
+| 4096x4096 | 24.25 ms | **12.62 ms** | **1.92x** |
+
+The triangular inverse on its own takes 5.5 ms at 4096 rows, against a 2.5 ms
+floor for the exact-FP32 GEMMs it issues (46 GFLOP at the 18 TF the kernel
+reaches on a 4096-wide product). The remainder is block assembly, which
+overlaps the GEMMs rather than adding to them.
 
 Reproduce with `.venv/bin/python -m tests.benchmark_mlx_linalg_mps --verify`.
 The float64 reference goes through
