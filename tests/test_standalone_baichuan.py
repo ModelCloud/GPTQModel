@@ -2,19 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """Packed compatibility with Baichuan 1/2 7B and 13B layouts."""
 
-import io
 import json
 
 import pytest
 import torch
 
+from tests.piece_model_fixture import write_test_piece_model
 from tests.test_standalone_llama import compare_decoding, convert_sharded
 
 
 @pytest.fixture(scope="module", params=[("rope", False), ("rope", True), ("alibi", False), ("alibi", True)])
 def packed(request, tmp_path_factory):
-    import sentencepiece as spm
-
     from gptqmodel.models.ports.baichuan.configuration_baichuan import BaichuanConfig
     from gptqmodel.models.ports.baichuan.modeling_baichuan import BaichuanForCausalLM
     from gptqmodel.models.ports.baichuan.tokenization_baichuan import BaichuanTokenizer
@@ -46,17 +44,7 @@ def packed(request, tmp_path_factory):
         raw = json.loads(config_path.read_text())
         raw["architectures"] = ["BaiChuanForCausalLM"]
         config_path.write_text(json.dumps(raw))
-    # A real offline SentencePiece tokenizer exercises the production model-specific loader.
-    content = io.BytesIO()
-    spm.SentencePieceTrainer.train(
-        sentence_iterator=iter(["a small local tokenizer for model loading"]),
-        model_writer=content,
-        vocab_size=40,
-        hard_vocab_limit=False,
-        minloglevel=2,
-    )
-    path = dense / "tokenizer.model"
-    path.write_bytes(content.getvalue())
+    path = write_test_piece_model(dense / "tokenizer.model")
     BaichuanTokenizer(str(path)).save_pretrained(dense)
     return convert_sharded(dense, root / "packed", "calibrate_gptq_v2" if normalize else "convert")
 

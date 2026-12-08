@@ -5,13 +5,12 @@ import json
 import pytest
 import torch
 
+from tests.piece_model_fixture import write_test_piece_model
 from tests.test_standalone_llama import compare_decoding, convert_sharded
 
 
 @pytest.fixture(scope="module", params=["default", "linear", "dynamic"])
 def packed(tmp_path_factory, request):
-    import sentencepiece as spm
-
     from gptqmodel.models.ports.internlm2.configuration_internlm2 import InternLM2Config
     from gptqmodel.models.ports.internlm2.modeling_internlm2 import InternLM2ForCausalLM
 
@@ -39,11 +38,7 @@ def packed(tmp_path_factory, request):
             elif "norm.weight" in name:
                 param.uniform_(0.7, 1.3)
         model.save_pretrained(dense, max_shard_size="24KB")
-    corpus = directory / "corpus"
-    corpus.write_text("the quick brown fox jumps over the lazy dog\n" * 10)
-    spm.SentencePieceTrainer.train(
-        input=str(corpus), model_prefix=str(dense / "tokenizer"), vocab_size=48, hard_vocab_limit=False, minloglevel=2
-    )
+    write_test_piece_model(dense / "tokenizer.model")
     (dense / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "InternLM2Tokenizer"}))
     mode = {"default": "convert", "linear": "calibrate_gptq_v2", "dynamic": "convert_gptq_v2"}[kind]
     return convert_sharded(dense, directory / "packed", mode)
