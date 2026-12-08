@@ -15,14 +15,15 @@ from gptqmodel.quantization.activation_calibration import (
     measure_nvfp4_producers,
 )
 from gptqmodel.quantization.config import QuantizeConfig
+from tests.accelerator_gates import requires_nvidia_cuda
 from tests.kernels.test_w4a_stream import _independent_nvfp4_qdq
 from tests.w4a_hardware_marks import GLUON_FP8, NVFP4_HARDWARE
 
 
 # Cases that build W4ANVFP4Linear are gated to GB10 / SM 12.1 by the module's
-# own constructor. The packer-only cases stay on any CUDA device: E4M3 block
-# scale rounding is architecture independent, and the oracle tests here are
-# what keep it that way. The FP8 lane lives in the Ada+ test files.
+# own constructor. The packer-only cases stay on any NVIDIA CUDA device: E4M3
+# block scale rounding is architecture independent, and the oracle tests here
+# are what keep it that way. The FP8 lane lives in the Ada+ test files.
 
 
 def test_maximum_scale_fp32_and_zero():
@@ -82,7 +83,7 @@ def test_fp32_global_scales_serialize_without_bf16_rounding(tmp_path):
 
 
 @GLUON_FP8
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="CUDA required")
 @pytest.mark.parametrize("rows,width", [(1, 128), (33, 256), (129, 128)])
 def test_fixed_producer_scale_matches_independent_oracle(rows, width):
     generator = torch.Generator(device="cuda").manual_seed(840 + rows)
@@ -95,7 +96,7 @@ def test_fixed_producer_scale_matches_independent_oracle(rows, width):
     torch.testing.assert_close(actual.decode(torch.float32), expected, rtol=1e-6, atol=1e-6)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="CUDA required")
 def test_fixed_producer_scale_preserves_exact_representable_codes():
     palette = torch.tensor([0., .5, 1., 1.5, 2., 3., 4., 6., -.5, -1., -1.5, -2., -3., -4., -6.],
                            device="cuda")
@@ -943,7 +944,7 @@ def test_producer_calibration_uses_each_boundary_recipe_and_round_trips(tmp_path
     torch.testing.assert_close(actual, expected_logits, rtol=0, atol=0)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="CUDA required")
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("rows,width", [(1, 128), (33, 2048), (3, 8192)])
 def test_experimental_token_energy_matches_independent_nvfp4_oracle(dtype, rows, width):
