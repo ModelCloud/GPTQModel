@@ -364,7 +364,10 @@ configurations use the PyTorch codec. On Apple Silicon, an MPS cache uses the
 MLX/Metal codec: the Viterbi encode runs on MLX and replay is a single fused
 Metal kernel that unpacks the codes, applies the block mean and token scale,
 and performs the signed Walsh-Hadamard rotation. Encoding matches the Torch
-codec bit-for-bit; replay matches within `2.4e-7`. See
+codec bit-for-bit; replay matches within `2.4e-7`. With `backend="mlx"`, the
+same `kv=SealKVConfig(...)` option installs `SealKVMlxCache` into `mlx_lm`
+generation; the cache keeps the sink, packed blocks and dense tail, and
+materializes keys and values for the stock attention path. See
 [MLX runtime](mlx-runtime.md#sealkv-codec-on-metal).
 
 Native Llama and Qwen3 use fused packed attention for single-token CUDA decode
@@ -384,6 +387,25 @@ The default CPTC codebook uses the published 10-bit-window coefficients and
 Gaussian conditional-mean initialization. Select `codebook="1mad"` for the
 QTIP variant. See the [SealKV paper](https://arxiv.org/abs/2612.02036) and
 [CPTC table construction](https://arxiv.org/abs/2611.22019).
+
+### TurboQuant on Apple Silicon
+
+With `backend="mlx"`, `kv=TurboQuantConfig(...)` installs
+`TurboQuantMlxCache` into `mlx_lm` generation. The codebooks and rotation signs
+are solved once on the CPU and moved to MLX; quantization, bit packing and
+readout run on Metal. The cache follows the Torch layout exactly: per-token
+packed indices, FP32 vector RMS, optional frozen key centering, and the
+one-bit QJL residual for keys. Materialized keys and values match the Torch
+`TurboQuantLayer` within `1e-6` for 2-, 3- and 4-bit payloads, both
+codebooks, QJL on/off and key centering on/off.
+
+| Cache step | Context | Torch CPU | MLX Metal | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Append + materialize 400 tokens | 128-token prefix | 11.7 ms | **3.3 ms** | **3.5x** |
+| Decode 1 token | 528 | 4.36 ms | **0.86 ms** | **5.1x** |
+
+Measured at head width 128, 2 KV heads, 4-bit keys and values with QJL. See
+[MLX runtime](mlx-runtime.md#turboquant-cache-on-metal).
 
 ### SealKV quality versus BF16
 

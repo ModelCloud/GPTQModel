@@ -410,6 +410,30 @@ including Torch index unpacking, codebook lookup, and `F.linear`; the CUDA path
 calls the native module forward. Run both FP16 and BF16 when comparing the
 target GPU.
 
+### Apple Silicon MLX/Metal
+
+`MlxVPTQLinear` transfers the packed 32-bit index stream and every codebook
+the checkpoint carries: the main centroids, the residual codebook, the
+outlier codebook and its indices, the optional per-channel norm, and the
+input permutation. The decode is a Metal gather that rebuilds the dense weight
+from those buffers, followed by MLX's matrix multiply.
+
+The decoded weight is bit-exact against `VPTQLinear.dequantize` for every
+combination of residual, outlier, norm and permutation state. On an M5 Ultra
+with a synthetic `K=N=4096` 2-bit layer (vector length 8, 4096 centroids,
+group 128):
+
+| Tokens | Torch CPU | MLX Metal | Speedup | Relative L2 |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 5.92 ms | **1.88 ms** | **3.2x** | 2.5e-07 |
+| 8 | 6.45 ms | **1.93 ms** | **3.3x** | 4.1e-04 |
+| 128 | 7.25 ms | **0.96 ms** | **7.6x** | 4.1e-04 |
+
+Torch MPS is not usable as a baseline: the VPTQ range check in
+`_refresh_codebook_range_fits` calls `double()`, which MPS does not support.
+The MLX path is decode-bound; the gather rebuilds the dense weight each
+forward rather than caching it.
+
 ### Bias epilogue precision
 
 Both backends store one bias per output feature. The buffer is FP32 so an FP32

@@ -313,6 +313,70 @@ The weight-only path matches the Torch FP32 reference at relative L2
 `7.1e-4`; KOTMS rotation stays at `1.9e-3` and 4-bit activation quantization
 at `1.7e-2`. See [TWLA](twla.md#apple-silicon-mlxmetal).
 
+### VPTQ linear dispatch
+
+`MlxVPTQLinear` transfers the packed 32-bit index stream and every codebook the
+checkpoint carries: the main centroids, the residual codebook, the outlier
+codebook and its indices, the optional per-channel norm, and the input
+permutation. The decode is a Metal gather that rebuilds the dense weight,
+followed by MLX's matrix multiply. The decoded weight is bit-exact against
+`VPTQLinear.dequantize` for every combination of those features.
+
+| Tokens | Torch CPU | MLX Metal | Speedup | Relative L2 |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 5.92 ms | **1.88 ms** | **3.2x** | 2.5e-07 |
+| 8 | 6.45 ms | **1.93 ms** | **3.3x** | 4.1e-04 |
+| 128 | 7.25 ms | **0.96 ms** | **7.6x** | 4.1e-04 |
+
+Torch MPS cannot serve as a baseline because VPTQ's range check calls
+`double()`, which MPS does not support. See [VPTQ](vptq.md#apple-silicon-mlxmetal).
+
+### EXL3 Q4NX and R4NX dispatch
+
+`MlxEXL3Linear` already ran the `3inst`, `mcg` and `mul1` codebooks on Metal.
+It now also handles `q4nx` and `r4nx`: the packed 16x16 tiles are unpacked to
+their 64 zero-prefixed states, decoded with the Q4NX nibble-sum or R4NX
+signed-byte map, reordered with the tensor-core permutation, and multiplied on
+Metal. One to eight tokens use a fused GEMV that decodes each needed state
+inside the kernel; wider batches decode FP32 tiles before the matrix multiply.
+
+| Codebook | Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Q4NX 2.5 bpw | 1 | 18.9 ms | 3.86 ms | **0.38 ms** | **10.2x** |
+| Q4NX 2.5 bpw | 8 | 19.5 ms | 4.19 ms | **0.44 ms** | **9.5x** |
+| Q4NX 2.5 bpw | 128 | 22.5 ms | 4.68 ms | **4.54 ms** | **1.03x** |
+| R4NX 4.0 bpw | 1 | 18.4 ms | 3.80 ms | **0.30 ms** | **12.8x** |
+| R4NX 4.0 bpw | 8 | 19.0 ms | 4.09 ms | **0.42 ms** | **9.8x** |
+| R4NX 4.0 bpw | 128 | 21.9 ms | 4.65 ms | **4.42 ms** | **1.05x** |
+
+The fused GEMV matches the Torch FP32 reference at relative L2 `1.3e-6`;
+prefill stays at `8.4e-4` for Q4NX and `4.2e-4` for R4NX. `AUTO` keeps EXL3 on
+the Torch backend on Apple Silicon, so select `backend="mlx"` explicitly. See
+[EXL3 native decode](exl3-native-decode.md#apple-silicon-mlxmetal).
+
+### TT block-float linear and embedding dispatch
+
+`MlxTTBlockfloatLinear` and `MlxTTBlockfloatEmbedding` read the Tenstorrent
+`bf4_b`/`bf8_b` storage directly: packed mantissa codes plus one int8 exponent
+per 16 values. One to eight tokens use a fused Metal GEMV that expands each
+code inside the kernel; wider batches decode FP32 and use MLX's matrix
+multiply. Embeddings gather only the requested packed rows, and a tied head
+uses `embed_tokens.as_linear()`. Both layouts are supported: `block_axis="in"`
+stores `[out, in]` blocked along inputs, while `block_axis="out"` stores
+`W^T [in, out]` blocked along outputs.
+
+| Format | Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch | Relative L2 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bf4_b` | 1 | 4.89 ms | 2.76 ms | **0.25 ms** | **11.0x** | 5.6e-07 |
+| `bf4_b` | 8 | 5.39 ms | 1.84 ms | **0.36 ms** | **5.1x** | 1.2e-06 |
+| `bf4_b` | 128 | 6.01 ms | 1.68 ms | **1.34 ms** | **1.25x** | 4.2e-04 |
+| `bf8_b` | 1 | 3.39 ms | 1.42 ms | **0.25 ms** | **5.6x** | 5.9e-07 |
+| `bf8_b` | 8 | 3.95 ms | 1.50 ms | **0.34 ms** | **4.4x** | 1.3e-06 |
+| `bf8_b` | 128 | 4.78 ms | 1.30 ms | **0.67 ms** | **1.9x** | 4.2e-04 |
+
+Decode is bit-exact against `TTBlockfloatLinear.dequantize`. See
+[Tenstorrent block-float](tenstorrent.md#apple-silicon-mlxmetal).
+
 ### SealKV codec on Metal
 
 The Torch `SealKVLayer` uses the MLX codec when its device is MPS. Encoding is
@@ -332,10 +396,40 @@ before the copy.
 Encode reproduces the Torch Viterbi codes bit-for-bit for 2-, 3- and 4-bit
 payloads at widths 8, 32 and 64 (the codec accepts any power-of-two width from
 8 through 256). Replay matches the Torch decode within `2.4e-7` absolute
-error. The MPS `SealKVLayer` materializes keys and values
-identical to the portable Torch path. This wires the codec into the Torch MPS
-cache; the `GPTQModel.load(backend="mlx", kv=...)` `mlx_lm` generation path
-does not yet install the SealKV cache.
+error. `GPTQModel.load(backend="mlx", kv=SealKVConfig(...))` now installs
+`SealKVMlxCache` into `mlx_lm` generation. The cache mirrors the Torch layout
+(128-token dense sink, 16-token packed blocks, 256-token dense tail) and
+materializes keys and values for the stock `mlx_lm` attention path, so no
+model port changes are needed. Its materialized output is bit-identical to the
+Torch `SealKVLayer` for 2-, 3- and 4-bit payloads and both codebooks. Sliding
+window models are rejected because the SealKV window would conflict with the
+model's own cache policy.
+
+| Cache step | Context | Torch CPU | MLX Metal | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Seal + materialize 400 tokens | 128 sink | 128.2 ms | **44.4 ms** | **2.9x** |
+| Decode 1 token | 528 | 17.0 ms | **0.25 ms** | **68x** |
+
+Measured at head width 128, 2 KV heads, 4-bit keys and values. Sealing batches
+all 16-token blocks into one MLX encode pass instead of one launch per block.
+
+### TurboQuant cache on Metal
+
+`TurboQuantMlxCache` implements the runtime TurboQuant KV policy on the MLX
+backend. Codebooks and Hadamard signs are solved once on the CPU; the per-token
+MSE quantization, QJL residual, bit packing and readout run on Metal. The cache
+keeps the Torch layout (packed indices, FP32 RMS, optional frozen key mean) and
+materializes keys and values for the stock `mlx_lm` attention path.
+
+| Cache step | Context | Torch CPU | MLX Metal | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Append + materialize 400 tokens | 128-token prefix | 11.7 ms | **3.3 ms** | **3.5x** |
+| Decode 1 token | 528 | 4.36 ms | **0.86 ms** | **5.1x** |
+
+Materialized K/V matches the Torch `TurboQuantLayer` within `1e-6` for 2/3/4-bit
+payloads, `beta`/`gaussian` codebooks, QJL on/off and key centering on/off.
+Sliding-window models are rejected. See
+[TurboQuant](turboquant.md#turboquant-on-apple-silicon).
 
 ### NF12 linear dispatch
 

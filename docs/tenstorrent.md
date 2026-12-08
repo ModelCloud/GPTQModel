@@ -1178,3 +1178,43 @@ The following remain future work and are not claimed here:
 - On-device GPTQ quantization and calibration.
 - Promoting `TTNNLinear` into `AUTO`. It stays explicit-only until model-level
   token parity is measured, matching the standard set by `XLALinear`.
+
+## Apple Silicon MLX/Metal
+
+`GPTQModel.load(..., backend="mlx")` runs `bf4_b` and `bf8_b` checkpoints on
+Apple Silicon without converting them back to a dense weight. The loader moves
+the packed `codes` and `exponents` buffers across unchanged and replaces each
+`TTBlockfloatLinear` with `MlxTTBlockfloatLinear`; embedding tables become
+`MlxTTBlockfloatEmbedding`, and a tied output head reuses the table through
+`as_linear()`.
+
+The decode is the same grid arithmetic as the Torch path:
+
+```
+value = (code - (2 * levels - 1)) / levels * 2 ** exponent
+```
+
+where `levels` is 4 for `bf4_b` and 64 for `bf8_b`. One to eight tokens use a
+fused Metal GEMV that expands each code inside the kernel and reduces four
+lanes per output column; wider batches decode FP32 tiles and multiply them on
+Metal. Both storage layouts are supported. `block_axis="in"` stores
+`[out, in]` with one exponent per 16 inputs; `block_axis="out"` stores
+`W^T [in, out]` with one exponent per 16 outputs and is decoded and transposed
+once per forward.
+
+Measured on an M5 Ultra at `K = N = 4096`, FP32, relative to the fastest Torch
+baseline:
+
+| Format | Tokens | Torch CPU | Torch MPS | MLX Metal | Speedup | Relative L2 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bf4_b` | 1 | 4.89 ms | 2.76 ms | 0.25 ms | 11.0x | 5.6e-07 |
+| `bf4_b` | 8 | 5.39 ms | 1.84 ms | 0.36 ms | 5.1x | 1.2e-06 |
+| `bf4_b` | 128 | 6.01 ms | 1.68 ms | 1.34 ms | 1.25x | 4.2e-04 |
+| `bf8_b` | 1 | 3.39 ms | 1.42 ms | 0.25 ms | 5.6x | 5.9e-07 |
+| `bf8_b` | 8 | 3.95 ms | 1.50 ms | 0.34 ms | 4.4x | 1.3e-06 |
+| `bf8_b` | 128 | 4.78 ms | 1.30 ms | 0.67 ms | 1.9x | 4.2e-04 |
+
+Decode is bit-exact against `TTBlockfloatLinear.dequantize`; the small
+short-token error is the FP32 GEMV rounding difference, and prefill follows
+MLX's reduced-precision matrix multiply. See
+[MLX runtime](mlx-runtime.md#tt-block-float-linear-and-embedding-dispatch).

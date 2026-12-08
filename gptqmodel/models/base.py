@@ -5246,6 +5246,8 @@ class BaseQModel(nn.Module):
         config = getattr(self, "kv_quant", None)
         if config is None:
             return kwargs
+        if getattr(self, "_mlx_runtime", False):
+            return kwargs
         if getattr(self, "_runtime_generate", None) is not None:
             raise ValueError(
                 "KV-cache quantization is not supported by runtime generation; "
@@ -5419,11 +5421,14 @@ class BaseQModel(nn.Module):
 
             runtime_generate = getattr(self, "_runtime_generate", None)
             if runtime_generate is not None:
-                if getattr(self, "kv_quant", None) is not None:
-                    raise ValueError(
-                        "KV-cache quantization is not supported by runtime generation; "
-                        "load the model with a supported softmax-attention implementation instead."
-                    )
+                kv_config = getattr(self, "kv_quant", None)
+                if kv_config is not None:
+                    if not getattr(self, "_mlx_runtime", False):
+                        raise ValueError(
+                            "KV-cache quantization is not supported by runtime generation; "
+                            "load the model with a supported softmax-attention implementation instead."
+                        )
+                    kwargs["kv"] = kv_config
                 return self._generate_with_runtime(runtime_generate, inputs=inputs, **kwargs)
 
             def _normalize_generate_attention_mask(input_ids, attention_mask):
@@ -5913,7 +5918,9 @@ class BaseQModel(nn.Module):
         restore the dense cache.  The policy is runtime-only: it is never
         written into a checkpoint and does not change ``quant_method``.  Call
         this before the first generation; an already-created cache keeps the
-        policy it was built with.
+        policy it was built with. The MLX runtime installs both policies into
+        ``mlx_lm`` generation through ``SealKVMlxCache`` and
+        ``TurboQuantMlxCache``.
         """
 
         from ..utils.sealkv import SealKVConfig
@@ -5928,6 +5935,18 @@ class BaseQModel(nn.Module):
                 "KV-cache quantization and LeapQuant recurrent-state "
                 "quantization cannot be combined yet."
             )
+        if getattr(self, "_mlx_runtime", False):
+            from ..utils.turboquant import TurboQuantConfig
+
+            if config is not None and not isinstance(
+                config, (SealKVConfig, TurboQuantConfig)
+            ):
+                raise ValueError(
+                    "MLX runtime generation supports SealKVConfig and "
+                    "TurboQuantConfig KV-cache quantization"
+                )
+            self.kv_quant = config
+            return
         if config is not None:
             if getattr(self, "_runtime_generate", None) is not None:
                 raise ValueError(

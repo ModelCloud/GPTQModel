@@ -4688,6 +4688,7 @@ def ModelLoader(cls):
         )
         if backend == BACKEND.MLX:
             instance._runtime_generate = partial(mlx_generate, tokenizer=tokenizer)
+            instance._mlx_runtime = True
         _align_override_generation_pad_token(instance, tokenizer, tokenizer_override)
         _setup_rotation_online_had(
             instance.model,
