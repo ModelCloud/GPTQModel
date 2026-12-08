@@ -6,9 +6,9 @@ from dataclasses import dataclass
 from fnmatch import fnmatchcase
 
 import torch
-from safetensors import safe_open
 from torch import nn
 
+from ..weight_loader import safe_open
 from . import sealkv_cuda
 from .sealkv import _codec_tables, _encode
 from .turboquant import _rotate, _unpack_codes, _unrotate
