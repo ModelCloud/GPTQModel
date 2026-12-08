@@ -241,6 +241,11 @@ Cover each execution path used by the kernel, including native and dense
 fallback paths when both exist. If FP16 or BF16 is unsupported, test its
 explicit rejection and document the limitation instead of omitting that dtype.
 
+For shape-dependent dispatch, trace the operand that each kernel rounds.
+GEMV can consume a scaled operand in FP32 while GEMM stages the folded weight
+in FP16. Derive each path's range checks from that operand and compare both
+for the [same packed weights and repeated input row](../gptqmodel-regression-test-design/SKILL.md#when-batch-size-changes-where-a-weight-rounds).
+
 For a graph-capture claim, warm up the actual format on device, capture, then
 replay with changed input and compare with eager output. A compile trace alone
 is not capture evidence. Check the negative dispatch case too: a per-format

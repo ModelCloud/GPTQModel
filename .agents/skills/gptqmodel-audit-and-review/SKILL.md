@@ -78,6 +78,10 @@ and link any corresponding repository issues.
   [native entry points](../gptqmodel-regression-test-design/SKILL.md#audit-the-whole-entry-point-not-only-the-validator)
   and
   [non-finite guards](../gptqmodel-regression-test-design/SKILL.md#non-finite-and-overflow-guards).
+- When sibling kernels apply a scale at different stages, check that each
+  dispatch predicate bounds the operand its kernel reads. Look for a
+  [same-row batch comparison](../gptqmodel-regression-test-design/SKILL.md#when-batch-size-changes-where-a-weight-rounds)
+  that distinguishes an unsafe narrow path from a valid fast path.
 - Treat an unstable `sort`/`argsort` or a raw `topk` on a quantization path as a
   bug, not a style issue: ties then pick different columns or survivors on CPU
   and CUDA. See the
