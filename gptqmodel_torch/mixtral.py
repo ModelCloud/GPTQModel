@@ -8,7 +8,7 @@ from dataclasses import replace
 import torch
 from torch import nn
 
-from .checkpoint import CheckpointIndexView
+from .checkpoint import CheckpointIndexView, TransposedCheckpointWeight
 from .llama import _MLP, _Layer, _positive_int, _StandaloneDecoder
 from .nn import softmax_expert_topk
 
@@ -16,6 +16,7 @@ from .nn import softmax_expert_topk
 class SparseExpertMLP(nn.Module):
     router_name = "gate"
     expert_class = _MLP
+    reduce_slots = False
 
     def __init__(self, config, group, *, renormalize=True, stable_routing=True):
         super().__init__()
@@ -35,16 +36,21 @@ class SparseExpertMLP(nn.Module):
     def forward(self, hidden):
         tokens = hidden.flatten(0, 1)
         weights, experts = self.route(self.router_logits(tokens))
-        return apply_experts(tokens, self.experts, experts, weights.to(tokens.dtype)).reshape_as(hidden)
+        routed = apply_experts(tokens, self.experts, experts, weights.to(tokens.dtype), reduce_slots=self.reduce_slots)
+        return routed.reshape_as(hidden)
 
 
-def apply_experts(tokens, modules, experts, weights):
-    result = torch.zeros_like(tokens)
+def apply_experts(tokens, modules, experts, weights, *, reduce_slots=False):
+    result = tokens.new_zeros((*experts.shape, tokens.size(-1))) if reduce_slots else torch.zeros_like(tokens)
     for index, expert in enumerate(modules):
         rows, slots = torch.where(experts == index)
         if rows.numel():
-            result.index_add_(0, rows, (expert(tokens[rows]) * weights[rows, slots, None]).to(result.dtype))
-    return result
+            weighted = (expert(tokens[rows]) * weights[rows, slots, None]).to(result.dtype)
+            if reduce_slots:
+                result[rows, slots] = weighted
+            else:
+                result.index_add_(0, rows, weighted)
+    return result.sum(dim=1) if reduce_slots else result
 
 
 class _MixtralLayer(_Layer):
@@ -83,7 +89,9 @@ class StandaloneMixtral(_StandaloneDecoder):
         )
 
 
-def normalize_expert_index(index, count, width, inner, family, *, module="mlp", layers="model.layers", gated=True):
+def normalize_expert_index(
+    index, count, width, inner, family, *, module="mlp", layers="model.layers", gated=True, transposed=False,
+):
     """Resolve split and fused expert tensors using bounded safetensors byte ranges."""
     refs = {}
 
@@ -112,7 +120,8 @@ def normalize_expert_index(index, count, width, inner, family, *, module="mlp", 
         is_gate_up = bank[2] == "gate_up_proj"
         parts = ("gate_proj", "up_proj") if is_gate_up else (bank[2],)
         rows, columns = (inner, width) if bank[2] != "down_proj" else (width, inner)
-        if ref.shape != (count, len(parts) * rows, columns) or ref.dtype not in (
+        matrix = (columns, len(parts) * rows) if transposed else (len(parts) * rows, columns)
+        if ref.shape != (count, *matrix) or ref.dtype not in (
             torch.float16,
             torch.float32,
             torch.bfloat16,
@@ -121,9 +130,17 @@ def normalize_expert_index(index, count, width, inner, family, *, module="mlp", 
         size = ref.wire.nbytes // (count * len(parts))
         begin = ref.wire.begin
         for expert in range(count):
-            for projection in parts:
+            if transposed:
+                end = begin + size * len(parts)
+                wire = ref.wire._replace(shape=matrix, begin=begin, end=end)
+                view = replace(ref, wire=wire)
+                begin = end
+            for part, projection in enumerate(parts):
                 key = f"{bank[1]}.{expert}.{projection}.weight"
-                wire = ref.wire._replace(shape=(rows, columns), begin=begin, end=begin + size)
-                insert(key, replace(ref, wire=wire))
-                begin += size
+                if transposed:
+                    insert(key, TransposedCheckpointWeight(key, view, part * rows, rows))
+                else:
+                    wire = ref.wire._replace(shape=(rows, columns), begin=begin, end=begin + size)
+                    insert(key, replace(ref, wire=wire))
+                    begin += size
     return CheckpointIndexView(refs) if refs.keys() != index.refs.keys() else index

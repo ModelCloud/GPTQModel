@@ -161,6 +161,7 @@ def _explicit_layer_windows(types, count, window, title):
 def _validate(config, family, *, dense_projections=False):
     title = {
         "apertus1p5_text": "Apertus1p5Text",
+        "aria_text": "AriaText",
         "minicpm": "MiniCPM",
         "ernie4_5": "Ernie4_5",
         "ernie4_5_moe": "Ernie4_5_Moe",
@@ -932,6 +933,8 @@ class StandaloneMiMo(StandaloneQwen2):
 
 
 _DECODERS = {
+    "aria": (".aria", "StandaloneAria"),
+    "aria_text": (".aria", "StandaloneAriaText"),
     "exaone_moe": (".exaone", "StandaloneExaoneMoe"),
     "hunyuan_v1_dense": (".hunyuan", "StandaloneHunyuan"),
     "hunyuan_v1_moe": (".hunyuan", "StandaloneHunyuanMoe"),

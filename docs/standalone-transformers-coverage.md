@@ -54,6 +54,26 @@ logits = model(**inputs).logits
 
 This path supports generic `TokenizersBackend` and `PreTrainedTokenizerFast` checkpoints, plus the byte-fallback BPE `LlamaTokenizer` serialized with LLaVA 1.5 (`legacy=false`, BOS enabled and EOS disabled). The local `tokenizer.json` must encode the complete normalization, added tokens, and optional BOS/EOS postprocessor. Use `add_special_tokens=False` when the rendered string already includes them. The LLaVA processor settings must specify the CLIP patch size, one extra CLS token and the model’s feature selection strategy. Tokenizer subclasses with Python-specific behavior and message-to-chat-template rendering require their original processor.
 
+## Decode Aria text and images
+
+The `aria_text` route takes token IDs. The `aria` route also accepts normalized `pixel_values` shaped `[images, channels, height, width]` and an optional boolean `pixel_mask` shaped `[images, height, width]`. Supply the expanded image-token placeholders in prompt order. The released projector uses 128 tokens for a 490-pixel tile and 256 for a 980-pixel tile. Pass the same media tensors through `processor_inputs` to continuous dispatch.
+
+| Entry point | Before | After |
+| --- | --- | --- |
+| INT4 conversion and paged decoding | Integrated loader | Standalone `aria_text` and `aria` routes |
+
+```mermaid
+flowchart LR
+    A[Aria checkpoint] --> B[Normalize transposed or split expert tensors]
+    B --> C[Pack the language projections]
+    I[Prepared image tiles and pixel masks] --> V[Masked patch encoder and learned queries]
+    V --> P[Fill image prompt slots]
+    P --> D[Paged language decoder]
+    C --> D
+```
+
+Weight-only INT4 AWQ GEMM and GPTQ v2 cover 5,572 language projections in each release. Embeddings, the language head, routers, vision tower, and image projector stay in floating point. The canonical shape inventory has 6,114 tensors for the current release and 6,112 for the Base and sequential-expert releases. The respective SHA-256 digests are `beb0bed709a5a64c666f021561bcf93763c30b5029f9fcb5d492873d6e2d74e9` and `4109184d5fa3e73c15861b175350904f315529e51660243e67e547be1b088ca0`. [Pinned Aria release](https://huggingface.co/rhymes-ai/Aria/tree/53a09c77895d7025efa6239ea71cf1a8991064e8) · [Pinned Base 8K release](https://huggingface.co/rhymes-ai/Aria-Base-8K/tree/04fa0334dd208bb8824cb67e00ab9e96d44b8c7e) · [Pinned Base 64K release](https://huggingface.co/rhymes-ai/Aria-Base-64K/tree/bef65944315b913f8899a575337d578df487866e) · [Pinned sequential-expert release](https://huggingface.co/rhymes-ai/Aria-sequential_mlp/tree/5d840d64b8eb48b504791e9980f11a476a0ad823)
+
 ## Gemma 4 media inputs
 
 Standalone `gemma4` accepts regular Gemma 4 processor outputs for image, video and audio conditioning. Image and video inputs use flattened RGB patches with two-axis patch positions. Audio inputs use batched mel spectrograms and their time masks. Pass the expanded `input_ids`, `mm_token_type_ids`, and corresponding media tensors to the model or as `processor_inputs` to continuous dispatch. Use the checkpoint's processor to prepare raw images, videos, and waveforms. The regular and Unified checkpoints have distinct media encoders and preprocessing contracts. The regular route currently supports the dense Gemma 4 text decoder.
