@@ -3,7 +3,7 @@
 """Packed Cohere2 decoder with local rotary and global position-free attention."""
 
 from .cohere import StandaloneCohere, _CohereAttention, _Layer
-from .llama import _positive_int
+from .cohere_config import cohere2_config
 
 
 class _Cohere2Attention(_CohereAttention):
@@ -26,12 +26,4 @@ class StandaloneCohere2(StandaloneCohere):
     layer_class = _Cohere2Layer
 
     def __init__(self, config):
-        config = dict(config)
-        config.setdefault("sliding_window", 4096)
-        count = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
-        kinds = config.get("layer_types")
-        if kinds is None:
-            pattern = _positive_int(config.get("sliding_window_pattern", 4), "sliding_window_pattern")
-            kinds = ["sliding_attention" if (i + 1) % pattern else "full_attention" for i in range(count)]
-        config["layer_types"] = kinds
-        super().__init__(config)
+        super().__init__(cohere2_config(config))
