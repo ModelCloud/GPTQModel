@@ -793,14 +793,14 @@ class MiMoVisionTransformer(nn.Module):
         hidden_size = config.hidden_size
         depth = config.depth
         num_heads = config.num_heads
-        num_kv_heads = getattr(config, "num_key_value_heads", num_heads)
-        head_dim = getattr(config, "qk_channels", 64)
-        spatial_merge_size = getattr(config, "spatial_merge_size", 2)
-        rms_norm_eps = getattr(config, "rms_norm_eps", 1e-6)
-        self.fullatt_block_indexes = getattr(config, "fullatt_block_indexes", [])
-        use_sink = getattr(config, "use_sink", False)
-        visual_token_window_size = getattr(config, "visual_token_window_size", -1)
-        self.vit_window_attn_types = getattr(config, "vit_window_attn_types", None) or [-1] * depth
+        num_kv_heads = config.num_key_value_heads
+        head_dim = config.qk_channels
+        spatial_merge_size = config.spatial_merge_size
+        rms_norm_eps = config.rms_norm_eps
+        self.fullatt_block_indexes = config.fullatt_block_indexes
+        use_sink = config.use_sink
+        visual_token_window_size = config.visual_token_window_size
+        self.vit_window_attn_types = config.vit_window_attn_types
 
         self.spatial_merge_size = spatial_merge_size
         self.spatial_merge_unit = spatial_merge_size * spatial_merge_size
@@ -808,7 +808,7 @@ class MiMoVisionTransformer(nn.Module):
         self.patch_embed = MiMoVisionPatchEmbed(
             patch_size=config.patch_size,
             temporal_patch_size=config.temporal_patch_size,
-            in_channels=getattr(config, "in_channels", None) or getattr(config, "in_chans", 3),
+            in_channels=config.in_channels,
             embed_dim=hidden_size,
         )
 

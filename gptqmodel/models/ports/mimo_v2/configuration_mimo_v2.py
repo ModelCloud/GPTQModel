@@ -221,7 +221,17 @@ class MiMoV2Config(PretrainedConfig):
             raise ValueError("moe_layer_freq length must match num_hidden_layers")
         self.moe_layer_freq = moe_layer_freq
 
-        self.vision_config = _to_plain_dict(vision_config)
+        self.vision_config = vision = _to_plain_dict(vision_config)
+        if vision:
+            vision.setdefault("num_key_value_heads", vision["num_heads"])
+            vision.setdefault("qk_channels", 64)
+            vision.setdefault("spatial_merge_size", 2)
+            vision.setdefault("rms_norm_eps", 1e-6)
+            vision.setdefault("fullatt_block_indexes", [])
+            vision.setdefault("use_sink", False)
+            vision.setdefault("visual_token_window_size", -1)
+            vision["vit_window_attn_types"] = vision.get("vit_window_attn_types") or [-1] * vision["depth"]
+            vision["in_channels"] = vision.get("in_channels") or vision.get("in_chans", 3)
         self.audio_config = _to_plain_dict(audio_config)
         self.processor_config = _to_plain_dict(processor_config)
         self.image_token_id = image_token_id
