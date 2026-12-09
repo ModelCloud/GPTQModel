@@ -452,6 +452,8 @@ flowchart LR
 
 The standalone `jetmoe` route packs local JetMoE BF16 safetensors with `quantize_checkpoint`. Use `checkpoint_format="gemm"` for AWQ GEMM or `checkpoint_format="gptq_v2"` for GPTQ v2 weight-only RTN. The converter splits each three-dimensional expert tensor into bounded per-expert matrix ranges. `load_checkpoint` loads the packed model on CPU or CUDA with tied token embeddings and output weights. Call `model.continuous_dispatch()` for mixed-length requests with paged KV and radix prefix reuse.
 
+Pass `calibration_data` with unpadded token ID sequences to use sequential GPTQ. The shared KV projection uses all calibration tokens. Each expert projection sees only the rows routed to it. The attention output and MLP down projections replay the corresponding packed inputs. Experts that receive no calibration rows use RTN.
+
 ```mermaid
 flowchart LR
     A[BF16 expert banks] --> B[Packed per-expert projections]

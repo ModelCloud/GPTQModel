@@ -8,12 +8,13 @@ import json
 import pytest
 import torch
 
-from tests.test_standalone_llama import _worker
+from tests.test_standalone_llama import _CALIBRATION_IDS, _worker
 from tests.test_standalone_mixtral import check_packed_moe
+from tests.test_standalone_moe_calibration import _capture_inputs, _column_groups
 
 
-@pytest.fixture(scope="module", params=["convert", "convert_gptq_v2"], ids=["awq", "gptq-v2"])
-def packed_jetmoe(request, tmp_path_factory):
+@pytest.fixture(scope="module")
+def jetmoe_source(tmp_path_factory):
     from gptqmodel.models.ports.jetmoe import JetMoeConfig, JetMoeForCausalLM
     from tests.test_llama_local_port import save_tokenizer
 
@@ -39,9 +40,14 @@ def packed_jetmoe(request, tmp_path_factory):
     model.save_pretrained(source, max_shard_size="32KB")
     (source / "config.json").write_text(json.dumps(config), encoding="utf-8")
     save_tokenizer(source)
+    return source
 
-    packed = root / "packed"
-    _worker(request.param, source, "cpu", packed)
+
+@pytest.fixture(scope="module", params=["convert", "convert_gptq_v2", "calibrate_gptq_v2"],
+                ids=["awq", "gptq-v2", "calibrated-gptq-v2"])
+def packed_jetmoe(request, jetmoe_source):
+    packed = jetmoe_source.parent / request.param
+    _worker(request.param, jetmoe_source, "cpu", packed)
     return packed
 
 
@@ -64,6 +70,50 @@ def test_jetmoe_packed_prefill_cache_and_dispatch(packed_jetmoe, tmp_path, devic
             ids, scores = router(torch.ones(2, 64, device=device, dtype=torch.float16))
             assert ids.tolist() == [[0, 1], [0, 1]]
             torch.testing.assert_close(scores, torch.full_like(scores, 0.5), rtol=0, atol=0)
+
+
+@torch.inference_mode()
+def test_jetmoe_calibrates_routed_attention_and_mlp_rows(jetmoe_source, tmp_path):
+    from safetensors.torch import save_file
+
+    from gptqmodel_torch import load_checkpoint
+    from gptqmodel_torch.checkpoint import checkpoint_tensors
+    from gptqmodel_torch.gptq import GPTQLinear
+
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "config.json").write_bytes((jetmoe_source / "config.json").read_bytes())
+    weights = dict(checkpoint_tensors(jetmoe_source))
+    for name, weight in weights.items():
+        if name.endswith("router.layer.weight"):
+            # Expert three always ties with the first two and receives no rows.
+            weight[:2].zero_()
+            weight[3].zero_()
+    save_file(weights, source / "model.safetensors")
+    packed, rtn = tmp_path / "calibrated", tmp_path / "rtn"
+    _worker("calibrate_gptq_v2", source, "cpu", packed)
+    _worker("convert_gptq_v2", source, "cpu", rtn)
+    model = load_checkpoint(packed, dtype=torch.float16)
+    owners = {name: module for name, module in model.named_modules() if isinstance(module, GPTQLinear)}
+    rows = _capture_inputs(model, owners, _CALIBRATION_IDS)
+    fallback = dict(checkpoint_tensors(rtn))
+    observed = set()
+    for name, module in owners.items():
+        if name.endswith("kv_proj"):
+            assert sum(x.size(-2) for x in rows[name]) == sum(map(len, _CALIBRATION_IDS))
+        if ".3.linear" in name:
+            assert not rows[name]
+        if rows[name]:
+            assert torch.equal(module.g_idx, _column_groups(rows[name], group_size=32)), name
+            if not torch.equal(module.qweight, fallback[f"{name}.qweight"]):
+                observed.add(".".join(name.split(".")[3:-2]) if name.endswith(".linear") else "kv_proj")
+        else:
+            for field, tensor in module.state_dict().items():
+                assert torch.equal(tensor, fallback[f"{name}.{field}"]), (name, field)
+    assert observed == {
+        "kv_proj", "self_attention.experts.input_linear", "self_attention.experts.output_linear",
+        "mlp.input_linear", "mlp.output_linear",
+    }
 
 
 @pytest.mark.parametrize("chat", [False, True], ids=["base", "chat"])
