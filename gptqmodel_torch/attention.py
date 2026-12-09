@@ -42,6 +42,21 @@ def qwen_eager_attention(module, query, key, value, attention_mask, scaling, dro
     return (weights @ value).transpose(1, 2).contiguous(), weights
 
 
+def softcapped_eager_attention(module, query, key, value, attention_mask, dropout=0.0, scaling=None, softcap=None, **kwargs):
+    keys = repeat_kv(key, module.num_key_value_groups)
+    if scaling is None:
+        scaling = query.shape[-1] ** -0.5
+    scores = (query @ keys.transpose(-1, -2)) * scaling
+    if softcap is not None:
+        scores = (scores / softcap).tanh() * softcap
+    if attention_mask is not None:
+        scores = scores + attention_mask
+    weights = scores.softmax(dim=-1, dtype=torch.float32).to(query.dtype)
+    weights = F.dropout(weights, p=dropout, training=module.training)
+    context = weights @ repeat_kv(value, module.num_key_value_groups)
+    return context.transpose(1, 2).contiguous(), weights
+
+
 def selected_gqa(query, key, value, indices, mask, *, transform=None):
     """Attend to selected keys per query and KV group without repeating the full cache."""
     batch, heads, length, width = query.shape
