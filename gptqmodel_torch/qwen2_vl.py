@@ -287,17 +287,17 @@ class _VisualPrefill(_ModalPrefill):
         return None
 
 
-def _cached_media_delta(cache):
+def _cached_media_delta(cache, key="qwen_vl_rope_delta"):
     if getattr(cache, "is_paged_dispatch_cache", False):
-        return cache.requests[0].model_state.get("qwen_vl_rope_delta")
-    return getattr(cache, "qwen_vl_rope_delta", None)
+        return cache.requests[0].model_state.get(key)
+    return getattr(cache, key, None)
 
 
-def _store_media_delta(cache, delta):
+def _store_media_delta(cache, delta, key="qwen_vl_rope_delta"):
     if getattr(cache, "is_paged_dispatch_cache", False):
-        cache.requests[0].model_state["qwen_vl_rope_delta"] = delta
+        cache.requests[0].model_state[key] = delta
     else:
-        cache.qwen_vl_rope_delta = delta
+        setattr(cache, key, delta)
 
 
 class StandaloneQwen2VL(_ImageTokenDecoder):
