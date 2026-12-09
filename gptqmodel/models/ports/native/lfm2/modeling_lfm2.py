@@ -145,7 +145,7 @@ class Lfm2Attention(nn.Module):
             attention_mask,
             scaling=self.scaling,
             sliding_window=kwargs.pop("sliding_window", self.sliding_window),
-            dropout=getattr(self.config, "attention_dropout", 0.0) if self.training else 0.0,
+            dropout=self.config.attention_dropout if self.training else 0.0,
             **kwargs,
         )
         if hasattr(self, "g_proj"):

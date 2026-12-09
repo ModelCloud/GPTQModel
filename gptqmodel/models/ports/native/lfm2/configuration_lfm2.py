@@ -16,7 +16,6 @@
 
 
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
@@ -62,6 +61,7 @@ class Lfm2Config(PreTrainedConfig):
     intermediate_size: int = 12288
     num_hidden_layers: int = 32
     num_attention_heads: int = 32
+    attention_dropout: float | int = 0.0
     num_key_value_heads: int = 8
     max_position_embeddings: int = 128_000
     initializer_range: float = 0.02

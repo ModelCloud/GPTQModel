@@ -16,7 +16,6 @@
 
 
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
 
@@ -79,6 +78,7 @@ class Lfm2MoeConfig(PreTrainedConfig):
     use_cache: bool = True
     norm_eps: float = 0.00001
     num_attention_heads: int = 32
+    attention_dropout: float | int = 0.0
     num_key_value_heads: int = 8
     conv_bias: bool = False
     conv_L_cache: int = 3
