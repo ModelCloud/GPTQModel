@@ -10,7 +10,7 @@ from transformers.modeling_utils import slice_logits_to_keep
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 
-from gptqmodel_torch.router_loss import load_balancing_loss_func as load_balancing_loss_func
+from gptqmodel_torch.router_loss import load_balancing_loss_func
 
 
 class IndexedCausalLMForward:

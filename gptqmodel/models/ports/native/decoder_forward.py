@@ -1,8 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-
-
 import torch
 from transformers.cache_utils import DynamicCache
 from transformers.masking_utils import create_causal_mask
