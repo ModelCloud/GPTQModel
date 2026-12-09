@@ -32,13 +32,14 @@ class InklingShortResidual(nn.Module):
         self.layer, self.slot = layer, slot
         self.conv1d = nn.Conv1d(channels, channels, kernel, padding=kernel - 1, groups=channels, bias=False)
 
-    def forward(self, hidden, padding, cache):
+    def forward(self, hidden, padding, cache, *, layer=None):
         signal = hidden if padding is None else hidden * padding
         signal = signal.transpose(1, 2).to(self.conv1d.weight.dtype)
         length = signal.size(-1)
+        layer = self.layer if layer is None else layer
         if cache is not None:
-            signal = cache.update_conv_state(signal, self.layer, self.slot, conv_kernel_size=self.conv1d.kernel_size[0])
-        update = causal_depthwise(self.conv1d, signal, None, self.layer)[..., -length:]
+            signal = cache.update_conv_state(signal, layer, self.slot, conv_kernel_size=self.conv1d.kernel_size[0])
+        update = causal_depthwise(self.conv1d, signal, None, layer)[..., -length:]
         return (update.to(hidden.dtype) + hidden.transpose(1, 2)).transpose(1, 2)
 
 class InklingRouter(nn.Module):

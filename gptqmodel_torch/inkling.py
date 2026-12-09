@@ -101,13 +101,16 @@ class _InklingAttention(_Attention):
         self.k_sconv = InklingShortResidual(channels, config["conv_kernel_size"], index, 0)
         self.v_sconv = InklingShortResidual(channels, config["conv_kernel_size"], index, 1)
 
-    def forward(self, hidden, positions, mask, padding, cache):
-        q, k, v = self.project_qkv(hidden)
-        q, k, v = self.reshape_qkv_heads(q, self.k_sconv(k, padding, cache), self.v_sconv(v, padding, cache))
-        k, v = self.cached_kv(cache, k, v, None, None)
-        keys = torch.arange(k.size(-2), device=hidden.device) + positions[-1] + 1 - k.size(-2)
+    def forward(self, x, rotations, mask, cache, *, cache_slot=None, padding=None):
+        positions = rotations
+        q, k, v = self.project_qkv(x)
+        q, k, v = self.reshape_qkv_heads(
+            q, self.k_sconv(k, padding, cache, layer=cache_slot), self.v_sconv(v, padding, cache, layer=cache_slot),
+        )
+        k, v = self.cached_kv(cache, k, v, None, cache_slot)
+        keys = torch.arange(k.size(-2), device=x.device) + positions[-1] + 1 - k.size(-2)
         distance = positions[:, None] - keys
-        relative = self.r_proj(hidden).unflatten(-1, (q.size(1), -1))
+        relative = self.r_proj(x).unflatten(-1, (q.size(1), -1))
         bias = self.rel_logits_proj(relative, distance)
         if self.log_floor:
             factor = (1 + self.log_alpha * ((positions + 1) / self.log_floor).clamp_min(1).log()).to(q.dtype)
@@ -127,8 +130,10 @@ class _InklingMLP(_MLP):
         super().__init__(config, group)
         self.act_fn = ACT2FN[config["hidden_act"]]
 
-    def forward(self, hidden):
-        return GatedMLP.forward(self, hidden, self.act_fn)
+    def forward(self, x, activation=None, *, post_activation_limit=None):
+        return GatedMLP.forward(
+            self, x, self.act_fn if activation is None else activation, post_activation_limit=post_activation_limit,
+        )
 
 
 class _DenseMLP(_InklingMLP):
@@ -136,8 +141,8 @@ class _DenseMLP(_InklingMLP):
         super().__init__(config, group)
         self.global_scale = nn.Parameter(torch.ones(1))
 
-    def forward(self, hidden):
-        return super().forward(hidden) * self.global_scale
+    def forward(self, x, activation=None, *, post_activation_limit=None):
+        return super().forward(x, activation, post_activation_limit=post_activation_limit) * self.global_scale
 
 
 class _RoutedMLP(nn.Module):
@@ -171,10 +176,12 @@ class _InklingLayer(_Layer):
         self.attn_sconv = InklingShortResidual(config["hidden_size"], config["conv_kernel_size"], index, 2)
         self.mlp_sconv = InklingShortResidual(config["hidden_size"], config["conv_kernel_size"], index, 3)
 
-    def forward(self, hidden, positions, mask, padding, cache):
-        attended = self.self_attn(self.input_layernorm(hidden), positions, mask, padding, cache)
-        hidden = hidden + self.attn_sconv(attended, padding, cache)
-        return hidden + self.mlp_sconv(self.mlp(self.post_attention_layernorm(hidden)), padding, cache)
+    def forward(self, x, rotations, mask, cache, *, padding=None, cache_slot=None):
+        attended = self.self_attn(
+            self.input_layernorm(x), rotations, mask, cache, padding=padding, cache_slot=cache_slot,
+        )
+        x = x + self.attn_sconv(attended, padding, cache, layer=cache_slot)
+        return x + self.mlp_sconv(self.mlp(self.post_attention_layernorm(x)), padding, cache, layer=cache_slot)
 
 
 class _NormedEmbedding(nn.Embedding):
@@ -219,6 +226,9 @@ class StandaloneInklingText(HybridDecoder):
     def rotary_embeddings_for_step(self, position_ids, dtype, cache):
         offset = cache.get_seq_length() if cache is not None else 0
         return torch.arange(position_ids.size(-1), device=position_ids.device) + offset
+
+    def run_layer(self, layer, x, context, mask, recurrent_mask, cache):
+        return layer(x, context, mask, cache, padding=recurrent_mask)
 
     def project_logits(self, hidden):
         return F.linear(hidden / self.config["logits_mup_width_multiplier"], self.lm_head.weight[:self.visible_vocab])

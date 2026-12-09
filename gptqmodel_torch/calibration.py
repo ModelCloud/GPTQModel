@@ -426,6 +426,11 @@ class _HybridRoutedPlan(_RoutedGatedPlan, _HybridPlan):
     pass
 
 
+class _InklingPlan(_RoutedGatedPlan):
+    def replay(self, model, layer, hidden, positions, mask):
+        return layer(hidden, positions, mask, None)
+
+
 class _GatedDeltaPlan(_HybridRoutedPlan):
     def attention_groups(self, layer):
         if hasattr(layer, "linear_attn"):
@@ -550,7 +555,7 @@ _CALIBRATION_PLANS["minicpmv4_6"] = replace(
     _QWEN_HYBRID, layers="model.language_model.layers",
     extra_embeddings=("model.vision_tower", "model.merger"), prepared_media=True,
 )
-_CALIBRATION_PLANS["inkling_text"] = _HybridRoutedPlan(
+_CALIBRATION_PLANS["inkling_text"] = _InklingPlan(
     ((*_GROUPS[0], "self_attn.r_proj"), *_GROUPS[1:]), extra_embeddings=("model.embed_tokens.embed_norm",),
 )
 _CALIBRATION_PLANS["inkling_mm_model"] = replace(
