@@ -196,7 +196,7 @@ class K2HorizonAttention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.head_dim = getattr(config, "head_dim", config.hidden_size // config.num_attention_heads)
+        self.head_dim = config.head_dim
         self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
         self.scaling = self.head_dim ** -0.5
         self.attention_dropout = config.attention_dropout
@@ -234,7 +234,7 @@ class K2HorizonAttention(nn.Module):
                 n_groups=config.num_key_value_heads,
                 eps=config.rms_norm_eps)
 
-        self.sliding_window = getattr(config, "sliding_window", None)
+        self.sliding_window = config.sliding_window
 
     def forward(
             self,
@@ -346,7 +346,7 @@ class K2HorizonMoVAAttention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.head_dim = getattr(config, "head_dim", config.hidden_size // config.num_attention_heads)
+        self.head_dim = config.head_dim
         self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
@@ -398,7 +398,7 @@ class K2HorizonMoVAAttention(nn.Module):
                 eps=config.rms_norm_eps,
             )
 
-        self.sliding_window = getattr(config, "sliding_window", None)
+        self.sliding_window = config.sliding_window
 
     def forward(
         self,
@@ -750,11 +750,11 @@ class K2HorizonRotaryEmbedding(nn.Module):
             post-processing scaling factor applied to the computed cos/sin (unused in this type of RoPE).
         """
         base = config.rope_parameters["rope_theta"]
-        # dim = getattr(config, "head_dim", None) or config.hidden_size // config.num_attention_heads
+        # dim = config.head_dim or config.hidden_size // config.num_attention_heads
         dim = (
             config.rope_head_dim
             if config.rope_head_dim is not None
-            else getattr(config, "head_dim", None) or config.hidden_size // config.num_attention_heads
+            else config.head_dim or config.hidden_size // config.num_attention_heads
         )
 
         attention_factor = 1.0  # Unused in this type of RoPE
