@@ -16,15 +16,15 @@
 """Qwen3 model configuration"""
 
 from huggingface_hub.dataclasses import strict
-
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
+
+from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 
 
 @auto_docstring(checkpoint="Qwen/Qwen3-8B")
 @strict
-class Qwen3Config(PreTrainedConfig):
+class Qwen3Config(TokenClassificationConfig):
     r"""
     ```python
     >>> from transformers import Qwen3Model, Qwen3Config

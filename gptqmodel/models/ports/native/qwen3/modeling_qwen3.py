@@ -224,10 +224,7 @@ class Qwen3ForTokenClassification(GenericForTokenClassification, Qwen3PreTrained
         Qwen3PreTrainedModel.__init__(self, config)
         self.num_labels = config.num_labels
         self.model = Qwen3Model(config)
-        dropout = getattr(config, "classifier_dropout", None)
-        if dropout is None:
-            dropout = getattr(config, "hidden_dropout", 0.1)
-        self.dropout = nn.Dropout(dropout)
+        self.dropout = nn.Dropout(config.classifier_dropout)
         self.score = nn.Linear(config.hidden_size, config.num_labels)
         self.post_init()
 
