@@ -27,7 +27,6 @@ from PIL import Image
 from torch import nn
 from transformers.modeling_outputs import ModelOutput
 
-from ..native.qwen2.configuration_qwen2 import Qwen2Config
 from .cache import cache_from_pairs, cache_pairs
 from .modeling_minicpmo import MiniCPMO, MiniCPMOPreTrainedModel, MultiModalProjector
 from .native import Qwen2ForCausalLM
@@ -50,10 +49,7 @@ class OmniOutput(ModelOutput):
 class MiniCPMO26(MiniCPMO):
     def __init__(self, config):
         MiniCPMOPreTrainedModel.__init__(self, config)
-        values = config.to_dict()
-        values.pop("model_type", None)
-        values["attn_implementation"] = config._attn_implementation
-        self.llm = Qwen2ForCausalLM(Qwen2Config(**values))
+        self.llm = Qwen2ForCausalLM(config.decoder_config())
 
         self.embed_dim = self.llm.config.hidden_size
 
@@ -255,10 +251,7 @@ class MiniCPMO26(MiniCPMO):
         else:
             vision_hidden_states = data["vision_hidden_states"]
 
-        if hasattr(self.llm.config, "scale_emb"):
-            vllm_embedding = self.llm.model.embed_tokens(data["input_ids"]) * self.llm.config.scale_emb
-        else:
-            vllm_embedding = self.llm.model.embed_tokens(data["input_ids"])
+        vllm_embedding = self._scaled_embeddings(data["input_ids"])
 
         new_vllm_embedding = vllm_embedding.clone()
 

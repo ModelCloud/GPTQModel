@@ -51,15 +51,13 @@ from transformers.utils.output_capturing import capture_outputs
 from gptqmodel_torch.activations import ACT2FN
 
 from ..native.llama.configuration_llama import LlamaConfig
-from ..native.qwen2.configuration_qwen2 import Qwen2Config
-from ..native.qwen3.configuration_qwen3 import Qwen3Config
 from ..native.qwen3.modeling_qwen3 import Qwen3PreTrainedModel
 from ..native.whisper.configuration_whisper import WhisperConfig
 from ..native.whisper.modeling_whisper import WhisperAttention, WhisperEncoder
 from .cache import cache_pairs, set_layer_states
 from .configuration_minicpmo import MiniCPMOConfig, MiniCPMTTSConfig
 from .modeling_navit_siglip import SiglipVisionTransformer
-from .native import LlamaModel, Qwen2ForCausalLM, Qwen3ForCausalLM
+from .native import LlamaModel, Qwen3ForCausalLM
 from .processing_minicpmo import MiniCPMOProcessor
 from .tts_26 import CustomRepetitionPenaltyLogitsProcessorRepeat
 from .utils import (
@@ -114,23 +112,7 @@ class MiniCPMO(MiniCPMOPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
 
-        text_values = config.to_dict()
-        for key in (
-            "vision_config",
-            "audio_config",
-            "tts_config",
-            "slice_config",
-            "model_type",
-            "auto_map",
-            "architectures",
-        ):
-            text_values.pop(key, None)
-        text_values["head_dim"] = text_values.get("head_dim") or config.hidden_size // config.num_attention_heads
-        text_values["attn_implementation"] = config._attn_implementation
-        if config.version == "2.6":
-            self.llm = Qwen2ForCausalLM(Qwen2Config(**text_values))
-        else:
-            self.llm = Qwen3ForCausalLM(Qwen3Config(**text_values))
+        self.llm = Qwen3ForCausalLM(config.decoder_config())
         self.embed_dim = self.llm.config.hidden_size
 
         # init vision module
@@ -511,13 +493,14 @@ class MiniCPMO(MiniCPMOPreTrainedModel):
 
         return vision_hidden_states
 
+    def _scaled_embeddings(self, input_ids):
+        embeddings = self.llm.model.embed_tokens(input_ids)
+        return embeddings if self.config.scale_emb == 1.0 else embeddings * self.config.scale_emb
+
     def get_vllm_embedding(self, data):
         vision_hidden_states = self.get_vision_embedding(data)
 
-        if hasattr(self.llm.config, "scale_emb"):
-            vllm_embedding = self.llm.model.embed_tokens(data["input_ids"]) * self.llm.config.scale_emb
-        else:
-            vllm_embedding = self.llm.model.embed_tokens(data["input_ids"])
+        vllm_embedding = self._scaled_embeddings(data["input_ids"])
 
         vision_hidden_states = [
             i.type(vllm_embedding.dtype) if isinstance(i, torch.Tensor) else i for i in vision_hidden_states
