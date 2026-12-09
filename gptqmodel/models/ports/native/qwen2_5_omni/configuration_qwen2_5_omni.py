@@ -120,6 +120,10 @@ class Qwen2_5OmniAudioEncoderConfig(PreTrainedConfig):
     n_window: int = 100
     output_dim: int = 3584
 
+    def __post_init__(self, **kwargs):
+        super().__post_init__(**kwargs)
+        self.spatial_convolution = hasattr(self, "conv_chunksize")
+
 
 @auto_docstring(checkpoint="Qwen/Qwen2.5-Omni-7B")
 @strict

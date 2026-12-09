@@ -60,6 +60,7 @@ class ParakeetEncoderConfig(PreTrainedConfig):
     model_type = "parakeet_encoder"
 
     hidden_size: int = 1024
+    projection_hidden_size: int = 4096
     num_hidden_layers: int = 24
     num_attention_heads: int = 8
     intermediate_size: int = 4096

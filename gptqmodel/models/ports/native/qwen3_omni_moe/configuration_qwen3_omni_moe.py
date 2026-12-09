@@ -42,6 +42,7 @@ class Qwen3OmniMoeAudioEncoderConfig(PreTrainedConfig):
     """
 
     model_type = "qwen3_omni_moe_audio_encoder"
+    spatial_convolution = True
     attribute_map = {
         "num_hidden_layers": "encoder_layers",
         "hidden_size": "d_model",

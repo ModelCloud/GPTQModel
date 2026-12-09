@@ -5,12 +5,13 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from gptqmodel_torch.activations import ACT2FN
 from transformers.generation import GenerationMixin
 from transformers.modeling_outputs import BaseModelOutputWithPooling, MultimodalCausalLMOutputWithPast
 from transformers.utils import torch_compilable_check
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import can_return_tuple
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..auto import AutoModel, AutoModelForCausalLM, NativePreTrainedModel
 from ..nemotron_h.modeling_nemotron_h import NemotronHRMSNorm
@@ -78,7 +79,7 @@ class NemotronH_Omni_Reasoning_V3(NativePreTrainedModel, GenerationMixin):
         if config.audio_config is not None:
             self.audio_tower = AutoModel.from_config(config.audio_config)
             self.embed_audio = NemotronH_Omni_Reasoning_V3MultiModalProjector(
-                config.audio_config.hidden_size, config, getattr(config.audio_config, "projection_hidden_size", 4096)
+                config.audio_config.hidden_size, config, config.audio_config.projection_hidden_size
             )
         self.post_init()
 
