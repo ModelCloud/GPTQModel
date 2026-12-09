@@ -1021,19 +1021,11 @@ class NanbeigeDecoderLayer(GradientCheckpointingLayer):
     def _get_mhc_loop_count(self) -> int:
         physical = self.config.num_hidden_layers
         loop_middle_layers = self.config.loop_middle_layers
-        if loop_middle_layers is None:
-            if physical <= 0 or physical % 2 != 0:
-                raise ValueError("mhc_diff_for_loop requires loop_middle_layers or even num_hidden_layers.")
-            loop_middle_layers = physical // 2
         return (physical + loop_middle_layers) // loop_middle_layers
 
     def _get_mhc_loop_middle_bounds(self) -> Tuple[int, int]:
         physical = self.config.num_hidden_layers
         loop_middle_layers = self.config.loop_middle_layers
-        if loop_middle_layers is None:
-            if physical <= 0 or physical % 2 != 0:
-                raise ValueError("mhc_diff_for_loop requires loop_middle_layers or even num_hidden_layers.")
-            loop_middle_layers = physical // 2
         first_unlooped_layers = (physical - loop_middle_layers) // 2
         return (first_unlooped_layers, first_unlooped_layers + loop_middle_layers)
 
