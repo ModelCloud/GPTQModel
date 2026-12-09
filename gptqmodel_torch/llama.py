@@ -224,7 +224,7 @@ def _validate(config, family, *, dense_projections=False):
     }.get(family, family.capitalize())
     mixed_schedule = family in ("afmoe", "exaone_moe") or family in (
         "cohere2", "cohere2_moe", "cohere_compass_text", "cwm", "granite_swa", "granitemoe_swa", "mellum",
-        "dots1", "laguna", "gpt_oss",
+        "dots1", "laguna", "gpt_oss", "dory",
     )
     is_qwen = family in ("mimo", "qwen2", "qwen2_moe", "qwen3")
     if not isinstance(config, dict) or config.get("model_type") != family:
@@ -321,10 +321,10 @@ def _validate(config, family, *, dense_projections=False):
         windows = _explicit_layer_windows(config["layer_types"], config["num_hidden_layers"], window, title)
     else:
         windows = (window,) * config["num_hidden_layers"]
-    if family == "mellum":
+    if family in ("mellum", "dory"):
         parameters = config["rope_parameters"]
         if not isinstance(parameters, dict) or not set(config["layer_types"]).issubset(parameters):
-            raise ValueError("Mellum requires rotary parameters for each attention type")
+            raise ValueError(f"{title} requires rotary parameters for each attention type")
         rope = {
             window: _rope_config(dict(config, rope_parameters=parameters[kind]))
             for window, kind in dict(zip(windows, config["layer_types"], strict=True)).items()
@@ -372,7 +372,7 @@ def packed_linear(config, in_features, out_features, group_size, bias):
         return nn.Linear(in_features, out_features, bias=bias)
     quant = config["quantization_config"]
     row_tile_size = CUDA_PROJECTION_TILE_ROWS if config.get("model_type") in (
-        "laguna", "minicpm3", "minicpm5_moe", "k2_horizon",
+        "dory", "k2_horizon", "laguna", "minicpm3", "minicpm5_moe",
     ) else 0
     if str(quant.get("quant_method") or quant.get("method")).lower() == "gptq":
         from .gptq import GPTQLinear
@@ -625,13 +625,17 @@ class _AppendCache:
             return 0
         return self.seen
 
-    def update(self, key, value, index):
-        if index == self.first_layer:
-            self.seen += key.size(2)
+    def preview(self, key, value, index):
         if index in self.layers:
             old_key, old_value = self.layers[index]
             key = torch.cat((old_key, key), dim=2)
             value = torch.cat((old_value, value), dim=2)
+        return key, value
+
+    def update(self, key, value, index):
+        if index == self.first_layer:
+            self.seen += key.size(2)
+        key, value = self.preview(key, value, index)
         window = self.windows[index]
         if window is None:
             self.layers[index] = key, value
@@ -1065,6 +1069,7 @@ _DECODERS = {
     "cpmant": (".cpmant", "StandaloneCpmAnt"),
     "cohere": (".cohere", "StandaloneCohere"),
     "cwm": (".llama_variants", "StandaloneCwm"),
+    "dory": (".dory", "StandaloneDory"),
     "cohere2": (".cohere2", "StandaloneCohere2"),
     "cohere2_moe": (".cohere2_moe", "StandaloneCohere2Moe"),
     "cohere_compass": (".cohere_compass_vl", "StandaloneCohereCompass"),

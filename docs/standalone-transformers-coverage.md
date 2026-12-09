@@ -646,6 +646,21 @@ flowchart LR
 
 CWM uses Llama decoder blocks with full or sliding attention according to each layer's schedule. Sarvam-105B reuses DeepSeek's compressed latent cache and normalizes released expert tensor names during load. JAIS 2 uses affine LayerNorm and squared ReLU with the shared dense projection layer. Megatron-BERT and RemBERT use the same causal checkpoint and request-cache path as the other BERT variants, with their own checkpoint names and embedding widths.
 
+Dory packs the released attention and feedforward halves into one set of projections per decoder block. Its two recurrent passes use independent KV slots with `per_loop`. With `last_loop`, earlier passes read committed history with transient current-token KV, then the final pass writes the shared slot. The standalone route supports weight-only AWQ GEMM and GPTQ v2 conversion and continuous generation. [Pinned Dory BF16 release](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-BF16/tree/ee517dd388a9b348890ae1e00dacc5eb4d0c750d)
+
+| Route | Before | After |
+| --- | --- | --- |
+| `dory` | Integrated Transformers loader | Standalone quantization, packed reload, and loop-aware paged decoding |
+
+```mermaid
+flowchart LR
+    A[Released attention and feedforward halves] --> B[Packed decoder blocks]
+    B --> C[Input blocks]
+    C --> D[Repeated recurrent blocks]
+    D --> E[Output blocks]
+    D --> K[Per-loop slots or final-pass KV]
+```
+
 The Bailing GQA route keeps published `attention.query_key_value` and `attention.dense` tensor names through packing and reload. Lite and Plus use full-head rotary, softmax routing, and a column-normalized language-model head. Mini 2.0, Flash 2.0, and 1T use partial rotary, separate per-head query and key norms, and group-limited sigmoid routing. The shared eager attention implementation preserves the rounding of scores and probabilities in the activation dtype. Routed terms accumulate in FP32 before the shared expert branch is added.
 
 | Route | Before | After |
