@@ -61,19 +61,11 @@ class _RippleMLP(_MLP):
     def __init__(self, config, group):
         super().__init__(config, group)
         self.limit = config.get("ffn_clamp_threshold")
-        self.chunk_size = config["mlp_chunk_size"]
 
     def _gate_up_product(self, x, activation, *, post_activation_limit=None):
         if not self.limit:
             return super()._gate_up_product(x, activation, post_activation_limit=post_activation_limit)
         return clamped_glu(self.gate_proj(x), self.up_proj(x), activation, self.limit)
-
-    def forward(self, x):
-        if not self.chunk_size or x.numel() // x.size(-1) <= self.chunk_size:
-            return super().forward(x)
-        rows = x.reshape(-1, x.size(-1))
-        project = super().forward
-        return torch.cat([project(part) for part in rows.split(self.chunk_size)]).reshape_as(x)
 
 
 class _RippleLayer(_Layer):
@@ -82,6 +74,7 @@ class _RippleLayer(_Layer):
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
+        self.mlp_chunk_size = config["mlp_chunk_size"]
         width, eps = config["hidden_size"], config.get("rms_norm_eps", 1e-6)
         self.pre_feedforward_layernorm = self.norm_class(width, eps)
         self.post_feedforward_layernorm = self.norm_class(width, eps)
@@ -89,7 +82,14 @@ class _RippleLayer(_Layer):
     def forward(self, x, rotations, mask, cache, *, value_residual=None):
         attended = self.self_attn(self.input_layernorm(x), rotations, mask, cache, value_residual=value_residual)
         x = x + self.post_attention_layernorm(attended)
-        return x + self.post_feedforward_layernorm(self.mlp(self.pre_feedforward_layernorm(x)))
+        return x + self.post_feedforward_layernorm(self.feedforward(self.pre_feedforward_layernorm(x)))
+
+    def feedforward(self, x):
+        chunk_size = self.mlp_chunk_size
+        if not chunk_size or x.numel() // x.size(-1) <= chunk_size:
+            return self.mlp(x)
+        rows = x.reshape(-1, x.size(-1))
+        return torch.cat([self.mlp(part) for part in rows.split(chunk_size)]).reshape_as(x)
 
 
 class StandaloneRicursive(_StandaloneDecoder):
