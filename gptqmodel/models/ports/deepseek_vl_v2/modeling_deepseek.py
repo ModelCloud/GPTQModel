@@ -242,7 +242,7 @@ class DeepseekV2MoE(nn.Module):
 
     def __init__(self, config):
         super().__init__()
-        if getattr(config, "ep_size", 1) > 1:
+        if config.ep_size > 1:
             raise NotImplementedError("Expert parallelism (ep_size > 1) is not supported by the local VL2 port")
         self.num_experts_per_tok = config.num_experts_per_tok
         self.experts = nn.ModuleList(
