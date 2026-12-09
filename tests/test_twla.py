@@ -220,6 +220,52 @@ def test_kotms_rejects_bad_factors():
         learn_kotms_rotation(torch.randn(4, 12), iters=0, factors=(5, 2))
 
 
+def test_kotms_stops_early_when_objective_plateaus(monkeypatch):
+    """A converged layer must not pay for the full ``kotms_iters`` cap."""
+
+    calls = []
+
+    def flat_loss(z, **_kwargs):
+        calls.append(1)
+        # Constant negative loss with a grad path so ``loss.backward()`` still
+        # runs. The TriGMM objective is often negative, and a relative
+        # threshold would never go stale on it.
+        return (z * 0.0).sum() - 1.0
+
+    monkeypatch.setattr("gptqmodel.quantization.twla.trigmm_loss", flat_loss)
+    learn_kotms_rotation(
+        torch.randn(8, 12, generator=torch.Generator().manual_seed(41)),
+        iters=100,
+        lr=0.05,
+        seed=11,
+        tol=1e-4,
+        patience=3,
+    )
+    # One improving step, then ``patience`` stale steps.
+    assert len(calls) == 1 + 3
+
+
+def test_kotms_tol_zero_runs_every_iteration(monkeypatch):
+    """``kotms_tol=0`` keeps the exact paper schedule (all steps)."""
+
+    calls = []
+
+    def flat_loss(z, **_kwargs):
+        calls.append(1)
+        return (z * 0.0).sum() - 1.0
+
+    monkeypatch.setattr("gptqmodel.quantization.twla.trigmm_loss", flat_loss)
+    learn_kotms_rotation(
+        torch.randn(8, 12, generator=torch.Generator().manual_seed(42)),
+        iters=7,
+        lr=0.05,
+        seed=11,
+        tol=0.0,
+        patience=3,
+    )
+    assert len(calls) == 7
+
+
 # ---------------------------------------------------------------------------
 # E2M-ATQ
 # ---------------------------------------------------------------------------
@@ -941,6 +987,8 @@ def test_config_factory_resolves_twla():
         {"kotms_lr": 0.0},
         {"kotms_pi0": 1.0},
         {"kotms_rho": 0.0},
+        {"kotms_tol": -1.0},
+        {"kotms_patience": 0},
         {"act_bits": 3},
         {"act_clip": 0.0},
         {"ila_amp_candidates": (2, 3)},
@@ -1014,6 +1062,52 @@ def test_solver_rtn_fallback_produces_packed_payload():
     assert result[0].shape == (5, 32)
     assert named.state["twla_result"] is payload
     assert task.take_replay_pack().replay.shape == (5, 32)
+
+
+def test_solver_guard_reuses_e2m_result_without_feedback(monkeypatch):
+    """Without GPTQ feedback the final pass equals the guard's E2M pass.
+
+    The guard scores the base and rotated candidates with ``hinv=None``; when
+    the layer also has no Hessian inverse, the winning candidate's block
+    result is exactly the final quantization. Reusing it removes one full E2M
+    pass per layer on the calibration-free path.
+    """
+
+    import gptqmodel.quantization.twla as twla_module
+
+    calls = []
+    real = twla_module.twla_block_quantize
+
+    def counting(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(twla_module, "twla_block_quantize", counting)
+
+    torch.manual_seed(29)
+    linear = nn.Linear(32, 5, bias=True)
+    named = NamedModule(
+        linear,
+        name="q_proj",
+        full_name="model.layers.0.self_attn.q_proj",
+        layer_index=0,
+    )
+    cfg = TWLAConfig(
+        group_size=16,
+        e2m_iters=3,
+        kotms_iters=2,
+        kotms_guard=True,
+        act_bits=16,
+        offload_to_disk=False,
+    )
+    task = TWLA(module=named, qcfg=cfg)
+    task.nsamples = 0
+    task.quantize()
+
+    # base score + rotated score; the final pass reuses the winner.
+    assert len(calls) == 2
+    assert task.twla_result["qweight"].shape == (2, 5)
+    assert set(unpack_trits(task.twla_result["qweight"], 32).unique().tolist()) <= {-1, 0, 1}
 
 
 def test_solver_with_hessian_learns_rotation():
