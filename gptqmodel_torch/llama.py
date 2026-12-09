@@ -190,6 +190,7 @@ def _validate(config, family, *, dense_projections=False):
         "deci": "DeciLM",
         "nemotron-nas": "DeciLM",
         "llama4_text": "Llama4",
+        "longllama": "LongLlama",
         "mllama_text_model": "Mllama",
         "axk1": "AXK1",
         "deepseek_v2": "DeepseekV2",
@@ -963,6 +964,7 @@ class StandaloneMiMo(StandaloneQwen2):
 
 
 _DECODERS = {
+    "longllama": (".longllama", "StandaloneLongLlama"),
     "aria": (".aria", "StandaloneAria"),
     "aria_text": (".aria", "StandaloneAriaText"),
     "bailing_moe": (".bailing", "StandaloneBailingMoe"),

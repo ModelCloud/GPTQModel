@@ -92,6 +92,29 @@ For Marian checkpoints with separate vocabularies, both the target embedding and
 
 `ProphetNetForCausalLM` accepts decoder token IDs and optional prepared `encoder_hidden_states` and `encoder_attention_mask`. The forward output exposes next-token `logits` with shape `[batch, length, vocabulary]` and, for `ngram > 1`, `logits_ngram` with shape `[batch, ngram - 1, length, vocabulary]`. Request `output_attentions` or `output_hidden_states` to inspect the content and prediction streams separately. Continuous dispatch evaluates the full prefix, caches the content stream and uses the first prediction stream for greedy continuation. Pass prepared sources through `processor_inputs` for conditioned requests.
 
+## Decode LongLLaMA with Focused Transformer memory
+
+The `longllama` route accepts weight-only INT4 AWQ GEMM and GPTQ v2 checkpoints. Convert the released Base 3B safetensors with `quantize_checkpoint(source, output, group_size=64)`. The released feed-forward width is 8,640, so it uses a group size that divides that width. The 182 language projections are packed. The embeddings, head, layer norms, and 26 FP32 rotary tables retain their floating-point layouts.
+
+| Entry point | Before | After |
+| --- | --- | --- |
+| LongLLaMA checkpoint conversion and continuous decoding | Integrated loader | Standalone conversion and request-local FoT memory |
+
+```mermaid
+flowchart LR
+    P[Complete prompt] --> M[Earlier chunks become FoT memory pages]
+    P --> L[Trailing context stays in local KV]
+    L --> R[Apply local relative rotary positions]
+    L --> E[Move the old window to memory on overflow]
+    E --> M
+    M --> A[Attend jointly to memory and local keys]
+    R --> A
+```
+
+Each memory-enabled layer retains completed chunks in `mem_dtype`. During a cached append the local window stores unrotated keys and values. An overflow moves the full old window to memory in the enabled layers and starts a new local window. Continuous dispatch batches requests that have the same local and memory page lengths. It evaluates the complete prompt before decoding because the trailing-context setting makes the window partition depend on prompt length. The dispatcher projects only the last prefill logits. For direct calls, use `logits_to_keep=1` when only those logits are needed.
+
+The three releases share a 263-tensor name and shape inventory with SHA-256 `b53f67a90f78cd85bd4af52fd6339fb276cdbd5c162b6f3fa0a0ae22d6e9f610`. The Instruct and Base v1.1 releases publish PyTorch archives. Supply a local safetensors conversion with the same keys and shapes for those releases. [Base 3B](https://huggingface.co/syzymon/long_llama_3b/tree/1b9bdd9b8308ae0e9a11c666cbd3e4e87517b5a6) · [Instruct 3B](https://huggingface.co/syzymon/long_llama_3b_instruct/tree/8805cbd788e0c76fcd388569596e401d9590f6f5) · [Base 3B v1.1](https://huggingface.co/syzymon/long_llama_3b_v1_1/tree/b5d73c2a73a5f5e85c964cf1c969d04f81c75c04)
+
 ## Decode a Whisper segment
 
 Load a packed `WhisperForConditionalGeneration` checkpoint and pass one fixed-length log-Mel segment per request. The processor for that checkpoint determines the number of mel bins and frames. Supply the decoder prefix IDs, including the desired language, task and timestamp-control tokens. Continuous dispatch performs greedy decoding and accepts caller-provided EOS IDs.
