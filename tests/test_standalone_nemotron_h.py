@@ -106,7 +106,10 @@ def packed_puzzle(request, tmp_path_factory):
             "block_type": "moe", "moe_intermediate_size": 32, "num_experts_per_tok": 2,
         }],
     )
-    model = varied_model(config, torch.float16)
+    # The default seed leaves a top-k router boundary at ~1e-3, which FP16
+    # cross-device rounding can flip and change the compared logits. Seed 143
+    # keeps every boundary at least ~1.3e-2 clear on CPU and CUDA.
+    model = varied_model(config, torch.float16, seed=143)
     weights = dict(model.state_dict())
     draft_key = "mtp.layers.0.eh_proj.weight"
     draft_weight = torch.arange(32, dtype=torch.float16).reshape(2, 16)
