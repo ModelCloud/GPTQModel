@@ -3060,10 +3060,15 @@ class PackableQuantLinear(GPTQQuantLinear):
         factor = t.maximum(zeros, self.maxq - zeros)
         if weight_dtype == t.float16:
             # A bounded fit can exclude the nominal endpoint while using an
-            # interior code right at the FP16 limit. Check the first step that
-            # overflows with the stored scale (65520 is the overflow midpoint).
-            first_overflow = (65520.0 / stored.float()).ceil()
-            factor = t.minimum(factor, first_overflow)
+            # interior code right at the FP16 limit. Bound the factor by the
+            # largest code whose reconstruction is finite on the supplied grid,
+            # matching the quantizer's code bound. The step-down keeps a
+            # product that rounds just over the limit from being admitted.
+            first_limit = t.floor(65504.0 / scales).clamp_min(0)
+            first_limit = t.where(
+                scales * first_limit > 65504.0, first_limit - 1, first_limit,
+            )
+            factor = t.minimum(factor, first_limit)
         fits_before_rounding = t.isfinite((scales * factor).to(t.float16))
         overflows_after_rounding = ~t.isfinite(stored * factor.to(t.float16))
         # The cast rounded up across the bound, so the previous FP16 value is

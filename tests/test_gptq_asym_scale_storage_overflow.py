@@ -16,7 +16,7 @@ import torch.nn as nn
 
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization.config import FORMAT, QuantizeConfig
-from gptqmodel.quantization.quantizer import FitLimits, Quantizer
+from gptqmodel.quantization.quantizer import FitLimits, Quantizer, _finite_code_bounds
 
 
 FP16_MAX = float(torch.finfo(torch.float16).max)
@@ -214,6 +214,36 @@ def test_pack_repairs_stored_scale_without_moving_code_thresholds(method):
     decoded = module.dequantize_weight(dtype=torch.float32)
     expected = torch.zeros_like(decoded)
     expected[:2] = torch.tensor([[65460.0], [4364.0]], device=decoded.device) * sign.T.to(decoded)
+    torch.testing.assert_close(decoded, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("method", ["pack_block", "pack_original", "pack_gpu"])
+def test_bounded_endpoint_does_not_lower_scale(method):
+    if method == "pack_gpu" and not torch.cuda.is_available():
+        pytest.skip("pack_gpu requires a CUDA or ROCm device")
+    device = "cuda" if method == "pack_gpu" else "cpu"
+    # The nominal 15th step of this FP32 grid is just over the FP16 limit, so
+    # the quantizer's code bound is 14. Every selected code stays finite with
+    # the rounded scale, so the stored scale must not be lowered.
+    scale = torch.full((OUT_FEATURES, 1), 4366.93359375, device=device)
+    zero = torch.zeros_like(scale)
+    lo, hi = _finite_code_bounds(scale, zero, 15, False, FP16_MAX)
+    assert (hi == 14).all()
+
+    linear = nn.Linear(IN_FEATURES, OUT_FEATURES, bias=False, device=device, dtype=torch.float16)
+    with torch.no_grad():
+        linear.weight.zero_()
+        linear.weight[:, 0] = 14 * scale[:, 0]
+        linear.weight[:, 1] = 7 * scale[:, 0]
+
+    module = _module(4)
+    g_idx = torch.zeros(IN_FEATURES, dtype=torch.int32, device=device)
+    getattr(module, method)(linear, scale, zero, g_idx)
+
+    torch.testing.assert_close(module.scales, scale.T.to(module.scales), rtol=0, atol=0)
+    decoded = module.dequantize_weight(dtype=torch.float32)
+    expected = torch.zeros_like(decoded)
+    expected[:2] = torch.tensor([[14], [7]], device=decoded.device) * scale.T.half().to(decoded)
     torch.testing.assert_close(decoded, expected, rtol=0, atol=0)
 
 
