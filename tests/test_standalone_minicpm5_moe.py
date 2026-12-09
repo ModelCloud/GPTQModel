@@ -12,7 +12,7 @@ from tests.test_standalone_rwkv import write_tokenizer
 from tests.test_standalone_solar_open import _split_banks
 
 
-@pytest.fixture(scope="module", params=["convert", "convert_gptq_v2"])
+@pytest.fixture(scope="module", params=["convert", "convert_gptq_v2", "calibrate_gptq_v2"])
 def packed_minicpm5(request, tmp_path_factory):
     from gptqmodel.models.ports.minicpm5_moe import MiniCPM5MoeConfig, MiniCPM5MoeForCausalLM
 
@@ -50,3 +50,24 @@ def test_minicpm5_moe_packed_cache_and_interleaving(packed_minicpm5, tmp_path, d
     model = load_checkpoint(packed_minicpm5, device=device)
     assert model.model.layers[1].mlp.gate.e_score_correction_bias.dtype == torch.float32
     compare_request_state(model, device, atol=2e-3, rtol=4e-3)
+
+
+@pytest.mark.parametrize(
+    "device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"))],
+)
+def test_minicpm5_attention_preserves_bf16_context_across_prefill_shapes(device):
+    from gptqmodel_torch.minicpm5_moe import _MiniCPM5Attention
+
+    with torch.device("meta"):
+        attention = _MiniCPM5Attention({"model_type": "minicpm5_moe", "hidden_size": 2048}, 0, 32, 2, 128, None)
+    generator = torch.Generator(device=device).manual_seed(1)
+    query = torch.randn((1, 32, 11, 128), device=device, generator=generator).bfloat16()
+    key, value = [
+        torch.randn((1, 2, 11, 128), device=device, generator=generator).bfloat16()
+        for _ in range(2)
+    ]
+    positions = torch.arange(11, device=device)
+    mask = (positions[6:, None] >= positions[None, :])[None, None]
+    expected = attention.attend(query, key, value, None)[:, :, 6:]
+    cached = attention.attend(query[:, :, 6:], key, value, mask)
+    torch.testing.assert_close(cached, expected, atol=0, rtol=0)

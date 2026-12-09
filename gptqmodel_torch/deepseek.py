@@ -131,9 +131,12 @@ class _RoutedMLP(nn.Module):
             return deepseek_v2_topk(logits, config.get("topk_method", "greedy"), *routing)
         return deepseek_v3_topk(logits, self.gate.e_score_correction_bias, *routing, corrected_weights=corrected_weights)
 
+    def router_logits(self, tokens):
+        return F.linear(tokens.float(), self.gate.weight.float())
+
     def forward(self, hidden):
         tokens = hidden.flatten(0, 1)
-        logits = F.linear(tokens.float(), self.gate.weight.float())
+        logits = self.router_logits(tokens)
         weights, selected = self.route(logits)
         accumulation_dtype = weights.dtype if self.wide_expert_sum else None
         result = apply_experts(tokens, self.experts, selected, weights, accumulation_dtype=accumulation_dtype)
@@ -162,8 +165,8 @@ class _DeepseekLayer(_Layer):
         if config["model_type"] == "deepseek_v2":
             sparse = index >= config["first_k_dense_replace"] and index % config.get("moe_layer_freq", 1) == 0
         self.mlp = self.routed_mlp_class(config, group) if sparse and config["n_routed_experts"] else _MLP(config, group)
-        self.input_layernorm = _RMSNorm(config["hidden_size"], config.get("rms_norm_eps", 1e-6))
-        self.post_attention_layernorm = _RMSNorm(config["hidden_size"], config.get("rms_norm_eps", 1e-6))
+        self.input_layernorm = self.norm_class(config["hidden_size"], config.get("rms_norm_eps", 1e-6))
+        self.post_attention_layernorm = self.norm_class(config["hidden_size"], config.get("rms_norm_eps", 1e-6))
 
 
 def _validate_groups(settings, v2=False):

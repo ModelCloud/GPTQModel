@@ -2,10 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """MiniCPM5 MoE with a fused query and output gate per head."""
 
-from .attention import split_gated_query, split_heads
+import torch
+
+from .attention import bounded_math_attention, split_gated_query, split_heads
 from .checkpoint import rename_checkpoint_keys
+from .deepseek import _RoutedMLP
 from .glm4_moe import _GroupedQueryExpertDecoder, _GroupedQueryExpertLayer
-from .llama import _Attention, _positive_int
+from .llama import _Attention, _FixedRowRMSNorm, _positive_int
+from .nn import CUDA_PROJECTION_TILE_ROWS, fixed_row_projection
 
 
 class _MiniCPM5Attention(_Attention):
@@ -22,14 +26,27 @@ class _MiniCPM5Attention(_Attention):
         context = self.attention_context(x, query, key, value, mask).transpose(1, 2)
         return self.project_output((context * gate.sigmoid()).flatten(2))
 
+    def attend(self, q, k, v, mask):
+        if q.dtype in (torch.float16, torch.bfloat16):
+            return bounded_math_attention(q, k, v, mask, self.head_dim ** -0.5)
+        return super().attend(q, k, v, mask)
+
+
+class _MiniCPM5Experts(_RoutedMLP):
+    def router_logits(self, tokens):
+        return fixed_row_projection(tokens, super().router_logits, CUDA_PROJECTION_TILE_ROWS)
+
 
 class _MiniCPM5Layer(_GroupedQueryExpertLayer):
     attention_class = _MiniCPM5Attention
+    norm_class = _FixedRowRMSNorm
+    routed_mlp_class = _MiniCPM5Experts
 
 
 class StandaloneMiniCPM5MoE(_GroupedQueryExpertDecoder):
     family = "minicpm5_moe"
     layer_class = _MiniCPM5Layer
+    norm_class = _FixedRowRMSNorm
 
     def __init__(self, config):
         settings = {
@@ -59,6 +76,9 @@ class StandaloneMiniCPM5MoE(_GroupedQueryExpertDecoder):
             raise ValueError("MiniCPM5 MoE requires a dense or sparse MLP type for every layer")
         super().__init__(settings, rotary_fraction=1.0)
         self.config["architectures"] = architectures
+
+    def project_logits(self, hidden):
+        return fixed_row_projection(hidden, super().project_logits, CUDA_PROJECTION_TILE_ROWS)
 
     def normalize_checkpoint_index(self, index):
         # Released dense and packed checkpoints name the fused query and gate projection q_proj.

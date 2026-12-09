@@ -14,7 +14,7 @@ from .attention import repeat_kv, split_heads
 from .awq import awq_linear
 from .dispatch import ContinuousBatcher, ContinuousDispatch
 from .llama_layers import GatedMLP, LlamaRMSNorm
-from .nn import CUDA_PROJECTION_TILE_ROWS, rotary_cos_sin
+from .nn import CUDA_PROJECTION_TILE_ROWS, fixed_row_projection, rotary_cos_sin
 from .nn import apply_rotary as _rotate
 from .outputs import BackboneOutput, DecoderOutput
 
@@ -364,7 +364,7 @@ def packed_linear(config, in_features, out_features, group_size, bias):
     if group_size is None:
         return nn.Linear(in_features, out_features, bias=bias)
     quant = config["quantization_config"]
-    row_tile_size = CUDA_PROJECTION_TILE_ROWS if config.get("model_type") in ("laguna", "minicpm3") else 0
+    row_tile_size = CUDA_PROJECTION_TILE_ROWS if config.get("model_type") in ("laguna", "minicpm3", "minicpm5_moe") else 0
     if str(quant.get("quant_method") or quant.get("method")).lower() == "gptq":
         from .gptq import GPTQLinear
 
@@ -413,6 +413,11 @@ class _RMSNorm(LlamaRMSNorm):
 
     def forward(self, hidden):
         return super().forward(hidden)
+
+
+class _FixedRowRMSNorm(_RMSNorm):
+    def forward(self, hidden):
+        return fixed_row_projection(hidden, super().forward, CUDA_PROJECTION_TILE_ROWS)
 
 
 def _rotary_inv_freq(head_dim, rope, device):
