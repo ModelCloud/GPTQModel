@@ -121,8 +121,9 @@ class LlavaOnevision15Model(NativePreTrainedModel):
             media["image"] = self.get_image_features(pixel_values, image_grid_thw)
         if pixel_values_videos is not None and "video" not in media:
             media["video"] = self.get_video_features(pixel_values_videos, video_grid_thw)
+        tokens = {"image": self.config.image_token_id, "video": self.config.video_token_id}
         for kind, output in media.items():
-            token = getattr(self.config, kind + "_token_id")
+            token = tokens[kind]
             feats = torch.cat(output.pooler_output).to(inputs_embeds)
             if input_ids is None:
                 embedding = self.get_input_embeddings().weight[token]
