@@ -779,6 +779,7 @@ _DECODERS = {
     "inkling2_loop": (".inkling2_media", "StandaloneInkling2Loop"),
     "inkling2_text": (".inkling2_text", "StandaloneInkling2Text"),
     "inkling2_loop_text": (".inkling2_text", "StandaloneInkling2LoopText"),
+    "molmo3": (".molmo3", "StandaloneMolmo3"),
     "diffllama": (".diffllama", "StandaloneDiffLlama"),
     "doge": (".doge", "StandaloneDoge"),
     "dots1": (".dots1", "StandaloneDots1"),

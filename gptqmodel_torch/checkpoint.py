@@ -34,6 +34,7 @@ _HEAD = "lm_head.weight"
 _MINIMAX_TEXT01_RELEASE_SHARD_MAP_SHA256 = "f13e308a51eb1e484d1fade699ec816a594a8d6bcbada173aca8526028231157"
 _MINIMAX_TEXT01_RELEASE_EMBEDDING_SHAPE = (200064, 6144)
 _BRUMBY_RELEASE_VOCAB_SHAPE = (151936, 5120)
+_MOLMO3_RELEASE_VOCAB_SHAPES = ((152064, 2560), (152064, 4096))
 _AUXILIARY = (
     "generation_config.json",
     "preprocessor_config.json",
@@ -62,15 +63,18 @@ _AUXILIARY = (
 def _release_weight_budget(index, model_type):
     # Allow the exact vocabulary matrices published above the normal per-weight copy limit.
     if model_type == "minimax":
-        names, shape = (_EMBEDDING,), _MINIMAX_TEXT01_RELEASE_EMBEDDING_SHAPE
+        names, shapes = (_EMBEDDING,), (_MINIMAX_TEXT01_RELEASE_EMBEDDING_SHAPE,)
     elif model_type == "brumby":
-        names, shape = (_EMBEDDING, _HEAD), _BRUMBY_RELEASE_VOCAB_SHAPE
+        names, shapes = (_EMBEDDING, _HEAD), (_BRUMBY_RELEASE_VOCAB_SHAPE,)
+    elif model_type == "molmo3":
+        names = ("model.language_model.embed_tokens.weight", _HEAD)
+        shapes = _MOLMO3_RELEASE_VOCAB_SHAPES
     else:
         return index
     for name in names:
         ref = index.refs.get(name)
         if (
-            ref is not None and ref.shape == shape and ref.dtype == torch.float32
+            ref is not None and ref.shape in shapes and ref.dtype == torch.float32
             and ref.wire.nbytes > ref.limits.max_materialized_bytes
         ):
             limits = replace(ref.limits, max_materialized_bytes=ref.wire.nbytes)
