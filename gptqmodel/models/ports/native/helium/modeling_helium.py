@@ -21,6 +21,8 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
+from gptqmodel_torch.attention import repeat_kv as repeat_kv
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 
 from ..auto import NativePreTrainedModel
@@ -66,21 +68,6 @@ def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
     cosine = cos[..., :width].repeat_interleave(2, dim=-1).unsqueeze(unsqueeze_dim)
     sine = sin[..., :width].repeat_interleave(2, dim=-1).unsqueeze(unsqueeze_dim)
     return q * cosine + rotate_half(q) * sine, k * cosine + rotate_half(k) * sine
-
-
-def repeat_kv(hidden_states, n_rep):
-    return hidden_states if n_rep == 1 else hidden_states.repeat_interleave(n_rep, dim=1)
-
-
-def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    keys = repeat_kv(key, module.num_key_value_groups)
-    scores = (query @ keys.transpose(-1, -2)) * scaling
-    if attention_mask is not None:
-        scores = scores + attention_mask
-    weights = scores.softmax(dim=-1, dtype=torch.float32).to(query.dtype)
-    weights = nn.functional.dropout(weights, p=dropout, training=module.training)
-    context = weights @ repeat_kv(value, module.num_key_value_groups)
-    return context.transpose(1, 2).contiguous(), weights
 
 
 class HeliumAttention(nn.Module):
