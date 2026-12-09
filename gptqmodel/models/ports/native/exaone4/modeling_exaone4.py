@@ -22,6 +22,7 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
@@ -59,17 +60,6 @@ class Exaone4RotaryEmbedding(nn.Module):
         angles = position_ids.float().unsqueeze(-1) * self.inv_freq.float()
         phase = torch.cat([angles, angles], dim=-1)
         return (phase.cos() * self.attention_scaling).to(x.dtype), (phase.sin() * self.attention_scaling).to(x.dtype)
-
-
-def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    keys = repeat_kv(key, module.num_key_value_groups)
-    scores = (query @ keys.transpose(-1, -2)) * scaling
-    if attention_mask is not None:
-        scores = scores + attention_mask
-    weights = scores.softmax(dim=-1, dtype=torch.float32).to(query.dtype)
-    weights = nn.functional.dropout(weights, p=dropout, training=module.training)
-    context = weights @ repeat_kv(value, module.num_key_value_groups)
-    return context.transpose(1, 2).contiguous(), weights
 
 
 class Exaone4Attention(nn.Module):
