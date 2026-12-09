@@ -307,7 +307,7 @@ def _run(mode, checkpoint, device, destination):
                     k, v = cache.layers[i] if mode == "standalone" else (cache.layers[i].keys, cache.layers[i].values)
                     outputs[f"k{i}"] = k.float().cpu().contiguous()
                     outputs[f"v{i}"] = v.float().cpu().contiguous()
-                if hasattr(layer, "mamba") or hasattr(layer, "mamba_decoder") or block_type in ("mamba", "linear_attention"):
+                if getattr(layer, "mamba", None) is not None or hasattr(layer, "mamba_decoder") or block_type in ("mamba", "linear_attention"):
                     outputs[f"conv{i}"] = cache.get_conv_state(i).float().cpu().contiguous()
                     outputs[f"ssm{i}"] = cache.get_recurrent_state(i).float().cpu().contiguous()
                 if lfm and hasattr(layer, "conv"):
