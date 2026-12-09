@@ -6,8 +6,9 @@ from torch import nn
 
 from .granite import StandaloneGranite
 from .granitemoe import _GraniteExperts, _SharedMLP, normalize_granite_expert_index
+from .hybrid_config import granite_moe_hybrid_config
 from .hybrid_decoder import HybridDecoder
-from .llama import _Attention, _positive_int, _RMSNorm
+from .llama import _Attention, _RMSNorm
 from .mamba2 import _Mixer
 
 
@@ -46,38 +47,7 @@ class StandaloneGraniteMoeHybrid(HybridDecoder, StandaloneGranite):
     layer_class = _Layer
 
     def __init__(self, config):
-        c = {
-            "rms_norm_eps": 1e-6,
-            "num_local_experts": 8,
-            "num_experts_per_tok": 2,
-            "shared_intermediate_size": 1024,
-            **config,
-        }
-        count = _positive_int(c.get("num_hidden_layers"), "num_hidden_layers")
-        schedule = c.pop("layer_types", None)
-        if schedule is None:
-            schedule = c.get("layers_block_type")
-        if schedule is None:
-            schedule = ["linear_attention"] * count
-        types = {
-            "mamba": "linear_attention",
-            "attention": "full_attention",
-            "linear_attention": "linear_attention",
-            "full_attention": "full_attention",
-        }
-        if not isinstance(schedule, list) or len(schedule) != count or any(kind not in types for kind in schedule):
-            raise ValueError("Invalid Granite hybrid layer schedule")
-        for key in ("num_local_experts", "shared_intermediate_size"):
-            if type(c[key]) is not int or c[key] < 0:
-                raise ValueError(f"{key} must be a nonnegative integer")
-        if (
-            c["num_local_experts"]
-            and _positive_int(c["num_experts_per_tok"], "num_experts_per_tok") > c["num_local_experts"]
-        ):
-            raise ValueError("Granite hybrid routing selects more experts than available")
-        if c.get("position_embedding_type") not in (None, "nope", "rope") or c.get("mlp_bias"):
-            raise ValueError("Unsupported Granite hybrid decoder configuration")
-        super().__init__({**c, "layers_block_type": [types[kind] for kind in schedule]})
+        super().__init__(granite_moe_hybrid_config(config))
 
     def rotary_embeddings(self, position_ids, dtype):
         if self.config.get("position_embedding_type") == "rope":
