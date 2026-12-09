@@ -44,6 +44,29 @@ def _dense(tmp_path, tied=False):
     return source, weights
 
 
+def test_quantize_checkpoint_preserves_legacy_tokenizer_assets(tmp_path):
+    source, weights = _dense(tmp_path)
+    save_file(weights, source / "model.safetensors")
+    assets = {
+        "tokenizer.json": b'{"model": {"type": "BPE"}}\n',
+        "qwen.tiktoken": b"YQ== 0\n",
+        "spiece.model": b"\x00\x01\x80",
+        "sentencepiece.bpe.model": b"\x00\x02\x81",
+        "source.spm": b"\x00\x03\x82",
+        "target.spm": b"\x00\x04\x83",
+        "target_vocab.json": b'{"<unk>": 0, "a": 1}\n',
+    }
+    for name, contents in assets.items():
+        (source / name).write_bytes(contents)
+    (source / "tokenization_qwen.py").write_text("raise RuntimeError('unexpected checkpoint code')\n")
+
+    packed = checkpoint.quantize_checkpoint(source, tmp_path / "packed", group_size=16)
+
+    actual = {path.name: path.read_bytes() for path in packed.iterdir() if path.name in assets}
+    assert actual == assets
+    assert not (packed / "tokenization_qwen.py").exists()
+
+
 def test_sharded_checkpoint_must_match_index_names_and_paths(tmp_path):
     source = tmp_path / "source"
     source.mkdir()

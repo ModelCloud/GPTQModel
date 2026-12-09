@@ -37,6 +37,10 @@ _AUXILIARY = (
     "processor_config.json",
     "tokenizer.json",
     "tokenizer.model",
+    "spiece.model",
+    "sentencepiece.bpe.model",
+    "source.spm",
+    "target.spm",
     "qwen.tiktoken",
     "emu3.tiktoken",
     "emu3_vision_tokens.txt",
@@ -46,6 +50,7 @@ _AUXILIARY = (
     "added_tokens.json",
     "chat_template.jinja",
     "vocab.json",
+    "target_vocab.json",
     "merges.txt",
 )
 
