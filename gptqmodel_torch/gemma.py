@@ -6,8 +6,8 @@ import math
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 
+from .activations import ACT2FN
 from .gemma_config import gemma3_rotary_config, gemma3_text_config, gemma_decoder_config
 from .llama import (
     _MLP,
@@ -100,22 +100,10 @@ class _GemmaAttention(_Attention):
 class _GemmaMLP(_MLP):
     def __init__(self, config, group):
         super().__init__(config, group)
-        if config["model_type"] != "gemma":
-            self.activation = config.get("hidden_activation", "gelu_pytorch_tanh")
-        else:
-            self.activation = config.get("hidden_act", "gelu_pytorch_tanh")
-            if self.activation == "gelu":
-                # The original Gemma release used this spelling for tanh GELU.
-                self.activation = "gelu_pytorch_tanh"
-        if self.activation not in ("gelu", "gelu_pytorch_tanh", "silu"):
-            raise ValueError(f"Unsupported Gemma activation {self.activation!r}")
+        self.act_fn = ACT2FN[config["hidden_activation"]]
 
     def forward(self, x):
-        gate = self.gate_proj(x)
-        if self.activation == "silu":
-            gate = F.silu(gate)
-        else:
-            gate = F.gelu(gate, approximate="none" if self.activation == "gelu" else "tanh")
+        gate = self.act_fn(self.gate_proj(x))
         return self.down_proj(gate * self.up_proj(x))
 
 

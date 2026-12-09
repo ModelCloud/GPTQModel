@@ -193,3 +193,10 @@ def test_olmo3_legacy_rope_and_layer_schedule_normalize_together():
     assert settings["rope_parameters"] == {"sliding_attention": {}, "full_attention": legacy["rope_scaling"]}
     assert olmo3_config(settings) == settings
     assert "layer_types" not in legacy
+
+
+def test_gemma_activation_alias_is_resolved_by_model_family():
+    from gptqmodel_torch.gemma_config import gemma_mlp_activation
+
+    assert gemma_mlp_activation({"model_type": "gemma", "hidden_act": "gelu"}) == "gelu_pytorch_tanh"
+    assert gemma_mlp_activation({"model_type": "gemma2", "hidden_activation": "gelu"}) == "gelu"
