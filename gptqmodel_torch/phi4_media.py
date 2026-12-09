@@ -177,9 +177,13 @@ class _Phi4Prefill(_ModalPrefill):
     context_class = _Phi4Request
 
     def new_context(self, values):
+        values = dict(values or {})
+        supplied = values.get("input_ids")
+        if self.model.legacy and supplied is not None:
+            values["input_ids"] = self.model.canonical_input_ids(torch.as_tensor(supplied))
+        values["input_mode"] = self.model.select_input_mode(values)
         context = super().new_context(values)
-        context.input_mode = self.model.select_input_mode(context.inputs)
-        context.inputs["input_mode"] = context.input_mode
+        context.input_mode = values["input_mode"]
         return context
 
     def continuation_inputs(self, context):
@@ -191,9 +195,6 @@ class _Phi4Prefill(_ModalPrefill):
     def prepare_prompt(self, tokens, context):
         if not self.model.legacy or not any(token < 0 for token in tokens):
             return tokens
-        supplied = context.inputs.get("input_ids")
-        if supplied is not None:
-            context.inputs["input_ids"] = self.model.canonical_input_ids(torch.as_tensor(supplied))
         return self.model.canonical_input_ids(torch.tensor(tokens)).tolist()
 
 

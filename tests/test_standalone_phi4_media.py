@@ -149,6 +149,12 @@ def test_phi4_media_packed_parity(tmp_path, legacy, kind, device):
             first, second = [engine._active[label].pages for label in ("image", "both")]
             assert set(map(id, first)).isdisjoint(map(id, second))
     assert result == expected
+    extended = torch.tensor([prefix * 17], device=device)
+    options = {"input_mode": 2} if legacy else {}
+    want, want_cached, _ = _trace(reference, extended, options, options)
+    actual, actual_cached, _ = _trace(loaded, extended, options, {})
+    torch.testing.assert_close(actual, want, atol=2e-5, rtol=2e-4)
+    torch.testing.assert_close(actual_cached, want_cached, atol=2e-5, rtol=2e-4)
     out = loaded(torch.tensor([prefix], device=device), use_cache=True)
     with pytest.raises(ValueError, match="cannot change"):
         loaded(torch.tensor([[4]], device=device), cache=out.cache, input_mode=2)
