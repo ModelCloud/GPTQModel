@@ -139,3 +139,17 @@ def instella_config(config):
     if settings.get("mlp_bias") or settings.get("sliding_window") is not None:
         raise ValueError("Instella requires bias-free MLP projections and full causal attention")
     return settings
+
+
+def mobilellm_config(config):
+    settings = {
+        "vocab_size": 32000, "hidden_size": 576, "intermediate_size": 1536,
+        "num_hidden_layers": 30, "num_attention_heads": 9, "num_key_value_heads": 3,
+        "rms_norm_eps": 1e-5, "share_embedding": True, "layer_sharing": False,
+        **config,
+    }
+    for name in ("share_embedding", "layer_sharing", "tie_word_embeddings"):
+        if type(settings.get(name, False)) is not bool:
+            raise ValueError(f"MobileLLM {name} must be a boolean")
+    settings["tie_word_embeddings"] = settings["share_embedding"] or settings.get("tie_word_embeddings", False)
+    return settings
