@@ -33,6 +33,7 @@ _EMBEDDING = "model.embed_tokens.weight"
 _HEAD = "lm_head.weight"
 _MINIMAX_TEXT01_RELEASE_SHARD_MAP_SHA256 = "f13e308a51eb1e484d1fade699ec816a594a8d6bcbada173aca8526028231157"
 _MINIMAX_TEXT01_RELEASE_EMBEDDING_SHAPE = (200064, 6144)
+_BRUMBY_RELEASE_VOCAB_SHAPE = (151936, 5120)
 _AUXILIARY = (
     "generation_config.json",
     "preprocessor_config.json",
@@ -58,15 +59,22 @@ _AUXILIARY = (
 )
 
 
-def _minimax_embedding_budget(index):
-    # The release stores its embedding in FP32, above the normal per-weight copy limit.
-    ref = index.refs.get(_EMBEDDING)
-    if (
-        ref is not None and ref.shape == _MINIMAX_TEXT01_RELEASE_EMBEDDING_SHAPE and ref.dtype == torch.float32
-        and ref.wire.nbytes > ref.limits.max_materialized_bytes
-    ):
-        limits = replace(ref.limits, max_materialized_bytes=ref.wire.nbytes)
-        index.refs[_EMBEDDING] = replace(ref, limits=limits)
+def _release_weight_budget(index, model_type):
+    # Allow the exact vocabulary matrices published above the normal per-weight copy limit.
+    if model_type == "minimax":
+        names, shape = (_EMBEDDING,), _MINIMAX_TEXT01_RELEASE_EMBEDDING_SHAPE
+    elif model_type == "brumby":
+        names, shape = (_EMBEDDING, _HEAD), _BRUMBY_RELEASE_VOCAB_SHAPE
+    else:
+        return index
+    for name in names:
+        ref = index.refs.get(name)
+        if (
+            ref is not None and ref.shape == shape and ref.dtype == torch.float32
+            and ref.wire.nbytes > ref.limits.max_materialized_bytes
+        ):
+            limits = replace(ref.limits, max_materialized_bytes=ref.wire.nbytes)
+            index.refs[name] = replace(ref, limits=limits)
     return index
 
 
@@ -75,7 +83,7 @@ def _checkpoint_index(directory, *, unindexed_fp8_scales=False, model_type=None)
     index_file = _source_file(directory, "model.safetensors.index.json")
     if not index_file.is_file():
         index = CheckpointIndex([os.fspath(_source_file(directory, "model.safetensors"))])
-        return _minimax_embedding_budget(index) if model_type == "minimax" else index
+        return _release_weight_budget(index, model_type)
     data = json.loads(index_file.read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
     weight_map = data.get("weight_map") if isinstance(data, dict) else None
     if not isinstance(weight_map, dict) or not weight_map:
@@ -107,7 +115,7 @@ def _checkpoint_index(directory, *, unindexed_fp8_scales=False, model_type=None)
         fingerprint = hashlib.sha256(json.dumps(weight_map, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         if model_type != "minimax" or fingerprint != _MINIMAX_TEXT01_RELEASE_SHARD_MAP_SHA256:
             raise ValueError("Safetensors shard contents do not match the index weight_map")
-    return _minimax_embedding_budget(index) if model_type == "minimax" else index
+    return _release_weight_budget(index, model_type)
 
 
 @dataclass(frozen=True)
@@ -236,7 +244,10 @@ def auxiliary_checkpoint_keys(index, model):
 
 def checkpoint_tensors(directory, *, model=None):
     """Yield (name, CPU tensor) from a local single-file or indexed checkpoint."""
-    index = _model_index(_checkpoint_index(directory, model_type=getattr(model, "family", None)), model)
+    model_type = getattr(model, "family", None)
+    if model_type is None:
+        model_type = (checkpoint_config(directory, optional=True) or {}).get("model_type")
+    index = _model_index(_checkpoint_index(directory, model_type=model_type), model)
     for ref, tensor in index.load(granularity="tensor"):
         yield ref.name, tensor
 

@@ -165,13 +165,15 @@ class _BatchCache(CompressedCacheMixin):
             )
         return type(self)(rows, self.page_size, len(self.layers))
 
-    def _read_state(self, key, *, fill_missing=False):
+    def _read_state(self, key, *, fill_missing=False, immutable=False):
         parts = [req.sequence_state.get(key) for req in self.requests]
         if any(part is None for part in parts):
             template = next((part for part in parts if part is not None), None) if fill_missing else None
             if template is None:
                 return None
             parts = [torch.zeros_like(template) if part is None else part for part in parts]
+        if immutable and len(parts) == 1:
+            return parts[0].unsqueeze(0)
         return torch.stack(parts)
 
     def _write_state(self, key, state):
@@ -191,10 +193,19 @@ class _BatchCache(CompressedCacheMixin):
     def get_recurrent_state(self, layer_idx, state_idx=0):
         return self._read_state(("recurrent", layer_idx, state_idx))
 
+    def read_immutable_recurrent_state(self, layer_idx, state_idx=0):
+        """Borrow existing storage when the caller replaces state instead of mutating it."""
+        return self._read_state(("recurrent", layer_idx, state_idx), immutable=True)
+
     def update_recurrent_state(self, state, layer_idx, state_idx=0):
+        key = ("recurrent", layer_idx, state_idx)
+        if state is None:
+            for req in self.requests:
+                req.sequence_state.pop(key, None)
+            return None
         if isinstance(state, list):
             state = state[-1]
-        return self._write_state(("recurrent", layer_idx, state_idx), state)
+        return self._write_state(key, state)
 
     def update_conv_state(self, state, layer_idx, state_idx=0, conv_kernel_size=None):
         previous = self.get_conv_state(layer_idx, state_idx)
@@ -275,11 +286,14 @@ class ContinuousDispatch:
         page_size=16,
         max_batch_size=8,
         max_prefix_pages=256,
+        max_prefix_position=None,
         sliding_window=None,
         layer_windows=None,
     ):
         if page_size < 1 or max_batch_size < 1 or max_prefix_pages < 0:
             raise ValueError("invalid page size, batch size or prefix cache capacity")
+        if max_prefix_position is not None and (type(max_prefix_position) is not int or max_prefix_position < 0):
+            raise ValueError("max_prefix_position must be a nonnegative integer")
         if sliding_window is not None and (type(sliding_window) is not int or sliding_window < 1):
             raise ValueError("sliding_window must be a positive integer")
         if sliding_window is not None and conditional is not None:
@@ -309,6 +323,7 @@ class ContinuousDispatch:
         self.page_size = page_size
         self.max_batch_size = max_batch_size
         self.max_prefix_pages = max_prefix_pages
+        self.max_prefix_position = max_prefix_position
         self._prefix = OrderedDict()
         self._waiting = deque()
         self._active = {}
@@ -501,6 +516,7 @@ class ContinuousDispatch:
                 and not self.full_prefill
                 and not self.replay_prefix
                 and (not self.prompt_only_prefix or req.position <= req.prompt_length)
+                and (self.max_prefix_position is None or req.position <= self.max_prefix_position)
                 and self.max_prefix_pages
                 and req.position % self.page_size == 0
             ):

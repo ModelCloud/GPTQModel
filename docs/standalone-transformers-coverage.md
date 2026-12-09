@@ -1901,3 +1901,27 @@ flowchart LR
 Pass prepared `images` with shape `[batch, tiles, 3, height, width]`, `images_spatial_crop` with one `[width_tiles, height_tiles]` row per image, and a boolean `images_seq_mask` shaped like `input_ids`. Each image starts with its global tile, followed by its local tiles in row-major order. Dispatch keeps the completed image-conditioned KV pages private to the request. Text prompts can reuse radix prefix pages. Sequential GPTQ accepts unpadded token-ID rows. Preparing tiles from raw media and calibrating on image-conditioned inputs remain integrated operations.
 
 The release headers match the standalone layouts exactly. Tiny owns 2,582 tensors including 2,196 packable projections, Small owns 5,639 including 5,181 projections, and the full model owns 6,973 including 6,474 projections.
+
+## Brumby text generation
+
+The `brumby` route uses the 40-layer Brumby-14B-Base checkpoint layout. Standalone conversion packs its 280 attention and MLP projections as INT4 AWQ GEMM or GPTQ. Sequential GPTQ accepts unpadded token-ID calibration batches. The retention gates, norms, embedding, and language head stay dense. The two vocabulary matrices each occupy about 2.90 GiB in the published FP32 release. [Brumby-14B-Base](https://huggingface.co/manifestai/Brumby-14B-Base/tree/8f162fefd95848f900b1ab743bb7d0a4c46d3adb)
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Dense checkpoint conversion and packed loading | Unsupported | AWQ GEMM, GPTQ v1, and GPTQ v2 |
+| Calibrated GPTQ | Integrated | Layerwise replay from token IDs |
+| Text generation | Integrated | CPU and CUDA with cached append and continuous dispatch |
+
+```mermaid
+flowchart LR
+    A[Token IDs] --> B[Packed projections and RoPE]
+    B --> C{Checkpoint attention mode}
+    C -->|Exponential or unchunked| D[Dispatcher KV pages]
+    C -->|Chunked degree 2| E[Current KV and gate tail]
+    E --> F[FP32 degree-2 summary at a chunk boundary]
+    F --> G[Request-owned recurrent state]
+    D --> H[Next token]
+    G --> H
+```
+
+The standalone and integrated ports share the degree-2 accumulation and exponential attention operators. Chunked retention reuses radix prefixes before the first compression boundary. Later prefixes would retain a separate degree-2 summary across all layers, so the dispatcher keeps those summaries request-local. Exponential attention and unchunked retention use the shared paged cache and retain radix reuse over their full prompts.
