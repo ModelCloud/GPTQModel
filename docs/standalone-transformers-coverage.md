@@ -442,6 +442,28 @@ JetMoE selects attention and feed-forward experts independently. The attention r
 
 The base and Chat releases share 266 source tensor names and shapes across 24 layers, yielding 792 packable projection matrices. Both loaders accept the Chat release's legacy config fields for the layer count and head geometry. The released-weight numerical checks use layer zero, three original experts and 96 token rows from each release, retaining the original projection widths. [JetMoE-8B](https://huggingface.co/jetmoe/jetmoe-8b/tree/d8fd02ccf7911aa8148a63c7984ffd2e465b0352) · [JetMoE-8B-Chat](https://huggingface.co/jetmoe/jetmoe-8b-chat/tree/962cfc471ee571ef550f683af8b32b3cac5d0024)
 
+## Ergo text generation
+
+`load_checkpoint` accepts the released Ergo MXFP4 layout on CPU or CUDA. `quantize_checkpoint` converts local MXFP4 or BF16 safetensors to weight-only INT4 AWQ GEMM or GPTQ v2. The independent packed format covers attention, dense feed-forward, shared expert, and routed expert projections. The router, expert normalization, residual gates, embeddings, and language head retain floating-point tensors.
+
+| Entry point | Before | Current standalone route |
+| --- | --- | --- |
+| Released MXFP4 | Integrated runtime | Direct MXFP4 inference and bounded INT4 conversion |
+| Packed text generation | Integrated runtime | CPU and CUDA token-ID decoding with continuous dispatch and paged KV |
+
+```mermaid
+flowchart LR
+    A[MXFP4 expert banks and BF16 projections] --> B[Bounded expert views]
+    B --> C[Native MXFP4 or INT4 projections]
+    C --> D[Sliding or full attention with KV pages]
+    D --> E[Normalized experts and FP32 residual gates]
+    E --> F[Text logits and continuous dispatch]
+```
+
+Ergo applies interleaved rotary positions to sliding attention. Global layers use their configured attention scale without rotating the keys. The decoder uses squared ReLU and normalizes each routed expert and the shared expert before combining them. Sigmoid router scores select experts with a correction bias and weight their outputs using the uncorrected scores. The published FP32 embeddings, normalization weights, and residual state are preserved alongside BF16 attention and feed-forward activations.
+
+The pinned MXFP4 checkpoint has 1,275 tensors across 65 shards. Numerical verification uses two original-width sparse layers, three of the original experts, and 96 vocabulary rows. The test uses a shorter sliding window to exercise both attention masks with a bounded prompt. [Ergo MXFP4](https://huggingface.co/Amazon-FMR/Ergo/tree/746d7568105afa62f08e88f7632cef007897e1be)
+
 ## Reusing port implementations
 
 Keep the installed Transformers implementation as the development oracle for the integrated surface. Move shared inference code into ordinary modules under `gptqmodel_torch`. Existing integrated ports can import those modules and keep their Transformers-facing config, pretrained-model, processor and output wrappers. The standalone loader imports the shared modules directly. This direction avoids importing `gptqmodel` during standalone startup and avoids installing a substitute package named `transformers`.

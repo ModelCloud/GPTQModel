@@ -14,6 +14,8 @@ from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
+from gptqmodel_torch.ergo_ops import ErgoFP32Linear, ErgoResidualGate, ErgoRMSNorm
+
 from ..layer_rotary import LayerRotaryEmbedding
 from ..native.gptj.modeling_gptj import rotate_every_two
 from ..native.llama.modeling_llama import eager_attention_forward
@@ -25,27 +27,6 @@ def projection_dtype(projection):
     # Packed projections expose floating-point scales in place of a dense weight.
     weight = getattr(projection, "weight", None)
     return weight.dtype if weight is not None else projection.scales.dtype
-
-
-class ErgoRMSNorm(nn.Module):
-    def __init__(self, width, eps):
-        super().__init__()
-        self.weight = nn.Parameter(torch.ones(width, dtype=torch.float32))
-        self.eps = eps
-
-    def forward(self, x):
-        values = x.float()
-        return (values * torch.rsqrt(values.square().mean(-1, keepdim=True) + self.eps) * self.weight).to(x.dtype)
-
-
-class ErgoResidualGate(nn.Module):
-    def __init__(self, width):
-        super().__init__()
-        self.weight = nn.Parameter(torch.zeros(width, dtype=torch.float32))
-
-    def forward(self, update, residual):
-        mix = self.weight.sigmoid()
-        return mix * update + (1 - mix.square()).sqrt() * residual
 
 
 class ErgoAttention(nn.Module):
@@ -155,17 +136,6 @@ class ErgoExperts(nn.Module):
             feature = self.post_expert_norm(inner @ down, i)
             result.index_add_(0, rows, feature * weights[rows, slots, None])
         return result.to(x.dtype)
-
-
-class ErgoFP32Linear(nn.Linear):
-    def forward(self, x):
-        weight = self.weight.to(x.dtype)
-        x2d = x.reshape(-1, x.shape[-1])
-        if x.is_cuda and x.dtype in (torch.float16, torch.bfloat16):
-            product = torch.mm(x2d, weight.T, out_dtype=torch.float32)
-        else:
-            product = torch.mm(x2d.float(), weight.T.float())
-        return product.reshape(*x.shape[:-1], self.out_features)
 
 
 class ErgoTopkRouter(nn.Module):

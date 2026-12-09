@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Torch reference decode for FP8 and packed E2M1 FP4 source tensors."""
 
+from dataclasses import dataclass
+
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -32,10 +34,34 @@ def decode_e8m0_e2m1(blocks, exponents, dtype):
     return decode_e2m1_rows(blocks.flatten(-2), exponents.view(torch.float8_e8m0fnu), dtype)
 
 
+@dataclass(frozen=True)
+class MxFp4Weight:
+    """Read a dense row tile from a packed matrix and its E8M0 scales."""
+
+    name: str
+    blocks: object
+    exponents: object
+    dtype = torch.bfloat16
+
+    @property
+    def shape(self):
+        rows, blocks = self.exponents.shape
+        return rows, blocks * 32
+
+    @property
+    def row_bytes(self):
+        return self.shape[1] * self.dtype.itemsize
+
+    def load(self, *, rows=None):
+        scales = self.exponents.load(rows=rows)
+        blocks = self.blocks.load(rows=rows).reshape(*scales.shape, 16)
+        return decode_e8m0_e2m1(blocks, scales, self.dtype)
+
+
 class E8M0Linear(ForwardDtypeLockMixin, nn.Module):
     """A block-32 native MXFP4 linear with bounded, operation-local decode."""
 
-    def __init__(self, in_features, out_features):
+    def __init__(self, in_features, out_features, *, bias=True):
         super().__init__()
         if in_features % 32:
             raise ValueError("MXFP4 projection inputs must align with its 32-element blocks")
@@ -43,7 +69,7 @@ class E8M0Linear(ForwardDtypeLockMixin, nn.Module):
         self.out_features = out_features
         self.register_buffer("blocks", torch.empty(out_features, in_features // 32, 16, dtype=torch.uint8))
         self.register_buffer("scales", torch.empty(out_features, in_features // 32, dtype=torch.uint8))
-        self.bias = nn.Parameter(torch.empty(out_features))
+        self.bias = nn.Parameter(torch.empty(out_features)) if bias else None
         self.accumulation_dtype = torch.float32
 
     def set_scales(self, scales, *, device):
@@ -58,12 +84,12 @@ class E8M0Linear(ForwardDtypeLockMixin, nn.Module):
         rows = max(1, 2**19 // self.in_features)
         wide = x.to(self.accumulation_dtype)
         parts = []
+        blocks = self.blocks.split(rows)
+        biases = (None,) * len(blocks) if self.bias is None else self.bias.to(self.accumulation_dtype).split(rows)
         with torch.autocast(x.device.type, enabled=False):
-            for blocks, scales, bias in zip(
-                self.blocks.split(rows), self.scales.split(rows), self.bias.split(rows), strict=True,
-            ):
-                weight = decode_e8m0_e2m1(blocks, scales, self.accumulation_dtype)
-                parts.append(F.linear(wide, weight, bias.to(self.accumulation_dtype)).to(x.dtype))
+            for part, scales, bias in zip(blocks, self.scales.split(rows), biases, strict=True):
+                weight = decode_e8m0_e2m1(part, scales, self.accumulation_dtype)
+                parts.append(F.linear(wide, weight, bias).to(x.dtype))
         return parts[0] if len(parts) == 1 else torch.cat(parts, dim=-1)
 
 

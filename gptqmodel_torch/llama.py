@@ -223,7 +223,7 @@ def _validate(config, family, *, dense_projections=False):
         "minimax_m2": "MiniMaxM2",
         "minimax_m3_vl_text": "MiniMaxM3VL",
     }.get(family, family.capitalize())
-    mixed_schedule = family in ("afmoe", "exaone_moe") or family in (
+    mixed_schedule = family in ("afmoe", "exaone_moe", "ergo") or family in (
         "cohere2", "cohere2_moe", "cohere_compass_text", "cwm", "granite_swa", "granitemoe_swa", "mellum",
         "dots1", "laguna", "gpt_oss", "dory", "flint",
     )
@@ -235,7 +235,7 @@ def _validate(config, family, *, dense_projections=False):
     if family not in (
         "bitnet", "zamba", "zamba2", "starcoder2", "ministral3", "phimoe", "jais2", "nanochat", "arcee", "nemotron",
         "apertus", "apertus1p5_text", "minicpm", "minicpm3", "hunyuan_v1_dense", "hunyuan_v1_moe", "minimax_m3_vl_text",
-        "recurrent_gemma",
+        "recurrent_gemma", "ergo",
     ) and config.get("hidden_act", "silu") != "silu":
         raise ValueError(f"Standalone{title} requires SiLU")
     window = config.get("sliding_window", 4096 if family == "mistral" else None)
@@ -1003,6 +1003,7 @@ _DECODERS = {
     "bailing_moe": (".bailing", "StandaloneBailingMoe"),
     "bailing_hybrid": (".bailing_hybrid", "bailing_hybrid_decoder_class"),
     "gpt_oss": (".gpt_oss", "StandaloneGptOss"),
+    "ergo": (".ergo", "StandaloneErgo"),
     "exaone_moe": (".exaone", "StandaloneExaoneMoe"),
     "hunyuan_v1_dense": (".hunyuan", "StandaloneHunyuan"),
     "hunyuan_v1_moe": (".hunyuan", "StandaloneHunyuanMoe"),
