@@ -8,6 +8,7 @@ class CpmAntQModel(BaseQModel):
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.cpmant.CpmAntConfig",
         model_class="gptqmodel.models.ports.cpmant.CpmAntForCausalLM",
+        config_architectures=("CPMAntForCausalLM", "CpmAntForCausalLM"),
     )
     pre_lm_head_norm_module = "cpmant.encoder.output_layernorm"
     module_tree = ["cpmant", "encoder", "layers", "#", {
