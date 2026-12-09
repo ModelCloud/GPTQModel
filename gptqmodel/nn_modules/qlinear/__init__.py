@@ -1925,20 +1925,26 @@ def _affine_scales_for_storage(
     *,
     maxq: int,
     sym: bool,
+    weight_dtype: t.dtype,
     name: str,
 ) -> t.Tensor:
     """Cast GPTQ scales and repair FP16 overflow introduced by that cast.
 
-    Wide grids can legitimately need a wider decode. Repair an asymmetric
-    grid only if its widest endpoint would round to finite FP16 with the
-    supplied scale but overflows with the stored scale. Symmetric grids can
-    have unused endpoints excluded by the quantizer's code bounds.
+    For FP16 replay, preserve every code magnitude that rounded to finite on
+    the supplied asymmetric grid. Wider replay can use legitimately wide
+    codes, so only repair it when the whole grid originally fit FP16.
     """
     stored = _scales_for_storage(scales, name=name)
     if sym or scales.dtype == t.float16:
         return stored
 
     factor = t.maximum(zeros, maxq - zeros)
+    if weight_dtype == t.float16:
+        # A bounded fit can exclude the nominal endpoint while using an
+        # interior code right at the FP16 limit. Check the first step that
+        # overflows with the stored scale (65520 is the overflow midpoint).
+        first_overflow = (65520.0 / stored.float()).ceil()
+        factor = t.minimum(factor, first_overflow)
     fits_before_rounding = t.isfinite((scales * factor).to(t.float16))
     overflows_after_rounding = ~t.isfinite(stored * factor.to(t.float16))
     # The cast rounded up across the bound, so the previous FP16 value is
@@ -3139,6 +3145,7 @@ class PackableQuantLinear(GPTQQuantLinear):
             zeros,
             maxq=self.maxq,
             sym=self.sym,
+            weight_dtype=linear.weight.dtype,
             name=f"{self.name}.scales",
         )
         scale_zeros = zeros * scales
@@ -3401,6 +3408,7 @@ class PackableQuantLinear(GPTQQuantLinear):
             zeros_g,
             maxq=self.maxq,
             sym=self.sym,
+            weight_dtype=linear.weight.dtype,
             name=f"{self.name}.scales",
         )
         scale_zeros_g = zeros_g * scales_fp32
@@ -3681,6 +3689,7 @@ class PackableQuantLinear(GPTQQuantLinear):
                 zeros,
                 maxq=self.maxq,
                 sym=self.sym,
+                weight_dtype=linear.weight.dtype,
                 name=f"{self.name}.scales",
             )
             scale_zeros = zeros * scales

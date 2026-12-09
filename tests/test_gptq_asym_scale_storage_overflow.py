@@ -1,13 +1,13 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Asymmetric GPTQ scales must decode their widest code finitely in FP16.
+"""Asymmetric GPTQ scale storage must preserve finite FP16 replay codes.
 
 GPTQ stores group scales as FP16. An asymmetric grid with its zero point at a
 code endpoint decodes the top code as ``maxq * scale``. The FP32 scale can be
 finite while its FP16 rounding makes that product exceed the FP16 maximum, so
 the checkpoint decodes to ``inf``. Packing must lower only those scales to the
-largest FP16 value whose widest code stays finite when the original endpoint
-would round to finite FP16.
+largest FP16 value that keeps the affected code finite. A bounded FP16 fit
+can select an interior code even when the nominal grid endpoint overflows.
 """
 
 import pytest
@@ -164,17 +164,19 @@ def test_all_packers_repair_asymmetric_scale(method):
 
 
 @pytest.mark.parametrize("method", ["pack_block", "pack_original", "pack_gpu"])
-def test_pack_preserves_wide_asymmetric_grid(method):
+@pytest.mark.parametrize("source_scale", [8192.0, 9356.8])
+def test_pack_preserves_wide_asymmetric_grid(method, source_scale):
     if method == "pack_gpu" and not torch.cuda.is_available():
         pytest.skip("pack_gpu requires a CUDA or ROCm device")
     device = "cuda" if method == "pack_gpu" else "cpu"
-    scale = torch.full((OUT_FEATURES, 1), 8192.0, device=device)
+    scale = torch.full((OUT_FEATURES, 1), source_scale, device=device)
     zero = torch.zeros_like(scale)
     linear = nn.Linear(IN_FEATURES, OUT_FEATURES, bias=False, device=device, dtype=torch.bfloat16)
     with torch.no_grad():
         linear.weight.zero_()
-        linear.weight[:, 0] = 122880.0
-        linear.weight[:, 1] = 65536.0
+        linear.weight[:, 0] = 15 * source_scale
+        linear.weight[:, 1] = 8 * source_scale
+        linear.weight[:, 2] = 7 * source_scale
 
     module = _module(4)
     g_idx = torch.zeros(IN_FEATURES, dtype=torch.int32, device=device)
@@ -182,7 +184,9 @@ def test_pack_preserves_wide_asymmetric_grid(method):
 
     torch.testing.assert_close(module.scales, scale.T.to(module.scales), rtol=0, atol=0)
     decoded = module.dequantize_weight(dtype=torch.float32)
-    torch.testing.assert_close(decoded, linear.weight.detach().T.to(decoded), rtol=0, atol=0)
+    expected = torch.zeros_like(decoded)
+    expected[:3] = torch.tensor([[15], [8], [7]], device=decoded.device) * scale.T.half().to(decoded)
+    torch.testing.assert_close(decoded, expected, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("method", ["pack_block", "pack_original", "pack_gpu"])
@@ -211,3 +215,33 @@ def test_pack_repairs_stored_scale_without_moving_code_thresholds(method):
     expected = torch.zeros_like(decoded)
     expected[:2] = torch.tensor([[65460.0], [4364.0]], device=decoded.device) * sign.T.to(decoded)
     torch.testing.assert_close(decoded, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("method", ["pack_block", "pack_original", "pack_gpu"])
+def test_asymmetric_bounded_replay_keeps_interior_code_finite(method):
+    if method == "pack_gpu" and not torch.cuda.is_available():
+        pytest.skip("pack_gpu requires a CUDA or ROCm device")
+    device = "cuda" if method == "pack_gpu" else "cpu"
+    # GPTQ fits corrected weights in FP32, then replays in the layer dtype.
+    working = torch.zeros((OUT_FEATURES, IN_FEATURES), device=device)
+    working[:, :2] = torch.tensor([65504.0, -74848.0], device=device)
+    working[1::2].neg_()
+    grid = _fit(4, working)
+    codes = (working / grid.scale).round().add(grid.zero).clamp(grid.code_lo, grid.code_hi)
+    replay = ((codes - grid.zero) * grid.scale).half()
+    assert torch.isfinite(replay).all()
+
+    module = _module(4)
+    _pack(module, method, _linear(replay), grid)
+
+    # The grid extends to eight steps, but only seven steps fit the replay.
+    # 9360 * 7 rounds to infinity. The preceding scale, 9352, is safe.
+    module.to(device)
+    selectors = torch.eye(2, IN_FEATURES, device=device, dtype=torch.float16)
+    result = module(selectors)
+    expected = torch.empty((2, OUT_FEATURES), device=device, dtype=torch.float16)
+    expected[0] = 65472.0
+    expected[1] = -65472.0
+    expected[:, 1::2].neg_()
+    torch.testing.assert_close(result, expected, rtol=0, atol=0)
+    assert (module.scales == 9352).all()
