@@ -18,10 +18,12 @@ import textwrap
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
-from functools import lru_cache
-from types import FunctionType, MethodType
+from functools import lru_cache, update_wrapper
+from types import CellType, FunctionType, MethodType
 
 import torch
+from transformers.integrations import use_kernelized_func
+from transformers.utils.deprecation import deprecate_kwarg
 
 from ..nn_modules.qlinear import _check_forward_dtype
 from ..nn_modules.qlinear._runtime_cache import tensor_cache_key
@@ -44,6 +46,19 @@ _FIELDS = (
 )
 _TENSORS = ("qweight", "qzeros", "scales", "bias", "g_idx", "g_idx_sort_indices")
 _SHARED_OPERANDS = (("qweight", 1), ("qzeros", 1), ("scales", 1), ("bias", 0))
+
+
+def _supported_forward_wrappers():
+    class Parent:
+        def forward(self):
+            pass
+
+    kernelized = use_kernelized_func([])(Parent).forward
+    deprecated = deprecate_kwarg("_deprecated", "0")(lambda: None)
+    return (kernelized.__code__, "orig_forward"), (deprecated.__code__, "func")
+
+
+_FORWARD_WRAPPERS = _supported_forward_wrappers()
 
 
 def _set_operand(module, name, tensor):
@@ -84,13 +99,21 @@ class _Published:
 
 
 @lru_cache(maxsize=32)
-def _parent_template(original, names):
-    """Replace only declared projection calls in the installed native forward.
-
-    Everything after projection -- RoPE, cache updates, attention selection,
-    activation, multiplication and output projection -- remains upstream code.
-    An unfamiliar/decorated forward fails closed instead of guessing its flow.
-    """
+def _parent_template(forward, names):
+    """Find the parent body and rewrite only its declared projection calls."""
+    original = forward
+    wrappers = []
+    for code, callback in _FORWARD_WRAPPERS:
+        if original.__code__ is not code:
+            continue
+        inner = getattr(original, "__wrapped__", None)
+        cells = dict(zip(code.co_freevars, original.__closure__ or ()))
+        cell = cells.get(callback)
+        # The wrapper must dispatch to the advertised function.
+        if not isinstance(inner, FunctionType) or cell is None or cell.cell_contents is not inner:
+            return None
+        wrappers.append((original, callback))
+        original = inner
     if original.__closure__ or hasattr(original, "__wrapped__"):
         return None
     try:
@@ -98,7 +121,9 @@ def _parent_template(original, names):
     except (OSError, TypeError, SyntaxError):
         return None
     node = tree.body[0]
-    if not isinstance(node, ast.FunctionDef) or node.decorator_list or len(node.args.args) < 2:
+    if not isinstance(node, ast.FunctionDef) or len(node.args.args) < 2:
+        return None
+    if node.decorator_list and (len(node.decorator_list) != 1 or not wrappers or wrappers[-1][1] != "func"):
         return None
     if any(isinstance(n, ast.Name) and n.id.startswith("__gptq_") for n in ast.walk(node)):
         return None
@@ -208,13 +233,14 @@ def _parent_template(original, names):
     prelude[1].orelse = node.body[first_statement:]
     node.body = [entry, *node.body[:first_statement], *prelude]
     node.name = "__gptq_direct_forward"
+    node.decorator_list = []
     # Resolve annotations lazily, as upstream modules using future annotations do.
     import __future__
 
     namespace = original.__globals__.copy()
     exec(compile(ast.fix_missing_locations(tree), original.__code__.co_filename,
                  "exec", flags=__future__.annotations.compiler_flag), namespace)
-    return namespace[node.name].__code__
+    return original, namespace[node.name].__code__, tuple(wrappers)
 
 
 def _mutation_guard(parent, modules, names, packed=None, *, fields=_FIELDS, tensors=_TENSORS,
@@ -792,10 +818,10 @@ class _FusionGroup:
         # The live forward can change between planning and installation.
         if not isinstance(forward, MethodType) or forward != self.native_forward:
             return False
-        original = forward.__func__
-        code = _parent_template(original, self.names)
-        if code is None:
+        template = _parent_template(forward.__func__, self.names)
+        if template is None:
             return False
+        original, code, wrappers = template
         namespace = original.__globals__.copy()
         namespace.update(__gptq_execute=self.execute, __gptq_fallback=self._fallback,
                          __gptq_group_state=vars(self), __gptq_native_forward=self.native_forward)
@@ -811,6 +837,17 @@ class _FusionGroup:
         direct.__annotations__ = original.__annotations__.copy()
         direct.__doc__ = original.__doc__
         direct.__qualname__ = original.__qualname__
+        for wrapper, callback in reversed(wrappers):
+            # Preserve wrapper behavior and give this group its own function cell.
+            closure = tuple(
+                CellType(direct) if name == callback else cell
+                for name, cell in zip(wrapper.__code__.co_freevars, wrapper.__closure__)
+            )
+            wrapped = FunctionType(wrapper.__code__, wrapper.__globals__, wrapper.__name__, wrapper.__defaults__, closure)
+            wrapped.__kwdefaults__ = wrapper.__kwdefaults__
+            update_wrapper(wrapped, wrapper)
+            wrapped.__wrapped__ = direct
+            direct = wrapped
         self.installed_forward = MethodType(direct, self.parent)
         self.parent.forward = self.installed_forward
         self.active = True

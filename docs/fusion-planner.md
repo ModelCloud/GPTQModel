@@ -65,12 +65,13 @@ flowchart TD
     POLICY -->|"no"| SKIP["Decision records skip reason"]
     POLICY -->|"yes"| CONFIG{"All effective configs and packed operands compatible?"}
     CONFIG -->|"no"| SKIP
-    CONFIG -->|"yes"| TEMPLATE{"_parent_template validates native forward?"}
+    CONFIG -->|"yes"| TEMPLATE{"_parent_template recognizes wrappers and validates projection calls?"}
     TEMPLATE -->|"no"| SKIP
     TEMPLATE -->|"yes"| UNIQUE{"Only one eligible profile per parent?"}
     UNIQUE -->|"no"| ERROR
     UNIQUE -->|"yes"| INSTALL["_FusionGroup.install<br/>compile direct parent forward"]
-    INSTALL --> PREPARE["_refresh before serving tokens<br/>one packed allocation, source views, executor and guard"]
+    INSTALL --> WRAP["Reuse recognized wrappers around the rewritten body"]
+    WRAP --> PREPARE["_refresh before serving tokens<br/>one packed allocation, source views, executor and guard"]
     SKIP --> RETURN["BaseQModel.fuse returns the applied FusionPlanner<br/>including an empty plan when no groups qualify"]
     PREPARE --> RETURN
     RETURN --> INSPECT["Caller retains plan<br/>plan.print / render / to_dict"]
@@ -113,12 +114,21 @@ the computation boundary shown in the comparison above.
 The compiler reads the actual parent `forward` resolved from the compiled
 tree. Profiles declare sibling roles, with no Python class import paths. Each
 declared projection must occur exactly once and take the same
-parent input without extra arguments; extra weight/metadata references,
-decorated functions, instance forward overrides, unavailable source, and
+parent input without extra arguments. Extra weight or metadata references,
+unfamiliar wrappers, instance forward overrides, unavailable source, and
 unsupported call shapes reject the group. Conditional projection calls and
-reassigned or in-place-mutated input arguments also reject the group. It substitutes tuple selections for
-those calls and retains upstream RoPE, cache updates, attention dispatch,
-activation, multiplication, output projection, and the public forward signature.
+reassigned or in-place-mutated input arguments also reject the group.
+
+`_parent_template` recognizes the runtime wrappers from Transformers
+`use_kernelized_func` and `deprecate_kwarg` and checks that they dispatch to
+the advertised underlying function. `_FusionGroup.install` keeps their
+kernel routing, keyword translation and deprecation warnings by rebinding
+copies of the wrappers to the rewritten body. These copies preserve the
+original forward signature and leave each class-level wrapper intact.
+
+The rewritten body substitutes tuple selections for the declared projection
+calls and retains upstream RoPE, cache updates, attention dispatch,
+activation, multiplication and output projection.
 The original preamble runs once before the first projection, including any
 indexer/cache updates. The compiler branches into the original continuation on
 fallback or the projection-substituted continuation on success; it does not
@@ -131,7 +141,8 @@ The generated forward has one shared preamble and two continuations:
 
 ```mermaid
 flowchart TD
-    ENTER["Installed parent forward"] --> OVERRIDE{"Original parent_forward replaced?"}
+    ENTER["Installed parent forward"] --> WRAPPERS["Run supported kernel routing and keyword deprecation wrappers"]
+    WRAPPERS --> OVERRIDE{"Original parent_forward replaced?"}
     OVERRIDE -->|"yes"| FULL["Call replacement before running any preamble"]
     OVERRIDE -->|"no"| PREAMBLE["Run original native preamble once<br/>indexer, cache and shape work"]
     PREAMBLE --> EXECUTE["_FusionGroup.execute at first declared projection"]
