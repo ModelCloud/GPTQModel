@@ -44,6 +44,7 @@ class MiniCPMVConfig(PretrainedConfig):
         if version not in (1.0, 2.0, 2.5, 2.6, 4.0, 4.5):
             raise ValueError(f"Unqualified MiniCPM-V version {version}; 4.6 uses its separate native definition")
         self.version = version
+        self.legacy_vision_config = kwargs.pop("legacy_vision_config", {})
         self.query_num = query_num
         self.image_size = image_size
         self.drop_vision_last_layer = drop_vision_last_layer
