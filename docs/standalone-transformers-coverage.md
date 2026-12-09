@@ -1762,6 +1762,27 @@ flowchart LR
 
 Each attention and MLP branch reads a learned collapse of the residual streams. Its scaled update is added to a balanced mix of the old streams. The released FP32 expert correction remains FP32 on reload. When calibration is enabled, the layerwise worker replays the same collapse and routing before measuring projection input rows. Standalone AWQ GEMM conversion uses the existing weight-only packing policy.
 
+## Reformer
+
+The `reformer` route converts the causal Crime and Punishment and Enwik8 checkpoints from safetensors to weight-only INT4 AWQ GEMM or GPTQ v2. The original publishers distribute legacy archives. For standalone conversion, first export the trusted weights as safetensors. All attention and feed-forward projections are packed. Position and token embeddings, layer norms, and the language head stay dense. [Crime and Punishment](https://huggingface.co/google/reformer-crime-and-punishment/tree/8fcd50a33ea773f3bacf3fecdf193c9ca2c060ac) · [Enwik8](https://huggingface.co/google/reformer-enwik8/tree/852b2f5e8109e6b6714d978857c19fd87dc8be60)
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Weight-only conversion and reload | Unsupported | AWQ GEMM and GPTQ v2 |
+| Causal generation with local and LSH attention | Integrated model | CPU and CUDA with one-token cached continuation and continuous dispatch |
+
+```mermaid
+flowchart LR
+    A[Token IDs] --> B[Position embeddings and two residual streams]
+    B --> C[ReformerLayer]
+    C --> D[Local chunks or stable LSH buckets]
+    D --> E[Packed projections and LM head]
+    D --> F[Request-private pages and hash state]
+    F --> D
+```
+
+Continuous dispatch evaluates each prompt with its full chunk layout. Page storage retains normalized attention inputs. LSH bucket IDs, bucket factors, and the seed remain request-local. Sorting can move prior tokens between chunks when the prompt length changes, so requests retain private pages even when their token IDs share a prefix. Callers pass token IDs and opt into caching for one-token continuation. Activation-calibrated quantization uses the integrated route.
+
 ## ZAYA1
 
 Standalone ZAYA1 converts the published BF16 and FP32 checkpoint layouts to weight-only INT4 AWQ GEMM or GPTQ v2. It handles the original alternating attention and expert block names and the reshaped Hugging Face names. The original per-block pretraining descriptors determine the runtime layer count and dimensions. Both checkpoint layouts write the same packed projection names.
