@@ -66,23 +66,28 @@ class _VisionEmbeddings(nn.Module):
 
 
 class _VisionAttention(nn.Module):
-    def __init__(self, config):
+    output_projection_name = "out_proj"
+
+    def __init__(self, config, *, qkv_bias=True):
         super().__init__()
         width = config["hidden_size"]
         self.heads = config["num_attention_heads"]
         if width % self.heads:
             raise ValueError("CLIP hidden_size must be divisible by num_attention_heads")
-        self.k_proj = nn.Linear(width, width)
-        self.v_proj = nn.Linear(width, width)
-        self.q_proj = nn.Linear(width, width)
-        self.out_proj = nn.Linear(width, width)
+        self.k_proj = nn.Linear(width, width, bias=qkv_bias)
+        self.v_proj = nn.Linear(width, width, bias=qkv_bias)
+        self.q_proj = nn.Linear(width, width, bias=qkv_bias)
+        self.add_module(self.output_projection_name, nn.Linear(width, width))
+
+    def project_qkv(self, tokens):
+        return self.q_proj(tokens), self.k_proj(tokens), self.v_proj(tokens)
 
     def forward(self, tokens, attention_mask=None):
         batch, length, width = tokens.shape
         shape = (batch, length, self.heads, width // self.heads)
-        q, k, v = (proj(tokens).reshape(shape).transpose(1, 2) for proj in (self.q_proj, self.k_proj, self.v_proj))
+        q, k, v = (value.reshape(shape).transpose(1, 2) for value in self.project_qkv(tokens))
         attended = F.scaled_dot_product_attention(q, k, v, attn_mask=attention_mask)
-        return self.out_proj(attended.transpose(1, 2).reshape_as(tokens))
+        return getattr(self, self.output_projection_name)(attended.transpose(1, 2).reshape_as(tokens))
 
 
 class _VisionMLP(nn.Module):
