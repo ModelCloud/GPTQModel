@@ -10,6 +10,7 @@ from .attention import repeat_kv, split_heads
 from .hybrid_decoder import HybridDecoder
 from .llama import _MLP, _positive_int, _RMSNorm, packed_linear
 from .mamba import _convolve, selective_scan
+from .nn import apply_rotary
 
 
 class _Mixer(nn.Module):
@@ -64,10 +65,15 @@ class _MemoryAttention(nn.Module):
         self.v_proj = nn.Linear(2 * size, kv_heads * self.head_dim, bias=False)
         self.o_proj = nn.Linear(heads * self.head_dim, size, bias=False)
 
-    def forward(self, x, mask, cache, index):
+    def project_qkv(self, x, index):
+        return (self.q_proj(x), self.k_proj(x), self.v_proj(x))
+
+    def forward(self, x, mask, cache, index, rotations=None):
         q, k, v = (
-            split_heads(proj(x), self.head_dim).transpose(1, 2) for proj in (self.q_proj, self.k_proj, self.v_proj)
+            split_heads(tensor, self.head_dim).transpose(1, 2) for tensor in self.project_qkv(x, index)
         )
+        if rotations is not None:
+            q, k = apply_rotary(q, *rotations), apply_rotary(k, *rotations)
         if cache is not None:
             k, v = cache.update(k, v, index)
         y = F.scaled_dot_product_attention(
@@ -82,52 +88,71 @@ class _MemoryAttention(nn.Module):
 
 
 class _Memory(nn.Module):
-    def __init__(self, cfg):
+    def __init__(self, cfg, *, attention=None, feed_forward=None):
         super().__init__()
         size, eps = cfg["hidden_size"], cfg["rms_norm_eps"]
         self.input_layernorm = _RMSNorm(2 * size, eps)
-        self.self_attn = _MemoryAttention(cfg)
+        self.self_attn = _MemoryAttention(cfg) if attention is None else attention
         self.pre_ff_layernorm = _RMSNorm(size, eps)
-        self.feed_forward = _MLP(cfg, None, linear=nn.Linear)
-        self.feed_forward.activation = F.gelu if cfg["hidden_act"] == "gelu" else F.silu
+        if feed_forward is None:
+            feed_forward = _MLP(cfg, None, linear=nn.Linear)
+            feed_forward.activation = F.gelu if cfg["hidden_act"] == "gelu" else F.silu
+        self.feed_forward = feed_forward
 
-    def forward(self, x, original, mask, cache, index):
+    def project_output(self, x, index):
+        return self.feed_forward(x)
+
+    def forward(self, x, original, mask, cache, index, rotations):
         joined = self.input_layernorm(torch.cat((x, original), dim=-1))
-        return self.feed_forward(self.pre_ff_layernorm(self.self_attn(joined, mask, cache, index)))
+        return self.project_output(self.pre_ff_layernorm(self.self_attn(joined, mask, cache, index, rotations)), index)
 
 
 class _Recurrent(nn.Module):
-    def __init__(self, cfg, index, group):
+    def __init__(self, cfg, index, group, *, mixer_class=_Mixer):
         super().__init__()
         self.input_layernorm = _RMSNorm(cfg["hidden_size"], cfg["rms_norm_eps"])
-        self.mamba = _Mixer(cfg, index, group)
+        self.mamba = mixer_class(cfg, index, group)
 
     def forward(self, x, context, mask, padding, cache):
         return x + self.mamba(self.input_layernorm(x), padding, cache)
 
 
 class _Hybrid(nn.Module):
-    def __init__(self, cfg, index, group):
+    shared_name = "shared_transf"
+
+    def __init__(self, cfg, index, group, *, mixer_class=_Mixer, memory=None, memory_slot=0):
         super().__init__()
         self.index = index
-        self.mamba_decoder = _Recurrent(cfg, index, group)
+        self.memory_slot = memory_slot
+        self.mamba_decoder = _Recurrent(cfg, index, group, mixer_class=mixer_class)
         self.linear = packed_linear(cfg, cfg["hidden_size"], cfg["hidden_size"], group, False)
-        if index == cfg["memory_owner"]:
-            self.shared_transf = _Memory(cfg)
+        if memory is not None:
+            self.add_module(self.shared_name, memory)
 
     def forward(self, x, context, mask, padding, cache):
-        original, memory = context
-        extra = self.linear(memory(x, original, mask, cache, self.index))
+        original, memories, rotations = context
+        extra = self.linear(memories[self.memory_slot](x, original, mask, cache, self.index, rotations))
         return x + self.mamba_decoder.mamba(self.mamba_decoder.input_layernorm(x + extra), padding, cache)
 
 
-class StandaloneZamba(HybridDecoder):
+class _SharedMemoryDecoder(HybridDecoder):
+    shared_name = _Hybrid.shared_name
+
+    def layer_context(self, x, rotations):
+        layers = self.text_backbone.layers
+        memories = tuple(getattr(layers[index], self.shared_name) for index in self.config["memory_owners"])
+        return x, memories, rotations
+
+
+class StandaloneZamba(_SharedMemoryDecoder):
     family = "zamba"
 
     @staticmethod
     def layer_class(cfg, index, heads, kv_heads, head_dim, group):
-        layer = _Hybrid if cfg["layers_block_type"][index] == "hybrid" else _Recurrent
-        return layer(cfg, index, group)
+        if cfg["layers_block_type"][index] != "hybrid":
+            return _Recurrent(cfg, index, group)
+        memory = _Memory(cfg) if index in cfg["memory_owners"] else None
+        return _Hybrid(cfg, index, group, memory=memory)
 
     def __init__(self, config):
         cfg = {
@@ -165,13 +190,8 @@ class StandaloneZamba(HybridDecoder):
         if len(schedule) != layers or set(schedule) - {"mamba", "linear_attention", "hybrid"}:
             raise ValueError("Invalid Zamba layer schedule")
         cfg["layers_block_type"] = schedule
-        cfg["memory_owner"] = next((i for i, t in enumerate(schedule) if t == "hybrid"), None)
+        cfg["memory_owners"] = tuple(i for i, t in enumerate(schedule) if t == "hybrid")[:1]
         super().__init__(cfg)
 
     def rotary_embeddings(self, position_ids, dtype):
         return None
-
-    def layer_context(self, x, rotations):
-        owner = self.config["memory_owner"]
-        memory = self.model.layers[owner].shared_transf if owner is not None else None
-        return x, memory

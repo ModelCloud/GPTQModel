@@ -449,6 +449,26 @@ NanoChat uses the shared paged attention path with reversed rotary sine, unweigh
 
 Zamba keeps one copy of its shared attention block, with separate KV and recurrent state for every layer that calls it. TeleChat retains per-head fused key and value weights and uses the same length-dependent rotary tables as the integrated model. A.X-K1 and GLM-4.7-Flash use the shared compressed MLA cache with their own expert routing and checkpoint layouts. BitNet keeps online activation quantization and accepts the floating-point latent-weight conversion route. BigBird causal checkpoints use the BERT runtime with `original_full` attention.
 
+Zamba2 shares the Zamba memory attention and the Mamba2 convolution and scan. The 1.2B Base and Instruct v2 releases use one shared transformer with rotary attention and attention and MLP adapters. The 2.7B release alternates two shared transformers and uses MLP adapters. The loader recognizes global adapter indices in release checkpoints and per-owner indices in local exports. Each logical layer keeps its own Mamba2 convolution and recurrent state. Each hybrid layer also has its own KV pages, even when it shares transformer weights with another layer.
+
+| Route | Before | After |
+| --- | --- | --- |
+| `zamba2` 1.2B and 2.7B | Integrated Transformers loader | Standalone weight-only INT4 AWQ GEMM or GPTQ v2 conversion, packed reload, and continuous causal decoding |
+
+```mermaid
+flowchart LR
+    C[Zamba2 checkpoint] --> Q[quantize_checkpoint]
+    Q --> L[load_checkpoint]
+    L --> M[Shared transformer and per-use adapters]
+    L --> S[Mamba2 layers]
+    M --> K[Logical layer KV pages]
+    S --> R[Logical layer convolution and recurrent state]
+    K --> D[Continuous dispatch with radix prefix reuse]
+    R --> D
+```
+
+Conversion packs the Mamba2 input and output projections and the hybrid bridge. The shared transformer projections and their adapters stay dense. The pinned 1.2B checkpoints each contain 406 tensors, and the 2.7B checkpoint contains 531. [Zamba2-1.2B](https://huggingface.co/Zyphra/Zamba2-1.2B/tree/6b05bf29d1bb4ca71a36d12f7da4d3120dcde7fe) · [Zamba2-1.2B-Instruct-v2](https://huggingface.co/Zyphra/Zamba2-1.2B-Instruct-v2/tree/960222dd212c071e2b7e3734573ee5297b1c075d) · [Zamba2-2.7B](https://huggingface.co/Zyphra/Zamba2-2.7B/tree/31afeeac4c66b4851a54290ba57c995a68c87861)
+
 Mellum reuses Qwen3MoE projections and expert loading for both dense and sparse layers. The declared full and sliding layers use separate rotary tables, including YaRN on full layers in the released Mellum2 Instruct config. Packed conversion supports weight-only INT4 AWQ and GPTQ, and dispatch retains the configured cache window for each layer. The existing Qwen3 route serves released Marin-32B checkpoints that declare `qwen3`.
 
 MobileLLM reuses the Llama projections, optionally projecting logits through its input embedding. Each pass through a shared layer uses an independent KV slot. Calibrated GPTQ observes both passes and writes one set of packed projections per shared layer. The standalone decoder uses one rotary table per step and calculates dynamic NTK frequencies from each request's positions.
