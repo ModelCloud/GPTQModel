@@ -268,7 +268,7 @@ class Lfm2Model(Lfm2PreTrainedModel):
         setattr(
             self,
             self.norm_name,
-            Lfm2RMSNorm(config.hidden_size, eps=getattr(config, "norm_eps", getattr(config, "rms_norm_eps", None))),
+            Lfm2RMSNorm(config.hidden_size, eps=config.norm_eps),
         )
         self.gradient_checkpointing = False
         self.post_init()

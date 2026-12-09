@@ -16,7 +16,6 @@
 from typing import Any, Literal
 
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
@@ -90,6 +89,7 @@ class LagunaConfig(PreTrainedConfig):
     hidden_act: str = "silu"
     max_position_embeddings: int = 131072
     initializer_range: float = 0.02
+    norm_eps: float | None = None
     rms_norm_eps: float = 1e-6
     use_cache: bool = True
     tie_word_embeddings: bool = False
@@ -119,6 +119,8 @@ class LagunaConfig(PreTrainedConfig):
     moe_router_logit_softcapping: float = 0.0
 
     def __post_init__(self, **kwargs):
+        if self.norm_eps is None:
+            self.norm_eps = self.rms_norm_eps
         if self.layer_types is None:
             self.layer_types = ["full_attention"] * self.num_hidden_layers
         if self.mlp_layer_types is None:
