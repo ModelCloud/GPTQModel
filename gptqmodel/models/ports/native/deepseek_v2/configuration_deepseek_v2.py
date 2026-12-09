@@ -20,10 +20,12 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..mlp_schedule import DensePrefixMLPConfig
+
 
 @auto_docstring(checkpoint="deepseek-ai/DeepSeek-V2-Lite")
 @strict
-class DeepseekV2Config(PreTrainedConfig):
+class DeepseekV2Config(DensePrefixMLPConfig, PreTrainedConfig):
     r"""
     first_k_dense_replace (`int`, *optional*, defaults to 0):
         Number of dense layers in the shallow layers before switching to MoE layers.
@@ -65,6 +67,7 @@ class DeepseekV2Config(PreTrainedConfig):
         "norm": (["hidden_states"], ["hidden_states"]),
     }
 
+    mlp_layer_types: list[str] | None = None
     vocab_size: int = 102400
     hidden_size: int = 4096
     intermediate_size: int = 11008

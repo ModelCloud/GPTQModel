@@ -52,6 +52,7 @@ class SolarOpenConfig(PreTrainedConfig):
         "num_local_experts": "n_routed_experts",
     }
 
+    mlp_bias: bool | None = False
     vocab_size: int = 196608
     hidden_size: int = 4096
     num_hidden_layers: int = 48

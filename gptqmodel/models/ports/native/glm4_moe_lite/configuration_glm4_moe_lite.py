@@ -71,6 +71,7 @@ class Glm4MoeLiteConfig(PreTrainedConfig):
         "head_dim": "qk_rope_head_dim",
     }
 
+    mlp_bias: bool | None = False
     vocab_size: int = 154880
     hidden_size: int = 2048
     intermediate_size: int = 10240

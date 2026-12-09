@@ -104,6 +104,7 @@ class AXK1Config(DeepseekV3Config):
 
 class YoutuConfig(PreTrainedConfig):
     model_type = "youtu"
+    mlp_bias: bool | None = False
     pad_token_id: int | None = None
     kv_lora_rank: int = 512
     q_lora_rank: int | None = 1536
@@ -141,7 +142,10 @@ class YoutuConfig(PreTrainedConfig):
         self.qk_head_dim = self.qk_nope_head_dim + self.qk_rope_head_dim
         if self.num_key_value_heads is None:
             self.num_key_value_heads = self.num_attention_heads
-        self.first_k_dense_replace = self.num_hidden_layers
+        self.first_k_dense_replace = kwargs.pop("first_k_dense_replace", self.num_hidden_layers)
+        self.mlp_layer_types = kwargs.pop("mlp_layer_types", None) or [
+            "dense" if i < self.first_k_dense_replace else "sparse" for i in range(self.num_hidden_layers)
+        ]
         super().__post_init__(**kwargs)
 
 

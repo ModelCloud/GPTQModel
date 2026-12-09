@@ -20,7 +20,12 @@ from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeDecoderLayer, Qwen3Moe
 
 class ExaoneMoeConfig(Exaone4Config):
     model_type = "exaone_moe"
-    attribute_map = {"num_local_experts": "num_experts", "n_shared_experts": "num_shared_experts"}
+    attribute_map = {
+        "num_local_experts": "num_experts",
+        "n_shared_experts": "num_shared_experts",
+        "n_routed_experts": "num_experts",
+    }
+    mlp_bias: bool | None = False
     bos_token_id: int | None = 1
     eos_token_id: int | list[int] | None = 53
     pad_token_id: int | None = 0

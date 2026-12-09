@@ -85,8 +85,11 @@ class BailingHybridConfig(PreTrainedConfig):
         "num_mtp_layers": "num_nextn_predict_layers",
         "swiglu_limits": "expert_swiglu_limit_list",
         "swiglu_limits_shared": "share_expert_swiglu_limit_list",
+        "n_routed_experts": "num_experts",
     }
 
+    mlp_bias: bool | None = False
+    rope_interleave: bool | None = True
     vocab_size: int = 157184
     hidden_size: int = 2560
     intermediate_size: int = 6144

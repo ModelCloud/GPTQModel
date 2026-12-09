@@ -81,6 +81,8 @@ class AXK2Config(TokenClassificationConfig):
 
     attribute_map = {"num_local_experts": "n_routed_experts"}
 
+    mlp_bias: bool | None = False
+    rope_interleave: bool | None = True
     vocab_size: int = 163840
     hidden_size: int = 2048
     intermediate_size: int = 5120

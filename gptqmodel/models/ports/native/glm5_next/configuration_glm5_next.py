@@ -89,6 +89,7 @@ class Glm5NextTextConfig(PreTrainedConfig):
 
     attribute_map = {"num_local_experts": "n_routed_experts"}
 
+    mlp_bias: bool | None = False
     vocab_size: int = 154880
     hidden_size: int = 4096
     intermediate_size: int = 12288

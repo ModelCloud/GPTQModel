@@ -63,6 +63,7 @@ class Xing4_0Config(PreTrainedConfig):
             topk_group=4,
             num_experts_per_tok=4,
             moe_layer_freq=1,
+            mlp_bias=False,
             first_k_dense_replace=2,
             norm_topk_prob=True,
             scoring_func='sigmoid',
@@ -110,6 +111,7 @@ class Xing4_0Config(PreTrainedConfig):
         self.topk_group = topk_group
         self.num_experts_per_tok = num_experts_per_tok
         self.moe_layer_freq = moe_layer_freq
+        self.mlp_bias = mlp_bias
         self.first_k_dense_replace = first_k_dense_replace
         self.norm_topk_prob = norm_topk_prob
         self.scoring_func = scoring_func
