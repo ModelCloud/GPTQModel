@@ -532,10 +532,10 @@ def _parse_maybe_list(value: str | int, length: int) -> list[int]:
 
 
 def _build_speech_embeddings(config) -> nn.ModuleList:
-    audio_channels = getattr(config, "audio_channels")
-    input_local_dim = getattr(config, "input_local_dim")
-    speech_empty_ids = _parse_maybe_list(getattr(config, "speech_zeroemb_idx"), audio_channels)
-    speech_vocab_sizes = _parse_maybe_list(getattr(config, "speech_vocab_size"), audio_channels)
+    audio_channels = config.audio_channels
+    input_local_dim = config.input_local_dim
+    speech_empty_ids = _parse_maybe_list(config.speech_zeroemb_idx, audio_channels)
+    speech_vocab_sizes = _parse_maybe_list(config.speech_vocab_size, audio_channels)
     return nn.ModuleList(
         [
             nn.Embedding(speech_vocab_sizes[i], input_local_dim, padding_idx=speech_empty_ids[i])
@@ -942,18 +942,18 @@ class MiMoAudioEncoder(nn.Module):
         super().__init__()
         self.config = config
 
-        self.audio_channels = getattr(config, "audio_channels")
-        self.group_size = getattr(config, "group_size")
-        self.input_local_dim = getattr(config, "input_local_dim")
-        self.out_hidden_size = getattr(config, "out_hidden_size")
+        self.audio_channels = config.audio_channels
+        self.group_size = config.group_size
+        self.input_local_dim = config.input_local_dim
+        self.out_hidden_size = config.out_hidden_size
         self.input_full_attention = getattr(config, "input_full_attention", True)
 
         input_local_config = Qwen2Config(
-            hidden_size=getattr(config, "input_local_dim"),
-            num_hidden_layers=getattr(config, "input_local_layers"),
-            num_attention_heads=getattr(config, "input_local_attn_heads"),
-            num_key_value_heads=getattr(config, "input_local_attn_heads"),
-            intermediate_size=getattr(config, "input_local_intermediate_size"),
+            hidden_size=config.input_local_dim,
+            num_hidden_layers=config.input_local_layers,
+            num_attention_heads=config.input_local_attn_heads,
+            num_key_value_heads=config.input_local_attn_heads,
+            intermediate_size=config.input_local_intermediate_size,
             attention_dropout=getattr(config, "input_local_hidden_dropout", 0.0),
             rope_theta=getattr(config, "rope_theta", 640000.0),
             partial_rotary_factor=getattr(config, "partial_rotary_factor", 1.0),
