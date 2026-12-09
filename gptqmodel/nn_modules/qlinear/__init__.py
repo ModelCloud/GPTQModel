@@ -1919,6 +1919,55 @@ def _scales_for_storage(scales: t.Tensor, *, name: str) -> t.Tensor:
     return stored
 
 
+def _bound_affine_scale_for_storage(
+    scales: t.Tensor,
+    zeros: t.Tensor,
+    *,
+    maxq: int,
+    sym: bool,
+) -> t.Tensor:
+    """Lower asymmetric scales whose stored top code decodes to infinity.
+
+    GPTQ writes group scales as FP16. An asymmetric grid decodes code ``c`` as
+    ``(c - zero) * scale``, so its widest used code is
+    ``max(zero, maxq - zero)``. When that product is finite in FP32 but the
+    scale rounds up to the next FP16 value, the checkpoint decodes the top code
+    to ``inf`` even though the scale itself is representable. The largest
+    finite FP16 value is a usable bound, so only a rounding artefact is stepped
+    over: the repaired scale is the largest FP16 value whose widest code stays
+    finite. The returned scale is used for code selection as well as storage,
+    so the packed checkpoint and the grid the packer recovers agree.
+
+    A symmetric grid is left alone: its over-wide negative endpoint is already
+    excluded by ``_finite_code_bounds`` and lowering its scale would change a
+    valid grid. A scale that is itself not representable is the storage
+    validator's fail-closed error, not a repairable rounding artefact.
+    """
+
+    if sym or scales.numel() == 0:
+        return scales
+    stored = scales.to(dtype=t.float16)
+    factor = t.maximum(zeros, float(maxq) - zeros).to(dtype=scales.dtype)
+    factor_half = factor.to(dtype=t.float16)
+    # Check the product in the checkpoint's decode dtype. The largest finite
+    # FP16 value is a usable bound: a product at or below it rounds back into
+    # range.
+    overflow = t.isfinite(stored) & ~t.isfinite(stored * factor_half)
+    if not bool(overflow.any()):
+        return scales
+
+    limit = (
+        t.tensor(float(t.finfo(t.float16).max), dtype=t.float64, device=scales.device)
+        / factor.to(dtype=t.float64)
+    ).to(dtype=t.float16)
+    toward_zero = t.zeros((), dtype=t.float16, device=scales.device)
+    for _ in range(2):
+        limit = t.where(
+            t.isfinite(limit * factor_half), limit, t.nextafter(limit, toward_zero)
+        )
+    return t.where(overflow, limit.to(dtype=scales.dtype), scales)
+
+
 def _validate_pack_affine(scales: t.Tensor, zeros: t.Tensor, *, maxq: int) -> None:
     """Validate the FP32 affine operands before packing or registering buffers."""
 
@@ -3103,6 +3152,12 @@ class PackableQuantLinear(GPTQQuantLinear):
         scales = scales.T.to(t.float32).contiguous()  # [G, out]
         zeros = zeros.T.to(t.float32).contiguous()  # [G, out]
         _validate_pack_affine(scales, zeros, maxq=self.maxq)
+        scales = _bound_affine_scale_for_storage(
+            scales,
+            zeros,
+            maxq=self.maxq,
+            sym=bool(getattr(self, "sym", False)),
+        )
         stored_scales = _scales_for_storage(scales, name=f"{self.name}.scales")
         scale_zeros = zeros * scales
         num_groups = scales.shape[0]
@@ -3358,6 +3413,13 @@ class PackableQuantLinear(GPTQQuantLinear):
         zeros_g = zeros.T.to(t.float32).contiguous()  # [G, out]
         scales_fp32 = scales_g.to(t.float32)
         _validate_pack_affine(scales_fp32, zeros_g, maxq=self.maxq)
+        scales_g = _bound_affine_scale_for_storage(
+            scales_g,
+            zeros_g,
+            maxq=self.maxq,
+            sym=bool(getattr(self, "sym", False)),
+        )
+        scales_fp32 = scales_g.to(t.float32)
         # The FP16 checkpoint cast uses the supplied scale dtype. The affine
         # multiplication uses FP32, matching the CPU packer.
         stored_scales = _scales_for_storage(scales_g, name=f"{self.name}.scales")
@@ -3633,6 +3695,12 @@ class PackableQuantLinear(GPTQQuantLinear):
             scales = scales.T.to(t.float32).contiguous()
             zeros = zeros.T.to(t.float32).contiguous()
             _validate_pack_affine(scales, zeros, maxq=self.maxq)
+            scales = _bound_affine_scale_for_storage(
+                scales,
+                zeros,
+                maxq=self.maxq,
+                sym=bool(getattr(self, "sym", False)),
+            )
             stored_scales = _scales_for_storage(scales, name=f"{self.name}.scales")
             scale_zeros = zeros * scales
 
