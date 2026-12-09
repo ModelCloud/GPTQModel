@@ -1,7 +1,11 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-"""Opt-in native MLX GPTAQ weight correction and group quantization."""
+"""Reference MLX GPTAQ weight correction and group quantization.
+
+On Apple Silicon, eligible production GPTAQ layers use the row-parallel Metal
+block update with Torch propagation.
+"""
 
 from functools import lru_cache
 from math import isfinite

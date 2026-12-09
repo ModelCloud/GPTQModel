@@ -380,6 +380,11 @@ rounding up to 48 tokens (`4.1e-4` to `1.2e-6`). See
 
 ### EXL3 Q4NX and R4NX dispatch
 
+Apple Silicon can run inference on existing EXL3 checkpoints. Building an EXL3
+checkpoint with `GPTQModel.quantize()` requires CUDA or HIP. The standalone
+encoder is exercised separately from that API.
+[MLX EXL3 encoder](../gptqmodel/quantization/mlx_exl3_pipeline.py)
+
 `MlxEXL3Linear` already ran the `3inst`, `mcg` and `mul1` codebooks on Metal.
 It now also handles `q4nx` and `r4nx`: the packed 16x16 tiles are unpacked to
 their 64 zero-prefixed states, decoded with the Q4NX nibble-sum or R4NX

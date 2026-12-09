@@ -118,10 +118,12 @@ template flag, broadcasts `value` alongside `delta` in a second double-buffered
 scalar, and emits `pre_update` (the eager loop's `W1_pre`) so the trailing
 propagation can apply the matching `W1_pre @ correction` term.
 
-The propagation itself stays in torch, exactly like the plain GPTQ path, which
-is what keeps the result bit-identical. `mlx_gptaq`'s whole-weight kernel, by
-contrast, runs the propagation in MLX and lands about `1e-7` relative away from
-torch across groups — accurate, but not something to swap in silently.
+The production GPTAQ path uses the row-parallel Metal block update for
+eligible layers and keeps cross-group propagation in Torch for bit-identical
+results. The standalone `mlx_gptaq` implementation is used for reference tests
+and benchmarks. It propagates between groups in MLX and produces a small
+numerical difference in multi-group weights.
+[Reference GPTAQ implementation](../gptqmodel/quantization/mlx_gptaq.py)
 
 GPTAQ shares the tail with the eager path, so the `desc_act` /
 `act_group_aware` permutation restore, `g_idx` construction, narrowing and
