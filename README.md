@@ -36,10 +36,12 @@
 **7.15.0** · Unreleased
 
 - **LLVQ** adds native 2-bit Leech-lattice shape–gain checkpoints, attention-sink exclusion during calibration, and accelerated CUDA encoding and inference. On NVIDIA GB10, balanced quantization of Llama 3.2 1B fell from 42m07s to 9m30s with identical checkpoint tensors. [LLVQ](docs/llvq.md) · [Benchmark](https://github.com/ModelCloud/GPTQModel/pull/6869)
-- **Standalone PyTorch** supports checkpoint conversion, packed inference, and calibrated GPTQ across supported model families without installing Transformers. Coverage varies by architecture and operation. [Coverage matrix](docs/standalone-transformers-coverage.md)
+- **Standalone PyTorch** runs checkpoint conversion, packed inference, calibrated GPTQ, and continuous decoding for **249 model types** without installing Transformers, adding A.X-K2, Klear, ZAYA1, LongCat Flash, MiMo V2 / V2.5 / V2.5-Pro, HY-V4, Beam, ChatGLM3, GIT, MOSS, OmniASR, GLM-ASR, Voxtral, CPM-Ant, OLMo Hybrid, GLM-4V, RecurrentGemma, JetMoE, XLNet, Zamba2, and Nemotron-H Puzzle. [Coverage matrix](docs/standalone-transformers-coverage.md)
+- **Checkpoints** convert released block-FP8 DeepSeek V3, Kimi K2, LongCat Flash and A.X-K2 sources, plus per-channel FP8 Beam, to 4-bit without materializing the FP8 weights — including LongCat's unindexed companion scales and MiMo V2's rank-interleaved fused QKV rows. [FP8 block-scale decode](docs/fp8-block-scale-decode.md)
 - **Generation** adds continuous batching with native paged KV prefix sharing on supported decoders. SealKV adds 2–4-bit KV-cache compression with fused CUDA decode for native Llama and Qwen3. [Continuous decoding](#continuous-decoding-with-a-native-kv-cache) · [SealKV](docs/turboquant.md#sealkv)
 - **Qwen4 MoE** supports separate quantization of tagged n-gram embedding tables through `EngramConfig`. [Implementation and usage](https://github.com/ModelCloud/GPTQModel/pull/6849)
-- **Models** now include Qwen4 dense, Qwen4 MoE (including 35B-A3B), and Molmo3. Transformers 5.26.0 is the new minimum. [Model ports](docs/transformers5-model-ports.md)
+- **Models** add Qwen4 dense and MoE (including 35B-A3B), Molmo3, and the standalone ports above. Transformers 5.26.0 is the new minimum. [Model ports](docs/transformers5-model-ports.md)
+- **Quantization memory** keeps two embedding-table copies instead of four, permutes the activation-order working weight in place, and accumulates the GPTQ trailing block error with `addmm(out=...)` — all bit-identical. [Quantization memory](docs/quantization-memory.md)
 - **FITQ** adds 2–6-bit trellis quantization with CPU encoding and accelerated inference. [FITQ](docs/fitq.md)
 - **Kernels** gain fused FP16/BF16 NVFP4 inference and native EXL3 R4NX encoding on CUDA and ROCm. [NVFP4](docs/nvfp4.md) · [EXL3](docs/exl3-native-decode.md)
 - **EXL3 quantization** uses a persistent Viterbi encoder with smaller scratch buffers for integer bit rates and speeds up LDLQ. It fixes tail-biting state selection and keeps tensors alive across CUDA streams. ReLU² layers use bounded output scales and input-scale-weighted Hessians, and workers can finalize their private Hessians concurrently. [Kernel scratch lifecycle](docs/kernel-scratch-lifecycle.md) · [EXL3 numerical diagnostics](docs/exl3-numerical-diagnostics.md)
@@ -403,6 +405,7 @@ GPT-QModel covers 198 of the 200 model types in the Transformers 5.25.1 causal-L
 | Mixtral | `mixtral` |
 | MobileLLM | `mobilellm` |
 | ModernBERT Decoder | `modernbert-decoder` |
+| Molmo3 vision-language decoder | `molmo3` |
 | Moshi temporal decoder | `moshi` |
 | MOSS / MOSS Transcribe Diarize | `moss`, `moss_transcribe_diarize` |
 | MPT | `mpt` |
