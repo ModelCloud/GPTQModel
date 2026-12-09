@@ -653,6 +653,26 @@ Load speech synthesis with `LiquidCodec.from_checkpoint(path, device=device)`. P
 
 DeciLM and Nemotron-NAS use the key and value head count, projection groups, and residual blocks declared for each layer. The standalone cache handles windowed layers and distinguishes retained sink tokens from the sliding window. Dynamic NTK prefill processes the full prompt for each request so it uses the intended rotary base from the first token. Jamba retains Mamba-v1 state for recurrent layers and KV pages for attention layers.
 
+| Model | Previous entry point | Standalone checkpoint and inference |
+| --- | --- | --- |
+| RecurrentGemma | Integrated Transformers-backed decoder | AWQ GEMM, GPTQ conversion and calibrated GPTQ, packed reload, local attention and RG-LRU dispatch |
+
+RecurrentGemma uses its checkpoint's repeating Griffin block schedule. Attention layers keep the visible sliding KV pages. Recurrent layers keep their convolution tail and FP32 RG-LRU vector with the request. Conversion packs the temporal and gated MLP linear projections and retains the short-convolution and block-diagonal gate tensors at their checkpoint precision. Calibration replays each block with its native local attention or recurrent operator.
+
+```mermaid
+flowchart LR
+    A[Griffin block schedule] --> B[Local attention]
+    A --> C[Short convolution and RG-LRU]
+    D[Segment position zero] --> B
+    D --> C
+    B --> E[Sliding KV pages]
+    C --> F[Convolution tail and FP32 recurrent state]
+```
+
+Pass `position_ids` starting at zero for each segment to run independent sequences in one forward. The attention mask and short convolution exclude earlier segments, and RG-LRU starts its state at the new segment. Append-cache calls retain the segment position and valid-key history for each row. Continuous dispatch treats each submitted token sequence as its own segment and can reuse completed radix prefixes.
+
+The public 9B and 9B-IT mirrors each contain 705 tensors and 240 quantizable projections. Both inventories match the standalone model's tensor shapes and have shape SHA-256 `ec2f9f6c520abbb4920a123f004d2a81f3d6c550ea8f1c5ba3d6f0b61e69b7fd`. Installed-wheel coverage uses a recurrent block and an attention block from the 9B-IT release at the original hidden width, with a reduced vocabulary. [9B mirror](https://huggingface.co/alpindale/recurrentgemma-9b/tree/686e3965749c687fd33196dde3f64c490a63dcbf) · [9B-IT mirror](https://huggingface.co/alpindale/recurrentgemma-9b-it/tree/8c3f3a14885ff701a1dc3179e58b7afb13b5cf10)
+
 Solar Open 2 and Kimi Linear 48B use the same Torch implementation of Kimi Delta Attention. Each recurrent layer tracks a depthwise-convolution tail and one FP32 memory matrix per head. The KDA gate decays each key channel before the delta update. Solar Open 2 supports grouped or ungrouped KDA, factored or full gate projections, and optional gated GQA with partial RoPE. Kimi Linear uses NoPE MLA and keeps the latent vector and unrotated position key in each KV page. Its loader recognizes the released split convolution, routed expert names, and forget-gate parameters, as well as the native port's fused convolution and expert banks.
 
 | Model | Previous entry point | Standalone checkpoint and inference |

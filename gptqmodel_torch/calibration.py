@@ -263,7 +263,12 @@ class _DeciPlan(CalibrationPlan):
         return groups
 
 
-class _LfmPlan(CalibrationPlan):
+class _HybridPlan(CalibrationPlan):
+    def replay(self, model, layer, hidden, positions, mask):
+        return layer(hidden, positions, mask, None, None)
+
+
+class _LfmPlan(_HybridPlan):
     def layer_groups(self, layer):
         if hasattr(layer, "conv"):
             operator = (("conv.in_proj",), ("conv.out_proj",))
@@ -271,8 +276,14 @@ class _LfmPlan(CalibrationPlan):
             operator = (_GROUPS[0], (f"self_attn.{layer.self_attn.output_projection_name}",))
         return (*operator, ("feed_forward.w1", "feed_forward.w3"), ("feed_forward.w2",))
 
-    def replay(self, model, layer, hidden, positions, mask):
-        return layer(hidden, positions, mask, None, None)
+
+class _GriffinPlan(_HybridPlan):
+    def layer_groups(self, layer):
+        if layer.recurrent:
+            operators = (("temporal_block.linear_x", "temporal_block.linear_y"), ("temporal_block.linear_out",))
+        else:
+            operators = (("temporal_block.q_proj", "temporal_block.k_proj", "temporal_block.v_proj"), ("temporal_block.o_proj",))
+        return (*operators, ("mlp_block.gate_proj", "mlp_block.up_proj"), ("mlp_block.down_proj",))
 
 
 class _PanguPlan(CalibrationPlan):
@@ -380,6 +391,7 @@ _CALIBRATION_PLANS.update({
     "internlm2": CalibrationPlan((("attention.wqkv",), ("attention.wo",), ("feed_forward.w1", "feed_forward.w3"), ("feed_forward.w2",))),
     "phi3": CalibrationPlan((("self_attn.qkv_proj",), *_GROUPS[1:])),
     "qwen2_moe": _RoutedGatedPlan(shared_path="mlp.shared_expert"),
+    "recurrent_gemma": _GriffinPlan(),
     "starcoder2": CalibrationPlan((*_GROUPS[:2], ("mlp.c_fc",), ("mlp.c_proj",))),
     "telechat": CalibrationPlan(
         (("self_attention.query", "self_attention.key_value"), ("self_attention.dense",), *_GROUPS[2:]),
