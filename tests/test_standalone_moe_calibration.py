@@ -19,26 +19,33 @@ from tests.test_standalone_llama import _block_model_dependencies
 _GROUP = 16
 _SAMPLES = [[2, 3, 5, 7, 9, 11, 51], [49, 55, 59, 63, 80, 78, 37], [21, 60, 38, 53, 10, 18]]
 _PROJECTIONS = ("gate_proj", "up_proj", "down_proj")
+_SHAPE = {
+    "vocab_size": 96, "hidden_size": 32, "intermediate_size": 64, "num_hidden_layers": 2,
+    "num_attention_heads": 4, "num_key_value_heads": 2, "num_local_experts": 4, "num_experts_per_tok": 2,
+}
+
+
+def _dense_fixture(config):
+    from gptqmodel_torch.checkpoint import _source_shapes
+    from gptqmodel_torch.llama import decoder_class
+
+    packed = {**config, "quantization_config": {
+        "quant_method": "gptq", "bits": 4, "group_size": _GROUP, "checkpoint_format": "gptq_v2",
+    }}
+    with torch.device("meta"):
+        model = decoder_class(packed)(packed)
+    shapes, projections = _source_shapes(model)
+    rng = torch.Generator().manual_seed(4713)
+    weights = {
+        name: torch.ones(shape) if name.endswith("norm.weight") else torch.randn(shape, generator=rng) * 0.08
+        for name, shape in shapes.items()
+    }
+    return weights, model, projections
 
 
 def _write_source(root, *, fused):
-    from gptqmodel_torch.checkpoint import _source_shapes
-    from gptqmodel_torch.mixtral import StandaloneMixtral
-
-    config = {
-        "model_type": "mixtral", "vocab_size": 96, "hidden_size": 32, "intermediate_size": 64,
-        "num_hidden_layers": 2, "num_attention_heads": 4, "num_key_value_heads": 2,
-        "num_local_experts": 4, "num_experts_per_tok": 2, "sliding_window": 5,
-    }
-    with torch.device("meta"):
-        model = StandaloneMixtral({**config, "quantization_config": {
-            "quant_method": "gptq", "bits": 4, "group_size": _GROUP, "checkpoint_format": "gptq_v2",
-        }})
-    shapes, _ = _source_shapes(model)
-    rng = torch.Generator().manual_seed(4713)
-    source = {}
-    for name, shape in shapes.items():
-        source[name] = torch.ones(shape) if name.endswith("norm.weight") else torch.randn(shape, generator=rng) * 0.08
+    config = {**_SHAPE, "model_type": "mixtral", "sliding_window": 5}
+    source, _, _ = _dense_fixture(config)
     embedding = source["model.embed_tokens.weight"]
     embedding[:, 0] = 0.8
     embedding[48:, 0].neg_()
@@ -156,8 +163,19 @@ def _check_dispatch(model, device):
 
 @pytest.mark.parametrize("checkpoint_format", ["gptq", "gptq_v2"])
 def test_mixtral_calibrates_routed_experts_in_a_clean_process(tmp_path, checkpoint_format):
+    _worker(tmp_path, "mixtral", checkpoint_format)
+
+
+@pytest.mark.parametrize("family, expected_projections", [
+    ("olmoe", 32), ("phimoe", 32), ("qwen3_moe", 23), ("mellum", 23),
+])
+def test_routed_calibration_plans_pack_all_projections(tmp_path, family, expected_projections):
+    _worker(tmp_path, family, str(expected_projections))
+
+
+def _worker(root, family, argument):
     subprocess.run(
-        [sys.executable, "-m", "tests.test_standalone_moe_calibration", str(tmp_path), checkpoint_format],
+        [sys.executable, "-m", "tests.test_standalone_moe_calibration", str(root), family, argument],
         cwd=Path(__file__).resolve().parents[1],
         check=True,
         timeout=150,
@@ -165,12 +183,10 @@ def test_mixtral_calibrates_routed_experts_in_a_clean_process(tmp_path, checkpoi
 
 
 @torch.inference_mode()
-def _run(root, checkpoint_format):
-    _block_model_dependencies()
+def _run_mixtral(root, checkpoint_format):
     from gptqmodel_torch import calibration, load_checkpoint
     from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint
 
-    torch.set_num_threads(1)
     source = root / "source"
     weights = _write_source(source, fused=checkpoint_format == "gptq_v2")
     options = {"checkpoint_format": checkpoint_format, "group_size": _GROUP}
@@ -189,5 +205,58 @@ def _run(root, checkpoint_format):
     assert all(torch.equal(actual[name], expected[name]) for name in actual)
 
 
+@torch.inference_mode()
+def _run_family(root, family, expected_projections):
+    from gptqmodel_torch import load_checkpoint
+    from gptqmodel_torch.calibration import calibration_plan
+    from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint
+
+    extra = {
+        "qwen3_moe": {"mlp_only_layers": [0]},
+        "mellum": {
+            "mlp_layer_types": ["dense", "sparse"],
+            "layer_types": ["full_attention", "sliding_attention"],
+            "sliding_window": 4,
+            "rope_parameters": {
+                "full_attention": {"rope_theta": 50000.0},
+                "sliding_attention": {"rope_theta": 64.0},
+            },
+        },
+    }
+    config = {**_SHAPE, "head_dim": 8, "moe_intermediate_size": 32, "model_type": family, **extra.get(family, {})}
+    weights, shell, projections = _dense_fixture(config)
+    plan = calibration_plan(family)
+    assert plan.projection_keys(shell) == projections
+    assert len(projections) == expected_projections
+    source = root / "source"
+    source.mkdir()
+    (source / "config.json").write_text(json.dumps(config))
+    save_file(weights, source / "model.safetensors")
+    target = quantize_checkpoint(source, root / "packed", group_size=_GROUP, checkpoint_format="gptq_v2",
+                                 calibration_data=_SAMPLES, desc_act=True)
+    packed = dict(checkpoint_tensors(target))
+    assert projections == {name.removesuffix(".qweight") + ".weight" for name in packed if name.endswith(".qweight")}
+    q_groups = packed["model.layers.0.self_attn.q_proj.g_idx"]
+    assert not torch.equal(q_groups, torch.arange(q_groups.numel(), dtype=torch.int32) // _GROUP)
+    for device in ("cpu", "cuda") if torch.cuda.is_available() else ("cpu",):
+        model = load_checkpoint(target, device=device)
+        _check_dispatch(model, device)
+        if family == "mellum":
+            assert model.layer_windows == (None, 4)
+            ids = torch.tensor([[2, 7, 13, 20, 22, 25]], device=device)
+            rotations = model.rotary_embeddings(torch.arange(ids.size(1), device=device)[None], model.dtype)
+            assert not torch.equal(rotations[None][0], rotations[4][0])
+            for layer, window in zip(model.model.layers, model.layer_windows, strict=True):
+                assert model.rotary_for_layer(layer, rotations) is rotations[window]
+            cache = model(ids, use_cache=True).cache
+            assert [layer[0].size(2) for layer in cache.layers.values()] == [6, 3]
+
+
 if __name__ == "__main__":
-    _run(Path(sys.argv[1]), sys.argv[2])
+    _block_model_dependencies()
+    torch.set_num_threads(1)
+    root, family, argument = sys.argv[1:]
+    if family == "mixtral":
+        _run_mixtral(Path(root), argument)
+    else:
+        _run_family(Path(root), family, int(argument))

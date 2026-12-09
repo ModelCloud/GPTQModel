@@ -166,14 +166,17 @@ The standalone converter supports weight-only round-to-nearest for its registere
 
 Falcon and legacy RefinedWeb, Apertus and Apertus 1.5 text, the classic GPT families, and EXAONE 3 and 4 use this replay path with their own projection layouts. The MiniCPM plan covers dense MLP checkpoints. MiniCPM expert checkpoints use weight-only conversion.
 
-### Routed calibration for Mixtral
+### Routed calibration
 
-Pass `calibration_data` to `quantize_checkpoint` with `checkpoint_format="gptq_v2"` or `"gptq"`. The floating-point router selects experts during calibration. Each expert's gate and up projections share the Gram matrix of its selected token rows. Its down projection uses the activations produced after packing that expert's gate and up projections. The converter independently fits each observed expert and uses weight-only round-to-nearest for expert projections that receive no calibration rows.
+Mixtral, OLMoE, PhiMoE, Qwen3-MoE, and Mellum support standalone routed GPTQ. Pass `calibration_data` to `quantize_checkpoint` with `checkpoint_format="gptq_v2"` or `"gptq"`. The floating-point router selects experts during calibration. Each expert's gate and up projections share the Gram matrix of its selected token rows. Its down projection uses the activations produced after packing that expert's gate and up projections. The converter independently fits each observed expert and uses weight-only round-to-nearest for expert projections that receive no calibration rows.
 
 | Operation | Before | After |
 | --- | --- | --- |
 | Mixtral conversion with calibration rows | Rejected | Sequential GPTQ collection and packing on CPU |
 | Mixtral expert without routed rows | Weight-only conversion for the entire checkpoint | RTN for the unobserved expert, calibrated packing for observed projections |
+| OLMoE, PhiMoE, Qwen3-MoE, and Mellum with calibration rows | Rejected | The same routed phases, plus dense phases where a layer uses a dense MLP |
+
+Qwen3-MoE and Mellum choose dense or routed phases from the layer's instantiated MLP. Mellum selects the rotary table and attention mask for each layer's window during both calibration replay and inference.
 
 ```mermaid
 flowchart LR

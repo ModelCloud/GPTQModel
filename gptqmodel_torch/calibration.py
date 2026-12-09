@@ -199,8 +199,10 @@ class CalibrationPlan:
         }
 
 
-class _MixtralPlan(CalibrationPlan):
+class _RoutedGatedPlan(CalibrationPlan):
     def replay_phases(self, layer):
+        if not hasattr(layer.mlp, "experts"):
+            return super().replay_phases(layer)
         experts = tuple(f"mlp.experts.{i}" for i in range(len(layer.mlp.experts)))
         return (
             _CalibrationPhase((_GROUPS[0],)),
@@ -208,6 +210,11 @@ class _MixtralPlan(CalibrationPlan):
             _CalibrationPhase(tuple((f"{expert}.gate_proj", f"{expert}.up_proj") for expert in experts), expert=True),
             _CalibrationPhase(tuple((f"{expert}.down_proj",) for expert in experts), expert=True),
         )
+
+
+class _MellumPlan(_RoutedGatedPlan):
+    def replay(self, model, layer, hidden, rotations, mask):
+        return super().replay(model, layer, hidden, model.rotary_for_layer(layer, rotations), mask)
 
 
 class _DeciPlan(CalibrationPlan):
@@ -250,6 +257,7 @@ class _PanguPlan(CalibrationPlan):
 
 
 _GATED = CalibrationPlan()
+_ROUTED_GATED = _RoutedGatedPlan()
 _TWO_PROJECTION = CalibrationPlan((*_GROUPS[:2], ("mlp.up_proj",), _GROUPS[3]))
 _FUSED_ATTENTION = (("self_attention.query_key_value",), ("self_attention.dense",))
 _FUSED_MLP = (("mlp.dense_h_to_4h",), ("mlp.dense_4h_to_h",))
@@ -276,6 +284,7 @@ _CALIBRATION_PLANS.update(dict.fromkeys(("qwen2_vl_text", "qwen2_5_vl_text"), Ca
 _CALIBRATION_PLANS.update(dict.fromkeys(("deci", "nemotron-nas"), _DeciPlan()))
 _CALIBRATION_PLANS.update(dict.fromkeys(("lfm2", "lfm3"), _LfmPlan()))
 _CALIBRATION_PLANS.update(dict.fromkeys(("apertus", "apertus1p5_text", "arcee", "jais2", "nemotron"), _TWO_PROJECTION))
+_CALIBRATION_PLANS.update(dict.fromkeys(("mixtral", "olmoe", "phimoe", "qwen3_moe"), _ROUTED_GATED))
 _CALIBRATION_PLANS.update(dict.fromkeys(("falcon", "refinedweb", "refinedwebmodel"), _FALCON))
 _CALIBRATION_PLANS.update(dict.fromkeys(("gpt2", "gpt-sw3", "gpt_bigcode"), _GPT2))
 _CALIBRATION_PLANS.update({
@@ -306,7 +315,7 @@ _CALIBRATION_PLANS.update({
         "transformer.h",
     ),
     "mpt": CalibrationPlan((("attn.Wqkv",), ("attn.out_proj",), ("ffn.up_proj",), ("ffn.down_proj",)), "transformer.blocks"),
-    "mixtral": _MixtralPlan(),
+    "mellum": _MellumPlan(),
     "nanochat": CalibrationPlan((*_GROUPS[:2], ("mlp.fc1",), ("mlp.fc2",))),
     "modernbert-decoder": CalibrationPlan(
         (("attn.q_proj", "attn.k_proj", "attn.v_proj"), ("attn.Wo",), ("mlp.Wi",), ("mlp.Wo",)),
