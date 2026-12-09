@@ -1170,6 +1170,29 @@ The published 0.3B dense checkpoint matches 164 decoder tensors with 126 packabl
 
 The installed standalone wheel converted the released 0.3B checkpoint to INT4 AWQ. Its BF16 prefill and cached chunk logits matched the integrated eager route bitwise on CPU and NVIDIA GB10. The CUDA AWQ projection keeps split reductions and any stored bias in FP32 before rounding to the activation dtype.
 
+## ERNIE 4.5 VL MoE
+
+Both `ernie4_5_moe_vl` and `ernie4_5_vl_moe` support standalone weight-only AWQ GEMM and GPTQ v2 conversion. The decoder accepts token IDs, prepared image or video patches and their grids, and separate position and expert-routing masks. The routing mask covers media delimiters as well as placeholders. Video resampling groups consecutive frames and repeats the last frame in a short group. Media still uses the trained vision tower and resampler in floating point.
+
+| Operation | Previous standalone route | Current standalone route |
+| --- | --- | --- |
+| Published safetensors conversion | Unsupported | Flat and canonical layout normalization, then INT4 packing for text projections |
+| Prepared media and text | Unsupported | Modality-specific experts, three-axis rotary positions, and paged generation |
+
+```mermaid
+flowchart LR
+    A[Prepared pixels and grids] --> B[Per-frame vision attention]
+    B --> C[Spatial and temporal resampler]
+    C --> D[Combined text and media embeddings]
+    E[Position and routing masks] --> F[Three-axis attention and modality experts]
+    D --> F
+    F --> G[Request-local media position offset in paged decoding]
+```
+
+All 11,105 tensors in the published 28B-A3B checkpoint match the canonical standalone layout after splitting the two-bank router corrections. The resulting layout has 11,132 stored tensors with 10,564 packable projections. The 12 shard headers were checked against the publisher index. [Pinned Baidu release](https://huggingface.co/baidu/ERNIE-4.5-VL-28B-A3B-PT/tree/e3815e65c607ea211bfe21b46ab0cd264b76731c)
+
+## Hunyuan v1 text
+
 Hunyuan v1 text rotates query and key channels before applying their respective per-head RMS norms. The released checkpoints use a fixed NTK alpha that defines one rotary base for all requests and positions. The A13B model keeps the router weights in FP32 and uses the configured top-k per layer.
 
 | Model type | Previous standalone route | Current standalone route |

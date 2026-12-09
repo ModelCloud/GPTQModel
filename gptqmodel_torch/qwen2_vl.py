@@ -348,6 +348,10 @@ class StandaloneQwen2VL(_ImageTokenDecoder):
     def get_video_features(self, pixel_values_videos, video_grid_thw):
         return self._visual_features(pixel_values_videos, video_grid_thw)[0]
 
+    @property
+    def vision_merge_size(self):
+        return self.model.visual.merge
+
     def _positions(self, ids, types, mask, image_grid, video_grid, seconds):
         if types is None or types.shape != ids.shape:
             raise ValueError("Multimodal rotary positions require processor mm_token_type_ids matching input_ids")
@@ -376,7 +380,7 @@ class StandaloneQwen2VL(_ImageTokenDecoder):
                     if grid is None:
                         raise ValueError("Missing grid for multimodal token segment")
                     t, h, w = grid
-                    m = self.model.visual.merge
+                    m = self.vision_merge_size
                     coords = _merged_coordinates(torch.arange(t, device=ids.device), h, w, m)
                     if kind == 2 and self.tokens_per_second:
                         coords[0] = (coords[0] * float(next(intervals, 1.0)) * self.tokens_per_second).long()
@@ -428,6 +432,7 @@ class StandaloneQwen2VL(_ImageTokenDecoder):
         video_grid_thw=None,
         mm_token_type_ids=None,
         second_per_grid_ts=None,
+        **decoder_inputs,
     ):
         x, deepstack = self._visual_embeddings(
             input_ids, mm_token_type_ids, (pixel_values, image_grid_thw), (pixel_values_videos, video_grid_thw),
@@ -441,7 +446,7 @@ class StandaloneQwen2VL(_ImageTokenDecoder):
             elif (delta := _cached_media_delta(cache)) is not None:
                 start = cache.get_seq_length()
                 position_ids = start + torch.arange(input_ids.size(1), device=x.device) + delta
-        layer_inputs = self._token_inputs(input_ids)
+        layer_inputs = {**self._token_inputs(input_ids), **decoder_inputs}
         if deepstack:
             active, levels = merge_deepstack(x, deepstack)
             layer_inputs.update(visual_pos_masks=active, deepstack_visual_embeds=levels)
