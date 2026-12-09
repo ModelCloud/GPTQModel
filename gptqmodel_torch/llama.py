@@ -1122,6 +1122,7 @@ _DECODERS = {
     "mistral": StandaloneMistral,
     "mistral3": (".mistral3", "StandaloneMistral3"),
     "mpt": (".mpt", "StandaloneMpt"),
+    "moss": (".classic_gpt", "StandaloneMoss"),
     "mixtral": (".mixtral", "StandaloneMixtral"),
     "minimax_m2": (".minimax_m2", "StandaloneMiniMaxM2"),
     "minimax_m3_vl_text": (".minimax_m3", "StandaloneMiniMaxM3Text"),
