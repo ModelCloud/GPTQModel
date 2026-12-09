@@ -10,11 +10,12 @@ from torch.nn import functional as F
 
 from .checkpoint import CheckpointIndexView, rename_checkpoint_keys, split_checkpoint_rows
 from .deepseek import _fp32_router_keys
-from .deepseek_ocr2 import _LANGUAGE_LAYERS, _checkpoint_key, _count_local_views, _OcrSamTower, _OcrText, _text_config
+from .deepseek_ocr2 import _LANGUAGE_LAYERS, _checkpoint_key, _count_local_views, _OcrSamTower, _OcrText
 from .got_ocr2 import _vision_config as _sam_config
 from .llama import _positive_int
 from .llava import _ImageTokenDecoder, _VisionLayer
 from .mixtral import normalize_expert_index
+from .ocr_config import deepseek_ocr2_text_config
 
 
 _VISION = "model.vision_tower.vision_encoder"
@@ -39,7 +40,7 @@ def _unlimited_text(config):
     window = text.pop("sliding_window", config.get("sliding_window", text.get("sliding_window_size", 128)))
     window = _positive_int(window, "Unlimited-OCR sliding_window")
     schedule = text.pop("layer_types", None)
-    options = _text_config(dict(config, text_config=text), False)
+    options = deepseek_ocr2_text_config(dict(config, text_config=text), False)
     depth = options["num_hidden_layers"]
     if schedule is None:
         schedule = ["reference_sliding_attention"] * depth
