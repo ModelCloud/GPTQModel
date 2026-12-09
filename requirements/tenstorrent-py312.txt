@@ -15,7 +15,7 @@
 # docs/torch-runtime-safety-gate.md.
 
 click==8.3.1
-datashoal==0.1.4
+datashoal==0.1.5
 defuser==0.0.34
 device-smi==0.5.7
 dill==0.4.1
