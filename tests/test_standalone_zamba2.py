@@ -63,7 +63,9 @@ def test_zamba2_shared_memory_and_paged_continuation(packed_zamba2, format_, dev
 
     dense, paths, (memories, _) = packed_zamba2
     model = load_checkpoint(paths[format_], device=device)
-    oracle = Zamba2ForCausalLM.from_pretrained(dense, dtype=torch.float16, attn_implementation="sdpa").to(device).eval()
+    oracle = Zamba2ForCausalLM.from_pretrained(
+        dense, dtype=torch.float16, attn_implementation="sdpa", use_kernels=False,
+    ).to(device).eval()
     for name, block in model.named_modules():
         if isinstance(block, (_AWQLinear, GPTQLinear)):
             identity = torch.eye(block.in_features, device=device, dtype=model.dtype)

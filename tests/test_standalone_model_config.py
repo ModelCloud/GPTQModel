@@ -169,3 +169,15 @@ def test_hy_v3_legacy_and_canonical_routing_settings_agree():
     assert "num_experts" not in normalized
     assert normalized == hy_v3_config(normalized)
     assert normalized["mlp_layer_types"] == ["dense", "sparse", "sparse"]
+
+
+def test_zamba2_checkpoint_layer_alias_survives_normalization():
+    from gptqmodel_torch.hybrid_config import zamba2_config
+
+    config = {"hidden_size": 64, "num_hidden_layers": 2, "num_attention_heads": 4}
+    schedule = ["mamba", "hybrid"]
+    old = zamba2_config({**config, "layers_block_type": schedule})
+    new = zamba2_config({**config, "layer_types": schedule})
+    assert new == old
+    assert new["memory_owners"] == (1,)
+    assert zamba2_config(new) == new
