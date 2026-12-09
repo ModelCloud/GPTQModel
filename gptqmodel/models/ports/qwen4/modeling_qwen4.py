@@ -90,11 +90,11 @@ class Qwen4DecoderLayer(GradientCheckpointingLayer):
             self.self_attn = self.attention_class(config, layer_idx)
         else:
             self.linear_attn = Qwen4ExpTextGatedDeltaNet(config, layer_idx)
-        if hasattr(config, "num_experts"):
+        if config.num_experts > 0:
             self.mlp = Qwen4ExpTextSparseMoeBlock(config)
         else:
             self.mlp = Qwen4ExpTextMLP(config, intermediate_size=config.intermediate_size)
-        ple_layers = getattr(config, "ple_layer_ids", ())
+        ple_layers = config.ple_layer_ids
         self.ple = (
             Qwen4ExpTextPLELayer(config, layer_idx, ple_layers.index(layer_idx + 1))
             if layer_idx + 1 in ple_layers else None
@@ -170,7 +170,7 @@ class Qwen4TextModel(Qwen4ExpPreTrainedModel):
             if attention_mask is None else attention_mask[:, -full_length:].to(device=embeddings.device, dtype=torch.bool)
         )
         conv_mask = create_recurrent_attention_mask(self.config, embeddings, attention_mask, cache)
-        if getattr(self.config, "ple_layer_ids", ()):
+        if self.config.ple_layer_ids:
             if ple_input_ids is None:
                 ple_input_ids = input_ids if input_ids is not None else self.embedding_ids(embeddings)
             if conv_mask is not None:
@@ -218,7 +218,7 @@ class Qwen4Model(Qwen3_5Model):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds")
         embeddings = self.get_input_embeddings()(input_ids) if inputs_embeds is None else inputs_embeds
-        if ple_input_ids is None and getattr(self.config.text_config, "ple_layer_ids", ()):
+        if ple_input_ids is None and self.config.text_config.ple_layer_ids:
             ple_input_ids = input_ids if input_ids is not None else self.language_model.embedding_ids(embeddings)
         media = dict(mm_encoder_outputs or {})
         for modality, pixels, grid, extract in (
