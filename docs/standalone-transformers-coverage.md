@@ -259,6 +259,23 @@ The native ports and standalone GPT decoders share a package-owned PyTorch activ
 
 PanGu-α uses the classic GPT backbone and learned position embeddings. Its final block applies `ln_f` before attention and uses a separate `wqe` query for each request position. Calibrated GPTQ replays that same block and measures query and key/value inputs separately. Conversion preserves the released causal-mask buffers for the integrated loader. The standalone dispatcher builds its active causal masks from request state. The published 2.6B release provides a legacy PyTorch file. The standalone loader and converter require safetensors.
 
+The `xlm` route loads `XLMWithLMHeadModel` safetensors with `causal=true`. Weight-only INT4 AWQ GEMM and GPTQ v2 pack the six attention and MLP projections in each layer. Language and position embeddings, normalization, and the tied or adaptive output head retain floating-point weights. Supply tokenwise `langs` to `forward`. A new dispatch request can use the configured `lang_id` or pass `processor_inputs={"lang_id": language_id}` with optional prompt `langs`. If only prompt `langs` are supplied, the final prompt language also conditions generation.
+
+| Causal XLM entry point | Before | After |
+| --- | --- | --- |
+| Greedy generation | Integrated model reevaluates the prefix and one mask position | Standalone dispatch commits real tokens to paged KV while scoring a temporary mask position |
+| Prefix sharing | Full-prefix replay | Default-language requests reuse radix pages. Explicit language contexts own their pages. |
+
+```mermaid
+flowchart LR
+    A[Next real tokens and language IDs] --> B[Append the XLM mask position]
+    B --> C[Score the mask with the packed decoder]
+    C --> D[Commit only real-token keys and values]
+    C --> E[Emit the highest scoring token]
+```
+
+The pinned English–German and English–French releases each contain 103 source tensors and 36 packable projections. Both published configs declare `causal=false`, so causal verification uses an explicitly configured local copy. The English–French weights are published in a legacy PyTorch archive. Verification reads that revision with `weights_only=True` and converts it to safetensors before packing. [Pinned English–German release](https://huggingface.co/FacebookAI/xlm-clm-ende-1024/tree/a749c3083a9ccd2b4e0daa19f34758b2f6b31d52) · [Pinned English–French release](https://huggingface.co/FacebookAI/xlm-clm-enfr-1024/tree/715cf0b3b4486b757a707886e62ae8e906867a18)
+
 The integrated and standalone Llama decoders share gated MLP, weighted RMS normalization, and attention head operations. The integrated eager attention adapter preserves the attention weights it returns to callers. The standalone attention path uses PyTorch SDPA. Both Qwen hybrid paths use the same gated-delta update and convolution state operations. Standalone DeepSeek V2, DeepSeek V3, and Kimi-K2 store compressed latent KV and a rotary key in the paged cache.
 
 ERNIE 4.5 text decoders use interleaved rotary positions and the shared paged KV cache. The MoE route preserves the FP32 routing weights and score correction, supports dense and routed layer schedules, and retains the checkpoint's draft tensors during conversion. Ordinary generation loads the main decoder layers.

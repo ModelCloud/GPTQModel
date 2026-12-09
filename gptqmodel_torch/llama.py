@@ -1006,6 +1006,7 @@ _DECODERS = {
     "roberta": (".bert", "StandaloneBert"),
     "xlm-roberta": (".bert", "StandaloneBert"),
     "xlm-roberta-xl": (".bert", "StandaloneBert"),
+    "xlm": (".xlm", "StandaloneXlm"),
     "bert-generation": (".bert", "StandaloneBert"),
     "biogpt": (".xglm", "StandaloneBioGPT"),
     "xglm": (".xglm","StandaloneXGLM"),
