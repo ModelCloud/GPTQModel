@@ -7,15 +7,22 @@ from types import SimpleNamespace
 import torch
 from torch.nn import functional as F
 
+from .checkpoint import rename_checkpoint_keys
 from .deepseek_vl import _SiglipEncoder
 from .llama import StandaloneLlama, StandaloneQwen2, StandaloneQwen3, _positive_int
 from .llava import _ImageTokenDecoder
+from .minicpm import StandaloneMiniCPM
 from .minicpmv_resampler import Resampler
 from .minicpmv_vision import strip_position_ids
+from .tile_encoder import FusedPatchEncoder, tile_checkpoint_name
 from .vision_patches import pack_image_tiles
 
 
-_DECODERS = {2.5: StandaloneLlama, 2.6: StandaloneQwen2, 4.0: StandaloneLlama, 4.5: StandaloneQwen3}
+_DECODERS = {
+    1.0: StandaloneMiniCPM, 2.0: StandaloneMiniCPM, 2.5: StandaloneLlama,
+    2.6: StandaloneQwen2, 4.0: StandaloneLlama, 4.5: StandaloneQwen3,
+}
+_ORIGINAL_VISION_ENCODER = "vit_so400m_patch14_siglip_384.webli"
 _VISION_DEFAULTS = {
     "hidden_size": 1152,
     "image_size": 980,
@@ -27,6 +34,33 @@ _VISION_DEFAULTS = {
     "hidden_act": "gelu_pytorch_tanh",
     "layer_norm_eps": 1e-6,
 }
+
+
+def _minicpmv_version(config):
+    version = config.get("version")
+    if version is None and config.get("vision_encoder") == _ORIGINAL_VISION_ENCODER and "scale_depth" in config:
+        return 2.0 if config.get("slice_mode") else 1.0
+    try:
+        return float(version)
+    except (TypeError, ValueError):
+        return None
+
+
+def _original_vision(config):
+    if config.get("vision_encoder", _ORIGINAL_VISION_ENCODER) != _ORIGINAL_VISION_ENCODER:
+        raise ValueError("Original MiniCPM-V requires the SigLIP SO400M/14 vision encoder")
+    options = config.get("legacy_vision_config") or {}
+    return {
+        "image_size": _positive_int(options.get("img_size", 384), "vision img_size"),
+        "width": _positive_int(options.get("embed_dim", 1152), "vision embed_dim"),
+        "heads": _positive_int(options.get("num_heads", 16), "vision num_heads"),
+        "layers": _positive_int(options.get("depth", 27), "vision depth") - int(
+            config.get("drop_vision_last_layer", True)
+        ),
+        "patch_size": 14,
+        "mlp_ratio": options.get("mlp_ratio", 3.7362),
+        "global_pool": "",
+    }
 
 
 class _StripEncoder(_SiglipEncoder):
@@ -48,13 +82,9 @@ class StandaloneMiniCPMV(_ImageTokenDecoder):
         super().__init__()
         if config.get("model_type") != "minicpmv" or config.get("architectures") not in (None, [], ["MiniCPMV"]):
             raise ValueError("Expected MiniCPMV")
-        version = config.get("version")
-        try:
-            version = float(version)
-        except (TypeError, ValueError):
-            version = None
+        version = _minicpmv_version(config)
         if version not in _DECODERS:
-            raise ValueError("Standalone MiniCPM-V requires version 2.5, 2.6, 4.0, or 4.5")
+            raise ValueError("Standalone MiniCPM-V requires version 1.0, 2.0, 2.5, 2.6, 4.0, or 4.5")
         self.config = config
         self.version = version
         self.query_num = _positive_int(config.get("query_num", 64), "query_num")
@@ -66,28 +96,59 @@ class StandaloneMiniCPMV(_ImageTokenDecoder):
         self.llm = decoder(text)
         self._text_forward = self.llm.forward
         self._text_dispatch = self.llm.continuous_dispatch
-        vision = _VISION_DEFAULTS | (config.get("vision_config") or {})
-        count = _positive_int(vision["num_hidden_layers"], "vision num_hidden_layers")
-        vision["num_hidden_layers"] = count - int(config.get("drop_vision_last_layer", True))
-        vision["vision_use_head"] = False
-        self.vpm = _StripEncoder(vision)
+        if version < 2.5:
+            vision = _original_vision(config)
+            self.vpm = FusedPatchEncoder(vision, resize_positions=True, hidden_act="gelu")
+            vision_width = vision["width"]
+        else:
+            vision = _VISION_DEFAULTS | (config.get("vision_config") or {})
+            count = _positive_int(vision["num_hidden_layers"], "vision num_hidden_layers")
+            vision["num_hidden_layers"] = count - int(config.get("drop_vision_last_layer", True))
+            vision["vision_use_head"] = False
+            self.vpm = _StripEncoder(vision)
+            vision_width = vision["hidden_size"]
         self.resampler = Resampler(SimpleNamespace(
             hidden_size=text["hidden_size"], query_num=self.query_num, version=version,
             batch_3d_resampler=config.get("batch_3d_resampler", True),
-        ), vision["hidden_size"])
+        ), vision_width)
         self.eval()
 
     def get_input_embeddings(self):
         return self.llm.token_embedding
 
+    def normalize_checkpoint_index(self, index):
+        if self.version >= 2.5:
+            return index
+        return rename_checkpoint_keys(index, lambda key: tile_checkpoint_name(key, "vpm.blocks."), "MiniCPM-V")
+
+    def checkpoint_export_key(self, name):
+        return tile_checkpoint_name(name, "vpm.blocks.", export=True)
+
     def prepare_tiles(self, tiles):
         """Pack one prompt's already resized and normalized CHW image tiles."""
+        if self.version < 2.5:
+            return {"pixel_values": [list(tiles)]}
         patch = self.vpm.embeddings.patch_embedding.kernel_size
         packed, sizes = pack_image_tiles(tiles, patch)
         return {
             "pixel_values": [list(packed[0].split((sizes.prod(-1) * patch[1]).tolist(), dim=-1))],
             "tgt_sizes": [sizes],
         }
+
+    def _encode_original_tiles(self, pixels):
+        patch = self.vpm.patch_embed.proj
+        features = []
+        for image in pixels:
+            if not torch.is_tensor(image) or image.ndim != 3 or image.size(0) != patch.in_channels:
+                raise ValueError("Original MiniCPM-V expects CHW image tiles")
+            sizes = tuple(zip(image.shape[-2:], patch.kernel_size, strict=True))
+            if any(size < step or size % step for size, step in sizes):
+                raise ValueError("Original MiniCPM-V image tiles require complete patches")
+            if self.version == 1.0 and image.size(-2) != image.size(-1):
+                raise ValueError("Original MiniCPM-V expects square image tiles")
+            grid = torch.tensor([[size // step for size, step in sizes]], dtype=torch.int32, device="cpu")
+            features.append(self.resampler(self.vpm(image.unsqueeze(0)), grid))
+        return torch.cat(features)
 
     def _encode_tiles(self, pixels, sizes, temporal_ids):
         patch = self.vpm.embeddings.patch_embedding
@@ -134,6 +195,9 @@ class StandaloneMiniCPMV(_ImageTokenDecoder):
             if any(value is not None for value in (tgt_sizes, image_bound, temporal_ids)):
                 raise ValueError("MiniCPM-V media metadata requires pixel_values")
             return None
+        original = self.version < 2.5
+        if original and tgt_sizes is None:
+            tgt_sizes = [None] * len(pixel_values)
         if (
             input_ids.ndim != 2
             or tgt_sizes is None
@@ -142,7 +206,7 @@ class StandaloneMiniCPMV(_ImageTokenDecoder):
             or (temporal_ids is not None and len(temporal_ids) != input_ids.size(0))
         ):
             raise ValueError("Supply one pixel_values, tgt_sizes, and image_bound row per text prompt")
-        embeds = self.get_input_embeddings()(input_ids)
+        embeds = self.llm.embed(input_ids)
         if temporal_ids is None:
             temporal_ids = [None] * len(pixel_values)
         for row, (pixels, sizes, bounds, time) in enumerate(zip(
@@ -158,7 +222,8 @@ class StandaloneMiniCPMV(_ImageTokenDecoder):
                 indices.extend(range(start, end))
             if len(indices) != len(set(indices)) or not len(pixels):
                 raise ValueError("Image bounds must select exactly one position for every resampled query")
-            features = self._encode_tiles(pixels, sizes, time).flatten(0, 1)
+            features = self._encode_original_tiles(pixels) if original else self._encode_tiles(pixels, sizes, time)
+            features = features.flatten(0, 1)
             if len(indices) != features.size(0):
                 raise ValueError("Image bounds must select exactly one position for every resampled query")
             embeds[row, indices] = features.to(embeds)

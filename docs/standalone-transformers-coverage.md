@@ -711,21 +711,25 @@ The physical checkpoint inventory matched all 779 released tensor names and shap
 
 ## Decode legacy MiniCPM-V from prepared media
 
-The standalone `minicpmv` route accepts versions 2.5, 2.6, 4.0, and 4.5. It preserves the released `llm`, `vpm`, and `resampler` tensor names. Weight-only AWQ GEMM and GPTQ conversion pack the seven language projections in each layer. Activation-calibrated GPTQ also accepts prepared media rows, so the image or video embeddings participate in language projection calibration. [Pinned MiniCPM-V 4 release](https://huggingface.co/openbmb/MiniCPM-V-4/tree/c0d840f2874630f618bb5e6b23c697de4d76f055)
+The standalone `minicpmv` route accepts the original MiniCPM-V and versions 2, 2.5, 2.6, 4.0, and 4.5. It preserves the released `llm`, `vpm`, and `resampler` tensor names. Weight-only AWQ GEMM and GPTQ conversion pack the seven language projections in each layer. Activation-calibrated GPTQ also accepts prepared media rows, so the image or video embeddings participate in language projection calibration. [Pinned MiniCPM-V release](https://huggingface.co/openbmb/MiniCPM-V/tree/7cf70e2964c456f423666e2c183bcd4c87f4fd4b) · [Pinned MiniCPM-V 2 release](https://huggingface.co/openbmb/MiniCPM-V-2/tree/b9a02dbfcc87e471b13f8d1c6963747db31427db) · [Pinned MiniCPM-V 4 release](https://huggingface.co/openbmb/MiniCPM-V-4/tree/c0d840f2874630f618bb5e6b23c697de4d76f055)
 
-Pass normalized, resized CHW tiles to `prepare_tiles` for a single prompt. It returns nested `pixel_values` and `tgt_sizes` ready for direct forward, conversion, or `continuous_dispatch`. Supply `image_bound` as one sequence of half-open token intervals per prompt. Each interval marks the positions to replace with resampled image features. MiniCPM-V 4.5 also accepts `temporal_ids`, with one list of frame IDs per temporal group. Text and prepared media can decode concurrently. Text requests reuse radix prefixes when their RoPE factors are fixed. Each media request owns its prompt pages.
+Pass normalized, resized CHW tiles to `prepare_tiles` for a single prompt. It returns nested `pixel_values` ready for direct forward, conversion, or `continuous_dispatch`. Versions 2.5 through 4.5 also return `tgt_sizes` for the flattened patch strips. Supply `image_bound` as one sequence of half-open token intervals per prompt. Each interval marks the positions to replace with resampled image features. MiniCPM-V 4.5 also accepts `temporal_ids`, with one list of frame IDs per temporal group. Text and prepared media can decode concurrently. Text requests reuse radix prefixes when their RoPE factors are fixed. Each media request owns its prompt pages.
+
+Original MiniCPM-V and MiniCPM-V 2 use a fused-QKV SigLIP tower with resized learned positions and the scaled MiniCPM decoder. Their `prepare_tiles` passes CHW crops through with no separate `tgt_sizes`. Use complete 14-pixel patches and square crops for the original release. MiniCPM-V 2 also accepts rectangular crops. For their release configs without a `version` field, `slice_mode` selects MiniCPM-V 2 when the original MiniCPM scaling and vision encoder fields identify this model.
+
+Both original releases preserve all 694 source tensor names and shapes before conversion. Installed-wheel GB10 tests of the full original AWQ and MiniCPM-V 2 GPTQ v2 checkpoints matched visual embeddings and interleaved tokens exactly. The largest checked prefill or cached logit errors were `1.23e-4` and `1.91e-4`, respectively.
 
 ```mermaid
 flowchart TD
-    A["Prepared prompt with patch strips and image bounds"] --> B["StandaloneMiniCPMV.media_embeddings"]
+    A["Prepared prompt with crops or patch strips and image bounds"] --> B["StandaloneMiniCPMV.media_embeddings"]
     B --> C["SigLIP patch encoder and shared Resampler"]
     C --> D["Replace the bounded token embeddings"]
-    D --> E["Llama or Qwen language decoder"]
+    D --> E["MiniCPM, Llama or Qwen language decoder"]
     D --> F["Layerwise GPTQ calibration"]
     E --> G["Shared paged KV and continuous dispatch"]
 ```
 
-Original MiniCPM-V and MiniCPM-V 2 use a different vision tower and are outside this standalone route. Raw media preprocessing remains in the integrated processor. MiniCPM-V 4.6 has its own checkpoint and media layout.
+Raw media preprocessing remains in the integrated processor. MiniCPM-V 4.6 has its own checkpoint and media layout.
 
 ## Calibration coverage
 
