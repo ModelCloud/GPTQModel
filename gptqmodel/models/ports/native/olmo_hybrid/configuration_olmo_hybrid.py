@@ -15,16 +15,17 @@
 # limitations under the License.
 
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 from transformers.utils.type_validators import interval
 
+from ..decoder_geometry import InferredHeadDim
+
 
 @auto_docstring(checkpoint="allenai/Olmo-Hybrid-7B")
 @strict
-class OlmoHybridConfig(PreTrainedConfig):
+class OlmoHybridConfig(InferredHeadDim, PreTrainedConfig):
     r"""
     linear_num_key_heads (`int`, *optional*):
         Number of key heads for the linear attention layers. Defaults to `num_attention_heads`.
@@ -87,6 +88,7 @@ class OlmoHybridConfig(PreTrainedConfig):
     intermediate_size: int = 11008
     num_hidden_layers: int = 32
     num_attention_heads: int = 30
+    head_dim: int | None = None
     num_key_value_heads: int | None = None
     hidden_act: str = "silu"
     max_position_embeddings: int = 65536
