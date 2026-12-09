@@ -17,10 +17,11 @@
 import math
 
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
+
+from ..decoder_geometry import InferredHeadDim
 
 
 @auto_docstring(checkpoint="microsoft/Phi-4-multimodal-instruct")
@@ -153,7 +154,7 @@ class Phi4MultimodalAudioConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="microsoft/Phi-4-multimodal-instruct")
 @strict
-class Phi4MultimodalConfig(PreTrainedConfig):
+class Phi4MultimodalConfig(InferredHeadDim, PreTrainedConfig):
     r"""
     original_max_position_embeddings (`int`, *optional*, defaults to 4096):
         The maximum sequence length that this model was trained with. This is used to determine the size of the
@@ -192,6 +193,7 @@ class Phi4MultimodalConfig(PreTrainedConfig):
     intermediate_size: int = 8192
     num_hidden_layers: int = 32
     num_attention_heads: int = 32
+    head_dim: int | None = None
     num_key_value_heads: int | None = 8
     resid_pdrop: float | int = 0.0
     embd_pdrop: float | int = 0.0
