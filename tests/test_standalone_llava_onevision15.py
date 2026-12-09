@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Exercise OneVision's released layout and isolated media KV paths."""
 
+import json
+
 import pytest
 import torch
 from safetensors.torch import save_file
@@ -203,3 +205,69 @@ def test_invalid_onevision_calibration_rows_never_publish(tmp_path):
                 source, target, group_size=16, checkpoint_format="gptq_v2", calibration_data=[row | update],
             )
         assert not target.exists()
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+@torch.inference_mode()
+def test_onevision_raw_media_processor_drives_pack_reload_and_dispatch(tmp_path, legacy):
+    pytest.importorskip("tokenicer_serialized")
+    from tokenizers import AddedToken, Tokenizer, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.llava_onevision1_5.processing import LlavaOnevision15Processor
+    from gptqmodel.models.ports.native.qwen2_vl.image_processing_qwen2_vl import Qwen2VLImageProcessor
+    from gptqmodel.models.ports.native.qwen2_vl.video_processing_qwen2_vl import Qwen2VLVideoProcessor
+    from gptqmodel_torch.onevision15_processor import OneVision15Processor
+
+    source, reference_model, _, _ = _onevision_source(tmp_path, "cpu")
+    image_marker, video_marker = "<|image_pad|>", "<|video_pad|>"
+    vocab = {str(i): i for i in range(128) if i not in (0, 3, 4, 97, 98)}
+    vocab.update({"[UNK]": 0, "compare": 3, "details": 4, image_marker: 97, video_marker: 98})
+    backend = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
+    backend.pre_tokenizer = pre_tokenizers.Whitespace()
+    backend.add_special_tokens([AddedToken(value, special=True) for value in (image_marker, video_marker)])
+    backend.save(str(source / "tokenizer.json"))
+    settings = {"patch_size": 2, "temporal_patch_size": 1, "merge_size": 2, "min_pixels": 64, "max_pixels": 256}
+    video_settings = settings if legacy else {**settings, "max_pixels": 144}
+    if legacy:
+        sidecar = {**settings, "size": {"shortest_edge": 32, "longest_edge": 512}}
+        (source / "preprocessor_config.json").write_text(json.dumps(sidecar))
+    else:
+        (source / "processor_config.json").write_text(json.dumps({
+            "image_processor": settings, "video_processor": video_settings,
+        }))
+    reference = LlavaOnevision15Processor(
+        image_processor=Qwen2VLImageProcessor(**settings),
+        video_processor=Qwen2VLVideoProcessor(**video_settings, do_sample_frames=False, cap_pixels_per_frame=False),
+        tokenizer=PreTrainedTokenizerFast(tokenizer_object=backend, unk_token="[UNK]"),
+    )
+    prompt = f"compare {image_marker} {video_marker} {image_marker} details"
+    rng = torch.Generator().manual_seed(54)
+    small, large = (torch.randint(256, (3, h, w), dtype=torch.uint8, generator=rng) for h, w in ((3, 7), (18, 19)))
+    video = torch.stack((large, large.flip(-1), large.flip(-2)))
+    expected = reference(text=prompt, images=[small, large], videos=[video], return_tensors="pt")
+    process = OneVision15Processor.from_checkpoint(source)
+    row = process(prompt, images=[small, large], videos=video)
+    for key, value in row.items():
+        torch.testing.assert_close(value, expected[key], rtol=0, atol=0)
+    with pytest.raises(ValueError, match="one image per"):
+        process(prompt, images=small, videos=video)
+    with pytest.raises(ValueError, match="decoded uint8 RGB frames"):
+        process(video_marker, videos=large)
+
+    packed = tmp_path / "packed-processor"
+    quantize_checkpoint(source, packed, calibration_data=[row], group_size=16, checkpoint_format="gptq_v2")
+    reloaded = OneVision15Processor.from_checkpoint(packed)(prompt, images=[small, large], videos=video)
+    for key, value in row.items():
+        torch.testing.assert_close(value, reloaded[key], atol=0, rtol=0)
+    model = load_checkpoint(packed, dtype=torch.float32)
+    reference_model.load_state_dict(unpack_weights(dict(checkpoint_tensors(packed)), "gptq_v2", 16, torch.float32))
+    ids = reloaded["input_ids"]
+    media = {key: value for key, value in reloaded.items() if key != "input_ids"}
+    prefill, cached, tokens = _trace(reference_model, ids, media)
+    got, got_cached, _ = _trace(model, ids, media)
+    torch.testing.assert_close(got.logits, prefill.logits, atol=4e-6, rtol=4e-5)
+    torch.testing.assert_close(got_cached, cached, atol=4e-6, rtol=4e-5)
+    engine = model.continuous_dispatch()
+    engine.submit("media", ids[0].tolist(), max_new_tokens=3, processor_inputs=reloaded)
+    assert [token for _ in range(3) for _, token, _ in engine.step()] == tokens
