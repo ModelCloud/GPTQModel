@@ -123,7 +123,7 @@ class Ernie4_5PreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": Ernie4_5DecoderLayer, "attentions": Ernie4_5Attention}
 
 
-class Ernie4_5Model(Ernie4_5PreTrainedModel):
+class Ernie4_5Model(CausalMaskDecoderForward528, Ernie4_5PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -134,8 +134,6 @@ class Ernie4_5Model(Ernie4_5PreTrainedModel):
         self.rotary_emb = Ernie4_5RotaryEmbedding(config)
         self.gradient_checkpointing = False
         self.post_init()
-
-    forward = CausalMaskDecoderForward528.forward
 
 
 class Ernie4_5ForCausalLM(SlicedCausalLMForward528, Ernie4_5PreTrainedModel, GenerationMixin):

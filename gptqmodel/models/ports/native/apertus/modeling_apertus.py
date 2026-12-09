@@ -116,7 +116,7 @@ class ApertusPreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": ApertusDecoderLayer, "attentions": ApertusAttention}
 
 
-class ApertusModel(ApertusPreTrainedModel):
+class ApertusModel(CausalMaskDecoderForward, ApertusPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -127,8 +127,6 @@ class ApertusModel(ApertusPreTrainedModel):
         self.rotary_emb = ApertusRotaryEmbedding(config)
         self.gradient_checkpointing = False
         self.post_init()
-
-    forward = CausalMaskDecoderForward.forward
 
 
 class ApertusForCausalLM(SlicedCausalLMForward, ApertusPreTrainedModel, GenerationMixin):
