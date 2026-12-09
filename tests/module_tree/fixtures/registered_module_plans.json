@@ -1315,7 +1315,7 @@
         ["self_attn.qkv_proj"],
         ["self_attn.o_proj"],
         ["post_attention_layernorm:!"],
-        ["mlp.gate_proj", "mlp.up_proj"],
+        ["mlp.gate_up_proj"],
         ["mlp.down_proj"]
       ]
     },

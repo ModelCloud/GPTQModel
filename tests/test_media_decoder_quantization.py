@@ -45,7 +45,9 @@ def test_media_decoder_quantization(model_type, tmp_path):
     wrapper.quantize(CalibrationConfig(dataset=[batch]*4, min_length=1, batch_size=1), backend=BACKEND.TORCH)
     packed = {name for name, mod in wrapper.model.named_modules() if isinstance(mod, BaseQuantLinear)}
     prefix = "model.language_model.layers.0." if model_type == "got_ocr2" else "model.layers.0."
-    assert len(packed) == (7 if model_type == "got_ocr2" else 5)
+    # got_ocr2 has split q/k/v and gate/up projections; phi4_multimodal fuses
+    # both pairs into qkv_proj and gate_up_proj.
+    assert len(packed) == (7 if model_type == "got_ocr2" else 4)
     assert all(name.startswith(prefix) for name in packed)
     out = tmp_path / "packed"
     wrapper.save(str(out))
