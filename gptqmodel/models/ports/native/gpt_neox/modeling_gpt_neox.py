@@ -45,7 +45,7 @@ class GPTNeoXRotaryEmbedding(RotaryEmbeddingForward, nn.Module):
 
     @staticmethod
     def compute_default_rope_parameters(config, device=None, seq_len=None, layer_type=None):
-        width = getattr(config, "head_dim", config.hidden_size // config.num_attention_heads)
+        width = config.head_dim
         width = int(width * config.rope_parameters.get("partial_rotary_factor", 1.0))
         exponent = torch.arange(0, width, 2, device=device).float() / width
         return 1.0 / (config.rope_parameters["rope_theta"] ** exponent), 1.0
