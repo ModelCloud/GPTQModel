@@ -3,6 +3,15 @@
 """Parameter-free tensor operations shared by production and standalone decoders."""
 
 import torch
+from torch.nn import functional as F
+
+
+def linear_with_checkpoint_bias(x, weight, bias):
+    if bias is None or bias.dtype == x.dtype:
+        return F.linear(x, weight, bias)
+    dtype = torch.float64 if x.dtype == torch.float64 else torch.float32
+    with torch.autocast(x.device.type, enabled=False):
+        return F.linear(x.to(dtype), weight.to(dtype), bias.to(dtype)).to(x.dtype)
 
 
 def fixed_row_projection(x, project, rows):

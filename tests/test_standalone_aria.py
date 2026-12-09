@@ -229,7 +229,7 @@ def test_aria_legacy_reduction_preserves_bf16_slot_sum(device):
     routed = torch.tensor([[0, 1, 2]], device=device)
     weights = torch.full((1, 3), 0.25, dtype=tokens.dtype, device=device)
     out = apply_experts(tokens, (lambda x: 8192 * x, lambda x: 4 * x, lambda x: -8192 * x),
-                        routed, weights, reduce_slots=True)
+                        routed, weights, reduction="slot_sum")
     torch.testing.assert_close(out, tokens, atol=0, rtol=0)
 
 

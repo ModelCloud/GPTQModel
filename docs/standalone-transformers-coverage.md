@@ -220,6 +220,37 @@ The decoder applies RMS normalization to the projected Q and K channels before s
 
 The released M2, M2.1, M2.5 and M2.7 shard headers have the same 96,103 tensor names and shapes. The released-weight numerical checks use two layers and two of the original experts from M2 and M2.7, retaining the original attention and expert projection widths. [M2](https://huggingface.co/MiniMaxAI/MiniMax-M2/tree/2a6104622dd83ee7e424e7d218736021a56745bd), [M2.1](https://huggingface.co/MiniMaxAI/MiniMax-M2.1/tree/369ab97103ad5fa93f79081d1733529520d408fa), [M2.5](https://huggingface.co/MiniMaxAI/MiniMax-M2.5/tree/36f171c15db66576b4b40a4011eb77fe9ac770c2), [M2.7](https://huggingface.co/MiniMaxAI/MiniMax-M2.7/tree/0a6536713b0b03f3be97494e5cf8d22f668a3164)
 
+## MiniMax M3 text generation
+
+Use the standalone converter to extract and pack the language weights from a local MiniMax M3 BF16 release. It writes a `minimax_m3_vl_text` checkpoint and copies the local tokenizer and generation sidecars. `checkpoint_format="gptq_v2"` selects GPTQ v2 weight-only RTN. The default uses the AWQ GEMM layout.
+
+```python
+from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch.checkpoint import quantize_minimax_m3_text_checkpoint
+
+path = quantize_minimax_m3_text_checkpoint("/path/to/MiniMax-M3", "/path/to/m3-text-awq")
+model = load_checkpoint(path, device="cuda")
+engine = model.continuous_dispatch()
+```
+
+| Entry point | Before | Current |
+| --- | --- | --- |
+| Released BF16 language weights | Integrated multimodal checkpoint | Standalone INT4 text extraction |
+| Packed text generation | Integrated runtime | CPU and CUDA decoding with paged KV and radix prefix reuse |
+
+```mermaid
+flowchart LR
+    A[BF16 release language weights] --> B[INT4 text checkpoint]
+    B --> C[Full or indexed text attention]
+    C --> D[Page-backed index-key and main KV streams]
+    D --> E[Causal attention over selected blocks]
+    E --> F[Text logits and continuous dispatch]
+```
+
+Indexed layers score each causal key block by its strongest index-key match and reserve the configured local blocks before selecting the remaining blocks. Query tiles bound the score and gather intermediates. Main attention gathers only the selected keys and values. Request pages hold the index keys alongside main KV through prefix sharing. Routed layers keep the gate and its selection bias in FP32 and combine an independently packed shared SwiGLU-OAI expert with the weighted routed experts.
+
+The BF16 release has 22,893 language tensors and 22,422 packable projections. The numerical check uses its first indexed layer with the original attention, hidden and expert widths, and two released experts. The parent `minimax_m3_vl` media route requires temporal Conv3d patches, a segmented 3D-rotary vision encoder and a separate spatial-merge projector. The MXFP8 and M3.1-Flash releases need additional source weight decoders. [MiniMax M3 BF16](https://huggingface.co/MiniMaxAI/MiniMax-M3/tree/8f11016727d9e05be3ca12d45ce8ad88ccb2bafe), [MiniMax M3 MXFP8](https://huggingface.co/MiniMaxAI/MiniMax-M3-MXFP8/tree/d2be410f483297907301ec94fdf0ca5385f9b169), [MiniMax M3.1 Flash](https://huggingface.co/MiniMaxAI/MiniMax-M3.1-Flash/tree/ce7f4df87d2e05262f5775f373dac4772f134041)
+
 ## Reusing port implementations
 
 Keep the installed Transformers implementation as the development oracle for the integrated surface. Move shared inference code into ordinary modules under `gptqmodel_torch`. Existing integrated ports can import those modules and keep their Transformers-facing config, pretrained-model, processor and output wrappers. The standalone loader imports the shared modules directly. This direction avoids importing `gptqmodel` during standalone startup and avoids installing a substitute package named `transformers`.
@@ -337,6 +368,26 @@ MPT preserves fused QKV, ALiBi, and the checkpoint's optional projection clippin
 
 MiMo 7B uses the packed Qwen2 decoder and its paged KV cache for continuous generation. The standalone converter supports weight-only AWQ and calibrated GPTQ. It preserves the dense multi-token prediction tensors in the checkpoint for speculative-decoding consumers. Ordinary generation loads the causal decoder weights.
 
+The `gpt_oss` route accepts the original 20B and 120B MXFP4 safetensors. The published expert banks use packed E2M1 values, E8M0 block-32 scales, and separate biases. Loading retains those buffers and decodes only the current expert's output tile. Attention preserves the learned sink inside the softmax and alternates the checkpoint's full and sliding windows. Continuous dispatch uses the shared paged KV and radix cache.
+
+| Entry point | Before | After |
+| --- | --- | --- |
+| `load_checkpoint` on the original GPT-OSS release | Integrated loader | Direct MXFP4 inference and paged decoding |
+| `quantize_checkpoint` on GPT-OSS | Integrated model conversion | Standalone weight-only AWQ GEMM or GPTQ v2 from the release or a dense checkpoint |
+
+```mermaid
+flowchart LR
+    R[GPT-OSS safetensors] --> V[Validate expert banks and projection shapes]
+    V --> N[Load native MXFP4 buffers]
+    V --> B[Decode bounded weight tiles and preserve biases]
+    B --> P[Pack INT4 projections]
+    P --> G[Load standalone decoder]
+    N --> G
+    G --> K[Alternating full and sliding paged KV]
+```
+
+Pass `group_size=64` or `group_size=32` for these releases. The expert and attention input widths include 2,880 channels. Weight-only conversion preserves the original interleaved gate and up channels as separate packed projections, and keeps the router, sinks, norms, and projection biases in floating point. The original expert values and scales use 4.25 bits per weight before bias storage. Standalone INT4 uses 4.3125 bits per packed weight with 64-element groups, BF16 scales and INT4 zero points. GPTQ v2 additionally stores `g_idx` with one INT32 entry per input channel. [Pinned GPT-OSS 20B checkpoint](https://huggingface.co/openai/gpt-oss-20b/tree/6cee5e81ee83917806bbde320786a8fb61efebee) · [Pinned GPT-OSS 120B checkpoint](https://huggingface.co/openai/gpt-oss-120b/tree/b5c939de8f754692c1647ca79fbf85e8c1e70f8a) · [OpenAI Torch reference](https://github.com/openai/gpt-oss/tree/277020131d524f06bed5f66b694a92ed7f6e5224/gpt_oss/torch)
+
 RoBERTa-PreLayerNorm keeps its pre-attention, pre-MLP, and final norms in the checkpoint's original locations. The ELECTRA causal generator keeps its factored embeddings and uses GELU in the prediction head even when the decoder blocks select another activation. Both reuse the standalone BERT decoder and cache.
 
 The `xmod` route loads `XmodForCausalLM` safetensors checkpoints with `is_decoder=true`. Weight-only INT4 AWQ GEMM and GPTQ v2 pack the decoder's self-attention and feed-forward projections. Language adapters, norms, and optional encoder cross-attention projections remain floating point. Each row uses its `lang_ids` index into the checkpoint's `languages` array. Omit `lang_ids` in a new forward to use `default_language`, or in a cached continuation to keep the existing selection. Pass a single language ID in `processor_inputs={"lang_ids": [language_id]}` for continuous dispatch. Explicit language choices and optional encoder states remain request-local. Each request retains its paged KV through generation.
@@ -361,6 +412,25 @@ The `llava_qwen2` route supports FastVLM and CLIP-based visual towers with a Qwe
 Nemotron-H text uses separate recurrent, attention, dense MLP, and expert blocks in the order specified by the checkpoint. Requests retain Mamba2 state and KV pages only for the layers that use them. The 8B dense-text and sparse Nano checkpoint schemas were checked. The standalone route serves the causal language model without auxiliary MTP blocks.
 
 CWM uses Llama decoder blocks with full or sliding attention according to each layer's schedule. Sarvam-105B reuses DeepSeek's compressed latent cache and normalizes released expert tensor names during load. JAIS 2 uses affine LayerNorm and squared ReLU with the shared dense projection layer. Megatron-BERT and RemBERT use the same causal checkpoint and request-cache path as the other BERT variants, with their own checkpoint names and embedding widths.
+
+The Bailing GQA route keeps published `attention.query_key_value` and `attention.dense` tensor names through packing and reload. Lite and Plus use full-head rotary, softmax routing, and a column-normalized language-model head. Mini 2.0, Flash 2.0, and 1T use partial rotary, separate per-head query and key norms, and group-limited sigmoid routing. The shared eager attention implementation preserves the rounding of scores and probabilities in the activation dtype. Routed terms accumulate in FP32 before the shared expert branch is added.
+
+| Route | Before | After |
+| --- | --- | --- |
+| `bailing_moe` GQA | Integrated Transformers loader | Standalone weight-only INT4 conversion, packed reload, and paged continuous text decoding |
+
+```mermaid
+flowchart LR
+    C[Bailing GQA checkpoint] --> Q[quantize_checkpoint]
+    Q --> L[load_checkpoint]
+    L --> A[Fused QKV and paged KV]
+    L --> M[Shared and routed experts]
+    M --> R[FP32 accumulation]
+```
+
+The pinned checkpoint inventories contain 5,603 tensors per Lite release and 17,603 tensors for Plus. [Ling-lite](https://huggingface.co/inclusionAI/Ling-lite/tree/d80333a0f637caa11a37629af46e0c0cf387de45) · [Ring-lite](https://huggingface.co/inclusionAI/Ring-lite/tree/237e860a5d7eec45a6bd9dcc8301a77708c62bd3) · [Ling-plus](https://huggingface.co/inclusionAI/Ling-plus/tree/a31ce668a94c64d9bff94c456f42a1c7acd39e43)
+
+The other GQA releases contain 14,813 tensors per Mini 2.0 release, 24,161 tensors per Flash 2.0 release, and 59,243 tensors per 1T release. [Ling-mini-2.0](https://huggingface.co/inclusionAI/Ling-mini-2.0/tree/a810f6416bc4e1e29c9d7f271dd2fa7e56e71eab) · [Ring-mini-2.0](https://huggingface.co/inclusionAI/Ring-mini-2.0/tree/e807a1d16dc358dd7fcc46f0ad243a743adc2439) · [Ling-flash-2.0](https://huggingface.co/inclusionAI/Ling-flash-2.0/tree/96f9b7a73e531b0ca05f8839ea9f271948ad8ea4) · [Ring-flash-2.0](https://huggingface.co/inclusionAI/Ring-flash-2.0/tree/a73b44bcef0a7cb682a6dbd392a985a44b76913c) · [Ling-1T](https://huggingface.co/inclusionAI/Ling-1T/tree/9fd8c406bbd60bdad34dcd8be6af6f1896d7e8da) · [Ring-1T](https://huggingface.co/inclusionAI/Ring-1T/tree/97ba07d0e076408786be22a9332875599f03833c)
 
 The LFM2-MoE route retains released `w1`, `w3`, and `w2` expert names. It reads fused source weights through checked shard ranges and keeps convolution state through the dense LFM2 cache. Granite 4.0 H-Tiny uses shared Mamba2 and attention layers with routed and shared experts in the released schedule. Baichuan 1 and 2 select rotary or ALiBi by checkpoint layout. Instella uses the shared OLMo2 query and key projection path with full-width RMS normalization before splitting into heads.
 

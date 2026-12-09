@@ -11,7 +11,7 @@ from functools import partial
 
 import torch
 
-from .nn import fixed_row_projection
+from .nn import fixed_row_projection, linear_with_checkpoint_bias
 
 
 AWQ_ORDER = [0, 2, 4, 6, 1, 3, 5, 7]
@@ -391,4 +391,4 @@ def awq_linear(x, qweight, qzeros, scales, *, bits, group_size, bias=None, row_t
 
             output = fixed_row_projection(flat, project, row_tile_size)
             return output.to(x.dtype).reshape(*x.shape[:-1], columns)
-    return fixed_row_projection(x, partial(torch.nn.functional.linear, weight=weight.T, bias=bias), row_tile_size)
+    return fixed_row_projection(x, partial(linear_with_checkpoint_bias, weight=weight.T, bias=bias), row_tile_size)
