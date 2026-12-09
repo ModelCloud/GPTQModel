@@ -53,7 +53,7 @@ class CohereRotaryEmbedding(nn.Module):
 
     @staticmethod
     def compute_default_rope_parameters(config, device=None, seq_len=None):
-        width = getattr(config, "head_dim", config.hidden_size // config.num_attention_heads)
+        width = config.head_dim
         exponent = torch.arange(0, width, 2, device=device, dtype=torch.float32) / width
         return (config.rope_parameters["rope_theta"] ** exponent).reciprocal(), 1.0
 
@@ -83,7 +83,7 @@ class CohereAttention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.head_dim = getattr(config, "head_dim", config.hidden_size // config.num_attention_heads)
+        self.head_dim = config.head_dim
         self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout

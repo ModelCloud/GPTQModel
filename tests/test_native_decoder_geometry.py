@@ -4,6 +4,7 @@
 import pytest
 
 from gptqmodel.models.ports.native.afmoe.configuration_afmoe import AfmoeConfig
+from gptqmodel.models.ports.native.cohere.configuration_cohere import CohereConfig
 from gptqmodel.models.ports.native.dots1.configuration_dots1 import Dots1Config
 from gptqmodel.models.ports.native.glm.configuration_glm import GlmConfig
 from gptqmodel.models.ports.native.hy_v3.configuration_hy_v3 import HYV3Config
@@ -15,7 +16,7 @@ from gptqmodel.models.ports.native.smollm3.configuration_smollm3 import SmolLM3C
 from gptqmodel.models.ports.native.starcoder2.configuration_starcoder2 import Starcoder2Config
 
 
-@pytest.mark.parametrize("config_cls", [AfmoeConfig, OlmoConfig, Olmo3Config, Starcoder2Config, SmolLM3Config, Qwen2MoeConfig, MiniMaxConfig, GlmConfig, Dots1Config])
+@pytest.mark.parametrize("config_cls", [AfmoeConfig, CohereConfig, OlmoConfig, Olmo3Config, Starcoder2Config, SmolLM3Config, Qwen2MoeConfig, MiniMaxConfig, GlmConfig, Dots1Config])
 def test_load_overrides_precede_head_width_derivation(config_cls, tmp_path):
     checkpoint = {"hidden_size": 32, "num_attention_heads": 4, "head_dim": None}
     config, unused = config_cls.from_dict(checkpoint, hidden_size=64, return_unused_kwargs=True, unrelated=True)

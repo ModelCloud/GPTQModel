@@ -21,15 +21,16 @@
 """Cohere model configuration"""
 
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..decoder_geometry import InferredHeadDim
+
 
 @auto_docstring(checkpoint="CohereForAI/c4ai-command-r-v01")
 @strict
-class CohereConfig(PreTrainedConfig):
+class CohereConfig(InferredHeadDim, PreTrainedConfig):
     r"""
     logit_scale (`float`, *optional*, defaults to 0.0625):
         The scaling factor for the output logits.
@@ -71,6 +72,7 @@ class CohereConfig(PreTrainedConfig):
     logit_scale: float | None = 0.0625
     num_hidden_layers: int = 40
     num_attention_heads: int = 64
+    head_dim: int | None = None
     num_key_value_heads: int | None = None
     hidden_act: str = "silu"
     max_position_embeddings: int = 8192
