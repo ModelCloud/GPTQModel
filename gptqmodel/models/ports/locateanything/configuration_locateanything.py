@@ -18,6 +18,15 @@ _DECODER_CONFIGS = {
 _ALLOWED_ATTENTION = (None, "eager", "sdpa")
 
 
+def normalize_block_config(config):
+    """Supply LocateAnything block options for both composite and standalone Qwen decoders."""
+    fields = vars(config)
+    fields.setdefault("block_size", 6)
+    fields.setdefault("text_mask_token_id", 151676)
+    fields.setdefault("causal_attn", False)
+    return config
+
+
 def normalize_attn_implementation(value):
     """Map the checkpoint's ``magi`` backend to SDPA and reject anything but eager/SDPA."""
     if value == "magi":
@@ -107,13 +116,10 @@ class LocateAnythingConfig(PreTrainedConfig):
         text_config_class = _DECODER_CONFIGS.get(architecture)
         if text_config_class is None:
             raise ValueError(f"Unsupported LocateAnything decoder: {architecture}")
-        text.setdefault("block_size", 6)
-        text.setdefault("text_mask_token_id", 151676)
-        text.setdefault("causal_attn", False)
         text["architectures"] = [architecture]
         text.pop("_attn_implementation", None)
         text.pop("model_type", None)
-        self.text_config = text_config_class(**text)
+        self.text_config = normalize_block_config(text_config_class(**text))
 
         self.vision_config._attn_implementation = self._attn_implementation
         self.text_config._attn_implementation = self._attn_implementation
