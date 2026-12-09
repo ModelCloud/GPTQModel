@@ -138,6 +138,22 @@ def _dense_reference(packed, config, device):
     return model
 
 
+@torch.inference_mode()
+def test_minimax_m3_expert_accepts_gated_mlp_activation_argument():
+    from gptqmodel_torch.minimax_m3 import _MLPWithSwiGLU
+
+    config = {"hidden_size": 2, "intermediate_size": 2, "swiglu_alpha": 1.5, "swiglu_limit": 2.0}
+    expert = _MLPWithSwiGLU(config, group=None)
+    for projection in (expert.gate_proj, expert.up_proj, expert.down_proj):
+        projection.weight.copy_(torch.eye(2))
+    x = torch.tensor([[-3.0, 4.0], [0.5, -0.25]])
+    gate = x.clamp(max=2.0)
+    expected = (gate * (1.5 * gate).sigmoid()) * (x.clamp(-2.0, 2.0) + 1.0)
+    torch.testing.assert_close(expert(x), expected, rtol=0, atol=0)
+    torch.testing.assert_close(expert(x, torch.square), x.square() * x, rtol=0, atol=0)
+    torch.testing.assert_close(expert(x, activation=torch.square), x.square() * x, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("device", [
     "cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
 ])

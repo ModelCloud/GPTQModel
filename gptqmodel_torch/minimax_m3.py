@@ -8,7 +8,7 @@ from torch.nn import functional as F
 from .checkpoint import CheckpointIndexView, rename_checkpoint_keys, rename_checkpoint_prefixes, split_checkpoint_rows
 from .decoder_variants import _partial_rotary_width
 from .llama import _MLP, _Layer, _positive_float, _positive_int, _rotary, _StandaloneDecoder
-from .llama_layers import swiglu_oai
+from .llama_layers import GatedMLP, swiglu_oai
 from .minimax_m3_attention import MiniMaxM3Cache, MiniMaxM3IndexedAttention, _MiniMaxM3Attention
 from .mixtral import SparseExpertMLP, apply_experts, biased_sigmoid_route, normalize_expert_index
 from .qwen_delta import OffsetRMSNorm
@@ -115,7 +115,9 @@ class _MLPWithSwiGLU(_MLP):
         self.alpha = config["swiglu_alpha"]
         self.limit = config["swiglu_limit"]
 
-    def forward(self, x):
+    def forward(self, x, activation=None):
+        if activation is not None:
+            return GatedMLP.forward(self, x, activation)
         return self.down_proj(swiglu_oai(self.gate_proj(x), self.up_proj(x), self.alpha, self.limit))
 
 
