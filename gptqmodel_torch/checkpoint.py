@@ -400,8 +400,9 @@ def quantize_checkpoint(
     """Convert supported floating-point or block-FP8 safetensors to 4-bit AWQ GEMM or GPTQ.
 
     Supplying unpadded token ID sequences as calibration_data enables sequential
-    GPTQ for supported decoders. OneVision also accepts prepared media inputs
-    alongside token IDs. Conversion without calibration uses RTN.
+    GPTQ for supported decoders. Decoders with media calibration support also
+    accept prepared processor inputs alongside token IDs. Conversion without
+    calibration uses RTN.
     """
     if type(desc_act) is not bool:
         raise ValueError("desc_act must be a boolean")

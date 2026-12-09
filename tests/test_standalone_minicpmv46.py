@@ -37,7 +37,7 @@ def minicpmv46_source(tmp_path_factory):
     return root, config
 
 
-@pytest.mark.parametrize("fmt", ("gemm", "gptq_v2"))
+@pytest.mark.parametrize("fmt", ("gemm", "gptq_v2", "calibrated"))
 @pytest.mark.parametrize("device", ["cpu", pytest.param(
     "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"),
 )])
@@ -47,10 +47,24 @@ def test_packed_minicpmv46_prepared_image_and_video(minicpmv46_source, fmt, devi
 
     from gptqmodel_torch import load_checkpoint
     from gptqmodel_torch.checkpoint import quantize_checkpoint
+    from gptqmodel_torch.vision_patches import pack_image_tiles
 
     root, config = minicpmv46_source
     group = 16
-    packed = quantize_checkpoint(root, root / f"{fmt}-{device}", group_size=group, checkpoint_format=fmt)
+    pixels = torch.linspace(-1, 1, 3 * 8 * 16).reshape(3, 8, 16)
+    options = {}
+    if fmt == "calibrated":
+        image, image_sizes = pack_image_tiles([pixels], (2, 2))
+        video, video_sizes = pack_image_tiles([pixels.transpose(-2, -1)], (2, 2))
+        options = {"calibration_data": [[1, 7, 4, 6], {
+            "input_ids": [[1, 6, 62, 62, 11, 63, 63, 9]],
+            "pixel_values": image, "target_sizes": image_sizes,
+            "pixel_values_videos": video, "target_sizes_videos": video_sizes,
+        }], "desc_act": True}
+    packed = quantize_checkpoint(
+        root, root / f"{fmt}-{device}", group_size=group,
+        checkpoint_format="gemm" if fmt == "gemm" else "gptq_v2", **options,
+    )
     with SafeTensors.load(packed / "model.safetensors") as archive:
         state = {key: archive.torch(key) for key in archive.wire.tensors}
     dense = {key: value for key, value in state.items() if not key.endswith((".qweight", ".qzeros", ".scales", ".g_idx"))}
@@ -63,7 +77,7 @@ def test_packed_minicpmv46_prepared_image_and_video(minicpmv46_source, fmt, devi
     oracle.load_state_dict(dense)
     oracle.to(device)
     model = load_checkpoint(packed, device=device)
-    pixels = torch.linspace(-1, 1, 3 * 8 * 16, device=device).reshape(3, 8, 16)
+    pixels = pixels.to(device)
     image = model.prepare_tiles([pixels])
     video = model.prepare_tiles([pixels.transpose(-2, -1)])
     for mode, count in (("16x", 2), ("4x", 8)):

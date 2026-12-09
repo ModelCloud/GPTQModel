@@ -84,7 +84,7 @@ def _quantize_projection(weight, factor, order, dead, group_size, checkpoint_for
     }
 
 
-def _hidden_batches(data, decoder, embedding, *, media_options=None, encode_media=None):
+def _hidden_batches(data, decoder, embedding, plan, *, media_options=None, encode_media=None):
     batches = []
     for sample in data:
         media, mask = {}, None
@@ -116,10 +116,7 @@ def _hidden_batches(data, decoder, embedding, *, media_options=None, encode_medi
         hidden = None
         if media:
             hidden = encode_media(ids, media)
-        if hidden is None:
-            hidden = decoder.embed(ids)
-        pos = torch.arange(ids.size(1), device=ids.device)[None]
-        batches.append(decoder.add_position_embeddings(decoder.prepare_embeddings(hidden), pos))
+        batches.append(plan.prepare_embeddings(decoder, ids, hidden))
     if not batches:
         raise ValueError("At least one calibration sample is required")
     return batches
@@ -212,6 +209,12 @@ class CalibrationPlan:
 
     def layer_inputs(self, layer):
         return ()
+
+    def prepare_embeddings(self, decoder, ids, hidden):
+        if hidden is None:
+            hidden = decoder.embed(ids)
+        positions = torch.arange(ids.size(1), device=ids.device)[None]
+        return decoder.add_position_embeddings(decoder.prepare_embeddings(hidden), positions)
 
     def initial_layer_inputs(self, model, hidden):
         return getattr(model, "initial_layer_inputs", dict)()
@@ -414,14 +417,17 @@ class _HybridPlan(CalibrationPlan):
         return layer(hidden, positions, mask, None, None)
 
 
-class _LaraMiniPlan(_RoutedGatedPlan, _HybridPlan):
+class _GatedDeltaPlan(_RoutedGatedPlan, _HybridPlan):
     def attention_groups(self, layer):
-        if layer.kind == "linear_attention":
-            return (
-                ("linear_attn.in_proj_qkv", "linear_attn.in_proj_z"),
-                ("linear_attn.out_proj",),
-            )
+        if hasattr(layer, "linear_attn"):
+            inputs = ("in_proj_qkvz",) if layer.linear_attn.combined_projections else ("in_proj_qkv", "in_proj_z")
+            return (tuple(f"linear_attn.{name}" for name in inputs), ("linear_attn.out_proj",))
         return super().attention_groups(layer)
+
+
+class _QwenHybridPlan(_GatedDeltaPlan):
+    def prepare_embeddings(self, decoder, ids, hidden):
+        return decoder.get_input_embeddings()(ids) if hidden is None else hidden
 
 
 class _LfmPlan(_HybridPlan):
@@ -512,6 +518,12 @@ _CALIBRATION_PLANS["minimax"] = _MiniMax01Plan(shared_path="shared_mlp")
 _CALIBRATION_PLANS["mimo_v2"] = _RoutedGatedPlan((("self_attn.qkv_proj",), *_GROUPS[1:]))
 _CALIBRATION_PLANS["spark2_5"] = CalibrationPlan((("self_attn.q_k_v_proj",), ("self_attn.out_proj",), *_GROUPS[2:]))
 _CALIBRATION_PLANS.update(dict.fromkeys(("flint", "qwen2_moe"), _RoutedGatedPlan(shared_path="mlp.shared_expert")))
+_QWEN_HYBRID = _QwenHybridPlan(shared_path="mlp.shared_expert")
+_CALIBRATION_PLANS.update(dict.fromkeys(("qwen3_next", "qwen3_5_text", "qwen3_5_moe_text"), _QWEN_HYBRID))
+_CALIBRATION_PLANS["minicpmv4_6"] = replace(
+    _QWEN_HYBRID, layers="model.language_model.layers",
+    extra_embeddings=("model.vision_tower", "model.merger"), prepared_media=True,
+)
 _CALIBRATION_PLANS["llava_onevision1_5"] = replace(
     _CALIBRATION_PLANS["qwen3"], layers="model.language_model.layers", extra_embeddings=("model.visual",),
     prepared_media=True,
@@ -574,7 +586,7 @@ _CALIBRATION_PLANS.update({
     ),
     "mpt": CalibrationPlan((("attn.Wqkv",), ("attn.out_proj",), ("ffn.up_proj",), ("ffn.down_proj",)), "transformer.blocks"),
     "mellum": _MellumPlan(),
-    "lara_mini": _LaraMiniPlan(shared_path="mlp.shared_expert"),
+    "lara_mini": _GatedDeltaPlan(shared_path="mlp.shared_expert"),
     "olmo_hybrid": _OlmoHybridPlan(),
     "nanochat": CalibrationPlan((*_GROUPS[:2], ("mlp.fc1",), ("mlp.fc2",))),
     "modernbert-decoder": CalibrationPlan(
@@ -659,7 +671,7 @@ def calibrated_decoder_tensors(
         if not plan.prepared_media:
             load_extra_embeddings()
         hidden = _hidden_batches(
-            calibration_data, decoder, embedding,
+            calibration_data, decoder, embedding, plan,
             media_options=model.processor_options if plan.prepared_media else None, encode_media=encode_media,
         )
         # Stateful layers carry each sample's inputs through sequential replay.

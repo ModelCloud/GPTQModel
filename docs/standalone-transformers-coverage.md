@@ -675,11 +675,11 @@ A selected class can still reject a given configuration, quantizer, feature or t
 
 ## Decode MiniCPM-V 4.6 from prepared images and video
 
-The `minicpmv4_6` route converts the released safetensors layout to weight-only AWQ GEMM and GPTQ v2. It packs the Qwen3.5 language projections and keeps the SigLIP vision tower, spatial mergers, tied embeddings, and recurrent state parameters in floating point. [Pinned MiniCPM-V 4.6 release](https://huggingface.co/openbmb/MiniCPM-V-4.6/tree/97328f3c2d70c4645b6a35594807eb6932068635)
+The `minicpmv4_6` route converts the released safetensors layout to weight-only AWQ GEMM or GPTQ v2. GPTQ v2 also accepts calibration rows with prepared image and video patches. It packs the Qwen3.5 language projections and keeps the SigLIP vision tower, spatial mergers, tied embeddings, and recurrent state parameters in floating point. [Pinned MiniCPM-V 4.6 release](https://huggingface.co/openbmb/MiniCPM-V-4.6/tree/97328f3c2d70c4645b6a35594807eb6932068635)
 
 Pass normalized image tiles or video frames packed into a patch row, with a two-column tensor of patch-grid sizes for each modality. `prepare_tiles` packs a list of normalized CHW tensors. The prompt supplies the corresponding image and video placeholder tokens. The `4x` mode skips the vision window merger, and the `16x` mode applies both merger stages.
 
-Continuous dispatch uses the shared paged Qwen3.5 attention and recurrent caches. Text requests can reuse radix prefixes. Each prepared-media request has private pages. The standalone route covers prepared inputs and weight-only quantization. Raw media preprocessing and activation-calibrated GPTQ use other entry points.
+Continuous dispatch uses the shared paged Qwen3.5 attention and recurrent caches. Text requests can reuse radix prefixes. Each prepared-media request has private pages. Prepare image and video tensors before passing them to the standalone route.
 
 The physical checkpoint inventory matched all 779 released tensor names and shapes, with 150 packable text projections. The numerical comparison used exact released widths and weights, two language layers, three vision layers, and a reduced vocabulary. Independently unpacked CPU references matched both merger modes bit for bit at the visual feature boundary and within `4.3e-5` at the logits.
 
@@ -1635,6 +1635,8 @@ The Qwen3-VL cases in `tests/test_standalone_qwen2_vl.py` use processor-produced
 The `qwen3_vl_moe` conditional generator shares the dense Qwen3-VL vision tower, DeepStack injection, multimodal rotary positions, and paged request handling. Its language model uses the Qwen3-MoE layer selection, packed expert projections, and native top-k tie ordering. The loader splits fused expert banks under `model.language_model.layers` using the same checked safetensors byte ranges as the text-only MoE routes. Dense-only MLP layers retain their floating-point production layout.
 
 The MoE cases in `tests/test_standalone_qwen2_vl.py` cover a tied router, a dense-only layer, and sharded fused source experts. They compare processor-produced images, timestamped video, mixed media, independent cached continuations and interleaved generation across CPU and CUDA for both converted and production-calibrated packed checkpoints.
+
+The `qwen3_next`, `qwen3_5_text`, and `qwen3_5_moe_text` routes support sequential GPTQ calibration from token IDs. The plan replays gated delta and full-attention layers and calibrates the routed and shared experts in sparse layers. Recurrent coefficients and router weights stay dense during conversion.
 
 The full `qwen3_5` and `qwen3_5_moe` generators reuse the Qwen3-VL patch tower and spatial merger, without DeepStack layers. The same request-local media positions feed the hybrid text decoder’s gated delta and full-attention layers. MoE checkpoints use the shared fused expert index reader under `model.language_model.layers`. Conversion preserves indexed `mtp.*` draft tensors for both families. Ordinary decoding reads only the main model. The Qwen3.5 tests in `tests/test_standalone_qwen2_vl.py` compare image, video and mixed-media features, cached logits, and interleaved generation.
 
