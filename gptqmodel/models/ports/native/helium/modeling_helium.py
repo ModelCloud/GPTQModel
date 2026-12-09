@@ -11,11 +11,8 @@ from transformers.modeling_layers import (
     GradientCheckpointingLayer,
 )
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
-from transformers.utils.deprecation import deprecate_kwarg
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
@@ -23,6 +20,7 @@ from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import SlicedCausalLMForward
 from ..decoder_forward import CausalMaskDecoderForward
+from ..gemma.modeling_gemma import GemmaAttention, GemmaDecoderLayer
 from .configuration_helium import HeliumConfig
 
 
@@ -64,6 +62,8 @@ def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
 
 
 class HeliumAttention(nn.Module):
+    rotate = staticmethod(apply_rotary_pos_emb)
+
     def __init__(self, config, layer_idx=None):
         super().__init__()
         self.config = config
@@ -80,20 +80,7 @@ class HeliumAttention(nn.Module):
         self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.o_proj = nn.Linear(query_width, config.hidden_size, bias=False)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
-    def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
-        batch, length = hidden_states.shape[:2]
-        def project(linear):
-            return linear(hidden_states).reshape(batch, length, -1, self.head_dim).transpose(1, 2)
-
-        query, key = apply_rotary_pos_emb(project(self.q_proj), project(self.k_proj), *position_embeddings)
-        value = project(self.v_proj)
-        if cache is not None:
-            key, value = cache.update(key, value, self.layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        context, weights = attend(self, query, key, value, attention_mask, scaling=self.scaling,
-                                  dropout=self.attention_dropout if self.training else 0.0, **kwargs)
-        return self.o_proj(context.reshape(batch, length, -1)), weights
+    forward = GemmaAttention.forward
 
 
 class HeliumMLP(nn.Module):
@@ -120,16 +107,14 @@ class HeliumDecoderLayer(GradientCheckpointingLayer):
         self.input_layernorm = HeliumRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = HeliumRMSNorm(config.hidden_size, config.rms_norm_eps)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
-    def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=False,
-                position_embeddings=None, **kwargs):
-        attended, _ = self.self_attn(self.input_layernorm(hidden_states), position_embeddings=position_embeddings,
-                                     attention_mask=attention_mask, cache=cache, position_ids=position_ids, **kwargs)
-        residual = hidden_states + attended
-        return residual + self.mlp(self.post_attention_layernorm(residual))
+    forward = GemmaDecoderLayer.forward
 
 
 class HeliumPreTrainedModel(NativePreTrainedModel):
+    @classmethod
+    def _can_set_attn_implementation(cls):
+        return True
+
     config_class = HeliumConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True

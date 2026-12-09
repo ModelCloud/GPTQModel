@@ -71,6 +71,8 @@ class GemmaRotaryEmbedding(nn.Module):
 
 
 class GemmaAttention(nn.Module):
+    rotate = staticmethod(apply_rotary_pos_emb)
+
     def __init__(self, config, layer_idx=None):
         super().__init__()
         self.config = config
@@ -93,7 +95,7 @@ class GemmaAttention(nn.Module):
         def project(linear):
             return linear(hidden_states).reshape(batch, length, -1, self.head_dim).transpose(1, 2)
 
-        query, key = apply_rotary_pos_emb(project(self.q_proj), project(self.k_proj), *position_embeddings)
+        query, key = self.rotate(project(self.q_proj), project(self.k_proj), *position_embeddings)
         value = project(self.v_proj)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
