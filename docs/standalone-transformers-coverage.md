@@ -1769,6 +1769,7 @@ The `reformer` route converts the causal Crime and Punishment and Enwik8 checkpo
 | Operation | Previous standalone support | Current standalone support |
 | --- | --- | --- |
 | Weight-only conversion and reload | Unsupported | AWQ GEMM and GPTQ v2 |
+| Activation-calibrated GPTQ | Integrated model | Sequential GPTQ with unpadded token-ID samples |
 | Causal generation with local and LSH attention | Integrated model | CPU and CUDA with one-token cached continuation and continuous dispatch |
 
 ```mermaid
@@ -1781,7 +1782,9 @@ flowchart LR
     F --> D
 ```
 
-Continuous dispatch evaluates each prompt with its full chunk layout. Page storage retains normalized attention inputs. LSH bucket IDs, bucket factors, and the seed remain request-local. Sorting can move prior tokens between chunks when the prompt length changes, so requests retain private pages even when their token IDs share a prefix. Callers pass token IDs and opt into caching for one-token continuation. Activation-calibrated quantization uses the integrated route.
+Continuous dispatch evaluates each prompt with its full chunk layout. Page storage retains normalized attention inputs. LSH bucket IDs, bucket factors, and the seed remain request-local. Sorting can move prior tokens between chunks when the prompt length changes, so requests retain private pages even when their token IDs share a prefix. Callers pass token IDs and opt into caching for one-token continuation.
+
+GPTQ calibration replays the two residual streams, the local or LSH attention layout, and each feed-forward layer in checkpoint order. Only attention operands are padded to chunk boundaries, so projection statistics count live tokens. Calibration fixes the hash seed across replay passes. It uses zero when the checkpoint leaves the seed unset.
 
 ## ZAYA1
 

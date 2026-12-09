@@ -432,6 +432,25 @@ class _LfmPlan(_HybridPlan):
         return (*operator, ("feed_forward.w1", "feed_forward.w3"), ("feed_forward.w2",))
 
 
+class _ReformerPlan(CalibrationPlan):
+    def layer_groups(self, layer):
+        attention = layer.attention.self_attention
+        projections = ("query_key", "value") if attention.kind == "lsh" else ("query", "key", "value")
+        return (
+            tuple("attention.self_attention." + path for path in projections),
+            ("attention.output.dense",),
+            ("feed_forward.dense.dense",),
+            ("feed_forward.output.dense",),
+        )
+
+    def replay(self, model, layer, hidden, positions, mask):
+        length = hidden.size(1)
+        padded = length + model.reformer.padding_length(length)
+        active = torch.arange(padded, device=hidden.device) < length
+        seed = model.config["hash_seed"]
+        return layer(hidden, active.expand(hidden.size(0), -1), hash_seed=0 if seed is None else seed)
+
+
 class _GriffinPlan(_HybridPlan):
     def layer_groups(self, layer):
         if layer.recurrent:
@@ -501,6 +520,9 @@ _CALIBRATION_PLANS["longcat_flash"] = _LongcatPlan()
 _CALIBRATION_PLANS["dots3_note"] = _Dots3NotePlan(layers="model.language_model.layers", shared_path="mlp.shared_experts")
 _CALIBRATION_PLANS["dots3_note_text"] = _Dots3NotePlan(shared_path="mlp.shared_experts")
 _CALIBRATION_PLANS["deepseek_vl_v2"] = _MlaPlan(layers="language.model.layers", shared_path="mlp.shared_experts")
+_CALIBRATION_PLANS["reformer"] = _ReformerPlan(
+    layers="reformer.encoder.layers", extra_embeddings=("reformer.embeddings.position_embeddings",),
+)
 _CALIBRATION_PLANS.update(dict.fromkeys(
     ("kolibri1", "kolibri1_1"), _KolibriPlan(shared_path="mlp.shared_experts"),
 ))
