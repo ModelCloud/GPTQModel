@@ -70,6 +70,8 @@ def tetra_kernel_shape(in_features: int):
 def tetra_triton_supported(in_features: int) -> bool:
     """Whether the fused kernel covers ``in_features`` at practical compile time."""
 
+    if in_features <= 0:
+        return False
     _, _, k_chunks, kp, _ = tetra_kernel_shape(in_features)
     return kp <= MAX_KP and k_chunks <= MAX_K_CHUNKS
 
