@@ -6,9 +6,6 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers import initialization as init
-from gptqmodel_torch.activations import ACT2FN
-from gptqmodel.utils.leapquant import LeapQuantGenerationMixin, make_leapquant_cache, validate_leapquant_inputs
-from transformers.utils.deprecation import deprecate_kwarg
 from transformers.generation import GenerationMixin
 from transformers.integrations.moe import use_experts_implementation
 from transformers.masking_utils import create_compression_mask
@@ -20,16 +17,20 @@ from transformers.modeling_outputs import (
     MultimodalMoeCausalLMOutputWithPast,
 )
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 from transformers.vision_utils import get_vision_attention_seqlens, get_vision_position_ids
+
+from gptqmodel.utils.leapquant import LeapQuantGenerationMixin, make_leapquant_cache, validate_leapquant_inputs
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.router_loss import load_balancing_loss_func
 
 from .. import _qwen2_vision as vision
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration
 from ..deepseek_v3 import modeling_deepseek_v3 as core
 from ..deepseek_v32.modeling_deepseek_v32 import indexed_attention_mask
 from ..llama.modeling_llama import LlamaRMSNorm, eager_attention_forward
-from ..qwen3_moe.modeling_qwen3_moe import load_balancing_loss_func
 from .configuration_glm5_next import Glm5NextConfig, Glm5NextTextConfig, Glm5NextVisionConfig
 
 
