@@ -409,6 +409,31 @@ Supply `pixel_values` with shape `[batch, tiles, 3, 512, 512]` and a `pixel_atte
 
 The full physical archives contain 543 tensors for 500M and 721 for 2B, including 39 multi-token prediction tensors per release. The 500M checkpoint stores the tied vocabulary once. The 2B checkpoint stores both names with identical values. [Pinned 500M release](https://huggingface.co/ibm-granite/granite-docling-v2-500m/tree/5c755096c2bda47ca448794fb842f758dd959a58) · [Pinned 2B release](https://huggingface.co/ibm-granite/granite-docling-v2-2b/tree/1188de9c73d1944d15bbd03ea8691fffe9d1ac09)
 
+## Phi-4 multimodal
+
+The `phi4mm` route packs the 128 base text projections in Microsoft's released checkpoint as INT4 AWQ GEMM or GPTQ v2. The tied embeddings, SigLIP image tower, Conformer audio tower, projector, and the released speech and vision LoRA matrices stay in floating point. The `phi4_multimodal` route also accepts the native dense layout with its corresponding image and audio tensor names. [Pinned Microsoft release](https://huggingface.co/microsoft/Phi-4-multimodal-instruct/tree/93f923e1a7727d1c4f446756212d9d3e8fcc5d81)
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Weight-only conversion and reload | Unsupported | AWQ GEMM and GPTQ v2 |
+| Generation from prepared images or speech | Integrated Phi-4 loader | Cached continuation and continuous dispatch |
+| Text generation | Integrated Phi-4 loader | Packed Phi-3 decoder with partial LongRoPE |
+
+```mermaid
+flowchart LR
+    A[Prepared image tiles and patch masks] --> B[SigLIP and spatial tile merge]
+    C[Prepared mel frames and lengths] --> D[Conformer and audio projection]
+    B --> E[Replace media token embeddings]
+    D --> E
+    E --> F[Packed decoder plus request-local LoRA]
+    G[Text token IDs] --> F
+    F --> H[Paged KV and continuous dispatch]
+```
+
+The runtime accepts `image_pixel_values`, `image_sizes`, and `image_attention_mask` for prepared image tiles. For speech use `audio_input_features`, `audio_embed_sizes`, and an optional `audio_attention_mask`. The released processor's `input_image_embeds` and `input_audio_embeds` spellings also work. Pass expanded prompt IDs with one placeholder per feature. Each conditioned request retains its own inputs and KV pages, including its speech or vision adapter selection. Text-only requests use the base weights. The released LongRoPE configuration prefills complete prompts so the rotary regime reflects prompt length. Raw media preprocessing and activation-calibrated quantization remain integrated operations.
+
+The published `phi4mm` layout covers 2,047 tensors with a canonical name and shape SHA-256 digest of `bfb6eef2cf1ba2091699da5ccb02b76a612a3126a4647325eda8f08be4135f75`. The integrated legacy audio path also applies the checkpoint's mean and inverse standard deviation once, matching the standalone path and the published reference.
+
 ## Decode a Whisper segment
 
 Load a packed `WhisperForConditionalGeneration` checkpoint and pass one fixed-length log-Mel segment per request. The processor for that checkpoint determines the number of mel bins and frames. Supply the decoder prefix IDs, including the desired language, task and timestamp-control tokens. Continuous dispatch performs greedy decoding and accepts caller-provided EOS IDs.
@@ -1901,28 +1926,3 @@ flowchart LR
 Pass prepared `images` with shape `[batch, tiles, 3, height, width]`, `images_spatial_crop` with one `[width_tiles, height_tiles]` row per image, and a boolean `images_seq_mask` shaped like `input_ids`. Each image starts with its global tile, followed by its local tiles in row-major order. Dispatch keeps the completed image-conditioned KV pages private to the request. Text prompts can reuse radix prefix pages. Sequential GPTQ accepts unpadded token-ID rows. Preparing tiles from raw media and calibrating on image-conditioned inputs remain integrated operations.
 
 The release headers match the standalone layouts exactly. Tiny owns 2,582 tensors including 2,196 packable projections, Small owns 5,639 including 5,181 projections, and the full model owns 6,973 including 6,474 projections.
-
-## Phi-4 multimodal
-
-The `phi4mm` route packs the 128 base text projections in Microsoft's released checkpoint as INT4 AWQ GEMM or GPTQ v2. The tied embeddings, SigLIP image tower, Conformer audio tower, projector, and the released speech and vision LoRA matrices stay in floating point. The `phi4_multimodal` route also accepts the native dense layout with its corresponding image and audio tensor names. [Pinned Microsoft release](https://huggingface.co/microsoft/Phi-4-multimodal-instruct/tree/93f923e1a7727d1c4f446756212d9d3e8fcc5d81)
-
-| Operation | Previous standalone support | Current standalone support |
-| --- | --- | --- |
-| Weight-only conversion and reload | Unsupported | AWQ GEMM and GPTQ v2 |
-| Generation from prepared images or speech | Integrated Phi-4 loader | Cached continuation and continuous dispatch |
-| Text generation | Integrated Phi-4 loader | Packed Phi-3 decoder with partial LongRoPE |
-
-```mermaid
-flowchart LR
-    A[Prepared image tiles and patch masks] --> B[SigLIP and spatial tile merge]
-    C[Prepared mel frames and lengths] --> D[Conformer and audio projection]
-    B --> E[Replace media token embeddings]
-    D --> E
-    E --> F[Packed decoder plus request-local LoRA]
-    G[Text token IDs] --> F
-    F --> H[Paged KV and continuous dispatch]
-```
-
-The runtime accepts `image_pixel_values`, `image_sizes`, and `image_attention_mask` for prepared image tiles. For speech use `audio_input_features`, `audio_embed_sizes`, and an optional `audio_attention_mask`. The released processor's `input_image_embeds` and `input_audio_embeds` spellings also work. Pass expanded prompt IDs with one placeholder per feature. Each conditioned request retains its own inputs and KV pages, including its speech or vision adapter selection. Text-only requests use the base weights. The released LongRoPE configuration prefills complete prompts so the rotary regime reflects prompt length. Raw media preprocessing and activation-calibrated quantization remain integrated operations.
-
-The published `phi4mm` layout covers 2,047 tensors with a canonical name and shape SHA-256 digest of `bfb6eef2cf1ba2091699da5ccb02b76a612a3126a4647325eda8f08be4135f75`. The integrated legacy audio path also applies the checkpoint's mean and inverse standard deviation once, matching the standalone path and the published reference.
