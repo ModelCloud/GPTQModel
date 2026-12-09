@@ -19,6 +19,8 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..decoder_geometry import DecoderGeometryOverrides
+
 
 @auto_docstring(
     custom_intro="""
@@ -98,7 +100,7 @@ class HunYuanVLVisionConfig(PreTrainedConfig):
     checkpoint="tencent/HunyuanOCR",
 )
 @strict
-class HunYuanVLTextConfig(PreTrainedConfig):
+class HunYuanVLTextConfig(DecoderGeometryOverrides, PreTrainedConfig):
     r"""
     eod_token_id (`int`, *optional*, defaults to 3):
         Token id representing the end-of-document marker. Inherited from [`HunYuanDenseV1Config`] and re-documented
