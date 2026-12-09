@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Klear checkpoint-owned state, dense/MoE variants and real plan consumers."""
 
+import hashlib
+import json
 import re
 from types import SimpleNamespace
 
@@ -145,6 +147,10 @@ def test_checkpoint_key_patterns_and_exact_plan():
 
 
 def test_pinned_base_and_instruct_checkpoint_full_meta_inventory():
+    from gptqmodel_torch.checkpoint import _source_shapes
+    from gptqmodel_torch.checkpoint_inspection import resolve_config
+    from gptqmodel_torch.llama import decoder_class
+
     config = KlearConfig(
         vocab_size=151936, hidden_size=2048, intermediate_size=8064,
         num_hidden_layers=32, num_attention_heads=32, num_key_value_heads=4,
@@ -152,8 +158,11 @@ def test_pinned_base_and_instruct_checkpoint_full_meta_inventory():
         n_shared_experts=1, max_position_embeddings=65536, rope_theta=500000.0,
         rms_norm_eps=1e-5, attn_implementation="eager",
     )
+    standalone = resolve_config(config.to_dict()).config
+    standalone["quantization_config"] = {"quant_method": "awq", "bits": 4, "group_size": 128}
     with torch.device("meta"):
         model = KlearQModel.loader.from_config(config)
+        packed = decoder_class(standalone)(standalone)
     checkpoint_names = set()
     for pattern in CHECKPOINT_PATTERNS:
         if "layers.#." not in pattern:
@@ -169,3 +178,9 @@ def test_pinned_base_and_instruct_checkpoint_full_meta_inventory():
     assert len(checkpoint_names) == 25059
     assert set(actual) == checkpoint_names
     assert all(tensor.is_meta for tensor in actual.values())
+    shapes, projections = _source_shapes(packed)
+    assert shapes == {name: tuple(value.shape) for name, value in actual.items()}
+    assert len(projections) == 24_800
+    assert hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest() == (
+        "7bcc1f7651081092f38538a9059a783e833730139417560e5ddc957e5dc75b51"
+    )

@@ -42,7 +42,7 @@ def _rope_config(config):
     kind = scaling.get("rope_type", scaling.get("type", "default"))
     if "type" in scaling and scaling["type"] != kind:
         raise ValueError("Conflicting rotary type declarations")
-    linear = kind == "linear" and config["model_type"] == "instella"
+    linear = kind == "linear" and config["model_type"] in ("instella", "klear")
     if config["model_type"] == "instella" and kind != "default" and not linear:
         raise ValueError(f"Unsupported Instella rotary type {kind!r}")
     mla = config["model_type"] in ("axk1", "deepseek_v2", "deepseek_v3", "deepseek_v32", "glm_moe_dsa", "kimi_k2")
@@ -53,7 +53,7 @@ def _rope_config(config):
     if kind not in ("default", "llama3") and not (scaled_rotary or linear) and not (
         kind == "yarn" and (mla or config["model_type"] in (
             "qwen2", "qwen3", "qwen3_moe", "mellum", "ministral3", "olmo3", "exaone", "exaone4", "solar_open",
-            "laguna", "gpt_oss", "k2_horizon",
+            "laguna", "gpt_oss", "k2_horizon", "klear",
         ))
     ):
         raise ValueError(f"Unsupported rotary type {kind!r}")
@@ -90,7 +90,7 @@ def _rope_config(config):
     if linear:
         rope["factor"] = _positive_float(scaling.get("factor"), "factor")
         if rope["factor"] <= 1:
-            raise ValueError("Instella linear RoPE requires factor > 1")
+            raise ValueError(f"{config['model_type'].capitalize()} linear RoPE requires factor > 1")
     if kind == "llama3":
         for name in ("factor", "low_freq_factor", "high_freq_factor", "original_max_position_embeddings"):
             rope[name] = _positive_float(scaling.get(name), name)
@@ -207,6 +207,7 @@ def _validate(config, family, *, dense_projections=False):
         "mimo_v2_flash": "MiMoV2Flash",
         "qwen2_moe": "Qwen2Moe",
         "qwen3_moe": "Qwen3Moe",
+        "klear": "KlearMoe",
         "cohere2_moe": "Cohere2Moe",
         "hyperclovax": "HyperCLOVAX",
         "stablelm": "StableLm",
@@ -272,7 +273,7 @@ def _validate(config, family, *, dense_projections=False):
             and family not in (
                 "bailing_moe", "bailing_hybrid", "glm4_moe", "llama4_text", "qwen3", "qwen3_moe", "mellum", "cohere", "cohere2",
                 "cohere2_moe", "cohere_compass_text", "hunyuan_v1_dense", "hunyuan_v1_moe", "minimax_m2",
-                "minimax_m3_vl_text", "solar_open2",
+                "minimax_m3_vl_text", "solar_open2", "klear",
             )
         )
         or config.get("attention_logit_softcapping")
@@ -498,7 +499,7 @@ class _Attention(nn.Module):
         )
         self.add_module(self.output_projection_name, packed_linear(config, heads * self.value_head_dim, width, group, out_bias))
         self.per_head_qk_norm = config["model_type"] in (
-            "qwen3", "qwen3_moe", "mellum", "apertus", "apertus1p5_text", "doge", "dots1", "lfm3", "flint",
+            "qwen3", "qwen3_moe", "mellum", "apertus", "apertus1p5_text", "doge", "dots1", "lfm3", "flint", "klear",
         )
         if config["model_type"] in ("glm4_moe", "solar_open2"):
             self.per_head_qk_norm = config.get("use_qk_norm", False)
@@ -1149,6 +1150,7 @@ _DECODERS = {
     "emu3_text_model": (".llama_variants", "StandaloneEmu3"),
     "instella": (".instella", "StandaloneInstella"),
     "iquestcoder": (".llama_variants", "StandaloneIQuestCoder"),
+    "klear": (".klear", "StandaloneKlear"),
     "lfm2_vl": (".lfm2_vl", "StandaloneLfm2Vl"),
     "lfm2": (".lfm2", "StandaloneLfm2"),
     "lfm2_moe": (".lfm2_moe", "StandaloneLfm2Moe"),

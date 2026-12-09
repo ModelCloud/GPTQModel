@@ -223,7 +223,8 @@ class _RoutedGatedPlan(CalibrationPlan):
         )
         if self.shared_path is not None:
             parent, _, name = self.shared_path.rpartition(".")
-            if getattr(layer.get_submodule(parent), name, None) is not None:
+            shared = getattr(layer.get_submodule(parent), name, None)
+            if shared is not None and any(value.numel() for value in shared.state_dict().values()):
                 phases += tuple(
                     _CalibrationPhase((tuple(f"{self.shared_path}.{projection}" for projection in group),))
                     for group in self.shared_groups
@@ -376,7 +377,8 @@ _CALIBRATION_PLANS.update(dict.fromkeys(("mimo_v2_flash", "mixtral", "olmoe", "p
 _CALIBRATION_PLANS.update(dict.fromkeys(("flint", "qwen2_moe"), _RoutedGatedPlan(shared_path="mlp.shared_expert")))
 _CALIBRATION_PLANS.update(dict.fromkeys(("granitemoe", "granitemoeshared", "granitemoe_swa"), _GRANITE_ROUTED))
 _CALIBRATION_PLANS.update(dict.fromkeys(
-    ("cohere2_moe", "dots1", "glm4_moe", "sarvam_moe", "solar_open"), _RoutedGatedPlan(shared_path="mlp.shared_experts"),
+    ("cohere2_moe", "dots1", "glm4_moe", "klear", "sarvam_moe", "solar_open"),
+    _RoutedGatedPlan(shared_path="mlp.shared_experts"),
 ))
 _CALIBRATION_PLANS.update(dict.fromkeys(
     ("deepseek_v2", "deepseek_v3", "glm_moe_dsa", "kimi_k2", "minicpm3", "sarvam_mla", "youtu"),

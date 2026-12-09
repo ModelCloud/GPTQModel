@@ -387,6 +387,48 @@ flowchart LR
     E -->|Layer complete| F[Activations for the next layer]
 ```
 
+## Klear Base and Instruct text generation
+
+The standalone Klear decoder supports both pinned 46B-A2.5B checkpoints.
+`quantize_checkpoint` converts their BF16 safetensors to 4-bit AWQ GEMM or
+GPTQ. AWQ uses weight-only round-to-nearest without activation scaling.
+Pass token ID sequences as `calibration_data` to run sequential GPTQ. Reload
+with `load_checkpoint` and use paged KV and radix prefix reuse through
+`continuous_dispatch` on CPU or CUDA.
+
+| Operation | Before | After |
+| --- | --- | --- |
+| Convert a Klear checkpoint with the standalone wheel | Decoder rejected | AWQ GEMM or GPTQ packing through the existing checkpoint converter |
+| Calibrate Klear from token IDs | No standalone replay plan | Existing routed and shared GPTQ phases replay Klear's expert mix |
+| Decode or share prefix pages between requests | Transformers-backed Klear route required | Standalone Qwen3-MoE attention and the shared dispatcher |
+
+```mermaid
+flowchart LR
+    A["resolve_config canonicalizes Klear"] --> B["_Qwen3MoeLayer selects dense or expert MLP"]
+    B --> C["_KlearExperts computes FP32 router logits"]
+    C --> D["biased_sigmoid_route ranks corrected sigmoid scores"]
+    D --> E["SparseExpertMLP combines selected experts"]
+    B --> F["Shared expert MLP"]
+    E --> G["Two-output coefficient softmax mixes branches"]
+    F --> G
+    G --> H["Packed replay or paged decoding"]
+```
+
+The correction is FP32 and affects expert selection. The selected weights
+come from the original sigmoid scores. The router and coefficient weights
+stay floating-point, and the coefficient softmax assigns one weight to
+each of the routed and shared outputs. The released
+`routed_scaling_factor` field does not modify this calculation.
+
+Both pinned releases have 25,059 tensors across 19 shards with a shared
+name and shape SHA-256 of
+`7bcc1f7651081092f38538a9059a783e833730139417560e5ddc957e5dc75b51`.
+Released-weight inference was tested using one layer from each checkpoint
+with the original hidden width, attention geometry, shared expert and
+top-eight routing. The test crops retain 12 routed experts and 128 vocabulary
+rows. [Base checkpoint](https://huggingface.co/Kwai-Klear/Klear-46B-A2.5B-Base/tree/ffbbb37654c817052a9c0903747b6fdba1678dc9).
+[Instruct checkpoint](https://huggingface.co/Kwai-Klear/Klear-46B-A2.5B-Instruct/tree/ebb784451bc3981a46ea3c6a865c4eb2a6cf63d6).
+
 ## MiniMax M2 text generation
 
 The standalone `minimax_m2` route performs weight-only RTN conversion from local BF16 or released block-scaled FP8 safetensors. Pass `checkpoint_format="gemm"` for AWQ or `checkpoint_format="gptq_v2"` for GPTQ v2. The converter reads the FP8 codes and their FP32 inverse scales in bounded row tiles. It multiplies each tile in FP32, rounds to BF16, and packs the result into INT4. Use `load_checkpoint` for the resulting CPU or CUDA checkpoint and pass token IDs to the model or its continuous dispatcher.
