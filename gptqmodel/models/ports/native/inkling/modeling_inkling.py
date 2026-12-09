@@ -19,7 +19,7 @@ from transformers.modeling_outputs import (
     MultimodalCausalLMOutputWithPast,
 )
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
-from transformers.utils.generic import can_return_tuple
+from transformers.utils.generic import can_return_tuple, maybe_autocast
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 from ..llama.modeling_llama import LlamaRMSNorm, LlamaPreTrainedModel, repeat_kv
@@ -204,7 +204,9 @@ class InklingTopkRouter(nn.Module):
 
     def forward(self, hidden_states):
         x = hidden_states.reshape(-1, self.hidden_dim)
-        logits = F.linear(x.float(), self.weight.float())
+        # Preserve distinct routing scores when the surrounding model uses autocast.
+        with maybe_autocast(device_type=x.device.type, enabled=False):
+            logits = F.linear(x.float(), self.weight.float())
         routed = logits[:, : self.num_experts]
         ids = (routed.sigmoid() + self.e_score_correction_bias).topk(self.top_k, sorted=False).indices
         chosen = torch.cat((routed.gather(-1, ids), logits[:, self.num_experts :]), -1)
