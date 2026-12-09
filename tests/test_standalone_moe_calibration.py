@@ -182,6 +182,18 @@ def _check_shared_grams(model, weights):
     assert stale_down, "the fixture must distinguish dense from packed shared activation replay"
 
 
+def _check_mla_grams(model):
+    paths = [name for name, module in model.named_modules() if ".self_attn." in name and hasattr(module, "g_idx")]
+    rows = _capture_inputs(model, paths)
+    for name in paths:
+        assert torch.equal(model.get_submodule(name).g_idx, _column_groups(rows[name])), name
+    for i, layer in enumerate(model.model.layers):
+        attention = f"model.layers.{i}.self_attn"
+        query = "q_proj" if hasattr(layer.self_attn, "q_proj") else "q_a_proj"
+        for query_rows, kv_rows in zip(rows[f"{attention}.{query}"], rows[f"{attention}.kv_a_proj_with_mqa"], strict=True):
+            torch.testing.assert_close(query_rows, kv_rows, atol=0, rtol=0)
+
+
 def _check_dispatch(model, device):
     prompts = {"a": [2, 51, 50, 12, 15, 43, 44], "b": [52, 49, 11, 8, 28]}
     standalone = {}
@@ -220,6 +232,7 @@ def test_mixtral_calibrates_routed_experts_in_a_clean_process(tmp_path, checkpoi
     ("granitemoe", 32), ("granitemoeshared", 36), ("granitemoe_swa", 36),
     ("qwen2_moe", 26), ("cohere2_moe", 26),
     ("glm4_moe", 26), ("sarvam_moe", 26), ("solar_open", 38), ("dots1", 26),
+    ("deepseek_v2", 28), ("deepseek_v2_lite", 26), ("deepseek_v3", 28), ("sarvam_mla", 26),
 ])
 def test_routed_calibration_plans_pack_all_projections(tmp_path, family, expected_projections):
     _worker(tmp_path, family, str(expected_projections))
@@ -266,6 +279,10 @@ def _run_family(root, family, expected_projections):
     grouped = {
         "n_routed_experts": 4, "n_shared_experts": 1, "n_group": 2, "topk_group": 1, "moe_intermediate_size": 64,
     }
+    mla = {
+        **grouped, "first_k_dense_replace": 1, "q_lora_rank": 48, "kv_lora_rank": 32,
+        "qk_nope_head_dim": 8, "qk_rope_head_dim": 8, "v_head_dim": 8, "moe_intermediate_size": 96,
+    }
     extra = {
         "granitemoeshared": {"shared_intermediate_size": 48},
         "granitemoe_swa": {
@@ -292,6 +309,12 @@ def _run_family(root, family, expected_projections):
             **grouped, "n_shared_experts": 2,
             "layer_types": ["full_attention", "sliding_attention"], "sliding_window": 4,
         },
+        "deepseek_v2": {**mla, "topk_method": "group_limited_greedy"},
+        "deepseek_v2_lite": {
+            **mla, "model_type": "deepseek_v2", "q_lora_rank": None, "n_group": 1, "moe_intermediate_size": 128,
+        },
+        "deepseek_v3": {**mla, "num_nextn_predict_layers": 1},
+        "sarvam_mla": {**mla, "q_lora_rank": None, "n_group": 1, "num_experts": 4, "num_shared_experts": 1},
         "qwen3_moe": {"mlp_only_layers": [0]},
         "mellum": {
             "mlp_layer_types": ["dense", "sparse"],
@@ -305,7 +328,7 @@ def _run_family(root, family, expected_projections):
     }
     config = {**_SHAPE, "head_dim": 8, "moe_intermediate_size": 32, "model_type": family, **extra.get(family, {})}
     weights, shell, projections = _dense_fixture(config)
-    plan = calibration_plan(family)
+    plan = calibration_plan(config["model_type"])
     assert plan.projection_keys(shell) == projections
     assert len(projections) == expected_projections
     source = root / "source"
@@ -313,7 +336,7 @@ def _run_family(root, family, expected_projections):
     (source / "config.json").write_text(json.dumps(config))
     checkpoint = dict(weights)
     mtp = "model.layers.2.eh_proj.weight"
-    if family == "glm4_moe":
+    if family in {"glm4_moe", "deepseek_v3"}:
         checkpoint[mtp] = torch.ones(32, 64)
     if family == "sarvam_moe":
         checkpoint = _sarvam_checkpoint(checkpoint, config["num_hidden_layers"])
@@ -331,15 +354,19 @@ def _run_family(root, family, expected_projections):
                                  calibration_data=_SAMPLES, desc_act=True)
     packed = dict(checkpoint_tensors(target))
     assert projections == {name.removesuffix(".qweight") + ".weight" for name in packed if name.endswith(".qweight")}
-    if family == "glm4_moe":
+    if mtp in checkpoint:
         assert mtp not in packed
-    q_groups = packed["model.layers.0.self_attn.q_proj.g_idx"]
+    attention = shell.model.layers[0].self_attn
+    query = "q_a_proj" if hasattr(attention, "q_a_proj") else "q_proj"
+    q_groups = packed[f"model.layers.0.self_attn.{query}.g_idx"]
     assert not torch.equal(q_groups, torch.arange(q_groups.numel(), dtype=torch.int32) // _GROUP)
     for device in ("cpu", "cuda") if torch.cuda.is_available() else ("cpu",):
         model = load_checkpoint(target, device=device)
         _check_dispatch(model, device)
         if device == "cpu" and any(".shared_" in name for name in projections):
             _check_shared_grams(model, weights)
+        if device == "cpu" and hasattr(attention, "kv_a_proj_with_mqa"):
+            _check_mla_grams(model)
         if family == "mellum":
             assert model.layer_windows == (None, 4)
             ids = torch.tensor([[2, 7, 13, 20, 22, 25]], device=device)
