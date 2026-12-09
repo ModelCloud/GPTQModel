@@ -69,7 +69,6 @@ from .utils import (
     StreamingWindowConfig,
     TTSSamplingParams,
     TTSStreamingGenerator,
-    config_rope_theta,
     drop_tokens_from_cache,
     get_kv_cache_length,
     normalize_content,
@@ -1447,7 +1446,7 @@ class MiniCPMO(MiniCPMOPreTrainedModel):
         return get_kv_cache_length(cache)
 
     def _get_rope_theta(self) -> float:
-        return config_rope_theta(self.llm.config)
+        return float(self.llm.config.rope_parameters["rope_theta"])
 
     def _encode_text(self, tokenizer, text) -> Optional[torch.Tensor]:
         if tokenizer is None or not text:
