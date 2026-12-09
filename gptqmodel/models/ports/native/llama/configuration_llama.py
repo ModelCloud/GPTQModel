@@ -26,11 +26,12 @@ from transformers.utils import auto_docstring
 from transformers.utils.type_validators import interval
 
 from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
+from gptqmodel.models.ports.native.decoder_geometry import InferredHeadDim
 
 
 @auto_docstring(checkpoint="meta-llama/Llama-2-7b-hf")
 @strict
-class LlamaConfig(TokenClassificationConfig):
+class LlamaConfig(InferredHeadDim, TokenClassificationConfig):
     r"""
     ```python
     >>> from transformers import LlamaModel, LlamaConfig
@@ -85,8 +86,6 @@ class LlamaConfig(TokenClassificationConfig):
     head_dim: int | None = None
 
     def __post_init__(self, **kwargs):
-        if self.head_dim is None:
-            self.head_dim = self.hidden_size // self.num_attention_heads
         if self.num_key_value_heads is None:
             self.num_key_value_heads = self.num_attention_heads
 

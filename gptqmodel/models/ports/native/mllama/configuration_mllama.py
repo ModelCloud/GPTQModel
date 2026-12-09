@@ -19,6 +19,8 @@ from huggingface_hub.dataclasses import strict
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring, logging
 
+from ..decoder_geometry import InferredHeadDim
+
 
 logger = logging.get_logger(__name__)
 
@@ -99,7 +101,7 @@ class MllamaVisionConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="meta-llama/Llama-3.2-11B-Vision")
 @strict
-class MllamaTextConfig(PreTrainedConfig):
+class MllamaTextConfig(InferredHeadDim, PreTrainedConfig):
     r"""
     cross_attention_layers (`list[int]`, *optional*):
         Indices of the cross attention layers. If not specified, will default to [3, 8, 13, 18, 23, 28, 33, 38].
@@ -128,6 +130,7 @@ class MllamaTextConfig(PreTrainedConfig):
     hidden_act: str = "silu"
     num_hidden_layers: int = 40
     num_attention_heads: int = 32
+    head_dim: int | None = None
     num_key_value_heads: int = 8
     intermediate_size: int = 14_336
     rope_parameters: dict | None = None

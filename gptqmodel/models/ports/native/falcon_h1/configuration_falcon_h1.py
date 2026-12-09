@@ -22,10 +22,12 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..decoder_geometry import InferredHeadDim
+
 
 @auto_docstring(checkpoint="tiiuae/Falcon-H1-1.5B-Deep-Instruct")
 @strict
-class FalconH1Config(PreTrainedConfig):
+class FalconH1Config(InferredHeadDim, PreTrainedConfig):
     r"""
     logits_to_keep (`int` or `None`, *optional*, defaults to 1):
         Number of prompt logits to calculate during generation. If `None`, all logits will be calculated. If an
@@ -66,6 +68,7 @@ class FalconH1Config(PreTrainedConfig):
     intermediate_size: int = 14336
     num_hidden_layers: int = 32
     num_attention_heads: int = 32
+    head_dim: int | None = None
     num_key_value_heads: int | None = 8
     hidden_act: str = "silu"
     initializer_range: float = 0.02
