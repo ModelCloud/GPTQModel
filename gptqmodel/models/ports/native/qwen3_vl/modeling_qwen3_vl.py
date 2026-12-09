@@ -134,10 +134,12 @@ class Qwen3VLVisionModel(Qwen3VLPreTrainedModel):
         self.rotary_emb = self.rotary_class(config)
         self.blocks = nn.ModuleList(self.block_class(config) for _ in range(config.depth))
         self.merger = self.merger_class(config)
-        self.deepstack_visual_indexes = config.deepstack_visual_indexes
         if self.has_deepstack:
+            self.deepstack_visual_indexes = config.deepstack_visual_indexes
             mergers = nn.ModuleList(self.merger_class(config, True) for _ in self.deepstack_visual_indexes)
             self.add_module(self.deepstack_name, mergers)
+        else:
+            self.deepstack_visual_indexes = ()
         self.post_init()
 
     @merge_with_config_defaults
