@@ -686,9 +686,9 @@ class MageVLVisionPretrainedModel(MageVLPreTrainedModel):
             context_dim=config.hidden_size,
             spatial_merge_size=config.spatial_merge_size,
             layer_norm_eps=config.layer_norm_eps,
-            use_patch_position_encoding=getattr(config, "use_patch_position_encoding", False),
-            patch_position_encoding_type=getattr(config, "patch_position_encoding_type", "absolute"),
-            max_position_embeddings=getattr(config, "max_position_embeddings", 8192),
+            use_patch_position_encoding=config.use_patch_position_encoding,
+            patch_position_encoding_type=config.patch_position_encoding_type,
+            max_position_embeddings=config.max_position_embeddings,
         )
 
         self.post_init()
@@ -867,7 +867,7 @@ class MageVLVisionPretrainedModel(MageVLPreTrainedModel):
         cu_seqlens, max_seqlen = self._build_cu_seqlens(
             grid_thw=grid_thw,
             total_patches=total_patches,
-            fixed_t=getattr(self.config, "frame_windows_size", 4),
+            fixed_t=self.config.frame_windows_size,
             device=hidden_states.device,
         )
 
