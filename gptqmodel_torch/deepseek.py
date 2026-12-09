@@ -217,10 +217,12 @@ def _validate_groups(settings, v2=False):
 
 
 class _GroupedExpertDecoder(_StandaloneDecoder):
+    preserve_mtp = False
+
     def normalize_checkpoint_index(self, index):
         # Published MTP weights follow the numbered causal decoder layers.
         extra = self.config.get("num_nextn_predict_layers", 0)
-        if extra and self.family != "deepseek_v2":
+        if extra and self.family != "deepseek_v2" and not self.preserve_mtp:
             start = self.config["num_hidden_layers"]
             def is_mtp(name):
                 layer = re.match(r"model\.layers\.(0|[1-9][0-9]*)\.", name)

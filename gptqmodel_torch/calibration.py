@@ -432,7 +432,7 @@ _CALIBRATION_PLANS.update(dict.fromkeys(
     _RoutedGatedPlan(shared_path="mlp.shared_experts"),
 ))
 _CALIBRATION_PLANS.update(dict.fromkeys(
-    ("axk2", "deepseek_v2", "deepseek_v3", "glm_moe_dsa", "kimi_k2", "minicpm3", "sarvam_mla", "youtu"),
+    ("axk2", "deepseek_v2", "deepseek_v3", "glm_moe_dsa", "kimi_k2", "minicpm3", "sarvam_mla", "xing4_0", "youtu"),
     _MlaPlan(shared_path="mlp.shared_experts"),
 ))
 _CALIBRATION_PLANS.update(dict.fromkeys(("falcon", "refinedweb", "refinedwebmodel"), _FALCON))
