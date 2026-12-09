@@ -51,7 +51,9 @@ def _rope_config(config):
         "hunyuan_v1_dense", "hunyuan_v1_moe",
     ) and kind in ("linear", "dynamic")
     if kind not in ("default", "llama3") and not (scaled_rotary or linear) and not (
-        kind == "yarn" and (mla or config["model_type"] in ("qwen2", "qwen3", "qwen3_moe", "mellum", "ministral3", "olmo3", "exaone", "exaone4"))
+        kind == "yarn" and (mla or config["model_type"] in (
+            "qwen2", "qwen3", "qwen3_moe", "mellum", "ministral3", "olmo3", "exaone", "exaone4", "solar_open",
+        ))
     ):
         raise ValueError(f"Unsupported rotary type {kind!r}")
     fields = {"type", "rope_type", "rope_theta", "partial_rotary_factor"}
@@ -68,7 +70,7 @@ def _rope_config(config):
     if scaling.keys() - fields:
         raise ValueError(f"Unsupported rotary fields {sorted(scaling.keys() - fields)}")
     if (
-        config["model_type"] not in ("nemotron", "stablelm", "glm", "glm4", "glm4_moe", "bamba")
+        config["model_type"] not in ("nemotron", "stablelm", "glm", "glm4", "glm4_moe", "bamba", "minimax_m2")
         and scaling.get("partial_rotary_factor", config.get("partial_rotary_factor", 1.0)) != 1
     ):
         raise ValueError("Llama requires full-head rotary embeddings")
@@ -159,6 +161,7 @@ def _explicit_layer_windows(types, count, window, title):
 def _validate(config, family, *, dense_projections=False):
     title = {
         "apertus1p5_text": "Apertus1p5Text",
+        "aria_text": "AriaText",
         "minicpm": "MiniCPM",
         "ernie4_5": "Ernie4_5",
         "ernie4_5_moe": "Ernie4_5_Moe",
@@ -183,6 +186,7 @@ def _validate(config, family, *, dense_projections=False):
         "axk1": "AXK1",
         "deepseek_v2": "DeepseekV2",
         "glm4_moe": "Glm4Moe",
+        "solar_open": "SolarOpen",
         "deepseek_v3": "DeepseekV3",
         "deepseek_v32": "DeepseekV32",
         "kimi_k2": "DeepseekV3",
@@ -199,8 +203,9 @@ def _validate(config, family, *, dense_projections=False):
         "granitemoe_swa": "GraniteMoeSWA",
         "granitemoehybrid": "GraniteMoeHybrid",
         "granitemoeshared": "GraniteMoeShared",
+        "minimax_m2": "MiniMaxM2",
     }.get(family, family.capitalize())
-    mixed_schedule = family in ("exaone_moe",) or family in (
+    mixed_schedule = family in ("afmoe", "exaone_moe") or family in (
         "cohere2", "cohere2_moe", "cohere_compass_text", "cwm", "granite_swa", "granitemoe_swa", "mellum",
         "dots1",
     )
@@ -246,7 +251,7 @@ def _validate(config, family, *, dense_projections=False):
             config.get("use_qk_norm")
             and family not in (
                 "glm4_moe", "llama4_text", "qwen3", "qwen3_moe", "mellum", "cohere", "cohere2",
-                "cohere2_moe", "cohere_compass_text", "hunyuan_v1_dense", "hunyuan_v1_moe",
+                "cohere2_moe", "cohere_compass_text", "hunyuan_v1_dense", "hunyuan_v1_moe", "minimax_m2",
             )
         )
         or config.get("attention_logit_softcapping")
@@ -538,10 +543,10 @@ class _Layer(nn.Module):
     mlp_name = "mlp"
     norm_class = _RMSNorm
 
-    def __init__(self, config, index, heads, kv_heads, head_dim, group):
+    def __init__(self, config, index, heads, kv_heads, head_dim, group, *, mlp_class=None):
         super().__init__()
         self.self_attn = self.attention_class(config, index, heads, kv_heads, head_dim, group)
-        self.add_module(self.mlp_name, self.mlp_class(config, group))
+        self.add_module(self.mlp_name, (self.mlp_class if mlp_class is None else mlp_class)(config, group))
         width, epsilon = config["hidden_size"], config.get("rms_norm_eps", 1e-6)
         self.input_layernorm = self.norm_class(width, epsilon)
         self.post_attention_layernorm = self.norm_class(width, epsilon)
@@ -928,6 +933,8 @@ class StandaloneMiMo(StandaloneQwen2):
 
 
 _DECODERS = {
+    "aria": (".aria", "StandaloneAria"),
+    "aria_text": (".aria", "StandaloneAriaText"),
     "exaone_moe": (".exaone", "StandaloneExaoneMoe"),
     "hunyuan_v1_dense": (".hunyuan", "StandaloneHunyuan"),
     "hunyuan_v1_moe": (".hunyuan", "StandaloneHunyuanMoe"),
@@ -935,6 +942,7 @@ _DECODERS = {
     "ernie4_5_moe": (".ernie45", "StandaloneErnie45Moe"),
     "llava_qwen2": (".fastvlm.model", "StandaloneLlavaQwen2"),
     "fuyu": (".fuyu", "StandaloneFuyu"),
+    "afmoe": (".afmoe", "StandaloneAfmoe"),
     "apertus": (".apertus", "StandaloneApertus"),
     "apertus1p5_text": (".apertus", "StandaloneApertus1p5Text"),
     "jais2": (".decoder_variants", "StandaloneJais2"),
@@ -983,6 +991,7 @@ _DECODERS = {
     "deepseek_v32": (".deepseek_v32", "StandaloneDeepseekV32"),
     "deepseek_v4": (".deepseek_v4", "StandaloneDeepseekV4"),
     "sarvam_moe": (".glm4_moe", "StandaloneSarvamMoE"),
+    "solar_open": (".glm4_moe", "StandaloneSolarOpen"),
     "sarvam_mla": (".deepseek", "StandaloneSarvamMLA"),
     "kimi_k2": (".deepseek", "StandaloneKimiK2"),
     "codegen": (".classic_gpt", "StandaloneCodeGen"),
@@ -1071,6 +1080,7 @@ _DECODERS = {
     "mistral3": (".mistral3", "StandaloneMistral3"),
     "mpt": (".mpt", "StandaloneMpt"),
     "mixtral": (".mixtral", "StandaloneMixtral"),
+    "minimax_m2": (".minimax_m2", "StandaloneMiniMaxM2"),
     "mllama": (".mllama", "StandaloneMllama"),
     "mllama_text_model": (".mllama", "StandaloneMllamaText"),
     "modernbert-decoder": (".modernbert_decoder", "StandaloneModernBertDecoder"),

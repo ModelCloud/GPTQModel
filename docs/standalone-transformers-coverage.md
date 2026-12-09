@@ -54,6 +54,26 @@ logits = model(**inputs).logits
 
 This path supports generic `TokenizersBackend` and `PreTrainedTokenizerFast` checkpoints, plus the byte-fallback BPE `LlamaTokenizer` serialized with LLaVA 1.5 (`legacy=false`, BOS enabled and EOS disabled). The local `tokenizer.json` must encode the complete normalization, added tokens, and optional BOS/EOS postprocessor. Use `add_special_tokens=False` when the rendered string already includes them. The LLaVA processor settings must specify the CLIP patch size, one extra CLS token and the model’s feature selection strategy. Tokenizer subclasses with Python-specific behavior and message-to-chat-template rendering require their original processor.
 
+## Decode Aria text and images
+
+The `aria_text` route takes token IDs. The `aria` route also accepts normalized `pixel_values` shaped `[images, channels, height, width]` and an optional boolean `pixel_mask` shaped `[images, height, width]`. Supply the expanded image-token placeholders in prompt order. The released projector uses 128 tokens for a 490-pixel tile and 256 for a 980-pixel tile. Pass the same media tensors through `processor_inputs` to continuous dispatch.
+
+| Entry point | Before | After |
+| --- | --- | --- |
+| INT4 conversion and paged decoding | Integrated loader | Standalone `aria_text` and `aria` routes |
+
+```mermaid
+flowchart LR
+    A[Aria checkpoint] --> B[Normalize transposed or split expert tensors]
+    B --> C[Pack the language projections]
+    I[Prepared image tiles and pixel masks] --> V[Masked patch encoder and learned queries]
+    V --> P[Fill image prompt slots]
+    P --> D[Paged language decoder]
+    C --> D
+```
+
+Weight-only INT4 AWQ GEMM and GPTQ v2 cover 5,572 language projections in each release. Embeddings, the language head, routers, vision tower, and image projector stay in floating point. The canonical shape inventory has 6,114 tensors for the current release and 6,112 for the Base and sequential-expert releases. The respective SHA-256 digests are `beb0bed709a5a64c666f021561bcf93763c30b5029f9fcb5d492873d6e2d74e9` and `4109184d5fa3e73c15861b175350904f315529e51660243e67e547be1b088ca0`. [Pinned Aria release](https://huggingface.co/rhymes-ai/Aria/tree/53a09c77895d7025efa6239ea71cf1a8991064e8) · [Pinned Base 8K release](https://huggingface.co/rhymes-ai/Aria-Base-8K/tree/04fa0334dd208bb8824cb67e00ab9e96d44b8c7e) · [Pinned Base 64K release](https://huggingface.co/rhymes-ai/Aria-Base-64K/tree/bef65944315b913f8899a575337d578df487866e) · [Pinned sequential-expert release](https://huggingface.co/rhymes-ai/Aria-sequential_mlp/tree/5d840d64b8eb48b504791e9980f11a476a0ad823)
+
 ## Gemma 4 media inputs
 
 Standalone `gemma4` accepts regular Gemma 4 processor outputs for image, video and audio conditioning. Image and video inputs use flattened RGB patches with two-axis patch positions. Audio inputs use batched mel spectrograms and their time masks. Pass the expanded `input_ids`, `mm_token_type_ids`, and corresponding media tensors to the model or as `processor_inputs` to continuous dispatch. Use the checkpoint's processor to prepare raw images, videos, and waveforms. The regular and Unified checkpoints have distinct media encoders and preprocessing contracts. The regular route currently supports the dense Gemma 4 text decoder.
@@ -178,6 +198,22 @@ flowchart LR
     E -->|Unprocessed projections| D
     E -->|Layer complete| F[Activations for the next layer]
 ```
+
+## MiniMax M2 text generation
+
+The standalone `minimax_m2` route performs weight-only RTN conversion from local BF16 or released block-scaled FP8 safetensors. Pass `checkpoint_format="gemm"` for AWQ or `checkpoint_format="gptq_v2"` for GPTQ v2. The converter reads the FP8 codes and their FP32 inverse scales in bounded row tiles. It multiplies each tile in FP32, rounds to BF16, and packs the result into INT4. Use `load_checkpoint` for the resulting CPU or CUDA checkpoint and pass token IDs to the model or its continuous dispatcher.
+
+```mermaid
+flowchart LR
+    A[FP8 weight and FP32 scale blocks] --> B[Bounded BF16 row tiles]
+    B --> C[INT4 packed checkpoint]
+    C --> D[MiniMax M2 decoder]
+    D --> E[Paged KV and continuous dispatch]
+```
+
+The decoder applies RMS normalization to the projected Q and K channels before splitting them into heads. It rotates the configured prefix of each head and uses full causal attention. The sigmoid router uses the FP32 correction bias to choose experts and normalizes their original scores to combine their outputs. It uses the releases' main autoregressive decoder. The block-scaled FP8 source is a conversion input. Standalone inference uses the packed checkpoint.
+
+The released M2, M2.1, M2.5 and M2.7 shard headers have the same 96,103 tensor names and shapes. The released-weight numerical checks use two layers and two of the original experts from M2 and M2.7, retaining the original attention and expert projection widths. [M2](https://huggingface.co/MiniMaxAI/MiniMax-M2/tree/2a6104622dd83ee7e424e7d218736021a56745bd), [M2.1](https://huggingface.co/MiniMaxAI/MiniMax-M2.1/tree/369ab97103ad5fa93f79081d1733529520d408fa), [M2.5](https://huggingface.co/MiniMaxAI/MiniMax-M2.5/tree/36f171c15db66576b4b40a4011eb77fe9ac770c2), [M2.7](https://huggingface.co/MiniMaxAI/MiniMax-M2.7/tree/0a6536713b0b03f3be97494e5cf8d22f668a3164)
 
 ## Reusing port implementations
 
@@ -325,6 +361,23 @@ The LFM2-MoE route retains released `w1`, `w3`, and `w2` expert names. It reads 
 
 FlexOlmo combines OLMo 2 full attention and post-branch normalization with OLMoE expert routing. The standalone converter accepts released split expert tensors and fused OLMoE expert banks, and emits independently packed expert projections for AWQ GEMM or GPTQ. Continuous dispatch uses the shared paged KV cache from prefill onward.
 
+The `afmoe` route covers Arcee Trinity Nano Preview, Mini, and Large Preview checkpoint layouts. It applies rotary positions on sliding-window attention layers, keeps global attention unrotated, and gates each output channel before the attention output projection. Router correction biases stay in FP32 and influence expert selection. The selected expert weights use the original scores, and the router gate stays in the activation dtype.
+
+| Route | Before | After |
+| --- | --- | --- |
+| `afmoe` | Integrated Transformers loader | Standalone INT4 AWQ GEMM or GPTQ v2 conversion, packed reload, and continuous text decoding |
+
+```mermaid
+flowchart LR
+    C[AFMoE checkpoint] --> Q[quantize_checkpoint]
+    Q --> L[load_checkpoint]
+    L --> M[Full and sliding attention]
+    L --> E[Dense or shared and routed experts]
+    M --> P[Request-local KV pages and radix prefix reuse]
+```
+
+Weight-only conversion packs the channel gate with the other attention projections and reads fused expert banks through bounded safetensors ranges. The released Nano Preview, Mini, and Large Preview headers match 21,631, 12,031, and 42,423 tensors respectively. [Nano Preview](https://huggingface.co/arcee-ai/Trinity-Nano-Preview/tree/e2ef4a3bebfb265283736454a24c8fb07cd30e75) · [Mini](https://huggingface.co/arcee-ai/Trinity-Mini/tree/e7fa016763d03089ab547c9ee19044980073669b) · [Large Preview](https://huggingface.co/arcee-ai/Trinity-Large-Preview/tree/fe24811cce621d64a499aa22f6718c99d2fbee2d)
+
 GRIN-MoE shares PhiMoE's inference-time SparseMixer and retains the published `block_sparse_moe.experts` names. A checkpoint with `sliding_window` attends to that many preceding tokens plus the query, matching the released eager implementation. The standalone cache bounds its retained pages to the active attention span.
 
 XVERSE supports dense, 256K dense, and top-k MoE text checkpoints. The loader keeps published per-layer rotary frequencies and expert-router weights in FP32. It derives frequencies from the config when the checkpoint omits them. The 256K route calculates new rotary tables from each request's physical KV length and keeps previously cached keys at their original rotations. Dense checkpoints support calibrated GPTQ. MoE supports default and linear rotary scaling with weight-only conversion. For the 1,728-channel expert checkpoints, use a quantization group size of 64 or 32.
@@ -358,6 +411,10 @@ Load speech synthesis with `LiquidCodec.from_checkpoint(path, device=device)`. P
 DeciLM and Nemotron-NAS use the key and value head count, projection groups, and residual blocks declared for each layer. The standalone cache handles windowed layers and distinguishes retained sink tokens from the sliding window. Dynamic NTK prefill processes the full prompt for each request so it uses the intended rotary base from the first token. Jamba retains Mamba-v1 state for recurrent layers and KV pages for attention layers.
 
 The registered TrOCR, MVP, and BigBird-Pegasus causal heads can condition on prepared encoder hidden states. RoCBert accepts prompt-aligned shape and pronunciation IDs along with tokens, preserving those features for each request. GLM-4 MoE and Sarvam-30B use the released expert layouts, and Sarvam's fused source query, key, and value rows are read as bounded safetensors ranges. Youtu uses DeepSeek-style latent KV and a separate calibration group for each low-rank projection input.
+
+Solar Open 100B shares the grouped-query expert layers used by GLM-4 MoE. The decoder uses the released full-head YaRN tables and keeps router weights and expert score corrections in FP32 during inference. The standalone converter accepts released split experts or fused expert banks and writes weight-only INT4 AWQ GEMM or GPTQ v2. Continuous dispatch reuses paged KV across prompts with a shared radix prefix.
+
+The pinned Solar Open inventory matches all 18,963 tensor keys and shapes, including 18,768 quantizable projections. The canonical name and shape inventory has SHA-256 `5cbd554af1501288ef5ed783c5cb508c92bf8f644de6d4659720cbf74289d3f7`. [Pinned Upstage checkpoint](https://huggingface.co/upstage/Solar-Open-100B/tree/1f591439b14055004d1a5d1a975608953a022fea)
 
 | Standalone entry point | Configuration selected by this expansion | Retained request state |
 | --- | --- | --- |

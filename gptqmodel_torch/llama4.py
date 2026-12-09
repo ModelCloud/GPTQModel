@@ -3,8 +3,6 @@
 """Llama 4 text inference with chunk-local RoPE and input-weighted sparse experts."""
 
 import math
-import re
-from dataclasses import replace
 from functools import partial
 from types import SimpleNamespace
 
@@ -12,7 +10,6 @@ import torch
 from torch import nn
 
 from .attention import eager_gqa
-from .checkpoint import CheckpointIndexView, TransposedCheckpointWeight
 from .llama import _AppendCache, _Attention, _positive_int, _RMSNorm, _StandaloneDecoder, packed_linear
 from .llama4_layers import Llama4Router, Llama4TextMLP, _rotate
 from .llama4_vision import (
@@ -23,6 +20,7 @@ from .llama4_vision import (
     Llama4VisionRotaryEmbedding,
 )
 from .llava import _ImageTokenDecoder
+from .mixtral import normalize_expert_index
 from .nn import rms_norm
 
 
@@ -114,32 +112,10 @@ class _Llama4Layer(nn.Module):
 
 
 def expert_index(index, config, prefix=""):
-    refs = {}
-    for name, ref in index.refs.items():
-        match = re.fullmatch(
-            re.escape(prefix) + r"(model\.layers\.\d+\.feed_forward\.experts)\.(gate_up_proj|down_proj)", name
-        )
-        if not match:
-            if name in refs:
-                raise ValueError(f"Conflicting Llama 4 expert tensor {name}")
-            refs[name] = ref
-            continue
-        width, inner, count = config["hidden_size"], config["intermediate_size"], config["num_local_experts"]
-        is_gate = match[2] == "gate_up_proj"
-        inputs, outputs = (width, 2 * inner) if is_gate else (inner, width)
-        if ref.shape != (count, inputs, outputs) or ref.dtype not in (torch.float32, torch.bfloat16, torch.float16):
-            raise ValueError(f"Invalid Llama 4 fused expert bank {name}: {ref.shape}, {ref.dtype}")
-        span = inputs * outputs * ref.dtype.itemsize
-        for i in range(count):
-            begin = ref.wire.begin + i * span
-            source = replace(ref, wire=ref.wire._replace(shape=(inputs, outputs), begin=begin, end=begin + span))
-            for part, projection in enumerate(("gate_proj", "up_proj") if is_gate else ("down_proj",)):
-                key = f"{prefix}{match[1]}.{i}.{projection}.weight"
-                if key in refs:
-                    raise ValueError(f"Conflicting Llama 4 expert tensor {key}")
-                cols = inner if is_gate else width
-                refs[key] = TransposedCheckpointWeight(key, source, part * cols, cols)
-    return CheckpointIndexView(refs) if refs.keys() != index.refs.keys() else index
+    return normalize_expert_index(
+        index, config["num_local_experts"], config["hidden_size"], config["intermediate_size"], "Llama 4",
+        module="feed_forward", layers=prefix + "model.layers", transposed=True,
+    )
 
 
 class StandaloneLlama4Text(_StandaloneDecoder):
