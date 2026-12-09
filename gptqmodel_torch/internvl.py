@@ -20,6 +20,21 @@ from .llava import (
 from .vision_patches import merge_square_patches
 
 
+def _patch_tokens(pixels, conv, cls_token, positions, grid):
+    if pixels.ndim != 4 or pixels.size(1) != conv.in_channels or pixels.size(0) == 0:
+        raise ValueError("InternVL pixel_values must contain [tiles, channels, height, width]")
+    size = pixels.shape[-2:]
+    if size[0] != size[1] or any(h < p or h % p for h, p in zip(size, conv.kernel_size, strict=True)):
+        raise ValueError("InternVL tiles must be square and divisible by the patch size")
+    patches = conv(pixels.to(conv.weight))
+    x = torch.cat((cls_token.expand(patches.size(0), -1, -1), patches.flatten(2).transpose(1, 2)), dim=1)
+    if positions is not None and patches.shape[-2:] != grid:
+        resized = positions[:, 1:].unflatten(1, grid).permute(0, 3, 1, 2)
+        resized = F.interpolate(resized.float(), size=patches.shape[-2:], mode="bicubic", align_corners=False)
+        positions = torch.cat((positions[:, :1], resized.to(x.dtype).flatten(2).transpose(1, 2)), dim=1)
+    return x if positions is None else x + positions
+
+
 class _PatchEmbeddings(nn.Module):
     def __init__(self, config):
         super().__init__()
@@ -38,27 +53,14 @@ class _PatchEmbeddings(nn.Module):
         )
 
     def forward(self, pixels):
-        conv = self.patch_embeddings.projection
-        if pixels.ndim != 4 or pixels.size(1) != conv.in_channels or pixels.size(0) == 0:
-            raise ValueError("InternVL pixel_values must contain [tiles, channels, height, width]")
-        size = pixels.shape[-2:]
-        if size[0] != size[1] or any(h < p or h % p for h, p in zip(size, self.patch_size, strict=True)):
-            raise ValueError("InternVL tiles must be square and divisible by the patch size")
-        patches = conv(pixels.to(conv.weight))
-        x = torch.cat((self.cls_token.expand(patches.size(0), -1, -1), patches.flatten(2).transpose(1, 2)), dim=1)
-        positions = self.position_embeddings
-        if positions is not None and patches.shape[-2:] != self.grid:
-            grid = positions[:, 1:].unflatten(1, self.grid).permute(0, 3, 1, 2)
-            grid = F.interpolate(grid.float(), size=patches.shape[-2:], mode="bicubic", align_corners=False)
-            positions = torch.cat((positions[:, :1], grid.to(x.dtype).flatten(2).transpose(1, 2)), dim=1)
-        return x if positions is None else x + positions
+        return _patch_tokens(pixels, self.patch_embeddings.projection, self.cls_token, self.position_embeddings, self.grid)
 
 
 class _InternVLAttention(_VisionAttention):
     output_projection_name = "projection_layer"
 
-    def __init__(self, config):
-        super().__init__(config, qkv_bias=config["attention_bias"])
+    def __init__(self, config, *, fused_qkv=False):
+        super().__init__(config, qkv_bias=config["attention_bias"], fused_qkv=fused_qkv)
         if config["use_qk_norm"]:
             self.q_norm = _RMSNorm(config["hidden_size"], config["layer_norm_eps"])
             self.k_norm = _RMSNorm(config["hidden_size"], config["layer_norm_eps"])
@@ -71,21 +73,39 @@ class _InternVLAttention(_VisionAttention):
         return self.q_norm(q), self.k_norm(k), v
 
 
+def _vision_layer_norm(config):
+    norm = nn.LayerNorm if config["norm_type"] == "layer_norm" else _RMSNorm
+    return norm(config["hidden_size"], eps=config["layer_norm_eps"])
+
+
+def _vision_residual(x, scale, norm, branch):
+    return x + scale * branch(norm(x))
+
+
 class _VisionLayer(nn.Module):
     def __init__(self, config):
         super().__init__()
-        width, eps = config["hidden_size"], config["layer_norm_eps"]
-        norm = nn.LayerNorm if config["norm_type"] == "layer_norm" else _RMSNorm
+        width = config["hidden_size"]
         self.attention = _InternVLAttention(config)
-        self.layernorm_before = norm(width, eps=eps)
+        self.layernorm_before = _vision_layer_norm(config)
         self.mlp = _VisionMLP(config)
-        self.layernorm_after = norm(width, eps=eps)
+        self.layernorm_after = _vision_layer_norm(config)
         self.lambda_1 = nn.Parameter(torch.empty(width))
         self.lambda_2 = nn.Parameter(torch.empty(width))
 
     def forward(self, x):
-        x = x + self.lambda_1 * self.attention(self.layernorm_before(x))
-        return x + self.lambda_2 * self.mlp(self.layernorm_after(x))
+        x = _vision_residual(x, self.lambda_1, self.layernorm_before, self.attention)
+        return _vision_residual(x, self.lambda_2, self.layernorm_after, self.mlp)
+
+
+def _select_vision_patches(embeddings, layers, pixels, index):
+    depth = len(layers)
+    if type(index) is not int or not -depth - 1 <= index <= depth:
+        raise ValueError("The selected vision feature layer is outside the InternVL encoder")
+    x = embeddings(pixels)
+    for layer in layers[: index % (depth + 1)]:
+        x = layer(x)
+    return x[:, 1:]
 
 
 class _InternVLVision(nn.Module):
@@ -98,14 +118,8 @@ class _InternVLVision(nn.Module):
             self.layernorm = nn.LayerNorm(config["hidden_size"], eps=config["layer_norm_eps"])
 
     def forward(self, pixels, index):
-        layers = self.encoder.layer
-        if type(index) is not int or not -len(layers) - 1 <= index <= len(layers):
-            raise ValueError("vision_feature_layer indexes outside the InternVL encoder")
-        x = self.embeddings(pixels)
-        for layer in layers[: index % (len(layers) + 1)]:
-            x = layer(x)
         # The projector selects encoder hidden states before the optional pooler norm.
-        return x[:, 1:]
+        return _select_vision_patches(self.embeddings, self.encoder.layer, pixels, index)
 
 
 class _InternVLProjector(_Projector):
@@ -115,6 +129,37 @@ class _InternVLProjector(_Projector):
 
     def forward(self, features):
         return super().forward(self.layer_norm(features))
+
+
+def _internvl_vision_config(vision_config):
+    vision = {
+        "image_size": 448, "patch_size": 14, "num_channels": 3, "hidden_size": 1024, "intermediate_size": 4096,
+        "num_attention_heads": 16, "num_hidden_layers": 24, "attention_bias": True, "hidden_act": "gelu",
+        "layer_norm_eps": 1e-6, "norm_type": "layer_norm", "use_absolute_position_embeddings": True,
+        "use_mean_pooling": True, "use_qk_norm": False, **vision_config,
+    }
+    if vision["norm_type"] not in ("layer_norm", "rms_norm"):
+        raise ValueError("Unsupported InternVL vision norm_type")
+    for key in ("hidden_size", "intermediate_size", "num_attention_heads", "num_hidden_layers", "num_channels"):
+        _positive_int(vision[key], f"vision {key}")
+    for key in ("image_size", "patch_size"):
+        pair = vision[key] = _pair(vision[key])
+        if pair[0] != pair[1]:
+            raise ValueError("InternVL requires square checkpoint tiles and patches")
+    return vision
+
+
+def _internvl_merge_size(vision, ratio, force_image_size=None):
+    if type(ratio) not in (float, int) or not math.isfinite(ratio) or not 0 < ratio <= 1:
+        raise ValueError("InternVL downsample_ratio must be the reciprocal of a positive integer")
+    merge = round(1 / ratio)
+    if not math.isclose(merge * ratio, 1):
+        raise ValueError("InternVL downsample_ratio must be the reciprocal of a positive integer")
+    tile = vision["image_size"][0] if force_image_size is None else _positive_int(force_image_size, "force_image_size")
+    patch = vision["patch_size"][0]
+    if vision["image_size"][0] % patch or tile % (patch * merge):
+        raise ValueError("InternVL tile size must align with the patch merger")
+    return merge, (tile // (patch * merge)) ** 2
 
 
 class StandaloneInternVL(_ImageTokenDecoder):
@@ -128,38 +173,16 @@ class StandaloneInternVL(_ImageTokenDecoder):
         ):
             raise ValueError("Expected InternVLForConditionalGeneration")
         self.config = config.copy()
-        vision = {
-            "model_type": "internvl_vision", "image_size": 448, "patch_size": 14, "num_channels": 3,
-            "hidden_size": 1024, "intermediate_size": 4096, "num_attention_heads": 16, "num_hidden_layers": 24,
-            "attention_bias": True, "hidden_act": "gelu", "layer_norm_eps": 1e-6, "norm_type": "layer_norm",
-            "use_absolute_position_embeddings": True, "use_mean_pooling": True, "use_qk_norm": False,
-            **(config.get("vision_config") or {}),
-        }
+        vision = _internvl_vision_config({"model_type": "internvl_vision", **(config.get("vision_config") or {})})
         text = {"model_type": "qwen2", **(config.get("text_config") or {})}
         decoder = {"qwen2": StandaloneQwen2, "qwen3": StandaloneQwen3}.get(text["model_type"])
         if (
             decoder is None or vision["model_type"] != "internvl_vision" or vision.get("use_mask_token")
-            or vision["norm_type"] not in ("layer_norm", "rms_norm")
             or config.get("vision_feature_select_strategy", "default") != "default"
         ):
             raise ValueError("Expected an InternVL patch tower and a dense Qwen2 or Qwen3 text decoder")
-        for key in ("hidden_size", "intermediate_size", "num_attention_heads", "num_hidden_layers", "num_channels"):
-            _positive_int(vision[key], f"vision {key}")
-        for key in ("image_size", "patch_size"):
-            pair = vision[key] = _pair(vision[key])
-            if pair[0] != pair[1]:
-                raise ValueError("InternVL requires square checkpoint tiles and patches")
-            _positive_int(pair[0], f"vision {key}")
         ratio = config.get("downsample_ratio", 0.5)
-        if type(ratio) not in (float, int) or not math.isfinite(ratio) or not 0 < ratio <= 1:
-            raise ValueError("InternVL downsample_ratio must be the reciprocal of a positive integer")
-        self.spatial_merge = round(1 / ratio)
-        if not math.isclose(self.spatial_merge * ratio, 1):
-            raise ValueError("InternVL downsample_ratio must be the reciprocal of a positive integer")
-        tile, patch = vision["image_size"][0], vision["patch_size"][0]
-        if tile % (patch * self.spatial_merge):
-            raise ValueError("InternVL tile size must align with the patch merger")
-        expected_tokens = (tile // (patch * self.spatial_merge)) ** 2
+        self.spatial_merge, expected_tokens = _internvl_merge_size(vision, ratio)
         if config.get("image_seq_length", expected_tokens) != expected_tokens:
             raise ValueError("InternVL image_seq_length must match the configured tile and patch geometry")
         vocab = _positive_int(text.get("vocab_size"), "text vocab_size")

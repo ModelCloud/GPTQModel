@@ -92,9 +92,10 @@ def test_phi3_packed_projection_logits_and_generation(tmp_path, fmt, window, dev
     assert actual == expected
     config_json = source / "config.json"
     invalid = json.loads(config_json.read_text())
-    invalid["rope_parameters"] = {"rope_type": "longrope", "short_factor": [1.0] * 4, "long_factor": [2.0] * 4}
+    invalid["original_max_position_embeddings"] = 16
+    invalid["rope_parameters"] = {"rope_type": "longrope", "short_factor": [1.0], "long_factor": [2.0] * 4}
     config_json.write_text(json.dumps(invalid))
-    with pytest.raises(ValueError, match="fixed default rotary"):
+    with pytest.raises(ValueError, match="short_factor requires one value per rotary frequency"):
         quantize_checkpoint(source, tmp_path / "unsupported", group_size=16)
 
 
