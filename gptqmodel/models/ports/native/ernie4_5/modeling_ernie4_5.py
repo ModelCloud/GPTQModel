@@ -4,9 +4,6 @@
 
 import torch
 from torch import nn
-from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import eager_gqa
-from gptqmodel_torch.ernie45_layers import ernie_rotary_qk
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
@@ -18,6 +15,11 @@ from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import eager_gqa
+from gptqmodel_torch.ernie45_layers import ernie_rotary_qk
+from gptqmodel_torch.llama_layers import LlamaRMSNorm
 
 from ..auto import NativePreTrainedModel
 from .configuration_ernie4_5 import Ernie4_5Config
@@ -101,17 +103,7 @@ class Ernie4_5MLP(nn.Module):
         return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
 
 
-class Ernie4_5RMSNorm(nn.Module):
-    def __init__(self, hidden_size, eps=1e-6):
-        super().__init__()
-        self.weight = nn.Parameter(torch.ones(hidden_size))
-        self.variance_epsilon = eps
-
-    def forward(self, hidden_states):
-        values = hidden_states.float()
-        inverse_rms = torch.rsqrt(values.square().mean(dim=-1, keepdim=True) + self.variance_epsilon)
-        return (values * inverse_rms).to(hidden_states.dtype) * self.weight
-
+class Ernie4_5RMSNorm(LlamaRMSNorm):
     def extra_repr(self):
         return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
 
