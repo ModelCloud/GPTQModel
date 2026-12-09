@@ -4,7 +4,6 @@
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
@@ -22,6 +21,7 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_partial_rotary_pos_emb as apply_rotary_pos_emb
@@ -58,16 +58,6 @@ class Phi3RotaryEmbedding(nn.Module):
             cos = phase.cos() * self.attention_scaling
             sin = phase.sin() * self.attention_scaling
         return cos.to(x.dtype), sin.to(x.dtype)
-
-
-def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    groups = module.num_key_value_groups
-    scores = query @ repeat_kv(key, groups).transpose(-1, -2) * scaling
-    if attention_mask is not None:
-        scores = scores + attention_mask
-    probs = scores.softmax(dim=-1, dtype=torch.float32).to(query.dtype)
-    probs = F.dropout(probs, dropout, module.training)
-    return (probs @ repeat_kv(value, groups)).transpose(1, 2).contiguous(), probs
 
 
 class Phi3Attention(nn.Module):
