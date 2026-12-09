@@ -255,34 +255,6 @@ class GotOcr2Model(ImageTokenDecoder, GotOcr2PreTrainedModel):
         image.pooler_output = self.multi_modal_projector(image.last_hidden_state)
         return image
 
-    @can_return_tuple
-    def forward(
-        self,
-        input_ids=None,
-        pixel_values=None,
-        attention_mask=None,
-        position_ids=None,
-        cache=None,
-        inputs_embeds=None,
-        use_cache=None,
-        mm_encoder_outputs=None,
-        **kwargs,
-    ):
-        image = (mm_encoder_outputs or {}).get("image")
-        if pixel_values is not None:
-            if image is not None:
-                raise ValueError("Supply one image representation")
-            image = self.get_image_features(pixel_values)
-        return self.decode_images(
-            input_ids,
-            inputs_embeds,
-            image,
-            attention_mask=attention_mask,
-            position_ids=position_ids,
-            cache=cache,
-            use_cache=use_cache,
-            **kwargs,
-        )
 
 
 class GotOcr2ForConditionalGeneration(ImageTokenGeneration, GotOcr2PreTrainedModel, GenerationMixin):

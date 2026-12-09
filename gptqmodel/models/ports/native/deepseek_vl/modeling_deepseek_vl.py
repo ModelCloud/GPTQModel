@@ -43,6 +43,19 @@ class DeepseekVLPreTrainedModel(NativePreTrainedModel):
 
 
 class ImageTokenDecoder:
+    @can_return_tuple
+    def forward(
+        self, input_ids=None, pixel_values=None, attention_mask=None, position_ids=None,
+        cache=None, inputs_embeds=None, use_cache=None, mm_encoder_outputs=None, **kwargs,
+    ):
+        image = (mm_encoder_outputs or {}).get("image")
+        if pixel_values is not None:
+            if image is not None:
+                raise ValueError("Supply one image representation")
+            image = self.get_image_features(pixel_values)
+        return self.decode_images(input_ids, inputs_embeds, image, attention_mask=attention_mask,
+                                  position_ids=position_ids, cache=cache, use_cache=use_cache, **kwargs)
+
     def get_placeholder_mask(self, input_ids, inputs_embeds, image_features):
         token = self.config.image_token_id
         if input_ids is None:
@@ -85,18 +98,6 @@ class DeepseekVLModel(ImageTokenDecoder, DeepseekVLPreTrainedModel):
         output.pooler_output = self.aligner(output.last_hidden_state)
         return output
 
-    @can_return_tuple
-    def forward(
-        self, input_ids=None, pixel_values=None, attention_mask=None, position_ids=None,
-        cache=None, inputs_embeds=None, use_cache=None, mm_encoder_outputs=None, **kwargs,
-    ):
-        image = (mm_encoder_outputs or {}).get("image")
-        if pixel_values is not None:
-            if image is not None:
-                raise ValueError("Supply one image representation")
-            image = self.get_image_features(pixel_values)
-        return self.decode_images(input_ids, inputs_embeds, image, attention_mask=attention_mask,
-                                  position_ids=position_ids, cache=cache, use_cache=use_cache, **kwargs)
 
 
 class ImageTokenGeneration:
