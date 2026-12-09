@@ -310,3 +310,24 @@ def longcat_flash_config(config):
             for key, value in rope.items()
         }
     return mla_config(settings)
+
+
+def axk2_config(config):
+    count = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+    settings = {"rms_norm_eps": 1e-6, "gated_norm_rank": 16, "first_k_dense_replace": 1, **config}
+    _positive_int(settings["gated_norm_rank"], "gated_norm_rank")
+    if any(settings.get(flag, True) is not True for flag in ("gated_norm", "attention_output_gate", "attn_gate_fused")):
+        raise ValueError("A.X-K2 requires gated layer norms and a fused query/output gate")
+    if settings.get("scoring_func", "sigmoid") != "sigmoid":
+        raise ValueError("A.X-K2 requires sigmoid expert scoring")
+    schedule = settings.get("mlp_layer_types")
+    if schedule is None:
+        frequency = _positive_int(settings.get("moe_layer_freq", 1), "moe_layer_freq")
+        first_sparse = settings["first_k_dense_replace"]
+        schedule = ["sparse" if i >= first_sparse and i % frequency == 0 else "dense" for i in range(count)]
+    if len(schedule) != count or any(kind not in ("dense", "sparse") for kind in schedule):
+        raise ValueError("A.X-K2 requires a dense or sparse MLP mode for every layer")
+    settings["mlp_layer_types"] = schedule
+    if "n_group" in settings and settings["n_group"] is None and settings.get("topk_group") is None:
+        settings.update(n_group=1, topk_group=1)
+    return settings
