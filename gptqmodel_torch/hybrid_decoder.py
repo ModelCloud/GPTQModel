@@ -57,6 +57,9 @@ class HybridDecoder(_StandaloneDecoder):
     def layer_context(self, x, rotations):
         return rotations
 
+    def run_layer(self, layer, x, context, mask, recurrent_mask, cache):
+        return layer(x, context, mask, recurrent_mask, cache)
+
     def run_layers(self, x, input_ids, rotations, masks, cache, *, padding=None):
         recurrent_mask = None
         if isinstance(padding, dict):
@@ -66,7 +69,7 @@ class HybridDecoder(_StandaloneDecoder):
         start = cache.get_seq_length() if isinstance(cache, _HybridCache) else None
         context = self.layer_context(x, rotations)
         for layer, window in zip(self.text_backbone.layers, self.layer_windows, strict=True):
-            x = layer(x, context, masks[window], recurrent_mask, cache)
+            x = self.run_layer(layer, x, context, masks[window], recurrent_mask, cache)
         if start is not None:
             # Sequential hybrids may have a recurrent layer at index zero, or no attention layers.
             cache.seen = start + x.size(1)

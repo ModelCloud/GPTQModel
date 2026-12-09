@@ -515,6 +515,26 @@ Load speech synthesis with `LiquidCodec.from_checkpoint(path, device=device)`. P
 
 DeciLM and Nemotron-NAS use the key and value head count, projection groups, and residual blocks declared for each layer. The standalone cache handles windowed layers and distinguishes retained sink tokens from the sliding window. Dynamic NTK prefill processes the full prompt for each request so it uses the intended rotary base from the first token. Jamba retains Mamba-v1 state for recurrent layers and KV pages for attention layers.
 
+Solar Open 2 and Kimi Linear 48B use the same Torch implementation of Kimi Delta Attention. Each recurrent layer tracks a depthwise-convolution tail and one FP32 memory matrix per head. The KDA gate decays each key channel before the delta update. Solar Open 2 supports grouped or ungrouped KDA, factored or full gate projections, and optional gated GQA with partial RoPE. Kimi Linear uses NoPE MLA and keeps the latent vector and unrotated position key in each KV page. Its loader recognizes the released split convolution, routed expert names, and forget-gate parameters, as well as the native port's fused convolution and expert banks.
+
+| Model | Previous entry point | Standalone checkpoint and inference |
+| --- | --- | --- |
+| Solar Open 2 | Integrated Transformers-backed model | Weight-only AWQ GEMM or GPTQ v2 conversion, packed reload, append and paged GQA/KDA decoding |
+| Kimi Linear 48B | Integrated Transformers-backed model | Weight-only AWQ GEMM or GPTQ v2 conversion, packed reload, append and paged MLA/KDA decoding |
+
+```mermaid
+flowchart LR
+    A[Packed projection] --> B{Layer schedule}
+    B -->|KDA| C[Causal short convolution]
+    C --> D[Key-channel delta update]
+    D --> E[Request-local matrix and convolution tail]
+    B -->|GQA or MLA| F[Attention with paged KV]
+    D --> G[Expert or dense MLP]
+    F --> G
+```
+
+Packed verification covers reduced models and bounded subsets of released weights. The Solar Open 2 released shape inventory contains 47,019 tensors with SHA-256 `7d52b485b3108c3cecba8dff1b1ace109441c81c0165680a6b08533234d15467`. Kimi Linear Base and Instruct each have 20,493 tensors and share shape SHA-256 `135e270a6a14cc431b828823a8b0abe2d3155305c2b7121fc1546fd17b915c66`. A radix snapshot at Solar Open 2's released width includes 144 MiB of FP32 KDA matrices across its 36 recurrent layers. The dispatcher caps the number of retained snapshots with `max_prefix_pages`. [Solar Open 2](https://huggingface.co/upstage/Solar-Open2-250B/tree/9190fbe63a2ad8e17fc766ccceb36de7c66f004b) · [Kimi Linear Base](https://huggingface.co/moonshotai/Kimi-Linear-48B-A3B-Base/tree/dbe5e2512131accfd15c022abc096910e16e95ab) · [Kimi Linear Instruct](https://huggingface.co/moonshotai/Kimi-Linear-48B-A3B-Instruct/tree/919416f364ebe0eaf6733decbe0ad9f89b77001a)
+
 The registered TrOCR, MVP, and BigBird-Pegasus causal heads can condition on prepared encoder hidden states. RoCBert accepts prompt-aligned shape and pronunciation IDs along with tokens, preserving those features for each request. GLM-4 MoE and Sarvam-30B use the released expert layouts, and Sarvam's fused source query, key, and value rows are read as bounded safetensors ranges. Youtu uses DeepSeek-style latent KV and a separate calibration group for each low-rank projection input.
 
 Solar Open 100B shares the grouped-query expert layers used by GLM-4 MoE. The decoder uses the released full-head YaRN tables and keeps router weights and expert score corrections in FP32 during inference. The standalone converter accepts released split experts or fused expert banks and writes weight-only INT4 AWQ GEMM or GPTQ v2. Continuous dispatch reuses paged KV across prompts with a shared radix prefix.
