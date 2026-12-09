@@ -4,6 +4,7 @@
 import pytest
 
 from gptqmodel.models.ports.native.afmoe.configuration_afmoe import AfmoeConfig
+from gptqmodel.models.ports.native.apertus.configuration_apertus import ApertusConfig
 from gptqmodel.models.ports.native.cohere.configuration_cohere import CohereConfig
 from gptqmodel.models.ports.native.dots1.configuration_dots1 import Dots1Config
 from gptqmodel.models.ports.native.glm.configuration_glm import GlmConfig
@@ -21,6 +22,7 @@ from gptqmodel.models.ports.native.starcoder2.configuration_starcoder2 import St
 
 @pytest.mark.parametrize("config_cls", [
     AfmoeConfig,
+    ApertusConfig,
     CohereConfig,
     Dots1Config,
     GlmConfig,
