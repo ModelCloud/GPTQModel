@@ -672,6 +672,12 @@ CONFIG_FAMILIES = {
 }
 
 LEGACY_ARCHITECTURES = {
+    "CPMAntForCausalLM": [
+        "cpmant"
+    ],
+    "CpmAntForCausalLM": [
+        "cpmant"
+    ],
     "MiniCPMForCausalLM": [
         "minicpm"
     ]

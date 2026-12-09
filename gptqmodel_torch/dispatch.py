@@ -148,7 +148,7 @@ class _BatchCache(CompressedCacheMixin):
         return self.get_seq_length() + query_length - offset, offset
 
     def for_expanded_prompt(self, extra_prompt_tokens, query_length):
-        """Address visual patch KV in physical token space for a private prompt."""
+        """Address expanded or learned prefix KV in physical token space for a private prompt."""
         rows = []
         for req in self.requests:
             position = req.position + extra_prompt_tokens if req.position else 0

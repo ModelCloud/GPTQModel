@@ -92,6 +92,27 @@ For Marian checkpoints with separate vocabularies, both the target embedding and
 
 `ProphetNetForCausalLM` accepts decoder token IDs and optional prepared `encoder_hidden_states` and `encoder_attention_mask`. The forward output exposes next-token `logits` with shape `[batch, length, vocabulary]` and, for `ngram > 1`, `logits_ngram` with shape `[batch, ngram - 1, length, vocabulary]`. Request `output_attentions` or `output_hidden_states` to inspect the content and prediction streams separately. Continuous dispatch evaluates the full prefix, caches the content stream and uses the first prediction stream for greedy continuation. Pass prepared sources through `processor_inputs` for conditioned requests.
 
+## Decode CPM-Ant with its learned prompt
+
+The standalone `cpmant` route converts local floating-point safetensors to weight-only INT4 AWQ GEMM or GPTQ v2. The released OpenBMB 10B configuration has 48 layers and 336 attention and feed-forward projections. The weights include 437 physical tensors. The published index omits `lm_head.weight`, which the final archive stores. Verify the pinned release shards and use a tensor-only import into safetensors with a new index covering the physical tensors before conversion. The shape inventory SHA-256 is `da7a66449e4b4331c1d9c17e3876c325d6d445e92d72739ed627b99bc9e1958f`. [Pinned CPM-Ant 10B release](https://huggingface.co/openbmb/cpm-ant-10b/tree/3b53c0f95f625de6ae676f9edf2cc65930f8b4b8)
+
+Both the output head and the embedding table stay in floating point. The input table contains vocabulary rows followed by learned prompt rows. When the source explicitly declares tied embeddings and omits the separate output tensor, logits use the vocabulary slice of that table. When the physical head is present, conversion preserves it. Supply token IDs to direct inference or continuous dispatch. For a direct cached continuation, pass the complete text sequence including the new tokens so the model can recover padding and segment assignments.
+
+| Entry point | Before | After |
+| --- | --- | --- |
+| CPM-Ant packing and cached decoding | Integrated loader | Standalone weight-only converter and paged decoder |
+| Learned prompt and segment-relative attention | Integrated model | Tensor operations shared by the integrated and standalone models |
+
+```mermaid
+flowchart LR
+    T[Complete text prompt] --> E[Prepend learned prompt and add segment embeddings]
+    E --> P[Prefill with bidirectional segment-relative attention]
+    P --> C[Store learned and text prompt KV in request pages]
+    C --> D[Append generated text using the original segment positions]
+```
+
+The complete prompt contributes to every valid prefill position. Continuous dispatch therefore keeps the prefill pages private to each request. Two prompts that share an initial run of tokens can produce different keys and values for those tokens.
+
 ## Decode LongLLaMA with Focused Transformer memory
 
 The `longllama` route accepts weight-only INT4 AWQ GEMM and GPTQ v2 checkpoints. Convert the released Base 3B safetensors with `quantize_checkpoint(source, output, group_size=64)`. The released feed-forward width is 8,640, so it uses a group size that divides that width. The 182 language projections are packed. The embeddings, head, layer norms, and 26 FP32 rotary tables retain their floating-point layouts.

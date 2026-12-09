@@ -1056,6 +1056,7 @@ _DECODERS = {
     "laguna": (".laguna", "StandaloneLaguna"),
     "codegen": (".classic_gpt", "StandaloneCodeGen"),
     "ctrl": (".classic_gpt", "StandaloneCTRL"),
+    "cpmant": (".cpmant", "StandaloneCpmAnt"),
     "cohere": (".cohere", "StandaloneCohere"),
     "cwm": (".llama_variants", "StandaloneCwm"),
     "cohere2": (".cohere2", "StandaloneCohere2"),
