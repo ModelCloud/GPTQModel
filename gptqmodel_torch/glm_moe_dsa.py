@@ -8,6 +8,7 @@ from .deepseek_v32 import (
     _fp32_indexed_router_keys,
     _IndexedAttention,
     _IndexedLayer,
+    _indexer_schedule,
     _IndexSelection,
     _ScaledIndexer,
 )
@@ -37,34 +38,13 @@ class _GlmLayer(_IndexedLayer):
     routed_mlp_class = _GlmRoutedMLP
 
 
-def _indexer_schedule(config, count):
-    schedule = config.get("indexer_types")
-    if schedule is None:
-        schedule = config.get("index_topk_pattern")
-        if isinstance(schedule, str):
-            kinds = {"F": "full", "S": "shared"}
-            schedule = tuple(kinds.get(kind) for kind in schedule)
-    if schedule is None:
-        frequency = _positive_int(config.get("index_topk_freq", 1), "index_topk_freq")
-        offset = _positive_int(config.get("index_skip_topk_offset", 2), "index_skip_topk_offset")
-        schedule = tuple(
-            "full" if max(index - offset + 1, 0) % frequency == 0 else "shared" for index in range(count)
-        )
-    if (
-        not isinstance(schedule, (list, tuple)) or len(schedule) != count
-        or schedule[0] != "full" or any(kind not in ("full", "shared") for kind in schedule)
-    ):
-        raise ValueError("GLM sparse MLA requires one full or shared indexer mode per layer, starting with a full indexer")
-    return tuple(schedule)
-
-
 class StandaloneGlmMoeDsa(StandaloneDeepseekV32):
     family = "glm_moe_dsa"
     layer_class = _GlmLayer
 
     def __init__(self, config):
         count = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
-        indexers = _indexer_schedule(config, count)
+        indexers = _indexer_schedule(config, count, "GLM")
         if config.get("indexer_rope_interleave", True) is not True:
             raise ValueError("Standalone GLM sparse MLA requires interleaved indexer rotary channels")
         super().__init__({

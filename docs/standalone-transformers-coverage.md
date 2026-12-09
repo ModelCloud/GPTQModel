@@ -751,6 +751,30 @@ flowchart LR
 
 The published 7B checkpoint matches 354 tensors and 224 packable projections. The A13B checkpoint matches 6,530 tensors and 6,368 packable projections. [7B release](https://huggingface.co/tencent/Hunyuan-7B-Instruct/tree/6fd6ecb05e76589bc43b79f49e3619445c6b4593), [A13B release](https://huggingface.co/tencent/Hunyuan-A13B-Instruct/tree/290ddb9a56ed23c2c83a1c8081533e58925df952)
 
+## Hy4-preview text
+
+The standalone `hy_v4` route packs the Hy4-preview causal backbone as weight-only AWQ GEMM or GPTQ v2. Each layer reads from and writes to independent hyperconnection streams. Attention applies the learned per-head sink and elementwise gate. The dense first layer and shared experts use plain SwiGLU. Routed experts clamp their gate and up projections before the product.
+
+| Model type | Previous standalone route | Current standalone route |
+| --- | --- | --- |
+| `hy_v4` | Checkpoint inspection | Weight-only conversion, packed CPU and CUDA reload, and continuous text dispatch |
+
+```mermaid
+flowchart LR
+    A[Hy4-preview safetensors] --> B[StandaloneHYV4 normalizes names and stacked experts]
+    B --> C[_HyV4Layer reads and updates independent streams]
+    C --> D[_HyV4Indexer selects visible cached tokens]
+    D --> E[_IndexSelection passes positions to shared-indexer layers]
+    E --> F[_HyV4Attention expands selected latent rows]
+    F --> G[ContinuousDispatch reuses committed prefix pages]
+    B --> H[Reject incompatible decoder configuration]
+    B --> I[Omit auxiliary draft predictor tensors]
+```
+
+The paged KV cache stores latent content, rotary keys and each full indexer's keys. Shared-indexer layers reuse selections from the preceding full indexer for the current forward. The scheduler can share committed prompt pages across requests. When the index limit binds, attention expands selected latent rows only.
+
+The release has 2,006 physical tensors across 131 shards. After excluding the draft predictor and splitting the stacked expert tensors, the causal graph matches 60,961 tensors and 59,880 packable projections. Its canonical name and shape SHA-256 is `411cde844dca69ffed438350acf299927195257d3290a828861fb1836f48ad34`. Tokenicer can read the released `tokenizer.json` through the standalone tokenizer API. The speculative predictor and `hy_v4_vl` image and video routes have separate execution requirements. [Pinned Hy4-preview release](https://huggingface.co/tencent/Hy4-preview/tree/705d81ee51566a186d645b74c974d642ef2828fe)
+
 The standalone `lfm2` causal decoder uses the hybrid paged cache. Attention layers store KV pages. Short-convolution layers retain each request's last `conv_L_cache` projected inputs and share the causal depthwise operation with Mamba. The AWQ and GPTQ v2 checkpoint routes keep depthwise convolution weights dense. Dense LFM2 text supports activation-calibrated GPTQ using the same per-layer replay plan as LFM3 text.
 
 The `lfm3` route adds LFM3-1.7B text and Base to the same hybrid cache. It uses the rotary table selected by each layer, including partial rotation for full attention and the local rotary base for sliding attention. INT4 AWQ GEMM and GPTQ v2 conversion retain the per-head sigmoid gates, depthwise convolution, sandwich norms, and tied embedding in floating point. Calibration replays each convolution or attention block with its original mask and rotary table.

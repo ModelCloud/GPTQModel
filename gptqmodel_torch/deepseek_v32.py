@@ -23,6 +23,8 @@ class _IndexSelection:
 class _Indexer(nn.Module):
     input_interleaved = False
     pack_projections = True
+    stable_selection = False
+    score_elements = None
 
     def __init__(self, config, group):
         super().__init__()
@@ -42,20 +44,39 @@ class _Indexer(nn.Module):
     def key(self, hidden, rotations):
         return self.rotate(self.k_norm(self.wk(hidden)).unsqueeze(1), rotations)
 
-    def select_indices(self, hidden, query_residual, rotations, keys, mask):
-        query = self.wq_b(query_residual).unflatten(-1, (self.heads, self.head_dim)).transpose(1, 2)
-        query = self.rotate(query, rotations)
-        dot = query.float() @ keys.float().transpose(-1, -2)
-        weights = self.weights_proj(hidden.to(self.weights_proj.weight.dtype))
-        scores = self.combine_scores(dot, weights)
-        length, capacity = scores.shape[-2:]
-        positions = torch.arange(capacity, device=hidden.device)
-        causal = positions <= positions[-length:, None]
-        allowed = causal if mask is None else (mask if mask.dtype == torch.bool else mask >= 0) & causal
+    def mask_scores(self, scores, mask, causal):
+        if mask is None:
+            return scores.masked_fill(~causal, -torch.inf)
+        allowed = (mask if mask.dtype == torch.bool else mask >= 0) & causal
         if allowed.ndim == 4:
             allowed = allowed.squeeze(1)
-        values, indices = scores.masked_fill(~allowed, -torch.inf).topk(min(self.top_k, capacity), dim=-1)
-        return indices.masked_fill_(~values.isfinite(), capacity)
+        return scores.masked_fill(~allowed, -torch.inf)
+
+    def select_indices(self, hidden, query_residual, rotations, keys, mask):
+        query = self.wq_b(query_residual).unflatten(-1, (self.heads, self.head_dim)).transpose(1, 2)
+        query = self.rotate(query, rotations).float()
+        keys = keys.float().transpose(-1, -2)
+        weights = self.weights_proj(hidden.to(self.weights_proj.weight.dtype))
+        length, capacity = query.size(-2), keys.size(-1)
+        stride = length if self.score_elements is None else max(
+            1, self.score_elements // (query.size(0) * self.heads * capacity)
+        )
+        count = min(self.top_k, capacity)
+        positions = torch.arange(capacity, device=hidden.device)
+        results = []
+        for start in range(0, length, stride):
+            stop = min(length, start + stride)
+            causal = positions <= positions[capacity - length + start:capacity - length + stop, None]
+            part = mask[..., start:stop, :] if mask is not None and mask.size(-2) > 1 else mask
+            scores = self.combine_scores(query[..., start:stop, :] @ keys, weights[:, start:stop])
+            scores = self.mask_scores(scores, part, causal)
+            if self.stable_selection:
+                indices = scores.argsort(dim=-1, descending=True, stable=True)[..., :count]
+                values = scores.gather(-1, indices)
+            else:
+                values, indices = scores.topk(count, dim=-1)
+            results.append(indices.masked_fill_(~values.isfinite(), capacity))
+        return results[0] if len(results) == 1 else torch.cat(results, dim=-2)
 
     def combine_scores(self, dot, weights):
         return (dot.relu() * weights.transpose(1, 2).unsqueeze(-1)).sum(1)
@@ -81,7 +102,7 @@ class _IndexedAttention(_LatentAttention):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.indexer = self.indexer_class(config, group) if full_indexer else None
 
-    def _cache_and_select(self, x, query_residual, rotations, latent, kr, mask, cache, index_selection):
+    def _indexed_cache(self, x, query_residual, rotations, latent, kr, mask, cache, index_selection):
         if self.indexer is not None:
             kr = torch.cat((kr, self.indexer.key(x, rotations)), dim=-1)
         latent, kr, mask = super()._cache_and_select(x, query_residual, rotations, latent, kr, mask, cache, index_selection)
@@ -94,17 +115,45 @@ class _IndexedAttention(_LatentAttention):
             indices = self.indexer.select_indices(x, query_residual, rotations, keys, mask)
             if index_selection is not None:
                 index_selection.indices = indices.int()
-        capacity = kr.size(-2)
+        return latent, kr, indices
+
+    @staticmethod
+    def _selection_mask(x, indices, capacity):
         # Unavailable entries target a sentinel column beyond the cached keys.
         selected = x.new_zeros((*indices.shape[:-1], capacity + 1), dtype=torch.bool)
         selected.scatter_(-1, indices.long(), True)
-        selected = selected[..., :capacity]
+        return selected[..., :capacity].unsqueeze(1)
+
+    def _cache_and_select(self, x, query_residual, rotations, latent, kr, mask, cache, index_selection):
+        latent, kr, indices = self._indexed_cache(x, query_residual, rotations, latent, kr, mask, cache, index_selection)
+        selected = self._selection_mask(x, indices, kr.size(-2))
         mask = x.new_zeros(selected.shape).masked_fill_(~selected, torch.finfo(x.dtype).min)
-        return latent, kr, mask.unsqueeze(1)
+        return latent, kr, mask
 
 
 class _IndexedLayer(_DeepseekLayer):
     attention_class = _IndexedAttention
+
+
+def _indexer_schedule(config, count, family):
+    schedule = config.get("indexer_types")
+    if schedule is None:
+        schedule = config.get("index_topk_pattern")
+        if isinstance(schedule, str):
+            kinds = {"F": "full", "S": "shared"}
+            schedule = tuple(kinds.get(kind) for kind in schedule)
+    if schedule is None:
+        frequency = _positive_int(config.get("index_topk_freq", 1), "index_topk_freq")
+        offset = _positive_int(config.get("index_skip_topk_offset", 2), "index_skip_topk_offset")
+        schedule = tuple(
+            "full" if max(index - offset + 1, 0) % frequency == 0 else "shared" for index in range(count)
+        )
+    if (
+        not isinstance(schedule, (list, tuple)) or len(schedule) != count
+        or schedule[0] != "full" or any(kind not in ("full", "shared") for kind in schedule)
+    ):
+        raise ValueError(f"{family} sparse MLA requires one full or shared indexer mode per layer, starting with a full indexer")
+    return tuple(schedule)
 
 
 class StandaloneDeepseekV32(StandaloneDeepseekV3):
