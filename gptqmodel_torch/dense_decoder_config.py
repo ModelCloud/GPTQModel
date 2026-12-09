@@ -299,3 +299,34 @@ def olmo2_config(config):
     if config.get("sliding_window") is not None or config.get("mlp_bias"):
         raise ValueError("OLMo2 uses full attention and bias-free feedforward projections")
     return {"rms_norm_eps": 1e-5, **config}
+
+
+def olmo3_config(config):
+    if config.get("mlp_bias"):
+        raise ValueError("OLMo 3 uses bias-free feedforward projections")
+    count = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+    kinds = config.get("layer_types")
+    if kinds is None:
+        kinds = ["full_attention" if (i + 1) % 4 == 0 else "sliding_attention" for i in range(count)]
+    if not isinstance(kinds, list):
+        raise ValueError("OLMo 3 requires a list of layer types")
+    window = config.get("sliding_window", 4096) if "sliding_attention" in kinds else None
+    params = config.get("rope_parameters") or {}
+    if not isinstance(params, dict) or params.keys() - {"full_attention", "sliding_attention"}:
+        raise ValueError("OLMo 3 rope_parameters must be keyed by layer type")
+    parameters = {}
+    for kind in kinds:
+        if kind not in ("sliding_attention", "full_attention"):
+            raise ValueError("OLMo 3 requires full or sliding attention")
+        entry = params.get(kind)
+        if entry is None and kind == "full_attention":
+            entry = config.get("rope_scaling")
+        parameters[kind] = entry or {}
+    return {
+        **config,
+        "layer_types": kinds,
+        "sliding_window": window,
+        "rope_theta": config.get("rope_theta", 500000.0),
+        "rope_parameters": parameters,
+        "rms_norm_eps": config.get("rms_norm_eps", 1e-5),
+    }

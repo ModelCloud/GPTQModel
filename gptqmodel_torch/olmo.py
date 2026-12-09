@@ -8,7 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .llama import _MLP, _Attention, _Layer, _positive_int, _rope_config, _rotary, _StandaloneDecoder
+from .dense_decoder_config import olmo3_config
+from .llama import _MLP, _Attention, _Layer, _rotary, _StandaloneDecoder
 from .olmo2 import _Layer as _Olmo2Layer
 from .olmo2 import _Olmo2Attention, _Olmo2Norm
 
@@ -68,63 +69,21 @@ class _Olmo3Layer(_Olmo2Layer):
 
     def __init__(self, config, index, *args):
         super().__init__(config, index, *args)
-        self.kind = config["attention_schedule"][index]
+        self.kind = config["layer_types"][index]
 
     def forward(self, x, rotations, mask, cache):
         return super().forward(x, rotations[self.kind], mask, cache)
 
 
 class StandaloneOlmo3(_StandaloneDecoder):
+    norm_class = _Olmo2Norm
     family = "olmo3"
     layer_class = _Olmo3Layer
 
     def __init__(self, config):
-        if config.get("mlp_bias"):
-            raise ValueError("OLMo 3 uses bias-free feedforward projections")
-        count = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
-        kinds = config.get("layer_types")
-        if kinds is None:
-            kinds = ["full_attention" if (i + 1) % 4 == 0 else "sliding_attention" for i in range(count)]
-        if (
-            not isinstance(kinds, list)
-            or len(kinds) != count
-            or any(k not in {"sliding_attention", "full_attention"} for k in kinds)
-        ):
-            raise ValueError("layer_types must declare full or sliding attention for each OLMo 3 layer")
-        window = config.get("sliding_window", 4096)
-        if "sliding_attention" in kinds:
-            _positive_int(window, "sliding_window")
-        params = config.get("rope_parameters") or {}
-        if not isinstance(params, dict) or params.keys() - {"full_attention", "sliding_attention"}:
-            raise ValueError("OLMo 3 rope_parameters must be keyed by layer type")
-        ropes = {}
-        for kind in dict.fromkeys(kinds):
-            entry = params.get(kind)
-            if entry is None and kind == "full_attention":
-                entry = config.get("rope_scaling")
-            ropes[kind] = _rope_config(
-                {
-                    **config,
-                    "rope_theta": config.get("rope_theta", 500000.0),
-                    "rope_parameters": entry or {},
-                }
-            )
-        super().__init__(
-            {
-                **config,
-                "attention_schedule": kinds,
-                "layer_types": None,
-                "sliding_window": None,
-                "rope_parameters": {},
-                "rms_norm_eps": config.get("rms_norm_eps", 1e-5),
-            }
-        )
-        self.config = dict(config)
-        self.model.norm = _Olmo2Norm(config["hidden_size"], config.get("rms_norm_eps", 1e-5))
-        self.ropes = ropes
-        self.layer_windows = tuple(window if kind == "sliding_attention" else None for kind in kinds)
-        self.mixed_windows = len(set(self.layer_windows)) > 1
-        self.window = None if self.mixed_windows else self.layer_windows[0]
+        settings = olmo3_config(config)
+        super().__init__(settings)
+        self.ropes = {kind: self.rope[window] for kind, window in zip(settings["layer_types"], self.layer_windows)}
 
     def rotary_embeddings(self, position_ids, dtype):
         return {kind: _rotary(position_ids, self.head_dim, rope, torch.float32) for kind, rope in self.ropes.items()}

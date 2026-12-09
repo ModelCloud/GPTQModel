@@ -286,7 +286,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
     mixed_schedule = family in ("afmoe", "exaone_moe", "ergo") or family in (
         "cohere2", "cohere2_moe", "cohere_compass_text", "cwm", "granite_swa", "granitemoe_swa", "mellum",
         "dots1", "laguna", "gpt_oss", "dory", "flint", "mimo_v2", "mimo_v2_flash", "beam", "hy_v3", "ricursive",
-        "spark2_5", "ouro",
+        "spark2_5", "ouro", "olmo3",
     )
     is_qwen = family in ("mimo", "qwen2", "qwen2_moe", "qwen3")
     if not isinstance(config, dict) or config.get("model_type") != family:
@@ -388,7 +388,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         )
     else:
         windows = (window,) * config["num_hidden_layers"]
-    if family in ("mellum", "dory", "beam", "spark2_5"):
+    if family in ("mellum", "dory", "beam", "spark2_5", "olmo3"):
         parameters = config["rope_parameters"]
         if not isinstance(parameters, dict) or (family != "beam" and not set(config["layer_types"]).issubset(parameters)):
             raise ValueError(f"{title} requires rotary parameters for each attention type")
