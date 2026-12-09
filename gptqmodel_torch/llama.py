@@ -856,6 +856,7 @@ _DECODERS = {
     "mimo_v2": (".mimo_v2", "resolve_mimo_v2"),
     "minicpm": (".minicpm", "StandaloneMiniCPM"),
     "minicpm3": (".minicpm", "StandaloneMiniCPM3"),
+    "minicpmv4_6": (".minicpmv46", "StandaloneMiniCPMV46"),
     "minicpm5_moe": (".minicpm5_moe", "StandaloneMiniCPM5MoE"),
     "mobilellm": (".mobilellm", "StandaloneMobileLLM"),
     "ministral": (".ministral3", "StandaloneMinistral"),

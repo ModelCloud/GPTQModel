@@ -567,6 +567,16 @@ The report gives the published repository and revision when a pinned checkpoint 
 
 A selected class can still reject a given configuration, quantizer, feature or tensor layout. **End-to-end support** requires a numerical checkpoint test through `gptqmodel_torch.load_checkpoint` in the clean process. Exercise a real single-file or indexed fixture, compare dense or packed logits with the integrated port, then compare cached continuations and the public generation or task output. A tokenizer or media processor, where required, has its own input contract. The framework-free boundary for pretokenized or preprocessed inputs can be tested separately from text or media preprocessing.
 
+## Decode MiniCPM-V 4.6 from prepared images and video
+
+The `minicpmv4_6` route converts the released safetensors layout to weight-only AWQ GEMM and GPTQ v2. It packs the Qwen3.5 language projections and keeps the SigLIP vision tower, spatial mergers, tied embeddings, and recurrent state parameters in floating point. [Pinned MiniCPM-V 4.6 release](https://huggingface.co/openbmb/MiniCPM-V-4.6/tree/97328f3c2d70c4645b6a35594807eb6932068635)
+
+Pass normalized image tiles or video frames packed into a patch row, with a two-column tensor of patch-grid sizes for each modality. `prepare_tiles` packs a list of normalized CHW tensors. The prompt supplies the corresponding image and video placeholder tokens. The `4x` mode skips the vision window merger, and the `16x` mode applies both merger stages.
+
+Continuous dispatch uses the shared paged Qwen3.5 attention and recurrent caches. Text requests can reuse radix prefixes. Each prepared-media request has private pages. The standalone route covers prepared inputs and weight-only quantization. Raw media preprocessing and activation-calibrated GPTQ use other entry points.
+
+The physical checkpoint inventory matched all 779 released tensor names and shapes, with 150 packable text projections. The numerical comparison used exact released widths and weights, two language layers, three vision layers, and a reduced vocabulary. Independently unpacked CPU references matched both merger modes bit for bit at the visual feature boundary and within `4.3e-5` at the logits.
+
 ## Calibration coverage
 
 The standalone converter supports weight-only round-to-nearest for its registered decoder families. The audit lists the models that also support sequential, activation-calibrated GPTQ on CPU. The caller supplies representative unpadded token IDs. The converter initializes the model's embedding and position modules, collects projection input covariance, applies Hessian-based error feedback, and replays packed groups before calibrating later projections. It materializes one decoder layer at a time and keeps calibration hidden states in host memory. A separate tokenizer can produce these token IDs. The quantized checkpoint uses the same standalone loader and paged decoder as an RTN checkpoint.
