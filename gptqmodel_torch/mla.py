@@ -25,15 +25,17 @@ def _expert_indices(scores, count, stable):
 
 def deepseek_v3_topk(
     logits, correction_bias, groups, keep, top_k, normalize, scale, *, stable=False, inactive_score=0,
+    corrected_weights=False,
 ):
     probabilities = logits.sigmoid()
-    grouped = (probabilities + correction_bias).reshape(-1, groups, logits.size(-1) // groups)
+    corrected = probabilities + correction_bias
+    grouped = corrected.reshape(-1, groups, logits.size(-1) // groups)
     ranking = grouped.topk(2, dim=-1).values.sum(-1)
     retained = _expert_indices(ranking, keep, stable)
     active = torch.zeros_like(ranking, dtype=torch.bool).scatter_(1, retained, True)
     candidates = grouped.masked_fill(~active.unsqueeze(-1), inactive_score).reshape_as(logits)
     indices = _expert_indices(candidates, top_k, stable)
-    weights = probabilities.gather(1, indices)
+    weights = (corrected if corrected_weights else probabilities).gather(1, indices)
     if normalize:
         weights = weights / (weights.sum(-1, keepdim=True) + 1e-20)
     return weights * scale, indices

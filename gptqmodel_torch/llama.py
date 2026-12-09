@@ -76,7 +76,7 @@ def _rope_config(config):
     if (
         config["model_type"] not in (
             "nemotron", "stablelm", "glm", "glm4", "glm4_moe", "bamba", "minimax_m2", "laguna", "bailing_moe",
-            "minimax_m3_vl_text",
+            "minimax_m3_vl_text", "solar_open2",
         )
         and scaling.get("partial_rotary_factor", config.get("partial_rotary_factor", 1.0)) != 1
     ):
@@ -205,6 +205,8 @@ def _validate(config, family, *, dense_projections=False):
         "hyperclovax": "HyperCLOVAX",
         "stablelm": "StableLm",
         "seed_oss": "SeedOss",
+        "solar_open2": "SolarOpen2",
+        "kimi_linear": "KimiLinear",
         "cohere_compass_text": "CohereCompass",
         "granite_swa": "GraniteSWA",
         "granitemoe": "GraniteMoe",
@@ -261,7 +263,7 @@ def _validate(config, family, *, dense_projections=False):
             and family not in (
                 "bailing_moe", "glm4_moe", "llama4_text", "qwen3", "qwen3_moe", "mellum", "cohere", "cohere2",
                 "cohere2_moe", "cohere_compass_text", "hunyuan_v1_dense", "hunyuan_v1_moe", "minimax_m2",
-                "minimax_m3_vl_text",
+                "minimax_m3_vl_text", "solar_open2",
             )
         )
         or config.get("attention_logit_softcapping")
@@ -293,7 +295,7 @@ def _validate(config, family, *, dense_projections=False):
     if (
         not is_qwen
         and not mixed_schedule
-        and family not in ("lfm2", "lfm2_moe", "lfm3", "minimax_m3_vl_text")
+        and family not in ("lfm2", "lfm2_moe", "lfm3", "minimax_m3_vl_text", "solar_open2", "kimi_linear")
         and config.get("layer_types") is not None
         and config["layer_types"]
         != [uniform_attention] * config["num_hidden_layers"]
@@ -466,13 +468,13 @@ class _Attention(nn.Module):
         self.k_proj = packed_linear(config, width, kv_heads * head_dim, group, bias)
         self.v_proj = packed_linear(config, width, kv_heads * head_dim, group, bias)
         out_bias = config.get("attention_out_bias", False) if config["model_type"] == "seed_oss" else (
-            bias and not qwen2 and config["model_type"] not in ("helium", "stablelm", "glm", "glm4", "glm4_moe")
+            bias and not qwen2 and config["model_type"] not in ("helium", "stablelm", "glm", "glm4", "glm4_moe", "solar_open2")
         )
         self.add_module(self.output_projection_name, packed_linear(config, heads * head_dim, width, group, out_bias))
         self.per_head_qk_norm = config["model_type"] in (
             "qwen3", "qwen3_moe", "mellum", "apertus", "apertus1p5_text", "doge", "dots1", "lfm3",
         )
-        if config["model_type"] == "glm4_moe":
+        if config["model_type"] in ("glm4_moe", "solar_open2"):
             self.per_head_qk_norm = config.get("use_qk_norm", False)
         if self.per_head_qk_norm:
             self._init_qk_norms(head_dim, config.get("rms_norm_eps", 1e-6))
@@ -1024,6 +1026,7 @@ _DECODERS = {
     "solar_open": (".glm4_moe", "StandaloneSolarOpen"),
     "sarvam_mla": (".deepseek", "StandaloneSarvamMLA"),
     "kimi_k2": (".deepseek", "StandaloneKimiK2"),
+    "kimi_linear": (".kimi_linear", "StandaloneKimiLinear"),
     "laguna": (".laguna", "StandaloneLaguna"),
     "codegen": (".classic_gpt", "StandaloneCodeGen"),
     "ctrl": (".classic_gpt", "StandaloneCTRL"),
@@ -1161,6 +1164,7 @@ _DECODERS = {
     "seed_oss": (".native_dense", "StandaloneSeedOss"),
     "smollm3": (".smollm3", "StandaloneSmolLM3"),
     "smolvlm": (".smolvlm", "StandaloneSmolVLM"),
+    "solar_open2": (".solar_open2", "StandaloneSolarOpen2"),
     "stablelm": (".native_dense", "StandaloneStableLm"),
     "stablelm_epoch": (".native_dense", "StandaloneStableLmEpoch"),
     "starcoder2": (".starcoder2", "StandaloneStarcoder2"),

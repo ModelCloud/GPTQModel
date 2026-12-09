@@ -93,6 +93,7 @@ class _LatentAttention(nn.Module):
 
 class _RoutedMLP(nn.Module):
     expert_class = _MLP
+    wide_expert_sum = False
 
     def __init__(self, config, group):
         super().__init__()
@@ -110,22 +111,27 @@ class _RoutedMLP(nn.Module):
             if shared else None
         )
 
-    def forward(self, hidden):
+    def route(self, logits, *, corrected_weights=False):
         config = self.config
-        tokens = hidden.flatten(0, 1)
-        logits = F.linear(tokens.float(), self.gate.weight.float())
+        top_k = config["num_experts_per_tok"]
         routing = (
             config["n_group"],
             config["topk_group"],
-            config["num_experts_per_tok"],
-            config["norm_topk_prob"],
+            top_k,
+            config["norm_topk_prob"] and (not corrected_weights or top_k > 1),
             config["routed_scaling_factor"],
         )
         if self.v2:
-            weights, selected = deepseek_v2_topk(logits, config.get("topk_method", "greedy"), *routing)
-        else:
-            weights, selected = deepseek_v3_topk(logits, self.gate.e_score_correction_bias, *routing)
-        result = apply_experts(tokens, self.experts, selected, weights).reshape_as(hidden)
+            return deepseek_v2_topk(logits, config.get("topk_method", "greedy"), *routing)
+        return deepseek_v3_topk(logits, self.gate.e_score_correction_bias, *routing, corrected_weights=corrected_weights)
+
+    def forward(self, hidden):
+        tokens = hidden.flatten(0, 1)
+        logits = F.linear(tokens.float(), self.gate.weight.float())
+        weights, selected = self.route(logits)
+        accumulation_dtype = weights.dtype if self.wide_expert_sum else None
+        result = apply_experts(tokens, self.experts, selected, weights, accumulation_dtype=accumulation_dtype)
+        result = result.to(tokens.dtype).reshape_as(hidden)
         return result if self.shared_experts is None else result + self.shared_experts(hidden)
 
 
@@ -142,7 +148,7 @@ class _DeepseekLayer(_Layer):
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         nn.Module.__init__(self)
-        self.self_attn = self.attention_class(config, index, heads, kv_heads, head_dim, group)
+        self.self_attn = self.build_attention(config, index, heads, kv_heads, head_dim, group)
         schedule = config.get("mlp_layer_types")
         sparse = schedule[index] != "dense" if schedule else index >= config["first_k_dense_replace"]
         if config["model_type"] == "deepseek_v2":
@@ -150,6 +156,9 @@ class _DeepseekLayer(_Layer):
         self.mlp = self.routed_mlp_class(config, group) if sparse and config["n_routed_experts"] else _MLP(config, group)
         self.input_layernorm = _RMSNorm(config["hidden_size"], config.get("rms_norm_eps", 1e-6))
         self.post_attention_layernorm = _RMSNorm(config["hidden_size"], config.get("rms_norm_eps", 1e-6))
+
+    def build_attention(self, config, index, heads, kv_heads, head_dim, group):
+        return self.attention_class(config, index, heads, kv_heads, head_dim, group)
 
 
 def _validate_groups(settings, v2=False):
