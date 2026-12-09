@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import operator
@@ -77,6 +78,7 @@ _UNDECODABLE_METHODS = frozenset(
 #: checkpoint identity they were produced from. A resume must never trust an
 #: output file just because its name matches the source shard (#5396).
 _RESUME_MANIFEST_NAME = "gptqmodel_dequant_resume.json"
+VPTQ_WEIGHT_SHAPES_FILE = "vptq_weight_shapes.json"
 
 # Quantization-only metadata must not survive into a dense export: leaving it
 # behind makes loaders route the dense checkpoint back through from_quantized.
@@ -85,6 +87,7 @@ _DENSE_OUTPUT_EXCLUDED_FILES = frozenset(
         "quantize_config.json",
         "quant_config.json",
         "quant_log.csv",
+        VPTQ_WEIGHT_SHAPES_FILE,
         _RESUME_MANIFEST_NAME,
     }
 )
@@ -2084,9 +2087,6 @@ def convert_awq_file(
     return tensors
 
 
-VPTQ_WEIGHT_SHAPES_FILE = "vptq_weight_shapes.json"
-
-
 def read_vptq_weight_shapes(model_path: Path) -> dict:
     """Read the per-module ``[out_features, in_features]`` sidecar.
 
@@ -2103,7 +2103,15 @@ def read_vptq_weight_shapes(model_path: Path) -> dict:
             "checkpoint (the packed indices only describe a padded output width). "
             "Re-save the model with this version to record the module shapes."
         )
-    return load_json(path)
+    shapes = load_json(path)
+    if not isinstance(shapes, dict) or any(
+        not isinstance(shape, list)
+        or len(shape) != 2
+        or any(type(dimension) is not int or dimension <= 0 for dimension in shape)
+        for shape in shapes.values()
+    ):
+        raise ValueError(f"Invalid VPTQ module shapes in `{VPTQ_WEIGHT_SHAPES_FILE}`.")
+    return shapes
 
 
 def convert_vptq_file(
@@ -2112,29 +2120,21 @@ def convert_vptq_file(
     config: dict,
     device: str,
     *,
+    shapes: dict,
     ignored_layers: Iterable[str] = (),
     tensor_lookup: Optional["_ShardTensorLookup"] = None,
-    shapes: Optional[dict] = None,
 ) -> Dict[str, torch.Tensor]:
-    """Decode a VPTQ shard with the packed kernel's own codebook decoder."""
+    """Decode the layers whose packed indices are stored in this shard."""
 
     from ..nn_modules.qlinear.vptq_torch import VPTQLinear
 
-    fields = (
-        "indices",
-        "centroids.weight",
-        "res_centroids.weight",
-        "outlier_centroids.weight",
-        "outlier_indices",
-        "weight_scale",
-        "weight_bias",
-        "perm",
-        "bias",
-    )
+    fields = VPTQLinear.CHECKPOINT_REQUIRED_BUFFERS
     tensors: Dict[str, torch.Tensor] = {}
     module_buffers: Dict[str, Dict[str, torch.Tensor]] = defaultdict(dict)
     with safe_open(path, framework="pt", device=device) as reader:
-        for key in reader.keys():
+        keys = tuple(reader.keys())
+        local_keys = set(keys)
+        for key in keys:
             tensor = reader.get_tensor(key)
             ignored_tensor = _handle_ignored_tensor(key, tensor, target_dtype, ignored_layers)
             if ignored_tensor is not None:
@@ -2142,94 +2142,64 @@ def convert_vptq_file(
                 continue
             if _tensor_key_matches_ignored_layer(key, ignored_layers):
                 continue
-            matched = False
+
             for field in fields:
                 suffix = "." + field
-                if key.endswith(suffix):
-                    prefix = key[:-len(suffix)]
+                if not key.endswith(suffix):
+                    continue
+                prefix = key[:-len(suffix)]
+                if prefix in shapes:
                     module_buffers[prefix][field] = tensor
-                    if field == "bias":
-                        tensors[key] = finalize_for_save(tensor, target_dtype)
-                    matched = True
                     break
-            if not matched:
+                if field == "indices":
+                    codebook = f"{prefix}.centroids.weight"
+                    if codebook in local_keys or (
+                        tensor_lookup is not None and tensor_lookup.has_tensor(codebook)
+                    ):
+                        raise KeyError(
+                            f"VPTQ dense export: `{VPTQ_WEIGHT_SHAPES_FILE}` "
+                            f"has no entry for `{prefix}`."
+                        )
+            else:
+                # Bias and any state owned by dense modules stay in the source shard.
                 tensors[key] = finalize_for_save(tensor, target_dtype)
 
-    defaults = config or {}
-    bits = int(defaults.get("bits", 4))
-    vector_lens = defaults.get("vector_lens", [8, 8])
-    num_centroids = defaults.get("num_centroids", [4096, 4096])
-    num_res_centroids = defaults.get("num_res_centroids", [-1, -1])
-    npercent = float(defaults.get("npercent", 0.0) or 0.0)
-    group_size = int(defaults.get("group_size", -1))
-    group_num = int(defaults.get("group_num", -1))
-    enable_norm = bool(defaults.get("enable_norm", False))
-    norm_dim = int(defaults.get("norm_dim", 0))
-    enable_perm = bool(defaults.get("enable_perm", False))
-
-    shapes = shapes or {}
     for prefix, buf in module_buffers.items():
-        owns_module = "indices" in buf
-        buf = _complete_module_buffers(prefix, buf, fields, tensor_lookup)
-        if not owns_module:
+        if "indices" not in buf:
+            if tensor_lookup is None or not tensor_lookup.has_tensor(f"{prefix}.indices"):
+                raise KeyError(f"Incomplete VPTQ buffers for module {prefix}: missing indices")
             continue
-        shape = shapes.get(prefix)
-        if shape is None:
-            raise KeyError(
-                f"VPTQ dense export: `{VPTQ_WEIGHT_SHAPES_FILE}` has no entry for `{prefix}`."
-            )
-        out_features, in_features = int(shape[0]), int(shape[1])
-        required = {"indices", "centroids.weight"}
-        missing = required.difference(buf)
-        if missing:
-            raise KeyError(f"Incomplete VPTQ buffers for module {prefix}: missing {missing}")
+        buf = _complete_module_buffers(prefix, buf, fields, tensor_lookup)
+        if "centroids.weight" not in buf:
+            raise KeyError(f"Incomplete VPTQ buffers for module {prefix}: missing centroids.weight")
+        out_features, in_features = shapes[prefix]
 
-        module = VPTQLinear(
-            bits=bits,
-            in_features=in_features,
-            out_features=out_features,
-            bias="bias" in buf,
-            register_buffers=True,
-            vector_lens=vector_lens,
-            num_centroids=num_centroids,
-            num_res_centroids=num_res_centroids,
-            npercent=npercent,
-            group_size=group_size,
-            group_num=group_num,
-            enable_norm=enable_norm,
-            norm_dim=norm_dim,
-            enable_perm=enable_perm,
-            dtype=buf["centroids.weight"].dtype,
-        )
-        module.indices.copy_(buf["indices"])
-        module.centroids.weight.copy_(buf["centroids.weight"])
-        if module.enable_residual:
-            module.res_centroids.weight.copy_(buf["res_centroids.weight"])
-        if module.enable_outlier:
-            module.outlier_centroids.weight.copy_(buf["outlier_centroids.weight"])
-            module.outlier_indices.copy_(buf["outlier_indices"])
-        if module.enable_norm:
-            module.weight_scale.copy_(buf["weight_scale"])
-            module.weight_bias.copy_(buf["weight_bias"])
-        if module.enable_perm:
-            module.perm.copy_(buf["perm"])
-        if "bias" in buf:
-            module.bias.copy_(buf["bias"].to(module.bias.dtype))
+        with torch.device(buf["indices"].device):
+            module = VPTQLinear(
+                bits=int(config.get("bits", 4)),
+                in_features=in_features,
+                out_features=out_features,
+                bias=False,
+                register_buffers=True,
+                name=prefix,
+                vector_lens=config.get("vector_lens", [8, 8]),
+                num_centroids=config.get("num_centroids", [4096, 4096]),
+                num_res_centroids=config.get("num_res_centroids", [-1, -1]),
+                npercent=float(config.get("npercent", 0.0) or 0.0),
+                group_size=int(config.get("group_size", -1)),
+                group_num=int(config.get("group_num", -1)),
+                enable_norm=bool(config.get("enable_norm", False)),
+                norm_dim=int(config.get("norm_dim", 0)),
+                enable_perm=bool(config.get("enable_perm", False)),
+                dtype=buf["centroids.weight"].dtype,
+            )
+        # State-dict loading checks exact shapes. copy_ accepts broadcastable
+        # tensors, which can hide a truncated index or codebook buffer.
+        module.load_state_dict(buf)
         module._validate_loaded_state()
-
-        weight = module.dequantize(dtype=torch.float32)
-        if tuple(weight.shape) != (out_features, in_features):
-            raise ValueError(
-                f"VPTQ module {prefix} decoded {tuple(weight.shape)}; expected "
-                f"{(out_features, in_features)}."
-            )
-        tensors[prefix + ".weight"] = finalize_for_save(
-            weight.contiguous().to(target_dtype), target_dtype
+        tensors[f"{prefix}.weight"] = finalize_for_save(
+            module.dequantize(dtype=torch.float32), target_dtype
         )
-        if "bias" in buf:
-            tensors[prefix + ".bias"] = finalize_for_save(
-                buf["bias"].to(target_dtype), target_dtype
-            )
 
     return tensors
 
@@ -2679,6 +2649,11 @@ def dequantize_model(
         # Older exports could decode SINQ as GPTQ and publish weights without
         # the column scale. Their manifests have no SINQ format marker.
         resume_identity["format"] = fmt
+    if vptq_shapes is not None:
+        # Shapes, layout options and inter-shard lookups affect the decoded
+        # weights even if every safetensors file itself is unchanged.
+        metadata = json.dumps([vptq_shapes, quant_cfg, index], sort_keys=True).encode("utf-8")
+        resume_identity["source"]["vptq_metadata_sha256"] = hashlib.sha256(metadata).hexdigest()
     resume_shards = (
         _reusable_resume_shards(output_path, resume_identity) if resume else set()
     )

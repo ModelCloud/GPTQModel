@@ -90,6 +90,7 @@ from ..utils.model import (
     streaming_state_dict_to_shards,
 )
 from ..utils.model_dequant import (
+    VPTQ_WEIGHT_SHAPES_FILE,
     _correct_gptq_v1_qzeros,
     _correct_legacy_int3_qzeros,
     _revert_gptq_v1_qzeros_correction,
@@ -2732,20 +2733,6 @@ def ModelWriter(cls):
             resolve_excluded_modules(model_for_save)
         quantize_config.save_pretrained(save_dir)
 
-        # VPTQ's packed indices stop at `ceil(out_features / vector_len)`, so a
-        # checkpoint cannot recover the exact output width from its tensors.
-        # Record the live shapes for the dense decoder; older checkpoints lack
-        # this file and the decoder reports that explicitly.
-        if getattr(quantize_config, "method", None) == METHOD.VPTQ:
-            shapes = {
-                name: [int(module.out_features), int(module.in_features)]
-                for name, module in self.model.named_modules()
-                if getattr(module, "QUANT_TYPE", None) == "vptq"
-            }
-            if shapes:
-                with open(os.path.join(save_dir, "vptq_weight_shapes.json"), "w", encoding="utf-8") as handle:
-                    handle.write(json.dumps(shapes, indent=2, sort_keys=True) + "\n")
-
         if quantize_config.dynamic:
             # Transformers sorts nested keys, but dynamic rules use first-match order.
             saved_quant_config = _read_json_object(os.path.join(save_dir, "quantize_config.json"))
@@ -2909,6 +2896,23 @@ def ModelWriter(cls):
         legacy_group_size = getattr(self.quantize_config, "group_size", None)
         if legacy_bits is not None and legacy_group_size is not None:
             _remove_weight_files(save_dir, f"gptq_model-{legacy_bits}bit-{legacy_group_size}g")
+
+        if quant_method == METHOD.VPTQ:
+            from ..nn_modules.qlinear.vptq_torch import VPTQLinear
+
+            # Key the exact output dimensions by the packed names the decoder reads.
+            shapes = {}
+            for name, module in model_for_save.named_modules():
+                if isinstance(module, VPTQLinear):
+                    indices_key = f"{name}.indices"
+                    if callable(checkpoint_key_for_save):
+                        indices_key = checkpoint_key_for_save(indices_key)
+                    shapes[indices_key.removesuffix(".indices")] = [
+                        module.out_features, module.in_features,
+                    ]
+            with _atomic_shard_path(join(save_dir, VPTQ_WEIGHT_SHAPES_FILE)) as temporary:
+                with open(temporary, "w", encoding="utf-8") as handle:
+                    handle.write(json.dumps(shapes, indent=2, sort_keys=True) + "\n")
 
         state_dict.clear()
 
