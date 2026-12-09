@@ -118,10 +118,8 @@ class Gemma4UnifiedTextAttention(nn.Module):
 
 
 class Gemma4UnifiedTextMLP(nn.Module):
-    def __init__(self, config, layer_idx):
+    def __init__(self, config, width):
         super().__init__()
-        wide = config.use_double_wide_mlp and layer_idx >= config.num_hidden_layers - config.num_kv_shared_layers
-        width = config.per_layer_config[layer_idx].intermediate_size * (2 if wide else 1)
         self.gate_proj = nn.Linear(config.hidden_size, width, bias=False)
         self.up_proj = nn.Linear(config.hidden_size, width, bias=False)
         self.down_proj = nn.Linear(width, config.hidden_size, bias=False)
@@ -135,7 +133,10 @@ class Gemma4UnifiedTextDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.self_attn = Gemma4UnifiedTextAttention(config, layer_idx)
-        self.mlp = Gemma4UnifiedTextMLP(config, layer_idx)
+        width = config.per_layer_config[layer_idx].intermediate_size
+        if config.use_double_wide_mlp and layer_idx >= config.num_hidden_layers - config.num_kv_shared_layers:
+            width *= 2
+        self.mlp = Gemma4UnifiedTextMLP(config, width)
         for name in (
             "input_layernorm",
             "post_attention_layernorm",
