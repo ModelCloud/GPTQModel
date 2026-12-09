@@ -4,21 +4,17 @@
 
 import torch
 from torch import nn
-from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
-from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
 from transformers.modeling_layers import (
     GenericForSequenceClassification,
     GenericForTokenClassification,
     GradientCheckpointingLayer,
 )
-from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
+from transformers.modeling_outputs import CausalLMOutputWithPast
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
-from transformers.utils.generic import merge_with_config_defaults
-from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
@@ -28,6 +24,7 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 from gptqmodel_torch.qwen_delta import OffsetRMSNorm
 
 from ..auto import NativePreTrainedModel
+from ..decoder_forward import LayerTypeMaskDecoderForward
 from .configuration_gemma2 import Gemma2Config
 
 
@@ -180,29 +177,7 @@ class Gemma2Model(Gemma2PreTrainedModel):
         self.gradient_checkpointing = False
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
-    @merge_with_config_defaults
-    @capture_outputs
-    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
-                use_cache=None, **kwargs):
-        if (input_ids is None) == (inputs_embeds is None):
-            raise ValueError("Specify exactly one of input_ids and inputs_embeds")
-        states = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
-        if use_cache and cache is None:
-            cache = DynamicCache(config=self.config)
-        if position_ids is None:
-            offset = cache.get_seq_length() if cache is not None else 0
-            position_ids = torch.arange(states.size(1), device=states.device).unsqueeze(0) + offset
-        masks = attention_mask
-        if not isinstance(masks, dict):
-            mask_args = (self.config, states, attention_mask, cache, position_ids)
-            builders = {"full_attention": create_causal_mask, "sliding_attention": create_sliding_window_causal_mask}
-            masks = {kind: builders[kind](*mask_args) for kind in set(self.config.layer_types)}
-        positions = self.rotary_emb(states, position_ids)
-        for kind, layer in zip(self.config.layer_types, self.layers):
-            states = layer(states, attention_mask=masks[kind], position_ids=position_ids, cache=cache,
-                           use_cache=use_cache, position_embeddings=positions, **kwargs)
-        return BaseModelOutputWithPast(last_hidden_state=self.norm(states), cache=cache)
+    forward = LayerTypeMaskDecoderForward.forward
 
 
 class Gemma2ForCausalLM(Gemma2PreTrainedModel, GenerationMixin):
