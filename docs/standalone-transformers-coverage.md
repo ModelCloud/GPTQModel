@@ -258,6 +258,52 @@ Indexed layers score each causal key block by its strongest index-key match and 
 
 The BF16 release has 22,893 language tensors and 22,422 packable projections. The numerical check uses its first indexed layer with the original attention, hidden and expert widths, and two released experts. The parent `minimax_m3_vl` media route requires temporal Conv3d patches, a segmented 3D-rotary vision encoder and a separate spatial-merge projector. The MXFP8 and M3.1-Flash releases need additional source weight decoders. [MiniMax M3 BF16](https://huggingface.co/MiniMaxAI/MiniMax-M3/tree/8f11016727d9e05be3ca12d45ce8ad88ccb2bafe), [MiniMax M3 MXFP8](https://huggingface.co/MiniMaxAI/MiniMax-M3-MXFP8/tree/d2be410f483297907301ec94fdf0ca5385f9b169), [MiniMax M3.1 Flash](https://huggingface.co/MiniMaxAI/MiniMax-M3.1-Flash/tree/ce7f4df87d2e05262f5775f373dac4772f134041)
 
+## MOSS Moon-003 text generation
+
+Standalone `moss` uses the CodeGen projections and parallel residual block. It keeps rotated keys and attention scores in FP32. Values and attention probabilities use the model's activation dtype. Both cache streams are stored in the shared paged runtime for continuous dispatch.
+
+The text converter writes INT4 AWQ GEMM or GPTQ v2 using weight-only RTN. The official Moon-003 base, SFT and SFT-plugin releases store FP16 tensors in four legacy PyTorch archives. The three releases share 311 tensor names and shapes, including 136 packable projections and 34 causal masks. The converter preserves the masks in the packed export for integrated readers. Standalone attention computes its active mask from the request. [Base](https://huggingface.co/OpenMOSS-Team/moss-moon-003-base/tree/ea9e13408a4fef2f6b996b46a34e3eaaf100e732), [SFT](https://huggingface.co/OpenMOSS-Team/moss-moon-003-sft/tree/3c06a7a241cef41caa9c339b149e9931d6b3deaa), [SFT-plugin](https://huggingface.co/OpenMOSS-Team/moss-moon-003-sft-plugin/tree/e04cc85bb5cd9803c52266d8fd4599c749519c61)
+
+Import the shards from a trusted, pinned local release into a new directory using PyTorch's tensor-only loader. The packed converter and runtime read safetensors.
+
+```python
+import json
+from pathlib import Path
+from shutil import copyfile
+
+import torch
+from datashoal import SafeTensors
+from gptqmodel_torch.checkpoint import quantize_checkpoint
+
+source = Path("/path/to/moss-moon-003-sft")
+dense = Path("/path/to/moss-safetensors")
+dense.mkdir()
+legacy = json.loads((source / "pytorch_model.bin.index.json").read_text())["weight_map"]
+weight_map = {}
+for shard in sorted(set(legacy.values())):
+    weights = torch.load(source / shard, mmap=True, map_location="cpu", weights_only=True)
+    if set(weights) != {key for key, owner in legacy.items() if owner == shard}:
+        raise ValueError(f"Archive tensors differ from the index for {shard}")
+    filename = Path(shard).with_suffix(".safetensors").name
+    SafeTensors.save(dense / filename, {key: weight.contiguous() for key, weight in weights.items()})
+    weight_map.update(dict.fromkeys(weights, filename))
+
+for filename in ("config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json",
+                 "special_tokens_map.json", "added_tokens.json", "vocab.json", "merges.txt"):
+    if (source / filename).is_file():
+        copyfile(source / filename, dense / filename)
+(dense / "model.safetensors.index.json").write_text(json.dumps({"weight_map": weight_map}))
+quantize_checkpoint(dense, "/path/to/moss-awq")
+```
+
+```mermaid
+flowchart LR
+    A[Trusted Moon-003 tensor archives] --> B[Safetensors shards]
+    B --> C[INT4 packed projections]
+    C --> D[FP32 keys and activation-dtype value pages]
+    D --> E[Cached decoding and continuous dispatch]
+```
+
 ## Reusing port implementations
 
 Keep the installed Transformers implementation as the development oracle for the integrated surface. Move shared inference code into ordinary modules under `gptqmodel_torch`. Existing integrated ports can import those modules and keep their Transformers-facing config, pretrained-model, processor and output wrappers. The standalone loader imports the shared modules directly. This direction avoids importing `gptqmodel` during standalone startup and avoids installing a substitute package named `transformers`.
