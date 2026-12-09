@@ -298,6 +298,21 @@ MiMo 7B uses the packed Qwen2 decoder and its paged KV cache for continuous gene
 
 RoBERTa-PreLayerNorm keeps its pre-attention, pre-MLP, and final norms in the checkpoint's original locations. The ELECTRA causal generator keeps its factored embeddings and uses GELU in the prediction head even when the decoder blocks select another activation. Both reuse the standalone BERT decoder and cache.
 
+The `xmod` route loads `XmodForCausalLM` safetensors checkpoints with `is_decoder=true`. Weight-only INT4 AWQ GEMM and GPTQ v2 pack the decoder's self-attention and feed-forward projections. Language adapters, norms, and optional encoder cross-attention projections remain floating point. Each row uses its `lang_ids` index into the checkpoint's `languages` array. Omit `lang_ids` in a new forward to use `default_language`, or in a cached continuation to keep the existing selection. Pass a single language ID in `processor_inputs={"lang_ids": [language_id]}` for continuous dispatch. Explicit language choices and optional encoder states remain request-local. Each request retains its paged KV through generation.
+
+| Causal X-MOD entry point | Before | After |
+| --- | --- | --- |
+| Packed loading and generation | Integrated X-MOD decoder | Shared standalone BERT decoder with floating language adapters |
+
+```mermaid
+flowchart LR
+    A[Token IDs and language choice] --> B[Shared packed BERT projections]
+    B --> C[Selected floating language adapter]
+    C --> D[Request-local paged KV and decoding]
+```
+
+The pinned X-MOD Base release contains a legacy PyTorch masked-LM checkpoint. Its 4,090 floating tensor names and shapes match the standalone causal layout after canonicalizing the tied decoder head, with SHA-256 `bed6c2529d296297768d258f43f97ab02de69563fb4696d3c4eea319f2a91b05`. The standalone input requires a causal safetensors checkpoint. [Pinned X-MOD Base release](https://huggingface.co/facebook/xmod-base/tree/1ff23836a9ee8b9656553630c33506a9a8a59c4f)
+
 Fuyu uses the standalone Persimmon text decoder with a linear projection of flattened image patches. Pass the prepared patch tensor as `pixel_values` or `image_patches` alongside token IDs containing one placeholder per patch. Continuous dispatch projects each request's patches at prefill. The `Emu3` and `emu3_text_model` routes accept discrete token IDs and generate text or image token IDs. The image codec and composite Emu3 checkpoints have a separate runtime contract.
 
 The `llava_qwen2` route supports FastVLM and CLIP-based visual towers with a Qwen2 decoder. Install the `fastvlm` extra for the FastViTHD tower. It supplies timm for the image backbone. Pass the processor's image tensors and image sizes with the token IDs. The prefill adapter expands image placeholders and supplies only the resulting request-local text states and position metadata to paged decoding.
