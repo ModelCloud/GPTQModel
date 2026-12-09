@@ -22,10 +22,12 @@ from transformers.utils import auto_docstring
 
 from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 
+from ..decoder_geometry import DecoderGeometryOverrides
+
 
 @auto_docstring(checkpoint="THUDM/glm-4-9b-chat")
 @strict
-class GlmConfig(TokenClassificationConfig):
+class GlmConfig(DecoderGeometryOverrides, TokenClassificationConfig):
     r"""
     Example:
 
@@ -75,6 +77,8 @@ class GlmConfig(TokenClassificationConfig):
     attention_bias: bool = True
 
     def __post_init__(self, **kwargs):
+        if self.head_dim is None:
+            self.head_dim = self.hidden_size // self.num_attention_heads
         kwargs.setdefault("partial_rotary_factor", 0.5)  # assign default for BC
         if self.eos_token_id is None:
             self.eos_token_id = [151329, 151336, 151338]
