@@ -192,3 +192,73 @@ def ricursive_config(config):
     if any(config.get(name) for name in ("attention_bias", "mlp_bias", "vision_config")):
         raise ValueError("Ripple requires a bias-free text decoder")
     return config
+
+
+def falcon_config(config):
+    family = config.get("model_type")
+    legacy = isinstance(family, str) and family.casefold() in ("refinedweb", "refinedwebmodel")
+    if not legacy and family != "falcon":
+        raise ValueError("Expected a Falcon or RefinedWeb checkpoint")
+    architectures = (["RWForCausalLM"], ["FalconForCausalLM"]) if legacy else (["FalconForCausalLM"],)
+    if config.get("architectures") and config["architectures"] not in architectures:
+        raise ValueError("Expected a Falcon causal language model")
+    if config.get("add_cross_attention") or config.get("is_encoder_decoder"):
+        raise ValueError("Falcon requires a decoder-only checkpoint")
+    cfg = config.copy()
+    aliases = {"n_embed": "hidden_size"}
+    if legacy:
+        aliases.update(n_head="num_attention_heads", n_head_kv="num_kv_heads", n_layer="num_hidden_layers")
+    for old, new in aliases.items():
+        if old in cfg:
+            if new in cfg and cfg[old] != cfg[new]:
+                raise ValueError(f"Conflicting Falcon fields {old} and {new}")
+            cfg[new] = cfg[old]
+    grouped = legacy and family.casefold() == "refinedweb"
+    if legacy:
+        for name, required in (
+            ("new_decoder_architecture", grouped),
+            ("num_ln_in_parallel_attn", 2 if grouped else 1),
+        ):
+            if cfg.get(name) is not None and cfg[name] != required:
+                raise ValueError(f"{family} requires {name}={required}")
+            cfg[name] = required
+        if grouped:
+            cfg["parallel_attn"] = True
+    defaults = {
+        "vocab_size": 250880 if legacy else 65024,
+        "hidden_size": 64 if legacy else 4544,
+        "num_hidden_layers": 2 if legacy else 32,
+        "num_attention_heads": 8 if legacy else 71,
+        "parallel_attn": not legacy,
+        "multi_query": not legacy,
+        "new_decoder_architecture": False,
+        "alibi": False,
+        "bias": False,
+        "tie_word_embeddings": True,
+        "layer_norm_epsilon": 1e-5,
+        "activation": "gelu",
+    }
+    cfg = {**defaults, **cfg}
+    for name in ("vocab_size", "hidden_size", "num_hidden_layers", "num_attention_heads"):
+        _positive_int(cfg[name], name)
+    for name in ("parallel_attn", "multi_query", "new_decoder_architecture", "alibi", "bias", "tie_word_embeddings"):
+        if type(cfg[name]) is not bool:
+            raise ValueError(f"{name} must be boolean")
+    width, heads = cfg["hidden_size"], cfg["num_attention_heads"]
+    kv = cfg.get("num_kv_heads")
+    kv = heads if kv is None else _positive_int(kv, "num_kv_heads")
+    if width % heads or heads % kv:
+        raise ValueError("Falcon hidden and KV widths must divide the attention geometry")
+    if legacy and not grouped and kv not in ({heads, 1} if cfg["multi_query"] else {heads}):
+        raise ValueError("RefinedWebModel requires MHA or MQA")
+    cfg["kv_heads"] = kv if cfg["new_decoder_architecture"] else (1 if cfg["multi_query"] else heads)
+    norms = cfg.get("num_ln_in_parallel_attn")
+    if norms is not None and (type(norms) is not int or norms not in (1, 2)):
+        raise ValueError("Invalid Falcon parallel norm count")
+    cfg["dual_norm"] = cfg["new_decoder_architecture"] and norms != 1
+    inner = cfg.get("ffn_hidden_size")
+    cfg["ffn_hidden_size"] = 4 * width if inner is None else _positive_int(inner, "ffn_hidden_size")
+    if legacy and cfg["ffn_hidden_size"] != 4 * width:
+        raise ValueError("Historical RW requires ffn_hidden_size=4*hidden_size")
+    _positive_float(cfg["layer_norm_epsilon"], "layer_norm_epsilon")
+    return cfg
