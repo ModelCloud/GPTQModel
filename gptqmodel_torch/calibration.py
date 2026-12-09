@@ -515,6 +515,9 @@ _CALIBRATION_PLANS["llava_onevision1_5"] = replace(
     _CALIBRATION_PLANS["qwen3"], layers="model.language_model.layers", extra_embeddings=("model.visual",),
     prepared_media=True,
 )
+_CALIBRATION_PLANS["minicpmv"] = replace(
+    _GATED, layers="llm.model.layers", extra_embeddings=("vpm", "resampler"), prepared_media=True,
+)
 _CALIBRATION_PLANS.update(dict.fromkeys(("granitemoe", "granitemoeshared", "granitemoe_swa"), _GRANITE_ROUTED))
 _CALIBRATION_PLANS["longcat_flash"] = _LongcatPlan()
 _CALIBRATION_PLANS["dots3_note"] = _Dots3NotePlan(layers="model.language_model.layers", shared_path="mlp.shared_experts")

@@ -18,7 +18,7 @@ from .model_config import _positive_float as _positive_float
 from .model_config import _positive_int, normalize_decoder_config
 from .model_config import _rope_config as _rope_config
 from .model_config import packed_group_size as packed_group_size
-from .nn import CUDA_PROJECTION_TILE_ROWS, fixed_row_projection, rotary_cos_sin
+from .nn import CUDA_PROJECTION_TILE_ROWS, fixed_row_projection, longrope_tables, rotary_cos_sin
 from .nn import apply_rotary as _rotate
 from .outputs import BackboneOutput, DecoderOutput
 
@@ -614,7 +614,7 @@ class _UnpaddedCausalMask:
 
 
 class _ScaledRotaryDecoder(_StandaloneDecoder):
-    """Decoder with request-local linear or dynamic NTK rotary scaling."""
+    """Decoder with request-local linear, dynamic NTK, or LongRoPE scaling."""
 
     include_cache_length = False
 
@@ -626,11 +626,18 @@ class _ScaledRotaryDecoder(_StandaloneDecoder):
             self.max_positions = _positive_int(config.get("max_position_embeddings", 2048), "max_position_embeddings")
             if self.head_dim <= 2:
                 raise ValueError("Dynamic NTK requires a head dimension greater than two")
+        if self.rope["type"] == "longrope":
+            self.dispatch_full_prefill = self.rope["factors"][0] != self.rope["factors"][1]
 
     def rotary_embeddings(self, position_ids, dtype):
         return self.rotary_embeddings_for_step(position_ids, dtype, None)
 
     def rotary_embeddings_for_step(self, position_ids, dtype, cache):
+        if self.rope["type"] == "longrope":
+            last = (position_ids.amax(dim=-1, keepdim=True) if getattr(cache, "is_paged_dispatch_cache", False)
+                    else position_ids.max())
+            return longrope_tables(position_ids, last, self.head_dim, self.rope["theta"], self.rope["factors"],
+                                   self.rope["original"], self.rope["attention_factor"], dtype)
         if self.rope["type"] != "dynamic":
             return super().rotary_embeddings(position_ids, dtype)
         if getattr(cache, "is_paged_dispatch_cache", False):
@@ -880,6 +887,7 @@ _DECODERS = {
     "mimo_v2": (".mimo_v2", "resolve_mimo_v2"),
     "minicpm": (".minicpm", "StandaloneMiniCPM"),
     "minicpm3": (".minicpm", "StandaloneMiniCPM3"),
+    "minicpmv": (".minicpmv", "StandaloneMiniCPMV"),
     "minicpmv4_6": (".minicpmv46", "StandaloneMiniCPMV46"),
     "minicpm5_moe": (".minicpm5_moe", "StandaloneMiniCPM5MoE"),
     "mobilellm": (".mobilellm", "StandaloneMobileLLM"),
