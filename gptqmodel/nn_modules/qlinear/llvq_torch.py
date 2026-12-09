@@ -5,6 +5,7 @@ from ...models._const import DEVICE
 from ...quantization.config import FORMAT, METHOD
 from ...quantization.llvq_codec import GAIN_BIT, MAX_COLUMN_SCALE, SHAPE_COUNT, llvq_decode_words, llvq_tables
 from ...utils.backend import BACKEND
+from ._compile_support import COMPILE_LEVEL
 from .tetra_torch import TetraLinear
 
 
@@ -29,7 +30,11 @@ class LLVQLinear(TetraLinear):
     SUPPORTS_SHARDS = TetraLinear.SUPPORTS_SHARDS
     SUPPORTS_TRAINING = TetraLinear.SUPPORTS_TRAINING
     SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA]
-    SUPPORTS_COMPILE_LEVEL_BY_DEVICE = {}
+    # Torch 2.15 traces the CUDA forward. CPU tiling reads the Torch thread count.
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.DYNAMO
+    SUPPORTS_COMPILE_LEVEL_BY_DEVICE = {"cpu": COMPILE_LEVEL.EAGER}
+    # The first CUDA forward copies the shell tables from CPU.
+    SUPPORTS_GRAPH_CAPTURE = False
     SUPPORTS_COMPILE_EAGER_REASON = "LLVQ uses an eager shell decoder."
     codec_tables = staticmethod(llvq_tables)
     decode_words = staticmethod(llvq_decode_words)
