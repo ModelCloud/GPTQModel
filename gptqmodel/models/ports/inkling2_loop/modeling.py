@@ -957,15 +957,13 @@ class Inkling2LoopPreTrainedModel(PreTrainedModel):
 
     def _init_weights(self, module):
         super()._init_weights(module)
-        config = getattr(module, "config", None)
-        std = config.initializer_range or 0.02
         if isinstance(module, Inkling2LoopRelativePositionBias):
-            nn.init.normal_(module.proj, mean=0.0, std=std)
+            nn.init.normal_(module.proj, mean=0.0, std=0.02)
         elif isinstance(module, Inkling2LoopExperts):
-            nn.init.normal_(module.gate_up_proj, mean=0.0, std=std)
-            nn.init.normal_(module.down_proj, mean=0.0, std=std)
+            nn.init.normal_(module.gate_up_proj, mean=0.0, std=0.02)
+            nn.init.normal_(module.down_proj, mean=0.0, std=0.02)
         elif isinstance(module, Inkling2LoopTopKRouter):
-            nn.init.normal_(module.weight, mean=0.0, std=std)
+            nn.init.normal_(module.weight, mean=0.0, std=0.02)
             nn.init.zeros_(module.e_score_correction_bias)
         elif isinstance(module, (Inkling2LoopScaledL2Clip, Inkling2LoopLogScaledL2Clip)):
             nn.init.ones_(module.scale)

@@ -49,6 +49,14 @@ def _text_config(**overrides) -> Inkling2LoopTextConfig:
     return Inkling2LoopTextConfig(**payload)
 
 
+def test_text_model_initializes_dense_expert_weights():
+    from gptqmodel.models.ports.inkling2_loop.modeling import Inkling2LoopTextModel
+
+    model = Inkling2LoopTextModel(_text_config(initializer_range=0.5))
+    experts = next(module for module in model.modules() if isinstance(module, E.Inkling2LoopExperts))
+    assert 0.01 < experts.gate_up_proj.std().item() < 0.03
+
+
 def _fill_nvfp4(container: E.Inkling2LoopPackedExperts, seed: int = 0) -> None:
     generator = torch.Generator().manual_seed(seed)
     with torch.no_grad():
