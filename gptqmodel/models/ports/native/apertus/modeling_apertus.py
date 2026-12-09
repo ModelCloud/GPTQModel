@@ -186,11 +186,8 @@ class ApertusForTokenClassification(GenericForTokenClassification, ApertusPreTra
         ApertusPreTrainedModel.__init__(self, config)
         self.num_labels = config.num_labels
         self.model = ApertusModel(config)
-        dropout = getattr(config, "classifier_dropout", None)
-        if dropout is None:
-            dropout = getattr(config, "hidden_dropout", None)
-        self.dropout = nn.Dropout(0.1 if dropout is None else dropout)
-        self.score = nn.Linear(config.hidden_size, self.num_labels, bias=getattr(config, "token_classification_bias", True))
+        self.dropout = nn.Dropout(config.classifier_dropout)
+        self.score = nn.Linear(config.hidden_size, self.num_labels, bias=config.token_classification_bias)
         self.post_init()
 
 
