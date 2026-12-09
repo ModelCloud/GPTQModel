@@ -17,10 +17,10 @@
 
 
 from huggingface_hub.dataclasses import strict
-
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring, logging
+
+from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 
 
 logger = logging.get_logger(__name__)
@@ -28,7 +28,7 @@ logger = logging.get_logger(__name__)
 
 @auto_docstring(checkpoint="google/gemma-7b")
 @strict
-class GemmaConfig(PreTrainedConfig):
+class GemmaConfig(TokenClassificationConfig):
     r"""
     use_bidirectional_attention (`bool`, *optional*):
         If True, the model will attend to all text tokens instead of using a causal mask.

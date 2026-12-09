@@ -10,6 +10,7 @@ import pytest
 
 @pytest.mark.parametrize("family", [
     "llama",
+    "gemma",
 ])
 def test_token_classification_config_round_trip(family, tmp_path):
     spec = json.loads((Path(__file__).parent / "fixtures" / "ports" / "native_parity" / f"{family}.json").read_text())
