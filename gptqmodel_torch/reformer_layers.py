@@ -97,7 +97,7 @@ class ChunkAttention(nn.Module):
     def project(self, projection, x):
         return projection(x).unflatten(-1, (self.heads, self.width)).transpose(1, 2)
 
-    def buckets(self, q, mask, rounds, generator, cache=None, layer_idx=0):
+    def buckets(self, q, mask, rounds, generator, cache=None, layer_idx=0, previous=None):
         count = self.config.num_buckets if cache is None else cache.factors.get(layer_idx, self.config.num_buckets)
         if count is None:
             bits = max(1, (2 * q.shape[2] // self.chunk).bit_length() - 1)
@@ -115,7 +115,13 @@ class ChunkAttention(nn.Module):
         for n, projection in zip(factors, rotated.split([n // 2 for n in factors], -1), strict=True):
             code = code + multiplier * torch.cat((projection, -projection), -1).argmax(-1)
             multiplier *= n
-        return code.masked_fill(~mask[:, None, None], multiplier)
+        padded = (~mask).any()
+        if previous is not None:
+            # A legacy cached hash has no separate flag for the reserved
+            # padding code. Its high-water mark selects the next round stride.
+            padded = padded | (previous.amax() >= multiplier * rounds)
+        strides = torch.arange(rounds, device=q.device) * (multiplier + padded.long())
+        return code.masked_fill(~mask[:, None, None], multiplier) + strides[:, None]
 
     def attend(self, q, k, v, positions, keys, mask):
         scores = q @ k.transpose(-2, -1)
@@ -207,7 +213,9 @@ class ChunkAttention(nn.Module):
                 if t >= self.chunk:
                     cache.buckets_cache[layer_idx] = self.buckets(k, mask, rounds, self.rotation_generator(k, cache, layer_idx), cache, layer_idx)
             else:
-                codes = self.buckets(q, mask[:, -1:], rounds, self.rotation_generator(q, cache, layer_idx), cache, layer_idx)
+                codes = self.buckets(
+                    q, mask[:, -1:], rounds, self.rotation_generator(q, cache, layer_idx), cache, layer_idx, previous=old,
+                )
                 codes = torch.cat((old, codes), dim=-1)
                 cache.buckets_cache[layer_idx] = codes
                 order = codes.argsort(dim=-1, stable=True)

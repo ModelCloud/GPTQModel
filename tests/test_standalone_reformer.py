@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Reformer checkpoint layout, independent logits, and per-request hash state."""
 
+import hashlib
+import json
+
 import pytest
 import torch
 from safetensors.torch import save_file
@@ -18,7 +21,7 @@ def _upstream_config(axial, *, seed=17):
         "reformer", is_decoder=True, vocab_size=64, hidden_size=32, feed_forward_size=64,
         attn_layers=["local", "lsh"], num_attention_heads=4, attention_head_size=8,
         local_attn_chunk_length=4, lsh_attn_chunk_length=4, hash_seed=seed, num_hashes=2,
-        num_buckets=[2, 4], axial_pos_shape=[4, 8], axial_pos_embds_dim=[16, 16],
+        num_buckets=[16, 32], axial_pos_shape=[4, 8], axial_pos_embds_dim=[16, 16],
         max_position_embeddings=32, axial_pos_embds=axial,
     )
 
@@ -87,9 +90,18 @@ def test_reformer_packed_chunking_cached_decoding_and_dispatch(tmp_path, fmt, ax
     for step, prompt in enumerate(prompts):
         want = reference(prompt, use_cache=True)
         got = packed(prompt, use_cache=True)
+        native = (
+            upstream(prompt, use_cache=True, attention_mask=torch.ones_like(prompt))
+            if prompt.size(1) > config.lsh_attn_chunk_length else None
+        )
         generated = []
         for decode in range(5):
             torch.testing.assert_close(got.logits, want.logits, atol=5e-6, rtol=8e-5)
+            if native is not None and decode == 0:
+                torch.testing.assert_close(got.logits, native.logits, atol=5e-6, rtol=8e-5)
+                torch.testing.assert_close(
+                    got.cache.buckets_cache[1], native.past_buckets_states.buckets_cache[1], atol=0, rtol=0,
+                )
             if decode == 4:
                 break
             token = want.logits[:, -1].argmax(-1, keepdim=True)
@@ -125,3 +137,37 @@ def test_reformer_rejects_an_unknown_legacy_mask_value(tmp_path):
     with pytest.raises(ValueError, match="Invalid legacy Reformer mask constant"):
         quantize_checkpoint(tmp_path, tmp_path / "packed", group_size=16)
     assert not (tmp_path / "packed").exists()
+
+
+@pytest.mark.parametrize(("config", "count", "projections", "digest"), [
+    (
+        {
+            "num_attention_heads": 2, "axial_pos_shape": [512, 1024],
+            "max_position_embeddings": 524288, "num_buckets": [64, 128],
+        },
+        76, 33, "4c1c5574615a0c27248eea5a3b5b05602217feb6f729fa827205a88adc9ea692",
+    ),
+    (
+        {
+            "hidden_size": 1024, "num_attention_heads": 8, "attention_head_size": 128, "vocab_size": 258,
+            "feed_forward_size": 4096, "axial_pos_shape": [128, 512], "axial_pos_embds_dim": [256, 768],
+            "attn_layers": ["local", "local", "lsh"] + ["local", "local", "local", "lsh"] * 2 + ["local"],
+            "local_attn_chunk_length": 128, "lsh_attn_chunk_length": 256,
+            "max_position_embeddings": 65536, "num_hashes": 4, "num_buckets": 512,
+        },
+        148, 69, "2c4860765f55ff25f51b55f1135650d242a20828184e18f9a6b2a5042610e368",
+    ),
+], ids=["crime-and-punishment", "enwik8"])
+def test_reformer_published_canonical_inventory(config, count, projections, digest):
+    from gptqmodel_torch.checkpoint import _source_shapes
+    from gptqmodel_torch.reformer import StandaloneReformer
+
+    quantization_config = {"quant_method": "awq", "bits": 4, "group_size": 128}
+    with torch.device("meta"):
+        model = StandaloneReformer({
+            "model_type": "reformer", "is_decoder": True, "quantization_config": quantization_config, **config,
+        })
+    shapes, packed = _source_shapes(model)
+    assert len(shapes) == count
+    assert len(packed) == projections
+    assert hashlib.sha256(json.dumps(sorted(shapes.items()), separators=(",", ":")).encode()).hexdigest() == digest
