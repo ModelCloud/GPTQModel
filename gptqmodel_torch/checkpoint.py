@@ -415,7 +415,7 @@ def _quantize_checkpoint(
     source_quant = config.get("quantization_config")
     if (
         config.get("model_type") in (
-            "bailing_hybrid", "deepseek_v3", "glm_moe_dsa", "kimi_k2", "mimo_v2_flash", "minimax_m2",
+            "axk2", "bailing_hybrid", "deepseek_v3", "glm_moe_dsa", "kimi_k2", "mimo_v2_flash", "minimax_m2",
         )
         and isinstance(source_quant, dict)
         and source_quant.get("quant_method") == "fp8"
@@ -491,8 +491,9 @@ def _quantize_checkpoint(
     if fp8_block is not None:
         from .fp8_checkpoint import dequantize_block_fp8_index
 
+        fp8_projections = projections.union(getattr(model, "unpacked_fp8_projections", ()))
         index = dequantize_block_fp8_index(
-            index, projections, fp8_block, row_segments=getattr(model, "fp8_row_segments", None),
+            index, fp8_projections, fp8_block, row_segments=getattr(model, "fp8_row_segments", None),
         )
     elif fp8_channel:
         from .fp8_checkpoint import dequantize_channel_fp8_index

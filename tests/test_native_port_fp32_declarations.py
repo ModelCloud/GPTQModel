@@ -24,7 +24,7 @@ CASES = [
     ("afmoe", "modeling_afmoe", "AfmoePreTrainedModel", ["expert_bias"], []),
     (
         "axk2", "modeling_axk2", "AXK2PreTrainedModel",
-        ["e_score_correction_bias", "gate.weight"], [],
+        ["e_score_correction_bias", "gate.weight"], ["indexer.weights_proj"],
     ),
     (
         "bailing_hybrid", "modeling_bailing_hybrid", "BailingHybridPreTrainedModel",
