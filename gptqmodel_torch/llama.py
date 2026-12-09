@@ -202,6 +202,7 @@ def _validate(config, family, *, dense_projections=False):
         "deepseek_v2": "DeepseekV2",
         "glm4_moe": "Glm4Moe",
         "glm_moe_dsa": "GlmMoeDsa",
+        "hy_v3": "HYV3",
         "hy_v4": "HYV4",
         "solar_open": "SolarOpen",
         "deepseek_v3": "DeepseekV3",
@@ -233,7 +234,7 @@ def _validate(config, family, *, dense_projections=False):
     }.get(family, family.capitalize())
     mixed_schedule = family in ("afmoe", "exaone_moe", "ergo") or family in (
         "cohere2", "cohere2_moe", "cohere_compass_text", "cwm", "granite_swa", "granitemoe_swa", "mellum",
-        "dots1", "laguna", "gpt_oss", "dory", "flint", "mimo_v2", "mimo_v2_flash", "beam",
+        "dots1", "laguna", "gpt_oss", "dory", "flint", "mimo_v2", "mimo_v2_flash", "beam", "hy_v3",
     )
     is_qwen = family in ("mimo", "qwen2", "qwen2_moe", "qwen3")
     if not isinstance(config, dict) or config.get("model_type") != family:
@@ -515,7 +516,7 @@ class _Attention(nn.Module):
         )
         self.add_module(self.output_projection_name, packed_linear(config, heads * self.value_head_dim, width, group, out_bias))
         self.per_head_qk_norm = config["model_type"] in (
-            "qwen3", "qwen3_moe", "mellum", "apertus", "apertus1p5_text", "doge", "dots1", "lfm3", "flint", "klear",
+            "qwen3", "qwen3_moe", "mellum", "apertus", "apertus1p5_text", "doge", "dots1", "lfm3", "flint", "klear", "hy_v3",
         )
         if config["model_type"] in ("glm4_moe", "solar_open2"):
             self.per_head_qk_norm = config.get("use_qk_norm", False)
@@ -1103,6 +1104,7 @@ _DECODERS = {
     "cpmant": (".cpmant", "StandaloneCpmAnt"),
     "cohere": (".cohere", "StandaloneCohere"),
     "chatglm": (".chatglm", "StandaloneChatGLM"),
+    "hy_v3": (".hy_v3", "StandaloneHYV3"),
     "hy_v4": (".hy_v4", "StandaloneHYV4"),
     "cwm": (".llama_variants", "StandaloneCwm"),
     "dory": (".dory", "StandaloneDory"),

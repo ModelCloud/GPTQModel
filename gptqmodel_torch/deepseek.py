@@ -116,6 +116,7 @@ class _RoutedMLP(nn.Module):
     shared_expert_class = None
     wide_expert_sum = False
     inactive_router_score = 0
+    router_bias_path = "gate.e_score_correction_bias"
 
     def __init__(self, config, group):
         super().__init__()
@@ -124,7 +125,8 @@ class _RoutedMLP(nn.Module):
         self.v2 = config["model_type"] == "deepseek_v2"
         self.gate = nn.Linear(config["hidden_size"], count, bias=False)
         if not self.v2:
-            self.gate.register_buffer("e_score_correction_bias", torch.zeros(count))
+            module, _, name = self.router_bias_path.rpartition(".")
+            self.get_submodule(module).register_buffer(name, torch.zeros(count))
         expert = dict(config, intermediate_size=config["moe_intermediate_size"])
         self.experts = nn.ModuleList(self.expert_class(expert, group) for _ in range(count))
         shared = config["n_shared_experts"]
@@ -148,7 +150,7 @@ class _RoutedMLP(nn.Module):
         if self.v2:
             return deepseek_v2_topk(logits, config.get("topk_method", "greedy"), *routing)
         return deepseek_v3_topk(
-            logits, self.gate.e_score_correction_bias, *routing,
+            logits, self.get_buffer(self.router_bias_path), *routing,
             inactive_score=self.inactive_router_score, corrected_weights=corrected_weights,
         )
 

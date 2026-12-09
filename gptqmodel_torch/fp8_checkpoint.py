@@ -39,12 +39,23 @@ def validate_channel_fp8_config(metadata):
         raise ValueError("Expected a compressed per-channel E4M3FN weight checkpoint")
 
 
+def validate_static_tensor_fp8_config(metadata):
+    ignored = metadata.get("ignored_layers")
+    if (
+        metadata.get("activation_scheme") != "static" or metadata.get("kv_cache_scheme") != "static"
+        or not isinstance(ignored, list) or len(ignored) != 2
+        or "lm_head" not in ignored or "model.embed_tokens" not in ignored
+        or metadata.get("weight_block_size") is not None
+    ):
+        raise ValueError("Expected the Hy3 static per-tensor E4M3FN checkpoint format")
+
+
 @dataclass(frozen=True)
 class _FP8Weight:
     name: str
     weight: object
     scale: object
-    block: tuple[int, int]
+    block: tuple[int, int] | None
     row_segment: int | None = None
     row_order: tuple[tuple[int, int, int], ...] = ()
 
@@ -73,6 +84,9 @@ class _FP8Weight:
         return result
 
     def _load_physical_rows(self, start, stop):
+        if self.block is None:
+            scale = self._read_scale()
+            return self.weight.load(rows=(start, stop)).float().mul_(scale).to(self.dtype)
         width = self.shape[1]
         row_block, col_block = self.block
         rows = torch.arange(start, stop)
@@ -82,11 +96,15 @@ class _FP8Weight:
             per_segment = (self.row_segment + row_block - 1) // row_block
             blocks = (rows // self.row_segment) * per_segment + (rows % self.row_segment) // row_block
         first, last = blocks[0].item(), blocks[-1].item() + 1
-        scales = self.scale.load(rows=(first, last))
-        if not torch.isfinite(scales).all() or (scales < 0).any():
-            raise ValueError(f"{self.name}: expected finite nonnegative FP8 dequantization scales")
+        scales = self._read_scale(rows=(first, last))
         values = self.weight.load(rows=(start, stop)).float().reshape(stop - start, width // col_block, col_block)
         return values.mul_(scales.index_select(0, blocks - first).unsqueeze(-1)).flatten(1).to(self.dtype)
+
+    def _read_scale(self, **kwargs):
+        scale = self.scale.load(**kwargs)
+        if not torch.isfinite(scale).all() or (scale < 0).any():
+            raise ValueError(f"{self.name}: expected finite nonnegative FP8 dequantization scales")
+        return scale
 
 
 def dequantize_block_fp8_index(index, projections, block, *, row_segments=None, row_orders=None):
@@ -99,6 +117,23 @@ def dequantize_block_fp8_index(index, projections, block, *, row_segments=None, 
 def dequantize_channel_fp8_index(index, projections):
     """Pair each E4M3FN projection with its BF16 output-channel scales."""
     return _dequantize_fp8_index(index, projections, None, "_scale", torch.bfloat16)
+
+
+def dequantize_static_tensor_fp8_index(index, projections):
+    """Read Hy3's BF16 scalar weight scales and consume its FP8 input calibration keys."""
+    refs = dict(index.refs)
+    for name in sorted(projections):
+        weight = refs.get(name)
+        if weight is None or weight.dtype != torch.float8_e4m3fn or len(weight.shape) != 2:
+            raise ValueError(f"{name}: expected a per-tensor E4M3FN projection")
+        scale = refs.pop(f"{name}_scale", None)
+        activation = refs.pop(f"{name.removesuffix('.weight')}.input_scale", None)
+        if scale is None or scale.shape != () or scale.dtype != torch.bfloat16:
+            raise ValueError(f"{name}: expected a BF16 scalar FP8 weight scale")
+        if activation is None or activation.shape != (1,) or activation.dtype != torch.float32:
+            raise ValueError(f"{name}: expected a single FP32 FP8 input scale")
+        refs[name] = _FP8Weight(name, weight, scale, None)
+    return CheckpointIndexView(refs)
 
 
 def _dequantize_fp8_index(index, projections, block, suffix, scale_dtype, *, row_segments=None, row_orders=None):

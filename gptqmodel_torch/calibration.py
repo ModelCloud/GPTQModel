@@ -399,7 +399,7 @@ _CALIBRATION_PLANS.update(dict.fromkeys(("flint", "qwen2_moe"), _RoutedGatedPlan
 _CALIBRATION_PLANS.update(dict.fromkeys(("granitemoe", "granitemoeshared", "granitemoe_swa"), _GRANITE_ROUTED))
 _CALIBRATION_PLANS["longcat_flash"] = _LongcatPlan()
 _CALIBRATION_PLANS.update(dict.fromkeys(
-    ("cohere2_moe", "dots1", "glm4_moe", "klear", "sarvam_moe", "solar_open"),
+    ("cohere2_moe", "dots1", "glm4_moe", "hy_v3", "klear", "sarvam_moe", "solar_open"),
     _RoutedGatedPlan(shared_path="mlp.shared_experts"),
 ))
 _CALIBRATION_PLANS.update(dict.fromkeys(
