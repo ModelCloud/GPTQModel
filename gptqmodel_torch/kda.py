@@ -67,7 +67,7 @@ class KimiDeltaAttention(nn.Module):
             cache.update_conv_state(final, self.index, conv_kernel_size=self.kernel)
         return self.convolve(joined)[..., self.kernel : self.kernel + signal.size(-1)]
 
-    def forward(self, x, padding, cache):
+    def forward(self, x, _rotations, padding, cache):
         # Released Kimi removes padding before its causal convolution and
         # recurrence. Solar and the native Kimi port zero padded inputs.
         order = lengths = None
@@ -127,19 +127,11 @@ class KimiDeltaAttention(nn.Module):
 
 
 class _KDALayer(_DeepseekLayer):
-    def build_attention(self, config, index, heads, kv_heads, head_dim, group):
-        self.linear = config["layer_types"][index] == "linear_attention"
-        if self.linear:
-            return KimiDeltaAttention(config, index, group)
-        return super().build_attention(config, index, heads, kv_heads, head_dim, group)
-
-    def forward(self, x, rotations, mask, recurrent_mask, cache):
-        normalized = self.input_layernorm(x)
-        if self.linear:
-            x = x + self.self_attn(normalized, recurrent_mask, cache)
-        else:
-            x = x + self.self_attn(normalized, rotations, mask, cache)
-        return x + self.mlp(self.post_attention_layernorm(x))
+    def __init__(self, config, index, heads, kv_heads, head_dim, group):
+        linear = config["layer_types"][index] == "linear_attention"
+        attention = KimiDeltaAttention(config, index, group) if linear else None
+        super().__init__(config, index, heads, kv_heads, head_dim, group, attention=attention)
+        self.linear = linear
 
 
 class _KDADecoder(HybridDecoder, _GroupedExpertDecoder):
@@ -175,6 +167,9 @@ class _KDADecoder(HybridDecoder, _GroupedExpertDecoder):
         _validate_groups(config)
         super().__init__(config)
         self.keep_in_fp32 = _fp32_router_keys(self) | {"A_log", "dt_bias"}
+
+    def run_layer(self, layer, x, context, mask, recurrent_mask, cache):
+        return layer(x, context, recurrent_mask if layer.linear else mask, cache)
 
     def run_layers(self, x, input_ids, rotations, masks, cache, *, padding=None):
         # Dispatch batches equal physical cache offsets and supplies an all-one mask.

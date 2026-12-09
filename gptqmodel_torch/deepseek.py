@@ -146,9 +146,11 @@ class _DeepseekLayer(_Layer):
     attention_class = _LatentAttention
     routed_mlp_class = _RoutedMLP
 
-    def __init__(self, config, index, heads, kv_heads, head_dim, group):
+    def __init__(self, config, index, heads, kv_heads, head_dim, group, *, attention=None):
         nn.Module.__init__(self)
-        self.self_attn = self.build_attention(config, index, heads, kv_heads, head_dim, group)
+        self.self_attn = (
+            self.attention_class(config, index, heads, kv_heads, head_dim, group) if attention is None else attention
+        )
         schedule = config.get("mlp_layer_types")
         sparse = schedule[index] != "dense" if schedule else index >= config["first_k_dense_replace"]
         if config["model_type"] == "deepseek_v2":
@@ -156,9 +158,6 @@ class _DeepseekLayer(_Layer):
         self.mlp = self.routed_mlp_class(config, group) if sparse and config["n_routed_experts"] else _MLP(config, group)
         self.input_layernorm = _RMSNorm(config["hidden_size"], config.get("rms_norm_eps", 1e-6))
         self.post_attention_layernorm = _RMSNorm(config["hidden_size"], config.get("rms_norm_eps", 1e-6))
-
-    def build_attention(self, config, index, heads, kv_heads, head_dim, group):
-        return self.attention_class(config, index, heads, kv_heads, head_dim, group)
 
 
 def _validate_groups(settings, v2=False):
