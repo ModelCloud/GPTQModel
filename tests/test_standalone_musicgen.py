@@ -121,3 +121,54 @@ def test_packed_musicgen_conditioning_and_dispatch(tmp_path, melody, fmt, channe
         warm.submit("different mask", prefix, max_new_tokens=8, attention_mask=changed_mask)
         warm.step()
         assert forwards[0] == (0, prefix.size(1))
+
+
+@pytest.mark.parametrize("melody", [False, True])
+@torch.inference_mode()
+def test_sequential_musicgen_calibration(tmp_path, melody):
+    from gptqmodel_torch import load_checkpoint
+    from gptqmodel_torch.calibration import _inverse_factor, _quantize_projection
+    from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_musicgen_decoder_checkpoint
+
+    torch.manual_seed(41)
+    reference = _model(melody)
+    source = tmp_path / "source"
+    reference.save_pretrained(source, max_shard_size="32KB")
+    samples = [
+        {"input_ids": torch.randint(32, (4, 6)), "encoder_hidden_states": torch.randn(1, 3, 32)},
+        {"input_ids": torch.randint(32, (2, 4, 7)), "encoder_hidden_states": torch.randn(2, 5, 32)},
+    ]
+    projection = "self_attn.q_proj" if melody else "encoder_attn.k_proj"
+    key = "model.decoder.layers.0." + projection
+    original = reference.get_submodule(key)
+    observations = []
+    with original.register_forward_pre_hook(lambda _, args: observations.append(args[0].reshape(-1, 32))):
+        for sample in samples:
+            tokens = sample["input_ids"].flatten(0, -2)
+            reference(tokens, encoder_hidden_states=sample["encoder_hidden_states"])
+    features = torch.cat(observations)
+    assert features.size(0) == (33 if melody else 13)
+    fit = _inverse_factor(features.T @ features / features.size(0), 0.01, True)
+    expected = _quantize_projection(original.weight, *fit, 16, "gptq_v2")
+    packed = quantize_musicgen_decoder_checkpoint(
+        source, tmp_path / "packed", group_size=16, checkpoint_format="gptq_v2", calibration_data=samples, desc_act=True,
+    )
+    tensors = dict(checkpoint_tensors(packed))
+    for suffix, values in expected.items():
+        torch.testing.assert_close(tensors[f"{key}.{suffix}"], values, rtol=0, atol=0)
+    reference.load_state_dict(unpack_weights(tensors, "gptq_v2", 16, torch.float32))
+    model = load_checkpoint(packed)
+    for sample in samples:
+        ids = sample["input_ids"].flatten(0, -2)
+        condition = sample["encoder_hidden_states"]
+        result = model(ids, encoder_hidden_states=condition, use_cache=True)
+        target = reference(ids, encoder_hidden_states=condition, use_cache=True)
+        torch.testing.assert_close(result.logits, target.logits, atol=3e-5, rtol=2e-4)
+
+    malformed = tmp_path / "malformed"
+    with pytest.raises(ValueError, match="must be finite"):
+        quantize_musicgen_decoder_checkpoint(
+            source, malformed, group_size=16, checkpoint_format="gptq_v2",
+            calibration_data=[{**samples[0], "encoder_hidden_states": torch.full((1, 1, 32), torch.nan)}],
+        )
+    assert not malformed.exists()

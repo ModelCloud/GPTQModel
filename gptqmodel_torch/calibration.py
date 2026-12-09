@@ -221,6 +221,16 @@ class CalibrationPlan:
             hidden = decoder.embed(ids)
         return decoder.add_position_embeddings(decoder.prepare_embeddings(hidden), positions)
 
+    def embedding_modules(self, model):
+        return self.extra_embeddings
+
+    def prepare_batches(self, data, model, decoder, embedding, encode_media):
+        hidden, positions = _hidden_batches(
+            data, decoder, embedding, self,
+            media_options=model.processor_options if self.prepared_media else None, encode_media=encode_media,
+        )
+        return hidden, positions, [self.initial_layer_inputs(model, sample) for sample in hidden]
+
     def initial_layer_inputs(self, model, hidden):
         return getattr(model, "initial_layer_inputs", dict)()
 
@@ -240,6 +250,50 @@ class CalibrationPlan:
             for path in group
         }
 
+
+class _MusicgenPlan(CalibrationPlan):
+    def embedding_modules(self, model):
+        decoder = model.model.decoder
+        books = tuple(f"model.decoder.embed_tokens.{i}" for i in range(1, len(decoder.embed_tokens)))
+        return (*books, "model.decoder.embed_positions") if hasattr(decoder, "embed_positions") else books
+
+    def layer_groups(self, layer):
+        attention = (_GROUPS[0], ("self_attn.out_proj",))
+        cross = (("encoder_attn.q_proj",), ("encoder_attn.k_proj", "encoder_attn.v_proj"), ("encoder_attn.out_proj",))
+        return (*attention, *(cross if hasattr(layer, "encoder_attn") else ()), ("fc1",), ("fc2",))
+
+    def prepare_batches(self, data, model, decoder, embedding, encode_media):
+        hidden, layer_inputs = [], []
+        books = model.codebook_config.num_codebooks
+        vocab = model.codebook_config.vocab_size
+        for sample in data:
+            options = dict(sample) if isinstance(sample, Mapping) else {"input_ids": sample}
+            tokens = options.pop("input_ids", None)
+            source = options.pop("encoder_hidden_states", None)
+            if tokens is None or options:
+                raise ValueError("MusicGen calibration requires input_ids and accepts unpadded encoder_hidden_states")
+            ids = torch.as_tensor(tokens, device="cpu")
+            if ids.ndim == 2:
+                ids = ids.unsqueeze(0)
+            if ids.ndim != 3 or ids.size(1) != books or not ids.numel() or ids.dtype not in (torch.int32, torch.int64):
+                raise ValueError("MusicGen calibration expects [batch, codebooks, length] integer decoder inputs")
+            if ids.min() < 0 or ids.max() > vocab:
+                raise ValueError("MusicGen calibration codebook ID is outside the decoder vocabulary")
+            if source is not None:
+                source = torch.as_tensor(source, device="cpu", dtype=embedding.dtype)
+                shape = (ids.size(0), embedding.size(1))
+                if source.ndim != 3 or (source.size(0), source.size(2)) != shape or not source.size(1):
+                    raise ValueError("MusicGen calibration conditioning must match the codebook batch and hidden size")
+                if not torch.isfinite(source).all():
+                    raise ValueError("MusicGen calibration conditioning must be finite")
+            activations, _, source, _ = model.prepare_decoder_inputs(ids, None, None, source, None, 0)
+            hidden.append(activations)
+            layer_inputs.append({"source": source})
+        if not hidden:
+            raise ValueError("At least one calibration sample is required")
+        if not model.melody and not any(row["source"] is not None for row in layer_inputs):
+            raise ValueError("MusicGen calibration requires at least one prepared encoder_hidden_states sample")
+        return hidden, [None] * len(hidden), layer_inputs
 
 @dataclass(frozen=True)
 class _RoutedGatedPlan(CalibrationPlan):
@@ -549,6 +603,9 @@ _CALIBRATION_PLANS["moshi"] = CalibrationPlan(
     ),
     prepared_media=True,
 )
+_CALIBRATION_PLANS.update(dict.fromkeys(
+    ("musicgen_decoder", "musicgen_melody_decoder"), _MusicgenPlan(layers="model.decoder.layers"),
+))
 _CALIBRATION_PLANS["mimo_v2"] = _RoutedGatedPlan((("self_attn.qkv_proj",), *_GROUPS[1:]))
 _CALIBRATION_PLANS["spark2_5"] = CalibrationPlan((("self_attn.q_k_v_proj",), ("self_attn.out_proj",), *_GROUPS[2:]))
 _CALIBRATION_PLANS.update(dict.fromkeys(("flint", "qwen2_moe"), _RoutedGatedPlan(shared_path="mlp.shared_expert")))
@@ -688,7 +745,9 @@ def calibrated_decoder_tensors(
 ):
     """Yield packed decoder weights after sequential GPTQ calibration on unpadded rows."""
     decoder = getattr(model, "calibration_decoder", model)
-    embedding_key = getattr(model, "tied_embedding_key", "model.embed_tokens.weight")
+    embedding_key = getattr(model, "calibration_embedding_key", None) or getattr(
+        model, "tied_embedding_key", "model.embed_tokens.weight",
+    )
     embed = index.refs.get(embedding_key) or index.refs[getattr(model, "tied_head_key", "lm_head.weight")]
     embedding = embed.load()
     replay_dtype = embedding.dtype
@@ -700,7 +759,7 @@ def calibrated_decoder_tensors(
 
         @cache
         def load_extra_embeddings():
-            for key in plan.extra_embeddings:
+            for key in plan.embedding_modules(model):
                 prefix, _, name = key.rpartition(".")
                 owner = model.get_submodule(prefix)
                 slot = getattr(owner, name)
@@ -718,12 +777,7 @@ def calibrated_decoder_tensors(
 
         if not plan.prepared_media:
             load_extra_embeddings()
-        hidden, positions = _hidden_batches(
-            calibration_data, decoder, embedding, plan,
-            media_options=model.processor_options if plan.prepared_media else None, encode_media=encode_media,
-        )
-        # Stateful layers carry each sample's inputs through sequential replay.
-        replay_inputs = [plan.initial_layer_inputs(model, sample) for sample in hidden]
+        hidden, positions, replay_inputs = plan.prepare_batches(calibration_data, model, decoder, embedding, encode_media)
     del embedding
     layers = model.get_submodule(plan.layers)
     windows = decoder.layer_windows[::getattr(decoder, "layer_repetitions", 1)]
@@ -744,7 +798,8 @@ def calibrated_decoder_tensors(
 
         def run(x, sample, *, advance=False):
             length = x.size(1)
-            rotations = decoder.rotary_embeddings(positions[sample], x.dtype)
+            positions_for_sample = positions[sample]
+            rotations = decoder.rotary_embeddings(positions_for_sample, x.dtype) if positions_for_sample is not None else None
             mask = None if window is None else _window_mask(None, None, 0, length, window, x, layer_idx)
             replay = plan.advance if advance else plan.replay
             return replay(model, layer, x, rotations, mask, **replay_inputs[sample])
