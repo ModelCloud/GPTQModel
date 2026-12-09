@@ -541,16 +541,13 @@ class _Layer(nn.Module):
     mlp_name = "mlp"
     norm_class = _RMSNorm
 
-    def __init__(self, config, index, heads, kv_heads, head_dim, group):
+    def __init__(self, config, index, heads, kv_heads, head_dim, group, *, mlp_class=None):
         super().__init__()
         self.self_attn = self.attention_class(config, index, heads, kv_heads, head_dim, group)
-        self.add_module(self.mlp_name, self.make_mlp(config, index, group))
+        self.add_module(self.mlp_name, (self.mlp_class if mlp_class is None else mlp_class)(config, group))
         width, epsilon = config["hidden_size"], config.get("rms_norm_eps", 1e-6)
         self.input_layernorm = self.norm_class(width, epsilon)
         self.post_attention_layernorm = self.norm_class(width, epsilon)
-
-    def make_mlp(self, config, index, group):
-        return self.mlp_class(config, group)
 
     def forward(self, x, rotations, mask, cache, **attention_inputs):
         x = x + self.self_attn(self.input_layernorm(x), rotations, mask, cache, **attention_inputs)

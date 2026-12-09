@@ -82,15 +82,11 @@ class _AfmoeLayer(_Layer):
     attention_class = _AfmoeAttention
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
-        super().__init__(config, index, heads, kv_heads, head_dim, group)
+        mlp_class = None if index < config["num_dense_layers"] else _AfmoeMoE
+        super().__init__(config, index, heads, kv_heads, head_dim, group, mlp_class=mlp_class)
         width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.pre_mlp_layernorm = _RMSNorm(width, eps)
         self.post_mlp_layernorm = _RMSNorm(width, eps)
-
-    def make_mlp(self, config, index, group):
-        if index < config["num_dense_layers"]:
-            return super().make_mlp(config, index, group)
-        return _AfmoeMoE(config, group)
 
     def forward(self, x, rotations, mask, cache):
         attended = self.self_attn(self.input_layernorm(x), rotations, mask, cache)
