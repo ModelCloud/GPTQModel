@@ -71,6 +71,9 @@ class LogMelEncoder(nn.Module):
         )
         self.layer_norm = nn.LayerNorm(width)
 
+    def forward(self, input_features):
+        return self.layer_norm(self.encode_frames(input_features))
+
     def encode_frames(self, features, valid_frames=None):
         x = log_mel_embeddings(features.to(self.conv1.weight), self.conv1, self.conv2, self.embed_positions)
         mask = None

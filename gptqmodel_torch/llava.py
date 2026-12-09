@@ -285,9 +285,10 @@ class _ImageTokenDecoder(nn.Module):
         return self.merge_features(embeds, input_ids == self.image_token_id, features)
 
     @staticmethod
-    def merge_features(embeds, slots, features):
+    def merge_features(embeds, slots, features, *, modality="image"):
         if features.size(-1) != embeds.size(-1) or features.numel() != slots.sum().item() * embeds.size(-1):
-            raise ValueError("The number of image placeholder tokens must match the projected visual features")
+            kind = "visual" if modality == "image" else modality
+            raise ValueError(f"The number of {modality} placeholder tokens must match the projected {kind} features")
         return embeds.masked_scatter(slots.unsqueeze(-1), features.to(embeds))
 
     def continuous_dispatch(self, **kwargs):
