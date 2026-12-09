@@ -13,7 +13,6 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-import gptqmodel.quantization.twla as twla_module
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.twla_processor import apply_ila_amp
 from gptqmodel.models._const import DEVICE
@@ -1075,13 +1074,12 @@ def test_solver_guard_reuses_e2m_result_without_feedback(monkeypatch):
     """
 
     calls = []
-    real = twla_module.twla_block_quantize
 
     def counting(*args, **kwargs):
         calls.append(1)
-        return real(*args, **kwargs)
+        return twla_block_quantize(*args, **kwargs)
 
-    monkeypatch.setattr(twla_module, "twla_block_quantize", counting)
+    monkeypatch.setattr("gptqmodel.quantization.twla.twla_block_quantize", counting)
 
     torch.manual_seed(29)
     linear = nn.Linear(32, 5, bias=True)
