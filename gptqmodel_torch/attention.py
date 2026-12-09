@@ -202,3 +202,7 @@ class BoundedMathAttention:
         if q.dtype in (torch.float16, torch.bfloat16):
             return bounded_math_attention(q, k, v, mask, self.scale)
         return super().attend(q, k, v, mask)
+
+
+def eager_masked_grouped_attention(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+    return eager_gqa(query, key, value, attention_mask, scaling, module.num_key_value_groups, dropout, module.training)
