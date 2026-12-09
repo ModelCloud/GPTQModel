@@ -15,15 +15,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
-
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
+
+from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 
 
 @auto_docstring(checkpoint="google/gemma2-7b")
 @strict
-class Gemma2Config(PreTrainedConfig):
+class Gemma2Config(TokenClassificationConfig):
     r"""
     query_pre_attn_scalar (`float`, *optional*, defaults to 256):
         scaling factor used on the attention scores
