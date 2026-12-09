@@ -5,6 +5,21 @@
 import torch
 
 
+def fixed_row_projection(x, project, rows):
+    """Keep CUDA low-precision GEMM geometry independent of the token batch."""
+    if not rows or x.device.type != "cuda" or x.dtype not in (torch.float16, torch.bfloat16) or not x.numel():
+        return project(x)
+    flat = x.reshape(-1, x.size(-1))
+    outputs = []
+    for block in flat.split(rows):
+        count = block.size(0)
+        if count < rows:
+            block = torch.nn.functional.pad(block, (0, 0, 0, rows - count))
+        outputs.append(project(block)[:count])
+    output = outputs[0] if len(outputs) == 1 else torch.cat(outputs, dim=0)
+    return output.reshape(*x.shape[:-1], output.size(-1))
+
+
 def softcap_logits(logits, cap):
     return logits if cap is None else (logits / cap).tanh() * cap
 

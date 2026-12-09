@@ -2,10 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """PyTorch projections and weight-only RTN export for standard INT4 GPTQ checkpoints."""
 
+from functools import partial
+
 import torch
 from torch import nn
 
 from .awq_quantize import _quantize_affine_groups
+from .nn import fixed_row_projection
 
 
 def validate_gptq_config(quant):
@@ -36,7 +39,7 @@ def _pack_last(codes):
 
 
 class GPTQLinear(nn.Module):
-    def __init__(self, in_features, out_features, group_size, bias, *, checkpoint_format="gptq"):
+    def __init__(self, in_features, out_features, group_size, bias, *, checkpoint_format="gptq", row_tile_size=0):
         super().__init__()
         if in_features % 8 or out_features % 8 or checkpoint_format not in ("gptq", "gptq_v2"):
             raise ValueError("Standard INT4 GPTQ requires input and output widths divisible by eight")
@@ -46,6 +49,7 @@ class GPTQLinear(nn.Module):
         self.out_features = out_features
         self.group_size = group_size
         self.checkpoint_format = checkpoint_format
+        self.row_tile_size = row_tile_size
         self.register_buffer("qweight", torch.empty(in_features // 8, out_features, dtype=torch.int32))
         self.register_buffer("qzeros", torch.empty(groups, out_features // 8, dtype=torch.int32))
         self.register_buffer("scales", torch.empty(groups, out_features))
@@ -99,10 +103,14 @@ class GPTQLinear(nn.Module):
             if bias is not None:
                 bias = bias.to(operand_dtype)
             if operand_dtype == x.dtype:
-                outputs.append(nn.functional.linear(x, weight, bias))
+                project = partial(nn.functional.linear, weight=weight, bias=bias)
+                outputs.append(fixed_row_projection(x, project, self.row_tile_size))
             else:
                 with torch.autocast(x.device.type, enabled=False):
-                    outputs.append(nn.functional.linear(x.to(operand_dtype), weight, bias).to(x.dtype))
+                    def project(block):
+                        return nn.functional.linear(block.to(operand_dtype), weight, bias).to(x.dtype)
+
+                    outputs.append(fixed_row_projection(x, project, self.row_tile_size))
         return outputs[0] if len(outputs) == 1 else torch.cat(outputs, dim=-1)
 
 

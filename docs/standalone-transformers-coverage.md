@@ -129,6 +129,8 @@ Config inspection preserves nested architecture metadata and uses the same trust
 
 Full inspection reads safetensors headers and checks shard membership, packed projection companions, dtype, group count, and dimensions for INT4 AWQ GEMM or GPTQ. It reports the stored tensor bytes and number of logical weights in packed projections. These checks apply even before a family has a standalone forward implementation. They verify the physical checkpoint layout. Numerical support requires executing the particular model and quantizer. For ordinary floating-point checkpoints the report describes the stored tensors.
 
+Packed reload streams model-wide tensor references in batches within the reader's configured count budget. The same limit still applies to validating each safetensors archive. This lets a sharded checkpoint such as Laguna XS 2.1 load its 90,977 packed tensors across 67 archives.
+
 After changing model definitions, regenerate the trusted registry in a development environment with `python scripts/generate_checkpoint_registry.py`. Its `--check` option verifies the committed export. The runtime wheel consumes only declarative metadata. The integrated and standalone RWKV and xLSTM decoders also reuse the same tensor blocks, including their stabilized recurrent updates. Their constructors select ordinary or packed projections according to the checkpoint format, while xLSTM keeps the exponential memory gates dense.
 
 ## Audit model coverage
@@ -388,6 +390,29 @@ XVERSE supports dense, 256K dense, and top-k MoE text checkpoints. The loader ke
 The `mistral3` route supports Mistral Small 3.1 with a dense language decoder and Pixtral images. Pass prepared `pixel_values` and `image_sizes` with token IDs. Continuous dispatch supports distinct images and multiple rectangular images per request. The route covers checkpoints that select one vision layer.
 
 LFM2-VL projects SigLIP2 image features into the existing LFM2 text decoder. Pass the checkpoint processor's pixel tensors, spatial shapes, and pixel masks with the prompt IDs. The CPU and CUDA tests cover independent requests and two images in one request.
+
+The `laguna` route accepts the released split expert tensors or an equivalent fused dense expert bank. It normalizes the shared expert and router correction names before packing. Weight-only INT4 AWQ GEMM and GPTQ v2 pack the attention, dense, shared, and routed projections. The per-head output gates, router weights, correction biases, and normalization parameters remain in floating point.
+
+| Entry point | Before | After |
+| --- | --- | --- |
+| `load_checkpoint` for Laguna XS.2, XS 2.1, and S 2.1 | Integrated loader | Standalone mixed-window decoding with paged KV and radix reuse |
+
+```mermaid
+flowchart LR
+    C[Laguna config and checkpoint] --> I[Normalize expert and router tensor owners]
+    I --> P[Pack INT4 projections]
+    P --> D[Load standalone decoder]
+    D --> F[Full attention with partial YaRN]
+    D --> S[Sliding attention]
+    F --> K[Shared paged KV and radix cache]
+    S --> K
+```
+
+The decoder takes the query-head count and rotary parameters from each layer's configuration. In sparse layers, the router correction bias affects expert selection. The selected sigmoid scores provide the mixing weights. The release rounds those weights to the activation dtype and applies the routed scaling factor after expert accumulation, before adding the shared expert result.
+
+Reduced-precision attention uses the Torch math operator with bounded query and head groups. It accumulates in FP32 on CPU and FP64 on CUDA before rounding to the activation dtype. Laguna's reduced-precision CUDA projections use fixed groups of eight GEMM rows so the contraction does not change when a request is split or batched. In the full XS run, prefix-dependent rounding in attention and projections changed later expert selections. These paths preserve the cache and checkpoint dtypes and use no global backend setting.
+
+The release inventories contain 30,513 tensors for XS.2 and XS 2.1 and 36,769 for S 2.1. The XS releases share the canonical name and shape SHA-256 digest `f1a85c0a774f42eba0b6915bfc0622a11f29067eb59eedec4807a47e6898486d`. The S 2.1 digest is `23f2a993b85aa13193160f4747f0d0e388cdc6b8a425608d0c1c13f7b2fbb5f3`. [Pinned Laguna XS.2 release](https://huggingface.co/poolside/Laguna-XS.2/tree/a397bde04501591d0ac3d74a5d9d0a4ec298ffb8) · [Pinned Laguna XS 2.1 release](https://huggingface.co/poolside/Laguna-XS-2.1/tree/c5f36269bbdbd3f27fddc9a9f9dbae0cf2cf57db) · [Pinned Laguna S 2.1 release](https://huggingface.co/poolside/Laguna-S-2.1/tree/0f573140834b11cfac0c2af97a101a7a69a13e22)
 
 LFM3-VL uses the packed LFM3 text decoder and the same paged attention and convolution history. Pass expanded prompt IDs with flattened `pixel_values` and `image_grid_thw` for images, `pixel_values_videos` and `video_grid_thw` for video, or both. Continuous dispatch accepts those tensors through `processor_inputs`. The media tower runs during each request's prefill, and decoding continues from its own KV pages and convolution state.
 
