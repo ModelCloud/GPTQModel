@@ -515,12 +515,6 @@ class MiMoV2RotaryEmbedding(nn.Module):
 # ---------------------------------------------------------------------------
 
 
-def _as_namespace(config_like):
-    if config_like is None:
-        return SimpleNamespace()
-    if isinstance(config_like, dict):
-        return SimpleNamespace(**config_like)
-    return config_like
 
 
 def _build_speech_embeddings(config) -> nn.ModuleList:
@@ -1169,9 +1163,9 @@ class MiMoV2ForCausalLM(MiMoV2PreTrainedModel, GenerationMixin):
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
 
         if config.vision_config:
-            self.visual = MiMoVisionTransformer(_as_namespace(config.vision_config))
+            self.visual = MiMoVisionTransformer(SimpleNamespace(**config.vision_config))
         if config.audio_config:
-            audio_cfg = _as_namespace(config.audio_config)
+            audio_cfg = SimpleNamespace(**config.audio_config)
             self.speech_embeddings = _build_speech_embeddings(audio_cfg)
             self.audio_encoder = MiMoAudioEncoder(audio_cfg)
 
