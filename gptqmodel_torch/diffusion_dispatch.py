@@ -11,7 +11,16 @@ from threading import Lock
 
 import torch
 
-from .dispatch import _PrefixPageIndex
+from .dispatch import (
+    _BatchCache,
+    _Page,
+    _PrefixPageIndex,
+    _publish_prefix_page,
+    _trim_window_pages,
+)
+from .dispatch import (
+    _Request as _PageRequest,
+)
 
 
 def _config_value(config, name, default=None):
@@ -118,6 +127,67 @@ class BlockDiffusionCache:
     def update(self, key_states, value_states, layer_idx, **kwargs):
         return self.layers[layer_idx].append(key_states, value_states)
 
+
+class _GemmaPagedHistory:
+    """Causal encoder pages with an optional shared text-prefix index."""
+
+    def __init__(self, text_config, ids, page_size, prefix):
+        windows = tuple(
+            text_config["sliding_window"] if kind == "sliding_attention" else None
+            for kind in text_config["layer_types"]
+        )
+        self.page_size = page_size
+        self.prefix = prefix
+        self.windows = windows
+        prompts = ids.tolist() if prefix is not None else [[] for _ in ids]
+        self.rows = [_PageRequest(tokens, 0, frozenset()) for tokens in prompts]
+        self.cache = _BatchCache(self.rows, page_size, len(windows), layer_windows=windows)
+        if self.prefix is not None:
+            self._restore_prompts()
+
+    def _matching_pages(self, tokens):
+        pages = []
+        parent = None
+        for start in range(0, len(tokens) - self.page_size + 1, self.page_size):
+            edge = tuple(tokens[start : start + self.page_size])
+            page = self.prefix.lookup(parent, edge)
+            if page is None:
+                break
+            pages.append(page)
+            parent = page
+        return pages
+
+    def _restore_prompts(self):
+        matches = [self._matching_pages(row.tokens) for row in self.rows]
+        # The mixed-window mask is shared across a cohort. Restore the depth
+        # that every row can reuse and preserve one physical query offset.
+        common = min(map(len, matches))
+        for row, pages in zip(self.rows, matches, strict=True):
+            row.pages = pages[:common]
+            for i, page in enumerate(row.pages):
+                for layer, payload in page.window_payloads.items():
+                    row.window_pages.setdefault(layer, {})[i] = payload
+            row.position = common * self.page_size
+            _trim_window_pages(row, self.windows, self.page_size)
+
+    def commit(self, model, ids, media, *, prompt):
+        start = self.cache.get_seq_length()
+        pending = ids[:, start:] if prompt else ids
+        if not pending.size(1):
+            return
+        end = start + pending.size(1)
+        page_count = (end + self.page_size - 1) // self.page_size
+        for row in self.rows:
+            row.pages.extend(_Page() for _ in range(page_count - len(row.pages)))
+        model.encode(pending, self.cache, **media)
+        for row in self.rows:
+            row.position = end
+            if prompt and self.prefix is not None:
+                for position in range(start + self.page_size, end + 1, self.page_size):
+                    _publish_prefix_page(self.prefix, row, self.page_size, position)
+            _trim_window_pages(row, self.windows, self.page_size)
+
+
 def gemma_encoder_masks(text_config, cache, position, query_length, dtype, vision_groups=None):
     masks = {}
     device = position.device
@@ -139,12 +209,12 @@ def gemma_encoder_masks(text_config, cache, position, query_length, dtype, visio
     return masks
 
 
-def _gemma_canvases(model, ids, budget, eos, options, page_size):
+def _gemma_canvases(model, ids, budget, _eos, options, page_size, prefix_index):
     """Yield between encoder and denoiser passes, and expose only accepted complete canvases."""
 
     native = getattr(model, "_generate_canvases", None)
     if native is not None:
-        yield from native(ids, budget, options, page_size)
+        yield from native(ids, budget, options, page_size, prefix_index)
         return
     batch, prompt_length = ids.shape
     width = model.config.canvas_length
@@ -351,7 +421,6 @@ class DiffusionDispatch:
                         rows.append(other)
                         self._waiting.remove(other)
             ids = torch.tensor([r.tokens for r in rows], device=self.device)
-            refine = {"diffusion_gemma": _gemma_canvases, "nemotron_labs_diffusion": _nemotron_blocks}.get(self.family)
             options = self.options
             if first.processor_inputs:
                 if first.processor_ready is not None:
@@ -360,10 +429,12 @@ class DiffusionDispatch:
                         tensor.record_stream(self.stream)
                 options = options | first.processor_inputs
             arguments = (self.model, ids, first.budget, first.eos, options, self.page_size)
-            steps = (
-                _native_refinement(*arguments, self._prefix)
-                if refine is None else refine(*arguments)
-            )
+            if self.family == "diffusion_gemma":
+                steps = _gemma_canvases(*arguments, self._prefix)
+            elif self.family == "nemotron_labs_diffusion":
+                steps = _nemotron_blocks(*arguments)
+            else:
+                steps = _native_refinement(*arguments, self._prefix)
             self._cohorts.append((rows, steps))
             room -= len(rows)
 
