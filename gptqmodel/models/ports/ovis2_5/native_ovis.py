@@ -188,8 +188,9 @@ def merge_media(config, input_ids, embeds, embedding, media, visual_table):
     result = embeds
     for index, token_id in enumerate(indicators):
         result = torch.where(positions(token_id).unsqueeze(-1), visual_table[-4 + index].to(result), result)
+    token_ids = {"image": config.image_token_id, "video": config.video_token_id}
     for kind, values in media.items():
-        slots = positions(getattr(config, f"{kind}_token_id"))
+        slots = positions(token_ids[kind])
         if slots.sum() != values.shape[0]:
             raise ValueError(f"Ovis {kind} features and placeholder counts differ")
         result = result.masked_scatter(slots.unsqueeze(-1), values.to(result))
