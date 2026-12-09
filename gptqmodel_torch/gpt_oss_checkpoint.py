@@ -2,35 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Bounded GPT-OSS views for published, fused dense, and split expert weights."""
 
-from dataclasses import dataclass, replace
+from dataclasses import replace
 
 import torch
 
-from .checkpoint import _FLOAT_TYPES, CheckpointIndexView, TransposedCheckpointWeight
+from .checkpoint import _FLOAT_TYPES, CheckpointIndexView, InterleavedCheckpointRows, TransposedCheckpointWeight
 from .mx import MxFp4Weight
-
-
-@dataclass(frozen=True)
-class _InterleavedRows:
-    name: str
-    source: object
-    offset: int
-
-    @property
-    def shape(self):
-        return (self.source.shape[0] // 2, *self.source.shape[1:])
-
-    @property
-    def dtype(self):
-        return self.source.dtype
-
-    @property
-    def row_bytes(self):
-        return 2 * self.source.shape[1] * self.dtype.itemsize
-
-    def load(self, *, rows=None):
-        rows = rows or (0, self.shape[0])
-        return self.source.load(rows=(rows[0] * 2, rows[1] * 2))[self.offset::2].contiguous()
 
 
 def _split_bank(ref, count, tail, dtypes):
@@ -72,8 +49,8 @@ def _normalize_bank(refs, bank, count, inputs, outputs, *, native, interleaved):
             if interleaved:
                 views = {
                     name: {
-                        "weight": _InterleavedRows(f"{prefix}{name}.weight", weight, offset),
-                        "bias": _InterleavedRows(f"{prefix}{name}.bias", bias_ref, offset),
+                        "weight": InterleavedCheckpointRows(f"{prefix}{name}.weight", weight, offset),
+                        "bias": InterleavedCheckpointRows(f"{prefix}{name}.bias", bias_ref, offset),
                     }
                     for offset, name in enumerate(("gate_proj", "up_proj"))
                 }

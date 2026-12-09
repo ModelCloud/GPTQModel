@@ -422,7 +422,16 @@ class _HybridPlan(CalibrationPlan):
         return layer(hidden, positions, mask, None, None)
 
 
-class _GatedDeltaPlan(_RoutedGatedPlan, _HybridPlan):
+class _HybridRoutedPlan(_RoutedGatedPlan, _HybridPlan):
+    pass
+
+
+class _InklingPlan(_RoutedGatedPlan):
+    def replay(self, model, layer, hidden, positions, mask):
+        return layer(hidden, positions, mask, None)
+
+
+class _GatedDeltaPlan(_HybridRoutedPlan):
     def attention_groups(self, layer):
         if hasattr(layer, "linear_attn"):
             inputs = ("in_proj_qkvz",) if layer.linear_attn.combined_projections else ("in_proj_qkv", "in_proj_z")
@@ -545,6 +554,13 @@ _CALIBRATION_PLANS.update(dict.fromkeys(("qwen3_5", "qwen3_5_moe"), _Qwen35Media
 _CALIBRATION_PLANS["minicpmv4_6"] = replace(
     _QWEN_HYBRID, layers="model.language_model.layers",
     extra_embeddings=("model.vision_tower", "model.merger"), prepared_media=True,
+)
+_CALIBRATION_PLANS["inkling_text"] = _InklingPlan(
+    ((*_GROUPS[0], "self_attn.r_proj"), *_GROUPS[1:]), extra_embeddings=("model.embed_tokens.embed_norm",),
+)
+_CALIBRATION_PLANS["inkling_mm_model"] = replace(
+    _CALIBRATION_PLANS["inkling_text"], layers="model.language_model.layers",
+    extra_embeddings=("model.language_model.embed_tokens.embed_norm",),
 )
 _CALIBRATION_PLANS["llava_onevision1_5"] = replace(
     _CALIBRATION_PLANS["qwen3"], layers="model.language_model.layers", extra_embeddings=("model.visual",),

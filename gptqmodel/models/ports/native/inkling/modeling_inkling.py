@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Inkling multimodal decoder with relative position logits and convolutional state."""
 
-import math
 from dataclasses import dataclass
 
 import torch
@@ -20,10 +19,17 @@ from transformers.modeling_outputs import (
 )
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.utils.deprecation import deprecate_kwarg
-from transformers.utils.generic import can_return_tuple, maybe_autocast
+from transformers.utils.generic import can_return_tuple
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
-from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.inkling_ops import (
+    InklingRelativeLogits,
+    InklingRouter,
+    InklingSharedProjection,
+    InklingShortResidual,
+    inkling_image_features,
+    inkling_image_layers,
+)
 
 from ..deepseek_v3.modeling_deepseek_v3 import DeepseekV3Experts
 from ..llama.modeling_llama import LlamaPreTrainedModel, LlamaRMSNorm, repeat_kv
@@ -45,19 +51,6 @@ class InklingRMSNorm(LlamaRMSNorm):
     pass
 
 
-class InklingRelativeLogits(nn.Module):
-    def __init__(self, d_rel, rel_extent):
-        super().__init__()
-        self.proj = nn.Parameter(torch.empty(d_rel, rel_extent))
-        self.rel_extent = rel_extent
-
-    def forward(self, relative_states, query_positions, key_positions):
-        logits = (relative_states @ self.proj).transpose(1, 2)
-        distance = query_positions[:, None] - key_positions[None, :]
-        indices = distance.clamp(0, self.rel_extent - 1).expand(*logits.shape[:2], -1, -1)
-        return logits.gather(-1, indices).masked_fill((distance < 0) | (distance >= self.rel_extent), 0.0)
-
-
 def eager_attention_forward(
     module, query, key, value, attention_mask, scaling, dropout=0.0, position_bias=None, **kwargs
 ):
@@ -70,49 +63,12 @@ def eager_attention_forward(
     return (probs @ repeat_kv(value, module.num_key_value_groups)).transpose(1, 2).contiguous(), probs
 
 
-def apply_mask_to_padding_states(hidden_states, attention_mask):
-    if attention_mask is not None and attention_mask.ndim == 2 and hidden_states.size(1) > 1:
-        hidden_states = hidden_states * attention_mask[:, -hidden_states.size(1) :, None].to(hidden_states)
-    return hidden_states
-
-
-def causal_conv1d_fn(hidden_states, weight, bias=None, activation=None, **kwargs):
-    width = weight.shape[-1]
-    out = F.conv1d(hidden_states, weight.reshape(-1, 1, width), bias, padding=width - 1, groups=weight.shape[0])[
-        ..., : hidden_states.shape[-1]
-    ]
-    return F.silu(out) if activation in ("silu", "swish") else out
-
-
-def causal_conv1d_update(hidden_states, conv_state, weight, bias=None, activation=None, **kwargs):
-    history = torch.cat((conv_state, hidden_states), -1)
-    conv_state.copy_(history[..., -conv_state.size(-1) :])
-    return causal_conv1d_fn(history, weight, bias, activation)[..., -hidden_states.size(-1) :]
-
-
-def causal_conv1d_forward(conv1d, hidden_states, cache, layer_idx, activation=None, state_idx=0, **kwargs):
-    length = hidden_states.size(-1)
-    if cache is not None:
-        hidden_states = cache.update_conv_state(
-            hidden_states, layer_idx, state_idx, conv_kernel_size=conv1d.kernel_size[0]
-        )
-    return causal_conv1d_fn(hidden_states, conv1d.weight.squeeze(1), conv1d.bias, activation)[..., -length:]
-
-
-class InklingShortConvolution(nn.Module):
-    def __init__(self, hidden_size, conv_kernel_size, layer_idx, conv_idx):
-        super().__init__()
-        self.layer_idx = layer_idx
-        self.conv_idx = conv_idx
-        self.conv_kernel_size = conv_kernel_size
-        self.conv1d = nn.Conv1d(
-            hidden_size, hidden_size, conv_kernel_size, groups=hidden_size, padding=conv_kernel_size - 1, bias=False
-        )
-
+class InklingShortConvolution(InklingShortResidual):
     def forward(self, hidden_states, cache=None, conv_mask=None, **kwargs):
-        x = apply_mask_to_padding_states(hidden_states, conv_mask)
-        conv = causal_conv1d_forward(self.conv1d, x.transpose(1, 2), cache, self.layer_idx, state_idx=self.conv_idx)
-        return (conv + hidden_states.transpose(1, 2)).transpose(1, 2)
+        padding = None
+        if conv_mask is not None and conv_mask.ndim == 2 and hidden_states.size(1) > 1:
+            padding = conv_mask[:, -hidden_states.size(1):, None].to(hidden_states)
+        return super().forward(hidden_states, padding, cache)
 
 
 class InklingAttention(nn.Module):
@@ -155,7 +111,7 @@ class InklingAttention(nn.Module):
             k, v = cache.update(k, v, self.layer_idx)
         positions = torch.arange(length, device=r.device) + past
         key_positions = torch.arange(k.size(2), device=r.device) + (past + length - k.size(2))
-        bias = self.rel_logits_proj(r, positions, key_positions)
+        bias = self.rel_logits_proj(r, positions[:, None] - key_positions)
         floor = self.config.log_scaling_n_floor
         if not self.is_sliding and floor:
             scale = (1 + self.config.log_scaling_alpha * ((positions + 1) / floor).clamp(min=1.0).log()).to(q.dtype)[
@@ -192,49 +148,17 @@ class InklingExperts(DeepseekV3Experts):
     pass
 
 
-class InklingTopkRouter(nn.Module):
+class InklingTopkRouter(InklingRouter):
     def __init__(self, config):
-        super().__init__()
-        self.num_experts = config.n_routed_experts
-        self.n_shared_experts = config.n_shared_experts if config.shared_expert_sink else 0
-        self.n_total_experts = self.num_experts + self.n_shared_experts
-        self.hidden_dim = config.hidden_size
-        self.route_scale = config.route_scale
-        self.top_k = config.num_experts_per_tok
-        self.weight = nn.Parameter(torch.empty(self.n_total_experts, self.hidden_dim))
-        self.global_scale = nn.Parameter(torch.ones(1))
-        self.register_buffer("e_score_correction_bias", torch.zeros(self.num_experts))
-
-    def forward(self, hidden_states):
-        x = hidden_states.reshape(-1, self.hidden_dim)
-        # Preserve distinct routing scores when the surrounding model uses autocast.
-        with maybe_autocast(device_type=x.device.type, enabled=False):
-            logits = F.linear(x.float(), self.weight.float())
-        routed = logits[:, : self.num_experts]
-        ids = (routed.sigmoid() + self.e_score_correction_bias).topk(self.top_k, sorted=False).indices
-        chosen = torch.cat((routed.gather(-1, ids), logits[:, self.num_experts :]), -1)
-        log_weights = F.logsigmoid(chosen)
-        weights = (log_weights - log_weights.logsumexp(-1, keepdim=True)).exp() * self.route_scale * self.global_scale
-        weights = weights.to(hidden_states.dtype)
-        return routed, weights[:, : self.top_k].contiguous(), ids, weights[:, self.top_k :].contiguous()
+        super().__init__(
+            config.hidden_size, config.n_routed_experts, config.n_shared_experts if config.shared_expert_sink else 0,
+            config.num_experts_per_tok, config.route_scale,
+        )
 
 
-class InklingSharedExperts(nn.Module):
+class InklingSharedExperts(InklingSharedProjection):
     def __init__(self, config):
-        super().__init__()
-        self.n_shared_experts = n = config.n_shared_experts
-        d, h = config.moe_intermediate_size, config.hidden_size
-        self.gate_proj = nn.Parameter(torch.empty(n, d, h))
-        self.up_proj = nn.Parameter(torch.empty(n, d, h))
-        self.down_proj = nn.Parameter(torch.empty(n, h, d))
-        self.act_fn = ACT2FN[config.hidden_act]
-
-    def forward(self, hidden_states, gammas):
-        x = hidden_states.reshape(1, -1, hidden_states.size(-1)).expand(self.n_shared_experts, -1, -1)
-        gated = self.act_fn(x.bmm(self.gate_proj.transpose(1, 2))) * x.bmm(self.up_proj.transpose(1, 2))
-        if gammas is not None and gammas.numel():
-            gated = gated * gammas.reshape(-1, self.n_shared_experts, 1).transpose(0, 1)
-        return gated.bmm(self.down_proj.transpose(1, 2)).sum(0).reshape_as(hidden_states)
+        super().__init__(config.n_shared_experts, config.hidden_size, config.moe_intermediate_size, config.hidden_act)
 
 
 class InklingMoE(nn.Module):
@@ -388,96 +312,21 @@ class InklingAudioModel(InklingPreTrainedModel):
         return BaseModelOutputWithPooling(last_hidden_state=x, pooler_output=x)
 
 
-def prime_factors(number):
-    factors = []
-    divisor = 2
-    while divisor * divisor <= number:
-        while number % divisor == 0:
-            factors.append(divisor)
-            number //= divisor
-        divisor += 1
-    if number > 1:
-        factors.append(number)
-    return factors
-
-
-def plan_out_scales(temporal_patch_size, patch_size, n_layers, n_channels, device="cpu"):
-    rows = [(1, 1, 1, n_channels)]
-    side = 1
-    for factor in reversed(prime_factors(patch_size)):
-        side *= factor
-        rows.append((1, side, side, 64 * math.ceil(side**2 * n_channels / 64)))
-    time = 1
-    for factor in reversed(prime_factors(temporal_patch_size)):
-        time *= factor
-        rows.append((time, side, side, 64 * time * side**2 * n_channels))
-    schedule = torch.tensor(rows, device=device)
-    volumes = schedule[:, :3].prod(-1).float()
-    target = torch.linspace(
-        0,
-        torch.tensor(n_channels * temporal_patch_size * patch_size**2, device=device).log(),
-        n_layers + 1,
-        device=device,
-    )
-    nearest = (target[:, None] - volumes.log()).abs().argmin(-1)
-    nearest[0], nearest[-1] = 0, len(rows) - 1
-    return schedule[nearest]
-
-
-class InklingVisionEncoderLayer(nn.Module):
-    def __init__(self, input_dim, output_dim, t_fold, hw_fold, add_norm):
-        super().__init__()
-        self.t_fold = t_fold
-        self.hw_fold = hw_fold
-        self.add_norm = add_norm
-        self.projection = nn.Linear(input_dim * t_fold * hw_fold**2, output_dim, bias=False)
-        if add_norm:
-            self.layer_norm = InklingRMSNorm(output_dim)
-
-    def fold_timespace_to_depth(self, hidden_states):
-        b, t, h, w, c = hidden_states.shape
-        s, r = self.hw_fold, self.t_fold
-        return (
-            hidden_states.reshape(b, t // r, r, h // s, s, w // s, s, c)
-            .permute(0, 1, 3, 5, 2, 4, 6, 7)
-            .reshape(b, t // r, h // s, w // s, -1)
-        )
-
-    def forward(self, hidden_states):
-        x = self.projection(self.fold_timespace_to_depth(hidden_states))
-        return F.gelu(self.layer_norm(x)) if self.add_norm else x
-
-
 class InklingVisionModel(InklingPreTrainedModel):
     config_class = InklingVisionConfig
 
     def __init__(self, config):
         super().__init__(config)
-        sizes = plan_out_scales(
-            config.temporal_patch_size, config.patch_size, config.n_layers, config.num_channels
-        ).tolist()
-        self.encoder_layers = nn.ModuleList()
-        for idx, (source, target) in enumerate(zip(sizes, sizes[1:])):
-            intermediate = idx + 1 < config.n_layers
-            self.encoder_layers.append(
-                InklingVisionEncoderLayer(
-                    source[-1],
-                    target[-1] if intermediate else config.text_hidden_size,
-                    target[0] // source[0],
-                    target[1] // source[1],
-                    intermediate,
-                )
-            )
+        self.encoder_layers = inkling_image_layers(
+            config.text_hidden_size, config.num_channels, config.temporal_patch_size, config.patch_size, config.n_layers,
+        )
         self.final_norm = InklingRMSNorm(config.text_hidden_size, config.rms_norm_eps)
         self.post_init()
 
     @can_return_tuple
     def forward(self, pixel_values, **kwargs):
-        x = pixel_values.to(self.encoder_layers[0].projection.weight)
-        for layer in self.encoder_layers:
-            x = layer(x)
-        x = self.final_norm(x).flatten(2)
-        return BaseModelOutputWithPooling(last_hidden_state=x, pooler_output=x)
+        hidden = inkling_image_features(self.encoder_layers, self.final_norm, pixel_values).flatten(2)
+        return BaseModelOutputWithPooling(last_hidden_state=hidden, pooler_output=hidden)
 
 
 class InklingModel(InklingPreTrainedModel):
