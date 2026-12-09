@@ -174,15 +174,15 @@ def _patch_coordinates(height, width, merge, device):
 
 
 class _Attention(nn.Module):
-    def __init__(self, width, heads, kv_heads=None, *, qk_norm_eps=None):
+    def __init__(self, width, heads, kv_heads=None, *, qk_norm_eps=None, bias=True):
         super().__init__()
         self.heads = heads
         self.kv_heads = heads if kv_heads is None else kv_heads
         if type(self.kv_heads) is not int or self.kv_heads < 1 or heads % self.kv_heads:
             raise ValueError("Vision attention heads must divide evenly into key/value groups")
         self.head_dim = width // heads
-        self.qkv = nn.Linear(width, self.head_dim * (heads + 2 * self.kv_heads))
-        self.proj = nn.Linear(width, width)
+        self.qkv = nn.Linear(width, self.head_dim * (heads + 2 * self.kv_heads), bias=bias)
+        self.proj = nn.Linear(width, width, bias=bias)
         self.q_norm = _RMSNorm(self.head_dim, qk_norm_eps) if qk_norm_eps is not None else nn.Identity()
         self.k_norm = _RMSNorm(self.head_dim, qk_norm_eps) if qk_norm_eps is not None else nn.Identity()
 
@@ -200,19 +200,19 @@ class _Attention(nn.Module):
 
 
 class _VisionMLP(nn.Module):
-    def __init__(self, config, width, windowed):
+    def __init__(self, config, width, windowed, *, bias=True):
         super().__init__()
         self.gated = windowed
         self.act = _activation(config["hidden_act"])
         if windowed:
             inner = config["intermediate_size"]
-            self.gate_proj = nn.Linear(width, inner)
-            self.up_proj = nn.Linear(width, inner)
-            self.down_proj = nn.Linear(inner, width)
+            self.gate_proj = nn.Linear(width, inner, bias=bias)
+            self.up_proj = nn.Linear(width, inner, bias=bias)
+            self.down_proj = nn.Linear(inner, width, bias=bias)
         else:
             inner = int(config["mlp_ratio"] * width)
-            self.fc1 = nn.Linear(width, inner)
-            self.fc2 = nn.Linear(inner, width)
+            self.fc1 = nn.Linear(width, inner, bias=bias)
+            self.fc2 = nn.Linear(inner, width, bias=bias)
 
     def forward(self, x):
         if self.gated:
@@ -221,13 +221,17 @@ class _VisionMLP(nn.Module):
 
 
 class _Block(nn.Module):
-    def __init__(self, config, width, gated, kv_heads=None, *, norm_eps=1e-6, qk_norm=False):
+    def __init__(
+        self, config, width, gated, kv_heads=None, *, norm_eps=1e-6, qk_norm=False, attention_bias=True, mlp_bias=True
+    ):
         super().__init__()
         norm = _RMSNorm if gated else nn.LayerNorm
         self.norm1 = norm(width, eps=norm_eps)
         self.norm2 = norm(width, eps=norm_eps)
-        self.attn = _Attention(width, config["num_heads"], kv_heads, qk_norm_eps=norm_eps if qk_norm else None)
-        self.mlp = _VisionMLP(config, width, gated)
+        self.attn = _Attention(
+            width, config["num_heads"], kv_heads, qk_norm_eps=norm_eps if qk_norm else None, bias=attention_bias
+        )
+        self.mlp = _VisionMLP(config, width, gated, bias=mlp_bias)
 
     def forward(self, x, tables, lengths):
         x = x + self.attn(self.norm1(x), tables, lengths)
@@ -429,6 +433,9 @@ class StandaloneQwen2VL(_ImageTokenDecoder):
     def _token_inputs(self, input_ids):
         return {}
 
+    def _visual_slots(self, ids, types, token, modality):
+        return ids == token
+
     def forward(
         self,
         input_ids,
@@ -446,18 +453,18 @@ class StandaloneQwen2VL(_ImageTokenDecoder):
     ):
         x = self.get_input_embeddings()(input_ids)
         deepstack = {}
-        for pixels, grid, token in (
+        for modality, (pixels, grid, token) in enumerate((
             (pixel_values, image_grid_thw, self.image_token_id),
             (pixel_values_videos, video_grid_thw, self.video_token_id),
-        ):
+        ), start=1):
             if pixels is not None:
                 features, levels = self._visual_features(pixels, grid)
-                mask = input_ids == token
+                mask = self._visual_slots(input_ids, mm_token_type_ids, token, modality)
                 if int(mask.sum()) != features.size(0):
                     raise ValueError("Visual placeholder count must match merged patches")
                 x = x.masked_scatter(mask.unsqueeze(-1), features.to(x))
                 if levels:
-                    deepstack[token] = (mask, levels)
+                    deepstack[modality] = (mask, levels)
         delta = None
         if position_ids is None:
             if image_grid_thw is not None or video_grid_thw is not None:

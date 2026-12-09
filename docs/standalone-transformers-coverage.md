@@ -769,11 +769,12 @@ The 96 published shard headers match 18,673 main tensors and 15 auxiliary tensor
 
 For the 750B release, all 17 shard headers match 59,381 main tensors and 15 auxiliary tensors, with 58,914 packable projections. The canonical main name and shape inventory has SHA-256 `3da21009ed6422d10532c25d9e5cdfcc54ca8fe008399fdca92805bf5d733da7`. [Pinned K-EXAONE 2.0 checkpoint](https://huggingface.co/LGAI-EXAONE/K-EXAONE-2.0-750B-A37B/tree/fec0c8dd25fdd20ffd09869d5af5277966d5523d)
 
-The `glm_ocr` route uses the packed GLM-4 text layers with three-axis positions, the shared patch attention with per-head query and key normalization, and a convolutional spatial merger. Supply flattened patches, grid tensors and `mm_token_type_ids` from a compatible processor. Prefill keeps the position offset with each request so interleaved generation can continue after either image or video inputs.
+GLM-OCR and dense GLM-4V share the packed GLM-4 text layers, three-axis positions, patch attention, and a convolutional spatial merger. GLM-OCR normalizes per-head queries and keys. Dense GLM-4V interpolates learned patch positions and restarts the spatial coordinates at each timestamped video frame. Supply flattened patches, grid tensors and `mm_token_type_ids` from a compatible processor. GLM-4V uses those modality IDs to select image and video slots even when both use the same placeholder token. Prefill keeps the position offset with each request for interleaved generation after text, image, video, or mixed media.
 
 | Checkpoint | Previous standalone route | Current standalone route |
 | --- | --- | --- |
 | `glm_ocr` | Unsupported | `StandaloneGlmOcr` image, video, and text generation |
+| `glm4v` | Unsupported | `StandaloneGlm4V` for GLM-4.1V-9B Base and Thinking and GLM-4.6V-Flash |
 
 ```mermaid
 flowchart LR
@@ -784,7 +785,9 @@ flowchart LR
     E --> F[Request-local paged decode]
 ```
 
-The released checkpoint normalizes to 526 main tensors with 112 packable text projections. The standalone converter reads the two feed-forward operands from their fused source tensor and keeps the 16 draft-layer tensors for serialization. Ordinary generation uses the main layers. The canonical main name and shape inventory has SHA-256 `cc8b6e12e9a4dd960d487dd08d45f8fea3c78fe23cc0abe62b3f7d84bdc95f87`. [Pinned GLM-OCR checkpoint](https://huggingface.co/zai-org/GLM-OCR/tree/2e85a62840ccac27daa451df36c736c4636b8628)
+The GLM-OCR checkpoint normalizes to 526 main tensors with 112 packable text projections. The standalone converter reads the two feed-forward operands from their fused source tensor and keeps the 16 draft-layer tensors for serialization. Ordinary generation uses the main layers. The canonical main name and shape inventory has SHA-256 `cc8b6e12e9a4dd960d487dd08d45f8fea3c78fe23cc0abe62b3f7d84bdc95f87`. [Pinned GLM-OCR checkpoint](https://huggingface.co/zai-org/GLM-OCR/tree/2e85a62840ccac27daa451df36c736c4636b8628)
+
+The three dense GLM-4V releases have the same 704 source tensor names and shapes across 12 safetensors shard headers. The standalone converter splits each fused language gate/up weight into separately packable operands, yielding 744 canonical tensors and 280 packable language projections. The canonical name and shape inventory has SHA-256 `b3f774e833bf65d45b7423f98ca4582c3134dc773c461e471628a410d2722609`. Vision weights stay dense. Standalone conversion uses weight-only packing. [GLM-4.1V-9B Base](https://huggingface.co/zai-org/GLM-4.1V-9B-Base/tree/5e8d1942554a9277eabcf9e83211bbf9c86136ee) · [GLM-4.1V-9B Thinking](https://huggingface.co/zai-org/GLM-4.1V-9B-Thinking/tree/3c1471e51dc811b589d4d12b1c1c7c1c941267c2) · [GLM-4.6V-Flash](https://huggingface.co/zai-org/GLM-4.6V-Flash/tree/411bb4d77144a3f03accbf4b780f5acb8b7cde4e) · [Transformers v5.26.0 behavioral oracle](https://github.com/huggingface/transformers/tree/v5.26.0/src/transformers/models/glm4v)
 
 The Qwen4 dense, released MoE and Qwen4-Exp conditional generators use the same Qwen3.5 vision tower, image and video positions, and request-local media prefill. Both routed variants retain the original placeholder IDs for n-gram embeddings and reconstruct sharded PLE tables under `model.language_model.layers`. Conversion preserves the released `tokenizer-compat` assets when present. All three variants use the Qwen4 decoder's compressed attention and recurrent state across decoding steps.
 
