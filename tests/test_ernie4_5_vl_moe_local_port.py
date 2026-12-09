@@ -15,6 +15,7 @@ from gptqmodel.models.definitions.ernie4_5_vl_moe import Ernie4_5_VLMoeQModel
 from gptqmodel.models.ports.native.ernie4_5_vl_moe.configuration_ernie4_5_vl_moe import Ernie4_5_VLMoeConfig
 from gptqmodel.models.ports.native.ernie4_5_vl_moe.modeling_ernie4_5_vl_moe import (
     Ernie4_5_VLMoeForConditionalGeneration,
+    Ernie4_5_VLMoeTextRotaryEmbedding,
 )
 from gptqmodel.utils.hf import load_model_config
 from gptqmodel.utils.security import BYPASS_ENV
@@ -96,6 +97,24 @@ def test_flat_config_preserves_architecture_without_remote_code(tmp_path, alias)
         model = Ernie4_5_VLMoeQModel.loader.from_config(config)
     assert type(model) is Ernie4_5_VLMoeForConditionalGeneration
     assert model.model.language_model.layers[1].mlp.text_moe.experts.gate_up_proj.shape == (2, 16, 16)
+
+
+def test_text_mrope_rotary_accepts_replay_position_ids():
+    config = tiny_config()
+    rotary = Ernie4_5_VLMoeTextRotaryEmbedding(config.text_config)
+
+    # The AWQ scale search replays the rotary with the decoder's 2-D positions.
+    position_ids = torch.tensor([[0, 1, 2, 3], [3, 2, 1, 0]])
+    head_dim = config.text_config.hidden_size // config.text_config.num_attention_heads
+    x = torch.zeros(2, 4, head_dim)
+    with torch.no_grad():
+        cos, sin = rotary(x, position_ids)
+        # The text model expands the same positions to one row per mrope axis.
+        expected_cos, expected_sin = rotary(x, position_ids.unsqueeze(0).expand(3, -1, -1))
+
+    assert cos.shape == expected_cos.shape == (2, 4, head_dim)
+    torch.testing.assert_close(cos, expected_cos, rtol=0, atol=0)
+    torch.testing.assert_close(sin, expected_sin, rtol=0, atol=0)
 
 
 def poison(path, alias):
