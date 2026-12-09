@@ -8228,7 +8228,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                     normalized[key] = val
                 else:
                     normalized[key] = _normalize_format(val)
-            elif key in field_names:
+            elif key in field_names or key == "codebook_format":
                 normalized[key] = val
             elif key in _SERIALIZED_LOADER_MARKERS:
                 # `gptqmodel.load_with` is a checkpoint marker, not an option.
@@ -8309,7 +8309,9 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         normalized = _drop_unapplied_options(normalized, target_cls)
         normalized = _normalize_quantize_config_payload_for_target_cls(target_cls, normalized)
         if issubclass(target_cls, CPTCConfig):
-            normalized.setdefault("codebook_format", CPTC_CODEBOOK_E2M5)
+            # Checkpoints that predate fitted codebooks use E2M5.
+            legacy_format = normalized.pop("codebook_format", CPTC_CODEBOOK_E2M5)
+            normalized.setdefault("codebook", {"format": legacy_format})
 
         if format_auto_inferred:
             log.info(
@@ -11108,6 +11110,16 @@ class FP8Config(PreProcessorConfig):
         }
 
 
+@dataclass(frozen=True)
+class CodebookConfig:
+    """Select the CPTC projection codebook and scale layout."""
+
+    format: str = CPTC_CODEBOOK_BF16
+
+    def __post_init__(self):
+        validate_codebook_format(self.format)
+
+
 @dataclass
 class CPTCConfig(PreProcessorConfig):
     """Computed Permutation Trellis Coding with optional two-sided calibration."""
@@ -11119,7 +11131,7 @@ class CPTCConfig(PreProcessorConfig):
     desc_act: Optional[bool] = field(default=False)
     trellis_depth: int = field(default=16)
     table_q: int = field(default=6)
-    codebook_format: str = field(default=CPTC_CODEBOOK_BF16)
+    codebook: CodebookConfig = field(default_factory=CodebookConfig)
     block_size: int = field(default=128)
     yaqa: bool = field(default=False)
     yaqa_seed: int = field(default=0)
@@ -11137,12 +11149,15 @@ class CPTCConfig(PreProcessorConfig):
             raise ValueError("CPTCConfig requires group_size=-1, desc_act=False and sym=True")
         if type(self.yaqa) is not bool or type(self.yaqa_seed) is not int or not 0 <= self.yaqa_seed < 2**32:
             raise ValueError("CPTCConfig requires a boolean yaqa and a 32-bit unsigned yaqa_seed")
-        validate_codebook_format(self.codebook_format)
+        if isinstance(self.codebook, Mapping):
+            self.codebook = CodebookConfig(**self.codebook)
+        if not isinstance(self.codebook, CodebookConfig):
+            raise TypeError("CPTCConfig.codebook requires a CodebookConfig or its serialized dictionary.")
         CPTCSpec(self.bits, self.trellis_depth, self.table_q, self.block_size)
 
     def _normalize_dynamic_layer_config(self, layer_name, layer_dict, **kwargs):
         super()._normalize_dynamic_layer_config(layer_name, layer_dict, **kwargs)
-        for key in ("trellis_depth", "table_q", "block_size", "format", "codebook_format", "yaqa", "yaqa_seed"):
+        for key in ("trellis_depth", "table_q", "block_size", "format", "codebook", "codebook_format", "yaqa", "yaqa_seed"):
             if key in layer_dict:
                 raise ValueError(f"CPTCConfig: `dynamic['{layer_name}'].{key}` must be set globally")
         if (layer_dict.get("group_size", -1) != -1 or layer_dict.get("desc_act", False)
@@ -11155,7 +11170,7 @@ class CPTCConfig(PreProcessorConfig):
         return {
             "trellis_depth": self.trellis_depth,
             "table_q": self.table_q,
-            "codebook_format": self.codebook_format,
+            "codebook_format": self.codebook.format,
             "block_size": self.block_size,
             "yaqa": self.yaqa,
             "yaqa_seed": self.yaqa_seed,
@@ -11164,7 +11179,7 @@ class CPTCConfig(PreProcessorConfig):
 
     def _update_output_payload(self, out: Dict[str, Any]) -> None:
         out.update(trellis_depth=self.trellis_depth, table_q=self.table_q, block_size=self.block_size,
-                   codebook_format=self.codebook_format)
+                   codebook=asdict(self.codebook))
         if self.yaqa:
             out.update(yaqa=self.yaqa, yaqa_seed=self.yaqa_seed)
         out["sym"] = self.sym

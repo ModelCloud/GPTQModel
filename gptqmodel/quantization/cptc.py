@@ -34,7 +34,7 @@ CPTC_CODEBOOK_E2M5 = "e2m5"
 
 def validate_codebook_format(codebook_format: str) -> None:
     if codebook_format not in (CPTC_CODEBOOK_BF16, CPTC_CODEBOOK_E2M5):
-        raise ValueError("CPTC codebook_format must be 'fitted_bf16' or 'e2m5'")
+        raise ValueError("CPTC codebook format must be 'fitted_bf16' or 'e2m5'")
 
 # Positive finite E2M5 levels, in units of 1/32. The subnormal and first
 # normal ranges have the same spacing. The following ranges double it.

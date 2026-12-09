@@ -40,16 +40,18 @@ Load CPTC safetensors checkpoints with `GPTQModel.load`.
 
 ## Codebook and scale storage
 
-`CPTCConfig` defaults to `codebook_format="fitted_bf16"`. GPT-QModel fits
+`CPTCConfig` defaults to `codebook=CodebookConfig()`, which selects
+`format="fitted_bf16"`. GPT-QModel fits
 one absolute BF16 codebook per projection. It starts with the Gaussian table
 at the projection's RMS, then alternates tail-biting Viterbi assignments
 with centroid updates on sampled weight blocks. A separate subset of weight
 blocks selects the final table. The packer encodes the projection using
 those exact BF16 levels and saves no scale tensor.
 
-Set `codebook_format="e2m5"` to use the legacy Gaussian E2M5 lookup and
-FP32 block scales for a new quantization. Older checkpoints that omit
-`codebook_format` load with the E2M5 layout.
+Import `CodebookConfig` from `gptqmodel` and set
+`codebook=CodebookConfig(format="e2m5")` to use the Gaussian E2M5 lookup and
+FP32 block scales for a new quantization. Older checkpoints without a
+codebook marker load with the E2M5 layout.
 
 ## YAQA calibration
 

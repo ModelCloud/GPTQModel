@@ -469,6 +469,7 @@ from .quantization import (
     BaseQuantizeConfig,
     BitsAndBytesConfig,
     CalibrationConfig,
+    CodebookConfig,
     CodeBookSearchConfig,
     CPTCConfig,
     EBSSConfig,

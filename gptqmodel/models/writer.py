@@ -2836,7 +2836,7 @@ def ModelWriter(cls):
                 cptc_bits=str(quantize_config.bits),
                 cptc_depth=str(quantize_config.trellis_depth),
                 cptc_table_q=str(quantize_config.table_q),
-                cptc_codebook_format=quantize_config.codebook_format,
+                cptc_codebook_format=quantize_config.codebook.format,
                 cptc_block_size=str(quantize_config.block_size),
             )
             if quantize_config.yaqa:

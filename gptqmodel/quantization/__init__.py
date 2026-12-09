@@ -25,6 +25,7 @@ from .config import (
                      BaseQuantizeConfig,
                      BitsAndBytesConfig,
                      CalibrationConfig,
+                     CodebookConfig,
                      CPTCConfig,
                      EBSSConfig,
                      EXL3Config,

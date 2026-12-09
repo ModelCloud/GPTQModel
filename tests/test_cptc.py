@@ -11,7 +11,7 @@ from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer, models
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import CalibrationConfig, CPTCConfig, GPTQModel
+from gptqmodel import CalibrationConfig, CodebookConfig, CPTCConfig, GPTQModel
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear.cptc import CPTCLinear
 from gptqmodel.quantization import FORMAT, METHOD, QuantizeConfig
@@ -540,15 +540,22 @@ def test_bf16_native_unscaled_dot_overflow(cptc_gpu):
 
 def test_config_format_resolution_and_architecture(monkeypatch):
     raw = CPTCConfig(bits=4, trellis_depth=9, block_size=256, offload_to_disk=False).to_dict()
+    assert raw["codebook"] == {"format": CPTC_CODEBOOK_BF16}
+    assert "codebook_format" not in raw
     parsed = QuantizeConfig.from_quant_config(raw)
     assert (parsed.method, parsed.format) == (METHOD.CPTC, FORMAT.CPTC)
     assert parsed.quant_linear_init_kwargs()["block_size"] == 256
+    assert parsed.codebook == CodebookConfig()
     assert parsed.quant_linear_init_kwargs()["codebook_format"] == CPTC_CODEBOOK_BF16
-    raw.pop("codebook_format")
-    assert QuantizeConfig.from_quant_config(raw).codebook_format == CPTC_CODEBOOK_E2M5
+    raw.pop("codebook")
+    assert QuantizeConfig.from_quant_config(raw).codebook == CodebookConfig(format=CPTC_CODEBOOK_E2M5)
+    raw["codebook_format"] = CPTC_CODEBOOK_BF16
+    assert QuantizeConfig.from_quant_config(raw).codebook == CodebookConfig()
     assert parsed.uses_weight_only_lifecycle()
-    with pytest.raises(ValueError, match="codebook_format"):
-        CPTCConfig(codebook_format="fp16", offload_to_disk=False)
+    with pytest.raises(ValueError, match="codebook format"):
+        CPTCConfig(codebook={"format": "fp16"}, offload_to_disk=False)
+    with pytest.raises(TypeError, match="CodebookConfig"):
+        CPTCConfig(codebook=None, offload_to_disk=False)
     with pytest.raises(ValueError, match="trellis_depth"):
         CPTCConfig(bits=4, trellis_depth=3, offload_to_disk=False)
     with pytest.raises(ValueError, match="group_size"):
@@ -591,7 +598,7 @@ def test_gptqmodel_cptc_save_reload_and_resave(tmp_path, pack_on_gpu, yaqa, lega
     qcfg = CPTCConfig(bits=4, trellis_depth=8, yaqa=yaqa, offload_to_disk=False, device=pack_device,
                       compute_device_filter=lambda devices: [d for d in devices if d == pack_device],
                       dynamic={"+:.*q_proj$": {"bits": 3}},
-                      **({"codebook_format": CPTC_CODEBOOK_E2M5} if legacy else {}))
+                      **({"codebook": CodebookConfig(format=CPTC_CODEBOOK_E2M5)} if legacy else {}))
     model = GPTQModel.load(str(dense), quantize_config=qcfg, dtype=torch.float32)
     encoder_calls = []
 
@@ -618,15 +625,17 @@ def test_gptqmodel_cptc_save_reload_and_resave(tmp_path, pack_on_gpu, yaqa, lega
     with safe_open(checkpoint, framework="pt") as handle:
         metadata = handle.metadata()
     assert metadata["cptc_codebook_format"] == expected_format
+    sidecar = quantized / "quantize_config.json"
+    serialized = json.loads(sidecar.read_text())
+    assert serialized["codebook"] == {"format": expected_format}
+    assert "codebook_format" not in serialized
     if legacy:
         # Older checkpoints carry neither the sidecar nor header marker.
-        sidecar = quantized / "quantize_config.json"
-        serialized = json.loads(sidecar.read_text())
-        del serialized["codebook_format"]
+        del serialized["codebook"]
         sidecar.write_text(json.dumps(serialized))
         main_config = quantized / "config.json"
         serialized = json.loads(main_config.read_text())
-        serialized["quantization_config"].pop("codebook_format", None)
+        serialized["quantization_config"].pop("codebook", None)
         main_config.write_text(json.dumps(serialized))
         del metadata["cptc_codebook_format"]
         save_file(payload, checkpoint, metadata=metadata)
