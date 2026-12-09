@@ -76,8 +76,7 @@ class ModalityLinear(nn.Module):
         self.lora_B = nn.ModuleDict()
         self.lora_dropout = nn.ModuleDict()
         self.scaling = {}
-        for name in ("vision", "speech"):
-            spec = getattr(config, name + "_lora")
+        for name, spec in (("vision", config.vision_lora), ("speech", config.speech_lora)):
             rank = spec["r"]
             self.lora_A[name] = nn.Linear(base_layer.in_features, rank, bias=False)
             self.lora_B[name] = nn.Linear(rank, base_layer.out_features, bias=False)
