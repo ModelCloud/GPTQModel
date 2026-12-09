@@ -19,6 +19,9 @@ class BeamConfig(PreTrainedConfig):
     max_position_embeddings: int = 8192
     initializer_range: float = 0.02
     attention_dropout: float = 0.0
+    classifier_dropout: float | None = None
+    hidden_dropout: float | None = None
+    token_classification_bias: bool = True
     attention_bias: bool = False
     sliding_window: int = 512
     layer_types: list[str] | None = None
@@ -40,6 +43,8 @@ class BeamConfig(PreTrainedConfig):
     eos_token_id: int | None = None
 
     def __post_init__(self, **kwargs):
+        if self.classifier_dropout is None:
+            self.classifier_dropout = 0.1 if self.hidden_dropout is None else self.hidden_dropout
         if self.layer_types is None:
             self.layer_types = ["full_attention" if (i + 1) % 6 == 0 or i == self.num_hidden_layers - 1
                                 else "sliding_attention" for i in range(self.num_hidden_layers)]
