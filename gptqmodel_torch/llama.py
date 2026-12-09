@@ -945,6 +945,7 @@ _DECODERS = {
     "qwen4_dense_text": (".qwen4", "StandaloneQwen4"),
     "qwen3_5_moe_text": (".qwen_hybrid", "StandaloneQwenHybrid"),
     "recurrent_gemma": (".recurrent_gemma", "StandaloneRecurrentGemma"),
+    "reformer": (".reformer", "StandaloneReformer"),
     "ricursive": (".ricursive", "StandaloneRicursive"),
     "rwkv": (".rwkv", "StandaloneRWKV"),
     "seed_oss": (".native_dense", "StandaloneSeedOss"),
