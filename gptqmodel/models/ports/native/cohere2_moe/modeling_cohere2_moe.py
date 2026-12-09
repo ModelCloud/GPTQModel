@@ -6,11 +6,13 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers import initialization as init
-from gptqmodel_torch.activations import ACT2FN
 from transformers.integrations.moe import use_experts_implementation
 from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import MoeModelOutputWithPast, MoeCausalLMOutputWithPast
+from transformers.modeling_outputs import MoeCausalLMOutputWithPast, MoeModelOutputWithPast
 from transformers.utils.output_capturing import OutputRecorder
+
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.llama_layers import LlamaRMSNorm
 
 from ..cohere2.modeling_cohere2 import (
     Cohere2Attention,
@@ -20,10 +22,6 @@ from ..cohere2.modeling_cohere2 import (
     Cohere2Model,
     Cohere2PreTrainedModel,
     Cohere2RotaryEmbedding,
-    apply_rotary_pos_emb,
-    eager_attention_forward,
-    repeat_kv,
-    rotate_half,
 )
 from .configuration_cohere2_moe import Cohere2MoeConfig
 
@@ -32,17 +30,8 @@ class Cohere2MoeLayerNorm(Cohere2LayerNorm):
     pass
 
 
-class Cohere2MoeRMSNorm(nn.Module):
-    def __init__(self, hidden_size, eps=1e-6):
-        super().__init__()
-        self.weight = nn.Parameter(torch.ones(hidden_size))
-        self.variance_epsilon = eps
-
-    def forward(self, hidden_states):
-        x = hidden_states.float()
-        return self.weight * (x * torch.rsqrt(x.square().mean(-1, keepdim=True) + self.variance_epsilon)).to(
-            hidden_states.dtype
-        )
+class Cohere2MoeRMSNorm(LlamaRMSNorm):
+    pass
 
 
 def _norm(config):
