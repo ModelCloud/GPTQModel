@@ -146,7 +146,7 @@ class Dots3NoteExperts(mla.DeepseekV3Experts):
     def __init__(self, config):
         nn.Module.__init__(self)
         self.config = config
-        self.num_experts = config.n_routed_experts if hasattr(config, "n_routed_experts") else config.num_local_experts
+        self.num_experts = config.num_local_experts
         self.hidden_dim = config.hidden_size
         self.intermediate_dim = config.moe_intermediate_size
         self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, 2 * self.intermediate_dim, self.hidden_dim))
