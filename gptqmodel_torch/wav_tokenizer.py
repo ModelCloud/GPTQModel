@@ -59,6 +59,28 @@ class _ResidualLSTM(nn.Module):
         return (self.lstm(frames)[0] + frames).transpose(1, 2)
 
 
+def wav_encoder_layers(config):
+    width = config["num_filters"]
+    layers = [_FramedConv(config, config["audio_channels"], width, config["kernel_size"])]
+    for ratio in reversed(config["upsampling_ratios"]):
+        layers.extend(
+            _SeanetResidual(config, width, config["dilation_growth_rate"]**i) for i in range(config["num_residual_layers"])
+        )
+        layers.extend((nn.ELU(), _FramedConv(config, width, width * 2, 2 * ratio, stride=ratio)))
+        width *= 2
+    layers.extend((
+        _ResidualLSTM(width, config["num_lstm_layers"]), nn.ELU(),
+        _FramedConv(config, width, config["hidden_size"], config["last_kernel_size"]),
+    ))
+    return nn.Sequential(*layers)
+
+
+def wav_code_indices(x, centers):
+    # Retain full distances so near ties round in the published score domain.
+    distance = x.square().sum(dim=-1, keepdim=True) - 2 * (x @ centers.T) + centers.square().sum(dim=-1)
+    return distance.argmin(dim=-1)
+
+
 class _WavCodebook(nn.Module):
     def __init__(self, size, width):
         super().__init__()
@@ -68,10 +90,7 @@ class _WavCodebook(nn.Module):
             self.register_buffer(name, torch.empty(shape))
 
     def forward(self, x):
-        x = x.transpose(1, 2)
-        # Retain the full squared distance so ties are resolved as in the published codec.
-        distance = x.square().sum(dim=-1, keepdim=True) - 2 * (x @ self.embed.T) + self.embed.square().sum(dim=-1)
-        return distance.argmin(dim=-1)
+        return wav_code_indices(x.transpose(1, 2), self.embed)
 
 
 class WavTokenizerEncoder(nn.Module):
@@ -102,20 +121,8 @@ class WavTokenizerEncoder(nn.Module):
         ):
             raise ValueError("Apertus requires a mono WavTokenizer encoder with a matching codebook width")
         self.codebook_size = config["codebook_size"]
-        width = config["num_filters"]
-        layers = [_FramedConv(config, 1, width, config["kernel_size"])]
-        for ratio in reversed(ratios):
-            layers.extend(
-                _SeanetResidual(config, width, config["dilation_growth_rate"]**i) for i in range(residuals)
-            )
-            layers.extend((nn.ELU(), _FramedConv(config, width, width * 2, 2 * ratio, stride=ratio)))
-            width *= 2
-        layers.extend((
-            _ResidualLSTM(width, config["num_lstm_layers"]), nn.ELU(),
-            _FramedConv(config, width, config["hidden_size"], config["last_kernel_size"]),
-        ))
         self.encoder = nn.Module()
-        self.encoder.layers = nn.Sequential(*layers)
+        self.encoder.layers = wav_encoder_layers(config)
         self.quantizer = nn.Module()
         self.quantizer.codebook = _WavCodebook(self.codebook_size, config["hidden_size"])
 

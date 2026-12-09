@@ -16,7 +16,6 @@ from dataclasses import dataclass
 from typing import Any
 
 import torch
-import torch.nn.functional as F
 from torch import nn
 from transformers import initialization as init
 from transformers.cache_utils import Cache
@@ -32,6 +31,8 @@ from transformers.utils import (
     torch_compilable_check,
 )
 from transformers.utils.deprecation import deprecate_kwarg
+
+from gptqmodel_torch.apertus_image import ApertusImageTokenizer, image_codes
 
 from ..native.apertus.modeling_apertus import ApertusModel, ApertusPreTrainedModel
 from .configuration_apertus1p5 import Apertus1p5Config, Apertus1p5TextConfig, Apertus1p5VisionTokenizerConfig
@@ -91,204 +92,12 @@ class Apertus1p5AudioTokenizerModelOutput(BaseModelOutputWithPooling):
     audio_tokens: list[torch.LongTensor] | None = None
 
 
-class Apertus1p5VisionTokenizerResnetBlock(nn.Module):
-    def __init__(
-        self,
-        config,
-        in_channels,
-        out_channels=None,
-        conv_shortcut=False,
-    ):
-        super().__init__()
-        self.in_channels = in_channels
-        self.out_channels = in_channels if out_channels is None else out_channels
-        self.use_conv_shortcut = conv_shortcut
-
-        self.norm1 = torch.nn.GroupNorm(num_groups=32, num_channels=in_channels, eps=1e-6, affine=True)
-        self.conv1 = torch.nn.Conv2d(in_channels, out_channels, kernel_size=3, stride=1, padding=1)
-        self.norm2 = torch.nn.GroupNorm(num_groups=32, num_channels=out_channels, eps=1e-6, affine=True)
-        self.dropout = torch.nn.Dropout(config.dropout)
-        self.conv2 = torch.nn.Conv2d(out_channels, out_channels, kernel_size=3, stride=1, padding=1)
-        if self.in_channels != self.out_channels:
-            if self.use_conv_shortcut:
-                self.conv_shortcut = torch.nn.Conv2d(in_channels, out_channels, kernel_size=3, stride=1, padding=1)
-            else:
-                self.nin_shortcut = torch.nn.Conv2d(in_channels, out_channels, kernel_size=1, stride=1, padding=0)
-
-    def forward(self, hidden_states):
-        residual = hidden_states
-        hidden_states = self.norm1(hidden_states)
-        hidden_states *= torch.sigmoid(hidden_states)
-        hidden_states = self.conv1(hidden_states)
-
-        hidden_states = self.norm2(hidden_states)
-        hidden_states *= torch.sigmoid(hidden_states)
-        hidden_states = self.dropout(hidden_states)
-        hidden_states = self.conv2(hidden_states)
-
-        if self.in_channels != self.out_channels:
-            if self.use_conv_shortcut:
-                residual = self.conv_shortcut(residual)
-            else:
-                residual = self.nin_shortcut(residual)
-
-        return residual + hidden_states
-
-
-class Apertus1p5VisionTokenizerAttnBlock(nn.Module):
-    def __init__(self, in_channels):
-        super().__init__()
-        self.in_channels = in_channels
-
-        self.norm = torch.nn.GroupNorm(num_groups=32, num_channels=in_channels, eps=1e-6, affine=True)
-        self.q = torch.nn.Conv2d(in_channels, in_channels, kernel_size=1, stride=1, padding=0)
-        self.k = torch.nn.Conv2d(in_channels, in_channels, kernel_size=1, stride=1, padding=0)
-        self.v = torch.nn.Conv2d(in_channels, in_channels, kernel_size=1, stride=1, padding=0)
-        self.proj_out = torch.nn.Conv2d(in_channels, in_channels, kernel_size=1, stride=1, padding=0)
-
-    def forward(self, hidden_states):
-        residual = hidden_states
-        hidden_states = self.norm(hidden_states)
-        query_states = self.q(hidden_states)
-        key_states = self.k(hidden_states)
-        value_states = self.v(hidden_states)
-
-        # compute attention
-        batch_size, channels, height, width = query_states.shape
-        query_states = query_states.reshape(batch_size, channels, height * width).permute(0, 2, 1)
-        key_states = key_states.reshape(batch_size, channels, height * width)
-        attn_weights = torch.bmm(query_states, key_states)
-        attn_weights = attn_weights * (int(channels) ** (-0.5))
-        attn_weights = F.softmax(attn_weights, dim=2)
-
-        # attend to values
-        value_states = value_states.reshape(batch_size, channels, height * width)
-        attn_weights = attn_weights.permute(0, 2, 1)
-        attn_output = torch.bmm(value_states, attn_weights).reshape(batch_size, channels, height, width)
-
-        attn_output = self.proj_out(attn_output)
-        return residual + attn_output
-
-
-class Apertus1p5VisionTokenizerDownsample(nn.Module):
-    def __init__(self, in_channels):
-        super().__init__()
-        self.conv = nn.Conv2d(in_channels, in_channels, kernel_size=3, stride=2, padding=0)
-
-    def forward(self, hidden_states):
-        # no asymmetric padding in torch conv, must do it ourselves
-        hidden_states = F.pad(hidden_states, pad=(0, 1, 0, 1), mode="constant", value=0)
-        hidden_states = self.conv(hidden_states)
-        return hidden_states
-
-
-class Apertus1p5VisionTokenizerEncoderBlock(nn.Module):
-    def __init__(
-        self,
-        config: Apertus1p5VisionTokenizerConfig,
-        in_channels: int,
-        out_channels: int,
-        use_attention: bool,
-    ):
-        super().__init__()
-        self.resnet = Apertus1p5VisionTokenizerResnetBlock(config, in_channels, out_channels, conv_shortcut=False)
-        self.attention = Apertus1p5VisionTokenizerAttnBlock(out_channels) if use_attention else nn.Identity()
-
-    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        hidden_states = self.resnet(hidden_states)
-        return self.attention(hidden_states)
-
-
-class Apertus1p5VisionTokenizerEncoderStage(nn.Module):
-    def __init__(self, config: Apertus1p5VisionTokenizerConfig, stage_idx: int):
-        super().__init__()
-        previous_multiplier = 1 if stage_idx == 0 else config.channel_multiplier[stage_idx - 1]
-        in_channels = config.base_channels * previous_multiplier
-        out_channels = config.base_channels * config.channel_multiplier[stage_idx]
-        resolution = config.resolution // 2**stage_idx
-        use_attention = resolution in config.attn_resolutions
-
-        layers = []
-        for _ in range(config.num_res_blocks):
-            layers.append(Apertus1p5VisionTokenizerEncoderBlock(config, in_channels, out_channels, use_attention))
-            in_channels = out_channels
-
-        self.layers = nn.ModuleList(layers)
-        self.downsample = (
-            # CODEPATH: channel_multiplier sets the stage count; all but the final stage downsample.
-            Apertus1p5VisionTokenizerDownsample(out_channels)
-            if stage_idx < len(config.channel_multiplier) - 1
-            else nn.Identity()
-        )
-
-    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        for layer in self.layers:
-            hidden_states = layer(hidden_states)
-
-        return self.downsample(hidden_states)
-
-
-class Apertus1p5VisionTokenizerMiddleBlock(nn.Module):
-    def __init__(self, config: Apertus1p5VisionTokenizerConfig, channels: int):
-        super().__init__()
-        self.block_1 = Apertus1p5VisionTokenizerResnetBlock(config, channels, channels, conv_shortcut=False)
-        self.attn_1 = Apertus1p5VisionTokenizerAttnBlock(channels)
-        self.block_2 = Apertus1p5VisionTokenizerResnetBlock(config, channels, channels, conv_shortcut=False)
-
-    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        hidden_states = self.block_1(hidden_states)
-        hidden_states = self.attn_1(hidden_states)
-        return self.block_2(hidden_states)
-
-
-class Apertus1p5VisionTokenizerEncoder(nn.Module):
-    def __init__(self, config: Apertus1p5VisionTokenizerConfig):
-        super().__init__()
-        output_channels = config.base_channels * config.channel_multiplier[-1]
-
-        self.conv_in = nn.Conv2d(config.in_channels, config.base_channels, kernel_size=3, stride=1, padding=1)
-        self.stages = nn.ModuleList(
-            [
-                Apertus1p5VisionTokenizerEncoderStage(config, stage_idx)
-                for stage_idx in range(len(config.channel_multiplier))
-            ]
-        )
-        self.mid = Apertus1p5VisionTokenizerMiddleBlock(config, output_channels)
-        self.norm_out = nn.GroupNorm(num_groups=32, num_channels=output_channels, eps=1e-6, affine=True)
-        self.conv_out = nn.Conv2d(output_channels, config.latent_channels, kernel_size=3, stride=1, padding=1)
-
-    def forward(self, pixel_values: torch.Tensor) -> torch.Tensor:
-        hidden_states = self.conv_in(pixel_values)
-        for stage in self.stages:
-            hidden_states = stage(hidden_states)
-
-        hidden_states = self.mid(hidden_states)
-
-        hidden_states = self.norm_out(hidden_states)
-        hidden_states = hidden_states * torch.sigmoid(hidden_states)
-        return self.conv_out(hidden_states)
-
-
-class Apertus1p5VisionTokenizerVectorQuantizer(nn.Module):
-    """Inference-only IBQ codebook scoring using dot-product similarity and `argmax`."""
-
-    def __init__(self, config: Apertus1p5VisionTokenizerConfig):
-        super().__init__()
-        self.embedding = nn.Linear(config.embed_dim, config.codebook_size, bias=False)
-
-    def forward(self, hidden_states: torch.Tensor) -> torch.LongTensor:
-        batch_size, _, height, width = hidden_states.shape
-        hidden_states = hidden_states.flatten(2).transpose(1, 2)
-        logits = self.embedding(hidden_states)
-        return logits.argmax(dim=-1).reshape(batch_size, height, width)
-
-
 @auto_docstring
 class Apertus1p5VisionTokenizerPreTrainedModel(PreTrainedModel):
     config: Apertus1p5VisionTokenizerConfig
     base_model_prefix = "vision_tokenizer"
     input_modalities = ("image",)
-    _no_split_modules = ["Apertus1p5VisionTokenizerResnetBlock", "Apertus1p5VisionTokenizerAttnBlock"]
+    _no_split_modules = ["_SpatialResidual", "_SpatialAttention"]
 
     @torch.no_grad()
     def _init_weights(self, module):
@@ -313,9 +122,8 @@ class Apertus1p5VisionTokenizerModel(Apertus1p5VisionTokenizerPreTrainedModel):
 
     def __init__(self, config: Apertus1p5VisionTokenizerConfig):
         super().__init__(config)
-        self.encoder = Apertus1p5VisionTokenizerEncoder(config)
-        self.quantize = Apertus1p5VisionTokenizerVectorQuantizer(config)
-        self.quant_conv = nn.Conv2d(config.latent_channels, config.embed_dim, kernel_size=1)
+        tokenizer = ApertusImageTokenizer(config.to_dict())
+        self.encoder, self.quantize, self.quant_conv = tokenizer.encoder, tokenizer.quantize, tokenizer.quant_conv
         self.post_init()
 
     @auto_docstring(custom_intro="Tokenizes images into a grid of discrete codebook indices.")
@@ -327,11 +135,8 @@ class Apertus1p5VisionTokenizerModel(Apertus1p5VisionTokenizerPreTrainedModel):
         Returns:
             `Apertus1p5VisionTokenizerEncoderOutput`: Discrete image-code grids in `image_tokens`.
         """
-        # match the encoder dtype (fp32 inside Apertus 1.5, the requested dtype when used standalone)
-        pixel_values = pixel_values.to(self.encoder.conv_in.weight.dtype)
-        hidden_states = self.encoder(pixel_values)
-        hidden_states = self.quant_conv(hidden_states)
-        return Apertus1p5VisionTokenizerEncoderOutput(image_tokens=self.quantize(hidden_states))
+        codes = image_codes(pixel_values, self.encoder, self.quant_conv, self.quantize)
+        return Apertus1p5VisionTokenizerEncoderOutput(image_tokens=codes)
 
 
 @auto_docstring
@@ -349,8 +154,8 @@ class Apertus1p5PreTrainedModel(PreTrainedModel):
     _supports_attention_backend = True
     _no_split_modules = [
         "ApertusDecoderLayer",
-        "Apertus1p5VisionTokenizerResnetBlock",
-        "Apertus1p5VisionTokenizerAttnBlock",
+        "_SpatialResidual",
+        "_SpatialAttention",
     ]
 
 
