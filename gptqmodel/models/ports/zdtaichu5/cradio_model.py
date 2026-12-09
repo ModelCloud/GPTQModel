@@ -537,17 +537,6 @@ class InnerRADIOModel(nn.Module):
         return RadioOutput(bb_summary.flatten(1), fmt_feat)
 
 
-def _as_namespace(value):
-    if value is None:
-        return type("RADIOArgs", (), {})()
-    if isinstance(value, dict):
-        ns = type("RADIOArgs", (), {})()
-        for k, v in value.items():
-            setattr(ns, k, v)
-        return ns
-    return value
-
-
 def _dtype_from_config(config: RADIOConfig) -> torch.dtype:
     dtype_name = getattr(config, "dtype", None) or getattr(config, "amp_dtype", None)
     if isinstance(dtype_name, torch.dtype):
@@ -558,8 +547,8 @@ def _dtype_from_config(config: RADIOConfig) -> torch.dtype:
 
 
 def create_vit_from_config(config: RADIOConfig) -> VisionTransformer:
-    args = _as_namespace(getattr(config, "args", {}))
-    model_name = getattr(args, "model", None) or "vit_huge_patch16_224"
+    args = config.args
+    model_name = args["model"] or "vit_huge_patch16_224"
     if model_name != "vit_huge_patch16_224":
         raise ValueError(
             "This standalone cradio_model.py keeps only the ZDTaichu ViT-H/16 structure. "
@@ -582,21 +571,21 @@ def create_vit_from_config(config: RADIOConfig) -> VisionTransformer:
 
     # The ZDTaichu checkpoint was exported after RADIO removed the final ViT norm/head
     # and replaced patch embedding, cls token, and absolute pos embedding with CPE.
-    if hasattr(model, "norm") and not getattr(args, "model_norm", False):
+    if hasattr(model, "norm") and not args["model_norm"]:
         model.norm = nn.Identity()
     model.head = nn.Identity()
 
-    cpe_max_size = getattr(args, "cpe_max_size", None) or config.max_resolution
+    cpe_max_size = args["cpe_max_size"] or config.max_resolution
     if cpe_max_size is not None:
-        teachers = getattr(args, "teachers", []) or []
+        teachers = args["teachers"] or []
         teacher_names = {t.get("name") for t in teachers if isinstance(t, dict) and t.get("name")}
-        num_cls_tokens = len(teacher_names) if getattr(args, "cls_token_per_teacher", False) and teacher_names else 1
+        num_cls_tokens = len(teacher_names) if args["cls_token_per_teacher"] and teacher_names else 1
         enable_cpe(
             model,
             cpe_max_size,
             num_cls_tokens=num_cls_tokens,
-            register_multiple=getattr(args, "register_multiple", None),
-            num_registers=getattr(args, "cpe_num_registers", None),
+            register_multiple=args["register_multiple"],
+            num_registers=args["cpe_num_registers"],
         )
     return model
 
@@ -612,13 +601,13 @@ class RADIOModel(PreTrainedModel):
 
     def __init__(self, config: RADIOConfig) -> None:
         super().__init__(config)
-        args = _as_namespace(getattr(config, "args", {}))
+        args = config.args
         dtype = _dtype_from_config(config)
         vit = create_vit_from_config(config)
 
         summary_idxs = None
-        if getattr(args, "cls_token_per_teacher", False):
-            teachers = getattr(args, "teachers", []) or []
+        if args["cls_token_per_teacher"]:
+            teachers = args["teachers"] or []
             if teachers:
                 summary_idxs = torch.tensor(
                     [i for i, t in enumerate(teachers) if not isinstance(t, dict) or t.get("use_summary", True)],

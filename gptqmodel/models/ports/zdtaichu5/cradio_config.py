@@ -44,7 +44,14 @@ class RADIOConfig(PreTrainedConfig):
         mlp_ratio: float = 4.0,
         **kwargs,
     ):
-        self.args = args or {}
+        self.args = dict(args or {}) if args is None or isinstance(args, dict) else vars(args).copy()
+        self.args.setdefault("model", "vit_huge_patch16_224")
+        self.args.setdefault("model_norm", False)
+        self.args.setdefault("cpe_max_size", None)
+        self.args.setdefault("teachers", [])
+        self.args.setdefault("cls_token_per_teacher", False)
+        self.args.setdefault("register_multiple", None)
+        self.args.setdefault("cpe_num_registers", None)
         self.hidden_size = hidden_size
         self.num_hidden_layers = num_hidden_layers
         self.num_attention_heads = num_attention_heads
