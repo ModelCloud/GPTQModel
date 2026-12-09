@@ -127,3 +127,57 @@ def cwm_config(config):
             "high_freq_factor": 4.0,
         }
     return settings
+
+
+def mllama_text_config(config):
+    cfg = {
+        "vocab_size": 128256,
+        "hidden_size": 4096,
+        "num_hidden_layers": 40,
+        "num_attention_heads": 32,
+        "num_key_value_heads": 8,
+        "intermediate_size": 14336,
+        "rms_norm_eps": 1e-5,
+        "rope_theta": 500000.0,
+        "cross_attention_layers": [3, 8, 13, 18, 23, 28, 33, 38],
+        **config,
+    }
+    if cfg.get("tie_word_embeddings"):
+        raise ValueError("Mllama uses eight additional input-only embeddings and requires an untied head")
+    return cfg
+
+
+def mllama_modal_configs(config):
+    if config.get("model_type") != "mllama" or config.get("architectures") not in (
+        None,
+        [],
+        ["MllamaForConditionalGeneration"],
+    ):
+        raise ValueError("Expected an Mllama conditional generation checkpoint")
+    text = {
+        "hidden_size": 4096,
+        **config.get("text_config", {}),
+        "model_type": "mllama_text_model",
+        "quantization_config": config["quantization_config"],
+    }
+    vision = {
+        "hidden_size": 1280,
+        "hidden_act": "gelu",
+        "num_hidden_layers": 32,
+        "num_global_layers": 8,
+        "attention_heads": 16,
+        "num_channels": 3,
+        "intermediate_size": 5120,
+        "vision_output_dim": 7680,
+        "image_size": 448,
+        "patch_size": 14,
+        "norm_eps": 1e-5,
+        "max_num_tiles": 4,
+        "intermediate_layers_indices": [3, 7, 15, 23, 30],
+        **config.get("vision_config", {}),
+    }
+    vision["max_aspect_ratio_id"] = (
+        len(vision["supported_aspect_ratios"]) if vision.get("supported_aspect_ratios") is not None else 8
+    )
+    vision.setdefault("num_attention_heads", vision["attention_heads"])
+    return text, vision
