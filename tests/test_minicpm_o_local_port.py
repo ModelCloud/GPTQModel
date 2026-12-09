@@ -431,6 +431,21 @@ def test_real_media_conditioning_generation_and_safetensors(tmp_path, version, m
         torch.testing.assert_close(loaded.state_dict()[key], value, atol=0, rtol=0)
 
 
+@pytest.mark.parametrize("save_positions", [True, False], ids=["saved", "missing"])
+def test_audio_position_embedding_checkpoint_initialization(tmp_path, save_positions):
+    model = tiny_model()
+    state_dict = model.state_dict()
+    positions = state_dict.pop("apm.embed_positions.weight")
+    if save_positions:
+        positions = torch.full_like(positions, 0.125)
+        state_dict["apm.embed_positions.weight"] = positions
+    model.save_pretrained(tmp_path, state_dict=state_dict)
+
+    reloaded = MiniCPMO.from_pretrained(tmp_path, attn_implementation="eager")
+    weight = reloaded.apm.embed_positions.weight
+    torch.testing.assert_close(weight, positions, atol=0, rtol=0)
+
+
 @pytest.mark.parametrize("version", ["4.5", "2.6"])
 def test_tts_native_llama_state_cache_and_safetensors(tmp_path, version):
     from transformers import LlamaModel
