@@ -122,3 +122,16 @@ def glm4_moe_config(config):
     if settings.get("sliding_window") is not None:
         raise ValueError("GLM-4 MoE requires full causal attention")
     return settings
+
+
+def glm_config(config):
+    if config.get("mlp_bias"):
+        raise ValueError("GLM requires bias-free feedforward projections")
+    config = {
+        "num_key_value_heads": 2,
+        "head_dim": 128,
+        "attention_bias": True,
+        "rms_norm_eps": 1.5625e-7,
+        **config,
+    }
+    return config

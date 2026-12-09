@@ -4,6 +4,7 @@
 
 from .checkpoint import split_gate_up_index
 from .decoder_variants import _partial_rotary_width
+from .glm_config import glm_config
 from .llama import _RMSNorm, _rotary, _StandaloneDecoder
 from .native_dense import _InterleavedRotaryLayer
 
@@ -25,15 +26,7 @@ class StandaloneGlm(_StandaloneDecoder):
     layer_class = _InterleavedRotaryLayer
 
     def __init__(self, config):
-        if config.get("mlp_bias"):
-            raise ValueError("GLM requires bias-free feedforward projections")
-        config = {
-            "num_key_value_heads": 2,
-            "head_dim": 128,
-            "attention_bias": True,
-            "rms_norm_eps": 1.5625e-7,
-            **config,
-        }
+        config = glm_config(config)
         super().__init__(config)
         self.rotary_width = _partial_rotary_width(config, self.head_dim, 0.5)
 
