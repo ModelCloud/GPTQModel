@@ -26,17 +26,18 @@ def _upstream_config(axial, *, seed=17):
     )
 
 
-@pytest.mark.parametrize(("fmt", "axial"), [("gemm", True), ("gptq_v2", False)])
+@pytest.mark.parametrize(("kind", "axial"), [("gemm", True), ("gptq_v2", False), ("calibrated", True)])
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
     not torch.cuda.is_available(), reason="requires CUDA",
 ))])
 @torch.inference_mode()
-def test_reformer_packed_chunking_cached_decoding_and_dispatch(tmp_path, fmt, axial, device):
+def test_reformer_packed_chunking_cached_decoding_and_dispatch(tmp_path, kind, axial, device):
     from transformers import AutoModelForCausalLM
 
     from gptqmodel.models.ports.reformer import ReformerConfig, ReformerModelWithLMHead
 
     config = _upstream_config(axial)
+    fmt = "gptq_v2" if kind == "calibrated" else kind
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(115)
         upstream = AutoModelForCausalLM.from_config(config).eval()
@@ -57,9 +58,17 @@ def test_reformer_packed_chunking_cached_decoding_and_dispatch(tmp_path, fmt, ax
     save_file(weights, src / "model.safetensors")
 
     out = tmp_path / "packed"
-    quantize_checkpoint(src, out, group_size=16, checkpoint_format=fmt)
+    options = {}
+    if kind == "calibrated":
+        options.update(calibration_data=[[1, 5, 7], [1, 3, 4, 9, 2, 5, 7, 12, 11]], desc_act=True)
+    quantize_checkpoint(src, out, group_size=16, checkpoint_format=fmt, **options)
     tensors = dict(checkpoint_tensors(out))
     assert sum(name.endswith(".qweight") for name in tensors) == 11
+    if kind == "calibrated":
+        assert any(
+            not torch.equal(weight, torch.arange(weight.numel(), dtype=torch.int32) // 16)
+            for key, weight in tensors.items() if key.endswith(".g_idx")
+        )
     assert "lm_head.bias" not in tensors
     assert not any("mask_value" in name for name in tensors)
     torch.testing.assert_close(tensors["lm_head.decoder.bias"], upstream.lm_head.decoder.bias, atol=0, rtol=0)
@@ -137,6 +146,38 @@ def test_reformer_rejects_an_unknown_legacy_mask_value(tmp_path):
     with pytest.raises(ValueError, match="Invalid legacy Reformer mask constant"):
         quantize_checkpoint(tmp_path, tmp_path / "packed", group_size=16)
     assert not (tmp_path / "packed").exists()
+
+
+@torch.inference_mode()
+def test_reformer_calibration_counts_only_live_rows():
+    from gptqmodel_torch.calibration import calibration_plan
+    from gptqmodel_torch.reformer import StandaloneReformer
+
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(121)
+        model = StandaloneReformer(_upstream_config(True).to_dict())
+        hidden = torch.randn(2, 12, 64)
+    mask = (torch.arange(12) < 9).expand(2, -1)
+    plan = calibration_plan("reformer")
+    for layer in model.reformer.encoder.layers:
+        padded = layer(hidden, mask)
+        observed = []
+
+        def capture(module, args):
+            observed.append(args[0].shape[:2])
+
+        hooks = [
+            layer.get_submodule(name).register_forward_pre_hook(capture)
+            for group in plan.layer_groups(layer) for name in group
+        ]
+        try:
+            actual = plan.replay(model, layer, hidden[:, :9], None, None)
+        finally:
+            for hook in hooks:
+                hook.remove()
+        torch.testing.assert_close(actual, padded[:, :9], atol=3e-6, rtol=4e-5)
+        assert observed and all(shape == (2, 9) for shape in observed)
+        hidden = padded
 
 
 @pytest.mark.parametrize(("config", "count", "projections", "digest"), [
