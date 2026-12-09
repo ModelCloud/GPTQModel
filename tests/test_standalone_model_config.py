@@ -181,3 +181,15 @@ def test_zamba2_checkpoint_layer_alias_survives_normalization():
     assert new == old
     assert new["memory_owners"] == (1,)
     assert zamba2_config(new) == new
+
+
+def test_olmo3_legacy_rope_and_layer_schedule_normalize_together():
+    from gptqmodel_torch.dense_decoder_config import olmo3_config
+
+    legacy = {"num_hidden_layers": 4, "rope_scaling": {"type": "linear", "factor": 2}}
+    schedule = ["sliding_attention"] * 3 + ["full_attention"]
+    settings = olmo3_config(legacy)
+    assert settings["layer_types"] == schedule
+    assert settings["rope_parameters"] == {"sliding_attention": {}, "full_attention": legacy["rope_scaling"]}
+    assert olmo3_config(settings) == settings
+    assert "layer_types" not in legacy
