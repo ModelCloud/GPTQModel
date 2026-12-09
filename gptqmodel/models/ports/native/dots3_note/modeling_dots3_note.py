@@ -5,7 +5,6 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from gptqmodel_torch.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.integrations.moe import use_experts_implementation
@@ -25,6 +24,8 @@ from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
 from ..deepseek_v4.modeling_deepseek_v4 import DeepseekV4RotaryEmbedding
@@ -622,10 +623,10 @@ class Dots3NoteModel(Dots3NotePreTrainedModel):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds")
         x = self.get_input_embeddings()(input_ids) if inputs_embeds is None else inputs_embeds
         encoded = dict(mm_encoder_outputs or {})
-        for kind, raw, layout, encode in (
-            ("image", pixel_values, image_grid_thw, self.get_image_features),
-            ("video", pixel_values_videos, video_grid_thw, self.get_video_features),
-            ("audio", input_features, chunk_sample_lengths, self.get_audio_features),
+        for kind, token_id, raw, layout, encode in (
+            ("image", self.config.image_token_id, pixel_values, image_grid_thw, self.get_image_features),
+            ("video", self.config.video_token_id, pixel_values_videos, video_grid_thw, self.get_video_features),
+            ("audio", self.config.audio_token_id, input_features, chunk_sample_lengths, self.get_audio_features),
         ):
             if kind not in encoded and raw is not None:
                 encoded[kind] = encode(raw, layout, return_dict=True)
@@ -633,7 +634,7 @@ class Dots3NoteModel(Dots3NotePreTrainedModel):
                 features = encoded[kind].pooler_output
                 if isinstance(features, (tuple, list)):
                     features = torch.cat(features)
-                selected = self.get_placeholder_mask(input_ids, x, features, getattr(self.config, kind + "_token_id"))
+                selected = self.get_placeholder_mask(input_ids, x, features, token_id)
                 x = x.masked_scatter(selected, features.to(x))
         out = self.language_model(
             inputs_embeds=x, attention_mask=attention_mask, position_ids=position_ids, cache=cache, **kwargs
