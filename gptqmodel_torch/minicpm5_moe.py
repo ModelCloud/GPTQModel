@@ -8,7 +8,8 @@ from .attention import bounded_math_attention, split_gated_query, split_heads
 from .checkpoint import rename_checkpoint_keys
 from .deepseek import _RoutedMLP
 from .glm4_moe import _GroupedQueryExpertDecoder, _GroupedQueryExpertLayer
-from .llama import _Attention, _FixedRowRMSNorm, _positive_int
+from .grouped_expert_config import minicpm5_moe_config
+from .llama import _Attention, _FixedRowRMSNorm
 from .nn import CUDA_PROJECTION_TILE_ROWS, fixed_row_projection
 
 
@@ -49,33 +50,8 @@ class StandaloneMiniCPM5MoE(_GroupedQueryExpertDecoder):
     norm_class = _FixedRowRMSNorm
 
     def __init__(self, config):
-        settings = {
-            "vocab_size": 130560, "hidden_size": 2048, "intermediate_size": 8192,
-            "num_hidden_layers": 28, "num_attention_heads": 32, "num_key_value_heads": 2, "head_dim": 128,
-            "max_position_embeddings": 524288, "rope_theta": 5e6, "rms_norm_eps": 1e-6,
-            "moe_intermediate_size": 512, "num_experts_per_tok": 16, "n_routed_experts": 160,
-            "n_shared_experts": 1, "n_group": 1, "topk_group": 1, "norm_topk_prob": True,
-            "routed_scaling_factor": 3.66, "first_k_dense_replace": 1, "num_nextn_predict_layers": 0,
-            "tie_word_embeddings": False, **config,
-        }
-        architectures = config.get("architectures")
-        if architectures == ["MiniCPM5MoeForCausalLM"]:
-            settings["architectures"] = ["MiniCPM5MoEForCausalLM"]
-        count = _positive_int(settings["num_hidden_layers"], "num_hidden_layers")
-        if settings.get("use_gated_attention", True) is not True or settings.get("sliding_window") is not None:
-            raise ValueError("MiniCPM5 MoE requires output-gated full causal attention")
-        schedule = settings.get("mlp_layer_types")
-        if schedule is None:
-            dense = settings["first_k_dense_replace"]
-            if type(dense) is not int or not 0 <= dense <= count:
-                raise ValueError("Invalid MiniCPM5 MoE dense prefix")
-            settings["mlp_layer_types"] = ["dense"] * dense + ["sparse"] * (count - dense)
-        elif not isinstance(schedule, list) or len(schedule) != count or any(
-            kind not in ("dense", "sparse") for kind in schedule
-        ):
-            raise ValueError("MiniCPM5 MoE requires a dense or sparse MLP type for every layer")
-        super().__init__(settings, rotary_fraction=1.0)
-        self.config["architectures"] = architectures
+        super().__init__(minicpm5_moe_config(config))
+        self.config["architectures"] = config.get("architectures")
 
     def project_logits(self, hidden):
         return fixed_row_projection(hidden, super().project_logits, CUDA_PROJECTION_TILE_ROWS)
