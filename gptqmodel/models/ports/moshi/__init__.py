@@ -5,6 +5,7 @@ from torch import nn
 from transformers.modeling_layers import GradientCheckpointingLayer
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.moshi import MoshiProjection
 
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import (
@@ -33,15 +34,6 @@ class MoshiConfig(LlamaConfig):
     audio_encoder_config: dict | None = None
     depth_decoder_config: dict | None = None
     base_model_tp_plan = {}
-
-
-class MoshiProjection(nn.Module):
-    def __init__(self, linear):
-        super().__init__()
-        self.linear = linear
-
-    def forward(self, x):
-        return self.linear(x)
 
 
 class MoshiMLP(nn.Module):
