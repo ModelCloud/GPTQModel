@@ -108,6 +108,10 @@ def test_aria_image_logits_cache_dispatch_and_release_layouts(aria_checkpoints, 
     ).model.eval()
     torch.manual_seed(617)
     pictures = torch.rand((3, 3, 16, 16)).to(device=device, dtype=torch.float16)
+    vision = model.model.vision_tower
+    patch_side = pictures.size(-1) // model.patch_size
+    unmasked = torch.ones((1, patch_side, patch_side), device=device, dtype=torch.bool)
+    assert torch.equal(vision(pictures[:1]), vision(pictures[:1], unmasked))
     masks = torch.ones((3, 16, 16), device=device, dtype=torch.bool)
     masks[0, :, 8:] = False
     masks[1, 8:, :] = False
