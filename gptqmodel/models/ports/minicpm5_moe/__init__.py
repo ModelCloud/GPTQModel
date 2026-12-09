@@ -44,6 +44,7 @@ class MiniCPM5MoeConfig(PreTrainedConfig):
     attention_bias: bool = False
     attention_dropout: float = 0.0
     moe_intermediate_size: int = 512
+    mlp_bias: bool | None = False
     n_routed_experts: int = 160
     n_shared_experts: int = 1
     num_experts_per_tok: int = 16

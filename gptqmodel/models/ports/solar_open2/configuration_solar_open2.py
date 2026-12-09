@@ -107,6 +107,7 @@ class SolarOpen2Config(PreTrainedConfig):
     moe_intermediate_size: int = 1280
     num_experts_per_tok: int = 8
     n_shared_experts: int = 1
+    mlp_bias: bool | None = False
     n_routed_experts: int = 320
     routed_scaling_factor: float = 1.0
     n_group: int = 1
