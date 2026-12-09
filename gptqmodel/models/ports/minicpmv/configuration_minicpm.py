@@ -68,18 +68,19 @@ class MiniCPMVConfig(PretrainedConfig):
             kwargs.setdefault("scale_depth", 1.0)
             kwargs.setdefault("dim_model_base", 1)
         # Expose native decoder fields at the original flattened checkpoint paths.
-        native_class = Qwen3Config if version == 4.5 else Qwen2Config if version == 2.6 else LlamaConfig
-        native = native_class(**deepcopy(kwargs))
+        native = self._decoder_config_class()(**deepcopy(kwargs))
         super().__init__(**native.to_dict())
         self.model_type = "minicpmv"
         self._attn_implementation = native._attn_implementation
+
+    def _decoder_config_class(self):
+        return Qwen3Config if self.version == 4.5 else Qwen2Config if self.version == 2.6 else LlamaConfig
 
     def decoder_config(self):
         payload = self.to_dict()
         for name in ("vision_config", "slice_config", "model_type", "auto_map", "architectures",
                      "quantization_config", "transformers_version"):
             payload.pop(name, None)
-        cls = Qwen3Config if self.version == 4.5 else Qwen2Config if self.version == 2.6 else LlamaConfig
-        result = cls(**payload)
+        result = self._decoder_config_class()(**payload)
         result._attn_implementation = self._attn_implementation
         return result
