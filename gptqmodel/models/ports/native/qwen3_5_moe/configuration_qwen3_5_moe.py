@@ -30,6 +30,8 @@ class Qwen3_5MoeTextConfig(PreTrainedConfig):
         Dimension of each key head in linear attention.
     linear_value_head_dim (`int`, *optional*, defaults to 128):
         Dimension of each value head in linear attention.
+    norm_topk_prob (`bool`, *optional*, defaults to `True`):
+        Normalize the selected expert probabilities to sum to one.
     linear_num_key_heads (`int`, *optional*, defaults to 16):
         Number of key heads used in linear attention layers.
     linear_num_value_heads (`int`, *optional*, defaults to 32):
@@ -102,6 +104,7 @@ class Qwen3_5MoeTextConfig(PreTrainedConfig):
     shared_expert_intermediate_size: int = 512
     num_experts_per_tok: int = 8
     num_experts: int = 256
+    norm_topk_prob: bool = True
     output_router_logits: bool = False
     router_aux_loss_coef: float = 0.001
     layer_types: list[str] | None = None
