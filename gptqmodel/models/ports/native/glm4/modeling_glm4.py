@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Native PyTorch decoder and prediction heads for Glm4 checkpoints."""
 
-import torch
 from torch import nn
 from transformers.generation import GenerationMixin
 from transformers.modeling_layers import (
@@ -10,7 +9,6 @@ from transformers.modeling_layers import (
     GenericForTokenClassification,
     GradientCheckpointingLayer,
 )
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.deprecation import deprecate_kwarg
 
 from gptqmodel_torch.activations import ACT2FN
@@ -18,7 +16,7 @@ from gptqmodel_torch.activations import ACT2FN
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import IndexedCausalLMForward
 from ..decoder_forward import DenseDecoderForward
-from ..helium.modeling_helium import apply_rotary_pos_emb
+from ..glm.modeling_glm import GlmAttention
 from ..llama.modeling_llama import LlamaRMSNorm
 from ..phi.modeling_phi import PhiRotaryEmbedding
 from ..qwen2.modeling_qwen2 import eager_attention_forward
@@ -45,51 +43,8 @@ class Glm4MLP(nn.Module):
         return self.down_proj(self.activation_fn(gate) * up)
 
 
-class Glm4Attention(nn.Module):
-    def __init__(self, config, layer_idx):
-        super().__init__()
-        self.config = config
-        self.layer_idx = layer_idx
-        self.head_dim = config.head_dim
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
-        self.scaling = self.head_dim**-0.5
-        self.attention_dropout = config.attention_dropout
-        self.is_causal = True
-        query_width = self.head_dim * config.num_attention_heads
-        kv_width = self.head_dim * config.num_key_value_heads
-        self.q_proj = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.o_proj = nn.Linear(query_width, config.hidden_size, bias=False)
-
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
-    def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
-        batch, length = hidden_states.shape[:2]
-
-        def project(linear):
-            projected = linear(hidden_states)
-            return projected.reshape(batch, length, -1, self.head_dim).transpose(1, 2)
-
-        query, key = project(self.q_proj), project(self.k_proj)
-        width = position_embeddings[0].size(-1)
-        rotated_q, rotated_k = apply_rotary_pos_emb(query[..., :width], key[..., :width], *position_embeddings)
-        query = torch.cat((rotated_q, query[..., width:]), dim=-1)
-        key = torch.cat((rotated_k, key[..., width:]), dim=-1)
-        value = project(self.v_proj)
-        if cache is not None:
-            key, value = cache.update(key, value, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        context, weights = attention(
-            self,
-            query,
-            key,
-            value,
-            attention_mask,
-            scaling=self.scaling,
-            dropout=self.attention_dropout if self.training else 0.0,
-            **kwargs,
-        )
-        return self.o_proj(context.reshape(batch, length, -1)), weights
+class Glm4Attention(GlmAttention):
+    eager_attention = staticmethod(eager_attention_forward)
 
 
 class Glm4DecoderLayer(GradientCheckpointingLayer):

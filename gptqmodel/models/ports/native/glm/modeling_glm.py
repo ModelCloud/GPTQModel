@@ -45,6 +45,8 @@ class GlmMLP(nn.Module):
 
 
 class GlmAttention(nn.Module):
+    eager_attention = staticmethod(eager_attention_forward)
+
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -77,7 +79,7 @@ class GlmAttention(nn.Module):
         value = project(self.v_proj)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, self.eager_attention)
         context, weights = attention(
             self,
             query,
