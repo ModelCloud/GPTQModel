@@ -1114,6 +1114,7 @@ _DECODERS = {
     "glm4v": (".glm_vision", "StandaloneGlm4V"),
     "glm_ocr": (".glm_vision", "StandaloneGlmOcr"),
     "hyperclovax": (".decoder_variants", "StandaloneHyperCLOVAX"),
+    "hymba": (".hymba", "StandaloneHymba"),
     "internlm3": (".llama_variants", "StandaloneInternLM3"),
     "internlm": (".internlm2", "StandaloneInternLM"),
     "internlm2": (".internlm2", "StandaloneInternLM2"),
