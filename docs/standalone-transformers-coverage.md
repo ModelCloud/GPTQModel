@@ -2052,7 +2052,9 @@ The `inkling2_loop` and `inkling2` routes convert the published ModelOpt expert 
 
 Mini visits its 12 core blocks three times and maintains 48 logical layers of KV and convolution state for its 24 stored layers. Small makes one pass over its 48 stored layers. Both support cached text and image-conditioned decoding. Supply expanded token IDs alongside prepared channels-last pixel blocks and `image_grid_thw`. Continuous dispatch retains paged KV and convolution state per request and supports radix prefix reuse for text prompts.
 
-Published headers match all 10,284 canonical tensors for Mini and all 56,714 for Small, including the padded vocabulary matrices. Activation-calibrated quantization and raw image preparation are outside the standalone routes. [Pinned Inkling 2 Mini release](https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/fcd43a4241eb71e9f56f5f4d4bb125438cc613d9) · [Pinned Inkling 2 Small release](https://huggingface.co/thinkingmachines/Inkling-2-Small/tree/885d78bfca61a7e9a498e33cfa7ad35850533b8c)
+For GPTQ calibration, supply unpadded token IDs. The multimodal routes also accept calibration samples with prepared `pixel_values` and `image_grid_thw`. Small advances calibration states through the packed layers in order. Mini observes all visits to the core from a packed prefix, fits each physical projection from the pooled activation rows, then runs the packed core again before calibrating the suffix. The shared core uses fixed inter-layer capture states while each projection group is fitted.
+
+Published headers match all 10,284 canonical tensors for Mini and all 56,714 for Small, including the padded vocabulary matrices. Image preparation takes place before calling the standalone routes. [Pinned Inkling 2 Mini release](https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/fcd43a4241eb71e9f56f5f4d4bb125438cc613d9) · [Pinned Inkling 2 Small release](https://huggingface.co/thinkingmachines/Inkling-2-Small/tree/885d78bfca61a7e9a498e33cfa7ad35850533b8c)
 
 ## HRM-Text
 

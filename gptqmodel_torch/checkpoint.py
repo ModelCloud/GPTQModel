@@ -632,8 +632,10 @@ def _quantize_checkpoint(
     with torch.device("meta"):
         model = cls(config) if construct is None else construct(config, index)
     shapes, projections = _source_shapes(model)
-    if calibrated and plan.projection_keys(model) != projections:
-        raise ValueError("Calibration groups do not cover the checkpoint's packed projections")
+    if calibrated:
+        quant["true_sequential"] = plan.is_sequential(model)
+        if plan.projection_keys(model) != projections:
+            raise ValueError("Calibration groups do not cover the checkpoint's packed projections")
     if index is None:
         index = _checkpoint_index(
             source, unindexed_fp8_scales=fp8_block is not None and config.get("model_type") == "longcat_flash",
