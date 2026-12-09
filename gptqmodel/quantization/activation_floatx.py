@@ -250,8 +250,9 @@ def nvfp4_global_scale(amax: torch.Tensor | float, *, grid_dtype: torch.dtype | 
                        recipe: str = "least_squares") -> torch.Tensor:
     """Return an FP32 global scale, optionally rounded on the source tensor grid.
 
-    Retain a positive FP32 scale when source-grid rounding would underflow it
-    to zero, as can happen for small but representable FP16 activations.
+    Retain a positive finite FP32 scale when source-grid rounding would
+    underflow it to zero or overflow it to infinity, as can happen for small
+    or large but representable activations.
 
     The same underflow can happen before any grid rounding: a positive maximum
     below `448 * E2M1 maximum * 2**-149` divides to zero in FP32, yet the block
@@ -285,7 +286,7 @@ def nvfp4_global_scale(amax: torch.Tensor | float, *, grid_dtype: torch.dtype | 
         if grid_dtype not in (torch.float16, torch.bfloat16, torch.float32):
             raise ValueError("NVFP4 global-scale grid must be FP16, BF16, or FP32.")
         rounded = scale.to(grid_dtype).float()
-        scale = torch.where(rounded > 0, rounded, scale)
+        scale = torch.where(torch.isfinite(rounded) & (rounded > 0), rounded, scale)
     return scale
 
 
