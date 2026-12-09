@@ -19,7 +19,6 @@
 import math
 
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig, remap_legacy_layer_types
 from transformers.utils import auto_docstring
 
@@ -67,6 +66,8 @@ class ZambaConfig(PreTrainedConfig):
     n_mamba_heads: int = 2
     hidden_act: str = "gelu"
     hidden_mamba_act: str = "silu"
+    use_mem_rope: bool = False
+    num_mem_blocks: int = 1
     initializer_range: float = 0.02
     rms_norm_eps: float = 1e-5
     use_cache: bool = True

@@ -5,7 +5,6 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from gptqmodel_torch.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.masking_utils import create_causal_mask, create_recurrent_attention_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
@@ -14,7 +13,9 @@ from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
-from ...dbrx_ops import eager_attention_forward, repeat_kv
+from gptqmodel_torch.activations import ACT2FN
+
+from ...dbrx_ops import eager_attention_forward
 from ..jamba.modeling_jamba import apply_mask_to_padding_states, causal_conv1d_forward, selective_scan
 from ..mistral import modeling_mistral as mistral
 from .configuration_zamba import ZambaConfig
@@ -207,9 +208,9 @@ class ZambaModel(ZambaPreTrainedModel):
             else:
                 self.layers.append(self.recurrent_class(config, i))
         self.final_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
-        if getattr(config, "use_mem_rope", False):
+        if config.use_mem_rope:
             self.rotary_emb = self.rotary_class(config)
-        count = getattr(config, "num_mem_blocks", 1)
+        count = config.num_mem_blocks
         self._tied_weights_keys = {
             f"layers.{i}.{self.shared_name}": f"layers.{hybrid[n % count]}.{self.shared_name}"
             for n, i in enumerate(hybrid)

@@ -14,15 +14,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..decoder_geometry import DecoderGeometryOverrides
+
 
 @auto_docstring(checkpoint="rednote-hilab/dots.llm1.base")
 @strict
-class Dots1Config(PreTrainedConfig):
+class Dots1Config(DecoderGeometryOverrides, PreTrainedConfig):
     r"""
     n_group (`int`, *optional*, defaults to 1):
         Number of groups for routed experts.
@@ -78,6 +79,7 @@ class Dots1Config(PreTrainedConfig):
     moe_intermediate_size: int = 1408
     num_hidden_layers: int = 62
     num_attention_heads: int = 32
+    head_dim: int | None = None
     num_key_value_heads: int | None = 32
     n_shared_experts: int | None = None
     n_routed_experts: int | None = None
@@ -105,6 +107,8 @@ class Dots1Config(PreTrainedConfig):
     eos_token_id: int | list[int] | None = None
 
     def __post_init__(self, **kwargs):
+        if self.head_dim is None:
+            self.head_dim = self.hidden_size // self.num_attention_heads
         if self.num_key_value_heads is None:
             self.num_key_value_heads = self.num_attention_heads
 
