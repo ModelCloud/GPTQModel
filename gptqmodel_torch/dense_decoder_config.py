@@ -3,7 +3,7 @@
 """Checkpoint normalization for dense text decoders."""
 
 from .activations import ACT2FN
-from .model_config import _positive_int
+from .model_config import _positive_float, _positive_int
 
 
 def doge_config(config):
@@ -39,4 +39,17 @@ def internlm2_config(config):
     if config.get("sliding_window") is not None or config.get("mlp_bias"):
         raise ValueError("InternLM2 requires full attention and bias-free MLP projections")
     config.setdefault("rms_norm_eps", 1e-6)
+    return config
+
+
+def starcoder2_config(config):
+    config = config.copy()
+    bias = config.setdefault("use_bias", True)
+    if type(bias) is not bool:
+        raise ValueError("use_bias must be a boolean")
+    config["attention_bias"] = bias
+    config.setdefault("tie_word_embeddings", True)
+    config.setdefault("num_key_value_heads", 2)
+    config["norm_epsilon"] = _positive_float(config.setdefault("norm_epsilon", 1e-5), "norm_epsilon")
+    config.setdefault("hidden_act", "gelu_pytorch_tanh")
     return config

@@ -4,7 +4,8 @@
 
 from torch import nn
 
-from .llama import _Attention, _Layer, _positive_float, _StandaloneDecoder, packed_linear
+from .dense_decoder_config import starcoder2_config
+from .llama import _Attention, _Layer, _StandaloneDecoder, packed_linear
 
 
 class _Starcoder2MLP(nn.Module):
@@ -14,7 +15,7 @@ class _Starcoder2MLP(nn.Module):
         bias = config["use_bias"]
         self.c_fc = packed_linear(config, width, inner, group, bias)
         self.c_proj = packed_linear(config, inner, width, group, bias)
-        act = config.get("hidden_act", "gelu_pytorch_tanh")
+        act = config["hidden_act"]
         if act in ("gelu_pytorch_tanh", "gelu"):
             self.act = nn.GELU(approximate="tanh" if act == "gelu_pytorch_tanh" else "none")
         elif act == "relu":
@@ -45,14 +46,7 @@ class StandaloneStarcoder2(_StandaloneDecoder):
     layer_class = _Starcoder2Layer
 
     def __init__(self, config):
-        config = config.copy()
-        bias = config.setdefault("use_bias", True)
-        if type(bias) is not bool:
-            raise ValueError("use_bias must be a boolean")
-        config["attention_bias"] = bias
-        config.setdefault("tie_word_embeddings", True)
-        config.setdefault("num_key_value_heads", 2)
-        epsilon = _positive_float(config.setdefault("norm_epsilon", 1e-5), "norm_epsilon")
+        config = starcoder2_config(config)
         super().__init__(config)
-        self.model.norm = nn.LayerNorm(config["hidden_size"], eps=epsilon)
+        self.model.norm = nn.LayerNorm(config["hidden_size"], eps=config["norm_epsilon"])
         self.eval()
