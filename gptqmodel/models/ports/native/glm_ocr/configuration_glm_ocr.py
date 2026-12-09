@@ -15,7 +15,6 @@
 # limitations under the License.
 
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
@@ -86,6 +85,7 @@ class GlmOcrTextConfig(PreTrainedConfig):
     ```"""
 
     model_type = "glm_ocr_text"
+    attention_bias: bool = True
     base_config_key = "text_config"
     # Default tensor parallel plan for base model `GlmOcr`
     base_model_tp_plan = {
