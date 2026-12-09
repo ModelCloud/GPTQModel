@@ -47,6 +47,28 @@ class CacheAliasPreNormForward(PreNormDecoderForward):
     forward = deprecate_kwarg("past_key_values", "5.30", new_name="cache")(PreNormDecoderForward.forward)
 
 
+class CausalMaskDecoderForward:
+    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
+    @merge_with_config_defaults
+    @capture_outputs
+    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
+                use_cache=None, **kwargs):
+        if (input_ids is None) == (inputs_embeds is None):
+            raise ValueError("Specify exactly one of input_ids and inputs_embeds")
+        states = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        if use_cache and cache is None:
+            cache = DynamicCache(config=self.config)
+        if position_ids is None:
+            offset = cache.get_seq_length() if cache is not None else 0
+            position_ids = torch.arange(states.size(1), device=states.device).unsqueeze(0) + offset
+        mask = create_causal_mask(self.config, states, attention_mask, cache, position_ids)
+        positions = self.rotary_emb(states, position_ids)
+        for layer in self.layers:
+            states = layer(states, attention_mask=mask, position_ids=position_ids, cache=cache,
+                           use_cache=use_cache, position_embeddings=positions, **kwargs)
+        return BaseModelOutputWithPast(last_hidden_state=self.norm(states), cache=cache)
+
+
 class PostNormDecoderForward:
     def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=False,
                 position_embeddings=None, **kwargs):
