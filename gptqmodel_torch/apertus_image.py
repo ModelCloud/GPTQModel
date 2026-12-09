@@ -87,7 +87,9 @@ class _ImageEncoder(nn.Module):
         self.conv_out = nn.Conv2d(width, latent, 3, padding=1)
 
     def forward(self, pixels):
-        hidden = self.mid(self.stages(self.conv_in(pixels.to(self.conv_in.weight))))
+        # Integrated offload hooks place the input after onloading this convolution.
+        pixels = pixels.to(dtype=self.conv_in.weight.dtype)
+        hidden = self.mid(self.stages(self.conv_in(pixels)))
         return self.conv_out(F.silu(self.norm_out(hidden)))
 
 
@@ -133,6 +135,7 @@ class ApertusImageTokenizer(nn.Module):
         self.quantize = _ImageQuantizer(config["embed_dim"], self.codebook_size)
 
     def forward(self, pixels):
+        pixels = pixels.to(device=self.encoder.conv_in.weight.device)
         return image_codes(pixels, self.encoder, self.quant_conv, self.quantize)
 
 

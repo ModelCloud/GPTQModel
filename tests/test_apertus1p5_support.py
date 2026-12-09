@@ -25,6 +25,7 @@ from gptqmodel.models.ports.apertus.modeling_apertus1p5 import (
     Apertus1p5VisionTokenizerModel,
 )
 from gptqmodel.utils.offload import materialize_remaining_meta_modules
+from gptqmodel.weight_loader.hooks import AlignDevicesHook, add_hook_to_module
 from gptqmodel.weight_loader.translate import CheckpointTranslator
 
 
@@ -184,6 +185,19 @@ def _tiny_apertus1p5_config():
         image_token_offset=32,
         audio_token_offset=48,
     )
+
+
+@torch.inference_mode()
+def test_apertus_v15_image_encoder_with_offloaded_input_convolution():
+    tokenizer = Apertus1p5VisionTokenizerModel(_tiny_vision_tokenizer_config()).eval()
+    pixels = torch.randn(1, 3, 8, 8, dtype=torch.float64)
+    expected = tokenizer.encode(pixels).image_tokens
+    convolution = tokenizer.encoder.conv_in
+    add_hook_to_module(convolution, AlignDevicesHook(execution_device="cpu", offload=True))
+
+    assert convolution.weight.is_meta
+    torch.testing.assert_close(tokenizer.encode(pixels).image_tokens, expected)
+    assert convolution.weight.is_meta
 
 
 def test_apertus_v15_vision_encoder_keys_map_to_the_checkpoint_layout():
