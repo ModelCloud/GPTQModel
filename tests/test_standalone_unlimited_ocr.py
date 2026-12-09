@@ -42,7 +42,8 @@ def packed_model(request, tmp_path_factory):
     assert sum(name.endswith(".qweight") for name in tensors) == 26
     weights = unpack_weights(tensors, kind, 16, torch.float32)
     if kind == "gptq_v2":
-        assert weights.pop(UNUSED_PATCH_NAME).shape == (8, 3, 1, 1)
+        unused_patch = weights.pop(UNUSED_PATCH_NAME)
+        assert unused_patch.shape == (8, 3, 1, 1)
     oracle.load_state_dict(_fuse_expert_banks(weights, (1,), 4), strict=True)
     return packed, oracle
 
@@ -99,7 +100,8 @@ def test_local_mosaic_and_paged_reference_window(packed_model, device):
     dispatched.submit("extended", extended, max_new_tokens=1)
     dispatched._admit()
     assert dispatched._active["extended"].position == len(text_ids) // 4 * 4
-    assert dispatched.cancel("extended")
+    cancelled = dispatched.cancel("extended")
+    assert cancelled
     dispatched.submit("text", text_ids, max_new_tokens=9)
     dispatched.submit("page", visual_ids, processor_inputs=media, max_new_tokens=9)
     actual = {key: [] for key in expected}
