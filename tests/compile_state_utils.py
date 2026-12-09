@@ -11,16 +11,16 @@ module global on every call.
 
 import contextlib
 
-from gptqmodel.utils import torch as gptq_torch
+from gptqmodel_torch import compile_state
 
 
 @contextlib.contextmanager
 def under_compile():
     """Report ``dynamo_is_compiling()`` as ``True`` for the enclosed calls."""
 
-    previous = gptq_torch._IS_DYNAMO
-    gptq_torch._IS_DYNAMO = lambda: True
+    previous = compile_state._IS_DYNAMO
+    compile_state._IS_DYNAMO = lambda: True
     try:
         yield
     finally:
-        gptq_torch._IS_DYNAMO = previous
+        compile_state._IS_DYNAMO = previous
