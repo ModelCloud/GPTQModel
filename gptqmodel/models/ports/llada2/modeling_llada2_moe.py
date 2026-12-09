@@ -79,7 +79,7 @@ class LLaDA2MoeRotaryEmbedding(nn.Module):
     def compute_default_rope_parameters(config: LLaDA2MoeConfig = None, device=None, seq_len: int = None):
         base = config.rope_parameters["rope_theta"]
         partial_rotary_factor = config.rope_parameters.get("partial_rotary_factor", 1.0)
-        head_dim = getattr(config, "head_dim", None) or config.hidden_size // config.num_attention_heads
+        head_dim = config.head_dim
         dim = int(head_dim * partial_rotary_factor)
         attention_factor = 1.0
         inv_freq = 1.0 / base ** (
@@ -312,7 +312,7 @@ class LLaDA2MoeAttention(nn.Module):
         self.attention_dropout = config.attention_dropout
         self.hidden_size = config.hidden_size
         self.num_heads = config.num_attention_heads
-        self.head_dim = config.head_dim or self.hidden_size // self.num_heads
+        self.head_dim = config.head_dim
         self.num_key_value_heads = config.num_key_value_heads
         self.num_key_value_groups = self.num_heads // self.num_key_value_heads
         self.scaling = self.head_dim ** (-0.5)
