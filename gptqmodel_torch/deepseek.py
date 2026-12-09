@@ -18,6 +18,8 @@ from .nn import apply_rotary
 
 
 class _LatentAttention(nn.Module):
+    output_projection_name = "o_proj"
+
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
         width = config["hidden_size"]
@@ -41,7 +43,7 @@ class _LatentAttention(nn.Module):
         self.kv_b_proj = packed_linear(
             config, self.latent_width, heads * (self.key_width + self.value_width), group, False
         )
-        self.o_proj = packed_linear(config, heads * self.value_width, width, group, bias)
+        self.add_module(self.output_projection_name, packed_linear(config, heads * self.value_width, width, group, bias))
         self.v2 = config["model_type"] == "deepseek_v2"
         self.interleave = config.get("rope_interleave", True)
         self.scale = (self.key_width + self.rope_width) ** -0.5
@@ -88,7 +90,7 @@ class _LatentAttention(nn.Module):
             context = F.scaled_dot_product_attention(
                 query, key, value, attn_mask=mask, scale=self.scale, is_causal=mask is None and q.size(2) > 1
             ).transpose(1, 2)
-        return self.o_proj(context.flatten(2))
+        return getattr(self, self.output_projection_name)(context.flatten(2))
 
 
 class _RoutedMLP(nn.Module):

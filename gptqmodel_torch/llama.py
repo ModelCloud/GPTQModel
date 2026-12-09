@@ -76,7 +76,7 @@ def _rope_config(config):
     if (
         config["model_type"] not in (
             "nemotron", "stablelm", "glm", "glm4", "glm4_moe", "bamba", "minimax_m2", "laguna", "bailing_moe",
-            "minimax_m3_vl_text", "solar_open2",
+            "minimax_m3_vl_text", "solar_open2", "bailing_hybrid",
         )
         and scaling.get("partial_rotary_factor", config.get("partial_rotary_factor", 1.0)) != 1
     ):
@@ -261,7 +261,7 @@ def _validate(config, family, *, dense_projections=False):
         or (
             config.get("use_qk_norm")
             and family not in (
-                "bailing_moe", "glm4_moe", "llama4_text", "qwen3", "qwen3_moe", "mellum", "cohere", "cohere2",
+                "bailing_moe", "bailing_hybrid", "glm4_moe", "llama4_text", "qwen3", "qwen3_moe", "mellum", "cohere", "cohere2",
                 "cohere2_moe", "cohere_compass_text", "hunyuan_v1_dense", "hunyuan_v1_moe", "minimax_m2",
                 "minimax_m3_vl_text", "solar_open2",
             )
@@ -491,13 +491,17 @@ class _Attention(nn.Module):
             return q, k
         return _rotate(q, *rotations), _rotate(k, *rotations)
 
-    def forward(self, x, rotations, mask, cache, *, cache_slot=None):
+    def project_heads(self, x):
         q, k, v = (split_heads(projection, self.head_dim) for projection in self.project_qkv(x))
         if self.per_head_qk_norm:
             q = getattr(self, self.q_norm_name)(q)
             k = getattr(self, self.k_norm_name)(k)
+        return q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)
+
+    def forward(self, x, rotations, mask, cache, *, cache_slot=None):
+        q, k, v = self.project_heads(x)
         q, k, v = self.position_and_cache(
-            q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2), rotations, cache, cache_slot=cache_slot,
+            q, k, v, rotations, cache, cache_slot=cache_slot,
         )
         y = self.attention_context(x, q, k, v, mask)
         return self.project_output(y.transpose(1, 2).reshape(*x.shape[:2], -1))
@@ -572,9 +576,10 @@ class _Layer(nn.Module):
     mlp_name = "mlp"
     norm_class = _RMSNorm
 
-    def __init__(self, config, index, heads, kv_heads, head_dim, group, *, mlp_class=None):
+    def __init__(self, config, index, heads, kv_heads, head_dim, group, *, mlp_class=None, attention_class=None):
         super().__init__()
-        self.add_module(self.attention_name, self.attention_class(config, index, heads, kv_heads, head_dim, group))
+        attention_class = self.attention_class if attention_class is None else attention_class
+        self.add_module(self.attention_name, attention_class(config, index, heads, kv_heads, head_dim, group))
         self.add_module(self.mlp_name, (self.mlp_class if mlp_class is None else mlp_class)(config, group))
         width, epsilon = config["hidden_size"], config.get("rms_norm_eps", 1e-6)
         self.input_layernorm = self.norm_class(width, epsilon)
@@ -966,6 +971,7 @@ _DECODERS = {
     "aria": (".aria", "StandaloneAria"),
     "aria_text": (".aria", "StandaloneAriaText"),
     "bailing_moe": (".bailing", "StandaloneBailingMoe"),
+    "bailing_hybrid": (".bailing_hybrid", "StandaloneBailingHybrid"),
     "gpt_oss": (".gpt_oss", "StandaloneGptOss"),
     "exaone_moe": (".exaone", "StandaloneExaoneMoe"),
     "hunyuan_v1_dense": (".hunyuan", "StandaloneHunyuan"),
