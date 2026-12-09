@@ -15,10 +15,7 @@ from transformers.modeling_layers import (
 )
 from transformers.modeling_outputs import (
     BaseModelOutputWithPastAndCrossAttentions,
-    CausalLMOutputWithCrossAttentions,
 )
-from transformers.modeling_utils import slice_logits_to_keep
-from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
@@ -28,6 +25,7 @@ from gptqmodel_torch.mpt_layers import MptBlock as _MptBlock
 from gptqmodel_torch.mpt_layers import MptMLP as MptMLP
 
 from ..auto import NativePreTrainedModel
+from ..causal_lm_forward import TransformerCausalLMForward
 from .configuration_mpt import MptConfig
 
 
@@ -89,7 +87,7 @@ class MptModel(MptPreTrainedModel):
         return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=self.norm_f(hidden), cache=cache)
 
 
-class MptForCausalLM(MptPreTrainedModel, GenerationMixin):
+class MptForCausalLM(TransformerCausalLMForward, MptPreTrainedModel, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "transformer.wte.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -101,41 +99,6 @@ class MptForCausalLM(MptPreTrainedModel, GenerationMixin):
         self.vocab_size = config.vocab_size
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
         self.post_init()
-
-    @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
-    @can_return_tuple
-    def forward(
-        self,
-        input_ids=None,
-        attention_mask=None,
-        position_ids=None,
-        cache=None,
-        inputs_embeds=None,
-        labels=None,
-        use_cache=None,
-        logits_to_keep=0,
-        **kwargs,
-    ):
-        result = self.transformer(
-            input_ids=input_ids,
-            attention_mask=attention_mask,
-            position_ids=position_ids,
-            cache=cache,
-            inputs_embeds=inputs_embeds,
-            use_cache=use_cache,
-            **kwargs,
-        )
-        logits = self.lm_head(slice_logits_to_keep(result.last_hidden_state, logits_to_keep))
-        loss = None
-        if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)
-        return CausalLMOutputWithCrossAttentions(
-            loss=loss,
-            logits=logits,
-            cache=result.cache,
-            hidden_states=result.hidden_states,
-            attentions=result.attentions,
-        )
 
 
 class MptForSequenceClassification(GenericForSequenceClassification, MptPreTrainedModel):
