@@ -105,12 +105,13 @@ class _ReformerDispatch:
 
 class StandaloneReformer(nn.Module):
     family = "reformer"
-    activation_dtype_key = "reformer.embeddings.word_embeddings.weight"
+    tied_embedding_key = activation_dtype_key = "reformer.embeddings.word_embeddings.weight"
 
     def __init__(self, config):
         super().__init__()
         self.config = _settings(config)
         self._settings = SimpleNamespace(**self.config)
+        self.layer_windows = (None,) * len(self._settings.attn_layers)
         group = packed_group_size(config) if config.get("quantization_config") is not None else None
         self.reformer = _PackedBackbone(self._settings, partial(self._projection, group))
         self.lm_head = nn.Module()
@@ -138,6 +139,20 @@ class StandaloneReformer(nn.Module):
 
     def get_input_embeddings(self):
         return self.reformer.get_input_embeddings()
+
+    def embed(self, ids):
+        return self.get_input_embeddings()(ids)
+
+    def prepare_embeddings(self, hidden):
+        return hidden
+
+    def add_position_embeddings(self, hidden, positions):
+        if hidden.size(1) > self._settings.max_position_embeddings:
+            raise ValueError("Reformer input exceeds its maximum position")
+        return self.reformer.reversible_embeddings(hidden, positions)
+
+    def rotary_embeddings(self, positions, dtype):
+        return positions
 
     def forward(self, input_ids=None, position_ids=None, attention_mask=None, cache=None, use_cache=False, *,
                 inputs_embeds=None, num_hashes=None):

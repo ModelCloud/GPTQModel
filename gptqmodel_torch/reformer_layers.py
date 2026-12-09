@@ -137,7 +137,7 @@ class ChunkAttention(nn.Module):
         weights = F.dropout((scores - normalizer.unsqueeze(-1)).exp(), self.dropout, self.training)
         return weights @ v, normalizer
 
-    def forward(self, x, mask, num_hashes=None, cache=None, layer_idx=0, valid_length=None):
+    def forward(self, x, mask, num_hashes=None, cache=None, layer_idx=0, valid_length=None, hash_seed=None):
         if cache is not None:
             merged = cache.append_states(layer_idx, x[:, :valid_length])
             if cache.length:
@@ -148,6 +148,11 @@ class ChunkAttention(nn.Module):
             k = q * torch.rsqrt(q.square().mean(-1, keepdim=True) + 1e-6) / math.sqrt(self.width)
         else:
             k = self.project(self.key, x) / math.sqrt(self.width)
+        length = q.size(2)
+        # Calibration sends only live rows through projections. Padding their
+        # outputs still produces the complete chunk layout for attention.
+        if (padding := mask.size(1) - length) > 0:
+            q, k, v = (F.pad(tensor, (0, 0, 0, padding)) for tensor in (q, k, v))
         b, h, t, d = q.shape
         index = torch.arange(t, device=q.device).expand(b, h, t)
         if t <= self.chunk:
@@ -155,7 +160,8 @@ class ChunkAttention(nn.Module):
         else:
             rounds = (num_hashes or self.config.num_hashes) if self.kind == "lsh" else 1
             if self.kind == "lsh":
-                codes = self.buckets(q, mask, rounds, self.rotation_generator(q, cache, layer_idx), cache, layer_idx)
+                generator = self.rotation_generator(q, cache, layer_idx, hash_seed)
+                codes = self.buckets(q, mask, rounds, generator, cache, layer_idx)
                 if cache is not None:
                     cache.buckets_cache[layer_idx] = codes[..., :valid_length]
                 order = codes.argsort(dim=-1, stable=True)
@@ -178,10 +184,10 @@ class ChunkAttention(nn.Module):
             score = score.reshape(b, h, rounds, t).gather(3, undo)
             mix = (score - score.logsumexp(2, keepdim=True)).exp()
             out = (out * mix.unsqueeze(-1)).sum(2)
-        return out.transpose(1, 2).flatten(-2)
+        return out[:, :, :length].transpose(1, 2).flatten(-2)
 
-    def rotation_generator(self, q, cache, layer_idx):
-        seed = self.config.hash_seed
+    def rotation_generator(self, q, cache, layer_idx, seed=None):
+        seed = self.config.hash_seed if seed is None else seed
         if seed is None and cache is not None:
             if layer_idx not in cache.generators:
                 cache.generators[layer_idx] = int(torch.empty((), dtype=torch.int64).random_().item())
@@ -241,8 +247,9 @@ class AttentionBlock(nn.Module):
         self.output.dense = linear(config.num_attention_heads * config.attention_head_size, config.hidden_size, bias=False)
         self.dropout = nn.Dropout(config.hidden_dropout_prob)
 
-    def forward(self, x, mask, hashes, cache, layer_idx, valid_length):
-        return self.dropout(self.output.dense(self.self_attention(self.layer_norm(x), mask, hashes, cache, layer_idx, valid_length)))
+    def forward(self, x, mask, hashes, cache, layer_idx, valid_length, hash_seed):
+        attention = self.self_attention(self.layer_norm(x), mask, hashes, cache, layer_idx, valid_length, hash_seed)
+        return self.dropout(self.output.dense(attention))
 
 
 class ReformerFeedForward(nn.Module):
@@ -267,9 +274,10 @@ class ReformerLayer(nn.Module):
         self.attention = AttentionBlock(config, kind, linear)
         self.feed_forward = ReformerFeedForward(config, linear)
 
-    def forward(self, hidden_states, attention_mask, num_hashes=None, cache=None, layer_idx=0, valid_length=None, **kwargs):
+    def forward(self, hidden_states, attention_mask, num_hashes=None, cache=None, layer_idx=0, valid_length=None,
+                hash_seed=None, **kwargs):
         a, b = hidden_states.chunk(2, dim=-1)
-        a = a + self.attention(b, attention_mask, num_hashes, cache, layer_idx, valid_length)
+        a = a + self.attention(b, attention_mask, num_hashes, cache, layer_idx, valid_length, hash_seed)
         b = b + self.feed_forward(a)
         return torch.cat((a, b), -1)
 
@@ -289,6 +297,13 @@ class ReformerBackbone:
     def get_input_embeddings(self):
         return self.embeddings.word_embeddings
 
+    def reversible_embeddings(self, x, positions):
+        x = self.embeddings(x, positions)
+        return torch.cat((x, x), dim=-1)
+
+    def padding_length(self, length):
+        return -length % self.multiple if length > self.min_chunk else 0
+
     def encode(self, config, input_ids, attention_mask, position_ids, inputs_embeds, cache, use_cache, num_hashes):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds.")
@@ -306,14 +321,13 @@ class ReformerBackbone:
             position_ids = (torch.arange(t, device=x.device) + seen)[None, :]
         if cache is not None:
             cache.mask = attention_mask
-        padding = (-t % self.multiple) if t > self.min_chunk and not seen else 0
+        padding = self.padding_length(t) if not seen else 0
         if padding:
             pad_ids = torch.full((b, padding), config.pad_token_id or 0, dtype=torch.long, device=x.device)
             x = torch.cat((x, self.get_input_embeddings()(pad_ids)), dim=1)
             position_ids = torch.cat((position_ids, position_ids[:, -1:] + torch.arange(1, padding + 1, device=x.device)), dim=1)
             attention_mask = F.pad(attention_mask, (0, padding), value=False)
-        x = self.embeddings(x, position_ids)
-        x = torch.cat((x, x), dim=-1)
+        x = self.reversible_embeddings(x, position_ids)
         for idx, layer in enumerate(self.encoder.layers):
             x = layer(x, attention_mask=attention_mask, num_hashes=num_hashes, cache=cache, layer_idx=idx, valid_length=t)
         x = self.encoder.layer_norm(x)[:, :t]
