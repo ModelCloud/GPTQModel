@@ -1,7 +1,5 @@
 """GLM-4V mixture-of-experts vision-language model."""
 
-from ..glm4_moe import modeling_glm4_moe as core
-
 from transformers.modeling_outputs import (
     MoeModelOutputWithPast,
     MultimodalMoeBaseModelOutputWithPast,
@@ -9,10 +7,11 @@ from transformers.modeling_outputs import (
 )
 
 from .._qwen2_multimodal import ConditionalGeneration, MultimodalRotaryEmbedding, MultimodalTextModel
+from ..glm4_moe import modeling_glm4_moe as core
 from ..glm4_moe.modeling_glm4_moe import Glm4MoeDecoderLayer, Glm4MoePreTrainedModel
 from ..glm4v.modeling_glm4v import Glm4vModel, Glm4vVisionModel
 from ..phi.modeling_phi import PhiRotaryEmbedding
-from .configuration_glm4v_moe import Glm4vMoeConfig, Glm4vMoeVisionConfig, Glm4vMoeTextConfig
+from .configuration_glm4v_moe import Glm4vMoeConfig, Glm4vMoeTextConfig, Glm4vMoeVisionConfig
 
 
 class Glm4vMoePreTrainedModel(Glm4MoePreTrainedModel):
@@ -87,7 +86,6 @@ class Glm4vMoeModel(Glm4vModel, Glm4vMoePreTrainedModel):
 
 
 class Glm4vMoeForConditionalGeneration(ConditionalGeneration, Glm4vMoePreTrainedModel):
-    expert_count_key = "n_routed_experts"
     _can_set_experts_implementation_cached_value = True
     config_class = Glm4vMoeConfig
     composite_class = Glm4vMoeModel

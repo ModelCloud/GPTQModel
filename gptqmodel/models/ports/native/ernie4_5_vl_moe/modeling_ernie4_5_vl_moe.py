@@ -1,6 +1,7 @@
 """ERNIE 4.5 multimodal decoder with modality-specific routed experts."""
 
 import copy
+
 import torch
 from torch import nn
 from transformers.modeling_outputs import (
@@ -17,7 +18,7 @@ from transformers.vision_utils import get_vision_attention_seqlens, get_vision_p
 from .. import _qwen2_vision as vision
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration, MultimodalTextModel
 from ..ernie4_5_moe import modeling_ernie4_5_moe as core
-from .configuration_ernie4_5_vl_moe import Ernie4_5_VLMoeConfig, Ernie4_5_VLMoeVisionConfig, Ernie4_5_VLMoeTextConfig
+from .configuration_ernie4_5_vl_moe import Ernie4_5_VLMoeConfig, Ernie4_5_VLMoeTextConfig, Ernie4_5_VLMoeVisionConfig
 
 
 class Ernie4_5_VLMoeRMSNorm(core.Ernie4_5_MoeRMSNorm):
@@ -301,8 +302,6 @@ class Ernie4_5_VLMoeModel(CompositeModel, Ernie4_5_VLMoePreTrainedModel):
 
 
 class Ernie4_5_VLMoeForConditionalGeneration(ConditionalGeneration, Ernie4_5_VLMoePreTrainedModel):
-    expert_count_key = "moe_num_experts"
-    experts_per_token_key = "moe_k"
     config_class = Ernie4_5_VLMoeConfig
     composite_class = Ernie4_5_VLMoeModel
     output_class = MultimodalMoeCausalLMOutputWithPast
