@@ -375,6 +375,16 @@ class _HybridPlan(CalibrationPlan):
         return layer(hidden, positions, mask, None, None)
 
 
+class _LaraMiniPlan(_RoutedGatedPlan, _HybridPlan):
+    def attention_groups(self, layer):
+        if layer.kind == "linear_attention":
+            return (
+                ("linear_attn.in_proj_qkv", "linear_attn.in_proj_z"),
+                ("linear_attn.out_proj",),
+            )
+        return super().attention_groups(layer)
+
+
 class _LfmPlan(_HybridPlan):
     def layer_groups(self, layer):
         if hasattr(layer, "conv"):
@@ -493,6 +503,7 @@ _CALIBRATION_PLANS.update({
     ),
     "mpt": CalibrationPlan((("attn.Wqkv",), ("attn.out_proj",), ("ffn.up_proj",), ("ffn.down_proj",)), "transformer.blocks"),
     "mellum": _MellumPlan(),
+    "lara_mini": _LaraMiniPlan(shared_path="mlp.shared_expert"),
     "olmo_hybrid": _OlmoHybridPlan(),
     "nanochat": CalibrationPlan((*_GROUPS[:2], ("mlp.fc1",), ("mlp.fc2",))),
     "modernbert-decoder": CalibrationPlan(

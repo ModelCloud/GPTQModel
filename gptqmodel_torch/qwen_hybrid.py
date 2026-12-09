@@ -87,6 +87,14 @@ class _CombinedDelta(GatedDeltaNet):
     combined_projections = True
 
 
+def packed_gated_delta(config, index, group, *, delta=GatedDeltaNet):
+    def projection(name, inputs, outputs):
+        size = None if name in ("in_proj_b", "in_proj_a", "in_proj_ba") else group
+        return packed_linear(config, inputs, outputs, size, False)
+
+    return delta(SimpleNamespace(**config), index, projection_factory=projection)
+
+
 class _Layer(nn.Module):
     def __init__(self, config, index, group):
         super().__init__()
@@ -96,13 +104,7 @@ class _Layer(nn.Module):
         self.linear = config["layer_types"][index] == "linear_attention"
         if self.linear:
             delta = _CombinedDelta if config["model_type"] == "qwen3_next" else GatedDeltaNet
-
-            def projection(name, inputs, outputs):
-                if name in ("in_proj_b", "in_proj_a", "in_proj_ba"):
-                    return nn.Linear(inputs, outputs, bias=False)
-                return packed_linear(config, inputs, outputs, group, False)
-
-            self.linear_attn = delta(SimpleNamespace(**config), index, projection_factory=projection)
+            self.linear_attn = packed_gated_delta(config, index, group, delta=delta)
         else:
             self.self_attn = _Attention(config, index, group)
         if (

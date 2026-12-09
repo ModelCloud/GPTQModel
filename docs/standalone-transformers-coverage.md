@@ -1750,3 +1750,30 @@ flowchart LR
 For conditional decoding, pass flattened image or video patches with their `[time, height, width]` grid rows, or log-mel chunks with their waveform sample counts. The expanded prompt must already contain one placeholder for each projected media feature. A caller can also pass projected tensors through `mm_encoder_outputs`. Continuous dispatch snapshots each prepared payload at submission and keeps the resulting KV pages private. Text prompts can reuse radix pages. Preparing media from raw files and applying the source chat template remain caller operations.
 
 Both release inventories normalize to 37,987 tensors for prepared-media decoding and 35,362 for text, with 35,000 packable projections. The canonical name and shape SHA-256 digests are `4cde31074bde0d602ed6fef3e127fdd462521be8987d94812d1ae51a8b65267c` and `7fe0715171eec0c1d6da3fda3085a5c05b603dec0fb2879e76084ae008f351aa`, respectively. [BF16 Preview release](https://huggingface.co/dots-studio/dots3-note-prev/tree/1e1e7b0cd37a3a48a6c8d7fa55d5f9d14377006b) · [FP8 Preview release](https://huggingface.co/dots-studio/dots3-note-prev-fp8/tree/7c14222e22423d6df6848eb0d1c5c3a88a00311a)
+
+## Lara Mini
+
+The `lara_mini` route converts dense Lara Mini checkpoints to INT4 AWQ GEMM or GPTQ v2 and runs them on CPU or CUDA. It reads the published fused Gated DeltaNet input projection by output-row ranges and writes the canonical split projections used by the integrated loader. It also accepts model exports with split or fused expert weights. The router, time-step and beta projections, short convolution, recurrent coefficients, norms, and tied embedding stay in floating point.
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Dense conversion and packed reload | Unsupported | AWQ GEMM or GPTQ v2 |
+| GPTQ calibration | Integrated loader | Sequential replay of recurrent, sliding, global, routed and shared projection groups |
+| Post-quant decoding | Integrated model | Cached continuation, paged KV, continuous dispatch, and radix prefix reuse |
+
+```mermaid
+flowchart TD
+    A[Layer input] --> B{Token mixer}
+    B -->|Gated DeltaNet| C[Short convolution and recurrent state]
+    B -->|Sliding| D[Local RoPE and bounded KV pages]
+    B -->|Global| E[Full KV pages without RoPE]
+    C --> F[Attention residual]
+    D --> F
+    E --> F
+    F --> G[FP32 router and packed routed experts]
+    F --> H[Packed shared expert]
+    G --> I[Feed-forward residual]
+    H --> I
+```
+
+The module layout built from the published dimensions totals 7,281,684,672 parameters across 14 recurrent, 13 sliding-window, and 7 global layers. The two pinned Base revisions publish that BF16 parameter total and identical hashes for all three shards. Exact tensor names, shapes, and numerical verification of the released weights await approved access to the checkpoint. Numerical checks used generated tensors at reduced sizes and a three-layer checkpoint with the published hidden width, head dimensions, 128 experts, and 512-token sliding window. [Initial Base revision](https://huggingface.co/translated/Lara-4-Mini-Base/tree/c998c0e1251a734eeff364d532330790a4f93c65) · [Current pinned Base revision](https://huggingface.co/translated/Lara-4-Mini-Base/tree/48c46224189dca89b77e75a5a32c3beaa747d61d) · [Technical report](https://arxiv.org/abs/2611.16956)

@@ -225,6 +225,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         "olmo_hybrid": "OlmoHybrid",
         "gpt_oss": "GptOss",
         "k2_horizon": "K2Horizon",
+        "lara_mini": "LaraMini",
         "grinmoe": "GRINMoE",
         "nanochat": "NanoChat",
         "internlm": "InternLM",
@@ -356,7 +357,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         and not mixed_schedule
         and family not in (
             "lfm2", "lfm2_moe", "lfm3", "minimax_m3_vl_text", "solar_open2", "kimi_linear", "olmo_hybrid", "zaya",
-            "dots3_note_text", "kolibri1", "kolibri1_1",
+            "dots3_note_text", "kolibri1", "kolibri1_1", "lara_mini",
         )
         and config.get("layer_types") is not None
         and config["layer_types"]
@@ -370,7 +371,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         windows = _qwen_windows(config)
     elif family == "exaone_moe" and config.get("sliding_windows") is not None:
         windows = tuple(window or None for window in config["sliding_windows"])
-    elif family in ("lfm3", "zaya", "dots3_note_text", "kolibri1", "kolibri1_1"):
+    elif family in ("lfm3", "zaya", "dots3_note_text", "kolibri1", "kolibri1_1", "lara_mini"):
         windows = tuple(
             window if kind in ("sliding_attention", "hybrid_sliding") else None for kind in config["layer_types"]
         )
