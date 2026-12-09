@@ -833,6 +833,29 @@ flowchart LR
 
 The published 7B checkpoint matches 354 tensors and 224 packable projections. The A13B checkpoint matches 6,530 tensors and 6,368 packable projections. [7B release](https://huggingface.co/tencent/Hunyuan-7B-Instruct/tree/6fd6ecb05e76589bc43b79f49e3619445c6b4593), [A13B release](https://huggingface.co/tencent/Hunyuan-A13B-Instruct/tree/290ddb9a56ed23c2c83a1c8081533e58925df952)
 
+## Hy3 text
+
+The standalone `hy_v3` route converts the Tencent Hy3, Hy3-preview and Hy3-FP8 causal decoder to weight-only INT4 AWQ GEMM or GPTQ v2. GPTQ v2 also accepts calibration token IDs. FP8 conversion reads bounded weight slices, expands E4M3FN values with their BF16 scalar weight scale, and packs the resulting BF16 weights. The packed runtime uses BF16 KV for BF16 models. Source activation and KV cache scales apply to the original FP8 runtime.
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| BF16 and scalar FP8 causal checkpoint conversion | Unsupported | AWQ GEMM and GPTQ v2, with optional GPTQ calibration |
+| Packed inference | Unsupported | CPU and CUDA grouped-query attention with FP32 router and released FP32 language head |
+| Continuous dispatch | Unsupported | Package-owned KV pages and radix prefix reuse |
+
+```mermaid
+flowchart LR
+    A[Hy3 safetensors] --> B[StandaloneHYV3 normalizes causal tensor names]
+    B --> C{Scalar FP8 source}
+    C -->|Yes| D[Expand bounded BF16 weight slices]
+    C -->|No| E[Pack causal projections]
+    D --> E
+    E --> F[Grouped query attention and routed SwiGLU]
+    F --> G[ContinuousDispatch owns KV pages]
+```
+
+Hy3 and Hy3-preview each contain 47,138 physical tensors. Hy3-FP8 contains 140,432, including weight and activation scale entries. The causal inventories match after alias normalization, scale resolution, and exclusion of the draft-token predictor. They contain 46,545 tensors and 46,064 packable projections, with a canonical name-and-shape SHA-256 of `20c22c8cafd379d9e8a57bd651e4a5b12f83984223760bd5172bdbe0c0907498`. The supported inference path is autoregressive text generation. [Pinned Hy3](https://huggingface.co/tencent/Hy3/tree/a960ebc3da325ba167f069f76c41eb62c9280d22) · [Pinned Hy3-preview](https://huggingface.co/tencent/Hy3-preview/tree/549c2b3a0fd5b9a6c6059a9935bf0d59ab69d75a) · [Pinned Hy3-FP8](https://huggingface.co/tencent/Hy3-FP8/tree/ecc1d8e194e093f33177f2f0ef7ce8f397b2d68b)
+
 ## Hy4-preview text
 
 The standalone `hy_v4` route packs the Hy4-preview causal backbone as weight-only AWQ GEMM or GPTQ v2. Each layer reads from and writes to independent hyperconnection streams. Attention applies the learned per-head sink and elementwise gate. The dense first layer and shared experts use plain SwiGLU. Routed experts clamp their gate and up projections before the product.

@@ -426,6 +426,7 @@ def _quantize_checkpoint(
         normalize_online_source(config)
     fp8_block = None
     fp8_channel = False
+    fp8_static_tensor = False
     source_quant = config.get("quantization_config")
     if (
         config.get("model_type") in (
@@ -446,6 +447,13 @@ def _quantize_checkpoint(
 
         validate_channel_fp8_config(config.pop("quantization_config"))
         fp8_channel = True
+    elif (
+        config["model_type"] == "hy_v3" and isinstance(source_quant, dict) and source_quant.get("quant_method") == "fp8"
+    ):
+        from .fp8_checkpoint import validate_static_tensor_fp8_config
+
+        validate_static_tensor_fp8_config(config.pop("quantization_config"))
+        fp8_static_tensor = True
     elif (
         config.get("model_type") in ("gpt_oss", "ergo") and required_family is None
         and isinstance(source_quant, dict) and source_quant.get("quant_method") == "mxfp4"
@@ -517,6 +525,10 @@ def _quantize_checkpoint(
         from .fp8_checkpoint import dequantize_channel_fp8_index
 
         index = dequantize_channel_fp8_index(index, projections)
+    elif fp8_static_tensor:
+        from .fp8_checkpoint import dequantize_static_tensor_fp8_index
+
+        index = dequantize_static_tensor_fp8_index(index, projections)
     keys = set(index.keys())
     tied_keys = checkpoint_tied_keys(model)
     auxiliary = auxiliary_checkpoint_keys(index, model)
