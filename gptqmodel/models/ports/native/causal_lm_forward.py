@@ -86,3 +86,19 @@ class TransformerCausalLMForward:
             hidden_states=result.hidden_states,
             attentions=result.attentions,
         )
+
+
+class SlicedCausalLMProjection:
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
+                labels=None, use_cache=None, logits_to_keep=0, **kwargs):
+        output = self.model(input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
+                            cache=cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs)
+        logits = self.lm_head(slice_logits_to_keep(output.last_hidden_state, logits_to_keep))
+        loss = None if labels is None else self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)
+        return CausalLMOutputWithPast(loss=loss, logits=logits, cache=output.cache, hidden_states=output.hidden_states,
+                                      attentions=output.attentions)
+
+
+class SlicedCausalLMForward(SlicedCausalLMProjection):
+    forward = deprecate_kwarg("past_key_values", "5.30", new_name="cache")(SlicedCausalLMProjection.forward)
