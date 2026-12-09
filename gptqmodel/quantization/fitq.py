@@ -50,6 +50,16 @@ MAX_ROT_OUT = 128
 # scale up would amplify the decoded row instead of encoding it.
 _FP16_MIN_NORMAL = 2.0 ** -14
 
+# Beam width used to rank a ``scale_grid`` before the full-width encode. The
+# proxy keeps the code and the block LDLQ error feedback, which a closed-form
+# codebook estimate misses, at a fraction of the full search cost.
+_SCALE_PROXY_KEEP = 4
+# A full score this close to the proxy's first pick is treated as a tie: the
+# proxy is not materially wrong, so the remaining points are not re-scored.
+# The refit experiment moved the proxy by ~4% with no model-level change, so a
+# 2% gap is well inside the noise this search is meant to optimize.
+_SCALE_FALLBACK_TOLERANCE = 0.02
+
 _STREAMS = threading.local()
 
 
@@ -241,6 +251,41 @@ def hessian_error(error: torch.Tensor, hessian: torch.Tensor, reference: torch.T
     return relative_error_from_energies(numerator, denominator)
 
 
+def _proxy_scale_error(
+    weight_rot: torch.Tensor,
+    factor: Optional[torch.Tensor],
+    s_row: torch.Tensor,
+    code: codec.FITQCode,
+    unit: float,
+    keep: int,
+    hessian_diagonal: torch.Tensor,
+) -> float:
+    """Rank one ``scale_grid`` candidate with a reduced-beam encode.
+
+    A closed-form codebook proxy cannot see the block LDLQ error feedback, so it
+    can rank a worse row scale first. Encoding with a narrow beam keeps the code
+    and the feedback in the estimate; weighting the weight error by the Hessian
+    diagonal aligns it with the full score without repeating the
+    ``rows * columns^2`` quadratic form for every candidate.
+    """
+
+    probe_keep = max(1, min(int(keep), _SCALE_PROXY_KEEP))
+    _, decoded = fitq_ldlq(
+        weight_rot,
+        factor,
+        s_row,
+        code,
+        unit,
+        probe_keep,
+        compensate=factor is not None,
+    )
+    delta = decoded - weight_rot
+    total = 0.0
+    for block in delta.split(max(1, (1 << 20) // delta.shape[1])):
+        total += float((block.square() * hessian_diagonal).sum())
+    return total
+
+
 class FITQ(Tetra):
     """FITQ quantizer for one ``nn.Linear`` / ``transformers.Conv1D``.
 
@@ -327,6 +372,9 @@ class FITQ(Tetra):
                         "damp": 0.0,
                         "keep": keep,
                         "scale_factor": None,
+                        "scale_search": qcfg.scale_search,
+                        "scale_candidates": 0,
+                        "scale_evaluated": 0,
                         "hessian_relative_error": 0.0,
                         "weight_relative_error": 0.0,
                         "underflow_rows": rows,
@@ -389,40 +437,96 @@ class FITQ(Tetra):
                 f"FITQ: `{self.name}` skipped {len(rejected)} scale_grid factor(s) whose row "
                 f"scales exceed the fp16 maximum {fp16_max:g}."
             )
+        def evaluate(index: int):
+            """Run the full encode and score for one candidate."""
+
+            gamma, s_row = candidates[index]
+            streams, decoded = fitq_ldlq(
+                weight_rot,
+                factor,
+                s_row,
+                code,
+                unit,
+                keep,
+                compensate=factor is not None,
+            )
+            err = hessian_error(weight_rot - decoded, hessian_metric, weight_rot)
+            candidate = (err, index, gamma, s_row, streams, decoded)
+            if qcfg.refit_scales and factor is not None:
+                s_fit = refit_row_scales(weight_rot, decoded, s_row, hessian_metric)
+                if not bool(torch.isfinite(s_fit).all()):
+                    log.warn(
+                        f"FITQ: `{self.name}` skipped a row-scale refit that exceeds the "
+                        f"fp16 maximum {fp16_max:g}."
+                    )
+                else:
+                    decoded_fit = decoded * (s_fit.to(torch.float32) / s_row.to(torch.float32)).unsqueeze(1)
+                    err_fit = hessian_error(weight_rot - decoded_fit, hessian_metric, weight_rot)
+                    if err_fit < candidate[0]:
+                        candidate = (err_fit, index, gamma, s_fit, streams, decoded_fit)
+            return candidate
+
+        selected = list(range(len(candidates)))
+        proxy_top = None
+        proxy_order = []
+        if (
+            qcfg.scale_search == "two-stage"
+            and keep > _SCALE_PROXY_KEEP
+            and len(candidates) > int(qcfg.scale_topk)
+        ):
+            hessian_diagonal = hessian_metric.diagonal().to(torch.float32)
+            proxy_order = sorted(
+                (
+                    (
+                        _proxy_scale_error(
+                            weight_rot,
+                            factor,
+                            s_row,
+                            code,
+                            unit,
+                            keep,
+                            hessian_diagonal,
+                        ),
+                        index,
+                    )
+                    for index, (_, s_row) in enumerate(candidates)
+                ),
+                key=lambda item: (item[0], item[1]),
+            )
+            selected = [index for _, index in proxy_order[: int(qcfg.scale_topk)]]
+            proxy_top = proxy_order[0][1]
+
         best = None
+        evaluated = set()
+        full_errors = {}
         stream = _worker_stream(device)
         outer = torch.cuda.current_stream(device) if stream is not None else None
         if stream is not None:
             stream.wait_stream(outer)
         with torch.cuda.stream(stream) if stream is not None else _nullcontext():
-            for gamma, s_row in candidates:
-                streams, decoded = fitq_ldlq(
-                    weight_rot,
-                    factor,
-                    s_row,
-                    code,
-                    unit,
-                    keep,
-                    compensate=factor is not None,
-                )
-                err = hessian_error(weight_rot - decoded, hessian_metric, weight_rot)
-                if best is None or err < best[0]:
-                    best = (err, gamma, s_row, streams, decoded)
-                if qcfg.refit_scales and factor is not None:
-                    s_fit = refit_row_scales(weight_rot, decoded, s_row, hessian_metric)
-                    if not bool(torch.isfinite(s_fit).all()):
-                        log.warn(
-                            f"FITQ: `{self.name}` skipped a row-scale refit that exceeds the "
-                            f"fp16 maximum {fp16_max:g}."
-                        )
-                    else:
-                        decoded_fit = decoded * (s_fit.to(torch.float32) / s_row.to(torch.float32)).unsqueeze(1)
-                        err_fit = hessian_error(weight_rot - decoded_fit, hessian_metric, weight_rot)
-                        if err_fit < best[0]:
-                            best = (err_fit, gamma, s_fit, streams, decoded_fit)
+            for index in selected:
+                candidate = evaluate(index)
+                evaluated.add(index)
+                full_errors[index] = candidate[0]
+                if best is None or candidate[0] < best[0]:
+                    best = candidate
+            if (
+                proxy_top is not None
+                and best[1] != proxy_top
+                and best[0] < full_errors[proxy_top] * (1.0 - _SCALE_FALLBACK_TOLERANCE)
+            ):
+                # The proxy's first pick lost by a material margin. Distrust the
+                # ordering and score the rest so the result matches a full grid.
+                for _, index in proxy_order:
+                    if index in evaluated:
+                        continue
+                    candidate = evaluate(index)
+                    evaluated.add(index)
+                    if candidate[0] < best[0]:
+                        best = candidate
         if stream is not None:
             outer.wait_stream(stream)
-        err, gamma, s_row, streams, decoded = best
+        err, _, gamma, s_row, streams, decoded = best
         # A NaN error makes the strict ``<`` comparison keep the first candidate.
         if not math.isfinite(err):
             raise RuntimeError(
@@ -469,6 +573,9 @@ class FITQ(Tetra):
                 "damp": used_damp,
                 "keep": keep,
                 "scale_factor": gamma,
+                "scale_search": qcfg.scale_search,
+                "scale_candidates": len(candidates),
+                "scale_evaluated": len(evaluated),
                 "hessian_relative_error": err,
                 "weight_relative_error": loss,
                 "underflow_rows": underflow_rows,

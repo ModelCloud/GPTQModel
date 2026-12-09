@@ -315,6 +315,165 @@ def test_scale_grid_selects_the_finite_best_candidate(monkeypatch):
     assert math.isfinite(loss)
 
 
+def _record_encodes(monkeypatch):
+    calls = []
+    original = fitq_quant.fitq_ldlq
+
+    def wrapped(weight_rot, factor, s_row, code, unit, keep, **kwargs):
+        calls.append(int(keep))
+        return original(weight_rot, factor, s_row, code, unit, keep, **kwargs)
+
+    monkeypatch.setattr(fitq_quant, "fitq_ldlq", wrapped)
+    return calls
+
+
+def test_scale_search_config_validation():
+    config = FITQConfig()
+    assert config.scale_search == "two-stage"
+    assert config.scale_topk == 4
+    assert FITQConfig(scale_search="full", scale_topk=2).scale_topk == 2
+    for bad in ("", "fast", None):
+        with pytest.raises(ValueError):
+            FITQConfig(scale_search=bad)
+    for bad in (0, -1, 1.5, True):
+        with pytest.raises(ValueError):
+            FITQConfig(scale_topk=bad)
+
+
+def test_two_stage_scale_search_matches_full_grid(monkeypatch):
+    lin, x = _linear()
+    grid = (1.0, 1.1, 1.2, 1.3, 1.4, 1.5)
+    calls = _record_encodes(monkeypatch)
+
+    full = FITQ(lin, FITQConfig(bits=3, keep=32, scale_grid=grid, scale_search="full"), bits=3)
+    full.add_batch(x)
+    full_result, _, _ = full.quantize()
+    assert calls == [32] * len(grid)
+    calls.clear()
+
+    two_stage = FITQ(
+        lin,
+        FITQConfig(bits=3, keep=32, scale_grid=grid, scale_search="two-stage", scale_topk=4),
+        bits=3,
+    )
+    two_stage.add_batch(x)
+    two_result, _, _ = two_stage.quantize()
+
+    assert two_result.stats["scale_search"] == "two-stage"
+    assert two_result.stats["scale_candidates"] == len(grid)
+    assert 0 < two_result.stats["scale_evaluated"] <= len(grid)
+    # The reduced-beam proxy runs for every point; only the selected points run
+    # the full beam. The fallback may add more full points when the proxy loses.
+    assert calls.count(4) == len(grid)
+    assert calls.count(32) == two_result.stats["scale_evaluated"]
+    assert two_result.stats["scale_factor"] == full_result.stats["scale_factor"]
+    assert two_result.stats["hessian_relative_error"] == pytest.approx(
+        full_result.stats["hessian_relative_error"], rel=1e-6
+    )
+
+
+def test_two_stage_scale_search_skips_full_scores_when_proxy_wins(monkeypatch):
+    lin, x = _linear()
+    grid = (1.0, 1.1, 1.2, 1.3, 1.4, 1.5)
+    calls = _record_encodes(monkeypatch)
+
+    q = FITQ(
+        lin,
+        FITQConfig(bits=3, keep=32, scale_grid=grid, scale_search="two-stage", scale_topk=4),
+        bits=3,
+    )
+    q.add_batch(x)
+    result, _, _ = q.quantize()
+
+    assert result.stats["scale_evaluated"] == 4
+    assert calls.count(32) == 4
+    assert result.stats["scale_factor"] == 1.0
+
+
+def test_two_stage_scale_search_falls_back_when_proxy_loses(monkeypatch):
+    lin, x = _linear()
+    grid = (1.0, 1.5, 2.0, 3.0, 4.0, 5.0)
+    calls = _record_encodes(monkeypatch)
+
+    # Rank the largest row scale first. It loses its full score, so the search
+    # must distrust the proxy and score the rest of the grid.
+    monkeypatch.setattr(
+        fitq_quant,
+        "_proxy_scale_error",
+        lambda weight_rot, factor, s_row, code, unit, keep, hessian_diagonal: -float(
+            s_row.float().mean()
+        ),
+    )
+
+    q = FITQ(
+        lin,
+        FITQConfig(bits=3,
+                   keep=32,
+                   scale_grid=grid,
+                   scale_search="two-stage",
+                   scale_topk=2,
+                   refit_scales=False),
+        bits=3,
+    )
+    q.add_batch(x)
+    result, _, _ = q.quantize()
+
+    assert result.stats["scale_evaluated"] == len(grid)
+    assert calls.count(32) == len(grid)
+
+    calls.clear()
+    full = FITQ(
+        lin,
+        FITQConfig(bits=3,
+                   keep=32,
+                   scale_grid=grid,
+                   scale_search="full",
+                   refit_scales=False),
+        bits=3,
+    )
+    full.add_batch(x)
+    full_result, _, _ = full.quantize()
+    assert result.stats["scale_factor"] == full_result.stats["scale_factor"]
+    assert result.stats["hessian_relative_error"] == pytest.approx(
+        full_result.stats["hessian_relative_error"], rel=1e-6
+    )
+
+
+def test_two_stage_single_candidate_skips_proxy(monkeypatch):
+    lin, x = _linear()
+    calls = _record_encodes(monkeypatch)
+    q = FITQ(lin, FITQConfig(bits=3,
+                            keep=32,
+                            scale_grid=(1.0,),
+                            scale_search="two-stage"), bits=3)
+    q.add_batch(x)
+    result, _, _ = q.quantize()
+
+    assert result.stats["scale_candidates"] == 1
+    assert result.stats["scale_evaluated"] == 1
+    assert calls == [32]
+
+
+def test_two_stage_uses_full_grid_when_proxy_beam_is_not_cheaper(monkeypatch):
+    lin, x = _linear()
+    grid = (1.0, 1.1, 1.2, 1.3, 1.4, 1.5)
+    calls = _record_encodes(monkeypatch)
+    q = FITQ(
+        lin,
+        FITQConfig(bits=3,
+                   keep=4,
+                   scale_grid=grid,
+                   scale_search="two-stage",
+                   scale_topk=2),
+        bits=3,
+    )
+    q.add_batch(x)
+    result, _, _ = q.quantize()
+
+    assert result.stats["scale_evaluated"] == len(grid)
+    assert calls == [4] * len(grid)
+
+
 def test_metadata_cache_follows_state_dict_loads():
     lin, x = _linear()
     q = FITQ(lin, FITQConfig(bits=3, keep=32), bits=3)

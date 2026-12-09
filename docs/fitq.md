@@ -105,6 +105,15 @@ flowchart TD
   off by default: on Granite-3.1-1B-A400M t3 it lowered the layer proxy error
   about 4% but left the model's KL to BF16 unchanged and scored lower on
   GSM8K Platinum (17.2% vs 20.7%).
+* **Scale search.** `scale_grid` multiplies each row's RMS before the encode.
+  `scale_search="two-stage"` (the default) ranks the grid with a reduced-beam
+  encode (`keep=4`) scored by the Hessian-diagonal weighted weight error, then
+  fully scores only the `scale_topk` best points. If the proxy's first pick
+  loses its full score by more than 2%, the remaining points are scored too,
+  so the result matches the full grid in that case. `scale_search="full"`
+  always scores every point. A closed-form codebook proxy is not used: it
+  cannot see the block LDLQ error feedback and can rank a worse row scale
+  first.
 * **Scale floor.** `s_row` is fp16, so its smallest normal value is `2^-14`.
   An all-zero weight is stored as an exact zero record instead of decoding
   floor-amplified noise. A non-zero record whose final relative weight error
