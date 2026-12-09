@@ -32,6 +32,7 @@ from gptqmodel_torch.nn import softmax_expert_topk
 from gptqmodel_torch.router_loss import load_balancing_loss_func as load_balancing_loss_func
 
 from ..auto import NativePreTrainedModel
+from ..expert_forward import GatedExpertsForward
 from .configuration_qwen3_moe import Qwen3MoeConfig
 
 
@@ -117,7 +118,7 @@ class Qwen3MoeRMSNorm(LlamaRMSNorm):
 
 
 @use_experts_implementation
-class Qwen3MoeExperts(nn.Module):
+class Qwen3MoeExperts(GatedExpertsForward, nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -127,19 +128,6 @@ class Qwen3MoeExperts(nn.Module):
         self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, 2 * self.intermediate_dim, self.hidden_dim))
         self.down_proj = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
         self.act_fn = ACT2FN[config.hidden_act]
-
-    def forward(self, hidden_states, top_k_index, top_k_weights):
-        output = torch.zeros_like(hidden_states)
-        slots = top_k_index.transpose(0, 1)
-        for expert in range(self.num_experts):
-            rank, tokens = torch.where(slots == expert)
-            if tokens.numel() == 0:
-                continue
-            gate, up = nn.functional.linear(hidden_states[tokens], self.gate_up_proj[expert]).chunk(2, dim=-1)
-            update = nn.functional.linear(self.act_fn(gate) * up, self.down_proj[expert])
-            weighted = update * top_k_weights[tokens, rank, None]
-            output.index_add_(0, tokens, weighted.to(output.dtype))
-        return output
 
 
 class Qwen3MoeTopKRouter(nn.Module):

@@ -23,6 +23,7 @@ from gptqmodel_torch.hunyuan_layers import hunyuan_route
 
 from ..auto import NativePreTrainedModel
 from ..decoder_forward import CacheAliasPreNormForward
+from ..expert_forward import GatedExpertsForward
 from ..hunyuan_v1_dense.modeling_hunyuan_v1_dense import HunYuanDenseV1Attention, HunYuanDenseV1MLP
 from ..llama.modeling_llama import LlamaRMSNorm as HunYuanMoEV1RMSNorm
 from ..llama.modeling_llama import LlamaRotaryEmbedding as HunYuanMoEV1RotaryEmbedding
@@ -38,7 +39,7 @@ class HunYuanMoEV1Attention(HunYuanDenseV1Attention):
 
 
 @use_experts_implementation
-class HunYuanMoEV1Experts(nn.Module):
+class HunYuanMoEV1Experts(GatedExpertsForward, nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -48,19 +49,6 @@ class HunYuanMoEV1Experts(nn.Module):
         self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, 2 * self.intermediate_dim, self.hidden_dim))
         self.down_proj = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
         self.act_fn = ACT2FN[config.hidden_act]
-
-    def forward(self, hidden_states, top_k_index, top_k_weights):
-        output = torch.zeros_like(hidden_states)
-        slots = top_k_index.transpose(0, 1)
-        for expert in range(self.num_experts):
-            rank, tokens = torch.where(slots == expert)
-            if tokens.numel() == 0:
-                continue
-            gate, up = nn.functional.linear(hidden_states[tokens], self.gate_up_proj[expert]).chunk(2, dim=-1)
-            update = nn.functional.linear(self.act_fn(gate) * up, self.down_proj[expert])
-            weighted = update * top_k_weights[tokens, rank, None]
-            output.index_add_(0, tokens, weighted.to(output.dtype))
-        return output
 
 
 class HunYuanMoEV1Gate(nn.Module):
