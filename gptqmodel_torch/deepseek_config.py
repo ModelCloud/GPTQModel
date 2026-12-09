@@ -232,3 +232,45 @@ def dots1_config(config):
     _positive_int(settings["moe_intermediate_size"], "moe_intermediate_size")
     _validate_groups(settings)
     return expert_layer_config(settings)
+
+
+def flint_config(config):
+    settings = {
+        "vocab_size": 150144, "hidden_size": 2048, "intermediate_size": 6144,
+        "num_hidden_layers": 49, "num_attention_heads": 32, "num_key_value_heads": 4,
+        "head_dim": 128, "sliding_window": 513, "moe_intermediate_size": 512,
+        "shared_expert_intermediate_size": 1024, "num_experts": 256, "num_experts_per_tok": 6,
+        "norm_topk_prob": True, "decoder_sparse_step": 1, "tie_word_embeddings": False,
+        **config,
+    }
+    layers = _positive_int(settings["num_hidden_layers"], "num_hidden_layers")
+    if settings.get("layer_types") is None:
+        settings["layer_types"] = [
+            "full_attention" if index < 2 or index % 4 == 1 or index == layers - 1 else "sliding_attention"
+            for index in range(layers)
+        ]
+    full = [i for i, kind in enumerate(settings["layer_types"]) if kind == "full_attention"]
+    if (
+        settings.get("router_score_function", "sigmoid") != "sigmoid"
+        or settings.get("softmax_type", "learnable") != "learnable"
+        or settings.get("no_rope_layer_indices", full) != full
+        or settings.get("use_sliding_window", True) is not True
+    ):
+        raise ValueError("Unsupported Flint routing, RoPE or attention sink configuration")
+    dense = settings.get("mlp_only_layers")
+    if dense is None:
+        dense = list(range(min(2, layers)))
+    if not isinstance(dense, (list, tuple)) or any(type(index) is not int or not 0 <= index < layers for index in dense):
+        raise ValueError("Flint mlp_only_layers must contain valid layer indices")
+    count = _positive_int(settings["num_experts"], "num_experts")
+    if _positive_int(settings["num_experts_per_tok"], "num_experts_per_tok") > count:
+        raise ValueError("Flint num_experts_per_tok exceeds num_experts")
+    step = _positive_int(settings["decoder_sparse_step"], "decoder_sparse_step")
+    shared = settings["shared_expert_intermediate_size"]
+    if type(shared) is not int or shared < 0 or type(settings["norm_topk_prob"]) is not bool:
+        raise ValueError("Invalid Flint shared expert width or router normalization")
+    settings.update(
+        n_routed_experts=count,
+        mlp_layer_types=["dense" if i in dense or (i + 1) % step else "sparse" for i in range(layers)],
+    )
+    return expert_layer_config(settings)
