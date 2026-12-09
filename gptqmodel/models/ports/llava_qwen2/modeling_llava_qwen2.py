@@ -20,6 +20,8 @@ class LlavaQwen2Model(Qwen2Model):
 
     def __init__(self, config):
         super().__init__(config)
+        self.vision_tower = None
+        self.image_newline = None
         if config.mm_vision_tower is not None:
             self.vision_tower = build_vision_tower(config)
             self.mm_projector = build_vision_projector(config)
@@ -27,7 +29,7 @@ class LlavaQwen2Model(Qwen2Model):
                 self.image_newline = nn.Parameter(torch.randn(config.hidden_size) * config.hidden_size ** -0.5)
 
     def get_vision_tower(self):
-        return getattr(self, "vision_tower", None)
+        return self.vision_tower
 
 
 class LlavaQwen2ForCausalLM(LlavaMultimodalMixin, Qwen2ForCausalLM):
@@ -43,7 +45,7 @@ class LlavaQwen2ForCausalLM(LlavaMultimodalMixin, Qwen2ForCausalLM):
 
     def _init_weights(self, module):
         super()._init_weights(module)
-        if isinstance(module, LlavaQwen2Model) and hasattr(module, "image_newline"):
+        if isinstance(module, LlavaQwen2Model) and module.image_newline is not None:
             init.normal_(module.image_newline, std=self.config.hidden_size ** -0.5)
 
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")

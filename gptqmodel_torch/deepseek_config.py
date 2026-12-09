@@ -1,0 +1,146 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Normalize dense and expert schedules for DeepSeek-style decoder layers."""
+
+from types import SimpleNamespace
+
+from .model_config import _positive_int, _rope_config, mla_config
+
+
+def expert_layer_config(config):
+    count = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+    schedule = config.get("mlp_layer_types")
+    if config["model_type"] == "deepseek_v2" or not schedule:
+        first = config["first_k_dense_replace"]
+        frequency = config.get("moe_layer_freq", 1) if config["model_type"] == "deepseek_v2" else 1
+        schedule = ["sparse" if i >= first and i % frequency == 0 else "dense" for i in range(count)]
+    return {"rms_norm_eps": 1e-6, **config, "mlp_layer_types": schedule}
+
+
+def _validate_groups(settings, v2=False):
+    count = settings["n_routed_experts"]
+    if count is not None:
+        _positive_int(count, "n_routed_experts")
+        top_k = _positive_int(settings["num_experts_per_tok"], "num_experts_per_tok")
+        if top_k > count:
+            raise ValueError("num_experts_per_tok exceeds n_routed_experts")
+        if not v2 or settings.get("topk_method") == "group_limited_greedy":
+            groups = _positive_int(settings["n_group"], "n_group")
+            keep = _positive_int(settings["topk_group"], "topk_group")
+            if (
+                count % groups
+                or keep > groups
+                or top_k > keep * (count // groups)
+                or (not v2 and count // groups < 2)
+            ):
+                raise ValueError("Invalid DeepSeek expert group sizes")
+
+
+def deepseek_config(config, family):
+    v2 = family == "deepseek_v2"
+    settings = {
+        "qk_nope_head_dim": 128,
+        "qk_rope_head_dim": 64,
+        "v_head_dim": 128,
+        "q_lora_rank": 1536,
+        "kv_lora_rank": 512,
+        "n_routed_experts": 64 if v2 else 256,
+        "n_shared_experts": 2 if v2 else 1,
+        "num_experts_per_tok": 6 if v2 else 8,
+        "first_k_dense_replace": 0 if v2 else 3,
+        "moe_intermediate_size": 1407 if v2 else 2048,
+        "routed_scaling_factor": 1.0 if v2 else 2.5,
+        "norm_topk_prob": not v2,
+        "n_group": None if v2 else 8,
+        "topk_group": None if v2 else 4,
+        **config,
+    }
+    if (
+        "kimi_k2" in (family, config.get("source_model_type"))
+        and settings["n_group"] != settings["topk_group"]
+    ):
+        raise ValueError("Kimi-K2 requires n_group == topk_group")
+    if config.get("sliding_window") is not None:
+        raise ValueError("DeepSeek MLA requires full causal attention")
+    if v2 and (settings.get("ep_size", 1) != 1 or settings.get("scoring_func", "softmax") != "softmax"):
+        raise ValueError("DeepSeek V2 requires local experts with softmax routing")
+    if v2 and settings.get("topk_method", "greedy") not in ("greedy", "group_limited_greedy"):
+        raise ValueError("Unsupported DeepSeek V2 expert routing method")
+    if v2:
+        _positive_int(settings.get("moe_layer_freq", 1), "moe_layer_freq")
+    _validate_groups(settings, v2)
+    settings["head_dim"] = settings["qk_rope_head_dim"]
+    return mla_config(expert_layer_config(settings))
+
+
+def deepseek_v4_config(config):
+    settings = {
+        "hidden_size": 4096,
+        "head_dim": 512,
+        "q_lora_rank": 1024,
+        "num_attention_heads": 64,
+        "num_hidden_layers": 43,
+        "hc_mult": 4,
+        "hc_sinkhorn_iters": 20,
+        "hc_eps": 1e-6,
+        "rms_norm_eps": 1e-6,
+        "attention_bias": False,
+        "mlp_bias": False,
+        "o_groups": 8,
+        "o_lora_rank": 1024,
+        "scoring_func": "sqrtsoftplus",
+        "swiglu_limit": 10.0,
+        "hidden_act": "silu",
+        "n_shared_experts": 1,
+        "n_routed_experts": 256,
+        "num_experts_per_tok": 6,
+        "routed_scaling_factor": 1.5,
+        "moe_intermediate_size": 2048,
+        "index_head_dim": 128,
+        "index_n_heads": 64,
+        "index_topk": 512,
+        "sliding_window": 128,
+        "attention_dropout": 0.0,
+        "max_position_embeddings": 1048576,
+        "compress_rates": {"compressed_sparse_attention": 4, "heavily_compressed_attention": 128},
+        "layer_types": None, "mlp_layer_types": None, "rope_parameters": None,
+        **config,
+    }
+    cfg = SimpleNamespace(**settings)
+    depth = cfg.num_hidden_layers
+    if cfg.model_type != "deepseek_v4" or config.get("architectures") not in (None, ["DeepseekV4ForCausalLM"]):
+        raise ValueError("Expected a DeepseekV4ForCausalLM checkpoint")
+    if not cfg.layer_types:
+        ratios = config.get("compress_ratios", ([128] * 2 + [128, 4] * depth))[:depth]
+        cfg.layer_types = [
+            {0: "sliding_attention", 4: "compressed_sparse_attention", 128: "heavily_compressed_attention"}[ratio]
+            for ratio in ratios
+        ]
+    if not cfg.mlp_layer_types:
+        cfg.mlp_layer_types = ["hash_moe" if i < config.get("num_hash_layers", 3) else "moe" for i in range(depth)]
+    cfg.qk_rope_head_dim = config.get(
+        "qk_rope_head_dim", int(cfg.head_dim * (config.get("partial_rotary_factor") or 0.125))
+    )
+    if not cfg.qk_rope_head_dim or cfg.qk_rope_head_dim % 2:
+        raise ValueError("DeepSeek V4 requires a positive even rotary width")
+    if not cfg.rope_parameters or "main" not in cfg.rope_parameters:
+        main = {"rope_type": "default", "rope_theta": config.get("rope_theta", 10000)}
+        compress = dict(
+            config.get("rope_scaling") or config.get("rope_parameters") or {},
+            rope_theta=config.get("compress_rope_theta", 160000),
+        )
+        if compress.get("rope_type", compress.get("type")) == "yarn":
+            compress.setdefault("attention_factor", 1.0)
+        cfg.rope_parameters = {"main": main, "compress": compress}
+    cfg.rotary_recipes = {}
+    for key, params in cfg.rope_parameters.items():
+        params = dict(params)
+        params.pop("partial_rotary_factor", None)
+        cfg.rotary_recipes[key] = _rope_config(
+            {
+                "model_type": "deepseek_v3",
+                "rope_parameters": params,
+                "max_position_embeddings": cfg.max_position_embeddings,
+            }
+        )
+    return cfg

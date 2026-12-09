@@ -10,11 +10,10 @@ from .llama import (
     _Attention,
     _dynamic_ntk_frequencies,
     _Layer,
-    _positive_float,
-    _positive_int,
     _StandaloneDecoder,
 )
 from .mixtral import SparseExpertMLP
+from .model_config import xverse_config
 from .nn import rotary_cos_sin
 from .olmo2 import _Olmo2Norm
 
@@ -23,12 +22,12 @@ class _XverseAttention(_Attention):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.rotary_emb = nn.Module()
-        if config["xverse_rope_persistent"]:
-            self.rotary_emb.register_buffer("inv_freq", torch.empty(head_dim // 2, dtype=torch.float32))
+        frequencies = torch.empty(head_dim // 2, dtype=torch.float32) if config["xverse_rope_persistent"] else None
+        self.rotary_emb.register_buffer("inv_freq", frequencies)
 
     def position_qk(self, q, k, rotations):
         positions, default, extended, use_extended = rotations
-        inverse = getattr(self.rotary_emb, "inv_freq", default)
+        inverse = default if self.rotary_emb.inv_freq is None else self.rotary_emb.inv_freq
         if extended is not None:
             inverse = torch.where(use_extended, extended, inverse)
         cos, sin = rotary_cos_sin(positions, inverse, q.dtype)
@@ -40,7 +39,8 @@ class _XverseExperts(SparseExpertMLP):
 
     def __init__(self, config, group):
         super().__init__(config, group, renormalize=False, stable_routing=False)
-        shared = config.get("num_shared_experts")
+        self.shared_experts = None
+        shared = config["num_shared_experts"]
         if shared is not None:
             self.shared_experts = _MLP({**config, "intermediate_size": shared * config["intermediate_size"]}, group)
 
@@ -53,8 +53,7 @@ class _XverseExperts(SparseExpertMLP):
 
     def forward(self, hidden):
         routed = super().forward(hidden)
-        shared = getattr(self, "shared_experts", None)
-        return routed if shared is None else routed + shared(hidden)
+        return routed if self.shared_experts is None else routed + self.shared_experts(hidden)
 
 
 class _XverseLayer(_Layer):
@@ -80,58 +79,8 @@ class StandaloneXverse(_StandaloneDecoder):
     from_packed_index = from_dense_index
 
     def __init__(self, config):
-        count = config.get("num_experts", 0)
-        if type(count) is not int or count < 0:
-            raise ValueError("num_experts must be a nonnegative integer")
-        top_k = config.get("moe_top_k", 6)
-        if count and _positive_int(top_k, "moe_top_k") > count:
-            raise ValueError("moe_top_k exceeds num_experts")
-        shared = config.get("num_shared_experts")
-        if shared is not None:
-            _positive_int(shared, "num_shared_experts")
-            if not count:
-                raise ValueError("Shared XVERSE experts require routed experts")
-        if config.get("sliding_window") is not None or config.get("mlp_bias"):
-            raise ValueError("XVERSE requires full attention and bias-free feedforward projections")
-
-        self.original_length = _positive_int(config.get("max_position_embeddings", 8192), "max_position_embeddings")
-        policy = config.get("xverse_rope_type")
-        if policy is None:
-            old_256k = not count and self.original_length == 32768 and config.get("max_tokenizer_truncation") == 262144
-            policy = "dynamic_256k" if old_256k else "default"
-        if policy not in ("default", "dynamic_256k") or (count and policy == "dynamic_256k"):
-            raise ValueError("Unsupported XVERSE rotary policy")
-        self.dispatch_full_prefill = policy == "dynamic_256k"
-        rope = config.get("rope_parameters")
-        if rope is None:
-            rope = config.get("rope_scaling")
-        if rope is None:
-            rope = {}
-        if not isinstance(rope, dict) or rope.keys() - {"rope_type", "type", "rope_theta", "factor"}:
-            raise ValueError("Unsupported XVERSE rotary parameters")
-        kind = rope.get("rope_type", rope.get("type", "default"))
-        if rope.get("type", kind) != kind or kind not in ("default", "linear") or (kind == "linear" and not count):
-            raise ValueError("XVERSE standalone supports default rotary and linear scaling for MoE")
-        self.rope_factor = 1.0
-        if kind == "linear":
-            self.rope_factor = _positive_float(rope.get("factor"), "factor")
-            if self.rope_factor <= 1:
-                raise ValueError("XVERSE linear scaling requires factor > 1")
-        default_theta = 500000.0 if self.dispatch_full_prefill else 10000.0
-        legacy_theta = config.get("rope_theta")
-        theta = rope.get("rope_theta", default_theta if legacy_theta is None else legacy_theta)
-        persistent = config.get("xverse_rope_persistent")
-        if persistent is None:
-            persistent = not count
-        if type(persistent) is not bool:
-            raise ValueError("xverse_rope_persistent must be a boolean")
-        self.packed_config = {**config, "xverse_rope_persistent": persistent}
-        settings = {
-            **self.packed_config, "num_local_experts": count, "num_experts_per_tok": top_k,
-            "rope_parameters": {"rope_type": "default", "rope_theta": theta},
-        }
-        if count and config.get("architectures") == ["XverseMoeForCausalLM"]:
-            settings["architectures"] = ["XverseForCausalLM"]
+        self.packed_config, settings, self.original_length, self.dispatch_full_prefill, self.rope_factor = xverse_config(config)
+        count = settings["num_local_experts"]
         self.layer_class = _XverseMoeLayer if count else _XverseLayer
         self.norm_class = self.layer_class.norm_class
         super().__init__(settings)

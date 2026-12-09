@@ -15,6 +15,7 @@ from .dots3_note_media import _Dots3AudioTower, _Dots3VisionMoE, _Dots3VisionTow
 from .llama import _positive_float, _positive_int, _RMSNorm, _rotary, packed_linear
 from .llava import _ImageTokenDecoder
 from .mixtral import normalize_expert_index
+from .model_config import mla_config
 
 
 _TEXT_DEFAULTS = {
@@ -55,6 +56,9 @@ def _text_layout(config, kind):
         raise ValueError("Dots 3 Note requires fixed rotary frequencies")
     theta = config.get("swa_rope_theta", 50000.0) if sliding else config.get("rope_theta", 80000000.0)
     rope = {"type": "default", "theta": _positive_float(parameters.get("rope_theta", theta), "rope_theta")}
+    normalized = mla_config({**config, **layout, "rope_parameters": {"rope_type": "default"}})
+    for key in ("attention_bias", "rope_interleave", "mla_attention_scale"):
+        layout[key] = normalized[key]
     return layout, rope
 
 

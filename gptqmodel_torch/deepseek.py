@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Packed DeepSeek decoders with multi-head latent attention and routed experts."""
 
-import math
 import re
 
 import torch
@@ -11,6 +10,8 @@ from torch.nn import functional as F
 
 from .attention import eager_gqa, split_heads
 from .checkpoint import CheckpointIndexView
+from .deepseek_config import _validate_groups as _validate_groups
+from .deepseek_config import deepseek_config
 from .llama import _MLP, _Layer, _positive_int, _RMSNorm, _StandaloneDecoder, packed_linear
 from .mixtral import apply_experts, normalize_expert_index
 from .mla import deepseek_v2_topk, deepseek_v3_topk, expand_mla_key_value, rotate_complex_pairs
@@ -35,29 +36,27 @@ class _LatentAttention(nn.Module):
         self.value_width = config["v_head_dim"]
         self.latent_width = config["kv_lora_rank"]
         query_width = heads * (self.key_width + self.rope_width)
-        bias = config.get("attention_bias", False)
+        bias = config["attention_bias"]
         rank = config["q_lora_rank"]
-        if rank is None:
+        self.direct_query = rank is None
+        if self.direct_query:
             self.q_proj = packed_linear(config, width, query_width, group, False)
         else:
             self.q_a_proj = packed_linear(config, width, rank, group, bias)
-            self.q_a_layernorm = self.norm_class(rank, config.get("projection_norm_eps", 1e-6))
+            self.q_a_layernorm = self.norm_class(rank, config["projection_norm_eps"])
             if self.fused_query_gate:
                 rank *= 2
                 query_width += heads * self.value_width
             self.add_module(self.query_expansion_name, packed_linear(config, rank, query_width, group, False))
         self.kv_a_proj_with_mqa = packed_linear(config, width, self.latent_width + self.rope_width, group, bias)
-        self.kv_a_layernorm = self.norm_class(self.latent_width, config.get("projection_norm_eps", 1e-6))
+        self.kv_a_layernorm = self.norm_class(self.latent_width, config["projection_norm_eps"])
         self.kv_b_proj = packed_linear(
             config, self.latent_width, heads * (self.key_width + self.value_width), group, False
         )
         self.add_module(self.output_projection_name, packed_linear(config, heads * self.value_width, width, group, bias))
         self.v2 = config["model_type"] == "deepseek_v2"
-        self.interleave = config.get("rope_interleave", True)
-        self.scale = (self.key_width + self.rope_width) ** -0.5
-        rope = config.get("rope_parameters") or config.get("rope_scaling") or {}
-        if rope.get("rope_type", rope.get("type")) == "yarn" and rope.get("factor", 1) > 1:
-            self.scale *= (1 + 0.1 * rope.get("mscale_all_dim", 0) * math.log(rope["factor"])) ** 2
+        self.interleave = config["rope_interleave"]
+        self.scale = config["mla_attention_scale"]
 
     def rotate(self, tensor, rotations):
         cos, sin = rotations
@@ -79,7 +78,7 @@ class _LatentAttention(nn.Module):
 
     def forward(self, x, rotations, mask, cache, *, index_selection=None):
         query_residual = gate = None
-        if hasattr(self, "q_proj"):
+        if self.direct_query:
             query = split_heads(self.q_proj(x), self.key_width + self.rope_width)
         else:
             compressed = self.q_a_proj(x)
@@ -188,32 +187,10 @@ class _DeepseekLayer(_Layer):
         self.self_attn = (
             self.attention_class(config, index, heads, kv_heads, head_dim, group) if attention is None else attention
         )
-        schedule = config.get("mlp_layer_types")
-        sparse = schedule[index] != "dense" if schedule else index >= config["first_k_dense_replace"]
-        if config["model_type"] == "deepseek_v2":
-            sparse = index >= config["first_k_dense_replace"] and index % config.get("moe_layer_freq", 1) == 0
+        sparse = config["mlp_layer_types"][index] != "dense"
         self.mlp = self.routed_mlp_class(config, group) if sparse and config["n_routed_experts"] else _MLP(config, group)
-        self.input_layernorm = self.norm_class(config["hidden_size"], config.get("rms_norm_eps", 1e-6))
-        self.post_attention_layernorm = self.norm_class(config["hidden_size"], config.get("rms_norm_eps", 1e-6))
-
-
-def _validate_groups(settings, v2=False):
-    count = settings["n_routed_experts"]
-    if count is not None:
-        _positive_int(count, "n_routed_experts")
-        top_k = _positive_int(settings["num_experts_per_tok"], "num_experts_per_tok")
-        if top_k > count:
-            raise ValueError("num_experts_per_tok exceeds n_routed_experts")
-        if not v2 or settings.get("topk_method") == "group_limited_greedy":
-            groups = _positive_int(settings["n_group"], "n_group")
-            keep = _positive_int(settings["topk_group"], "topk_group")
-            if (
-                count % groups
-                or keep > groups
-                or top_k > keep * (count // groups)
-                or (not v2 and count // groups < 2)
-            ):
-                raise ValueError("Invalid DeepSeek expert group sizes")
+        self.input_layernorm = self.norm_class(config["hidden_size"], config["rms_norm_eps"])
+        self.post_attention_layernorm = self.norm_class(config["hidden_size"], config["rms_norm_eps"])
 
 
 class _GroupedExpertDecoder(_StandaloneDecoder):
@@ -243,40 +220,7 @@ class StandaloneDeepseekV3(_GroupedExpertDecoder):
     layer_class = _DeepseekLayer
 
     def __init__(self, config):
-        v2 = self.family == "deepseek_v2"
-        settings = {
-            "qk_nope_head_dim": 128,
-            "qk_rope_head_dim": 64,
-            "v_head_dim": 128,
-            "q_lora_rank": 1536,
-            "kv_lora_rank": 512,
-            "n_routed_experts": 64 if v2 else 256,
-            "n_shared_experts": 2 if v2 else 1,
-            "num_experts_per_tok": 6 if v2 else 8,
-            "first_k_dense_replace": 0 if v2 else 3,
-            "moe_intermediate_size": 1407 if v2 else 2048,
-            "routed_scaling_factor": 1.0 if v2 else 2.5,
-            "norm_topk_prob": not v2,
-            "n_group": None if v2 else 8,
-            "topk_group": None if v2 else 4,
-            **config,
-        }
-        if (
-            "kimi_k2" in (self.family, config.get("source_model_type"))
-            and settings["n_group"] != settings["topk_group"]
-        ):
-            raise ValueError("Kimi-K2 requires n_group == topk_group")
-        if config.get("sliding_window") is not None:
-            raise ValueError("DeepSeek MLA requires full causal attention")
-        if v2 and (settings.get("ep_size", 1) != 1 or settings.get("scoring_func", "softmax") != "softmax"):
-            raise ValueError("DeepSeek V2 requires local experts with softmax routing")
-        if v2 and settings.get("topk_method", "greedy") not in ("greedy", "group_limited_greedy"):
-            raise ValueError("Unsupported DeepSeek V2 expert routing method")
-        if v2:
-            _positive_int(settings.get("moe_layer_freq", 1), "moe_layer_freq")
-        _validate_groups(settings, v2)
-        settings["head_dim"] = settings["qk_rope_head_dim"]
-        super().__init__(settings)
+        super().__init__(deepseek_config(config, self.family))
 
     def rotary_embeddings(self, position_ids, dtype):
         return super().rotary_embeddings(position_ids, torch.float32 if self.family == "deepseek_v2" else dtype)

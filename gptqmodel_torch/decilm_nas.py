@@ -3,42 +3,25 @@
 """Nemotron-NAS packed blocks and request-private sink-window state."""
 
 import copy
-import math
 
 import torch
 from torch import nn
 
 from .attention import eager_gqa
 from .deci_sink import nas_attention_mask, shifted_update
-from .llama import _MLP, _AppendCache, _Attention, _positive_int, _RMSNorm, _ScaledRotaryDecoder, packed_linear
+from .decilm_config import nas_config
+from .llama import _MLP, _AppendCache, _Attention, _RMSNorm, _ScaledRotaryDecoder, packed_linear
 from .outputs import DecoderOutput
 
 
 class _NASAttention(_Attention):
     def __init__(self, config, index, part, head_dim, group):
         heads = config["num_attention_heads"]
-        repeat = _positive_int(part.get("n_heads_in_group"), "n_heads_in_group")
-        if heads % repeat:
-            raise ValueError("n_heads_in_group must divide num_attention_heads")
-        super().__init__(config, index, heads, heads // repeat, head_dim, group)
-        self.window = part.get("window_length")
-        self.sinks = part.get("num_sink_tokens")
-        self.unshifted = part.get("unshifted_sink", False)
-        self.prefill_window = part.get("use_prefill_window_in_sink_attention", False)
-        if self.window is not None and (
-            type(self.window) is not int or self.window < 0 or self.window == 0 and not self.unshifted
-        ):
-            raise ValueError("Invalid NAS attention window_length")
-        if self.sinks is not None and (
-            self.window is None
-            or type(self.sinks) is not int
-            or self.sinks < 0
-            or not self.unshifted
-            and not 0 < self.sinks < self.window
-        ):
-            raise ValueError("Invalid NAS sink count for attention window")
-        if self.unshifted and self.prefill_window:
-            raise ValueError("Unshifted sinks cannot use a prefill window")
+        super().__init__(config, index, heads, part["num_key_value_heads"], head_dim, group)
+        self.window = part["window_length"]
+        self.sinks = part["num_sink_tokens"]
+        self.unshifted = part["unshifted_sink"]
+        self.prefill_window = part["use_prefill_window_in_sink_attention"]
         self.shifted = self.sinks is not None and not self.unshifted
 
     def update_kv(self, cache, k, v, rotations):
@@ -75,37 +58,31 @@ def _replacement(config, group, name):
 class _NASLayer(nn.Module):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
-        width, eps = config["hidden_size"], config.get("rms_norm_eps", 1e-6)
+        width, eps = config["hidden_size"], config["rms_norm_eps"]
         block = config["block_configs"][index]
         attn, ffn = block["attention"], block["ffn"]
-        for part in (attn, ffn):
-            if part.get("no_op") and part.get("replace_with_linear"):
-                raise ValueError("A NAS subblock cannot be both no_op and linear")
-        self.linear_attn = attn.get("replace_with_linear", False)
-        if not attn.get("no_op"):
+        self.linear_attn = attn["replace_with_linear"]
+        self.use_attention = not attn["no_op"]
+        if self.use_attention:
             self.input_layernorm = _RMSNorm(width, eps)
             self.self_attn = (
                 _replacement(config, group, "linear_attn")
                 if self.linear_attn
                 else _NASAttention(config, index, attn, head_dim, group)
             )
-        if not ffn.get("no_op"):
+        self.use_mlp = not ffn["no_op"]
+        if self.use_mlp:
             self.post_attention_layernorm = _RMSNorm(width, eps)
-            if ffn.get("replace_with_linear"):
+            if ffn["replace_with_linear"]:
                 self.mlp = _replacement(config, group, "linear_mlp")
             else:
-                mult = ffn.get("ffn_mult")
-                if type(mult) not in (float, int) or not math.isfinite(mult) or mult <= 0:
-                    raise ValueError("An active NAS FFN requires a positive ffn_mult")
-                raw = int(2 * round(mult, 6) * width / 3)
-                inner = ffn.get("intermediate_size") or ((raw + 255) // 256) * 256
-                self.mlp = _MLP({**config, "intermediate_size": inner}, group)
+                self.mlp = _MLP({**config, "intermediate_size": ffn["intermediate_size"]}, group)
 
     def forward(self, x, rotations, mask, cache):
-        if hasattr(self, "self_attn"):
+        if self.use_attention:
             n = self.input_layernorm(x)
             x = x + (self.self_attn(n) if self.linear_attn else self.self_attn(n, rotations, mask, cache))
-        if hasattr(self, "mlp"):
+        if self.use_mlp:
             x = x + self.mlp(self.post_attention_layernorm(x))
         return x
 
@@ -134,30 +111,11 @@ class StandaloneNemotronNAS(_ScaledRotaryDecoder):
     dispatch_model_masks = True
 
     def __init__(self, config):
-        blocks = config.get("block_configs")
-        if (
-            not isinstance(blocks, list)
-            or len(blocks) != config["num_hidden_layers"]
-            or any(
-                not isinstance(block, dict)
-                or not all(isinstance(block.get(name), dict) for name in ("attention", "ffn"))
-                for block in blocks
-            )
-        ):
-            raise ValueError("NAS block_configs must declare attention and ffn for every layer")
-        # NAS block widths are computed inside each layer; the public config can contain null global widths.
-        super().__init__(
-            {
-                **config,
-                "sliding_window": None,
-                "intermediate_size": config["hidden_size"],
-                "num_key_value_heads": config["num_attention_heads"],
-            }
-        )
+        settings = nas_config(config)
+        super().__init__(settings)
         if self.head_dim * config["num_attention_heads"] != config["hidden_size"]:
             raise ValueError("DeciLM requires hidden_size to equal head_dim times num_attention_heads")
-        self.config = dict(config)
-        self.has_sinks = any(block["attention"].get("num_sink_tokens") is not None for block in blocks)
+        self.has_sinks = any(block["attention"].get("num_sink_tokens") is not None for block in settings["block_configs"])
 
     def forward(
         self,

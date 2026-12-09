@@ -129,3 +129,11 @@ def bounded_math_attention(q, k, v, mask, scale, *, sinks=None):
                 q[:, head_slice, start:stop].to(wide_dtype), key, value, query_mask, scale=scale, enable_gqa=repeats != 1,
             )[0]
     return result
+
+class BoundedMathAttention:
+    """Use bounded score tiles for low-precision attention with prefix-sensitive routing."""
+
+    def attend(self, q, k, v, mask):
+        if q.dtype in (torch.float16, torch.bfloat16):
+            return bounded_math_attention(q, k, v, mask, self.scale)
+        return super().attend(q, k, v, mask)

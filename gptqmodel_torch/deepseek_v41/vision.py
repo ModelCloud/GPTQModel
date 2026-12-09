@@ -44,7 +44,7 @@ class _VisionMLP(nn.Module):
 class _VisionBlock(nn.Module):
     def __init__(self, config, dtype):
         super().__init__()
-        eps = getattr(config, "rms_norm_eps", 1e-6)
+        eps = config.rms_norm_eps
         self.norm1 = V41RMSNorm(config.hidden_size, eps, dtype)
         self.norm2 = V41RMSNorm(config.hidden_size, eps, dtype)
         self.attn = _VisionAttention(config, dtype)
@@ -65,7 +65,7 @@ class V41VisionTower(nn.Module):
         self.patch_embed = nn.Module()
         self.patch_embed.proj = nn.Linear(3 * config.patch_size**2, config.hidden_size, dtype=dtype)
         self.blocks = nn.ModuleList(_VisionBlock(config, dtype) for _ in range(config.num_hidden_layers))
-        self.norm = V41RMSNorm(config.hidden_size, getattr(config, "rms_norm_eps", 1e-6), dtype)
+        self.norm = V41RMSNorm(config.hidden_size, config.rms_norm_eps, dtype)
 
     def forward(self, patches, height, width):
         weight = self.patch_embed.proj.weight

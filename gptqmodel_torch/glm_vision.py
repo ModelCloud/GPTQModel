@@ -16,6 +16,7 @@ from .glm4_moe import _GLM4_MOE_DEFAULTS, StandaloneGlm4Moe
 from .llama import _positive_int, _RMSNorm
 from .llama_layers import GatedMLP
 from .mixtral import normalize_expert_index
+from .model_config import rotary_parameters
 from .qwen2_vl import StandaloneQwen2VL, _Block, _MultimodalPositions, _packed_positions, _vision_grid, _vision_rotary
 from .qwen3_vl_ops import Qwen3VLVisionPatchEmbed, timestamped_video_grids
 
@@ -107,7 +108,7 @@ class _GlmMultimodalText(_MultimodalPositions):
     default_rotary_factor = 0.5
 
     def __init__(self, config):
-        rope = dict(config.get("rope_parameters") or config.get("rope_scaling") or {})
+        rope = dict(rotary_parameters(config))
         self.sections = tuple(rope.pop("mrope_section", self.sections))
         factor = config.get("partial_rotary_factor", self.default_rotary_factor)
         rope.setdefault("partial_rotary_factor", factor)

@@ -41,7 +41,7 @@ class CLIPVisionTower(nn.Module):
             size={"shortest_edge": self.input_image_size},
             crop_size={"height": self.input_image_size, "width": self.input_image_size},
         )
-        self.requires_grad_(getattr(config, "unfreeze_mm_vision_tower", False))
+        self.requires_grad_(config.unfreeze_mm_vision_tower)
 
     def forward(self, images):
         parameter = next(self.parameters())
@@ -58,7 +58,7 @@ class CLIPVisionTowerS2(CLIPVisionTower):
 
     def __init__(self, config):
         super().__init__(config)
-        self.scales = sorted(int(value) for value in getattr(config, "s2_scales", "336,672,1008").split(","))
+        self.scales = sorted(int(value) for value in config.s2_scales.split(","))
         if not self.scales or self.scales[0] != self.input_image_size:
             raise ValueError("The smallest S2 scale must match the CLIP image size")
         if any(value % self.scales[0] for value in self.scales):
@@ -75,7 +75,7 @@ def build_vision_tower(config):
     if config.mm_vision_tower.startswith("mobileclip"):
         tower = MobileCLIPVisionTower(config)
     else:
-        tower = (CLIPVisionTowerS2 if getattr(config, "s2", False) else CLIPVisionTower)(config)
+        tower = (CLIPVisionTowerS2 if config.s2 else CLIPVisionTower)(config)
     if tower.hidden_size != config.mm_hidden_size:
         raise ValueError("mm_hidden_size does not match the actual vision tower output")
     return tower

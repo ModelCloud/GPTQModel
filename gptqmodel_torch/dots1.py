@@ -3,6 +3,7 @@
 """Packed dots.llm1 text decoding with grouped-query attention and sigmoid routing."""
 
 from .deepseek import _DeepseekLayer, _fp32_router_keys, _GroupedExpertDecoder, _validate_groups
+from .deepseek_config import expert_layer_config
 from .llama import _Attention, _positive_int
 
 
@@ -48,5 +49,5 @@ class StandaloneDots1(_GroupedExpertDecoder):
         _positive_int(settings["n_shared_experts"], "n_shared_experts")
         _positive_int(settings["moe_intermediate_size"], "moe_intermediate_size")
         _validate_groups(settings)
-        super().__init__(settings)
+        super().__init__(expert_layer_config(settings))
         self.keep_in_fp32 = _fp32_router_keys(self)

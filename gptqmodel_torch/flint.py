@@ -7,6 +7,7 @@ from torch.nn import functional as F
 
 from .checkpoint import rename_checkpoint_keys
 from .deepseek import _DeepseekLayer
+from .deepseek_config import expert_layer_config
 from .gpt_oss import _GptOssAttention
 from .llama import _MLP, _positive_int, _StandaloneDecoder
 from .mixtral import SparseExpertMLP, apply_experts, normalize_expert_index, select_expert_scores
@@ -93,7 +94,7 @@ class StandaloneFlint(_StandaloneDecoder):
             n_routed_experts=count,
             mlp_layer_types=["dense" if i in dense or (i + 1) % step else "sparse" for i in range(layers)],
         )
-        super().__init__(settings)
+        super().__init__(expert_layer_config(settings))
         self.keep_in_fp32 = {"sinks"} | {
             f"model.layers.{i}.mlp.gate.weight" for i, layer in enumerate(self.model.layers)
             if isinstance(layer.mlp, _FlintMoE)

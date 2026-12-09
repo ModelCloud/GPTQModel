@@ -21,6 +21,7 @@ class _Olmo2Attention(_ProjectedNormAttention):
 
 class _Layer(nn.Module):
     attention_class = _Olmo2Attention
+    norm_class = _Olmo2Norm
     mlp_class = _MLP
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
@@ -28,8 +29,8 @@ class _Layer(nn.Module):
         self.self_attn = self.attention_class(config, index, heads, kv_heads, head_dim, group)
         eps = config.get("rms_norm_eps", 1e-5)
         self.mlp = self.mlp_class(config, group)
-        self.post_attention_layernorm = _Olmo2Norm(config["hidden_size"], eps)
-        self.post_feedforward_layernorm = _Olmo2Norm(config["hidden_size"], eps)
+        self.post_attention_layernorm = self.norm_class(config["hidden_size"], eps)
+        self.post_feedforward_layernorm = self.norm_class(config["hidden_size"], eps)
 
     def forward(self, x, rotations, mask, cache):
         x = x + self.post_attention_layernorm(self.self_attn(x, rotations, mask, cache))

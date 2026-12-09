@@ -35,7 +35,7 @@ class Qwen4TextConfig(PreTrainedConfig):
         self.indexer_head_dim = indexer_head_dim
         self.indexer_budget, self.indexer_compress_ratio = indexer_budget, indexer_compress_ratio
         self.hc_count, self.hc_lowrank = hc_count, hc_lowrank
-        self.hidden_act, self.output_gate_type = hidden_act, output_gate_type
+        self.hidden_act, self.output_gate_type = hidden_act, output_gate_type or hidden_act
         self.rms_norm_eps = rms_norm_eps
         self.attention_bias, self.attention_dropout = attention_bias, attention_dropout
         self.max_position_embeddings, self.initializer_range = max_position_embeddings, initializer_range
@@ -54,7 +54,7 @@ class Qwen4TextConfig(PreTrainedConfig):
             raise ValueError("Qwen4 needs one valid attention type per decoder layer")
         if indexer_kv_heads != 1 or indexer_compress_ratio < 1 or indexer_budget % indexer_compress_ratio:
             raise ValueError("Qwen4 requires one index key head and a whole number of compression groups in its budget")
-        if hc_count < 2 or (output_gate_type or hidden_act) not in ("sigmoid", "silu"):
+        if hc_count < 2 or self.output_gate_type not in ("sigmoid", "silu"):
             raise ValueError("Invalid Qwen4 residual stream count or output gate")
         super().__init__(
             tie_word_embeddings=tie_word_embeddings, pad_token_id=pad_token_id,

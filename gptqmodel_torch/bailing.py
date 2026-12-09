@@ -7,10 +7,12 @@ from torch import nn
 from torch.nn import functional as F
 
 from .attention import eager_gqa
+from .bailing_config import _validate_routing
 from .decoder_variants import _partial_rotary_width, _PartialRotaryAttention
 from .llama import _MLP, _Layer, _positive_int, _rotary, _StandaloneDecoder, packed_linear
 from .mixtral import apply_experts, normalize_expert_index
 from .mla import deepseek_v3_topk
+from .model_config import rotary_parameters
 from .nn import softmax_expert_topk
 
 
@@ -131,7 +133,7 @@ class StandaloneBailingMoe(_StandaloneDecoder):
         if rotary_width is not None:
             if type(rotary_width) is not int or not 2 <= rotary_width <= self.head_dim or rotary_width % 2:
                 raise ValueError("Bailing rotary_dim must be even and between two and head_dim")
-            rope = config.get("rope_parameters") or config.get("rope_scaling") or {}
+            rope = rotary_parameters(config)
             if rotary_width != self.rotary_width and any("partial_rotary_factor" in item for item in (rope, config)):
                 raise ValueError("Conflicting Bailing rotary widths")
             self.rotary_width = rotary_width
@@ -150,25 +152,3 @@ class StandaloneBailingMoe(_StandaloneDecoder):
         if config["num_experts"] is None or config["first_k_dense_replace"] >= config["num_hidden_layers"]:
             return index
         return normalize_expert_index(index, config["num_experts"], config["hidden_size"], config["moe_intermediate_size"], "Bailing")
-
-
-def _validate_routing(config):
-    count = _positive_int(config["num_experts"], "num_experts")
-    selected = _positive_int(config["num_experts_per_tok"], "num_experts_per_tok")
-    inner = _positive_int(config["moe_intermediate_size"], "moe_intermediate_size")
-    shared = config["num_shared_experts"]
-    if shared is not None and (type(shared) is not int or shared < 0):
-        raise ValueError("num_shared_experts must be null or a nonnegative integer")
-    shared_width = (shared or 0) * inner
-    if config.setdefault("moe_shared_expert_intermediate_size", shared_width) != shared_width:
-        raise ValueError("Inconsistent Bailing shared expert width")
-    if selected > count:
-        raise ValueError("num_experts_per_tok exceeds num_experts")
-    if config["legacy_gqa"]:
-        return
-    groups = _positive_int(config["n_group"], "n_group")
-    keep = _positive_int(config["topk_group"], "topk_group")
-    if count % groups or count // groups < 2 or keep > groups or selected > keep * (count // groups):
-        raise ValueError("Invalid Bailing expert group sizes")
-    if config.get("score_function", "sigmoid") != "sigmoid" or not config.get("moe_router_enable_expert_bias", True):
-        raise ValueError("Bailing 2.0 requires sigmoid routing with correction bias")

@@ -17,7 +17,8 @@ class _Layer(nn.Module):
         self.input_layernorm = _RMSNorm(c["hidden_size"], c["rms_norm_eps"])
         self.post_attention_layernorm = _RMSNorm(c["hidden_size"], c["rms_norm_eps"])
         self.residual_multiplier = c.get("residual_multiplier", 1.0)
-        if c["layers_block_type"][index] == "full_attention":
+        self.full_attention = c["layers_block_type"][index] == "full_attention"
+        if self.full_attention:
             self.self_attn = _Attention(c, index, heads, kv_heads, head_dim, group)
             self.self_attn.scale = c.get("attention_multiplier", 1.0)
         else:
@@ -27,7 +28,7 @@ class _Layer(nn.Module):
 
     def forward(self, x, rotations, mask, recurrent_mask, cache):
         h = self.input_layernorm(x)
-        if hasattr(self, "self_attn"):
+        if self.full_attention:
             update = self.self_attn(h, rotations, mask, cache)
         else:
             update = self.mamba(h, recurrent_mask, cache)

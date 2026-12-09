@@ -9,6 +9,7 @@ from torch.nn import functional as F
 from .checkpoint import rename_checkpoint_prefixes
 from .llama import StandaloneQwen2, _RMSNorm
 from .llava import _activation, _ImageTokenDecoder, _ModalPrefill
+from .model_config import rotary_parameters
 from .nn import apply_rotary, select_multimodal_rotary
 from .qwen3_vl_ops import merge_deepstack
 
@@ -49,7 +50,7 @@ def _text_config(config, family):
     text["model_type"] = "qwen2"
     text["quantization_config"] = config.get("quantization_config")
     text.pop("architectures", None)
-    rotary = dict(text.get("rope_parameters") or text.get("rope_scaling") or {})
+    rotary = dict(rotary_parameters(text))
     rotary.setdefault("rope_theta", text.get("rope_theta", 1000000.0))
     rotary.setdefault("mrope_section", [16, 24, 24])
     if rotary.get("type") == "mrope" or rotary.get("rope_type") == "mrope":

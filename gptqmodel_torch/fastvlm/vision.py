@@ -72,7 +72,7 @@ class MobileCLIPVisionTower(nn.Module):
         self.hidden_size = self.vision_tower.model.conv_exp.out_channels
         self.num_patches_per_side = self.input_image_size // 64
         self.num_patches = self.num_patches_per_side**2
-        self.requires_grad_(getattr(config, "unfreeze_mm_vision_tower", False))
+        self.requires_grad_(config.unfreeze_mm_vision_tower)
 
     def forward(self, images):
         parameter = next(self.parameters())

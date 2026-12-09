@@ -117,7 +117,8 @@ class _HymbaMixer(nn.Module):
         eps = config["rms_norm_eps"]
         self.pre_avg_layernorm1 = _RMSNorm(inner, eps)
         self.pre_avg_layernorm2 = _RMSNorm(inner, eps)
-        if config.get("mamba_inner_layernorms", True):
+        self.inner_norms = config.get("mamba_inner_layernorms", True)
+        if self.inner_norms:
             self.dt_layernorm = _RMSNorm(self.rank, eps)
             self.B_layernorm = _RMSNorm(self.states, eps)
             self.C_layernorm = _RMSNorm(self.states, eps)
@@ -131,7 +132,7 @@ class _HymbaMixer(nn.Module):
         signal = causal_depthwise(self.conv1d, signal.transpose(1, 2), cache, self.index)
         signal = self.activation(signal).transpose(1, 2) * row_mask
         delta, b, c = self.x_proj[0](signal).split((self.rank, self.states, self.states), dim=-1)
-        if hasattr(self, "dt_layernorm"):
+        if self.inner_norms:
             delta, b, c = self.dt_layernorm(delta), self.B_layernorm(b), self.C_layernorm(c)
         time_proj = self.dt_proj[0]
         # The released SSM adds the step bias in FP32 immediately before softplus.
@@ -176,14 +177,15 @@ class _HymbaLayer(nn.Module):
         width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.input_layernorm = _RMSNorm(width, eps)
         self.mamba = _HymbaMixer(config, index, heads, kv_heads, head_dim, group)
-        if config["hymba_has_mlp"]:
+        self.has_mlp = config["hymba_has_mlp"]
+        if self.has_mlp:
             self.pre_moe_layernorm = _RMSNorm(width, eps)
             self.moe = _HymbaExperts(config, group)
 
     def forward(self, hidden, step, rotations, shared):
         mixed, kv = self.mamba(self.input_layernorm(hidden), step, rotations, shared)
         hidden = hidden + mixed
-        if hasattr(self, "moe"):
+        if self.has_mlp:
             hidden = hidden + self.moe(self.pre_moe_layernorm(hidden))
         return hidden, kv
 

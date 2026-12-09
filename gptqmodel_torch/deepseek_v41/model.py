@@ -107,7 +107,7 @@ class StandaloneDeepseekV41(V41Backbone, nn.Module):
         check_source(config.get("gptqmodel_v41_source_quantization") if specs else config["quantization_config"])
         self.config = SimpleNamespace(
             text_config=SimpleNamespace(**text),
-            vision_config=SimpleNamespace(**vision) if vision else None,
+            vision_config=SimpleNamespace(**{"rms_norm_eps": 1e-6, **vision}) if vision else None,
             dtype=torch.bfloat16,
             image_token_id=config.get("image_token_id"),
         )

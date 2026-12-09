@@ -11,6 +11,7 @@ from .llama import _MLP, _Layer, _positive_float, _positive_int, _rotary, _Stand
 from .llama_layers import GatedMLP, swiglu_oai
 from .minimax_m3_attention import MiniMaxM3Cache, MiniMaxM3IndexedAttention, _MiniMaxM3Attention
 from .mixtral import SparseExpertMLP, apply_experts, biased_sigmoid_route, normalize_expert_index
+from .model_config import rotary_parameters
 from .qwen_delta import OffsetRMSNorm
 
 
@@ -164,7 +165,7 @@ class StandaloneMiniMaxM3Text(_StandaloneDecoder):
     def __init__(self, config):
         config = _text_settings(config)
         head_dim = _positive_int(config["head_dim"], "head_dim")
-        rope = config.get("rope_parameters") or config.get("rope_scaling") or {}
+        rope = rotary_parameters(config)
         if not isinstance(rope, dict) or rope.get("rope_type", rope.get("type", "default")) != "default":
             raise ValueError("Expected default MiniMax M3 rotary frequencies")
         rope = dict(rope)

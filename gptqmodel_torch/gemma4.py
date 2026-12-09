@@ -36,7 +36,8 @@ class _Attention(nn.Module):
             self.k_proj = packed_linear(cfg, width, kv * self.dim, group, bias)
             self.k_norm = _Norm(self.dim, eps)
             self.v_norm = _Norm(self.dim, eps, False)
-            if kind != "full_attention" or not cfg.get("attention_k_eq_v", False):
+            self.shared_kv_projection = kind == "full_attention" and cfg.get("attention_k_eq_v", False)
+            if not self.shared_kv_projection:
                 self.v_proj = packed_linear(cfg, width, kv * self.dim, group, bias)
         self.o_proj = packed_linear(cfg, self.heads * self.dim, width, group, bias)
 
@@ -47,7 +48,7 @@ class _Attention(nn.Module):
             k, v = shared_kv[self.kind]
         else:
             raw = self.k_proj(x).reshape(shape)
-            v = self.v_proj(x).reshape(shape) if hasattr(self, "v_proj") else raw
+            v = raw if self.shared_kv_projection else self.v_proj(x).reshape(shape)
             k = apply_rotary(self.k_norm(raw).transpose(1, 2), *rotation)
             v = self.v_norm(v).transpose(1, 2)
             if cache is not None:
