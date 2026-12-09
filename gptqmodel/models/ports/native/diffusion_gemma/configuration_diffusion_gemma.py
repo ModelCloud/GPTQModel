@@ -71,6 +71,8 @@ class DiffusionGemmaTextConfig(PreTrainedConfig):
     vocab_size: int = 262_144
     hidden_size: int = 2304
     intermediate_size: int = 9216
+    use_double_wide_mlp: bool = False
+    num_kv_shared_layers: int = 0
     num_hidden_layers: int = 30
     num_attention_heads: int = 8
     num_key_value_heads: int = 4
