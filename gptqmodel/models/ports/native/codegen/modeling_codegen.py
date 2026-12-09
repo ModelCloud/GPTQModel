@@ -4,18 +4,11 @@
 
 import torch
 from torch import nn
-from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
-from transformers.masking_utils import create_causal_mask
 from transformers.modeling_layers import (
     GradientCheckpointingLayer,
 )
-from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
-from transformers.utils import can_return_tuple
-from transformers.utils.deprecation import deprecate_kwarg
-from transformers.utils.generic import merge_with_config_defaults
-from transformers.utils.output_capturing import capture_outputs
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.gptj_ops import apply_rotary_pos_emb as apply_rotary_pos_emb
@@ -24,6 +17,7 @@ from gptqmodel_torch.gptj_ops import eager_attention_forward as eager_attention_
 from gptqmodel_torch.gptj_ops import rotate_every_two as rotate_every_two
 
 from ..auto import NativePreTrainedModel
+from ..gptj.modeling_gptj import GPTJBlock, GPTJForCausalLM, GPTJModel
 from .configuration_codegen import CodeGenConfig
 
 
@@ -107,19 +101,7 @@ class CodeGenBlock(GradientCheckpointingLayer):
         self.attn = CodeGenAttention(config, layer_idx)
         self.mlp = CodeGenMLP(config.n_inner or 4 * config.n_embd, config)
 
-    def forward(
-        self,
-        hidden_states,
-        attention_mask=None,
-        position_ids=None,
-        cache=None,
-        use_cache=False,
-        position_embeddings=None,
-        **kwargs,
-    ):
-        normalized = self.ln_1(hidden_states)
-        attended, _ = self.attn(normalized, position_embeddings, attention_mask, cache=cache, **kwargs)
-        return attended + self.mlp(normalized) + hidden_states
+    forward = GPTJBlock.forward
 
 
 class CodeGenPreTrainedModel(NativePreTrainedModel):
@@ -161,45 +143,7 @@ class CodeGenModel(CodeGenPreTrainedModel):
     def set_input_embeddings(self, value):
         self.wte = value
 
-    @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
-    @merge_with_config_defaults
-    @capture_outputs
-    def forward(
-        self,
-        input_ids=None,
-        cache=None,
-        attention_mask=None,
-        token_type_ids=None,
-        position_ids=None,
-        inputs_embeds=None,
-        use_cache=None,
-        **kwargs,
-    ):
-        if (input_ids is None) == (inputs_embeds is None):
-            raise ValueError("Provide exactly one of input_ids and inputs_embeds.")
-        if inputs_embeds is None:
-            inputs_embeds = self.wte(input_ids)
-        if use_cache and cache is None:
-            cache = DynamicCache(config=self.config)
-        if position_ids is None:
-            offset = cache.get_seq_length() if cache is not None else 0
-            position_ids = (torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device) + offset).unsqueeze(0)
-        mask = create_causal_mask(self.config, inputs_embeds, attention_mask, cache, position_ids)
-        if token_type_ids is not None:
-            inputs_embeds = inputs_embeds + self.wte(token_type_ids)
-        hidden = self.drop(inputs_embeds)
-        rotations = self.rotary_emb(hidden, position_ids)
-        for layer in self.h:
-            hidden = layer(
-                hidden,
-                attention_mask=mask,
-                position_ids=position_ids,
-                cache=cache,
-                use_cache=use_cache,
-                position_embeddings=rotations,
-                **kwargs,
-            )
-        return BaseModelOutputWithPast(last_hidden_state=self.ln_f(hidden), cache=cache)
+    forward = GPTJModel.forward
 
 
 class CodeGenForCausalLM(CodeGenPreTrainedModel, GenerationMixin):
@@ -214,42 +158,7 @@ class CodeGenForCausalLM(CodeGenPreTrainedModel, GenerationMixin):
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=True)
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
-    @can_return_tuple
-    def forward(
-        self,
-        input_ids=None,
-        cache=None,
-        attention_mask=None,
-        token_type_ids=None,
-        position_ids=None,
-        inputs_embeds=None,
-        labels=None,
-        use_cache=None,
-        logits_to_keep=0,
-        **kwargs,
-    ):
-        result = self.transformer(
-            input_ids=input_ids,
-            token_type_ids=token_type_ids,
-            attention_mask=attention_mask,
-            position_ids=position_ids,
-            cache=cache,
-            inputs_embeds=inputs_embeds,
-            use_cache=use_cache,
-            **kwargs,
-        )
-        logits = self.lm_head(slice_logits_to_keep(result.last_hidden_state, logits_to_keep)).float()
-        loss = None
-        if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)
-        return CausalLMOutputWithPast(
-            loss=loss,
-            logits=logits,
-            cache=result.cache,
-            hidden_states=result.hidden_states,
-            attentions=result.attentions,
-        )
+    forward = GPTJForCausalLM.forward
 
 
 __all__ = ["CodeGenForCausalLM", "CodeGenModel", "CodeGenPreTrainedModel"]
