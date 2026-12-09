@@ -45,7 +45,7 @@ def _rope_config(config):
     linear = kind == "linear" and config["model_type"] == "instella"
     if config["model_type"] == "instella" and kind != "default" and not linear:
         raise ValueError(f"Unsupported Instella rotary type {kind!r}")
-    mla = config["model_type"] in ("axk1", "deepseek_v2", "deepseek_v3", "deepseek_v32", "kimi_k2")
+    mla = config["model_type"] in ("axk1", "deepseek_v2", "deepseek_v3", "deepseek_v32", "glm_moe_dsa", "kimi_k2")
     scaled_rotary = config["model_type"] in (
         "internlm2", "deci", "nemotron-nas", "mobilellm", "nanbeige",
         "hunyuan_v1_dense", "hunyuan_v1_moe",
@@ -198,6 +198,7 @@ def _validate(config, family, *, dense_projections=False):
         "axk1": "AXK1",
         "deepseek_v2": "DeepseekV2",
         "glm4_moe": "Glm4Moe",
+        "glm_moe_dsa": "GlmMoeDsa",
         "solar_open": "SolarOpen",
         "deepseek_v3": "DeepseekV3",
         "deepseek_v32": "DeepseekV32",
@@ -297,7 +298,7 @@ def _validate(config, family, *, dense_projections=False):
     if head_dim % 2:
         raise ValueError("head_dim must be even for rotary embeddings")
     uniform_attention = "sliding_attention" if window else "full_attention"
-    if family == "deepseek_v32":
+    if family in ("deepseek_v32", "glm_moe_dsa"):
         uniform_attention = "indexed_attention"
     if (
         not is_qwen
@@ -1122,6 +1123,7 @@ _DECODERS = {
     "glm": (".glm", "StandaloneGlm"),
     "glm4_moe_lite": (".glm_mla", "StandaloneGlm4MoeLite"),
     "glm4_moe": (".glm4_moe", "StandaloneGlm4Moe"),
+    "glm_moe_dsa": (".glm_moe_dsa", "StandaloneGlmMoeDsa"),
     "glm4": (".glm", "StandaloneGlm4"),
     "glm4v": (".glm_vision", "StandaloneGlm4V"),
     "glm4v_moe": (".glm_vision", "StandaloneGlm4VMoe"),

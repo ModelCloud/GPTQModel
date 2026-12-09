@@ -4,6 +4,8 @@
 
 from transformers.utils.output_capturing import OutputRecorder
 
+from gptqmodel_torch.mla import glm_index_scores
+
 from ..deepseek_v3 import modeling_deepseek_v3 as core
 from ..deepseek_v32 import modeling_deepseek_v32 as indexed
 from .configuration_glm_moe_dsa import GlmMoeDsaConfig
@@ -15,6 +17,9 @@ class GlmMoeDsaRMSNorm(core.DeepseekV3RMSNorm):
 
 class GlmMoeDsaIndexer(indexed.DeepseekV32Indexer):
     rotate = staticmethod(core.apply_rotary_pos_emb_interleave)
+
+    def combine_scores(self, dot, weights):
+        return glm_index_scores(dot, weights, self.head_dim)
 
 
 class GlmMoeDsaAttention(core.DeepseekV3Attention):
@@ -44,6 +49,8 @@ class GlmMoeDsaRotaryEmbedding(core.DeepseekV3RotaryEmbedding):
 
 
 class GlmMoeDsaTopkRouter(core.DeepseekV3TopkRouter):
+    inactive_router_score = float("-inf")
+
     def __init__(self, config):
         super().__init__(config)
         self.top_k = config.num_experts_per_tok

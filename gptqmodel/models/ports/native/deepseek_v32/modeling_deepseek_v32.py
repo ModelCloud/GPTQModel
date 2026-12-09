@@ -8,7 +8,6 @@ from transformers.masking_utils import create_compression_mask
 from transformers.utils.output_capturing import OutputRecorder
 
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
-from ..deepseek_v3.modeling_deepseek_v3 import apply_rotary_pos_emb_interleave, yarn_apply_mscale
 from .configuration_deepseek_v32 import DeepseekV32Config
 
 
@@ -51,9 +50,9 @@ class DeepseekV32Indexer(nn.Module):
         k = k.masked_fill(~valid.unsqueeze(-1), 0).gather(1, order.unsqueeze(-1).expand_as(k))
         if cache is not None:
             k = cache.update_compressed_states(k, self.layer_idx, attention_mask, length)
-        dot = (q.float() @ k.float().transpose(1, 2).unsqueeze(1)).relu()
-        weights = self.weights_proj(hidden_states).transpose(1, 2).unsqueeze(-1)
-        scores = (dot * weights).sum(1)
+        dot = q.float() @ k.float().transpose(1, 2).unsqueeze(1)
+        weights = self.weights_proj(hidden_states.to(self.weights_proj.weight.dtype))
+        scores = self.combine_scores(dot, weights)
         ranks = attention_mask[:, 1:] - 1
         physical = torch.arange(ranks.shape[1], device=k.device)
         live = attention_mask.diff(dim=1) > 0
@@ -63,6 +62,9 @@ class DeepseekV32Indexer(nn.Module):
         values, index = scores.topk(min(self.index_topk, scores.shape[-1]), dim=-1)
         index = index.masked_fill(values.isneginf(), -1)
         return nn.functional.pad(index.int(), (0, self.index_topk - index.shape[-1]), value=-1)
+
+    def combine_scores(self, dot, weights):
+        return (dot.relu() * weights.transpose(1, 2).unsqueeze(-1)).sum(1)
 
 
 def indexed_attention_mask(states, indices, capacity, implementation):

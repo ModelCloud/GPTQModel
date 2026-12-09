@@ -11,6 +11,8 @@ from .nn import apply_rotary_prefix
 
 
 class _Indexer(nn.Module):
+    input_interleaved = False
+
     def __init__(self, config, group):
         super().__init__()
         width = config["hidden_size"]
@@ -23,7 +25,7 @@ class _Indexer(nn.Module):
         self.weights_proj = nn.Linear(width, self.heads, bias=False)
 
     def rotate(self, tensor, rotations):
-        return apply_rotary_prefix(tensor, *rotations)
+        return apply_rotary_prefix(tensor, *rotations, input_interleaved=self.input_interleaved)
 
     def key(self, hidden, rotations):
         return self.rotate(self.k_norm(self.wk(hidden)).unsqueeze(1), rotations)
@@ -31,8 +33,9 @@ class _Indexer(nn.Module):
     def select(self, hidden, query_residual, rotations, keys, mask):
         query = self.wq_b(query_residual).unflatten(-1, (self.heads, self.head_dim)).transpose(1, 2)
         query = self.rotate(query, rotations)
-        scores = (query.float() @ keys.float().transpose(-1, -2)).relu()
-        scores = (scores * self.weights_proj(hidden).transpose(1, 2).unsqueeze(-1)).sum(1)
+        dot = query.float() @ keys.float().transpose(-1, -2)
+        weights = self.weights_proj(hidden.to(self.weights_proj.weight.dtype))
+        scores = self.combine_scores(dot, weights)
         length, capacity = scores.shape[-2:]
         positions = torch.arange(capacity, device=hidden.device)
         causal = positions <= positions[-length:, None]
@@ -43,11 +46,16 @@ class _Indexer(nn.Module):
         selected = torch.zeros_like(scores, dtype=torch.bool).scatter_(-1, indices, values.isfinite())
         return hidden.new_zeros(selected.shape).masked_fill(~selected, torch.finfo(hidden.dtype).min).unsqueeze(1)
 
+    def combine_scores(self, dot, weights):
+        return (dot.relu() * weights.transpose(1, 2).unsqueeze(-1)).sum(1)
+
 
 class _IndexedAttention(_LatentAttention):
+    indexer_class = _Indexer
+
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
-        self.indexer = _Indexer(config, group)
+        self.indexer = self.indexer_class(config, group)
 
 
 class _IndexedLayer(_DeepseekLayer):

@@ -248,12 +248,15 @@ class _K2HorizonPlan(_RoutedGatedPlan):
 
 class _MlaPlan(_RoutedGatedPlan):
     def attention_groups(self, layer):
+        indexer = getattr(layer.self_attn, "indexer", None)
+        index_key = ("self_attn.indexer.wk",) if indexer is not None else ()
+        index_query = ("self_attn.indexer.wq_b",) if indexer is not None else ()
         if hasattr(layer.self_attn, "q_proj"):
             query_input, query_expansion = "self_attn.q_proj", ()
         else:
-            query_input, query_expansion = "self_attn.q_a_proj", (("self_attn.q_b_proj",),)
+            query_input, query_expansion = "self_attn.q_a_proj", (("self_attn.q_b_proj", *index_query),)
         return (
-            (query_input, "self_attn.kv_a_proj_with_mqa"),
+            (query_input, "self_attn.kv_a_proj_with_mqa", *index_key),
             *query_expansion,
             ("self_attn.kv_b_proj",),
             self.groups[1],
@@ -364,7 +367,7 @@ _CALIBRATION_PLANS.update(dict.fromkeys(
     ("cohere2_moe", "dots1", "glm4_moe", "sarvam_moe", "solar_open"), _RoutedGatedPlan(shared_path="mlp.shared_experts"),
 ))
 _CALIBRATION_PLANS.update(dict.fromkeys(
-    ("deepseek_v2", "deepseek_v3", "kimi_k2", "minicpm3", "sarvam_mla", "youtu"),
+    ("deepseek_v2", "deepseek_v3", "glm_moe_dsa", "kimi_k2", "minicpm3", "sarvam_mla", "youtu"),
     _MlaPlan(shared_path="mlp.shared_experts"),
 ))
 _CALIBRATION_PLANS.update(dict.fromkeys(("falcon", "refinedweb", "refinedwebmodel"), _FALCON))

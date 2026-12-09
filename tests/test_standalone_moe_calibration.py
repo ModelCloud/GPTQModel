@@ -247,6 +247,7 @@ def test_mixtral_calibrates_routed_experts_in_a_clean_process(tmp_path, checkpoi
     ("glm4_moe", 26), ("sarvam_moe", 26), ("solar_open", 38), ("dots1", 26),
     ("deepseek_v2", 28), ("deepseek_v2_lite", 26), ("deepseek_v3", 28), ("sarvam_mla", 26),
     ("deepseek_v3_fp8", 28), ("kimi_k2_fp8", 28),
+    ("glm_moe_dsa_fp8", 32),
 ])
 def test_routed_calibration_plans_pack_all_projections(tmp_path, family, expected_projections):
     _worker(tmp_path, family, str(expected_projections))
@@ -331,6 +332,8 @@ def _run_family(root, family, expected_projections):
         },
         "deepseek_v3": {**mla, "num_nextn_predict_layers": 1},
         "kimi_k2": {**mla, "hidden_size": 64, "n_group": 1},
+        "glm_moe_dsa": {**mla, "index_n_heads": 4, "index_head_dim": 16, "index_topk": 3,
+                       "num_nextn_predict_layers": 1},
         "sarvam_mla": {**mla, "q_lora_rank": None, "n_group": 1, "num_experts": 4, "num_shared_experts": 1},
         "qwen3_moe": {"mlp_only_layers": [0]},
         "mellum": {
@@ -357,7 +360,7 @@ def _run_family(root, family, expected_projections):
         source_config = {**config, "quantization_config": metadata}
     (source / "config.json").write_text(json.dumps(source_config))
     mtp = "model.layers.2.eh_proj.weight"
-    if family in {"glm4_moe", "deepseek_v3"}:
+    if family in {"glm4_moe", "deepseek_v3", "glm_moe_dsa"}:
         checkpoint[mtp] = torch.ones(32, 64)
     rotary = "model.layers.0.self_attn.rotary_emb.inv_freq"
     if family == "kimi_k2":

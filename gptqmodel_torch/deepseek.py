@@ -14,7 +14,7 @@ from .checkpoint import CheckpointIndexView
 from .llama import _MLP, _Layer, _positive_int, _RMSNorm, _StandaloneDecoder, packed_linear
 from .mixtral import apply_experts, normalize_expert_index
 from .mla import deepseek_v2_topk, deepseek_v3_topk, expand_mla_key_value, rotate_complex_pairs
-from .nn import apply_rotary
+from .nn import apply_rotary_prefix
 
 
 class _LatentAttention(nn.Module):
@@ -57,9 +57,7 @@ class _LatentAttention(nn.Module):
         if self.v2:
             half = self.rope_width // 2
             return rotate_complex_pairs(tensor, torch.complex(cos[..., :half], sin[..., :half]))
-        if self.interleave:
-            tensor = tensor.unflatten(-1, (-1, 2)).transpose(-1, -2).flatten(-2)
-        return apply_rotary(tensor, cos, sin)
+        return apply_rotary_prefix(tensor, cos, sin, input_interleaved=self.interleave)
 
     def forward(self, x, rotations, mask, cache):
         if hasattr(self, "q_proj"):
@@ -100,6 +98,7 @@ class _LatentAttention(nn.Module):
 class _RoutedMLP(nn.Module):
     expert_class = _MLP
     wide_expert_sum = False
+    inactive_router_score = 0
 
     def __init__(self, config, group):
         super().__init__()
@@ -129,7 +128,10 @@ class _RoutedMLP(nn.Module):
         )
         if self.v2:
             return deepseek_v2_topk(logits, config.get("topk_method", "greedy"), *routing)
-        return deepseek_v3_topk(logits, self.gate.e_score_correction_bias, *routing, corrected_weights=corrected_weights)
+        return deepseek_v3_topk(
+            logits, self.gate.e_score_correction_bias, *routing,
+            inactive_score=self.inactive_router_score, corrected_weights=corrected_weights,
+        )
 
     def router_logits(self, tokens):
         return F.linear(tokens.float(), self.gate.weight.float())

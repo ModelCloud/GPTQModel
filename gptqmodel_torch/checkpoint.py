@@ -413,7 +413,8 @@ def _quantize_checkpoint(
     fp8_block = None
     source_quant = config.get("quantization_config")
     if (
-        config.get("model_type") in ("bailing_hybrid", "deepseek_v3", "kimi_k2", "minimax_m2") and isinstance(source_quant, dict)
+        config.get("model_type") in ("bailing_hybrid", "deepseek_v3", "glm_moe_dsa", "kimi_k2", "minimax_m2")
+        and isinstance(source_quant, dict)
         and source_quant.get("quant_method") == "fp8"
     ):
         from .fp8_checkpoint import block_fp8_shape

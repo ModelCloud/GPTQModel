@@ -19,7 +19,7 @@ from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.mla import deepseek_v3_topk, expand_mla_key_value
 
-from ...dbrx_ops import apply_rotary_pos_emb, eager_attention_forward, repeat_kv, rotate_half
+from ...dbrx_ops import apply_rotary_pos_emb, eager_attention_forward
 from ..mistral import modeling_mistral as mistral
 from .configuration_deepseek_v3 import DeepseekV3Config
 
@@ -172,6 +172,8 @@ class DeepseekV3Experts(nn.Module):
 
 
 class DeepseekV3TopkRouter(nn.Module):
+    inactive_router_score = 0
+
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -186,6 +188,7 @@ class DeepseekV3TopkRouter(nn.Module):
         weights, indices = deepseek_v3_topk(
             logits, self.e_score_correction_bias, cfg.n_group, cfg.topk_group,
             cfg.num_experts_per_tok, cfg.norm_topk_prob, cfg.routed_scaling_factor,
+            inactive_score=self.inactive_router_score,
         )
         return logits, weights, indices
 
