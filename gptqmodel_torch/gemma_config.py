@@ -83,3 +83,61 @@ def gemma3n_text_config(config):
             ]
         }
     return cfg
+
+
+def gemma_decoder_config(config, family):
+    config = config.copy()
+    title = {"gemma3_text": "Gemma3", "vaultgemma": "VaultGemma"}.get(family, family.capitalize())
+    if config.get("model_type") != family or config.get("architectures") not in (
+        None,
+        [],
+        [title + "ForCausalLM"],
+    ):
+        raise ValueError(f"Expected {title} dense causal LM checkpoint")
+    if any(
+        config.get(key)
+        for key in ("use_bidirectional_attention", "mlp_bias", "is_encoder_decoder", "vision_config")
+    ):
+        raise ValueError(f"Unsupported {title} causal decoder configuration")
+    _positive_int(config.get("hidden_size"), "hidden_size")
+    layers = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+    heads = _positive_int(config.get("num_attention_heads"), "num_attention_heads")
+    kv = _positive_int(
+        config.get("num_key_value_heads", 16 if family == "gemma" else 4), "num_key_value_heads"
+    )
+    head_dim = _positive_int(config.get("head_dim", 256), "head_dim")
+    _positive_int(config.get("vocab_size"), "vocab_size")
+    _positive_int(config.get("intermediate_size"), "intermediate_size")
+    config["rms_norm_eps"] = _positive_float(config.get("rms_norm_eps", 1e-6), "rms_norm_eps")
+    if heads % kv or head_dim % 2:
+        raise ValueError("Invalid Gemma query/KV head configuration")
+    config["head_dim"] = head_dim
+    config["num_key_value_heads"] = kv
+    config.setdefault("tie_word_embeddings", True)
+    if family != "gemma":
+        config.setdefault("query_pre_attn_scalar", 256)
+        config.setdefault("attn_logit_softcapping", 50.0)
+        config.setdefault("final_logit_softcapping", 30.0)
+        _positive_float(config["query_pre_attn_scalar"], "query_pre_attn_scalar")
+        for key in ("attn_logit_softcapping", "final_logit_softcapping"):
+            if config[key] is not None:
+                _positive_float(config[key], key)
+        schedule = config.get("layer_types")
+        if schedule is None:
+            schedule = ["sliding_attention" if i % 2 == 0 else "full_attention" for i in range(layers)]
+        if (
+            not isinstance(schedule, (list, tuple))
+            or len(schedule) != layers
+            or any(v not in ("sliding_attention", "full_attention") for v in schedule)
+        ):
+            raise ValueError("Invalid Gemma 2 layer_types")
+        window = config.get("sliding_window", 4096)
+        if "sliding_attention" in schedule:
+            _positive_int(window, "sliding_window")
+        windows = tuple(window if kind == "sliding_attention" else None for kind in schedule)
+    else:
+        config.setdefault("query_pre_attn_scalar", head_dim)
+        config.setdefault("attn_logit_softcapping", None)
+        config.setdefault("final_logit_softcapping", None)
+        windows = (None,) * layers
+    return config, windows
