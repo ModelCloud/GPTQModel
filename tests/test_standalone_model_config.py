@@ -200,3 +200,19 @@ def test_gemma_activation_alias_is_resolved_by_model_family():
 
     assert gemma_mlp_activation({"model_type": "gemma", "hidden_act": "gelu"}) == "gelu_pytorch_tanh"
     assert gemma_mlp_activation({"model_type": "gemma2", "hidden_activation": "gelu"}) == "gelu"
+
+
+def test_gemma4_schedule_and_rotary_defaults_round_trip_without_mutation():
+    from gptqmodel_torch.gemma_config import gemma4_decoder_config
+
+    source = {
+        "model_type": "gemma4_text", "num_hidden_layers": 2, "layer_types": ["sliding_attention"] * 2,
+        "rope_parameters": {"sliding_attention": {"rope_theta": 10000}, "full_attention": {"rope_theta": 500000}},
+    }
+    options = {"final_full_attention": True, "uses_per_layer_inputs": True}
+    cfg = gemma4_decoder_config(source, "gemma4_text", "Gemma4ForCausalLM", **options)
+    assert cfg["layer_types"] == ["sliding_attention", "full_attention"]
+    assert cfg["rope_parameters"]["full_attention"]["partial_rotary_factor"] == 1
+    assert gemma4_decoder_config(cfg, "gemma4_text", "Gemma4ForCausalLM", **options) == cfg
+    assert source["layer_types"] == ["sliding_attention"] * 2
+    assert "partial_rotary_factor" not in source["rope_parameters"]["full_attention"]

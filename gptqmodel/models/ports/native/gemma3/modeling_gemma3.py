@@ -29,6 +29,7 @@ from gptqmodel_torch.attention import repeat_kv as repeat_kv
 from gptqmodel_torch.attention import softcapped_eager_attention as eager_attention_forward
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
+from gptqmodel_torch.qwen_delta import OffsetRMSNorm
 
 from ..auto import AutoModel, NativePreTrainedModel
 from .configuration_gemma3 import Gemma3Config, Gemma3TextConfig
@@ -44,16 +45,9 @@ class Gemma3TextScaledWordEmbedding(nn.Embedding):
         return super().forward(input_ids) * self.embed_scale.to(self.weight.dtype)
 
 
-class Gemma3RMSNorm(nn.Module):
-    def __init__(self, hidden_size, eps=1e-6):
-        super().__init__()
-        self.weight = nn.Parameter(torch.zeros(hidden_size))
-        self.eps = eps
-
+class Gemma3RMSNorm(OffsetRMSNorm):
     def forward(self, hidden_states):
-        values = hidden_states.float()
-        scale = (values.square().mean(dim=-1, keepdim=True) + self.eps).rsqrt()
-        return ((values * scale) * (1.0 + self.weight.float())).to(hidden_states.dtype)
+        return super().forward(hidden_states)
 
     def extra_repr(self):
         return f"{tuple(self.weight.shape)}, eps={self.eps}"

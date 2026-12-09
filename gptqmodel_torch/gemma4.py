@@ -9,7 +9,7 @@ from torch import nn
 
 from .gemma import GemmaScaledRMSNorm as _Norm
 from .gemma import _gemma_attention, _GemmaEmbedding, _GemmaMLP
-from .gemma_config import gemma_mlp_activation
+from .gemma_config import gemma4_decoder_config, gemma4_layer_configs
 from .llama import _StandaloneDecoder, packed_group_size, packed_linear
 from .nn import apply_rotary, rotary_cos_sin, scaled_embedding_ids
 
@@ -25,18 +25,16 @@ class _Attention(nn.Module):
         self.dim = layer["head_dim"]
         self.heads = layer["num_attention_heads"]
         kv = layer["num_key_value_heads"]
-        if self.heads % kv or self.dim % 2:
-            raise ValueError("Gemma 4 requires divisible query/KV heads and an even rotary width")
         self.repeats = self.heads // kv
         eps = cfg["rms_norm_eps"]
-        bias = cfg.get("attention_bias", False)
+        bias = cfg["attention_bias"]
         self.q_proj = packed_linear(cfg, width, self.heads * self.dim, group, bias)
         self.q_norm = _Norm(self.dim, eps)
         if not shared:
             self.k_proj = packed_linear(cfg, width, kv * self.dim, group, bias)
             self.k_norm = _Norm(self.dim, eps)
             self.v_norm = _Norm(self.dim, eps, False)
-            self.shared_kv_projection = kind == "full_attention" and cfg.get("attention_k_eq_v", False)
+            self.shared_kv_projection = kind == "full_attention" and cfg["attention_k_eq_v"]
             if not self.shared_kv_projection:
                 self.v_proj = packed_linear(cfg, width, kv * self.dim, group, bias)
         self.o_proj = packed_linear(cfg, self.heads * self.dim, width, group, bias)
@@ -71,7 +69,7 @@ class _Layer(nn.Module):
             {
                 **cfg,
                 "intermediate_size": layer["intermediate_size"]
-                * (2 if shared and cfg.get("use_double_wide_mlp") else 1),
+                * (2 if shared and cfg["use_double_wide_mlp"] else 1),
             },
             group,
         )
@@ -105,44 +103,15 @@ class StandaloneGemma4Text(_StandaloneDecoder):
 
     def __init__(self, config):
         nn.Module.__init__(self)
-        if config.get("model_type") != self.family or config.get("architectures") not in (
-            None,
-            [],
-            [self.architecture],
-        ):
-            raise ValueError(f"Expected a {self.architecture} checkpoint")
-        if config.get("enable_moe_block") or config.get("use_bidirectional_attention") == "all":
-            raise ValueError("Standalone Gemma 4 supports dense causal decoding")
-        cfg = {
-            "vocab_size": 262144,
-            "hidden_size": 2304,
-            "intermediate_size": 9216,
-            "num_hidden_layers": 30,
-            "num_attention_heads": 8,
-            "num_key_value_heads": 4,
-            "head_dim": 256,
-            "rms_norm_eps": 1e-6,
-            "tie_word_embeddings": True,
-            **config,
-        }
-        if self.family != "gemma3n_text":
-            cfg["hidden_activation"] = gemma_mlp_activation(cfg)
-        n = cfg["num_hidden_layers"]
-        schedule = list(
-            cfg.get("layer_types") or ["full_attention" if (i + 1) % 6 == 0 else "sliding_attention" for i in range(n)]
+        cfg = gemma4_decoder_config(
+            config, self.family, self.architecture,
+            final_full_attention=self.final_full_attention, uses_per_layer_inputs=self.uses_per_layer_inputs,
         )
-        if len(schedule) != n or not n or any(t not in ("sliding_attention", "full_attention") for t in schedule):
-            raise ValueError("Invalid Gemma 4 attention layer schedule")
-        if self.final_full_attention:
-            schedule[-1] = "full_attention"
-        window = cfg.get("sliding_window", 1024 if self.family == "gemma4_unified_text" else 512)
-        self.layer_windows = tuple(window if kind == "sliding_attention" else None for kind in schedule)
+        schedule = cfg["layer_types"]
+        layers, self.rotary_widths = gemma4_layer_configs(cfg)
+        self.layer_windows = tuple(cfg["sliding_window"] if kind == "sliding_attention" else None for kind in schedule)
         self.mixed_windows = len(set(self.layer_windows)) > 1
         self.window = None if self.mixed_windows else self.layer_windows[0]
-        count = cfg.get("num_kv_shared_layers", 0)
-        first = n - count
-        if not 0 <= count < n or set(schedule[first:]) - set(schedule[:first]):
-            raise ValueError("Each shared Gemma 4 attention type requires a preceding KV producer")
         self.config = cfg
         self.schedule = schedule
         width = cfg["hidden_size"]
@@ -150,46 +119,18 @@ class StandaloneGemma4Text(_StandaloneDecoder):
         group = packed_group_size(cfg)
         self.model = nn.Module()
         self.model.embed_tokens = _GemmaEmbedding(cfg["vocab_size"], width)
-        self.ple_width = cfg.get("hidden_size_per_layer_input", 256) if self.uses_per_layer_inputs else 0
+        self.ple_width = cfg["hidden_size_per_layer_input"]
         if self.ple_width:
             self.model.embed_tokens_per_layer = nn.Embedding(
-                cfg.get("vocab_size_per_layer_input", 262144), n * self.ple_width
+                cfg["vocab_size_per_layer_input"], cfg["num_hidden_layers"] * self.ple_width
             )
-            self.model.per_layer_model_projection = nn.Linear(width, n * self.ple_width, bias=False)
+            self.model.per_layer_model_projection = nn.Linear(width, cfg["num_hidden_layers"] * self.ple_width, bias=False)
             self.model.per_layer_projection_norm = _Norm(self.ple_width, eps)
-        self.model.layers = nn.ModuleList()
-        self.rotary_widths = {}
-        producer_heads = {}
-        overrides = cfg.get("per_layer_config")
-        for index, kind in enumerate(schedule):
-            layer = dict(cfg)
-            if overrides is None and kind == "full_attention":
-                layer["head_dim"] = cfg.get("global_head_dim", 512)
-                if cfg.get("attention_k_eq_v") and cfg.get("num_global_key_value_heads") is not None:
-                    layer["num_key_value_heads"] = cfg["num_global_key_value_heads"]
-            elif overrides is not None:
-                layer.update(overrides.get(str(index), overrides.get(index, {})))
-            dim = layer["head_dim"]
-            if self.rotary_widths.setdefault(kind, dim) != dim:
-                raise ValueError("Gemma 4 layers of one attention type must share rotary width")
-            shared = index >= first
-            source = count > 0 and not shared and kind not in schedule[index + 1 : first]
-            if source:
-                producer_heads[kind] = layer["num_key_value_heads"]
-            if shared and producer_heads[kind] != layer["num_key_value_heads"]:
-                raise ValueError("Shared Gemma 4 KV heads must match their producer")
-            self.model.layers.append(self.block_class(cfg, layer, index, kind, shared, source, group, self.ple_width))
-        self.rotary = cfg.get("rope_parameters") or {
-            "sliding_attention": {"rope_type": "default", "rope_theta": 10000.0},
-            "full_attention": {"rope_type": "proportional", "partial_rotary_factor": 0.25, "rope_theta": 1000000.0},
-        }
-        for kind in self.rotary_widths:
-            r = self.rotary[kind]
-            if (
-                r.get("rope_type", "default") not in ("default", "proportional")
-                or not 0 < r.get("partial_rotary_factor", 1) <= 1
-            ):
-                raise ValueError("Unsupported Gemma 4 rotary parameters")
+        self.model.layers = nn.ModuleList(
+            self.block_class(cfg, {**cfg, **layer}, index, kind, shared, source, group, self.ple_width)
+            for index, (kind, layer, shared, source) in enumerate(layers)
+        )
+        self.rotary = cfg["rope_parameters"]
         self.model.norm = _Norm(width, eps)
         self.lm_head = nn.Linear(width, cfg["vocab_size"], bias=False)
         self.tie_weights()
@@ -200,8 +141,8 @@ class StandaloneGemma4Text(_StandaloneDecoder):
         for kind, dim in self.rotary_widths.items():
             p = self.rotary[kind]
             freq = p["rope_theta"] ** (-torch.arange(0, dim, 2, device=position_ids.device, dtype=torch.float32) / dim)
-            if p.get("rope_type") == "proportional":
-                freq[int(dim * p.get("partial_rotary_factor", 1)) // 2 :] = 0
+            if p["rope_type"] == "proportional":
+                freq[int(dim * p["partial_rotary_factor"]) // 2 :] = 0
             out[kind] = tuple(t.unsqueeze(1) for t in rotary_cos_sin(position_ids, freq, dtype))
         return out
 
@@ -234,7 +175,7 @@ class StandaloneGemma4Text(_StandaloneDecoder):
 
     def project_logits(self, hidden):
         logits = self.lm_head(hidden)
-        cap = self.config.get("final_logit_softcapping")
+        cap = self.config["final_logit_softcapping"]
         return logits if cap is None else (logits / cap).tanh() * cap
 
 

@@ -156,3 +156,94 @@ def gemma_mlp_activation(config):
     if activation not in ("gelu", "gelu_pytorch_tanh", "silu"):
         raise ValueError(f"Unsupported Gemma activation {activation!r}")
     return activation
+
+
+def gemma4_decoder_config(config, family, architecture, *, final_full_attention, uses_per_layer_inputs):
+    if config.get("model_type") != family or config.get("architectures") not in (
+        None,
+        [],
+        [architecture],
+    ):
+        raise ValueError(f"Expected a {architecture} checkpoint")
+    if config.get("enable_moe_block") or config.get("use_bidirectional_attention") == "all":
+        raise ValueError("Standalone Gemma 4 supports dense causal decoding")
+    cfg = {
+        "attention_bias": False, "attention_k_eq_v": False, "use_double_wide_mlp": False,
+        "final_logit_softcapping": None,
+        "vocab_size": 262144,
+        "hidden_size": 2304,
+        "intermediate_size": 9216,
+        "num_hidden_layers": 30,
+        "num_attention_heads": 8,
+        "num_key_value_heads": 4,
+        "head_dim": 256,
+        "rms_norm_eps": 1e-6,
+        "tie_word_embeddings": True,
+        **config,
+    }
+    if family != "gemma3n_text":
+        cfg["hidden_activation"] = gemma_mlp_activation(cfg)
+    n = cfg["num_hidden_layers"]
+    schedule = list(
+        cfg.get("layer_types") or ["full_attention" if (i + 1) % 6 == 0 else "sliding_attention" for i in range(n)]
+    )
+    if len(schedule) != n or not n or any(t not in ("sliding_attention", "full_attention") for t in schedule):
+        raise ValueError("Invalid Gemma 4 attention layer schedule")
+    if final_full_attention:
+        schedule[-1] = "full_attention"
+    window = cfg.get("sliding_window", 1024 if family == "gemma4_unified_text" else 512)
+    count = cfg.setdefault("num_kv_shared_layers", 0)
+    first = n - count
+    if not 0 <= count < n or set(schedule[first:]) - set(schedule[:first]):
+        raise ValueError("Each shared Gemma 4 attention type requires a preceding KV producer")
+    cfg["layer_types"] = schedule
+    cfg["sliding_window"] = window
+    cfg["hidden_size_per_layer_input"] = cfg.get("hidden_size_per_layer_input", 256) if uses_per_layer_inputs else 0
+    cfg.setdefault("vocab_size_per_layer_input", 262144)
+    rotary = cfg.get("rope_parameters") or {
+        "sliding_attention": {"rope_type": "default", "rope_theta": 10000.0},
+        "full_attention": {"rope_type": "proportional", "partial_rotary_factor": 0.25, "rope_theta": 1000000.0},
+    }
+    rotary = dict(rotary)
+    for kind in dict.fromkeys(schedule):
+        r = {"rope_type": "default", "partial_rotary_factor": 1, **rotary[kind]}
+        rotary[kind] = r
+        if (
+            r["rope_type"] not in ("default", "proportional")
+            or not 0 < r["partial_rotary_factor"] <= 1
+        ):
+            raise ValueError("Unsupported Gemma 4 rotary parameters")
+    cfg["rope_parameters"] = rotary
+    return cfg
+
+
+def gemma4_layer_configs(cfg):
+    schedule = cfg["layer_types"]
+    count = cfg["num_kv_shared_layers"]
+    first = len(schedule) - count
+    layers = []
+    rotary_widths = {}
+    owners = {kind: index for index, kind in enumerate(schedule[:first])} if count else {}
+    producer_heads = {}
+    overrides = cfg.get("per_layer_config")
+    for index, kind in enumerate(schedule):
+        layer = {key: cfg[key] for key in ("head_dim", "num_attention_heads", "num_key_value_heads", "intermediate_size")}
+        if overrides is None and kind == "full_attention":
+            layer["head_dim"] = cfg.get("global_head_dim", 512)
+            if cfg["attention_k_eq_v"] and cfg.get("num_global_key_value_heads") is not None:
+                layer["num_key_value_heads"] = cfg["num_global_key_value_heads"]
+        elif overrides is not None:
+            layer.update(overrides.get(str(index), overrides.get(index, {})))
+        dim = layer["head_dim"]
+        if layer["num_attention_heads"] % layer["num_key_value_heads"] or dim % 2:
+            raise ValueError("Gemma 4 requires divisible query/KV heads and an even rotary width")
+        if rotary_widths.setdefault(kind, dim) != dim:
+            raise ValueError("Gemma 4 layers of one attention type must share rotary width")
+        shared = index >= first
+        source = owners.get(kind) == index
+        if source:
+            producer_heads[kind] = layer["num_key_value_heads"]
+        if shared and producer_heads[kind] != layer["num_key_value_heads"]:
+            raise ValueError("Shared Gemma 4 KV heads must match their producer")
+        layers.append((kind, layer, shared, source))
+    return layers, rotary_widths
