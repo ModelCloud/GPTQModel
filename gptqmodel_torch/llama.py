@@ -78,10 +78,11 @@ def _rope_config(config):
         and scaling.get("partial_rotary_factor", config.get("partial_rotary_factor", 1.0)) != 1
     ):
         raise ValueError("Llama requires full-head rotary embeddings")
-    rope = {
-        "type": kind,
-        "theta": _positive_float(scaling.get("rope_theta", config.get("rope_theta", 10000)), "rope_theta"),
-    }
+    default_theta = None if config["model_type"] == "olmo_hybrid" else 10000
+    theta = scaling.get("rope_theta", config.get("rope_theta", default_theta))
+    if config["model_type"] == "olmo_hybrid" and kind == "default" and theta is None:
+        return None
+    rope = {"type": kind, "theta": _positive_float(theta, "rope_theta")}
     if scaled_rotary:
         rope["factor"] = _positive_float(scaling.get("factor", 1.0), "factor")
         if rope["factor"] < 1:
@@ -181,6 +182,7 @@ def _validate(config, family, *, dense_projections=False):
         "nemotron_h_puzzle": "NemotronHPuzzle",
         "falcon_h1": "FalconH1",
         "flex_olmo": "FlexOlmo",
+        "olmo_hybrid": "OlmoHybrid",
         "gpt_oss": "GptOss",
         "grinmoe": "GRINMoE",
         "nanochat": "NanoChat",
@@ -299,7 +301,7 @@ def _validate(config, family, *, dense_projections=False):
     if (
         not is_qwen
         and not mixed_schedule
-        and family not in ("lfm2", "lfm2_moe", "lfm3", "minimax_m3_vl_text", "solar_open2", "kimi_linear")
+        and family not in ("lfm2", "lfm2_moe", "lfm3", "minimax_m3_vl_text", "solar_open2", "kimi_linear", "olmo_hybrid")
         and config.get("layer_types") is not None
         and config["layer_types"]
         != [uniform_attention] * config["num_hidden_layers"]
@@ -1153,6 +1155,7 @@ _DECODERS = {
     "olmo": (".olmo", "StandaloneOlmo"),
     "olmo2": (".olmo2", "StandaloneOlmo2"),
     "olmo3": (".olmo", "StandaloneOlmo3"),
+    "olmo_hybrid": (".olmo_hybrid", "StandaloneOlmoHybrid"),
     "olmoe": (".olmoe", "StandaloneOlmoe"),
     "flex_olmo": (".olmo2", "StandaloneFlexOlmo"),
     "openai-gpt": (".classic_gpt", "StandaloneOpenAIGPT"),

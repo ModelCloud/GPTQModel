@@ -654,6 +654,20 @@ The LFM2-MoE route retains released `w1`, `w3`, and `w2` expert names. It reads 
 
 FlexOlmo combines OLMo 2 full attention and post-branch normalization with OLMoE expert routing. The standalone converter accepts released split expert tensors and fused OLMoE expert banks, and emits independently packed expert projections for AWQ GEMM or GPTQ. Continuous dispatch uses the shared paged KV cache from prefill onward.
 
+Olmo Hybrid alternates gated-delta layers and OLMo 2 full-attention layers. The released base, Think SFT, and Instruct SFT and DPO checkpoints use full attention without rotary positions. The loader joins each released query, key, and value depthwise kernel in checkpoint order and accepts the fused kernel used by existing packed checkpoints.
+
+Use group size 128 for the released dimensions. AWQ GEMM and GPTQ v2 keep the small recurrent decay and update gates in floating point. With calibration rows, GPTQ shares the recurrent input covariance across Q, K, V, and the output gate, then replays those packed projections to calibrate the recurrent output projection. Continuous decoding carries convolution and recurrent state for the linear layers and paged KV for the full-attention layers.
+
+```mermaid
+flowchart LR
+    source[Released or packed checkpoint] --> normalize[Normalize convolution ownership]
+    normalize --> layers{Layer type}
+    layers --> delta[Gated delta and recurrent state]
+    layers --> attention[Full attention and paged KV]
+    delta --> decode[Interleaved decoding]
+    attention --> decode
+```
+
 The `afmoe` route covers Arcee Trinity Nano Preview, Mini, and Large Preview checkpoint layouts. It applies rotary positions on sliding-window attention layers, keeps global attention unrotated, and gates each output channel before the attention output projection. Router correction biases stay in FP32 and influence expert selection. The selected expert weights use the original scores, and the router gate stays in the activation dtype.
 
 | Route | Before | After |
