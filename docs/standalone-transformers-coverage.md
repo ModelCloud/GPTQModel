@@ -969,6 +969,18 @@ The `spark2_5` route uses the released fused QKV names and tied embeddings. AWQ 
 
 The decoder keeps the residual stream in FP32 and applies rotary positions from physical cache slots. Sliding layers release pages outside their window while full attention layers keep the entire sequence. Dense checkpoint inputs can use the local Tokenicer wheel with the release's serialized tokenizer. [Spark X2.5 1.7B](https://huggingface.co/XHToken/Spark-X2.5-1.7B/tree/7552f08b85980cb9fe68c29213554293cb79bc07) · [Spark X2.5 4B](https://huggingface.co/XHToken/Spark-X2.5-4B/tree/607bb1f124c3fa3377fdb01a636ef1b76acf7e00) · [Spark X2.6 1.7B](https://huggingface.co/XHToken/Spark-X2.6-1.7B/tree/68502687140ab16c523253f667bc9c74265da7e0) · [Spark X2.6 4B](https://huggingface.co/XHToken/Spark-X2.6-4B/tree/17e5f5b18c36bf32f2a91032070746dc94a7aaf0)
 
+## Ouro recurrent text generation
+
+The `ouro` route converts the 1.4B and 2.6B releases to weight-only INT4 AWQ GEMM or GPTQ v2. It packs decoder projections and keeps embeddings, normalization weights, the early-exit gate, and the output head dense.
+
+| Operation | Previous standalone behavior | Current standalone behavior |
+| --- | --- | --- |
+| Dense checkpoint conversion | Unsupported | AWQ GEMM and GPTQ v2 |
+| Text decoding | Unsupported | Cached generation with recurrent and tokenwise exit selection |
+| Continuous dispatch | Unsupported | Paged KV and radix prompt reuse across all recurrent steps |
+
+Each physical layer shares its weights across recurrent steps and owns distinct KV slots for each step. The dispatcher retains those slots even when a token's logits use an earlier step. Direct decoding also accepts `exit_at_step`, `exit_threshold`, and the configured weighted exit policy. [Ouro 1.4B](https://huggingface.co/ByteDance/Ouro-1.4B/tree/574fa66cb8bf5abdc979642d01cf2b79b16bfab1) · [Ouro 2.6B](https://huggingface.co/ByteDance/Ouro-2.6B/tree/1ed04250da1a9936042725d302e81c8fa2ab5abd)
+
 ## Reusing port implementations
 
 Keep the installed Transformers implementation as the development oracle for the integrated surface. Move shared inference code into ordinary modules under `gptqmodel_torch`. Existing integrated ports can import those modules and keep their Transformers-facing config, pretrained-model, processor and output wrappers. The standalone loader imports the shared modules directly. This direction avoids importing `gptqmodel` during standalone startup and avoids installing a substitute package named `transformers`.
