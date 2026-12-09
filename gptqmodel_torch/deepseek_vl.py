@@ -33,24 +33,28 @@ class _SiglipEncoder(nn.Module):
             self.head.layernorm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
             self.head.mlp = _VisionMLP(config)
 
-    def forward(self, pixels):
+    def forward(self, pixels, *, feature_indices=None):
         patch = self.embeddings.patch_embedding
         if pixels.ndim != 4 or pixels.size(1) != patch.in_channels or tuple(pixels.shape[-2:]) != self.size:
             raise ValueError(
-                f"DeepSeek-VL expects [images, {patch.in_channels}, {self.size[0]}, {self.size[1]}] pixels"
+                f"SigLIP expects [images, {patch.in_channels}, {self.size[0]}, {self.size[1]}] pixels"
             )
         tokens = patch(pixels.to(dtype=patch.weight.dtype)).flatten(2).transpose(1, 2)
         tokens = tokens + self.embeddings.position_embedding.weight
-        return self.encode_tokens(tokens)
+        return self.encode_tokens(tokens, feature_indices=feature_indices)
 
-    def encode_tokens(self, tokens, attention_mask=None, *, feature_layer=None):
+    def encode_tokens(self, tokens, attention_mask=None, *, feature_layer=None, feature_indices=None):
         layers = self.encoder.layers
         if feature_layer is not None:
             depth = range(len(layers) + 1)[feature_layer]
             layers = layers[:depth]
-        for layer in layers:
+        intermediate = []
+        for index, layer in enumerate(layers):
             tokens = layer(tokens, attention_mask)
-        return self.post_layernorm(tokens) if feature_layer is None else tokens
+            if feature_indices is not None and index in feature_indices:
+                intermediate.append(tokens)
+        output = self.post_layernorm(tokens) if feature_layer is None else tokens
+        return output if feature_indices is None else (output, intermediate)
 
 
 class StandaloneDeepseekVL(_ImageTokenDecoder):

@@ -296,6 +296,30 @@ The published image checkpoint has 307 tensors. Both video checkpoints have 313,
 
 The installed standalone wheel converted all three safetensors releases in both formats. On CPU and NVIDIA GB10, its FP32 prefill and cached logits matched eager logits from independently reconstructed packed weights within `2.62e-5` and `1.63e-5`, respectively. Greedy tokens matched in interleaved requests with the same text and distinct media. The GIT Base COCO archive matches the base image checkpoint's tensor inventory and requires a local safetensors import before conversion. [GIT Base COCO](https://huggingface.co/microsoft/git-base-coco/tree/a13141da42abd4a8cbf283601a8104265f537cee)
 
+## Decode Granite Docling V2 from page tiles
+
+The `granite_docling` route converts the released 500M and 2B BF16 safetensors to weight-only INT4 AWQ GEMM or GPTQ v2. It packs the Granite text projections and keeps the vision tower, connector, optional density router, and tied vocabulary weights in floating point. Conversion retains the published multi-token prediction tensors. The standalone decoder uses single-token generation.
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Checkpoint conversion | Unsupported | AWQ GEMM and GPTQ v2 |
+| Conditional generation | Unsupported | Prepared page tiles and expanded prompt IDs on CPU and CUDA |
+| Continuous dispatch | Unsupported | Request-private media prefill and paged text continuation |
+
+```mermaid
+flowchart LR
+    A[Prepared page tiles] --> B[_SiglipEncoder]
+    B --> C[_DoclingConnector]
+    C --> D{Projected tiles match each prompt row}
+    D -->|Yes| E[_DoclingText with DeepStack]
+    D -->|No| F[Reject the prefill]
+    E --> G[_ModalPrefill and private KV pages]
+```
+
+Supply `pixel_values` with shape `[batch, tiles, 3, 512, 512]` and a `pixel_attention_mask` for padded tile slots. Expand each tile to 64 image placeholder IDs for the 500M coarse route or 256 for the 500M fine route and the 2B release. For fine prefill, pass an all-true `tile_fine_mask` with one entry per batch row. The 500M model exposes `predict_fine_route` to select the route before expanding placeholders. Pass the prepared tensors as `processor_inputs` to continuous dispatch. Raw page preparation and calibrated GPTQ remain on the integrated path.
+
+The full physical archives contain 543 tensors for 500M and 721 for 2B, including 39 multi-token prediction tensors per release. The 500M checkpoint stores the tied vocabulary once. The 2B checkpoint stores both names with identical values. [Pinned 500M release](https://huggingface.co/ibm-granite/granite-docling-v2-500m/tree/5c755096c2bda47ca448794fb842f758dd959a58) · [Pinned 2B release](https://huggingface.co/ibm-granite/granite-docling-v2-2b/tree/1188de9c73d1944d15bbd03ea8691fffe9d1ac09)
+
 ## Decode a Whisper segment
 
 Load a packed `WhisperForConditionalGeneration` checkpoint and pass one fixed-length log-Mel segment per request. The processor for that checkpoint determines the number of mel bins and frames. Supply the decoder prefix IDs, including the desired language, task and timestamp-control tokens. Continuous dispatch performs greedy decoding and accepts caller-provided EOS IDs.
