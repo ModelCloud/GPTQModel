@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """MobileLLM with one set of packed projections per physical layer."""
 
+from .dense_decoder_config import mobilellm_config
 from .llama import _Layer, _ScaledRotaryDecoder
 
 
@@ -22,22 +23,12 @@ class StandaloneMobileLLM(_ScaledRotaryDecoder):
     layer_class = _MobileLayer
 
     def __init__(self, config):
-        settings = {
-            "vocab_size": 32000, "hidden_size": 576, "intermediate_size": 1536,
-            "num_hidden_layers": 30, "num_attention_heads": 9, "num_key_value_heads": 3,
-            "rms_norm_eps": 1e-5, "share_embedding": True, "layer_sharing": False,
-            **config,
-        }
-        for name in ("share_embedding", "layer_sharing", "tie_word_embeddings"):
-            if type(settings.get(name, False)) is not bool:
-                raise ValueError(f"MobileLLM {name} must be a boolean")
-        settings["tie_word_embeddings"] = settings["share_embedding"] or settings.get("tie_word_embeddings", False)
-        super().__init__(settings)
-        if self.head_dim * settings["num_attention_heads"] != settings["hidden_size"]:
+        super().__init__(mobilellm_config(config))
+        if self.head_dim * self.config["num_attention_heads"] != self.config["hidden_size"]:
             raise ValueError("MobileLLM head dimensions must cover hidden_size")
         if self.rope["type"] not in ("default", "linear", "dynamic"):
             raise ValueError("Unsupported MobileLLM rotary scaling")
-        self.layer_repetitions = 1 + settings["layer_sharing"]
+        self.layer_repetitions = 1 + self.config["layer_sharing"]
         self.layer_windows *= self.layer_repetitions
 
     def project_logits(self, hidden):
