@@ -4,27 +4,12 @@
 
 from torch import nn
 
-from .activations import ACT2FN
-from .audio_text import normalize_audio_checkpoint
+from .audio_text import _AudioProjector, _AudioTokenDecoder, normalize_audio_checkpoint
 from .llama import _positive_int
-from .llava import _ImageTokenDecoder
 from .log_mel_encoder import LogMelEncoder
 
 
-class _AudioProjector(nn.Module):
-    def __init__(self, feature_width, text_width, activation):
-        super().__init__()
-        self.linear_1 = nn.Linear(feature_width, text_width, bias=False)
-        self.linear_2 = nn.Linear(text_width, text_width, bias=False)
-        self.activation = ACT2FN[activation]
-
-    def forward(self, frames):
-        frames = frames.reshape(-1, self.linear_1.in_features)
-        return self.linear_2(self.activation(self.linear_1(frames)))
-
-
-class StandaloneVoxtral(_ImageTokenDecoder):
-    processor_options = frozenset({"input_features"})
+class StandaloneVoxtral(_AudioTokenDecoder):
     tied_weights = False
 
     def __init__(self, config):
@@ -73,20 +58,6 @@ class StandaloneVoxtral(_ImageTokenDecoder):
         return normalize_audio_checkpoint(index, "Voxtral")
 
     def get_audio_features(self, input_features):
-        return self.model.multi_modal_projector(self.model.audio_tower(input_features))
-
-    def forward(
-        self, input_ids, position_ids=None, attention_mask=None, cache=None, use_cache=False, *, input_features=None,
-    ):
-        if input_features is None:
-            return self._text_forward(
-                input_ids, position_ids=position_ids, attention_mask=attention_mask, cache=cache, use_cache=use_cache,
-            )
-        if input_ids.ndim != 2:
-            raise ValueError("input_ids must have shape [batch, sequence]")
-        features = self.get_audio_features(input_features)
-        embeds = self.get_input_embeddings()(input_ids)
-        embeds = self.merge_features(embeds, input_ids.eq(self.audio_token_id), features, modality="audio")
-        return self._text_forward(
-            inputs_embeds=embeds, position_ids=position_ids, attention_mask=attention_mask, cache=cache, use_cache=use_cache,
-        )
+        projector = self.model.multi_modal_projector
+        frames = self.model.audio_tower(input_features).reshape(-1, projector.linear_1.in_features)
+        return projector(frames)

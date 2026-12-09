@@ -1,38 +1,54 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Fixed-length acoustic encoder shared by Whisper and Qwen2-Audio."""
+"""Shared convolutions and attention for log-Mel acoustic encoders."""
 
 import torch
 from torch import nn
 from torch.nn import functional as F
 
 from .activations import ACT2FN
+from .attention import repeat_kv, split_heads
+from .nn import apply_rotary_prefix
+
+
+def log_mel_convolutions(mel_bins, width):
+    return nn.Conv1d(mel_bins, width, 3, padding=1), nn.Conv1d(width, width, 3, stride=2, padding=1)
+
+
+def log_mel_frames(input_features, conv1, conv2):
+    return F.gelu(conv2(F.gelu(conv1(input_features)))).transpose(1, 2)
 
 
 def log_mel_embeddings(input_features, conv1, conv2, positions):
     expected = positions.num_embeddings * conv1.stride[0] * conv2.stride[0]
     if input_features.ndim != 3 or input_features.shape[1:] != (conv1.in_channels, expected):
         raise ValueError(f"input_features must have shape [audio, {conv1.in_channels}, {expected}]")
-    features = F.gelu(conv2(F.gelu(conv1(input_features)))).transpose(1, 2)
-    return features + positions.weight
+    return log_mel_frames(input_features, conv1, conv2) + positions.weight
 
 
 class _AudioAttention(nn.Module):
-    def __init__(self, width, heads):
-        super().__init__()
-        if width % heads:
-            raise ValueError("Audio encoder attention heads must divide its width")
-        self.heads = heads
-        self.q_proj = nn.Linear(width, width)
-        self.k_proj = nn.Linear(width, width, bias=False)
-        self.v_proj = nn.Linear(width, width)
-        self.out_proj = nn.Linear(width, width)
+    output_projection_name = "out_proj"
 
-    def forward(self, x, mask):
+    def __init__(self, width, heads, *, kv_heads=None):
+        super().__init__()
+        kv_heads = heads if kv_heads is None else kv_heads
+        if width % heads or heads % kv_heads:
+            raise ValueError("Audio encoder requires head counts that divide its width and query heads")
+        self.head_dim = width // heads
+        self.repeats = heads // kv_heads
+        self.q_proj = nn.Linear(width, width)
+        self.k_proj = nn.Linear(width, self.head_dim * kv_heads, bias=False)
+        self.v_proj = nn.Linear(width, self.head_dim * kv_heads)
+        self.add_module(self.output_projection_name, nn.Linear(width, width))
+
+    def forward(self, x, mask, *, rotary=None):
         q, k, v = (
-            proj(x).unflatten(-1, (self.heads, -1)).transpose(1, 2) for proj in (self.q_proj, self.k_proj, self.v_proj)
+            split_heads(proj(x), self.head_dim).transpose(1, 2) for proj in (self.q_proj, self.k_proj, self.v_proj)
         )
-        return self.out_proj(F.scaled_dot_product_attention(q, k, v, attn_mask=mask).transpose(1, 2).reshape_as(x))
+        if rotary is not None:
+            q, k = apply_rotary_prefix(q, *rotary), apply_rotary_prefix(k, *rotary)
+        frames = F.scaled_dot_product_attention(q, repeat_kv(k, self.repeats), repeat_kv(v, self.repeats), attn_mask=mask)
+        return getattr(self, self.output_projection_name)(frames.transpose(1, 2).reshape_as(x))
 
 
 class _AudioLayer(nn.Module):
@@ -62,8 +78,7 @@ class LogMelEncoder(nn.Module):
     def __init__(self, config):
         super().__init__()
         width = config["d_model"]
-        self.conv1 = nn.Conv1d(config["num_mel_bins"], width, 3, padding=1)
-        self.conv2 = nn.Conv1d(width, width, 3, stride=2, padding=1)
+        self.conv1, self.conv2 = log_mel_convolutions(config["num_mel_bins"], width)
         self.embed_positions = nn.Embedding(config["max_source_positions"], width)
         self.layers = nn.ModuleList(
             _AudioLayer(config, self.activation_factory(config["activation_function"]))
