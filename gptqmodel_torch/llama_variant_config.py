@@ -34,3 +34,21 @@ def internlm3_config(config):
     if settings["attention_bias"] != settings["mlp_bias"]:
         raise ValueError("InternLM3 requires qkv_bias and bias to agree")
     return settings
+
+
+def iquestcoder_config(config):
+    return _llama_config(
+        config,
+        "iquestcoder",
+        "IQuestCoderForCausalLM",
+        {
+            "vocab_size": 76800,
+            "hidden_size": 5120,
+            "intermediate_size": 27648,
+            "num_hidden_layers": 80,
+            "num_attention_heads": 40,
+            "num_key_value_heads": 8,
+            "head_dim": 128,
+            "rms_norm_eps": 1e-5,
+        },
+    )
