@@ -8,26 +8,48 @@ from functools import lru_cache
 
 
 @lru_cache(maxsize=1)
-def _exl3_block_rms_columns_kernel():
+def _exl3_block_rms_columns_blocks_kernel():
     import mlx.core as mx
 
     return mx.fast.metal_kernel(
-        name="gptqmodel_exl3_block_rms_columns",
+        name="gptqmodel_exl3_block_rms_columns_blocks",
         input_names=["input"],
+        output_names=["blocks"],
+        source="""
+            uint column = thread_position_in_grid.x;
+            uint block = thread_position_in_grid.y;
+            if (column >= COLUMNS || block >= BLOCKS) return;
+
+            // One thread per 32-row block keeps the per-block accumulation
+            // order identical to the serial reference while exposing every
+            // block to the GPU in parallel.
+            uint begin = block * 32u;
+            uint stop = metal::min(begin + 32u, uint(ROWS));
+            float total = 0.0f;
+            for (uint row = begin; row < stop; ++row) {
+                float value = input[row * COLUMNS + column];
+                total += value * value;
+            }
+            blocks[block * COLUMNS + column] = total;
+        """,
+    )
+
+
+@lru_cache(maxsize=1)
+def _exl3_block_rms_columns_reduce_kernel():
+    import mlx.core as mx
+
+    return mx.fast.metal_kernel(
+        name="gptqmodel_exl3_block_rms_columns_reduce",
+        input_names=["blocks"],
         output_names=["output"],
         source="""
             uint column = thread_position_in_grid.x;
             if (column >= COLUMNS) return;
 
             float total = 0.0f;
-            for (uint block = 0; block < ROWS; block += 32u) {
-                float block_sum = 0.0f;
-                uint stop = metal::min(block + 32u, uint(ROWS));
-                for (uint row = block; row < stop; ++row) {
-                    float value = input[row * COLUMNS + column];
-                    block_sum += value * value;
-                }
-                total += block_sum;
+            for (uint block = 0; block < BLOCKS; ++block) {
+                total += blocks[block * COLUMNS + column];
             }
             output[column] = metal::sqrt(total / float(ROWS));
         """,
@@ -43,33 +65,44 @@ def _exl3_block_rms_rows_kernel():
         input_names=["input"],
         output_names=["output"],
         source="""
-            threadgroup float values[32];
+            // Eight warps cooperate on one row: each warp reduces one 32-column
+            // block with the same shuffle tree the serial kernel used, so the
+            // result stays bit-identical while the row gets 8x the lanes.
+            threadgroup float block_sums[WARPS];
 
             uint lane = thread_position_in_threadgroup.x;
+            uint warp = lane / 32u;
+            uint lane_in_warp = lane % 32u;
             uint row = threadgroup_position_in_grid.x;
             float total = 0.0f;
 
-            for (uint block = 0; block < COLUMNS; block += 32u) {
-                uint column = block + lane;
+            for (uint block = 0; block < COLUMNS; block += WARPS * 32u) {
+                uint column = block + warp * 32u + lane_in_warp;
                 float value = column < COLUMNS
                     ? input[row * COLUMNS + column]
                     : 0.0f;
-                values[lane] = value * value;
-                threadgroup_barrier(mem_flags::mem_threadgroup);
 
+                float block_sum = value * value;
                 for (uint offset = 16u; offset > 0u; offset >>= 1u) {
-                    if (lane < offset) values[lane] += values[lane + offset];
-                    threadgroup_barrier(mem_flags::mem_threadgroup);
+                    block_sum += simd_shuffle_down(block_sum, offset);
                 }
-                if (lane == 0u) total += values[0];
+                if (lane_in_warp == 0u) block_sums[warp] = block_sum;
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+
+                if (lane == 0u) {
+                    for (uint index = 0; index < WARPS; ++index) {
+                        total += block_sums[index];
+                    }
+                }
                 threadgroup_barrier(mem_flags::mem_threadgroup);
             }
 
-            if (lane == 0u) {
-                output[row] = metal::sqrt(total / float(COLUMNS));
-            }
+            if (lane == 0u) output[row] = metal::sqrt(total / float(COLUMNS));
         """,
     )
+
+
+_ROWS_KERNEL_WARPS = 8
 
 
 def exl3_block_rms_mlx(matrix, *, axis: int):
@@ -89,17 +122,29 @@ def exl3_block_rms_mlx(matrix, *, axis: int):
     if not isinstance(axis, int) or isinstance(axis, bool) or axis not in (0, 1):
         raise ValueError("axis must be 0 or 1")
 
-    finite = mx.all(mx.isfinite(matrix))
-    mx.eval(finite)
-    if not bool(finite.item()):
-        raise ValueError("matrix must contain only finite values")
-
     rows, columns = matrix.shape
     if axis == 0:
-        output_shape = (1, columns)
-        output = _exl3_block_rms_columns_kernel()(
+        blocks = (rows + 31) // 32
+        block_sums = _exl3_block_rms_columns_blocks_kernel()(
             inputs=[mx.contiguous(matrix)],
-            template=[("ROWS", rows), ("COLUMNS", columns)],
+            template=[
+                ("ROWS", rows),
+                ("COLUMNS", columns),
+                ("BLOCKS", blocks),
+            ],
+            grid=(columns, blocks, 1),
+            threadgroup=(min(columns, 256), 1, 1),
+            output_shapes=[(blocks, columns)],
+            output_dtypes=[mx.float32],
+        )[0]
+        output_shape = (1, columns)
+        output = _exl3_block_rms_columns_reduce_kernel()(
+            inputs=[block_sums],
+            template=[
+                ("ROWS", rows),
+                ("COLUMNS", columns),
+                ("BLOCKS", blocks),
+            ],
             grid=(columns, 1, 1),
             threadgroup=(min(columns, 256), 1, 1),
             output_shapes=[output_shape],
@@ -109,13 +154,21 @@ def exl3_block_rms_mlx(matrix, *, axis: int):
         output_shape = (rows, 1)
         output = _exl3_block_rms_rows_kernel()(
             inputs=[mx.contiguous(matrix)],
-            template=[("COLUMNS", columns)],
-            grid=(rows * 32, 1, 1),
-            threadgroup=(32, 1, 1),
+            template=[
+                ("COLUMNS", columns),
+                ("WARPS", _ROWS_KERNEL_WARPS),
+            ],
+            grid=(rows * 32 * _ROWS_KERNEL_WARPS, 1, 1),
+            threadgroup=(32 * _ROWS_KERNEL_WARPS, 1, 1),
             output_shapes=[output_shape],
             output_dtypes=[mx.float32],
         )[0]
-    mx.eval(output)
+    # The reduction kernels propagate non-finite inputs into the scales, so a
+    # single small check replaces the full-matrix scan this used to run. The
+    # ``item()`` call is what materializes ``output``; evaluating it first would
+    # add a second device round trip.
+    if not bool(mx.all(mx.isfinite(output)).item()):
+        raise ValueError("matrix must contain only finite values")
     return output
 
 
