@@ -9,7 +9,8 @@ from torch import nn
 from .attention import eager_gqa
 from .checkpoint import rename_checkpoint_keys
 from .ernie45_layers import Ernie4_5_MoeTopKRouter, ernie_rotary_qk
-from .llama import _MLP, _Attention, _Layer, _positive_float, _positive_int, _StandaloneDecoder
+from .ernie_config import ernie45_config, ernie45_moe_config
+from .llama import _MLP, _Attention, _Layer, _StandaloneDecoder
 from .mixtral import apply_experts, normalize_expert_index
 
 
@@ -61,13 +62,7 @@ class StandaloneErnie45(_StandaloneDecoder):
     layer_class = _ErnieLayer
 
     def __init__(self, config):
-        bias = config.get("use_bias") is True
-        if config.get("use_bias") is not None and type(config["use_bias"]) is not bool:
-            raise ValueError("ERNIE use_bias must be a boolean or null")
-        super().__init__({
-            "tie_word_embeddings": True, "rms_norm_eps": 1e-5,
-            **config, "attention_bias": bias, "mlp_bias": bias,
-        })
+        super().__init__(ernie45_config(config))
 
 
 class StandaloneErnie45Moe(StandaloneErnie45):
@@ -76,29 +71,7 @@ class StandaloneErnie45Moe(StandaloneErnie45):
     auxiliary_tensor_prefixes = ("model.mtp_block.", "model.mtp_emb_norm.", "model.mtp_hidden_norm.", "model.mtp_linear_proj.")
 
     def __init__(self, config):
-        config = {
-            "moe_num_experts": 64, "moe_k": 6, "moe_intermediate_size": 1536, "moe_num_shared_experts": 2,
-            "moe_norm_min": 1e-12, "moe_layer_start_index": 1, "moe_layer_end_index": -1, "moe_layer_interval": 1,
-            **config,
-        }
-        experts = _positive_int(config["moe_num_experts"], "moe_num_experts")
-        if _positive_int(config["moe_k"], "moe_k") > experts:
-            raise ValueError("ERNIE moe_k exceeds moe_num_experts")
-        _positive_int(config["moe_intermediate_size"], "moe_intermediate_size")
-        _positive_float(config["moe_norm_min"], "moe_norm_min")
-        shared = config["moe_num_shared_experts"]
-        if type(shared) is not int or shared < 0:
-            raise ValueError("ERNIE moe_num_shared_experts must be a nonnegative integer")
-        count = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
-        start, end = config["moe_layer_start_index"], config["moe_layer_end_index"]
-        step = _positive_int(config["moe_layer_interval"], "moe_layer_interval")
-        if type(start) is not int or type(end) is not int or start < 0 or end < -1:
-            raise ValueError("Invalid ERNIE MoE layer schedule")
-        if end == -1:
-            end = count - 1
-        config["moe_layers"] = tuple(range(start, min(end + 1, count), step))
-        # The MoE checkpoint fixes head width to hidden_size / num_attention_heads.
-        config.pop("head_dim", None)
+        config = ernie45_moe_config(config)
         super().__init__(config)
         if self.config["attention_bias"]:
             self.lm_head.bias = nn.Parameter(self.lm_head.weight.new_zeros(config["vocab_size"]))
