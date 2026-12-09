@@ -10,7 +10,8 @@ from torch.nn import functional as F
 
 from .checkpoint import CheckpointIndexView
 from .lfm2 import StandaloneLfm2, _Lfm2Block
-from .llama import _W1W3W2MLP, _positive_float, _positive_int
+from .lfm_config import lfm2_moe_config
+from .llama import _W1W3W2MLP
 from .mixtral import apply_experts, normalize_expert_index
 
 
@@ -61,28 +62,7 @@ class StandaloneLfm2Moe(StandaloneLfm2):
     keep_in_fp32 = ("expert_bias",)
 
     def __init__(self, config):
-        config = {
-            "block_auto_adjust_ff_dim": False,
-            "num_dense_layers": 2,
-            "num_experts": 32,
-            "num_experts_per_tok": 4,
-            "moe_intermediate_size": 1792,
-            "use_expert_bias": True,
-            "norm_topk_prob": True,
-            "routed_scaling_factor": 1.0,
-            **config,
-        }
-        count = _positive_int(config["num_experts"], "num_experts")
-        top_k = _positive_int(config["num_experts_per_tok"], "num_experts_per_tok")
-        layers = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
-        dense_layers = config["num_dense_layers"]
-        if top_k > count or type(dense_layers) is not int or not 0 <= dense_layers <= layers:
-            raise ValueError("Invalid LFM2 expert count or dense layer prefix")
-        if type(config["use_expert_bias"]) is not bool or type(config["norm_topk_prob"]) is not bool:
-            raise ValueError("LFM2 expert bias and probability normalization must be booleans")
-        _positive_int(config["moe_intermediate_size"], "moe_intermediate_size")
-        _positive_float(config["routed_scaling_factor"], "routed_scaling_factor")
-        super().__init__(config)
+        super().__init__(lfm2_moe_config(config))
 
     def normalize_checkpoint_index(self, index):
         config = self.config

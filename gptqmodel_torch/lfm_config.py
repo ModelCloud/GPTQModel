@@ -92,3 +92,28 @@ def lfm3_config(config):
     if not isinstance(rotary, dict):
         raise ValueError("LFM3 requires rotary parameters by attention type")
     return {**settings, "layer_types": schedule, "rope_parameters": rotary}
+
+
+def lfm2_moe_config(config):
+    config = {
+        "block_auto_adjust_ff_dim": False,
+        "num_dense_layers": 2,
+        "num_experts": 32,
+        "num_experts_per_tok": 4,
+        "moe_intermediate_size": 1792,
+        "use_expert_bias": True,
+        "norm_topk_prob": True,
+        "routed_scaling_factor": 1.0,
+        **config,
+    }
+    count = _positive_int(config["num_experts"], "num_experts")
+    top_k = _positive_int(config["num_experts_per_tok"], "num_experts_per_tok")
+    layers = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+    dense_layers = config["num_dense_layers"]
+    if top_k > count or type(dense_layers) is not int or not 0 <= dense_layers <= layers:
+        raise ValueError("Invalid LFM2 expert count or dense layer prefix")
+    if type(config["use_expert_bias"]) is not bool or type(config["norm_topk_prob"]) is not bool:
+        raise ValueError("LFM2 expert bias and probability normalization must be booleans")
+    _positive_int(config["moe_intermediate_size"], "moe_intermediate_size")
+    _positive_float(config["routed_scaling_factor"], "routed_scaling_factor")
+    return config
