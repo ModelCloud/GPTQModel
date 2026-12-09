@@ -4,7 +4,6 @@
 
 import torch
 from torch import nn
-from gptqmodel_torch.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
@@ -20,6 +19,11 @@ from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import repeat_kv as repeat_kv
+from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
+from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ..auto import NativePreTrainedModel
 from .configuration_mistral import MistralConfig
@@ -74,20 +78,6 @@ class MistralMLP(nn.Module):
     def forward(self, x):
         gate = self.act_fn(self.gate_proj(x))
         return self.down_proj(gate * self.up_proj(x))
-
-
-def rotate_half(x):
-    left, right = x.chunk(2, dim=-1)
-    return torch.cat((-right, left), dim=-1)
-
-
-def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
-    cosine, sine = cos.unsqueeze(unsqueeze_dim), sin.unsqueeze(unsqueeze_dim)
-    return q * cosine + rotate_half(q) * sine, k * cosine + rotate_half(k) * sine
-
-
-def repeat_kv(hidden_states, n_rep):
-    return hidden_states.repeat_interleave(n_rep, dim=1) if n_rep != 1 else hidden_states
 
 
 def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
