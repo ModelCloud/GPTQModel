@@ -105,7 +105,10 @@ class StandaloneMellum(StandaloneQwen3Moe):
     def rotary_embeddings(self, position_ids, dtype):
         return {window: _rotary(position_ids, self.head_dim, rope, dtype) for window, rope in self.rope.items()}
 
+    def rotary_for_layer(self, layer, rotations):
+        return rotations[self.layer_windows[layer.self_attn.index]]
+
     def run_layers(self, x, input_ids, rotations, masks, cache):
         for layer, window in zip(self.model.layers, self.layer_windows, strict=True):
-            x = layer(x, rotations[window], masks[window], cache)
+            x = layer(x, self.rotary_for_layer(layer, rotations), masks[window], cache)
         return x
