@@ -10563,7 +10563,9 @@ class FITQConfig(GPTQConfig):
     error into the remaining columns through the calibration Hessian.
     ``scale_grid`` multiplies each row's RMS scale; the factor with the lowest
     Hessian-weighted error per module is kept. ``refit_scales`` then refits
-    every row scale in closed form for the chosen codes.
+    every row scale in closed form for the chosen codes. ``scale_search="two-stage"``
+    (the default) ranks the grid with a reduced-beam encode and fully scores only
+    its ``scale_topk`` best candidates; ``scale_search="full"`` scores every point.
     """
 
     method: METHOD = field(default=METHOD.FITQ)
@@ -10575,6 +10577,12 @@ class FITQConfig(GPTQConfig):
     keep: Optional[int] = field(default=None)
     rotation_seed: int = field(default=0x46495451)
     scale_grid: Tuple[float, ...] = field(default=(1.0,))
+    # ``two-stage`` ranks the grid with a reduced-beam encode and fully scores
+    # only the ``scale_topk`` best candidates. If the proxy's first pick loses
+    # its full score, the remaining candidates are scored too, so the result
+    # matches the full grid in that case. ``full`` always scores every point.
+    scale_search: str = field(default="two-stage", metadata={"choices": ["two-stage", "full"]})
+    scale_topk: int = field(default=4)
     # After the LDLQ pass, refit each row's fp16 scale in closed form for the
     # chosen codes (exact per row under the Hessian metric). It lowers the
     # Hessian proxy error ~4% on Granite-3.1-1B-A400M t3 but left the model's
@@ -10592,7 +10600,16 @@ class FITQConfig(GPTQConfig):
     _METHOD = METHOD.FITQ
     _EXPORT_FORMATS = FITQ_EXPORT_FORMATS
     _FACTORY_FORMATS = FITQ_EXPORT_FORMATS
-    _OUTPUT_FIELDS = ("keep", "rotation_seed", "scale_grid", "refit_scales", "percdamp", "damp_auto_increment")
+    _OUTPUT_FIELDS = (
+        "keep",
+        "rotation_seed",
+        "scale_grid",
+        "scale_search",
+        "scale_topk",
+        "refit_scales",
+        "percdamp",
+        "damp_auto_increment",
+    )
 
     def __post_init__(self):
         self.bits = _normalize_fitq_bits(self.bits)
@@ -10610,6 +10627,15 @@ class FITQConfig(GPTQConfig):
         if not grid or any(not math.isfinite(v) or v <= 0 for v in grid):
             raise ValueError("FITQConfig: `scale_grid` must hold positive finite factors.")
         self.scale_grid = grid
+        if self.scale_search not in ("two-stage", "full"):
+            raise ValueError(
+                "FITQConfig: `scale_search` must be 'two-stage' or 'full', "
+                f"got {self.scale_search!r}."
+            )
+        if type(self.scale_topk) is not int or self.scale_topk <= 0:
+            raise ValueError(
+                f"FITQConfig: `scale_topk` must be a positive integer, got {self.scale_topk!r}."
+            )
         if not math.isfinite(float(self.max_weight_relative_error)) or float(self.max_weight_relative_error) <= 0:
             raise ValueError("FITQConfig: `max_weight_relative_error` must be a positive finite number.")
         self.max_weight_relative_error = float(self.max_weight_relative_error)

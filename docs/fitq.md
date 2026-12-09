@@ -105,6 +105,39 @@ flowchart TD
   off by default: on Granite-3.1-1B-A400M t3 it lowered the layer proxy error
   about 4% but left the model's KL to BF16 unchanged and scored lower on
   GSM8K Platinum (17.2% vs 20.7%).
+* **Scale search.** `scale_grid` multiplies each row's RMS before the encode.
+  `scale_search="two-stage"` (the default) ranks the grid with a reduced-beam
+  encode (`keep=4`) scored by the Hessian-diagonal weighted weight error, then
+  fully scores only the `scale_topk` best points. If the proxy's first pick
+  loses its full score by more than 2%, the remaining points are scored too,
+  so the result matches the full grid in that case. `scale_search="full"`
+  always scores every point. A closed-form codebook proxy is not used: it
+  cannot see the block LDLQ error feedback and can rank a worse row scale
+  first.
+
+```mermaid
+flowchart TD
+    A["quantize_weight: candidates = scale_grid x row RMS"] --> B{"scale_search"}
+    B -- full --> C["full encode and score every candidate"]
+    B -- two-stage --> D{"candidates > scale_topk and keep > 4"}
+    D -- no --> C
+    D -- yes --> E["proxy: keep=4 encode, Hessian-diagonal score"]
+    E --> F["full encode and score the top scale_topk"]
+    F --> G{"proxy first pick won or within 2%"}
+    G -- yes --> H["keep the best of the top-k"]
+    G -- no --> I["full encode and score the remaining candidates"]
+    I --> H
+    C --> H
+    H --> J["optional row-scale refit, then pack"]
+```
+
+| Aspect | Before | After |
+| --- | --- | --- |
+| Grid cost | Every candidate ran the full beam and the full Hessian quadratic form | A reduced-beam proxy ranks all candidates; only `scale_topk` run the full beam and score |
+| Proxy score | None | Hessian-diagonal weighted weight error, so no per-candidate `rows * columns^2` term |
+| Fallback | None | Remaining candidates are fully scored when the proxy's first pick loses by more than 2% |
+| Single-candidate grid | Full encode | Unchanged; the proxy is skipped |
+
 * **Scale floor.** `s_row` is fp16, so its smallest normal value is `2^-14`.
   An all-zero weight is stored as an exact zero record instead of decoding
   floor-amplified noise. A non-zero record whose final relative weight error
