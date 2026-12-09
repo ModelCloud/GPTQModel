@@ -288,17 +288,17 @@ def awq_dequantize_triton(
         raise ValueError("AWQ Triton dequantization tensors must be on the same device")
     if not all(t.is_contiguous() for t in (qweight, zeros, scales)):
         raise ValueError("AWQ Triton dequantization tensors must be contiguous")
-    # The kernel loads one quantization group's zeros/scales per tile row and
-    # broadcasts them across the tile, so a tile taller than the group size
-    # would read the wrong group for every row beyond the first group boundary
-    # (silent mis-decoding of multi-group weights). Same constraint as
-    # validate_fused_config's "BLOCK_SIZE_K must be <= G and divide G".
-    if block_size_y <= 0 or block_size_x <= 0:
-        raise ValueError("AWQ Triton dequantization block sizes must be positive")
-    if block_size_y > group_size or group_size % block_size_y != 0:
+    # Triton's tl.arange requires power-of-two extents for both tile axes.
+    for name, size in (("block_size_x", block_size_x), ("block_size_y", block_size_y)):
+        if not isinstance(size, int) or size <= 0 or size & (size - 1):
+            raise ValueError(f"AWQ Triton dequantization {name} ({size}) must be a positive power of two")
+
+    # Each row tile broadcasts one group's zeros and scales. With one group
+    # every tile starts in that group and the row mask covers any partial tail.
+    if scales.shape[0] > 1 and group_size % block_size_y:
         raise ValueError(
-            f"AWQ Triton dequantization block_size_y ({block_size_y}) must be "
-            f"<= group_size ({group_size}) and divide it"
+            f"AWQ Triton dequantization block_size_y ({block_size_y}) must divide "
+            f"group_size ({group_size}) when there are multiple groups"
         )
 
     # Result tensor:
