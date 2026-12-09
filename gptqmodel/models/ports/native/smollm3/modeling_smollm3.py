@@ -21,6 +21,7 @@ from transformers.utils.output_capturing import capture_outputs
 
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import IndexedCausalLMForward
+from ..decoder_forward import CacheAliasPreNormForward
 from ..llama.modeling_llama import LlamaMLP as SmolLM3MLP
 from ..llama.modeling_llama import LlamaRMSNorm as SmolLM3RMSNorm
 from ..llama.modeling_llama import LlamaRotaryEmbedding as SmolLM3RotaryEmbedding
@@ -76,7 +77,7 @@ class SmolLM3Attention(nn.Module):
         return self.o_proj(context.reshape(batch, length, -1)), weights
 
 
-class SmolLM3DecoderLayer(GradientCheckpointingLayer):
+class SmolLM3DecoderLayer(CacheAliasPreNormForward, GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
@@ -84,28 +85,6 @@ class SmolLM3DecoderLayer(GradientCheckpointingLayer):
         self.mlp = SmolLM3MLP(config)
         self.input_layernorm = SmolLM3RMSNorm(self.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = SmolLM3RMSNorm(self.hidden_size, config.rms_norm_eps)
-
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
-    def forward(
-        self,
-        hidden_states,
-        attention_mask=None,
-        position_ids=None,
-        cache=None,
-        use_cache=False,
-        position_embeddings=None,
-        **kwargs,
-    ):
-        update, _ = self.self_attn(
-            self.input_layernorm(hidden_states),
-            position_embeddings=position_embeddings,
-            attention_mask=attention_mask,
-            cache=cache,
-            position_ids=position_ids,
-            **kwargs,
-        )
-        residual = hidden_states + update
-        return residual + self.mlp(self.post_attention_layernorm(residual))
 
 
 class SmolLM3PreTrainedModel(NativePreTrainedModel):

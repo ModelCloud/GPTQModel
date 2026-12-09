@@ -16,7 +16,7 @@ from gptqmodel_torch.hunyuan_layers import hunyuan_position_qk
 
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import IndexedCausalLMForward
-from ..decoder_forward import DenseDecoderForward
+from ..decoder_forward import CacheAliasPreNormForward, DenseDecoderForward
 from ..llama.modeling_llama import LlamaRMSNorm as HunYuanDenseV1RMSNorm
 from ..llama.modeling_llama import LlamaRotaryEmbedding as HunYuanDenseV1RotaryEmbedding
 from ..llama.modeling_llama import eager_attention_forward
@@ -89,7 +89,7 @@ class HunYuanDenseV1Attention(nn.Module):
         return self.o_proj(context.reshape(batch, length, -1)), weights
 
 
-class HunYuanDenseV1DecoderLayer(GradientCheckpointingLayer):
+class HunYuanDenseV1DecoderLayer(CacheAliasPreNormForward, GradientCheckpointingLayer):
     attention_class = HunYuanDenseV1Attention
     mlp_class = HunYuanDenseV1MLP
     norm_class = HunYuanDenseV1RMSNorm
@@ -101,28 +101,6 @@ class HunYuanDenseV1DecoderLayer(GradientCheckpointingLayer):
         self.mlp = self.mlp_class(config)
         self.input_layernorm = self.norm_class(self.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = self.norm_class(self.hidden_size, config.rms_norm_eps)
-
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
-    def forward(
-        self,
-        hidden_states,
-        attention_mask=None,
-        position_ids=None,
-        cache=None,
-        use_cache=False,
-        position_embeddings=None,
-        **kwargs,
-    ):
-        update, _ = self.self_attn(
-            self.input_layernorm(hidden_states),
-            position_embeddings=position_embeddings,
-            attention_mask=attention_mask,
-            cache=cache,
-            position_ids=position_ids,
-            **kwargs,
-        )
-        residual = hidden_states + update
-        return residual + self.mlp(self.post_attention_layernorm(residual))
 
 
 class HunYuanDenseV1PreTrainedModel(NativePreTrainedModel):
