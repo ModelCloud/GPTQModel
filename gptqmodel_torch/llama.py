@@ -56,7 +56,7 @@ def _rope_config(config):
     if kind not in ("default", "llama3") and not (scaled_rotary or linear) and not (
         kind == "yarn" and (mla or config["model_type"] in (
             "qwen2", "qwen3", "qwen3_moe", "mellum", "ministral3", "olmo3", "exaone", "exaone4", "solar_open",
-            "laguna",
+            "laguna", "gpt_oss",
         ))
     ):
         raise ValueError(f"Unsupported rotary type {kind!r}")
@@ -178,6 +178,7 @@ def _validate(config, family, *, dense_projections=False):
         "nemotron_h": "NemotronH",
         "falcon_h1": "FalconH1",
         "flex_olmo": "FlexOlmo",
+        "gpt_oss": "GptOss",
         "grinmoe": "GRINMoE",
         "nanochat": "NanoChat",
         "internlm": "InternLM",
@@ -211,7 +212,7 @@ def _validate(config, family, *, dense_projections=False):
     }.get(family, family.capitalize())
     mixed_schedule = family in ("afmoe", "exaone_moe") or family in (
         "cohere2", "cohere2_moe", "cohere_compass_text", "cwm", "granite_swa", "granitemoe_swa", "mellum",
-        "dots1", "laguna",
+        "dots1", "laguna", "gpt_oss",
     )
     is_qwen = family in ("mimo", "qwen2", "qwen2_moe", "qwen3")
     if not isinstance(config, dict) or config.get("model_type") != family:
@@ -949,6 +950,7 @@ class StandaloneMiMo(StandaloneQwen2):
 _DECODERS = {
     "aria": (".aria", "StandaloneAria"),
     "aria_text": (".aria", "StandaloneAriaText"),
+    "gpt_oss": (".gpt_oss", "StandaloneGptOss"),
     "exaone_moe": (".exaone", "StandaloneExaoneMoe"),
     "hunyuan_v1_dense": (".hunyuan", "StandaloneHunyuan"),
     "hunyuan_v1_moe": (".hunyuan", "StandaloneHunyuanMoe"),

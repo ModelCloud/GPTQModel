@@ -337,6 +337,26 @@ MPT preserves fused QKV, ALiBi, and the checkpoint's optional projection clippin
 
 MiMo 7B uses the packed Qwen2 decoder and its paged KV cache for continuous generation. The standalone converter supports weight-only AWQ and calibrated GPTQ. It preserves the dense multi-token prediction tensors in the checkpoint for speculative-decoding consumers. Ordinary generation loads the causal decoder weights.
 
+The `gpt_oss` route accepts the original 20B and 120B MXFP4 safetensors. The published expert banks use packed E2M1 values, E8M0 block-32 scales, and separate biases. Loading retains those buffers and decodes only the current expert's output tile. Attention preserves the learned sink inside the softmax and alternates the checkpoint's full and sliding windows. Continuous dispatch uses the shared paged KV and radix cache.
+
+| Entry point | Before | After |
+| --- | --- | --- |
+| `load_checkpoint` on the original GPT-OSS release | Integrated loader | Direct MXFP4 inference and paged decoding |
+| `quantize_checkpoint` on GPT-OSS | Integrated model conversion | Standalone weight-only AWQ GEMM or GPTQ v2 from the release or a dense checkpoint |
+
+```mermaid
+flowchart LR
+    R[GPT-OSS safetensors] --> V[Validate expert banks and projection shapes]
+    V --> N[Load native MXFP4 buffers]
+    V --> B[Decode bounded weight tiles and preserve biases]
+    B --> P[Pack INT4 projections]
+    P --> G[Load standalone decoder]
+    N --> G
+    G --> K[Alternating full and sliding paged KV]
+```
+
+Pass `group_size=64` or `group_size=32` for these releases. The expert and attention input widths include 2,880 channels. Weight-only conversion preserves the original interleaved gate and up channels as separate packed projections, and keeps the router, sinks, norms, and projection biases in floating point. The original expert values and scales use 4.25 bits per weight before bias storage. Standalone INT4 uses 4.3125 bits per packed weight with 64-element groups, BF16 scales and INT4 zero points. GPTQ v2 additionally stores `g_idx` with one INT32 entry per input channel. [Pinned GPT-OSS 20B checkpoint](https://huggingface.co/openai/gpt-oss-20b/tree/6cee5e81ee83917806bbde320786a8fb61efebee) · [Pinned GPT-OSS 120B checkpoint](https://huggingface.co/openai/gpt-oss-120b/tree/b5c939de8f754692c1647ca79fbf85e8c1e70f8a) · [OpenAI Torch reference](https://github.com/openai/gpt-oss/tree/277020131d524f06bed5f66b694a92ed7f6e5224/gpt_oss/torch)
+
 RoBERTa-PreLayerNorm keeps its pre-attention, pre-MLP, and final norms in the checkpoint's original locations. The ELECTRA causal generator keeps its factored embeddings and uses GELU in the prediction head even when the decoder blocks select another activation. Both reuse the standalone BERT decoder and cache.
 
 The `xmod` route loads `XmodForCausalLM` safetensors checkpoints with `is_decoder=true`. Weight-only INT4 AWQ GEMM and GPTQ v2 pack the decoder's self-attention and feed-forward projections. Language adapters, norms, and optional encoder cross-attention projections remain floating point. Each row uses its `lang_ids` index into the checkpoint's `languages` array. Omit `lang_ids` in a new forward to use `default_language`, or in a cached continuation to keep the existing selection. Pass a single language ID in `processor_inputs={"lang_ids": [language_id]}` for continuous dispatch. Explicit language choices and optional encoder states remain request-local. Each request retains its paged KV through generation.

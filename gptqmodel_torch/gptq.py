@@ -8,7 +8,7 @@ import torch
 from torch import nn
 
 from .awq_quantize import _quantize_affine_groups
-from .nn import fixed_row_projection
+from .nn import fixed_row_projection, linear_with_checkpoint_bias
 
 
 def validate_gptq_config(quant):
@@ -100,15 +100,15 @@ class GPTQLinear(nn.Module):
             weight = (codes - zeros[groups].T).to(decode_dtype) * self.scales[:, start:end][groups].T
             weight = weight.to(operand_dtype)
             bias = self.bias[start:end] if self.bias is not None else None
-            if bias is not None:
-                bias = bias.to(operand_dtype)
             if operand_dtype == x.dtype:
-                project = partial(nn.functional.linear, weight=weight, bias=bias)
+                project = partial(linear_with_checkpoint_bias, weight=weight, bias=bias)
                 outputs.append(fixed_row_projection(x, project, self.row_tile_size))
             else:
                 with torch.autocast(x.device.type, enabled=False):
+                    wide_bias = bias.to(operand_dtype) if bias is not None else None
+
                     def project(block):
-                        return nn.functional.linear(block.to(operand_dtype), weight, bias).to(x.dtype)
+                        return nn.functional.linear(block.to(operand_dtype), weight, wide_bias).to(x.dtype)
 
                     outputs.append(fixed_row_projection(x, project, self.row_tile_size))
         return outputs[0] if len(outputs) == 1 else torch.cat(outputs, dim=-1)

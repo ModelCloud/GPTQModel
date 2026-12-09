@@ -40,7 +40,10 @@ def doge_attention_bias(value, mask, queries, groups, decay, project_decay, keep
     return repeat_kv(bias, value.size(1) * groups // bias.size(1))
 
 
-def eager_gqa(query, key, value, attention_mask, scaling, groups, dropout, training, *, sinks=None, causal=False):
+def eager_gqa(
+    query, key, value, attention_mask, scaling, groups, dropout, training, *,
+    sinks=None, causal=False, normalize_sink_weights=False,
+):
     """Return sequence-major context and the post-dropout attention weights."""
     keys = repeat_kv(key, groups)
     scores = (query @ keys.transpose(-1, -2)) * scaling
@@ -52,10 +55,15 @@ def eager_gqa(query, key, value, attention_mask, scaling, groups, dropout, train
             scores = scores.masked_fill(~attention_mask, torch.finfo(scores.dtype).min)
         else:
             scores = scores + attention_mask
+    if normalize_sink_weights:
+        sink_scores = sinks.view(1, -1, 1, 1).expand(*scores.shape[:-1], 1)
+        scores = torch.cat((scores, sink_scores), dim=-1)
     weights = F.softmax(scores, dim=-1, dtype=torch.float32).to(query.dtype)
+    if normalize_sink_weights:
+        weights = weights[..., :-1]
     weights = F.dropout(weights, p=dropout, training=training)
     result = weights @ repeat_kv(value, groups)
-    if sinks is not None:
+    if sinks is not None and not normalize_sink_weights:
         # A learned sink contributes to the denominator with a zero value vector.
         evidence = scores.float().logsumexp(dim=-1, keepdim=True)
         share = (evidence - sinks.view(1, -1, 1, 1)).sigmoid().to(result.dtype)
