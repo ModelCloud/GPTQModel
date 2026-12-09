@@ -20,10 +20,12 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..liquid_config import LiquidAttentionConfig
+
 
 @auto_docstring(checkpoint="poolside/laguna-XS.2")
 @strict
-class LagunaConfig(PreTrainedConfig):
+class LagunaConfig(LiquidAttentionConfig, PreTrainedConfig):
     r"""
     gating (`bool` or `str`, *optional*, defaults to `True`):
         Softplus output-gate granularity. ``True`` or ``"per-head"`` applies one gate per head,
@@ -85,6 +87,8 @@ class LagunaConfig(PreTrainedConfig):
     intermediate_size: int = 8192
     num_hidden_layers: int = 40
     num_attention_heads: int = 48
+    norm_topk_prob: bool = True
+    routed_scaling_factor: float = 1.0
     num_key_value_heads: int = 8
     hidden_act: str = "silu"
     max_position_embeddings: int = 131072

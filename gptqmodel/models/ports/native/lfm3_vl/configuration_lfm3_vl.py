@@ -20,10 +20,12 @@ from transformers.utils import auto_docstring
 from ..auto import AutoConfig
 from ..auto import SubConfigSpec  # package-local registry
 
+from ..liquid_config import LiquidFeedForwardConfig
+
 
 @auto_docstring(checkpoint="LiquidAI/LFM3-VL-2B")
 @strict
-class Lfm3VlVisionConfig(PreTrainedConfig):
+class Lfm3VlVisionConfig(LiquidFeedForwardConfig, PreTrainedConfig):
     r"""
     conv_kernel_size (`int`, *optional*, defaults to 3):
         Kernel size of the depthwise convolution over the patch grid of each frame.
@@ -35,6 +37,7 @@ class Lfm3VlVisionConfig(PreTrainedConfig):
 
     hidden_size: int = 1024
     intermediate_size: int = 2560
+    block_auto_adjust_ff_dim: bool = False
     in_channels: int = 3
     patch_size: int | list[int] | tuple[int, int] = 16
     spatial_merge_size: int = 2

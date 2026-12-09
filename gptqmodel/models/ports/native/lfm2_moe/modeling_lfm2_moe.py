@@ -46,8 +46,8 @@ class Lfm2MoeTopKRouter(nn.Module):
         super().__init__()
         self.weight = nn.Parameter(torch.empty(c.num_experts, c.hidden_size))
         self.top_k = c.num_experts_per_tok
-        self.normalize = getattr(c, "norm_topk_prob", True)
-        self.factor = getattr(c, "routed_scaling_factor", 1.0)
+        self.normalize = c.norm_topk_prob
+        self.factor = c.routed_scaling_factor
 
     def forward(self, x, expert_bias=None):
         logits = F.linear(x.float(), self.weight.float())
