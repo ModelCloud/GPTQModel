@@ -5,7 +5,8 @@
 import torch
 from torch import nn
 
-from .llama import _MLP, _Attention, _Layer, _positive_float, _positive_int, _StandaloneDecoder, packed_linear
+from .dense_decoder_config import ricursive_config
+from .llama import _MLP, _Attention, _Layer, _StandaloneDecoder, packed_linear
 from .llama_layers import clamped_glu
 from .nn import apply_rotary
 
@@ -28,7 +29,7 @@ class _RippleAttention(_Attention):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.per_head_qk_norm = True
-        self._init_qk_norms(head_dim, config.get("rms_norm_eps", 1e-6))
+        self._init_qk_norms(head_dim, config["rms_norm_eps"])
         self.rotates = config["layer_types"][index] == "sliding_attention"
         self.gate_full_precision = config["gate_full_precision"]
         if config["use_gated_attention"]:
@@ -60,7 +61,7 @@ class _RippleAttention(_Attention):
 class _RippleMLP(_MLP):
     def __init__(self, config, group):
         super().__init__(config, group)
-        self.limit = config.get("ffn_clamp_threshold")
+        self.limit = config["ffn_clamp_threshold"]
 
     def _gate_up_product(self, x, activation, *, post_activation_limit=None):
         if not self.limit:
@@ -75,7 +76,7 @@ class _RippleLayer(_Layer):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.mlp_chunk_size = config["mlp_chunk_size"]
-        width, eps = config["hidden_size"], config.get("rms_norm_eps", 1e-6)
+        width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.pre_feedforward_layernorm = self.norm_class(width, eps)
         self.post_feedforward_layernorm = self.norm_class(width, eps)
 
@@ -97,30 +98,12 @@ class StandaloneRicursive(_StandaloneDecoder):
     layer_class = _RippleLayer
 
     def __init__(self, config):
-        config = {
-            "sliding_window": 1024, "use_gated_attention": True, "gate_full_precision": True,
-            "use_valres": False, "mlp_chunk_size": 2048, **config,
-        }
-        count = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
-        if config.get("layer_types") is None:
-            config["layer_types"] = ["full_attention" if i % 5 == 4 else "sliding_attention" for i in range(count)]
-        for name in ("use_gated_attention", "gate_full_precision", "use_valres"):
-            if type(config[name]) is not bool:
-                raise ValueError(f"{name} must be a boolean")
-        if type(config["mlp_chunk_size"]) is not int or config["mlp_chunk_size"] < 0:
-            raise ValueError("mlp_chunk_size must be a nonnegative integer")
-        if config.get("embed_scale") is not None:
-            _positive_float(config["embed_scale"], "embed_scale")
-        if config.get("ffn_clamp_threshold"):
-            _positive_float(config["ffn_clamp_threshold"], "ffn_clamp_threshold")
-        if any(config.get(name) for name in ("attention_bias", "mlp_bias", "vision_config")):
-            raise ValueError("Ripple requires a bias-free text decoder")
-        super().__init__(config)
+        super().__init__(ricursive_config(config))
         if self.rope["type"] != "default":
             raise ValueError("Ripple requires unscaled rotary frequencies")
 
     def prepare_embeddings(self, hidden):
-        scale = self.config.get("embed_scale")
+        scale = self.config["embed_scale"]
         return hidden if scale is None else hidden * scale
 
     def run_layers(self, x, input_ids, rotations, masks, cache):

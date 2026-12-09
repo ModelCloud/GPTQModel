@@ -169,3 +169,26 @@ def seed_oss_config(config):
         "attention_bias": True,
         **config,
     }
+
+
+def ricursive_config(config):
+    config = {
+        "rms_norm_eps": 1e-6, "ffn_clamp_threshold": None, "embed_scale": None,
+        "sliding_window": 1024, "use_gated_attention": True, "gate_full_precision": True,
+        "use_valres": False, "mlp_chunk_size": 2048, **config,
+    }
+    count = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+    if config.get("layer_types") is None:
+        config["layer_types"] = ["full_attention" if i % 5 == 4 else "sliding_attention" for i in range(count)]
+    for name in ("use_gated_attention", "gate_full_precision", "use_valres"):
+        if type(config[name]) is not bool:
+            raise ValueError(f"{name} must be a boolean")
+    if type(config["mlp_chunk_size"]) is not int or config["mlp_chunk_size"] < 0:
+        raise ValueError("mlp_chunk_size must be a nonnegative integer")
+    if config.get("embed_scale") is not None:
+        _positive_float(config["embed_scale"], "embed_scale")
+    if config.get("ffn_clamp_threshold"):
+        _positive_float(config["ffn_clamp_threshold"], "ffn_clamp_threshold")
+    if any(config.get(name) for name in ("attention_bias", "mlp_bias", "vision_config")):
+        raise ValueError("Ripple requires a bias-free text decoder")
+    return config
