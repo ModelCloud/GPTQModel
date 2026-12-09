@@ -713,6 +713,7 @@ _DECODERS = {
     "fuyu": (".fuyu", "StandaloneFuyu"),
     "afmoe": (".afmoe", "StandaloneAfmoe"),
     "apertus": (".apertus", "StandaloneApertus"),
+    "apertus1p5": (".apertus_media", "StandaloneApertus1p5"),
     "apertus1p5_text": (".apertus", "StandaloneApertus1p5Text"),
     "jais2": (".decoder_variants", "StandaloneJais2"),
     "bitnet": (".bitnet", "StandaloneBitNet"),

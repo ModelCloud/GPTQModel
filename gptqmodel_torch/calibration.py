@@ -487,6 +487,10 @@ _CALIBRATION_PLANS.update(dict.fromkeys(("qwen2_vl_text", "qwen2_5_vl_text"), Ca
 _CALIBRATION_PLANS.update(dict.fromkeys(("deci", "nemotron-nas"), _DeciPlan()))
 _CALIBRATION_PLANS.update(dict.fromkeys(("lfm2", "lfm3"), _LfmPlan()))
 _CALIBRATION_PLANS.update(dict.fromkeys(("apertus", "apertus1p5_text", "arcee", "jais2", "nemotron"), _TWO_PROJECTION))
+_CALIBRATION_PLANS["apertus1p5"] = replace(
+    _TWO_PROJECTION, layers="model.language_model.layers",
+    extra_embeddings=("model.vision_tokenizer", "model.audio_tokenizer"), prepared_media=True,
+)
 _CALIBRATION_PLANS.update(dict.fromkeys(("mimo_v2_flash", "mixtral", "olmoe", "phimoe", "qwen3_moe"), _ROUTED_GATED))
 _CALIBRATION_PLANS["minimax"] = _MiniMax01Plan(shared_path="shared_mlp")
 _CALIBRATION_PLANS["mimo_v2"] = _RoutedGatedPlan((("self_attn.qkv_proj",), *_GROUPS[1:]))
