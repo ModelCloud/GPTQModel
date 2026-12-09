@@ -2,61 +2,16 @@
 # SPDX-License-Identifier: Apache-2.0
 """DeepSeek-VL2 generation from prepared global and local image tiles."""
 
-import re
-
 import torch
 from torch import nn
 from torch.nn import functional as F
 
 from .checkpoint import rename_checkpoint_keys
 from .deepseek import StandaloneDeepseekV2, _DeepseekV2Layer, _fp32_router_keys, _RoutedMLP
-from .llava import _ImageTokenDecoder, _VisionAttention, _VisionLayer, _VisionMLP
+from .llava import _ImageTokenDecoder
 from .mixtral import normalize_expert_index
 from .model_config import _positive_float, _positive_int
-
-
-class _TileAttention(_VisionAttention):
-    output_projection_name = "proj"
-
-    def __init__(self, config):
-        super().__init__(config, fused_qkv=True)
-
-
-class _TileBlock(_VisionLayer):
-    attention_class = _TileAttention
-
-
-class _TileEncoder(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        width, patch = config["width"], config["patch_size"]
-        self.image_size = config["image_size"]
-        self.patch_side = self.image_size // patch
-        self.patch_embed = nn.Module()
-        self.patch_embed.proj = nn.Conv2d(3, width, patch, stride=patch)
-        self.pos_embed = nn.Parameter(torch.empty(1, self.patch_side**2, width))
-        block = {
-            "hidden_size": width, "num_attention_heads": config["heads"],
-            "intermediate_size": int(width * config["mlp_ratio"]),
-            "layer_norm_eps": 1e-6, "hidden_act": "gelu_pytorch_tanh",
-        }
-        self.blocks = nn.Sequential(*(_TileBlock(block) for _ in range(config["layers"])))
-        self.norm = nn.LayerNorm(width, eps=block["layer_norm_eps"])
-        if config["global_pool"] == "map":
-            # Published weights include the SigLIP pooling head. The visual
-            # projector consumes the full grid before that head.
-            self.attn_pool = nn.Module()
-            self.attn_pool.latent = nn.Parameter(torch.empty(1, 1, width))
-            self.attn_pool.q = nn.Linear(width, width)
-            self.attn_pool.kv = nn.Linear(width, width * 2)
-            self.attn_pool.proj = nn.Linear(width, width)
-            self.attn_pool.norm = nn.LayerNorm(width, eps=block["layer_norm_eps"])
-            self.attn_pool.mlp = _VisionMLP(block)
-
-    def forward(self, pixels):
-        conv = self.patch_embed.proj
-        patches = conv(pixels.to(conv.weight)).flatten(2).transpose(1, 2)
-        return self.norm(self.blocks(patches + self.pos_embed))
+from .tile_encoder import FusedPatchEncoder, tile_checkpoint_name
 
 
 class _TileProjector(nn.Module):
@@ -109,17 +64,6 @@ def _tower_settings(config, text_width):
     return vision, projector
 
 
-_VISION_BLOCK_KEY = re.compile(r"(vision\.blocks\.\d+\.)(attn|norm1|norm2)\.")
-
-
-def _canonical_name(name):
-    return _VISION_BLOCK_KEY.sub(
-        lambda match: match[1] + {"attn": "self_attn", "norm1": "layer_norm1", "norm2": "layer_norm2"}[match[2]] + ".",
-        name,
-        count=1,
-    )
-
-
 class _VLExperts(_RoutedMLP):
     wide_expert_sum = True
 
@@ -152,7 +96,7 @@ class StandaloneDeepseekVLV2(_ImageTokenDecoder):
         self.tied_weights = text.get("tie_word_embeddings", False)
         width = _positive_int(text.get("hidden_size"), "language_config.hidden_size")
         vision, projector = _tower_settings(config, width)
-        self.vision = _TileEncoder(vision)
+        self.vision = FusedPatchEncoder(vision)
         self.projector = _TileProjector(vision["width"], width, projector)
         self.image_newline = nn.Parameter(torch.empty(width))
         self.view_seperator = nn.Parameter(torch.empty(width))
@@ -169,7 +113,7 @@ class StandaloneDeepseekVLV2(_ImageTokenDecoder):
         return self.language.token_embedding
 
     def normalize_checkpoint_index(self, index):
-        index = rename_checkpoint_keys(index, _canonical_name, "DeepSeek-VL2")
+        index = rename_checkpoint_keys(index, lambda name: tile_checkpoint_name(name, "vision.blocks."), "DeepSeek-VL2")
         text = self.language.config
         return normalize_expert_index(
             index, text["n_routed_experts"], text["hidden_size"], text["moe_intermediate_size"], "DeepSeek-VL2",

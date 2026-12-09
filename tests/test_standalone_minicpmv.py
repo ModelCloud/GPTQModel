@@ -14,7 +14,7 @@ from tests.test_standalone_beam import unpack_weights
 
 
 def _sample(version, alternate=False):
-    grids = ((2, 3), (3, 3))
+    grids = ((2, 2), (3, 3)) if version == 1.0 else ((2, 3), (3, 3))
     tiles = [torch.linspace(-1, 1, 3 * rows * cols * 14**2).reshape(3, rows * 14, cols * 14)
              for rows, cols in grids]
     if alternate:
@@ -26,7 +26,7 @@ def _sample(version, alternate=False):
     ids = torch.arange(bounds[-1][1] + 2)[None] + 1
     inputs = {
         "input_ids": ids,
-        "pixel_values": [strips],
+        "pixel_values": [tiles if version < 2.5 else strips],
         "tgt_sizes": [torch.tensor(grids)],
         "image_bound": [torch.tensor(bounds)],
     }
@@ -36,6 +36,8 @@ def _sample(version, alternate=False):
 
 
 @pytest.mark.parametrize(("version", "batch_vision_input", "fmt"), [
+    (1.0, True, "gemm"),
+    (2.0, True, "calibrated"),
     (2.5, True, "gemm"),
     (2.5, False, "gptq_v2"),
     (2.6, True, "gptq_v2"),
@@ -63,7 +65,11 @@ def test_minicpmv_packed_media_and_interleaved_decoding(tmp_path, version, batch
     dense = MiniCPMV(config).eval()
     source = tmp_path / "dense"
     source.mkdir()
-    (source / "config.json").write_text(json.dumps(config.to_dict() | {"architectures": ["MiniCPMV"]}))
+    payload = config.to_dict() | {"architectures": ["MiniCPMV"]}
+    if version < 2.5:
+        # Both original release configs encode their revision in slice_mode.
+        payload.pop("version")
+    (source / "config.json").write_text(json.dumps(payload))
     (source / "modeling_minicpmv.py").write_text("raise AssertionError('checkpoint code ran')")
     state = {name: tensor.contiguous() for name, tensor in dense.state_dict().items()}
     SafeTensors.save(source / "model.safetensors", state)
@@ -102,7 +108,8 @@ def test_minicpmv_packed_media_and_interleaved_decoding(tmp_path, version, batch
     generated_tiles = model.prepare_tiles(tiles)
     for original, generated in zip(rows["pixel_values"][0], generated_tiles["pixel_values"][0], strict=True):
         assert torch.equal(original, generated)
-    assert torch.equal(rows["tgt_sizes"][0], generated_tiles["tgt_sizes"][0])
+    if version >= 2.5:
+        assert torch.equal(rows["tgt_sizes"][0], generated_tiles["tgt_sizes"][0])
 
     engine = model.continuous_dispatch(page_size=4, max_batch_size=3)
     expected = {}
@@ -136,11 +143,11 @@ def test_minicpmv_packed_media_and_interleaved_decoding(tmp_path, version, batch
         model(**invalid)
 
 
-def test_unqualified_original_minicpmv_rejects_packed_loading(tmp_path):
+def test_unknown_minicpmv_revision_rejects_packed_loading(tmp_path):
     (tmp_path / "config.json").write_text(json.dumps({
-        "model_type": "minicpmv", "version": 2.0,
+        "model_type": "minicpmv", "version": 3.0,
         "quantization_config": {"bits": 4, "group_size": 16, "quant_method": "awq", "version": "gemm"},
     }))
     SafeTensors.save(tmp_path / "model.safetensors", {"unused": torch.empty(1)})
-    with pytest.raises(ValueError, match="requires version 2.5, 2.6, 4.0, or 4.5"):
+    with pytest.raises(ValueError, match="requires version 1.0, 2.0, 2.5, 2.6, 4.0, or 4.5"):
         load_checkpoint(tmp_path, dtype=torch.float32, device="cpu")
