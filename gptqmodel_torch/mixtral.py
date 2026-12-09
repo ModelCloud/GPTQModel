@@ -36,21 +36,32 @@ class SparseExpertMLP(nn.Module):
     def forward(self, hidden):
         tokens = hidden.flatten(0, 1)
         weights, experts = self.route(self.router_logits(tokens))
-        routed = apply_experts(tokens, self.experts, experts, weights.to(tokens.dtype), reduce_slots=self.reduce_slots)
+        reduction = "slot_sum" if self.reduce_slots else "index_add"
+        routed = apply_experts(tokens, self.experts, experts, weights.to(tokens.dtype), reduction=reduction)
         return routed.reshape_as(hidden)
 
 
-def apply_experts(tokens, modules, experts, weights, *, reduce_slots=False):
-    result = tokens.new_zeros((*experts.shape, tokens.size(-1))) if reduce_slots else torch.zeros_like(tokens)
+def apply_experts(tokens, modules, experts, weights, *, reduction="index_add", accumulation_dtype=None):
+    by_slot, dot = reduction != "index_add", reduction == "dot"
+    if by_slot:
+        result = tokens.new_zeros((*experts.shape, tokens.size(-1)), dtype=accumulation_dtype)
+    else:
+        result = torch.zeros_like(tokens, dtype=accumulation_dtype)
     for index, expert in enumerate(modules):
         rows, slots = torch.where(experts == index)
         if rows.numel():
-            weighted = (expert(tokens[rows]) * weights[rows, slots, None]).to(result.dtype)
-            if reduce_slots:
-                result[rows, slots] = weighted
+            values = expert(tokens[rows])
+            if not dot:
+                if accumulation_dtype is not None:
+                    values = values.to(accumulation_dtype)
+                values = (values * weights[rows, slots, None]).to(result.dtype)
+            if by_slot:
+                result[rows, slots] = values
             else:
-                result.index_add_(0, rows, weighted)
-    return result.sum(dim=1) if reduce_slots else result
+                result.index_add_(0, rows, values)
+    if dot:
+        return torch.einsum("nke,nk->ne", result, weights.to(result.dtype))
+    return result.sum(dim=1) if by_slot else result
 
 
 class _MixtralLayer(_Layer):
