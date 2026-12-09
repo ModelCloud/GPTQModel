@@ -14,7 +14,7 @@ class OmniGeneration:
 
     def enable_talker(self):
         self.talker = self.talker_class(self.config.talker_config)
-        setattr(self, self.wave_name, self.wave_class(getattr(self.config, self.wave_name + "_config")))
+        setattr(self, self.wave_name, self.wave_class(self.config.waveform_config))
         self.has_talker = True
 
     def disable_talker(self):

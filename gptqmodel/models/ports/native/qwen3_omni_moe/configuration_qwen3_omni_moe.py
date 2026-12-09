@@ -15,7 +15,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
@@ -576,6 +575,10 @@ class Qwen3OmniMoeConfig(PreTrainedConfig):
     >>> # Accessing the model configuration
     >>> configuration = model.config
     ```"""
+
+    @property
+    def waveform_config(self):
+        return self.code2wav_config
 
     model_type = "qwen3_omni_moe"
     sub_configs_defaults = {
