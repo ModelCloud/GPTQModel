@@ -219,3 +219,75 @@ def test_standalone_gptq_keeps_wide_bias_in_fp32_epilogue(device):
     expected = torch.full((2, 8), 0.004 + 1.0009765625, device=device, dtype=torch.float32).to(torch.bfloat16)
     with torch.inference_mode():
         torch.testing.assert_close(bf16_layer(x_bf16), expected, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable"))],
+)
+def test_standalone_gptq_adds_fp16_bias_before_rounding_strided_batch(device):
+    layer = GPTQLinear(16, 8, 16, True, checkpoint_format="gptq_v2").to(device, torch.float16)
+    layer.qweight.fill_(0x11111111)
+    layer.qzeros.zero_()
+    layer.scales.fill_(4096.0)
+    with torch.no_grad():
+        layer.bias.fill_(-65504.0)
+    x = torch.ones(2, 16, 3, device=device, dtype=torch.float16).transpose(1, 2)
+    # The product 65536 overflows FP16, but subtracting the stored bias first leaves 32.
+    expected = torch.full((2, 3, 8), 32.0, device=device, dtype=torch.float16)
+    with torch.inference_mode():
+        torch.testing.assert_close(layer(x.contiguous()), expected, atol=0, rtol=0)
+        torch.testing.assert_close(layer(x), expected, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable"))],
+)
+def test_standalone_gptq_preserves_activation_precision_under_autocast(device):
+    layer = GPTQLinear(16, 8, 16, False, checkpoint_format="gptq_v2").to(device)
+    layer.qweight.fill_(0x11111111)
+    layer.qzeros.zero_()
+    layer.scales.fill_(1.0)
+    x = torch.full((2, 16), 1.000244140625, device=device, dtype=torch.float32)
+    expected = torch.full((2, 8), 16.00390625, device=device, dtype=torch.float32)
+    autocast_dtype = torch.float16 if device == "cuda" else torch.bfloat16
+    with torch.inference_mode():
+        torch.testing.assert_close(layer(x), expected, atol=0, rtol=0)
+        with torch.autocast(device, dtype=autocast_dtype):
+            torch.testing.assert_close(layer(x), expected, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("packed", [True, False], ids=["packed", "dense"])
+def test_standalone_gptq_load_uses_projection_bias_dtype(tmp_path, packed):
+    from safetensors.torch import save_file
+
+    from gptqmodel_torch import load_checkpoint
+    from gptqmodel_torch.llama import StandaloneLlama
+
+    config = {
+        "model_type": "llama", "hidden_size": 16, "intermediate_size": 32, "num_hidden_layers": 1,
+        "num_attention_heads": 2, "vocab_size": 32, "attention_bias": True,
+        "quantization_config": {"quant_method": "gptq", "bits": 4, "group_size": 16, "format": "gptq_v2"},
+    }
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    saved = StandaloneLlama(config).state_dict()
+    target = "model.layers.0.self_attn.q_proj"
+    bias_key = target + ".bias"
+    if packed:
+        saved[target + ".qweight"].fill_(0x11111111)
+        saved[target + ".qzeros"].zero_()
+        saved[target + ".scales"].fill_(4096.0)
+        saved[bias_key].fill_(-65536.0)
+    else:
+        for name in ("qweight", "qzeros", "scales", "g_idx"):
+            del saved[f"{target}.{name}"]
+        saved[target + ".weight"] = torch.ones(16, 16)
+        saved[bias_key].fill_(-16.0)
+    save_file(saved, tmp_path / "model.safetensors")
+
+    loaded = load_checkpoint(tmp_path, dtype=torch.float16).get_submodule(target)
+    expected_bias = saved[bias_key] if packed else saved[bias_key].half()
+    torch.testing.assert_close(loaded.bias, expected_bias, atol=0, rtol=0)
+    x = torch.ones(2, 16, dtype=torch.float16)
+    torch.testing.assert_close(loaded(x), torch.zeros_like(x), atol=0, rtol=0)

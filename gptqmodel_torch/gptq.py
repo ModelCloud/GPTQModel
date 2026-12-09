@@ -99,7 +99,11 @@ class GPTQLinear(nn.Module):
             and not torch.is_autocast_enabled("cuda")
             and (self.bias is None or self.bias.dtype != torch.float64)
         )
-        flat = x.reshape(-1, self.in_features) if cuda_fp32_reduce else None
+        narrow_linear = operand_dtype == x.dtype and not wide_bias
+        # A 2-D biased linear uses addmm even when the original input is
+        # strided. Batched matmul followed by bias can round too early.
+        flat = x.reshape(-1, x.shape[-1]) if cuda_fp32_reduce or (narrow_linear and self.bias is not None) else x
+        output_shape = x.shape[:-1]
         outputs = []
         for start in range(0, self.out_features, tile):
             end = min(start + tile, self.out_features)
@@ -124,22 +128,24 @@ class GPTQLinear(nn.Module):
                         output = torch.mm(flat, weight.T, out_dtype=torch.float32) + bias.float()
                     else:
                         output = torch.addmm(bias.float(), flat, weight.T, out_dtype=torch.float32)
-                    outputs.append(output.to(x.dtype).reshape(*x.shape[:-1], end - start))
+                    outputs.append(output.to(x.dtype).reshape(*output_shape, end - start))
                     continue
-            if operand_dtype == x.dtype and not wide_bias:
-                if bias is not None:
-                    bias = bias.to(operand_dtype)
-                outputs.append(nn.functional.linear(x, weight, bias))
-            else:
-                wide_dtype = (
-                    torch.float64
-                    if decode_dtype == torch.float64 or (bias is not None and bias.dtype == torch.float64)
-                    else torch.float32
-                )
-                if bias is not None:
-                    bias = bias.to(wide_dtype)
-                with torch.autocast(x.device.type, enabled=False):
-                    outputs.append(nn.functional.linear(x.to(wide_dtype), weight.to(wide_dtype), bias).to(x.dtype))
+            # Autocast can narrow either the regular projection or the wide epilogue.
+            with torch.autocast(x.device.type, enabled=False):
+                if narrow_linear:
+                    if bias is not None:
+                        bias = bias.to(operand_dtype)
+                    output = nn.functional.linear(flat, weight, bias)
+                else:
+                    wide_dtype = (
+                        torch.float64
+                        if decode_dtype == torch.float64 or (bias is not None and bias.dtype == torch.float64)
+                        else torch.float32
+                    )
+                    if bias is not None:
+                        bias = bias.to(wide_dtype)
+                    output = nn.functional.linear(x.to(wide_dtype), weight.to(wide_dtype), bias)
+            outputs.append(output.to(x.dtype).reshape(*output_shape, end - start))
         return outputs[0] if len(outputs) == 1 else torch.cat(outputs, dim=-1)
 
 
