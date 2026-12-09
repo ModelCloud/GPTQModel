@@ -6,6 +6,7 @@ from transformers.configuration_utils import PreTrainedConfig
 
 
 class KimiLinearConfig(PreTrainedConfig):
+    attention_dropout: float = 0.0
     model_type = "kimi_linear"
     keys_to_ignore_at_inference = ["cache"]
 
