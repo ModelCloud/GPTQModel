@@ -4,14 +4,12 @@
 
 import torch
 from torch import nn
-from torch.nn import functional as F
-from gptqmodel_torch.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
 from transformers.modeling_layers import (
-    GenericForSequenceClassification,
     GenericForQuestionAnswering,
+    GenericForSequenceClassification,
     GradientCheckpointingLayer,
 )
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
@@ -21,14 +19,14 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.gptj_ops import apply_rotary_pos_emb as apply_rotary_pos_emb
+from gptqmodel_torch.gptj_ops import create_sinusoidal_positions as create_sinusoidal_positions
+from gptqmodel_torch.gptj_ops import eager_attention_forward as eager_attention_forward
+from gptqmodel_torch.gptj_ops import rotate_every_two as rotate_every_two
+
 from ..auto import NativePreTrainedModel
 from .configuration_gptj import GPTJConfig
-
-
-def create_sinusoidal_positions(num_pos, dim):
-    rates = 1 / (10000 ** (torch.arange(0, dim, 2).float() / dim))
-    phase = torch.outer(torch.arange(num_pos).float(), rates)
-    return torch.cat((phase.sin(), phase.cos()), dim=-1)
 
 
 class GPTJRotaryEmbedding(nn.Module):
@@ -42,24 +40,6 @@ class GPTJRotaryEmbedding(nn.Module):
 
     def forward(self, x, position_ids):
         return self.embed_positions[position_ids].chunk(2, dim=-1)
-
-
-def rotate_every_two(x):
-    return torch.stack((-x[..., 1::2], x[..., ::2]), dim=-1).flatten(-2)
-
-
-def apply_rotary_pos_emb(tensor, sin, cos):
-    sine = sin.repeat_interleave(2, dim=-1).unsqueeze(2)
-    cosine = cos.repeat_interleave(2, dim=-1).unsqueeze(2)
-    return tensor * cosine + rotate_every_two(tensor) * sine
-
-
-def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    scores = (query.float() @ key.float().transpose(-1, -2)) * scaling
-    if attention_mask is not None:
-        scores = scores + attention_mask
-    weights = F.dropout(scores.softmax(dim=-1).to(value.dtype), dropout, module.training)
-    return (weights @ value).transpose(1, 2).contiguous(), weights
 
 
 class GPTJAttention(nn.Module):
