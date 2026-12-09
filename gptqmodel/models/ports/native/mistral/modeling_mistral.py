@@ -22,6 +22,7 @@ from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
+from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
@@ -54,16 +55,8 @@ class MistralRotaryEmbedding(nn.Module):
         return tuple((fn(angles) * self.attention_scaling).to(x.dtype) for fn in (torch.cos, torch.sin))
 
 
-class MistralRMSNorm(nn.Module):
-    def __init__(self, hidden_size, eps=1e-6):
-        super().__init__()
-        self.variance_epsilon = eps
-        self.weight = nn.Parameter(torch.ones(hidden_size))
-
-    def forward(self, hidden_states):
-        values = hidden_states.float()
-        factor = (values.square().mean(dim=-1, keepdim=True) + self.variance_epsilon).rsqrt()
-        return self.weight * (values * factor).to(hidden_states.dtype)
+class MistralRMSNorm(LlamaRMSNorm):
+    pass
 
 
 class MistralMLP(nn.Module):
@@ -203,7 +196,7 @@ class MistralModel(MistralPreTrainedModel):
         for layer in self.layers:
             states = layer(states, attention_mask=mask, position_ids=position_ids, cache=cache,
                            use_cache=use_cache, position_embeddings=rotary, **kwargs)
-        return getattr(self, "output_class", BaseModelOutputWithPast)(last_hidden_state=self.norm(states), cache=cache if use_cache else None)
+        return self.output_class(last_hidden_state=self.norm(states), cache=cache if use_cache else None)
 
 
 class MistralForCausalLM(MistralPreTrainedModel, GenerationMixin):
