@@ -1,7 +1,10 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-"""End-to-end native MLX orchestration for EXL3 weight quantization."""
+"""Standalone MLX EXL3 encoder used by direct tests and benchmarks.
+
+EXL3 quantization through GPTQModel.quantize() requires CUDA or HIP.
+"""
 
 import math
 import platform
