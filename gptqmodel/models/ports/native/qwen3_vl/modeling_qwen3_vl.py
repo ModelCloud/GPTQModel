@@ -24,9 +24,9 @@ from gptqmodel_torch.qwen3_vl_ops import (
     timestamped_video_grids,
 )
 
-from ..decoder_rotary import default_rotary_frequencies
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration, MultimodalTextModel
 from .._qwen2_vision import AxialRotaryEmbedding, VisionAttention, VisionBlock
+from ..decoder_rotary import default_rotary_frequencies
 from ..qwen2.modeling_qwen2 import Qwen2PreTrainedModel, Qwen2RotaryEmbedding
 from ..qwen3.modeling_qwen3 import Qwen3Attention, Qwen3DecoderLayer, Qwen3MLP, Qwen3RMSNorm
 from .configuration_qwen3_vl import Qwen3VLConfig, Qwen3VLTextConfig, Qwen3VLVisionConfig
@@ -134,7 +134,7 @@ class Qwen3VLVisionModel(Qwen3VLPreTrainedModel):
         self.rotary_emb = self.rotary_class(config)
         self.blocks = nn.ModuleList(self.block_class(config) for _ in range(config.depth))
         self.merger = self.merger_class(config)
-        self.deepstack_visual_indexes = getattr(config, "deepstack_visual_indexes", ())
+        self.deepstack_visual_indexes = config.deepstack_visual_indexes
         if self.has_deepstack:
             mergers = nn.ModuleList(self.merger_class(config, True) for _ in self.deepstack_visual_indexes)
             self.add_module(self.deepstack_name, mergers)
