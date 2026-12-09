@@ -30,6 +30,23 @@ with torch.inference_mode():
     logits = model(input_ids=torch.tensor([[1, 2, 3]])).logits
 ```
 
+## Dream v0
+
+The `dream` route recognizes the published `Dream` checkpoint type and `DreamModel` architecture. Convert the Instruct or Base 7B BF16 checkpoint to INT4 AWQ GEMM or GPTQ v2. Sequential GPTQ also takes unpadded token-ID rows, which can include the model's mask token to calibrate denoising activations. Both release indexes contain 339 tensors and 196 packable projections. Their canonical name and shape SHA-256 is `0dc452da980466275cacb3cbd86f64cc6bf2dd61fda70fa8a42ab50f678b7928`. [Instruct checkpoint](https://huggingface.co/Dream-org/Dream-v0-Instruct-7B/tree/05334cb9faaf763692dcf9d8737c642be2b2a6ae) · [Base checkpoint](https://huggingface.co/Dream-org/Dream-v0-Base-7B/tree/6572adb5535263e4d1a337b56942ba48b6dee2a9)
+
+Pass a rank-two token-ID tensor to `model.diffusion_generate(input_ids, max_new_tokens=32, steps=16, alg="entropy")`. The result includes the original prompt followed by the completed canvas. The converter copies the checkpoint's generation settings and tokenizer assets. Prepare token IDs with a tokenizer that understands the publisher's `vocab.json` and `merges.txt` assets.
+
+```mermaid
+flowchart LR
+    A[Prompt token IDs] --> B[Append mask tokens]
+    B --> C[Bidirectional packed model]
+    C --> D[Shift logits and refine masked positions]
+    D -->|Remaining steps| C
+    D -->|Final step| E[Emit completed tokens]
+```
+
+`model.continuous_dispatch(generation_kwargs={"steps": 16, "alg": "entropy"})` accepts concurrent requests and groups compatible prompt lengths, budgets, and EOS settings. Each dispatch step advances one denoising pass per active cohort. A request emits tokens after its final pass. Mutable canvas tokens can change the context of every prompt position, so Dream recomputes keys and values at each pass and does not retain paged KV or share radix prefixes.
+
 ## Ricursive Ripple
 
 The `ricursive` route converts the BF16 Ripple-65B Preview and Base Preview checkpoint layouts to INT4 AWQ GEMM or GPTQ v2. Sequential GPTQ accepts unpadded token IDs and records the blended value projection input independently of query and key. Both BF16 releases contain 1,203 tensors, including 640 packable projections. Their canonical tensor name and shape SHA-256 is `42ea993abc96d415e59d0e3a7c50798541f952a7e9aaa34b45a980fbc9ba715e`. [Pinned Preview](https://huggingface.co/ricursiveAI/Ripple-65B-Preview/tree/d58dbcf43344e27494a40cec6727e180450f4a6b) · [Pinned Base Preview](https://huggingface.co/ricursiveAI/Ripple-65B-Base-Preview/tree/6187d1108a25fcc31681ec942ec3c581721b9fe1)
