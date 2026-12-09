@@ -27,6 +27,13 @@ class LlamaRMSNorm(nn.Module):
         return self.weight * rms_norm(hidden_states, self.variance_epsilon)
 
 
+def gate_up_product(gate, up, *, post_activation_limit=None):
+    if post_activation_limit is not None:
+        gate = gate.clamp(max=post_activation_limit)
+        up = up.clamp(-post_activation_limit, post_activation_limit)
+    return gate * up
+
+
 class GatedMLP(nn.Module):
     """Construct the three checkpoint-named projections using the caller's linear factory."""
 
@@ -42,13 +49,14 @@ class GatedMLP(nn.Module):
         self.add_module(self.up_name, linear(hidden_size, intermediate_size, bias=bias))
         self.add_module(self.down_name, linear(intermediate_size, hidden_size, bias=bias if down_bias is None else down_bias))
 
-    def forward(self, x, activation, *, post_activation_limit=None):
+    def _gate_up_product(self, x, activation, *, post_activation_limit=None):
         gate = activation(getattr(self, self.gate_name)(x))
         up = getattr(self, self.up_name)(x)
-        if post_activation_limit is not None:
-            gate = gate.clamp(max=post_activation_limit)
-            up = up.clamp(-post_activation_limit, post_activation_limit)
-        return getattr(self, self.down_name)(gate * up)
+        return gate_up_product(gate, up, post_activation_limit=post_activation_limit)
+
+    def forward(self, x, activation, *, post_activation_limit=None):
+        hidden = self._gate_up_product(x, activation, post_activation_limit=post_activation_limit)
+        return getattr(self, self.down_name)(hidden)
 
 
 class TwoProjectionMLP(nn.Module):

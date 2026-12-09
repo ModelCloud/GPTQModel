@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Read block-scaled E4M3FN weights as bounded BF16 tiles for checkpoint conversion."""
+"""Read scaled E4M3FN weights as bounded BF16 tiles for checkpoint conversion."""
 
 from dataclasses import dataclass
 
@@ -18,6 +18,25 @@ def block_fp8_shape(metadata):
     ):
         raise ValueError("Expected a dynamic block-scaled E4M3FN source checkpoint")
     return tuple(block)
+
+
+def validate_channel_fp8_config(metadata):
+    groups = metadata.get("config_groups")
+    group = next(iter(groups.values())) if isinstance(groups, dict) and len(groups) == 1 else None
+    weights = group.get("weights") if isinstance(group, dict) else None
+    if (
+        metadata.get("format") != "float-quantized"
+        or metadata.get("quantization_status") != "compressed"
+        or not isinstance(weights, dict)
+        or group.get("targets") != ["Linear"]
+        or group.get("format") != "float-quantized"
+        or weights.get("strategy") != "channel"
+        or weights.get("type") != "float"
+        or weights.get("num_bits") != 8
+        or weights.get("dynamic") is not False
+        or weights.get("symmetric") is not True
+    ):
+        raise ValueError("Expected a compressed per-channel E4M3FN weight checkpoint")
 
 
 @dataclass(frozen=True)
@@ -60,17 +79,28 @@ class _FP8Weight:
 
 def dequantize_block_fp8_index(index, projections, block, *, row_segments=None):
     """Pair each FP8 weight with its per-block scale without materializing the checkpoint."""
+    return _dequantize_fp8_index(index, projections, block, "_scale_inv", torch.float32, row_segments=row_segments)
+
+
+def dequantize_channel_fp8_index(index, projections):
+    """Pair each E4M3FN projection with its BF16 output-channel scales."""
+    return _dequantize_fp8_index(index, projections, None, "_scale", torch.bfloat16)
+
+
+def _dequantize_fp8_index(index, projections, block, suffix, scale_dtype, *, row_segments=None):
     refs = dict(index.refs)
-    row_block, col_block = block
     for name in sorted(projections):
         weight = refs.get(name)
         if weight is None or weight.dtype != torch.float8_e4m3fn:
+            if block is None:
+                raise ValueError(f"{name}: expected a per-channel E4M3FN projection")
             continue
-        scale = refs.pop(name + "_scale_inv", None)
+        scale = refs.pop(name + suffix, None)
         if len(weight.shape) != 2:
             raise ValueError(f"{name}: expected a matrix of E4M3FN weights")
         rows, width = weight.shape
-        if scale is None or width % col_block or scale.dtype != torch.float32:
+        row_block, col_block = block or (1, width)
+        if scale is None or width % col_block or scale.dtype != scale_dtype:
             raise ValueError(f"{name}: missing or invalid FP8 dequantization scales")
         segment = None
         if scale.shape != ((rows + row_block - 1) // row_block, width // col_block):
@@ -79,5 +109,5 @@ def dequantize_block_fp8_index(index, projections, block, *, row_segments=None):
                 (rows // segment) * ((segment + row_block - 1) // row_block), width // col_block,
             ):
                 raise ValueError(f"{name}: missing or invalid FP8 dequantization scales")
-        refs[name] = _FP8Weight(name, weight, scale, block, segment)
+        refs[name] = _FP8Weight(name, weight, scale, (row_block, col_block), segment)
     return CheckpointIndexView(refs)

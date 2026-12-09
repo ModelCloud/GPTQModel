@@ -1,6 +1,5 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-import math
 from dataclasses import replace
 
 import torch
@@ -20,22 +19,19 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.beam import (
+    BeamRMSNorm,
+    beam_attention_gate,
+    beam_gated_product,
+    beam_query_scale,
+    beam_residual,
+    beam_route,
+)
+from gptqmodel_torch.nn import softcap_logits
 
 from ..native.lfm3.modeling_lfm3 import Lfm3RotaryEmbedding
 from ..native.llama.modeling_llama import apply_rotary_pos_emb, eager_attention_forward
 from .configuration import BeamConfig
-
-
-class BeamRMSNorm(nn.Module):
-    def __init__(self, width, eps):
-        super().__init__()
-        self.eps = eps
-        self.weight = nn.Parameter(torch.ones(width))
-
-    def forward(self, x):
-        value = x.float()
-        normalized = value * torch.rsqrt(value.square().mean(-1, keepdim=True) + self.eps)
-        return (normalized * self.weight.float()).to(x.dtype)
 
 
 class BeamAttention(nn.Module):
@@ -78,8 +74,8 @@ class BeamAttention(nn.Module):
         fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         attended, weights = fn(self, q, k, v, attention_mask, scaling=self.scaling, sliding_window=self.sliding_window,
                                dropout=self.config.attention_dropout if self.training else 0.0, **kwargs)
-        gate = self.gate_proj(x).view_as(attended) + self.gate_bias[:, None]
-        return self.o_proj((attended * gate.sigmoid()).reshape(b, t, -1)), weights
+        gated = beam_attention_gate(attended, self.gate_proj(x), self.gate_bias)
+        return self.o_proj(gated.reshape(b, t, -1)), weights
 
 
 class DenseMLP(nn.Module):
@@ -91,8 +87,7 @@ class DenseMLP(nn.Module):
         self.act_fn = ACT2FN[c.hidden_act]
 
     def forward(self, x):
-        product = self.act_fn(self.gate_proj(x).float()) * self.up_proj(x).float()
-        return self.down_proj(product.to(x.dtype))
+        return self.down_proj(beam_gated_product(self.gate_proj(x), self.up_proj(x), self.act_fn))
 
 
 class Router(nn.Module):
@@ -105,16 +100,9 @@ class Router(nn.Module):
     def forward(self, x):
         c = self.config
         logits = F.linear(x.float(), self.weight.float())
-        scores = logits.sigmoid()
-        choices = (scores + self.e_score_correction_bias).reshape(x.size(0), c.n_group, -1)
-        best = choices.topk(min(2, choices.size(-1)), dim=-1).values.sum(-1)
-        groups = best.topk(c.topk_group, sorted=False).indices
-        keep = torch.zeros_like(best, dtype=torch.bool).scatter_(1, groups, True)
-        selected = choices.masked_fill(~keep.unsqueeze(-1), -torch.inf).flatten(1)
-        indices = selected.topk(c.num_experts_per_tok, sorted=False).indices
-        weights = scores.gather(1, indices)
-        if c.norm_topk_prob:
-            weights = weights / weights.sum(-1, keepdim=True).clamp_min(1e-20)
+        weights, indices = beam_route(
+            logits, self.e_score_correction_bias, c.n_group, c.topk_group, c.num_experts_per_tok, c.norm_topk_prob,
+        )
         return logits, weights, indices
 
 
@@ -136,8 +124,7 @@ class Experts(nn.Module):
                 gate, up = F.linear(x[token], self.gate_up_proj[expert]).chunk(2, -1)
             else:
                 gate, up = block.gate_proj(x[token]), block.up_proj(x[token])
-            product = self.act_fn(gate.float()) * up.float()
-            product = product.to(x.dtype)
+            product = beam_gated_product(gate, up, self.act_fn)
             projected = F.linear(product, self.down_proj[expert]) if block is None else block.down_proj(product)
             out.index_add_(0, token, projected.float() * weights[token, slot, None])
         return out.to(x.dtype)
@@ -171,9 +158,7 @@ class BeamLayer(GradientCheckpointingLayer):
         self.pre_feedforward_layernorm = BeamRMSNorm(c.hidden_size, eps=c.rms_norm_eps)
         self.post_feedforward_layernorm = BeamRMSNorm(c.hidden_size, eps=c.rms_norm_eps)
 
-    @staticmethod
-    def add_contribution(stream, update, count):
-        return stream * math.sqrt((count - 1) / count) + update * (1 / math.sqrt(count))
+    add_contribution = staticmethod(beam_residual)
 
     def forward(self, x, attention_mask, positions, cache=None, **kwargs):
         attn, _ = self.self_attn(self.input_layernorm(x), attention_mask, positions, cache, **kwargs)
@@ -266,7 +251,7 @@ class BeamModel(BeamPreTrainedModel):
             if self.config.rope_parameters.get(kind):
                 positions[kind] = self.rotary_emb(x, position_ids, kind)
             else:
-                positions[kind] = (1 + (position_ids[:, None, :, None].float() + 1) / 2048) ** 0.1
+                positions[kind] = beam_query_scale(position_ids)
         for layer, kind in zip(self.layers, self.config.layer_types, strict=True):
             x = layer(x, attention_mask=masks[kind], positions=positions[kind], cache=cache, **kwargs)
         return MoeModelOutputWithPast(last_hidden_state=self.norm(x), cache=cache)
@@ -312,9 +297,7 @@ class BeamForCausalLM(BeamPreTrainedModel, GenerationMixin):
                          inputs_embeds=inputs_embeds, use_cache=use_cache, return_dict=True, **kwargs)
         rows = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
         logits = self.lm_head(out.last_hidden_state[:, rows]).float()
-        cap = self.config.final_logit_softcapping
-        if cap:
-            logits = (logits / cap).tanh() * cap
+        logits = softcap_logits(logits, self.config.final_logit_softcapping or None)
         loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size,
                                   **kwargs) if labels is not None else None
         return MoeCausalLMOutputWithPast(loss=loss, logits=logits, cache=out.cache, hidden_states=out.hidden_states,

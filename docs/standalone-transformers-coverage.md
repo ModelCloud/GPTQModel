@@ -144,6 +144,31 @@ For Marian checkpoints with separate vocabularies, both the target embedding and
 
 `ProphetNetForCausalLM` accepts decoder token IDs and optional prepared `encoder_hidden_states` and `encoder_attention_mask`. The forward output exposes next-token `logits` with shape `[batch, length, vocabulary]` and, for `ngram > 1`, `logits_ngram` with shape `[batch, ngram - 1, length, vocabulary]`. Request `output_attentions` or `output_hidden_states` to inspect the content and prediction streams separately. Continuous dispatch evaluates the full prefix, caches the content stream and uses the first prediction stream for greedy continuation. Pass prepared sources through `processor_inputs` for conditioned requests.
 
+## Decode Beam 1.0 text
+
+The standalone `beam` route accepts causal Beam 1.0 checkpoints. It converts the released BF16 safetensors or the per-output-channel E4M3FN safetensors to weight-only INT4 AWQ GEMM or GPTQ v2. FP8 conversion reads each weight tile with its BF16 scales. The output contains INT4 weights and uses the standalone INT4 runtime. The tokenizer and chat template sit outside the token-ID decoder. Iris checkpoints declare a separate token-classification head.
+
+| Entry point | Before | After |
+| --- | --- | --- |
+| Beam causal conversion and inference | Integrated model loader | Standalone INT4 conversion and continuous decoding |
+| Grouped expert selection, position scaling and residual arithmetic | Integrated Beam port | Shared tensor operations used by the integrated and standalone ports |
+
+```mermaid
+flowchart LR
+    B[BF16 checkpoint] --> P[Pack attention and feed-forward projections]
+    F[Per-channel FP8 checkpoint] --> T[Reconstruct bounded BF16 tiles]
+    T --> P
+    P --> D[Beam causal decoder]
+    D --> S[Sliding attention with rotary positions]
+    D --> G[Global attention with query scaling]
+    S --> C[Sliding KV pages]
+    G --> R[Global KV pages and radix reuse]
+```
+
+The release has 37,901 packable projections across three dense and 49 routed layers. The converter keeps the embeddings, output head, attention gate biases, norms, and router weights and correction biases in floating point. Router parameters stay in FP32. Expert selection uses the router correction bias and applies the original uncorrected sigmoid weights with FP32 accumulation. The sparse output is rounded to the activation dtype before applying the routed scaling factor. Continuous dispatch uses layer-specific KV retention for the 512-token sliding layers alongside the global layers.
+
+Verified the 188 physical safetensors headers in each release. The BF16 release contains 38,366 tensors and the FP8 release contains 76,267 tensors. SHA-256 digests of their sorted name, shape and dtype inventories are `9e255d0b255b16826ad3be5407a218bb4bdd91960d05818f1b1566825542b458` and `395bbe6828e01a88d71595d1dec7fea8becf025c7a6e11dbfbd4f550b7bf8e7e`. [Pinned BF16 release](https://huggingface.co/reflection/Beam-1.0-501B-A23B/tree/c44fcf32af1019a6d7761d9bf3488dfec85d0b82) · [Pinned FP8 release](https://huggingface.co/reflection/Beam-1.0-501B-A23B-FP8/tree/a94a81409022ec1bc1e3f5c85adc3eee61ba7867)
+
 ## Decode CPM-Ant with its learned prompt
 
 The standalone `cpmant` route converts local floating-point safetensors to weight-only INT4 AWQ GEMM or GPTQ v2. The released OpenBMB 10B configuration has 48 layers and 336 attention and feed-forward projections. The weights include 437 physical tensors. The published index omits `lm_head.weight`, which the final archive stores. Verify the pinned release shards and use a tensor-only import into safetensors with a new index covering the physical tensors before conversion. The shape inventory SHA-256 is `da7a66449e4b4331c1d9c17e3876c325d6d445e92d72739ed627b99bc9e1958f`. [Pinned CPM-Ant 10B release](https://huggingface.co/openbmb/cpm-ant-10b/tree/3b53c0f95f625de6ae676f9edf2cc65930f8b4b8)
