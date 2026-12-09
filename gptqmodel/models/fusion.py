@@ -786,7 +786,13 @@ class _FusionGroup:
         return self.parent_forward(*args, **kwargs)
 
     def install(self):
-        original = self.native_forward.__func__
+        forward = self.parent.forward
+        if self.installed_forward is not None:
+            return self.active and forward is self.installed_forward
+        # The live forward can change between planning and installation.
+        if not isinstance(forward, MethodType) or forward != self.native_forward:
+            return False
+        original = forward.__func__
         code = _parent_template(original, self.names)
         if code is None:
             return False
@@ -845,10 +851,10 @@ class _FusionGroup:
 
     def _remove_locked(self):
         self.active = False
-        was_installed = self.installed_forward is not None
-        if was_installed and self.parent.forward is self.installed_forward:
+        if self.installed_forward is None and self._published is None:
+            return
+        if self.installed_forward is not None and self.parent.forward is self.installed_forward:
             self.parent.forward = self.native_forward
-        self.installed_forward = None
         for module, clear, installed in zip(self.modules, self.original_clears, self.installed_clears):
             if vars(module).get("clear_weight_cache") is not installed:
                 continue
@@ -856,9 +862,6 @@ class _FusionGroup:
                 module.__dict__.pop("clear_weight_cache", None)
             else:
                 module.clear_weight_cache = clear
-        self.installed_clears = []
-        if not was_installed and self._published is None:
-            return
         # Separate kernels regain independent contiguous checkpoint operands.
         # Cloning also releases an entire fused allocation held by small views.
         with torch.inference_mode(False), torch.no_grad():
@@ -884,6 +887,10 @@ class _FusionGroup:
                     if clear is not None:
                         clear()
         self._invalidate_locked()
+        # Keep the installation recorded until cleanup succeeds so a retry
+        # can finish restoring source operands after cache invalidation.
+        self.installed_forward = None
+        self.installed_clears = []
 
 
 class FusionPlanner:

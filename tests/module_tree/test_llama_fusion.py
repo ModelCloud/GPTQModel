@@ -902,3 +902,63 @@ def test_supported_dtype_move_rebuilds_and_keeps_fused_execution():
     assert output.dtype == torch.bfloat16 and torch.isfinite(output).all()
     assert all(group.calls > 0 and group.input_dtype == torch.bfloat16 for group in groups)
     model.fuse(False)
+
+
+def test_apply_preserves_forward_replaced_after_planning():
+    model, _ = _wrapper()
+    plan = fusion.FusionPlanner(model)
+    group = next(group for group in plan.groups if group.decision.family == "gate_up")
+    parent = group.parent
+    native_forward = parent.forward
+
+    def replacement(*args, **kwargs):
+        return native_forward(*args, **kwargs) + 1
+
+    parent.forward = replacement
+    operands = [module.qweight for module in group.modules]
+    x = torch.ones((1, 2, 64), dtype=torch.float16)
+    with torch.inference_mode():
+        expected = parent(x)
+
+    try:
+        plan.apply()
+        assert parent.forward is replacement
+        assert not group.active and group.packed is None
+        assert any(other.active for other in plan.groups if other is not group)
+        with torch.inference_mode():
+            torch.testing.assert_close(parent(x), expected, rtol=0, atol=0)
+    finally:
+        plan.remove()
+
+    assert parent.forward is replacement
+    assert all(module.qweight is operand for module, operand in zip(group.modules, operands))
+
+
+def test_remove_retries_operand_cleanup_after_cache_invalidation(monkeypatch):
+    model, _ = _wrapper()
+    plan = model.fuse()
+    group = next(group for group in plan.groups if group.decision.family == "gate_up")
+    first, second = group.modules
+    first_weight = first.qweight.clone()
+    second_weight = second.qweight.clone()
+    assert first.qweight.untyped_storage().data_ptr() == second.qweight.untyped_storage().data_ptr()
+    first.clear_weight_cache()
+    assert group.packed is None
+    rebind = type(group.kernel).rebind
+
+    def fail_rebind(kernel, module):
+        if module is first:
+            raise RuntimeError("descriptor rebind failed")
+        return rebind(kernel, module)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(group.kernel), "rebind", fail_rebind)
+        with pytest.raises(RuntimeError, match="descriptor rebind failed"):
+            plan.remove()
+    assert not second.qweight.is_contiguous()
+
+    plan.remove()
+    assert first.qweight.is_contiguous() and second.qweight.is_contiguous()
+    assert first.qweight.untyped_storage().data_ptr() != second.qweight.untyped_storage().data_ptr()
+    torch.testing.assert_close(first.qweight, first_weight, rtol=0, atol=0)
+    torch.testing.assert_close(second.qweight, second_weight, rtol=0, atol=0)
