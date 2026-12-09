@@ -68,12 +68,26 @@ class _BailingLatentAttention(_LatentAttention):
     output_projection_name = "dense"
 
 
+class _BailingHybridDecoder(HybridDecoder):
+    family = "bailing_hybrid"
+    token_embedding_name = "word_embeddings"
+    tied_embedding_key = "model.word_embeddings.weight"
+    final_norm_name = "norm"
+    keep_in_fp32 = ("expert_bias",)
+
+    def normalize_checkpoint_index(self, index):
+        config = self.config
+        return normalize_expert_index(
+            index, config["num_experts"], config["hidden_size"], config["moe_intermediate_size"], self.checkpoint_label,
+        )
+
+
 class _BailingHybridLayer(_Layer):
     attention_name = "attention"
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         period, layers = config["layer_group_size"], config["num_hidden_layers"]
-        self.lightning = index < layers // period * period and (index + 1) % period != 0
+        self.lightning = _periodic_recurrent(index, period, layers)
         attention = _LightningAttention if self.lightning else _BailingLatentAttention
         mlp = _BailingMoE if index >= config["first_k_dense_replace"] else _MLP
         super().__init__(config, index, heads, kv_heads, head_dim, group, attention_class=attention, mlp_class=mlp)
@@ -85,13 +99,9 @@ class _BailingHybridLayer(_Layer):
         return super().forward(x, latent, mask, cache, **attention_inputs)
 
 
-class StandaloneBailingHybrid(HybridDecoder):
-    family = "bailing_hybrid"
+class StandaloneBailingHybrid(_BailingHybridDecoder):
+    checkpoint_label = "Bailing 2.6"
     layer_class = _BailingHybridLayer
-    token_embedding_name = "word_embeddings"
-    tied_embedding_key = "model.word_embeddings.weight"
-    final_norm_name = "norm"
-    keep_in_fp32 = ("expert_bias",)
     mask_single_recurrent_token = True
 
     def __init__(self, config):
@@ -148,6 +158,19 @@ class StandaloneBailingHybrid(HybridDecoder):
             if layer.lightning:
                 layer.attention.decay_bits = layer.attention.decay_bits.to(device)
 
-    def normalize_checkpoint_index(self, index):
-        config = self.config
-        return normalize_expert_index(index, config["num_experts"], config["hidden_size"], config["moe_intermediate_size"], "Bailing 2.6")
+
+def _periodic_recurrent(index, period, layers):
+    return index < layers // period * period and (index + 1) % period != 0
+
+
+def bailing_hybrid_decoder_class(config):
+    architectures = config.get("architectures") or ()
+    if (
+        "bailing_v3_profile" in config
+        or "BailingMoeV3ForCausalLM" in architectures
+        or (not architectures and "gated_attention_proj_granularity_type" in config)
+    ):
+        from .bailing_v3 import StandaloneBailingV3
+
+        return StandaloneBailingV3
+    return StandaloneBailingHybrid

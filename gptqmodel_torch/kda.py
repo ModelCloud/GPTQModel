@@ -25,10 +25,13 @@ class KimiDeltaAttention(nn.Module):
         self.dim = linear["head_dim"]
         self.kernel = linear["short_conv_kernel_size"]
         kimi = config["model_type"] == "kimi_linear"
-        self.fp32_qk_norm = kimi
+        ling = config["model_type"] == "bailing_hybrid"
+        self.fp32_qk_norm = kimi or ling
         self.skip_padding = kimi and config.get("kimi_release_layout", False)
+        self.fp32_beta = self.skip_padding or ling
         self.full_gate_projection = config.get("kda_use_full_proj", False)
         self.lower_bound = config.get("kda_gate_lower_bound")
+        self.safe_gate = config.get("kda_safe_gate", False)
         self.beta_scale = 2 if config.get("kda_allow_neg_eigval", False) else 1
 
         hidden = config["hidden_size"]
@@ -41,14 +44,15 @@ class KimiDeltaAttention(nn.Module):
         for name, channels in (("q_conv1d", width), ("k_conv1d", kv_width), ("v_conv1d", kv_width)):
             self.add_module(name, nn.Conv1d(channels, channels, self.kernel, groups=channels, bias=False))
         if self.full_gate_projection:
-            self.f_proj = nn.Linear(hidden, width, bias=False)
+            self.f_proj = packed_linear(config, hidden, width, group if ling else None, False)
             self.g_proj = packed_linear(config, hidden, width, group, False)
         else:
             gate_group = group if kimi else None
             for gate in ("f", "g"):
                 self.add_module(f"{gate}_a_proj", packed_linear(config, hidden, self.dim, gate_group, False))
                 self.add_module(f"{gate}_b_proj", packed_linear(config, self.dim, width, gate_group, False))
-        self.A_log = nn.Parameter(torch.zeros(1, 1, self.heads, 1))
+        decay_shape = (self.heads,) if ling else (1, 1, self.heads, 1)
+        self.A_log = nn.Parameter(torch.zeros(decay_shape))
         self.dt_bias = nn.Parameter(torch.zeros(width))
         self.o_norm = _RMSNorm(self.dim, config["rms_norm_eps"])
 
@@ -98,13 +102,17 @@ class KimiDeltaAttention(nn.Module):
         rate = self.b_proj(x)
         if self.fp32_qk_norm:
             q, k = q.float(), k.float()
-        if self.skip_padding:
+        if self.fp32_beta:
             rate = rate.float()
         rate = rate.sigmoid() * self.beta_scale
         decay = (decay.float() + self.dt_bias.float()).unflatten(-1, (self.heads, self.dim))
-        log_decay = -self.A_log.float().exp() * F.softplus(decay)
-        if self.lower_bound is not None:
-            log_decay = log_decay.clamp_min(self.lower_bound)
+        scale = self.A_log.float().view(1, 1, self.heads, 1).exp()
+        if self.safe_gate:
+            log_decay = self.lower_bound * (scale * decay).sigmoid()
+        else:
+            log_decay = -scale * F.softplus(decay)
+            if self.lower_bound is not None:
+                log_decay = log_decay.clamp_min(self.lower_bound)
         if order is not None:
             valid = torch.arange(x.size(1), device=x.device) < lengths[:, None]
             rate = rate.masked_fill(~valid[..., None], 0)

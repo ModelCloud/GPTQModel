@@ -90,6 +90,9 @@ class _LatentAttention(nn.Module):
             context = F.scaled_dot_product_attention(
                 query, key, value, attn_mask=mask, scale=self.scale, is_causal=mask is None and q.size(2) > 1
             ).transpose(1, 2)
+        return self.project_context(x, context)
+
+    def project_context(self, x, context):
         return getattr(self, self.output_projection_name)(context.flatten(2))
 
 

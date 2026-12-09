@@ -554,14 +554,15 @@ class _ProjectedNormAttention(_Attention):
 
 class _MLP(GatedMLP):
     activation = staticmethod(F.silu)
-    def __init__(self, config, group, *, linear=None):
+    def __init__(self, config, group, *, linear=None, post_activation_limit=None):
         super().__init__(
             config["hidden_size"], config["intermediate_size"], bias=config.get("mlp_bias", False),
             linear=linear or partial(packed_linear, config, group_size=group),
         )
+        self.post_activation_limit = post_activation_limit
 
     def forward(self, x):
-        return super().forward(x, self.activation)
+        return super().forward(x, self.activation, post_activation_limit=self.post_activation_limit)
 
 
 class _W1W3W2MLP(_MLP):
@@ -973,7 +974,7 @@ _DECODERS = {
     "aria": (".aria", "StandaloneAria"),
     "aria_text": (".aria", "StandaloneAriaText"),
     "bailing_moe": (".bailing", "StandaloneBailingMoe"),
-    "bailing_hybrid": (".bailing_hybrid", "StandaloneBailingHybrid"),
+    "bailing_hybrid": (".bailing_hybrid", "bailing_hybrid_decoder_class"),
     "gpt_oss": (".gpt_oss", "StandaloneGptOss"),
     "exaone_moe": (".exaone", "StandaloneExaoneMoe"),
     "hunyuan_v1_dense": (".hunyuan", "StandaloneHunyuan"),
