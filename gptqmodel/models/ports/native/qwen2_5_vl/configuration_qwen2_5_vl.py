@@ -26,6 +26,8 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..decoder_geometry import InferredHeadDim
+
 
 @auto_docstring(checkpoint="Qwen/Qwen2-VL-7B-Instruct")
 @strict
@@ -65,7 +67,7 @@ class Qwen2_5_VLVisionConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen2-VL-7B-Instruct")
 @strict
-class Qwen2_5_VLTextConfig(PreTrainedConfig):
+class Qwen2_5_VLTextConfig(InferredHeadDim, PreTrainedConfig):
     r"""
     ```python
     >>> from transformers import Qwen2_5_VLTextModel, Qwen2_5_VLConfig
@@ -106,6 +108,7 @@ class Qwen2_5_VLTextConfig(PreTrainedConfig):
     intermediate_size: int = 29568
     num_hidden_layers: int = 80
     num_attention_heads: int = 64
+    head_dim: int | None = None
     num_key_value_heads: int | None = 8
     hidden_act: str = "silu"
     max_position_embeddings: int = 32768
