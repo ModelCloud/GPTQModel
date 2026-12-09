@@ -183,3 +183,17 @@ def afmoe_config(config):
         if any(config.get(key, 1) != 1 for key in ("num_expert_groups", "num_limited_groups", "n_group", "topk_group")):
             raise ValueError("Grouped AFMoE expert routing is unsupported")
     return config
+
+
+def aria_text_config(config):
+    config = {
+        "intermediate_size": 4096, "rope_theta": 10000.0, "rms_norm_eps": 1e-6,
+        "moe_num_experts": 8, "moe_topk": 2, "moe_num_shared_experts": 2, **config,
+    }
+    config["num_local_experts"] = _positive_int(config["moe_num_experts"], "moe_num_experts")
+    config["num_experts_per_tok"] = _positive_int(config["moe_topk"], "moe_topk")
+    config.setdefault("reduce_experts_in_slot_order", False)
+    if config["num_experts_per_tok"] > config["num_local_experts"]:
+        raise ValueError("moe_topk exceeds moe_num_experts")
+    _positive_int(config["moe_num_shared_experts"], "moe_num_shared_experts")
+    return config
