@@ -131,6 +131,7 @@ class Qwen3_5VisionConfig(PreTrainedConfig):
     attribute_map = {"num_attention_heads": "num_heads", "num_hidden_layers": "depth"}
 
     depth: int = 27
+    deepstack_visual_indexes: list[int] | tuple[int, ...] = ()
     hidden_size: int = 1152
     hidden_act: str = "gelu_pytorch_tanh"
     intermediate_size: int = 4304

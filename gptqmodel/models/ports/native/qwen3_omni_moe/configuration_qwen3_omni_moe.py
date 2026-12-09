@@ -20,6 +20,8 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..decoder_geometry import DecoderGeometryOverrides, InferredHeadDim
+
 
 @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
 @strict
@@ -102,7 +104,7 @@ class Qwen3OmniMoeVisionEncoderConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
 @strict
-class Qwen3OmniMoeTextConfig(PreTrainedConfig):
+class Qwen3OmniMoeTextConfig(DecoderGeometryOverrides, PreTrainedConfig):
     r"""
     decoder_sparse_step (`int`, *optional*, defaults to 1):
         The frequency of the MoE layer.
@@ -154,6 +156,7 @@ class Qwen3OmniMoeTextConfig(PreTrainedConfig):
     intermediate_size: int = 18944
     num_hidden_layers: int = 28
     num_attention_heads: int = 28
+    head_dim: int | None = None
     num_key_value_heads: int = 4
     hidden_act: str = "silu"
     max_position_embeddings: int = 32768
@@ -180,6 +183,7 @@ class Qwen3OmniMoeTextConfig(PreTrainedConfig):
         self.mlp_only_layers = [] if self.mlp_only_layers is None else self.mlp_only_layers
 
         super().__post_init__(**kwargs)
+        self.attention_head_dim = self.hidden_size // self.num_attention_heads if self.head_dim is None else self.head_dim
 
 
 @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
@@ -299,7 +303,7 @@ class Qwen3OmniMoeTalkerCodePredictorConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
 @strict
-class Qwen3OmniMoeTalkerTextConfig(PreTrainedConfig):
+class Qwen3OmniMoeTalkerTextConfig(InferredHeadDim, PreTrainedConfig):
     r"""
     decoder_sparse_step (`int`, *optional*, defaults to 1):
         The frequency of the MoE layer.
@@ -325,6 +329,7 @@ class Qwen3OmniMoeTalkerTextConfig(PreTrainedConfig):
     model_type = "qwen3_omni_moe_talker_text"
 
     attribute_map = {
+        "attention_head_dim": "head_dim",
         "num_experts": "num_local_experts",
     }
 
@@ -356,6 +361,7 @@ class Qwen3OmniMoeTalkerTextConfig(PreTrainedConfig):
     intermediate_size: int = 2048
     num_hidden_layers: int = 20
     num_attention_heads: int = 16
+    head_dim: int | None = None
     num_key_value_heads: int = 2
     hidden_act: str = "silu"
     max_position_embeddings: int = 32768
@@ -465,7 +471,7 @@ class Qwen3OmniMoeTalkerConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
 @strict
-class Qwen3OmniMoeCode2WavConfig(PreTrainedConfig):
+class Qwen3OmniMoeCode2WavConfig(InferredHeadDim, PreTrainedConfig):
     r"""
     num_quantizers (`int`, *optional*, defaults to 16):
         Number of residual vector quantizers used in the vocoder for fine-grained audio reconstruction.
@@ -496,6 +502,7 @@ class Qwen3OmniMoeCode2WavConfig(PreTrainedConfig):
     max_position_embeddings: int = 8000
     rope_parameters: RopeParameters | dict | None = None
     num_attention_heads: int = 16
+    head_dim: int | None = None
     num_key_value_heads: int = 16
     attention_bias: bool = False
     sliding_window: int = 72

@@ -6,6 +6,11 @@ from torch import nn
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 
 
+def default_rotary_frequencies(head_dim, theta, device):
+    powers = torch.arange(0, head_dim, 2, dtype=torch.float32, device=device)
+    return 1 / (theta ** (powers / head_dim)), 1.0
+
+
 class DecoderRotaryEmbedding(nn.Module):
     def __init__(self, config):
         super().__init__()
@@ -19,8 +24,7 @@ class DecoderRotaryEmbedding(nn.Module):
 
     @staticmethod
     def compute_default_rope_parameters(config, **kwargs):
-        powers = torch.arange(0, config.head_dim, 2, dtype=torch.float32, device=kwargs.get("device"))
-        return 1 / (config.rope_parameters["rope_theta"] ** (powers / config.head_dim)), 1.0
+        return default_rotary_frequencies(config.head_dim, config.rope_parameters["rope_theta"], kwargs.get("device"))
 
     @torch.no_grad()
     @dynamic_rope_update

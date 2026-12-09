@@ -67,7 +67,7 @@ def _trace(model, ids, media):
 
 @pytest.mark.parametrize(("layout", "kind", "calibrated"), [
     ("gqa", "gemm", False), ("mla", "gptq_v2", False), ("corrected", "gemm", False),
-    ("gqa", "gptq_v2", True), ("corrected", "gptq_v2", True),
+    ("gqa", "gptq_v2", "text"), ("gqa", "gptq_v2", "image"), ("corrected", "gptq_v2", "image"),
 ])
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
     not torch.cuda.is_available(), reason="requires CUDA",
@@ -82,22 +82,48 @@ def test_deepseek_vl2_packed_images_cache_and_dispatch(tmp_path, layout, kind, c
         source = DeepseekVLV2ForCausalLM(config).eval()
         if layout == "corrected":
             source.language.model.layers[1].mlp.gate.e_score_correction_bias.copy_(torch.tensor([0.01, 0.09, -0.05]))
-        text, ids, media = _inputs(device)
+        text, ids, media = _inputs("cpu")
 
     dense = tmp_path / "dense"
     dense.mkdir()
     config.to_json_file(dense / "config.json")
     save_file(source.state_dict(), dense / "model.safetensors")
     packed = tmp_path / "packed"
-    calibration = torch.arange(64).reshape(4, 16) if calibrated else None
+    calibration = None
+    if calibrated == "text":
+        calibration = torch.arange(64).reshape(4, 16)
+    if calibrated == "image":
+        calibration = [text[0], {"input_ids": ids, "attention_mask": torch.ones_like(ids), **media}]
+        projection = source.language.model.layers[0].self_attn.q_proj
+        observed = []
+        with projection.register_forward_pre_hook(lambda module, args: observed.append(args[0].flatten(0, 1))):
+            source(text, use_cache=False)
+            source(ids, use_cache=False)
+            source(ids, **media, use_cache=False)
+
+        def group_order(rows):
+            energy = torch.cat((observed[0], rows)).float().square().sum(0)
+            order = energy.argsort(descending=True, stable=True)
+            groups = torch.empty_like(order, dtype=torch.int32)
+            groups[order] = torch.arange(order.numel(), dtype=torch.int32) // 16
+            return groups
+
+        expected_groups = group_order(observed[2])
+        assert not expected_groups.equal(group_order(observed[1]))
+        invalid = {**calibration[1], "images_seq_mask": torch.zeros_like(ids, dtype=torch.bool)}
+        with pytest.raises(ValueError, match="match the projected tiles"):
+            quantize_checkpoint(dense, packed, checkpoint_format=kind, group_size=16, calibration_data=[invalid])
+        assert not packed.exists()
     quantize_checkpoint(
-        dense, packed, checkpoint_format=kind, group_size=16, calibration_data=calibration, desc_act=calibrated,
+        dense, packed, checkpoint_format=kind, group_size=16, calibration_data=calibration, desc_act=bool(calibrated),
     )
     tensors = dict(checkpoint_tensors(packed))
     assert sum(name.endswith(".qweight") for name in tensors) == 23
     if calibrated:
         group_map = tensors["language.model.layers.0.self_attn.q_proj.g_idx"]
         assert not torch.equal(group_map, torch.arange(32, dtype=torch.int32) // 16)
+        if calibrated == "image":
+            torch.testing.assert_close(group_map, expected_groups, atol=0, rtol=0)
     assert "vision.blocks.0.self_attn.qkv.weight" in tensors
     for name, weight in source.state_dict().items():
         if not name.startswith("language."):
@@ -106,6 +132,8 @@ def test_deepseek_vl2_packed_images_cache_and_dispatch(tmp_path, layout, kind, c
     source.load_state_dict({name: unpacked[_packed_name(name)] for name in source.state_dict()})
     source.to(device)
     actual = load_checkpoint(packed, device=device, dtype=torch.float32)
+    text, ids = text.to(device), ids.to(device)
+    media = {key: value.to(device) for key, value in media.items()}
 
     alternate = {**media, "images": media["images"].flip(-1)}
     expected = {}

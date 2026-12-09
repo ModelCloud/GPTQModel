@@ -15,10 +15,11 @@
 # limitations under the License.
 
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
+
+from ..decoder_geometry import InferredHeadDim
 
 
 @auto_docstring(checkpoint="deepseek-community/DeepSeek-OCR-2")
@@ -71,7 +72,7 @@ class DeepseekOcr2SamVisionConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="deepseek-community/DeepSeek-OCR-2")
 @strict
-class DeepseekOcr2VisionEncoderConfig(PreTrainedConfig):
+class DeepseekOcr2VisionEncoderConfig(InferredHeadDim, PreTrainedConfig):
     r"""
     Example:
 
@@ -105,6 +106,7 @@ class DeepseekOcr2VisionEncoderConfig(PreTrainedConfig):
     intermediate_size: int = 22016
     num_hidden_layers: int = 32
     num_attention_heads: int = 32
+    head_dim: int | None = None
     num_key_value_heads: int | None = 32
     hidden_act: str = "silu"
     max_position_embeddings: int = 32768

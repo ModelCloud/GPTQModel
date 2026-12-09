@@ -16,6 +16,8 @@ class Molmo3TextConfig(PreTrainedConfig):
     ):
         self.hidden_size, self.intermediate_size, self.vocab_size = hidden_size, intermediate_size, vocab_size
         self.num_hidden_layers = num_hidden_layers
+        layer_types = kwargs.pop("layer_types", None)
+        self.layer_types = ["full_attention"] * num_hidden_layers if layer_types is None else layer_types
         self.num_attention_heads, self.num_key_value_heads = num_attention_heads, num_key_value_heads
         self.head_dim, self.hidden_act, self.rms_norm_eps = head_dim, hidden_act, rms_norm_eps
         self.qk_norm_type = qk_norm_type

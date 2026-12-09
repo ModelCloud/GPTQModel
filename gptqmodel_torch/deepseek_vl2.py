@@ -168,10 +168,6 @@ class StandaloneDeepseekVLV2(_ImageTokenDecoder):
     def get_input_embeddings(self):
         return self.language.token_embedding
 
-    @property
-    def calibration_decoder(self):
-        return self.language
-
     def normalize_checkpoint_index(self, index):
         index = rename_checkpoint_keys(index, _canonical_name, "DeepSeek-VL2")
         text = self.language.config

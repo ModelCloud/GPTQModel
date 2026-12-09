@@ -20,6 +20,8 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..decoder_geometry import InferredHeadDim
+
 
 @auto_docstring(checkpoint="Qwen/Qwen2.5-Omni-7B")
 @strict
@@ -121,7 +123,7 @@ class Qwen2_5OmniAudioEncoderConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen2.5-Omni-7B")
 @strict
-class Qwen2_5OmniTextConfig(PreTrainedConfig):
+class Qwen2_5OmniTextConfig(InferredHeadDim, PreTrainedConfig):
     r"""
     Example:
 
@@ -169,6 +171,7 @@ class Qwen2_5OmniTextConfig(PreTrainedConfig):
     intermediate_size: int = 18944
     num_hidden_layers: int = 28
     num_attention_heads: int = 28
+    head_dim: int | None = None
     num_key_value_heads: int | None = 4
     hidden_act: str = "silu"
     max_position_embeddings: int = 32768

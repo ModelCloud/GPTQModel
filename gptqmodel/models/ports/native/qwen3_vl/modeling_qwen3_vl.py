@@ -26,6 +26,7 @@ from gptqmodel_torch.qwen3_vl_ops import (
 
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration, MultimodalTextModel
 from .._qwen2_vision import AxialRotaryEmbedding, VisionAttention, VisionBlock
+from ..decoder_rotary import default_rotary_frequencies
 from ..qwen2.modeling_qwen2 import Qwen2PreTrainedModel, Qwen2RotaryEmbedding
 from ..qwen3.modeling_qwen3 import Qwen3Attention, Qwen3DecoderLayer, Qwen3MLP, Qwen3RMSNorm
 from .configuration_qwen3_vl import Qwen3VLConfig, Qwen3VLTextConfig, Qwen3VLVisionConfig
@@ -41,6 +42,10 @@ class Qwen3VLPreTrainedModel(Qwen2PreTrainedModel):
 
 
 class Qwen3VLTextRotaryEmbedding(Qwen2RotaryEmbedding):
+    @staticmethod
+    def compute_default_rope_parameters(config, **kwargs):
+        return default_rotary_frequencies(config.attention_head_dim, config.rope_parameters["rope_theta"], kwargs.get("device"))
+
     def forward(self, x, position_ids):
         if position_ids.ndim == 2:
             position_ids = position_ids.unsqueeze(0).expand(3, -1, -1)
@@ -54,7 +59,7 @@ class Qwen3VLTextAttention(Qwen3Attention):
         nn.Module.__init__(self)
         self.config = config
         self.layer_idx = layer_idx
-        self.head_dim = getattr(config, "head_dim", config.hidden_size // config.num_attention_heads)
+        self.head_dim = config.attention_head_dim
         self.scaling = self.head_dim**-0.5
         self.layer_type = "full_attention"
         self.sliding_window = None
@@ -129,7 +134,7 @@ class Qwen3VLVisionModel(Qwen3VLPreTrainedModel):
         self.rotary_emb = self.rotary_class(config)
         self.blocks = nn.ModuleList(self.block_class(config) for _ in range(config.depth))
         self.merger = self.merger_class(config)
-        self.deepstack_visual_indexes = getattr(config, "deepstack_visual_indexes", ())
+        self.deepstack_visual_indexes = config.deepstack_visual_indexes
         if self.has_deepstack:
             mergers = nn.ModuleList(self.merger_class(config, True) for _ in self.deepstack_visual_indexes)
             self.add_module(self.deepstack_name, mergers)

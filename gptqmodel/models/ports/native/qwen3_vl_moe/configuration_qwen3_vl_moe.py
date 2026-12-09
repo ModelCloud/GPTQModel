@@ -49,6 +49,7 @@ class Qwen3VLMoeTextConfig(PreTrainedConfig):
     model_type = "qwen3_vl_moe_text"
 
     attribute_map = {
+        "attention_head_dim": "head_dim",
         "num_experts": "num_local_experts",
     }
     # Default tensor parallel plan for base model `Qwen3VLMoe`
