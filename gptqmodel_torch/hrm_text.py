@@ -81,6 +81,12 @@ class _HrmStack(nn.Module):
         return self.final_norm(hidden)
 
 
+def _build_hrm_stacks(backbone, config, heads, kv_heads, head_dim, group):
+    backbone.L_module = _HrmStack(config, heads, kv_heads, head_dim, group)
+    backbone.H_module = _HrmStack(config, heads, kv_heads, head_dim, group)
+    backbone.z_L_init = nn.Parameter(torch.zeros(config["hidden_size"]), requires_grad=False)
+
+
 class _PrefixDispatch:
     def __init__(self, model):
         self.model = model
@@ -106,12 +112,7 @@ class StandaloneHrmText(_UnpaddedCausalMask, _StandaloneDecoder):
     family = "hrm_text"
 
     def __init__(self, config):
-        super().__init__(_settings(config))
-
-    def build_decoder_layers(self, backbone, config, heads, kv_heads, group):
-        backbone.L_module = _HrmStack(config, heads, kv_heads, self.head_dim, group)
-        backbone.H_module = _HrmStack(config, heads, kv_heads, self.head_dim, group)
-        backbone.z_L_init = nn.Parameter(torch.zeros(config["hidden_size"]), requires_grad=False)
+        super().__init__(_settings(config), layer_builder=_build_hrm_stacks)
 
     def normalize_checkpoint_index(self, index):
         index = rename_checkpoint_keys(index, lambda key: key.replace(".attn.o_proj.", ".self_attn.o_proj."), self.family)

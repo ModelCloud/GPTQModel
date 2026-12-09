@@ -397,7 +397,7 @@ class _StandaloneDecoder(nn.Module):
     dense_projections = False
     accepts_input_ids = True
 
-    def __init__(self, config: dict):
+    def __init__(self, config: dict, *, layer_builder=None):
         super().__init__()
         heads, kv_heads, self.head_dim, group, self.rope, self.layer_windows = normalize_decoder_config(
             config, self.family, dense_projections=self.dense_projections,
@@ -409,19 +409,19 @@ class _StandaloneDecoder(nn.Module):
         width = config["hidden_size"]
         if self.accepts_input_ids:
             backbone.add_module(self.token_embedding_name, nn.Embedding(config["vocab_size"] + self.extra_input_tokens, width))
-        self.build_decoder_layers(backbone, config, heads, kv_heads, group)
+        if layer_builder is None:
+            backbone.layers = nn.ModuleList(
+                self.layer_class(config, i, heads, kv_heads, self.head_dim, group)
+                for i in range(config["num_hidden_layers"])
+            )
+            backbone.add_module(self.final_norm_name, self.norm_class(width, config.get("rms_norm_eps", 1e-6)))
+        else:
+            layer_builder(backbone, config, heads, kv_heads, self.head_dim, group)
         if not self.backbone_only:
             self.add_module("model", backbone)
             self.add_module(self.lm_projection_name, nn.Linear(width, config["vocab_size"], bias=False))
             self.tie_weights()
         self.eval()
-
-    def build_decoder_layers(self, backbone, config, heads, kv_heads, group):
-        backbone.layers = nn.ModuleList(
-            self.layer_class(config, i, heads, kv_heads, self.head_dim, group)
-            for i in range(config["num_hidden_layers"])
-        )
-        backbone.add_module(self.final_norm_name, self.norm_class(config["hidden_size"], config.get("rms_norm_eps", 1e-6)))
 
     @property
     def text_backbone(self):
