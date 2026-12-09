@@ -17,32 +17,53 @@ from gptqmodel.nn_modules.qlinear.cptc import CPTCLinear
 from gptqmodel.nn_modules.qlinear.mlx import CPTCMlxQuantLinear
 from gptqmodel.nn_modules.qlinear.mlx_cptc import MlxCPTCLinear
 from gptqmodel.quantization.config import FORMAT, METHOD
-from gptqmodel.quantization.cptc import CPTCSpec
+from gptqmodel.quantization.cptc import CPTC_CODEBOOK_BF16, CPTC_CODEBOOK_E2M5, CPTC_CODEBOOK_INSTREAM, CPTCSpec
 from gptqmodel.quantization.cptc_hessian import HessianSketch
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import select_quant_linear
 
 
-def _linear(in_features, out_features, *, bits=4, block_size=128, bias=True, seed=3):
+def _linear(in_features, out_features, *, bits=4, block_size=128, bias=True, seed=3, codebook=CPTC_CODEBOOK_E2M5):
     torch.manual_seed(seed)
     linear = CPTCLinear(
         bits, in_features, out_features, bias=bias, backend=BACKEND.CPTC,
-        trellis_depth=16, table_q=6, block_size=block_size,
+        trellis_depth=16, table_q=6, block_size=block_size, codebook_format=codebook,
     )
     spec = CPTCSpec(bits=bits, trellis_depth=16, table_q=6, block_size=block_size)
     linear.cptc_packed.copy_(
         torch.randint(0, 256, linear.cptc_packed.shape, dtype=torch.uint8)
     )
-    table = torch.randint(0, 127, (64,), dtype=torch.uint8)
+    if codebook == CPTC_CODEBOOK_BF16:
+        table = (torch.randn(64) / 8).bfloat16().view(torch.int16)
+    else:
+        table = torch.randint(0, 127, (64,), dtype=torch.uint8)
+        if codebook == CPTC_CODEBOOK_INSTREAM:
+            linear.cptc_scale_anchor_bits.view(torch.float32).fill_(0.25)
+        else:
+            linear.cptc_scale_bits.view(torch.float32).copy_(
+                torch.rand(linear.cptc_scale_bits.shape) * 0.5 + 0.1
+            )
     table[-1] = 0
     linear.cptc_table.copy_(table)
     linear.cptc_coeffs.copy_(torch.tensor(spec.coefficients(), dtype=torch.int32))
-    linear.cptc_scale_bits.view(torch.float32).copy_(
-        torch.rand(linear.cptc_scale_bits.shape) * 0.5 + 0.1
-    )
     if bias:
         linear.bias.copy_(torch.randn(out_features))
     return linear
+
+
+@pytest.mark.parametrize("rows", (4, 17))
+@pytest.mark.parametrize("codebook", (CPTC_CODEBOOK_BF16, CPTC_CODEBOOK_INSTREAM))
+def test_mlx_cptc_compact_codebook_forward(rows, codebook):
+    linear = _linear(145, 32, codebook=codebook)
+    payload = CPTCMlxQuantLinear.native_payload(linear)
+    if codebook == CPTC_CODEBOOK_INSTREAM:
+        assert payload["scales"].shape == ()
+    else:
+        assert payload["scales"] is None
+    x = torch.randn(rows, linear.in_features)
+    actual = _mlx_linear(linear)(mx.array(x.numpy()))
+    mx.eval(actual)
+    np.testing.assert_allclose(np.array(actual), linear(x).detach().numpy(), rtol=2e-5, atol=5e-5)
 
 
 def _mlx_linear(linear):
