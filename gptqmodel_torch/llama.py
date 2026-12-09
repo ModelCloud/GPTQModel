@@ -226,7 +226,7 @@ def _validate(config, family, *, dense_projections=False):
     if config.get("architectures") and config["architectures"] != [title + "ForCausalLM"]:
         raise ValueError(f"Standalone{title} requires a {title}ForCausalLM checkpoint")
     if family not in (
-        "bitnet", "zamba", "starcoder2", "ministral3", "phimoe", "jais2", "nanochat", "arcee", "nemotron",
+        "bitnet", "zamba", "zamba2", "starcoder2", "ministral3", "phimoe", "jais2", "nanochat", "arcee", "nemotron",
         "apertus", "apertus1p5_text", "minicpm", "minicpm3", "hunyuan_v1_dense", "hunyuan_v1_moe", "minimax_m3_vl_text",
     ) and config.get("hidden_act", "silu") != "silu":
         raise ValueError(f"Standalone{title} requires SiLU")
@@ -1085,6 +1085,7 @@ _DECODERS = {
     "nemotron_h": (".nemotron_h", "StandaloneNemotronH"),
     "jamba": (".jamba", "StandaloneJamba"),
     "zamba": (".zamba", "StandaloneZamba"),
+    "zamba2": (".zamba2", "StandaloneZamba2"),
     "bamba": (".bamba", "StandaloneBamba"),
     "falcon_h1": (".falcon_h1", "StandaloneFalconH1"),
     "falcon_mamba": (".mamba", "StandaloneFalconMamba"),
