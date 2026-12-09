@@ -949,6 +949,7 @@ MiMo 7B uses the packed Qwen2 decoder and its paged KV cache for continuous gene
 | --- | --- | --- |
 | `quantize_checkpoint` and `load_checkpoint` for `mimo_v2_flash` | Integrated text decoder | Standalone conversion and packed text decoding with paged KV and radix reuse |
 | `quantize_checkpoint` and `load_checkpoint` for text-only `mimo_v2` | Integrated text decoder | Standalone conversion of the released fused FP8 checkpoints and packed text decoding |
+| `quantize_checkpoint` and `load_checkpoint` for MiMo-V2.5 and V2.5-Base | Integrated media encoders | Standalone conversion and packed generation from prepared image, video, and audio inputs |
 
 ```mermaid
 flowchart LR
@@ -962,7 +963,21 @@ MiMo-V2-Flash and MiMo-V2-Flash-Base use four full-attention KV heads and eight 
 
 The converter consumes both the ordinary 128-by-128 FP8 scale grids and the head-aligned grids on full-attention keys. It packs the BF16 attention output projections alongside the FP8 projections. Standalone text decoding excludes the separate multi-token prediction tensors. Both release inventories contain 72,826 tensors and share canonical shape SHA-256 `239b56abd1c3a5819a8d141fb2276b24bd70cfb93b74bf48380e9e258bbe186b`. The end-to-end release checks use source-width full and sliding layers with a reduced expert bank and vocabulary. [MiMo-V2-Flash release](https://huggingface.co/XiaomiMiMo/MiMo-V2-Flash/tree/7bcd25152243a37043045e8196144c8b65e11494) · [MiMo-V2-Flash-Base release](https://huggingface.co/XiaomiMiMo/MiMo-V2-Flash-Base/tree/bfda3fd1434ad2dd1f78bf287d2b88aaf3d40582) · [Published full-attention scale grid](https://huggingface.co/XiaomiMiMo/MiMo-V2-Flash/discussions/44)
 
-MiMo-V2.5-Pro and Pro-Base each store 128 query heads and eight KV heads in a fused projection. The original FP8 tensors store eight rank-local Q/K/V groups with a separate scale grid for each rank. The converter reads bounded row ranges and packs a single projection in canonical Q/K/V order. Both 34-shard releases match 79,972 standalone tensor shapes and 79,631 calibration targets after consuming FP8 scales and omitting the auxiliary MTP weights. Pro uses the same learned attention sinks, mixed-window cache, and routed GPTQ calibration as Flash. Vision and audio variants of `mimo_v2` require their integrated encoder routes. [Pinned Pro release](https://huggingface.co/XiaomiMiMo/MiMo-V2.5-Pro/tree/c3b82a1356f9b15a1b903d7840f5277ce5944e70) · [Pinned Pro-Base release](https://huggingface.co/XiaomiMiMo/MiMo-V2.5-Pro-Base/tree/58a95bf3be098abcbe87a5646565d6f4eaa072a4)
+MiMo-V2.5-Pro and Pro-Base each store 128 query heads and eight KV heads in a fused projection. The original FP8 tensors store eight rank-local Q/K/V groups with a separate scale grid for each rank. The converter reads bounded row ranges and packs a single projection in canonical Q/K/V order. Both 34-shard releases match 79,972 standalone tensor shapes and 79,631 calibration targets after consuming FP8 scales and omitting the auxiliary MTP weights. Pro uses the same learned attention sinks, mixed-window cache, and routed GPTQ calibration as Flash. [Pinned Pro release](https://huggingface.co/XiaomiMiMo/MiMo-V2.5-Pro/tree/c3b82a1356f9b15a1b903d7840f5277ce5944e70) · [Pinned Pro-Base release](https://huggingface.co/XiaomiMiMo/MiMo-V2.5-Pro-Base/tree/58a95bf3be098abcbe87a5646565d6f4eaa072a4)
+
+MiMo-V2.5 and V2.5-Base share the fused text decoder and preserve their vision, speech embeddings, and audio encoder tensors as dense weights. AWQ GEMM uses weight-only conversion. GPTQ can use the existing text-token calibration plan. Each 17-shard release matches 36,886 standalone tensor shapes and 36,195 text projection targets after consuming FP8 scales and omitting MTP. [Pinned V2.5 release](https://huggingface.co/XiaomiMiMo/MiMo-V2.5/tree/e810e497e21470fcaa726f403ecbf2c369cddb13) · [Pinned V2.5-Base release](https://huggingface.co/XiaomiMiMo/MiMo-V2.5-Base/tree/c4499cfd732c3514bec1063e7e789eb7cf3dac0e)
+
+Supply expanded prompt IDs with `pixel_values` and `image_grid_thw`, `video_pixel_values` and `video_grid_thw`, or `audio_codes`. Precomputed `image_embeds`, `video_embeds`, and `audio_embeds` are also accepted. Media placeholders come from the model and nested processor config. The vision tower evaluates separate temporal planes with full, row-window, or column-window blocks. Audio codes are grouped into four frames per placeholder. The raw-waveform codec is a separate input route.
+
+```mermaid
+flowchart LR
+    A[Packed MiMo V2.5 checkpoint] --> B[Dense media encoders and packed text decoder]
+    C[Expanded prompt and prepared media] --> D[ModalPrefill snapshots request tensors]
+    D --> E[Replace modality placeholders]
+    B --> E
+    E --> F[Private mixed-window KV pages]
+    G[Token-only request] --> H[Shared paged KV and radix cache]
+```
 
 The `gpt_oss` route accepts the original 20B and 120B MXFP4 safetensors. The published expert banks use packed E2M1 values, E8M0 block-32 scales, and separate biases. Loading retains those buffers and decodes only the current expert's output tile. Attention preserves the learned sink inside the softmax and alternates the checkpoint's full and sliding windows. Continuous dispatch uses the shared paged KV and radix cache.
 

@@ -1190,7 +1190,7 @@ _DECODERS = {
     "mamba2": (".mamba2", "StandaloneMamba2"),
     "mimo": StandaloneMiMo,
     "mimo_v2_flash": (".mimo_v2_flash", "StandaloneMiMoV2Flash"),
-    "mimo_v2": (".mimo_v2", "StandaloneMiMoV2"),
+    "mimo_v2": (".mimo_v2", "resolve_mimo_v2"),
     "minicpm": (".minicpm", "StandaloneMiniCPM"),
     "minicpm3": (".minicpm", "StandaloneMiniCPM3"),
     "minicpm5_moe": (".minicpm5_moe", "StandaloneMiniCPM5MoE"),
