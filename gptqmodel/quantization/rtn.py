@@ -156,6 +156,19 @@ class RTN:
         supported = isinstance(module, (nn.Linear, nn.Conv1d, nn.Conv2d)) or is_transformers_conv1d(module)
         assert supported, f"Unsupported quantization layer: {module}"
 
+    def validate_source_weight(self, weights: torch.Tensor) -> None:
+        """Reject a source weight that already contains NaN or infinity.
+
+        Every fit below assumes finite inputs.  Without this check a damaged
+        checkpoint silently produces NaN/Inf scales and zero points, and the
+        failure only surfaces later in packing, far from the source layer.
+        """
+
+        if not bool(torch.isfinite(weights).all()):
+            raise ValueError(
+                f"{type(self).__name__}: source weight contains non-finite values"
+            )
+
     def clone_module(self, device: torch.device | None = None) -> torch.Tensor:
         if device is None:
             device = self.module.weight.data.device
@@ -215,6 +228,7 @@ class RTN:
         # directly and has always bounded FP32 by its finite maximum.
         limits = FitLimits.for_module(self.module, bound_fp32=True)
         weights = self.clone_module(device=target_device)
+        self.validate_source_weight(weights)
         if _should_use_mlx_rtn_quantization(weights, self.qcfg):
             quantized, scale, zero = _quantize_rtn_weight_mlx_to_torch(
                 weights,

@@ -981,6 +981,7 @@ class SINQ(RTN):
         if valid_cols <= 0:
             raise ValueError("SINQ requires at least one input channel.")
         weights = weights[:, :valid_cols]
+        self.validate_source_weight(weights)
         out_features = weights.shape[0]
 
         awq_scale = self.awq_scale
