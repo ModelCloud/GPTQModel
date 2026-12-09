@@ -42,7 +42,7 @@ class Zamba2MambaMixer(nn.Module):
         self.head_dim = config.mamba_headdim
         self.chunk_size = config.chunk_size
         self.time_step_limit = (config.time_step_min, float("inf"))
-        self.activation = getattr(config, "hidden_mamba_act", "silu")
+        self.activation = config.hidden_mamba_act
         self.conv_dim = inner + 2 * self.n_groups * self.ssm_state_size
         self.dt_bias = nn.Parameter(torch.zeros(self.num_heads))
         self.A_log = nn.Parameter(torch.arange(1, self.num_heads + 1, dtype=torch.get_default_dtype()).log())

@@ -18,7 +18,6 @@
 
 
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig, remap_legacy_layer_types
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
@@ -81,6 +80,7 @@ class Zamba2Config(PreTrainedConfig):
     mamba_d_state: int = 64
     mamba_d_conv: int = 4
     mamba_expand: int = 2
+    hidden_mamba_act: str = "silu"
     mamba_ngroups: int = 1
     time_step_min: float = 0.001
     time_step_max: float = 0.1
