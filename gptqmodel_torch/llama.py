@@ -203,7 +203,7 @@ def _validate(config, family, *, dense_projections=False):
         "granitemoehybrid": "GraniteMoeHybrid",
         "granitemoeshared": "GraniteMoeShared",
     }.get(family, family.capitalize())
-    mixed_schedule = family in ("exaone_moe",) or family in (
+    mixed_schedule = family in ("afmoe", "exaone_moe") or family in (
         "cohere2", "cohere2_moe", "cohere_compass_text", "cwm", "granite_swa", "granitemoe_swa", "mellum",
         "dots1",
     )
@@ -941,6 +941,7 @@ _DECODERS = {
     "ernie4_5_moe": (".ernie45", "StandaloneErnie45Moe"),
     "llava_qwen2": (".fastvlm.model", "StandaloneLlavaQwen2"),
     "fuyu": (".fuyu", "StandaloneFuyu"),
+    "afmoe": (".afmoe", "StandaloneAfmoe"),
     "apertus": (".apertus", "StandaloneApertus"),
     "apertus1p5_text": (".apertus", "StandaloneApertus1p5Text"),
     "jais2": (".decoder_variants", "StandaloneJais2"),

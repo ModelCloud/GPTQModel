@@ -325,6 +325,23 @@ The LFM2-MoE route retains released `w1`, `w3`, and `w2` expert names. It reads 
 
 FlexOlmo combines OLMo 2 full attention and post-branch normalization with OLMoE expert routing. The standalone converter accepts released split expert tensors and fused OLMoE expert banks, and emits independently packed expert projections for AWQ GEMM or GPTQ. Continuous dispatch uses the shared paged KV cache from prefill onward.
 
+The `afmoe` route covers Arcee Trinity Nano Preview, Mini, and Large Preview checkpoint layouts. It applies rotary positions on sliding-window attention layers, keeps global attention unrotated, and gates each output channel before the attention output projection. Router correction biases stay in FP32 and influence expert selection. The selected expert weights use the original scores, and the router gate stays in the activation dtype.
+
+| Route | Before | After |
+| --- | --- | --- |
+| `afmoe` | Integrated Transformers loader | Standalone INT4 AWQ GEMM or GPTQ v2 conversion, packed reload, and continuous text decoding |
+
+```mermaid
+flowchart LR
+    C[AFMoE checkpoint] --> Q[quantize_checkpoint]
+    Q --> L[load_checkpoint]
+    L --> M[Full and sliding attention]
+    L --> E[Dense or shared and routed experts]
+    M --> P[Request-local KV pages and radix prefix reuse]
+```
+
+Weight-only conversion packs the channel gate with the other attention projections and reads fused expert banks through bounded safetensors ranges. The released Nano Preview, Mini, and Large Preview headers match 21,631, 12,031, and 42,423 tensors respectively. [Nano Preview](https://huggingface.co/arcee-ai/Trinity-Nano-Preview/tree/e2ef4a3bebfb265283736454a24c8fb07cd30e75) · [Mini](https://huggingface.co/arcee-ai/Trinity-Mini/tree/e7fa016763d03089ab547c9ee19044980073669b) · [Large Preview](https://huggingface.co/arcee-ai/Trinity-Large-Preview/tree/fe24811cce621d64a499aa22f6718c99d2fbee2d)
+
 GRIN-MoE shares PhiMoE's inference-time SparseMixer and retains the published `block_sparse_moe.experts` names. A checkpoint with `sliding_window` attends to that many preceding tokens plus the query, matching the released eager implementation. The standalone cache bounds its retained pages to the active attention span.
 
 XVERSE supports dense, 256K dense, and top-k MoE text checkpoints. The loader keeps published per-layer rotary frequencies and expert-router weights in FP32. It derives frequencies from the config when the checkpoint omits them. The 256K route calculates new rotary tables from each request's physical KV length and keeps previously cached keys at their original rotations. Dense checkpoints support calibrated GPTQ. MoE supports default and linear rotary scaling with weight-only conversion. For the 1,728-channel expert checkpoints, use a quantization group size of 64 or 32.
