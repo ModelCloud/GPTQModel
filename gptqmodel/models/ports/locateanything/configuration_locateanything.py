@@ -107,6 +107,9 @@ class LocateAnythingConfig(PreTrainedConfig):
         text_config_class = _DECODER_CONFIGS.get(architecture)
         if text_config_class is None:
             raise ValueError(f"Unsupported LocateAnything decoder: {architecture}")
+        text.setdefault("block_size", 6)
+        text.setdefault("text_mask_token_id", 151676)
+        text.setdefault("causal_attn", False)
         text["architectures"] = [architecture]
         text.pop("_attn_implementation", None)
         text.pop("model_type", None)
