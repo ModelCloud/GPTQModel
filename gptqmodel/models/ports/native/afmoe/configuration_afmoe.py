@@ -20,6 +20,8 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..decoder_geometry import DecoderGeometryOverrides
+
 
 @strict
 @auto_docstring(
@@ -29,7 +31,7 @@ from transformers.utils import auto_docstring
     """,
     checkpoint="arcee-ai/Trinity-Mini",
 )
-class AfmoeConfig(PreTrainedConfig):
+class AfmoeConfig(DecoderGeometryOverrides, PreTrainedConfig):
     r"""
     global_attn_every_n_layers (`int`, *optional*, defaults to 4):
         The frequency of full attention layers. Every Nth layer will use full attention, while others use sliding

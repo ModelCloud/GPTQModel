@@ -18,10 +18,12 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..decoder_geometry import DecoderGeometryOverrides
+
 
 @auto_docstring(checkpoint="tencent/Hy3-preview")
 @strict
-class HYV3Config(PreTrainedConfig):
+class HYV3Config(DecoderGeometryOverrides, PreTrainedConfig):
     r"""
     router_scaling_factor (*float*):
         Scaling factor on the top-k weighs of the MoE expert selection.

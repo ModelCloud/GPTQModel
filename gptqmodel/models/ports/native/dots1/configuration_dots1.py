@@ -18,10 +18,12 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..decoder_geometry import DecoderGeometryOverrides
+
 
 @auto_docstring(checkpoint="rednote-hilab/dots.llm1.base")
 @strict
-class Dots1Config(PreTrainedConfig):
+class Dots1Config(DecoderGeometryOverrides, PreTrainedConfig):
     r"""
     n_group (`int`, *optional*, defaults to 1):
         Number of groups for routed experts.
