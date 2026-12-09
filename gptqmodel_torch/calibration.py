@@ -186,6 +186,9 @@ class CalibrationPlan:
     def layer_inputs(self, layer):
         return ()
 
+    def initial_layer_inputs(self, model, hidden):
+        return getattr(model, "initial_layer_inputs", dict)()
+
     def replay(self, model, layer, hidden, positions, mask, **layer_inputs):
         return layer(hidden, positions, mask, None, **layer_inputs)
 
@@ -262,6 +265,21 @@ class _JetMoePlan(CalibrationPlan):
                 groups = tuple((f"{path}.{name}.{i}.linear",) for i in range(len(getattr(pair, name))))
                 phases.append(_CalibrationPhase(groups, expert=True))
         return tuple(phases)
+
+
+class _RicursivePlan(CalibrationPlan):
+    def initial_layer_inputs(self, model, hidden):
+        return {"value_residual": hidden} if model.config["use_valres"] else {}
+
+    def layer_groups(self, layer):
+        common = self.groups[0]
+        separate_value = hasattr(layer.self_attn, "value_res_lambda")
+        if separate_value:
+            common = common[:2]
+        if hasattr(layer.self_attn, "g_proj"):
+            common = (*common, "self_attn.g_proj")
+        value_group = (("self_attn.v_proj",),) if separate_value else ()
+        return (common, *value_group, *self.groups[1:])
 
 
 def _mla_projection_groups(attention, path):
@@ -459,6 +477,7 @@ _CALIBRATION_PLANS.update({
     "jetmoe": _JetMoePlan(),
     "phi3": CalibrationPlan((("self_attn.qkv_proj",), *_GROUPS[1:])),
     "recurrent_gemma": _GriffinPlan(),
+    "ricursive": _RicursivePlan(),
     "starcoder2": CalibrationPlan((*_GROUPS[:2], ("mlp.c_fc",), ("mlp.c_proj",))),
     "telechat": CalibrationPlan(
         (("self_attention.query", "self_attention.key_value"), ("self_attention.dense",), *_GROUPS[2:]),
@@ -502,8 +521,7 @@ def calibrated_decoder_tensors(
         _load_parameters(model.get_submodule(path), path, index, replay_dtype, keep_in_fp32)
     hidden = _hidden_batches(calibration_data, model, embedding)
     # Stateful layers carry each sample's inputs through sequential replay.
-    new_layer_inputs = getattr(model, "initial_layer_inputs", dict)
-    replay_inputs = [new_layer_inputs() for _ in hidden]
+    replay_inputs = [plan.initial_layer_inputs(model, sample) for sample in hidden]
     embedding_module.weight = shell_weight
     for path in plan.extra_embeddings:
         model.get_submodule(path).to_empty(device="meta")

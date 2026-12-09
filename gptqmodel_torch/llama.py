@@ -155,12 +155,12 @@ def _qwen_windows(config):
     return _explicit_layer_windows(types, count, window, "Qwen")
 
 
-def _explicit_layer_windows(types, count, window, title):
+def _explicit_layer_windows(types, count, window, title, *, allow_unbounded=False):
     if not isinstance(types, list) or len(types) != count or any(
         kind not in ("full_attention", "sliding_attention") for kind in types
     ):
         raise ValueError(f"layer_types must declare full or sliding attention for each {title} layer")
-    if "sliding_attention" in types and window is None:
+    if "sliding_attention" in types and window is None and not allow_unbounded:
         raise ValueError(f"{title} sliding layers require an enabled, positive sliding_window")
     return tuple(window if kind == "sliding_attention" else None for kind in types)
 
@@ -234,7 +234,7 @@ def _validate(config, family, *, dense_projections=False):
     }.get(family, family.capitalize())
     mixed_schedule = family in ("afmoe", "exaone_moe", "ergo") or family in (
         "cohere2", "cohere2_moe", "cohere_compass_text", "cwm", "granite_swa", "granitemoe_swa", "mellum",
-        "dots1", "laguna", "gpt_oss", "dory", "flint", "mimo_v2", "mimo_v2_flash", "beam", "hy_v3",
+        "dots1", "laguna", "gpt_oss", "dory", "flint", "mimo_v2", "mimo_v2_flash", "beam", "hy_v3", "ricursive",
     )
     is_qwen = family in ("mimo", "qwen2", "qwen2_moe", "qwen3")
     if not isinstance(config, dict) or config.get("model_type") != family:
@@ -332,7 +332,9 @@ def _validate(config, family, *, dense_projections=False):
             window if kind in ("sliding_attention", "hybrid_sliding") else None for kind in config["layer_types"]
         )
     elif mixed_schedule:
-        windows = _explicit_layer_windows(config["layer_types"], config["num_hidden_layers"], window, title)
+        windows = _explicit_layer_windows(
+            config["layer_types"], config["num_hidden_layers"], window, title, allow_unbounded=family == "ricursive",
+        )
     else:
         windows = (window,) * config["num_hidden_layers"]
     if family in ("mellum", "dory", "beam"):
@@ -538,7 +540,9 @@ class _Attention(nn.Module):
         return _rotate(q, *rotations), _rotate(k, *rotations)
 
     def project_heads(self, x):
-        query, key, value = self.project_qkv(x)
+        return self.reshape_qkv_heads(*self.project_qkv(x))
+
+    def reshape_qkv_heads(self, query, key, value):
         q, k = split_heads(query, self.head_dim), split_heads(key, self.head_dim)
         v = split_heads(value, getattr(self, "value_head_dim", self.head_dim))
         if self.per_head_qk_norm:
@@ -547,7 +551,10 @@ class _Attention(nn.Module):
         return q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)
 
     def forward(self, x, rotations, mask, cache, *, cache_slot=None):
-        q, k, v = self.project_heads(x)
+        return self.forward_projected(x, self.project_heads(x), rotations, mask, cache, cache_slot=cache_slot)
+
+    def forward_projected(self, x, heads, rotations, mask, cache, *, cache_slot=None):
+        q, k, v = heads
         q, k, v = self.position_and_cache(
             q, k, v, rotations, cache, cache_slot=cache_slot,
         )
@@ -1258,6 +1265,7 @@ _DECODERS = {
     "qwen4_dense_text": (".qwen4", "StandaloneQwen4"),
     "qwen3_5_moe_text": (".qwen_hybrid", "StandaloneQwenHybrid"),
     "recurrent_gemma": (".recurrent_gemma", "StandaloneRecurrentGemma"),
+    "ricursive": (".ricursive", "StandaloneRicursive"),
     "rwkv": (".rwkv", "StandaloneRWKV"),
     "seed_oss": (".native_dense", "StandaloneSeedOss"),
     "smollm3": (".smollm3", "StandaloneSmolLM3"),
