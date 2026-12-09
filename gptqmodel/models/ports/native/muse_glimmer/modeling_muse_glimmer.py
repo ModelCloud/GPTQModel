@@ -3,25 +3,29 @@
 """Muse Glimmer multimodal decoder and packed-patch vision encoder."""
 
 import math
+
 import torch
 from torch import nn
-from gptqmodel_torch.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
 from transformers.modeling_outputs import BaseModelOutputWithPast, BaseModelOutputWithPooling
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
-from transformers.utils.deprecation import deprecate_kwarg
-from ..gemma3.modeling_gemma3 import apply_rotary_pos_emb, Gemma3RMSNorm
+
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.nn import rms_norm
+
+from ..gemma3.modeling_gemma3 import Gemma3RMSNorm, apply_rotary_pos_emb
 from ..lfm2.modeling_lfm2 import Lfm2RotaryEmbedding, eager_attention_forward
 from ..lfm3_vl.modeling_lfm3_vl import (
-    Lfm3VlModel,
-    Lfm3VlForConditionalGeneration,
-    Lfm3VlPreTrainedModel,
-    Lfm3VlModelOutputWithPast,
-    Lfm3VlCausalLMOutputWithPast,
     AxialRotaryEmbedding,
+    Lfm3VlCausalLMOutputWithPast,
+    Lfm3VlForConditionalGeneration,
+    Lfm3VlModel,
+    Lfm3VlModelOutputWithPast,
+    Lfm3VlPreTrainedModel,
 )
 from .configuration_muse_glimmer import MuseGlimmerConfig, MuseGlimmerTextConfig, MuseGlimmerVisionConfig
 
@@ -33,8 +37,7 @@ class MuseGlimmerRMSNorm(nn.Module):
         self.weight = nn.Parameter(torch.ones(size)) if with_scale else None
 
     def forward(self, x):
-        y = x.float()
-        y = (y * (y.square().mean(-1, keepdim=True) + self.eps).rsqrt()).to(x.dtype)
+        y = rms_norm(x, self.eps)
         return y if self.weight is None else y * self.weight
 
 
