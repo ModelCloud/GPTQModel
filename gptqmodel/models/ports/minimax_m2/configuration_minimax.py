@@ -11,7 +11,7 @@ class MiniMaxText01Config(MiniMaxConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        head_dim = self.head_dim or self.hidden_size // self.num_attention_heads
+        head_dim = self.head_dim
         parameters = dict(self.rope_parameters or {})
         rotary_dim = getattr(self, "rotary_dim", None)
         if rotary_dim is None:
