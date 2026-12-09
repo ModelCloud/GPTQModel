@@ -189,7 +189,8 @@ def _worker(mode, source, device, output):
     else:
         _block_model_dependencies()
         if mode == "calibration":
-            return _verify_calibration(source, output)
+            _verify_calibration(source, output)
+            return
         from gptqmodel_torch import load_checkpoint
 
         model = load_checkpoint(source, device=device, dtype=torch.float16)
