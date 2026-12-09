@@ -46,6 +46,7 @@ class _FP8Weight:
     scale: object
     block: tuple[int, int]
     row_segment: int | None = None
+    row_order: tuple[tuple[int, int, int], ...] = ()
 
     @property
     def dtype(self):
@@ -61,8 +62,19 @@ class _FP8Weight:
 
     def load(self, *, rows=None):
         total, width = self.shape
-        row_block, col_block = self.block
         start, stop = (0, total) if rows is None else rows
+        if not self.row_order:
+            return self._load_physical_rows(start, stop)
+        result = torch.empty((stop - start, width), dtype=self.dtype)
+        for target, source, length in self.row_order:
+            lo, hi = max(start, target), min(stop, target + length)
+            if lo < hi:
+                result[lo - start : hi - start].copy_(self._load_physical_rows(source + lo - target, source + hi - target))
+        return result
+
+    def _load_physical_rows(self, start, stop):
+        width = self.shape[1]
+        row_block, col_block = self.block
         rows = torch.arange(start, stop)
         if self.row_segment is None:
             blocks = rows // row_block
@@ -77,9 +89,11 @@ class _FP8Weight:
         return values.mul_(scales.index_select(0, blocks - first).unsqueeze(-1)).flatten(1).to(self.dtype)
 
 
-def dequantize_block_fp8_index(index, projections, block, *, row_segments=None):
+def dequantize_block_fp8_index(index, projections, block, *, row_segments=None, row_orders=None):
     """Pair each FP8 weight with its per-block scale without materializing the checkpoint."""
-    return _dequantize_fp8_index(index, projections, block, "_scale_inv", torch.float32, row_segments=row_segments)
+    return _dequantize_fp8_index(
+        index, projections, block, "_scale_inv", torch.float32, row_segments=row_segments, row_orders=row_orders,
+    )
 
 
 def dequantize_channel_fp8_index(index, projections):
@@ -87,7 +101,7 @@ def dequantize_channel_fp8_index(index, projections):
     return _dequantize_fp8_index(index, projections, None, "_scale", torch.bfloat16)
 
 
-def _dequantize_fp8_index(index, projections, block, suffix, scale_dtype, *, row_segments=None):
+def _dequantize_fp8_index(index, projections, block, suffix, scale_dtype, *, row_segments=None, row_orders=None):
     refs = dict(index.refs)
     for name in sorted(projections):
         weight = refs.get(name)
@@ -102,12 +116,13 @@ def _dequantize_fp8_index(index, projections, block, suffix, scale_dtype, *, row
         row_block, col_block = block or (1, width)
         if scale is None or width % col_block or scale.dtype != scale_dtype:
             raise ValueError(f"{name}: missing or invalid FP8 dequantization scales")
+        order = (row_orders or {}).get(name, ())
         segment = None
-        if scale.shape != ((rows + row_block - 1) // row_block, width // col_block):
+        if order or scale.shape != ((rows + row_block - 1) // row_block, width // col_block):
             segment = (row_segments or {}).get(name)
             if not segment or rows % segment or scale.shape != (
                 (rows // segment) * ((segment + row_block - 1) // row_block), width // col_block,
             ):
                 raise ValueError(f"{name}: missing or invalid FP8 dequantization scales")
-        refs[name] = _FP8Weight(name, weight, scale, (row_block, col_block), segment)
+        refs[name] = _FP8Weight(name, weight, scale, (row_block, col_block), segment, order)
     return CheckpointIndexView(refs)

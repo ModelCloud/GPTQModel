@@ -75,7 +75,7 @@ def _rope_config(config):
     if (
         config["model_type"] not in (
             "nemotron", "stablelm", "glm", "glm4", "glm4_moe", "bamba", "minimax_m2", "laguna", "bailing_moe",
-            "minimax_m3_vl_text", "solar_open2", "bailing_hybrid", "recurrent_gemma", "mimo_v2_flash", "zaya",
+            "minimax_m3_vl_text", "solar_open2", "bailing_hybrid", "recurrent_gemma", "mimo_v2", "mimo_v2_flash", "zaya",
         )
         and scaling.get("partial_rotary_factor", config.get("partial_rotary_factor", 1.0)) != 1
     ):
@@ -208,6 +208,7 @@ def _validate(config, family, *, dense_projections=False):
         "kimi_k2": "DeepseekV3",
         "longcat_flash": "LongcatFlash",
         "mimo": "MiMo",
+        "mimo_v2": "MiMoV2",
         "mimo_v2_flash": "MiMoV2Flash",
         "qwen2_moe": "Qwen2Moe",
         "qwen3_moe": "Qwen3Moe",
@@ -231,7 +232,7 @@ def _validate(config, family, *, dense_projections=False):
     }.get(family, family.capitalize())
     mixed_schedule = family in ("afmoe", "exaone_moe", "ergo") or family in (
         "cohere2", "cohere2_moe", "cohere_compass_text", "cwm", "granite_swa", "granitemoe_swa", "mellum",
-        "dots1", "laguna", "gpt_oss", "dory", "flint", "mimo_v2_flash", "beam",
+        "dots1", "laguna", "gpt_oss", "dory", "flint", "mimo_v2", "mimo_v2_flash", "beam",
     )
     is_qwen = family in ("mimo", "qwen2", "qwen2_moe", "qwen3")
     if not isinstance(config, dict) or config.get("model_type") != family:
@@ -384,7 +385,7 @@ def packed_linear(config, in_features, out_features, group_size, bias):
         return nn.Linear(in_features, out_features, bias=bias)
     quant = config["quantization_config"]
     row_tile_size = CUDA_PROJECTION_TILE_ROWS if config.get("model_type") in (
-        "dory", "k2_horizon", "laguna", "mimo_v2_flash", "minicpm3", "minicpm5_moe", "zaya",
+        "dory", "k2_horizon", "laguna", "mimo_v2", "mimo_v2_flash", "minicpm3", "minicpm5_moe", "zaya",
     ) else 0
     if str(quant.get("quant_method") or quant.get("method")).lower() == "gptq":
         from .gptq import GPTQLinear
@@ -479,6 +480,7 @@ def _rotary(position_ids, head_dim, rope, dtype, *, interleaved=False):
 class _Attention(nn.Module):
     query_projection_name = "q_proj"
     query_projection_multiplier = 1
+    fused_qkv = False
     output_projection_name = "o_proj"
     q_norm_name = "q_norm"
     k_norm_name = "k_norm"
@@ -494,16 +496,20 @@ class _Attention(nn.Module):
         width = config["hidden_size"]
         qwen2 = config["model_type"] in ("mimo", "qwen2", "qwen2_moe")
         bias = qwen2 or config.get("attention_bias", False)
-        self.add_module(
-            self.query_projection_name,
-            packed_linear(config, width, heads * head_dim * self.query_projection_multiplier, group, bias),
-        )
-        self.k_proj = packed_linear(config, width, kv_heads * head_dim, group, bias)
-        if self.dense_values:
-            self.v_proj = packed_linear(config, width, kv_heads * self.value_head_dim, group, bias)
+        query_width = heads * head_dim * self.query_projection_multiplier
+        key_width = kv_heads * head_dim
+        value_width = kv_heads * self.value_head_dim
+        if self.fused_qkv:
+            self.qkv_sizes = (query_width, key_width, value_width)
+            self.qkv_proj = packed_linear(config, width, sum(self.qkv_sizes), group, bias)
+        else:
+            self.add_module(self.query_projection_name, packed_linear(config, width, query_width, group, bias))
+            self.k_proj = packed_linear(config, width, key_width, group, bias)
+            if self.dense_values:
+                self.v_proj = packed_linear(config, width, value_width, group, bias)
         out_bias = config.get("attention_out_bias", False) if config["model_type"] in ("seed_oss", "recurrent_gemma") else (
             bias and not qwen2 and config["model_type"] not in (
-                "helium", "stablelm", "glm", "glm4", "glm4_moe", "solar_open2", "mimo_v2_flash",
+                "helium", "stablelm", "glm", "glm4", "glm4_moe", "solar_open2", "mimo_v2", "mimo_v2_flash",
             )
         )
         self.add_module(self.output_projection_name, packed_linear(config, heads * self.value_head_dim, width, group, out_bias))
@@ -520,6 +526,8 @@ class _Attention(nn.Module):
         self.add_module(self.k_norm_name, _RMSNorm(head_dim, eps))
 
     def project_qkv(self, x):
+        if self.fused_qkv:
+            return self.qkv_proj(x).split(self.qkv_sizes, dim=-1)
         return getattr(self, self.query_projection_name)(x), self.k_proj(x), self.v_proj(x)
 
     def position_qk(self, q, k, rotations):
@@ -1180,6 +1188,7 @@ _DECODERS = {
     "mamba2": (".mamba2", "StandaloneMamba2"),
     "mimo": StandaloneMiMo,
     "mimo_v2_flash": (".mimo_v2_flash", "StandaloneMiMoV2Flash"),
+    "mimo_v2": (".mimo_v2", "StandaloneMiMoV2"),
     "minicpm": (".minicpm", "StandaloneMiniCPM"),
     "minicpm3": (".minicpm", "StandaloneMiniCPM3"),
     "minicpm5_moe": (".minicpm5_moe", "StandaloneMiniCPM5MoE"),
