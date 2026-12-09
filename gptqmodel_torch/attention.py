@@ -23,6 +23,25 @@ def repeat_kv(hidden_states, n_rep):
     return hidden_states.repeat_interleave(n_rep, dim=1)
 
 
+def expand_single_head_kv(hidden_states, n_rep):
+    if n_rep == 1:
+        return hidden_states
+    if hidden_states.size(1) == 1:
+        return hidden_states.expand(-1, n_rep, -1, -1)
+    return hidden_states.repeat_interleave(n_rep, dim=1)
+
+
+def qwen_eager_attention(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+    key = expand_single_head_kv(key, module.num_key_value_groups)
+    value = expand_single_head_kv(value, module.num_key_value_groups)
+    scores = (query @ key.transpose(-2, -1)) * scaling
+    if attention_mask is not None:
+        scores = scores + attention_mask
+    weights = scores.softmax(dim=-1, dtype=torch.float32).to(query.dtype)
+    weights = F.dropout(weights, dropout, training=module.training)
+    return (weights @ value).transpose(1, 2).contiguous(), weights
+
+
 def selected_gqa(query, key, value, indices, mask, *, transform=None):
     """Attend to selected keys per query and KV group without repeating the full cache."""
     batch, heads, length, width = query.shape
