@@ -87,7 +87,7 @@ class GlmOcrTextConfig(InferredHeadDim, PreTrainedConfig):
     ```"""
 
     model_type = "glm_ocr_text"
-    attention_bias: bool = True
+    attention_bias: bool = False
     head_dim: int | None = None
     base_config_key = "text_config"
     # Default tensor parallel plan for base model `GlmOcr`
@@ -122,6 +122,8 @@ class GlmOcrTextConfig(InferredHeadDim, PreTrainedConfig):
     pad_token_id: int | None = None
 
     def __post_init__(self, **kwargs):
+        # Earlier GPT-QModel configs recorded True for the bias-free text projections.
+        self.attention_bias = False
         if self.num_key_value_heads is None:
             self.num_key_value_heads = self.num_attention_heads
 

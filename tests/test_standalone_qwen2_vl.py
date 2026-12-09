@@ -387,17 +387,21 @@ def _glm_vision_source(path, family):
         with torch.no_grad():
             router.e_score_correction_bias.copy_(torch.tensor([0.0, 0.35, -0.3, 0.05]))
     model.save_pretrained(path / "source", max_shard_size="64KB", save_original_format=not moe)
-    if not ocr:
-        source_config = path / "source/config.json"
-        config_data = json.loads(source_config.read_text())
+    source_config = path / "source/config.json"
+    config_data = json.loads(source_config.read_text())
+    text = config_data["text_config"]
+    if ocr:
+        assert not text.get("attention_bias", False)
+        text["attention_bias"] = True
+        assert config.text_config.__class__.from_dict(text).attention_bias is False
+    else:
         config_data["auto_map"] = {"AutoModelForImageTextToText": "ownership_sentinel.Missing"}
-        text = config_data["text_config"]
         rope = text.pop("rope_parameters")
         for key in ("partial_rotary_factor", "rope_theta"):
             text[key] = rope.pop(key)
         text["rope_scaling"] = rope
         config_data["vision_config"]["model_type"] = family
-        source_config.write_text(json.dumps(config_data))
+    source_config.write_text(json.dumps(config_data))
     processor = Glm46VProcessor(
         tokenizer=tiny_tokenizer(),
         image_processor=Glm46VImageProcessor(),

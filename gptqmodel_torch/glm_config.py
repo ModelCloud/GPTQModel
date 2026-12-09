@@ -36,8 +36,8 @@ def glm_vision_config(config, family, architecture):
     if ocr:
         image, video = 59280, 59281
         vision_defaults.update(hidden_size=1024, out_hidden_size=1536, intermediate_size=4096, num_heads=16)
-        if text.get("attention_bias") or text.get("sliding_window"):
-            raise ValueError("GLM-OCR uses full text attention with bias-free projections")
+        if text.get("sliding_window"):
+            raise ValueError("GLM-OCR requires full text attention")
         draft = text.get("num_nextn_predict_layers", 0)
         if type(draft) is not int or draft not in (0, 1):
             raise ValueError("Expected zero or one GLM-OCR draft layer")
