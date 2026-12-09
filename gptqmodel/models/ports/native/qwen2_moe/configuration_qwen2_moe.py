@@ -79,6 +79,7 @@ class Qwen2MoeConfig(TokenClassificationConfig):
     intermediate_size: int = 5632
     num_hidden_layers: int = 24
     num_attention_heads: int = 16
+    head_dim: int | None = None
     num_key_value_heads: int | None = 16
     hidden_act: str = "silu"
     max_position_embeddings: int = 32768
@@ -107,6 +108,8 @@ class Qwen2MoeConfig(TokenClassificationConfig):
     eos_token_id: int | list[int] | None = None
 
     def __post_init__(self, **kwargs):
+        if self.head_dim is None:
+            self.head_dim = self.hidden_size // self.num_attention_heads
         self.mlp_only_layers = [] if self.mlp_only_layers is None else self.mlp_only_layers
         self.sliding_window = self.sliding_window if self.use_sliding_window else 0
         if self.layer_types is None:
