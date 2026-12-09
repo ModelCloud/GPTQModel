@@ -9,7 +9,11 @@ from transformers.utils.generic import can_return_tuple, merge_with_config_defau
 from transformers.utils.output_capturing import OutputRecorder
 from transformers.modeling_outputs import MoeCausalLMOutputWithPast
 from transformers.utils.deprecation import deprecate_kwarg
-from ..gpt_oss.modeling_gpt_oss import GptOssModel, eager_attention_forward
+
+from gptqmodel_torch.attention import eager_gqa
+from gptqmodel_torch.mixtral import select_expert_scores
+
+from ..gpt_oss.modeling_gpt_oss import GptOssModel
 from ..llama.modeling_llama import LlamaAttention, LlamaRotaryEmbedding, apply_rotary_pos_emb, repeat_kv, rotate_half
 from ..qwen3_moe import modeling_qwen3_moe as expert
 from ..mixtral import modeling_mixtral as mixtral
@@ -28,11 +32,9 @@ class FlintMLP(expert.Qwen3MoeMLP):
 
 class FlintTopKRouter(expert.Qwen3MoeTopKRouter):
     def forward(self, hidden_states):
-        logits = nn.functional.linear(hidden_states.reshape(-1, self.hidden_dim), self.weight)
-        weights, indices = logits.float().sigmoid().topk(self.top_k, dim=-1)
-        if self.norm_topk_prob:
-            weights = weights / weights.sum(dim=-1, keepdim=True)
-        return logits, weights.to(logits.dtype), indices
+        logits = nn.functional.linear(hidden_states.reshape(-1, self.hidden_dim).float(), self.weight.float())
+        weights, indices = select_expert_scores(logits.sigmoid(), None, self.top_k, normalize=self.norm_topk_prob)
+        return logits, weights, indices
 
 
 class FlintExperts(expert.Qwen3MoeExperts):
@@ -59,6 +61,13 @@ class FlintSparseMoeBlock(nn.Module):
         return mixed.reshape_as(hidden_states)
 
 
+def _eager_flint_attention(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+    return eager_gqa(
+        query, key, value, attention_mask, scaling, module.num_key_value_groups, dropout, module.training,
+        sinks=module.sinks, causal=True, normalize_sink_weights=True, score_dtype=torch.float32,
+    )
+
+
 class FlintAttention(LlamaAttention):
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
@@ -76,7 +85,7 @@ class FlintAttention(LlamaAttention):
             q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, _eager_flint_attention)
         out, weights = attend(
             self,
             q,

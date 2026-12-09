@@ -678,6 +678,21 @@ flowchart LR
 
 CWM uses Llama decoder blocks with full or sliding attention according to each layer's schedule. Sarvam-105B reuses DeepSeek's compressed latent cache and normalizes released expert tensor names during load. JAIS 2 uses affine LayerNorm and squared ReLU with the shared dense projection layer. Megatron-BERT and RemBERT use the same causal checkpoint and request-cache path as the other BERT variants, with their own checkpoint names and embedding widths.
 
+Flint and Flint 1.1 use shared sink-aware attention, with RoPE on sliding layers and no positional encoding on full-attention layers. Routed layers use FP32 sigmoid scores and add an ungated shared expert. The standalone route uses the existing AWQ/GPTQ v2 converter and the shared routed calibration plan. [Flint release](https://huggingface.co/RecursiveSI/flint/tree/2a247be0c0aec895ccb0ac7ca92229ec6df37288) · [Flint 1.1 release](https://huggingface.co/RecursiveSI/flint-v1.1/tree/db1fdc0fbffecf3b1df4fa2b0d44b75e5237e469)
+
+| Route | Before | After |
+| --- | --- | --- |
+| `flint` | Integrated Transformers loader | Standalone conversion, calibrated GPTQ, packed reload, and paged continuous decoding |
+
+```mermaid
+flowchart LR
+    A[Flint checkpoint] --> B[Native packed conversion and calibration]
+    B --> C[Mixed-window decoder]
+    C --> D[FP32 attention scores and learned sinks]
+    C --> E[Shared and routed experts]
+    D --> F[Request-local KV pages]
+```
+
 Dory packs the released attention and feedforward halves into one set of projections per decoder block. Its two recurrent passes use independent KV slots with `per_loop`. With `last_loop`, earlier passes read committed history with transient current-token KV, then the final pass writes the shared slot. The standalone route supports weight-only AWQ GEMM and GPTQ v2 conversion and continuous generation. [Pinned Dory BF16 release](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-BF16/tree/ee517dd388a9b348890ae1e00dacc5eb4d0c750d)
 
 | Route | Before | After |

@@ -47,11 +47,13 @@ def doge_attention_bias(value, mask, queries, groups, decay, project_decay, keep
 
 def eager_gqa(
     query, key, value, attention_mask, scaling, groups, dropout, training, *,
-    sinks=None, causal=False, normalize_sink_weights=False,
+    sinks=None, causal=False, normalize_sink_weights=False, score_dtype=None,
 ):
     """Return sequence-major context and the post-dropout attention weights."""
-    keys = repeat_kv(key, groups)
-    scores = (query @ keys.transpose(-1, -2)) * scaling
+    scoring_query = query if score_dtype is None else query.to(score_dtype)
+    scoring_key = key if score_dtype is None else key.to(score_dtype)
+    keys = repeat_kv(scoring_key, groups)
+    scores = (scoring_query @ keys.transpose(-1, -2)) * scaling
     queries, columns = scores.shape[-2:]
     if causal and attention_mask is None and queries > 1:
         attention_mask = torch.ones(queries, columns, dtype=torch.bool, device=query.device).tril_(columns - queries)
