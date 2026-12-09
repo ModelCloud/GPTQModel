@@ -19,10 +19,12 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..decoder_geometry import DecoderGeometryOverrides
+
 
 @auto_docstring(checkpoint="MiniMaxAI/MiniMax-Text-01-hf")
 @strict
-class MiniMaxConfig(PreTrainedConfig):
+class MiniMaxConfig(DecoderGeometryOverrides, PreTrainedConfig):
     r"""
     block_size (`int`, *optional*, defaults to 256):
         The length of each attention block, determining how queries, keys, and values
