@@ -199,7 +199,7 @@ MiniCPM3 uses the shared compressed MLA cache and MiniCPM's scaled residual bloc
 
 ### Routed calibration
 
-Mixtral, OLMoE, PhiMoE, Qwen2-MoE, Qwen3-MoE, Mellum, Cohere2-MoE, and the Granite MoE, Granite MoE Shared, and Granite MoE SWA routes support standalone routed GPTQ. The same calibration phases cover GLM-4 MoE, Sarvam-30B, Solar Open, and dots.llm1. Pass `calibration_data` to `quantize_checkpoint` with `checkpoint_format="gptq_v2"` or `"gptq"`. The floating-point router selects experts during calibration. Each expert's gate and up projections share the Gram matrix of its selected token rows. Its down projection uses the activations produced after packing that expert's gate and up projections. The converter independently fits each observed expert and uses weight-only round-to-nearest for expert projections that receive no calibration rows.
+Mixtral, OLMoE, PhiMoE, Qwen2-MoE, Qwen3-MoE, Mellum, Cohere2-MoE, and the Granite MoE, Granite MoE Shared, and Granite MoE SWA routes support standalone routed GPTQ. The same calibration phases cover GLM-4 MoE, Sarvam-30B, Solar Open, and dots.llm1. DeepSeek V2 and V3 and Sarvam-105B combine the routed phases with latent attention calibration. Pass `calibration_data` to `quantize_checkpoint` with `checkpoint_format="gptq_v2"` or `"gptq"`. The floating-point router selects experts during calibration. Each expert's gate and up projections share the Gram matrix of its selected token rows. Its down projection uses the activations produced after packing that expert's gate and up projections. The converter independently fits each observed expert and uses weight-only round-to-nearest for expert projections that receive no calibration rows.
 
 | Operation | Before | After |
 | --- | --- | --- |
@@ -208,14 +208,17 @@ Mixtral, OLMoE, PhiMoE, Qwen2-MoE, Qwen3-MoE, Mellum, Cohere2-MoE, and the Grani
 | OLMoE, PhiMoE, Qwen3-MoE, and Mellum with calibration rows | Rejected | The same routed phases, plus dense phases where a layer uses a dense MLP |
 | Granite MoE, Qwen2-MoE, and Cohere2-MoE with calibration rows | Rejected | Routed phases plus calibration for shared branches where the checkpoint declares them |
 | GLM-4 MoE, Sarvam-30B, Solar Open, and dots.llm1 with calibration rows | Rejected | Routed and shared phases with the existing grouped sigmoid router |
+| DeepSeek V2, DeepSeek V3, and Sarvam-105B with calibration rows | Rejected | Low-rank attention phases followed by dense or routed feed-forward phases |
 
 Qwen3-MoE and Mellum choose dense or routed phases from the layer's instantiated MLP. Mellum selects the rotary table and attention mask for each layer's window during both calibration replay and inference.
+
+The MLA plan is shared with MiniCPM3 and Youtu. Its query input and the first key/value projection use the same hidden rows. When the query has a low-rank expansion, it gets a separate Gram matrix from the key/value expansion because each receives the output of a different normalization. Use group size 64 for the released DeepSeek V2-Lite dense down projection, which has 10,944 input channels. DeepSeek V3 calibration takes floating-point safetensors such as the ModelCloud V3-0324 BF16 release. Convert the original block-FP8 weights to floating-point safetensors first.
 
 A shared branch collects its Gram matrices from every row that reaches the branch. Separate gate and up projections share their input Gram, and the fused Granite shared input projection emits both activations from one fit. Replay uses the packed shared input projection or projections before collecting the shared output projection's Gram.
 
 ```mermaid
 flowchart LR
-    A[Calibrate QKV] --> B[Calibrate attention output]
+    A[Calibrate QKV or MLA input and expansion projections] --> B[Calibrate attention output]
     B --> C[Capture routed gate and up projections]
     C --> D[Replay with packed gate and up projections]
     D --> E[Capture routed down projections]

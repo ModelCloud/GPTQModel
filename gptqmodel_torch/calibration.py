@@ -199,25 +199,17 @@ class CalibrationPlan:
         }
 
 
-class _MiniCPM3Plan(CalibrationPlan):
-    def layer_groups(self, layer):
-        if hasattr(layer.self_attn, "q_proj"):
-            query_input, query_expansion = "self_attn.q_proj", ()
-        else:
-            query_input, query_expansion = "self_attn.q_a_proj", (("self_attn.q_b_proj",),)
-        return (
-            (query_input, "self_attn.kv_a_proj_with_mqa"),
-            *query_expansion,
-            ("self_attn.kv_b_proj",),
-            *_GROUPS[1:],
-        )
-
-
 @dataclass(frozen=True)
 class _RoutedGatedPlan(CalibrationPlan):
     routed_path: str = "mlp"
     shared_path: str | None = None
     shared_groups: tuple[tuple[str, ...], ...] = (("gate_proj", "up_proj"), ("down_proj",))
+
+    def attention_groups(self, layer):
+        return self.groups[:2]
+
+    def layer_groups(self, layer):
+        return (*self.attention_groups(layer), *self.groups[2:])
 
     def replay_phases(self, layer):
         routed = layer.get_submodule(self.routed_path)
@@ -225,7 +217,7 @@ class _RoutedGatedPlan(CalibrationPlan):
             return super().replay_phases(layer)
         experts = tuple(f"{self.routed_path}.experts.{i}" for i in range(len(routed.experts)))
         phases = (
-            *(_CalibrationPhase((group,)) for group in self.groups[:2]),
+            *(_CalibrationPhase((group,)) for group in self.attention_groups(layer)),
             _CalibrationPhase(tuple((f"{expert}.gate_proj", f"{expert}.up_proj") for expert in experts), expert=True),
             _CalibrationPhase(tuple((f"{expert}.down_proj",) for expert in experts), expert=True),
         )
@@ -237,6 +229,20 @@ class _RoutedGatedPlan(CalibrationPlan):
                     for group in self.shared_groups
                 )
         return phases
+
+
+class _MlaPlan(_RoutedGatedPlan):
+    def attention_groups(self, layer):
+        if hasattr(layer.self_attn, "q_proj"):
+            query_input, query_expansion = "self_attn.q_proj", ()
+        else:
+            query_input, query_expansion = "self_attn.q_a_proj", (("self_attn.q_b_proj",),)
+        return (
+            (query_input, "self_attn.kv_a_proj_with_mqa"),
+            *query_expansion,
+            ("self_attn.kv_b_proj",),
+            self.groups[1],
+        )
 
 
 class _MellumPlan(_RoutedGatedPlan):
@@ -320,6 +326,9 @@ _CALIBRATION_PLANS.update(dict.fromkeys(("granitemoe", "granitemoeshared", "gran
 _CALIBRATION_PLANS.update(dict.fromkeys(
     ("cohere2_moe", "dots1", "glm4_moe", "sarvam_moe", "solar_open"), _RoutedGatedPlan(shared_path="mlp.shared_experts"),
 ))
+_CALIBRATION_PLANS.update(dict.fromkeys(
+    ("deepseek_v2", "deepseek_v3", "minicpm3", "sarvam_mla", "youtu"), _MlaPlan(shared_path="mlp.shared_experts"),
+))
 _CALIBRATION_PLANS.update(dict.fromkeys(("falcon", "refinedweb", "refinedwebmodel"), _FALCON))
 _CALIBRATION_PLANS.update(dict.fromkeys(("gpt2", "gpt-sw3", "gpt_bigcode"), _GPT2))
 _CALIBRATION_PLANS.update({
@@ -351,7 +360,6 @@ _CALIBRATION_PLANS.update({
     ),
     "mpt": CalibrationPlan((("attn.Wqkv",), ("attn.out_proj",), ("ffn.up_proj",), ("ffn.down_proj",)), "transformer.blocks"),
     "mellum": _MellumPlan(),
-    "minicpm3": _MiniCPM3Plan(),
     "nanochat": CalibrationPlan((*_GROUPS[:2], ("mlp.fc1",), ("mlp.fc2",))),
     "modernbert-decoder": CalibrationPlan(
         (("attn.q_proj", "attn.k_proj", "attn.v_proj"), ("attn.Wo",), ("mlp.Wi",), ("mlp.Wo",)),
@@ -368,12 +376,6 @@ _CALIBRATION_PLANS.update({
     "phi3": CalibrationPlan((("self_attn.qkv_proj",), *_GROUPS[1:])),
     "qwen2_moe": _RoutedGatedPlan(shared_path="mlp.shared_expert"),
     "starcoder2": CalibrationPlan((*_GROUPS[:2], ("mlp.c_fc",), ("mlp.c_proj",))),
-    "youtu": CalibrationPlan((
-        ("self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa"),
-        ("self_attn.q_b_proj",),
-        ("self_attn.kv_b_proj",),
-        *_GROUPS[1:],
-    )),
     "telechat": CalibrationPlan(
         (("self_attention.query", "self_attention.key_value"), ("self_attention.dense",), *_GROUPS[2:]),
         "transformer.h", ("transformer.word_embeddings_layernorm",),
