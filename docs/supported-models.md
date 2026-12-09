@@ -113,6 +113,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Mixtral | `mixtral` |
 | MobileLLM | `mobilellm` |
 | ModernBERT Decoder | `modernbert-decoder` |
+| Molmo3 vision-language decoder | `molmo3` |
 | Moshi temporal decoder | `moshi` |
 | MOSS / MOSS Transcribe Diarize | `moss`, `moss_transcribe_diarize` |
 | MPT | `mpt` |
