@@ -29,7 +29,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
-from datasets import load_dataset
+from datashoal.hf_compat import load_dataset
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from gptqmodel import CalibrationConfig, GPTQModel
@@ -37,8 +37,7 @@ from gptqmodel.looper.twla_processor import apply_ila_amp
 from gptqmodel.nn_modules.qlinear.twla import TwlaTorchLinear
 from gptqmodel.quantization.config import (
     FORMAT,
-    METHOD,
-    QuantizeConfig,
+    GPTQConfig,
     RTNConfig,
     TWLAConfig,
 )
@@ -61,7 +60,7 @@ def _device(value: str) -> torch.device:
 
 
 def _load_windows(tokenizer, split: str, rows: int, seq_len: int) -> torch.Tensor:
-    dataset = load_dataset(WIKITEXT_DATASET, WIKITEXT_CONFIG, split=split)
+    dataset = load_dataset(WIKITEXT_DATASET, WIKITEXT_CONFIG, local_only=False, split=split)
     text = "\n\n".join(row["text"] for row in dataset)
     tokens = tokenizer(
         text,
@@ -89,7 +88,7 @@ def _build_config(name: str, args: argparse.Namespace):
     if name == "rtn":
         return RTNConfig(**common)
     if name == "gptq":
-        return QuantizeConfig(method=METHOD.GPTQ, format=FORMAT.GPTQ, **common)
+        return GPTQConfig(format=FORMAT.GPTQ, **common)
     if name == "twla-a16":
         return TWLAConfig(
             **common,
@@ -173,7 +172,7 @@ def _validation_batch(tokenizer, calibration: list[str], args: argparse.Namespac
 
 
 def _checkpoint_activation_bits(source: Path) -> dict[str, int]:
-    from safetensors import safe_open
+    from gptqmodel.weight_loader import safe_open
 
     with safe_open(str(source / "model.safetensors"), framework="pt") as handle:
         return {
@@ -200,8 +199,8 @@ def _write_activation_checkpoint(
 
     import shutil
 
-    from safetensors import safe_open
-    from safetensors.torch import load_file, save_file
+    from gptqmodel.weight_loader import safe_open
+    from gptqmodel.utils.safe import safetensors_load_file as load_file, safetensors_save_file as save_file
 
     dest.mkdir(parents=True, exist_ok=True)
     rewritten = {"model.safetensors", "quantize_config.json", "config.json"}

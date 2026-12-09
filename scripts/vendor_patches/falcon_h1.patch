@@ -1,9 +1,9 @@
 --- a/falcon_h1/configuration_falcon_h1.py
 +++ b/falcon_h1/configuration_falcon_h1.py
 @@ -1,4 +1,5 @@
- # Vendored from huggingface/transformers v5.25.1 (Apache-2.0) by GPT-QModel.
+ # Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
 +# GPT-QModel: modernized to Transformers 5.25 conventions (no legacy return paths).
- # Do not edit by hand except to keep it on the 5.25 ABI; see docs/transformers5-model-ports.md.
+ # Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
  # Copyright 2025 TII and the HuggingFace Inc. team. All rights reserved.
  #
 @@ -26,11 +27,11 @@
@@ -39,21 +39,4 @@
 +            self.logits_to_keep = kwargs.pop("num_logits_to_keep")
          if self.num_key_value_heads is None:
              self.num_key_value_heads = self.num_attention_heads
- 
---- a/falcon_h1/modeling_falcon_h1.py
-+++ b/falcon_h1/modeling_falcon_h1.py
-@@ -1,4 +1,5 @@
- # Vendored from huggingface/transformers v5.25.1 (Apache-2.0) by GPT-QModel.
-+# GPT-QModel: modernized to Transformers 5.25 conventions (no legacy return paths).
- # Do not edit by hand except to keep it on the 5.25 ABI; see docs/transformers5-model-ports.md.
- #                🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨
- #           This file was automatically generated from src/transformers/models/falcon_h1/modular_falcon_h1.py.
-@@ -1311,7 +1312,7 @@
-         }
- 
-     def prepare_inputs_for_generation(self, input_ids, **kwargs):
--        kwargs["logits_to_keep"] = self.config.num_logits_to_keep
-+        kwargs["logits_to_keep"] = self.config.logits_to_keep
-         model_inputs = super().prepare_inputs_for_generation(input_ids, **kwargs)
-         return model_inputs
  

@@ -84,6 +84,7 @@ def bind_q4nx_routing(model, paths):
     for name in {path.partition(".experts.")[0] for path in paths}:
         layer = model.get_submodule(name)
         layer._q4nx_routing = True
+        layer._q4nx_forward = routed_q4nx
         layer._q4nx_tables = None
 
 

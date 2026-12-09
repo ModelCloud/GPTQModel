@@ -36,7 +36,6 @@ class ZambaQModel(BaseQModel):
     )
 
     layer_modules_strict = False
-    require_pkgs = ["mamba_ssm>=2.3.1", "causal_conv1d>=1.2.0"]
 
     pre_lm_head_norm_module = "model.final_layernorm"
 
@@ -57,9 +56,23 @@ class ZambaQModel(BaseQModel):
     def prepare_layer_replay_kwargs(self, layer, layer_input, additional_inputs, target_device):
         additional_inputs = super().prepare_layer_replay_kwargs(layer, layer_input, additional_inputs, target_device)
 
-        layer_idx = getattr(layer, "layer_idx", None)
-        if layer_idx is None:
-            layer_idx = getattr(getattr(layer, "mamba_decoder", None), "layer_idx", None)
+        # The native port keeps the global decoder index on the mixer, not on
+        # the decoder-layer container: hybrid layers expose it through
+        # `mamba_decoder.mamba.layer_idx`, pure mamba layers through
+        # `mamba.layer_idx`.
+        mamba_decoder = getattr(layer, "mamba_decoder", None)
+        layer_idx = None
+        for owner in (
+            layer,
+            mamba_decoder,
+            getattr(layer, "mamba", None),
+            getattr(mamba_decoder, "mamba", None),
+            getattr(mamba_decoder, "mixer", None),
+        ):
+            if owner is not None:
+                layer_idx = getattr(owner, "layer_idx", None)
+                if layer_idx is not None:
+                    break
         if layer_idx is not None:
             additional_inputs["layer_idx"] = layer_idx
 

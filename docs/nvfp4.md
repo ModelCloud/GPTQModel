@@ -22,7 +22,7 @@ weight. Neither path could produce NVFP4 **weights**.
 | Solver | — | GPTQ recursion with a per-group scale selector (`schur_replay` or `max`) |
 | Checkpoint | — | GPT-QModel NVFP4 `weight` / `weight_scale` / `weight_scale_2` |
 | Kernel | `TorchFP4Linear` (load-only) | `NVFP4Linear` packs, runs, and re-saves; fused W4A16 Triton GEMM on accelerators, portable FP32 tile decoder elsewhere |
-| Config | — | `QuantizeConfig(method="nvfp4")` → `NVFP4Config` |
+| Config | — | `NVFP4Config()` |
 
 ## Quantization flow
 
@@ -145,6 +145,33 @@ decoder, measured with the same harness:
 The absolute values move between runs; the `origin/main` to fused ratio is
 the meaningful comparison.
 
+### Apple Silicon MLX/Metal
+
+`MlxNVFP4Linear` transfers the three packed checkpoint tensors unchanged.
+The checkpoint's two-nibbles-per-byte storage is already the little-endian
+prefix of MLX's eight-nibbles-per-`uint32` NVFP4 layout, so the weight is a
+plain `uint8 -> uint32` reinterpretation. The per-tensor `weight_scale_2`
+folds into the activation, and MLX's fused NVFP4 Metal matmul decodes each
+E2M1 nibble and E4M3 block scale inside the kernel. A custom Metal GEMV and a
+decoded-weight path remain as a fallback for MLX builds without the native
+NVFP4 mode. The fallback decodes the inner weight in one call when it fits
+72 Mi values (288 MB FP32) and tiles at 2048 rows otherwise, which takes a
+`4096 x 14336` layer from 6.09 ms to 0.94 ms at 128 tokens and from 6.30 ms to
+1.19 ms at 512.
+
+On an M5 Ultra with a synthetic `K=N=4096` layer, FP32 activations, medians
+of 20 warm forwards:
+
+| Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 6.18 ms | 1.66 ms | **0.17 ms** | **10x** |
+| 8 | 6.46 ms | 1.72 ms | **0.18 ms** | **9.4x** |
+| 128 | 7.61 ms | 1.82 ms | **0.25 ms** | **7.2x** |
+
+The one-token path matches the Torch FP32 reference at relative L2
+`1.6e-7`. Wider batches use MLX's matrix units and stay at relative L2
+`4.1e-4`. See [MLX runtime](mlx-runtime.md#nvfp4-linear-dispatch).
+
 ## End-to-end scores
 
 Every row below was produced by the current solver (full conditional
@@ -197,9 +224,20 @@ is the meaningful part.
 ## Quantization performance
 
 The solver is launch-bound: every input column is one sequential GPTQ step,
-and Schur Replay additionally replays nine candidate scales for each
-16-column group. The portable Torch path therefore spends most of its time in
-small tensor operations, not arithmetic.
+and Schur Replay additionally replays the candidate scales for each 16-column
+group. The portable Torch path therefore spends most of its time in small
+tensor operations, not arithmetic.
+
+`NVFP4Config.half_window` (default 4) sets the candidate window: the incoming
+max-scaled value plus `2 * half_window + 1` proposal-centered E4M3 grid
+points, so `candidates = 2 * half_window + 2` (10 at the default). The solver
+replays each group as a transient `rows x candidates x 16` FP32 tensor and
+walks the 16 columns sequentially because each column's GPTQ error feedback
+feeds the next; the column loop is the algorithm, not launch overhead that can
+be vectorized away. Both the configured path and the public solver functions
+bound `half_window` to `0..32`, which caps a group at 66 candidates (about
+6.6x the default replay tensor) and keeps the transient memory proportional to
+`rows x candidates x 16` rather than open-ended.
 
 Three changes remove the largest per-step overheads without changing the
 discrete payload:
@@ -243,6 +281,8 @@ selected scales are unchanged by this optimization.
   checkpoint layout. `static_groups` is not offered for the same reason.
 * The format fixes `group_size=16` and `bits=4`. A group size of `-1` selects
   the format's fixed block width.
+* `half_window` must be an integer from 0 to 32, inclusive. `NVFP4Config` and
+  the public solver functions raise `ValueError` for invalid values.
 * `in_features` must be divisible by 16.
 * The LM head is not quantized.
 * Load the checkpoint through `GPTQModel.load`. The writer warns about

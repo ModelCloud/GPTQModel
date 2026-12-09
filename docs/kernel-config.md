@@ -8,9 +8,9 @@ for the complete API, available types, resolution diagrams and compatibility rul
 ```python
 from gptqmodel import GPTQModel
 from gptqmodel.backend import BACKEND, MarlinConfig, RuntimeConfig
-from gptqmodel.quantization import QuantizeConfig
+from gptqmodel.quantization import GPTQConfig
 
-qcfg = QuantizeConfig(
+qcfg = GPTQConfig(
     bits=4,
     group_size=128,
     runtime=RuntimeConfig(max_packers=2),
@@ -59,7 +59,7 @@ single explicit object that the caller owns.
 
 ```mermaid
 flowchart TD
-    A["QuantizeConfig(kernel=KernelConfig(...))"] --> B["BaseQuantizeConfig.__post_init__<br/>_normalize_kernel_config"]
+    A["GPTQConfig(kernel=KernelConfig(...))"] --> B["BaseQuantizeConfig.__post_init__<br/>_normalize_kernel_config"]
     C["GPTQModel.load(..., kernel=KernelConfig(...))"] --> D["GPTQModel.load"]
     D --> E["configure_kernel(kernel)"]
     B --> F["ModuleLooper.__init__<br/>resolve_kernel_config(qcfg, use_process_default=False)"]

@@ -33,15 +33,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
-from datasets import load_dataset
+from datashoal.hf_compat import load_dataset
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from gptqmodel import CalibrationConfig, GPTQModel
 from gptqmodel.quantization.config import (
     FORMAT,
-    METHOD,
+    GPTQConfig,
     NVFP4Config,
-    QuantizeConfig,
 )
 from gptqmodel.utils.backend import BACKEND
 
@@ -64,7 +63,7 @@ def _device(value: str) -> torch.device:
 
 
 def _load_windows(tokenizer, split: str, rows: int, seq_len: int) -> torch.Tensor:
-    dataset = load_dataset(WIKITEXT_DATASET, WIKITEXT_CONFIG, split=split)
+    dataset = load_dataset(WIKITEXT_DATASET, WIKITEXT_CONFIG, local_only=False, split=split)
     text = "\n\n".join(row["text"] for row in dataset)
     tokens = tokenizer(
         text,
@@ -87,7 +86,7 @@ def _build_config(name: str, args: argparse.Namespace):
         "offload_to_disk": False,
     }
     if name == "gptq":
-        return QuantizeConfig(method=METHOD.GPTQ, group_size=args.group_size, format=FORMAT.GPTQ, **common)
+        return GPTQConfig(group_size=args.group_size, format=FORMAT.GPTQ, **common)
     if name == "nvfp4-max":
         return NVFP4Config(group_size=NVFP4_BLOCK, scale_selector="max", **common)
     if name == "nvfp4-schur":

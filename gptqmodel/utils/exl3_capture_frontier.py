@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 import torch
-from safetensors.torch import load_file as load_safetensors_file
+
+from gptqmodel.utils.safe import safetensors_load_file as load_safetensors_file
 
 from ._xxh3 import xxh3_128_file as _xxh3_128_file
 from .exl3_router_candidates import routed_expert_identity, routed_expert_processor_layer

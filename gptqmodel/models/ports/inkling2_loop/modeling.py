@@ -30,7 +30,6 @@ from typing import Any, Optional
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers.activations import ACT2FN
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import (
@@ -47,6 +46,8 @@ from transformers.modeling_outputs import (
 )
 from transformers.modeling_utils import PreTrainedModel, slice_logits_to_keep
 from transformers.utils.deprecation import deprecate_kwarg
+
+from gptqmodel_torch.activations import ACT2FN
 
 from .configuration import Inkling2LoopConfig, Inkling2LoopTextConfig
 from .conversion import build_checkpoint_mapping, dense_expert_conversions

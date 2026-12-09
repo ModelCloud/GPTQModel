@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """JAIS 2 decoder with affine layer normalization and a squared-ReLU MLP."""
 from torch import nn
-from transformers.activations import ACT2FN
 from transformers.generation import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import (

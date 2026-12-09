@@ -14,15 +14,24 @@ from ..utils.cptc import encoder_ops
 from ..utils.hadamard import hadamard_available, hadamard_transform
 from ..utils.torch import as_torch_device, tf32_high_precision_guard
 from .cptc import (
-    _block_scales,
+    CPTC_CODEBOOK_BF16,
+    CPTC_CODEBOOK_E2M5,
+    CPTC_CODEBOOK_INSTREAM,
     _codebook_limits,
-    _encode_scaled_blocks,
+    _encode_block_batch,
     _indices,
     _lookup,
+    absolute_search_table,
+    absolute_search_units,
     decode_e2m5,
+    encode_absolute_blocks,
+    fit_projection_codebook,
     gaussian_table,
     pack_states,
+    projection_scale_anchor,
+    validate_codebook_format,
 )
+from .cptc_parity import SCALE_GROUP, encode_scaled_parity
 from .rotation.hadamard_utils import hadamard_supported, is_pow2, matmul_hadU
 
 
@@ -105,39 +114,73 @@ def _wavefront_tiles(weight, input_feedback, output_feedback, tile_rows, encode)
 
 
 @torch.no_grad()
-def quantize_calibrated_weight(weight, spec, sketch, *, device, seed, name, damping=0.01, loading=0.9):
+def quantize_calibrated_weight(
+    weight, spec, sketch, *, device, seed, name, damping=0.01, loading=0.9,
+    codebook_format=CPTC_CODEBOOK_E2M5,
+):
     """Return rotated tile streams and two Rademacher sign vectors."""
     n, k = weight.shape
     device = as_torch_device(device)
+    validate_codebook_format(codebook_format)
     tile_rows = validate_tile_shape(k, n, spec.block_size)
     generator = torch.Generator(device=device).manual_seed(seed + zlib.crc32(name.encode()))
     input_signs = torch.randint(0, 2, (k,), generator=generator, dtype=torch.int8, device=device).mul_(2).sub_(1)
     output_signs = torch.randint(0, 2, (n,), generator=generator, dtype=torch.int8, device=device).mul_(2).sub_(1)
-    table = gaussian_table(spec, device)
     coefficients = torch.tensor(spec.coefficients(), dtype=torch.int32, device=device)
-    decoded = _lookup(_indices(spec, device), decode_e2m5(table))
-    limits = _codebook_limits(decoded)
-    loading = decoded.square().mean().sqrt() * loading
     native = encoder_ops(device, bits=spec.bits, trellis_depth=spec.trellis_depth)
-    if native is not None and device.type != "cpu" and spec.trellis_depth == 16:
-        decoded = decoded.half()
-
     shape = (n // tile_rows, k // TILE_COLUMNS)
     packed = torch.empty((*shape, spec.block_bytes), dtype=torch.uint8, device=device)
-    scales = torch.empty(shape, dtype=torch.float32, device=device)
     valid = torch.ones((), dtype=torch.bool, device=device)
-
-    def encode(target, rows, cols):
-        blocks = target.flatten(1)
-        scale, finite = _block_scales(blocks, spec.block_size, loading, limits)
-        valid.logical_and_(finite)
-        paths = _encode_scaled_blocks(blocks, scale, decoded, spec, native)
-        packed[rows, cols] = pack_states(paths, spec)
-        scales[rows, cols] = scale
-        return (decoded[paths.long()].float() * scale[:, None]).reshape_as(target)
-
     with tf32_high_precision_guard():
         rotated = rotate_matrix(weight.to(device=device, dtype=torch.float32), input_signs, output_signs)
+        indices = _indices(spec, device)
+        if codebook_format == CPTC_CODEBOOK_BF16:
+            table = fit_projection_codebook(
+                rotated, spec, device=device, native=native, tile_rows=tile_rows,
+                seed=seed ^ zlib.crc32(name.encode()) ^ 73421, loading=loading,
+            )
+            units = absolute_search_units(table)
+            decoded = absolute_search_table(table, indices, spec, native, units)
+            values = _lookup(indices, table.float())
+            scales = None
+
+            def encode(target, rows, cols):
+                valid.logical_and_(torch.isfinite(target).all())
+                paths = encode_absolute_blocks(target.flatten(1), decoded, spec, native, units)
+                packed[rows, cols] = pack_states(paths, spec)
+                return values[paths.long()].reshape_as(target)
+
+            table = table.view(torch.int16)
+        else:
+            table = gaussian_table(spec, device)
+            decoded = _lookup(indices, decode_e2m5(table))
+            limits = _codebook_limits(decoded)
+            table_loading = decoded.square().mean().sqrt() * loading
+            if native is not None and device.type != "cpu" and spec.trellis_depth == 16:
+                decoded = decoded.half()
+            if codebook_format == CPTC_CODEBOOK_INSTREAM:
+                scales = projection_scale_anchor(rotated, table_loading, device)
+
+                def encode(target, rows, cols):
+                    paths, reconstructed, finite = encode_scaled_parity(
+                        target.flatten(1), SCALE_GROUP, table_loading, limits, decoded, spec, native, scales,
+                    )
+                    valid.logical_and_(finite)
+                    packed[rows, cols] = pack_states(paths, spec)
+                    return reconstructed.reshape_as(target)
+            else:
+                scales = torch.empty(shape, dtype=torch.float32, device=device)
+
+                def encode(target, rows, cols):
+                    blocks = target.flatten(1)
+                    scale, paths, finite = _encode_block_batch(
+                        blocks, spec.block_size, table_loading, limits, decoded, spec, native
+                    )
+                    valid.logical_and_(finite)
+                    packed[rows, cols] = pack_states(paths, spec)
+                    scales[rows, cols] = scale
+                    return (decoded[paths.long()].float() * scale[:, None]).reshape_as(target)
+
         input_feedback = block_feedback(sketch.input, input_signs, TILE_COLUMNS, damping)
         output_feedback = block_feedback(sketch.output, output_signs, tile_rows, damping)
         _wavefront_tiles(rotated, input_feedback, output_feedback, tile_rows, encode)

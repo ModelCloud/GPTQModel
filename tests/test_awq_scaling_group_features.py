@@ -313,7 +313,7 @@ FEATURE_CASES = [
         top_k_experts=2,
     ), False),
     ("gemma4", "moe-block", dict(
-        _GEMMA_MISC,
+        _GEMMA_LAYER_TYPES, num_kv_shared_layers=0,
         enable_moe_block=True,
         num_experts=4,
         moe_intermediate_size=8,

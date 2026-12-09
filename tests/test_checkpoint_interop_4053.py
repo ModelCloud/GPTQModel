@@ -24,7 +24,14 @@ import types
 import pytest
 import torch
 from safetensors.torch import load_file, save_file
-from transformers import LlamaConfig, LlamaForCausalLM
+from transformers import (
+    GraniteConfig,
+    GraniteForCausalLM,
+    LlamaConfig,
+    LlamaForCausalLM,
+    MistralConfig,
+    MistralForCausalLM,
+)
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear.exllamav2 import ExllamaV2Linear
@@ -221,11 +228,11 @@ def _build_awq_gemv_fast_checkpoint(path):
     return oracle
 
 
-def _build_gptq_v1_checkpoint(path):
+def _build_gptq_v1_checkpoint(path, tiny_model=None):
     """Write a v1 GPTQ checkpoint and return its qzeros for byte assertions."""
 
     os.makedirs(path, exist_ok=True)
-    config, model = _tiny_llama()
+    config, model = tiny_model or _tiny_llama()
     qcfg = QuantizeConfig(bits=BITS, group_size=GROUP, desc_act=False, sym=True, format=FORMAT.GPTQ)
     for name, linear in list(model.named_modules()):
         if not isinstance(linear, torch.nn.Linear) or name == "lm_head":
@@ -253,7 +260,7 @@ def _build_gptq_v1_checkpoint(path):
 
     state = {name: value.clone() for name, value in model.state_dict().items()}
     save_file(state, os.path.join(path, "model.safetensors"), metadata={"format": "pt"})
-    config.architectures = ["LlamaForCausalLM"]
+    config.architectures = [type(model).__name__]
     config.save_pretrained(path)
     qcfg.save_pretrained(path)
     _save_tokenizer(path)
@@ -1102,3 +1109,56 @@ def test_marlin_state_dict_is_readable_for_peft():
     with checkpoint_serialization():
         with pytest.raises(RuntimeError, match="cannot be reconstructed"):
             marlin.state_dict()
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA unavailable"))])
+@pytest.mark.parametrize("family", ["llama", "mistral", "granite"])
+def test_native_paged_dispatch_interleaved_quantized_model(tmp_path, device, family):
+    # A bare "cuda" selector expands to every visible GPU, which shards the
+    # model and is unsupported by continuous dispatch. Pin the current GPU so
+    # this exercises the supported single-resident case on multi-GPU hosts.
+    runtime_device = f"cuda:{torch.cuda.current_device()}" if device == "cuda" else device
+    path = str(tmp_path / "paged")
+    config, tiny = _tiny_llama()
+    if family == "mistral":
+        config = MistralConfig.from_dict({**config.to_dict(), "model_type": "mistral", "sliding_window": 3})
+        tiny = MistralForCausalLM(config).half()
+    elif family == "granite":
+        config = GraniteConfig.from_dict({**config.to_dict(), "model_type": "granite"})
+        tiny = GraniteForCausalLM(config).half()
+    _build_gptq_v1_checkpoint(path, (config, tiny))
+    wrapper = _load(path, device=runtime_device)
+    dispatch = wrapper.continuous_dispatch(page_size=2, max_batch_size=2)
+    prompts = {"a": [1, 7, 8, 3, 4], "b": [1, 7, 9], "c": [1, 7, 8, 3, 5]}
+    expected = {}
+    for name, prompt in prompts.items():
+        ids = torch.tensor([prompt], device=runtime_device)
+        for _ in range(3):
+            with torch.no_grad():
+                token = wrapper.model(input_ids=ids, use_cache=False).logits[:, -1].argmax(-1)
+            ids = torch.cat((ids, token[:, None]), dim=1)
+        expected[name] = ids[0, len(prompt):].tolist()
+
+    dispatch.submit("a", prompts["a"], max_new_tokens=3)
+    for _ in range(4):
+        assert dispatch.step() == []
+    dispatch.submit("b", prompts["b"], max_new_tokens=3)
+    dispatch.submit("cancel", [1], max_new_tokens=1)
+    assert dispatch.cancel("cancel")
+    dispatch.submit("c", prompts["c"], max_new_tokens=3)
+    actual = {key: [] for key in prompts}
+    finished = set()
+    for _ in range(20):
+        for key, token, done in dispatch.step():
+            actual[key].append(token)
+            if done:
+                finished.add(key)
+    assert actual == expected
+    assert finished == set(prompts)
+
+    with wrapper.continuous_batcher(page_size=2, max_batch_size=2) as batcher:
+        futures = [batcher.submit(prompt, max_new_tokens=3) for prompt in prompts.values()]
+        assert [future.result(timeout=60) for future in futures] == list(expected.values())
+        eos = expected["a"][0]
+        assert batcher.submit(prompts["a"], max_new_tokens=3, eos_token_ids=[eos]).result(timeout=60) == [eos]

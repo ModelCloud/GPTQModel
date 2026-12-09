@@ -1053,7 +1053,7 @@ def _register_vendored_tokenizer(tokenizer) -> None:
     instead of handing Tokenicer a ``transformers.models`` class.
     """
 
-    from tokenicer import register_transformers_equivalent
+    from .._tokenicer_import import register_transformers_equivalent
 
     tokenizer_class = type(tokenizer)
     if (getattr(tokenizer_class, "__module__", "") or "").startswith(_VENDORED_TOKENIZER_PREFIX):

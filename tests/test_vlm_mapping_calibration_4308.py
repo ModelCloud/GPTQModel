@@ -16,7 +16,7 @@ with extra keys or NumPy/0-D-tensor token ids stay on the pre-tokenized path.
 import numpy as np
 import pytest
 import torch
-from datasets import Dataset, DatasetDict
+from datashoal.hf_compat import Dataset, DatasetDict
 from torch import nn
 from transformers import BatchEncoding
 
@@ -253,7 +253,7 @@ def test_split_calibration_dataset_ignores_the_dataset_display_format(format, sl
     conversations.
     """
 
-    datasets = pytest.importorskip("datasets")
+    datasets = pytest.importorskip("datasets", reason="exercises third-party display formats")
     dataset = datasets.Dataset.from_dict(
         {
             "input_ids": [[1, 2], [3, 4]],

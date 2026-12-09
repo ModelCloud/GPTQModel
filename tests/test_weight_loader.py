@@ -331,7 +331,8 @@ def test_accelerator_copies_map_each_tensor_once(tmp_path, monkeypatch):
     bytes, which made a 64-expert MoE load take 13 minutes. Each accelerator
     copy now gets a one-shot mapping.
     """
-    from gptqmodel.weight_loader import reader as reader_module
+    from datashoal import torch_ranges as reader_module
+
     from gptqmodel.weight_loader.filebacked import write_safetensors
 
     values = {
@@ -360,9 +361,7 @@ def test_accelerator_copies_map_each_tensor_once(tmp_path, monkeypatch):
     index = reader_module.CheckpointIndex([path])
     got = {
         ref.name: value
-        for ref, value in reader_module.read_tensors(
-            index.refs.values(), device="cuda:0", granularity="module"
-        )
+        for ref, value in index.load(device="cuda:0", granularity="module")
     }
 
     for name, expected in values.items():
@@ -658,7 +657,7 @@ def test_accel_auto_refuses_when_nothing_fits(monkeypatch):
 import gc  # noqa: E402
 import sys as _sys  # noqa: E402
 
-from gptqmodel.weight_loader import CheckpointIndex, mapped_bytes, read_tensors  # noqa: E402
+from gptqmodel.weight_loader import CheckpointIndex, mapped_bytes  # noqa: E402
 
 
 linux_only = pytest.mark.skipif(not _sys.platform.startswith("linux"), reason="reads /proc/self/maps")
@@ -678,7 +677,7 @@ def test_mapping_covers_only_requested_module_and_dies_with_it(tmp_path):
     shard = _layer_shard(tmp_path / "s.safetensors")  # 8 x 2 MiB
     layer = 2 * 2**20
     index = CheckpointIndex([shard])
-    out = {ref.name: t for ref, t in read_tensors([index["layers.3.proj.weight"], index["layers.5.proj.weight"]])}
+    out = {ref.name: t for ref, t in index.load(["layers.3.proj.weight", "layers.5.proj.weight"])}
     assert mapped_bytes(shard) <= 2 * layer + 2 * 4096 * 2  # two windows, never the whole 16 MiB file
     del out["layers.3.proj.weight"]
     gc.collect()
@@ -692,7 +691,7 @@ def test_mapping_covers_only_requested_module_and_dies_with_it(tmp_path):
 def test_copies_release_window_immediately(tmp_path):
     shard = _layer_shard(tmp_path / "s.safetensors")
     index = CheckpointIndex([shard])
-    cast = [t for _, t in read_tensors(list(index.refs.values()), dtype=torch.bfloat16)]
+    cast = [t for _, t in index.load(dtype=torch.bfloat16)]
     assert mapped_bytes(shard) == 0 and cast[0].dtype == torch.bfloat16
 
 
@@ -700,7 +699,7 @@ def test_copies_release_window_immediately(tmp_path):
 def test_zero_copy_values_match_and_are_private(tmp_path):
     shard = _layer_shard(tmp_path / "s.safetensors", layers=2)
     index = CheckpointIndex([shard])
-    (ref, view), = read_tensors([index["layers.1.proj.weight"]])
+    (ref, view), = index.load(["layers.1.proj.weight"])
     from safetensors.torch import load_file
 
     expected = load_file(shard)["layers.1.proj.weight"]
@@ -712,17 +711,93 @@ def test_zero_copy_values_match_and_are_private(tmp_path):
 def test_oversized_copy_is_streamed_in_small_windows(tmp_path):
     shard = _layer_shard(tmp_path / "s.safetensors", layers=1, rows=2048)  # 8 MiB tensor
     index = CheckpointIndex([shard])
-    (_, value), = read_tensors(list(index.refs.values()), dtype=torch.float16, window_bytes=1 << 20)
+    (_, value), = index.load(dtype=torch.float16, window_bytes=1 << 20)
     from safetensors.torch import load_file
 
     torch.testing.assert_close(value, load_file(shard)["layers.0.proj.weight"].half())
+
+
+def _shrink_archive_default(monkeypatch, max_materialized_bytes=64):
+    """Make DataShoal's archive default smaller than the fixture tensor.
+
+    Model-weight reads must not inherit that default, and the regression needs
+    no >1 GiB fixture to observe it.
+    """
+
+    from dataclasses import replace
+
+    from datashoal.safetensors import TensorLimits
+    from datashoal.torch_ranges import CheckpointIndex as DataShoalIndex
+
+    small = replace(TensorLimits(), max_materialized_bytes=max_materialized_bytes)
+    monkeypatch.setattr(DataShoalIndex.__init__, "__kwdefaults__", {"limits": small})
+    # `SafeTensorsHandle` keeps its own copy of the default, so shrink it too;
+    # otherwise the handle would still read with the 1 GiB archive budget.
+    from datashoal import _compat_safetensors
+
+    monkeypatch.setattr(_compat_safetensors, "_DEFAULT_LIMITS", small)
+    return small
+
+
+def test_checkpoint_index_uses_the_model_weight_materialization_budget(tmp_path, monkeypatch):
+    """A model weight above the 1 GiB archive default must still materialize.
+
+    Apertus 1.5 stores a 266752 x 4096 bf16 embedding (2.04 GiB). The lazy
+    shell could not read it, so `model.language_model.embed_tokens` stayed on
+    `meta` and the post-quantization offload raised.
+    """
+
+    from gptqmodel.weight_loader import reader
+
+    value = torch.arange(64, dtype=torch.float32).reshape(8, 8)
+    save_file({"embed.weight": value}, str(tmp_path / "model.safetensors"))
+    _shrink_archive_default(monkeypatch)
+
+    index = reader.CheckpointIndex([str(tmp_path / "model.safetensors")])
+    # `dtype` forces an owning copy, the path that enforced the old budget.
+    [(ref, tensor)] = index.load(["embed.weight"], dtype=torch.float16, zero_copy=False)
+    assert ref.wire.nbytes == value.numel() * value.element_size() == 256
+    torch.testing.assert_close(tensor, value.half())
+
+    assert index.limits.max_materialized_bytes == reader.MODEL_WEIGHT_MATERIALIZATION_BYTES
+    assert ref.limits.max_materialized_bytes == index.limits.max_materialized_bytes
+
+
+def test_explicit_materialization_limit_is_not_overridden(tmp_path):
+    from dataclasses import replace
+
+    from datashoal.safetensors import TensorLimits
+
+    from gptqmodel.weight_loader import reader
+
+    value = torch.arange(64, dtype=torch.float32).reshape(8, 8)
+    save_file({"embed.weight": value}, str(tmp_path / "model.safetensors"))
+    index = reader.CheckpointIndex(
+        [str(tmp_path / "model.safetensors")],
+        limits=replace(TensorLimits(), max_materialized_bytes=64),
+    )
+    assert index.limits.max_materialized_bytes == 64
+    with pytest.raises(ValueError, match="max_materialized_bytes"):
+        list(index.load(["embed.weight"], dtype=torch.float16, zero_copy=False))
+
+
+def test_safe_open_uses_the_model_weight_materialization_budget(tmp_path, monkeypatch):
+    from gptqmodel.weight_loader import safe_open
+
+    value = torch.arange(64, dtype=torch.float32).reshape(8, 8)
+    save_file({"embed.weight": value}, str(tmp_path / "model.safetensors"))
+    _shrink_archive_default(monkeypatch)
+
+    with safe_open(str(tmp_path / "model.safetensors")) as handle:
+        tensor = handle.get_tensor("embed.weight")
+    torch.testing.assert_close(tensor, value)
 
 
 def test_misaligned_tensor_offsets_are_read_correctly(tmp_path):
     state = {"a.odd": torch.arange(3, dtype=torch.uint8), "b.weight": torch.randn(5, 3), "c.bias": torch.randn(7).double()}
     save_file(state, str(tmp_path / "m.safetensors"))
     index = CheckpointIndex([str(tmp_path / "m.safetensors")])
-    got = {ref.name: t for ref, t in read_tensors(list(index.refs.values()), granularity="tensor")}
+    got = {ref.name: t for ref, t in index.load(granularity="tensor")}
     for name, value in state.items():
         assert torch.equal(got[name], value)
 
@@ -805,7 +880,7 @@ def test_safe_open_small_tensors_are_copies(tmp_path):
 
 def test_safe_open_falls_back_to_copy_when_mmap_fails(tmp_path, monkeypatch):
     path = _layer_shard(tmp_path / "s.safetensors", layers=1)
-    from gptqmodel.weight_loader import reader
+    from datashoal import torch_ranges as reader
 
     real = reader.mmap.mmap
     calls = {"n": 0}

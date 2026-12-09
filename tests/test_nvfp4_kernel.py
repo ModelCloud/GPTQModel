@@ -4,12 +4,15 @@
 
 from __future__ import annotations
 
+from unittest import mock
+
 import pytest
 import torch
 
 import gptqmodel.nn_modules.qlinear.nvfp4 as nvfp4_module
 from gptqmodel.quantization.nvfp4 import (
     NVFP4_BLOCK,
+    _e2m1_levels,
     decode_e4m3_codes,
     dequantize_nvfp4,
     e2m1_codes,
@@ -17,6 +20,7 @@ from gptqmodel.quantization.nvfp4 import (
     encode_e4m3_codes,
     gptq_nvfp4_quantize,
     pack_e2m1_codes,
+    project_e4m3_scale,
     round_e2m1,
     unpack_e2m1_codes,
 )
@@ -108,6 +112,40 @@ def test_e4m3_code_roundtrip_covers_the_126_point_grid():
     assert torch.allclose(decode_e4m3_codes(codes) * global_scale, effective, atol=0, rtol=0)
 
 
+@pytest.mark.parametrize("non_finite", [float("inf"), float("-inf"), float("nan")])
+def test_e4m3_encode_rejects_non_finite_scales(non_finite):
+    """A non-finite scale has no nearest E4M3 code and must be rejected."""
+
+    with pytest.raises(ValueError, match="finite scales"):
+        encode_e4m3_codes(torch.tensor([1.0, non_finite]), torch.tensor(1.0))
+
+
+@pytest.mark.parametrize("non_finite", [float("inf"), float("-inf"), float("nan")])
+def test_e4m3_encode_rejects_non_finite_global_scale(non_finite):
+    with pytest.raises(ValueError, match="finite global scale"):
+        encode_e4m3_codes(torch.tensor([1.0]), torch.tensor(non_finite))
+
+
+def test_e4m3_encode_rejects_float64_scale_that_overflows_float32():
+    """Validation must see the float32 values that reach the grid search."""
+
+    with pytest.raises(ValueError, match="finite scales"):
+        encode_e4m3_codes(torch.tensor([1e300], dtype=torch.float64), torch.tensor(1.0))
+
+
+def test_e4m3_encode_keeps_finite_saturation():
+    """Finite values at and above the maximum still saturate to code 126."""
+
+    codes = encode_e4m3_codes(torch.tensor([448.0, 1e9]), torch.tensor(1.0))
+    assert codes.tolist() == [126, 126]
+
+
+@pytest.mark.parametrize("non_finite", [float("inf"), float("-inf"), float("nan")])
+def test_e4m3_projection_rejects_non_finite_scales(non_finite):
+    with pytest.raises(ValueError, match="finite scales"):
+        project_e4m3_scale(torch.tensor([non_finite]), torch.tensor(1.0))
+
+
 def test_e4m3_decode_keeps_code_127_nan_instead_of_clamping_to_448():
     """E4M3 code 127 is NaN; 126 is the largest finite positive scale."""
 
@@ -135,6 +173,28 @@ def test_nvfp4_linear_rejects_invalid_scale_code_on_load(invalid_code):
 
     # The largest finite code is still accepted by the same module.
     module.weight_scale[0, 0] = 126
+    module.post_init()
+
+
+@pytest.mark.parametrize(
+    "scale_2",
+    [float("nan"), float("inf"), float("-inf"), 0.0, -1.0],
+)
+def test_nvfp4_linear_rejects_invalid_weight_scale_2_on_load(scale_2):
+    """A corrupt per-tensor multiplier must fail the load with the module name."""
+
+    module = nvfp4_module.NVFP4Linear(bits=4, in_features=32, out_features=2)
+    module.name = "model.layers.0.self_attn.q_proj"
+    module.weight_scale_2.fill_(scale_2)
+
+    with pytest.raises(
+        ValueError, match="weight_scale_2 must be finite and positive"
+    ) as excinfo:
+        module.post_init()
+    assert "model.layers.0.self_attn.q_proj" in str(excinfo.value)
+
+    # A finite positive multiplier is accepted by the same module.
+    module.weight_scale_2.fill_(1.0)
     module.post_init()
 
 
@@ -196,6 +256,37 @@ def test_forward_is_stable_and_keeps_packed_storage():
     assert tuple(module.weight_scale.shape) == (32, 64 // NVFP4_BLOCK)
     assert module.weight_scale_2.dtype == torch.float32
     assert not any(shape == (32, 64) for shape in dense_shapes.values())
+
+
+_E2M1_LEVELS = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
+
+
+def test_repeated_forwards_reuse_the_cached_e2m1_table():
+    """Three forwards must not rebuild the E2M1 codebook for every tile."""
+
+    _, result = _quantized(rows=8, columns=32, seed=7, selector="max")
+    module = nvfp4_module.NVFP4Linear(bits=4, in_features=32, out_features=8)
+    module.pack(nvfp4_result=result)
+    x = torch.randn(3, 32)
+    expected = _oracle(result, x)
+
+    _e2m1_levels.cache_clear()
+    original_tensor = torch.tensor
+    constructions = []
+
+    def counting_tensor(data, *args, **kwargs):
+        if isinstance(data, tuple) and tuple(data) == _E2M1_LEVELS:
+            constructions.append(1)
+        return original_tensor(data, *args, **kwargs)
+
+    with mock.patch.object(torch, "tensor", counting_tensor):
+        outputs = [module(x) for _ in range(3)]
+
+    # The first forward populates the process-wide cache; later forwards reuse it.
+    assert len(constructions) == 1
+    assert torch.equal(outputs[0], outputs[1])
+    assert torch.equal(outputs[1], outputs[2])
+    torch.testing.assert_close(outputs[0], expected, rtol=1e-6, atol=1e-6)
 
 
 def test_load_quant_result_cannot_repack_a_used_kernel():

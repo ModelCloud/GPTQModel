@@ -301,13 +301,160 @@ def nvfp4_tensor_rules(module_config) -> dict[str, TensorRule]:
     return rules
 
 
+def fitq_tensor_rules(module_config) -> dict[str, TensorRule]:
+    """Layout declared by the FITQ trellis-tiled module."""
+
+    from ...quantization.fitq_codec import CODE_BY_BITS, TILE, get_code
+
+    in_features = int(module_config["in_features"])
+    out_features = int(module_config["out_features"])
+    try:
+        code = get_code(CODE_BY_BITS[float(module_config["bits"])])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(
+            f"unsupported FITQ checkpoint bits: {module_config.get('bits')!r}"
+        ) from exc
+    if in_features % TILE or out_features % TILE:
+        raise ValueError(
+            f"FITQ checkpoint layout requires in_features and out_features "
+            f"divisible by {TILE}"
+        )
+    tiles = (out_features // TILE) * (in_features // TILE)
+    rules = {
+        "fitq_streams": TensorRule.fixed((tiles, code.W), (torch.int32,)),
+        "fitq_s_row": TensorRule.fixed((out_features,), (torch.int16,)),
+        "fitq_sign_in": TensorRule.fixed((math.ceil(in_features / 32),), (torch.int32,)),
+        "fitq_sign_out": TensorRule.fixed((math.ceil(out_features / 32),), (torch.int32,)),
+        "fitq_meta": TensorRule.fixed((4,), (torch.int32,)),
+    }
+    if module_config.get("bias"):
+        # FITQ stores the wide-epilogue bias in FP32.
+        rules["bias"] = TensorRule.fixed((out_features,), (torch.float32,))
+    return rules
+
+
+def tetra_tensor_rules(module_config, *, code_buffer="codes") -> dict[str, TensorRule]:
+    """Layout declared by the Tetra 24-weight block module."""
+
+    from ...quantization.tetra_codec import DIM, validate_tetra_rotation_width
+
+    in_features = int(module_config["in_features"])
+    out_features = int(module_config["out_features"])
+    _, rotation_k = validate_tetra_rotation_width(in_features)
+    nblocks, tail_len = divmod(in_features, DIM)
+    rules = {
+        code_buffer: TensorRule.fixed((out_features, nblocks, 6), (torch.uint8,)),
+        "row_scales": TensorRule.fixed((out_features,), (torch.float32,)),
+        "gain_centroids": TensorRule.fixed((2,), (torch.float32,)),
+        "rotation_signs": TensorRule.fixed((in_features,), (torch.float32,)),
+        "rotation_small": TensorRule.fixed((rotation_k, rotation_k), (torch.float32,)),
+    }
+    if tail_len:
+        rules["tail"] = TensorRule.fixed((out_features, tail_len), (torch.float32,))
+    if module_config.get("bias"):
+        # Tetra adds the bias in the FP32 epilogue.
+        rules["bias"] = TensorRule.fixed((out_features,), (torch.float32,))
+    return rules
+
+
+def twla_tensor_rules(module_config) -> dict[str, TensorRule]:
+    """Layout declared by the TWLA ternary module."""
+
+    from ...quantization.twla import TRITS_PER_WORD, kotms_factorize
+
+    in_features = int(module_config["in_features"])
+    out_features = int(module_config["out_features"])
+    group_size = module_config.get("group_size")
+    groups = (
+        1
+        if group_size is None or int(group_size) <= 0
+        else math.ceil(in_features / int(group_size))
+    )
+    if in_features % TRITS_PER_WORD:
+        raise ValueError(
+            f"TWLA checkpoint layout requires in_features divisible by {TRITS_PER_WORD}"
+        )
+    dim_l, dim_r = kotms_factorize(in_features)
+    rules = {
+        "qweight": TensorRule.fixed((in_features // TRITS_PER_WORD, out_features), (torch.int32,)),
+        "scales": TensorRule.fixed((groups, out_features), (torch.float16,)),
+        "shifts": TensorRule.fixed((groups, out_features), (torch.float16,)),
+        "g_idx": TensorRule.fixed((in_features,), (torch.int32,)),
+        "twla_l": TensorRule.fixed((dim_l, dim_l), (torch.float32,)),
+        "twla_r": TensorRule.fixed((dim_r, dim_r), (torch.float32,)),
+        "twla_enabled": TensorRule.fixed((), (torch.int32,)),
+        "act_bits": TensorRule.fixed((), (torch.int32,)),
+        "act_clip": TensorRule.fixed((), (torch.float32,)),
+    }
+    if module_config.get("bias"):
+        # TWLA keeps the source model bias width and adds it in FP32.
+        rules["bias"] = TensorRule.fixed(
+            (out_features,), (torch.float16, torch.bfloat16, torch.float32)
+        )
+    return rules
+
+
+def cptc_tensor_rules(module_config) -> dict[str, TensorRule]:
+    """Layout declared by the CPTC tail-biting block module."""
+
+    from ...quantization.cptc import (
+        CPTC_CODEBOOK_BF16,
+        CPTC_CODEBOOK_E2M5,
+        CPTC_CODEBOOK_INSTREAM,
+        CPTCSpec,
+        validate_codebook_format,
+    )
+
+    options = dict(module_config.get("options") or {})
+    codebook_format = options.get("codebook_format", CPTC_CODEBOOK_E2M5)
+    validate_codebook_format(codebook_format)
+    fitted = codebook_format == CPTC_CODEBOOK_BF16
+    spec = CPTCSpec(
+        int(module_config["bits"]),
+        int(options.get("trellis_depth", 16)),
+        int(options.get("table_q", 6)),
+        int(options.get("block_size", 128)),
+    )
+    in_features = int(module_config["in_features"])
+    out_features = int(module_config["out_features"])
+    yaqa = bool(options.get("yaqa", False))
+    if yaqa:
+        from ...quantization.cptc_yaqa import TILE_COLUMNS, validate_tile_shape
+
+        tile_rows = validate_tile_shape(in_features, out_features, spec.block_size)
+        shape = (out_features // tile_rows, in_features // TILE_COLUMNS)
+    else:
+        shape = (out_features, spec.blocks(in_features))
+    rules = {
+        "cptc_packed": TensorRule.fixed((*shape, spec.block_bytes), (torch.uint8,)),
+        "cptc_table": TensorRule.fixed((spec.table_size,), (torch.int16 if fitted else torch.uint8,)),
+        "cptc_coeffs": TensorRule.fixed((2,), (torch.int32,)),
+    }
+    if codebook_format == CPTC_CODEBOOK_E2M5:
+        rules["cptc_scale_bits"] = TensorRule.fixed(shape, (torch.int32,))
+    elif codebook_format == CPTC_CODEBOOK_INSTREAM:
+        rules["cptc_scale_anchor_bits"] = TensorRule.fixed((), (torch.int32,))
+    if yaqa:
+        rules["cptc_input_signs"] = TensorRule.fixed((in_features,), (torch.int8,))
+        rules["cptc_output_signs"] = TensorRule.fixed((out_features,), (torch.int8,))
+    if module_config.get("bias"):
+        rules["bias"] = TensorRule.fixed(
+            (out_features,), (torch.float16, torch.bfloat16, torch.float32)
+        )
+    return rules
+
+
 __all__ = [
     "DimensionRule",
     "TensorRule",
     "awq_gemm_tensor_rules",
+    "cptc_tensor_rules",
+    "fitq_tensor_rules",
     "gptq_tensor_rules",
     "macaq_tensor_rules",
     "nf12_tensor_rules",
     "nvfp4_tensor_rules",
+    "tetra_tensor_rules",
     "torch_dtype",
+    "twla_tensor_rules",
 ]

@@ -33,6 +33,7 @@ from gptqmodel.nn_modules.qlinear.torch_cpu_avx512_awq import TorchCpuAvx512AwqL
 from gptqmodel.nn_modules.qlinear.torch_fused import TorchFusedLinear
 from gptqmodel.nn_modules.qlinear.torch_fused_awq import TorchFusedAwqLinear
 from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
+from gptqmodel.nn_modules.qlinear.tt_blockfloat import TTBlockfloatLinear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.utils import importer
 from gptqmodel.utils.backend import BACKEND, normalize_backend
@@ -466,6 +467,99 @@ def test_cpu_auto_select_prioritizes_avx512_then_torch_aten_for_awq(monkeypatch)
         )
     else:
         assert candidates[0] is TorchAtenAwqLinear
+
+
+def test_select_quant_linear_defaults_pack_dtype_for_cpu():
+    """Omitting ``pack_dtype`` resolves the layout default instead of failing."""
+
+    selected = select_quant_linear(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        device=DEVICE.CPU,
+        backend=BACKEND.AUTO,
+        format=FORMAT.GPTQ,
+        quant_method=METHOD.GPTQ,
+        pack=False,
+    )
+
+    assert torch.int32 in selected.SUPPORTS_PACK_DTYPES
+    # The AVX512-BF16 kernel is optional; without it the portable Torch-Aten
+    # kernel is the CPU AUTO result.
+    if not TorchCpuAvx512Linear.cached_validate_once()[0]:
+        assert selected is TorchAtenLinear
+
+
+def test_select_quant_linear_defaults_tt_blockfloat_pack_dtype():
+    selected = select_quant_linear(
+        bits=4,
+        group_size=16,
+        desc_act=False,
+        sym=True,
+        device=DEVICE.CPU,
+        format=FORMAT.TT_BLOCKFLOAT,
+        quant_method=METHOD.TT_BLOCKFLOAT,
+        in_features=128,
+        out_features=128,
+    )
+
+    assert selected is TTBlockfloatLinear
+
+
+@pytest.mark.parametrize(
+    ("method", "fmt", "expected"),
+    [
+        (METHOD.GPTQ, FORMAT.GPTQ, torch.int32),
+        (METHOD.AWQ, FORMAT.GEMM, torch.int32),
+        (METHOD.AWQ, FORMAT.GEMV_FAST, torch.int16),
+        (METHOD.AWQ, FORMAT.LLM_AWQ, torch.int16),
+        (METHOD.TT_BLOCKFLOAT, FORMAT.TT_BLOCKFLOAT, torch.uint8),
+        (METHOD.MACAQ, FORMAT.MXFP4, torch.uint8),
+        (METHOD.SINQ, FORMAT.SINQ, torch.int32),
+    ],
+)
+def test_default_pack_dtype_matches_on_disk_layout(method, fmt, expected):
+    assert importer._default_pack_dtype(method, fmt) is expected
+
+
+def test_select_quant_linear_explicit_pack_dtype_wins_over_default():
+    """An explicit ``pack_dtype`` is still validated as given."""
+
+    selected = select_quant_linear(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        device=DEVICE.CPU,
+        backend=BACKEND.AUTO,
+        format=FORMAT.GPTQ,
+        quant_method=METHOD.GPTQ,
+        pack=False,
+        pack_dtype=torch.int8,
+    )
+
+    assert torch.int8 in selected.SUPPORTS_PACK_DTYPES
+    # The int32-only Torch-Aten kernel cannot read int8 words.
+    assert selected is not TorchAtenLinear
+
+
+def test_hf_v2_llm_awq_ignores_stale_meta_pack_dtype():
+    """llm-awq stores int16 words; a stale meta value must not override it."""
+
+    selected = importer.hf_select_quant_linear_v2(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        format=FORMAT.LLM_AWQ,
+        quant_method=METHOD.AWQ,
+        meta={"pack_dtype": "int32"},
+        device_map={"": "cpu"},
+        pack=False,
+    )
+
+    assert selected.SUPPORTS_PACK_DTYPES == [torch.int16]
 
 
 @pytest.fixture

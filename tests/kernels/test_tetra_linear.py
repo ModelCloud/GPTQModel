@@ -200,6 +200,71 @@ def test_no_persistent_dense_weight():
     assert module.clear_weight_cache() is None
 
 
+@pytest.mark.parametrize("rows", (1, 7))
+def test_forward_decodes_bounded_tiles_for_decode_and_prefill(rows):
+    # The bounded-tile path is CPU-only by design, so pin the device even on
+    # hosts that expose a GPU.
+    device = torch.device("cpu")
+    linear, result, _ = _quantize(in_features=125, out_features=66)
+    module = _build(linear, result, torch.float32).to(device)
+    # 125 columns -> five 24-wide blocks. A 576-value budget decodes four
+    # rows per tile, so 66 rows also exercise a partial final tile. The
+    # thread cap is raised so the test forces the tile loop on any host.
+    module.DECODE_TILE_VALUES = 24 * 24
+    module.DECODE_TILE_MAX_THREADS = 1 << 30
+
+    full_calls = []
+    original_full = module._decode_weights
+
+    def tracked_full():
+        full_calls.append(1)
+        return original_full()
+
+    module._decode_weights = tracked_full
+
+    rows_seen = []
+    original_rows = getattr(type(module), "_decode_rows", None)
+    if original_rows is not None:
+        def tracked_rows(self, start, end):
+            rows_seen.append((start, end))
+            return original_rows(self, start, end)
+
+        module._decode_rows = tracked_rows.__get__(module, type(module))
+
+    x = torch.randn(rows, linear.in_features, device=device, dtype=torch.float32)
+    out = module(x)
+
+    # Independent oracle: the quantizer's reconstruction, not the module's
+    # own decode, in the original (unrotated) feature order.
+    reference = torch.nn.functional.linear(
+        x,
+        result.quantized_weight.float().to(device),
+        linear.bias.float().to(device) if linear.bias is not None else None,
+    )
+    torch.testing.assert_close(out, reference, rtol=2e-3, atol=2e-3)
+
+    assert not full_calls, "forward decoded the whole layer at once"
+    assert original_rows is not None, "TetraLinear must decode bounded row tiles"
+    assert rows_seen == [
+        (start, min(start + 4, module.out_features))
+        for start in range(0, module.out_features, 4)
+    ]
+    assert rows_seen[0][0] == 0
+    assert rows_seen[-1][1] == module.out_features
+
+
+def test_decode_rows_matches_full_decode_slices():
+    linear, result, _ = _quantize(in_features=125, out_features=66)
+    module = _build(linear, result, torch.float32)
+    full = module._decode_weights()
+    for start, end in ((0, 4), (4, 8), (64, 66)):
+        # The tiled runtime decode fuses the gain and row scale, so it may
+        # differ from the reference full decode by one rounding step.
+        torch.testing.assert_close(
+            module._decode_rows(start, end), full[start:end], rtol=1e-6, atol=1e-6
+        )
+
+
 def test_tail_columns_stay_exact():
     # A width that is not a multiple of 24 keeps the tail unquantized; it only
     # absorbs the earlier blocks' error feedback.
@@ -303,3 +368,25 @@ def test_declares_expected_device_families():
     assert DEVICE.ROCM in TetraLinear.SUPPORTS_DEVICES
     assert TetraLinear.SUPPORTS_BITS == [2]
     assert TetraLinear.SUPPORTS_METHODS == [METHOD.TETRA]
+
+
+def test_validate_rejects_an_oversized_odd_rotation_factor():
+    ok, error = TetraLinear.validate(
+        bits=2, in_features=257, out_features=2, pack_dtype=torch.int32
+    )
+    assert not ok
+    assert isinstance(error, NotImplementedError)
+    assert "odd rotation factor" in str(error)
+
+    ok, error = TetraLinear.validate(
+        bits=2, in_features=255, out_features=2, pack_dtype=torch.int32
+    )
+    assert ok, error
+
+    # Construction validates before allocating the dense rotation payload.
+    with pytest.raises(NotImplementedError, match="odd rotation factor"):
+        TetraLinear(bits=2, in_features=257, out_features=2, bias=False)
+
+    module = TetraLinear(bits=2, in_features=255, out_features=2, bias=False)
+    assert module.rotation_k == 255
+    assert module.rotation_small.shape == (255, 255)

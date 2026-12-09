@@ -26,6 +26,33 @@ flowchart TD
     T -->|finding| E
 ```
 
+## Chat inspection and rendering
+
+| Stage | Previous path | Current path |
+| --- | --- | --- |
+| Checkpoint inspection | `artifact_security._inspect_template` parsed with Jinja2. | `parse_chat_template` returns bounded syntax nodes. GPT-QModel applies its existing screening rules and stops the load on unsupported syntax or a policy rejection. |
+| Calibration prompts | `_message_template` selected the tokenizer's `apply_chat_template` method directly. | `render_chat` accepts the DataShoal compiler for eligible text requests and delegates complex requests to the tokenizer or processor. Model-specific `apply_template` methods keep priority. |
+
+```mermaid
+flowchart TD
+    A["validate_chat_template"] --> P["DataShoal parse_chat_template"]
+    P -->|"syntax tree"| S["GPT-QModel screening rules"]
+    P -->|"invalid or unsupported syntax"| E["UnsafeModelArtifactError"]
+    S -->|"policy rejection"| E
+    S -->|"accepted"| L["Tokenizer or processor loading"]
+    L --> M["_message_template for calibration"]
+    M -->|"model formatter available"| N["apply_template"]
+    M -->|"provider chat template available"| T["Tokenicer render_chat"]
+    T -->|"eligible simple text"| D["DataShoal Template"]
+    T -->|"other requests"| H["Provider apply_chat_template"]
+    D -->|"unsupported source or data"| H
+    N --> O["Rendered prompt"]
+    D --> O
+    H --> O
+```
+
+The Transformers chat-template extra supplies Jinja2 for the compatibility renderer. PyTorch also installs Jinja2. [DataShoal parser](https://github.com/ModelCloud/DataShoal/wiki/API-Reference#chat-template-syntax)
+
 ## Interpreting a rejection
 
 The chat checks identify indicators of hidden instructions, including shell invocations, download-and-execute requests, selected instruction overrides, a message phrase that triggers an injected role, and invisible control characters. The parser also rejects external Jinja templates, private attributes and selected indirect or host operations. A legitimate template that includes a suspicious command as an example may be rejected. Compare the named artifact with the original publisher's revision when investigating. The reported incidents used both appended bytes and ordinary prompt instructions. [Incident report](https://malspark.com/blog/malicious-gguf-models-hugging-face/)

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Pin the carried definition's explicit routed-expert ownership contract."""
+
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -92,3 +93,47 @@ def test_dots3_note_routed_experts_split_into_declared_linears():
     # Defuser's generic linear loop sums the top-k slots instead of the fused
     # loop's per-expert ``index_add_``; only fp32 rounding may differ.
     torch.testing.assert_close(split_logits, fused_logits)
+
+
+def test_dots3_note_rotary_follows_declared_layer_types():
+    """Released configs can carry a RoPE entry for a type no layer uses; rotary
+    initialization must follow ``layer_types`` rather than every
+    ``rope_parameters`` key."""
+    from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
+    from gptqmodel.models.ports.native.dots3_note.modeling_dots3_note import (
+        Dots3NoteTextRotaryEmbedding,
+    )
+
+    config = CONFIG_MAPPING["dots3_note"]().text_config
+    config.num_hidden_layers = 2
+    config.layer_types = ["indexed_attention", "indexed_attention"]
+    config.qk_rope_head_dim = 8
+    config.head_dim = 32
+    assert "sliding_attention" in config.rope_parameters
+    assert "sliding_attention" not in config.layer_types
+
+    rotary = Dots3NoteTextRotaryEmbedding(config)
+    assert set(rotary.rope_type) == {"indexed_attention"}
+    assert not hasattr(rotary, "sliding_attention_inv_freq")
+    assert rotary.indexed_attention_inv_freq.numel() == config.qk_rope_head_dim // 2
+
+    position_ids = torch.arange(3).unsqueeze(0)
+    cos, sin = rotary(torch.zeros(1, 3, config.qk_rope_head_dim), position_ids, "indexed_attention")
+    assert cos.shape == sin.shape == (1, 3, config.qk_rope_head_dim)
+
+
+def test_dots3_note_rotary_resolves_per_layer_width():
+    from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
+    from gptqmodel.models.ports.native.dots3_note.modeling_dots3_note import (
+        Dots3NoteTextRotaryEmbedding,
+    )
+
+    config = CONFIG_MAPPING["dots3_note"](swa_head_dim=208, swa_qk_rope_head_dim=16).text_config
+    indexed_width = config.per_layer_config["indexed_attention"].qk_rope_head_dim
+    sliding_width = config.per_layer_config["sliding_attention"].qk_rope_head_dim
+    assert indexed_width != sliding_width
+
+    rotary = Dots3NoteTextRotaryEmbedding(config)
+    assert set(rotary.rope_type) == {"indexed_attention", "sliding_attention"}
+    assert rotary.indexed_attention_inv_freq.numel() == indexed_width // 2
+    assert rotary.sliding_attention_inv_freq.numel() == sliding_width // 2

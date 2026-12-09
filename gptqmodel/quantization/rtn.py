@@ -12,9 +12,10 @@ import time
 from functools import lru_cache
 
 import torch
-import transformers
 from torch import nn
 from torch.nn.modules.conv import _ConvNd
+
+from gptqmodel_torch.layout import is_transformers_conv1d
 
 from ..looper.named_module import NamedModule
 from .config import FORMAT, Fallback, FallbackStrategy, RTNConfig, SmoothMSE
@@ -95,7 +96,7 @@ def get_number_of_rows_and_cols(layer: nn.Module) -> tuple[int, int]:
     if isinstance(layer, NamedModule):
         layer = layer.module
 
-    if isinstance(layer, transformers.Conv1D):
+    if is_transformers_conv1d(layer):
         return layer.weight.shape[1], layer.weight.shape[0]
 
     if getattr(layer, "_packed_source_linear", False):
@@ -152,10 +153,8 @@ class RTN:
 
     @staticmethod
     def validate_module(module: nn.Module) -> None:
-        assert isinstance(
-            module,
-            (nn.Linear, nn.Conv1d, nn.Conv2d, transformers.Conv1D),
-        ), f"We supports only linear and convolutional layers. actual = `{module}`"
+        supported = isinstance(module, (nn.Linear, nn.Conv1d, nn.Conv2d)) or is_transformers_conv1d(module)
+        assert supported, f"Unsupported quantization layer: {module}"
 
     def clone_module(self, device: torch.device | None = None) -> torch.Tensor:
         if device is None:
@@ -164,7 +163,7 @@ class RTN:
         clone = self.module.weight.data.to(copy=True, device=device)
         if isinstance(self.module, _ConvNd):
             clone = clone.flatten(1)
-        if isinstance(self.module, transformers.pytorch_utils.Conv1D):
+        if is_transformers_conv1d(self.module):
             clone = clone.t()
         if self._tp_pad_cols:
             pad = torch.zeros(
@@ -314,7 +313,7 @@ class RTN:
                 "skipped": fitted.skipped,
             }
 
-        if isinstance(self.module, transformers.Conv1D):
+        if is_transformers_conv1d(self.module):
             quantized = quantized.t()
 
         if quantized.shape != self.module.weight.shape:

@@ -9,7 +9,7 @@ import torch
 from gptqmodel import FITQConfig
 from gptqmodel.nn_modules.qlinear.fitq import FITQLinear
 from gptqmodel.quantization import fitq as fitq_quant
-from gptqmodel.quantization.config import METHOD, fitq_code_name
+from gptqmodel.quantization.config import FITQ_VALID_BITS, METHOD, Fallback, fitq_code_name
 from gptqmodel.quantization.fitq import FITQ, hessian_error, refit_row_scales
 
 
@@ -27,6 +27,13 @@ def test_config_maps_rates_to_code_types():
         FITQConfig(keep=0)
     with pytest.raises(ValueError):
         FITQConfig(scale_grid=(1.0, -1.0))
+
+
+@pytest.mark.parametrize("bits", FITQ_VALID_BITS)
+def test_supported_bit_widths_reports_every_valid_rate(bits):
+    config = FITQConfig(bits=bits)
+    assert config.bits == bits
+    assert config.supported_bit_widths() == FITQ_VALID_BITS
 
 
 def test_dynamic_overrides_only_bits():
@@ -58,6 +65,64 @@ def test_quantize_and_module_forward_agree(bits):
     # Integer buffers keep the fp16 row scales and the fp32 unit bit-exact.
     assert torch.equal(module.s_row_f16(), result.s_row)
     assert module.unit == result.unit
+
+
+def test_fallback_threshold_skips_hessian_compensation(monkeypatch):
+    lin, _ = _linear(n=32, k=64, seed=5)
+    q = FITQ(lin, FITQConfig(bits=3, keep=16), bits=3)
+    q.fallback = Fallback()
+    q.expected_nsamples = 10000.0
+    q.nsamples = 1
+
+    calls = []
+    original = fitq_quant.recover_damped_hessian_factor
+
+    def record(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(fitq_quant, "recover_damped_hessian_factor", record)
+    result, err = q.quantize_weight(
+        lin.weight.data.float(), torch.eye(64, dtype=torch.float64)
+    )
+
+    assert result.stats["fallback"] is True
+    assert q.fallback_used is True
+    assert calls == []
+    assert math.isfinite(err)
+    assert float(result.quantized_weight.abs().max()) > 0
+
+    # The fallback payload must still pack into the FITQ runtime.
+    module = FITQLinear(bits=3, in_features=64, out_features=32, bias=True)
+    module.pack(lin, fitq_result=result)
+    x = torch.randn(4, 64)
+    expected = torch.nn.functional.linear(x, result.quantized_weight.float(), lin.bias)
+    torch.testing.assert_close(module(x), expected, rtol=1e-5, atol=1e-5)
+
+
+def test_fallback_threshold_keeps_hessian_path_when_covered(monkeypatch):
+    lin, _ = _linear(n=32, k=64, seed=5)
+    q = FITQ(lin, FITQConfig(bits=3, keep=16), bits=3)
+    q.fallback = Fallback()
+    q.expected_nsamples = 10000.0
+    q.nsamples = 9000
+
+    calls = []
+    original = fitq_quant.recover_damped_hessian_factor
+
+    def record(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(fitq_quant, "recover_damped_hessian_factor", record)
+    result, err = q.quantize_weight(
+        lin.weight.data.float(), torch.eye(64, dtype=torch.float64)
+    )
+
+    assert result.stats["fallback"] is False
+    assert q.fallback_used is False
+    assert len(calls) == 1
+    assert math.isfinite(err)
 
 
 def test_row_scale_refit_is_optimal_for_fixed_codes():
@@ -360,3 +425,92 @@ def test_fitq_checkpoint_metadata_checked_by_first_forward(field, value):
     layer.fitq_meta[field] = value
     with pytest.raises(ValueError, match="FITQLinear"):
         layer(torch.ones(1, 16))
+
+
+@pytest.mark.parametrize("bad", (float("nan"), float("inf"), float("-inf")))
+def test_post_init_rejects_non_finite_row_scale(bad):
+    layer = FITQLinear(bits=3, in_features=16, out_features=16)
+    layer.post_init()
+
+    layer.fitq_s_row.view(torch.float16)[0] = bad
+    with pytest.raises(ValueError, match="buffer `fitq_s_row`"):
+        layer.post_init()
+
+
+def test_post_init_rejects_negative_row_scale():
+    layer = FITQLinear(bits=3, in_features=16, out_features=16)
+    layer.fitq_s_row.view(torch.float16)[0] = -1.0
+    with pytest.raises(ValueError, match="buffer `fitq_s_row`"):
+        layer.post_init()
+
+
+def test_post_init_accepts_zero_row_scale():
+    layer = FITQLinear(bits=3, in_features=16, out_features=16)
+    assert torch.equal(layer.s_row_f16(), torch.zeros(16, dtype=torch.float16))
+    layer.post_init()
+    assert bool(torch.isfinite(layer(torch.ones(1, 16))).all())
+
+
+def test_checkpoint_load_rejects_non_finite_row_scale():
+    source = FITQLinear(bits=3, in_features=16, out_features=16)
+    state = {key: value.clone() for key, value in source.state_dict().items()}
+    state["fitq_s_row"].view(torch.float16)[0] = float("nan")
+
+    restored = FITQLinear(bits=3, in_features=16, out_features=16)
+    restored.load_state_dict(state)
+    with pytest.raises(ValueError, match="buffer `fitq_s_row`"):
+        restored.post_init()
+
+
+@pytest.mark.parametrize("field,value", [(0, -1), (0, 99), (1, 3), (3, 0x7FC00000)])
+def test_fitq_checkpoint_metadata_checked_at_post_init(field, value):
+    layer = FITQLinear(bits=6, in_features=16, out_features=16)
+    layer.fitq_meta[field] = value
+    with pytest.raises(ValueError, match="FITQLinear"):
+        layer.post_init()
+
+
+@pytest.mark.parametrize(
+    "name,bad",
+    [
+        ("fitq_streams", lambda layer: layer.fitq_streams[:1]),
+        ("fitq_streams", lambda layer: layer.fitq_streams.to(torch.int64)),
+        ("fitq_s_row", lambda layer: layer.fitq_s_row[:-1]),
+        ("fitq_s_row", lambda layer: layer.fitq_s_row.to(torch.int32)),
+        ("fitq_sign_in", lambda layer: layer.fitq_sign_in[:1]),
+        ("fitq_sign_in", lambda layer: layer.fitq_sign_in.to(torch.float32)),
+        ("fitq_sign_out", lambda layer: layer.fitq_sign_out[:1]),
+        ("fitq_sign_out", lambda layer: layer.fitq_sign_out.to(torch.float32)),
+        ("fitq_meta", lambda layer: layer.fitq_meta[:3]),
+        ("fitq_meta", lambda layer: layer.fitq_meta.to(torch.float32)),
+    ],
+    ids=[
+        "streams-shape",
+        "streams-dtype",
+        "s-row-shape",
+        "s-row-dtype",
+        "sign-in-shape",
+        "sign-in-dtype",
+        "sign-out-shape",
+        "sign-out-dtype",
+        "meta-shape",
+        "meta-dtype",
+    ],
+)
+def test_post_init_rejects_invalid_buffer_layout(name, bad):
+    layer = FITQLinear(bits=3, in_features=64, out_features=64)
+    setattr(layer, name, bad(layer))
+    with pytest.raises(ValueError, match=rf"buffer `{name}`"):
+        layer.post_init()
+
+
+def test_post_init_rejects_buffer_dtype_after_assign_load():
+    source = FITQLinear(bits=3, in_features=64, out_features=64)
+    state = {key: value.clone() for key, value in source.state_dict().items()}
+    state["fitq_streams"] = state["fitq_streams"].to(torch.int64)
+
+    restored = FITQLinear(bits=3, in_features=64, out_features=64)
+    restored.load_state_dict(state, assign=True)
+    assert restored.fitq_streams.dtype == torch.int64
+    with pytest.raises(ValueError, match="buffer `fitq_streams`"):
+        restored.post_init()

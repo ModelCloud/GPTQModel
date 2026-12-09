@@ -15,6 +15,7 @@
 * NF12 / NyoomFloat12: [Together AI](https://www.together.ai/), from *"NyoomFloat12: Accelerating LLM Inference via Lossless 12-bit Weight Compression"* by Liberman, Fang, Zhang, Dao, and Fu (2026): the lossless 12-bit BF16 format, its escape coding, and the reference codec. NF12 inference kernels and the reference implementation are by [AlpinDale](https://x.com/AlpinDale) at [dphnAI/nf12](https://github.com/dphnAI/nf12), vendored into `gptqmodel_ext/nf12/` under the Apache-2.0 license with the original attribution headers. The AMD RDNA4 port in `gptqmodel_ext/nf12_hip/` is a GPT-QModel contribution that decodes the identical byte stream on gfx1200/gfx1201/gfx1250.
 * QQQ: Meituan, main-author Ying Zhang, arXiv:2406.09904
 * VPTQ: Microsoft, main-authors Yifei Liu et al., arXiv:2409.17066. [Official implementation](https://github.com/microsoft/VPTQ)
+* **LLVQ** by Tycho F. A. van der Ouderaa, Mart van Baalen, Paul Whatmough and Markus Nagel introduced shape–gain quantization over Leech lattice shells for LLM weights. GPT-QModel uses native shell indexing and an approximate angular search. [Paper](https://arxiv.org/abs/2603.11021) · [LLVQ guide](llvq.md)
 * **Tetra** by Pier-Jean Malandrino (Scub) introduced the 24-weight, 48-bit Leech-lattice codebook built from three Golay octads and a 64-state trellis, with a shared rank table and two gain levels. GPT-QModel implements the codec, rotation and GPTQ-style block pass clean-room from the paper in `gptqmodel/quantization/tetra_codec.py` and `gptqmodel/quantization/tetra.py`; no code was copied from the reference implementation. [Paper](https://arxiv.org/abs/2609.35465) · [Tetra guide](tetra.md)
 * **FITQ** (Fewest-Instruction Trellis Quantization) by Morrowmake defines the weight format, its seven integer-only trellis code types and the normative decoder ([specification](https://github.com/Morrowmake/fitq), CC BY 4.0; reference decoder Apache-2.0). GPT-QModel implements the decoder from `FORMAT.md` and its own encoder, since the format's converter is unpublished.
 * MACaQ: Huawei CSL, main-authors Lorenz K. Muller, Philippe Bich, Chiara Boretti, Hyun-Min Chang, Jiawei Zhuang, and Lukas Cavigelli. [Official implementation](https://github.com/huawei-csl/MACaQ), [Paper](https://arxiv.org/abs/2611.10649)
@@ -102,6 +103,15 @@
              Iyer, Rishabh and Stoica, Ion},
   journal = {arXiv preprint arXiv:2609.38166},
   year    = {2026}
+}
+
+# SealKV
+@article{yang2026sealkv,
+  title   = {SealKV: Accurate Low-Bit KV Compression for Faster LLM Inference},
+  author  = {Yang, Lijie and Dao, Tri and Netravali, Ravi and Saha, Rajarshi and Balın, Muhammed Fatih},
+  journal = {arXiv preprint arXiv:2612.02036},
+  year    = {2026},
+  url     = {https://arxiv.org/abs/2612.02036}
 }
 
 # TurboQuant
@@ -222,6 +232,17 @@
   archivePrefix={arXiv},
   primaryClass={cs.LG},
   url={https://arxiv.org/abs/2309.02784}
+}
+
+# LLVQ
+@misc{vanderouderaa2026llvq,
+  title         = {Leech Lattice Vector Quantization for Efficient {LLM} Compression},
+  author        = {van der Ouderaa, Tycho F. A. and van Baalen, Mart and Whatmough, Paul and Nagel, Markus},
+  year          = {2026},
+  eprint        = {2603.11021},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.LG},
+  url           = {https://arxiv.org/abs/2603.11021}
 }
 
 # QTIP

@@ -22,6 +22,16 @@ import transformers
 from torch import nn
 from torch.nn import Module
 
+from gptqmodel_torch.awq_quantize import _awq_affine_qparams, _awq_bound_affine_codes, _quantize_affine_groups
+from gptqmodel_torch.awq_search import (
+    ScaleSearchError,
+    activation_mean,
+    candidate_scales,
+    replay_mse,
+    search,
+    weight_mean,
+)
+
 from .._alloc_conf import clamp_budget_below_allocator_split
 from ..looper.loop_processor import (
     DTYPE_SIZE_COLUMN,
@@ -60,13 +70,6 @@ from ..nn_modules.qlinear.gemv_fast_awq import (
 from ..nn_modules.qlinear.torch_awq import AwqTorchLinear
 from ..quantization.awq.fold_rules import DROP, OK, RAISE, check_layer, check_replay
 from ..quantization.awq.quantize.scale import apply_clip, apply_scale
-from ..quantization.awq.search import (
-    ScaleSearchError,
-    activation_mean,
-    candidate_scales,
-    search,
-    weight_mean,
-)
 from ..quantization.awq.utils.module import append_str_prefix, get_op_by_name, get_op_name
 from ..quantization.awq.utils.packing_utils import source_weight_out_in
 from ..quantization.config import (
@@ -85,6 +88,7 @@ from ..quantization.quantizer import narrowing_loses_codes
 from ..utils.attn_mask import (
     align_single_head_capture,
     exclude_attention_sinks,
+    is_compression_count_mask,
     normalize_seq_mask,
 )
 from ..utils.ctx import ctx
@@ -575,90 +579,6 @@ class _AWQTokenRowOwner:
         return list(range(len(inputs)))
 
 
-def _awq_affine_qparams(
-    w: torch.Tensor,
-    bits: int,
-    *,
-    scaled_zero_offset: bool = False,
-    minimum: Optional[torch.Tensor] = None,
-    maximum: Optional[torch.Tensor] = None,
-):
-    """Choose affine metadata whose used codes can be decoded in the input dtype."""
-
-    zero = torch.zeros_like(w[:, :1])
-    if maximum is None:
-        maximum = w.amax(dim=1, keepdim=True)
-    if minimum is None:
-        minimum = w.amin(dim=1, keepdim=True)
-    maximum = torch.maximum(maximum, zero)
-    minimum = torch.minimum(minimum, zero)
-    max_code = (1 << bits) - 1
-    limits = torch.finfo(w.dtype)
-    # Strategy bounds are selected in a wide dtype so a finite FP16 range can
-    # neither overflow `center + sigma * deviation` nor its subtraction. Narrow
-    # only the resulting scale: even STDCLIP's widest FP16 interval (6 * std,
-    # and std <= 65504) gives 393024 / 15 = 26202, which is representable. RTN
-    # bounds arrive in `w.dtype` and keep the original expression exactly.
-    wide = torch.promote_types(minimum.dtype, maximum.dtype)
-    scales = (maximum.to(wide) - minimum.to(wide)).clamp(min=1e-5) / max_code
-    if wide != w.dtype:
-        scales = scales.to(w.dtype)
-
-    # A finite input range can overflow its low-precision subtraction. The
-    # maximum code can also decode outside the dtype even when the scale itself
-    # is finite (for example 15 * 4368 > FP16_MAX).
-    scale_limit = limits.max / max_code
-    repair_mask = ~torch.isfinite(scales) | (scales.float() > scale_limit)
-    repair = bool(repair_mask.any())
-    if repair:
-        wide_scales = (
-            maximum.float() / max_code - minimum.float() / max_code
-        ).clamp(min=1e-5 / max_code)
-        scales = torch.where(~torch.isfinite(scales), wide_scales.to(w.dtype), scales)
-
-        # One-sided groups can keep their endpoint code by lowering the scale
-        # one representable step below the largest safe scale.
-        one_sided = (minimum == 0) | (maximum == 0)
-        safe_scale = torch.tensor(
-            scale_limit * (1 - limits.eps), dtype=w.dtype, device=w.device
-        )
-        scales = torch.where(
-            one_sided & (scales.float() > scale_limit),
-            safe_scale,
-            scales,
-        )
-
-    zeros = (-torch.round(minimum / scales)).clamp_(0, max_code)
-    if repair and scaled_zero_offset:
-        # GEMV-fast stores -scale * zero in FP16. Both that offset and every
-        # possible decoded code must fit, including after zero-point rounding.
-        for _ in range(max_code + 1):
-            distance = torch.maximum(zeros, max_code - zeros).float().clamp(min=1)
-            safe_scale = (
-                (limits.max / distance) * (1 - limits.eps)
-            ).to(w.dtype)
-            scales = torch.where(scales < safe_scale, scales, safe_scale)
-            zeros = (-torch.round(minimum / scales)).clamp_(0, max_code)
-            distance = torch.maximum(zeros, max_code - zeros).float()
-            offset_wide = -scales.float() * zeros.float()
-            offset_exact = offset_wide.to(w.dtype).float() == offset_wide
-            # A rounded offset biases zero-valued weights in the native half
-            # FMA. For boundary groups, move down to the nearest scale whose
-            # offset is exactly representable in the checkpoint dtype.
-            needs_step = (scales.float() * distance > limits.max) | (repair_mask & ~offset_exact)
-            if not bool(needs_step.any()):
-                break
-            scales = torch.where(
-                needs_step,
-                (scales.float() * (1 - limits.eps)).to(w.dtype),
-                scales,
-            )
-        else:
-            raise ValueError("AWQ scaled zero point cannot be represented")
-
-    return scales.to(w.dtype), zeros.to(w.dtype), repair
-
-
 def _awq_strategy_bounds_typed(
     values: torch.Tensor, strategy: FallbackStrategy, sigma: float
 ) -> Tuple[torch.Tensor, torch.Tensor]:
@@ -714,18 +634,6 @@ def _awq_strategy_bounds(
         # arithmetic left to try.
         return minimum, maximum
     return _awq_strategy_bounds_typed(w.to(wide), strategy, sigma)
-
-
-def _awq_bound_affine_codes(
-    codes: torch.Tensor, zeros: torch.Tensor, scales: torch.Tensor, max_code: int
-) -> torch.Tensor:
-    """Move an overflowing endpoint code one step into the finite range."""
-
-    limit = torch.finfo(codes.dtype).max
-    decoded = (codes.float() - zeros.float()) * scales.float()
-    codes = torch.where(decoded < -limit, codes + 1, codes)
-    codes = torch.where(decoded > limit, codes - 1, codes)
-    return codes.clamp_(0, max_code)
 
 
 def _awq_symmetric_decode_dtype(
@@ -2394,7 +2302,7 @@ class AWQProcessor(LoopProcessor):
                             budget_cap,
                             largest=False,
                         ).indices
-                        order, _ = torch.sort(order)
+                        order, _ = torch.sort(order, stable=True)
                     carried = (
                         buffer[:previous_used].index_select(0, order).clone(),
                         entry["reservoir_priorities"][:previous_used].index_select(0, order).clone(),
@@ -3576,6 +3484,9 @@ class AWQProcessor(LoopProcessor):
 
         if row_count <= 0:
             return None
+        if isinstance(mask, dict) and "sliding_attention" in mask:
+            sliding = mask["sliding_attention"]
+            mask = sliding if sliding is not None else normalize_seq_mask(mask)
         if mask is None and exclude_sinks:
             if not torch.is_tensor(sink_positions) or sink_positions.dim() != 2:
                 return None
@@ -3720,6 +3631,11 @@ class AWQProcessor(LoopProcessor):
             mask = mask_overrides[int(batch_index)]
         elif 0 <= int(batch_index) < len(masks):
             mask = masks[int(batch_index)]
+        positions = getattr(cache, "position_ids", None) or []
+        if 0 <= batch_index < len(positions) and torch.is_tensor(positions[batch_index]):
+            seq_len = positions[batch_index].shape[-1]
+            if is_compression_count_mask(mask, seq_len):
+                mask = normalize_seq_mask(mask, seq_len)
         structure = self._token_row_source_structure(
             mask,
             row_count,
@@ -3882,6 +3798,8 @@ class AWQProcessor(LoopProcessor):
         positions = torch.zeros((packed_count,), dtype=torch.long)
         # A captured mask that described an [S, S] attention grid, as opposed
         # to a planar [batch, seq] keep mask.
+        compression_documents = None
+        sliding_compression = False
         grid_mask = False
         form = None
         mask_dtype = None
@@ -3908,6 +3826,23 @@ class AWQProcessor(LoopProcessor):
                     mask = mask_overrides[int(batch_index)]
                 elif 0 <= int(batch_index) < len(masks):
                     mask = masks[int(batch_index)]
+            source_length = None
+            if batch_index is not None and 0 <= batch_index < len(cached_position_ids):
+                cached_positions = cached_position_ids[batch_index]
+                if torch.is_tensor(cached_positions):
+                    source_length = cached_positions.shape[-1]
+            sliding_compression = isinstance(mask, dict) and "sliding_attention" in mask
+            if sliding_compression or is_compression_count_mask(mask, source_length):
+                if compression_documents is None:
+                    compression_documents = torch.zeros((packed_count, 2), dtype=torch.long)
+                if sliding_compression:
+                    sliding = mask["sliding_attention"]
+                    if sliding is None:
+                        grid_mask = True
+                        form = self._MASK_FORM_ADDITIVE
+                    mask = sliding if sliding is not None else normalize_seq_mask(mask)
+                else:
+                    mask = normalize_seq_mask(mask, seq_len=source_length)
             if torch.is_tensor(mask):
                 if mask.dim() >= 3:
                     grid_mask = True
@@ -3940,6 +3875,9 @@ class AWQProcessor(LoopProcessor):
                 if form is None:
                     form = structure_form
 
+            if compression_documents is not None:
+                compression_documents[packed_indices, 0] = source_index
+                compression_documents[packed_indices, 1] = documents
             same_document = documents.unsqueeze(1) == documents.unsqueeze(0)
             allowed[
                 packed_indices.unsqueeze(1), packed_indices.unsqueeze(0)
@@ -4000,6 +3938,14 @@ class AWQProcessor(LoopProcessor):
             additive = torch.zeros((packed_count, packed_count), dtype=dtype)
             additive.masked_fill_(~allowed, torch.finfo(dtype).min)
             attention_mask = additive.unsqueeze(0).unsqueeze(0)
+        if compression_documents is not None:
+            # A compression group cannot span two calibration documents. Preserve
+            # their boundaries so each compressor sees only its own packed rows.
+            _, lengths = compression_documents.unique_consecutive(dim=0, return_counts=True)
+            replay_mask = {"awq_document_lengths": lengths.tolist()}
+            if sliding_compression:
+                replay_mask["sliding_attention"] = attention_mask
+            attention_mask = replay_mask
         return {
             **token_aligned,
             "attention_mask": attention_mask,
@@ -5925,15 +5871,9 @@ class AWQProcessor(LoopProcessor):
                 w = (codes - zeros) * scales
                 zeros = zeros.view(org_w_shape[0], -1)
         elif not sym:
-            max_int = 2**bits - 1
-            scales, zeros, repair = _awq_affine_qparams(
-                w,
-                bits,
-                scaled_zero_offset=effective_format in (FORMAT.GEMV_FAST, FORMAT.LLM_AWQ),
+            codes, scales, zeros = _quantize_affine_groups(
+                w, bits, scaled_zero_offset=effective_format in (FORMAT.GEMV_FAST, FORMAT.LLM_AWQ)
             )
-            codes = torch.clamp(torch.round(w / scales) + zeros, 0, max_int)
-            if repair:
-                codes = _awq_bound_affine_codes(codes, zeros, scales, max_int)
             if narrowing_loses_codes(input_dtype, bits, sym):
                 # See the strategy branch above: the packer must not recover
                 # codes from a BF16-rounded 8-bit asymmetric reconstruction.
@@ -6309,26 +6249,7 @@ class AWQProcessor(LoopProcessor):
                 )
                 fc.weight.div_(scales_view.to(fc.weight.device))
 
-            # W * X: the running sum stays on the device in float64 and is read
-            # once per ratio; accumulating in float64 keeps the reduction
-            # bit-identical to the previous host-side sum.
-            sq_sum = None
-            total_elements = 0
-            for ref_chunk, int_w_output in replay_pairs():
-                diff = (ref_chunk - int_w_output).float()
-                chunk_sq = diff.pow(2).sum().double()
-                sq_sum = chunk_sq if sq_sum is None else sq_sum + chunk_sq
-                total_elements += diff.numel()
-            if sq_sum is None:
-                sq_sum = torch.zeros((), dtype=torch.float64, device=device)
-            # A Python scalar denominator selects a CUDA division path that rounds
-            # one ULP away from host IEEE division. A float64 device denominator
-            # keeps the legacy loss exact.
-            return sq_sum / torch.tensor(
-                max(total_elements, denominator_floor),
-                dtype=torch.float64,
-                device=sq_sum.device,
-            )
+            return replay_mse(replay_pairs(), device=device, denominator_floor=denominator_floor)
 
         try:
             best_scales, best_error, _history = search(
@@ -6831,6 +6752,35 @@ class AWQProcessor(LoopProcessor):
         processor's own assertions keep propagating, and the configured
         plain-quantization fallback still handles a group that cannot be scored.
         """
+
+        mask = module_kwargs.get("attention_mask")
+        if isinstance(mask, dict) and "awq_document_lengths" in mask:
+            outputs = []
+            start = 0
+            for length in mask["awq_document_lengths"]:
+                end = start + length
+                counts = torch.arange(length + 1, device=x.device).unsqueeze(0)
+                document_mask = counts
+                if "sliding_attention" in mask:
+                    document_mask = {
+                        "sliding_attention": mask["sliding_attention"][..., start:end, start:end].to(x.device),
+                        "compression": counts,
+                    }
+                kwargs = dict(module_kwargs, attention_mask=document_mask)
+                for key in ("position_ids", *_AWQ_TOKEN_ALIGNED_KWARGS):
+                    if torch.is_tensor(kwargs.get(key)):
+                        kwargs[key] = kwargs[key][..., start:end]
+                embeddings = kwargs.get("position_embeddings")
+                if isinstance(embeddings, dict):
+                    kwargs["position_embeddings"] = {
+                        kind: tuple(t[..., start:end, :] for t in pair) for kind, pair in embeddings.items()
+                    }
+                elif isinstance(embeddings, tuple):
+                    kwargs["position_embeddings"] = tuple(t[..., start:end, :] for t in embeddings)
+                result = self._invoke_replay_module(module, x[:, start:end], kwargs)
+                outputs.append(result[0] if isinstance(result, tuple) else result)
+                start = end
+            return torch.cat(outputs, dim=1)
 
         try:
             return module(x, **module_kwargs)

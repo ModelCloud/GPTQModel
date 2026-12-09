@@ -9,6 +9,8 @@ from typing import Optional, Tuple
 import torch
 from torch import nn
 
+from gptqmodel_torch.awq import awq_affine_codes
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...nn_modules.qlinear import AWQuantLinear, empty_linear_output, input_rows
@@ -454,17 +456,13 @@ class AwqGEMMLinear(AWQuantLinear):
     def pack(self, linear: nn.Module, scales: torch.Tensor, zeros: torch.Tensor, g_idx: torch.Tensor=None):
         # need scales and zeros info for real quantization
         assert scales is not None and zeros is not None
-        scales = scales.t().contiguous()
-        zeros = zeros.t().contiguous()
+        if self.bits != 4:
+            raise NotImplementedError("Only 4-bit are supported for now.")
 
         scale_dtype = scales.dtype if scales.dtype in (torch.float16, torch.bfloat16) else torch.float16
         # Validate the storage cast before replacing any module state: a scale
         # that overflows or underflows here would silently corrupt every code.
-        stored_scales = scale_to_storage_dtype(scales, scale_dtype).clone()
-        # The checkpoint decodes with the stored scale, so build the affine
-        # offset from that same grid. Mixing the wider source scale into the
-        # offset shifts the zero point whenever the storage cast rounds (#5605).
-        scale_zeros = zeros.float() * stored_scales.float()
+        stored_scales = scale_to_storage_dtype(scales, scale_dtype)
         if linear.bias is not None:
             # The bias is not a quantization operand. Keep the source precision:
             # the forward epilogue adds it in FP32, so narrowing it to the scale
@@ -472,23 +470,13 @@ class AwqGEMMLinear(AWQuantLinear):
             stored_bias = linear.bias.detach().clone()
         else:
             stored_bias = None
-        self.register_buffer("scales", stored_scales)
-        if stored_bias is not None:
-            self.register_buffer("bias", stored_bias)
-        else:
-            self.bias = None
-
-        if self.bits != 4:
-            raise NotImplementedError("Only 4-bit are supported for now.")
-
-        # Gather each input column's group scale/zero in a single pass instead
-        # of launching one tiny kernel per input column.
         weight = source_weight_out_in(linear)
         group_index = torch.arange(self.in_features, device=weight.device) // self.group_size
-        intweight = torch.round(
-            (weight.t().float() + scale_zeros.index_select(0, group_index))
-            / self.scales.index_select(0, group_index).float()
-        ).clamp_(0, (1 << self.bits) - 1).to(torch.int32).contiguous()
+        # The checkpoint decodes with the stored scale, so derive the affine
+        # codes from that same grid (#5605).
+        intweight = awq_affine_codes(
+            weight, stored_scales, zeros, group_index, (1 << self.bits) - 1,
+        ).t().to(torch.int32).contiguous()
 
         best_device = str(linear.weight.device)
 
@@ -496,14 +484,20 @@ class AwqGEMMLinear(AWQuantLinear):
         if "mps" in best_device:
             intweight = to_cpu(intweight)
 
-        self.register_buffer("qweight", _pack_awq_columns(intweight, self.bits))
-
-        zeros = zeros.to(dtype=torch.int32, device=best_device)
+        qweight = _pack_awq_columns(intweight, self.bits)
+        zeros = zeros.t().contiguous().to(dtype=torch.int32, device=best_device)
 
         if "mps" in best_device:
             zeros = to_cpu(zeros)
 
-        self.register_buffer("qzeros", _pack_awq_columns(zeros, self.bits))
+        qzeros = _pack_awq_columns(zeros, self.bits)
+        self.register_buffer("scales", stored_scales.t().contiguous().clone())
+        if stored_bias is not None:
+            self.register_buffer("bias", stored_bias)
+        else:
+            self.bias = None
+        self.register_buffer("qweight", qweight)
+        self.register_buffer("qzeros", qzeros)
 
 
 

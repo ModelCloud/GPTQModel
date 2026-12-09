@@ -56,10 +56,10 @@ def _calibration_texts(count: int) -> list[str]:
                     texts.append(text)
         return texts
 
-    datasets = pytest.importorskip("datasets", reason="C4 calibration needs `datasets`")
-    split = datasets.load_dataset(
+    from gptqmodel.utils.dataset_loader import load_dataset
+    split = load_dataset(
         "allenai/c4",
-        data_files="en/c4-train.00000-of-01024.json.gz",
+        local_only=False, data_files="en/c4-train.00000-of-01024.json.gz",
         split="train",
     ).select(range(count))
     return [row for row in split["text"] if row and row.strip()]
@@ -73,11 +73,11 @@ def _wikitext_text() -> str:
             pytest.skip(f"{WIKITEXT_TEXT_ENV} does not point to a file: {path}")
         return path.read_text(encoding="utf-8")
 
-    datasets = pytest.importorskip("datasets", reason="wikitext-2 needs `datasets`")
-    split = datasets.load_dataset(
+    from gptqmodel.utils.dataset_loader import load_dataset
+    split = load_dataset(
         "Salesforce/wikitext",
         "wikitext-2-raw-v1",
-        split="test",
+        local_only=False, split="test",
     )
     return "\n\n".join(split["text"])
 

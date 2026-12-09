@@ -1,4 +1,5 @@
 #include <ATen/cuda/CUDAContext.h>
+#include <climits>
 #include "q_matrix.cuh"
 #include "matrix_view.cuh"
 #include "util.cuh"
@@ -84,8 +85,22 @@ QMatrix::QMatrix
 
     is_gptq = (_gptq_qzeros != NULL);
 
+    if (groups <= 0)
+    {
+        failed = true;
+        return;
+    }
+
     groupsize = 1;
-    while (groupsize * groups < height) groupsize *= 2;
+    while (static_cast<int64_t>(groupsize) * static_cast<int64_t>(groups) < static_cast<int64_t>(height))
+    {
+        if (groupsize > INT_MAX / 2)
+        {
+            failed = true;
+            return;
+        }
+        groupsize *= 2;
+    }
 
     // Create group map
 
@@ -99,6 +114,11 @@ QMatrix::QMatrix
     if (!is_gptq)
     {
         uint16_t* cpu_q_groups = (uint16_t*)calloc(groups * 2, sizeof(uint16_t));
+        if (!cpu_q_groups)
+        {
+            failed = true;
+            return;
+        }
         cudaMemcpy(cpu_q_groups, cuda_q_groups, groups * 2 * sizeof(uint16_t), cudaMemcpyDeviceToHost);
 
         for (int i = 0; i < groups; i++)
@@ -539,8 +559,14 @@ __global__ void make_sequential_kernel
 
 bool QMatrix::make_sequential(const uint32_t* cpu_g_idx)
 {
+    if (groups <= 0 || height < 0 || !cpu_g_idx || !cuda_q_perm || !cuda_q_invperm)
+    {
+        return false;
+    }
+
     uint32_t* cuda_new_qweight = NULL;
-    cudaError_t err = cudaMalloc(&cuda_new_qweight, height / 8 * width * sizeof(uint32_t));
+    const size_t qweight_bytes = static_cast<size_t>(height / 8) * static_cast<size_t>(width) * sizeof(uint32_t);
+    cudaError_t err = cudaMalloc(&cuda_new_qweight, qweight_bytes);
     if (err != cudaSuccess) {
         cudaError_t cuda_status = cudaGetLastError(); // Clear error
         return false;
@@ -550,32 +576,63 @@ bool QMatrix::make_sequential(const uint32_t* cpu_g_idx)
     uint32_t* cpu_x_map = (uint32_t*) malloc(height * sizeof(uint32_t));
     uint32_t* cpu_x_map_inv = (uint32_t*) malloc(height * sizeof(uint32_t));
 
+    // Host-side remapping writes are only safe while allocations succeed,
+    // every checkpoint index is inside the histogram, and every target row is
+    // inside the matrix. Reject the tensor instead of corrupting the heap;
+    // the caller reports the error.
+    auto fail_cleanup = [&]() -> bool {
+        cudaFree(cuda_new_qweight);
+        free(cpu_g_idx_map);
+        free(cpu_x_map);
+        free(cpu_x_map_inv);
+        return false;
+    };
+
+    if (!cpu_g_idx_map || (height > 0 && (!cpu_x_map || !cpu_x_map_inv)))
+    {
+        return fail_cleanup();
+    }
+
     // Group histogram
 
-    for (int i = 0; i < height; i++) cpu_g_idx_map[cpu_g_idx[i]]++;
+    for (int i = 0; i < height; i++)
+    {
+        if (cpu_g_idx[i] >= (uint32_t) groups) return fail_cleanup();
+        cpu_g_idx_map[cpu_g_idx[i]]++;
+    }
 
     // Group map
 
-    for (int i = 0, acc = 0; i < groups; i++)
+    // A uint32_t accumulator is required: a `short` truncates a group with
+    // >= 32768 rows and makes the prefix sum negative.
+    uint32_t acc = 0;
+    for (int i = 0; i < groups; i++)
     {
-        short tmp = cpu_g_idx_map[i];
+        uint32_t tmp = cpu_g_idx_map[i];
         cpu_g_idx_map[i] = acc;
         acc += tmp;
+        if (acc > (uint32_t) height) return fail_cleanup();
     }
+    if (acc != (uint32_t) height) return fail_cleanup();
 
     // X map (inverse)
 
     for (int row = 0; row < height; row++)
     {
         uint32_t target_group = cpu_g_idx[row];
-        uint32_t target_row = cpu_g_idx_map[target_group];
-        cpu_g_idx_map[target_group]++;
+        uint32_t target_row = cpu_g_idx_map[target_group]++;
+        if (target_row >= (uint32_t) height) return fail_cleanup();
         cpu_x_map_inv[row] = target_row;
     }
 
     // X map
 
-    for (int row = 0; row < height; row++) cpu_x_map[cpu_x_map_inv[row]] = row;
+    for (int row = 0; row < height; row++)
+    {
+        uint32_t target_row = cpu_x_map_inv[row];
+        if (target_row >= (uint32_t) height) return fail_cleanup();
+        cpu_x_map[target_row] = row;
+    }
 
     // Reduce to uint16_t
 
@@ -586,8 +643,11 @@ bool QMatrix::make_sequential(const uint32_t* cpu_g_idx)
 
     // Move to CUDA
 
-    cudaMemcpyAsync(cuda_q_perm, cpu_x_map16, height * sizeof(uint16_t), cudaMemcpyHostToDevice);
-    cudaMemcpyAsync(cuda_q_invperm, cpu_x_map_inv16, height * sizeof(uint16_t), cudaMemcpyHostToDevice);
+    const cudaStream_t stream = at::cuda::getCurrentCUDAStream();
+    const size_t perm_bytes = static_cast<size_t>(height) * sizeof(uint16_t);
+    err = cudaMemcpyAsync(cuda_q_perm, cpu_x_map16, perm_bytes, cudaMemcpyHostToDevice, stream);
+    if (err == cudaSuccess)
+        err = cudaMemcpyAsync(cuda_q_invperm, cpu_x_map_inv16, perm_bytes, cudaMemcpyHostToDevice, stream);
 
     // Rearrange rows in w
 
@@ -597,27 +657,27 @@ bool QMatrix::make_sequential(const uint32_t* cpu_g_idx)
     gridDim.x = DIVIDE(width, THREADS_X);
     gridDim.y = height / 8;
 
-    make_sequential_kernel<<<gridDim, blockDim, 0, at::cuda::getCurrentCUDAStream()>>>
-    (
-        cuda_q_weight,
-        cuda_new_qweight,
-        cuda_q_perm,
-        height / 8,
-        width
-    );
+    if (err == cudaSuccess)
+    {
+        make_sequential_kernel<<<gridDim, blockDim, 0, stream>>>(
+            cuda_q_weight, cuda_new_qweight, cuda_q_perm, height / 8, width);
+        err = cudaGetLastError();
+    }
 
     // Replace qweights
 
-    cudaMemcpyAsync(cuda_q_weight, cuda_new_qweight, height / 8 * width * sizeof(uint32_t), cudaMemcpyDeviceToDevice);
+    if (err == cudaSuccess)
+        err = cudaMemcpyAsync(cuda_q_weight, cuda_new_qweight, qweight_bytes, cudaMemcpyDeviceToDevice, stream);
 
     // Cleanup
 
-    cudaDeviceSynchronize();
+    // Wait for any queued copies before releasing their host staging buffers.
+    const cudaError_t sync_err = cudaStreamSynchronize(stream);
 
     cudaFree(cuda_new_qweight);
     free(cpu_g_idx_map);
     free(cpu_x_map);
     free(cpu_x_map_inv);
 
-    return true;
+    return err == cudaSuccess && sync_err == cudaSuccess;
 }

@@ -200,6 +200,7 @@ def test_fused_forward_does_not_materialize_rotation_or_dense_weight(monkeypatch
 
     monkeypatch.setattr(TetraLinear, "_rotate_activations", forbidden)
     monkeypatch.setattr(TetraLinear, "_decode_weights", forbidden)
+    monkeypatch.setattr(TetraLinear, "_decode_rows", forbidden)
     with torch.inference_mode():
         actual = fused(x)
     torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)

@@ -12,6 +12,7 @@ The pretrained test runs when a checkpoint is available locally through
 Face cache, so it never adds a download to CI.
 """
 
+import json
 import os
 from pathlib import Path
 
@@ -20,7 +21,7 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import load_file, save_file
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, CodeBookSearchConfig, GPTQModel, LLVQConfig
 from gptqmodel.nn_modules.qlinear.tetra_torch import TetraLinear
 from gptqmodel.quantization.config import FORMAT, METHOD, TetraConfig
 from tests.tiny_tokenizer import write_tiny_tokenizer
@@ -80,6 +81,7 @@ def _packed_state(model):
             if key
             in (
                 "codes",
+                "shell_codes",
                 "row_scales",
                 "gain_centroids",
                 "tail",
@@ -92,8 +94,8 @@ def _packed_state(model):
     }
 
 
-@pytest.mark.parametrize("buffer", ["tail", "bias"])
-def test_tiny_qwen_tetra_checkpoint_requires_payload(tmp_path, buffer):
+@pytest.mark.parametrize(("method", "buffer"), [("tetra", "tail"), ("tetra", "bias"), ("llvq", "shell_codes")])
+def test_tiny_qwen_tetra_checkpoint_requires_payload(tmp_path, method, buffer):
     from gptqmodel.models.ports.native.qwen2.configuration_qwen2 import Qwen2Config
     from gptqmodel.models.ports.native.qwen2.modeling_qwen2 import Qwen2ForCausalLM
 
@@ -108,28 +110,57 @@ def test_tiny_qwen_tetra_checkpoint_requires_payload(tmp_path, buffer):
     dense.model.layers[0].self_attn.q_proj.bias.data.copy_(torch.linspace(-0.25, 0.25, 32))
     dense.save_pretrained(source)
     write_tiny_tokenizer(source, vocab_size=config.vocab_size)
+    if method == "llvq":
+        # This fixture's Qwen config shares BOS and EOS id 2.
+        tokenizer_config = source / "tokenizer_config.json"
+        payload = json.loads(tokenizer_config.read_text())
+        payload["bos_token"] = payload["eos_token"]
+        tokenizer_config.write_text(json.dumps(payload))
 
-    qcfg = TetraConfig(search_effort="fast", percdamp=0.05, device="cpu", offload_to_disk=False)
+    options = {"percdamp": 0.05, "device": "cpu", "offload_to_disk": False}
+    if method == "llvq":
+        qcfg = LLVQConfig(codebook_search=CodeBookSearchConfig(preset="fast"), **options)
+    else:
+        qcfg = TetraConfig(search_effort="fast", **options)
     load_kwargs = {"device": "cpu", "dtype": torch.bfloat16}
     model = GPTQModel.load(str(source), qcfg, dtype=load_kwargs["dtype"])
     ids = torch.randint(3, config.vocab_size, (4, 32), generator=torch.Generator().manual_seed(7))
-    model.quantize(CalibrationConfig(dataset=[{"input_ids": row} for row in ids], min_length=1))
+    exclude_sinks = method == "llvq"
+    if exclude_sinks:
+        ids[:, 0] = model.tokenizer.bos_token_id
+        ids[0, 12] = model.tokenizer.bos_token_id
+    model.quantize(CalibrationConfig(
+        dataset=[{"input_ids": row} for row in ids], min_length=1, exclude_attention_sinks=exclude_sinks,
+    ))
 
     before = _packed_state(model)
     assert len(before) == 7
     projection = "model.layers.0.self_attn.q_proj"
+    assert ("shell_codes" if method == "llvq" else "codes") in before[projection]
     assert before[projection]["tail"].shape == (32, 8)
     assert before[projection]["bias"].dtype == torch.float32
-    inputs = ids[:1, :5]
+    inputs = torch.randint(3, config.vocab_size, (1, 5), generator=torch.Generator().manual_seed(11))
     with torch.inference_mode():
         expected = model.model(input_ids=inputs, use_cache=False).logits
+        if method == "llvq":
+            expected_tokens = model.model.generate(input_ids=inputs, max_new_tokens=3, do_sample=False)
     assert torch.isfinite(expected).all()
-    saved = tmp_path / "tetra"
+    saved = tmp_path / method
     model.save(str(saved))
+    descriptor = json.loads((saved / "config.json").read_text())["quantization_config"]
+    assert descriptor["quant_method"] == descriptor["checkpoint_format"] == method
+    if exclude_sinks:
+        assert descriptor["meta"]["calibration_exclude_attention_sinks"] is True
     restored = GPTQModel.load(str(saved), **load_kwargs)
+    assert type(restored.quantize_config) is (LLVQConfig if method == "llvq" else TetraConfig)
+    assert restored.quantize_config.format.value == method
+    assert {m.QUANT_TYPE for _, m in _packed_modules(restored)} == {method}
     torch.testing.assert_close(_packed_state(restored), before, rtol=0, atol=0)
     with torch.inference_mode():
         actual = restored.model(input_ids=inputs, use_cache=False).logits
+        if method == "llvq":
+            assert expected_tokens.shape[1] > inputs.shape[1]
+            assert torch.equal(restored.model.generate(input_ids=inputs, max_new_tokens=3, do_sample=False), expected_tokens)
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
     resaved = tmp_path / "resaved"

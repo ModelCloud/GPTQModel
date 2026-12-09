@@ -1,987 +1,347 @@
-# Vendored from huggingface/transformers v5.25.1 (Apache-2.0) by GPT-QModel.
-# Do not edit by hand except to keep it on the 5.25 ABI; see docs/transformers5-model-ports.md.
-# GPT-QModel: modernized to Transformers 5.25 conventions (no legacy return paths).
-# Copyright 2023 the Falcon authors and HuggingFace Inc. team.  All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-"""PyTorch Falcon model."""
-
-import math
-from collections.abc import Callable
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Falcon decoder and task heads implemented for GPTQModel."""
 
 import torch
 from torch import nn
-from torch.nn import BCEWithLogitsLoss, CrossEntropyLoss, LayerNorm, MSELoss
 from torch.nn import functional as F
-
-from transformers import initialization as init
-from transformers.activations import get_activation
-from transformers.cache_utils import Cache, DynamicCache
+from gptqmodel_torch.activations import ACT2FN
+from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
-from transformers.modeling_layers import GradientCheckpointingLayer
+from transformers.modeling_layers import (
+    GenericForQuestionAnswering,
+    GenericForSequenceClassification,
+    GenericForTokenClassification,
+    GradientCheckpointingLayer,
+)
 from transformers.modeling_outputs import (
     BaseModelOutputWithPastAndCrossAttentions,
     CausalLMOutputWithCrossAttentions,
-    QuestionAnsweringModelOutput,
-    SequenceClassifierOutputWithPast,
-    TokenClassifierOutput,
 )
-from transformers.modeling_rope_utils import (
-    ROPE_INIT_FUNCTIONS,
-    dynamic_rope_update,
-)
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel, slice_logits_to_keep
-from ..auto import NativePreTrainedModel  # GPT-QModel: vendored classes are library code, not custom code
-from transformers.processing_utils import Unpack
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
+from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
-from transformers.utils import (
-    TransformersKwargs,
-    auto_docstring,
-    can_return_tuple,
-    logging,
-)
-from transformers.utils.generic import is_flash_attention_requested, merge_with_config_defaults
-from transformers.utils.output_capturing import OutputRecorder, capture_outputs
+from transformers.utils.generic import merge_with_config_defaults
+from transformers.utils.output_capturing import capture_outputs
+
+from ..auto import NativePreTrainedModel
+from ..gpt_neox.modeling_gpt_neox import GPTNeoXRotaryEmbedding, apply_rotary_pos_emb
 from .configuration_falcon import FalconConfig
 
 
-logger = logging.get_logger(__name__)
+class FalconRotaryEmbedding(GPTNeoXRotaryEmbedding):
+    pass
 
 
-# NOTE(Hesslow): Unfortunately we did not fuse matmul and bias during training, this means that there's one additional quantization to bfloat16 between the operations.
-# In order not to degrade the quality of our HF-port, we keep these characteristics in the final model.
+def build_alibi_tensor(attention_mask, num_heads, dtype):
+    power = 2 ** (num_heads.bit_length() - 1)
+    exponents = torch.arange(1, power + 1, device=attention_mask.device) * (8 / power)
+    extra = torch.arange(num_heads - power, device=attention_mask.device) * 2 + 1
+    slopes = torch.exp2(-torch.cat((exponents, extra * (4 / power))))
+    positions = (attention_mask.cumsum(-1) - 1) * attention_mask
+    return (slopes[None, :, None] * positions[:, None]).reshape(-1, 1, positions.size(-1)).to(dtype)
+
+
 class FalconLinear(nn.Linear):
-    def forward(self, input: torch.Tensor) -> torch.Tensor:
-        hidden_states = input @ self.weight.T
-        if self.bias is None:
-            return hidden_states
-        return hidden_states + self.bias
+    def forward(self, x):
+        output = x @ self.weight.T
+        return output if self.bias is None else output + self.bias
 
 
-# Copied from gptqmodel.models.ports.native.llama.modeling_llama.rotate_half
-def rotate_half(x):
-    """Rotates half the hidden dims of the input."""
-    x1 = x[..., : x.shape[-1] // 2]
-    x2 = x[..., x.shape[-1] // 2 :]
-    return torch.cat((-x2, x1), dim=-1)
-
-
-# Copied from gptqmodel.models.ports.native.llama.modeling_llama.apply_rotary_pos_emb
-def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
-    """Applies Rotary Position Embedding to the query and key tensors.
-
-    Args:
-        q (`torch.Tensor`): The query tensor.
-        k (`torch.Tensor`): The key tensor.
-        cos (`torch.Tensor`): The cosine part of the rotary embedding.
-        sin (`torch.Tensor`): The sine part of the rotary embedding.
-        unsqueeze_dim (`int`, *optional*, defaults to 1):
-            The 'unsqueeze_dim' argument specifies the dimension along which to unsqueeze cos[position_ids] and
-            sin[position_ids] so that they can be properly broadcasted to the dimensions of q and k. For example, note
-            that cos[position_ids] and sin[position_ids] have the shape [batch_size, seq_len, head_dim]. Then, if q and
-            k have the shape [batch_size, heads, seq_len, head_dim], then setting unsqueeze_dim=1 makes
-            cos[position_ids] and sin[position_ids] broadcastable to the shapes of q and k. Similarly, if q and k have
-            the shape [batch_size, seq_len, heads, head_dim], then set unsqueeze_dim=2.
-    Returns:
-        `tuple(torch.Tensor)` comprising of the query and key tensors rotated using the Rotary Position Embedding.
-    """
-    cos = cos.unsqueeze(unsqueeze_dim)
-    sin = sin.unsqueeze(unsqueeze_dim)
-    q_embed = (q * cos) + (rotate_half(q) * sin)
-    k_embed = (k * cos) + (rotate_half(k) * sin)
-    return q_embed, k_embed
-
-
-# Copied from gptqmodel.models.ports.native.llama.modeling_llama.LlamaRotaryEmbedding with Llama->Falcon
-class FalconRotaryEmbedding(nn.Module):
-    def __init__(self, config: FalconConfig):
-        super().__init__()
-        self.max_seq_len_cached = config.max_position_embeddings
-        self.original_max_seq_len = config.max_position_embeddings
-
-        self.config = config
-
-        self.rope_type = self.config.rope_parameters["rope_type"]
-        rope_init_fn: Callable = self.compute_default_rope_parameters
-        if self.rope_type != "default":
-            rope_init_fn = ROPE_INIT_FUNCTIONS[self.rope_type]
-        inv_freq, self.attention_scaling = rope_init_fn(self.config)
-
-        self.inv_freq = nn.Buffer(inv_freq, persistent=False)
-        self.original_inv_freq = nn.Buffer(inv_freq.clone(), persistent=False)
-
-    @staticmethod
-    def compute_default_rope_parameters(config: FalconConfig, **kwargs) -> tuple[torch.Tensor, float]:
-        """
-        Computes the inverse frequencies according to the original RoPE implementation
-        Args:
-            config ([`~transformers.PreTrainedConfig`]):
-                The model configuration.
-        Returns:
-            Tuple of (`torch.Tensor`, `float`), containing the inverse frequencies for the RoPE embeddings and the
-            post-processing scaling factor applied to the computed cos/sin (unused in this type of RoPE).
-        """
-        base = config.rope_parameters["rope_theta"]
-        dim = getattr(config, "head_dim", None) or config.hidden_size // config.num_attention_heads
-
-        attention_factor = 1.0  # Unused in this type of RoPE
-        # Compute the inverse frequencies
-        inv_freq = 1.0 / (base ** (torch.arange(0, dim, 2, dtype=torch.float) / dim))
-        return inv_freq, attention_factor
-
-    @dynamic_rope_update  # power user: used with advanced RoPE types (e.g. dynamic rope)
-    def forward(self, x, position_ids):
-        freqs = position_ids[..., None].float() * self.inv_freq.to(device=x.device, dtype=torch.float)
-        emb = torch.cat((freqs, freqs), dim=-1)
-        cos = emb.cos() * self.attention_scaling
-        sin = emb.sin() * self.attention_scaling
-
-        return cos.to(dtype=x.dtype), sin.to(dtype=x.dtype)
-
-
-def build_alibi_tensor(attention_mask: torch.Tensor, num_heads: int, dtype: torch.dtype) -> torch.Tensor:
-    batch_size, seq_length = attention_mask.shape
-    closest_power_of_2 = 2 ** math.floor(math.log2(num_heads))
-    base = torch.full(
-        (), 2 ** (-(2 ** -(math.log2(closest_power_of_2) - 3))), device=attention_mask.device, dtype=torch.float32
-    )
-    powers = torch.arange(1, 1 + closest_power_of_2, device=attention_mask.device, dtype=torch.int32)
-    slopes = torch.pow(base, powers)
-
-    if closest_power_of_2 != num_heads:
-        extra_base = torch.full(
-            (),
-            2 ** (-(2 ** -(math.log2(2 * closest_power_of_2) - 3))),
-            device=attention_mask.device,
-            dtype=torch.float32,
-        )
-        num_remaining_heads = min(closest_power_of_2, num_heads - closest_power_of_2)
-        extra_powers = torch.arange(1, 1 + 2 * num_remaining_heads, 2, device=attention_mask.device, dtype=torch.int32)
-        slopes = torch.cat([slopes, torch.pow(extra_base, extra_powers)], dim=0)
-
-    # Note: alibi will added to the attention bias that will be applied to the query, key product of attention
-    # => therefore alibi will have to be of shape (batch_size, num_heads, query_length, key_length)
-    # => here we set (batch_size=1, num_heads=num_heads, query_length=1, key_length=max_length)
-    # => the query_length dimension will then be broadcasted correctly
-    # This is more or less identical to T5's relative position bias:
-    # https://github.com/huggingface/transformers/blob/f681437203baa7671de3174b0fa583c349d9d5e1/src/transformers/models/t5/modeling_t5.py#L527
-    arange_tensor = ((attention_mask.cumsum(dim=-1) - 1) * attention_mask)[:, None, :]
-    alibi = slopes[..., None].bfloat16() * arange_tensor
-    return alibi.reshape(batch_size * num_heads, 1, seq_length).to(dtype)
-
-
-# Copied from gptqmodel.models.ports.native.bloom.modeling_bloom.dropout_add
-def dropout_add(x: torch.Tensor, residual: torch.Tensor, prob: float, training: bool) -> torch.Tensor:
-    """
-    Dropout add function
-
-    Args:
-        x (`torch.tensor`):
-            input tensor
-        residual (`torch.tensor`):
-            residual tensor
-        prob (`float`):
-            dropout probability
-        training (`bool`):
-            training mode
-    """
-    out = F.dropout(x, p=prob, training=training)
-    out = residual + out
-    return out
-
-
-# Copied from gptqmodel.models.ports.native.llama.modeling_llama.repeat_kv
-def repeat_kv(hidden_states: torch.Tensor, n_rep: int) -> torch.Tensor:
-    """
-    This is the equivalent of torch.repeat_interleave(x, dim=1, repeats=n_rep). The hidden states go from (batch,
-    num_key_value_heads, seqlen, head_dim) to (batch, num_attention_heads, seqlen, head_dim)
-    """
-    batch, num_key_value_heads, slen, head_dim = hidden_states.shape
-    if n_rep == 1:
-        return hidden_states
-    hidden_states = hidden_states[:, :, None, :, :].expand(batch, num_key_value_heads, n_rep, slen, head_dim)
-    return hidden_states.reshape(batch, num_key_value_heads * n_rep, slen, head_dim)
-
-
-# Copied from gptqmodel.models.ports.native.llama.modeling_llama.eager_attention_forward
-def eager_attention_forward(
-    module: nn.Module,
-    query: torch.Tensor,
-    key: torch.Tensor,
-    value: torch.Tensor,
-    attention_mask: torch.Tensor | None,
-    scaling: float,
-    dropout: float = 0.0,
-    **kwargs: Unpack[TransformersKwargs],
-):
-    key_states = repeat_kv(key, module.num_key_value_groups)
-    value_states = repeat_kv(value, module.num_key_value_groups)
-
-    attn_weights = torch.matmul(query, key_states.transpose(2, 3)) * scaling
+def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+    scores = (query @ key.transpose(-1, -2)) / module.head_dim**0.5
     if attention_mask is not None:
-        attn_weights = attn_weights + attention_mask
-
-    accumulation_dtype = torch.promote_types(query.dtype, torch.float32)
-    attn_weights = nn.functional.softmax(attn_weights, dim=-1, dtype=accumulation_dtype).to(query.dtype)
-    attn_weights = nn.functional.dropout(attn_weights, p=dropout, training=module.training)
-    attn_output = torch.matmul(attn_weights, value_states)
-    attn_output = attn_output.transpose(1, 2).contiguous()
-
-    return attn_output, attn_weights
+        scores = scores + attention_mask
+    weights = F.dropout(scores.softmax(-1, dtype=query.dtype), dropout, module.training)
+    return (weights @ value).transpose(1, 2), weights
 
 
 class FalconAttention(nn.Module):
-    def __init__(self, config: FalconConfig, layer_idx=None):
+    def __init__(self, config, layer_idx=None):
         super().__init__()
-
         self.config = config
-        self.hidden_size = config.hidden_size
-        self.num_heads = config.num_attention_heads
-        self.head_dim = self.hidden_size // self.num_heads
-        self.split_size = self.hidden_size
-        self.hidden_dropout = config.hidden_dropout
-        self.max_position_embeddings = config.max_position_embeddings
-
-        self.is_causal = True
         self.layer_idx = layer_idx
-        if layer_idx is None:
-            logger.warning_once(
-                f"Instantiating {self.__class__.__name__} without passing a `layer_idx` is not recommended and will "
-                "lead to errors during the forward call if caching is used. Please make sure to provide a `layer_idx` "
-                "when creating this class."
-            )
-
-        if self.head_dim * self.num_heads != self.hidden_size:
-            raise ValueError(
-                f"`hidden_size` must be divisible by num_heads (got `hidden_size`: {self.hidden_size} and `num_heads`:"
-                f" {self.num_heads})."
-            )
-
-        # Layer-wise attention scaling
-        self.inv_norm_factor = 1.0 / math.sqrt(self.head_dim)
-        self.beta = self.inv_norm_factor
-        if config.new_decoder_architecture:
-            qkv_out_dim = (config.num_kv_heads * 2 + config.num_attention_heads) * self.head_dim
-        elif config.multi_query:
-            qkv_out_dim = self.hidden_size + 2 * self.head_dim
-        else:
-            qkv_out_dim = 3 * self.hidden_size
-        self.query_key_value = FalconLinear(self.hidden_size, qkv_out_dim, bias=config.bias)
-        self.new_decoder_architecture = config.new_decoder_architecture
-        self.multi_query = config.multi_query
-        self.dense = FalconLinear(self.hidden_size, self.hidden_size, bias=config.bias)
-        self.attention_dropout = config.attention_dropout
-        self.num_kv_heads = config.num_kv_heads if (self.new_decoder_architecture or not self.multi_query) else 1
-        self.num_key_value_groups = self.num_heads // self.num_kv_heads
-        self.scaling = self.inv_norm_factor
+        self.is_causal = True
+        self.num_heads = config.num_attention_heads
+        self.head_dim = config.hidden_size // self.num_heads
+        self.scaling = self.head_dim**-0.5
+        self.num_kv_heads = (
+            config.num_kv_heads if config.new_decoder_architecture else (1 if config.multi_query else self.num_heads)
+        )
+        self.query_key_value = FalconLinear(
+            config.hidden_size, (self.num_heads + 2 * self.num_kv_heads) * self.head_dim, bias=config.bias
+        )
+        self.dense = FalconLinear(config.hidden_size, config.hidden_size, bias=config.bias)
 
     def forward(
         self,
-        hidden_states: torch.Tensor,
-        attention_mask: torch.Tensor | None,
-        position_ids: torch.LongTensor | None = None,
-        layer_past: Cache | None = None,
-        use_cache: bool = False,
-        output_attentions: bool = False,
-        position_embeddings: tuple[torch.Tensor, torch.Tensor] | None = None,
+        hidden_states,
+        attention_mask=None,
+        position_ids=None,
+        layer_past=None,
+        use_cache=False,
+        output_attentions=False,
+        position_embeddings=None,
         **kwargs,
     ):
-        input_shape = hidden_states.shape[:-1]
-        hidden_shape = (*input_shape, -1, self.head_dim)
-
-        fused_qkv = self.query_key_value(hidden_states).view(hidden_shape)
-        if self.new_decoder_architecture:
-            # [..., num_kv_heads, heads_per_kv_group + 2, head_dim]: each group's queries, then its key and value
-            grouped = fused_qkv.view(*input_shape, self.num_kv_heads, -1, self.head_dim)
-            query_states = grouped[..., :-2, :].flatten(-3, -2)
-            key_states, value_states = grouped[..., -2, :], grouped[..., -1, :]
-        elif self.multi_query:
-            query_states, key_states, value_states = fused_qkv.split([self.num_heads, 1, 1], dim=-2)
-        else:
-            # [..., num_heads, 3, head_dim]: query, key and value interleaved per head
-            query_states, key_states, value_states = fused_qkv.unflatten(-2, (self.num_heads, 3)).unbind(-2)
-
-        query_states = query_states.transpose(1, 2)
-        key_states = key_states.transpose(1, 2)
-        value_states = value_states.transpose(1, 2)
-
-        # ALiBi models get their position bias through `attention_mask` (see `FalconModel.forward`)
-        if not self.config.alibi:
-            cos, sin = position_embeddings
-            query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
-
+        batch, length, width = hidden_states.shape
+        groups = self.num_heads // self.num_kv_heads
+        packed = self.query_key_value(hidden_states).reshape(
+            batch, length, self.num_kv_heads, groups + 2, self.head_dim
+        )
+        query = packed[:, :, :, :groups].reshape(batch, length, self.num_heads, self.head_dim).transpose(1, 2)
+        key, value = (packed[:, :, :, index].transpose(1, 2) for index in (-2, -1))
+        if position_embeddings is not None:
+            query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
         if layer_past is not None:
-            key_states, value_states = layer_past.update(key_states, value_states, self.layer_idx)
-
-        attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
-            "eager" if output_attentions and self.config.alibi else self.config._attn_implementation,
-            eager_attention_forward,
-        )
-        attn_output, attn_weights = attention_interface(
+            key, value = layer_past.update(key, value, self.layer_idx)
+        if self.config.new_decoder_architecture:
+            key, value = (tensor.repeat_interleave(groups, dim=1) for tensor in (key, value))
+        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        if output_attentions:
+            backend = eager_attention_forward
+        context, weights = backend(
             self,
-            query_states,
-            key_states,
-            value_states,
+            query,
+            key,
+            value,
             attention_mask,
-            dropout=0.0 if not self.training else self.attention_dropout,
             scaling=self.scaling,
-            position_ids=position_ids,
-            **kwargs,
+            dropout=self.config.attention_dropout if self.training and self.config.alibi else 0.0,
         )
-
-        attn_output = attn_output.reshape(*input_shape, -1).contiguous()
-        attn_output = self.dense(attn_output)
-
-        return attn_output, attn_weights
+        return self.dense(context.reshape(batch, length, width)), weights
 
 
 class FalconMLP(nn.Module):
-    def __init__(self, config: FalconConfig):
+    def __init__(self, config):
         super().__init__()
-        hidden_size = config.hidden_size
+        self.dense_h_to_4h = FalconLinear(config.hidden_size, config.ffn_hidden_size, bias=config.bias)
+        self.dense_4h_to_h = FalconLinear(config.ffn_hidden_size, config.hidden_size, bias=config.bias)
+        self.act = ACT2FN[config.activation]
 
-        self.dense_h_to_4h = FalconLinear(hidden_size, config.ffn_hidden_size, bias=config.bias)
-        self.act = get_activation(config.activation)
-        self.dense_4h_to_h = FalconLinear(config.ffn_hidden_size, hidden_size, bias=config.bias)
-        self.hidden_dropout = config.hidden_dropout
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        x = self.act(self.dense_h_to_4h(x))
-        x = self.dense_4h_to_h(x)
-        return x
+    def forward(self, x):
+        return self.dense_4h_to_h(self.act(self.dense_h_to_4h(x)))
 
 
 class FalconDecoderLayer(GradientCheckpointingLayer):
-    def __init__(self, config: FalconConfig, layer_idx=None):
+    def __init__(self, config, layer_idx=None):
         super().__init__()
-        hidden_size = config.hidden_size
-        self.num_heads = config.num_attention_heads
-
+        self.config = config
         self.self_attention = FalconAttention(config, layer_idx)
         self.mlp = FalconMLP(config)
-        self.hidden_dropout = config.hidden_dropout
-        self.config = config
 
-        if config.num_ln_in_parallel_attn is None and config.new_decoder_architecture:
+        def norm():
+            return nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
+
+        if config.new_decoder_architecture and config.num_ln_in_parallel_attn is None:
             config.num_ln_in_parallel_attn = 2
-
-        if not config.parallel_attn:
-            self.post_attention_layernorm = LayerNorm(hidden_size, eps=config.layer_norm_epsilon)
-            self.input_layernorm = LayerNorm(hidden_size, eps=config.layer_norm_epsilon)
+        if config.new_decoder_architecture and config.num_ln_in_parallel_attn == 2:
+            self.ln_attn = norm()
+            self.ln_mlp = norm()
         else:
-            if config.num_ln_in_parallel_attn == 2:
-                # The layer norm before self-attention
-                self.ln_attn = LayerNorm(hidden_size, eps=config.layer_norm_epsilon)
-                # The layer norm before the MLP
-                self.ln_mlp = LayerNorm(hidden_size, eps=config.layer_norm_epsilon)
-            else:
-                self.input_layernorm = LayerNorm(hidden_size, eps=config.layer_norm_epsilon)
+            self.input_layernorm = norm()
+            if not config.parallel_attn:
+                self.post_attention_layernorm = norm()
 
     def forward(
         self,
-        hidden_states: torch.Tensor,
-        attention_mask: torch.Tensor,
-        position_ids: torch.LongTensor | None = None,
-        layer_past: Cache | tuple[torch.Tensor, torch.Tensor] | None = None,
-        use_cache: bool = False,
-        output_attentions: bool = False,
-        position_embeddings: tuple[torch.Tensor, torch.Tensor] | None = None,
+        hidden_states,
+        attention_mask=None,
+        position_ids=None,
+        layer_past=None,
+        use_cache=False,
+        output_attentions=False,
+        position_embeddings=None,
         **kwargs,
-    ) -> torch.Tensor:
-        residual = hidden_states
-
-        if self.config.new_decoder_architecture and self.config.num_ln_in_parallel_attn == 2:
-            attention_layernorm_out = self.ln_attn(hidden_states)
-            mlp_layernorm_out = self.ln_mlp(hidden_states)
-        else:
-            attention_layernorm_out = self.input_layernorm(hidden_states)
-
-        # Self attention.
-        attention_output, _ = self.self_attention(
-            attention_layernorm_out,
+    ):
+        normalized = self.ln_attn(hidden_states) if hasattr(self, "ln_attn") else self.input_layernorm(hidden_states)
+        attended, _ = self.self_attention(
+            normalized,
+            attention_mask,
             layer_past=layer_past,
-            attention_mask=attention_mask,
-            position_ids=position_ids,
-            use_cache=use_cache,
-            output_attentions=output_attentions,
             position_embeddings=position_embeddings,
+            output_attentions=output_attentions,
         )
-
-        if not self.config.new_decoder_architecture:
-            if self.config.parallel_attn:
-                mlp_layernorm_out = attention_layernorm_out
-            else:
-                residual = dropout_add(
-                    attention_output, residual, self.config.attention_dropout, training=self.training
-                )
-                mlp_layernorm_out = self.post_attention_layernorm(residual)
-
-        if (
-            self.config.new_decoder_architecture
-            and self.config.parallel_attn
-            and self.config.num_ln_in_parallel_attn == 1
-        ):
-            mlp_layernorm_out = attention_layernorm_out
-
-        # MLP.
-        mlp_output = self.mlp(mlp_layernorm_out)
-
-        if self.config.new_decoder_architecture or self.config.parallel_attn:
-            mlp_output += attention_output
-
-        output = dropout_add(mlp_output, residual, self.config.hidden_dropout, training=self.training)
-
-        return output
+        if not self.config.parallel_attn and not self.config.new_decoder_architecture:
+            hidden_states = hidden_states + F.dropout(attended, self.config.attention_dropout, self.training)
+            return hidden_states + F.dropout(
+                self.mlp(self.post_attention_layernorm(hidden_states)), self.config.hidden_dropout, self.training
+            )
+        feed = self.mlp(self.ln_mlp(hidden_states) if hasattr(self, "ln_mlp") else normalized)
+        return F.dropout(feed + attended, self.config.hidden_dropout, self.training) + hidden_states
 
 
-@auto_docstring
 class FalconPreTrainedModel(NativePreTrainedModel):
-    config: FalconConfig
+    config_class = FalconConfig
     base_model_prefix = "transformer"
     supports_gradient_checkpointing = True
     _no_split_modules = ["FalconDecoderLayer"]
-    _supports_flash_attn = True
     _supports_sdpa = True
-    _can_compile_fullgraph = True
-    _can_record_outputs = {
-        "hidden_states": FalconDecoderLayer,
-        "attentions": OutputRecorder(FalconAttention, index=1),
-    }
-
-    def _init_weights(self, module: nn.Module):
-        """Initialize the weights."""
-        super()._init_weights(module)
-        if isinstance(module, FalconLinear):
-            init.normal_(module.weight, mean=0.0, std=self.config.initializer_range)
-            if module.bias is not None:
-                init.zeros_(module.bias)
-
-    # Adapted from transformers.modeling_utils.PreTrainedModel._check_and_enable_sdpa
-    @classmethod
-    def _check_and_enable_sdpa(cls, config, hard_check_only: bool = False):
-        _is_bettertransformer = getattr(cls, "use_bettertransformer", False)
-        if _is_bettertransformer:
-            return config
-
-        if not hard_check_only:
-            config._attn_implementation = "sdpa"
-        return config
+    _can_record_outputs = {"hidden_states": FalconDecoderLayer, "attentions": FalconAttention}
 
 
-@auto_docstring
 class FalconModel(FalconPreTrainedModel):
-    def __init__(self, config: FalconConfig):
+    def __init__(self, config):
         super().__init__(config)
-
-        self.embed_dim = config.hidden_size
-        self.num_heads = config.num_attention_heads
-        self.use_alibi = config.alibi
-
-        # Embedding + LN Embedding
-        self.word_embeddings = nn.Embedding(config.vocab_size, self.embed_dim)
-
-        # Transformer blocks
-        self.h = nn.ModuleList([FalconDecoderLayer(config, layer_idx=i) for i in range(config.num_hidden_layers)])
-
-        # Final Layer Norm
-        self.ln_f = LayerNorm(self.embed_dim, eps=config.layer_norm_epsilon)
+        self.word_embeddings = nn.Embedding(config.vocab_size, config.hidden_size)
+        self.h = nn.ModuleList(FalconDecoderLayer(config, index) for index in range(config.num_hidden_layers))
+        self.ln_f = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
+        self.rotary_emb = FalconRotaryEmbedding(config) if not config.alibi else None
         self.gradient_checkpointing = False
-        self.rotary_emb = FalconRotaryEmbedding(config=config)
-
-        # Initialize weights and apply final processing
         self.post_init()
 
     def get_input_embeddings(self):
         return self.word_embeddings
 
-    def set_input_embeddings(self, new_embeddings: torch.Tensor):
-        self.word_embeddings = new_embeddings
+    def set_input_embeddings(self, value):
+        self.word_embeddings = value
 
+    @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
-    @auto_docstring
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
-        input_ids: torch.LongTensor | None = None,
-        cache: Cache | None = None,
-        attention_mask: torch.Tensor | None = None,
-        position_ids: torch.LongTensor | None = None,
-        inputs_embeds: torch.LongTensor | None = None,
-        use_cache: bool | None = None,
-        output_attentions: bool | None = None,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> BaseModelOutputWithPastAndCrossAttentions:
-        r"""
-        input_ids (`torch.LongTensor` of shape `(batch_size, input_ids_length)`):
-            `input_ids_length` = `sequence_length` if `cache` is `None` else `cache.get_seq_length()`
-            (`sequence_length` of input past key value states). Indices of input sequence tokens in the vocabulary.
-
-            If `cache` is used, only `input_ids` that do not have their past calculated should be passed as
-            `input_ids`.
-
-            Indices can be obtained using [`AutoTokenizer`]. See [`PreTrainedTokenizer.encode`] and
-            [`PreTrainedTokenizer.__call__`] for details.
-
-            [What are input IDs?](../glossary#input-ids)
-        output_attentions (`bool`, *optional*):
-            Whether to return the attention weights. Falcon's SDPA path does not produce them, so this also selects
-            the explicit attention computation.
-        """
-        # Recorded by `capture_outputs`; read here only because it selects the attention computation.
-        output_attentions = output_attentions if output_attentions is not None else self.config.output_attentions
-
-        if (input_ids is None) ^ (inputs_embeds is not None):
-            raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
-
-        if inputs_embeds is None:
-            inputs_embeds = self.word_embeddings(input_ids)
-
+        input_ids=None,
+        cache=None,
+        attention_mask=None,
+        position_ids=None,
+        inputs_embeds=None,
+        use_cache=None,
+        **kwargs,
+    ):
+        if (input_ids is None) == (inputs_embeds is None):
+            raise ValueError("Provide exactly one of input_ids and inputs_embeds.")
+        hidden = self.word_embeddings(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
-
-        # Compute alibi tensor: check build_alibi_tensor documentation
-        alibi = None
-        cache_length = cache.get_seq_length() if cache is not None else 0
-        batch_size, seq_length, _ = inputs_embeds.shape
-        if self.use_alibi:
-            mask = (
-                torch.ones((batch_size, seq_length + cache_length), device=inputs_embeds.device, dtype=torch.long)
-                if attention_mask is None
-                else attention_mask
-            )
-            alibi = build_alibi_tensor(mask, self.num_heads, dtype=inputs_embeds.dtype)
-
+        offset = cache.get_seq_length() if cache is not None else 0
         if position_ids is None:
-            past_seen_tokens = cache.get_seq_length() if cache is not None else 0
-            position_ids = torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device) + past_seen_tokens
-            position_ids = position_ids.unsqueeze(0)
-
-        if self.use_alibi and is_flash_attention_requested(self.config):
-            raise ValueError(
-                "ALiBi Falcon models add the position bias to the attention mask, which flash attention does not use. "
-                "Use attn_implementation='eager' or 'sdpa'."
-            )
-
-        causal_mask = create_causal_mask(
-            config=self.config,
-            inputs_embeds=inputs_embeds,
-            attention_mask=attention_mask,
-            cache=cache,
-            position_ids=position_ids,
-            # Always materialize the mask so alibi can be added onto it below.
-            allow_is_causal_skip=False,
+            position_ids = (torch.arange(hidden.size(1), device=hidden.device) + offset).unsqueeze(0)
+        need_additive = self.config.alibi or kwargs.get("output_attentions", self.config.output_attentions)
+        mask = create_causal_mask(
+            self.config, hidden, attention_mask, cache, position_ids, allow_is_causal_skip=not need_additive
         )
-        if alibi is not None:
-            min_dtype = torch.finfo(inputs_embeds.dtype).min
-
-            # Only using non-bool mask for alibi
-            if causal_mask.dtype == torch.bool:
-                causal_mask = torch.where(
-                    causal_mask, torch.full((), 0.0, device=causal_mask.device, dtype=inputs_embeds.dtype), min_dtype
-                )
-
-            # We take care to integrate alibi bias in the causal_mask here
-            alibi = alibi.reshape(batch_size, -1, *alibi.shape[1:])
-            causal_mask = torch.masked_fill(
-                alibi / math.sqrt(self.config.hidden_size // self.num_heads),
-                causal_mask < -1,
-                min_dtype,
+        if need_additive and mask is not None and mask.dtype == torch.bool:
+            mask = hidden.new_zeros(mask.shape).masked_fill_(~mask, torch.finfo(hidden.dtype).min)
+        rotations = self.rotary_emb(hidden, position_ids) if self.rotary_emb is not None else None
+        if self.config.alibi:
+            padding = (
+                attention_mask
+                if attention_mask is not None
+                else hidden.new_ones(hidden.size(0), hidden.size(1) + offset)
             )
-
-        hidden_states = inputs_embeds
-        position_embeddings = self.rotary_emb(hidden_states, position_ids=position_ids)
-
-        for block in self.h:
-            hidden_states = block(
-                hidden_states,
-                layer_past=cache,
-                attention_mask=causal_mask,
-                position_ids=position_ids,
-                use_cache=use_cache,
-                output_attentions=output_attentions,
-                position_embeddings=position_embeddings,
+            bias = build_alibi_tensor(padding, self.config.num_attention_heads, hidden.dtype)
+            mask = (
+                bias.reshape(hidden.size(0), self.config.num_attention_heads, 1, -1) * self.h[0].self_attention.scaling
+                + mask
             )
-
-        # Add last hidden state
-        hidden_states = self.ln_f(hidden_states)
-
-        return BaseModelOutputWithPastAndCrossAttentions(
-            last_hidden_state=hidden_states,
-            cache=cache,
-        )
+        for layer in self.h:
+            hidden = layer(hidden, attention_mask=mask, layer_past=cache, position_embeddings=rotations, **kwargs)
+        return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=self.ln_f(hidden), cache=cache)
 
 
-@auto_docstring(
-    custom_intro="""
-    The Falcon Model transformer with a language modeling head on top (linear layer with weights tied to the input embeddings).
-    """
-)
 class FalconForCausalLM(FalconPreTrainedModel, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "transformer.word_embeddings.weight"}
+    _tp_plan = {"lm_head": "colwise_gather_output"}
+    _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
+    _fsdp_plan = {"lm_head": "keep_full_weight"}
 
-    def __init__(self, config: FalconConfig):
+    def __init__(self, config):
         super().__init__(config)
         self.transformer = FalconModel(config)
+        self.vocab_size = config.vocab_size
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
-
-        # Initialize weights and apply final processing
         self.post_init()
 
-    def set_output_embeddings(self, new_embeddings: torch.Tensor):
-        self.lm_head = new_embeddings
-
+    @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @can_return_tuple
-    @auto_docstring
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
-        input_ids: torch.LongTensor | None = None,
-        cache: Cache | None = None,
-        attention_mask: torch.Tensor | None = None,
-        position_ids: torch.LongTensor | None = None,
-        inputs_embeds: torch.Tensor | None = None,
-        labels: torch.Tensor | None = None,
-        use_cache: bool | None = None,
-        logits_to_keep: int | torch.Tensor = 0,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> CausalLMOutputWithCrossAttentions:
-        r"""
-        input_ids (`torch.LongTensor` of shape `(batch_size, input_ids_length)`):
-            `input_ids_length` = `sequence_length` if `cache` is `None` else `cache.get_seq_length()`
-            (`sequence_length` of input past key value states). Indices of input sequence tokens in the vocabulary.
-
-            If `cache` is used, only `input_ids` that do not have their past calculated should be passed as
-            `input_ids`.
-
-            Indices can be obtained using [`AutoTokenizer`]. See [`PreTrainedTokenizer.encode`] and
-            [`PreTrainedTokenizer.__call__`] for details.
-
-            [What are input IDs?](../glossary#input-ids)
-        labels (`torch.LongTensor` of shape `(batch_size, sequence_length)`, *optional*):
-            Labels for language modeling. Note that the labels **are shifted** inside the model, i.e. you can set
-            `labels = input_ids` Indices are selected in `[-100, 0, ..., config.vocab_size]` All labels set to `-100`
-            are ignored (masked), the loss is only computed for labels in `[0, ..., config.vocab_size]`
-        """
-
-        transformer_outputs = self.transformer(
-            input_ids,
-            cache=cache,
+        input_ids=None,
+        attention_mask=None,
+        position_ids=None,
+        cache=None,
+        inputs_embeds=None,
+        labels=None,
+        use_cache=None,
+        logits_to_keep=0,
+        **kwargs,
+    ):
+        result = self.transformer(
+            input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
+            cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,
         )
-        hidden_states = transformer_outputs.last_hidden_state
-
-        hidden_states = slice_logits_to_keep(hidden_states, logits_to_keep)
-        lm_logits = self.lm_head(hidden_states)
-
+        logits = self.lm_head(slice_logits_to_keep(result.last_hidden_state, logits_to_keep))
         loss = None
         if labels is not None:
-            loss = self.loss_function(
-                lm_logits,
-                labels,
-                vocab_size=self.config.vocab_size,
-                **kwargs,
-            )
-
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)
         return CausalLMOutputWithCrossAttentions(
             loss=loss,
-            logits=lm_logits,
-            cache=transformer_outputs.cache,
-            hidden_states=transformer_outputs.hidden_states,
-            attentions=transformer_outputs.attentions,
+            logits=logits,
+            cache=result.cache,
+            hidden_states=result.hidden_states,
+            attentions=result.attentions,
         )
 
 
-@auto_docstring(
-    custom_intro="""
-    The Falcon Model transformer with a sequence classification head on top (linear layer).
+class FalconForSequenceClassification(GenericForSequenceClassification, FalconPreTrainedModel):
+    base_model_prefix = "transformer"
 
-    [`FalconForSequenceClassification`] uses the last token in order to do the classification, as other causal models
-    (e.g. GPT-1) do.
-
-    Since it does classification on the last token, it requires to know the position of the last token. If a
-    `pad_token_id` is defined in the configuration, it finds the last token that is not a padding token in each row. If
-    no `pad_token_id` is defined, it simply takes the last value in each row of the batch. Since it cannot guess the
-    padding tokens when `inputs_embeds` are passed instead of `input_ids`, it does the same (take the last value in
-    each row of the batch).
-    """
-)
-class FalconForSequenceClassification(FalconPreTrainedModel):
-    def __init__(self, config: FalconConfig):
-        super().__init__(config)
+    def __init__(self, config):
+        FalconPreTrainedModel.__init__(self, config)
         self.num_labels = config.num_labels
         self.transformer = FalconModel(config)
         self.score = nn.Linear(config.hidden_size, config.num_labels, bias=False)
-
-        # Initialize weights and apply final processing
         self.post_init()
 
-    @can_return_tuple
-    @auto_docstring
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
-    def forward(
-        self,
-        input_ids: torch.LongTensor | None = None,
-        cache: Cache | None = None,
-        attention_mask: torch.Tensor | None = None,
-        inputs_embeds: torch.Tensor | None = None,
-        labels: torch.Tensor | None = None,
-        use_cache: bool | None = None,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> SequenceClassifierOutputWithPast:
-        r"""
-        input_ids (`torch.LongTensor` of shape `(batch_size, input_ids_length)`):
-            `input_ids_length` = `sequence_length` if `cache` is `None` else `cache.get_seq_length()`
-            (`sequence_length` of input past key value states). Indices of input sequence tokens in the vocabulary.
 
-            If `cache` is used, only `input_ids` that do not have their past calculated should be passed as
-            `input_ids`.
+class FalconForTokenClassification(GenericForTokenClassification, FalconPreTrainedModel):
+    base_model_prefix = "transformer"
 
-            Indices can be obtained using [`AutoTokenizer`]. See [`PreTrainedTokenizer.encode`] and
-            [`PreTrainedTokenizer.__call__`] for details.
-
-            [What are input IDs?](../glossary#input-ids)
-        """
-
-        transformer_outputs = self.transformer(
-            input_ids,
-            cache=cache,
-            attention_mask=attention_mask,
-            inputs_embeds=inputs_embeds,
-            use_cache=use_cache,
-            **kwargs,
-        )
-
-        hidden_states = transformer_outputs.last_hidden_state
-        logits = self.score(hidden_states)
-
-        if input_ids is not None:
-            batch_size = input_ids.shape[0]
-        else:
-            batch_size = inputs_embeds.shape[0]
-
-        if self.config.pad_token_id is None and batch_size != 1:
-            raise ValueError("Cannot handle batch sizes > 1 if no padding token is defined.")
-        if self.config.pad_token_id is None:
-            last_non_pad_token = -1
-        elif input_ids is not None:
-            # To handle both left- and right- padding, we take the rightmost token that is not equal to pad_token_id
-            non_pad_mask = (input_ids != self.config.pad_token_id).to(logits.device, torch.int32)
-            token_indices = torch.arange(input_ids.shape[-1], device=logits.device, dtype=torch.int32)
-            last_non_pad_token = (token_indices * non_pad_mask).argmax(-1)
-        else:
-            last_non_pad_token = -1
-            logger.warning_once(
-                f"{self.__class__.__name__} will not detect padding tokens in `inputs_embeds`. Results may be "
-                "unexpected if using padding tokens in conjunction with `inputs_embeds.`"
-            )
-
-        pooled_logits = logits[torch.arange(batch_size, device=logits.device), last_non_pad_token]
-
-        loss = None
-        if labels is not None:
-            if self.config.problem_type is None:
-                if self.num_labels == 1:
-                    self.config.problem_type = "regression"
-                elif self.num_labels > 1 and (labels.dtype == torch.long or labels.dtype == torch.int):
-                    self.config.problem_type = "single_label_classification"
-                else:
-                    self.config.problem_type = "multi_label_classification"
-
-            if self.config.problem_type == "regression":
-                loss_fct = MSELoss()
-                if self.num_labels == 1:
-                    loss = loss_fct(pooled_logits.squeeze(), labels.squeeze())
-                else:
-                    loss = loss_fct(pooled_logits, labels)
-            elif self.config.problem_type == "single_label_classification":
-                loss_fct = CrossEntropyLoss()
-                loss = loss_fct(pooled_logits, labels)
-            elif self.config.problem_type == "multi_label_classification":
-                loss_fct = BCEWithLogitsLoss()
-                loss = loss_fct(pooled_logits, labels)
-        return SequenceClassifierOutputWithPast(
-            loss=loss,
-            logits=pooled_logits,
-            cache=transformer_outputs.cache,
-            hidden_states=transformer_outputs.hidden_states,
-            attentions=transformer_outputs.attentions,
-        )
-
-
-@auto_docstring
-class FalconForTokenClassification(FalconPreTrainedModel):
-    def __init__(self, config: FalconConfig):
-        super().__init__(config)
+    def __init__(self, config):
+        FalconPreTrainedModel.__init__(self, config)
         self.num_labels = config.num_labels
-
         self.transformer = FalconModel(config)
-        if getattr(config, "classifier_dropout", None) is not None:
-            classifier_dropout = config.classifier_dropout
-        elif getattr(config, "hidden_dropout", None) is not None:
-            classifier_dropout = config.hidden_dropout
-        else:
-            classifier_dropout = 0.1
-        self.dropout = nn.Dropout(classifier_dropout)
+        probability = getattr(config, "classifier_dropout", None)
+        if probability is None:
+            probability = getattr(config, "hidden_dropout", 0.1)
+        self.dropout = nn.Dropout(probability)
         self.classifier = nn.Linear(config.hidden_size, config.num_labels)
-
-        # Initialize weights and apply final processing
         self.post_init()
 
-    @can_return_tuple
-    @auto_docstring
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
-    def forward(
-        self,
-        input_ids: torch.LongTensor | None = None,
-        cache: Cache | None = None,
-        attention_mask: torch.Tensor | None = None,
-        inputs_embeds: torch.Tensor | None = None,
-        labels: torch.Tensor | None = None,
-        use_cache: bool | None = None,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> TokenClassifierOutput:
-        r"""
-        input_ids (`torch.LongTensor` of shape `(batch_size, input_ids_length)`):
-            `input_ids_length` = `sequence_length` if `cache` is `None` else `cache.get_seq_length()`
-            (`sequence_length` of input past key value states). Indices of input sequence tokens in the vocabulary.
-
-            If `cache` is used, only `input_ids` that do not have their past calculated should be passed as
-            `input_ids`.
-
-            Indices can be obtained using [`AutoTokenizer`]. See [`PreTrainedTokenizer.encode`] and
-            [`PreTrainedTokenizer.__call__`] for details.
-
-            [What are input IDs?](../glossary#input-ids)
-        labels (`torch.LongTensor` of shape `(batch_size,)`, *optional*):
-            Labels for computing the sequence classification/regression loss. Indices should be in `[0, ...,
-            config.num_labels - 1]`. If `config.num_labels == 1` a regression loss is computed (Mean-Square loss), If
-            `config.num_labels > 1` a classification loss is computed (Cross-Entropy).
-        """
-
-        transformer_outputs = self.transformer(
-            input_ids,
-            cache=cache,
-            attention_mask=attention_mask,
-            inputs_embeds=inputs_embeds,
-            use_cache=use_cache,
-            **kwargs,
-        )
-
-        hidden_states = transformer_outputs.last_hidden_state
-        hidden_states = self.dropout(hidden_states)
-        logits = self.classifier(hidden_states)
-
-        loss = None
-        if labels is not None:
-            batch_size, seq_length = labels.shape
-            loss_fct = CrossEntropyLoss()
-            loss = loss_fct(
-                logits.view(batch_size * seq_length, self.num_labels), labels.view(batch_size * seq_length)
-            )
-
-        return TokenClassifierOutput(
-            loss=loss,
-            logits=logits,
-            hidden_states=transformer_outputs.hidden_states,
-            attentions=transformer_outputs.attentions,
-        )
+    @property
+    def score(self):
+        return self.classifier
 
 
-@auto_docstring
-class FalconForQuestionAnswering(FalconPreTrainedModel):
-    def __init__(self, config: FalconConfig):
-        super().__init__(config)
+class FalconForQuestionAnswering(GenericForQuestionAnswering, FalconPreTrainedModel):
+    base_model_prefix = "transformer"
+
+    def __init__(self, config):
+        FalconPreTrainedModel.__init__(self, config)
+        self.num_labels = config.num_labels
         self.transformer = FalconModel(config)
         self.qa_outputs = nn.Linear(config.hidden_size, 2)
-
-        # Initialize weights and apply final processing
         self.post_init()
 
-    @can_return_tuple
-    @auto_docstring
-    def forward(
-        self,
-        input_ids: torch.LongTensor | None = None,
-        attention_mask: torch.Tensor | None = None,
-        inputs_embeds: torch.Tensor | None = None,
-        start_positions: torch.LongTensor | None = None,
-        end_positions: torch.LongTensor | None = None,
-        **kwargs: Unpack[TransformersKwargs],
-    ) -> QuestionAnsweringModelOutput:
-        r"""
-        input_ids (`torch.LongTensor` of shape `(batch_size, input_ids_length)`):
-            `input_ids_length` = `sequence_length` if `cache` is `None` else `cache.get_seq_length()`
-            (`sequence_length` of input past key value states). Indices of input sequence tokens in the vocabulary.
+    def get_input_embeddings(self):
+        return self.transformer.get_input_embeddings()
 
-            If `cache` is used, only `input_ids` that do not have their past calculated should be passed as
-            `input_ids`.
-
-            Indices can be obtained using [`AutoTokenizer`]. See [`PreTrainedTokenizer.encode`] and
-            [`PreTrainedTokenizer.__call__`] for details.
-
-            [What are input IDs?](../glossary#input-ids)
-        """
-        outputs = self.transformer(
-            input_ids,
-            attention_mask=attention_mask,
-            inputs_embeds=inputs_embeds,
-            **kwargs,
-        )
-
-        sequence_output = outputs.last_hidden_state
-
-        logits = self.qa_outputs(sequence_output)
-        start_logits, end_logits = logits.split(1, dim=-1)
-        start_logits = start_logits.squeeze(-1).contiguous()
-        end_logits = end_logits.squeeze(-1).contiguous()
-
-        total_loss = None
-        if start_positions is not None and end_positions is not None:
-            # If we are on multi-GPU, split add a dimension
-            if len(start_positions.size()) > 1:
-                start_positions = start_positions.squeeze(-1)
-            if len(end_positions.size()) > 1:
-                end_positions = end_positions.squeeze(-1)
-            # sometimes the start/end positions are outside our model inputs, we ignore these terms
-            ignored_index = start_logits.size(1)
-            start_positions = start_positions.clamp(0, ignored_index)
-            end_positions = end_positions.clamp(0, ignored_index)
-
-            loss_fct = CrossEntropyLoss(ignore_index=ignored_index)
-            start_loss = loss_fct(start_logits, start_positions)
-            end_loss = loss_fct(end_logits, end_positions)
-            total_loss = (start_loss + end_loss) / 2
-
-        return QuestionAnsweringModelOutput(
-            loss=total_loss,
-            start_logits=start_logits,
-            end_logits=end_logits,
-            hidden_states=outputs.hidden_states,
-            attentions=outputs.attentions,
-        )
+    def set_input_embeddings(self, value):
+        self.transformer.set_input_embeddings(value)
 
 
 __all__ = [
+    "FalconForQuestionAnswering",
     "FalconForCausalLM",
     "FalconModel",
     "FalconPreTrainedModel",
     "FalconForSequenceClassification",
     "FalconForTokenClassification",
-    "FalconForQuestionAnswering",
 ]

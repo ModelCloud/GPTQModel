@@ -170,14 +170,6 @@ def _gptq_gemv_kernel(
         row_mask = rows < in_features
         mask = row_mask[:, None] & (cols[None, :] < out_features)
         activations = tl.load(x_ptr + row * in_features + rows, row_mask, other=0).to(tl.float32)
-        if has_input_scale:
-            # The input-column scale is applied to the wide activation, never
-            # to the packed weight: a Sinkhorn column multiplier can exceed the
-            # activation dtype's range while the scaled weight stays ordinary.
-            input_scale = tl.load(
-                input_scale_ptr + rows, row_mask, other=1.0,
-            ).to(tl.float32)
-            activations = activations * input_scale
         groups = tl.load(g_idx_ptr + rows, row_mask, other=0)
         groups = tl.where(groups < 0, groups + num_groups, groups)
         mask = mask & (groups[:, None] >= 0) & (groups[:, None] < num_groups)
@@ -193,7 +185,16 @@ def _gptq_gemv_kernel(
         ).to(tl.float32)
         codes = (weight_words >> ((rows[:, None] % pack_factor) * bits)) & maxq
         zeros = (zero_words >> ((cols[None, :] % pack_factor) * bits)) & maxq
-        weights = ((codes - zeros).to(tl.float32) * scales).to(x_ptr.dtype.element_ty).to(tl.float32)
+        weights = (codes - zeros).to(tl.float32) * scales
+        if has_input_scale:
+            # Fold into FP32 weights before the reduction. Scaling an
+            # activation first can overflow even when its contribution fits.
+            input_scale = tl.load(
+                input_scale_ptr + rows, row_mask, other=1.0,
+            ).to(tl.float32)
+            weights = weights * input_scale[:, None]
+        else:
+            weights = weights.to(x_ptr.dtype.element_ty).to(tl.float32)
         accumulator += activations[:, None] * weights
 
     result = tl.sum(accumulator, axis=0)

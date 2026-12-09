@@ -13,10 +13,8 @@ from collections.abc import Callable
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 from transformers import PreTrainedModel
 from transformers import initialization as init
-from transformers.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
@@ -28,154 +26,28 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
+from gptqmodel_torch.attention import eager_gqa
+from gptqmodel_torch.llama_layers import LlamaRMSNorm
+from gptqmodel_torch.minicpm_layers import (
+    MiniCPMMLP,
+    MiniCPMMoE,
+    MiniCPMRotaryEmbedding,
+    _column_parallel,
+    _rotate,
+    _row_parallel,
+)
+
+from ...dispatch import is_dispatch_cache
 from .configuration_minicpm import MiniCPMConfig
 
 
-class MiniCPMRMSNorm(nn.Module):
+class MiniCPMRMSNorm(LlamaRMSNorm):
     def __init__(self, size, eps):
-        super().__init__()
-        self.weight = nn.Parameter(torch.ones(size))
-        self.variance_epsilon = eps
-
-    def forward(self, hidden_states):
-        variance = hidden_states.float().square().mean(-1, keepdim=True)
-        normalized = (hidden_states * torch.rsqrt(variance + self.variance_epsilon)).to(hidden_states.dtype)
-        return normalized * self.weight
-
-
-class MiniCPMRotaryEmbedding(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        self.config = config
-
-    @torch.no_grad()
-    def forward(self, x, position_ids, seq_len=None):
-        # Dynamic NTK keys on cached + current length, which the model passes; uncached callers use the window.
-        seq_len = position_ids.shape[-1] if seq_len is None else seq_len
-        config = self.config
-        params = config.rope_parameters
-        base = params["rope_theta"]
-        positions = position_ids.float()
-        kind = params["rope_type"]
-        ext_factors = None
-        attention_factor = 1.0
-        if kind == "linear":
-            positions = positions / params["factor"]
-        elif kind == "dynamic":
-            if seq_len > config.max_position_embeddings:
-                factor = params["factor"]
-                base *= (factor * seq_len / config.max_position_embeddings - (factor - 1)) ** (
-                    config.head_dim / (config.head_dim - 2)
-                )
-        elif kind == "longrope":
-            # MiniCPM4/4.1 select factors by the full context length, exactly
-            # like the source `MiniCPMLongRoPE` cache fill.
-            ext_factors = params[
-                "long_factor" if seq_len > params["original_max_position_embeddings"] else "short_factor"
-            ]
-            attention_factor = params["attention_factor"]
-        with torch.autocast(device_type=x.device.type, enabled=False):
-            inv_freq = 1.0 / (base ** (torch.arange(0, config.head_dim, 2, device=x.device).float() / config.head_dim))
-            if ext_factors is not None:
-                inv_freq = inv_freq / torch.tensor(ext_factors, device=x.device, dtype=torch.float32)
-            angles = positions.unsqueeze(-1) * inv_freq
-            angles = torch.cat((angles, angles), dim=-1)
-            return (
-                (angles.cos() * attention_factor).to(x.dtype).unsqueeze(1),
-                (angles.sin() * attention_factor).to(x.dtype).unsqueeze(1),
-            )
-
-
-def _rotate(x, cos, sin):
-    dtype = x.dtype
-    x = x.float()
-    a, b = x.chunk(2, dim=-1)
-    return (x * cos + torch.cat((-b, a), dim=-1) * sin).to(dtype)
-
-
-def repeat_kv(hidden_states, n_rep):
-    batch, heads, length, dim = hidden_states.shape
-    if n_rep == 1:
-        return hidden_states
-    hidden_states = hidden_states[:, :, None, :, :].expand(batch, heads, n_rep, length, dim)
-    return hidden_states.reshape(batch, heads * n_rep, length, dim)
+        super().__init__(size, eps)
 
 
 def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    key_states = repeat_kv(key, module.num_key_value_groups)
-    value_states = repeat_kv(value, module.num_key_value_groups)
-    attn_weights = torch.matmul(query, key_states.transpose(2, 3)) * scaling
-    if attention_mask is not None:
-        attn_weights = attn_weights + attention_mask
-    attn_weights = F.softmax(attn_weights, dim=-1, dtype=torch.float32).to(query.dtype)
-    attn_weights = F.dropout(attn_weights, p=dropout, training=module.training)
-    attn_output = torch.matmul(attn_weights, value_states).transpose(1, 2).contiguous()
-    return attn_output, attn_weights
-
-
-def _column_parallel(module, x, tp):
-    return torch.cat([F.linear(x, w) for w in module.weight.chunk(tp, dim=0)], dim=-1)
-
-
-def _row_parallel(module, x, tp):
-    return sum(F.linear(part, w) for part, w in zip(x.chunk(tp, dim=-1), module.weight.chunk(tp, dim=1)))
-
-
-class MiniCPMMLP(nn.Module):
-    def __init__(self, config, expert=False):
-        super().__init__()
-        self.config = config
-        self.names = ("w1", "w3", "w2") if expert else ("gate_proj", "up_proj", "down_proj")
-        for name in self.names[:2]:
-            setattr(self, name, nn.Linear(config.hidden_size, config.intermediate_size, bias=False))
-        setattr(self, self.names[2], nn.Linear(config.intermediate_size, config.hidden_size, bias=False))
-        self.act_fn = ACT2FN[config.hidden_act]
-
-    def forward(self, x):
-        gate, up, down = [getattr(self, name) for name in self.names]
-        tp = self.config.pretraining_tp
-        if tp > 1:
-            return _row_parallel(down, self.act_fn(_column_parallel(gate, x, tp)) * _column_parallel(up, x, tp), tp)
-        return down(self.act_fn(gate(x)) * up(x))
-
-
-class _AuxiliaryLoss(torch.autograd.Function):
-    @staticmethod
-    def forward(ctx, x, loss):
-        ctx.dtype = loss.dtype
-        ctx.required = loss.requires_grad
-        return x
-
-    @staticmethod
-    def backward(ctx, grad):
-        return grad, torch.ones((), dtype=ctx.dtype, device=grad.device) if ctx.required else None
-
-
-class MiniCPMMoE(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        self.config = config
-        self.num_experts = config.num_experts
-        self.num_experts_per_tok = config.num_experts_per_tok
-        self.experts = nn.ModuleList([MiniCPMMLP(config, expert=True) for _ in range(config.num_experts)])
-        self.gate = nn.Linear(config.hidden_size, config.num_experts, bias=False)
-
-    def forward(self, hidden_states):
-        shape = hidden_states.shape
-        x = hidden_states.reshape(-1, shape[-1])
-        scores = F.softmax(self.gate(x), dim=-1, dtype=torch.float32)
-        weights, indices = scores.topk(self.num_experts_per_tok, dim=-1)
-        weights = (weights / weights.sum(-1, keepdim=True)).to(x.dtype)
-        output = torch.zeros_like(x)
-        for i, expert in enumerate(self.experts):
-            rows, slots = torch.where(indices == i)
-            if rows.numel():
-                output.index_add_(0, rows, expert(x[rows]) * weights[rows, slots, None])
-        if self.training:
-            load = indices.reshape(-1).bincount(minlength=self.config.num_experts) / indices.numel()
-            loss = self.config.num_experts * (scores.mean(0) * load).sum()
-            output = _AuxiliaryLoss.apply(output, loss)
-        return output.view(shape)
+    return eager_gqa(query, key, value, attention_mask, scaling, module.num_key_value_groups, dropout, module.training)
 
 
 class MiniCPMAttention(nn.Module):
@@ -288,7 +160,7 @@ class MiniCPMModel(MiniCPMPreTrainedModel):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
         if cache is not None and (
-            not isinstance(cache, DynamicCache) or getattr(cache, "offloading", False)
+            (not isinstance(cache, DynamicCache) and not is_dispatch_cache(cache)) or getattr(cache, "offloading", False)
         ):
             raise ValueError("MiniCPM requires a non-offloaded DynamicCache")
         if cache is not None and not use_cache:

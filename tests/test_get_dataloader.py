@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import pytest
-from datasets import Dataset, IterableDatasetDict
+from datashoal.hf_compat import Dataset, IterableDataset, IterableDatasetDict
 
 from gptqmodel.utils.data import get_dataloader
 
@@ -35,9 +35,7 @@ def test_get_dataloader_default_preprocessor_builds_a_batch():
 
 def test_get_dataloader_rejects_streaming_datasets():
     def load_fn(_):
-        streaming = Dataset.from_dict(
-            {"prompt": ["a"], "label": ["b"]}
-        ).to_iterable_dataset()
+        streaming = IterableDataset(lambda: iter([{"prompt": "a", "label": "b"}]))
         return IterableDatasetDict({"train": streaming})
 
     with pytest.raises(TypeError, match="streaming"):

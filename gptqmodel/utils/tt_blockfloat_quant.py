@@ -62,7 +62,9 @@ from typing import List, Optional, Sequence, Tuple, Union
 
 import torch
 
+from ..quantization.quantizer import _neutralize_dead_columns
 from .calibration import iter_calibration_windows
+from .torch_linalg import cholesky_upper
 
 
 #: Canonical name per width. Use these outside the ttnn call site.
@@ -484,6 +486,40 @@ def _round_with_exponents(
     return (out[..., :last] if pad else out).contiguous()
 
 
+def _inverse_upper_factor(h: torch.Tensor) -> torch.Tensor:
+    """Return ``chol_upper(H^-1)``, through Metal when this host can do it.
+
+    The Metal kernel computes the same object in one Cholesky plus a triangular
+    inverse and lands closer to the FP64 reference than the ``inv`` plus upper
+    Cholesky pair it replaces, so it is preferred wherever it applies. Anything
+    the kernel rejects -- an asymmetric or non-FP32 Hessian, a factor that is
+    not finite -- falls through to the torch sequence unchanged.
+    """
+
+    try:
+        from ..utils import mlx_linalg
+
+        if mlx_linalg.metal_factor_supported(h):
+            return mlx_linalg.inverse_cholesky_factor(h)
+    except Exception:  # pragma: no cover - Metal unavailable or not positive definite
+        pass
+
+    try:
+        hinv = torch.linalg.inv(h)
+    except Exception:  # pragma: no cover - singular Hessian
+        hinv = torch.linalg.pinv(h)
+    try:
+        return cholesky_upper(hinv)
+    except Exception:
+        # Damping left the inverse non-positive-definite (a rank-deficient
+        # Hessian). Nudge the diagonal so the factor exists rather than falling
+        # back to the plain inverse, which is the update this function exists to
+        # avoid.
+        eye = torch.eye(hinv.shape[0], dtype=hinv.dtype, device=hinv.device)
+        jitter = torch.finfo(hinv.dtype).eps * torch.diag(hinv).abs().mean()
+        return cholesky_upper(hinv + eye * jitter.clamp_min(1e-12))
+
+
 def gptq_solve_blockfloat(
     weight: torch.Tensor,
     hessian: torch.Tensor,
@@ -564,9 +600,7 @@ def gptq_solve_blockfloat(
 
     h = hessian.detach().to(torch.float32).clone()
     # Damp as GPTQ does, so a rank-deficient Hessian still inverts.
-    dead = torch.diag(h) == 0
-    h[dead, dead] = 1.0
-    w[:, dead] = 0.0
+    _neutralize_dead_columns(h, w)
     mean = torch.mean(torch.diag(h))
     h += torch.eye(in_features, dtype=h.dtype) * (damp * mean)
 
@@ -578,20 +612,7 @@ def gptq_solve_blockfloat(
     # This is not the same as ``triu(cholesky(H))``: that is the lower factor of
     # H, whose ``triu`` keeps only the diagonal and disables error feedback
     # entirely. The factor has to be taken of the inverse, and it is upper.
-    try:
-        hinv = torch.linalg.inv(h)
-    except Exception:  # pragma: no cover - singular Hessian
-        hinv = torch.linalg.pinv(h)
-    try:
-        hinv = torch.linalg.cholesky(hinv, upper=True)
-    except Exception:
-        # Damping left the inverse non-positive-definite (a rank-deficient
-        # Hessian). Nudge the diagonal so the factor exists rather than falling
-        # back to the plain inverse, which is the update this function exists to
-        # avoid.
-        eye = torch.eye(in_features, dtype=hinv.dtype)
-        jitter = torch.finfo(hinv.dtype).eps * torch.diag(hinv).abs().mean()
-        hinv = torch.linalg.cholesky(hinv + eye * jitter.clamp_min(1e-12), upper=True)
+    hinv = _inverse_upper_factor(h)
 
     # The hardware fixes one exponent per 16-wide block of a row, so derive those
     # exponents from the *original* weights before the solve starts. Recomputing
@@ -680,23 +701,21 @@ def _gptq_solve_blockfloat_out(
     # float64 for the factorisation: an 8192-wide damped Hessian loses enough in
     # float32 that the Cholesky of its inverse can fail on real activations.
     h = hessian.detach().to(torch.float64).clone()
-    dead = torch.diag(h) == 0
-    h[dead, dead] = 1.0
-    w[:, dead] = 0.0
+    _neutralize_dead_columns(h, w)
     perm = None
     if act_order:
-        perm = torch.argsort(torch.diag(h), descending=True)
+        perm = torch.argsort(torch.diag(h), descending=True, stable=True)
         w = w[:, perm]
         h = h[perm][:, perm]
     h += torch.eye(in_features, dtype=h.dtype) * (damp * torch.mean(torch.diag(h)))
     try:
         hinv = torch.cholesky_inverse(torch.linalg.cholesky(h))
-        hinv = torch.linalg.cholesky(hinv, upper=True)
+        hinv = cholesky_upper(hinv)
     except Exception:
         hinv = torch.linalg.inv(h)
         eye = torch.eye(in_features, dtype=hinv.dtype)
         jitter = torch.finfo(torch.float32).eps * torch.diag(hinv).abs().mean()
-        hinv = torch.linalg.cholesky(hinv + eye * jitter.clamp_min(1e-12), upper=True)
+        hinv = cholesky_upper(hinv + eye * jitter.clamp_min(1e-12))
     hinv = hinv.to(torch.float32)
 
     q = torch.zeros_like(w)
@@ -715,7 +734,7 @@ def _gptq_solve_blockfloat_out(
         if i2 < in_features:
             w[:, i2:] -= err1 @ hinv[i1:i2, i2:]
     if perm is not None:
-        q = q[:, torch.argsort(perm)]
+        q = q[:, torch.argsort(perm, stable=True)]
     return q
 
 
@@ -1509,7 +1528,7 @@ def _load_blockfloat_payload(checkpoint_dir: str) -> dict:
 
     safetensors_path = os.path.join(checkpoint_dir, BLOCKFLOAT_PAYLOAD)
     if os.path.isfile(safetensors_path):
-        from safetensors.torch import load_file
+        from gptqmodel.utils.safe import safetensors_load_file as load_file
 
         return load_file(safetensors_path)
 
@@ -1797,8 +1816,7 @@ def load_hf_state_dict(checkpoint_dir: str) -> dict:
 
     import os
 
-    from safetensors import SafetensorError
-    from safetensors.torch import load_file
+    from gptqmodel.utils.safe import safetensors_load_file as load_file
 
     weight_map = read_hf_weight_map(checkpoint_dir)
     by_shard: dict = {}
@@ -1816,7 +1834,7 @@ def load_hf_state_dict(checkpoint_dir: str) -> dict:
             )
         try:
             tensors = load_file(path)
-        except SafetensorError as exc:
+        except ValueError as exc:
             raise ValueError(
                 f"{checkpoint_dir}: {shard!r} is not a readable safetensors file "
                 f"({exc}). A truncated download is the usual cause."

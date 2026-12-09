@@ -16,7 +16,6 @@ from torch import nn
 from torch.nn import functional as F
 from transformers import PreTrainedModel
 from transformers import initialization as init
-from transformers.activations import ACT2FN
 from transformers.cache_utils import Cache, LinearAttentionAndFullAttentionLayer, LinearAttentionLayer
 from transformers.generation import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
@@ -26,6 +25,10 @@ from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
+
+from gptqmodel.models.dispatch import is_dispatch_cache
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.paged_stream import append_stream, read_stream
 
 from .configuration_hymba import HymbaConfig
 
@@ -211,7 +214,15 @@ class HymbaAttention(nn.Module):
             if self.config.rope:
                 key = _rotate(key, cos, sin)
             if use_cache:
-                key, value = past_key_values.update(key, value, self.layer_idx)
+                if is_dispatch_cache(past_key_values):
+                    streams = []
+                    for name, tensor in (("key", key), ("value", value)):
+                        slot = ("hymba", self.layer_idx, name)
+                        append_stream(past_key_values, slot, tensor.transpose(1, 2))
+                        streams.append(read_stream(past_key_values, slot).transpose(1, 2))
+                    key, value = streams
+                else:
+                    key, value = past_key_values.update(key, value, self.layer_idx)
         key, value = key.to(query.device), value.to(query.device)
         shared = (key, value)
         repeats = self.num_heads // self.num_key_value_heads
@@ -295,7 +306,8 @@ class HymbaBlock(nn.Module):
     def forward(self, hidden_states, past_key_values=None, attention_mask=None, position_ids=None,
                 kv_last_layer=None, use_cache=False, use_swa=False, memory_mask=None, **kwargs):
         cache_layer = past_key_values.layers[self.layer_idx] if use_cache else None
-        continuing = use_cache and cache_layer.has_previous_state[0]
+        paged = is_dispatch_cache(past_key_values)
+        continuing = use_cache and (past_key_values.has_previous_state(self.layer_idx) if paged else cache_layer.has_previous_state[0])
         projected = self.in_proj(hidden_states)
         current_mask = attention_mask[:, -projected.shape[1]:, None].to(projected)
         projected = projected * current_mask
@@ -311,7 +323,7 @@ class HymbaBlock(nn.Module):
         if continuing:
             # k-1 historical inputs plus every current input; works for one-token
             # decode and multi-token continuation alike.
-            history = cache_layer.conv_states[0].to(raw.device)
+            history = (past_key_values.get_conv_state(self.layer_idx) if paged else cache_layer.conv_states[0]).to(raw.device)
             extended = torch.cat((history[..., 1:], raw), dim=-1)
         else:
             extended = F.pad(raw, (self.conv_kernel_size - 1, 0))
@@ -333,8 +345,12 @@ class HymbaBlock(nn.Module):
         )
         if use_cache:
             # The layer keeps the last k raw inputs (zero left-padded on prefill).
-            cache_layer.update_conv_state(raw.detach(), conv_kernel_size=self.conv_kernel_size)
-            cache_layer.update_recurrent_state(state.to(x.dtype).detach())
+            if paged:
+                past_key_values.update_conv_state(raw.detach(), self.layer_idx, conv_kernel_size=self.conv_kernel_size)
+                past_key_values.update_recurrent_state(state.to(x.dtype).detach(), self.layer_idx)
+            else:
+                cache_layer.update_conv_state(raw.detach(), conv_kernel_size=self.conv_kernel_size)
+                cache_layer.update_recurrent_state(state.to(x.dtype).detach())
         mixed = (self.pre_avg_layernorm1(attention) + self.pre_avg_layernorm2(ssm)) / 2
         return self.out_proj(mixed), shared
 
@@ -486,17 +502,26 @@ class HymbaModel(HymbaPreTrainedModel):
             raise ValueError("Hymba requires at least one input token")
         if use_cache and cache is None:
             cache = HybridMambaAttentionDynamicCache(self.config, embeds.shape[0])
-        if cache is not None and not isinstance(cache, HybridMambaAttentionDynamicCache):
+        paged = is_dispatch_cache(cache)
+        if cache is not None and not paged and not isinstance(cache, HybridMambaAttentionDynamicCache):
             raise TypeError("Hymba requires HybridMambaAttentionDynamicCache, not a KV-only cache")
-        context = cache.transaction() if use_cache else nullcontext()
+        context = cache.transaction() if use_cache and not paged else nullcontext()
         with context:
             return self._forward(embeds, attention_mask, position_ids, cache, use_cache, **kwargs)
 
     def _forward(self, embeds, attention_mask, position_ids, cache, use_cache, **kwargs):
         batch, user_length, _ = embeds.shape
-        user_offset = cache.user_seq_length if use_cache else 0
-        past_length = cache.get_seq_length() if use_cache else 0
-        if use_cache:
+        paged = is_dispatch_cache(cache)
+        if paged:
+            user_offset = cache.get_seq_length()
+            count = self.config.num_memory_tokens
+            interval = self.config.memory_tokens_interspersed_every
+            groups = (user_offset + interval - 1) // interval if interval else int(user_offset > 0)
+            past_length = user_offset + groups * count
+        else:
+            user_offset = cache.user_seq_length if use_cache else 0
+            past_length = cache.get_seq_length() if use_cache else 0
+        if use_cache and not paged:
             if cache.signature != cache._signature(self.config) or cache.batch_size != batch:
                 raise ValueError("Hymba cache configuration or batch size mismatch")
             if cache._owner not in (None, id(self)):
@@ -529,7 +554,12 @@ class HymbaModel(HymbaPreTrainedModel):
             positions = positions.gather(1, order)
             memory_mask = memory_mask.gather(1, order)
             gather = inverse.gather(1, gather)
-        if use_cache and past_length:
+        if paged:
+            append_stream(cache, ("hymba", "memory"), memory_mask)
+            memory_mask = read_stream(cache, ("hymba", "memory"))
+            append_stream(cache, ("hymba", "padding"), current_mask)
+            mask = read_stream(cache, ("hymba", "padding"))
+        elif use_cache and past_length:
             mask = torch.cat((cache.padding_mask.to(embeds.device), current_mask), dim=-1)
             memory_mask = torch.cat((cache.memory_mask.to(embeds.device), memory_mask), dim=-1)
         else:
@@ -545,7 +575,7 @@ class HymbaModel(HymbaPreTrainedModel):
             )
         hidden = self.final_layernorm(hidden)
         hidden = hidden.gather(1, gather.to(hidden.device)[..., None].expand(-1, -1, hidden.shape[-1]))
-        if use_cache:
+        if use_cache and not paged:
             cache.padding_mask = mask.detach()
             cache.memory_mask = memory_mask.detach()
             cache.user_token_mask = (user_tokens if cache.user_token_mask is None

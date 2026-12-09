@@ -35,7 +35,7 @@ from transformers import (  # Auto*: unsupported-model fallback only (see BaseQM
 
 from .. import DEVICE_THREAD_POOL
 from .._accelerate_isolation import isolate as _isolate_from_accelerate
-from .._tokenicer_import import Tokenicer
+from .._tokenicer_import import Tokenicer, render_chat
 from ..adapter.adapter import Adapter
 from ..nn_modules.exllamav3 import ExllamaV3Linear
 from ..nn_modules.exllamav3_torch import ExllamaV3TorchLinear
@@ -212,18 +212,14 @@ from .writer import ModelWriter
 
 
 if TYPE_CHECKING:
+    from datashoal.hf_compat import Dataset as HFDatasetType
+    from datashoal.hf_compat import IterableDataset as HFIterableDatasetType
+
     from ..looper.checkpoint_store import CheckpointConfig
+    from ..looper.named_module import NamedModule
     from ..measure.config import MeasureConfig
     from ..measure.report import MeasurementReport
     from .fusion import FusionPlanner
-
-    try:
-        from datasets import Dataset as HFDatasetType
-        from datasets import IterableDataset as HFIterableDatasetType
-    except Exception:  # pragma: no cover - optional dependency
-        HFDatasetType = HFIterableDatasetType = object
-
-    from ..looper.named_module import NamedModule
 
 
 # Files a checkpoint uses to declare a processor. A checkpoint written before
@@ -258,6 +254,7 @@ _DETERMINISTIC_BLAS_PROCESSOR_STEPS = frozenset({
     ProcessorStep.QQQ,
     ProcessorStep.VPTQ,
     ProcessorStep.TETRA,
+    ProcessorStep.LLVQ,
     ProcessorStep.FITQ,
     ProcessorStep.MACAQ,
     ProcessorStep.NVFP4,
@@ -1246,6 +1243,7 @@ def _quant_device_type(device) -> str:
 _METHOD_PACK_BACKEND = {
     METHOD.VPTQ: BACKEND.VPTQ_TORCH,
     METHOD.TETRA: BACKEND.TETRA_TORCH,
+    METHOD.LLVQ: BACKEND.LLVQ_TORCH,
     METHOD.FITQ: BACKEND.FITQ_TORCH,
     METHOD.NF12: BACKEND.NF12,
     METHOD.CPTC: BACKEND.CPTC,
@@ -3024,7 +3022,8 @@ class BaseQModel(nn.Module):
         """Build one calibration batch with the processor's chat template."""
         # Copy per call: `apply_chat_template` fills nested dicts such as
         # `processor_kwargs` in place, which must not leak into the class attribute.
-        return processor.apply_chat_template(
+        return render_chat(
+            processor,
             conversations,
             **{
                 "tokenize": True,
@@ -5236,7 +5235,7 @@ class BaseQModel(nn.Module):
         return merged
 
     def _prepare_kv_quant_cache(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
-        """Return generation kwargs with a TurboQuant KV cache injected.
+        """Return generation kwargs with the selected packed KV cache injected.
 
         The policy is runtime state (``self.kv_quant``), so a fresh packed cache
         is built for every call that does not already carry one.  Generation
@@ -5247,22 +5246,24 @@ class BaseQModel(nn.Module):
         config = getattr(self, "kv_quant", None)
         if config is None:
             return kwargs
+        if getattr(self, "_mlx_runtime", False):
+            return kwargs
         if getattr(self, "_runtime_generate", None) is not None:
             raise ValueError(
-                "TurboQuant KV-cache quantization is not supported by runtime generation; "
+                "KV-cache quantization is not supported by runtime generation; "
                 "load the model with a supported softmax-attention implementation instead."
             )
         if getattr(self, "state_quant", None) is not None:
             raise ValueError(
-                "TurboQuant KV-cache quantization and LeapQuant recurrent-state "
+                "KV-cache quantization and LeapQuant recurrent-state "
                 "quantization cannot be combined yet."
             )
 
         model_config = getattr(self.model, "config", None)
         if model_config is None:
-            raise ValueError("TurboQuant KV-cache quantization requires a model config")
+            raise ValueError("KV-cache quantization requires a model config")
         if getattr(model_config, "is_encoder_decoder", False):
-            raise ValueError("TurboQuant KV-cache quantization supports decoder-only models only")
+            raise ValueError("KV-cache quantization supports decoder-only models only")
 
         generation_config = kwargs.get("generation_config")
         model_generation_config = getattr(self.model, "generation_config", None)
@@ -5283,47 +5284,123 @@ class BaseQModel(nn.Module):
         cache_implementation = _option("cache_implementation")
         if cache_implementation not in (None, "dynamic"):
             raise ValueError(
-                "TurboQuant KV-cache quantization only supports the dynamic cache; "
+                "KV-cache quantization only supports the dynamic cache; "
                 f"got cache_implementation={cache_implementation!r}."
             )
 
         if _option("compile_config") is not None or _option("disable_compile") is False:
             raise ValueError(
-                "TurboQuant KV-cache quantization does not support compiled or "
+                "KV-cache quantization does not support compiled or "
                 "static-cache generation yet; pass `disable_compile=True`."
             )
 
         for name in ("assistant_model", "assistant_early_exit", "prompt_lookup_num_tokens", "custom_generate"):
             if _option(name) is not None:
-                raise ValueError(f"TurboQuant KV-cache quantization does not support {name} generation.")
+                raise ValueError(f"KV-cache quantization does not support {name} generation.")
         for name in ("is_assistant", "use_mtp"):
             if _option(name):
-                raise ValueError(f"TurboQuant KV-cache quantization does not support {name} generation.")
+                raise ValueError(f"KV-cache quantization does not support {name} generation.")
 
-        from ..utils.turboquant import TurboQuantDynamicCache, make_turboquant_cache
+        from ..utils.sealkv import SealKVConfig, SealKVDynamicCache
+        from ..utils.turboquant import TurboQuantDynamicCache, make_kv_quant_cache
 
         merged = dict(kwargs)
         legacy_cache = merged.pop("past_key_values", None)
         existing = merged.get("cache", legacy_cache)
         if existing is not None:
-            if not isinstance(existing, TurboQuantDynamicCache):
+            expected = SealKVDynamicCache if isinstance(config, SealKVConfig) else TurboQuantDynamicCache
+            if not isinstance(existing, expected):
                 raise ValueError(
-                    "TurboQuant KV-cache quantization requires a TurboQuantDynamicCache; "
+                    f"KV-cache quantization requires a {expected.__name__}; "
                     f"got {type(existing).__name__}. Build one with "
-                    "`make_turboquant_cache(model.config, config)`."
+                    "`make_kv_quant_cache(model.config, config)`."
                 )
             if existing.turbo_config != config:
                 raise ValueError(
-                    "TurboQuant KV-cache quantization policy does not match the supplied "
+                    "KV-cache quantization policy does not match the supplied "
                     f"cache: model has {config}, cache has {existing.turbo_config}."
                 )
 
-        merged["cache"] = existing if existing is not None else make_turboquant_cache(model_config, config)
+        merged["cache"] = existing if existing is not None else make_kv_quant_cache(model_config, config)
         if cache_implementation == "dynamic":
             # Supplying a Cache object fulfills the dynamic-cache request.
             # Transformers rejects a cache object together with a selector.
             merged["cache_implementation"] = None
         return merged
+
+    def continuous_batcher(self, **kwargs):
+        """Start a continuous generation worker for this model."""
+        from gptqmodel_torch.dispatch import ContinuousBatcher
+        from gptqmodel_torch.musicgen_dispatch import MusicgenBatcher, MusicgenDispatch
+        from gptqmodel_torch.speech_dispatch import SpeechBatcher, SpeechDispatch
+
+        dispatcher = self.continuous_dispatch(**kwargs)
+        if isinstance(dispatcher, MusicgenDispatch):
+            return MusicgenBatcher(dispatcher)
+        if isinstance(dispatcher, SpeechDispatch):
+            return SpeechBatcher(dispatcher)
+        return ContinuousBatcher(dispatcher)
+
+    def continuous_dispatch(self, *, page_size=16, max_batch_size=8, max_prefix_pages=256, generation_kwargs=None):
+        """Schedule native decoding with model-specific cache and generation semantics."""
+        from gptqmodel_torch.conditional_dispatch import ConditionalDispatchAdapter
+        from gptqmodel_torch.diffusion_dispatch import DiffusionDispatch, supports_diffusion_dispatch
+        from gptqmodel_torch.dispatch import ContinuousDispatch
+        from gptqmodel_torch.musicgen_dispatch import MUSICGEN_MODEL_TYPES, MusicgenDispatch
+        from gptqmodel_torch.speech_dispatch import SPEECH_MODEL_TYPES
+
+        from .dispatch import create_speech_dispatch, resolve_dispatch_model
+
+        model = self.model
+        if model.training:
+            raise ValueError("Continuous inference requires evaluation mode")
+        if getattr(self, "kv_quant", None) is not None:
+            raise ValueError("Native continuous dispatch currently requires unquantized KV")
+        devices = {tensor.device for tensor in (*model.parameters(), *model.buffers())}
+        if len(devices) != 1 or next(iter(devices)).type not in {"cpu", "cuda"} or has_cpu_offload_hooks(model):
+            found = ", ".join(sorted(str(device) for device in devices)) or "no tensors"
+            if len(devices) != 1:
+                detail = f"found tensors on {found}"
+            elif has_cpu_offload_hooks(model):
+                detail = "the model uses CPU offload hooks"
+            else:
+                detail = f"found tensors on {found}"
+            raise ValueError(
+                "Native token dispatch requires a single resident CPU or GPU model; "
+                f"{detail}. Load with a concrete device such as `device=\"cuda:0\"`; "
+                "a bare `device=\"cuda\"` shards the model across every visible GPU."
+            )
+        device = next(iter(devices))
+        diffusion = supports_diffusion_dispatch(model)
+        if model.config.model_type in MUSICGEN_MODEL_TYPES:
+            return MusicgenDispatch(model, page_size=page_size, max_batch_size=max_batch_size,
+                                   generation_kwargs=generation_kwargs, forward_context=model_global_state_lock().reader)
+        if generation_kwargs and not diffusion:
+            raise ValueError("generation_kwargs is supported by the native diffusion sampler")
+        if model.config.model_type in SPEECH_MODEL_TYPES:
+            return create_speech_dispatch(model, max_batch_size=max_batch_size, forward_context=model_global_state_lock().reader)
+        if diffusion:
+            return DiffusionDispatch(model, page_size=page_size, max_batch_size=max_batch_size,
+                                     generation_kwargs=generation_kwargs, forward_context=model_global_state_lock().reader)
+
+        adapter = resolve_dispatch_model(model, forward=self.forward)
+        encoder_decoder = (
+            getattr(model.config, "is_encoder_decoder", False)
+            and callable(getattr(model, "get_encoder", None))
+            and type(model).__name__.endswith(("ForConditionalGeneration", "ForCausalLM"))
+        )
+        if adapter is None and not encoder_decoder:
+            raise ValueError(f"{type(model).__name__} has no supported generative decoding head")
+        config = model.config.get_text_config(decoder=True)
+        conditional = ConditionalDispatchAdapter(model, device=device)
+        return ContinuousDispatch(
+            adapter if adapter is not None else self.forward, device=device, dtype=model.dtype, vocab_size=getattr(config, "vocab_size", None),
+            layer_count=getattr(config, "num_hidden_layers", 0), conditional=conditional,
+            model_masks=encoder_decoder or adapter.model_masks, replay_prefix=bool(adapter and adapter.replay_prefix),
+            requires_source=encoder_decoder, full_prefill=getattr(adapter, "full_prefill", False),
+            page_size=page_size, max_batch_size=max_batch_size, max_prefix_pages=max_prefix_pages,
+            forward_context=model_global_state_lock().reader,
+        )
 
     @_global_state_reader
     @_isolate_from_accelerate
@@ -5355,11 +5432,14 @@ class BaseQModel(nn.Module):
 
             runtime_generate = getattr(self, "_runtime_generate", None)
             if runtime_generate is not None:
-                if getattr(self, "kv_quant", None) is not None:
-                    raise ValueError(
-                        "TurboQuant KV-cache quantization is not supported by runtime generation; "
-                        "load the model with a supported softmax-attention implementation instead."
-                    )
+                kv_config = getattr(self, "kv_quant", None)
+                if kv_config is not None:
+                    if not getattr(self, "_mlx_runtime", False):
+                        raise ValueError(
+                            "KV-cache quantization is not supported by runtime generation; "
+                            "load the model with a supported softmax-attention implementation instead."
+                        )
+                    kwargs["kv"] = kv_config
                 return self._generate_with_runtime(runtime_generate, inputs=inputs, **kwargs)
 
             def _normalize_generate_attention_mask(input_ids, attention_mask):
@@ -5698,10 +5778,16 @@ class BaseQModel(nn.Module):
                port: int = 80,
                async_mode: bool = False,
                api_key: Optional[Union[str, List[str]]] = None,
-               allowed_hosts: Optional[List[str]] = None):
+               allowed_hosts: Optional[List[str]] = None,
+               continuous_batching: bool = False):
         from ..utils.openai_server import OpenAiServer
-        self.server = OpenAiServer(model=self, api_key=api_key, allowed_hosts=allowed_hosts)
-        self.server.start(host=host, port=port, async_mode=async_mode)
+        self.server = OpenAiServer(model=self, api_key=api_key, allowed_hosts=allowed_hosts,
+                                   continuous_batching=continuous_batching)
+        try:
+            self.server.start(host=host, port=port, async_mode=async_mode)
+        except BaseException:
+            self.serve_shutdown()
+            raise
 
     def serve_shutdown(self):
         server = self.server
@@ -5819,7 +5905,7 @@ class BaseQModel(nn.Module):
 
         if config is not None and getattr(self, "kv_quant", None) is not None:
             raise ValueError(
-                "TurboQuant KV-cache quantization and LeapQuant recurrent-state "
+                "KV-cache quantization and LeapQuant recurrent-state "
                 "quantization cannot be combined yet."
             )
         targets = []
@@ -5837,53 +5923,68 @@ class BaseQModel(nn.Module):
         return self
 
     def enable_kv_quant(self, config=None):
-        """Enable or disable TurboQuant softmax-attention KV-cache quantization.
+        """Enable or disable softmax-attention KV-cache quantization.
 
-        ``config`` is a :class:`gptqmodel.TurboQuantConfig`, or ``None`` to
+        ``config`` is a :class:`gptqmodel.TurboQuantConfig`, a :class:`gptqmodel.SealKVConfig`, or ``None`` to
         restore the dense cache.  The policy is runtime-only: it is never
         written into a checkpoint and does not change ``quant_method``.  Call
         this before the first generation; an already-created cache keeps the
-        policy it was built with.
+        policy it was built with. The MLX runtime installs both policies into
+        ``mlx_lm`` generation through ``SealKVMlxCache`` and
+        ``TurboQuantMlxCache``.
         """
 
+        from ..utils.sealkv import SealKVConfig
         from ..utils.turboquant import TurboQuantConfig
 
-        if config is not None and not isinstance(config, TurboQuantConfig):
+        if config is not None and not isinstance(config, (TurboQuantConfig, SealKVConfig)):
             raise TypeError(
-                f"kv_quant must be a TurboQuantConfig or None, got {type(config).__name__}"
+                f"kv must be a TurboQuantConfig, SealKVConfig or None, got {type(config).__name__}"
             )
         if config is not None and getattr(self, "state_quant", None) is not None:
             raise ValueError(
-                "TurboQuant KV-cache quantization and LeapQuant recurrent-state "
+                "KV-cache quantization and LeapQuant recurrent-state "
                 "quantization cannot be combined yet."
             )
+        if getattr(self, "_mlx_runtime", False):
+            from ..utils.turboquant import TurboQuantConfig
+
+            if config is not None and not isinstance(
+                config, (SealKVConfig, TurboQuantConfig)
+            ):
+                raise ValueError(
+                    "MLX runtime generation supports SealKVConfig and "
+                    "TurboQuantConfig KV-cache quantization"
+                )
+            self.kv_quant = config
+            return
         if config is not None:
             if getattr(self, "_runtime_generate", None) is not None:
                 raise ValueError(
-                    "TurboQuant KV-cache quantization is not supported by runtime generation"
+                    "KV-cache quantization is not supported by runtime generation"
                 )
             model_config = getattr(self.model, "config", None)
             if model_config is None:
-                raise ValueError("TurboQuant KV-cache quantization requires a model config")
+                raise ValueError("KV-cache quantization requires a model config")
             if getattr(model_config, "is_encoder_decoder", False):
                 raise ValueError(
-                    "TurboQuant KV-cache quantization supports decoder-only models only"
+                    "KV-cache quantization supports decoder-only models only"
                 )
             supports_dynamic_cache = getattr(self.model, "_supports_default_dynamic_cache", None)
             if supports_dynamic_cache is None or not supports_dynamic_cache():
                 raise ValueError(
-                    f"{type(self.model).__name__} cannot use TurboQuant KV-cache "
+                    f"{type(self.model).__name__} cannot use KV-cache "
                     "quantization: the model must support the standard dynamic cache."
                 )
             # Validate the attention layout at load time so an unsupported
             # cache layout fails before the first generation, not mid-decode.
-            from ..utils.turboquant import make_turboquant_cache
+            from ..utils.turboquant import make_kv_quant_cache
 
             try:
-                make_turboquant_cache(model_config, config)
+                make_kv_quant_cache(model_config, config)
             except (KeyError, TypeError, ValueError) as exc:
                 raise ValueError(
-                    f"{type(self.model).__name__} cannot use TurboQuant KV-cache "
+                    f"{type(self.model).__name__} cannot use KV-cache "
                     f"quantization: {exc}"
                 ) from exc
         self.kv_quant = config
@@ -9523,6 +9624,7 @@ class BaseQModel(nn.Module):
             METHOD.PARO,
             METHOD.VPTQ,
             METHOD.TETRA,
+            METHOD.LLVQ,
             METHOD.FITQ,
             METHOD.MACAQ,
             METHOD.TWLA,
@@ -9531,7 +9633,7 @@ class BaseQModel(nn.Module):
         }:
             log.warn(
                 f"Module Tree AutoCompat: Failed, quant_method={quant_method}, "
-                "only support GPTQ/ADMMQ/OSTQUANT/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/FITQ/MACAQ/TWLA/NF12/CPTC"
+                "only support GPTQ/ADMMQ/OSTQUANT/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/LLVQ/FITQ/MACAQ/TWLA/NF12/CPTC"
             )
             return None
 

@@ -14,7 +14,7 @@ import random
 from itertools import cycle
 from pathlib import Path
 
-import pyarrow.parquet as pq
+from datashoal import Parquet
 
 
 NM_DATASET = Path("/monster/data/model/dataset/nm-calibration/llm.parquet")
@@ -72,7 +72,7 @@ def split_documents(texts, tokenizer, *, sequence_length=SEQUENCE_LENGTH,
 def nm_calibration_documents(tokenizer):
     if hashlib.sha256(NM_DATASET.read_bytes()).hexdigest() != SOURCE_SHA256:
         raise ValueError("GSQ nm calibration parquet differs from the pinned source")
-    table = pq.read_table(NM_DATASET, columns=["text"])
-    if table.num_rows != SOURCE_ROWS:
+    texts = [row["text"] for row in Parquet.load(NM_DATASET, columns=["text"])]
+    if len(texts) != SOURCE_ROWS:
         raise ValueError("GSQ nm calibration parquet row count changed")
-    return split_documents(table.column("text").to_pylist(), tokenizer)
+    return split_documents(texts, tokenizer)

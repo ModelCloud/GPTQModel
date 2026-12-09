@@ -219,7 +219,7 @@ def is_installed() -> bool:
 def _require(module, name: str):
     if not hasattr(module, name):
         raise RuntimeError(
-            f"GPT-QModel's Accelerate isolation expects `{module.__name__}.{name}` (Transformers 5.25 ABI); "
+            f"GPT-QModel's Accelerate isolation expects `{module.__name__}.{name}` (Transformers 5.26 ABI); "
             "the installed Transformers does not provide it."
         )
 

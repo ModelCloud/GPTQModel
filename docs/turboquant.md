@@ -51,10 +51,13 @@ offset. The cache removes a frozen key mean before packing and adds the same
 mean back at readout:
 
 1. The first non-empty prefill chunk computes `mu_k` as the mean over its
-   tokens, with one vector per batch item and KV head, and stores it as FP16.
+   tokens, with one vector per batch item and KV head, and stores it as FP32.
 2. The estimate is frozen. Every later chunk subtracts the same `mu_k`, and
-   only the residual is packed.
-3. `materialize()` adds `mu_k` back before the dtype clamp.
+   only the residual is packed. Large residual vectors are scaled by ½ to
+   leave headroom for FP32 arithmetic. The sign of the stored key RMS
+   records that scale.
+3. `materialize()` adds `mu_k` in the residual's units before returning to
+   the original units and clamping to the cache dtype.
 
 Because the same `mu_k` is added to every key of the cache, it is constant
 across the softmax denominator and cancels in exact arithmetic. Centering is
@@ -66,13 +69,13 @@ from a very short prefill cannot be frozen in.
 ```mermaid
 flowchart LR
     A["first key chunk"] --> B{"length >= center_min_tokens"}
-    B -->|yes| C["mu_k = token mean<br/>FP16, frozen"]
+    B -->|yes| C["mu_k = token mean<br/>FP32, frozen"]
     B -->|no| D["centering disabled"]
-    C --> E["keys - mu_k"]
-    D --> E
-    E --> F["rotate, quantize, pack residual"]
+    C --> E["subtract the mean<br/>rescale large residuals"]
+    D --> F
+    E --> F["rotate, quantize, pack"]
     F --> G["materialize"]
-    G --> H["residual + mu_k"]
+    G --> H["restore the mean<br/>undo residual scaling"]
     H --> I["dtype clamp and attention"]
 ```
 
@@ -83,7 +86,7 @@ from gptqmodel import GPTQModel, TurboQuantConfig
 
 model = GPTQModel.load(
     "meta-llama/Llama-3.1-8B-Instruct",
-    kv_quant=TurboQuantConfig(key_bits=4, value_bits=3),
+    kv=TurboQuantConfig(key_bits=4, value_bits=3),
 )
 out = model.generate("...", max_new_tokens=128)
 ```
@@ -141,7 +144,7 @@ When caching is enabled, a caller-provided cache must be a
 
 ```mermaid
 flowchart TD
-    A["GPTQModel.generate"] --> B{"kv_quant set"}
+    A["GPTQModel.generate"] --> B{"kv set"}
     B -->|no| C["model.generate with caller kwargs"]
     B -->|yes| K{"effective use_cache"}
     K -->|false| C
@@ -184,14 +187,14 @@ flowchart LR
 
 ### Before and after
 
-| Area | Before | After (`kv_quant` set) |
+| Area | Before | After (`kv` set) |
 | --- | --- | --- |
 | Generation cache | Transformers builds a dense `DynamicCache`. | `GPTQModel.generate()` builds or reuses a `TurboQuantDynamicCache` and consumes an explicit `dynamic` selector. |
-| Persistent cache | Dense FP16/BF16 keys and values. | Packed code indices, FP32 vector RMS values, and optional QJL residuals. |
+| Persistent cache | Dense FP16/BF16 keys and values. | Packed code indices, FP32 vector RMS values, an FP32 frozen key mean, and optional QJL residuals. |
 | Attention read | Reads the dense cache directly. | Materializes the current dense K/V from the packed chunks, then runs the same attention kernel. |
 | Key distribution | Raw keys, including any attention bias. | Keys minus a frozen per-channel mean; the mean is restored at readout. |
 | Prefill and decode | One dense path. | Both paths quantize every appended token, including generated tokens. |
-| Default | Dense cache. | Unchanged when `kv_quant=None`. |
+| Default | Dense cache. | Unchanged when `kv=None`. |
 
 ## Storage
 
@@ -216,8 +219,8 @@ rounding to the cache dtype. QJL stores an FP16 residual norm and one packed
 bit per component. Setting `use_qjl=False` assigns the full key bit budget
 to MSE and omits both residual fields.
 
-Centering adds one FP16 vector per batch item and KV head:
-`kv_heads * head_dim * 2` bytes per layer, about 2 KiB for 8 KV heads and
+Centering adds one FP32 vector per batch item and KV head:
+`kv_heads * head_dim * 4` bytes per layer, about 4 KiB for 8 KV heads and
 `head_dim=128`. `storage_bytes()` includes it.
 
 For Llama-3.1-8B at 2K/4K/8K context the packed payload is 69/138/276 MiB
@@ -265,8 +268,8 @@ nearest-centroid decision and the QJL inner-product bias, and exercises cache
 prefill/decode/batch/reorder/reset transitions and every rejection path. It
 also checks that centering reduces the reconstruction error of keys with a
 large per-channel offset, that the mean is frozen after the first chunk, that
-a short first chunk falls back to no centering, and that rollback restores the
-previous mean.
+a short first chunk falls back to no centering, that finite keys stay finite
+near the dtype range, and that rollback restores the previous mean.
 `test_turboquant_gpu.py` requires a CUDA or ROCm device and compares the packed
 codes and reconstruction with the CPU cache. The model test loads a tiny
 Llama port through `GPTQModel.load` and checks dense/quantized logits and
@@ -338,3 +341,121 @@ at the timer boundaries.
   archivePrefix = {arXiv}
 }
 ```
+
+## SealKV
+
+Select SealKV for native full-attention generation with the same runtime
+`kv` option. Keys and values independently accept 2, 3, or 4 payload
+bits per coordinate. Existing checkpoints require no conversion.
+
+```python
+from gptqmodel import GPTQModel, SealKVConfig
+
+model = GPTQModel.load(model_path, kv=SealKVConfig(key_bits=4, value_bits=2))
+output = model.generate("Describe the scene.", max_new_tokens=32)
+```
+
+The cache protects the first 128 tokens and a recent window
+of up to 256 tokens in the input dtype. It seals the middle in 16-token blocks.
+Block means, per-token scales and protected tokens add to the payload size.
+On NVIDIA SM80+ GPUs with Triton, head widths of 8 through 256 (powers of two)
+use CUDA kernels for Viterbi encoding and packed row replay. Other supported
+configurations use the PyTorch codec. On Apple Silicon, an MPS cache uses the
+MLX/Metal codec: the Viterbi encode runs on MLX and replay is a single fused
+Metal kernel that unpacks the codes, applies the block mean and token scale,
+and performs the signed Walsh-Hadamard rotation. Encoding matches the Torch
+codec bit-for-bit; replay matches within `2.4e-7`. With `backend="mlx"`, the
+same `kv=SealKVConfig(...)` option installs `SealKVMlxCache` into `mlx_lm`
+generation; the cache keeps the sink, packed blocks and dense tail, and
+materializes keys and values for the stock attention path. See
+[MLX runtime](mlx-runtime.md#sealkv-codec-on-metal).
+
+Native Llama and Qwen3 use fused packed attention for single-token CUDA decode
+with eager or SDPA attention. Each tile reads sealed codes, means and scales
+directly, then combines its attention result with the dense sink and recent
+window using a shared softmax normalization. Grouped queries share each
+decoded tile. Prefill, requests for attention weights and other model ports
+use the existing attention implementation.
+
+Run the attention-only comparison against PyTorch BF16 SDPA with
+`python scripts/benchmark_sealkv_attention.py --batch 1 8 --context 16384 65536`.
+The benchmark uses the Qwen3-8B attention geometry and identical cached values
+for both paths. Model layers and the cost of appending and sealing tokens are
+outside its timing window.
+
+The default CPTC codebook uses the published 10-bit-window coefficients and
+Gaussian conditional-mean initialization. Select `codebook="1mad"` for the
+QTIP variant. See the [SealKV paper](https://arxiv.org/abs/2612.02036) and
+[CPTC table construction](https://arxiv.org/abs/2611.22019).
+
+### TurboQuant on Apple Silicon
+
+With `backend="mlx"`, `kv=TurboQuantConfig(...)` installs
+`TurboQuantMlxCache` into `mlx_lm` generation. The codebooks and rotation signs
+are solved once on the CPU and moved to MLX; quantization, bit packing and
+readout run on Metal. The cache follows the Torch layout exactly: per-token
+packed indices, FP32 vector RMS, optional frozen key centering, and the
+one-bit QJL residual for keys. Materialized keys and values match the Torch
+`TurboQuantLayer` within `1e-6` for 2-, 3- and 4-bit payloads, both
+codebooks, QJL on/off and key centering on/off.
+
+| Cache step | Context | Torch CPU | MLX Metal | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Append + materialize 400 tokens | 128-token prefix | 11.7 ms | **3.3 ms** | **3.5x** |
+| Decode 1 token | 528 | 4.36 ms | **0.86 ms** | **5.1x** |
+
+Measured at head width 128, 2 KV heads, 4-bit keys and values with QJL. See
+[MLX runtime](mlx-runtime.md#turboquant-cache-on-metal).
+
+### SealKV quality versus BF16
+
+GPT-QModel scored the same 1,024 next tokens at each prompt length on WikiText-2
+raw test, using BF16 SmolLM2-135M weights on one NVIDIA GB10. Each batch held
+eight disjoint passages with 128 teacher-forced decode steps per passage. Both
+prompt lengths ended at the same positions. SealKV used the default CPTC
+codebook and fused attention in every layer.
+
+Accuracy is the fraction of predictions matching the next token in the text.
+Agreement measures how often SealKV and BF16 chose the same token.
+Lower perplexity and lower mean KL divergence from BF16 are better.
+
+| Prompt tokens | Cache | Perplexity | Top-1 accuracy | BF16 agreement | KL (nats/token) | Retained KV (MiB) |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 512 | BF16 | 14.829 | 47.66% | 100.00% | 0.00000 | 112.50 |
+| 512 | K2V2 | 15.060 | 46.68% | 94.73% | 0.01499 | 74.70 |
+| 512 | K3V3 | 14.871 | 47.75% | 96.19% | 0.00433 | 77.51 |
+| 512 | K4V2 | 14.846 | 47.95% | 96.78% | 0.00365 | 77.51 |
+| 512 | K4V4 | 14.848 | 47.46% | 98.05% | 0.00199 | 80.32 |
+| 2,048 | BF16 | 11.917 | 50.68% | 100.00% | 0.00000 | 382.50 |
+| 2,048 | K2V2 | 12.605 | 49.71% | 91.89% | 0.03841 | 117.15 |
+| 2,048 | K3V3 | 12.060 | 50.78% | 95.90% | 0.00814 | 136.84 |
+| 2,048 | K4V2 | 12.049 | 50.68% | 96.19% | 0.00716 | 136.84 |
+| 2,048 | K4V4 | 11.960 | 50.88% | 97.46% | 0.00307 | 156.53 |
+
+At 2,048 prompt tokens, K4V4 increased perplexity by 0.043 and agreed with BF16
+on 97.46% of predictions. K2V2 increased perplexity by 0.688 and agreed on
+91.89%. Each correct prediction moves accuracy by about 0.10 percentage points
+on this sample. The retained sizes above cover all 30 layers and all eight
+sequences after the final decode step (640 or 2,176 cached tokens).
+
+Reproduce with `python scripts/benchmark_sealkv_quality.py`. The measured model
+snapshot was `HuggingFaceTB/SmolLM2-135M@93efa2f097d58c2a74874c7e644dbc9b0cee75a2`.
+
+### KV-cache size reductions versus BF16
+
+These are live cache-tensor sizes for **one Qwen3-8B-shaped attention layer and
+one sequence** (8 KV heads, head width 128). Each measurement follows a prefill
+and one decode step. Counts include the dense sink and recent window, packed
+keys and values, means, scales, codebook, rotation signs and reserved packed
+capacity. Model weights, temporary attention buffers and CUDA allocator overhead
+are outside this metric.
+
+| Cache | 4,096 tokens | 16,384 tokens | 65,536 tokens | Reduction at 65,536 | Compression at 65,536 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| BF16 | 16.00 MiB | 64.00 MiB | 256.00 MiB | 0.00% | 1.00× |
+| K2V2 | 3.74 MiB | 10.89 MiB | 39.48 MiB | 84.58% | 6.48× |
+| K3V3 | 4.68 MiB | 14.82 MiB | 55.42 MiB | 78.35% | 4.62× |
+| K4V2 | 4.68 MiB | 14.82 MiB | 55.42 MiB | 78.35% | 4.62× |
+| K4V4 | 5.61 MiB | 18.76 MiB | 71.36 MiB | 72.13% | 3.59× |
+
+Reproduce with `python scripts/benchmark_sealkv_attention.py --cache-size --batch 1 --context 4096 16384 65536`.

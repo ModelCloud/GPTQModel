@@ -8,9 +8,10 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers import DynamicCache, GenerationMixin
-from transformers.activations import ACT2FN
 from transformers.masking_utils import create_sliding_window_causal_mask
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..native.falcon_mamba.modeling_falcon_mamba import causal_conv1d_forward
 from ..native.gemma.modeling_gemma import GemmaRMSNorm

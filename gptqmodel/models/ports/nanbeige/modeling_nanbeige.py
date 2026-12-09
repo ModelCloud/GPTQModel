@@ -17,7 +17,6 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 from transformers import initialization as init
-from transformers.activations import ACT2FN
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
@@ -29,6 +28,9 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
+from gptqmodel_torch.activations import ACT2FN
+
+from ...dispatch import is_dispatch_cache
 from .configuration_nanbeige import NanbeigeConfig
 
 
@@ -1277,7 +1279,7 @@ class NanbeigeModel(NanbeigePreTrainedModel):
             )
         num_loops = self._get_num_loops()
         double_loop_split = getattr(self.config, "enable_double_loop_split", False)
-        if cache is not None and not isinstance(cache, DynamicCache):
+        if cache is not None and not isinstance(cache, DynamicCache) and not is_dispatch_cache(cache):
             raise ValueError("Nanbeige requires a Transformers DynamicCache, not static/quantized caches.")
         if cache is not None and not use_cache:
             raise ValueError("use_cache must be enabled when past_key_values is supplied.")
@@ -1295,19 +1297,23 @@ class NanbeigeModel(NanbeigePreTrainedModel):
             self.ngram_embeddings is not None
             and cache is not None
             and not isinstance(cache, NgramCache)
+            and not is_dispatch_cache(cache)
         ):
             if past_length:
                 raise ValueError("N-gram cache has no key/value history with corresponding token context.")
             cache = NgramCache(self.config)
-        if past_length and self.ngram_embeddings is not None and cache.ngram_context is None:
+        ngram_context = None
+        if self.ngram_embeddings is not None:
+            if is_dispatch_cache(cache):
+                ngram_context = cache.get_recurrent_state("nanbeige_ngram")
+            elif isinstance(cache, NgramCache):
+                ngram_context = cache.ngram_context
+        if past_length and self.ngram_embeddings is not None and ngram_context is None:
             raise ValueError("N-gram cache has no token history.")
         if use_cache and cache is None:
             cache = NgramCache(self.config) if self.ngram_embeddings is not None else DynamicCache()
         if use_cache and self.config.enable_depth_attention and self.config.loop_share_kv:
             raise ValueError("enable_depth_attention with loop_share_kv does not support use_cache=True/generation.")
-        ngram_context = None
-        if self.ngram_embeddings is not None and isinstance(cache, NgramCache):
-            ngram_context = cache.ngram_context
         ngram_layer_embeddings = None
         if inputs_embeds is None:
             if self.ngram_embeddings is not None:
@@ -1328,6 +1334,10 @@ class NanbeigeModel(NanbeigePreTrainedModel):
             raise RuntimeError("N-gram layer fusion requires input_ids and ngram embeddings.")
         if use_cache and isinstance(cache, NgramCache) and (input_ids is not None):
             cache.update_ngram_context(input_ids)
+        elif use_cache and self.ngram_embeddings is not None and is_dispatch_cache(cache):
+            history = input_ids if ngram_context is None else torch.cat((ngram_context, input_ids), -1)
+            width = self.config.emb_neighbor_num - 1
+            cache.update_recurrent_state(history[..., -width:], "nanbeige_ngram")
         if position_ids is None:
             position_ids = torch.arange(
                 past_length, past_length + inputs_embeds.shape[1], device=inputs_embeds.device

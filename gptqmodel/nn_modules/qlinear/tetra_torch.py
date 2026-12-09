@@ -5,16 +5,23 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 import torch
 import torch.nn as nn
 
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
-from ...quantization.tetra_codec import DIM, tetra_decode_words, tetra_tables
+from ...quantization.tetra_codec import (
+    DIM,
+    tetra_decode_weights,
+    tetra_decode_words,
+    tetra_rotation_width_error,
+    tetra_tables,
+)
 from ...utils.backend import BACKEND
 from . import WeightOnlyQuantLinear
+from ._checkpoint_layout import tetra_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_epilogue_context
 
@@ -37,6 +44,8 @@ def _wht(x: torch.Tensor) -> torch.Tensor:
 class TetraLinear(WeightOnlyQuantLinear):
     """Tetra linear layer with the portable Torch decode and GEMM."""
 
+    MIN_ROTATION_MAGNITUDE = 1.0
+    CODE_BUFFER = "codes"
     CHECKPOINT_REQUIRED_BUFFERS = (
         "codes",
         "row_scales",
@@ -72,6 +81,9 @@ class TetraLinear(WeightOnlyQuantLinear):
     SUPPORTS_GRAPH_CAPTURE = False
     SUPPORTS_COMPILE_EAGER_REASON = "Tetra uses eager generation pending a static-cache generation benchmark."
     SUPPORTS_AUTO_PADDING = True
+    # Any width is divisible by 1.  `validate` additionally bounds the odd
+    # rotation factor (TETRA_MAX_ROTATION_K), because `rotation_small` is a
+    # dense k x k checkpoint payload.
     SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
     SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
     SUPPORTS_DEVICES = [
@@ -90,6 +102,57 @@ class TetraLinear(WeightOnlyQuantLinear):
     REQUIRES_FORMAT_V2 = False
     QUANT_TYPE = "tetra"
 
+    # Bound the decoded-weight scratch to about 4 MiB of FP32 per tile.  The
+    # tile loop only pays off while the intra-op pool is small; wider pools
+    # spend more time setting up parallel regions than they save on a tile,
+    # so they take the single full decode instead.
+    DECODE_TILE_VALUES = 1 << 20
+    DECODE_TILE_MAX_THREADS = 8
+
+    @classmethod
+    def checkpoint_tensor_rules(cls, module_config):
+        return tetra_tensor_rules(module_config, code_buffer=cls.CODE_BUFFER)
+
+    @classmethod
+    def validate(
+        cls,
+        bits: int,
+        group_size: int = -1,
+        desc_act: bool = False,
+        sym: bool = True,
+        in_features: int = None,
+        out_features: int = None,
+        pack_dtype: torch.dtype = None,
+        dtype: Optional[torch.dtype] = None,
+        dynamic: Optional[dict] = None,
+        device: Optional[DEVICE | torch.device] = None,
+        trainable: Optional[bool] = None,
+        adapter=None,
+    ) -> Tuple[bool, Optional[Exception]]:
+        """Reject a width whose dense odd rotation factor would be oversized."""
+
+        ok, error = super().validate(
+            bits=bits,
+            group_size=group_size,
+            desc_act=desc_act,
+            sym=sym,
+            in_features=in_features,
+            out_features=out_features,
+            pack_dtype=pack_dtype,
+            dtype=dtype,
+            dynamic=dynamic,
+            device=device,
+            trainable=trainable,
+            adapter=adapter,
+        )
+        if not ok:
+            return ok, error
+        if in_features is not None:
+            error = tetra_rotation_width_error(in_features, context=cls.__name__)
+            if error is not None:
+                return False, NotImplementedError(error)
+        return True, None
+
     def __init__(
         self,
         bits: int,
@@ -104,7 +167,7 @@ class TetraLinear(WeightOnlyQuantLinear):
         percdamp: float = 0.01,
         dtype: Optional[torch.dtype] = None,
         bias_dtype: Optional[torch.dtype] = None,
-        backend: BACKEND = BACKEND.TETRA_TORCH,
+        backend: Optional[BACKEND] = None,
         name: Optional[str] = None,
         **kwargs,
     ):
@@ -113,7 +176,7 @@ class TetraLinear(WeightOnlyQuantLinear):
             in_features=int(in_features),
             out_features=int(out_features),
             bias=bias,
-            backend=backend,
+            backend=backend or self.SUPPORTS_BACKENDS[0],
             adapter=adapter,
             name=name,
             register_buffers=False,
@@ -141,7 +204,7 @@ class TetraLinear(WeightOnlyQuantLinear):
         device = torch.device("cpu")
         with torch.inference_mode(False):
             self.register_buffer(
-                "codes",
+                self.CODE_BUFFER,
                 torch.zeros((self.out_features, self.nblocks, 6), dtype=torch.uint8, device=device),
             )
             self.register_buffer(
@@ -174,7 +237,7 @@ class TetraLinear(WeightOnlyQuantLinear):
 
     def _validate_loaded_state(self) -> None:
         expected = {
-            "codes": (self.out_features, self.nblocks, 6),
+            self.CODE_BUFFER: (self.out_features, self.nblocks, 6),
             "row_scales": (self.out_features,),
             "gain_centroids": (2,),
             "rotation_signs": (self.in_features,),
@@ -205,10 +268,11 @@ class TetraLinear(WeightOnlyQuantLinear):
                     "finite and positive."
                 )
         signs = self.rotation_signs
-        if not bool((torch.isfinite(signs) & ((signs == 1.0) | (signs == -1.0))).all()):
+        magnitude = signs.abs()
+        if not bool(((magnitude >= self.MIN_ROTATION_MAGNITUDE) & (magnitude <= 1)).all()):
             raise ValueError(
                 f"{type(self).__name__} `{self.name}`: buffer `rotation_signs` must "
-                "contain only finite +1/-1 values."
+                f"have magnitudes in [{self.MIN_ROTATION_MAGNITUDE}, 1]."
             )
         small = self.rotation_small
         if not bool((torch.isfinite(small) & (small.abs() <= 1.0 + 1e-5)).all()):
@@ -225,10 +289,14 @@ class TetraLinear(WeightOnlyQuantLinear):
         self._validate_loaded_state()
         super().post_init(**kwargs)
 
+    codec_tables = staticmethod(tetra_tables)
+    decode_words = staticmethod(tetra_decode_words)
+    decode_weights = staticmethod(tetra_decode_weights)
+
     def _get_tables(self):
         device = self.codes.device
         if self._tables is None or self._tables_device != device:
-            self._tables = tetra_tables(device)
+            self._tables = self.codec_tables(device)
             self._tables_device = device
         return self._tables
 
@@ -305,14 +373,48 @@ class TetraLinear(WeightOnlyQuantLinear):
         self._validate_loaded_state()
         self.clear_weight_cache()
 
-    def _unpack_words(self) -> torch.Tensor:
-        codes = self.codes.to(torch.int64)
+    def _unpack_words(self, codes: Optional[torch.Tensor] = None) -> torch.Tensor:
+        codes = self.codes if codes is None else codes
+        codes = codes.to(torch.int64)
         words = torch.zeros(codes.shape[:-1], dtype=torch.int64, device=codes.device)
         for index in range(6):
             words |= codes[..., index] << (8 * index)
         return words.reshape(-1)
 
+    def _decode_tile_rows(self) -> int:
+        """Rows decoded per GEMM tile; ``out_features`` means one full decode."""
+
+        block = self.nblocks * DIM
+        if block == 0 or self.codes.device.type != "cpu":
+            return self.out_features
+        if torch.get_num_threads() > int(self.DECODE_TILE_MAX_THREADS):
+            return self.out_features
+        rows = max(1, int(self.DECODE_TILE_VALUES) // block)
+        return min(rows, self.out_features)
+
+    def _decode_rows(self, start: int, end: int) -> torch.Tensor:
+        if self.nblocks == 0:
+            return torch.empty(
+                (end - start, 0), dtype=torch.float32, device=self.codes.device
+            )
+        words = self._unpack_words(self.codes[start:end])
+        row_scales = (
+            self.row_scales[start:end]
+            .unsqueeze(1)
+            .expand(end - start, self.nblocks)
+            .reshape(-1)
+        )
+        weights = self.decode_weights(
+            words,
+            row_scales,
+            self.gain_centroids.float(),
+            self._get_tables(),
+        )
+        return weights.reshape(end - start, self.nblocks * DIM)
+
     def _decode_weights(self) -> torch.Tensor:
+        """Decode the whole layer; used when tiling would not pay off."""
+
         if self.nblocks == 0:
             return torch.empty(
                 (self.out_features, 0), dtype=torch.float32, device=self.codes.device
@@ -323,7 +425,7 @@ class TetraLinear(WeightOnlyQuantLinear):
             .expand(self.out_features, self.nblocks)
             .reshape(-1)
         )
-        weights, _ = tetra_decode_words(
+        weights, _ = self.decode_words(
             words,
             row_scales,
             self.gain_centroids.float(),
@@ -352,10 +454,18 @@ class TetraLinear(WeightOnlyQuantLinear):
         with fp32_epilogue_context(x.device.type):
             x_rot = self._rotate_activations(x.to(torch.float32))
             if self.nblocks:
-                weight = self._decode_weights()
-                out = torch.nn.functional.linear(
-                    x_rot[..., : self.nblocks * DIM], weight
-                )
+                x_main = x_rot[..., : self.nblocks * DIM]
+                tile_rows = self._decode_tile_rows()
+                if tile_rows >= self.out_features:
+                    out = torch.nn.functional.linear(x_main, self._decode_weights())
+                else:
+                    tiles = []
+                    for start in range(0, self.out_features, tile_rows):
+                        end = min(start + tile_rows, self.out_features)
+                        weight = self._decode_rows(start, end)
+                        tiles.append(torch.nn.functional.linear(x_main, weight))
+                        del weight
+                    out = torch.cat(tiles, dim=-1)
             else:
                 out = torch.zeros(
                     (*x_rot.shape[:-1], self.out_features),

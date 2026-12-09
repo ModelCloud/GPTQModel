@@ -1,5 +1,5 @@
-# Vendored from huggingface/transformers v5.25.1 (Apache-2.0) by GPT-QModel.
-# Do not edit by hand except to keep it on the 5.25 ABI; see docs/transformers5-model-ports.md.
+# Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
+# Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
 # Copyright 2023 The HuggingFace Inc. team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -25,6 +25,8 @@ from transformers.processing_utils import (
 )
 from transformers.utils import auto_docstring, logging
 from transformers.utils.deprecation import deprecate_attr
+
+from gptqmodel_torch.llava_config import llava_image_token_count
 
 
 logger = logging.get_logger(__name__)
@@ -65,9 +67,9 @@ class LlavaProcessor(ProcessorMixin):
     def replace_image_token(self, image_inputs: dict, image_idx: int, **kwargs) -> str:
         pixel_values = image_inputs["pixel_values"][image_idx]
         height, width = get_image_size(to_numpy_array(pixel_values))
-        num_image_tokens = (height // self.patch_size) * (width // self.patch_size) + self.num_additional_image_tokens
-        if self.vision_feature_select_strategy == "default":
-            num_image_tokens -= 1
+        num_image_tokens = llava_image_token_count(
+            height, width, self.patch_size, self.num_additional_image_tokens, self.vision_feature_select_strategy
+        )
         return self.image_token * num_image_tokens
 
     def _get_num_multimodal_tokens(self, image_sizes=None, **kwargs):
@@ -91,11 +93,9 @@ class LlavaProcessor(ProcessorMixin):
             crop_size = images_kwargs["crop_size"]
             resized_height, resized_width = crop_size["height"], crop_size["width"]
 
-            num_image_tokens = (resized_height // self.patch_size) * (resized_width // self.patch_size)
-            num_image_tokens += self.num_additional_image_tokens
-            if self.vision_feature_select_strategy == "default":
-                num_image_tokens -= 1
-
+            num_image_tokens = llava_image_token_count(
+                resized_height, resized_width, self.patch_size, self.num_additional_image_tokens, self.vision_feature_select_strategy
+            )
             num_image_tokens = [num_image_tokens] * len(image_sizes)
             num_image_patches = [1] * len(image_sizes)
             vision_data.update({"num_image_tokens": num_image_tokens, "num_image_patches": num_image_patches})

@@ -93,10 +93,12 @@ class BACKEND(str, Enum):
 
     # Tetra kernels
     TETRA_TORCH = "tetra_torch"
+    LLVQ_TORCH = "llvq_torch"
     TETRA_TRITON = "tetra_triton"
 
     # FITQ trellis kernels
     FITQ_TORCH = "fitq_torch"
+    FITQ_CPU = "fitq_cpu"
     FITQ_CUDA = "fitq_cuda"
 
     # NF12 (NyoomFloat12) lossless 12-bit BF16 weights
@@ -196,6 +198,7 @@ _LEGACY_BACKEND_BY_METHOD = {
     "vptq": {
         BACKEND.TORCH: BACKEND.VPTQ_TORCH,
     },
+    "llvq": {BACKEND.TORCH: BACKEND.LLVQ_TORCH},
     "tetra": {
         BACKEND.TORCH: BACKEND.TETRA_TORCH,
         BACKEND.TRITON: BACKEND.TETRA_TRITON,

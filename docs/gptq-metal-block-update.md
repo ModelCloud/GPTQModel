@@ -1,0 +1,138 @@
+# GPTQ Metal block update
+
+GPTQ's column loop is sequential in the column direction: column `i` is
+quantized, its error is divided by `Hinv[i, i]`, and that error updates every
+remaining column of the block. On MPS the loop is dispatch-bound rather than
+compute-bound — roughly thirteen small kernel launches per column, about
+353 ms for a 4096x4096 layer.
+
+Every row's update, however, only needs that row's error and the shared
+`Hinv` row. Rows are independent, so the whole block fits in one dispatch.
+
+## Kernel
+
+`gptqmodel/quantization/mlx_gptq_block.py` gives one threadgroup to each row:
+
+* lane `j` owns column `j` of the row's block in a **register**. The in-block
+  propagation only ever writes column `j` from lane `j`, so the updated value
+  is already local to the lane that will quantize it;
+* the loop over the segment's columns runs inside the kernel, with one lane
+  owning the current column and all lanes applying the rank-1 update;
+* `Hinv[i, i:]` is read from device memory, where every threadgroup hits the
+  same cache line;
+* a double-buffered shared scalar broadcasts the current column's error, so
+  **one** barrier per column orders the quantize step before the update. Two
+  columns apart, a slot is only rewritten after a barrier every lane has
+  passed since its read.
+
+Keeping the weights in registers instead of threadgroup memory removes both
+the round-trip and the second barrier; the two together are worth about 1.3x on
+the kernel. A warp-per-row variant with `simd_shuffle` instead of any barrier
+measured *slower*, so the barrier is not the limit — memory traffic is.
+
+A block can be launched in segments (`start`/`stop`) so a group boundary that
+falls inside a block can refit the grid between launches. Columns at or after
+`start` receive the in-block propagation; columns before it are preserved, so
+successive segments chain.
+
+## Bit-exactness
+
+The kernel reproduces the eager loop operation for operation in FP32:
+
+| Step | Eager | Kernel |
+| --- | --- | --- |
+| rounding | `torch.round` (half to even) | `metal::rint` (half to even) |
+| code | `clamp(round(x / scale) + zero, 0, maxq)` | same, same order |
+| dequant | `scale * (code - zero)` | same |
+| error | `(x - q) / Hinv[i, i]` | same |
+| update | `w -= delta * Hinv[i, j]` | `step = delta * Hinv[i, j]` then `w - step` |
+| loss term | `raw**2 / diag**2`, then `div_(2)` | `((raw * raw) / (d * d)) * 0.5` |
+
+The last row matters: a contracted FMA would round once instead of twice and
+change the low bit of the weight, so the product is materialized first. The
+loss row is exact because halving is an exponent decrement: `(a / b) * 0.5`
+and `(a / b) / 2` agree bit for bit, which
+`test_halving_after_the_division_is_exact` checks across the full FP32 range
+including subnormals. Folding the term into the kernel removes two passes over
+the block per group.
+
+`tests/test_mlx_gptq_block.py` checks the codes, the updated block, the loss
+terms and the scaled errors against the eager loop for block widths 64/128/256, bit widths
+2/3/4/8 and partial segments, then checks a whole layer — including
+`desc_act`, asymmetric grids and group sizes that are smaller or larger than
+the block — for bit-identical weights **and** an identical `avg_loss`.
+
+The loss is still *summed* on the caller's side over the same `[rows, block]`
+shape as the eager loop, because a kernel-side reduction would sum in a
+different order and perturb the reported value. Only the elementwise term
+moved into the kernel.
+
+The results alias MLX storage, which the DLPack capsule keeps alive;
+`test_returned_tensors_survive_later_launches` pins that down. The one ordering
+rule the hand-off has is that the MPS flush must come *after* any
+`contiguous()` copy, since `from_dlpack` reads the raw buffer.
+
+## Measured
+
+One square layer, 64 calibration rows, group 128, block 128, median of 5 runs
+on M5 Ultra:
+
+| Layer | Metal block update | Eager column loop | Speedup |
+| --- | ---: | ---: | ---: |
+| 1024x1024, 4-bit | **18.8 ms** | 74.6 ms | **3.97x** |
+| 2048x2048, 4-bit | **29.9 ms** | 171.0 ms | **5.72x** |
+| 4096x4096, 4-bit | **65.2 ms** | 355.3 ms | **5.45x** |
+| 4096x4096, 2-bit | **64.5 ms** | 340.2 ms | **5.28x** |
+| 4096x4096, 3-bit | **67.5 ms** | 339.2 ms | **5.02x** |
+| 4096x4096, 8-bit | **63.6 ms** | 339.0 ms | **5.33x** |
+
+Every row of that table is bit-identical to the eager path in both the stored
+weights and `avg_loss`. Reproduce with:
+
+```bash
+.venv/bin/python -m tests.benchmark_gptq_layer_mps --size 4096 --kernels
+```
+
+## Where it runs
+
+The kernel is used when the weight is FP32 on MPS, the quantizer is the plain
+affine `Quantizer`, the code range is unbounded, and the group size aligns with
+the block size (equal, or one divides the other). Static groups, QQQ's
+groupwise grid, bounded grids and the mock-quantization retry keep the eager
+loop, as does CUDA, which has its own fused kernel.
+
+Set `GPTQMODEL_DISABLE_MLX_GPTQ_BLOCK=1` to force the eager loop. The switch is
+checked per layer, so a run can mix both paths without changing results.
+
+## GPTAQ
+
+GPTAQ adds one term to the same loop: the update becomes
+
+```
+w -= delta * Hinv[i, j] - value * correction[i, j]
+```
+
+with `value` the column's pre-update working weight and `correction` the
+activation-correction block. The kernel takes both through a `HAS_CORRECTION`
+template flag, broadcasts `value` alongside `delta` in a second double-buffered
+scalar, and emits `pre_update` (the eager loop's `W1_pre`) so the trailing
+propagation can apply the matching `W1_pre @ correction` term.
+
+The propagation itself stays in torch, exactly like the plain GPTQ path, which
+is what keeps the result bit-identical. `mlx_gptaq`'s whole-weight kernel, by
+contrast, runs the propagation in MLX and lands about `1e-7` relative away from
+torch across groups — accurate, but not something to swap in silently.
+
+GPTAQ shares the tail with the eager path, so the `desc_act` /
+`act_group_aware` permutation restore, `g_idx` construction, narrowing and
+packing are unchanged. Only static groups, the MSE shrink grid, TP padding and
+a block size that differs from the group keep the eager loop.
+
+| Layer | Metal block update | Eager column loop | Speedup |
+| --- | ---: | ---: | ---: |
+| 1024x1024 | **17.9 ms** | 138.0 ms | **7.71x** |
+| 2048x2048 | **39.6 ms** | 273.0 ms | **6.90x** |
+| 4096x4096 | **83.9 ms** | 559.3 ms | **6.67x** |
+
+Square layers, 64 calibration rows, 4-bit group 128, alpha 0.25, median of 3
+runs. Weights and `avg_loss` are bit-identical in every row.

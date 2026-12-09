@@ -52,26 +52,6 @@ class DeepseekV2TopkRouter(NativeDeepseekV2TopkRouter):
         self.weight = nn.Parameter(self.weight.to(dtype=torch.get_default_dtype()))
         self.norm_topk_prob = config.norm_topk_prob
 
-    def forward(self, hidden_states):
-        if not (self.top_k > 1 and self.norm_topk_prob):
-            return super().forward(hidden_states)
-
-        # Normalize before applying routed_scaling_factor so the normalization
-        # sum is computed on probabilities, not already-scaled weights. This
-        # mirrors the legacy MoEGate.forward order: divide by the sum, then
-        # scale. Keep native topk/group-mask/tie semantics.
-        logits = nn.functional.linear(hidden_states.reshape(-1, self.hidden_dim).float(), self.weight.float())
-        scores = logits.softmax(dim=-1, dtype=torch.float32)
-        if self.topk_method == "group_limited_greedy":
-            group_scores = scores.view(-1, self.num_group, self.num_experts // self.num_group).max(dim=-1).values
-            group_indices = torch.topk(group_scores, k=self.topk_group, dim=-1, sorted=False)[1]
-            group_mask = torch.zeros_like(group_scores).scatter_(1, group_indices, 1)
-            mask = group_mask.unsqueeze(-1).expand(-1, self.num_group, self.num_experts // self.num_group)
-            scores = scores.masked_fill(~mask.reshape(-1, self.num_experts).bool(), 0.0)
-        weights, indices = torch.topk(scores, k=self.top_k, dim=-1, sorted=False)
-        weights = weights / (weights.sum(dim=-1, keepdim=True) + 1e-20)
-        return logits, weights * self.routed_scaling_factor, indices
-
 
 class DeepseekV2RotaryEmbedding(NativeDeepseekV2RotaryEmbedding):
     def _refresh_frequencies(self):

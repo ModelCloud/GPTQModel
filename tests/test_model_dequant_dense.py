@@ -231,7 +231,6 @@ def test_dequantize_model_awq_checkpoint_reloads(tmp_path):
         # `method: "macaq"`, so the format string alone reads as MXFP4.
         ("macaq", "mxfp4"),
         ("gguf", "q4_k_m"),
-        ("qqq", "qqq"),
         ("nf12", "nf12"),
         ("exl3", "exl3"),
     ],

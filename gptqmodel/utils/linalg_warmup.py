@@ -282,8 +282,8 @@ def _run_quantize_prewarm(
         lambda: a32.std(dim=1),
         lambda: torch.var(a32, dim=1),
         lambda: torch.cumsum(a32, dim=1),
-        lambda: torch.sort(a32, dim=1),
-        lambda: torch.argsort(a32, dim=1),
+        lambda: torch.sort(a32, dim=1, stable=True),
+        lambda: torch.argsort(a32, dim=1, stable=True),
         ),
         # gather / scatter / masking in the block loop
         "gather": (

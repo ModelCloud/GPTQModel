@@ -8,8 +8,9 @@ import time
 from collections import defaultdict
 
 import torch
-from safetensors import safe_open
 from torch import nn
+
+from gptqmodel.weight_loader import safe_open
 
 from ....looper.gptq_processor import clone_gptq_config_for_module
 from ....looper.loop_processor import prepare_calibration_dataset_once

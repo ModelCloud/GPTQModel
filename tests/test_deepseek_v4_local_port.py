@@ -86,7 +86,7 @@ def test_public_fp16_awq_with_fp32_compressor(tmp_path, offload):
         ),
     )
     ids = [2, 3, 4, 5, 6, 7, 8, 9]
-    wrapper.quantize(CalibrationConfig(dataset=[{"input_ids": ids}], batch_size=1, min_length=1))
+    wrapper.quantize(CalibrationConfig(dataset=[{"input_ids": ids}, {"input_ids": ids[:5]}], batch_size=1, min_length=1))
     layer = wrapper.model.model.layers[0]
     assert layer.self_attn.compressor.kv_proj.weight.dtype == torch.float32
     assert layer.self_attn.compressor.indexer.scorer.weights_proj.weight.dtype == torch.float32

@@ -53,7 +53,7 @@ with one of the blocks in the next section; keep the rest of the workflow.
 import gc
 
 import torch
-from datasets import load_dataset
+from datashoal.hf_compat import load_dataset
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.quantization import GPTQConfig
 
@@ -70,6 +70,7 @@ if qcfg.requires_calibration_dataset():
     dataset = load_dataset(
         "allenai/c4",
         data_files="en/c4-train.00001-of-01024.json.gz",
+        local_only=False,
         split="train",
         streaming=True,
     )
@@ -516,3 +517,47 @@ sequences, and the memory controls in the multi-GPU guide. If no kernel accepts 
 checkpoint, inspect its method, format, bits, group size, symmetry, dtype, and
 device together. Start with the matching Torch backend where available; merely
 renaming the backend or editing checkpoint metadata cannot convert weights.
+
+## Standalone PyTorch linear quantization and inference
+
+For a dense PyTorch projection, `gptqmodel_torch` can convert FP16, BF16 or
+FP32 weights to the asymmetric AWQ GEMM layout using groupwise round-to-nearest.
+This path requires PyTorch. The save and reload example also uses safetensors.
+It uses the production AWQ processor's affine grid, including finite endpoint
+repair. Activation-aware calibration and whole-model loading use the model API.
+
+```mermaid
+flowchart LR
+    A["Linear.weight"] --> Q["quantize_awq_weight"]
+    Q --> P["pack_awq"]
+    P --> S["safetensors"]
+    S --> D["awq_linear"]
+    D --> T["dequantize_gemm"]
+    T --> L["functional.linear"]
+    Q -->|invalid shape or nonfinite grid| E["ValueError"]
+```
+
+```python
+import torch
+from safetensors import safe_open
+from safetensors.torch import save_file
+from gptqmodel_torch.awq import awq_linear
+from gptqmodel_torch.awq_quantize import quantize_awq_weight
+
+layer = torch.nn.Linear(128, 32)
+layout = {"bits": 4, "group_size": 32}
+packed = quantize_awq_weight(layer.weight, **layout)
+save_file({**packed, "bias": layer.bias.detach()}, "projection.safetensors",
+          metadata={name: str(value) for name, value in layout.items()})
+
+with safe_open("projection.safetensors", framework="pt") as checkpoint:
+    layout = {name: int(checkpoint.metadata()[name]) for name in ("bits", "group_size")}
+    packed = {name: checkpoint.get_tensor(name) for name in checkpoint.keys()}
+output = awq_linear(torch.randn(2, 128), **packed, **layout)
+```
+
+The group size must divide the input width, or be `-1` for one group per
+output channel. Supported widths are 2 through 8 bits. The interleaved INT4
+layout requires the output width to be a multiple of eight. `awq_linear`
+decodes the projection for each call. Activations and optional bias use the
+scale dtype.

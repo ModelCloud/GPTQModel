@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 import torch
 from torch import nn
-from transformers.activations import ACT2FN
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..native.roberta.modeling_roberta import RobertaLayer
 from .prenorm import PreNormEncoder

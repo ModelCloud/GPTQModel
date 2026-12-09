@@ -13,12 +13,14 @@ from torch import nn
 from torch.nn import functional as F
 from transformers import PreTrainedModel
 from transformers import initialization as init
-from transformers.activations import ACT2FN
 from transformers.cache_utils import Cache, DynamicCache, DynamicLayer
 from transformers.generation import GenerationMixin
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 from transformers.utils.deprecation import deprecate_kwarg
 
+from gptqmodel_torch.activations import ACT2FN
+
+from ...dispatch import is_dispatch_cache
 from .configuration_moss import MossConfig
 
 
@@ -79,7 +81,7 @@ class MossAttention(nn.Module):
                 old = layer_past.layers[self.layer_idx]
                 key, value = torch.cat((old.keys, key), -2), torch.cat((old.values, value), -2)
         key_length = key.shape[-2]
-        causal = self.causal_mask[:, :, key_length - length:key_length, :key_length]
+        causal = self.causal_mask[:, :, key_length - length:key_length, :key_length].bool()
         scores = query.float() @ key.float().transpose(-1, -2) / math.sqrt(self.head_dim)
         scores = scores.masked_fill(~causal, torch.finfo(torch.float32).min)
         if attention_mask is not None:
@@ -173,7 +175,7 @@ class MossModel(MossPreTrainedModel):
             if cache.offloading:
                 raise ValueError("MOSS offloaded caches have not been qualified")
             cache = MossCache(self.config)
-        elif not isinstance(cache, MossCache):
+        elif not isinstance(cache, MossCache) and not is_dispatch_cache(cache):
             raise ValueError("MOSS requires MossCache to preserve FP32 K and compute-dtype V")
         past_length = cache.get_seq_length() if cache is not None else 0
         key_length = past_length + length

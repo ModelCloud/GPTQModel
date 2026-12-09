@@ -115,6 +115,7 @@ def exl3_finalize_hessian_mlx(
     *,
     sample_count: int,
     sigma_reg: float = 0.025,
+    input_scales=None,
     block_size: int = 16,
 ):
     """Finalize an accumulated EXL3 Hessian and return its LDLQ inputs.
@@ -124,7 +125,8 @@ def exl3_finalize_hessian_mlx(
     is ``(fallback, transformed_hessian, factor, regularized_diagonal)``.
     ``factor`` is ``None`` for an empty or numerically uncalibrated capture;
     otherwise it is the normalized block-lower factor with a zero scalar
-    diagonal expected by EXL3 LDLQ.
+    diagonal expected by EXL3 LDLQ. Supplying a projection's signed input
+    scales requests its unit-RMS congruence and post-scaling regularizer.
     """
     import math
 
@@ -188,7 +190,34 @@ def exl3_finalize_hessian_mlx(
 
     diagonal = base_diagonal + regularization
     parameters = mx.array([inverse_count, regularization], dtype=mx.float32)
-    transformed = _transform_hessian(hessian, signs, parameters)
+    if input_scales is None or fallback:
+        transformed = _transform_hessian(hessian, signs, parameters)
+    else:
+        # Metal lacks FP64. Share the calibrated transform with the Torch
+        # quantizer on host, then return its symmetric FP32 result to MLX LDLQ.
+        import numpy as np
+        import torch
+
+        from ..exllamav3.modules.quant.exl3_lib.quantize import (
+            _normalize_su_for_hessian,
+            regularize_and_transform_hessian_,
+        )
+
+        if input_scales.shape != (columns, 1) or input_scales.dtype != mx.float32:
+            raise ValueError("input_scales must be float32 with shape (input_features, 1)")
+        if not _all_finite(input_scales, stream=mx.cpu):
+            raise ValueError("input_scales must contain finite values")
+        signed, _ = _normalize_su_for_hessian(
+            torch.from_numpy(np.array(input_scales)),
+            torch.from_numpy(np.array(signs)).reshape(-1, 1),
+        )
+        mean_h = torch.from_numpy(np.array(hessian)).div_(sample_count)
+        effective_mean = (mean_h.diagonal().double() * signed[:, 0].double().square()).mean()
+        fallback = effective_mean.item() < 1e-20
+        regularize_and_transform_hessian_(
+            mean_h, su=signed, diag_mean=effective_mean, quant_args={"sigma_reg": sigma_reg},
+        )
+        transformed = mx.array(mean_h.numpy())
     mx.eval(diagonal)
     if not _all_finite(transformed, stream=mx.gpu) or not _all_finite(
         diagonal, stream=mx.cpu

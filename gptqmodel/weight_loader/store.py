@@ -191,12 +191,12 @@ class OffloadedWeightsLoader(Mapping):
         source = info.get("safetensors_file")
         if source is not None:
             # Targeted read: maps only this tensor's bytes, never the whole source shard.
-            from .reader import CheckpointIndex, read_tensors
+            from .reader import CheckpointIndex
 
-            ref = CheckpointIndex([source])[info.get("weight_name", key)]
+            name = info.get("weight_name", key)
             device = torch.device("cpu" if self.device is None else self.device)
             dtype = getattr(torch, info["dtype"]) if "dtype" in info else None
-            for _ref, tensor in read_tensors([ref], device=device, dtype=dtype, granularity="tensor"):
+            for _ref, tensor in CheckpointIndex([source]).load([name], device=device, dtype=dtype, granularity="tensor"):
                 return tensor
         return load_offloaded_weight(os.path.join(self.save_folder, f"{key}.dat"), info)
 

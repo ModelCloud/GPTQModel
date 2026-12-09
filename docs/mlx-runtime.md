@@ -185,9 +185,9 @@ The after column is an exact packed transfer: the converted affine words are the
 source layer's own codes, with the source scales cast to float16 as MLX
 requires.
 
-## MACaQ, NF12 and FITQ Metal kernels
+## MACaQ, NF12, FITQ, LLVQ, Tetra, CPTC, NVFP4, SINQ and TWLA Metal kernels
 
-Three additional formats transfer their packed checkpoint state unchanged and
+These additional formats transfer their packed checkpoint state unchanged and
 run on dedicated Metal kernels.
 
 MACaQ's MXFP4 storage is already OCP MXFP4: one E2M1 nibble per value with the
@@ -218,6 +218,283 @@ threadgroups on M6, and 160 (two per 80-core GPU) on M5 Ultra. On an M6, a
 0.034 ms for one token and 0.159 ms for 512 tokens; the portable Torch MPS
 path measured 0.644 ms and 9.655 ms on the same shapes. See
 [`fitq.md`](fitq.md#apple-silicon-mlx-metal) for the dispatch and measurements.
+
+### LLVQ linear dispatch
+
+`MlxLLVQLinear` keeps the six-byte shell words, row scales, gain centroids and
+Tetra-style rotation state from the checkpoint. The Metal decoder walks the
+same Leech-lattice suffix tables as the portable codec and unranks each 47-bit
+shape index on the GPU. The fused GEMV is the exact path: four lanes
+cooperate on each output row, decode a block per lane and reduce the partial
+dot products in FP32 SIMD. It carries every layer up to eight tokens, which
+covers the decode step, and up to sixteen on a layer at least twice as wide as
+it is deep, where its four-lanes-per-column grid still fills the GPU. Wider
+batches decode the inner weight and use MLX's matrix multiply instead: that is
+2.2-2.8x faster on a 4096 x 4096 layer above sixteen tokens, at relative L2
+`7.7e-4` rather than `1.1e-6`. Layers up to 72 Mi values (288 MB FP32) decode
+the inner weight in one call, and larger layers decode 2048 output rows at a
+time. The signed Walsh-Hadamard input rotation is a separate Metal kernel; the
+small odd rotation factor is contracted explicitly in FP32 so it stays
+bit-comparable to the Torch path.
+
+### Tetra and CPTC linear dispatch
+
+`MlxTetraQuantLinear` and `MlxCPTCLinear` follow the same split as LLVQ: the
+exact four-lane GEMV covers eight tokens on any shape and sixteen on a layer at
+least twice as wide as it is deep, and wider batches decode the inner weight.
+Layers up to 72 Mi values (288 MB FP32) decode it in one call; larger layers
+decode 2048 output rows at a time before MLX's matrix multiply. Above the GEMV
+window the decoded path is 1.8x (Tetra) and 1.7x (CPTC) faster at 32 tokens on
+a 4096 x 4096 layer, rising to 3.1x and 4.7x at 64, at relative L2 `7.7e-4`
+instead of `1.1e-6`. The one-shot prefill is 3.0x (LLVQ), 3.9x (Tetra) and 5.4x (CPTC)
+faster than the tile loop at 128 tokens, and 1.8x, 1.8x and 4.2x at 512.
+CPTC's GEMV decodes each value straight into the dot product instead of
+materializing a 128- or 256-value block, which takes a 4096 x 14336 layer from
+1.29 ms to 0.59 ms at eight tokens and from 3.31 ms to 0.93 ms at 32. Widening
+the prefill tile from 512 to 2048 rows adds 2.3-2.8x on the wide layers that
+stay above the one-shot cap. Tetra keeps its three-plane shell/trellis words
+and gain centroids. CPTC keeps the packed
+tail-biting trellis bytes, the 64-entry E2M5 table, the two 16-bit permutation
+coefficients and the per-block scales, and reconstructs each 128- or 256-value
+window inside the kernel. CPTC YAQA checkpoints transfer their tile-packed
+weights and the input/output sign vectors; the forward applies the normalized
+Hadamard input rotation, the tiled decode and matmul, then the inverse output
+rotation and bias. The Hadamard port uses the same `get_hadK` factorization as
+the Torch path, so non-power-of-two widths such as 3072 are supported.
+
+Measured on the same M5 Ultra host with a synthetic `K=N=4096` CPTC layer
+(4 bits, block 128, FP32 activations, median of 20 warm forwards):
+
+| Method | Tokens | Torch CPU | Torch MPS* | MLX Metal | MLX vs fastest Torch |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CPTC | 1 | 75.2 ms | 21.1 ms | **0.39 ms** | **54x** |
+| CPTC | 8 | 76.1 ms | 22.2 ms | **0.53 ms** | **42x** |
+| CPTC | 128 | 79.9 ms | 22.8 ms | **2.18 ms** | **10.5x** |
+
+`*` Torch MPS runs the portable decode and matmul fallback; CPTC's declared
+Torch devices do not include MPS. Against the Torch CPU reference the fused
+path matches at FP32 rounding scale and prefill stays at relative L2 `7.6e-4`.
+
+CPTC YAQA on the same host with a synthetic `K=N=4096` layer (4 bits, block 128,
+FP32 activations):
+
+| Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch | rel-L2 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 78.4 ms | 6.67 ms | **0.85 ms** | **7.8x** | 2.9e-07 |
+| 8 | 80.1 ms | 7.46 ms | **0.82 ms** | **9.1x** | 7.6e-04 |
+| 128 | 87.2 ms | 7.43 ms | **0.99 ms** | **7.5x** | 7.5e-04 |
+
+
+### NVFP4 linear dispatch
+
+`MlxNVFP4Linear` keeps the packed E2M1 nibbles, E4M3 block scales and the
+per-tensor multiplier. The two-nibbles-per-byte checkpoint is the
+little-endian prefix of MLX's eight-nibbles-per-`uint32` NVFP4 layout, so the
+weight is a `uint8 -> uint32` reinterpretation with no repack. The multiplier
+folds into the activation, and `mx.quantized_matmul(..., mode="nvfp4")`
+decodes the block scales on the matrix units. A custom Metal GEMV and a
+decoded-weight path remain as a fallback for MLX builds without native NVFP4
+support; the fallback decodes the inner weight in one call when it fits 72 Mi
+values (288 MB FP32) and tiles at 2048 rows otherwise, which takes a
+4096 x 14336 layer from 6.09 ms to 0.94 ms at 128 tokens.
+
+| Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 6.18 ms | 1.66 ms | **0.17 ms** | **10x** |
+| 8 | 6.46 ms | 1.72 ms | **0.18 ms** | **9.4x** |
+| 128 | 7.61 ms | 1.82 ms | **0.25 ms** | **7.2x** |
+
+The one-token path matches the Torch FP32 reference at relative L2
+`1.6e-7`; wider batches use MLX's matrix units and stay at relative L2
+`4.1e-4`. See [NVFP4](nvfp4.md#apple-silicon-mlxmetal).
+
+### SINQ linear dispatch
+
+`MlxSINQLinear` reuses the GPTQ affine repack for SINQ's
+`qweight`/`qzeros`/`scales` payload and wraps the stock MLX
+`QuantizedLinear` with the input-column `sinq_scale`. The scale is applied to
+the activation before the matmul, so the packed weight is never expanded.
+Only uniform 1D tiling with 32-aligned input and output widths transfers;
+2D tiling and the NF4/NF3 codebooks keep the Torch path.
+
+| Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 4.62 ms | 2.25 ms | **0.17 ms** | **13x** |
+| 8 | 5.65 ms | 2.23 ms | **0.21 ms** | **11x** |
+| 128 | 6.59 ms | 2.42 ms | **0.27 ms** | **9x** |
+
+The MLX path stays within relative L2 `7.3e-4` of the Torch FP32 reference.
+See [SINQ](sinq.md#apple-silicon-mlxmetal).
+
+### TWLA linear dispatch
+
+`MlxTWLALinear` keeps the packed INT32 ternary words, per-group scales and
+shifts, and the two Kronecker factors. The optional rotation and per-group
+activation quantizer run as MLX ops. A single-group layer (`group_size` -1)
+uses a fused Metal GEMV up to 48 tokens; a grouped layer uses it up to 16,
+where the per-group loop starts to lose to decoding. A SIMD group shares an
+output column, each lane decodes a strided slice of the packed trits, and the
+group reduces the per-group partials. Wider batches decode one group at a time
+and multiply it on Metal, so the packed weight is never expanded to a dense
+layer.
+
+| Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 11.05 ms | 3.59 ms | **0.24 ms** | **14.7x** |
+| 8 | 12.34 ms | 4.13 ms | **0.30 ms** | **13.8x** |
+| 16 | 13.25 ms | 3.94 ms | **0.56 ms** | **7.0x** |
+| 48 | 14.09 ms | 4.03 ms | **1.35 ms** | **3.0x** |
+| 128 | 15.94 ms | 4.48 ms | **1.48 ms** | **3.0x** |
+
+The fused path is 5.0x faster than the former group loop at one token, 4.3x
+at eight and 2.3x at sixteen; it matches the Torch FP32 reference at relative
+L2 `2.2e-7`, `2.9e-7` and `2.9e-7`. The 48-token and 128-token dense paths
+stay at `7.1e-4`; KOTMS rotation
+stays at `1.9e-3` and 4-bit activation quantization at `1.7e-2`. See
+[TWLA](twla.md#apple-silicon-mlxmetal).
+
+### VPTQ linear dispatch
+
+`MlxVPTQLinear` transfers the packed 32-bit index stream and every codebook the
+checkpoint carries: the main centroids, the residual codebook, the outlier
+codebook and its indices, the optional per-channel norm, and the input
+permutation. Up to 48 tokens use a fused Metal GEMV: a SIMD group shares an
+output row, each lane unpacks a strided slice of the index stream and reads
+only the codebook lane that row needs, and the group reduces the partial sums.
+Wider batches rebuild the dense weight and use MLX's matrix multiply. The
+decoded weight is bit-exact against `VPTQLinear.dequantize` for every
+combination of those features.
+
+| Tokens | Torch CPU | MLX Metal | Speedup | Relative L2 |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 5.85 ms | **0.22 ms** | **26.6x** | 2.4e-07 |
+| 8 | 6.52 ms | **0.25 ms** | **26.1x** | 1.2e-06 |
+| 16 | 6.46 ms | **0.31 ms** | **20.7x** | 1.2e-06 |
+| 48 | 6.65 ms | **0.60 ms** | **11.1x** | 1.2e-06 |
+| 128 | 7.24 ms | **0.94 ms** | **7.7x** | 4.2e-04 |
+
+Torch MPS cannot serve as a baseline because VPTQ's range check calls
+`double()`, which MPS does not support. The fused path removes the matrix-unit
+rounding up to 48 tokens (`4.1e-4` to `1.2e-6`). See
+[VPTQ](vptq.md#apple-silicon-mlxmetal).
+
+### EXL3 Q4NX and R4NX dispatch
+
+`MlxEXL3Linear` already ran the `3inst`, `mcg` and `mul1` codebooks on Metal.
+It now also handles `q4nx` and `r4nx`: the packed 16x16 tiles are unpacked to
+their 64 zero-prefixed states, decoded with the Q4NX nibble-sum or R4NX
+signed-byte map, reordered with the tensor-core permutation, and multiplied on
+Metal. Up to 32 tokens use a fused GEMV that decodes each needed state inside
+the kernel. Wider batches decode the inner weight once when it fits 48 Mi values
+(192 MB FP32); larger layers decode 4096 output columns at a time. The decode
+gathers a 256-entry byte table instead of shifting int64 products, which takes a
+4096 x 11008 layer from 8.03 ms to 2.66 ms at 128 tokens and from 8.16 ms to
+2.95 ms at 512.
+
+| Codebook | Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch | Relative L2 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Q4NX 2.5 bpw | 1 | 18.9 ms | 4.77 ms | **0.33 ms** | **14.6x** | 1.2e-06 |
+| Q4NX 2.5 bpw | 8 | 19.4 ms | 4.03 ms | **0.44 ms** | **9.1x** | 1.3e-06 |
+| Q4NX 2.5 bpw | 32 | 20.1 ms | 4.03 ms | **0.91 ms** | **4.4x** | 8.2e-07 |
+| Q4NX 2.5 bpw | 128 | 22.4 ms | 4.58 ms | **1.11 ms** | **4.1x** | 8.4e-04 |
+| Q4NX 2.5 bpw | 512 | 27.9 ms | 4.88 ms | **1.28 ms** | **3.8x** | 8.4e-04 |
+| R4NX 4.0 bpw | 1 | 18.5 ms | 3.73 ms | **0.29 ms** | **12.9x** | 1.3e-06 |
+| R4NX 4.0 bpw | 8 | 18.9 ms | 4.01 ms | **0.42 ms** | **9.6x** | 1.3e-06 |
+| R4NX 4.0 bpw | 32 | 19.5 ms | 3.95 ms | **0.88 ms** | **4.5x** | 8.5e-07 |
+| R4NX 4.0 bpw | 128 | 21.9 ms | 4.57 ms | **1.14 ms** | **4.0x** | 4.2e-04 |
+| R4NX 4.0 bpw | 512 | 27.5 ms | 4.84 ms | **1.30 ms** | **3.7x** | 4.2e-04 |
+
+The fused GEMV matches the Torch FP32 reference at relative L2 `1e-6` and
+covers 32 tokens; decoded prefill stays at `8.4e-4` for Q4NX and `4.2e-4` for
+R4NX. `AUTO` keeps EXL3 on the Torch backend on Apple Silicon, so select
+`backend="mlx"` explicitly. See
+[EXL3 native decode](exl3-native-decode.md#apple-silicon-mlxmetal).
+
+### TT block-float linear and embedding dispatch
+
+`MlxTTBlockfloatLinear` and `MlxTTBlockfloatEmbedding` read the Tenstorrent
+`bf4_b`/`bf8_b` storage directly: packed mantissa codes plus one int8 exponent
+per 16 values. Up to 48 tokens (`bf4_b`) or 16 tokens (`bf8_b`) use a fused
+Metal GEMV that expands each code inside the kernel; wider batches expand the
+packed stream and apply the block exponent in a single Metal pass, then use
+MLX's matrix multiply. The limits follow the decode cost: 8-bit expansion is
+cheap, so its window is narrower. Embeddings gather only the requested packed rows, and a tied head
+uses `embed_tokens.as_linear()`. Both layouts are supported: `block_axis="in"`
+stores `[out, in]` blocked along inputs, while `block_axis="out"` stores
+`W^T [in, out]` blocked along outputs.
+
+| Format | Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch | Relative L2 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bf4_b` | 1 | 4.88 ms | 1.72 ms | **0.24 ms** | **7.2x** | 6.1e-07 |
+| `bf4_b` | 8 | 5.35 ms | 1.67 ms | **0.27 ms** | **6.1x** | 5.6e-07 |
+| `bf4_b` | 16 | 5.36 ms | 1.78 ms | **0.40 ms** | **4.4x** | 1.2e-06 |
+| `bf4_b` | 32 | 5.41 ms | 1.80 ms | **0.60 ms** | **3.0x** | 1.2e-06 |
+| `bf4_b` | 48 | 5.49 ms | 1.82 ms | **0.79 ms** | **2.3x** | 1.2e-06 |
+| `bf4_b` | 128 | 6.01 ms | 1.89 ms | **0.38 ms** | **4.9x** | 4.1e-04 |
+| `bf4_b` | 512 | 10.86 ms | 2.38 ms | **0.51 ms** | **4.7x** | 4.2e-04 |
+| `bf8_b` | 1 | 3.39 ms | 1.36 ms | **0.23 ms** | **5.9x** | 6.5e-07 |
+| `bf8_b` | 8 | 3.91 ms | 1.35 ms | **0.27 ms** | **5.1x** | 5.9e-07 |
+| `bf8_b` | 16 | 3.91 ms | 1.41 ms | **0.39 ms** | **3.6x** | 1.2e-06 |
+| `bf8_b` | 32 | 3.92 ms | 1.41 ms | **0.38 ms** | **3.8x** | 4.2e-04 |
+| `bf8_b` | 128 | 4.76 ms | 1.49 ms | **0.40 ms** | **3.7x** | 4.1e-04 |
+| `bf8_b` | 512 | 9.73 ms | 1.99 ms | **0.52 ms** | **3.9x** | 4.2e-04 |
+
+Decode is bit-exact against `TTBlockfloatLinear.dequantize`. See
+[Tenstorrent block-float](tenstorrent.md#apple-silicon-mlxmetal).
+
+### SealKV codec on Metal
+
+The Torch `SealKVLayer` uses the MLX codec when its device is MPS. Encoding is
+a pure-MLX 10-bit circular-window Viterbi pass. Replay is a single Metal kernel
+that unpacks the circular codes, adds the packed block mean and per-token
+scale, and applies the signed Walsh-Hadamard rotation in one threadgroup pass.
+Both directions exchange tensors with Torch through DLPack, synchronizing MPS
+before the copy.
+
+| Codec step | Rows | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Encode, 4-bit, width 128 | 128 | 44.8 ms | 15.1 ms | **11.3 ms** | **1.3x** |
+| Encode, 4-bit, width 128 | 1,024 | 341.8 ms | 107.9 ms | **35.0 ms** | **3.1x** |
+| Replay, 4-bit, width 128 | 128 | 0.27 ms | 0.46 ms | **0.18 ms** | **1.5x** |
+| Replay, 4-bit, width 128 | 1,024 | 1.87 ms | 0.50 ms | **0.18 ms** | **2.8x** |
+
+Encode reproduces the Torch Viterbi codes bit-for-bit for 2-, 3- and 4-bit
+payloads at widths 8, 32 and 64 (the codec accepts any power-of-two width from
+8 through 256). Replay matches the Torch decode within `2.4e-7` absolute
+error. `GPTQModel.load(backend="mlx", kv=SealKVConfig(...))` now installs
+`SealKVMlxCache` into `mlx_lm` generation. The cache mirrors the Torch layout
+(128-token dense sink, 16-token packed blocks, 256-token dense tail) and
+materializes keys and values for the stock `mlx_lm` attention path, so no
+model port changes are needed. Its materialized output is bit-identical to the
+Torch `SealKVLayer` for 2-, 3- and 4-bit payloads and both codebooks. Sliding
+window models are rejected because the SealKV window would conflict with the
+model's own cache policy.
+
+| Cache step | Context | Torch CPU | MLX Metal | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Seal + materialize 400 tokens | 128 sink | 128.2 ms | **44.4 ms** | **2.9x** |
+| Decode 1 token | 528 | 17.0 ms | **0.25 ms** | **68x** |
+
+Measured at head width 128, 2 KV heads, 4-bit keys and values. Sealing batches
+all 16-token blocks into one MLX encode pass instead of one launch per block.
+
+### TurboQuant cache on Metal
+
+`TurboQuantMlxCache` implements the runtime TurboQuant KV policy on the MLX
+backend. Codebooks and Hadamard signs are solved once on the CPU; the per-token
+MSE quantization, QJL residual, bit packing and readout run on Metal. The cache
+keeps the Torch layout (packed indices, FP32 RMS, optional frozen key mean) and
+materializes keys and values for the stock `mlx_lm` attention path.
+
+| Cache step | Context | Torch CPU | MLX Metal | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Append + materialize 400 tokens | 128-token prefix | 11.7 ms | **3.3 ms** | **3.5x** |
+| Decode 1 token | 528 | 4.36 ms | **0.86 ms** | **5.1x** |
+
+Materialized K/V matches the Torch `TurboQuantLayer` within `1e-6` for 2/3/4-bit
+payloads, `beta`/`gaussian` codebooks, QJL on/off and key centering on/off.
+Sliding-window models are rejected. See
+[TurboQuant](turboquant.md#turboquant-on-apple-silicon).
 
 ### NF12 linear dispatch
 
@@ -365,6 +642,184 @@ because it keeps the same traffic without paying a barrier per super-atom; the
 tile now covers exactly 16 rows on wide outputs. Above 16 tokens the padded MMA
 tile re-reads the packed stream per token block and the dense matmul becomes
 compute-bound, so the decode-plus-matmul path takes over.
+
+## Exact-FP32 Metal linear algebra for the Hessian
+
+Every GPTQ-style quantizer solves one dense Hessian per module, and almost all
+of that time is linear algebra. `torch.linalg` on MPS is uneven: Apple's
+Cholesky is quick, but `cholesky_inverse` costs about twice as much as the
+factorization it inverts, and the classic GPTQ factor needs *both*:
+
+```python
+H = torch.linalg.cholesky(H)          # probe
+H = torch.cholesky_inverse(H)         # the expensive half
+H = torch.linalg.cholesky(H, upper=True)
+```
+
+`gptqmodel/utils/mlx_linalg.py` replaces that tail on Apple Silicon. It does
+not use `mx.linalg`, which is CPU-only in MLX 0.32.5, and it does not use
+`mx.matmul`, which runs its FP32 accumulation in reduced precision on Apple
+GPUs (a 4096-wide product is off by `7.7e-4` relative to FP64 -- far too
+coarse for a factorization). Instead:
+
+* `fp32_gemm` builds every product from `simdgroup_matrix<float>` tiles and is
+  **bit-identical** to `torch` CPU FP32 matmul at every shape tested.
+* `inverse_lower` inverts a lower-triangular factor with a divide-and-conquer
+  recursion over those GEMMs plus one batched diagonal-block kernel. The
+  recursion stops at 64-wide blocks, which is twice the GEMM tile: the
+  substitution is sequential in the block width, so a wider base case costs
+  more than the recursion level it removes, while 64 halves the number of
+  GEMM dispatches (254 to 126 at 4096 rows).
+* Levels at or below 512 rows run *batched*. Node count doubles as the
+  recursion narrows, so those levels hold 56 of the 127 nodes at 4096 rows, and
+  merging a level into one GEMM pair plus one assembly replaces three launches
+  per node with three per level. The triangular inverse drops from 190 Metal
+  launches to 31 at 4096 rows (46 to 13 at 1024, 94 to 19 at 2048) with the
+  identical arithmetic: each node's tiles still accumulate over `k` in the same
+  order, so the result is bit-for-bit the recursion's.
+* `inverse_cholesky_factor` returns the GPTQ factor `U` with `U^T U = H^-1`,
+  `U` upper triangular. The reversal identity
+
+      `chol_upper(H^-1) = P @ inv(chol_lower(P @ H @ P)) @ P`
+
+  (`P` the anti-diagonal permutation) collapses the three-factorization
+  sequence into one Cholesky plus one Metal triangular inverse. The identity is
+  exact: it matches the torch chain to `1e-16` in FP64.
+
+### Accuracy
+
+Accuracy is checked against a float64 reference, which is the only baseline
+that can rank two FP32 paths. The Metal factor is roughly 3.5x closer to the
+FP64 result than the torch MPS sequence, because it never forms the explicit
+inverse that `cholesky_inverse` rounds.
+
+| Hessian | Torch MPS vs FP64 | Metal vs FP64 | Metal vs Torch MPS |
+| --- | ---: | ---: | ---: |
+| 1024x1024 | 4.2e-7 | **1.5e-7** | 4.4e-7 |
+| 2048x2048 | 5.8e-7 | **1.9e-7** | 6.1e-7 |
+| 4096x4096 | 8.6e-7 | **2.4e-7** | 8.9e-7 |
+
+The triangular inverse alone reproduces `torch.linalg.solve_triangular(L, I)`:
+`||L @ X - I|| = 4.4e-8` at 64 rows and `3.8e-7` at 4096.
+
+### Speed
+
+Full `recover_damped_hessian_factor` (positive-definiteness probe plus the
+inverse), median of 15 warm runs on M5 Ultra:
+
+| Hessian | Torch MPS | Metal | Speedup |
+| --- | ---: | ---: | ---: |
+| 1024x1024 | 4.09 ms | **2.61 ms** | **1.57x** |
+| 2048x2048 | 8.80 ms | **4.41 ms** | **2.00x** |
+| 4096x4096 | 24.76 ms | **11.28 ms** | **2.19x** |
+
+The triangular inverse on its own takes 4.2 ms at 4096 rows (5.5 ms before the
+narrow levels were batched), against a 2.5 ms floor for the exact-FP32 GEMMs it
+issues (46 GFLOP at the 18 TF the kernel reaches on a 4096-wide product). The
+remainder is block assembly, which overlaps the GEMMs rather than adding to
+them. At 1024 and 2048 rows the inverse takes 0.65 ms and 1.26 ms, 1.17x and
+1.21x the depth-first walk.
+
+### Memory
+
+The inverse is one lazy graph, so every recursion level's assembled block
+stays alive until the final evaluation and the assembly, not the GEMMs, sets
+the peak footprint. Three things keep that graph small:
+
+* Each node writes `[[left, 0], [corner, right]]` with one fused kernel
+  instead of a zero block plus two concatenations.
+* From 4096 rows the root evaluates its two halves before the corner GEMM.
+  That retires every level below it for the price of one sync; it is a loss
+  below 4096, so smaller factors keep the fully lazy graph.
+* The anti-diagonal permutation `P @ X @ P` is folded into the last assembly
+  launch, so the factor arrives already reversed and never costs a second
+  full-size buffer on the torch side.
+* Only the level stacks that the depth-first walk reads stay resident once the
+  batched pass is done, so batching the narrow levels adds one 512-wide stack
+  (4 MB at 4096 rows) rather than the whole bottom of the tree.
+* ATen returns the Cholesky factor as a transposed view, so its contiguous
+  buffer holds the *upper* factor. The hand-off takes `factor.mT` (which is
+  contiguous) and the kernels read it transposed, which removes a full-size
+  copy of the factor that used to sit between torch and MLX.
+
+| Hessian | Metal peak before | after | Torch live peak before | after |
+| --- | ---: | ---: | ---: | ---: |
+| 4096x4096 | 198 MB | **145 MB** | 256 MB | **192 MB** |
+| 8192x8192 | 843 MB | **578 MB** | 1024 MB | **768 MB** |
+
+A full 4096x4096 GPTQ layer peaks 55 MB lower on the torch side (349 ->
+295 MB). The remaining torch peak is the Cholesky input permutation --
+`chol_lower(P @ H @ P)` needs a reversed copy of the Hessian, and it is live
+at the same time as the factorization, so it cannot be folded away.
+
+The zero-copy hand-off matters most where the Hessian is wide. Peak allocation
+for `quantize()` on a projection whose input width dwarfs its output:
+
+| Projection | Live peak before | after | Driver peak before | after |
+| --- | ---: | ---: | ---: | ---: |
+| 8192 -> 4096 | 961 MB | **737 MB** | 2960 MB | 2959 MB |
+| 11008 -> 8192 | 1910 MB | **1598 MB** | 4721 MB | 4718 MB |
+| 16384 -> 8192 | 4098 MB | **3842 MB** | 10206 MB | **9174 MB** |
+
+The driver figure is the allocator's high-water mark, so the 1 GB copy that a
+16384-wide factor used to make is the 1 GB that disappears from it.
+
+The fused assembly also removes 126 launches. The root evaluation costs about
+1% at 4096 rows and nothing below that.
+
+Reproduce with `.venv/bin/python -m tests.benchmark_mlx_linalg_mps --verify`.
+The float64 reference goes through
+[`cholesky_upper`](../gptqmodel/utils/torch_linalg.py) because macOS
+Accelerate corrupts the heap on its raw `uplo='U'` path; see
+[the write-up](macos-accelerate-upper-cholesky.md).
+
+### Host Hessians
+
+Apple silicon shares one memory pool between the CPU and the GPU, so a
+CPU-resident Hessian can take the same path: the matrix is staged to MPS for
+the factorization and the factor is moved back. The staging copy is a
+page-table update (0.9 ms for a 4096x4096 FP32 matrix), and the MPS Cholesky
+plus the Metal inverse still beat the CPU LAPACK chain by a wide margin. The
+factor is FP32 and returns on the caller's device, so nothing downstream
+changes.
+
+The host path only engages from 2048 rows. Below that the exact-symmetry check
+that gates it -- a full host scan, 8.5 ms at 4096 -- is most of the work, and a
+1024-row matrix only nets about 1.0x.
+
+| Hessian | Torch CPU vs FP64 | Metal vs FP64 | Metal vs Torch CPU |
+| --- | ---: | ---: | ---: |
+| 1024x1024 | 5.7e-7 | 5.7e-7 | 0.0 |
+| 2048x2048 | 8.1e-7 | **1.9e-7** | 8.3e-7 |
+| 4096x4096 | 1.1e-6 | **2.4e-7** | 1.2e-6 |
+
+Full `recover_damped_hessian_factor`, median of 15 warm runs on M5 Ultra:
+
+| Hessian | Torch CPU | Metal | Speedup |
+| --- | ---: | ---: | ---: |
+| 1024x1024 | 5.67 ms | 5.69 ms | 1.00x |
+| 2048x2048 | 31.12 ms | **8.95 ms** | **3.48x** |
+| 4096x4096 | 179.80 ms | **25.99 ms** | **6.92x** |
+
+Reproduce with `.venv/bin/python -m tests.benchmark_mlx_linalg_mps --host --verify`.
+
+### Where it runs
+
+`recover_damped_hessian_factor` is shared by GPTQ, QQQ, Tetra and FITQ, so all
+four pick the Metal factor up at once. NVFP4 (`_damped_inverse_factor`) and
+VPTQ (`_inverse_hessian_cholesky`) call the same primitive for their Hessian
+inverses, and VPTQ's damp no longer calls `float64` on MPS. The Tenstorrent
+block-float GPTQ solve (`_inverse_upper_factor` in
+`gptqmodel/utils/tt_blockfloat_quant.py`) uses it for its FP32 Hessian and
+keeps the `inv` plus upper Cholesky pair only as the fallback.
+
+The Metal path only engages when the matrix is FP32 and exactly symmetric, at
+least 1024 rows on MPS or 2048 rows on the host. Anything else -- including an
+asymmetric Hessian, where mirroring would read the other triangle -- falls
+back to the torch sequence, so the factor stays reproducible. Set
+`GPTQMODEL_DISABLE_MLX_LINALG=1` to force the torch path. A factor that turns
+non-finite raises `torch._C._LinAlgError`, exactly like `cholesky_inverse`, so
+the damp-retry walk selects the same `damp` value on both paths.
 
 ## Not in scope
 

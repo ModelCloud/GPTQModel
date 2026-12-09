@@ -272,7 +272,7 @@ def test_cold_first_forward_under_fullgraph_compile():
 
 @pytest.mark.gpu
 @pytest.mark.skipif(not CUDA, reason="GPU required")
-def test_warm_fullgraph_compile_traces_the_native_path():
+def test_warm_fullgraph_compile_preserves_per_token_quantization():
     kernel = _kernel().to("cuda")
     x = torch.randn(8, 64, device="cuda", dtype=torch.float16)
     if not kernel._can_use_scaled_mm(x):

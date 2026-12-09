@@ -71,7 +71,17 @@ token_path_before = str(hf_constants.HF_TOKEN_PATH)
 import gptqmodel  # noqa: F401 - the import under test
 
 after = snapshot()
-import datasets.config as datasets_config
+from gptqmodel.models.ports.native.llama.tokenization_llama import LlamaTokenizer
+from gptqmodel.utils.hf import load_hf_tokenizer
+from tokenicer.equivalence import transformers_class_name
+
+tokenizer = LlamaTokenizer(vocab={"<unk>": 0, "<s>": 1, "</s>": 2, "x": 3}, merges=[], add_prefix_space=False)
+loaded = load_hf_tokenizer(tokenizer)
+assert transformers_class_name(type(loaded)) == "LlamaTokenizer"
+assert loaded("x", add_special_tokens=False).input_ids == [3]
+after_tokenizer = snapshot()
+
+from datashoal import hub as datashoal_hub
 
 child_code = '''
 import json
@@ -90,11 +100,12 @@ child = subprocess.run([sys.executable, "-c", child_code], capture_output=True, 
 Path(sys.argv[1]).write_text(json.dumps({
     "before": before,
     "after": after,
+    "after_tokenizer": after_tokenizer,
     "hf_home_before": hf_home_before,
     "hub_cache_before": hub_cache_before,
     "token_path_before": token_path_before,
     "parent_hub_cache_after": str(hf_constants.HF_HUB_CACHE),
-    "datasets_cache": str(datasets_config.HF_DATASETS_CACHE),
+    "datasets_cache": str(Path(os.environ.get("HF_DATASETS_CACHE", datashoal_hub._home() / "datasets"))),
     "child": json.loads(child.stdout) if child.returncode == 0 else None,
     "child_rc": child.returncode,
     "child_stderr": child.stderr[-2000:],
@@ -178,6 +189,7 @@ def test_import_leaves_unset_hf_cache_variables_unset(tmp_path):
 
     assert payload["before"] == dict.fromkeys(HF_CACHE_ENV_VARS)
     assert payload["after"] == dict.fromkeys(HF_CACHE_ENV_VARS)
+    assert payload["after_tokenizer"] == payload["before"]
     # The constants read before the import stay the caller's constants.
     assert payload["parent_hub_cache_after"] == payload["hub_cache_before"]
 
@@ -190,6 +202,7 @@ def test_explicit_hf_home_is_preserved(tmp_path):
 
     assert payload["after"] == {"HF_HOME": str(custom_home), "HF_HUB_CACHE": None,
                                 "TRANSFORMERS_CACHE": None, "HF_MODULES_CACHE": None}
+    assert payload["after_tokenizer"] == payload["before"]
     assert Path(payload["datasets_cache"]) == custom_home / "datasets"
 
 
@@ -201,6 +214,7 @@ def test_explicit_hf_hub_cache_is_preserved_while_derived_variables_are_removed(
 
     assert payload["after"] == {"HF_HOME": None, "HF_HUB_CACHE": str(custom_hub),
                                 "TRANSFORMERS_CACHE": None, "HF_MODULES_CACHE": None}
+    assert payload["after_tokenizer"] == payload["before"]
     assert Path(payload["datasets_cache"]) == Path(payload["hf_home_before"]) / "datasets"
 
 

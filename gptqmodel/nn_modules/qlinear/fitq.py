@@ -19,6 +19,7 @@ GEMM/GEMV.
 from __future__ import annotations
 
 import math
+import struct
 from typing import Any, Dict, Optional
 
 import torch
@@ -31,6 +32,7 @@ from ...quantization.config import fitq_code_name
 from ...utils.arch import cuda_capability
 from ...utils.backend import BACKEND
 from . import WeightOnlyQuantLinear
+from ._checkpoint_layout import fitq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_epilogue_context
 from ._runtime_cache import tensor_cache_key
@@ -40,11 +42,11 @@ CODE_ORDER = ("t2", "t2p5", "t3", "t3p5", "t4", "t5", "t6")
 
 
 def _f32_bits(value: float) -> int:
-    return int(torch.tensor([value], dtype=torch.float32).view(torch.int32).item())
+    return struct.unpack("<i", struct.pack("<f", float(value)))[0]
 
 
 def _bits_f32(bits: int) -> float:
-    return float(torch.tensor([bits], dtype=torch.int32).view(torch.float32).item())
+    return struct.unpack("<f", struct.pack("<i", int(bits)))[0]
 
 
 class FITQLinear(WeightOnlyQuantLinear):
@@ -82,6 +84,10 @@ class FITQLinear(WeightOnlyQuantLinear):
     QUANT_TYPE = "fitq"
     # At most 2^22 FP32 values (~16 MiB) of decoded weight per tile.
     DECODE_TILE_VALUES = 1 << 22
+
+    @classmethod
+    def checkpoint_tensor_rules(cls, module_config):
+        return fitq_tensor_rules(module_config)
 
     def __init__(
         self,
@@ -230,6 +236,38 @@ class FITQLinear(WeightOnlyQuantLinear):
     def validate_meta(self) -> None:
         self._host_meta()
 
+    def _validate_loaded_state(self) -> None:
+        tiles = (self.out_features // codec.TILE) * (self.in_features // codec.TILE)
+        expected = {
+            "fitq_streams": ((tiles, self.code.W), torch.int32),
+            "fitq_s_row": ((self.out_features,), torch.int16),
+            "fitq_sign_in": ((-(-self.in_features // 32),), torch.int32),
+            "fitq_sign_out": ((-(-self.out_features // 32),), torch.int32),
+            "fitq_meta": ((4,), torch.int32),
+        }
+        for name, (shape, dtype) in expected.items():
+            tensor = getattr(self, name, None)
+            if not isinstance(tensor, torch.Tensor):
+                raise ValueError(f"{type(self).__name__} `{self.name}`: missing buffer `{name}`.")
+            if tuple(tensor.shape) != shape or tensor.dtype != dtype:
+                raise ValueError(
+                    f"{type(self).__name__} `{self.name}`: buffer `{name}` must be "
+                    f"{dtype} {shape}, got {tensor.dtype} {tuple(tensor.shape)}."
+                )
+        s_row = self.s_row_f16()
+        valid = torch.isfinite(s_row) & (s_row >= 0)
+        if not bool(valid.all()):
+            index = int((~valid).nonzero()[0].item())
+            raise ValueError(
+                f"{type(self).__name__} `{self.name}`: buffer `fitq_s_row` must contain "
+                f"finite non-negative fp16 row scales (first invalid at index {index})."
+            )
+
+    def post_init(self, **kwargs):
+        self._validate_loaded_state()
+        self.validate_meta()
+        super().post_init(**kwargs)
+
     def _validate_meta_fields(self, code_index: int, rot_in: int, rot_out: int, unit: float) -> None:
         if not 0 <= code_index < len(CODE_ORDER):
             raise ValueError(f"FITQLinear `{self.name}`: invalid checkpoint code index {code_index}.")
@@ -375,10 +413,73 @@ class FITQLinear(WeightOnlyQuantLinear):
         return True, None
 
 
+class FITQCpuLinear(FITQLinear):
+    """FITQ linear decoded by the native CPU extension (``gptqmodel_fitq_cpu``).
+
+    The decode op fills one bounded FP32 tile-row block at a time and BLAS
+    multiplies it, so the module never retains a decoded weight matrix. It
+    reproduces :meth:`FITQLinear._rotated_rows` bit for bit and falls back to
+    the portable Torch decode when the extension cannot be built.
+    """
+
+    SUPPORTS_BACKENDS = [BACKEND.FITQ_CPU]
+    SUPPORTS_METHODS = [METHOD.FITQ]
+    SUPPORTS_FORMATS = {FORMAT.FITQ: 105}
+    SUPPORTS_BITS = [2, 2.5, 3, 3.5, 4, 5, 6]
+    SUPPORTS_SHARDS = True
+    SUPPORTS_TRAINING = False
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
+    SUPPORTS_GRAPH_CAPTURE = False
+    SUPPORTS_COMPILE_EAGER_REASON = "FITQ CPU decode is an opaque torch.ops call."
+    SUPPORTS_AUTO_PADDING = False
+    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [16]
+    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [16]
+    SUPPORTS_DEVICES = [DEVICE.CPU]
+    SUPPORTS_PLATFORM = [PLATFORM.ALL]
+    SUPPORTS_PACK_DTYPES = [torch.int32]
+    SUPPORTS_ADAPTERS = []
+    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    QUANT_TYPE = "fitq_cpu"
+
+    def __init__(self, *args, backend: BACKEND = BACKEND.FITQ_CPU, **kwargs):
+        super().__init__(*args, backend=backend, **kwargs)
+
+    def _cpu_decode_ops(self):
+        from ...utils import fitq_cpu
+
+        return fitq_cpu.cpu_ops()
+
+    def _rotated_rows(self, row_start: int, row_end: int) -> torch.Tensor:
+        """Decode ``W~[row_start:row_end]`` with the native CPU op."""
+
+        ops = self._cpu_decode_ops()
+        if ops is None:
+            return super()._rotated_rows(row_start, row_end)
+        code = self.code
+        family = 0 if not code.split else (1 if code.is_q2 else 2)
+        return ops.dequant_rows(
+            self.fitq_streams,
+            self.s_row_f16(),
+            code.L,
+            code.trellis_kS,
+            family,
+            code.sc,
+            code.delta,
+            code.f_bits,
+            code.centre,
+            self.unit,
+            self.out_features,
+            self.in_features,
+            row_start,
+            row_end,
+        )
+
+
 GEMV_MAX_TOKENS = 8
-# Fused decode + tensor-core GEMM up to this many tokens; above it the decoded bf16
-# matrix is amortized over enough token tiles that dequant + vendor GEMM wins
-# (measured on RTX 4090 and Radeon AI PRO R9700).
+# Fused decode + tensor-core GEMM up to this many tokens for fp16/bf16
+# activations; above it the decoded matrix is amortized over enough token tiles
+# that dequant + vendor GEMM wins (measured on RTX 4090 and Radeon AI PRO R9700).
+# FP32 activations skip the tensor-core path and use the fp32 prefill GEMM.
 MMA_MAX_TOKENS = 64
 
 
@@ -393,10 +494,13 @@ def _chunk(width: int, block: int) -> int:
 class FITQCudaLinear(FITQLinear):
     """FITQ linear with native CUDA / ROCm RDNA4 kernels (``gptqmodel_ext/fitq``).
 
-    Up to 8 tokens use a register-decode GEMV; up to 64 a fused tile-decode +
-    tensor-core GEMM (mma.sync on NVIDIA, WMMA on RDNA4). Neither materializes
-    the weight. Larger batches decode the tiles to a bf16 workspace and run one
-    vendor GEMM, amortizing the decode over the batch. Both paths share the native input
+    Up to 8 tokens use a register-decode GEMV with fp32 FMA. Up to 64 tokens
+    use a fused tile-decode + tensor-core GEMM in the activation dtype
+    (``mma.sync`` on NVIDIA, WMMA on RDNA4): fp16 activations use fp16 tensor
+    cores and bf16 activations use bf16. Neither path materializes the weight.
+    Larger batches decode the tiles to the activation dtype and run one vendor
+    GEMM, amortizing the decode over the batch; fp32 activations keep an fp32
+    GEMM instead of being rounded to bf16. Both paths share the native input
     rotation and the fused epilogue (centre, row scale, inverse output
     rotation, bias, cast).
     """
@@ -497,6 +601,8 @@ class FITQCudaLinear(FITQLinear):
         return splits
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self.input_rows(x) == 0:
+            return self.empty_linear_output(x)
         st = self._native_state
         if st is None or st["device"] != x.device or "ops" not in st:
             if x.device.type != "cuda" or self.adapter is not None or x.device != self.fitq_streams.device:

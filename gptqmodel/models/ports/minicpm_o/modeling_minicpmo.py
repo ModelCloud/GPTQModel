@@ -40,7 +40,6 @@ from torch.nn.init import trunc_normal_
 from torch.nn.utils.parametrizations import weight_norm
 from tqdm import tqdm
 from transformers import PreTrainedModel
-from transformers.activations import ACT2FN
 from transformers.cache_utils import DynamicCache, EncoderDecoderCache
 from transformers.generation.logits_process import TopKLogitsWarper, TopPLogitsWarper
 from transformers.integrations import is_deepspeed_zero3_enabled
@@ -48,6 +47,8 @@ from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, ModelOutput
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.qwen2.configuration_qwen2 import Qwen2Config
@@ -1362,7 +1363,7 @@ class MiniCPMO(MiniCPMOPreTrainedModel):
 
         # save inputs_embeds to file
         if output_tts_inputs_embeds_path:
-            from safetensors.torch import save_file
+            from gptqmodel.utils.safe import safetensors_save_file as save_file
 
             save_file({"inputs_embeds": inputs_embeds.contiguous()}, output_tts_inputs_embeds_path)
 

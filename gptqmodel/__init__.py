@@ -467,21 +467,32 @@ from .quantization import (
     AutoDtypeCast,
     AWQConfig,
     BaseQuantizeConfig,
+    BitsAndBytesConfig,
     CalibrationConfig,
+    CodebookConfig,
+    CodeBookSearchConfig,
     CPTCConfig,
+    CPTCodebookConfig,
     EBSSConfig,
+    EXL3Config,
     FITQConfig,
     FOEMConfig,
+    FP8Config,
     G2PTQConfig,
     GGUFConfig,
     GPTAQConfig,
     GPTQConfig,
     JointQConfig,
+    LLVQConfig,
+    MacaqConfig,
     MoEQuantConfig,
     MSEConfig,
+    NF12Config,
     NormConfig,
     NormType,
+    NVFP4Config,
     OstQuantConfig,
+    ParoConfig,
     QQQConfig,
     QuantizeConfig,
     QuantizeEmbed,
@@ -489,13 +500,18 @@ from .quantization import (
     RTNConfig,
     SINQConfig,
     TelemetryConfig,
+    TetraConfig,
+    TTBlockfloatConfig,
     TWLAConfig,
+    VPTQConfig,
     WeightOnlyConfig,
 )
 from .reshard import ShardConfig, ShardLayout, reshard
 from .utils import BACKEND, PROFILE
+from .utils.engram import EngramConfig
 from .utils.leapquant import LeapQuantConfig
 from .utils.p2p import P2PConfig
+from .utils.sealkv import SealKVConfig
 from .utils.turboquant import TurboQuantConfig
 from .version import __version__
 

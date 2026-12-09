@@ -38,7 +38,7 @@ def paro_gsq_basis(weight, inputs, pairs, theta, channel_scales, *, group_size, 
         raise ValueError("Paro GSQ pairs must be integer permutations")
     grouped_pairs = pairs.reshape(pairs.shape[0], width // group, group).long()
     expected = torch.arange(group, device=pairs.device).expand_as(grouped_pairs)
-    if not torch.equal(grouped_pairs.sort(dim=-1).values, expected):
+    if not torch.equal(grouped_pairs.sort(dim=-1, stable=True).values, expected):
         raise ValueError("Paro GSQ pairs must be disjoint permutations within each group")
     if channel_scales.numel() != width:
         raise ValueError("Paro GSQ requires one exported channel scale per input")

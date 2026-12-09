@@ -7,12 +7,6 @@ description: Validate quantization math, packed formats, and inference kernels a
 
 # Torch oracle for numerical changes
 
-> **Contracts first.** Read and honour [`contracts/`](../../../contracts/README.md)
-> before acting. In particular, read the
-> [kernel forward dtype contract](../../../contracts/kernel/forward-dtype.md):
-> one activation dtype per module, and output dtype equals input dtype. A
-> different dtype on a later call is a bug. Contracts outrank this skill.
-
 ## At a glance
 
 For changes or audits of quantizers, packers, inference kernels, dispatch,
@@ -110,6 +104,41 @@ including dispatch and fallbacks. Select regressions from the
   or add the bias to a wide native result. Exercise the supported fallback or
   explicit rejection when the native path cannot honor the contract.
 
+## Deferred scaling
+
+When a kernel applies a weight scale in an epilogue instead of to the weight,
+bound the reduction on the **unscaled** operands. A decoded weight inside the
+activation dtype's finite range does not make the unscaled product safe: a
+large inverse scale (or a small multiplier) multiplies the stored codes, so an
+otherwise finite result can exceed the accumulator's range before the epilogue
+divides it back (for example an FP32 reduction feeding a BF16 output). Test an
+activation at the top of its dtype range with a scale that decodes the stored
+code to an ordinary weight, and require a finite output equal to the
+decoded-weight oracle. When the unscaled bound can overflow, move an exact
+power-of-two part of the scale before the multiply-add, or take the
+scale-before-multiply path, and keep the residual in the wide epilogue.
+
+Test a row containing both large and small activations with an output that
+selects the small term. A power-of-two shift can push that term into the
+subnormal range or to zero. Also test a finite bias that cancels a product
+outside the accumulator's range. Keep enough range through magnitude
+restoration, weight scaling, and bias addition to round only the final result.
+
+## Kernel scale operands
+
+Check that every scale handed to a native kernel is representable in the dtype
+the kernel reads, not only that the source scale is finite. Converting a stored
+inverse scale to a multiplier can overflow the kernel's FP32 operand: a finite
+`2**-128` inverse scale has no finite FP32 reciprocal, so the kernel returns
+`inf`/`NaN` even when the decoded weight and the final output are representable.
+When the transformed multiplier overflows, preserve the activation
+quantization contract and bound the decoded weight as well as the final dot
+product. For tensor and row scales, reduce the unscaled codes in FP32 and
+apply scales and bias in FP64 when a decoded weight can exceed FP32. Cover the
+native boundary, a decoded weight outside FP32 with a finite final result,
+and a zero row. Check any cached verdict against the live scale payload before
+using it during capture or tracing.
+
 ## Acceptance limits
 
 - **Quantization:** Packed codes, indices, and other discrete outputs must match
@@ -156,6 +185,26 @@ For reductions use same-sign extremal terms so cancellation cannot hide wrap;
 check the scaled public output as well as the [raw sum](../../../tests/test_qqq_jit.py).
 For offsets, probe the index arithmetic without allocating an oversized tensor.
 
+## Deterministic ordering
+
+Follow the [deterministic ordering contract](../../../contracts/quantization/deterministic-ordering.md)
+for any column permutation, `g_idx` layout, candidate pool or beam search:
+
+- Write `torch.sort(..., stable=True)` / `torch.argsort(..., stable=True)`,
+  including value-only sorts and permutation inverses. Never use `torch.topk`
+  for a quantization decision; use `deterministic_topk`. It equals a stable
+  sort's first `k` on every device and costs about one extra candidate over
+  native `topk`.
+- Do not break ties with `eps * index` or jitter. Zero ties survive scaling,
+  and a float offset can reorder nearly equal values.
+- Test with ties: all-equal, few levels, `0.0`/`-0.0`, `inf` masks, and for
+  top-k, ties straddling position `k`. Compare CPU and CUDA indices with
+  `torch.equal`. Random-only inputs do not test this.
+- Report the speed against the replaced call. If a deterministic path costs
+  more than a few percent of the enclosing quantization step, change the
+  approach (for example, redo only the rows that have ties) instead of
+  accepting the slowdown.
+
 ## Running and reporting
 
 Use representative sizes and supported dtypes. Synchronize asynchronous
@@ -191,6 +240,11 @@ caused by low-precision output rounding.
 Cover each execution path used by the kernel, including native and dense
 fallback paths when both exist. If FP16 or BF16 is unsupported, test its
 explicit rejection and document the limitation instead of omitting that dtype.
+
+For shape-dependent dispatch, trace the operand that each kernel rounds.
+GEMV can consume a scaled operand in FP32 while GEMM stages the folded weight
+in FP16. Derive each path's range checks from that operand and compare both
+for the [same packed weights and repeated input row](../gptqmodel-regression-test-design/SKILL.md#when-batch-size-changes-where-a-weight-rounds).
 
 For a graph-capture claim, warm up the actual format on device, capture, then
 replay with changed input and compare with eager output. A compile trace alone

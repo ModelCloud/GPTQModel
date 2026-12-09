@@ -94,6 +94,8 @@ def test_conditioned_decoder_cross_attention(family):
     }
     if family == "xmod":
         options.update(languages=["en_XX", "fr_XX"], pre_norm=True, ln_before_adapter=False, adapter_layer_norm=True)
+    elif family == "electra":
+        options.update(hidden_act="relu", embedding_size=8)
     elif family == "ernie":
         options["use_task_id"] = True
     elif family == "roformer":

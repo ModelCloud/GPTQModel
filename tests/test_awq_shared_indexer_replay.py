@@ -28,6 +28,7 @@ import torch
 from gptqmodel import GPTQModel
 from gptqmodel.looper.input_cache import InputCache
 from gptqmodel.quantization.config import FORMAT, AWQConfig, CalibrationConfig
+from gptqmodel.utils.exl3_router_candidates import RECOVERY_GROUP_POLICY_ATTR, RECOVERY_GROUP_POLICY_CONTRACT
 from tests.tiny_remote_models import build_wordlevel_tokenizer
 
 
@@ -44,7 +45,7 @@ def _awq_config():
     )
 
 
-def _tiny_glm_moe_dsa_checkpoint(tmp_path):
+def _tiny_glm_moe_dsa_checkpoint(tmp_path, *, n_group=1):
     from transformers.models.glm_moe_dsa.configuration_glm_moe_dsa import (
         GlmMoeDsaConfig,
     )
@@ -71,6 +72,8 @@ def _tiny_glm_moe_dsa_checkpoint(tmp_path):
         n_routed_experts=4,
         n_shared_experts=1,
         num_experts_per_tok=2,
+        n_group=n_group,
+        topk_group=1,
         vocab_size=128,
         max_position_embeddings=64,
         first_k_dense_replace=1,
@@ -88,7 +91,7 @@ def _tiny_glm_moe_dsa_checkpoint(tmp_path):
     return model_dir
 
 
-def _tiny_glm5_next_checkpoint(tmp_path):
+def _tiny_glm5_next_checkpoint(tmp_path, *, n_group=1):
     from gptqmodel.models.definitions.glm5_next import _attach_glm5_next_mtp
     from gptqmodel.models.ports.native.glm5_next.configuration_glm5_next import (
         Glm5NextConfig,
@@ -112,6 +115,8 @@ def _tiny_glm5_next_checkpoint(tmp_path):
         n_routed_experts=4,
         n_shared_experts=1,
         num_experts_per_tok=2,
+        n_group=n_group,
+        topk_group=1,
         q_lora_rank=16,
         kv_lora_rank=16,
         qk_nope_head_dim=16,
@@ -193,7 +198,8 @@ def _capture_consumer_inputs(hf_model, consumer, *, batches, seq_len):
     decoder_kwargs = []
 
     def attention_hook(module, args, kwargs):
-        attention_inputs.append(kwargs["hidden_states"].detach().clone())
+        hidden_states = args[0] if args else kwargs["hidden_states"]
+        attention_inputs.append(hidden_states.detach().clone())
 
     def layer_hook(module, args, kwargs):
         decoder_kwargs.append(
@@ -211,9 +217,10 @@ def _capture_consumer_inputs(hf_model, consumer, *, batches, seq_len):
     ]
     generator = torch.Generator().manual_seed(3)
     try:
-        for _ in range(batches):
+        for batch in range(batches):
             input_ids = torch.randint(5, 128, (2, seq_len), generator=generator)
             attention_mask = torch.ones_like(input_ids)
+            attention_mask[1, :1 + batch % 3] = 0
             with torch.no_grad():
                 hf_model(
                     input_ids=input_ids,
@@ -246,7 +253,7 @@ def _replay_shared_attention(qmodel, hf_model, consumer, feature_name, capture):
     cache = InputCache(
         layer_inputs=[[tensor] for tensor in attention_inputs],
         layer_input_kwargs=layer_input_kwargs,
-        position_ids=[kwargs["position_ids"] for kwargs in decoder_kwargs],
+        position_ids=[kwargs.get("position_ids") for kwargs in decoder_kwargs],
         attention_masks=[kwargs["attention_mask"] for kwargs in decoder_kwargs],
     )
 
@@ -303,12 +310,30 @@ def _reference_attention_output(consumer, capture):
     return torch.cat(outputs, dim=0)
 
 
+@pytest.mark.parametrize(("builder", "router_path"), [
+    (_tiny_glm_moe_dsa_checkpoint, "model.layers.1.mlp.gate"),
+    (_tiny_glm5_next_checkpoint, "model.language_model.layers.3.mlp.gate"),
+], ids=["glm-moe-dsa", "glm5-next"])
+def test_glm_checkpoint_load_binds_router_geometry(tmp_path, builder, router_path):
+    model = _load(builder(tmp_path, n_group=2)).model
+    router = model.get_submodule(router_path)
+    config = model.config.get_text_config()
+    assert router.top_k == config.num_experts_per_tok
+    assert (router.num_group, router.topk_group) == (2, 1)
+    assert getattr(router, RECOVERY_GROUP_POLICY_ATTR) == {
+        "contract": RECOVERY_GROUP_POLICY_CONTRACT,
+        "num_groups": 2,
+        "topk_groups": 1,
+    }
+
+
 def test_glm_moe_dsa_shared_indexer_replay_is_per_batch(tmp_path):
     gptq_model = _load(_tiny_glm_moe_dsa_checkpoint(tmp_path))
     hf_model = gptq_model.model
     producer, consumer = hf_model.model.layers[0], hf_model.model.layers[1]
     assert hf_model.config.indexer_types == ["full", "shared"]
     assert consumer.self_attn.skip_topk is True
+    assert not hasattr(consumer.self_attn, "indexer")
     assert producer.self_attn.skip_topk is False
 
     capture = _capture_consumer_inputs(hf_model, consumer, batches=16, seq_len=8)
@@ -339,6 +364,7 @@ def test_glm5_next_shared_indexer_replay_is_per_batch(tmp_path):
     text_config = hf_model.config.text_config
     assert text_config.indexer_types[:2] == ["full", "shared"]
     assert consumer.self_attn.skip_topk is True
+    assert not hasattr(consumer.self_attn, "indexer")
     assert producer.self_attn.skip_topk is False
 
     capture = _capture_consumer_inputs(hf_model, consumer, batches=16, seq_len=8)

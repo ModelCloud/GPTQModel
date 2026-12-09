@@ -1,0 +1,136 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Parameter-free tensor operations shared by production and standalone decoders."""
+
+import torch
+from torch.nn import functional as F
+
+
+CUDA_PROJECTION_TILE_ROWS = 8
+
+
+def linear_with_checkpoint_bias(x, weight, bias):
+    input_dtype = x.dtype
+    output_shape = (*x.shape[:-1], weight.shape[0])
+    dtype = torch.promote_types(input_dtype, weight.dtype)
+    if bias is not None:
+        dtype = torch.promote_types(dtype, bias.dtype)
+        # The 2-D linear uses addmm even for strided batches. A separate
+        # low-precision matmul can overflow before the bias is added.
+        x = x.reshape(-1, x.shape[-1])
+        bias = bias.to(dtype)
+    with torch.autocast(x.device.type, enabled=False):
+        output = F.linear(x.to(dtype), weight.to(dtype), bias)
+    return output.to(input_dtype).reshape(output_shape)
+
+
+def fixed_row_projection(x, project, rows):
+    """Keep CUDA low-precision GEMM geometry independent of the token batch."""
+    if not rows or x.device.type != "cuda" or x.dtype not in (torch.float16, torch.bfloat16) or not x.numel():
+        return project(x)
+    flat = x.reshape(-1, x.size(-1))
+    outputs = []
+    for block in flat.split(rows):
+        count = block.size(0)
+        if count < rows:
+            block = torch.nn.functional.pad(block, (0, 0, 0, rows - count))
+        outputs.append(project(block)[:count])
+    output = outputs[0] if len(outputs) == 1 else torch.cat(outputs, dim=0)
+    return output.reshape(*x.shape[:-1], output.size(-1))
+
+
+def softcap_logits(logits, cap):
+    return logits if cap is None else (logits / cap).tanh() * cap
+
+
+def rms_norm(x, eps):
+    """Normalize the last dimension in float32 and restore the input dtype."""
+    values = x.float()
+    inverse_rms = torch.rsqrt(values.square().mean(dim=-1, keepdim=True) + eps)
+    return (values * inverse_rms).to(x.dtype)
+
+
+def rotary_cos_sin(position_ids, inv_freq, dtype, scaling=1.0, *, interleaved=False, position_scale=None):
+    """Build rotary tables for split-half or adjacent-pair channels."""
+    positions = position_ids.float().unsqueeze(-1)
+    if position_scale is not None:
+        positions = positions * position_scale
+    phase = positions * inv_freq.float()
+    angles = phase.repeat_interleave(2, dim=-1) if interleaved else torch.cat((phase, phase), dim=-1)
+    cos, sin = angles.cos(), angles.sin()
+    if not isinstance(scaling, (int, float)) or scaling != 1.0:
+        cos, sin = cos * scaling, sin * scaling
+    return cos.to(dtype), sin.to(dtype)
+
+
+def rotate_pairs(x, sin, cos):
+    """Rotate adjacent channels with one sine and cosine per pair."""
+    even, odd = x[..., ::2], x[..., 1::2]
+    return torch.stack((even * cos - odd * sin, odd * cos + even * sin), dim=-1).flatten(-2)
+
+
+def rotate_half(x):
+    left, right = x.chunk(2, dim=-1)
+    return torch.cat((-right, left), dim=-1)
+
+
+def apply_rotary(x, cos, sin):
+    """Rotate split-half channels using broadcast-compatible cosine and sine tables."""
+    return x * cos + rotate_half(x) * sin
+
+
+def apply_rotary_prefix(x, cos, sin):
+    """Apply split-half rotation to the channels covered by the rotary tables."""
+    width = cos.size(-1)
+    return torch.cat((apply_rotary(x[..., :width], cos, sin), x[..., width:]), dim=-1)
+
+
+def select_multimodal_rotary(table, sections):
+    """Select temporal, height and width channels for both halves of split-half RoPE."""
+    return torch.cat([chunk[i % 3] for i, chunk in enumerate(table.split(tuple(sections) * 2, dim=-1))], dim=-1)
+
+
+def softmax_expert_topk(logits, top_k, renormalize, *, stable=False):
+    """Route tokens in FP32 with the architecture's expert tie ordering."""
+    scores = logits.softmax(dim=-1, dtype=torch.float32)
+    if stable:
+        indices = scores.argsort(dim=-1, descending=True, stable=True)[..., :top_k]
+        weights = scores.gather(-1, indices)
+    else:
+        weights, indices = scores.topk(top_k, dim=-1)
+    if renormalize:
+        weights = weights / weights.sum(dim=-1, keepdim=True)
+    return weights.to(logits.dtype), indices
+
+
+def dbrx_topk(probabilities, top_k, norm_order, uniform=False):
+    """Select DBRX expert weights and apply the configured p-norm."""
+    weights, indices = probabilities.topk(top_k, dim=-1)
+    if norm_order:
+        weights = weights / weights.norm(p=norm_order, dim=-1, keepdim=True)
+    if uniform:
+        indices = (torch.arange(indices.numel(), device=indices.device) % probabilities.shape[-1]).reshape_as(indices)
+    return weights, indices
+
+
+def scaled_embedding_ids(weight, scale, embeddings):
+    """Recover exact token rows without allocating a vocabulary-by-sequence table."""
+    scale = torch.as_tensor(scale, device=weight.device, dtype=weight.dtype)
+    sorted_values, order = (weight[:, 0] * scale).sort(stable=True)
+    values = embeddings[..., 0].contiguous().flatten()
+    starts = torch.searchsorted(sorted_values, values).tolist()
+    ends = torch.searchsorted(sorted_values, values, right=True).tolist()
+    result = []
+    for row, start, end in zip(embeddings.flatten(0, 1), starts, ends):
+        candidates = order[start:end]
+        matched = candidates[(weight[candidates] * scale == row).all(-1)]
+        if not matched.numel():
+            raise RuntimeError("Pass per_layer_inputs when using custom embeddings")
+        result.append(matched[0])
+    return torch.stack(result).reshape(embeddings.shape[:2])
+
+
+def positions_from_nonpadding_ids(input_ids, padding_idx, past_length):
+    """Assign nonpadding tokens sequential positions above the padding index."""
+    valid = input_ids.ne(padding_idx)
+    return (valid.cumsum(-1) + past_length) * valid + padding_idx

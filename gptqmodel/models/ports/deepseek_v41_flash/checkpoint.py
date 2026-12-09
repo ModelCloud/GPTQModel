@@ -4,15 +4,13 @@
 """Indexed loading of the original FP8/FP4 DeepSeek V4.1 shards."""
 
 import json
-import math
 from collections import defaultdict
-from contextlib import contextmanager
 from pathlib import Path
-from types import SimpleNamespace
 
 import torch
-from safetensors import safe_open
 from transformers.utils.hub import cached_file, cached_files, extract_commit_hash
+
+from gptqmodel.weight_loader import safe_open
 
 from ....exllamav3.q4nx import Q4NX_MULTIPLIER
 from ....quantization.config import METHOD
@@ -26,7 +24,6 @@ from ....utils.offload import _read_safetensors_header
 from ....utils.torch import as_torch_device
 from ....utils.vram import compute_module_sizes
 from ..._const import DEVICE, normalize_device
-from ...writer import _torch_dtype_from_safetensors_name
 from .layers import V41MarlinLinear, V41NativeMXLinear, V41PackedLinear
 
 
@@ -225,29 +222,6 @@ def _read_tensor(shard, source, template, device):
     return value.to(device=device, dtype=target_dtype)
 
 
-@contextmanager
-def _read_engram_shard_ranges(path):
-    """Read the resident tensors beside an Engram table without read-ahead over the table."""
-    base, header = _read_safetensors_header(path)
-    with open(path, "rb") as stream:
-        def get_tensor(name):
-            entry = header[name]
-            dtype = _torch_dtype_from_safetensors_name(entry["dtype"])
-            shape = tuple(entry["shape"])
-            start, end = entry["data_offsets"]
-            if start < 0 or end - start != math.prod(shape) * dtype.itemsize:
-                raise ValueError(f"Invalid DeepSeek V4.1 checkpoint extent for {name}")
-            if end == start:
-                return torch.empty(shape, dtype=dtype)
-            stream.seek(base + start)
-            payload = bytearray(end - start)
-            if stream.readinto(payload) != len(payload):
-                raise ValueError(f"Truncated DeepSeek V4.1 checkpoint tensor {name}")
-            return torch.frombuffer(payload, dtype=dtype).reshape(shape)
-
-        yield SimpleNamespace(get_tensor=get_tensor)
-
-
 def _configure_projection_backends(model, placements, backend):
     selected = {}
     if backend == BACKEND.TORCH:
@@ -361,7 +335,6 @@ def load_checkpoint(checkpoint, *, selection, dtype, device, placement, backend,
         if extra := actual_markers - expected_markers:
             raise ValueError(f"Unexpected DeepSeek V4.1 checkpoint tensor {min(extra)}")
     weight_map = index["weight_map"]
-    table_shards = {weight_map[name] for name in mapped_keys}
     for prefix, table in mapped_tables.items():
         table.bind(files[weight_map[prefix + ".weight"]], files[weight_map[prefix + ".scale"]], prefix)
     for name, tensors in shards.items():
@@ -369,10 +342,7 @@ def load_checkpoint(checkpoint, *, selection, dtype, device, placement, backend,
         if not resident:
             continue
         filename = files[name]
-        reader = _read_engram_shard_ranges(filename) if name in table_shards else safe_open(
-            filename, framework="pt", device="cpu",
-        )
-        with reader as shard:
+        with safe_open(filename, framework="pt", device="cpu") as shard:
             for source, target in resident.items():
                 value = _read_tensor(shard, source, expected[target], placements[target])
                 parent, _, leaf = target.rpartition(".")

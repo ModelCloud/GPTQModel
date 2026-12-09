@@ -191,17 +191,9 @@ def _add_text(example: dict[str, Any]) -> dict[str, Any]:
 
 
 def _load_parquet(path: Path) -> list[dict[str, Any]]:
-    import pandas as pd
+    from datashoal import Parquet
 
-    frame = pd.read_parquet(path)
-    if "messages" not in frame.columns:
-        raise ValueError(
-            f"Calibration parquet must contain a 'messages' column: {path}"
-        )
-    return [
-        _add_text({"messages": list(messages)})
-        for messages in frame["messages"].tolist()
-    ]
+    return [_add_text(row) for row in Parquet.load(path, columns=["messages"])]
 
 
 def load_calibration_data(
@@ -221,9 +213,9 @@ def load_calibration_data(
         elif path.is_dir() and (path / "calibration.parquet").exists():
             rows = _load_parquet(path / "calibration.parquet")
         else:
-            from datasets import load_dataset
+            from gptqmodel.utils.dataset_loader import load_dataset
 
-            dataset = load_dataset(str(path), dataset_name, split=dataset_split)
+            dataset = load_dataset(str(path), dataset_name, local_only=False, split=dataset_split)
             rows = [dict(row) for row in dataset.map(_add_text)]
     else:
         raise ValueError("One of --calibration-parquet or --dataset-path is required")

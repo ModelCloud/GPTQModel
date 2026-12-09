@@ -3,7 +3,7 @@
 """The vendored Transformers tree is exactly what scripts/vendor_transformers_ports.py generates.
 
 GPT-QModel's hand edits to vendored files are recorded as scripts/vendor_patches/<family>.patch and
-applied by the generator, so regenerating from Transformers 5.25 reproduces the committed tree byte for
+applied by the generator, so regenerating from Transformers 5.26 reproduces the committed tree byte for
 byte. native/MANIFEST.json pins every generated file (sha256, verbatim/patched/generated).
 """
 
@@ -52,6 +52,13 @@ def _patched_files():
     return found
 
 
+def test_all_native_modeling_modules_are_package_owned():
+    paths = {path.relative_to(NATIVE).as_posix() for path in NATIVE.glob("*/modeling_*.py")}
+    generator = _generator()
+    assert paths == {f"{family}/modeling_{family}.py" for family in generator.INDEPENDENT_FAMILIES}
+    assert paths.isdisjoint(_manifest())
+
+
 def test_manifest_pins_every_vendored_file():
     generator = _generator()
     manifest = _manifest()
@@ -68,14 +75,14 @@ def test_manifest_pins_every_vendored_file():
 
 
 def _transformers_source():
-    """The Transformers 5.25 package sources: $GPTQMODEL_TRANSFORMERS_SRC or the installed 5.25.1 wheel."""
+    """The Transformers 5.26 package sources: $GPTQMODEL_TRANSFORMERS_SRC or the installed 5.26.0 wheel."""
 
     explicit = os.environ.get("GPTQMODEL_TRANSFORMERS_SRC")
     if explicit:
         return Path(explicit)
     import transformers
 
-    if transformers.__version__ != "5.25.1":
+    if transformers.__version__ != "5.26.0":
         return None
     source = Path(transformers.__file__).resolve().parent
     return source if (source / "models").is_dir() else None
@@ -84,7 +91,7 @@ def _transformers_source():
 def test_generator_reproduces_the_committed_tree(tmp_path):
     source = _transformers_source()
     if source is None or not (source / "models").is_dir():
-        pytest.skip("Transformers 5.25 source tree not available")
+        pytest.skip("Transformers 5.26 source tree not available")
     generator = _generator()
     families = sorted(p.name for p in NATIVE.iterdir() if p.is_dir() and p.name not in {"auto", "__pycache__"})
     result = subprocess.run(
@@ -116,3 +123,49 @@ def test_patches_apply_strictly():
         generator.apply_patch(drifted, patch, "fam")
     with pytest.raises(SystemExit, match="not add or remove"):
         generator.make_patch("fam", before, {"m.py": before["m.py"], "new.py": "x\n"})
+
+
+def test_vendored_modules_omit_upstream_modular_editing_instructions():
+    for path in NATIVE.rglob("*.py"):
+        assert "This file was automatically generated from src/transformers/" not in path.read_text(), path
+
+def test_refresh_and_patch_recording_leave_independent_modeling_alone(tmp_path, monkeypatch):
+    generator = _generator()
+    source = tmp_path / "reference"
+    repo = tmp_path / "checkout"
+    family = "test_decoder"
+    name = "modeling_test_decoder.py"
+    reference = source / "models" / family
+    reference.mkdir(parents=True)
+    (reference / name).write_text("raise RuntimeError('reference only')\n")
+    (reference / "configuration_test_decoder.py").write_text("VERSION = 1\n")
+
+    generator._configure(source, repo)
+    local = generator.DEST / family / name
+    local.parent.mkdir(parents=True)
+    local.write_text("IMPLEMENTATION = 'local'\n")
+    monkeypatch.setattr(generator, "HAND_WRITTEN", generator.HAND_WRITTEN | {f"{family}/{name}"})
+    monkeypatch.setattr(generator, "PATCHES", tmp_path / "patches")
+
+    statuses = generator.vendor(family)
+    generator.record_patches([family])
+    assert local.read_text() == "IMPLEMENTATION = 'local'\n"
+    assert "configuration_test_decoder.py" in statuses
+    assert name not in statuses
+    assert not list(generator.PATCHES.glob("*.patch"))
+
+
+
+def test_generator_routes_activation_bindings_to_standalone():
+    source = (
+        "from ...activations import ACT2FN\n"
+        "if enabled:\n"
+        "    from transformers.activations import GELUTanh as TanhGELU\n"
+        "from ...cache_utils import DynamicCache\n"
+    )
+    assert _generator().rewrite(source) == (
+        "from gptqmodel_torch.activations import ACT2FN\n"
+        "if enabled:\n"
+        "    from gptqmodel_torch.activations import GELUTanh as TanhGELU\n"
+        "from transformers.cache_utils import DynamicCache\n"
+    )

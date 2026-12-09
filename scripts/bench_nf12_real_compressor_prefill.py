@@ -19,7 +19,7 @@ from pathlib import Path
 
 import torch
 import torch.nn.functional as F
-from safetensors import safe_open
+from gptqmodel.weight_loader import safe_open
 
 import gptqmodel_nf12 as nf12
 

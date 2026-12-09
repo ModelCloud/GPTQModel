@@ -81,6 +81,20 @@ def test_import_installs_every_construction_guard():
     assert getattr(modeling_utils.apply_patches, "_gptqmodel_global_state_guarded", False)
 
 
+def test_apply_patches_guard_forwards_its_mapping():
+    """The guard must pass the caller's mapping to Transformers' context manager."""
+
+    from transformers.models.qwen2 import modeling_qwen2
+
+    class Marker:
+        pass
+
+    original = modeling_qwen2.Qwen2MLP
+    with modeling_utils.apply_patches({"Qwen2MLP": Marker}):
+        assert modeling_qwen2.Qwen2MLP is Marker
+    assert modeling_qwen2.Qwen2MLP is original
+
+
 class _ForeignWindow:
     """Hold a transformers construction patch open on another thread."""
 

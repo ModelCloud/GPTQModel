@@ -98,14 +98,15 @@ class ChatGLMModel(ChatGLMPreTrainedModel):
     def set_input_embeddings(self, value):
         self.embedding.word_embeddings = value
 
-    def _prefix_cache(self, batch_size, device, dtype):
+    def _prefix_cache(self, batch_size, device, dtype, cache=None):
         """Prefix-tuning keys/values as an ordinary cache holding ``pre_seq_len`` positions."""
         tokens = torch.arange(self.pre_seq_len, device=device).unsqueeze(0).expand(batch_size, -1)
         prefix = self.dropout(self.prefix_encoder(tokens).to(dtype)).view(
             batch_size, self.pre_seq_len, self.num_layers * 2,
             self.config.num_key_value_heads, self.config.kv_channels,
         ).permute(2, 0, 3, 1, 4)
-        cache = DynamicCache(config=self.config)
+        if cache is None:
+            cache = DynamicCache(config=self.config)
         for index, (keys, values) in enumerate(prefix.split(2)):
             cache.update(keys, values, index)
         return cache
@@ -136,12 +137,7 @@ class ChatGLMModel(ChatGLMPreTrainedModel):
         past_length = cache.get_seq_length() if cache is not None else 0
         if self.pre_seq_len is not None:
             if not past_length:
-                prefix = self._prefix_cache(batch_size, device, inputs_embeds.dtype)
-                if cache is None:
-                    cache = prefix
-                else:
-                    for index, layer in enumerate(prefix.layers):
-                        cache.update(layer.keys, layer.values, index)
+                cache = self._prefix_cache(batch_size, device, inputs_embeds.dtype, cache=cache)
                 past_length = self.pre_seq_len
             if attention_mask is not None:
                 attention_mask = torch.cat((

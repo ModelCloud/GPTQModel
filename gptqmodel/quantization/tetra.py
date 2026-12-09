@@ -23,21 +23,27 @@ import transformers
 
 from ..looper.named_module import NamedModule
 from ..quantization.config import TetraConfig
+from ..utils.fallback import should_use_fallback
 from ..utils.logger import setup_logger
 from ..utils.p2p import safe_move_to
 from .gptq import recover_damped_hessian_factor
+from .quantizer import _neutralize_dead_columns
 from .tetra_codec import (
     DIM,
     RATIO,
     tetra_decode_words,
     tetra_encode_blocks,
     tetra_tables,
+    validate_tetra_rotation_width,
 )
 
 
 log = setup_logger()
 
 _HESSIAN_DTYPE = torch.float64
+# Bound the float64 weight scratch used to accumulate block norms, with room
+# for at least one whole block.
+_BLOCK_GAIN_CHUNK_BYTES = 16 * 1024 * 1024
 _TETRA_SEARCH = {
     "fast": {"scale_ratios": (1.0,), "shrinks": (1.0, 0.7)},
     "balanced": {"scale_ratios": (1.0, RATIO), "shrinks": (1.0, 0.7)},
@@ -66,15 +72,15 @@ class TetraRotation:
 
     ``m`` is the largest power of two dividing the width and ``k = n / m``.
     ``D`` is a random sign diagonal, ``H_m`` is the scaled Walsh-Hadamard
-    transform, and ``Q_odd`` is a small dense orthogonal block.
+    transform, and ``Q_odd`` is a small dense orthogonal block.  ``Q_odd`` is
+    stored as a ``k x k`` matrix and built with a QR decomposition, so widths
+    whose odd factor exceeds ``TETRA_MAX_ROTATION_K`` are rejected instead
+    of paying O(k^3) construction and O(k^2) payload per layer.
     """
 
     def __init__(self, n: int, seed: int):
-        if n <= 0:
-            raise ValueError("Tetra rotation needs a positive width")
         self.n = int(n)
-        self.m = self.n & -self.n
-        self.k = self.n // self.m
+        self.m, self.k = validate_tetra_rotation_width(self.n, context="TetraRotation")
         generator = torch.Generator(device="cpu").manual_seed(int(seed))
         signs = torch.where(torch.randn(self.n, generator=generator) < 0, -1.0, 1.0)
         if self.k > 1:
@@ -138,6 +144,39 @@ class TetraRotation:
         return self.apply_rows(first.t()).t()
 
 
+def _block_gains(
+    weight: torch.Tensor,
+    row_scales: torch.Tensor,
+    block: int,
+) -> torch.Tensor:
+    """Return every block's norm divided by its row scale.
+
+    Tile over rows and whole blocks so the weight scratch fits the budget
+    even when a row is wider than a tile. Each block is reduced in float64.
+    """
+
+    rows, columns = weight.shape
+    nblocks = columns // block
+    blocks = weight[:, : nblocks * block].reshape(rows, nblocks, block)
+    scales = row_scales.to(torch.float64).clamp_min(1e-12).expand(rows)
+    gains = torch.empty((rows, nblocks), dtype=torch.float64, device=weight.device)
+    max_blocks = max(1, _BLOCK_GAIN_CHUNK_BYTES // (block * 8))
+    blocks_per_chunk = min(nblocks, max_blocks)
+    rows_per_chunk = max_blocks // blocks_per_chunk
+    for row_start in range(0, rows, rows_per_chunk):
+        row_stop = row_start + rows_per_chunk
+        chunk_scales = scales[row_start:row_stop].unsqueeze(1)
+        for block_start in range(0, nblocks, blocks_per_chunk):
+            block_stop = block_start + blocks_per_chunk
+            # Own the scratch before squaring, including for float64 inputs.
+            chunk = blocks[row_start:row_stop, block_start:block_stop].to(torch.float64, copy=True)
+            chunk.square_()
+            norms = chunk.sum(dim=-1).sqrt_()
+            del chunk
+            gains[row_start:row_stop, block_start:block_stop] = norms / chunk_scales
+    return gains.flatten()
+
+
 def fit_gain_centroids(
     weight: torch.Tensor,
     row_scales: torch.Tensor,
@@ -148,22 +187,20 @@ def fit_gain_centroids(
 ) -> torch.Tensor:
     """Two-level Lloyd-Max fit of block norms relative to the row scale.
 
+    ``row_scales`` can supply one scale per row or one shared scale.
     The fit is deterministic: when there are more gains than ``sample_limit``,
     it uses a stratified sample of the sorted gains instead of a random
     permutation, so repeated fits on the same weights are bit-identical.
     """
 
-    rows, columns = weight.shape
-    nblocks = columns // block
+    nblocks = weight.shape[1] // block
     if nblocks == 0:
         return torch.ones(2, dtype=torch.float32, device=weight.device)
-    blocks = weight[:, : nblocks * block].reshape(rows, nblocks, block)
-    norms = torch.sqrt((blocks.to(torch.float64) ** 2).sum(dim=-1))
-    gains = (norms / row_scales.to(torch.float64).clamp_min(1e-12).unsqueeze(1)).reshape(-1)
+    gains = _block_gains(weight, row_scales, block)
     gains = gains[torch.isfinite(gains) & (gains > 0)]
     if gains.numel() == 0:
         return torch.ones(2, dtype=torch.float32, device=weight.device)
-    gains, _ = torch.sort(gains)
+    gains, _ = torch.sort(gains, stable=True)
     if gains.numel() > sample_limit:
         # One gain from the centre of each equal-width order-statistic bin.
         index = (
@@ -183,7 +220,7 @@ def fit_gain_centroids(
             mask = assignment == index
             if bool(mask.any()):
                 centroids[index] = gains[mask].mean()
-        centroids, _ = torch.sort(centroids)
+        centroids, _ = torch.sort(centroids, stable=True)
     return centroids.to(torch.float32)
 
 
@@ -199,8 +236,14 @@ def _pack_codes(words: torch.Tensor) -> torch.Tensor:
 class Tetra:
     """Torch Tetra quantizer for one ``nn.Linear`` or ``transformers.Conv1D``."""
 
+    search_options = _TETRA_SEARCH
+    config_cls = TetraConfig
+    codec_tables = staticmethod(tetra_tables)
+    encode_blocks = staticmethod(tetra_encode_blocks)
+    decode_words = staticmethod(tetra_decode_words)
+
     def __init__(self, module: nn.Module, qcfg: Optional[TetraConfig] = None):
-        self.qcfg = qcfg if qcfg is not None else TetraConfig()
+        self.qcfg = qcfg if qcfg is not None else self.config_cls()
         if isinstance(module, NamedModule):
             self._named_module = module
             self.layer = module.module
@@ -216,6 +259,9 @@ class Tetra:
             self.rows, self.columns = weight.shape[1], weight.shape[0]
         else:
             self.rows, self.columns = weight.shape[0], weight.shape[1]
+        # The rotation's dense odd factor is paid once per layer at quantization
+        # time, so reject an oversized width here instead of after calibration.
+        validate_tetra_rotation_width(self.columns, context=f"Tetra: `{self.name}`")
         self.dev = weight.device
         self.nsamples = 0
         self.fwd_counter = 0
@@ -381,6 +427,11 @@ class Tetra:
         self.quant_result = result
         return result, duration, loss
 
+    def _prepare_rotation(self, weight: torch.Tensor):
+        """Return weights in coding coordinates and the matching activation transform."""
+        rotation = TetraRotation(weight.shape[1], int(self.qcfg.rotation_seed)).to(weight.device)
+        return rotation.apply_rows(weight), rotation
+
     @torch.no_grad()
     def quantize_weight(
         self,
@@ -399,25 +450,38 @@ class Tetra:
         nblocks = columns // DIM
         tail = columns % DIM
 
-        hessian = hessian.to(device=device, dtype=torch.float32)
-        if not owns_hessian:
-            hessian = hessian.clone()
-        if not self._hessian_is_usable(hessian):
-            log.warn(
-                f"Tetra: `{self.name}` has no usable Hessian (samples={self.nsamples}); "
-                "using the identity Hessian."
-            )
-            hessian = torch.eye(columns, dtype=torch.float32, device=device)
+        self.fallback_used = False
+        fallback_requested = should_use_fallback(
+            self.fallback, float(self.nsamples), self.expected_nsamples
+        )
+        if fallback_requested:
             self.fallback_used = True
+            log.warn(
+                f"Tetra: `{self.name}` observed {self.nsamples} calibration tokens, below the "
+                f"configured fallback {self.fallback!r}; encoding each block independently "
+                "without Hessian compensation."
+            )
+            factor = None
+            used_damp = 0.0
+            weight = weight.clone().float()
+        else:
+            hessian = hessian.to(device=device, dtype=torch.float32)
+            if not owns_hessian:
+                hessian = hessian.clone()
+            if not self._hessian_is_usable(hessian):
+                log.warn(
+                    f"Tetra: `{self.name}` has no usable Hessian (samples={self.nsamples}); "
+                    "using the identity Hessian."
+                )
+                hessian = torch.eye(columns, dtype=torch.float32, device=device)
+                self.fallback_used = True
 
-        dead = torch.diagonal(hessian) == 0
-        hessian.diagonal().masked_fill_(dead, 1.0)
-        weight = weight.clone().float()
-        weight.masked_fill_(dead.unsqueeze(0), 0.0)
+            weight = weight.clone().float()
+            _neutralize_dead_columns(hessian, weight)
 
-        rotation = TetraRotation(columns, int(qcfg.rotation_seed)).to(device)
-        weight_rot = rotation.apply_rows(weight)
-        hessian_rot = rotation.rotate_hessian(hessian)
+        weight_rot, rotation = self._prepare_rotation(weight)
+        if not fallback_requested:
+            hessian_rot = rotation.rotate_hessian(hessian)
 
         if nblocks == 0:
             codes = torch.zeros((rows, 0, 6), dtype=torch.uint8, device=device)
@@ -450,20 +514,21 @@ class Tetra:
             raise ValueError(f"Tetra: row scales for {self.name!r} cannot be stored as finite float32 values.")
         centroids = fit_gain_centroids(weight_rot, row_scales)
 
-        factor, used_damp = recover_damped_hessian_factor(
-            hessian_rot,
-            damp_percent=float(qcfg.percdamp),
-            damp_auto_increment=float(qcfg.damp_auto_increment),
-            name=self.name,
-        )
-        if factor is None:
-            raise RuntimeError(
-                f"Tetra: Hessian for `{self.name}` is not positive definite; "
-                "increase `percdamp` or provide more calibration data."
+        if not fallback_requested:
+            factor, used_damp = recover_damped_hessian_factor(
+                hessian_rot,
+                damp_percent=float(qcfg.percdamp),
+                damp_auto_increment=float(qcfg.damp_auto_increment),
+                name=self.name,
             )
+            if factor is None:
+                raise RuntimeError(
+                    f"Tetra: Hessian for `{self.name}` is not positive definite; "
+                    "increase `percdamp` or provide more calibration data."
+                )
 
-        tables = tetra_tables(device)
-        search = _TETRA_SEARCH.get(qcfg.search_effort, _TETRA_SEARCH["balanced"])
+        tables = self.codec_tables(device)
+        search = self.search_options.get(qcfg._search_preset, self.search_options["balanced"])
         working = weight_rot.clone()
         words = torch.zeros((rows, nblocks), dtype=torch.int64, device=device)
         row_scales_flat = row_scales.unsqueeze(1).expand(rows, nblocks).reshape(-1)
@@ -472,29 +537,28 @@ class Tetra:
             start = block_index * DIM
             end = start + DIM
             block = working[:, start:end]
-            block_words, _, _ = tetra_encode_blocks(
+            block_words, _, _ = self.encode_blocks(
                 block,
                 row_scales,
                 centroids,
                 tables,
-                scale_ratios=search["scale_ratios"],
-                shrinks=search["shrinks"],
+                **search,
             )
             words[:, block_index] = block_words
-            decoded, _ = tetra_decode_words(
+            decoded, _ = self.decode_words(
                 block_words, row_scales, centroids, tables
             )
             error = block - decoded
             # The untouched columns include the exact tail: it is unquantized,
             # so it can absorb the block error without adding any of its own.
-            if end < columns:
+            if factor is not None and end < columns:
                 block_factor = factor[start:end, start:end]
                 scaled = torch.linalg.solve_triangular(
                     block_factor.t(), error.t(), upper=False
                 ).t()
                 working[:, end:] -= scaled @ factor[start:end, end:]
 
-        decoded_blocks, _ = tetra_decode_words(
+        decoded_blocks, _ = self.decode_words(
             words.reshape(-1), row_scales_flat, centroids, tables
         )
         weight_rot_recon = torch.cat(
@@ -528,7 +592,7 @@ class Tetra:
                     "damp": used_damp,
                     "nblocks": nblocks,
                     "tail": tail,
-                    "search_effort": qcfg.search_effort,
+                    "search_effort": qcfg._search_preset,
                 },
             ),
             loss,

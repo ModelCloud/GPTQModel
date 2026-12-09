@@ -24,7 +24,6 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 from transformers import initialization as init
-from transformers.activations import ACT2FN
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.generation import GenerationConfig, GenerationMixin
@@ -54,6 +53,8 @@ from transformers.utils import (
 )
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.import_utils import is_tracing
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..native.lfm2.modeling_lfm2 import Lfm2Model
 from .configuration_lfm3_omni import Lfm3OmniConfig, Lfm3OmniEncoderConfig

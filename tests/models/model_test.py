@@ -102,7 +102,7 @@ def _env_optional_flag(*names: str) -> Optional[bool]:
 
 
 try:  # noqa: E402
-    from datasets import load_dataset as hf_load_dataset  # noqa: E402
+    from gptqmodel.utils.dataset_loader import load_dataset as hf_load_dataset  # noqa: E402
 except Exception as exc:  # pragma: no cover - depends on test environment
     hf_load_dataset = None
     DATASETS_IMPORT_ERROR = exc
@@ -1565,36 +1565,10 @@ class ModelTest(unittest.TestCase):
         if not parquet_path.exists():
             raise FileNotFoundError(f"Calibration parquet not found at {parquet_path}")
 
-        if rows > 0:
-            try:
-                import pyarrow.parquet as pq
-            except ImportError:
-                pass
-            else:
-                parquet = pq.ParquetFile(parquet_path)
-                first_batch = next(parquet.iter_batches(batch_size=rows), None)
-                records = [] if first_batch is None else first_batch.to_pylist()
-                return ModelTest._LocalCalibrationDataset(records)
+        from datashoal import Parquet
 
-        try:
-            import pandas as pd
-        except ImportError:  # pragma: no cover - depends on test environment
-            pd = None
-
-        if pd is not None:
-            records = pd.read_parquet(parquet_path).to_dict(orient="records")
-            return ModelTest._LocalCalibrationDataset(records)
-
-        try:
-            import pyarrow.parquet as pq
-        except ImportError as err:
-            raise RuntimeError(
-                "Neither pandas nor pyarrow is available to load calibration parquet"
-            ) from err
-
-        table = pq.read_table(parquet_path)
-        records = table.to_pylist()
-        return ModelTest._LocalCalibrationDataset(records)
+        records = Parquet.load(parquet_path)
+        return ModelTest._LocalCalibrationDataset(records.take(rows) if rows > 0 else records)
 
     class _LocalCalibrationDataset:
         __slots__ = ("_records",)
@@ -1734,6 +1708,30 @@ class ModelTest(unittest.TestCase):
             hessian=HessianConfig(chunk_size=self.HESSIAN_CHUNK_SIZE),
             moe=self.MOE_CONFIG,
             offload_to_disk=self._mode_specific_test_setting("OFFLOAD_TO_DISK"),
+        )
+
+    @staticmethod
+    def _load_declared_processor(loaded_model, model_id_or_path, trust_remote_code=False):
+        """Load the processor the model definition declares, not only the Hub AutoProcessor.
+
+        Some checkpoints ship a processor that requires their custom code (which
+        GPT-QModel never executes) or that has no Hub AutoProcessor entry at all.
+        The model definition already carries the package-owned equivalent, so
+        prefer it and fall back to AutoProcessor for definitions that rely on it.
+        """
+        try:
+            processor = loaded_model.load_processor()
+        except Exception as exc:
+            log.warning(
+                f"Definition-declared processor load failed for `{model_id_or_path}` ({exc}); "
+                "falling back to AutoProcessor.from_pretrained"
+            )
+            processor = None
+        if processor is not None:
+            return processor
+        return AutoProcessor.from_pretrained(
+            model_id_or_path,
+            trust_remote_code=trust_remote_code,
         )
 
     def quantModel(self, model_id_or_path, trust_remote_code=False, dtype="auto", need_eval=True, batch_size: int = QUANT_BATCH_SIZE, call_perform_post_quant_validation: bool = True, reload_after_save: bool = True, **kwargs):
@@ -1924,7 +1922,7 @@ class ModelTest(unittest.TestCase):
 
                     q_tokenizer = q_model.tokenizer or self.load_tokenizer(path, trust_remote_code=trust_remote_code)
                     if need_create_processor:
-                        processor = AutoProcessor.from_pretrained(path, trust_remote_code=trust_remote_code)
+                        processor = self._load_declared_processor(q_model, path, trust_remote_code=trust_remote_code)
                     if temp_dir_context is not None:
                         setattr(q_model, "_temp_dir_context", temp_dir_context)
                         temp_dir_context = None
@@ -1938,10 +1936,7 @@ class ModelTest(unittest.TestCase):
 
         else:
             if need_create_processor:
-                processor = AutoProcessor.from_pretrained(
-                    model_id_or_path,
-                    trust_remote_code=trust_remote_code,
-                )
+                processor = self._load_declared_processor(model, model_id_or_path, trust_remote_code=trust_remote_code)
         if not is_quantized:
             del model
             torch_empty_cache()

@@ -71,32 +71,14 @@ def _load_local_calibration_parquet():
     if not _NM_CALIBRATION_PARQUET.exists():
         raise FileNotFoundError(f"Calibration parquet not found at {_NM_CALIBRATION_PARQUET}")
 
-    try:
-        import pandas as pd
-    except ImportError:
-        pd = None
+    from datashoal import Parquet
 
-    if pd is not None:
-        records = pd.read_parquet(_NM_CALIBRATION_PARQUET).to_dict(orient="records")
-    else:
-        import pyarrow.parquet as pq
-
-        records = pq.read_table(_NM_CALIBRATION_PARQUET).to_pylist()
-
-    normalized = []
-    for record in records:
-        item = {}
-        for key, value in dict(record).items():
-            if hasattr(value, "tolist") and not isinstance(value, (str, bytes)):
-                value = value.tolist()
-            item[key] = value
-        normalized.append(item)
-    return normalized
+    return Parquet.load(_NM_CALIBRATION_PARQUET).collect()
 
 
 def load_nm_calibration(rows: int) -> list[dict[str, Any]]:
     try:
-        from datasets import load_dataset
+        from gptqmodel.utils.dataset_loader import load_dataset
     except Exception:
         dataset = _load_local_calibration_parquet()
     else:

@@ -195,9 +195,83 @@ search needs the live quantized model.
 ## Device support
 
 `TwlaTorchLinear` is a portable Torch kernel declared for `DEVICE.CPU`,
-`DEVICE.CUDA` (NVIDIA) and `DEVICE.ROCM` (AMD). It has no CUDA-only or Triton
-dependency, and the same checkpoint loads on either GPU family. The forward
-decodes one input group at a time and never keeps a dense weight copy.
+`DEVICE.CUDA` (NVIDIA) and `DEVICE.ROCM` (AMD). The same checkpoint loads on
+either GPU family. On a measured GPU family the forward uses a fused Triton
+ternary GEMM; CPU, unmeasured GPU families and compiled traces keep the
+portable Torch loop. Neither path keeps a dense weight copy.
+
+## Forward dispatch
+
+The fused kernel decodes the packed words, applies the per-group scale and
+shift, and runs the contraction in one launch. The portable loop stays as the
+control path and as the fallback for targets whose launch has not been
+measured.
+
+```mermaid
+flowchart TD
+    A[forward] --> B[flatten rows]
+    B --> C{KOTMS enabled?}
+    C -- yes --> D[rotate activation]
+    C -- no --> E[activation unchanged]
+    D --> F{act_bits < 16?}
+    E --> F
+    F -- yes --> G[quantize activation per group]
+    F -- no --> H[keep activation]
+    G --> I{fused GPU path available?}
+    H --> I
+    I -- yes --> J[fused ternary GEMM<br/>decode + scale/shift + GEMM]
+    I -- no --> K[portable per-group loop]
+    J --> L[bias once in the accumulator dtype<br/>single output cast]
+    K --> L
+```
+
+The fused path requires a CUDA/ROCm activation in FP16, BF16 or FP32, Triton,
+a measured tuning family, and no active Dynamo trace. The portable path
+remains the control and the CPU path.
+
+| Stage | Portable loop | Fused path |
+| --- | --- | --- |
+| Decode | one `unpack_trits` per group (32 for `group_size=128`, `in_features=4096`) | inside the GEMM, one bounded K tile at a time |
+| Product | one matmul per group | one launch with scale and shift applied to each decoded weight tile before multiplication |
+| Output | one FP32 `add_` per group | FP32 accumulation for FP16 activations, FP64 accumulation for BF16 and FP32 activations |
+| Weight storage | packed INT32 words + FP16 scales/shifts | unchanged; no dense weight |
+
+The fused kernel uses narrow weight components for the FP16 and BF16
+tensor-core products. Before a BF16 or FP32 tile could overflow an FP32
+reduction, it computes that tile in FP64 directly from the packed words.
+Each K tile stays within one group, and the bias is added once before casting
+the output to the activation dtype.
+
+### Apple Silicon MLX/Metal
+
+`MlxTWLALinear` transfers the packed INT32 ternary words, per-group scales
+and shifts, and the two Kronecker factors unchanged. It applies the optional
+rotation and per-group activation quantizer with MLX ops. A single-group
+layer (`group_size` -1) runs a fused Metal GEMV up to 48 tokens; a grouped
+layer runs it up to 16, where the per-group loop starts to lose to decoding. A
+SIMD group shares an output column, each lane decodes a strided slice of the
+packed trits, and the group reduces the per-group partials. Wider batches
+decode one group at a time and multiply it on Metal. The packed weight is
+never expanded to a dense layer.
+
+On an M5 Ultra with a synthetic `K=N=4096`, 2-bit ternary, group-128 layer
+without rotation and `act_bits=16`, median of 30:
+
+| Tokens | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 11.05 ms | 3.59 ms | **0.24 ms** | **14.7x** |
+| 8 | 12.34 ms | 4.13 ms | **0.30 ms** | **13.8x** |
+| 16 | 13.25 ms | 3.94 ms | **0.56 ms** | **7.0x** |
+| 48 | 14.09 ms | 4.03 ms | **1.35 ms** | **3.0x** |
+| 128 | 15.94 ms | 4.48 ms | **1.48 ms** | **3.0x** |
+
+The fused path is 5.0x faster than the former group loop at one token, 4.3x
+at eight and 2.3x at sixteen. It matches the Torch FP32 reference at relative
+L2 `2.2e-7`, `2.9e-7` and `2.9e-7`; the 48-token and 128-token dense paths
+stay at `7.1e-4`.
+With KOTMS rotation the path stays at relative L2 `1.9e-3`; with 4-bit
+activation quantization it stays at `1.7e-2`. See
+[MLX runtime](mlx-runtime.md#twla-linear-dispatch).
 
 ## Measured results
 
@@ -241,6 +315,35 @@ paper's tables. The equal-calibration comparison is the signal: TWLA W1.58A16
 is about 127x lower perplexity than 2-bit GPTQ, KOTMS contributes a 3.1x
 improvement over the same solver without it, and ILA-AMP halves the
 uniform-A4 loss at the same average budget.
+
+### Per-shape throughput
+
+Synthetic packed checkpoints, `group_size=128`, FP16, median of 30 iterations
+after 10 warmup calls. `portable` is the per-group Torch loop; `fused` is the
+single-launch ternary GEMM. Decode rows are 1 and 16 tokens; prefill rows are
+512 and 2048 tokens.
+
+| in_features | out_features | rows | portable ms | fused ms | speedup |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 4096 | 4096 | 1 | 4.783 | 0.091 | 52.5x |
+| 4096 | 4096 | 16 | 4.782 | 0.086 | 55.9x |
+| 4096 | 4096 | 512 | 6.300 | 0.479 | 13.2x |
+| 4096 | 4096 | 2048 | 13.569 | 1.748 | 7.8x |
+| 4096 | 11008 | 1 | 5.614 | 0.123 | 45.6x |
+| 4096 | 11008 | 16 | 5.711 | 0.124 | 46.2x |
+| 4096 | 11008 | 512 | 10.577 | 1.201 | 8.8x |
+| 4096 | 11008 | 2048 | 33.101 | 4.495 | 7.4x |
+
+Reproduce with:
+
+```bash
+python scripts/benchmark_twla_gemm.py --device cuda:0 --dtype float16
+```
+
+The fused kernel is not a full dense GEMM: the packed weight is read once per
+output tile and decoded in registers. The portable loop remains the reference
+for numerical tests and the fallback when Triton or a measured launch is
+unavailable.
 
 ## Deviations and limits
 

@@ -250,5 +250,5 @@ def test_known_compatible_release_is_accepted():
     """Positive control: a combination that resolves must not be rejected."""
 
     extras = {"vllm": ["vllm>=0.30.0,<0.31"]}
-    floors = {"torch": SpecifierSet(">=2.13.0"), "transformers": SpecifierSet(">=5.25.1")}
+    floors = {"torch": SpecifierSet(">=2.13.0"), "transformers": SpecifierSet(">=5.26.0")}
     assert unsatisfied(extras, "3.11", floors=floors) == []

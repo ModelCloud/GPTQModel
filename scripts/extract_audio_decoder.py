@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import torch
-from safetensors.torch import save_file
+from gptqmodel.utils.safe import safetensors_save_file as save_file
 
 from gptqmodel.models.ports.moshi import MoshiConfig, MoshiForCausalLM
 from gptqmodel.models.ports.musicgen import (
@@ -17,7 +17,7 @@ from gptqmodel.models.ports.musicgen import (
     MusicgenMelodyDecoderConfig,
     MusicgenMelodyForCausalLM,
 )
-from gptqmodel.weight_loader.reader import CheckpointIndex, read_tensors
+from gptqmodel.weight_loader.reader import CheckpointIndex
 
 
 _ARCHITECTURES = {
@@ -64,12 +64,12 @@ def extract(source: Path, destination: Path):
     batch = []
     size = 0
     for ref in refs.values():
-        if batch and size + ref.nbytes > 256 * 1024**2:
+        if batch and size + ref.wire.nbytes > 256 * 1024**2:
             groups.append(batch)
             batch = []
             size = 0
         batch.append(ref)
-        size += ref.nbytes
+        size += ref.wire.nbytes
     groups.append(batch)
     destination.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=destination.parent) as temp:
@@ -79,12 +79,15 @@ def extract(source: Path, destination: Path):
         mapping = {}
         for i, group in enumerate(groups, start=1):
             file = "model.safetensors" if len(groups) == 1 else f"model-{i:05d}-of-{len(groups):05d}.safetensors"
-            tensors = {ref.name.removeprefix("decoder."): tensor for ref, tensor in read_tensors(group)}
+            tensors = {
+                ref.name.removeprefix("decoder."): tensor
+                for ref, tensor in index.load(ref.name for ref in group)
+            }
             save_file(tensors, output / file, metadata={"format": "pt"})
             mapping.update(dict.fromkeys(tensors, file))
             del tensors
         if len(groups) > 1:
-            total = sum(ref.nbytes for ref in refs.values())
+            total = sum(ref.wire.nbytes for ref in refs.values())
             (output / "model.safetensors.index.json").write_text(json.dumps(
                 {"metadata": {"total_size": total}, "weight_map": mapping}, indent=2
             ) + "\n")

@@ -271,6 +271,7 @@ layout alone does not authorize it.
 | `minimax` | `MiniMaxQModel` | Package-owned original MiniMax-Text-01 hybrid attention/cache port; fusion executor has not been qualified. |
 | `minimax_m2` | `MiniMaxM2GPTQ` | Native Transformers 5 MiniMax-M2 MoE; fusion executor has not been qualified. |
 | `mobilellm` | `MobileLLMQModel` | Package-owned MobileLLM shared embedding/repeated-decoder cache port; fusion executor has not been qualified. |
+| `molmo3` | `Molmo3QModel` | Molmo3 decoder and multimodal replay lack native fused-parent qualification. |
 | `moss` | `MossQModel` | Package-owned MOSS Moon-003 four-way packed Q/V/K and parallel attention/MLP; fusion executor has not been qualified. |
 | `mpt` | `MptQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
 | `nanbeige` | `NanbeigeQModel` | Package-owned Nanbeige looped decoder with per-execution KV slots; fusion executor has not been qualified. |
@@ -290,6 +291,14 @@ layout alone does not authorize it.
 | `qwen` | `QwenQModel` | Package-owned original Qwen fused-QKV decoder with cache-owned NTK/logn attention; fusion executor has not been qualified. |
 | `qwen2_5_vl_text` | `Qwen2_5_VLTextQModel` | Native Transformers 5 Qwen2.5-VL headless text backbone; generation is unsupported and fusion executor has not been qualified. |
 | `qwen2_vl_text` | `Qwen2VLTextQModel` | Native Transformers 5 headless Qwen2VLTextModel feature extraction; generation is unsupported and fusion executor has not been qualified. |
+| `qwen4` | `Qwen4QModel` | Qwen sparse attention and packed projection replay lack native fused-parent qualification. |
+| `qwen4_dense` | `Qwen4QModel` | Qwen sparse attention and packed projection replay lack native fused-parent qualification. |
+| `qwen4_dense_text` | `Qwen4TextQModel` | Qwen sparse attention and packed projection replay lack native fused-parent qualification. |
+| `qwen4_moe` | `Qwen4MoeQModel` | Qwen sparse attention and packed projection replay lack native fused-parent qualification. |
+| `qwen4_moe_text` | `Qwen4MoeTextQModel` | Qwen sparse attention and packed projection replay lack native fused-parent qualification. |
+| `qwen4_text` | `Qwen4TextQModel` | Qwen sparse attention and packed projection replay lack native fused-parent qualification. |
+| `qwen4dense` | `Qwen4QModel` | Qwen sparse attention and packed projection replay lack native fused-parent qualification. |
+| `qwen4moe` | `Qwen4MoeQModel` | Qwen sparse attention and packed projection replay lack native fused-parent qualification. |
 | `qwen_drive` | `QwenDriveQModel` | Package-owned Qwen-Drive root VLM wrapper with native Qwen3.5 hybrid recurrent/full attention; fusion executor has not been qualified. |
 | `raon1_mini` | `Raon1MiniQModel` | Package-owned Raon RDA/MLA, four-stream mHC and SiTU-MoE with persistent MXFP8 experts; fusion executor has not been qualified. |
 | `refinedWeb` | `RwgQModel` | Native Transformers 5 Falcon with historical RW config adaptation and a family-local eager ALiBi correction; fusion executor has not been qualified. |

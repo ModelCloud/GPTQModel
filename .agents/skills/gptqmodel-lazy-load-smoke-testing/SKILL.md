@@ -15,8 +15,7 @@ below in order from the repository root (no committed smoke script). The tiny
 CPU Llama must lazy-load, pass the dotted `model.layers.0` path to
 `shell_module_materialize`, materialize real parameters/buffers rather than
 `meta`, quantize, save, reload and generate without NaNs or `AttributeError`.
-This smoke test does not replace a [focused regression](../gptqmodel-regression-test-design/SKILL.md);
-extend `tests/test_stage_inputs_capture.py` for path-resolution bugs.
+For path-resolution changes, run the [input-capture tests](../../../tests/test_stage_inputs_capture.py).
 
 ## Environment prerequisites
 
@@ -117,9 +116,9 @@ model.quantize(
     backend=BACKEND.GPTQ_TORCH,
 )
 
-first_call_args, first_call_kwargs = calls[0]
-module_path = first_call_kwargs.get("module_path")
-assert module_path == "model.layers.0", module_path
+assert any(kwargs.get("module_path") == "model.layers.0"
+           and kwargs.get("target_submodule") is model.model.model.layers[0]
+           for _, kwargs in calls)
 ```
 
 ## Verify first-layer materialization
@@ -145,14 +144,18 @@ qmodel = GPTQModel.load(
     device="cpu",
 )
 in_ids = torch.tensor([[2, 5, 11]])
+with torch.inference_mode():
+    logits = qmodel.model(input_ids=in_ids).logits
+assert torch.isfinite(logits).all()
 out = qmodel.generate(
     input_ids=in_ids,
     attention_mask=torch.ones_like(in_ids),
+    min_new_tokens=4,
     max_new_tokens=4,
     do_sample=False,
 )
 assert out.shape == (1, in_ids.shape[1] + 4)
-assert not torch.isnan(out).any()
+assert ((out >= 0) & (out < logits.shape[-1])).all()
 ```
 
 ## Expected log signals

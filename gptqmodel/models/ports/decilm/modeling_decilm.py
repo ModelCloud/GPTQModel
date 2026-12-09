@@ -19,7 +19,6 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers import GenerationMixin, PreTrainedModel
-from transformers.activations import ACT2FN
 from transformers.cache_utils import Cache, CacheLayerMixin, DummyLayer, DynamicLayer
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
@@ -30,6 +29,11 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import eager_gqa
+from gptqmodel_torch.deci_sink import nas_attention_mask, rerotate
+
+from ...dispatch import is_dispatch_cache
 from .configuration_decilm import DeciLMConfig
 
 
@@ -108,13 +112,7 @@ class DeciLMSinkLayer(DynamicLayer):
         # Pinned SinkCache uses the first window's RoPE table to shift retained
         # keys back by the incoming chunk width. Preserve this even when the
         # caller supplies absolute positions after the first eviction.
-        old_cos = self.sink_cos[sinks + count:window].float()[None]
-        old_sin = self.sink_sin[sinks + count:window].float()[None]
-        new_cos = self.sink_cos[sinks:window - count].float()[None]
-        new_sin = self.sink_sin[sinks:window - count].float()[None]
-        cos = old_cos * new_cos + old_sin * new_sin
-        sin = -old_sin * new_cos + old_cos * new_sin
-        keys = keys * cos[:, None].to(keys.dtype) + rotate_half(keys) * sin[:, None].to(keys.dtype)
+        keys = rerotate(keys, self.sink_cos, self.sink_sin, sinks, window, count)
         self.keys = torch.cat((self.keys[..., :sinks, :], keys, key_states), dim=-2)
         self.values = torch.cat((self.values[..., :sinks, :], values, value_states), dim=-2)
         self.cumulative_length += count
@@ -173,15 +171,56 @@ class DeciLMCache(Cache):
         return self.layers[layer_idx].update(key_states, value_states, cache_kwargs)
 
 
+class _PagedDeciLMCache:
+    """Keep global KV in pages and the re-rotated sink window on each request."""
+
+    def __init__(self, cache, config, use_cache):
+        self.cache = cache
+        self.config = config
+        self.use_cache = use_cache
+        self.sinks = []
+
+    def get_seq_length(self, layer_idx=0):
+        return self.cache.get_seq_length(layer_idx)
+
+    def update(self, keys, values, layer_idx, cache_kwargs):
+        part = self.config.layer_config(layer_idx)["attention"]
+        if part.get("num_sink_tokens") is None or part.get("unshifted_sink") or part.get("window_length") is None:
+            if self.use_cache:
+                return self.cache.update(keys, values, layer_idx)
+            if self.get_seq_length():
+                history = self.cache.layers[layer_idx]
+                return torch.cat((history.keys, keys), dim=-2), torch.cat((history.values, values), dim=-2)
+            return keys, values
+        updated_keys, updated_values = [], []
+        name = ("deci_sink", layer_idx)
+        for row, request in enumerate(self.cache.requests):
+            prior = request.model_state.get(name)
+            layer = (
+                copy.copy(prior)
+                if prior is not None
+                else DeciLMSinkLayer(part["window_length"], part["num_sink_tokens"])
+            )
+            angles = {key: value.expand(keys.size(0), -1, -1)[row : row + 1] for key, value in cache_kwargs.items()}
+            k, v = layer.update(keys[row : row + 1], values[row : row + 1], angles)
+            if prior is None and self.use_cache:
+                # Release the cohort's projection storage when this row survives cancellation of another.
+                layer.keys, layer.values = k.clone(), v.clone()
+                layer.sink_cos = layer.sink_cos[: layer.window_length].clone()
+                layer.sink_sin = layer.sink_sin[: layer.window_length].clone()
+            if self.use_cache:
+                self.sinks.append((request, name, layer))
+            updated_keys.append(k)
+            updated_values.append(v)
+        return torch.cat(updated_keys), torch.cat(updated_values)
+
+    def publish(self):
+        for request, name, layer in self.sinks:
+            request.model_state[name] = layer
+
+
 def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    key = key.repeat_interleave(module.num_key_value_groups, dim=1)
-    value = value.repeat_interleave(module.num_key_value_groups, dim=1)
-    weights = torch.matmul(query, key.transpose(-2, -1)) * scaling
-    if attention_mask is not None:
-        weights = weights + attention_mask
-    weights = F.softmax(weights, dim=-1, dtype=torch.float32).to(query.dtype)
-    weights = F.dropout(weights, p=dropout, training=module.training)
-    return torch.matmul(weights, value).transpose(1, 2).contiguous(), weights
+    return eager_gqa(query, key, value, attention_mask, scaling, module.num_key_value_groups, dropout, module.training)
 
 
 class DeciLMRMSNorm(nn.Module):
@@ -255,41 +294,10 @@ class DeciLMAttention(nn.Module):
         k = k * cos[:, None] + rotate_half(k) * sin[:, None]
         if past_key_values is not None:
             k, v = past_key_values.update(k, v, self.layer_idx, {"cos": cos, "sin": sin})
-        key_length = k.shape[-2]
-        # The heterogeneous window/sink masks (including shifted-sink re-indexing
-        # and unmasked unshifted sinks) are block-specific, so this block builds
-        # its own additive mask instead of using masking_utils. Construct it from physical sequence positions,
-        # independently of RoPE's per-example positions (left padding).
-        query_pos = torch.arange(seen, seen + length, device=q.device)
-        key_pos = torch.arange(key_length, device=q.device)
-        shifted = self.part.get("num_sink_tokens") is not None and not self.part.get("unshifted_sink")
-        if shifted and past_key_values is not None and seen + length > key_length:
-            query_pos = torch.arange(key_length - length, key_length, device=q.device)
-        allowed = key_pos[None] <= query_pos[:, None]
-        window = self.part.get("window_length")
-        unshifted = self.part.get("unshifted_sink", False)
-        sinks = self.part.get("num_sink_tokens")
-        if window is not None and (sinks is None or unshifted
-                                   or self.part.get("use_prefill_window_in_sink_attention")):
-            allowed = allowed & (key_pos[None] > query_pos[:, None] - window)
-        if unshifted and sinks is not None:
-            # Upstream _unshifted_sink_mask explicitly unmasks all sink
-            # columns, including padding/future sinks; preserve that behavior.
-            allowed = allowed | (key_pos[None] < sinks)
-        mask = torch.zeros((batch, 1, length, key_length), dtype=q.dtype, device=q.device)
-        mask = mask.masked_fill(~allowed[None, None], torch.finfo(q.dtype).min)
-        if attention_mask is not None:
-            if attention_mask.ndim == 4:
-                mask = mask + attention_mask[..., :length, :key_length]
-            elif attention_mask.ndim == 2:
-                keep = attention_mask
-                if shifted and keep.shape[-1] > key_length:
-                    keep = torch.cat((keep[:, :sinks], keep[:, -(key_length - sinks):]), dim=-1)
-                mask = mask.masked_fill(~keep[:, None, None, :key_length].bool(), torch.finfo(q.dtype).min)
-            else:
-                raise ValueError("attention_mask must be 2D keep mask or 4D additive mask")
-            if unshifted and sinks is not None:
-                mask[..., :sinks] = 0
+        mask = nas_attention_mask(
+            q, k, attention_mask, self.part.get("window_length"), self.part.get("num_sink_tokens"),
+            self.part.get("unshifted_sink", False), self.part.get("use_prefill_window_in_sink_attention", False),
+        )
         attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation,
                                                                     eager_attention_forward)
         output, weights = attention_interface(
@@ -362,13 +370,17 @@ class DeciLMModel(DeciLMPreTrainedModel):
                 inputs_embeds=None, use_cache=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
-        if cache is not None and not isinstance(cache, DeciLMCache):
+        paged = is_dispatch_cache(cache)
+        if cache is not None and not paged and not isinstance(cache, DeciLMCache):
             raise TypeError("DeciLM requires its package-owned DeciLMCache")
         active_cache = cache
         if active_cache is None and use_cache:
             active_cache = DeciLMCache(self.config)
         # Publish no KV updates until every layer and the final norm complete.
-        working = active_cache.fork() if active_cache is not None else None
+        if paged:
+            working = _PagedDeciLMCache(active_cache, self.config, use_cache)
+        else:
+            working = active_cache.fork() if active_cache is not None else None
         x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
         if position_ids is None:
             seen = active_cache.get_seq_length() if active_cache is not None else 0
@@ -376,7 +388,9 @@ class DeciLMModel(DeciLMPreTrainedModel):
         for layer in self.layers:
             x = layer(x, attention_mask=attention_mask, position_ids=position_ids, past_key_values=working, **kwargs)
         x = self.norm(x)
-        if use_cache:
+        if paged:
+            working.publish()
+        elif use_cache:
             active_cache.layers = working.layers
         return BaseModelOutputWithPast(last_hidden_state=x, past_key_values=active_cache if use_cache else None)
 

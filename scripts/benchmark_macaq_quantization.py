@@ -26,14 +26,14 @@ import time
 from pathlib import Path
 
 import torch
-from datasets import load_dataset
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear.macaq import MacaqLinear
-from gptqmodel.quantization import MacaqConfig, QuantizeConfig
+from gptqmodel.quantization import GPTQConfig, MacaqConfig
+from gptqmodel.utils.dataset_loader import load_dataset
 
 
 def _parse_args() -> argparse.Namespace:
@@ -73,7 +73,7 @@ def _config(method: str, args: argparse.Namespace):
             BACKEND.MACAQ_TRITON,
         )
     return (
-        QuantizeConfig(
+        GPTQConfig(
             bits=4,
             group_size=32,
             desc_act=False,

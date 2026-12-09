@@ -213,6 +213,13 @@ def validate_exl3_hessian_metrics(
     ``hessian_metric_status="not_applicable_fallback"`` with a zero sample
     count. Every other term of the numerical contract is still required, so a
     broken fallback run cannot pass as a calibrated one.
+
+    A calibrated module may also report ``"regularized_fallback"``: the
+    quantization itself is complete, but the undamped weight-space proxy
+    cancelled, so the reported ratio is the regularized one
+    (``reported_metric_kind="regularized_hessian_weighted_relative_error"``).
+    ``"unreliable_trace"`` (a non-finite or negative trace) and any other
+    status are rejected.
     """
 
     expected_sample_count = 0 if uncalibrated else sample_count
@@ -224,7 +231,11 @@ def validate_exl3_hessian_metrics(
         metrics.get("quantizer_path")
         != ("fallback" if uncalibrated else "hessian_ldlq")
         or metrics.get("hessian_metric_status")
-        != ("not_applicable_fallback" if uncalibrated else "ok")
+        not in (
+            ("not_applicable_fallback",)
+            if uncalibrated
+            else ("ok", "regularized_fallback")
+        )
         or metrics.get("hessian_sample_count") != expected_sample_count
         or metrics.get("hessian_regularization_sigma") != sigma_reg
         or metrics.get("hessian_numerical_contract")

@@ -1,0 +1,298 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+import torch
+from datashoal import SafeTensors
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from tokenizers.pre_tokenizers import Whitespace
+from transformers.tokenization_utils_tokenizers import TokenizersBackend
+
+from gptqmodel import GPTQModel
+from gptqmodel.models.auto import check_and_get_model_definition
+from gptqmodel.models.definitions.qwen4 import Qwen4MoeQModel, Qwen4QModel
+from gptqmodel.models.ports.qwen4 import Qwen4Config, Qwen4ForCausalLM, Qwen4ForConditionalGeneration, Qwen4TextConfig
+from gptqmodel.models.ports.qwen4_moe import (
+    Qwen4MoeConfig,
+    Qwen4MoeForCausalLM,
+    Qwen4MoeForConditionalGeneration,
+    Qwen4MoeTextConfig,
+)
+from gptqmodel.utils.hf import load_hf_tokenizer
+from gptqmodel.weight_loader.source import CheckpointSource
+
+
+_REFERENCE = json.loads((Path(__file__).parent / "fixtures/ports/qwen4/upstream_parity.json").read_text())
+_RELEASE_INVENTORY = Path(__file__).parent / "fixtures/ports/qwen4/moe_35b_inventory.json"
+_TEXT = {
+    "vocab_size": 40, "hidden_size": 32, "num_hidden_layers": 3, "num_attention_heads": 4,
+    "num_key_value_heads": 2, "head_dim": 8, "linear_num_key_heads": 2, "linear_num_value_heads": 4,
+    "linear_key_head_dim": 8, "linear_value_head_dim": 8, "linear_conv_kernel_dim": 2,
+    "hc_count": 2, "hc_lowrank": 8, "layer_types": ["linear_attention", "linear_attention", "indexed_attention"],
+    "indexer_n_heads": 2, "indexer_kv_heads": 1, "indexer_head_dim": 8, "indexer_budget": 4,
+    "indexer_compress_ratio": 2, "eos_token_id": 2, "pad_token_id": 0,
+    "rope_parameters": {
+        "rope_type": "default", "rope_theta": 10000., "partial_rotary_factor": .5, "mrope_section": [1, 1, 0],
+    },
+}
+_VISION = {
+    "depth": 1, "hidden_size": 32, "intermediate_size": 64, "num_heads": 4, "in_channels": 3,
+    "patch_size": 2, "spatial_merge_size": 1, "temporal_patch_size": 1, "out_hidden_size": 32, "num_position_embeddings": 16,
+}
+
+
+def text_config(moe, **overrides):
+    options = dict(_TEXT)
+    if moe:
+        options.update(
+            moe_intermediate_size=24, shared_expert_intermediate_size=24, num_experts=4, num_experts_per_tok=2,
+            ple_layer_ids=[2], ple_embed_dim=16, ple_conv_kernel_size=2, heads_per_ngram=2, ngram_vocab_size_base=48,
+            ngram_size=3, make_ngram_vocab_size_divisible_by=8, split_ngram_parts=1,
+        )
+    else:
+        options["intermediate_size"] = 48
+    options.update(overrides)
+    config_cls = Qwen4MoeTextConfig if moe else Qwen4TextConfig
+    return config_cls(**options)
+
+
+def multimodal_config(moe, **overrides):
+    config_cls = Qwen4MoeConfig if moe else Qwen4Config
+    return config_cls(
+        text_config=text_config(moe, **overrides), vision_config=_VISION.copy(),
+        image_token_id=36, video_token_id=37, vision_start_token_id=38, vision_end_token_id=39,
+    )
+
+
+@pytest.mark.parametrize("moe", [False, True], ids=["dense", "moe"])
+@torch.inference_mode()
+def test_upstream_text_inventory_and_logits_with_cached_decode(moe):
+    model_cls = Qwen4MoeForCausalLM if moe else Qwen4ForCausalLM
+    model = model_cls._from_config(text_config(moe), attn_implementation="eager").eval()
+    generator = torch.Generator().manual_seed(91)
+    for _, param in sorted(model.named_parameters()):
+        param.copy_(torch.rand(param.shape, generator=generator) * .2 - .1)
+    expected = _REFERENCE["cases"]["moe" if moe else "dense"]
+    manifest = {k: list(v.shape) for k, v in model.state_dict().items()}
+    assert hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest() == expected["manifest_sha256"]
+
+    ids = torch.tensor([[0, 0, 6, 7, 13, 9], [0, 14, 4, 22, 5, 11]])
+    mask = (ids != 0).long()
+    whole = model(input_ids=ids, attention_mask=mask, use_cache=False).logits
+    torch.testing.assert_close(whole[..., :8], torch.tensor(expected["logits"]), atol=2e-6, rtol=1e-5)
+    prompt = model(input_ids=ids[:, :4], attention_mask=mask[:, :4], use_cache=True)
+    decode = model(input_ids=ids[:, 4:], attention_mask=mask, cache=prompt.cache, use_cache=True).logits
+    torch.testing.assert_close(decode, whole[:, 4:], atol=2e-6, rtol=1e-5)
+    assert model.generate(ids, attention_mask=mask, max_new_tokens=3, do_sample=False).tolist() == expected["generated"]
+
+
+@pytest.mark.parametrize("moe", [False, True], ids=["dense", "moe"])
+@torch.inference_mode()
+def test_upstream_vision_logits_and_generation(moe):
+    cls = Qwen4MoeForConditionalGeneration if moe else Qwen4ForConditionalGeneration
+    model = cls._from_config(multimodal_config(moe), attn_implementation="eager").eval()
+    generator = torch.Generator().manual_seed(91)
+    for _, param in sorted(model.named_parameters()):
+        param.copy_(torch.rand(param.shape, generator=generator) * .2 - .1)
+    ids = torch.tensor([[9, 38, 36, 36, 36, 36, 39, 6, 7]])
+    inputs = {
+        "input_ids": ids,
+        "attention_mask": torch.ones_like(ids),
+        "mm_token_type_ids": (ids == 36).int(),
+        "image_grid_thw": torch.tensor([[1, 2, 2]]),
+        "pixel_values": torch.linspace(-1, 1, 48).reshape(4, 12),
+    }
+    expected = _REFERENCE["vision_cases"]["moe" if moe else "dense"]
+    logits = model(**inputs, use_cache=False).logits[:, -3:, :8]
+    torch.testing.assert_close(logits, torch.tensor(expected["logits"]), atol=2e-6, rtol=1e-5)
+    assert model.generate(**inputs, max_new_tokens=3, do_sample=False).tolist() == expected["generated"]
+
+
+@pytest.mark.parametrize("moe,definition", [(False, Qwen4QModel), (True, Qwen4MoeQModel)])
+def test_released_composite_dispatch_ignores_checkpoint_python(moe, definition, tmp_path):
+    config = multimodal_config(moe)
+    payload = config.to_dict()
+    payload["auto_map"] = {"AutoModelForImageTextToText": "must_not_import.Model"}
+    (tmp_path / "config.json").write_text(json.dumps(payload))
+    assert check_and_get_model_definition(str(tmp_path)) is definition
+    with torch.device("meta"):
+        model = definition.loader.from_config(config)
+    keys = model.state_dict()
+    assert "model.visual.patch_embed.proj.weight" in keys
+    assert "model.language_model.layers.2.self_attn.indexer.index_qk_proj.weight" in keys
+    assert ("model.language_model.layers.0.mlp.experts.gate_up_proj" in keys) is moe
+
+
+def test_public_35b_checkpoint_manifest(tmp_path):
+    release = json.loads(_RELEASE_INVENTORY.read_text())
+    (tmp_path / "config.json").write_text(json.dumps(release["config"]))
+    definition = check_and_get_model_definition(str(tmp_path))
+    assert definition is Qwen4MoeQModel
+    config = definition.loader.load_config(tmp_path)
+    with torch.device("meta"):
+        model = definition.loader.from_config(config)
+    shapes = {name: list(tensor.shape) for name, tensor in model.state_dict().items()}
+    assert len(shapes) == 1308
+    assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == release["runtime_shapes_sha256"]
+
+
+def test_qwen4_public_moe_load_assembles_ple_shards(tmp_path):
+    pytest.importorskip("torchvision")
+    from gptqmodel.models.ports.native.qwen2_vl.image_processing_qwen2_vl import Qwen2VLImageProcessor
+    from gptqmodel.models.ports.native.qwen3_vl.video_processing_qwen3_vl import Qwen3VLVideoProcessor
+
+    config = multimodal_config(True, split_ngram_parts=2, ple_embed_dim=128)
+    model = Qwen4MoeForConditionalGeneration(config).eval()
+    config.save_pretrained(tmp_path)
+    serialized = tmp_path / "tokenizer-compat"
+    serialized.mkdir()
+    backend = Tokenizer(WordLevel({"[UNK]": 0, "hello": 5}, unk_token="[UNK]"))
+    backend.pre_tokenizer = Whitespace()
+    template = "{{ messages[0]['content'][0]['text'] }}"
+    TokenizersBackend(
+        tokenizer_object=backend, unk_token="[UNK]", pad_token="[UNK]", chat_template=template,
+    ).save_pretrained(serialized)
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps({
+        "tokenizer_class": "Qwen4Tokenizer",
+        "auto_map": {"AutoTokenizer": ["must_not_import.Qwen4Tokenizer", None]},
+    }))
+    tokenizer = load_hf_tokenizer(str(tmp_path), model_config=config)
+    assert tokenizer("hello").input_ids == [5]
+    Qwen2VLImageProcessor().save_pretrained(tmp_path)
+    Qwen3VLVideoProcessor().save_pretrained(tmp_path)
+
+    key = "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.weight"
+    state = dict(model.state_dict())
+    expected = state.pop(key)
+    for index, shard in enumerate(expected.chunk(2, dim=0)):
+        state[key.removesuffix(".weight") + f".shard_{index}.weight"] = shard.contiguous()
+    SafeTensors.save(tmp_path / "model.safetensors", state, metadata={"format": "pt"})
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32)
+    assert isinstance(loaded, Qwen4MoeQModel)
+    torch.testing.assert_close(loaded.model.get_parameter(key), expected, atol=0, rtol=0)
+    messages = [{"role": "user", "content": [{"type": "text", "text": "hello"}]}]
+    assert loaded.processor.apply_chat_template(messages, tokenize=False) == "hello"
+
+    with torch.device("meta"):
+        shell = Qwen4MoeForConditionalGeneration(config).eval()
+    source = CheckpointSource.from_checkpoint(
+        model_local_path=str(tmp_path), config=config, target_model=shell,
+        module_tree=Qwen4MoeQModel.module_tree,
+        hf_conversion_map_reversed=Qwen4MoeQModel.resolve_hf_conversion_map_reversed(shell),
+    )
+    layer_name = "model.language_model.layers.1"
+    source.materialize_submodule(
+        target_model=shell, target_submodule=shell.get_submodule(layer_name),
+        module_path=layer_name, device=torch.device("cpu"), show_progress=False,
+    )
+    torch.testing.assert_close(shell.get_parameter(key), expected, atol=0, rtol=0)
+
+    from types import SimpleNamespace
+
+    from gptqmodel import EngramConfig
+    from gptqmodel.utils.engram import quantize_engrams
+
+    options = EngramConfig(bits=3, chunk_rows=7)
+    compressed = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, engram=options)
+    name = key.removesuffix(".weight")
+    packed = compressed.model.get_submodule(name)
+    ids = torch.tensor([[1, len(expected) - 1]])
+    assert (packed(ids) - expected[ids]).norm() < 0.4 * expected[ids].norm()
+
+    with torch.device("meta"):
+        lazy_model = Qwen4MoeForConditionalGeneration(config)
+    quantize_engrams(SimpleNamespace(
+        model=lazy_model, checkpoint_source=source, engram_modules=Qwen4MoeQModel.engram_modules,
+    ), options)
+    torch.testing.assert_close(lazy_model.get_submodule(name)(ids), packed(ids), atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("moe,expected_count", [(False, 19), (True, 55)])
+def test_qwen4_awq_plain_quantization_packs_the_decoder(moe, expected_count, tmp_path):
+    from gptqmodel import BACKEND, CalibrationConfig
+    from gptqmodel.nn_modules.qlinear import BaseQuantLinear
+    from gptqmodel.quantization import AWQConfig
+
+    config = text_config(moe)
+    model_cls = Qwen4MoeForCausalLM if moe else Qwen4ForCausalLM
+    model_cls(config).half().save_pretrained(tmp_path)
+    backend = Tokenizer(WordLevel({str(i): i for i in range(40)}, unk_token="0"))
+    TokenizersBackend(tokenizer_object=backend, unk_token="0", pad_token="0").save_pretrained(tmp_path)
+    quantize_config = AWQConfig(bits=4, group_size=-1, device="cpu", offload_to_disk=False, fallback=None)
+    model = GPTQModel.load(
+        str(tmp_path), quantize_config, dtype=torch.float16, backend=BACKEND.AWQ_TORCH, attn_implementation="eager",
+    )
+    planned = {name for block in model.simple_layer_modules(config, quantize_config) for name in block}
+    expected = {
+        name for name, module in model.model.named_modules()
+        if name.split(".", 3)[-1] in planned and isinstance(module, torch.nn.Linear)
+    }
+    assert len(expected) == expected_count
+    ids = torch.randint(3, 40, (5, 48), generator=torch.Generator().manual_seed(55))
+    dataset = [{"input_ids": row.tolist(), "attention_mask": [1] * 48} for row in ids]
+    model.quantize(CalibrationConfig(dataset=dataset, min_length=1), backend=BACKEND.AWQ_TORCH)
+    assert {name for name, module in model.model.named_modules() if isinstance(module, BaseQuantLinear)} == expected
+    with torch.inference_mode():
+        assert torch.isfinite(model.model(input_ids=ids[:1, :8], use_cache=False).logits).all()
+
+
+@pytest.mark.parametrize("bits", [2, 3, 4])
+def test_engram_row_lookup_and_checkpoint_roundtrip(bits, tmp_path):
+    from types import SimpleNamespace
+
+    from gptqmodel import EngramConfig
+    from gptqmodel.models.definitions.qwen4 import Qwen4MoeTextQModel
+    from gptqmodel.utils.engram import quantize_engrams
+
+    config = text_config(True, ple_embed_dim=128)
+    model = Qwen4MoeForCausalLM(config).bfloat16().eval()
+    name = "model.layers.1.ple.ple_embedding.ngram_embedding"
+    dense = model.get_submodule(name)
+    token_embedding = model.get_input_embeddings()
+    ids = torch.tensor([[0, 7, 7], [5, 0, 3]])
+    with torch.no_grad():
+        dense.weight[0].zero_()
+    expected = dense(ids).float()
+    wrapper = SimpleNamespace(model=model, engram_modules=Qwen4MoeTextQModel.engram_modules)
+    quantize_engrams(wrapper, EngramConfig(bits=bits, chunk_rows=17))
+    packed = model.get_submodule(name)
+    actual = packed(ids)
+    assert model.get_input_embeddings() is token_embedding
+    assert packed.codes.numel() == dense.weight.numel() * bits // 8
+    assert actual.dtype == torch.bfloat16
+    assert torch.equal(actual[0, 0], expected[0, 0])
+    assert (actual.float() - expected).norm() / expected.norm() < 0.5
+    model.save_pretrained(tmp_path)
+    restored = Qwen4MoeForCausalLM.from_pretrained(tmp_path, dtype=torch.bfloat16)
+    torch.testing.assert_close(restored.get_submodule(name)(ids), actual, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("bits", [2, 3, 4])
+@torch.inference_mode()
+def test_public_engram_cached_generation(bits, tmp_path):
+    from gptqmodel import EngramConfig
+
+    torch.manual_seed(941)
+    model = Qwen4MoeForCausalLM(text_config(True, ple_embed_dim=128)).bfloat16().eval()
+    model.save_pretrained(tmp_path)
+    backend = Tokenizer(WordLevel({str(i): i for i in range(40)}, unk_token="0"))
+    TokenizersBackend(tokenizer_object=backend, unk_token="0", pad_token="0").save_pretrained(tmp_path)
+    prompt = torch.tensor([[5, 11, 19, 22, 7, 8]])
+    attention = torch.ones_like(prompt)
+    dense_logits = model(input_ids=prompt, attention_mask=attention).logits.float()
+
+    loaded = GPTQModel.load(str(tmp_path), dtype=torch.bfloat16, device="cpu", engram=EngramConfig(bits=bits))
+    generated = loaded.model.generate(
+        prompt, attention_mask=attention, min_new_tokens=4, max_new_tokens=4, do_sample=False, use_cache=True,
+    )
+    assert generated.shape == (1, 10)
+    logits = loaded.model(input_ids=generated, attention_mask=torch.ones_like(generated), use_cache=False).logits.float()
+    assert torch.isfinite(logits).all()
+    assert torch.nn.functional.cosine_similarity(logits[:, :6], dense_logits, dim=-1).min() > 0.95
+    # Full-sequence predictions must reproduce greedy decisions from the generation cache.
+    assert torch.equal(logits[:, 5:-1].argmax(-1), generated[:, 6:])

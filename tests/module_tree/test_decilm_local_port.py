@@ -99,6 +99,14 @@ def test_pinned_real_checkpoint_manifest_matches_exact_meta_key_set(alias):
     assert len(keys) == contract["key_count"]
     assert hashlib.sha256("\n".join(keys).encode()).hexdigest() == contract["sorted_keys_sha256"]
     assert_weight_ownership(model)
+    from gptqmodel_torch.checkpoint import _source_shapes
+    from gptqmodel_torch.llama import decoder_class
+
+    packed_config = {**payload, "quantization_config": {"quant_method": "awq", "bits": 4, "group_size": 128}}
+    with torch.device("meta"):
+        packed = decoder_class(packed_config)(packed_config)
+    shapes, _ = _source_shapes(packed)
+    assert shapes == {name: tuple(value.shape) for name, value in model.state_dict().items()}
 
 
 def test_registry_proposal_contains_linear_variants_and_norm_exclusions():

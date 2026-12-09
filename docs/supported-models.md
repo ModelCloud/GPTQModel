@@ -2,7 +2,7 @@
 
 [Project overview](../README.md) · [Hardware and backend support](support-matrix.md)
 
-The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MAP`, including text-model and backward-compatibility aliases. GPT-QModel requires Transformers 5.25.1 or newer. Some model types have both encoder and decoder checkpoints. The checkpoint’s architecture determines which quantization path is available.
+The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MAP`, including text-model and backward-compatibility aliases. GPT-QModel requires Transformers 5.26.0 or newer. Some model types have both encoder and decoder checkpoints. The checkpoint’s architecture determines which quantization path is available.
 
 <!-- model-types:start -->
 | Model family | Registered Transformers `model_type` values |
@@ -246,9 +246,9 @@ The head is `thinker.lm_head`; GPTQ defaults it to 8-bit, group size 32.
 To use a 4-bit head, configure an explicit dynamic override:
 
 ```python
-from gptqmodel import QuantizeConfig
+from gptqmodel import GPTQConfig
 
-quantize_config = QuantizeConfig(
+quantize_config = GPTQConfig(
     bits=4,
     group_size=128,
     lm_head=True,

@@ -17,8 +17,9 @@ from typing import Any, Callable, Dict, Optional, Tuple
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-import transformers
 from torch.nn.modules.conv import _ConvNd
+
+from gptqmodel_torch.layout import is_transformers_conv1d
 
 from .._alloc_conf import large_hessian_alloc_hint
 from ..looper.named_module import NamedModule
@@ -30,6 +31,7 @@ from ..utils.kernel import resolve_kernel_config
 from ..utils.logger import setup_logger
 from ..utils.p2p import p2p_all_enabled, safe_move_to
 from ..utils.rocm import quant_blas_backend
+from ..utils.torch_linalg import cholesky_upper
 from .conv_padding import conv_padding_pairs, pad_mode
 from .fallback_smooth import (
     affine_range_with_zero,
@@ -109,6 +111,18 @@ def _is_memory_allocation_failure(exc: BaseException) -> bool:
     if any(marker in text for marker in _MEMORY_ALLOCATION_ERROR_MARKERS):
         return True
     return "out of memory" in text
+
+
+def _mlx_linalg():
+    """Import the Metal linear algebra lazily.
+
+    Loading ``mlx.core`` initializes Metal; a CPU or CUDA run must not pay for
+    it just because the quantizers import this module.
+    """
+
+    from ..utils import mlx_linalg
+
+    return mlx_linalg
 
 
 def _finite_value_limit(weight_dtype: torch.dtype) -> Optional[float]:
@@ -528,7 +542,7 @@ def get_number_of_rows_and_cols(layer: nn.Module):
     if isinstance(layer, nn.Embedding):
         return layer.weight.shape[1], layer.weight.shape[0]
 
-    if isinstance(layer, transformers.Conv1D):
+    if is_transformers_conv1d(layer):
         # transformers.Conv1D: weight shape is (n_in, n_out)
         return layer.weight.shape[1], layer.weight.shape[0]
     if getattr(layer, "_packed_source_linear", False):
@@ -686,6 +700,42 @@ def _move_static_groups(groups, device: torch.device):
     )
 
 
+#: Largest scratch a column permutation may allocate.  The gather is chunked by
+#: rows, so a wide projection permutes through a bounded buffer instead of a
+#: second full-size copy of its FP32 weight.
+_PERMUTE_CHUNK_VALUES = 8 * 1024 * 1024
+
+
+def _permutation_scratch(weight):
+    """Allocate the bounded scratch one column permutation writes through.
+
+    Kept separate from :func:`_apply_column_permutation` so the only allocation
+    happens before anything is mutated: a failure here leaves ``weight``
+    untouched for the caller's CPU fallback (issue #4464).
+    """
+
+    rows, columns = weight.shape
+    chunk = max(1, min(rows, _PERMUTE_CHUNK_VALUES // max(1, columns)))
+    return torch.empty((chunk, columns), dtype=weight.dtype, device=weight.device), chunk
+
+
+def _apply_column_permutation(weight, perm, scratch, chunk):
+    """Apply ``weight = weight[:, perm]`` in place through ``scratch``.
+
+    A column permutation never moves a value between rows, so each row chunk
+    can be gathered into the scratch and written back.  That bounds the
+    transient by ``_PERMUTE_CHUNK_VALUES`` instead of doubling the weight, and
+    the result is bit-identical to the full gather.
+    """
+
+    rows = weight.shape[0]
+    for start in range(0, rows, chunk):
+        stop = min(start + chunk, rows)
+        view = scratch[: stop - start]
+        torch.index_select(weight[start:stop], 1, perm, out=view)
+        weight[start:stop].copy_(view)
+
+
 def recover_damped_hessian_factor(
     H: torch.Tensor,
     *,
@@ -703,9 +753,29 @@ def recover_damped_hessian_factor(
     reproducible from the original matrix. ``damp_auto_increment == 0`` is
     the explicit no-recovery control: one attempt, then ``None``.
 
+    On Apple Silicon the factor is produced by the Metal path in
+    :mod:`gptqmodel.utils.mlx_linalg`: the reversal identity
+    ``chol_upper(H^-1) = P inv(chol_lower(P H P)) P`` collapses the classic
+    ``cholesky -> cholesky_inverse -> cholesky`` triple into one Cholesky plus
+    an exact-FP32 triangular inverse. It is both faster and measurably closer
+    to the FP64 reference than the torch MPS sequence. A host Hessian is
+    staged to MPS for the factorization, so a CPU-only calibration run picks
+    the same path up. Anything that is not an exactly symmetric FP32 matrix
+    falls back to the torch sequence.
+
     Returns ``(factor, used_damp)``; ``(None, 1.0)`` when no candidate works.
     ``H`` is mutated in place, ending on the last diagonal floor tried.
     """
+
+    # The Metal path is probed once per Hessian: it needs an exactly
+    # symmetric FP32 matrix and is only a win above a minimum size.
+    metal_supported = None
+
+    def use_metal() -> bool:
+        nonlocal metal_supported
+        if metal_supported is None:
+            metal_supported = _mlx_linalg().metal_factor_supported(H)
+        return metal_supported
 
     # Capture a writable view of the Hessian diagonal so we can restore it between attempts.
     diag_view = H.diagonal()
@@ -728,6 +798,17 @@ def recover_damped_hessian_factor(
                     block_size=npu_block_size,
                 )
 
+            if use_metal():
+                # Same positive-definiteness probe, taken on the mirrored
+                # matrix so the factor feeds the Metal inverse directly.
+                factor, info = _mlx_linalg().reversed_cholesky_ex(H)
+                info_value = int(info.item())
+                if info_value != 0:
+                    last_error = f"torch.linalg.cholesky_ex info={info_value}"
+                    del factor
+                    return None
+                return factor
+
             # ``cholesky_ex`` reports a non positive-definite input through
             # ``info`` instead of raising, so failed probes stay cheap.
             H2, info = torch.linalg.cholesky_ex(H, check_errors=False)
@@ -748,15 +829,20 @@ def recover_damped_hessian_factor(
 
         if H.device.type == "npu":
             return cholesky_result
+        if use_metal():
+            factor = _mlx_linalg().inverse_from_reversed_cholesky(cholesky_result, H)
+            # ``cholesky_inverse`` raises on a singular factor; the Metal
+            # kernel propagates inf/nan instead, so fail the candidate here to
+            # keep the damp-retry walk identical.
+            if not bool(torch.isfinite(factor).all().item()):
+                raise torch._C._LinAlgError("non-finite Hessian inverse factor")
+            return factor
         if H.device.type in ("cpu", "cuda"):
             # cholesky_inverse permits the factor as its output.
             # Reuse that buffer while keeping H intact for damp retries.
             torch.cholesky_inverse(cholesky_result, out=cholesky_result)
-            return torch.linalg.cholesky(cholesky_result, upper=True)
-        return torch.linalg.cholesky(
-            torch.cholesky_inverse(cholesky_result),
-            upper=True,
-        )
+            return cholesky_upper(cholesky_result)
+        return cholesky_upper(torch.cholesky_inverse(cholesky_result))
 
     def try_factor(current_diag: torch.Tensor, mean: torch.Tensor, damp: float):
         """Return the finished inverse factor for one grid value, or ``None``.
@@ -1271,8 +1357,8 @@ class GPTQ:
 
     @staticmethod
     def validate_module(module):
-        assert isinstance(module, (nn.Embedding, nn.Linear, nn.Conv1d, nn.Conv2d,
-                                   transformers.Conv1D)), f"We supports only linear and convolutional layers. actual = `{module}`"
+        supported = isinstance(module, (nn.Embedding, nn.Linear, nn.Conv1d, nn.Conv2d)) or is_transformers_conv1d(module)
+        assert supported, f"Unsupported quantization layer: {module}"
         if isinstance(module, (nn.Conv1d, nn.Conv2d)):
             # Resolve the padding contract before calibration: a setting whose
             # im2col geometry cannot be reproduced must not silently capture a
@@ -1447,7 +1533,7 @@ class GPTQ:
         handoff is an error, never an implicit lossless replay (#5960).
         """
 
-        if isinstance(self.module, transformers.Conv1D):
+        if is_transformers_conv1d(self.module):
             Q = Q.t()
 
         if Q.shape != self.module.weight.shape:
@@ -1513,7 +1599,7 @@ class GPTQ:
         if isinstance(self.module, _ConvNd):
             clone = clone.flatten(1)
 
-        if isinstance(self.module, transformers.pytorch_utils.Conv1D):
+        if is_transformers_conv1d(self.module):
             clone = clone.t()
 
         if self._tp_pad_cols:
@@ -2007,7 +2093,7 @@ class GPTQ:
         norms = self._sink_row_norms(matrix, chunk_size, feature_dim=feature_dim)
         # One device sort serves both quantiles: two ``kthvalue`` calls cost
         # ~1.5x more and are the only per-batch work the cap still adds.
-        ordered = torch.sort(norms).values
+        ordered = torch.sort(norms, stable=True).values
         median = ordered[(rows + 1) // 2 - 1]
         rank = max(1, min(rows, math.ceil(SINK_ROW_CAP_PERCENTILE / 100.0 * rows)))
         percentile = ordered[rank - 1]
@@ -2220,7 +2306,7 @@ class GPTQ:
         #inp = inp.to(device=self.module.target_device, dtype=torch.float32)
 
         # input reshaping
-        if isinstance(self.module, (nn.Linear, transformers.Conv1D)):
+        if isinstance(self.module, nn.Linear) or is_transformers_conv1d(self.module):
             reshaped_inp = inp.reshape(-1, inp.shape[-1])
         else:
             reshaped_inp = conv_patch_matrix(self.module, inp)
@@ -3182,16 +3268,15 @@ class GPTQ:
 
         diag = self.finalize_hessian(target_device=target_device)
         self._release_deferred_hessian_sources()
-        original_weight = self.clone_module(device=target_device)
-        weight = original_weight
+        weight = self.clone_module(device=target_device)
         inverse_permutation = None
         group_permutation = None
 
         if self.qcfg.static_groups:
             pass
         elif self.qcfg.desc_act:
-            permutation = torch.argsort(diag, descending=True)
-            inverse_permutation = torch.argsort(permutation)
+            permutation = torch.argsort(diag, descending=True, stable=True)
+            inverse_permutation = torch.argsort(permutation, stable=True)
             weight = weight[:, permutation]
         elif self.qcfg.act_group_aware:
             local_perms, local_values = compute_local_perms(
@@ -3228,8 +3313,14 @@ class GPTQ:
         else:
             g_idx = base_group_index
 
+        # The column error is the same sum in either frame, so it is taken
+        # here and scattered back: that lets the un-permutation run in place
+        # and keeps the unpermuted source table out of the peak.
+        column_error = (weight - quantized).square().sum(dim=0)
         if inverse_permutation is not None:
             quantized = quantized[:, inverse_permutation]
+            column_error = column_error[inverse_permutation]
+        del weight
 
         if group_permutation is not None:
             full_group_count = self.columns // group_size
@@ -3249,7 +3340,6 @@ class GPTQ:
         # from the former double-precision product by at most one ULP.
         floor = torch.clamp(diag.max() * 1e-6, min=1e-6)
         effective_diag = torch.clamp(diag, min=floor) + self.qcfg.damp_percent * diag.mean()
-        column_error = (original_weight - quantized).square().sum(dim=0)
         if self.nsamples:
             avg_loss = (0.5 * torch.sum(effective_diag * column_error) / self.nsamples).item()
         else:
@@ -3346,6 +3436,111 @@ class GPTQ:
             damp,
             samples,
         )
+
+    def _mlx_block_update_supported(self, W, Hinv, blocksize) -> bool:
+        """Whether the row-parallel Metal block pass reproduces the eager loop.
+
+        The kernel mirrors the eager arithmetic operation for operation, so it
+        is only offered for the plain affine grid this module owns. Static
+        groups, bounded code ranges, QQQ's groupwise grid and the mock retry
+        keep the eager path.
+        """
+
+        if Hinv is None or W.device.type != "mps" or W.dtype is not torch.float32:
+            return False
+        if self.qcfg.mock_quantization or self.qcfg.static_groups:
+            return False
+        group_size = self.qcfg.group_size
+        if group_size <= 0:
+            return False
+        if blocksize % group_size and group_size % blocksize:
+            return False
+        quantizer = self.quantizer
+        if type(quantizer) is not Quantizer:
+            return False
+        if quantizer.code_lo is not None or quantizer.code_hi is not None:
+            return False
+        if quantizer._maxq_value != (1 << self.qcfg.bits) - 1:
+            return False
+
+        from .mlx_gptq_block import block_update_available
+
+        return block_update_available()
+
+    def _quantize_blocks_mlx(self, W, Q, Hinv, blocksize, correction=None):
+        """Run the GPTQ block pass with the row-parallel Metal kernel.
+
+        Mirrors the eager loop's ordering exactly: a group is fitted from ``W``
+        (which only the trailing propagation writes), the fitted grid is
+        appended at the same column, and the loss is reduced over the same
+        ``[rows, block]`` shape so ``avg_loss`` stays bit-identical.
+
+        ``correction`` is GPTAQ's activation-correction matrix. Passing it runs
+        the GPTAQ update (``delta * Hinv - value * correction``) and adds the
+        matching ``W1_pre @ correction`` term to the trailing propagation.
+        """
+
+        from .mlx_gptq_block import gptq_block_update_mlx
+
+        scale, zero = [], []
+        loss_total = torch.zeros((), dtype=torch.float32, device=W.device)
+        group_size = self.qcfg.group_size
+        now_idx = 1
+        current_group = None
+        maxq = self.quantizer._maxq_value
+
+        for i1 in range(0, self.columns, blocksize):
+            i2 = min(i1 + blocksize, self.columns)
+            block = W[:, i1:i2].contiguous()
+            factor = Hinv[i1:i2, i1:i2]
+            correction_block = (
+                None if correction is None else correction[i1:i2, i1:i2]
+            )
+            quantized = torch.zeros_like(block)
+            losses = torch.empty_like(block)
+            scaled = torch.empty_like(block)
+            pre_update = torch.empty_like(block) if correction is not None else None
+
+            position = i1
+            while position < i2:
+                group = position // group_size
+                if group != current_group:
+                    self._fit_weight_params(W[:, position : position + group_size])
+                    if group - now_idx == -1:
+                        scale.append(self.quantizer.scale)
+                        zero.append(self.quantizer.zero)
+                        now_idx += 1
+                    current_group = group
+
+                stop = min((group + 1) * group_size, i2)
+                lo, hi = position - i1, stop - i1
+                q, block, loss_segment, scaled_segment, pre_segment = gptq_block_update_mlx(
+                    block,
+                    factor,
+                    self.quantizer.scale,
+                    self.quantizer.zero,
+                    start=lo,
+                    stop=hi,
+                    maxq=maxq,
+                    correction=correction_block,
+                )
+                quantized[:, lo:hi] = q[:, lo:hi]
+                losses[:, lo:hi] = loss_segment[:, lo:hi]
+                scaled[:, lo:hi] = scaled_segment[:, lo:hi]
+                if pre_update is not None:
+                    pre_update[:, lo:hi] = pre_segment[:, lo:hi]
+                position = stop
+
+            Q[:, i1:i2] = quantized
+            loss_total.add_(losses.sum())
+            if correction is None:
+                _propagate_block_error(W[:, i2:], scaled, Hinv[i1:i2, i2:])
+            elif i2 < self.columns:
+                W[:, i2:] -= scaled.matmul(
+                    Hinv[i1:i2, i2:]
+                ) - pre_update.matmul(correction[i1:i2, i2:])
+
+        return scale, zero, loss_total
 
     @torch.inference_mode()
     def _quantize_impl(
@@ -3491,17 +3686,15 @@ class GPTQ:
                 groups.append(quantizer)
 
         if self.qcfg.desc_act and use_hessian:
-            perm = torch.argsort(torch.diag(self.H), descending=True)
+            perm = torch.argsort(torch.diag(self.H), descending=True, stable=True)
             try:
-                # Gather H before W: H needs two ``cols x cols`` temporaries
-                # and is the allocation most likely to exhaust the device.
-                # Both results stay in locals until both gathers succeed, so
-                # the fallback below always sees an unpermuted ``W`` and
-                # ``self.H``.  Assigning ``W`` first would leave it permuted
-                # when the H gather raises and make the fallback permute it
-                # a second time.
+                # Gather H first: it needs two ``cols x cols`` temporaries and
+                # is the allocation most likely to exhaust the device.  The
+                # weight permutation then runs in place through a bounded
+                # scratch, so it never doubles ``W`` and the fallback below
+                # still sees an unpermuted ``W`` when either step fails.
                 H_permuted = self.H[perm][:, perm]
-                W_permuted = W[:, perm]
+                W_scratch, W_chunk = _permutation_scratch(W)
             except RuntimeError as exc:
                 if self.H.device.type != "cuda" or not _is_memory_allocation_failure(exc):
                     raise
@@ -3517,13 +3710,14 @@ class GPTQ:
                 if self.qcfg.static_groups:
                     scale, zero = _move_static_groups(groups, cpu_device)
             else:
-                W = W_permuted
+                _apply_column_permutation(W, perm, W_scratch, W_chunk)
+                del W_scratch
                 self.H = H_permuted
-                # ``self.H`` owns the tensor now; the locals would otherwise
+                # ``self.H`` owns the tensor now; the local would otherwise
                 # keep the full fp32 Hessian resident through the block pass
                 # (#5717).
-                del H_permuted, W_permuted
-            invperm = torch.argsort(perm)
+                del H_permuted
+            invperm = torch.argsort(perm, stable=True)
 
         elif self.qcfg.act_group_aware and use_hessian:
             diag_h = torch.diag(self.H)
@@ -3539,11 +3733,11 @@ class GPTQ:
             final_perm = compose_final_perm(local_perms, global_perm, self.qcfg.group_size)
             final_perm = extend_perm_with_tail(final_perm, self.columns)
             try:
-                # See the desc_act branch above: keep both permutations in
-                # locals so a failed H gather leaves W unpermuted for the
-                # CPU fallback.
+                # See the desc_act branch above: a failed H gather or scratch
+                # allocation still leaves ``W`` unpermuted for the CPU
+                # fallback.
                 H_permuted = self.H[final_perm][:, final_perm]
-                W_permuted = W[:, final_perm]
+                W_scratch, W_chunk = _permutation_scratch(W)
             except RuntimeError as exc:
                 if self.H.device.type != "cuda" or not _is_memory_allocation_failure(exc):
                     raise
@@ -3559,11 +3753,12 @@ class GPTQ:
                 if self.qcfg.static_groups:
                     scale, zero = _move_static_groups(groups, cpu_device)
             else:
-                W = W_permuted
+                _apply_column_permutation(W, final_perm, W_scratch, W_chunk)
+                del W_scratch
                 self.H = H_permuted
-                # See the desc_act branch: drop the locals so only ``self.H``
+                # See the desc_act branch: drop the local so only ``self.H``
                 # references the Hessian (#5717).
-                del H_permuted, W_permuted
+                del H_permuted
 
         # Column order the block pass sees, for rebuilding ``W`` on retry.
         block_column_perm = None
@@ -3701,6 +3896,17 @@ class GPTQ:
 
                     if block_update_available():
                         fused_block_update = gptq_block_update
+
+                # Apple silicon has no fused column kernel, and the eager loop
+                # is dispatch-bound there: ~13 launches per column. The Metal
+                # pass runs the whole block with one threadgroup per row.
+                if Hinv is not None and self._mlx_block_update_supported(
+                    W, Hinv, blocksize
+                ):
+                    scale, zero, loss_total = self._quantize_blocks_mlx(
+                        W, Q, Hinv, blocksize
+                    )
+                    break
 
                 # Use simplified loop when mock_quantization is active
                 if self.qcfg.mock_quantization:

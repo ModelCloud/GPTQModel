@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Import tokenicer without leaving its Hugging Face cache redirect behind.
 
-``tokenicer>=0.0.21`` runs ``_configure_hf_cache()`` when its package is
-imported. That function ``os.environ.setdefault``s ``HF_HOME``,
+Tokenicer 0.0.29 runs ``_configure_hf_cache()`` when resolving a lazy public
+export. That function ``os.environ.setdefault``s ``HF_HOME``,
 ``HF_HUB_CACHE``, ``TRANSFORMERS_CACHE`` and ``HF_MODULES_CACHE`` to
 ``/tmp/tokenicer_hf_home`` (#6359). Importing a library must not move where
 Hugging Face keeps models, datasets or the ``hf auth login`` token:
@@ -16,8 +16,8 @@ Hugging Face keeps models, datasets or the ``hf auth login`` token:
   multiprocessing ``spawn``), so it resolves hub ids against the empty
   ``/tmp/tokenicer_hf_home/hub`` and looks for the auth token in ``/tmp``.
 
-The shim snapshots the four variables, imports tokenicer, and restores the
-snapshot in a ``finally`` block: a value the caller set is put back verbatim,
+The shim snapshots the four variables, resolves GPT-QModel's Tokenicer exports,
+and restores the snapshot in a ``finally`` block. It restores caller values verbatim,
 and a variable the caller left unset is removed again. ``tokenicer`` captures
 the cache paths it needs while it is imported, so the restore does not affect
 it; only the ``/tmp/tokenicer_hf_home`` directory tree it creates remains.
@@ -68,10 +68,17 @@ def preserved_hf_cache_env() -> Iterator[dict[str, str | None]]:
         restore_hf_cache_env(snapshot)
 
 
-# This is the first import of tokenicer during ``import gptqmodel``
-# (``gptqmodel/models/base.py``). Keep it inside the restore window.
+# Resolve new Tokenicer exports here so lazy access stays inside the restore window.
 with preserved_hf_cache_env():
-    from tokenicer import Encoding, SentencePieceBackend, SentencePieceProcessor, Tokenicer, load_tiktoken_bpe
+    from tokenicer import (
+        Encoding,
+        SentencePieceBackend,
+        SentencePieceProcessor,
+        Tokenicer,
+        load_tiktoken_bpe,
+        register_transformers_equivalent,
+        render_chat,
+    )
 
 
 __all__ = [
@@ -82,6 +89,8 @@ __all__ = [
     "Tokenicer",
     "load_tiktoken_bpe",
     "preserved_hf_cache_env",
+    "register_transformers_equivalent",
+    "render_chat",
     "restore_hf_cache_env",
     "snapshot_hf_cache_env",
 ]

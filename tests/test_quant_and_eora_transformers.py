@@ -19,7 +19,6 @@ import torch  # noqa: E402
 
 pytest.importorskip("peft")
 
-from datasets import load_dataset  # noqa: E402
 from logbar import LogBar  # noqa: E402
 from models.model_test import ModelTest  # noqa: E402
 from peft.tuners.lora.gptq import GPTQLoraLinear  # noqa: E402
@@ -28,6 +27,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer  # noqa: E402
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig  # noqa: E402
 from gptqmodel.adapter.adapter import HF_ADAPTER_FILE_NAME, HF_ADAPTER_WEIGHT_KEY_PREFIX, Lora  # noqa: E402
+from gptqmodel.utils.dataset_loader import load_dataset  # noqa: E402
 from gptqmodel.utils.logger import render_table  # noqa: E402
 from gptqmodel.utils.torch import torch_empty_cache  # noqa: E402
 from tests.eval import evaluate, format_eval_result_table  # noqa: E402
@@ -82,7 +82,7 @@ class TestTransformers(ModelTest):
 
         calibration_dataset = load_dataset(
             dataset_id,
-            data_files=dataset_files,
+            local_only=False, data_files=dataset_files,
             split="train",
         ).select(range(calibration_dataset_rows))["text"]
 

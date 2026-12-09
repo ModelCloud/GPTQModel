@@ -186,15 +186,26 @@ flowchart TD
     E --> F["Restore raw Hessian units and build Clip-Optimize candidate"]
     F --> G["joint scale solve for both candidates"]
     G --> H["per-row candidate selection"]
-    H --> I["_local_search: accept non-increasing group updates"]
-    I --> J["joint re-solve selected rows"]
-    J --> K{"active rows >= threshold?"}
-    K -->|yes| I
+    H --> I["_local_search builds the layer reconstruction"]
+    I --> P["Score group proposals and copy accepted values"]
+    P --> J["Refit selected scales"]
+    J --> K{"Pass budget and active row threshold met?"}
+    K -->|yes| Q["Decode refitted rows from current codes and scales"]
+    Q --> P
     K -->|no| L["_finalize_storage: reconstruct on FP16 grid"]
     L --> M{"retry enabled and error >= ratio?"}
     M -->|yes| E
     M -->|no| N["compute calibration loss and restore replay layout"]
 ```
+
+The local search derives its working reconstruction from the current codes
+and scales. Decoding refitted rows directly preserves small scale values that
+can disappear when added as an increment to a much larger reconstruction.
+
+| Local search stage | Previous reconstruction | Current reconstruction |
+| --- | --- | --- |
+| Group proposals | Decode the entire layer before each group | Decode at search entry and copy accepted group values |
+| Joint scale refit | Decode the entire layer at the next group | Decode the refitted rows from their codes and new scales before the next pass |
 
 ### Before and after
 

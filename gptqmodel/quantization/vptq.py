@@ -37,12 +37,14 @@ from ..utils.fallback import should_use_fallback
 from ..utils.logger import setup_logger
 from ..utils.p2p import safe_move_to
 from ..utils.quant_metrics import relative_error_from_energies
+from ..utils.torch_linalg import cholesky_upper
 from ..utils.vptq import (
     vptq_group_for_column,
     vptq_group_setting,
     vptq_index_bits,
     vptq_outlier_enabled,
 )
+from .quantizer import _neutralize_dead_columns
 
 
 log = setup_logger()
@@ -920,10 +922,8 @@ class VPTQ:
             hessian = torch.eye(columns, dtype=_HESSIAN_DTYPE, device=device)
             self.fallback_used = True
 
-        dead = torch.diagonal(hessian) == 0
-        hessian.diagonal().masked_fill_(dead, 1.0)
         weight_original = weight.clone()
-        weight_original.masked_fill_(dead.unsqueeze(0), 0.0)
+        dead = _neutralize_dead_columns(hessian, weight_original)
         weight = weight_original
 
         mean_diag = torch.diagonal(hessian).mean()
@@ -946,17 +946,11 @@ class VPTQ:
             weight_scale = scale
             weight_bias = weight_min
 
-        kmeans_weight = None
-        if qcfg.kmeans_mode == "hessian":
-            kmeans_weight = torch.diagonal(hessian).to(weight.dtype).unsqueeze(0).expand(rows, columns).contiguous()
-
         perm = None
         if qcfg.enable_perm:
-            perm = torch.argsort(torch.diagonal(hessian), descending=True)
+            perm = torch.argsort(torch.diagonal(hessian), descending=True, stable=True)
             weight = weight[:, perm]
             hessian = hessian[perm][:, perm]
-            if kmeans_weight is not None:
-                kmeans_weight = kmeans_weight[:, perm]
 
         # ``norm_dim=0`` divides each input channel by its own scale, so the
         # error in the original weight space is ``D * e`` with
@@ -968,6 +962,16 @@ class VPTQ:
             channel_scale = weight_scale[perm] if perm is not None else weight_scale
             channel_scale = channel_scale.to(dtype=hessian.dtype, device=hessian.device)
             pass_hessian = hessian * channel_scale.unsqueeze(0) * channel_scale.unsqueeze(1)
+
+        kmeans_weight = None
+        if qcfg.kmeans_mode == "hessian":
+            # Lloyd trains shared centroids in the normalized coordinates.
+            # Its diagonal objective uses the same basis as error feedback.
+            ordered_dead = dead if perm is None else dead[perm]
+            importance = pass_hessian.diagonal().masked_fill(ordered_dead, 0.0)
+            if qcfg.enable_norm and int(qcfg.norm_dim) == 0:
+                importance = importance / importance.max().clamp_min(torch.finfo(importance.dtype).tiny)
+            kmeans_weight = importance.to(weight.dtype).expand(rows, columns)
 
         group_bounds = [(0, outlier_size)] + [
             (
@@ -1059,7 +1063,7 @@ class VPTQ:
             )
 
         if perm is not None:
-            inverse_perm = torch.argsort(perm)
+            inverse_perm = torch.argsort(perm, stable=True)
             quantized = quantized[:, inverse_perm]
             hessian = hessian[inverse_perm][:, inverse_perm]
 
@@ -1073,6 +1077,8 @@ class VPTQ:
                 quantized.float() * scale.unsqueeze(norm_dim) + bias.unsqueeze(norm_dim)
             ).to(dtype=torch.float32)
 
+        # Remove the solve-only placeholder before scoring calibration outputs.
+        hessian.diagonal().masked_fill_(dead, 0.0)
         loss = self.hessian_weighted_error(
             weight_original=weight_original, quantized=quantized, hessian=hessian
         )
@@ -1098,11 +1104,22 @@ class VPTQ:
     def _inverse_hessian_cholesky(self, hessian: torch.Tensor) -> torch.Tensor:
         """Return `U` with `U^T U = (H + damp * mean(diag(H)) I)^-1`, `U` upper."""
 
-        damp = torch.diagonal(hessian).mean().to(torch.float64) * float(self.qcfg.percdamp)
+        # Keep the damp on-device so per-module passes do not serialize on a
+        # host scalar read. MPS has no float64 tensors, so it stays in float32;
+        # every other backend keeps the float64 promotion it always used.
+        diagonal_mean = torch.diagonal(hessian).mean()
+        if hessian.device.type == "mps":
+            damp = diagonal_mean * float(self.qcfg.percdamp)
+        else:
+            damp = diagonal_mean.to(torch.float64) * float(self.qcfg.percdamp)
         damped = hessian.clone()
         damped.diagonal().add_(damp.to(dtype=damped.dtype))
 
         try:
+            from ..utils import mlx_linalg
+
+            if mlx_linalg.metal_factor_supported(damped):
+                return mlx_linalg.inverse_cholesky_factor(damped)
             cholesky = torch.linalg.cholesky(damped)
         except RuntimeError as exc:
             raise RuntimeError(
@@ -1117,8 +1134,7 @@ class VPTQ:
         # output, so reusing the factor buffer avoids one more `n x n`
         # temporary; the alias is bitwise identical to the out-of-place call.
         torch.cholesky_inverse(cholesky, out=cholesky)
-        torch.linalg.cholesky(cholesky, upper=True, out=cholesky)
-        return cholesky
+        return cholesky_upper(cholesky, out=cholesky)
 
     @torch.no_grad()
     def _vptq_pass(

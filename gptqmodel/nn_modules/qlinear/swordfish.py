@@ -252,7 +252,7 @@ class SwordfishLinear(GPTQQuantLinear):
 
         perm = None
         if self.desc_act:
-            perm = torch.argsort(self.g_idx).to(torch.int32)
+            perm = torch.argsort(self.g_idx, stable=True).to(torch.int32)
             # g_idx is not needed at runtime once the permutation is folded
             # into the packed weight.
             replace_parameter(

@@ -19,11 +19,11 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Dict, Iterable, Optional
+from typing import Dict, Iterable, List, Optional
 
 import torch
 
-from .reader import CheckpointIndex, TensorRef, _read_one, read_tensors
+from .reader import CheckpointIndex, TensorRef
 from .safety import UnsafeCheckpointError, parse_safetensors
 
 
@@ -63,7 +63,7 @@ class CheckpointSession:
             for filename in set(self.weight_map.values()):
                 parse_safetensors(self.shard_path(filename))
         elif checkpoint_file.endswith(".safetensors"):
-            keys = list(parse_safetensors(checkpoint_file).tensors)
+            keys = list(parse_safetensors(checkpoint_file).wire.tensors)
             if not keys:
                 raise ValueError(f"No tensors found in safetensors file: {checkpoint_file}")
             self.weight_map = dict.fromkeys(keys, os.path.basename(checkpoint_file))
@@ -114,13 +114,14 @@ class CheckpointSession:
     def metadata(self, shard: Optional[str] = None) -> Optional[Dict[str, str]]:
         if shard is None:
             shard = next(iter(self.weight_map.values()))
-        return parse_safetensors(self.shard_path(shard)).metadata
+        metadata = parse_safetensors(self.shard_path(shard)).wire.metadata
+        return None if metadata is None else dict(metadata)
 
     # -------------------------------------------------------------------- read
     def read_one(self, name: str, *, device="cpu") -> torch.Tensor:
         """One tensor through its own targeted window (zero-copy CPU view when >= 1 MiB)."""
 
-        return _read_one(self.ref(name), torch.device(device))
+        return self.ref(name).load(device=torch.device(device))
 
     def read(
         self,
@@ -129,5 +130,17 @@ class CheckpointSession:
         device="cpu",
         dtype: Optional[torch.dtype] = None,
     ) -> Dict[str, torch.Tensor]:
-        refs = [self.ref(name) for name in names]
-        return {ref.name: tensor for ref, tensor in read_tensors(refs, device=torch.device(device), dtype=dtype)}
+        names = list(names)
+        by_shard: Dict[str, List[str]] = {}
+        for name in names:
+            shard = self.weight_map.get(name)
+            if shard is None:
+                raise KeyError(name)
+            by_shard.setdefault(shard, []).append(name)
+        loaded: Dict[str, torch.Tensor] = {}
+        for shard, group in by_shard.items():
+            loaded.update(
+                (ref.name, tensor)
+                for ref, tensor in self._index(shard).load(group, device=torch.device(device), dtype=dtype)
+            )
+        return {name: loaded[name] for name in names}

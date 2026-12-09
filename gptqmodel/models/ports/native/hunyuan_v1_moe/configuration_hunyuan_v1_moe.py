@@ -1,5 +1,5 @@
-# Vendored from huggingface/transformers v5.25.1 (Apache-2.0) by GPT-QModel.
-# Do not edit by hand except to keep it on the 5.25 ABI; see docs/transformers5-model-ports.md.
+# Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
+# Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
 # Copyright (C) 2025 THL A29 Limited, a Tencent company and the HuggingFace Inc. team. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -20,6 +20,8 @@ from huggingface_hub.dataclasses import strict
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
+
+from gptqmodel_torch.hunyuan_layers import hunyuan_rope_parameters
 
 
 @auto_docstring(checkpoint="tencent/Hunyuan-A13B-Instruct")
@@ -84,6 +86,10 @@ class HunYuanMoEV1Config(PreTrainedConfig):
     def __post_init__(self, **kwargs):
         if self.num_key_value_heads is None:
             self.num_key_value_heads = self.num_attention_heads
+        if self.head_dim is None:
+            self.head_dim = self.hidden_size // self.num_attention_heads
+        parameters = kwargs.pop("rope_scaling", None) or self.rope_parameters
+        self.rope_parameters = hunyuan_rope_parameters(parameters, kwargs.get("rope_theta", self.default_theta), self.head_dim)
         super().__post_init__(**kwargs)
 
     def _rope_parameters_validation(self):

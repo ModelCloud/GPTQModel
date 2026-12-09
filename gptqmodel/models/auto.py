@@ -7,11 +7,14 @@
 from __future__ import annotations
 
 import os
+import warnings
 
 from .._accelerate_isolation import isolate as _isolate_from_accelerate
 from .._alloc_conf import apply_default_alloc_conf
 from ..utils.logger import setup_logger
+from ..utils.engram import EngramConfig, quantize_engrams
 from ..utils.leapquant import LeapQuantConfig
+from ..utils.sealkv import SealKVConfig
 from ..utils.turboquant import TurboQuantConfig
 from ..utils.quant_metadata import describe_unsupported_metadata, find_unsupported_metadata
 
@@ -223,6 +226,7 @@ from .definitions.mistral3 import Mistral3GPTQ
 from .definitions.mixtral import MixtralQModel  # noqa: E402
 from .definitions.mllama import MLlamaQModel, MLlamaTextQModel  # noqa: E402
 from .definitions.mobilellm import MobileLLMQModel  # noqa: E402
+from .definitions.molmo3 import Molmo3QModel  # noqa: E402
 from .definitions.moss import MossQModel  # noqa: E402
 from .definitions.mpt import MptQModel  # noqa: E402
 from .definitions.muse_glimmer import MuseGlimmerQModel  # noqa: E402
@@ -261,6 +265,8 @@ from .definitions.qwen3_omni_moe import Qwen3OmniMoeGPTQ
 from .definitions.qwen3_vl import Qwen3_VLQModel, Qwen3_VL_MoeQModel
 from .definitions.qwen_drive import QwenDriveQModel  # noqa: E402
 from .definitions.qwen4 import (  # noqa: E402
+    Qwen4MoeQModel,
+    Qwen4MoeTextQModel,
     Qwen4QModel,
     Qwen4TextQModel,
     is_qwen4_text_only_config,
@@ -362,6 +368,7 @@ from .definitions.seq_decoders import (  # noqa: E402
     PegasusQModel,
     TrOCRQModel,
     WhisperDecoderQModel,
+    whisper_definition,
 )
 from .definitions.text_backbones import (  # noqa: E402
     CohereCompassTextQModel,
@@ -498,6 +505,7 @@ MODEL_MAP = {
     "jev": JevQModel,
     "lara_mini": LaraMiniQModel,
     "minicpm5_moe": MiniCPM5MoeQModel,
+    "molmo3": Molmo3QModel,
     "omniasr": OmniASRQModel,
     "granite_docling": GraniteDoclingQModel,
     "llava_onevision1_5": LlavaOnevision15QModel,
@@ -605,12 +613,12 @@ MODEL_MAP = {
     "qwen4_exp_text": Qwen4ExpTextQModel,
     "qwen4": Qwen4QModel,
     "qwen4_text": Qwen4TextQModel,
-    "qwen4_moe": Qwen4TextQModel,
-    "qwen4_moe_text": Qwen4TextQModel,
-    "qwen4_dense": Qwen4TextQModel,
+    "qwen4_moe": Qwen4MoeQModel,
+    "qwen4_moe_text": Qwen4MoeTextQModel,
+    "qwen4_dense": Qwen4QModel,
     "qwen4_dense_text": Qwen4TextQModel,
-    "qwen4moe": Qwen4TextQModel,
-    "qwen4dense": Qwen4TextQModel,
+    "qwen4moe": Qwen4MoeQModel,
+    "qwen4dense": Qwen4QModel,
     "dbrx": DbrxQModel,
     "dbrx_converted": DbrxConvertedQModel,
     "deepseek_v2": DeepSeekV2QModel,
@@ -738,6 +746,7 @@ _LOADABLE_QUANT_METHODS = frozenset({
     METHOD.QQQ,
     METHOD.VPTQ,
     METHOD.TETRA,
+    METHOD.LLVQ,
     METHOD.FITQ,
     METHOD.MACAQ,
     METHOD.NF12,
@@ -943,6 +952,9 @@ def select_model_definition(model_type: str, config) -> type:
     # supplies an explicit model definition/module tree.
     definition = MODEL_MAP_CASEFOLD.get(model_type, BaseQModel)
 
+    if model_type == "whisper":
+        return whisper_definition(getattr(config, "architectures", None))
+
     # `kimi_linear` covers two incompatible layouts: the legacy AttnRes/K3
     # checkpoint, which the ordinary looper cannot quantize, and native Transformers
     # `KimiLinearForCausalLM` (no AttnRes), which quantizes with the ordinary
@@ -950,23 +962,12 @@ def select_model_definition(model_type: str, config) -> type:
     if model_type == "kimi_linear" and not is_kimi_k3_config(config):
         return KimiLinearNativeQModel
 
-    # Qwen4-35B-A3B nests its decoder under `text_config` but keeps the
-    # composite `qwen4_exp` model type. Load it as a causal LM instead of
-    # instantiating a vision tower the checkpoint does not ship.
     if model_type == "qwen4_exp" and is_qwen4_text_only_config(config):
+        return Qwen4ExpTextQModel
+    if model_type in {"qwen4", "qwen4_dense", "qwen4dense"} and is_qwen4_text_only_config(config):
         return Qwen4TextQModel
-    if model_type in {
-        "qwen4_text",
-        "qwen4_moe",
-        "qwen4_moe_text",
-        "qwen4_dense",
-        "qwen4_dense_text",
-        "qwen4moe",
-        "qwen4dense",
-    }:
-        return Qwen4TextQModel
-    if model_type == "qwen4":
-        return Qwen4TextQModel if is_qwen4_text_only_config(config) else Qwen4QModel
+    if model_type in {"qwen4_moe", "qwen4moe"} and is_qwen4_text_only_config(config):
+        return Qwen4MoeTextQModel
 
     return definition
 
@@ -1227,14 +1228,20 @@ class GPTQModel:
             state_quant: Optional["LeapQuantConfig"] = None,
             tokenizer: Optional[PreTrainedTokenizerBase] = None,
             *,
-            kv_quant: Optional[TurboQuantConfig] = None,
+            engram: Optional[EngramConfig] = None,
+            kv: Optional[TurboQuantConfig | SealKVConfig] = None,
             **kwargs,
     ):
         ensure_nofile_limit()
-        if state_quant is not None and kv_quant is not None:
+        if "kv_quant" in kwargs:
+            if kv is not None:
+                raise TypeError("Pass only one of kv and the deprecated kv_quant keyword.")
+            warnings.warn("kv_quant= is deprecated. Use kv= instead.", FutureWarning, stacklevel=2)
+            kv = kwargs.pop("kv_quant")
+        if state_quant is not None and kv is not None:
             raise ValueError(
-                "GPTQModel.load: `state_quant` (LeapQuant) and `kv_quant` "
-                "(TurboQuant) cannot be combined yet."
+                "GPTQModel.load: `state_quant` (LeapQuant) and `kv` "
+                "cannot be combined yet."
             )
         if type(fuse) is not bool:
             raise TypeError("Fusion enabled must be bool")
@@ -1395,10 +1402,12 @@ class GPTQModel:
         # if debug:
         #     print_module_tree(m.model)
 
+        if engram is not None:
+            quantize_engrams(m, engram)
         if state_quant is not None:
             m.enable_state_quant(state_quant)
-        if kv_quant is not None:
-            m.enable_kv_quant(kv_quant)
+        if kv is not None:
+            m.enable_kv_quant(kv)
 
         # Weight quantization does not change the cache, so state what context
         # costs as soon as a model is loaded for inference.

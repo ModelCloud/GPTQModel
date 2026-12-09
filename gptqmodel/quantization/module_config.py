@@ -319,6 +319,18 @@ def module_constructor_config(
             "codebook": getattr(module, "codebook", "uniform"),
             "tiling_mode": getattr(module, "tiling_mode", "1d"),
         }
+    elif quant_type == "cptc":
+        # CPTC's trellis depth, table width, block size and YAQA transform
+        # define the packed shapes; the checkpoint must carry them so a
+        # restore does not silently rebuild the default layout.
+        options = {
+            "trellis_depth": module.spec.trellis_depth,
+            "table_q": module.spec.table_q,
+            "codebook_format": module.codebook_format,
+            "block_size": module.spec.block_size,
+            "yaqa": bool(module.yaqa),
+            "yaqa_seed": int(module.yaqa_seed),
+        }
     if quant_type == "qqq":
         kind = "qqq"
     if quant_type == "macaq":

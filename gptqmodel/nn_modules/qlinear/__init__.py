@@ -13,8 +13,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import torch as t  # conflict with torch.py
 import torch.nn as nn
-import transformers
 from torch.nn.modules.conv import _ConvNd
+
+from gptqmodel_torch.layout import is_transformers_conv1d
 
 from ...adapter.adapter import LORA_MERGED_WEIGHT_PATHS, Adapter
 from ...models._const import DEVICE, PLATFORM, normalize_device
@@ -1918,6 +1919,19 @@ def _scales_for_storage(scales: t.Tensor, *, name: str) -> t.Tensor:
     return stored
 
 
+def _validate_pack_affine(scales: t.Tensor, zeros: t.Tensor, *, maxq: int) -> None:
+    """Validate the FP32 affine operands before packing or registering buffers."""
+
+    if not bool((t.isfinite(scales) & (scales > 0)).all()):
+        raise ValueError("pack requires finite, strictly positive scales in FP32")
+
+    # The affine calculation and the unsigned packed fields need the same
+    # integer zero point. An out-of-range value can spill into adjacent fields.
+    valid_zeros = (zeros >= 0) & (zeros <= maxq) & (zeros == zeros.trunc())
+    if not bool(valid_zeros.all()):
+        raise ValueError(f"pack requires finite zero points that are integers in [0, {maxq}]")
+
+
 def _own_float_dtype(module: nn.Module) -> Optional[t.dtype]:
     """Return the dtype of ``module``'s own floating parameters/persistent buffers."""
 
@@ -2929,12 +2943,23 @@ class PackableQuantLinear(GPTQQuantLinear):
             dim=2,
         ).reshape(self.scales.shape)
 
-    def _unpack_weight_codes(self) -> t.Tensor:
-        """Unpack the integer weight codes without applying scales or zeros."""
+    def _unpack_weight_codes(
+        self,
+        columns: tuple[int, int] | None = None,
+    ) -> t.Tensor:
+        """Unpack the integer weight codes without applying scales or zeros.
+
+        ``columns`` restricts the unpack to ``qweight[:, start:stop]`` so a
+        tiled decoder only materializes the output columns it is about to
+        consume. Rows still cover every input feature; the caller slices them
+        when a partial final packing word overhangs ``in_features``.
+        """
 
         if self.planar:
-            return planar_unpack_rows(self.qweight, self.bits)
+            packed = self.qweight if columns is None else self.qweight[:, columns[0]:columns[1]]
+            return planar_unpack_rows(packed, self.bits)
 
+        qweight = self.qweight if columns is None else self.qweight[:, columns[0]:columns[1]]
         wf_neg_one = getattr(self, "wf_unsqueeze_neg_one", None)
         if wf_neg_one is None:
             raise RuntimeError(
@@ -2945,13 +2970,13 @@ class PackableQuantLinear(GPTQQuantLinear):
         if self.bits in [2, 4, 8]:
             weight = t.bitwise_and(
                 _torch_right_shift(
-                    t.unsqueeze(self.qweight, 1).expand(-1, self.pack_factor, -1),
+                    t.unsqueeze(qweight, 1).expand(-1, self.pack_factor, -1),
                     wf_neg_one  # self.wf.unsqueeze(-1)
                 ).to(self.dequant_dtype),
                 self.maxq
             )
         elif self.bits == 3:
-            weight = self.qweight.reshape(self.qweight.shape[0] // 3, 3, 1, self.qweight.shape[1]).expand(
+            weight = qweight.reshape(qweight.shape[0] // 3, 3, 1, qweight.shape[1]).expand(
                 -1, -1, 12, -1
             )
             weight = _torch_right_shift(weight, wf_neg_one) & 0x7  # self.wf.unsqueeze(-1)
@@ -3016,6 +3041,10 @@ class PackableQuantLinear(GPTQQuantLinear):
 
         return weights
 
+    def _register_pack_g_idx(self, g_idx: t.Tensor) -> None:
+        """Register the group map as the first buffer written by a packer."""
+        self.register_buffer("g_idx", g_idx)
+
     # FIXME, optimum needs call pack(), we need to remove it
     def pack(
             self,
@@ -3070,11 +3099,19 @@ class PackableQuantLinear(GPTQQuantLinear):
                 f"got {word_bits}-bit words. Use pack_original for narrower words."
             )
 
+        # Validate the FP32 operands and FP16 storage before publishing either.
+        scales = scales.T.to(t.float32).contiguous()  # [G, out]
+        zeros = zeros.T.to(t.float32).contiguous()  # [G, out]
+        _validate_pack_affine(scales, zeros, maxq=self.maxq)
+        stored_scales = _scales_for_storage(scales, name=f"{self.name}.scales")
+        scale_zeros = zeros * scales
+        num_groups = scales.shape[0]
+
         # ---------- normalize weight to [out, in] (same as your code) ----------
         W = linear.weight.detach()
         if isinstance(linear, _ConvNd):
             W = W.flatten(1)
-        if isinstance(linear, transformers.pytorch_utils.Conv1D):
+        if is_transformers_conv1d(linear):
             W = W.T
         W = to_cpu(W)
         try:
@@ -3092,18 +3129,10 @@ class PackableQuantLinear(GPTQQuantLinear):
         if g_idx.numel() != in_features:
             raise ValueError(f"g_idx length {g_idx.numel()} != in_features {in_features}")
         g_idx = to_cpu(g_idx)
-        self.register_buffer("g_idx", g_idx)
-
-        # ---------- affine parameters ----------
-        # Match the native/GPU packers: affine intermediates can overflow FP16
-        # even when the original and reconstructed weights are finite.
-        scales = scales.T.to(t.float32).contiguous()  # [G, out]
-        zeros = zeros.T.to(t.float32).contiguous()  # [G, out]
-        scale_zeros = zeros * scales  # [G, out]
-        num_groups = scales.shape[0]
+        self._register_pack_g_idx(g_idx)
 
         # small buffers
-        self.register_buffer("scales", _scales_for_storage(scales, name=f"{self.name}.scales"))
+        self.register_buffer("scales", stored_scales)
         bias = getattr(linear, "bias", None)
         if bias is not None:
             self.register_buffer("bias", to_cpu(bias.detach()))
@@ -3325,6 +3354,16 @@ class PackableQuantLinear(GPTQQuantLinear):
         if word_bits != 32:
             raise ValueError("pack_gpu currently supports 32-bit packing words only.")
 
+        scales_g = scales.T.contiguous()  # [G, out]
+        zeros_g = zeros.T.to(t.float32).contiguous()  # [G, out]
+        scales_fp32 = scales_g.to(t.float32)
+        _validate_pack_affine(scales_fp32, zeros_g, maxq=self.maxq)
+        # The FP16 checkpoint cast uses the supplied scale dtype. The affine
+        # multiplication uses FP32, matching the CPU packer.
+        stored_scales = _scales_for_storage(scales_g, name=f"{self.name}.scales")
+        scale_zeros_g = zeros_g * scales_fp32
+        del scales_fp32
+
         MASK32 = (1 << 32) - 1
         mask_tensor = t.tensor(MASK32, dtype=t.int64, device=target_device)
 
@@ -3332,7 +3371,7 @@ class PackableQuantLinear(GPTQQuantLinear):
         # weight = linear.weight.detach()
         if isinstance(linear, _ConvNd):
             weight = weight.flatten(1)
-        if isinstance(linear, transformers.pytorch_utils.Conv1D):
+        if is_transformers_conv1d(linear):
             weight = weight.T
         # weight = weight.to(device=target_device, copy=True)
         out_features, in_features = weight.shape
@@ -3344,21 +3383,13 @@ class PackableQuantLinear(GPTQQuantLinear):
 
         g_idx_cpu = to_cpu(g_idx, dtype=t.long)
         g_idx_dev = g_idx_cpu.to(device=target_device)
-        self.register_buffer("g_idx", g_idx_cpu.to(dtype=t.int32))
-
-        # Align layout with CPU paths: expect [groups, out_features]
-        scales_g = scales.T.contiguous()
-        zeros_g = zeros.T.contiguous()
-        # Match the reference CPU packer (pack_block_cpu.cpp), which performs the
-        # quant math in float32 (`zeros.to(float) * scales.to(float)`). Keeping the
-        # same precision here is required for bit-exact qweight/qzeros output.
-        scale_zeros_g = zeros_g.to(t.float32) * scales_g.to(t.float32)
+        self._register_pack_g_idx(g_idx_cpu.to(dtype=t.int32))
 
         scales_dev = scales_g.to(device=target_device)
         zeros_dev = zeros_g.to(device=target_device)
         scale_zeros_dev = scale_zeros_g.to(device=target_device)
 
-        self.register_buffer("scales", to_cpu(_scales_for_storage(scales_g, name=f"{self.name}.scales")))
+        self.register_buffer("scales", to_cpu(stored_scales))
         bias = getattr(linear, "bias", None)
         if bias is not None:
             self.register_buffer("bias", to_cpu(bias.detach()))
@@ -3598,32 +3629,29 @@ class PackableQuantLinear(GPTQQuantLinear):
     @t.inference_mode(False)
     def pack_original(self, linear: nn.Module, scales: t.Tensor, zeros: t.Tensor, g_idx: t.Tensor=None):
         with threadpool_limits(limits=1):
+            # Widen the affine operands before checking them and multiplying.
+            scales = scales.T.to(t.float32).contiguous()
+            zeros = zeros.T.to(t.float32).contiguous()
+            _validate_pack_affine(scales, zeros, maxq=self.maxq)
+            stored_scales = _scales_for_storage(scales, name=f"{self.name}.scales")
+            scale_zeros = zeros * scales
+
             # TODO why did we need to clone? at packing, the original weight is no longer used by other processors?
             # W = linear.weight.data.clone()
             W = linear.weight.data
             is_embedding = isinstance(linear, nn.Embedding)
             if isinstance(linear, _ConvNd):
                 W = W.flatten(1)
-            if isinstance(linear, transformers.pytorch_utils.Conv1D):
+            if is_transformers_conv1d(linear):
                 W = W.T
 
-            # TODO why clone?
-            # self.g_idx = g_idx.clone() if g_idx is not None else self.g_idx
-            self.register_buffer("g_idx", g_idx if g_idx is not None else self.g_idx )
+            self._register_pack_g_idx(g_idx if g_idx is not None else self.g_idx)
 
-            # Widen before multiplying/adding, not after a low-precision
-            # intermediate has already overflowed or rounded an endpoint. The
-            # affine tables are small: they are per group, not per weight.
-            scales = scales.T.to(t.float32).contiguous()
-            zeros = zeros.T.to(t.float32).contiguous()
-            scale_zeros = zeros * scales
             # The caller may have staged the affine tables on CPU while the
             # source layer is still on its quantization device.
             W = W.to(device=scales.device)
 
-            # TODO why clone?
-            # self.scales = scales.clone().to(dtype=t.float16)
-            self.register_buffer("scales", _scales_for_storage(scales, name=f"{self.name}.scales"))
+            self.register_buffer("scales", stored_scales)
 
             if hasattr(linear, "bias") and linear.bias is not None:
                 # TODO why clone?

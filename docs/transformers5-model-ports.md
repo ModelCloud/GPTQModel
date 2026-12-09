@@ -1,7 +1,7 @@
 # GPT-QModel Transformers 5 model ports
 
-GPT-QModel requires `transformers>=5.25.1` and Python 3.11+. The code under `ports/native` tracks the Transformers 5.25.1 sources. Independent ports under `ports/<family>` implement published architectures using GPT-QModel components and Transformers framework APIs.
-When updating the source release, refresh the ports and their local patches with
+GPT-QModel requires `transformers>=5.26.0` and Python 3.11+. The code under `ports/native` tracks the Transformers 5.26.0 sources. Independent ports under `ports/<family>` implement published architectures using GPT-QModel components and Transformers framework APIs.
+When updating the source release for the existing generated bundle, refresh it and its local patches with
 `scripts/vendor_transformers_ports.py --refresh`, regenerate the parity fixtures,
 and run the native parity, auto-registry and definition-loading tests.
 
@@ -65,15 +65,15 @@ flowchart TD
 - **Every supported model is ported.** Each `MODEL_MAP` definition selects its
   implementation through a `LocalModelLoader` (`gptqmodel/models/local.py`)
   whose config and modeling code live in `gptqmodel/models/ports/<port>/`.
-  This includes models that Transformers implements natively: GPT-QModel
-  carries its own copy so a Transformers upgrade cannot change its math,
-  module names or checkpoint keys.
+  Each new family uses an independent GPT-QModel implementation. The original
+  configuration, checkpoint tensors, and reference implementation specify its
+  math and checkpoint contract.
 - **Framework infrastructure only.** Ports may import Transformers' framework
   layer (`PreTrainedModel`, configs, `cache_utils`, `masking_utils`, the
   attention-function registry, RoPE utilities, `GradientCheckpointingLayer`,
   `GenerationMixin`, outputs, initialization, processing/tokenization base
   classes, utils). They never import `transformers.models.*`.
-- **No backward compatibility.** Ports are written to the 5.25 conventions:
+- **No backward compatibility.** Ports are written to the 5.26 conventions:
   no `cache_position`, no tuple or legacy caches, no `rope_scaling` reads, no
   `return_dict` tuple plumbing, no version checks or import fallbacks for
   Transformers symbols. Released configs with old field names are converted
@@ -98,7 +98,7 @@ flowchart TD
   `trust_remote_code` and the safety bypass cannot replace a definition-owned
   loader. Checkpoint Python for an unsupported model still needs both
   `trust_remote_code=True` and `GPTQ_BYPASS_SAFETY_CHECKS=1`, and runs on
-  unmodified Transformers 5.25 without compatibility shims. See
+  unmodified Transformers 5.26 without compatibility shims. See
   [implementation selection](trust-remote-code-isolation.md).
 - **Enforced.** `tests/test_model_port_policy.py` fails on a definition
   without a `LocalModelLoader`, a `transformers.models.*` import (or top-level
@@ -114,14 +114,17 @@ flowchart TD
   without GPT-QModel patching Transformers. The porting procedure is in the
   [model-porting skill](../.agents/skills/gptqmodel-model-porting/SKILL.md).
 
-Ports keep the copyright headers of the sources they derive from. Port
-directories carry `NOTICE` files and any license text that differs from the
-repository's Apache-2.0 `LICENSE`.
+Independent ports record their behavioral references in `NOTICE` files.
+The existing generated bundle retains its upstream notices and licenses.
+
+## Independent modeling in the native package
+
+The modeling modules for all 142 native families are maintained in GPT-QModel. They retain their existing native module paths so checkpoint class lookup and downstream imports continue to work. The port generator lists these families in `INDEPENDENT_FAMILIES` and excludes their modeling files from both refresh and patch recording. The [native notice](../gptqmodel/models/ports/native/NOTICE) identifies the behavioral reference. Configuration and processor provenance is tracked separately from the modeling implementation.
 
 ## Vendored Transformers families
 
-`gptqmodel/models/ports/native/<family>` is generated from the Transformers
-5.25.1 sources by `scripts/vendor_transformers_ports.py`; the generator is the
+The generated files in `gptqmodel/models/ports/native/<family>` come from the Transformers
+5.26.0 sources by `scripts/vendor_transformers_ports.py`; the generator is the
 source of truth. GPT-QModel's hand edits (5.23-convention rewrites such as
 `capture_outputs`/`can_return_tuple` instead of legacy return paths) are
 recorded as `scripts/vendor_patches/<family>.patch` and applied after copying,
@@ -141,12 +144,22 @@ native tuple semantics stays verbatim, with an exact
 
 | Extra | Packages | Used by |
 | --- | --- | --- |
-| `media` | `requests` (remote media downloads), Pillow (image decoding), `timm`, `einops` (torchvision must match the installed torch) | DeepSeek-VL2, LLaVA-Qwen2, legacy MiniCPM-V, OpenVLA, ZDTaichu5, InternS1 stochastic depth |
+| `media` | `requests` (remote media downloads), Pillow (image decoding), `timm>=1.0.22`, `einops` (torchvision must match the installed torch) | DeepSeek-VL2, LLaVA-Qwen2, legacy MiniCPM-V, OpenVLA, ZDTaichu5, InternS1 stochastic depth |
 | `minicpm-o` | `vector-quantize-pytorch` | MiniCPM-o 2.6 TTS codec |
 | `pangu-alpha` | `jieba` | PanGu-α tokenizer |
 
 Text-only loading never imports these backends. Using a component without its
 backend raises `ImportError` naming the extra.
+
+`timm` 1.0.20 and older compute vision-transformer drop-path rates with
+`Tensor.item()`, which raises `RuntimeError: Tensor.item() cannot be called on
+meta tensors` while the loader builds the checkpoint shell. 1.0.21 introduced
+`calculate_drop_path_rates`. The `media` extra declares 1.0.22 as its floor.
+Legacy MiniCPM-V, OpenVLA and ZDTaichu5 check that floor before using
+version-specific vision APIs and report how to upgrade.
+SGLang 0.5.10.post1 pins `timm==1.0.16`; an environment that also installs
+SGLang cannot satisfy the media floor until SGLang relaxes that pin, so use a
+separate environment for these vision ports.
 
 ## Defuser-converted models in Python
 

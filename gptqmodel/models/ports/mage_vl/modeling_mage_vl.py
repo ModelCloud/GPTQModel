@@ -915,7 +915,7 @@ class MageVLModel(MageVLPreTrainedModel):
     def _load_streammind_gate(self):
         if self.streammind_gate is not None:
             return self.streammind_gate
-        from safetensors.torch import load_file
+        from gptqmodel.utils.safe import safetensors_load_file as load_file
 
         from .streammind_gate import StreamMindGate
 

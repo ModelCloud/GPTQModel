@@ -31,6 +31,7 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
+from ...dispatch import is_dispatch_cache
 from ..native.llama.modeling_llama import (
     LlamaAttention,
     LlamaMLP,
@@ -88,6 +89,11 @@ class MobileLLMRotaryEmbedding(nn.Module):
 
     def default_frequencies(self, device=None) -> torch.Tensor:
         return self.frequencies(self.rope_theta, device=device)
+
+    def dispatch_rotary_state(self):
+        if self.rope_type != "dynamic":
+            return {}
+        return {"_base": self.rope_theta, "inv_freq": self.default_frequencies(self.inv_freq.device)}
 
     def _apply(self, fn, recurse=True):
         result = super()._apply(fn, recurse)
@@ -282,7 +288,7 @@ class MobileLLMModel(MobileLLMPreTrainedModel):
         self.post_init()
 
     def _validate_cache(self, past_key_values):
-        if past_key_values is None:
+        if past_key_values is None or is_dispatch_cache(past_key_values):
             return
         if not isinstance(past_key_values, DynamicCache):
             raise ValueError(

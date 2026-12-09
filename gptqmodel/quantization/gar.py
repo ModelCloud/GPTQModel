@@ -14,25 +14,6 @@
 
 import torch
 
-from gptqmodel.utils import setup_logger
-
-
-log = setup_logger()
-
-_HAS_STABLE_ARGSORT: bool | None = None
-
-
-def _supports_stable_argsort() -> bool:
-    global _HAS_STABLE_ARGSORT
-    if _HAS_STABLE_ARGSORT is None:
-        try:
-            torch.argsort(torch.tensor([0.0, 1.0]), stable=True)
-            _HAS_STABLE_ARGSORT = True
-        except TypeError:
-            _HAS_STABLE_ARGSORT = False
-            log.warn("Torch: missing argsort with `stable` support.")
-    return _HAS_STABLE_ARGSORT
-
 
 # optimized
 def compute_local_perms(
@@ -57,13 +38,13 @@ def compute_local_perms(
 
     H = diag_H[: num_groups * groupsize].view(num_groups, groupsize)
 
-    # CUDA `topk` outperforms `argsort`/`sort` for the typical
-    # group sizes (<=192) used by GPT-QModel while keeping identical ordering.
-    use_topk = diag_H.is_cuda and groupsize <= 192 and groupsize > 0
-    if use_topk:
-        values, indices = torch.topk(H, k=groupsize, dim=1, largest=True, sorted=True)
-    else:
-        values, indices = torch.sort(H, dim=1, descending=True)
+    # A stable descending sort keeps equal diagonal entries in their original
+    # column order on every device. CUDA `topk` used to serve the typical
+    # group sizes (<=192), but its tie order is unspecified: a tie-heavy
+    # diagonal (dead or equally important columns) produced a different
+    # group-aware permutation on CPU and CUDA, so the same calibration data
+    # quantized to different checkpoints on the two devices.
+    values, indices = torch.sort(H, dim=1, descending=True, stable=True)
 
     indices = indices.to(dtype=torch.long)
     if return_values:
@@ -104,15 +85,8 @@ def compute_global_perm(
         else:
             raise ValueError(f"Unknown metric: {metric}")
 
-    # if scores.is_cuda:
-    #     idx = torch.arange(num_groups, device=scores.device, dtype=torch.float64)
-    #     scores_fp64 = scores.to(dtype=torch.float64) - idx * torch.finfo(torch.float64).eps
-    #     global_perm = torch.argsort(scores_fp64, descending=True)
-    # elif _supports_stable_argsort():
-    if _supports_stable_argsort():
-        global_perm = torch.argsort(scores, descending=True, stable=True)
-    else:
-        global_perm = torch.argsort(scores, descending=True)
+    # Stable, so groups with equal scores keep their index order on every device.
+    global_perm = torch.argsort(scores, descending=True, stable=True)
     return global_perm
 
 # optimized

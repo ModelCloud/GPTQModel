@@ -32,6 +32,7 @@ from transformers.models.qwen3_moe.modeling_qwen3_moe import Qwen3MoeConfig, Qwe
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
 from gptqmodel.looper.awq_processor import AWQProcessor, _AWQScaleGroupError
+from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.quantization.config import ExpertsRoutingOverride, MoEConfig
@@ -84,6 +85,8 @@ def _build_tiny_qwen3_moe_fixture(
     num_experts: int = 4,
     num_experts_per_tok: int = 2,
     moe_intermediate_size: int = 32,
+    num_hidden_layers: int = 1,
+    mlp_only_layers: tuple[int, ...] = (),
 ) -> tuple[Qwen3MoeConfig, PreTrainedTokenizerFast]:
     """Save a tiny native HF MoE checkpoint that still exercises the real qwen3_moe path.
 
@@ -93,7 +96,8 @@ def _build_tiny_qwen3_moe_fixture(
     """
 
     config = Qwen3MoeConfig(
-        num_hidden_layers=1,
+        num_hidden_layers=num_hidden_layers,
+        mlp_only_layers=list(mlp_only_layers),
         hidden_size=64,
         intermediate_size=128,
         moe_intermediate_size=moe_intermediate_size,
@@ -187,6 +191,36 @@ def test_tiny_qwen3_moe_quantization_smoke(tmp_path: Path):
 
     assert len(quantized_expert_modules) == expected_quantized
     assert quantized_model.quantize_config.meta_get("moe")["routing"]["class"] == "ExpertsRoutingOverride"
+
+
+@pytest.mark.parametrize(("method", "checkpoint_format"), [
+    (METHOD.GPTQ, FORMAT.GPTQ),
+    (METHOD.AWQ, FORMAT.GEMM),
+], ids=["gptq", "awq"])
+def test_tiny_qwen3_moe_quantizes_dense_and_sparse_mlps(tmp_path, method, checkpoint_format):
+    model_dir = tmp_path / "native"
+    config, tokenizer = _build_tiny_qwen3_moe_fixture(model_dir, num_hidden_layers=2, mlp_only_layers=(0,))
+    quantize_config = QuantizeConfig(
+        bits=4,
+        group_size=32,
+        desc_act=False,
+        device="cpu",
+        method=method,
+        format=checkpoint_format,
+        moe=MoEConfig(routing=ExpertsRoutingOverride()),
+    )
+    model = GPTQModel.load(str(model_dir), quantize_config=quantize_config, backend=BACKEND.TORCH)
+    model.quantize(
+        CalibrationConfig(dataset=_build_calibration_dataset(tokenizer)[:2], batch_size=1, min_length=1),
+        backend=BACKEND.TORCH,
+    )
+
+    dense, sparse = model.model.model.layers
+    projections = {"gate_proj", "up_proj", "down_proj"}
+    assert {name for name, module in dense.mlp.named_modules() if isinstance(module, BaseQuantLinear)} == projections
+    assert {name for name, module in sparse.mlp.named_modules() if isinstance(module, BaseQuantLinear)} == {
+        f"experts.{index}.{projection}" for index in range(config.num_experts) for projection in projections
+    }
 
 
 def test_tiny_qwen3_moe_awq_routing_override_scales_every_expert(tmp_path: Path, monkeypatch, caplog):

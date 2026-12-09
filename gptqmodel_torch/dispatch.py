@@ -1,0 +1,682 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Step-driven greedy decoding for native causal attention with paged KV storage."""
+
+from collections import OrderedDict, defaultdict, deque
+from contextlib import nullcontext
+from dataclasses import dataclass, field, replace
+from operator import index
+from threading import Lock
+
+import torch
+
+from .compressed_cache import CompressedCacheMixin
+
+
+class _Page:
+    def __init__(self):
+        self.layers = {}
+        self.sequence_state = {}
+        self.indexed = False
+        self.children = 0
+
+
+@dataclass
+class _Request:
+    tokens: list[int]
+    remaining: int
+    eos: frozenset
+    context: object = None
+    prompt_length: int = 0
+    model_state: dict = field(default_factory=dict)
+    sequence_state: dict = field(default_factory=dict)
+    pages: list = field(default_factory=list)
+    position: int = 0
+    first_page: int = 0
+    window_pages: dict = field(default_factory=dict)
+
+
+class _LayerView:
+    def __init__(self, cache, index):
+        self.cache = cache
+        self.index = index
+
+    @property
+    def prefill_length(self):
+        return self.cache.requests[0].prompt_length
+
+    @property
+    def recurrent_states(self):
+        return [self.cache.get_recurrent_state(self.index)]
+
+    @property
+    def is_initialized(self):
+        req = self.cache.requests[0]
+        return req.position > 0 and any((self.index, 0) in page.layers for _, page in self.cache._layer_pages(req, self.index))
+
+    def _history(self, slot):
+        rows = []
+        offsets = self.cache.key_offsets_for_layer(self.index)
+        max_history = max(req.position - offset for req, offset in zip(self.cache.requests, offsets))
+        for req, offset in zip(self.cache.requests, offsets):
+            parts = []
+            pages = self.cache._layer_pages(req, self.index)
+            for i, page in pages:
+                start = i * self.cache.page_size
+                lo = max(offset - start, 0)
+                hi = min(self.cache.page_size, req.position - start)
+                if lo < hi:
+                    parts.append(page.layers[self.index, slot][:, lo:hi])
+            if parts:
+                history = torch.cat(parts, dim=1)
+            else:
+                tensor = next(page.layers[self.index, slot] for _, page in self.cache._layer_pages(req, self.index) if (self.index, slot) in page.layers)
+                history = tensor[:, :0]
+            if history.size(1) < max_history:
+                history = torch.nn.functional.pad(history, (0, 0, 0, max_history - history.size(1)))
+            rows.append(history)
+        return torch.stack(rows)
+
+    @property
+    def keys(self):
+        return self._history(0)
+
+    @property
+    def values(self):
+        return self._history(1)
+
+
+class _Layers:
+    def __init__(self, cache, count):
+        self.cache = cache
+        self.count = count
+
+    def __len__(self):
+        return self.count
+
+    def __iter__(self):
+        return (_LayerView(self.cache, i) for i in range(self.count))
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return [_LayerView(self.cache, i) for i in range(*index.indices(self.count))]
+        return _LayerView(self.cache, index)
+
+
+class _BatchCache(CompressedCacheMixin):
+    """Gather each sequence's pages into a masked attention operand for this step."""
+
+    def __init__(self, requests, page_size, layer_count=0, sliding_window=None, layer_windows=None):
+        self.layer_windows = layer_windows
+        self.layers = _Layers(self, layer_count)
+        self.requests = requests
+        self.page_size = page_size
+        self.sliding_window = sliding_window
+        self.key_offsets = (
+            [max(0, req.position - sliding_window + 1) for req in requests] if sliding_window is not None
+            else [0] * len(requests)
+        )
+
+    def key_offsets_for_layer(self, layer_idx):
+        window = self.layer_windows[layer_idx] if self.layer_windows is not None else None
+        if window is None:
+            return self.key_offsets
+        return [max(0, req.position - window + 1) for req in self.requests]
+
+    def _layer_pages(self, req, layer_idx, *, allocate_through=None):
+        if self.layer_windows is None or self.layer_windows[layer_idx] is None:
+            return enumerate(req.pages, start=getattr(req, "first_page", 0))
+        pages = req.window_pages.setdefault(layer_idx, {})
+        if allocate_through is not None:
+            for i in range(req.position // self.page_size, (allocate_through + self.page_size - 1) // self.page_size):
+                if i not in pages:
+                    pages[i] = _Page()
+        return pages.items()
+
+    is_paged_dispatch_cache = True
+    offloading = False
+    is_compileable = False
+    is_initialized = True
+
+    def get_seq_length(self, layer_idx=0):
+        return self.requests[0].position
+
+    get_query_offset = get_seq_length
+
+    def get_mask_sizes(self, query_length, layer_idx=0):
+        offset = self.key_offsets_for_layer(layer_idx)[0]
+        return self.get_seq_length() + query_length - offset, offset
+
+    def for_expanded_prompt(self, extra_prompt_tokens, query_length):
+        """Address visual patch KV in physical token space for a private prompt."""
+        rows = []
+        for req in self.requests:
+            position = req.position + extra_prompt_tokens if req.position else 0
+            count = (position + query_length + self.page_size - 1) // self.page_size
+            req.pages.extend(_Page() for _ in range(count - len(req.pages)))
+            rows.append(
+                replace(
+                    req,
+                    pages=req.pages[:count],
+                    position=position,
+                    prompt_length=req.prompt_length + extra_prompt_tokens,
+                )
+            )
+        return type(self)(rows, self.page_size, len(self.layers))
+
+    def _read_state(self, key, *, fill_missing=False):
+        parts = [req.sequence_state.get(key) for req in self.requests]
+        if any(part is None for part in parts):
+            template = next((part for part in parts if part is not None), None) if fill_missing else None
+            if template is None:
+                return None
+            parts = [torch.zeros_like(template) if part is None else part for part in parts]
+        return torch.stack(parts)
+
+    def _write_state(self, key, state):
+        for req, row in zip(self.requests, state):
+            req.sequence_state[key] = row.clone()
+        return state
+
+    def has_previous_state(self, layer_idx=None, state_idx=0):
+        if layer_idx is None:
+            return bool(self.get_seq_length())
+        keys = (("conv", layer_idx, state_idx), ("recurrent", layer_idx, state_idx))
+        return any(key in self.requests[0].sequence_state for key in keys)
+
+    def get_conv_state(self, layer_idx, state_idx=0):
+        return self._read_state(("conv", layer_idx, state_idx))
+
+    def get_recurrent_state(self, layer_idx, state_idx=0):
+        return self._read_state(("recurrent", layer_idx, state_idx))
+
+    def update_recurrent_state(self, state, layer_idx, state_idx=0):
+        if isinstance(state, list):
+            state = state[-1]
+        return self._write_state(("recurrent", layer_idx, state_idx), state)
+
+    def update_conv_state(self, state, layer_idx, state_idx=0, conv_kernel_size=None):
+        previous = self.get_conv_state(layer_idx, state_idx)
+        width = conv_kernel_size or (previous.size(-1) if previous is not None else state.size(-1))
+        joined = (
+            torch.cat((previous, state), -1)
+            if previous is not None
+            else torch.nn.functional.pad(state, (max(0, width - state.size(-1)), 0))
+        )
+        self._write_state(("conv", layer_idx, state_idx), joined[..., -width:])
+        return joined
+
+    def update(self, key, value, layer_idx, *args, **kwargs):
+        query_length = key.shape[-2]
+        lengths = [req.position + query_length for req in self.requests]
+
+        offsets = self.key_offsets_for_layer(layer_idx)
+
+        def gather(tensor, slot):
+            batch, heads, _, width = tensor.shape
+            visible = max(end - start for end, start in zip(lengths, offsets))
+            output = tensor.new_zeros(batch, heads, visible, width)
+            for row, req in enumerate(self.requests):
+                name = (layer_idx, slot)
+                first_key = offsets[row]
+                for page_index, stored in self._layer_pages(req, layer_idx, allocate_through=lengths[row]):
+                    start = page_index * self.page_size
+                    stop = min(lengths[row], start + self.page_size)
+                    if stop > req.position:
+                        begin = max(start, req.position)
+                        if name not in stored.layers:
+                            stored.layers[name] = tensor.new_empty(heads, self.page_size, width)
+                        stored.layers[name][:, begin - start : stop - start].copy_(
+                            tensor[row, :, begin - req.position : stop - req.position]
+                        )
+                    lo = max(first_key, start)
+                    if lo < stop:
+                        output[row, :, lo - first_key : stop - first_key].copy_(stored.layers[name][:, lo - start : stop - start])
+            return output
+
+        return gather(key, 0), gather(value, 1)
+
+
+class ContinuousDispatch:
+    """Submit token IDs and call step() once per batched prefill/decode iteration.
+
+    Each step returns (request_id, token_id, finished) for rows producing output.
+    The caller owns the loop and may submit or cancel between steps. Use one
+    instance per immutable model. Prefix pages are private to that instance.
+    """
+
+    def __init__(
+        self,
+        forward,
+        *,
+        device,
+        dtype,
+        vocab_size=None,
+        model_masks=False,
+        layer_count=0,
+        forward_context=nullcontext,
+        conditional=None,
+        requires_source=False,
+        replay_prefix=False,
+        full_prefill=False,
+        page_size=16,
+        max_batch_size=8,
+        max_prefix_pages=256,
+        sliding_window=None,
+        layer_windows=None,
+    ):
+        if page_size < 1 or max_batch_size < 1 or max_prefix_pages < 0:
+            raise ValueError("invalid page size, batch size or prefix cache capacity")
+        if sliding_window is not None and (type(sliding_window) is not int or sliding_window < 1):
+            raise ValueError("sliding_window must be a positive integer")
+        if sliding_window is not None and conditional is not None:
+            raise ValueError("sliding_window requires a text-only dispatcher")
+        self.layer_windows = tuple(layer_windows) if layer_windows is not None else None
+        if self.layer_windows is not None:
+            if sliding_window is not None or conditional is not None:
+                raise ValueError("layer_windows requires a text-only dispatcher without a global sliding_window")
+            if len(self.layer_windows) != layer_count or any(
+                w is not None and (type(w) is not int or w < 1) for w in self.layer_windows
+            ):
+                raise ValueError("layer_windows requires one positive window or None per layer")
+        self.sliding_window = sliding_window
+        self.conditional = conditional
+        self.requires_source = requires_source
+        self.replay_prefix = replay_prefix
+        self.full_prefill = full_prefill
+        self.layer_count = layer_count
+        self.model_masks = model_masks
+        self.forward_context = forward_context
+        self.forward = forward
+        self.device = torch.device(device)
+        self.dtype = dtype
+        self.vocab_size = vocab_size
+        self.stream = torch.cuda.current_stream(self.device) if self.device.type == "cuda" else None
+        self.page_size = page_size
+        self.max_batch_size = max_batch_size
+        self.max_prefix_pages = max_prefix_pages
+        self._prefix = OrderedDict()
+        self._waiting = deque()
+        self._active = {}
+        self._pending_events = []
+        self._ids = set()
+        self._lock = Lock()
+
+    def submit(self, request_id, input_ids, *, max_new_tokens, eos_token_ids=(), processor_inputs=None):
+        if self.requires_source and processor_inputs is None:
+            raise ValueError("Encoder-decoder generation requires source processor_inputs and decoder prompt IDs")
+        tokens = [index(token) for token in input_ids]
+        max_new_tokens = index(max_new_tokens)
+        if not tokens or max_new_tokens < 1:
+            raise ValueError("a nonempty prompt and positive max_new_tokens are required")
+        if self.vocab_size is not None:
+            for token in tokens:
+                if 0 <= token < self.vocab_size:
+                    continue
+                if (
+                    processor_inputs is not None
+                    and not self.requires_source
+                    and hasattr(self.conditional, "valid_prompt_token")
+                    and self.conditional.valid_prompt_token(token, self.vocab_size)
+                ):
+                    continue
+                raise ValueError("prompt token ID outside model vocabulary")
+        with self._lock:
+            if request_id in self._ids:
+                raise ValueError("duplicate request ID")
+            context = None
+            if processor_inputs is not None:
+                if self.conditional is None:
+                    raise ValueError("This dispatcher accepts token IDs only")
+                context = self.conditional.new_context(processor_inputs)
+                if hasattr(self.conditional, "prepare_prompt"):
+                    tokens = self.conditional.prepare_prompt(tokens, context)
+            elif not self.replay_prefix and getattr(self.conditional, "requires_rotary_context", False):
+                context = self.conditional.new_context()
+                context.text_forward = self.forward
+            req = _Request(tokens, max_new_tokens, frozenset(eos_token_ids), context, len(tokens))
+            self._waiting.append((request_id, req))
+            self._ids.add(request_id)
+
+    def cancel(self, request_id):
+        with self._lock:
+            if request_id not in self._ids:
+                return False
+            self._ids.remove(request_id)
+            if self._active.pop(request_id, None) is None:
+                self._waiting = deque(item for item in self._waiting if item[0] != request_id)
+            return True
+
+    def _admit(self):
+        while self._waiting and len(self._active) < self.max_batch_size:
+            ident, req = self._waiting.popleft()
+            self._active[ident] = req
+            if req.context is not None or self.replay_prefix or self.full_prefill:
+                continue
+            # Replay the final prompt token to produce its next-token logits.
+            parent = None
+            while req.position + self.page_size < len(req.tokens):
+                chunk = tuple(req.tokens[req.position : req.position + self.page_size])
+                page = self._prefix.get((parent, chunk))
+                if page is None:
+                    break
+                self._prefix.move_to_end((parent, chunk))
+                req.pages.append(page)
+                if self.layer_windows is not None:
+                    for layer, payload in page.window_payloads.items():
+                        req.window_pages.setdefault(layer, {})[req.position // self.page_size] = payload
+                req.position += self.page_size
+                self._release_old_pages(req)
+                parent = page
+            if parent is not None:
+                req.sequence_state.update(parent.sequence_state)
+
+    @torch.no_grad()
+    def step(self, *, return_exceptions=False):
+        """Advance admitted requests; optional error events identify a failed cohort."""
+        with self._lock:
+            events, self._pending_events = self._pending_events, []
+            if not events:
+                self._admit()
+                if not self._active:
+                    return []
+                stream = torch.cuda.stream(self.stream) if self.stream is not None else nullcontext()
+                with stream, self.forward_context():
+                    events = self._advance()
+            if not return_exceptions:
+                for i, (_, value, _) in enumerate(events):
+                    if isinstance(value, Exception):
+                        self._pending_events.extend(events[:i] + events[i + 1 :])
+                        raise value
+            return events
+
+    def _forward_tokens(self, requests, length):
+        device = self.device
+        positions = [r.position for r in requests]
+        ids = torch.tensor([r.tokens[r.position : r.position + length] for r in requests], device=device)
+        if self.replay_prefix and requests[0].context is None:
+            ids = torch.tensor([r.tokens[: r.position + length] for r in requests], device=device)
+            logits = self.forward(input_ids=ids, attention_mask=torch.ones_like(ids), cache=None).logits
+            return self._text_choices(logits[:, -1])
+        for req in requests:
+            total = req.position + length
+            pages = (total + self.page_size - 1) // self.page_size - req.first_page
+            req.pages.extend(_Page() for _ in range(pages - len(req.pages)))
+        cache = _BatchCache(requests, self.page_size, self.layer_count, self.sliding_window, self.layer_windows)
+        if self.model_masks or requests[0].context is not None:
+            mask = ids.new_ones(len(requests), positions[0] + length)
+            if requests[0].context is not None:
+                return self._conditioned_choices(requests[0], ids, mask, cache)
+            logits = self.forward(input_ids=ids, attention_mask=mask, cache=cache, use_cache=True).logits
+        else:
+            pos = torch.tensor(positions, device=device)[:, None]
+            if self.sliding_window is None and length == 1:
+                valid = torch.arange(max(positions) + 1, device=device) <= pos
+                mask = torch.zeros(valid.shape, device=device, dtype=self.dtype)
+                mask.masked_fill_(~valid, torch.finfo(mask.dtype).min)
+                mask = mask[:, None, None, :]
+            else:
+                pos = pos + torch.arange(length, device=device)
+                visible = max(p + length - k for p, k in zip(positions, cache.key_offsets))
+                keys = torch.tensor(cache.key_offsets, device=device)[:, None] + torch.arange(visible, device=device)
+                distance = pos[:, :, None] - keys[:, None, :]
+                valid = distance >= 0
+                if self.sliding_window is not None:
+                    valid &= distance < self.sliding_window
+                mask = torch.zeros_like(valid, dtype=self.dtype).masked_fill_(~valid, torch.finfo(self.dtype).min)
+                mask = mask[:, None]
+            logits = self.forward(
+                input_ids=ids, position_ids=pos, attention_mask=mask, cache=cache, use_cache=True
+            ).logits
+        return self._text_choices(logits[:, -1])
+
+    def _text_choices(self, logits):
+        return logits.argmax(-1).tolist()
+
+    def _conditioned_choices(self, request, ids, mask, cache):
+        logits = self.conditional.forward_step(
+            input_ids=ids, attention_mask=mask, cache=cache, context=request.context, position=request.position,
+        )
+        return self._text_choices(logits)
+
+    def _unpack_choice(self, request, token):
+        return token, token, token in request.eos
+
+    def _advance(self):
+        groups = defaultdict(list)
+        for ident, req in self._active.items():
+            # A conditioned prompt is evaluated in full so the model can replace
+            # all image/audio placeholders and establish its positional state.
+            if req.context is not None:
+                group = ("conditioned", ident)
+            else:
+                group = (
+                    "text",
+                    req.position if self.model_masks or self.replay_prefix else None,
+                    req.prompt_length if (self.full_prefill or self.replay_prefix) and req.position == 0 else None,
+                )
+            groups[group].append((ident, req))
+        choices = {}
+        for rows in groups.values():
+            first = rows[0][1]
+            length = (
+                first.prompt_length
+                if (first.context is not None or self.replay_prefix or self.full_prefill) and first.position == 0
+                else 1
+            )
+            try:
+                tokens = self._forward_tokens([req for _, req in rows], length)
+            except Exception as error:
+                # A partially written page belongs only to these rows. Leave
+                # other cohorts and reusable, previously committed pages intact.
+                for ident, _ in rows:
+                    choices[ident] = (error, 0)
+                continue
+            choices.update((ident, (token, length)) for (ident, _), token in zip(rows, tokens))
+        output = []
+        for ident, req in list(self._active.items()):
+            token, length = choices[ident]
+            if isinstance(token, Exception):
+                output.append((ident, token, True))
+                del self._active[ident]
+                self._ids.remove(ident)
+                continue
+            req.position += length
+            if (
+                req.context is None
+                and not self.full_prefill
+                and not self.replay_prefix
+                and self.max_prefix_pages
+                and req.position % self.page_size == 0
+            ):
+                self._publish_page(req)
+            self._release_old_pages(req)
+            if req.position == len(req.tokens):
+                token_id, event, stop = self._unpack_choice(req, token)
+                req.tokens.append(token_id)
+                req.remaining -= 1
+                done = not req.remaining or stop
+                output.append((ident, event, done))
+                if done:
+                    del self._active[ident]
+                    self._ids.remove(ident)
+        return output
+
+    def _release_old_pages(self, req):
+        for layer, pages in req.window_pages.items():
+            first = max(0, req.position - self.layer_windows[layer] + 1) // self.page_size
+            while pages and (oldest := next(iter(pages))) < first:
+                del pages[oldest]
+        if self.sliding_window is None:
+            return
+        # Drop full pages before the next query's earliest visible key.
+        first_page = max(0, req.position - self.sliding_window + 1) // self.page_size
+        if self.max_prefix_pages and req.context is None and not self.replay_prefix and not self.full_prefill:
+            # A partial page needs its immediately preceding full page as its
+            # radix parent. Older ancestors are owned solely by the bounded index.
+            first_page = min(first_page, max(0, req.position // self.page_size - 1))
+        count = first_page - req.first_page
+        if count > 0:
+            del req.pages[:count]
+            req.first_page = first_page
+
+    def _publish_page(self, req):
+        parent = req.pages[-2] if len(req.pages) > 1 else None
+        if parent is not None and not parent.indexed:
+            return
+        key = parent, tuple(req.tokens[req.position - self.page_size : req.position])
+        if key in self._prefix:
+            page = self._prefix[key]
+            req.pages[-1] = page
+            req.sequence_state = page.sequence_state.copy()
+            self._prefix.move_to_end(key)
+            return
+        if len(self._prefix) == self.max_prefix_pages:
+            # Evict the least recently used leaf. Active sequences keep their
+            # references. Never evict an ancestor of the page being published.
+            victim = next(
+                (edge for edge, page in self._prefix.items() if page.children == 0 and page is not parent), None
+            )
+            if victim is None:
+                return
+            evicted = self._prefix.pop(victim)
+            evicted.indexed = False
+            evicted.sequence_state.clear()
+            if self.layer_windows is not None:
+                # Active rows reference their own live window pages. Dropping the
+                # prefix snapshot here also frees stale KV on full-attention rows.
+                evicted.window_payloads.clear()
+            if victim[0] is not None:
+                victim[0].children -= 1
+        page = req.pages[-1]
+        page.sequence_state = req.sequence_state.copy()
+        if self.layer_windows is not None:
+            index = req.position // self.page_size - 1
+            page.window_payloads = {layer: pages[index] for layer, pages in req.window_pages.items()}
+        self._prefix[key] = page
+        page.indexed = True
+        if parent is not None:
+            parent.children += 1
+
+
+class ContinuousBatcher:
+    """Drive a dispatcher on one worker thread and return a future for each prompt."""
+
+    def __init__(self, dispatcher):
+        from threading import Condition, Thread
+
+        self.dispatcher = dispatcher
+        self._condition = Condition()
+        self._pending = deque()
+        self._closed = False
+        self._worker = Thread(target=self._run, name="gptqmodel-decode", daemon=True)
+        self._worker.start()
+
+    def submit(self, input_ids, *, max_new_tokens, eos_token_ids=(), processor_inputs=None, **dispatch_options):
+        from concurrent.futures import Future
+
+        future = Future()
+        # The worker can run on a different CUDA stream from the caller
+        # that produced the processor tensors. Keep inputs alive until the
+        # worker has enqueued its request-private snapshot.
+        ready = ()
+        if processor_inputs is not None:
+            from torch.utils._pytree import tree_leaves
+
+            devices = {t.device for t in tree_leaves(processor_inputs) if torch.is_tensor(t) and t.is_cuda}
+            ready = tuple(torch.cuda.current_stream(d).record_event() for d in devices)
+        request = (future, tuple(map(index, input_ids)), max_new_tokens, tuple(eos_token_ids),
+                   processor_inputs, ready, dispatch_options)
+        with self._condition:
+            if self._closed:
+                raise RuntimeError("continuous batcher is closed")
+            self._pending.append(request)
+            self._condition.notify()
+        return future
+
+    def _run(self):
+        from concurrent.futures import InvalidStateError
+
+        active = {}
+        while True:
+            with self._condition:
+                self._condition.wait_for(lambda: active or self._pending or self._closed)
+                pending, self._pending = self._pending, deque()
+                closed = self._closed
+            if closed:
+                for future in active:
+                    self.dispatcher.cancel(future)
+                    future.cancel()
+                for future, *_ in pending:
+                    future.cancel()
+                self.dispatcher = None
+                return
+            for future, tokens, budget, eos, processor_inputs, ready, options in pending:
+                if future.cancelled():
+                    continue
+                try:
+                    if ready:
+                        from torch.utils._pytree import tree_leaves
+
+                        for event in ready:
+                            torch.cuda.current_stream(event.device).wait_event(event)
+                        for tensor in tree_leaves(processor_inputs):
+                            if torch.is_tensor(tensor) and tensor.is_cuda:
+                                tensor.record_stream(torch.cuda.current_stream(tensor.device))
+                    extra = {} if processor_inputs is None else {"processor_inputs": processor_inputs}
+                    self.dispatcher.submit(future, tokens, max_new_tokens=budget, eos_token_ids=eos, **extra, **options)
+                    active[future] = []
+                except Exception as error:
+                    try:
+                        future.set_exception(error)
+                    except InvalidStateError:
+                        pass  # The submitting thread cancelled during validation.
+            for future in list(active):
+                if future.cancelled():
+                    self.dispatcher.cancel(future)
+                    del active[future]
+            try:
+                results = (
+                    self.dispatcher.step(return_exceptions=True)
+                    if isinstance(self.dispatcher, ContinuousDispatch)
+                    else self.dispatcher.step()
+                )
+            except Exception as error:
+                for future in active:
+                    self.dispatcher.cancel(future)
+                    try:
+                        future.set_exception(error)
+                    except InvalidStateError:
+                        pass
+                active.clear()
+                continue
+            for future, token, finished in results:
+                if isinstance(token, Exception):
+                    del active[future]
+                    try:
+                        future.set_exception(token)
+                    except InvalidStateError:
+                        pass  # Cancellation raced the failed forward.
+                    continue
+                active[future].append(token)
+                if finished:
+                    tokens = active.pop(future)
+                    try:
+                        future.set_result(tokens)
+                    except InvalidStateError:
+                        pass  # Cancellation raced the final decode.
+
+    def close(self):
+        from threading import current_thread
+
+        with self._condition:
+            self._closed = True
+            self._condition.notify()
+        if current_thread() is not self._worker:
+            self._worker.join()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()

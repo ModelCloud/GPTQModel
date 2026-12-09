@@ -7,6 +7,8 @@
 # importing it first re-enters a partially initialized config module.
 # ruff: noqa: I001
 from .config import (
+                     NVFP4Config,
+                     TTBlockfloatConfig,
                      FORMAT,
                      FORMAT_FIELD_CHECKPOINT,
                      FORMAT_FIELD_CODE,
@@ -23,7 +25,9 @@ from .config import (
                      BaseQuantizeConfig,
                      BitsAndBytesConfig,
                      CalibrationConfig,
+                     CodebookConfig,
                      CPTCConfig,
+                     CPTCodebookConfig,
                      EBSSConfig,
                      EXL3Config,
                      Fallback,
@@ -53,6 +57,7 @@ from .config import (
                      QuantizeEmbed,
                      QuantizeEmbedConfig,
                      RTNConfig,
+                     CodeBookSearchConfig,
                      SINQConfig,
                      SINQ_SUPPORTED_GROUP_SIZES,
                      SmootherConfig,
@@ -70,6 +75,7 @@ from .config import (
                      TWLAConfig,
                      VPTQConfig,
                      TetraConfig,
+                     LLVQConfig,
                      FITQConfig,
                      WeightOnlyConfig,
                      WeightOnlyMethod,

@@ -21,6 +21,9 @@ import torch
 from packaging import version
 from torch.cpu import StreamContext
 
+from gptqmodel_torch.compile_state import _IS_EXPORT
+from gptqmodel_torch.compile_state import dynamo_is_compiling as dynamo_is_compiling
+
 from ..utils.logger import setup_logger
 from ..utils.safe import GC
 from . import gte_python_3_13_3, gte_python_3_14, has_gil_disabled, log_gil_requirements_for
@@ -440,41 +443,6 @@ def _dynamo_config():
     """
     dynamo = sys.modules.get("torch._dynamo")
     return getattr(dynamo, "config", None)
-
-
-_IS_DYNAMO = getattr(getattr(torch, "compiler", None), "is_dynamo_compiling", None)
-_IS_EXPORT = getattr(getattr(torch, "compiler", None), "is_exporting", None)
-
-
-def dynamo_is_compiling() -> bool:
-    """Return True when dynamo is already tracing this thread.
-
-    ``torch.compiler.is_compiling()`` is not per-thread: it reads a module-level
-    flag that the compile session sets for the whole process, so every eager
-    thread sees ``True`` while *any* thread compiles (#5427). The constant
-    ``is_dynamo_compiling()`` is ``False`` in eager code and folded to ``True``
-    inside the traced frame, so another thread's session cannot leak in. Export
-    is still process-scoped but single-threaded, so its flag is folded in.
-
-    ``torch.compile`` is lazy, so the wrapper ``torch_compile`` installs can be
-    entered from inside another ``torch.compile`` trace: transformers compiles
-    ``generate``'s forward, and ``VPTQLinear.optimize()`` installs one of these
-    wrappers on ``dequantize`` at post-init. ``suppress_errors`` is a ContextVar,
-    so writing it there is a ``ContextVar mutation not supported`` graph break in
-    the outer trace, which turns a cudagraph static-cache decode into
-    overwritten-output corruption (#5224). Nested calls therefore stay
-    read-only; the eager body is inlined into the outer graph instead.
-    """
-    if _IS_DYNAMO is not None:
-        return bool(_IS_DYNAMO()) or (_IS_EXPORT is not None and bool(_IS_EXPORT()))
-    compiler = getattr(torch, "compiler", None)
-    is_compiling = getattr(compiler, "is_compiling", None)
-    if is_compiling is None:
-        return False
-    try:
-        return bool(is_compiling())
-    except Exception:
-        return False
 
 
 _PROBE_UNSET = object()
@@ -1027,12 +995,19 @@ def _install_class_wide_patch_guards() -> None:
         if original is None or getattr(original, "_gptqmodel_global_state_guarded", False):
             continue
 
-        def guarded(original=original):
-            with model_global_state_lock():
-                with original():
-                    yield
+        def make_guarded(original):
+            @contextmanager
+            def guarded(*args, **kwargs):
+                with model_global_state_lock():
+                    # ``apply_patches(mapping)`` takes the registered mapping as
+                    # an argument; ``no_tie_weights()`` takes none. Forward both
+                    # forms instead of calling every guard with no arguments.
+                    with original(*args, **kwargs):
+                        yield
 
-        wrapper = contextmanager(guarded)
+            return guarded
+
+        wrapper = make_guarded(original)
         wrapper._gptqmodel_global_state_guarded = True
         wrapper._gptqmodel_original = original
         setattr(module, name, wrapper)

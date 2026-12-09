@@ -293,7 +293,7 @@ def _wikitext_articles(rows, *, max_words: int):
 
 
 def prepare(output: Path, *, fit_rows=512, selection_rows=64, seed=787, max_words=4096) -> dict:
-    from datasets import load_dataset
+    from datashoal.hf_compat import load_dataset
 
     if output.exists():
         raise FileExistsError(output)
@@ -302,14 +302,14 @@ def prepare(output: Path, *, fit_rows=512, selection_rows=64, seed=787, max_word
     questions, coverage = [], []
     for dataset, config, revision, splits in EXCLUSIONS:
         for split in splits:
-            rows = load_dataset(dataset, config, revision=revision, split=split)
+            rows = load_dataset(dataset, config, local_only=False, revision=revision, split=split)
             coverage.append({"dataset": dataset, "config": config, "revision": revision,
                              "split": split, "rows": len(rows)})
             for row_id, row in enumerate(rows):
                 questions.append({"id": f"{dataset}/{config}/{split}/{row_id}", "question": row["question"]})
             print(f"Exclusion coverage: {dataset}/{config}/{split}: {len(rows)}", flush=True)
     index = QuestionExclusionIndex(questions)
-    rows = load_dataset(CORPUS["dataset"], CORPUS["config"], revision=CORPUS["revision"],
+    rows = load_dataset(CORPUS["dataset"], CORPUS["config"], local_only=False, revision=CORPUS["revision"],
                         split=CORPUS["split"], streaming=True)
     records, audit = select_records(_wikitext_articles(rows, max_words=max_words), index,
                                     fit_rows=fit_rows, selection_rows=selection_rows, seed=seed)

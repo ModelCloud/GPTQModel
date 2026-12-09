@@ -10,8 +10,6 @@ from ..native.granitemoe.modeling_granitemoe import (
     GraniteMoeForCausalLM,
     GraniteMoeModel,
     GraniteMoePreTrainedModel,
-    GraniteMoeRMSNorm,
-    GraniteMoeRotaryEmbedding,
 )
 from ..native.granitemoe_swa.modeling_granitemoe_swa import GraniteMoeSWADecoderLayer, GraniteMoeSWAMLP
 
@@ -22,28 +20,16 @@ class GraniteMoeSharedConfig(GraniteMoeConfig):
 
 
 class GraniteMoeSharedDecoderLayer(GraniteMoeDecoderLayer):
-    forward = GraniteMoeSWADecoderLayer.forward
+    _feed_forward = GraniteMoeSWADecoderLayer._feed_forward
 
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
         self.shared_mlp = GraniteMoeSWAMLP(config) if config.shared_intermediate_size else None
 
 
-class GraniteMoeSharedModel(GraniteMoePreTrainedModel):
-    # The expert dispatcher is defined in the module that provides the reused expert bank.
-    _can_set_experts_implementation = GraniteMoeModel._can_set_experts_implementation
+class GraniteMoeSharedModel(GraniteMoeModel):
     config_class = GraniteMoeSharedConfig
-    forward = GraniteMoeModel.forward
-
-    def __init__(self, config):
-        super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList(GraniteMoeSharedDecoderLayer(config, i) for i in range(config.num_hidden_layers))
-        self.norm = GraniteMoeRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.rotary_emb = GraniteMoeRotaryEmbedding(config)
-        self.embedding_multiplier = config.embedding_multiplier
-        self.gradient_checkpointing = False
-        self.post_init()
+    decoder_class = GraniteMoeSharedDecoderLayer
 
 
 class GraniteMoeSharedForCausalLM(GraniteMoeForCausalLM):

@@ -24,7 +24,7 @@ model = GPTQModel.load("ibm-granite/granite-3.1-1b-a400m-instruct", FITQConfig(b
 model.quantize(CalibrationConfig(dataset=calibration, batch_size=4))
 model.save("granite-fitq-t3")
 
-model = GPTQModel.load("granite-fitq-t3")  # AUTO: native kernels on CUDA/ROCm
+model = GPTQModel.load("granite-fitq-t3")  # AUTO: native kernels on CUDA/ROCm, native CPU decoder
 ```
 
 | `bits` | Code type | Family | Default beam (`keep`) |
@@ -45,15 +45,20 @@ Matrix dimensions must be multiples of 16.
 
 ```mermaid
 flowchart TD
-    A[FITQProcessor: H = mean x^T x per module, shared-input dedup] --> B[Rotate: W~ = V W U^T, H~ = U H U^T]
-    B --> C[s_row = RMS of each W~ row]
-    C --> D[Damped inverse-Cholesky factor of H~]
-    D --> E{16-column block loop}
-    E --> F[Encode the block's tiles: tail-biting beam search, native kernel]
-    F --> G[Feed the block error into the remaining columns]
-    G --> E
-    E --> H[Optional: closed-form row-scale refit for the chosen codes]
-    H --> I[FITQLinear.pack]
+    A["FITQProcessor: H = mean x^T x per module, shared-input dedup"] --> B{"should_use_fallback(fallback, nsamples, expected_nsamples)?"}
+    B -- yes --> C["Rotate W only: W~ = V W U^T"]
+    C --> D["s_row = RMS of each W~ row"]
+    D --> E["Encode each 16-column block independently (compensate=False)"]
+    E --> M
+    B -- no --> F["Rotate W and H: W~ = V W U^T, H~ = U H U^T"]
+    F --> G["s_row = RMS of each W~ row"]
+    G --> H["Damped inverse-Cholesky factor of H~"]
+    H --> J{"16-column block loop"}
+    J --> K["Encode the block's tiles: tail-biting beam search, native kernel"]
+    K --> L["Feed the block error into the remaining columns"]
+    L --> J
+    J --> I["Optional: closed-form row-scale refit for the chosen codes"]
+    I --> M["FITQLinear.pack"]
 ```
 
 * **Rotation** follows the format's converter rule (§7.2): `rot_in` is the
@@ -106,14 +111,58 @@ flowchart TD
   exceeds `1.0` is rejected: the fp16 scale floor (or a bad Hessian) made the
   quantization useless, and writing it would amplify the weight.
 
+### Calibration-coverage fallback
+
+`FITQ.quantize_weight` evaluates `Fallback.threshold` against the module's
+captured tokens (`nsamples`) and the run total (`expected_nsamples`) before it
+touches the Hessian. A module below the threshold still rotates the weight and
+uses the same tile encoder, but it skips the Hessian rotation, the damped
+factor and block error feedback: `fitq_ldlq` runs with `compensate=False`, so
+each 16-column block is encoded independently. Row-scale refit is skipped on
+this path. FITQ has no separate scalar grid, so this per-block path is its RTN
+strategy; other `FallbackStrategy` values do not change the codec. The
+decision is recorded in `fallback_used` and `FITQQuantResult.stats["fallback"]`;
+`stats["damp"]` is `0.0`.
+
+```mermaid
+flowchart TD
+    A["FITQ.quantize_weight(W, H)"] --> B{"should_use_fallback(fallback, nsamples, expected_nsamples)?"}
+    B -- yes --> C["Rotate W; s_row = RMS of each W~ row"]
+    C --> D["fitq_ldlq(compensate=False): encode each 16-column block independently"]
+    D --> E["fallback_used = True; stats.fallback = True; damp = 0.0"]
+    B -- no --> F{"H usable?"}
+    F -- no --> G["H = identity; fallback_used = True"]
+    F -- yes --> H["Rotate H; fallback_used = False"]
+    G --> I["Damped inverse-Cholesky factor"]
+    H --> I
+    I --> J["fitq_ldlq(compensate=True): encode blocks with error feedback"]
+    J --> K["Optional row-scale refit"]
+    K --> L["stats.fallback = fallback_used"]
+```
+
+| Aspect | Before | After |
+| --- | --- | --- |
+| Threshold | Read into `self.fallback`, never evaluated by `quantize_weight` | Evaluated before the Hessian path with `should_use_fallback` |
+| Low-coverage module | Identity Hessian, Hessian rotation, damped factor, error feedback and refit still ran | No Hessian rotation, factor, feedback or refit; blocks encoded independently |
+| Zero-coverage module | Same Hessian work on an identity Hessian | Threshold path applies with the default `0.5%` threshold |
+| Reporting | `fallback_used` set only for an unusable Hessian | `fallback_used` and `stats["fallback"]` cover both threshold and unusable-Hessian cases |
+
 ## Inference
 
 | Kernel | Backend | Tokens | Path |
 | --- | --- | --- | --- |
 | `FITQLinear` | `fitq_torch` | any | Rotate x, decode one bounded row tile of W~ at a time, `F.linear` per tile, unrotate. No decoded weight is retained. CPU, CUDA, ROCm, MPS. |
+| `FITQCpuLinear` | `fitq_cpu` | any | Rotate x, decode one bounded row tile of W~ with the native CPU op, `F.linear` per tile, unrotate. No decoded weight is retained; falls back to the Torch decode when the extension cannot be built. |
 | `FITQCudaLinear` | `fitq_cuda` | 1-8 | GEMV: each warp decodes a tile row in registers; fp32 FMA with x~ staged in shared memory. |
-| | | 9-64 | Fused tile decode into shared memory as exact bf16 integers, then `mma.sync.m16n8k16` (SM80+) or `v_wmma_f32_16x16x16_bf16` (gfx1200/gfx1201). On GB10 the accumulator block is specialized to `ceil(M / 8)` token tiles instead of a fixed 64 tokens. |
-| | | > 64 | Decode to a bf16 workspace, vendor GEMM. |
+| | | 9-64 (fp16/bf16) | Fused tile decode into shared memory as exact integers, then `mma.sync.m16n8k16` (SM80+) or `v_wmma_f32_16x16x16_f16`/`v_wmma_f32_16x16x16_bf16` (gfx1200/gfx1201) in the activation dtype. On GB10 the accumulator block is specialized to `ceil(M / 8)` token tiles instead of a fixed 64 tokens. |
+| | | 9-64 (fp32) | Decode `W~` to an fp32 workspace and run one fp32 vendor GEMM; no tensor-core rounding. |
+| | | > 64 | Decode to the activation dtype (fp32, fp16 or bf16) and run one vendor GEMM. |
+
+The native forward computes in the activation dtype. GEMV always accumulates
+in fp32. For 9 tokens and above, fp16 and bf16 activations use fp16 and bf16
+tensor cores respectively, while fp32 activations use an fp32 vendor GEMM and
+are never rounded to bf16. The fp16/bf16 outputs are compared with the fp32
+Torch path at the same output dtype; bf16 is bounded by its output rounding.
 
 ### Torch path weight lifetime
 
@@ -148,6 +197,52 @@ The packed `fitq_streams`, `fitq_s_row` and sign buffers remain the only
 resident weight representation. `dequantize_weight()` still returns a dense
 matrix for explicit export, but the module never installs it as a cache.
 
+### CPU native decode
+
+`FITQCpuLinear` replaces the Torch tile decode with
+`torch.ops.gptqmodel_fitq_cpu.dequant_rows`, a C++ port of the CUDA
+`dequant_kernel`/`step_word` helpers
+(`gptqmodel_ext/fitq_cpu/fitq_cpu_decode.cpp`). The op decodes only the
+requested `[row_start, row_end)` tile-row range into FP32; `_linear_rotated`
+multiplies that tile, releases it, and decodes the next one. It is bit-exact
+with `fitq_codec.dequantize_rotated_rows` on all seven codes, so the CPU path
+and the Torch path produce identical outputs. The op parallelizes over tiles
+with `at::parallel_for` and allocates no workspace beyond the returned tile.
+
+The extension is JIT-built on first use like the CPU encoder. If it cannot be
+built, `_rotated_rows` falls back to the Torch decode, so a checkpoint still
+loads and runs.
+
+| Tokens | `FITQLinear` (Torch decode) | `FITQCpuLinear` (native decode) | Speedup |
+| ---: | ---: | ---: | ---: |
+| 1 | 1371 ms | 22.5 ms | 61x |
+| 8 | 1431 ms | 66.1 ms | 22x |
+| 64 | 1826 ms | 493 ms | 3.7x |
+| 512 | 1791 ms | 498 ms | 3.6x |
+
+Single 4096 x 4096 t3 layer, FP32 activations, 24 intra-op threads, best of
+11 interleaved runs on a shared 24-core x86-64 host. These are layer timings,
+not end-to-end decode. The Torch path is decode-bound; at 512 tokens the
+native path is dominated by the FP32 GEMM.
+
+```mermaid
+flowchart TD
+    A["GPTQModel.load: METHOD.FITQ"] --> B{"device family"}
+    B -- "CUDA / ROCm" --> C["FITQCudaLinear"]
+    B -- CPU --> D["FITQCpuLinear"]
+    B -- other --> E["FITQLinear"]
+    D --> F{"gptqmodel_fitq_cpu.dequant_rows available?"}
+    F -- yes --> G["decode one bounded row tile with the native op"]
+    F -- no --> H["decode the tile with fitq_codec.dequantize_rotated_rows"]
+    G --> I["F.linear(xr, tile)"]
+    H --> I
+    I --> J["release tile; advance to the next row tile"]
+    J --> K["unrotate + bias + cast"]
+```
+
+The decoded tile is the only FP32 weight storage: the packed buffers remain
+the resident weight representation, and no dense matrix survives the forward.
+
 All `FITQCudaLinear` paths run as one `torch.ops.gptqmodel_fitq.forward` call:
 input rotation (register/shuffle/shared-memory FWHT), the matmul, and one
 epilogue that removes the centre through `sum(x~)`, applies `unit * s_row`,
@@ -170,18 +265,25 @@ GB10 is consumer Blackwell: it has no `tcgen05`, so FITQ keeps the warp-level
 
 ```mermaid
 flowchart TD
-    A["fitq_forward: M tokens"] --> B{"M <= gemv_max (8)?"}
-    B -- yes --> C["fitq_gemv"]
-    B -- no --> D{"M <= mma_max (64)?"}
-    D -- yes --> E["fitq_mma"]
-    D -- no --> F["fitq_dequant + at::mm"]
+    A["fitq_forward: M tokens, activation dtype"] --> B{"M <= gemv_max (8)?"}
+    B -- yes --> C["fitq_gemv: fp32 FMA"]
+    B -- no --> D{"dtype != fp32 and M <= mma_max (64)?"}
+    D -- yes --> E["fitq_mma: fp16/bf16 tensor cores"]
+    D -- no --> F["fitq_dequant to activation dtype + at::mm"]
     C --> G{"SM 12.1 (GB10)?"}
     G -- yes --> H["_splits: 32 K tiles/split (rows <= 2)<br/>16 K tiles/split (rows >= 4)<br/>>= 8 blocks/SM"]
     G -- no --> I["_splits: 2 blocks/SM"]
     E --> J{"SM 12.1 (GB10)?"}
-    J -- yes --> K["mma_kernel(FAMILY, MT): MT = ceil(M/8)<br/>target 48/64/128 K tiles/split"]
-    J -- no --> L["mma_kernel(FAMILY, 8): 2 blocks/SM"]
+    J -- yes --> K["mma_kernel(FAMILY, MT, dtype): MT = ceil(M/8)<br/>target 48/64/128 K tiles/split"]
+    J -- no --> L["mma_kernel(FAMILY, 8, dtype): 2 blocks/SM"]
+    F --> M["fp32: fp32 GEMM<br/>fp16/bf16: dtype GEMM"]
 ```
+
+| Aspect | Before | After |
+| --- | --- | --- |
+| 9-64 tokens | `x~` and exact integer weights always bf16 | fp16 tensor cores for fp16, bf16 for bf16, fp32 GEMM for fp32 |
+| More than 64 tokens | bf16 workspace for every activation dtype | activation-dtype workspace; fp32 keeps fp32 |
+| FP32 result | silently bf16 arithmetic | fp32 arithmetic |
 
 Synthetic t3 matrices, `FITQCudaLinear` forward replayed from a CUDA graph on
 a 48-SM GB10 (24 MiB L2, 273 GB/s):
@@ -198,9 +300,10 @@ a 48-SM GB10 (24 MiB L2, 273 GB/s):
 "Before" is the generic kernel with the SM80-era two-blocks-per-SM split
 formula. These are matrix-level numbers, not full-model decode.
 
-AUTO selects `FITQCudaLinear` on CUDA and ROCm and `FITQLinear` elsewhere;
-`backend="fitq_torch"` forces the portable path. When the native extension
-cannot be built, `FITQCudaLinear` falls back to the Torch path.
+AUTO selects `FITQCudaLinear` on CUDA and ROCm, `FITQCpuLinear` on CPU, and
+`FITQLinear` elsewhere. `backend="fitq_torch"` forces the portable path and
+`backend="fitq_cpu"` forces the native CPU decoder. When the native extension
+cannot be built, both native classes fall back to the Torch path.
 
 ### Apple Silicon (MLX Metal)
 
@@ -342,4 +445,4 @@ solver.
   container itself are not implemented; embeddings and the output head stay
   unquantized.
 * The A8 activation route (`FORMAT.md` §9.2) is not implemented; inference is
-  A16 (fp32/bf16 activations).
+  A16 (fp16/bf16/fp32 activations).

@@ -6,10 +6,10 @@
 import os
 import tempfile
 
-from datasets import load_dataset
 from transformers import AutoTokenizer
 
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
+from gptqmodel.utils.dataset_loader import load_dataset
 from gptqmodel.utils.torch import torch_empty_cache
 
 

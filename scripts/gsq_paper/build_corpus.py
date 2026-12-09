@@ -11,7 +11,7 @@ disjoint by source document. Documents are tokenized, concatenated back to
 back and cut into fixed 4096-token chunks, which is the reference
 implementation's ``make_concat_chunks`` behavior.
 
-The three splits are written as separate ``datasets`` directories so a run can
+The three splits are written as separate JSONL shards so a run can
 never leak validation or GPTQ-init text into training:
 
     <out>/train      4096 sequences
@@ -27,9 +27,10 @@ and shuffle buffer so a rebuild is reproducible.
 import argparse
 import json
 from pathlib import Path
+from itertools import islice
 
 import numpy as np
-from datasets import Dataset, load_dataset
+from datashoal.hf_compat import load_dataset
 from transformers import AutoTokenizer
 
 SEQUENCE_LENGTH = 4096
@@ -38,12 +39,30 @@ VALIDATION_SEQUENCES = 128
 GPTQ_SEQUENCES = 512
 
 
+def shuffled(rows, seed, size):
+    if size <= 0:
+        raise ValueError("shuffle buffer must be positive")
+    rng = np.random.default_rng(seed)
+    source = iter(rows)
+    buffer = list(islice(source, size))
+    indices = iter(())
+    for row in source:
+        index = next(indices, None)
+        if index is None:
+            indices = iter(rng.integers(0, size, size=1000))
+            index = next(indices)
+        yield buffer[index]
+        buffer[index] = row
+    rng.shuffle(buffer)
+    yield from buffer
+
+
 def build(*, model, out, seed=42, shuffle_buffer=100_000, source='HuggingFaceFW/fineweb-edu',
           subset='sample-10BT', progress_every=2000):
     total = TRAIN_SEQUENCES + VALIDATION_SEQUENCES + GPTQ_SEQUENCES
     tokenizer = AutoTokenizer.from_pretrained(model)
-    stream = load_dataset(source, subset, split='train', streaming=True)
-    stream = stream.shuffle(seed=seed, buffer_size=shuffle_buffer)
+    stream = load_dataset(source, subset, local_only=False, split='train', streaming=True)
+    stream = shuffled(stream, seed, shuffle_buffer)
 
     buffer, chunks, documents = [], [], 0
     for row in stream:
@@ -64,14 +83,15 @@ def build(*, model, out, seed=42, shuffle_buffer=100_000, source='HuggingFaceFW/
 
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    array = np.asarray(chunks, dtype=np.int32)
     splits = {
         'train': (0, TRAIN_SEQUENCES),
         'validation': (TRAIN_SEQUENCES, TRAIN_SEQUENCES + VALIDATION_SEQUENCES),
         'gptq': (TRAIN_SEQUENCES + VALIDATION_SEQUENCES, total),
     }
     for name, (start, stop) in splits.items():
-        Dataset.from_dict({'input_ids': array[start:stop].tolist()}).save_to_disk(str(out / name))
+        with (out / f"{name}.jsonl").open("w") as shard:
+            for chunk in chunks[start:stop]:
+                shard.write(json.dumps({"input_ids": chunk}) + "\n")
 
     meta = {
         'sequence_length': SEQUENCE_LENGTH,

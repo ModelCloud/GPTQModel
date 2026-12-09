@@ -23,7 +23,13 @@ incidentally; the rule applies if it becomes a published artifact.
 
 ## Write and validate
 
-1. Use `safetensors.torch.save_file` with contiguous tensors; apply
+Send reusable SafeTensors parsing, indexing, range-read, serialization, and
+shard I/O changes to [ModelCloud/DataShoal](https://github.com/ModelCloud/DataShoal)
+whenever possible. Keep the model's checkpoint keys, quantization metadata,
+and placement policy in GPT-QModel. Follow the
+[upstream workflow](../gptqmodel-agent-workflow/SKILL.md#contribute-fixes-and-features-upstream).
+
+1. Use DataShoal’s `SafeTensors.save` with contiguous tensors; apply
    `.contiguous()` to views, including sliced, transposed or packed data.
    Store the dtype inference actually loads; do not rely on loader-side casts.
 2. Write `format` and method dispatch fields (`bits`, `block`, `version`, etc.)
@@ -40,6 +46,16 @@ incidentally; the rule applies if it becomes a published artifact.
 Writer examples: `gptqmodel/models/writer.py`, `gptqmodel/utils/model_dequant.py`,
 `gptqmodel/looper/input_cache.py`, and `save_blockfloat_checkpoint` /
 `save_blockfloat_model` in `gptqmodel/utils/tt_blockfloat_quant.py`.
+
+## Verify packed size
+
+When a packed layout or its size claim changes, sum the payload byte ranges
+from the saved safetensors headers and reconcile them with the declared
+shapes and dtypes. Count shared or tied data according to the bytes actually
+written. Include the physical padding of partial groups and tiles. Confirm
+the reader preserves the format and scale precision after reload. Use the
+[paper and reference fidelity procedure](../gptqmodel-quantization-quality/SKILL.md#paper-and-reference-fidelity)
+to define the comparison's BPW denominator and account for metadata.
 
 ## Legacy reads and explicit overrides
 

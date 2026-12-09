@@ -51,11 +51,11 @@ it for a build when its policy says to skip the launcher. The policy is
 
 ```python
 from gptqmodel.backend import RuntimeConfig
-from gptqmodel.quantization import QuantizeConfig
+from gptqmodel.quantization import GPTQConfig
 
 runtime = RuntimeConfig(compiler_cache=False)
 # Inference: GPTQModel.load(model_id, runtime=runtime)
-qcfg = QuantizeConfig(bits=4, group_size=128, runtime=runtime)
+qcfg = GPTQConfig(bits=4, group_size=128, runtime=runtime)
 assert qcfg.runtime.compiler_cache is False
 ```
 

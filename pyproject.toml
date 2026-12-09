@@ -120,7 +120,7 @@ hf = [
     "optimum>=2.3.0",
 ]
 eval = [
-    "Evalution>=0.0.17",
+    "Evalution>=0.0.21",
 ]
 triton = [
     "triton>=3.8.0; python_version < \"3.15\"",
@@ -158,7 +158,7 @@ mlx = [
 # first-party import detection) no matter which directory it is invoked from.
 [tool.ruff]
 line-length = 119
-# Verbatim Transformers 5.25 sources (scripts/vendor_transformers_ports.py); kept byte-reproducible.
+# Verbatim Transformers 5.26 sources (scripts/vendor_transformers_ports.py); kept byte-reproducible.
 extend-exclude = ["gptqmodel/models/ports/native/*/"]
 # That glob also excludes the hand-written registry in native/auto; format/check.sh lints it explicitly.
 

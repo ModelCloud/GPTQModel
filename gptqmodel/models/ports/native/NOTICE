@@ -1,7 +1,11 @@
-The modules under this directory are copied from huggingface/transformers
-v5.25.1 (https://github.com/huggingface/transformers/tree/v5.25.1/src/transformers/models),
+The generated modules listed in MANIFEST.json are derived from huggingface/transformers
+v5.26.0 (https://github.com/huggingface/transformers/tree/v5.26.0/src/transformers/models),
 Copyright The HuggingFace Team and the respective model authors, licensed under
 the Apache License 2.0 (see the repository LICENSE). Framework imports were
 rewritten to `transformers.*` and model-type resolution to the package-local
-registry in `auto/`. GPT-QModel modifications are limited to keeping the code
-on the Transformers 5.25 ABI.
+registry in `auto/`. Independent modeling modules are identified by INDEPENDENT_FAMILIES in
+scripts/vendor_transformers_ports.py. Their behavioral reference is the public
+Transformers 5.26.0 API, including tensor inventories and numerical results
+from the released wheel. The independent implementations use PyTorch and
+Transformers framework APIs. Configuration, processing, and tokenization
+files retain their own provenance.

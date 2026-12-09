@@ -5,11 +5,10 @@
 
 import logging
 from importlib import import_module
-from typing import Dict, List, Set, Tuple
+from typing import Dict, Iterable, List, Set, Tuple
 
 import torch
 import torch.nn as nn
-from transformers.activations import GELUActivation, GELUTanh, NewGELUActivation
 
 from gptqmodel._rocm_env import running_on_rocm
 from gptqmodel.quantization.awq.modules.act import ScaledActivation
@@ -17,6 +16,7 @@ from gptqmodel.quantization.awq.utils.module import get_op_by_name, set_op_by_na
 from gptqmodel.quantization.norm_tuning import resolve_gain_offset
 from gptqmodel.utils.device import get_device
 from gptqmodel.utils.model import move_to
+from gptqmodel_torch.activations import GELUActivation, GELUTanh, NewGELUActivation
 
 
 log = logging.getLogger(__name__)
@@ -60,7 +60,7 @@ _TRANSFORMERS_FOLD_NORM_PATHS = frozenset(
 )
 _TRANSFORMERS_FOLD_ACTIVATION_PATHS = frozenset(
     f"transformers.models.{family}.modeling_{family}.{name}" for family, name in _VENDORED_FOLD_ACTIVATIONS
-)
+) | {"transformers.activations.GELUActivation", "transformers.activations.NewGELUActivation", "transformers.activations.GELUTanh"}
 
 
 def _class_paths(module):
@@ -379,12 +379,44 @@ def apply_scale(module, scales_list, input_feat_dict=None, consumer_map=None):
                 move_to(consumer, device=original_device)
 
 
+def _require_foldable_scales(scales: torch.Tensor, operation: str) -> None:
+    """Reject a scale that would corrupt the fold before any weight is changed.
+
+    Dividing by zero writes ``inf`` into the source and zero into every
+    consumer, while a non-finite scale poisons the whole group. The post-fold
+    check runs after the in-place update, so this guard has to run first.
+    ``assert`` cannot carry this check because ``python -O`` removes it.
+    """
+
+    if not bool(torch.isfinite(scales).all()):
+        raise ValueError(
+            f"AWQ: {operation} received non-finite channel scales; the fold was not applied."
+        )
+    if bool((scales == 0).any()):
+        raise ValueError(
+            f"AWQ: {operation} received zero channel scales; the fold was not applied."
+        )
+
+
+def _require_finite_fold(modules: Iterable[nn.Module], operation: str) -> None:
+    """Fail loudly if an in-place fold overflowed a parameter to ``inf``/``NaN``."""
+
+    for module in modules:
+        for parameter in module.parameters():
+            if not bool(torch.isfinite(parameter).all()):
+                raise ValueError(
+                    f"AWQ: {operation} produced a non-finite parameter in "
+                    f"{type(module).__name__}; the fold overflowed."
+                )
+
+
 @torch.inference_mode()
 def scale_ln_fcs(ln: nn.Linear, fcs: List[nn.Linear], scales: torch.Tensor) -> torch.Tensor:
     if not isinstance(fcs, list):
         fcs = [fcs]
 
     scales = scales.to(ln.weight.device)
+    _require_foldable_scales(scales, "scale_ln_fcs")
 
     # Offset-gain norms (Gemma, Gemma 2/3, Qwen3.5, Qwen3-Next, ...) multiply
     # the output by (1 + weight) instead of weight. Resolve that semantics from
@@ -404,6 +436,9 @@ def scale_ln_fcs(ln: nn.Linear, fcs: List[nn.Linear], scales: torch.Tensor) -> t
         peak = scales.max()
         if peak > 1:
             scales = scales / peak
+        # The gauge renormalisation divides again: a finite input grid can
+        # still underflow a channel to zero.
+        _require_foldable_scales(scales, "scale_ln_fcs")
         folded = ln.weight.detach().to(torch.float32, copy=True)
         folded.add_(gain_offset).div_(scales.to(torch.float32)).sub_(gain_offset)
         ln.weight.copy_(folded.to(ln.weight.dtype))
@@ -420,11 +455,7 @@ def scale_ln_fcs(ln: nn.Linear, fcs: List[nn.Linear], scales: torch.Tensor) -> t
     for fc in fcs:
         fc.weight.mul_(scales.to(device=fc.weight.device).view(1, -1))
 
-    for p in ln.parameters():
-        assert torch.isnan(p).sum() == 0
-    for fc in fcs:
-        for p in fc.parameters():
-            assert torch.isnan(p).sum() == 0
+    _require_finite_fold([ln, *fcs], "scale_ln_fcs")
 
     return scales
 
@@ -435,6 +466,7 @@ def scale_fc_fc(fc1: nn.Linear, fc2: nn.Linear, scales: torch.Tensor):
     assert isinstance(fc2, nn.Linear)
 
     scales = scales.to(fc1.weight.device)
+    _require_foldable_scales(scales, "scale_fc_fc")
 
     fc1.weight[-scales.size(0) :].div_(scales.view(-1, 1))
     if fc1.bias is not None:
@@ -442,10 +474,7 @@ def scale_fc_fc(fc1: nn.Linear, fc2: nn.Linear, scales: torch.Tensor):
 
     fc2.weight.mul_(scales.to(device=fc2.weight.device).view(1, -1))
 
-    for p in fc1.parameters():
-        assert torch.isnan(p).sum() == 0
-    for p in fc2.parameters():
-        assert torch.isnan(p).sum() == 0
+    _require_finite_fold([fc1, fc2], "scale_fc_fc")
 
 
 @torch.inference_mode()
@@ -454,6 +483,7 @@ def scale_fc_fcs(fc1: nn.Linear, fcs: List[nn.Linear], scales: torch.Tensor):
         fcs = [fcs]
 
     scales = scales.to(fc1.weight.device)
+    _require_foldable_scales(scales, "scale_fc_fcs")
 
     fc1.weight[-scales.size(0) :].div_(scales.view(-1, 1))
     if fc1.bias is not None:
@@ -462,11 +492,7 @@ def scale_fc_fcs(fc1: nn.Linear, fcs: List[nn.Linear], scales: torch.Tensor):
     for fc in fcs:
         fc.weight.mul_(scales.to(device=fc.weight.device).view(1, -1))
 
-    for p in fc1.parameters():
-        assert torch.isnan(p).sum() == 0
-    for fc in fcs:
-        for p in fc.parameters():
-            assert torch.isnan(p).sum() == 0
+    _require_finite_fold([fc1, *fcs], "scale_fc_fcs")
 
 
 @torch.inference_mode()
@@ -474,7 +500,7 @@ def scale_gelu_fc(gelu: allowed_act_fns, fc: nn.Linear, scales: torch.Tensor):
     assert _is_fold_activation(gelu)
     assert isinstance(fc, nn.Linear)
 
+    _require_foldable_scales(scales, "scale_gelu_fc")
     fc.weight.mul_(scales.view(1, -1).to(fc.weight.device))
 
-    for p in fc.parameters():
-        assert torch.isnan(p).sum() == 0
+    _require_finite_fold([fc], "scale_gelu_fc")

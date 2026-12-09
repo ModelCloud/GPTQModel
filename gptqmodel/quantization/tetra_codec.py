@@ -23,7 +23,7 @@ from __future__ import annotations
 import itertools
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Dict, List, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import torch
 
@@ -39,6 +39,11 @@ WORD_BITS = 48
 WORD_MASK = (1 << WORD_BITS) - 1
 LABEL_MASK = (1 << LABEL_BITS) - 1
 
+# Rows per vectorized block in the canonical-point decode.  The block keeps
+# the ``[B, 3, 8]`` gather index tensors cache-resident; a single whole-vector
+# gather was slower on CPU at the sizes the runtime decodes.
+_DECODE_POINT_BLOCK = 1024
+
 # QR generator of the (24, 12, 8) Golay code.  The parity bit is bit 23.
 GOLAY_GENERATOR = 0xC75
 # Three disjoint octads covering all 24 coordinates (paper section 3.2).
@@ -48,6 +53,57 @@ TRIO = (0x00149F, 0x0F6840, 0xF08320)
 # scales are ALPHA*||x||/sqrt(24) and RATIO times it.
 ALPHA = 0.3218
 RATIO = 1.14
+
+# Tetra's rotation is Q = (Q_odd (x) H_m) D, where m is the largest power of
+# two dividing the width and k = width / m is odd.  Q_odd is a dense k x k
+# orthogonal factor built with a QR decomposition: building it costs O(k^3)
+# and the checkpoint payload costs O(k^2) per layer.  Bound the odd factor so
+# a width such as 4095 (k=4095) cannot silently spend tens of seconds and
+# 64 MiB per layer.  k is odd, so 255 is the largest accepted value.
+TETRA_MAX_ROTATION_K = 255
+
+
+def tetra_rotation_factors(width: int) -> Tuple[int, int]:
+    """Return ``(m, k)`` with ``m`` the largest power of two dividing ``width``."""
+
+    width = int(width)
+    if width <= 0:
+        raise ValueError("Tetra rotation needs a positive width")
+    m = width & -width
+    return m, width // m
+
+
+def _tetra_rotation_width_message(width: int, k: int, context: str) -> str:
+    return (
+        f"{context}: in_features={width} has odd rotation factor k={k}, above the "
+        f"supported maximum {TETRA_MAX_ROTATION_K}. The Tetra rotation stores a "
+        f"k x k orthogonal factor per layer, so building it costs O(k^3) and the "
+        f"checkpoint payload costs O(k^2). Quantize a width whose odd factor is at "
+        f"most {TETRA_MAX_ROTATION_K}, or pad the input width to a "
+        f"power-of-two-friendly size."
+    )
+
+
+def tetra_rotation_width_error(width: int, *, context: str = "Tetra") -> Optional[str]:
+    """Return why ``width`` cannot use the dense rotation factor, or ``None``."""
+
+    try:
+        _, k = tetra_rotation_factors(width)
+    except ValueError as exc:
+        return f"{context}: {exc}."
+    if k <= TETRA_MAX_ROTATION_K:
+        return None
+    return _tetra_rotation_width_message(width, k, context)
+
+
+def validate_tetra_rotation_width(width: int, *, context: str = "Tetra") -> Tuple[int, int]:
+    """Return ``(m, k)``, rejecting a width whose dense odd factor is too large."""
+
+    m, k = tetra_rotation_factors(width)
+    if k > TETRA_MAX_ROTATION_K:
+        raise ValueError(_tetra_rotation_width_message(width, k, context))
+    return m, k
+
 
 _RANK_CLASS_BITS = (0, 1, 1, 0, 0, 1, 1, 0)
 _RANK_WEIGHTS = tuple((2 * rank + 1) ** 2 for rank in range(8))
@@ -400,6 +456,68 @@ def tetra_word_fields(word: torch.Tensor) -> Dict[str, torch.Tensor]:
     }
 
 
+def _word_patterns_and_rows(
+    words: torch.Tensor,
+    tables: TetraTables,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Return ``(parity, patterns [N, 3], rows [N, 3], gains [N])``."""
+
+    fields = tetra_word_fields(words)
+    p = fields["p"]
+    r = fields["r"]
+    prefix = tables.prefixes[fields["s8"], fields["b1"]]
+    branch = tables.branches[fields["s8"], fields["b2"]]
+    c2 = branch & 0xFF
+    s16 = (branch >> 8) & 63
+    c3 = tables.suffixes[s16, fields["b3"]]
+
+    row1 = tables.rows[r * CLASS_ROWS + fields["i1"]]
+    mid = fields["i2"] < N0
+    row2 = tables.rows[torch.where(mid, fields["i2"], 808 + fields["i2"])]
+    r3 = p ^ r ^ (~mid).to(p.dtype)
+    row3 = tables.rows[r3 * CLASS_ROWS + fields["i3"]]
+
+    patterns = torch.stack((prefix, c2, c3), dim=1)
+    rows = torch.stack((row1, row2, row3), dim=1)
+    return p, patterns, rows, fields["gain"]
+
+
+def _decode_points(
+    words: torch.Tensor,
+    tables: TetraTables,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Return ``(points [N, 24] float32, gains [N])`` in canonical order.
+
+    Every lattice coordinate is a small integer, so the float32 matrix is
+    exact.  The gather is vectorized over bounded row blocks: this keeps the
+    ``[B, 3, 8]`` index tensors cache-resident and avoids the three full-vector
+    passes of the former section loop.  The block size is tuned for CPU
+    inference, where the tiled runtime decode calls this function.
+    """
+
+    count = words.numel()
+    device = words.device
+    p, patterns, rows, gain = _word_patterns_and_rows(words, tables)
+    coords = torch.arange(SECTION, device=device, dtype=torch.int64)
+    values = tables.values.to(torch.float32).reshape(-1)
+    order = tables.order.reshape(-1)
+    point = torch.empty((count, DIM), dtype=torch.float32, device=device)
+    for start in range(0, count, _DECODE_POINT_BLOCK):
+        end = min(start + _DECODE_POINT_BLOCK, count)
+        size = end - start
+        bits = (patterns[start:end].unsqueeze(-1) >> coords) & 1
+        ranks = (rows[start:end].unsqueeze(-1) >> (4 * coords)) & 0xF
+        index = (
+            (p[start:end].unsqueeze(-1).unsqueeze(-1) + 2 * bits) * SECTION + ranks
+        ).to(torch.int32)
+        point[start:end].scatter_(
+            1,
+            order.unsqueeze(0).expand(size, -1),
+            values[index].reshape(size, DIM),
+        )
+    return point, gain
+
+
 def tetra_decode_words(
     words: torch.Tensor,
     row_scales: torch.Tensor,
@@ -409,32 +527,7 @@ def tetra_decode_words(
     """Decode ``[N]`` words into ``(weights [N, 24], points [N, 24])``."""
 
     device = words.device
-    fields = tetra_word_fields(words)
-    p = fields["p"]
-    r = fields["r"]
-    s8 = fields["s8"]
-    b1 = fields["b1"]
-    i1 = fields["i1"]
-    b2 = fields["b2"]
-    i2 = fields["i2"]
-    b3 = fields["b3"]
-    i3 = fields["i3"]
-    gain = fields["gain"]
-
-    prefix = tables.prefixes[s8, b1]
-    branch = tables.branches[s8, b2]
-    c2 = branch & 0xFF
-    s16 = (branch >> 8) & 63
-    c3 = tables.suffixes[s16, b3]
-
-    row1 = tables.rows[r * CLASS_ROWS + i1]
-    mid = i2 < N0
-    row2 = tables.rows[torch.where(mid, i2, 808 + i2)]
-    r3 = p ^ r ^ (~mid).to(p.dtype)
-    row3 = tables.rows[r3 * CLASS_ROWS + i3]
-
-    patterns = torch.stack((prefix, c2, c3), dim=1)
-    rows = torch.stack((row1, row2, row3), dim=1)
+    p, patterns, rows, gain = _word_patterns_and_rows(words, tables)
 
     coords = torch.arange(SECTION, device=device, dtype=torch.int64)
     bits = (patterns.unsqueeze(-1) >> coords) & 1
@@ -453,6 +546,29 @@ def tetra_decode_words(
     weights = scaled_point * row_scales.unsqueeze(1)
     weights = torch.where(norm_sq.unsqueeze(1) > 0, weights, 0.0)
     return weights, point
+
+
+def tetra_decode_weights(
+    words: torch.Tensor,
+    row_scales: torch.Tensor,
+    gain_centroids: torch.Tensor,
+    tables: TetraTables,
+) -> torch.Tensor:
+    """Decode ``[N]`` words into ``weights [N, 24]`` for inference.
+
+    The canonical point matrix is built once and scaled in place, so the
+    runtime path does not allocate the int64 point copy or the separate
+    scaled-point tensor.  The gain and row scale are fused into one multiply;
+    the result therefore differs from :func:`tetra_decode_words` by at most
+    one floating-point rounding step.
+    """
+
+    point, gain = _decode_points(words, tables)
+    norm_sq = point.square().sum(dim=1)
+    norm = torch.sqrt(norm_sq.clamp_min(1.0))
+    scale = (gain_centroids[gain] / norm) * row_scales
+    scale = torch.where(norm_sq > 0, scale, torch.zeros_like(scale))
+    return point.mul_(scale.unsqueeze(1))
 
 
 def _nearest_rank(target: torch.Tensor, offset: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:

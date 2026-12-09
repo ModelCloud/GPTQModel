@@ -48,6 +48,7 @@ from transformers.vision_utils import (
     get_vision_position_ids,
 )
 
+from ...dispatch import is_dispatch_cache
 from ..native.qwen3_5.modeling_qwen3_5 import (
     Qwen3_5Attention,
     Qwen3_5MLP,
@@ -326,7 +327,10 @@ class AgnesDeltaAttention(nn.Module):
         bsz, seq, _ = hidden_states.shape
 
         resume = cache_params is not None and cache_params.has_previous_state(self.layer_idx)
-        if resume:
+        paged = is_dispatch_cache(cache_params)
+        if resume and paged:
+            rec_state = cache_params.get_recurrent_state(self.layer_idx)
+        elif resume:
             conv_state = cache_params.layers[self.layer_idx].conv_states[0]
             rec_state = cache_params.layers[self.layer_idx].recurrent_states[0]
 
@@ -335,7 +339,7 @@ class AgnesDeltaAttention(nn.Module):
         b = self.in_proj_b(hidden_states)
         a = self.in_proj_a(hidden_states)
 
-        if resume and seq == 1:
+        if resume and seq == 1 and not paged:
             cache_params.increase_count(self.layer_idx, state_idx=0)
             qkv = _causal_conv_step(qkv, conv_state, self.conv1d.weight.squeeze(1), self.conv1d.bias, self.activation)
         else:
@@ -627,11 +631,21 @@ class AgnesTextModel(AgnesPreTrainedModel):
             inputs_embeds = self.embed_tokens(input_ids)
         if use_cache and cache is None:
             cache = AgnesDynamicCache(self.config)
-        if cache is not None and not isinstance(cache, AgnesDynamicCache):
+        if cache is not None and not isinstance(cache, AgnesDynamicCache) and not is_dispatch_cache(cache):
             raise ValueError("Agnes requires AgnesDynamicCache for its delta/global layer plan")
-        if cache is not None and cache._in_forward:
+        if cache is not None and getattr(cache, "_in_forward", False):
             raise ValueError("Agnes cache has an incomplete forward; call reset() before retrying")
 
+        if is_dispatch_cache(cache):
+            batch, length = inputs_embeds.shape[:2]
+            valid = (torch.ones(batch, length, dtype=torch.long, device=inputs_embeds.device)
+                     if attention_mask is None else attention_mask[:, -length:])
+            # Store the new padding bits alongside KV, including for all-delta
+            # stacks. Published pages never duplicate an entire prefix mask.
+            valid = valid[:, None, :, None]
+            history, _ = cache.update(valid, valid, "agnes_mask")
+            if attention_mask is None or attention_mask.shape[-1] == length:
+                attention_mask = history[:, 0, :, 0]
         if cache is not None and cache.get_seq_length() > 0:
             if attention_mask is None or attention_mask.shape[-1] == inputs_embeds.shape[1]:
                 current_mask = (torch.ones(inputs_embeds.shape[:2], device=inputs_embeds.device, dtype=torch.long)
@@ -852,7 +866,8 @@ class AgnesModel(AgnesPreTrainedModel):
         mm_token_type_ids: torch.IntTensor | None = None,
     ) -> tuple[torch.Tensor | None, torch.Tensor | None]:
         past_len = 0 if past_key_values is None else past_key_values.get_seq_length()
-        rope_deltas = getattr(past_key_values, "rope_deltas", None)
+        rope_deltas = (past_key_values.get_recurrent_state("agnes_rope") if is_dispatch_cache(past_key_values)
+                       else getattr(past_key_values, "rope_deltas", None))
         has_vision = image_grid_thw is not None or video_grid_thw is not None
         if has_vision and mm_token_type_ids is None and input_ids is not None:
             raise ValueError(
@@ -949,6 +964,8 @@ class AgnesModel(AgnesPreTrainedModel):
         )
         if out.past_key_values is not None:
             out.past_key_values.rope_deltas = rope_deltas
+            if is_dispatch_cache(out.past_key_values) and rope_deltas is not None:
+                out.past_key_values.update_recurrent_state(rope_deltas, "agnes_rope")
         return AgnesModelOutput(**out, rope_deltas=rope_deltas)
 
 

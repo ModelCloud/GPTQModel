@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 import torch
-from safetensors import safe_open
+from gptqmodel.weight_loader import safe_open
 
 from gptqmodel.models.ports.inkling2_loop import Inkling2LoopConfig
 from gptqmodel.models.ports.inkling2_loop.experts import _route

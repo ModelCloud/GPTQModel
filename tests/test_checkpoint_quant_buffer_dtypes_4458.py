@@ -180,11 +180,18 @@ def _sinq_nf4():
 
 def _cptc():
     from gptqmodel.nn_modules.qlinear.cptc import CPTCLinear
+    from gptqmodel.quantization.cptc import gaussian_table
 
-    return CPTCLinear(
+    layer = CPTCLinear(
         bits=4, in_features=128, out_features=64, bias=True,
         register_buffers=True,
     )
+    # `post_init` admits only a canonical checkpoint payload. The default
+    # placeholder buffers are zero, so install the table and coefficients the
+    # packer would store before exercising dtype preservation.
+    layer.cptc_table.copy_(gaussian_table(layer.spec, "cpu"))
+    layer.cptc_coeffs.copy_(torch.tensor(layer.spec.coefficients(), dtype=torch.int32))
+    return layer
 
 
 FACTORIES = {

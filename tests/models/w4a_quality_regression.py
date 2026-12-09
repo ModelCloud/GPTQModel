@@ -275,9 +275,8 @@ def evaluate_full_rows(checkpoint: Path, variant: str, task: str, output: Path,
                           "preflight": "matched_weights_tokenizer_and_engine"}), flush=True)
     elif batch_size is None:
         batch_size = 8
-    from datasets import load_dataset
-
     from gptqmodel import BACKEND
+    from gptqmodel.utils.dataset_loader import load_dataset
     from tests.eval import evaluate
 
     if variant == "w4a16":
@@ -311,7 +310,7 @@ def evaluate_full_rows(checkpoint: Path, variant: str, task: str, output: Path,
         output_path=str(output),
     )
     test = result["tests"][0]
-    expected_rows = len(load_dataset(dataset_path, dataset_name, split="test"))
+    expected_rows = len(load_dataset(dataset_path, dataset_name, local_only=False, split="test"))
     if len(test["samples"]) != expected_rows:
         raise AssertionError(f"{task} evaluated {len(test['samples'])}/{expected_rows} rows.")
     print(json.dumps({"variant": variant, "task": task, "rows": expected_rows,

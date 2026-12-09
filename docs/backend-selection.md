@@ -12,13 +12,13 @@ checkpoint's method, format, device, dtype and shape.
 ```python
 from gptqmodel import GPTQModel
 from gptqmodel.backend import BACKEND, MarlinConfig, RuntimeConfig
-from gptqmodel.quantization import QuantizeConfig
+from gptqmodel.quantization import GPTQConfig
 
 model = GPTQModel.load("org/model", backend=BACKEND.MARLIN)
 model = GPTQModel.load("org/model", backend=MarlinConfig(fp32=False))
 
 # Shared run controls live separately from backend-specific execution options.
-qcfg = QuantizeConfig(bits=4, runtime=RuntimeConfig(max_packers=2))
+qcfg = GPTQConfig(bits=4, runtime=RuntimeConfig(max_packers=2))
 model = GPTQModel.load("org/unquantized-model", quantize_config=qcfg,
                       backend=MarlinConfig(fp32=False))
 # model.quantize(CalibrationConfig(dataset=calibration_dataset)) retains that typed backend selection.
@@ -189,11 +189,11 @@ plus `kernel=` silently dropped the runtime settings instead of raising.
 
 | Second call on the same config | Before | Now |
 | --- | --- | --- |
-| `QuantizeConfig(runtime=R)`, then `backend=TorchConfig(...)` (load or `quantize`) | `ValueError` | Torch settings merged with `R` |
+| `GPTQConfig(runtime=R)`, then `backend=TorchConfig(...)` (load or `quantize`) | `ValueError` | Torch settings merged with `R` |
 | `runtime=R1`, then `runtime=R2` | `ValueError` | `R2` replaces `R1` |
 | `backend=TorchConfig(streaming=True)`, then `backend=BACKEND.TORCH` | streaming stays on | Torch defaults |
-| `QuantizeConfig(runtime=R)` plus `kernel=K` | `R` silently dropped | `ValueError` |
-| `QuantizeConfig(kernel=K)` plus `runtime=R` or a typed backend | `ValueError` | `ValueError` |
+| `GPTQConfig(runtime=R)` plus `kernel=K` | `R` silently dropped | `ValueError` |
+| `GPTQConfig(kernel=K)` plus `runtime=R` or a typed backend | `ValueError` | `ValueError` |
 
 `GPTQModel.load` and `GPTQModel.from_pretrained` forward the caller's own
 `backend`, `kernel` and `runtime` to the model definition, which resolves them

@@ -313,14 +313,16 @@ class _ArcChallengeLoglikelihoodSuite:
     stream: bool = True
 
     def dataset_loader(self) -> Any:
-        from datasets import load_dataset
+        from gptqmodel.utils.dataset_loader import load_dataset
 
         def _loader(path: str, *args, stream: bool = True, **kwargs):
             # Evalution forwards `stream`; Hugging Face expects `streaming`.
             # Enforce the new API by rejecting legacy `streaming`.
             if "streaming" in kwargs:
                 raise TypeError("use `stream=` (Evalution) not `streaming=`")
-            return load_dataset(path, *args, streaming=stream, **kwargs)
+            if kwargs.get("cache_dir") is None:
+                kwargs.pop("cache_dir", None)
+            return load_dataset(path, *args, local_only=False, streaming=stream, **kwargs)
 
         return _loader
 

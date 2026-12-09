@@ -934,7 +934,7 @@ compatible base GPT-QModel dependencies plus the TT tools. After installing
 that complete set, the script installs the local GPT-QModel checkout with
 `--no-deps` so pip does not re-resolve and replace the validated Torch ABI.
 
-The manifest pins Transformers 5.25.1 and Tokenicer 0.0.26 so that isolated installs retain package-owned model dispatch
+The manifest pins Transformers 5.26.0 and Tokenicer 0.0.26 so that isolated installs retain package-owned model dispatch
 and the tokenizer trust policy. Dependency compatibility is checked by
 `tests/test_require_pkgs.py`; this update has not been requalified on TT hardware.
 
@@ -1178,3 +1178,52 @@ The following remain future work and are not claimed here:
 - On-device GPTQ quantization and calibration.
 - Promoting `TTNNLinear` into `AUTO`. It stays explicit-only until model-level
   token parity is measured, matching the standard set by `XLALinear`.
+
+## Apple Silicon MLX/Metal
+
+`GPTQModel.load(..., backend="mlx")` runs `bf4_b` and `bf8_b` checkpoints on
+Apple Silicon without converting them back to a dense weight. The loader moves
+the packed `codes` and `exponents` buffers across unchanged and replaces each
+`TTBlockfloatLinear` with `MlxTTBlockfloatLinear`; embedding tables become
+`MlxTTBlockfloatEmbedding`, and a tied output head reuses the table through
+`as_linear()`.
+
+The decode is the same grid arithmetic as the Torch path:
+
+```
+value = (code - (2 * levels - 1)) / levels * 2 ** exponent
+```
+
+where `levels` is 4 for `bf4_b` and 64 for `bf8_b`. Up to 48 tokens
+(`bf4_b`) or 16 tokens (`bf8_b`) use a fused Metal GEMV that expands each code
+inside the kernel and reduces four lanes per output column; wider batches
+expand the packed stream and apply the block exponent in a single Metal pass,
+then multiply on Metal. The 8-bit window is narrower because its decode is
+already cheap. Both storage layouts are supported. `block_axis="in"` stores
+`[out, in]` with one exponent per 16 inputs; `block_axis="out"` stores
+`W^T [in, out]` with one exponent per 16 outputs and is decoded and transposed
+once per forward.
+
+Measured on an M5 Ultra at `K = N = 4096`, FP32, relative to the fastest Torch
+baseline:
+
+| Format | Tokens | Torch CPU | Torch MPS | MLX Metal | Speedup | Relative L2 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bf4_b` | 1 | 4.88 ms | 1.72 ms | 0.24 ms | 7.2x | 6.1e-07 |
+| `bf4_b` | 8 | 5.35 ms | 1.67 ms | 0.27 ms | 6.1x | 5.6e-07 |
+| `bf4_b` | 16 | 5.36 ms | 1.78 ms | 0.40 ms | 4.4x | 1.2e-06 |
+| `bf4_b` | 32 | 5.41 ms | 1.80 ms | 0.60 ms | 3.0x | 1.2e-06 |
+| `bf4_b` | 48 | 5.49 ms | 1.82 ms | 0.79 ms | 2.3x | 1.2e-06 |
+| `bf4_b` | 128 | 6.01 ms | 1.89 ms | 0.38 ms | 4.9x | 4.1e-04 |
+| `bf4_b` | 512 | 10.86 ms | 2.38 ms | 0.51 ms | 4.7x | 4.2e-04 |
+| `bf8_b` | 1 | 3.39 ms | 1.36 ms | 0.23 ms | 5.9x | 6.5e-07 |
+| `bf8_b` | 8 | 3.91 ms | 1.35 ms | 0.27 ms | 5.1x | 5.9e-07 |
+| `bf8_b` | 16 | 3.91 ms | 1.41 ms | 0.39 ms | 3.6x | 1.2e-06 |
+| `bf8_b` | 32 | 3.92 ms | 1.41 ms | 0.38 ms | 3.8x | 4.2e-04 |
+| `bf8_b` | 128 | 4.76 ms | 1.49 ms | 0.40 ms | 3.7x | 4.1e-04 |
+| `bf8_b` | 512 | 9.73 ms | 1.99 ms | 0.52 ms | 3.9x | 4.2e-04 |
+
+Decode is bit-exact against `TTBlockfloatLinear.dequantize`; the small
+short-token error is the FP32 GEMV rounding difference, and prefill follows
+MLX's reduced-precision matrix multiply. See
+[MLX runtime](mlx-runtime.md#tt-block-float-linear-and-embedding-dispatch).

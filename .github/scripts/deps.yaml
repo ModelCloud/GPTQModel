@@ -15,6 +15,23 @@ tests:
     - sentencepiece>=0.2.3
     - tiktoken
 
+  # These ports build a vision transformer on the meta device. timm 1.0.20 and
+  # older call Tensor.item() there, so pin the floor the media extra declares.
+  test_minicpmv_local_port.py:
+    - timm>=1.0.22
+
+  test_openvla_local_port.py:
+    - timm>=1.0.22
+
+  test_zdtaichu5_local_port.py:
+    - timm>=1.0.22
+
+  test_awq_fold_inventory.py:
+    - timm>=1.0.22
+
+  test_optional_vision_dependencies.py:
+    - pillow>=13.0.0
+
   test_awq_bitblas.py:
     - http://10.0.13.31/files/bitblas-0.1.0.post1+ubuntu.22.4.cu131-py3-none-any.whl
 

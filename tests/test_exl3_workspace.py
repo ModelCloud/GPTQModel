@@ -18,8 +18,8 @@ def test_workspace_is_private_per_stream(monkeypatch):
 
     configure_kernel(KernelConfig())
 
-    def allocate(device, K, batch):
-        allocated.append((device, K, batch))
+    def allocate(device, K, batch, compact_edges=False):
+        allocated.append((device, K, batch, compact_edges))
         return (f"costs-{len(allocated)}", f"edges-{len(allocated)}")
 
     monkeypatch.setattr(implementation, "_workspace_buffers", {})
@@ -40,8 +40,9 @@ def test_workspace_is_private_per_stream(monkeypatch):
     current["stream"] = stream_b
     implementation._quantize_tiles_with_workspace(tiles, None, None, 4, False, False)
 
-    # One buffer per stream, reused by every launch on that stream.
-    assert allocated == [(torch.device("cuda:0"), 4, 256)] * 2
+    # One buffer per stream, reused by every launch on that stream. The
+    # integer-rate kernel takes compact symbol histories.
+    assert allocated == [(torch.device("cuda:0"), 4, 256, True)] * 2
     assert calls[0][3] is calls[1][3]
     assert calls[0][4] is calls[1][4]
     assert calls[2][3] is not calls[0][3]
@@ -69,7 +70,7 @@ def test_oversized_tile_sets_are_split_into_launches(monkeypatch):
     monkeypatch.setattr(
         implementation,
         "_allocate_temp_buffers",
-        lambda device, K, batch: (object(), object()),
+        lambda device, K, batch, compact_edges=False: (object(), object()),
     )
     monkeypatch.setattr(
         implementation,

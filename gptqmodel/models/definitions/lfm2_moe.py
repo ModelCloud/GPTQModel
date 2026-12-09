@@ -3,52 +3,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-import re
+from gptqmodel_torch.lfm2_moe import CHECKPOINT_EXPERT_NAMES, RUNTIME_EXPERT_NAMES, map_expert_projection
 
 from ..base import AWQFoldDeclaration, BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
-
-
-# The released LFM2-MoE checkpoint (and vLLM's `Lfm2MoeForCausalLM`, which
-# reads `ckpt_names=("w1", "w2", "w3")`) stores every routed expert as
-# `experts.<n>.w1/w3/w2`, while the defused Transformers 5.22 runtime keeps
-# them as `experts.<n>.gate_proj/up_proj/down_proj` linears. Keep the
-# checkpoint on the released names in both directions; the dense MLP already
-# uses `w1/w3/w2` and must not be touched.
-_CHECKPOINT_EXPERT_NAMES = {
-    "gate_proj": "w1",
-    "up_proj": "w3",
-    "down_proj": "w2",
-}
-_RUNTIME_EXPERT_NAMES = {checkpoint: runtime for runtime, checkpoint in _CHECKPOINT_EXPERT_NAMES.items()}
-
-_ROUTED_EXPERT_PROJECTION = re.compile(
-    r"^(?P<prefix>.*\.feed_forward\.experts\.\d+\.)"
-    r"(?P<projection>gate_proj|up_proj|down_proj|w1|w3|w2)"
-    r"(?P<suffix>\..*)$"
-)
-
-
-def _map_routed_expert_projection(name: str, mapping) -> str:
-    """Rename one routed-expert projection in ``name`` when it is one.
-
-    Only ``...feed_forward.experts.<n>.<projection>.<leaf>`` keys are
-    rewritten, so the dense ``feed_forward.w1/w3/w2`` keys, attention, conv
-    and every other tensor pass through unchanged. Unknown projections also
-    pass through, which keeps the converter idempotent in both directions.
-    """
-
-    match = _ROUTED_EXPERT_PROJECTION.match(name)
-    if match is None:
-        return name
-    projection = match.group("projection")
-    return (
-        match.group("prefix")
-        + mapping.get(projection, projection)
-        + match.group("suffix")
-    )
 
 
 class LFM2MoeQModel(BaseQModel):
@@ -79,7 +39,7 @@ class LFM2MoeQModel(BaseQModel):
         uninitialized without an error (#6283).
         """
 
-        return _map_routed_expert_projection(name, _CHECKPOINT_EXPERT_NAMES)
+        return map_expert_projection(name, CHECKPOINT_EXPERT_NAMES)
 
     @classmethod
     def checkpoint_key_for_load(cls, name: str) -> str:
@@ -90,7 +50,7 @@ class LFM2MoeQModel(BaseQModel):
         through unchanged so both layouts stay loadable.
         """
 
-        return _map_routed_expert_projection(name, _RUNTIME_EXPERT_NAMES)
+        return map_expert_projection(name, RUNTIME_EXPERT_NAMES)
 
     module_tree= [
         "model",

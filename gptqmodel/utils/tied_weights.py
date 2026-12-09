@@ -87,6 +87,19 @@ def word_embeddings_tied(config) -> bool:
 
 
 def _declared_tied_weights_keys(model) -> Dict[str, str]:
+    # `all_tied_weights_keys` is a construction-time cache. Defuser can later
+    # split a fused `gate_up_proj` into `gate_proj`/`up_proj`, which makes that
+    # cache name parameters the live model no longer owns. Expand the model's
+    # declared mapping against the current parameter tree instead, as the
+    # loader's placement and save paths already do.
+    getter = getattr(model, "get_expanded_tied_weights_keys", None)
+    if callable(getter):
+        try:
+            expanded = getter(all_submodels=True)
+        except TypeError:  # pragma: no cover - older signature
+            expanded = getter()
+        if isinstance(expanded, dict) and expanded:
+            return dict(expanded)
     declared = getattr(model, "all_tied_weights_keys", None)
     if isinstance(declared, dict):
         return dict(declared)

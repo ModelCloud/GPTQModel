@@ -26,9 +26,9 @@ DECODED = ((1 << BITS) - 1) * SCALE  # 122880
 X_VALUE = 0.25
 
 
-def _fixture(cls, *, compile: bool = False):
+def _fixture(cls, *, bits: int = BITS, scale: float = SCALE, compile: bool = False):
     module = cls(
-        bits=BITS,
+        bits=bits,
         group_size=GROUP_SIZE,
         sym=False,
         desc_act=False,
@@ -38,9 +38,9 @@ def _fixture(cls, *, compile: bool = False):
         format=FORMAT.GPTQ_V2,
         compile=compile,
     )
-    module.qweight.fill_(-1)  # every nibble is 15
-    module.qzeros.zero_()     # zero point 0
-    module.scales.fill_(SCALE)
+    module.qweight.fill_(-1)  # every packed code is at its maximum
+    module.qzeros.zero_()
+    module.scales.fill_(scale)
     module.post_init()
     return module
 
@@ -77,6 +77,32 @@ def test_torch_linear_eval_decode_matches_the_wide_oracle(dtype):
     for name, out in (("eval", eval_out), ("train", train_out)):
         assert torch.isfinite(out).all(), f"{name} forward returned {out.flatten()[:4]}"
         torch.testing.assert_close(out, oracle, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("bits", [3, 4])
+def test_torch_decode_widens_fp16_request_for_out_of_range_weight(bits):
+    scale = 2.0**14
+    module = _fixture(TorchLinear, bits=bits, scale=scale).eval()
+    expected = torch.full((FEATURES, FEATURES), ((1 << bits) - 1) * scale, dtype=torch.float32)
+
+    weights = module.dequantize_weight(dtype=torch.float16)
+    assert torch.isfinite(weights).all()
+    torch.testing.assert_close(weights, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("bits", [3, 4])
+def test_torch_fp64_fallback_widens_fp32_request(bits, monkeypatch):
+    scale = 2.0**126
+    module = _fixture(TorchLinear, bits=bits).to(dtype=torch.bfloat16).eval()
+    module.scales.fill_(scale)
+    # Exercise the Torch fallback with Triton eligibility simulated on CPU.
+    monkeypatch.setattr(module, "_triton_dequant_enabled", True)
+    monkeypatch.setattr(module, "_can_use_triton_dequant", lambda: True)
+    expected = torch.full((FEATURES, FEATURES), ((1 << bits) - 1) * scale, dtype=torch.float64)
+
+    weights = module.dequantize_weight(dtype=torch.float32)
+    assert torch.isfinite(weights).all()
+    torch.testing.assert_close(weights, expected, rtol=0, atol=0)
 
 
 def test_torch_quant_embeddings_eval_decode_matches_both_lookup_routes():

@@ -433,6 +433,28 @@ class GPTAQ(GPTQ):
         batch_to_token = effective_batch_count / token_count
         return loss_sum * batch_to_token / token_count
 
+    def _mlx_gptaq_block_supported(self, W, Hinv, blocksize) -> bool:
+        """Whether the row-parallel Metal pass reproduces the eager GPTAQ loop.
+
+        The kernel takes the same ``delta * Hinv - value * correction`` step as
+        the eager loop, and the shared tail applies the same ``desc_act`` /
+        ``act_group_aware`` permutation restore, so only the pieces the kernel
+        does not model are excluded: static groups, the MSE shrink grid, tensor
+        parallelism padding, and a block size that differs from the group.
+        """
+
+        mse = getattr(self.qcfg, "mse", None)
+        if self.qcfg.static_groups or self._tp_pad_cols:
+            return False
+        if mse is not None and getattr(mse, "norm", 0.0):
+            return False
+        group_size = self.qcfg.group_size
+        if group_size not in (16, 32, 64, 128) or self.columns % group_size:
+            return False
+        if blocksize != group_size:
+            return False
+        return self._mlx_block_update_supported(W, Hinv, blocksize)
+
     @torch.inference_mode()
     def quantize(
             self,
@@ -517,12 +539,12 @@ class GPTAQ(GPTQ):
                 groups.append(quantizer)
 
         if self.qcfg.desc_act:
-            perm = torch.argsort(torch.diag(H), descending=True)
+            perm = torch.argsort(torch.diag(H), descending=True, stable=True)
             W = W[:, perm]
             H = H[perm][:, perm]
             if self._use_native_delta:
                 self.dXXT = self.dXXT[perm][:, perm]
-            invperm = torch.argsort(perm)
+            invperm = torch.argsort(perm, stable=True)
         elif self.qcfg.act_group_aware:
             diag_h = torch.diag(H)
             local_perms, local_values = compute_local_perms(
@@ -643,7 +665,20 @@ class GPTAQ(GPTQ):
         if self._use_native_delta:
             del self.dXXT
 
-        for i1 in range(0, self.columns, blocksize):
+        # Apple silicon has no fused column kernel, and the eager loop is
+        # dispatch-bound there. The row-parallel Metal pass takes the same
+        # correction term, so GPTAQ gets the same speedup as plain GPTQ while
+        # the trailing propagation stays in torch. The tail below is shared, so
+        # the permutation restore and packing stay identical.
+        if self._mlx_gptaq_block_supported(W, Hinv, blocksize):
+            scale, zero, loss_total = self._quantize_blocks_mlx(
+                W, Q, Hinv, blocksize, correction=P
+            )
+            use_mlx_block = True
+        else:
+            use_mlx_block = False
+
+        for i1 in (() if use_mlx_block else range(0, self.columns, blocksize)):
             i2 = min(i1 + blocksize, self.columns)
             count = i2 - i1
 
