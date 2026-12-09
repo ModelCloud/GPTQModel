@@ -699,8 +699,9 @@ def test_glm4v_released_projection_inventory(family, counts, digest):
     assert fingerprint == digest
 
 
+@pytest.mark.parametrize("checkpoint_format", ("gemm", "gptq_v2"))
 @torch.inference_mode()
-def test_glm4v_moe_headless_checkpoint_and_cache(tmp_path):
+def test_glm4v_moe_headless_checkpoint_and_cache(tmp_path, checkpoint_format):
     from safetensors.torch import load_file, save_file
     from transformers import Glm4vMoeTextConfig, Glm4vMoeTextModel
 
@@ -724,7 +725,7 @@ def test_glm4v_moe_headless_checkpoint_and_cache(tmp_path):
     }
     assert "layers.1.mlp.experts.gate_up_proj" in tensors
     save_file(tensors, headless / "model.safetensors")
-    quantize_checkpoint(headless, packed, group_size=16, checkpoint_format="gptq_v2")
+    quantize_checkpoint(headless, packed, group_size=16, checkpoint_format=checkpoint_format)
     model = load_checkpoint(packed, dtype=torch.float16, device="cpu")
     assert model.layers[1].mlp.gate.weight.dtype == torch.float32
     torch.testing.assert_close(
