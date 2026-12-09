@@ -8,13 +8,11 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .gemma_config import gemma3_rotary_config, gemma3_text_config
+from .gemma_config import gemma3_rotary_config, gemma3_text_config, gemma_decoder_config
 from .llama import (
     _MLP,
     _Attention,
     _Layer,
-    _positive_float,
-    _positive_int,
     _rope_config,
     _StandaloneDecoder,
     packed_group_size,
@@ -72,12 +70,12 @@ def _gemma_attention(q, k, v, mask, scale, softcap=None):
 class _GemmaAttention(_Attention):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
-        self.scale = config.get("query_pre_attn_scalar", head_dim) ** -0.5
-        self.softcap = config.get("attn_logit_softcapping")
+        self.scale = config["query_pre_attn_scalar"] ** -0.5
+        self.softcap = config["attn_logit_softcapping"]
         self.layer_type = None
         if config["model_type"] == "gemma3_text":
-            self.q_norm = _GemmaNorm(head_dim, config.get("rms_norm_eps", 1e-6))
-            self.k_norm = _GemmaNorm(head_dim, config.get("rms_norm_eps", 1e-6))
+            self.q_norm = _GemmaNorm(head_dim, config["rms_norm_eps"])
+            self.k_norm = _GemmaNorm(head_dim, config["rms_norm_eps"])
             self.layer_type = config["layer_types"][index]
 
     def forward(self, x, rotations, mask, cache):
@@ -126,7 +124,7 @@ class _GemmaLayer(_Layer):
         nn.Module.__init__(self)
         self.self_attn = _GemmaAttention(config, index, heads, kv_heads, head_dim, group)
         self.mlp = _GemmaMLP(config, group)
-        width, eps = config["hidden_size"], config.get("rms_norm_eps", 1e-6)
+        width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.input_layernorm = _GemmaNorm(width, eps)
         self.post_attention_layernorm = _GemmaNorm(width, eps)
 
@@ -134,7 +132,7 @@ class _GemmaLayer(_Layer):
 class _Gemma2Layer(_GemmaLayer):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
-        width, eps = config["hidden_size"], config.get("rms_norm_eps", 1e-6)
+        width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.pre_feedforward_layernorm = _GemmaNorm(width, eps)
         self.post_feedforward_layernorm = _GemmaNorm(width, eps)
 
@@ -150,55 +148,11 @@ class StandaloneGemma(_StandaloneDecoder):
 
     def __init__(self, config):
         nn.Module.__init__(self)
-        config = config.copy()
-        title = {"gemma3_text": "Gemma3", "vaultgemma": "VaultGemma"}.get(self.family, self.family.capitalize())
-        if config.get("model_type") != self.family or config.get("architectures") not in (
-            None,
-            [],
-            [title + "ForCausalLM"],
-        ):
-            raise ValueError(f"Expected {title} dense causal LM checkpoint")
-        if any(
-            config.get(key)
-            for key in ("use_bidirectional_attention", "mlp_bias", "is_encoder_decoder", "vision_config")
-        ):
-            raise ValueError(f"Unsupported {title} causal decoder configuration")
-        width = _positive_int(config.get("hidden_size"), "hidden_size")
-        layers = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
-        heads = _positive_int(config.get("num_attention_heads"), "num_attention_heads")
-        kv = _positive_int(
-            config.get("num_key_value_heads", 16 if self.family == "gemma" else 4), "num_key_value_heads"
-        )
-        self.head_dim = _positive_int(config.get("head_dim", 256), "head_dim")
-        _positive_int(config.get("vocab_size"), "vocab_size")
-        _positive_int(config.get("intermediate_size"), "intermediate_size")
-        eps = _positive_float(config.get("rms_norm_eps", 1e-6), "rms_norm_eps")
-        if heads % kv or self.head_dim % 2:
-            raise ValueError("Invalid Gemma query/KV head configuration")
-        config.setdefault("tie_word_embeddings", True)
-        if self.family != "gemma":
-            config.setdefault("query_pre_attn_scalar", 256)
-            config.setdefault("attn_logit_softcapping", 50.0)
-            config.setdefault("final_logit_softcapping", 30.0)
-            _positive_float(config["query_pre_attn_scalar"], "query_pre_attn_scalar")
-            for key in ("attn_logit_softcapping", "final_logit_softcapping"):
-                if config[key] is not None:
-                    _positive_float(config[key], key)
-            schedule = config.get("layer_types")
-            if schedule is None:
-                schedule = ["sliding_attention" if i % 2 == 0 else "full_attention" for i in range(layers)]
-            if (
-                not isinstance(schedule, (list, tuple))
-                or len(schedule) != layers
-                or any(v not in ("sliding_attention", "full_attention") for v in schedule)
-            ):
-                raise ValueError("Invalid Gemma 2 layer_types")
-            window = config.get("sliding_window", 4096)
-            if "sliding_attention" in schedule:
-                _positive_int(window, "sliding_window")
-            self.layer_windows = tuple(window if kind == "sliding_attention" else None for kind in schedule)
-        else:
-            self.layer_windows = (None,) * layers
+        config, self.layer_windows = gemma_decoder_config(config, self.family)
+        width, layers = config["hidden_size"], config["num_hidden_layers"]
+        heads, kv = config["num_attention_heads"], config["num_key_value_heads"]
+        self.head_dim = config["head_dim"]
+        eps = config["rms_norm_eps"]
         self.rope = self._rotary_config(config)
         self.config = config
         self.mixed_windows = len(set(self.layer_windows)) > 1
@@ -222,7 +176,7 @@ class StandaloneGemma(_StandaloneDecoder):
         return rope
 
     def project_logits(self, hidden):
-        return softcap_logits(self.lm_head(hidden), self.config.get("final_logit_softcapping"))
+        return softcap_logits(self.lm_head(hidden), self.config["final_logit_softcapping"])
 
 
 class StandaloneGemma2(StandaloneGemma):
