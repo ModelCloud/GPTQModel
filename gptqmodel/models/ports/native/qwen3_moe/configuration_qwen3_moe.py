@@ -21,10 +21,12 @@ from transformers.utils import auto_docstring
 
 from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 
+from ..decoder_geometry import InferredHeadDim
+
 
 @auto_docstring(checkpoint="Qwen/Qwen3-30B-A3B-Base")
 @strict
-class Qwen3MoeConfig(TokenClassificationConfig):
+class Qwen3MoeConfig(InferredHeadDim, TokenClassificationConfig):
     r"""
     decoder_sparse_step (`int`, *optional*, defaults to 1):
         The frequency of the MoE layer.
@@ -81,6 +83,7 @@ class Qwen3MoeConfig(TokenClassificationConfig):
     intermediate_size: int = 6144
     num_hidden_layers: int = 24
     num_attention_heads: int = 32
+    head_dim: int | None = None
     num_key_value_heads: int = 4
     hidden_act: str = "silu"
     max_position_embeddings: int = 32768
