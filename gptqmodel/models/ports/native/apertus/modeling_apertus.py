@@ -4,10 +4,6 @@
 
 import torch
 from torch import nn
-from gptqmodel_torch.apertus_layers import ApertusMLP
-from gptqmodel_torch.attention import eager_gqa, split_heads
-from gptqmodel_torch.llama_layers import LlamaRMSNorm
-from gptqmodel_torch.nn import apply_rotary, rotary_cos_sin
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
@@ -19,6 +15,12 @@ from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
+
+from gptqmodel_torch.apertus_layers import ApertusMLP
+from gptqmodel_torch.attention import eager_gqa, split_heads
+from gptqmodel_torch.llama_layers import LlamaRMSNorm
+from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
+from gptqmodel_torch.nn import rotary_cos_sin
 
 from ..auto import NativePreTrainedModel
 from .configuration_apertus import ApertusConfig
@@ -50,12 +52,6 @@ class ApertusRotaryEmbedding(nn.Module):
     @dynamic_rope_update
     def forward(self, x, position_ids):
         return rotary_cos_sin(position_ids, self.inv_freq, x.dtype, self.attention_scaling)
-
-
-def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
-    cosine = cos.unsqueeze(unsqueeze_dim)
-    sine = sin.unsqueeze(unsqueeze_dim)
-    return apply_rotary(q, cosine, sine), apply_rotary(k, cosine, sine)
 
 
 def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
