@@ -15,15 +15,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..decoder_geometry import DecoderGeometryOverrides
+
 
 @auto_docstring(checkpoint="MiniMaxAI/MiniMax-Text-01-hf")
 @strict
-class MiniMaxConfig(PreTrainedConfig):
+class MiniMaxConfig(DecoderGeometryOverrides, PreTrainedConfig):
     r"""
     block_size (`int`, *optional*, defaults to 256):
         The length of each attention block, determining how queries, keys, and values
@@ -109,6 +110,7 @@ class MiniMaxConfig(PreTrainedConfig):
     mlp_beta_factor: int | float = 1
 
     def __post_init__(self, **kwargs):
+        self.head_dim = self.head_dim or self.hidden_size // self.num_attention_heads
         if self.num_key_value_heads is None:
             self.num_key_value_heads = self.num_attention_heads
 

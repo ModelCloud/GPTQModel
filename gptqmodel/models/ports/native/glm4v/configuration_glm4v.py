@@ -14,10 +14,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
+
+from ..decoder_geometry import InferredHeadDim
 
 
 @auto_docstring(checkpoint="zai-org/GLM-4.1V-9B-Thinking")
@@ -67,7 +68,7 @@ class Glm4vVisionConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="zai-org/GLM-4.1V-9B-Thinking")
 @strict
-class Glm4vTextConfig(PreTrainedConfig):
+class Glm4vTextConfig(InferredHeadDim, PreTrainedConfig):
     r"""
     Example:
 
@@ -85,6 +86,8 @@ class Glm4vTextConfig(PreTrainedConfig):
     ```"""
 
     model_type = "glm4v_text"
+    attention_bias: bool = True
+    head_dim: int | None = None
     base_config_key = "text_config"
     # Default tensor parallel plan for base model `Glm4v`
     base_model_tp_plan = {

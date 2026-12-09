@@ -10,6 +10,7 @@ import pytest
 
 @pytest.mark.parametrize("family", [
     "llama",
+    "mpt",
     "falcon",
     "bloom",
     "starcoder2",

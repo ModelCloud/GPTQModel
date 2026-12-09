@@ -6,13 +6,14 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from torch.nn import functional as F
-from gptqmodel_torch.activations import ACT2FN
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutput
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils import ModelOutput
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..auto import NativePreTrainedModel
 from ..llama.modeling_llama import eager_attention_forward
@@ -31,8 +32,8 @@ class RadioModelOutput(ModelOutput):
 class RadioInputConditioner(nn.Module):
     def __init__(self, config):
         super().__init__()
-        for name in ("norm_mean", "norm_std"):
-            self.register_buffer(name, torch.tensor(getattr(config, name)).view(-1, 1, 1))
+        self.register_buffer("norm_mean", torch.tensor(config.norm_mean).view(-1, 1, 1))
+        self.register_buffer("norm_std", torch.tensor(config.norm_std).view(-1, 1, 1))
 
     def forward(self, pixel_values):
         return (pixel_values - self.norm_mean) / self.norm_std

@@ -22,10 +22,12 @@ from transformers.utils import auto_docstring
 
 from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 
+from ..decoder_geometry import InferredHeadDim
+
 
 @auto_docstring(checkpoint="THUDM/glm-4-9b-chat")
 @strict
-class GlmConfig(TokenClassificationConfig):
+class GlmConfig(InferredHeadDim, TokenClassificationConfig):
     r"""
     Example:
 
