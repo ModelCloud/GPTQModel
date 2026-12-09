@@ -6,8 +6,9 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .checkpoint import CheckpointIndexView
 from .hybrid_decoder import _HybridCache
-from .llama import _Attention, _Layer, _ScaledRotaryDecoder
+from .llama import _Attention, _Layer, _rotary_inv_freq, _ScaledRotaryDecoder
 from .model_config import _positive_int
 from .power_retention import PowerRetentionState, exponential_retention, power_retention
 
@@ -90,6 +91,19 @@ class StandaloneBrumby(_ScaledRotaryDecoder):
         if not settings["use_exp"]:
             settings["use_sliding_window"] = False
         super().__init__(settings)
+
+    def normalize_checkpoint_index(self, index):
+        name = "model.rotary_emb.inv_freq"
+        ref = index.refs.get(name)
+        if ref is None:
+            return index
+        # Earlier packed exports also serialized this config-derived table.
+        expected = _rotary_inv_freq(self.head_dim, self.rope, "cpu")
+        if self.rope["type"] == "linear":
+            expected = expected / self.rope["factor"]
+        if ref.shape != expected.shape or ref.dtype != expected.dtype or not torch.equal(ref.load(), expected):
+            raise ValueError(f"{name} does not match the configured Brumby rotary frequencies")
+        return CheckpointIndexView({key: weight for key, weight in index.refs.items() if key != name})
 
     def forward(self, input_ids=None, position_ids=None, attention_mask=None, cache=None, use_cache=False, *, inputs_embeds=None):
         if cache is not None and not use_cache:

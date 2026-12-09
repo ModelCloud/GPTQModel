@@ -54,6 +54,13 @@ def test_packed_brumby_prefill_continuation_and_dispatch(tmp_path, monkeypatch, 
         if name.endswith("g_proj.weight"):
             torch.testing.assert_close(tensor, original[name], atol=0, rtol=0)
     reference.load_state_dict(unpack_weights(tensors, format, 16, torch.float32), strict=True)
+    legacy_rotary = "model.rotary_emb.inv_freq"
+    if mode == "compressed":
+        # The published packed model persists this otherwise derived buffer.
+        staged = tmp_path / "published.safetensors"
+        frequencies = reference.model.rotary_emb.inv_freq.clone()
+        save_file({**tensors, legacy_rotary: frequencies}, staged)
+        staged.replace(packed / "model.safetensors")
     reference.to(device)
     model = load_checkpoint(packed, device=device, dtype=torch.float32)
 
@@ -113,6 +120,10 @@ def test_packed_brumby_prefill_continuation_and_dispatch(tmp_path, monkeypatch, 
         assert cache.get_seq_length() == 2
         resumed = model(a[:, 2:], cache=cache, use_cache=True)
         torch.testing.assert_close(resumed.logits, model(a).logits[:, 2:], atol=8e-6, rtol=7e-5)
+        save_file({**tensors, legacy_rotary: frequencies * 2}, staged)
+        staged.replace(packed / "model.safetensors")
+        with pytest.raises(ValueError, match="configured Brumby rotary frequencies"):
+            load_checkpoint(packed, device=device, dtype=torch.float32)
 
 
 def test_brumby_release_projection_inventory():
