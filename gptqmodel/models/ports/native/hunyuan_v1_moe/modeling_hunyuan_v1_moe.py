@@ -4,7 +4,6 @@
 
 import torch
 from torch import nn
-from gptqmodel_torch.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.integrations.moe import use_experts_implementation
@@ -19,9 +18,11 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
+from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.hunyuan_layers import hunyuan_route
 
 from ..auto import NativePreTrainedModel
+from ..decoder_forward import CacheAliasPreNormForward
 from ..hunyuan_v1_dense.modeling_hunyuan_v1_dense import HunYuanDenseV1Attention, HunYuanDenseV1MLP
 from ..llama.modeling_llama import LlamaRMSNorm as HunYuanMoEV1RMSNorm
 from ..llama.modeling_llama import LlamaRotaryEmbedding as HunYuanMoEV1RotaryEmbedding
@@ -86,7 +87,7 @@ class HunYuanMoEV1Moe(nn.Module):
         return self.shared_mlp(hidden_states) + routed.reshape_as(hidden_states)
 
 
-class HunYuanMoEV1DecoderLayer(GradientCheckpointingLayer):
+class HunYuanMoEV1DecoderLayer(CacheAliasPreNormForward, GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
@@ -94,28 +95,6 @@ class HunYuanMoEV1DecoderLayer(GradientCheckpointingLayer):
         self.mlp = HunYuanMoEV1Moe(config, layer_idx)
         self.input_layernorm = HunYuanMoEV1RMSNorm(self.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = HunYuanMoEV1RMSNorm(self.hidden_size, config.rms_norm_eps)
-
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
-    def forward(
-        self,
-        hidden_states,
-        attention_mask=None,
-        position_ids=None,
-        cache=None,
-        use_cache=False,
-        position_embeddings=None,
-        **kwargs,
-    ):
-        update, _ = self.self_attn(
-            self.input_layernorm(hidden_states),
-            position_embeddings=position_embeddings,
-            attention_mask=attention_mask,
-            cache=cache,
-            position_ids=position_ids,
-            **kwargs,
-        )
-        residual = hidden_states + update
-        return residual + self.mlp(self.post_attention_layernorm(residual))
 
 
 class HunYuanMoEV1PreTrainedModel(NativePreTrainedModel):

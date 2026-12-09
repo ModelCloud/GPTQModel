@@ -13,7 +13,6 @@ from transformers.modeling_layers import (
 )
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
-from transformers.utils.deprecation import deprecate_kwarg
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_masked_grouped_attention as eager_attention_forward
@@ -27,7 +26,7 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import IndexedCausalLMForward
-from ..decoder_forward import DenseDecoderForward
+from ..decoder_forward import CacheAliasPreNormForward, DenseDecoderForward
 from .configuration_llama import LlamaConfig
 
 
@@ -108,7 +107,7 @@ class LlamaAttention(nn.Module):
         return self.o_proj(context.reshape(batch, length, -1)), weights
 
 
-class LlamaDecoderLayer(GradientCheckpointingLayer):
+class LlamaDecoderLayer(CacheAliasPreNormForward, GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
@@ -116,16 +115,6 @@ class LlamaDecoderLayer(GradientCheckpointingLayer):
         self.mlp = LlamaMLP(config)
         self.input_layernorm = LlamaRMSNorm(self.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = LlamaRMSNorm(self.hidden_size, config.rms_norm_eps)
-
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
-    def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None,
-                use_cache=False, position_embeddings=None, **kwargs):
-        update, _ = self.self_attn(
-            self.input_layernorm(hidden_states), position_embeddings=position_embeddings,
-            attention_mask=attention_mask, cache=cache, position_ids=position_ids, **kwargs,
-        )
-        residual = hidden_states + update
-        return residual + self.mlp(self.post_attention_layernorm(residual))
 
 
 class LlamaPreTrainedModel(NativePreTrainedModel):

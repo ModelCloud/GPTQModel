@@ -17,7 +17,7 @@ from gptqmodel_torch.activations import ACT2FN
 
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import IndexedCausalLMForward
-from ..decoder_forward import DenseDecoderForward
+from ..decoder_forward import CacheAliasPreNormForward, DenseDecoderForward
 from ..helium.modeling_helium import apply_rotary_pos_emb
 from ..llama.modeling_llama import LlamaRMSNorm, eager_attention_forward
 from ..phi.modeling_phi import PhiRotaryEmbedding
@@ -91,7 +91,7 @@ class GlmAttention(nn.Module):
         return self.o_proj(context.reshape(batch, length, -1)), weights
 
 
-class GlmDecoderLayer(GradientCheckpointingLayer):
+class GlmDecoderLayer(CacheAliasPreNormForward, GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
@@ -99,28 +99,6 @@ class GlmDecoderLayer(GradientCheckpointingLayer):
         self.mlp = GlmMLP(config)
         self.input_layernorm = GlmRMSNorm(self.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = GlmRMSNorm(self.hidden_size, config.rms_norm_eps)
-
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
-    def forward(
-        self,
-        hidden_states,
-        attention_mask=None,
-        position_ids=None,
-        cache=None,
-        use_cache=False,
-        position_embeddings=None,
-        **kwargs,
-    ):
-        update, _ = self.self_attn(
-            self.input_layernorm(hidden_states),
-            position_embeddings=position_embeddings,
-            attention_mask=attention_mask,
-            cache=cache,
-            position_ids=position_ids,
-            **kwargs,
-        )
-        residual = hidden_states + update
-        return residual + self.mlp(self.post_attention_layernorm(residual))
 
 
 class GlmPreTrainedModel(NativePreTrainedModel):

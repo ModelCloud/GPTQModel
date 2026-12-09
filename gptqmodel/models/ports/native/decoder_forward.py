@@ -30,3 +30,18 @@ class DenseDecoderForward:
             hidden = layer(hidden, attention_mask=mask, cache=cache, position_ids=position_ids,
                            position_embeddings=rotary, use_cache=use_cache, **kwargs)
         return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden), cache=cache)
+
+
+class PreNormDecoderForward:
+    def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None,
+                use_cache=False, position_embeddings=None, **kwargs):
+        update, _ = self.self_attn(
+            self.input_layernorm(hidden_states), position_embeddings=position_embeddings,
+            attention_mask=attention_mask, cache=cache, position_ids=position_ids, **kwargs,
+        )
+        residual = hidden_states + update
+        return residual + self.mlp(self.post_attention_layernorm(residual))
+
+
+class CacheAliasPreNormForward(PreNormDecoderForward):
+    forward = deprecate_kwarg("past_key_values", "5.30", new_name="cache")(PreNormDecoderForward.forward)
