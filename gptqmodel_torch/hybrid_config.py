@@ -459,3 +459,42 @@ def lara_mini_config(config):
         layer_types=kinds, intermediate_size=settings["moe_intermediate_size"], num_local_experts=settings["num_experts"],
     )
     return settings
+
+
+def falcon_h1_config(config):
+    if config.get("sliding_window") is not None:
+        raise ValueError("Falcon-H1 requires full attention")
+    config = {
+        "rms_norm_eps": 1e-5, "num_key_value_heads": 8,
+        "ssm_in_multiplier": 1.0, "mamba_norm_before_gate": True, "mamba_rms_norm": False,
+        "key_multiplier": 1.0, "attention_in_multiplier": 1.0, "attention_out_multiplier": 1.0,
+        "ssm_out_multiplier": 1.0, "embedding_multiplier": 1.0, "lm_head_multiplier": 1.0,
+        **config,
+    }
+    width = config.get("mamba_d_ssm", 1024)
+    if width is None:
+        width = config.get("mamba_expand", 2) * config["hidden_size"]
+    heads = _positive_int(config.get("mamba_n_heads", 128), "mamba_n_heads")
+    head_dim = config.get("mamba_d_head", "auto")
+    config["mamba_settings"] = {
+        "hidden_size": config["hidden_size"],
+        "model_type": config["model_type"],
+        "quantization_config": config.get("quantization_config"),
+        "intermediate_size": width,
+        "num_heads": heads,
+        "head_dim": width // heads if head_dim == "auto" else head_dim,
+        "n_groups": config.get("mamba_n_groups", 1),
+        "state_size": config.get("mamba_d_state", 256),
+        "chunk_size": config.get("mamba_chunk_size", 256),
+        "conv_kernel": config.get("mamba_d_conv", 4),
+        "time_step_limit": config.get("time_step_limit", (0.0, math.inf)),
+        "layer_norm_epsilon": config["rms_norm_eps"],
+        "use_bias": config.get("mamba_proj_bias", False),
+        "out_proj_bias": config.get("projectors_bias", False),
+        "use_conv_bias": config.get("mamba_conv_bias", True),
+    }
+    config["ssm_multipliers"] = config.get("ssm_multipliers") or [1.0] * 5
+    if len(config["ssm_multipliers"]) != 5:
+        raise ValueError("Falcon-H1 requires five SSM multipliers")
+    config["mlp_multipliers"] = config.get("mlp_multipliers") or [1.0, 1.0]
+    return config

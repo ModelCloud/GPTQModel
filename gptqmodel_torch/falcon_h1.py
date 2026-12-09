@@ -2,14 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Falcon-H1 parallel attention and recurrent decoder."""
 
-import math
 
 import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .hybrid_config import falcon_h1_config
 from .hybrid_decoder import HybridDecoder
-from .llama import _MLP, _Attention, _positive_int, _RMSNorm
+from .llama import _MLP, _Attention, _RMSNorm
 from .mamba2 import _Mixer
 from .mamba2_ops import gated_rms_norm
 
@@ -21,36 +21,11 @@ class _FalconAttention(_Attention):
 
 class _FalconMixer(_Mixer):
     def __init__(self, config, index, group):
-        width = config.get("mamba_d_ssm", 1024)
-        if width is None:
-            width = config.get("mamba_expand", 2) * config["hidden_size"]
-        heads = _positive_int(config.get("mamba_n_heads", 128), "mamba_n_heads")
-        head_dim = config.get("mamba_d_head", "auto")
-        super().__init__(
-            {
-                **config,
-                "intermediate_size": width,
-                "num_heads": heads,
-                "head_dim": width // heads if head_dim == "auto" else head_dim,
-                "n_groups": config.get("mamba_n_groups", 1),
-                "state_size": config.get("mamba_d_state", 256),
-                "chunk_size": config.get("mamba_chunk_size", 256),
-                "conv_kernel": config.get("mamba_d_conv", 4),
-                "time_step_limit": config.get("time_step_limit", (0.0, math.inf)),
-                "layer_norm_epsilon": config["rms_norm_eps"],
-                "use_bias": config.get("mamba_proj_bias", False),
-                "out_proj_bias": config.get("projectors_bias", False),
-                "use_conv_bias": config.get("mamba_conv_bias", True),
-            },
-            index,
-            group,
-        )
-        self.factors = config.get("ssm_multipliers") or [1.0] * 5
-        if len(self.factors) != 5:
-            raise ValueError("Falcon-H1 requires five SSM multipliers")
-        self.in_multiplier = config.get("ssm_in_multiplier", 1.0)
-        self.before = config.get("mamba_norm_before_gate", True)
-        if not config.get("mamba_rms_norm", False):
+        super().__init__(config["mamba_settings"], index, group)
+        self.factors = config["ssm_multipliers"]
+        self.in_multiplier = config["ssm_in_multiplier"]
+        self.before = config["mamba_norm_before_gate"]
+        if not config["mamba_rms_norm"]:
             self.norm = None
 
     def project_input(self, hidden):
@@ -72,15 +47,15 @@ class _HybridLayer(nn.Module):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
         self.self_attn = _FalconAttention(config, index, heads, kv_heads, head_dim, group)
-        self.self_attn.key_multiplier = config.get("key_multiplier", 1.0)
+        self.self_attn.key_multiplier = config["key_multiplier"]
         self.mamba = _FalconMixer(config, index, group)
         self.feed_forward = _MLP(config, group)
         self.input_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
         self.pre_ff_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
-        self.attn_in = config.get("attention_in_multiplier", 1.0)
-        self.attn_out = config.get("attention_out_multiplier", 1.0)
-        self.ssm_out = config.get("ssm_out_multiplier", 1.0)
-        self.mlp_gate, self.mlp_out = config.get("mlp_multipliers") or [1.0, 1.0]
+        self.attn_in = config["attention_in_multiplier"]
+        self.attn_out = config["attention_out_multiplier"]
+        self.ssm_out = config["ssm_out_multiplier"]
+        self.mlp_gate, self.mlp_out = config["mlp_multipliers"]
 
     def forward(self, x, rotations, mask, recurrent_mask, cache):
         h = self.input_layernorm(x)
@@ -97,12 +72,10 @@ class StandaloneFalconH1(HybridDecoder):
     layer_class = _HybridLayer
 
     def __init__(self, config):
-        if config.get("sliding_window") is not None:
-            raise ValueError("Falcon-H1 requires full attention")
-        super().__init__({"rms_norm_eps": 1e-5, "num_key_value_heads": 8, **config})
+        super().__init__(falcon_h1_config(config))
 
     def prepare_embeddings(self, hidden):
-        return hidden * self.config.get("embedding_multiplier", 1.0)
+        return hidden * self.config["embedding_multiplier"]
 
     def project_logits(self, hidden):
-        return self.lm_head(hidden) * self.config.get("lm_head_multiplier", 1.0)
+        return self.lm_head(hidden) * self.config["lm_head_multiplier"]
