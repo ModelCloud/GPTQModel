@@ -1,7 +1,12 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import json
+from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
+import torch
 
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.qwen3_vl import Qwen3_VL_MoeQModel
@@ -41,3 +46,28 @@ def test_qwen3_vl_moe_module_tree_expands_all_experts():
         "language_model.layers",
     ]
     assert Qwen3_VL_MoeQModel.dynamic_expert_index == "num_experts"
+
+
+@pytest.mark.parametrize("options", [{}, {"norm_topk_prob": False}], ids=["default", "explicit_false"])
+@torch.inference_mode()
+def test_qwen3_vl_moe_checkpoint_controls_routing_normalization(tmp_path, options):
+    fixture = Path(__file__).parent / "fixtures/ports/native_parity/qwen3_vl_moe.json"
+    data = json.loads(fixture.read_text())["config"]
+    data["text_config"].update(options)
+    (tmp_path / "config.json").write_text(json.dumps(data))
+
+    loader = Qwen3_VL_MoeQModel.loader
+    model = loader.from_config(loader.load_config(tmp_path), attn_implementation="eager")
+    router = model.model.language_model.layers[0].mlp.gate
+    expert_logits = torch.arange(8, dtype=torch.float32)
+    router.weight.zero_()
+    router.weight[:, 0] = expert_logits
+    hidden = torch.zeros(1, data["text_config"]["hidden_size"])
+    hidden[0, 0] = 1
+
+    _, weights, indices = router(hidden)
+    expected_indices = torch.tensor([[7, 6, 5, 4]])
+    expected_logits = expert_logits[expected_indices]
+    expected_weights = expected_logits.softmax(dim=-1) if not options else expert_logits.softmax(dim=-1)[expected_indices]
+    torch.testing.assert_close(indices, expected_indices)
+    torch.testing.assert_close(weights, expected_weights)

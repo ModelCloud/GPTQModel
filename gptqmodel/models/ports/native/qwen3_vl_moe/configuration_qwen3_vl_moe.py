@@ -26,6 +26,8 @@ class Qwen3VLMoeTextConfig(PreTrainedConfig):
     r"""
     decoder_sparse_step (`int`, *optional*, defaults to 1):
         The frequency of the MoE layer.
+    norm_topk_prob (`bool`, *optional*, defaults to `True`):
+        Normalize the selected expert probabilities to sum to one.
     mlp_only_layers (`List[int]`, *optional*, defaults to `[]`):
         Indicate which layers use Qwen3VLMoeMLP rather than Qwen3VLMoeSparseMoeBlock
         The list contains layer index, from 0 to num_layers-1 if we have num_layers layers
@@ -90,6 +92,7 @@ class Qwen3VLMoeTextConfig(PreTrainedConfig):
     moe_intermediate_size: int = 1408
     num_experts_per_tok: int = 4
     num_experts: int = 60
+    norm_topk_prob: bool = True
     output_router_logits: bool = False
     router_aux_loss_coef: float = 0.001
     mlp_only_layers: list[int] | None = None

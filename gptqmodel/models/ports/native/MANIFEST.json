@@ -1488,8 +1488,8 @@
   "status": "verbatim"
  },
  "qwen3_vl_moe/configuration_qwen3_vl_moe.py": {
-  "sha256": "b19f62746991853273860c67a5258971a437ecbc8607bfbe9c69220f1d5350ee",
-  "status": "verbatim"
+  "sha256": "df66eaafff1b9058930b099de4989b869ddd1707d5dd251e4c1231c5db9cae44",
+  "status": "patched"
  },
  "qwen4_exp/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",
