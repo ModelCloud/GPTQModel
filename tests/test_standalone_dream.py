@@ -112,3 +112,13 @@ def test_dream_refinement_keeps_known_tokens_when_rows_have_different_mask_count
     assert snapshots[0][0, :2].tolist() == [6, 2]
     assert snapshots[0][1, 0].item() == 3
     assert canvas.tolist() == [[6, 2, 4, 4, 4], [3, 4, 4, 4, 4]]
+
+
+def test_dream_fp16_entropy_stays_finite_for_top_k_zero_probabilities():
+    from gptqmodel_torch.dream_sampling import sample_tokens
+
+    scores = torch.tensor([[9, 6, 5]], dtype=torch.float16)
+    confidence, token = sample_tokens(scores, neg_entropy=True, top_k=2)
+    probabilities = scores[:, :2].softmax(dim=-1).float()
+    torch.testing.assert_close(confidence, (probabilities * probabilities.log()).sum(-1))
+    assert token.item() == 0

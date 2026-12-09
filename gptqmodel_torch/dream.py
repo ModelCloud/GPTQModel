@@ -54,7 +54,7 @@ class StandaloneDream(_ScaledRotaryDecoder):
         width = _positive_int(config.get("hidden_size"), "hidden_size")
         heads = _positive_int(config.get("num_attention_heads"), "num_attention_heads")
         expected_dim = width // heads
-        if config.get("head_dim", expected_dim) != expected_dim:
+        if width % heads or config.get("head_dim", expected_dim) != expected_dim:
             raise ValueError("Dream attention head dimension must match hidden_size / num_attention_heads")
         super().__init__({**config, "model_type": self.family, "sliding_window": None})
         self.max_generation_positions = _positive_int(config.get("max_position_embeddings", 32768), "max_position_embeddings")

@@ -22,6 +22,7 @@ def top_k_logits(logits, top_k):
 
 
 def sample_tokens(logits, temperature=0.0, top_p=None, top_k=None, margin_confidence=False, neg_entropy=False):
+    temperature = temperature or 0.0
     if temperature > 0:
         logits = logits / temperature
     if top_p is not None and top_p < 1:
@@ -38,7 +39,8 @@ def sample_tokens(logits, temperature=0.0, top_p=None, top_k=None, margin_confid
         values = probs.topk(2, dim=-1).values
         confidence = values[:, 0] - values[:, 1]
     if neg_entropy:
-        confidence = (probs * (probs + 1e-10).log()).sum(dim=-1)
+        probabilities = probs.float()
+        confidence = (probabilities * (probabilities + 1e-10).log()).sum(dim=-1)
     return confidence, tokens
 
 
@@ -96,7 +98,7 @@ def dream_refinement(forward, ids, attention_mask, config, *, tokens_hook=None, 
             if last:
                 canvas[masked] = tokens
             else:
-                ranking = shifted.new_full(canvas.shape, -torch.inf)
+                ranking = confidence.new_full(canvas.shape, -torch.inf)
                 ranking[masked] = confidence
                 chosen = _select_refinements(ranking, masked, fraction, config.alg_temp)
                 proposals = torch.full_like(canvas, config.mask_token_id)
