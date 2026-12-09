@@ -367,6 +367,22 @@ The registered TrOCR, MVP, and BigBird-Pegasus causal heads can condition on pre
 | `load_checkpoint` for Fuyu | Persimmon plus prepared image patches | Paged KV after media prefill |
 | `load_checkpoint` for LFM2 | Full-attention and short-convolution schedule | Paged KV and bounded convolution history |
 
+Paged dispatch retains the current convolution, recurrent, and compressor tail tensors on each live request. A reusable radix page captures those tensors at the end of its token span. The KV page can stay live after its radix entry is evicted, and eviction releases the snapshot's references.
+
+| State operation | Previous lifetime | Current lifetime |
+| --- | --- | --- |
+| Advance a request | Sequence state stayed on each past page | The request replaces its current state |
+| Publish a radix prefix | The index reused page-owned sequence state | The index retains a snapshot of the current state |
+| Evict a radix prefix | A live KV page still owned its sequence state | The page releases its snapshot while the request retains its current state |
+
+```mermaid
+flowchart LR
+    A["_BatchCache writes sequence state"] --> B[Current request state]
+    B -->|Radix publication| C[Page snapshot]
+    C -->|Prefix admission| D[New request state]
+    C -->|Eviction| E[Release snapshot references]
+```
+
 The production AWQ processor shares channel statistics, scale grid selection, and reconstruction-error reductions through `gptqmodel_torch.awq_search`. Model capture, replay, and folding still use the integrated processor. Registry coverage for standalone conversion continues to distinguish RTN and calibrated GPTQ.
 
 | Integration step | Framework dependencies to replace or isolate | Evidence required |
