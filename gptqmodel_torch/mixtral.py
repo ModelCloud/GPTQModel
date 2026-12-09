@@ -114,6 +114,7 @@ class StandaloneMixtral(_StandaloneDecoder):
 
 def normalize_expert_index(
     index, count, width, inner, family, *, module="mlp", layers="model.layers", gated=True, transposed=False,
+    inner_by_layer=None,
 ):
     """Resolve split and fused expert tensors using bounded safetensors byte ranges."""
     refs = {}
@@ -124,7 +125,10 @@ def normalize_expert_index(
         refs[name] = ref
 
     up_name = "gate_up_proj" if gated else "up_proj"
-    bank_pattern = re.compile(rf"({re.escape(layers)}\.\d+\.{re.escape(module)}\.experts)\.({up_name}|down_proj)")
+    bank_pattern = re.compile(
+        rf"(?P<prefix>{re.escape(layers)}\.(?P<layer>\d+)\.{re.escape(module)}\.experts)"
+        rf"\.(?P<projection>{up_name}|down_proj)"
+    )
     for source, ref in index.refs.items():
         name = source
         if family in ("Mixtral", "MiniMax M2", "MiniMax M3", "Phimoe"):
@@ -140,9 +144,10 @@ def normalize_expert_index(
         if bank is None:
             insert(name, ref)
             continue
-        is_gate_up = bank[2] == "gate_up_proj"
-        parts = ("gate_proj", "up_proj") if is_gate_up else (bank[2],)
-        rows, columns = (inner, width) if bank[2] != "down_proj" else (width, inner)
+        projection = bank["projection"]
+        parts = ("gate_proj", "up_proj") if projection == "gate_up_proj" else (projection,)
+        layer_inner = inner if inner_by_layer is None else inner_by_layer.get(int(bank["layer"]), inner)
+        rows, columns = (width, layer_inner) if projection == "down_proj" else (layer_inner, width)
         matrix = (columns, len(parts) * rows) if transposed else (len(parts) * rows, columns)
         if ref.shape != (count, *matrix) or ref.dtype not in (
             torch.float16,
@@ -159,7 +164,7 @@ def normalize_expert_index(
                 view = replace(ref, wire=wire)
                 begin = end
             for part, projection in enumerate(parts):
-                key = f"{bank[1]}.{expert}.{projection}.weight"
+                key = f"{bank['prefix']}.{expert}.{projection}.weight"
                 if transposed:
                     insert(key, TransposedCheckpointWeight(key, view, part * rows, rows))
                 else:

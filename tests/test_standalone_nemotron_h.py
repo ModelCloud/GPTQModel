@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+import hashlib
 import itertools
 import json
 from pathlib import Path
@@ -85,6 +86,70 @@ def test_nemotron_h_checkpoint(packed, device, tmp_path):
     cfg = json.loads((packed / "config.json").read_text())
     # FP16 GEMM and attention reduction differences accumulate through the full 52-block pattern.
     compare_hybrid_checkpoint(packed, device, tmp_path, atol=2e-3 if "hybrid_override_pattern" in cfg else 1e-3)
+
+
+@pytest.fixture(scope="module", params=["convert", "convert_gptq_v2"])
+def packed_puzzle(request, tmp_path_factory):
+    from tests.test_nemotron_h_puzzle_local_port import save_tokenizer, tiny_config, varied_model
+
+    config = tiny_config(
+        vocab_size=96, hidden_size=64, num_attention_heads=4, num_key_value_heads=2, head_dim=16,
+        mamba_num_heads=8, mamba_head_dim=8, ssm_state_size=8, moe_latent_size=32,
+        moe_shared_expert_intermediate_size=64, max_position_embeddings=128,
+        block_configs=[
+            {"block_type": "mamba"},
+            {"block_type": "moe", "moe_intermediate_size": 32, "num_experts_per_tok": 1},
+            {"block_type": "attention"},
+            {"block_type": "moe", "moe_intermediate_size": 64, "num_experts_per_tok": 2},
+        ],
+        mtp_block_configs=[{"block_type": "attention"}, {
+            "block_type": "moe", "moe_intermediate_size": 32, "num_experts_per_tok": 2,
+        }],
+    )
+    model = varied_model(config, torch.float16)
+    weights = dict(model.state_dict())
+    draft_key = "mtp.layers.0.eh_proj.weight"
+    draft_weight = torch.arange(32, dtype=torch.float16).reshape(2, 16)
+    weights[draft_key] = draft_weight
+    if request.param == "convert_gptq_v2":
+        for layer in (1, 3):
+            for projection in ("up_proj", "down_proj"):
+                parent = f"model.layers.{layer}.mixer.experts"
+                weights[f"{parent}.{projection}"] = torch.stack([
+                    weights.pop(f"{parent}.{expert}.{projection}.weight") for expert in range(4)
+                ])
+    source = tmp_path_factory.mktemp("nemotron-puzzle") / "dense"
+    model.save_pretrained(source, max_shard_size="32KB", state_dict=weights, save_original_format=False)
+    save_tokenizer(source)
+    result = convert_sharded(source, source.parent / "packed", request.param)
+    from gptqmodel_torch.checkpoint import _checkpoint_index
+
+    torch.testing.assert_close(_checkpoint_index(result).refs[draft_key].load(), draft_weight, atol=0, rtol=0)
+    return result
+
+
+@pytest.mark.parametrize(
+    "device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"))],
+)
+def test_nemotron_puzzle_checkpoint(packed_puzzle, device, tmp_path):
+    # The FP16 expert and attention reductions can round differently across backends.
+    compare_hybrid_checkpoint(packed_puzzle, device, tmp_path, atol=4e-3, state_atol=3e-3)
+
+
+def test_published_puzzle_inventory():
+    from gptqmodel_torch.checkpoint import _source_shapes
+    from gptqmodel_torch.nemotron_h import StandaloneNemotronHPuzzle
+
+    path = _INVENTORIES.parent.parent / "nemotron_h_puzzle/checkpoint_config.json"
+    config = json.loads(path.read_text())
+    config["quantization_config"] = {"quant_method": "awq", "bits": 4, "group_size": 128}
+    with torch.device("meta"):
+        shapes, _ = _source_shapes(StandaloneNemotronHPuzzle(config))
+
+    # Canonical main-decoder inventory from all shards at revision 8fe55468.
+    digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    assert len(shapes) == 41643
+    assert digest == "d3b36ba2fe9a94a45ffd23a6c81ec5a22e079331bb0553588ce1f714ac0715a4"
 
 
 @pytest.mark.parametrize("release", ["8b", "nano"])
