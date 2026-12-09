@@ -2,11 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Packed LLaDA2 block diffusion with grouped-query attention and routed experts."""
 
+from types import SimpleNamespace
+
 import torch
 
 from .bailing import _PackedGroupedAttention
 from .deepseek import _RoutedMLP
-from .diffusion_dispatch import BlockDiffusionCache, DiffusionDispatch
+from .diffusion_dispatch import DiffusionDispatch
+from .dispatch import _BatchCache, _Page
 from .llada_sampling import LLADA_VERSIONS, LLaDA2Generation, block_visibility, prepare_attention_mask
 from .llama import _MLP, _Layer, _rotary, _StandaloneDecoder
 from .mixtral import apply_experts
@@ -116,25 +119,70 @@ class _LladaLayer(_Layer):
         super().__init__(config, index, heads, kv_heads, head_dim, group, mlp_class=_LladaExperts if routed else _MLP)
 
 
+class _MutableBlockCache:
+    def __init__(self, history):
+        self.history = history
+
+    def get_seq_length(self):
+        return self.history.get_seq_length()
+
+    def update(self, keys, values, layer_idx):
+        return self.history.preview(keys, values, layer_idx)
+
+
 class _LladaRefiner(LLaDA2Generation):
-    def __init__(self, model, max_length, page_size, generator):
+    def __init__(self, model, block_length, page_size, generator, prefix_index):
         self.model = model
         self.config = model.config
         self.device = model.device
         self.random_generator = generator
-        self.cache = BlockDiffusionCache(self.config, max_length, page_size, full_cache=True)
+        self.prefix_index = prefix_index
+        self.block_length = block_length
+        self.page_size = (page_size + block_length - 1) // block_length * block_length
+        self.history = SimpleNamespace(position=0, pages=[])
+        self.cache = _BatchCache([self.history], self.page_size, layer_count=self.config["num_hidden_layers"])
+        self.mutable_cache = _MutableBlockCache(self.cache)
+
+    def _commit_prefix(self, ids, positions, stop, additive):
+        history = self.history
+        while history.position < stop:
+            offset = history.position
+            partial = offset % self.page_size
+            end = min(stop, offset + self.page_size - partial)
+            complete_page = end % self.page_size == 0
+            page_number = offset // self.page_size
+            parent = history.pages[page_number - 1] if page_number else None
+            edge = page = None
+            if complete_page and self.prefix_index is not None:
+                # Token sequences with different diffusion block boundaries
+                # can build different keys from the same local tokens.
+                edge = (self.block_length, *ids[0, end - self.page_size:end].tolist())
+                page = self.prefix_index.lookup(parent, edge)
+            if page is not None:
+                if partial:
+                    history.pages[-1] = page
+                else:
+                    history.pages.append(page)
+            else:
+                if not partial:
+                    history.pages.append(_Page())
+                mask = None
+                if end - offset > self.block_length:
+                    mask = block_visibility(positions[:, :end], self.block_length, start=offset, additive=additive)
+                self.model(
+                    ids[:, offset:end], position_ids=positions[:, offset:end],
+                    attention_mask=mask, cache=self.cache, use_cache=True,
+                )
+                # Only fully computed blocks and complete pages are shareable.
+                if edge is not None and self.prefix_index.reserve(parent):
+                    self.prefix_index.publish(parent, edge, history.pages[-1])
+            history.position = end
 
     def block_logits(self, ids, positions, start, *, additive=True):
-        committed = self.cache.get_seq_length()
-        if committed < start:
-            mask = block_visibility(positions[:, :start], ids.size(1) - start, start=committed, additive=additive)
-            self.model(
-                ids[:, committed:start], position_ids=positions[:, committed:start],
-                attention_mask=mask, cache=self.cache, use_cache=True,
-            )
+        self._commit_prefix(ids, positions, start, additive)
         # This block attends to all committed keys and all keys in its own draft.
         return self.model(
-            ids[:, start:], position_ids=positions[:, start:], cache=self.cache.preview(), use_cache=True,
+            ids[:, start:], position_ids=positions[:, start:], cache=self.mutable_cache, use_cache=True,
         ).logits
 
 
@@ -166,20 +214,26 @@ class StandaloneLlada2(_StandaloneDecoder, LLaDA2Generation):
     def project_logits(self, hidden):
         return super().project_logits(hidden).float()
 
-    def generation_runner(self, max_length, page_size, generator=None):
-        return _LladaRefiner(self, max_length, page_size, generator)
+    def generation_runner(self, block_length, page_size, generator=None, prefix_index=None):
+        _positive_int(page_size, "page_size")
+        return _LladaRefiner(self, block_length, page_size, generator, prefix_index)
 
-    def dispatch_refinement(self, ids, budget, options, page_size):
+    def dispatch_refinement(self, ids, budget, options, page_size, prefix_index):
         options = dict(options)
         source = options.pop("generator", None)
         generator = (
             torch.Generator(device=self.device).manual_seed(torch.empty((), dtype=torch.int64).random_().item())
             if source is None else source.clone_state()
         )
-        yield from self.generation_steps(ids, gen_length=budget, page_size=page_size, generator=generator, **options)
+        yield from self.generation_steps(
+            ids, gen_length=budget, page_size=page_size, generator=generator, prefix_index=prefix_index, **options,
+        )
 
-    def continuous_dispatch(self, *, max_batch_size=8, page_size=16, generation_kwargs=None):
-        return DiffusionDispatch(self, max_batch_size=max_batch_size, page_size=page_size, generation_kwargs=generation_kwargs)
+    def continuous_dispatch(self, *, max_batch_size=8, page_size=16, max_prefix_pages=256, generation_kwargs=None):
+        return DiffusionDispatch(
+            self, max_batch_size=max_batch_size, page_size=page_size,
+            max_prefix_pages=max_prefix_pages, generation_kwargs=generation_kwargs,
+        )
 
     def continuous_batcher(self, **kwargs):
         return self.continuous_dispatch(**kwargs)

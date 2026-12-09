@@ -638,7 +638,7 @@ class LLaDA2Generation(LLaDA22Generation):
         mask = block_visibility(positions, ids.size(1) - start, additive=additive)
         return self.forward(ids, attention_mask=mask, position_ids=positions, use_cache=False).logits[:, start:]
 
-    def generation_runner(self, max_length, page_size, generator=None):
+    def generation_runner(self, block_length, page_size, generator=None, prefix_index=None):
         if generator is not None:
             raise ValueError("An explicit generator requires standalone LLaDA2")
         return self
@@ -647,7 +647,7 @@ class LLaDA2Generation(LLaDA22Generation):
     def generate(self, inputs=None, **kwargs):
         return next(tokens for tokens in self.generation_steps(inputs, **kwargs) if tokens is not None)
 
-    def generation_steps(self, inputs=None, *, page_size=16, generator=None, **kwargs):
+    def generation_steps(self, inputs=None, *, page_size=16, generator=None, prefix_index=None, **kwargs):
         version = self._generation_setting("llada_version")
         if (validate := getattr(self.config, "validate_local_architecture", None)) is not None:
             validate()
@@ -683,6 +683,5 @@ class LLaDA2Generation(LLaDA22Generation):
         if version == "2.2":
             kwargs.setdefault("delete_token_id", self._generation_setting("delete_token_id"))
             kwargs.setdefault("split_token_id", self._generation_setting("split_token_id"))
-        max_length = (inputs.size(1) + gen_length + block_length - 1) // block_length * block_length
-        runner = self.generation_runner(max_length, page_size, generator)
+        runner = self.generation_runner(block_length, page_size, generator, prefix_index)
         yield from _GENERATORS[version].refine(runner, inputs=inputs, **kwargs)

@@ -21,6 +21,46 @@ class _Page:
         self.children = 0
 
 
+class _PrefixPageIndex(OrderedDict):
+    """Keep full immutable pages in a bounded radix index."""
+
+    def __init__(self, limit):
+        super().__init__()
+        self.limit = limit
+
+    def lookup(self, parent, tokens):
+        edge = parent, tokens
+        page = self.get(edge)
+        if page is not None:
+            self.move_to_end(edge)
+        return page
+
+    def reserve(self, parent):
+        if not self.limit or (parent is not None and not parent.indexed):
+            return False
+        if len(self) < self.limit:
+            return True
+        # Active requests keep their page references. Never detach a parent
+        # needed by an indexed child or the page being published.
+        victim = next((edge for edge, page in self.items() if page.children == 0 and page is not parent), None)
+        if victim is None:
+            return False
+        evicted = self.pop(victim)
+        evicted.indexed = False
+        evicted.sequence_state.clear()
+        if hasattr(evicted, "window_payloads"):
+            evicted.window_payloads.clear()
+        if victim[0] is not None:
+            victim[0].children -= 1
+        return True
+
+    def publish(self, parent, tokens, page):
+        self[parent, tokens] = page
+        page.indexed = True
+        if parent is not None:
+            parent.children += 1
+
+
 @dataclass
 class _Request:
     tokens: list[int]
@@ -324,7 +364,7 @@ class ContinuousDispatch:
         self.max_batch_size = max_batch_size
         self.max_prefix_pages = max_prefix_pages
         self.max_prefix_position = max_prefix_position
-        self._prefix = OrderedDict()
+        self._prefix = _PrefixPageIndex(max_prefix_pages)
         self._waiting = deque()
         self._active = {}
         self._pending_events = []
@@ -386,10 +426,9 @@ class ContinuousDispatch:
             parent = None
             while req.position + self.page_size < len(req.tokens):
                 chunk = tuple(req.tokens[req.position : req.position + self.page_size])
-                page = self._prefix.get((parent, chunk))
+                page = self._prefix.lookup(parent, chunk)
                 if page is None:
                     break
-                self._prefix.move_to_end((parent, chunk))
                 req.pages.append(page)
                 if self.layer_windows is not None:
                     for layer, payload in page.window_payloads.items():
@@ -555,39 +594,19 @@ class ContinuousDispatch:
         parent = req.pages[-2] if len(req.pages) > 1 else None
         if parent is not None and not parent.indexed:
             return
-        key = parent, tuple(req.tokens[req.position - self.page_size : req.position])
-        if key in self._prefix:
-            page = self._prefix[key]
+        tokens = tuple(req.tokens[req.position - self.page_size : req.position])
+        if (page := self._prefix.lookup(parent, tokens)) is not None:
             req.pages[-1] = page
             req.sequence_state = page.sequence_state.copy()
-            self._prefix.move_to_end(key)
             return
-        if len(self._prefix) == self.max_prefix_pages:
-            # Evict the least recently used leaf. Active sequences keep their
-            # references. Never evict an ancestor of the page being published.
-            victim = next(
-                (edge for edge, page in self._prefix.items() if page.children == 0 and page is not parent), None
-            )
-            if victim is None:
-                return
-            evicted = self._prefix.pop(victim)
-            evicted.indexed = False
-            evicted.sequence_state.clear()
-            if self.layer_windows is not None:
-                # Active rows reference their own live window pages. Dropping the
-                # prefix snapshot here also frees stale KV on full-attention rows.
-                evicted.window_payloads.clear()
-            if victim[0] is not None:
-                victim[0].children -= 1
+        if not self._prefix.reserve(parent):
+            return
         page = req.pages[-1]
         page.sequence_state = req.sequence_state.copy()
         if self.layer_windows is not None:
             index = req.position // self.page_size - 1
             page.window_payloads = {layer: pages[index] for layer, pages in req.window_pages.items()}
-        self._prefix[key] = page
-        page.indexed = True
-        if parent is not None:
-            parent.children += 1
+        self._prefix.publish(parent, tokens, page)
 
 
 class ContinuousBatcher:
