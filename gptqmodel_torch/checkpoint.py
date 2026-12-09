@@ -413,7 +413,7 @@ def _quantize_checkpoint(
     config = read_config(source).config
     composite_m3 = required_family == "minimax_m3_vl_text" and config["model_type"] == "minimax_m3_vl"
     if composite_m3:
-        from .minimax_m3 import m3_release_text_config
+        from .grouped_expert_config import m3_release_text_config
 
         config = m3_release_text_config(config)
     if config.get("model_type") == "deepseek_v41" and required_family is None:
