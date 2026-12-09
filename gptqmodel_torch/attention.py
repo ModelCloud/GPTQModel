@@ -11,6 +11,11 @@ def split_heads(projected, head_dim):
     return projected.unflatten(-1, (-1, head_dim))
 
 
+def split_gated_query(projected, head_dim):
+    """Separate the query and output gate stored side by side in each head."""
+    return split_heads(projected, 2 * head_dim).chunk(2, dim=-1)
+
+
 def repeat_kv(hidden_states, n_rep):
     if n_rep == 1:
         return hidden_states

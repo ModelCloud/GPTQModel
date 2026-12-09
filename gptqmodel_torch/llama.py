@@ -168,6 +168,7 @@ def _validate(config, family, *, dense_projections=False):
         "aria_text": "AriaText",
         "minicpm": "MiniCPM",
         "minicpm3": "MiniCPM3",
+        "minicpm5_moe": "MiniCPM5MoE",
         "ernie4_5": "Ernie4_5",
         "ernie4_5_moe": "Ernie4_5_Moe",
         "hunyuan_v1_dense": "HunYuanDenseV1",
@@ -450,6 +451,8 @@ def _rotary(position_ids, head_dim, rope, dtype, *, interleaved=False):
 
 
 class _Attention(nn.Module):
+    query_projection_name = "q_proj"
+    query_projection_multiplier = 1
     output_projection_name = "o_proj"
     q_norm_name = "q_norm"
     k_norm_name = "k_norm"
@@ -463,7 +466,10 @@ class _Attention(nn.Module):
         width = config["hidden_size"]
         qwen2 = config["model_type"] in ("mimo", "qwen2", "qwen2_moe")
         bias = qwen2 or config.get("attention_bias", False)
-        self.q_proj = packed_linear(config, width, heads * head_dim, group, bias)
+        self.add_module(
+            self.query_projection_name,
+            packed_linear(config, width, heads * head_dim * self.query_projection_multiplier, group, bias),
+        )
         self.k_proj = packed_linear(config, width, kv_heads * head_dim, group, bias)
         self.v_proj = packed_linear(config, width, kv_heads * head_dim, group, bias)
         out_bias = config.get("attention_out_bias", False) if config["model_type"] == "seed_oss" else (
@@ -483,7 +489,7 @@ class _Attention(nn.Module):
         self.add_module(self.k_norm_name, _RMSNorm(head_dim, eps))
 
     def project_qkv(self, x):
-        return self.q_proj(x), self.k_proj(x), self.v_proj(x)
+        return getattr(self, self.query_projection_name)(x), self.k_proj(x), self.v_proj(x)
 
     def position_qk(self, q, k, rotations):
         if rotations is None:
@@ -1116,6 +1122,7 @@ _DECODERS = {
     "mimo": StandaloneMiMo,
     "minicpm": (".minicpm", "StandaloneMiniCPM"),
     "minicpm3": (".minicpm", "StandaloneMiniCPM3"),
+    "minicpm5_moe": (".minicpm5_moe", "StandaloneMiniCPM5MoE"),
     "mobilellm": (".mobilellm", "StandaloneMobileLLM"),
     "ministral": (".ministral3", "StandaloneMinistral"),
     "ministral3": (".ministral3", "StandaloneMinistral3"),
