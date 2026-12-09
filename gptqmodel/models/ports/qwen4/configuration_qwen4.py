@@ -8,6 +8,7 @@ from ..native.qwen4_exp.configuration_qwen4_exp import Qwen4ExpVisionConfig
 
 class Qwen4TextConfig(PreTrainedConfig):
     model_type = "qwen4_text"
+    engram_bits: int | None = None
     base_config_key = "text_config"
     keys_to_ignore_at_inference = ["cache"]
     ignore_keys_at_rope_validation = {"mrope_section", "mrope_interleaved"}
