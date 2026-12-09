@@ -2,35 +2,33 @@
 # SPDX-License-Identifier: Apache-2.0
 """GPT2 decoder and task heads implemented for GPTQModel."""
 
-from transformers.pytorch_utils import Conv1D
-from torch.nn import functional as F
-from transformers.utils.output_capturing import capture_outputs, OutputRecorder
-import torch
 from dataclasses import dataclass
-from transformers.utils import ModelOutput
+
+import torch
 from torch import nn
-from gptqmodel_torch.activations import ACT2FN
+from torch.nn import functional as F
 from transformers.cache_utils import DynamicCache, EncoderDecoderCache
 from transformers.generation import GenerationMixin
-from transformers.masking_utils import create_causal_mask, create_bidirectional_mask
+from transformers.masking_utils import create_bidirectional_mask, create_causal_mask
 from transformers.modeling_layers import (
-    GenericForSequenceClassification,
     GenericForQuestionAnswering,
+    GenericForSequenceClassification,
     GenericForTokenClassification,
     GradientCheckpointingLayer,
 )
 from transformers.modeling_outputs import BaseModelOutputWithPastAndCrossAttentions, CausalLMOutputWithCrossAttentions
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
-from transformers.utils import can_return_tuple
+from transformers.pytorch_utils import Conv1D
+from transformers.utils import ModelOutput, can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
+from transformers.utils.output_capturing import OutputRecorder, capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import repeat_kv as repeat_kv
 
 from ..auto import NativePreTrainedModel
 from .configuration_gpt2 import GPT2Config
-
-
-def repeat_kv(hidden_states, n_rep):
-    return hidden_states.repeat_interleave(n_rep, dim=1) if n_rep != 1 else hidden_states
 
 
 def eager_attention_forward(module, query, key, value, attention_mask, scaling=None, dropout=0.0, **kwargs):
@@ -336,7 +334,7 @@ class GPT2SequenceSummary(nn.Module):
         self.summary = nn.Linear(config.hidden_size, width) if config.summary_use_proj else nn.Identity()
         self.activation = ACT2FN[config.summary_activation] if config.summary_activation else nn.Identity()
         self.first_dropout = nn.Dropout(config.summary_first_dropout) if config.summary_first_dropout else nn.Identity()
-        p = getattr(config, "summary_last_dropout", 0.0)
+        p = config.summary_last_dropout
         self.last_dropout = nn.Dropout(p) if p else nn.Identity()
 
     def forward(self, hidden_states, cls_index=None):
