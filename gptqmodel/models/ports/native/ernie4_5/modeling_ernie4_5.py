@@ -49,11 +49,15 @@ def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
 
 
 class Ernie4_5Attention(nn.Module):
+    @staticmethod
+    def attention_head_dim(config):
+        return config.head_dim
+
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.head_dim = config.head_dim
+        self.head_dim = self.attention_head_dim(config)
         self.scaling = self.head_dim ** -0.5
         self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
         self.attention_dropout = 0.0

@@ -11,7 +11,6 @@ from transformers.masking_utils import create_causal_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import MoeModelOutputWithPast
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
@@ -24,7 +23,7 @@ from gptqmodel_torch.router_loss import load_balancing_loss_func as load_balanci
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import RoutedCausalLMForward
 from ..decoder_forward import PreNormDecoderForward
-from ..ernie4_5.modeling_ernie4_5 import apply_rotary_pos_emb, eager_attention_forward
+from ..ernie4_5.modeling_ernie4_5 import Ernie4_5Attention
 from ..expert_forward import GatedExpertsForward
 from .configuration_ernie4_5_moe import Ernie4_5_MoeConfig
 
@@ -53,35 +52,10 @@ class Ernie4_5_MoeRotaryEmbedding(nn.Module):
         return (phase.cos() * self.attention_scaling).to(x.dtype), (phase.sin() * self.attention_scaling).to(x.dtype)
 
 
-class Ernie4_5_MoeAttention(nn.Module):
-    def __init__(self, config, layer_idx):
-        super().__init__()
-        self.config = config
-        self.layer_idx = layer_idx
-        self.head_dim = (config.hidden_size // config.num_attention_heads)
-        self.scaling = self.head_dim ** -0.5
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
-        self.attention_dropout = 0.0
-        self.is_causal = True
-        query_width = config.num_attention_heads * self.head_dim
-        kv_width = config.num_key_value_heads * self.head_dim
-        self.q_proj = nn.Linear(config.hidden_size, query_width, bias=config.use_bias)
-        self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.use_bias)
-        self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.use_bias)
-        self.o_proj = nn.Linear(query_width, config.hidden_size, bias=config.use_bias)
-
-    def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
-        batch, length, _ = hidden_states.shape
-        shape = (batch, length, -1, self.head_dim)
-        q = self.q_proj(hidden_states).reshape(shape).transpose(1, 2)
-        k = self.k_proj(hidden_states).reshape(shape).transpose(1, 2)
-        v = self.v_proj(hidden_states).reshape(shape).transpose(1, 2)
-        q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
-        if cache is not None:
-            k, v = cache.update(k, v, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        context, weights = attention(self, q, k, v, attention_mask, scaling=self.scaling, dropout=0.0, **kwargs)
-        return self.o_proj(context.reshape(batch, length, -1)), weights
+class Ernie4_5_MoeAttention(Ernie4_5Attention):
+    @staticmethod
+    def attention_head_dim(config):
+        return config.hidden_size // config.num_attention_heads
 
 
 class Ernie4_5_MoeMLP(nn.Module):
