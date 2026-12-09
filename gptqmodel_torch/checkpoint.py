@@ -404,6 +404,17 @@ def quantize_minimax_m3_text_checkpoint(source, destination, *, group_size=128, 
     )
 
 
+def quantize_moshi_temporal_checkpoint(
+    source, destination, *, group_size=128, checkpoint_format="gemm",
+    calibration_data=None, damp_percent=0.01, desc_act=False,
+):
+    """Extract and pack only the temporal text decoder from a local Moshi checkpoint."""
+    return _quantize_checkpoint(
+        source, destination, group_size=group_size, checkpoint_format=checkpoint_format, required_family="moshi",
+        calibration_data=calibration_data, damp_percent=damp_percent, desc_act=desc_act,
+    )
+
+
 def quantize_checkpoint(
     source, destination, *, group_size=128, checkpoint_format="gemm",
     calibration_data=None, damp_percent=0.01, desc_act=False,
@@ -414,14 +425,6 @@ def quantize_checkpoint(
     GPTQ for supported decoders. Models with a multimodal calibration plan
     accept prepared media inputs alongside token IDs. Conversion without calibration uses RTN.
     """
-    if type(desc_act) is not bool:
-        raise ValueError("desc_act must be a boolean")
-    if type(damp_percent) not in (int, float) or not math.isfinite(damp_percent) or not 0 < damp_percent <= 1:
-        raise ValueError("damp_percent must be finite and in (0, 1]")
-    if calibration_data is None and (desc_act or damp_percent != 0.01):
-        raise ValueError("desc_act and damp_percent require calibration_data")
-    if calibration_data is not None and checkpoint_format not in ("gptq", "gptq_v2"):
-        raise ValueError("Calibration requires a GPTQ checkpoint format")
     return _quantize_checkpoint(
         source, destination, group_size=group_size, checkpoint_format=checkpoint_format, required_family=None,
         calibration_data=calibration_data, damp_percent=damp_percent, desc_act=desc_act,
@@ -433,6 +436,14 @@ def _quantize_checkpoint(
     source, destination, *, group_size, checkpoint_format, required_family,
     calibration_data=None, damp_percent=0.01, desc_act=False,
 ):
+    if type(desc_act) is not bool:
+        raise ValueError("desc_act must be a boolean")
+    if type(damp_percent) not in (int, float) or not math.isfinite(damp_percent) or not 0 < damp_percent <= 1:
+        raise ValueError("damp_percent must be finite and in (0, 1]")
+    if calibration_data is None and (desc_act or damp_percent != 0.01):
+        raise ValueError("desc_act and damp_percent require calibration_data")
+    if calibration_data is not None and checkpoint_format not in ("gptq", "gptq_v2"):
+        raise ValueError("Calibration requires a GPTQ checkpoint format")
     source = Path(source)
     destination = Path(destination)
     if os.path.lexists(destination):
@@ -444,6 +455,12 @@ def _quantize_checkpoint(
     from .checkpoint_inspection import read_config
 
     config = read_config(source).config
+    composite_moshi = (
+        required_family == config["model_type"] == "moshi"
+        and config.get("architectures") == ["MoshiForConditionalGeneration"]
+    )
+    if composite_moshi:
+        config["architectures"] = ["MoshiForCausalLM"]
     composite_m3 = required_family == "minimax_m3_vl_text" and config["model_type"] == "minimax_m3_vl"
     if composite_m3:
         from .grouped_expert_config import m3_release_text_config
@@ -551,6 +568,10 @@ def _quantize_checkpoint(
         from .minimax_m3 import m3_release_text_index
 
         index = m3_release_text_index(index)
+    if composite_moshi:
+        from .moshi import moshi_temporal_index
+
+        index = moshi_temporal_index(index)
     index = _model_index(index, model)
     if fp8_block is not None:
         from .fp8_checkpoint import dequantize_block_fp8_index

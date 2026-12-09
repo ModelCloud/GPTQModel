@@ -982,6 +982,7 @@ _DECODERS = {
     "deepseek_v41": (".deepseek_v41.model", "StandaloneDeepseekV41"),
     "dream": (".dream", "StandaloneDream"),
     "llada2_moe": (".llada", "StandaloneLlada2"),
+    "moshi": (".moshi", "StandaloneMoshi"),
 }
 
 

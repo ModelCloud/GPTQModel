@@ -75,6 +75,29 @@ flowchart LR
 
 The packed decoder projects grouped queries, keys and values from the original fused tensor. For 2.2, every routing block selects a candidate set of experts before each token selects its own routes. The dispatcher rounds `page_size` up to a whole number of diffusion blocks. Its radix index keys each complete page by the preceding page, the diffusion block length and the exact committed token IDs. Prompt and completed generation pages can be reused across requests with different budgets. A partial page stays private until it fills, and attention reads temporary keys for the current mutable block. Use `max_prefix_pages=0` to disable cross-request reuse.
 
+## Moshi temporal decoder
+
+The `moshi` route runs the temporal text head on token IDs or caller-provided fused embeddings. The Moshika composite contains 259 temporal tensors, including 192 packable projections. The temporal name and shape SHA-256 is `254fa9f63a6e4a576b96f5dbe5abef02f8963fa88150445cd8b49b5c2f9a6745`. [Pinned Moshika release](https://huggingface.co/kmhf/hf-moshika/tree/76da40229d1efa01b9597b01790b77534b6b4c7e)
+
+Use `quantize_moshi_temporal_checkpoint` from `gptqmodel_torch.checkpoint` to select the temporal weights from a local composite release. Use `quantize_checkpoint` for an already extracted temporal checkpoint. Weight-only conversion supports AWQ GEMM and GPTQ. Sequential GPTQ accepts unpadded token ID rows and prepared rows with matching `input_ids` and `inputs_embeds`. The embeddings supply the activations for a prepared row.
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Composite checkpoint extraction and packing | Integrated extractor and quantizer | Explicit temporal extraction and packing through the standalone converter |
+| Text and fused-prompt generation | Integrated Moshi decoder | Standalone decoder with paged sliding-window KV and continuous dispatch |
+
+```mermaid
+flowchart LR
+    A[Moshi composite checkpoint] --> B[Select temporal decoder tensors]
+    B --> C[Quantize and save temporal tensors]
+    C --> D[Load packed temporal decoder]
+    E[Text IDs or fused embeddings] --> D
+    D --> F[Paged sliding-window KV]
+    F --> G[Dispatch text tokens]
+```
+
+Pass row-aligned fused embeddings as `processor_inputs={"inputs_embeds": embeddings}` when submitting a request. The dispatcher owns a private copy of that prompt. Text-only requests can share radix pages, and fused prompts establish request-private KV. Mimi waveform encoding and decoding, the processor, and the separate autoregressive depth decoder for audio codebooks remain outside this temporal route.
+
 ## Ricursive Ripple
 
 The `ricursive` route converts the BF16 Ripple-65B Preview and Base Preview checkpoint layouts to INT4 AWQ GEMM or GPTQ v2. Sequential GPTQ accepts unpadded token IDs and records the blended value projection input independently of query and key. Both BF16 releases contain 1,203 tensors, including 640 packable projections. Their canonical tensor name and shape SHA-256 is `42ea993abc96d415e59d0e3a7c50798541f952a7e9aaa34b45a980fbc9ba715e`. [Pinned Preview](https://huggingface.co/ricursiveAI/Ripple-65B-Preview/tree/d58dbcf43344e27494a40cec6727e180450f4a6b) · [Pinned Base Preview](https://huggingface.co/ricursiveAI/Ripple-65B-Base-Preview/tree/6187d1108a25fcc31681ec942ec3c581721b9fe1)
