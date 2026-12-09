@@ -94,6 +94,7 @@ def eager_attention_forward(module, query, key, value, attention_mask, scaling, 
 
 class CohereAttention(nn.Module):
     apply_rotary = staticmethod(apply_rotary_pos_emb)
+    _supports_qk_norm = True
 
     def __init__(self, config, layer_idx=None):
         super().__init__()
@@ -110,7 +111,7 @@ class CohereAttention(nn.Module):
         self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.o_proj = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
-        self.use_qk_norm = getattr(config, "use_qk_norm", False)
+        self.use_qk_norm = self._supports_qk_norm and getattr(config, "use_qk_norm", False)
         if self.use_qk_norm:
             self.q_norm = CohereLayerNorm((config.num_attention_heads, self.head_dim), config.layer_norm_eps)
             self.k_norm = CohereLayerNorm((config.num_key_value_heads, self.head_dim), config.layer_norm_eps)
