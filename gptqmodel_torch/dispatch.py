@@ -126,11 +126,12 @@ class _BatchCache(CompressedCacheMixin):
     def _layer_pages(self, req, layer_idx, *, allocate_through=None):
         if self.layer_windows is None or self.layer_windows[layer_idx] is None:
             return enumerate(req.pages, start=getattr(req, "first_page", 0))
+        if allocate_through is None:
+            return req.window_pages.get(layer_idx, {}).items()
         pages = req.window_pages.setdefault(layer_idx, {})
-        if allocate_through is not None:
-            for i in range(req.position // self.page_size, (allocate_through + self.page_size - 1) // self.page_size):
-                if i not in pages:
-                    pages[i] = _Page()
+        for i in range(req.position // self.page_size, (allocate_through + self.page_size - 1) // self.page_size):
+            if i not in pages:
+                pages[i] = _Page()
         return pages.items()
 
     is_paged_dispatch_cache = True
@@ -207,6 +208,13 @@ class _BatchCache(CompressedCacheMixin):
         return joined
 
     def update(self, key, value, layer_idx, *args, **kwargs):
+        return self._gather_kv(key, value, layer_idx, write=True)
+
+    def preview(self, key, value, layer_idx):
+        """Gather request history and transient KV without modifying pages."""
+        return self._gather_kv(key, value, layer_idx, write=False)
+
+    def _gather_kv(self, key, value, layer_idx, *, write):
         query_length = key.shape[-2]
         lengths = [req.position + query_length for req in self.requests]
 
@@ -219,9 +227,10 @@ class _BatchCache(CompressedCacheMixin):
             for row, req in enumerate(self.requests):
                 name = (layer_idx, slot)
                 first_key = offsets[row]
-                for page_index, stored in self._layer_pages(req, layer_idx, allocate_through=lengths[row]):
+                end = lengths[row] if write else req.position
+                for page_index, stored in self._layer_pages(req, layer_idx, allocate_through=end if write else None):
                     start = page_index * self.page_size
-                    stop = min(lengths[row], start + self.page_size)
+                    stop = min(end, start + self.page_size)
                     if stop > req.position:
                         begin = max(start, req.position)
                         if name not in stored.layers:
@@ -232,6 +241,9 @@ class _BatchCache(CompressedCacheMixin):
                     lo = max(first_key, start)
                     if lo < stop:
                         output[row, :, lo - first_key : stop - first_key].copy_(stored.layers[name][:, lo - start : stop - start])
+                if not write:
+                    begin = req.position - first_key
+                    output[row, :, begin : begin + query_length].copy_(tensor[row])
             return output
 
         return gather(key, 0), gather(value, 1)

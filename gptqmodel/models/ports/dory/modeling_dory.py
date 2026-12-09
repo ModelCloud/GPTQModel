@@ -16,17 +16,12 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.dory import DoryL2Norm, dory_ffn_input, dory_gate, dory_interpolate
 
 from ..layer_rotary import LayerRotaryEmbedding
 from ..native.llama.modeling_llama import LlamaForCausalLM, apply_rotary_pos_emb, eager_attention_forward
 from .checkpoint import weight_mapping
 from .configuration_dory import DoryConfig
-
-
-class DoryL2Norm(nn.Module):
-    def forward(self, x):
-        value = x.float()
-        return (value * torch.rsqrt(value.square().sum(dim=-1, keepdim=True) + 1e-6)).to(x.dtype)
 
 
 class DoryAttention(nn.Module):
@@ -72,8 +67,7 @@ class DoryAttention(nn.Module):
             dropout=self.config.attention_dropout if self.training else 0.0,
             sliding_window=self.sliding_window, **kwargs,
         )
-        gate_scale = (self.s_gate / self.config.initializer_range).square() * self.config.hidden_size**0.5
-        gate = torch.sigmoid(self.gate_proj(hidden_states) * gate_scale)
+        gate = dory_gate(self.gate_proj(hidden_states), self.s_gate, self.config.initializer_range, self.config.hidden_size)
         context = self.attn_sub_norm(context.reshape_as(gate) * gate)
         return self.o_proj(context), weights
 
@@ -92,9 +86,8 @@ class DoryMLP(nn.Module):
         self.ffn_sub_norm = DoryL2Norm()
 
     def forward(self, x):
-        gate = self.activation(self.gate_proj(x) * (self.suv_gate * self.scale))
-        feature = self.up_proj(x) * (self.suv_up * self.scale)
-        return self.down_proj(self.ffn_sub_norm(gate * feature))
+        features = dory_ffn_input(self.gate_proj(x), self.up_proj(x), self.suv_gate, self.suv_up, self.activation, self.scale)
+        return self.down_proj(self.ffn_sub_norm(features))
 
 
 class DoryDecoderLayer(GradientCheckpointingLayer):
@@ -113,10 +106,10 @@ class DoryDecoderLayer(GradientCheckpointingLayer):
     def forward(self, hidden_states, **kwargs):
         state = self.input_layernorm(hidden_states)
         attended, _ = self.self_attn(state, **kwargs)
-        state = state + self.lambda_1.abs() * self.alpha_scale * (self.post_attention_layernorm(attended) - state)
+        state = dory_interpolate(state, self.post_attention_layernorm(attended), self.lambda_1, self.alpha_scale)
         state = self.pre_feedforward_layernorm(state)
         proposal = self.post_feedforward_layernorm(self.mlp(state))
-        return state + self.lambda_2.abs() * self.alpha_scale * (proposal - state)
+        return dory_interpolate(state, proposal, self.lambda_2, self.alpha_scale)
 
 
 class DoryPreTrainedModel(PreTrainedModel):

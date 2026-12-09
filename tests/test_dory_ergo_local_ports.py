@@ -83,8 +83,8 @@ def test_cached_tokens_and_generation_match_upstream(backend, variant, dtype):
             torch.testing.assert_close(candidate.generate(ids, **kwargs), original.generate(ids, **kwargs))
 
 
-def save_release(path, family):
-    c = config(family)
+def save_release(path, family, **settings):
+    c = config(family, **settings)
     ref, _ = models_for(c, "eager")
     if family == "ergo":
         # Upstream can write Amazon's names and transposed matrices directly.
