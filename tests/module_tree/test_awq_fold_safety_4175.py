@@ -279,7 +279,7 @@ def test_diffusion_gemma_full_attention_o_proj_is_not_folded_into_the_input_norm
     full_layer = text_model.layers[text_config.layer_types.index("full_attention")]
     # The trigger: no `v_proj`, and only data flow (not width) separates
     # `o_proj` from the input norm.
-    assert full_layer.self_attn.v_proj is None
+    assert getattr(full_layer.self_attn, "v_proj", None) is None
     assert full_layer.self_attn.o_proj.in_features == full_layer.input_layernorm.weight.numel()
     assert groups["full_attention"]["input_layernorm"] == ["self_attn.q_proj", "self_attn.k_proj"]
     assert groups["sliding_attention"]["input_layernorm"] == [
