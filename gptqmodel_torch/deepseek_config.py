@@ -155,3 +155,13 @@ def deepseek_v32_config(config):
             "DeepSeek DSA requires latent queries and an index head at least as wide as the rotary slice"
         )
     return config
+
+
+def axk1_config(config):
+    settings = {"n_routed_experts": 192, "first_k_dense_replace": 1, **config}
+    schedule = settings.get("mlp_layer_types")
+    if schedule is not None and (
+        len(schedule) != settings["num_hidden_layers"] or any(kind not in ("sparse", "dense") for kind in schedule)
+    ):
+        raise ValueError("AXK1 mlp_layer_types must declare a dense or sparse MLP for every layer")
+    return settings

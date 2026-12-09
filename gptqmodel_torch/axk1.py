@@ -8,6 +8,7 @@ import torch
 
 from .checkpoint import CheckpointIndexView
 from .deepseek import StandaloneDeepseekV3, _DeepseekLayer, _RoutedMLP
+from .deepseek_config import axk1_config
 from .llama import _RMSNorm
 
 
@@ -26,7 +27,7 @@ class _ZeroRouterOffset:
 class _AXK1MoE(_RoutedMLP):
     def __init__(self, config, group):
         super().__init__(config, group)
-        self.post_mlp_layernorm = _RMSNorm(config["hidden_size"], config.get("rms_norm_eps", 1e-6))
+        self.post_mlp_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
 
     def forward(self, hidden):
         return self.post_mlp_layernorm(super().forward(hidden))
@@ -41,13 +42,7 @@ class StandaloneAXK1(StandaloneDeepseekV3):
     layer_class = _AXK1Layer
 
     def __init__(self, config):
-        settings = {"n_routed_experts": 192, "first_k_dense_replace": 1, **config}
-        schedule = settings.get("mlp_layer_types")
-        if schedule is not None and (
-            len(schedule) != settings["num_hidden_layers"] or any(kind not in ("sparse", "dense") for kind in schedule)
-        ):
-            raise ValueError("AXK1 mlp_layer_types must declare a dense or sparse MLP for every layer")
-        super().__init__(settings)
+        super().__init__(axk1_config(config))
 
     def normalize_checkpoint_index(self, index):
         refs = dict(index.refs)
