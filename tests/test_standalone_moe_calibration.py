@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Routed row calibration, bounded replay and clean-process Mixtral reload."""
+"""Routed and shared expert calibration, bounded replay and clean-process reload."""
 
 import json
 import subprocess
@@ -43,6 +43,17 @@ def _dense_fixture(config):
     return weights, model, projections
 
 
+def _fuse_expert_weights(checkpoint, prefix, count):
+    owners = [f"{prefix}.{j}" for j in range(count)]
+    checkpoint[prefix + ".gate_up_proj"] = torch.stack([
+        torch.cat(tuple(checkpoint.pop(f"{owner}.{name}.weight") for name in _PROJECTIONS[:2]))
+        for owner in owners
+    ])
+    checkpoint[prefix + ".down_proj"] = torch.stack([
+        checkpoint.pop(owner + ".down_proj.weight") for owner in owners
+    ])
+
+
 def _write_source(root, *, fused):
     config = {**_SHAPE, "model_type": "mixtral", "sliding_window": 5}
     source, _, _ = _dense_fixture(config)
@@ -59,14 +70,7 @@ def _write_source(root, *, fused):
     for i in range(2):
         prefix = f"model.layers.{i}.mlp.experts"
         if fused:
-            owners = [f"{prefix}.{j}" for j in range(4)]
-            checkpoint[prefix + ".gate_up_proj"] = torch.stack([
-                torch.cat(tuple(checkpoint.pop(f"{owner}.{name}.weight") for name in _PROJECTIONS[:2]))
-                for owner in owners
-            ])
-            checkpoint[prefix + ".down_proj"] = torch.stack([
-                checkpoint.pop(owner + ".down_proj.weight") for owner in owners
-            ])
+            _fuse_expert_weights(checkpoint, prefix, config["num_local_experts"])
         else:
             for j in range(4):
                 for name, alias in zip(_PROJECTIONS, ("w1", "w3", "w2"), strict=True):
@@ -85,30 +89,36 @@ def _write_source(root, *, fused):
 
 
 def _column_groups(rows):
-    energy = torch.cat(rows).double().square().sum(dim=0)
+    energy = torch.cat([sample.flatten(0, -2) for sample in rows]).double().square().sum(dim=0)
     order = energy.argsort(descending=True, stable=True)
     result = torch.empty(order.numel(), dtype=torch.int32)
     result[order] = torch.arange(order.numel(), dtype=torch.int32) // _GROUP
     return result
 
 
+def _capture_inputs(model, owners):
+    inputs = defaultdict(list)
+
+    def capture(path):
+        return lambda _module, args: inputs[path].append(args[0])
+
+    hooks = [model.get_submodule(path).register_forward_pre_hook(capture(path)) for path in owners]
+    try:
+        for sample in _SAMPLES:
+            model(torch.tensor([sample]))
+    finally:
+        for hook in hooks:
+            hook.remove()
+    return inputs
+
+
 def _check_routed_grams(model, source, fallback):
-    rows = defaultdict(list)
-
-    def capture(name):
-        return lambda _module, args: rows[name].append(args[0])
-
-    hooks = []
-    for i, layer in enumerate(model.model.layers):
-        for j, expert in enumerate(layer.mlp.experts):
-            prefix = f"model.layers.{i}.mlp.experts.{j}"
-            for projection in _PROJECTIONS:
-                name = f"{prefix}.{projection}"
-                hooks.append(getattr(expert, projection).register_forward_pre_hook(capture(name)))
-    for sample in _SAMPLES:
-        model(torch.tensor([sample]))
-    for hook in hooks:
-        hook.remove()
+    rows = _capture_inputs(model, [
+        f"model.layers.{i}.mlp.experts.{j}.{projection}"
+        for i, layer in enumerate(model.model.layers)
+        for j in range(len(layer.mlp.experts))
+        for projection in _PROJECTIONS
+    ])
     stale_down = 0
     for i, layer in enumerate(model.model.layers):
         for j, expert in enumerate(layer.mlp.experts):
@@ -131,6 +141,29 @@ def _check_routed_grams(model, source, fallback):
             ]
             stale_down += not torch.equal(_column_groups(dense_down), expert.down_proj.g_idx)
     assert stale_down, "the fixture must distinguish dense from packed gate/up replay"
+
+
+def _check_shared_grams(model, weights):
+    paths = [
+        (name, ("input_linear", "output_linear") if name.endswith(".shared_mlp") else _PROJECTIONS)
+        for name, _ in model.named_modules()
+        if name.endswith((".shared_mlp", ".shared_expert", ".shared_experts"))
+    ]
+    rows = _capture_inputs(model, [f"{name}.{projection}" for name, projections in paths for projection in projections])
+    stale_down = 0
+    for name, projections in paths:
+        for projection in projections:
+            key = f"{name}.{projection}"
+            assert sum(values.size(-2) for values in rows[key]) == sum(map(len, _SAMPLES)), key
+            assert torch.equal(model.get_submodule(key).g_idx, _column_groups(rows[key])), key
+        if len(projections) == 2:
+            gate, up = weights[f"{name}.input_linear.weight"].chunk(2)
+        else:
+            gate, up = (weights[f"{name}.{projection}.weight"] for projection in projections[:2])
+        original_down = [F.silu(F.linear(x, gate)) * F.linear(x, up) for x in rows[f"{name}.{projections[0]}"]]
+        down = model.get_submodule(f"{name}.{projections[-1]}")
+        stale_down += not torch.equal(_column_groups(original_down), down.g_idx)
+    assert stale_down, "the fixture must distinguish dense from packed shared activation replay"
 
 
 def _check_dispatch(model, device):
@@ -168,6 +201,8 @@ def test_mixtral_calibrates_routed_experts_in_a_clean_process(tmp_path, checkpoi
 
 @pytest.mark.parametrize("family, expected_projections", [
     ("olmoe", 32), ("phimoe", 32), ("qwen3_moe", 23), ("mellum", 23),
+    ("granitemoe", 32), ("granitemoeshared", 36), ("granitemoe_swa", 36),
+    ("qwen2_moe", 26), ("cohere2_moe", 26),
 ])
 def test_routed_calibration_plans_pack_all_projections(tmp_path, family, expected_projections):
     _worker(tmp_path, family, str(expected_projections))
@@ -212,6 +247,20 @@ def _run_family(root, family, expected_projections):
     from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint
 
     extra = {
+        "granitemoeshared": {"shared_intermediate_size": 48},
+        "granitemoe_swa": {
+            "shared_intermediate_size": 48, "layer_types": ["full_attention", "sliding_attention"],
+            "sliding_window": 4, "layer_rope_theta": [0, 640.0],
+        },
+        "qwen2_moe": {
+            "num_experts": 4, "mlp_only_layers": [0], "shared_expert_intermediate_size": 64,
+            "layer_types": ["full_attention", "sliding_attention"], "sliding_window": 4, "use_sliding_window": True,
+        },
+        "cohere2_moe": {
+            "num_experts": 4, "num_shared_experts": 1, "first_k_dense_replace": 1, "rms_norm_eps": 1e-5,
+            "tie_word_embeddings": False, "expert_selection_fn": "sigmoid", "attention_bias": True,
+            "layer_types": ["full_attention", "sliding_attention"], "sliding_window": 4,
+        },
         "qwen3_moe": {"mlp_only_layers": [0]},
         "mellum": {
             "mlp_layer_types": ["dense", "sparse"],
@@ -231,7 +280,17 @@ def _run_family(root, family, expected_projections):
     source = root / "source"
     source.mkdir()
     (source / "config.json").write_text(json.dumps(config))
-    save_file(weights, source / "model.safetensors")
+    checkpoint = dict(weights)
+    if family.startswith("granite"):
+        for i in range(config["num_hidden_layers"]):
+            block = f"model.layers.{i}.block_sparse_moe"
+            _fuse_expert_weights(checkpoint, block + ".experts", config["num_local_experts"])
+            for canonical, original in (
+                ("experts.gate_up_proj", "input_linear.weight"), ("experts.down_proj", "output_linear.weight"),
+                ("router.weight", "router.layer.weight"),
+            ):
+                checkpoint[f"{block}.{original}"] = checkpoint.pop(f"{block}.{canonical}")
+    save_file(checkpoint, source / "model.safetensors")
     target = quantize_checkpoint(source, root / "packed", group_size=_GROUP, checkpoint_format="gptq_v2",
                                  calibration_data=_SAMPLES, desc_act=True)
     packed = dict(checkpoint_tensors(target))
@@ -241,6 +300,8 @@ def _run_family(root, family, expected_projections):
     for device in ("cpu", "cuda") if torch.cuda.is_available() else ("cpu",):
         model = load_checkpoint(target, device=device)
         _check_dispatch(model, device)
+        if device == "cpu" and family in {"granitemoeshared", "granitemoe_swa", "qwen2_moe", "cohere2_moe"}:
+            _check_shared_grams(model, weights)
         if family == "mellum":
             assert model.layer_windows == (None, 4)
             ids = torch.tensor([[2, 7, 13, 20, 22, 25]], device=device)

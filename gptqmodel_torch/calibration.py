@@ -199,17 +199,30 @@ class CalibrationPlan:
         }
 
 
+@dataclass(frozen=True)
 class _RoutedGatedPlan(CalibrationPlan):
+    routed_path: str = "mlp"
+    shared_path: str | None = None
+    shared_groups: tuple[tuple[str, ...], ...] = (("gate_proj", "up_proj"), ("down_proj",))
+
     def replay_phases(self, layer):
-        if not hasattr(layer.mlp, "experts"):
+        routed = layer.get_submodule(self.routed_path)
+        if not hasattr(routed, "experts"):
             return super().replay_phases(layer)
-        experts = tuple(f"mlp.experts.{i}" for i in range(len(layer.mlp.experts)))
-        return (
-            _CalibrationPhase((_GROUPS[0],)),
-            _CalibrationPhase((_GROUPS[1],)),
+        experts = tuple(f"{self.routed_path}.experts.{i}" for i in range(len(routed.experts)))
+        phases = (
+            *(_CalibrationPhase((group,)) for group in self.groups[:2]),
             _CalibrationPhase(tuple((f"{expert}.gate_proj", f"{expert}.up_proj") for expert in experts), expert=True),
             _CalibrationPhase(tuple((f"{expert}.down_proj",) for expert in experts), expert=True),
         )
+        if self.shared_path is not None:
+            parent, _, name = self.shared_path.rpartition(".")
+            if getattr(layer.get_submodule(parent), name, None) is not None:
+                phases += tuple(
+                    _CalibrationPhase((tuple(f"{self.shared_path}.{projection}" for projection in group),))
+                    for group in self.shared_groups
+                )
+        return phases
 
 
 class _MellumPlan(_RoutedGatedPlan):
@@ -258,6 +271,10 @@ class _PanguPlan(CalibrationPlan):
 
 _GATED = CalibrationPlan()
 _ROUTED_GATED = _RoutedGatedPlan()
+_GRANITE_ROUTED = _RoutedGatedPlan(
+    routed_path="block_sparse_moe", shared_path="shared_mlp",
+    shared_groups=(("input_linear",), ("output_linear",)),
+)
 _TWO_PROJECTION = CalibrationPlan((*_GROUPS[:2], ("mlp.up_proj",), _GROUPS[3]))
 _FUSED_ATTENTION = (("self_attention.query_key_value",), ("self_attention.dense",))
 _FUSED_MLP = (("mlp.dense_h_to_4h",), ("mlp.dense_4h_to_h",))
@@ -285,6 +302,7 @@ _CALIBRATION_PLANS.update(dict.fromkeys(("deci", "nemotron-nas"), _DeciPlan()))
 _CALIBRATION_PLANS.update(dict.fromkeys(("lfm2", "lfm3"), _LfmPlan()))
 _CALIBRATION_PLANS.update(dict.fromkeys(("apertus", "apertus1p5_text", "arcee", "jais2", "nemotron"), _TWO_PROJECTION))
 _CALIBRATION_PLANS.update(dict.fromkeys(("mixtral", "olmoe", "phimoe", "qwen3_moe"), _ROUTED_GATED))
+_CALIBRATION_PLANS.update(dict.fromkeys(("granitemoe", "granitemoeshared", "granitemoe_swa"), _GRANITE_ROUTED))
 _CALIBRATION_PLANS.update(dict.fromkeys(("falcon", "refinedweb", "refinedwebmodel"), _FALCON))
 _CALIBRATION_PLANS.update(dict.fromkeys(("gpt2", "gpt-sw3", "gpt_bigcode"), _GPT2))
 _CALIBRATION_PLANS.update({
@@ -300,6 +318,7 @@ _CALIBRATION_PLANS.update({
         ("multi_head_attention.Wq", "multi_head_attention.Wk", "multi_head_attention.Wv"),
         ("multi_head_attention.dense",), ("ffn.0",), ("ffn.2",),
     ), "transformer.h"),
+    "cohere2_moe": _RoutedGatedPlan(shared_path="mlp.shared_experts"),
     "exaone": CalibrationPlan(
         (*_NESTED_ATTENTION, ("mlp.c_fc_0", "mlp.c_fc_1"), ("mlp.c_proj",)),
         "transformer.h",
@@ -330,6 +349,7 @@ _CALIBRATION_PLANS.update({
     "phi": CalibrationPlan(((*_GROUPS[0], "mlp.fc1"), ("self_attn.dense",), ("mlp.fc2",))),
     "internlm2": CalibrationPlan((("attention.wqkv",), ("attention.wo",), ("feed_forward.w1", "feed_forward.w3"), ("feed_forward.w2",))),
     "phi3": CalibrationPlan((("self_attn.qkv_proj",), *_GROUPS[1:])),
+    "qwen2_moe": _RoutedGatedPlan(shared_path="mlp.shared_expert"),
     "starcoder2": CalibrationPlan((*_GROUPS[:2], ("mlp.c_fc",), ("mlp.c_proj",))),
     "youtu": CalibrationPlan((
         ("self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa"),
