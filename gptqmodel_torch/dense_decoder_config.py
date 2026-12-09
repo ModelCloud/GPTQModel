@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Checkpoint normalization for dense text decoders."""
 
+from .activations import ACT2FN
 from .model_config import _positive_int
 
 
@@ -13,4 +14,19 @@ def doge_config(config):
         raise ValueError("Standalone Doge requires full-history value-dependent attention")
     _positive_int(config.setdefault("keep_window_size", 2048), "keep_window_size")
     config.setdefault("attention_bias", False)
+    return config
+
+
+def bitnet_config(config):
+    config = {
+        "hidden_size": 2560, "intermediate_size": 6912, "num_attention_heads": 20,
+        "num_key_value_heads": 5, "num_hidden_layers": 30, "vocab_size": 128256,
+        "rms_norm_eps": 1e-5, "hidden_act": "relu2", "rope_theta": 500000., "bitnet_online": False, **config,
+    }
+    head_dim = config.get("head_dim")
+    if (type(config["bitnet_online"]) is not bool or config["hidden_act"] not in ACT2FN
+            or config.get("sliding_window") is not None
+            or (head_dim is not None and head_dim * config["num_attention_heads"] != config["hidden_size"])):
+        raise ValueError("Unsupported BitNet attention, activation or online mode")
+    config["_attn_implementation"] = config.get("_attn_implementation") or "eager"
     return config

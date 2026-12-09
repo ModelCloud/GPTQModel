@@ -7,6 +7,7 @@ import torch
 from .activations import ACT2FN
 from .attention import eager_gqa
 from .bitnet_ops import bitnet_input, ternary_weights
+from .dense_decoder_config import bitnet_config
 from .llama import _MLP, _Attention, _Layer, _RMSNorm, _StandaloneDecoder
 
 
@@ -72,18 +73,9 @@ class StandaloneBitNet(_StandaloneDecoder):
     layer_class = _BitNetLayer
 
     def __init__(self, config):
-        config = {
-            "hidden_size": 2560, "intermediate_size": 6912, "num_attention_heads": 20,
-            "num_key_value_heads": 5, "num_hidden_layers": 30, "vocab_size": 128256,
-            "rms_norm_eps": 1e-5, "hidden_act": "relu2", "rope_theta": 500000., "bitnet_online": False, **config,
-        }
-        head_dim = config.get("head_dim")
-        if (type(config["bitnet_online"]) is not bool or config["hidden_act"] not in ACT2FN
-                or config.get("sliding_window") is not None
-                or (head_dim is not None and head_dim * config["num_attention_heads"] != config["hidden_size"])):
-            raise ValueError("Unsupported BitNet attention, activation or online mode")
+        config = bitnet_config(config)
         super().__init__(config)
-        self.set_attn_implementation(config.get("_attn_implementation") or "eager")
+        self.set_attn_implementation(config["_attn_implementation"])
         if config["bitnet_online"]:
             self.prepare_dense_projection = _TernaryProjection
 
