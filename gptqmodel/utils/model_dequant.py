@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import operator
@@ -65,7 +66,6 @@ _UNDECODABLE_METHODS = frozenset(
         "gguf",
         "gptqmodel_gguf",
         "nf12",
-        "vptq",
         "tetra",
         "llvq",
         "fitq",
@@ -78,6 +78,7 @@ _UNDECODABLE_METHODS = frozenset(
 #: checkpoint identity they were produced from. A resume must never trust an
 #: output file just because its name matches the source shard (#5396).
 _RESUME_MANIFEST_NAME = "gptqmodel_dequant_resume.json"
+VPTQ_WEIGHT_SHAPES_FILE = "vptq_weight_shapes.json"
 
 # Quantization-only metadata must not survive into a dense export: leaving it
 # behind makes loaders route the dense checkpoint back through from_quantized.
@@ -86,6 +87,7 @@ _DENSE_OUTPUT_EXCLUDED_FILES = frozenset(
         "quantize_config.json",
         "quant_config.json",
         "quant_log.csv",
+        VPTQ_WEIGHT_SHAPES_FILE,
         _RESUME_MANIFEST_NAME,
     }
 )
@@ -809,6 +811,9 @@ def detect_format(model_path: Path, config: dict) -> str:
         if not any(key.endswith(".qweight") for key in keys):
             raise ValueError("SINQ dense export requires a GPT-QModel SINQ checkpoint with qweight tensors.")
         return FORMAT.SINQ.value
+
+    if method == FORMAT.VPTQ.value or format_name == FORMAT.VPTQ.value:
+        return FORMAT.VPTQ.value
 
     if method == FORMAT.QQQ.value or format_name == FORMAT.QQQ.value:
         # QQQ stores its own 4-bit nibble layout; `B`, `s_group` and
@@ -2057,6 +2062,131 @@ def convert_awq_file(
     return tensors
 
 
+def read_vptq_weight_shapes(model_path: Path) -> dict[str, tuple[int, int, bool]]:
+    """Read the logical shape and dense checkpoint orientation for each layer.
+
+    VPTQ packs indices up to ``ceil(out_features / vector_len)`` and pads the
+    final vector, so the exact output width is not recoverable from the
+    checkpoint tensors. New saves carry this sidecar; a checkpoint written
+    before it existed cannot be exported safely.
+    """
+
+    path = Path(model_path) / VPTQ_WEIGHT_SHAPES_FILE
+    if not path.exists():
+        raise ValueError(
+            f"VPTQ dense export requires `{VPTQ_WEIGHT_SHAPES_FILE}` next to the "
+            "checkpoint (the packed indices only describe a padded output width). "
+            "Re-save the model with this version to record the module shapes."
+        )
+    entries = load_json(path)
+    if not isinstance(entries, dict):
+        raise ValueError(f"Invalid VPTQ module shapes in `{VPTQ_WEIGHT_SHAPES_FILE}`.")
+    shapes = {}
+    for name, entry in entries.items():
+        if isinstance(entry, dict):
+            shape, transpose = entry.get("shape"), entry.get("transpose", False)
+        else:
+            shape, transpose = entry, False
+        if (
+            not isinstance(shape, list)
+            or len(shape) != 2
+            or any(type(dimension) is not int or dimension <= 0 for dimension in shape)
+            or not isinstance(transpose, bool)
+        ):
+            raise ValueError(f"Invalid VPTQ shape for `{name}` in `{VPTQ_WEIGHT_SHAPES_FILE}`.")
+        shapes[name] = (shape[0], shape[1], transpose)
+    return shapes
+
+
+def convert_vptq_file(
+    path: Path,
+    target_dtype: torch.dtype,
+    config: dict,
+    device: str,
+    *,
+    shapes: dict[str, tuple[int, int, bool]],
+    ignored_layers: Iterable[str] = (),
+    tensor_lookup: Optional["_ShardTensorLookup"] = None,
+) -> Dict[str, torch.Tensor]:
+    """Decode the layers whose packed indices are stored in this shard."""
+
+    from ..nn_modules.qlinear.vptq_torch import VPTQLinear
+
+    fields = VPTQLinear.CHECKPOINT_REQUIRED_BUFFERS
+    tensors: Dict[str, torch.Tensor] = {}
+    module_buffers: Dict[str, Dict[str, torch.Tensor]] = defaultdict(dict)
+    with safe_open(path, framework="pt", device=device) as reader:
+        keys = tuple(reader.keys())
+        local_keys = set(keys)
+        for key in keys:
+            tensor = reader.get_tensor(key)
+            ignored_tensor = _handle_ignored_tensor(key, tensor, target_dtype, ignored_layers)
+            if ignored_tensor is not None:
+                tensors[key] = ignored_tensor
+                continue
+            if _tensor_key_matches_ignored_layer(key, ignored_layers):
+                continue
+
+            for field in fields:
+                suffix = "." + field
+                if not key.endswith(suffix):
+                    continue
+                prefix = key[:-len(suffix)]
+                if prefix in shapes:
+                    module_buffers[prefix][field] = tensor
+                    break
+                if field == "indices":
+                    codebook = f"{prefix}.centroids.weight"
+                    if codebook in local_keys or (
+                        tensor_lookup is not None and tensor_lookup.has_tensor(codebook)
+                    ):
+                        raise KeyError(
+                            f"VPTQ dense export: `{VPTQ_WEIGHT_SHAPES_FILE}` "
+                            f"has no entry for `{prefix}`."
+                        )
+            else:
+                # Bias and any state owned by dense modules stay in the source shard.
+                tensors[key] = finalize_for_save(tensor, target_dtype)
+
+    for prefix, buf in module_buffers.items():
+        if "indices" not in buf:
+            if tensor_lookup is None or not tensor_lookup.has_tensor(f"{prefix}.indices"):
+                raise KeyError(f"Incomplete VPTQ buffers for module {prefix}: missing indices")
+            continue
+        buf = _complete_module_buffers(prefix, buf, fields, tensor_lookup)
+        if "centroids.weight" not in buf:
+            raise KeyError(f"Incomplete VPTQ buffers for module {prefix}: missing centroids.weight")
+        out_features, in_features, transpose = shapes[prefix]
+
+        with torch.device(buf["indices"].device):
+            module = VPTQLinear(
+                bits=int(config.get("bits", 4)),
+                in_features=in_features,
+                out_features=out_features,
+                bias=False,
+                register_buffers=True,
+                name=prefix,
+                vector_lens=config.get("vector_lens", [8, 8]),
+                num_centroids=config.get("num_centroids", [4096, 4096]),
+                num_res_centroids=config.get("num_res_centroids", [-1, -1]),
+                npercent=float(config.get("npercent", 0.0) or 0.0),
+                group_size=int(config.get("group_size", -1)),
+                group_num=int(config.get("group_num", -1)),
+                enable_norm=bool(config.get("enable_norm", False)),
+                norm_dim=int(config.get("norm_dim", 0)),
+                enable_perm=bool(config.get("enable_perm", False)),
+                dtype=buf["centroids.weight"].dtype,
+            )
+        # State-dict loading checks exact shapes. copy_ accepts broadcastable
+        # tensors, which can hide a truncated index or codebook buffer.
+        module.load_state_dict(buf)
+        module._validate_loaded_state()
+        weight = module.dequantize(dtype=torch.float32)
+        tensors[f"{prefix}.weight"] = finalize_for_save(weight.t() if transpose else weight, target_dtype)
+
+    return tensors
+
+
 def convert_qqq_file(
     path: Path,
     target_dtype: torch.dtype,
@@ -2507,6 +2637,7 @@ def dequantize_model(
             quant_cfg = {**legacy_quant_cfg, **quant_cfg}
         config["quantization_config"] = quant_cfg
     fmt = detect_format(model_path, config)
+    vptq_shapes = read_vptq_weight_shapes(model_path) if fmt == FORMAT.VPTQ.value else None
     raw_e4m3_scales = (
         str(quant_cfg.get("method") or quant_cfg.get("quant_method") or "").lower()
         == METHOD.NVFP4.value
@@ -2580,7 +2711,9 @@ def dequantize_model(
             device=open_device,
             weight_map=index.get("weight_map", {}) if isinstance(index, dict) else None,
         )
-        if fmt in {"fp8", "nvfp8", "nvfp4", "mxfp4", "mxfp8", "mixed-mx", "gptq", "awq", "sinq", "qqq"}
+        if fmt in {
+            "fp8", "nvfp8", "nvfp4", "mxfp4", "mxfp8", "mixed-mx", "gptq", "awq", "sinq", "qqq", "vptq"
+        }
         else None
     )
 
@@ -2596,6 +2729,11 @@ def dequantize_model(
         # Older exports could decode SINQ as GPTQ and publish weights without
         # the column scale. Their manifests have no SINQ format marker.
         resume_identity["format"] = fmt
+    if vptq_shapes is not None:
+        # Shapes, layout options and inter-shard lookups affect the decoded
+        # weights even if every safetensors file itself is unchanged.
+        metadata = json.dumps([vptq_shapes, quant_cfg, index], sort_keys=True).encode("utf-8")
+        resume_identity["source"]["vptq_metadata_sha256"] = hashlib.sha256(metadata).hexdigest()
     resume_shards = (
         _reusable_resume_shards(output_path, resume_identity) if resume else set()
     )
@@ -2681,6 +2819,16 @@ def dequantize_model(
                         tensor_lookup=tensor_lookup,
                         ignored_layers=ignored_layers,
                     )
+            elif fmt == "vptq":
+                tensors = convert_vptq_file(
+                    path,
+                    target_dtype,
+                    quant_cfg,
+                    open_device,
+                    ignored_layers=ignored_layers,
+                    tensor_lookup=tensor_lookup,
+                    shapes=vptq_shapes,
+                )
             elif fmt == "qqq":
                 tensors = convert_qqq_file(
                     path,
