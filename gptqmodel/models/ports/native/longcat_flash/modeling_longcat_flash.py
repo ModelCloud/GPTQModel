@@ -71,7 +71,7 @@ class LongcatFlashTopkRouter(_LongcatRouter):
     def __init__(self, config):
         super().__init__(
             config.hidden_size, config.n_routed_experts + config.zero_expert_num, config.moe_topk,
-            config.routed_scaling_factor, getattr(config, "router_bias", False),
+            config.routed_scaling_factor, config.router_bias,
         )
 
     def forward(self, hidden_states):
