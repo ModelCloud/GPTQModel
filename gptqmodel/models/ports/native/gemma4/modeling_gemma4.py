@@ -9,7 +9,6 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers import initialization as init
-from gptqmodel_torch.activations import ACT2FN
 from transformers.integrations.moe import use_experts_implementation
 from transformers.modeling_outputs import BaseModelOutputWithPast, BaseModelOutputWithPooling
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
@@ -18,24 +17,57 @@ from transformers.utils import can_return_tuple
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
+from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.gemma4_media import (
     AudioTowerLayers as AudioTowerLayers,
-    VisionTowerLayers as VisionTowerLayers,
-    Gemma4ClippableLinear as Gemma4ClippableLinear,
-    Gemma4AudioSubSampleConvProjectionLayer as Gemma4AudioSubSampleConvProjectionLayer,
-    Gemma4AudioSubSampleConvProjection as Gemma4AudioSubSampleConvProjection,
-    Gemma4AudioRelPositionalEncoding as Gemma4AudioRelPositionalEncoding,
+)
+from gptqmodel_torch.gemma4_media import (
     Gemma4AudioAttention as Gemma4AudioAttention,
+)
+from gptqmodel_torch.gemma4_media import (
     Gemma4AudioFeedForward as Gemma4AudioFeedForward,
-    Gemma4AudioLightConv1d as Gemma4AudioLightConv1d,
+)
+from gptqmodel_torch.gemma4_media import (
     Gemma4AudioLayer as Gemma4AudioLayer,
-    Gemma4VisionPatchEmbedder as Gemma4VisionPatchEmbedder,
-    Gemma4VisionRotaryEmbedding as Gemma4VisionRotaryEmbedding,
+)
+from gptqmodel_torch.gemma4_media import (
+    Gemma4AudioLightConv1d as Gemma4AudioLightConv1d,
+)
+from gptqmodel_torch.gemma4_media import (
+    Gemma4AudioRelPositionalEncoding as Gemma4AudioRelPositionalEncoding,
+)
+from gptqmodel_torch.gemma4_media import (
+    Gemma4AudioSubSampleConvProjection as Gemma4AudioSubSampleConvProjection,
+)
+from gptqmodel_torch.gemma4_media import (
+    Gemma4AudioSubSampleConvProjectionLayer as Gemma4AudioSubSampleConvProjectionLayer,
+)
+from gptqmodel_torch.gemma4_media import (
+    Gemma4ClippableLinear as Gemma4ClippableLinear,
+)
+from gptqmodel_torch.gemma4_media import (
     Gemma4VisionAttention as Gemma4VisionAttention,
-    Gemma4VisionMLP as Gemma4VisionMLP,
-    Gemma4VisionEncoderLayer as Gemma4VisionEncoderLayer,
+)
+from gptqmodel_torch.gemma4_media import (
     Gemma4VisionEncoder as Gemma4VisionEncoder,
+)
+from gptqmodel_torch.gemma4_media import (
+    Gemma4VisionEncoderLayer as Gemma4VisionEncoderLayer,
+)
+from gptqmodel_torch.gemma4_media import (
+    Gemma4VisionMLP as Gemma4VisionMLP,
+)
+from gptqmodel_torch.gemma4_media import (
+    Gemma4VisionPatchEmbedder as Gemma4VisionPatchEmbedder,
+)
+from gptqmodel_torch.gemma4_media import (
     Gemma4VisionPooler as Gemma4VisionPooler,
+)
+from gptqmodel_torch.gemma4_media import (
+    Gemma4VisionRotaryEmbedding as Gemma4VisionRotaryEmbedding,
+)
+from gptqmodel_torch.gemma4_media import (
+    VisionTowerLayers as VisionTowerLayers,
 )
 from gptqmodel_torch.nn import scaled_embedding_ids
 
@@ -120,13 +152,13 @@ class Gemma4TextDecoderLayer(Gemma4UnifiedTextDecoderLayer):
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
         size = config.hidden_size
-        self.hidden_size_per_layer_input = getattr(config, "hidden_size_per_layer_input", 0)
+        self.hidden_size_per_layer_input = config.hidden_size_per_layer_input
         if self.hidden_size_per_layer_input:
             self.act_fn = ACT2FN[config.hidden_activation]
             self.per_layer_input_gate = nn.Linear(size, self.hidden_size_per_layer_input, bias=False)
             self.per_layer_projection = nn.Linear(self.hidden_size_per_layer_input, size, bias=False)
             self.post_per_layer_input_norm = Gemma3nRMSNorm(size, config.rms_norm_eps)
-        self.enable_moe_block = getattr(config, "enable_moe_block", False)
+        self.enable_moe_block = config.enable_moe_block
         if self.enable_moe_block:
             self.router = Gemma4TextRouter(config)
             self.experts = Gemma4TextExperts(config)
