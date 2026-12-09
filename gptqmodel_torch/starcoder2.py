@@ -4,6 +4,7 @@
 
 from torch import nn
 
+from .activations import ACT2FN
 from .dense_decoder_config import starcoder2_config
 from .llama import _Attention, _Layer, _StandaloneDecoder, packed_linear
 
@@ -15,15 +16,7 @@ class _Starcoder2MLP(nn.Module):
         bias = config["use_bias"]
         self.c_fc = packed_linear(config, width, inner, group, bias)
         self.c_proj = packed_linear(config, inner, width, group, bias)
-        act = config["hidden_act"]
-        if act in ("gelu_pytorch_tanh", "gelu"):
-            self.act = nn.GELU(approximate="tanh" if act == "gelu_pytorch_tanh" else "none")
-        elif act == "relu":
-            self.act = nn.ReLU()
-        elif act == "silu":
-            self.act = nn.SiLU()
-        else:
-            raise ValueError(f"Unsupported Starcoder2 hidden_act {act!r}")
+        self.act = ACT2FN[config["hidden_act"]]
 
     def forward(self, x):
         return self.c_proj(self.act(self.c_fc(x)))
