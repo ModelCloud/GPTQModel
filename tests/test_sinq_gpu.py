@@ -814,3 +814,41 @@ def test_sinq_device_dense_fallback_keeps_wide_decode_on_scaled_overflow(monkeyp
     assert calls == [torch.float32]
     assert torch.isfinite(actual).all()
     torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")], ids=("nan", "inf", "-inf"))
+@pytest.mark.parametrize("tiling_mode", ["1d", "2d"])
+def test_sinq_device_rejects_non_finite_source_weight(value, tiling_mode):
+    linear = nn.Linear(64, 32, bias=False, dtype=torch.float32, device=_device())
+    with torch.no_grad():
+        linear.weight.fill_(value)
+    task = SINQ(
+        linear,
+        SINQConfig(
+            bits=4,
+            group_size=32,
+            tiling_mode=tiling_mode,
+            kurtosis_threshold=None,
+        ),
+    )
+
+    with pytest.raises(
+        ValueError, match=r"^SINQ: source weight contains non-finite values$"
+    ):
+        task.quantize()
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")], ids=("nan", "inf", "-inf"))
+def test_rtn_device_rejects_non_finite_source_weight(value):
+    from gptqmodel.quantization import RTNConfig
+    from gptqmodel.quantization.rtn import RTN
+
+    linear = nn.Linear(64, 32, bias=False, dtype=torch.float32, device=_device())
+    with torch.no_grad():
+        linear.weight.fill_(value)
+    task = RTN(linear, RTNConfig(bits=4, group_size=32))
+
+    with pytest.raises(
+        ValueError, match=r"^RTN: source weight contains non-finite values$"
+    ):
+        task.quantize()
