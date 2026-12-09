@@ -94,13 +94,14 @@ class GraniteMoeHybridDecoderLayer(GradientCheckpointingLayer):
         self.block_sparse_moe = GraniteMoeHybridMoE(config) if config.num_local_experts else None
         self.shared_mlp = GraniteMoeHybridMLP(config) if config.shared_intermediate_size else None
         if config.layer_types[layer_idx] == "full_attention":
+            self.mamba = None
             self.self_attn = GraniteMoeHybridAttention(config, layer_idx)
         else:
             self.mamba = GraniteMoeHybridMambaLayer(config, layer_idx)
 
     def forward(self, hidden_states, attention_mask=None, position_embeddings=None, cache=None, **kwargs):
         x = self.input_layernorm(hidden_states)
-        if hasattr(self, "mamba"):
+        if self.mamba is not None:
             delta = self.mamba(x, cache=cache, attention_mask=attention_mask)
         else:
             delta, _ = self.self_attn(
