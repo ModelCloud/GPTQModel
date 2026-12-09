@@ -264,7 +264,7 @@ class KimiMLAAttention(nn.Module):
         self.num_key_value_heads = config.num_key_value_heads
         self.num_key_value_groups = self.num_heads // self.num_key_value_heads
 
-        self.attention_dropout = getattr(config, "attention_dropout", 0.0)
+        self.attention_dropout = config.attention_dropout
 
         try:
             self.q_lora_rank = config.q_lora_rank
