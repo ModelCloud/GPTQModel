@@ -20,6 +20,7 @@ from typing import Union
 from transformers import PretrainedConfig
 from transformers.utils import logging
 
+from ..native.qwen2.configuration_qwen2 import Qwen2Config
 from ..native.qwen3.configuration_qwen3 import Qwen3Config
 from ..native.whisper.configuration_whisper import WhisperConfig
 from .modeling_navit_siglip import SiglipVisionConfig
@@ -178,6 +179,25 @@ class MiniCPMTTSConfig(PretrainedConfig):
 
 class MiniCPMOConfig(Qwen3Config):
     model_type = "minicpmo"
+    scale_emb: float = 1.0
+
+    @staticmethod
+    def normalize_decoder_scale(config):
+        if not hasattr(config, "scale_emb"):
+            config.scale_emb = 1.0
+
+    def decoder_config(self):
+        values = self.to_dict()
+        values["scale_emb"] = self.scale_emb
+        values.pop("model_type", None)
+        values["attn_implementation"] = self._attn_implementation
+        if self.version == "2.6":
+            return Qwen2Config(**values)
+        for key in ("vision_config", "audio_config", "tts_config", "slice_config", "auto_map", "architectures"):
+            values.pop(key, None)
+        values["head_dim"] = self.head_dim or self.hidden_size // self.num_attention_heads
+        return Qwen3Config(**values)
+
     keys_to_ignore_at_inference = ["cache"]
 
     default_vision_config = {
