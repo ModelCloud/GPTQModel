@@ -333,3 +333,10 @@ def mellum_config(config):
             "sliding_attention": {"rope_theta": 10000.0},
         }
     return config
+
+
+def klear_config(config):
+    shared = config.get("n_shared_experts", 1)
+    if type(shared) is not int or shared < 0:
+        raise ValueError("n_shared_experts must be a nonnegative integer")
+    return {"norm_topk_prob": True, **config, "n_shared_experts": shared}
