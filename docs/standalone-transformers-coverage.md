@@ -986,3 +986,32 @@ flowchart TD
 A causal architecture, `language_model_only: true`, or the exact legacy Qwen4-Exp 35B text geometry selects the standalone text layout and requires decoder tensors directly under `model`. The conditional generator checks the outer and nested architecture types and expects decoder tensors under `model.language_model`. The packed loader verifies the selected tensor keys and shapes in both cases. Qwen4 cases in `tests/test_standalone_qwen2_vl.py` compare mixed-media logits, independent cached continuations and interleaved generation for reduced INT4 checkpoints.
 
 The original Qwen3.8-Flash-Next config and 131 safetensors headers resolve to 75,132 standalone source tensors after expert and PLE normalization. Their canonical name and shape inventory has SHA-256 `2dab288125205578b53f0ce86d35e4d990e50da9de651cc35264878ccb1ffb62`. [Pinned Qwen3.8-Flash-Next checkpoint](https://huggingface.co/Qwen/Qwen3.8-Flash-Next/tree/21a7c3ca68484a9987d62fd51b78130d9b9a11f8)
+
+## Hymba Base and Instruct
+
+The `hymba` route converts NVIDIA’s dense 1.5B Base and Instruct checkpoints to weight-only INT4 AWQ GEMM or GPTQ v2. Use `group_size=32` or `64` for the released 1,600-channel input. The fused attention and SSM projections and the expert MLP projections are packed. The convolution, SSM coefficient and time-step projections, norms, learned memory embeddings, and tied vocabulary weights stay in floating point. Calibrated GPTQ is still available through the integrated Hymba model.
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Dense release conversion | Unsupported | AWQ GEMM or GPTQ v2 |
+| Packed inference | Unsupported | CPU and CUDA prefill and append with global, sliding and shared KV |
+| Continuous dispatch | Unsupported | Logical text pages, request-local convolution and recurrent state, and radix prefix reuse for released fixed NTK configs |
+
+```mermaid
+flowchart TD
+    A[Text tokens and learned memory vectors] --> B[Fused attention and SSM projection]
+    B --> C[Producer K and V]
+    C --> D[Global or sliding text pages]
+    C --> E[Learned memory in prefix pages]
+    D --> F[Producer and consumer attention]
+    E --> F
+    B --> G[Short convolution and selective scan]
+    G --> H[Request-local recurrent state]
+    F --> I[Normalize and average both branches]
+    G --> I
+    I --> J[Expert MLP and logits for text tokens]
+```
+
+Text pages follow tokenizer positions. The model inserts learned memory in its physical timeline, so attention can keep memory keys visible after earlier text leaves the local window. Only a KV producer writes its group’s keys and values. A producer retains full text history when one of its consumers uses global attention. The radix index replays the same fixed memory and recurrent state for prompts sharing a text prefix.
+
+Both released safetensors headers contain 611 BF16 tensors and share canonical name-and-shape SHA-256 `5feca650c966d932355c705dd2139a9f616b6fc199bcf41cd593dd78ae5635ca`. The packed path was verified on reduced models and a 60-tensor Instruct subset with three released-width layers, all 128 memory vectors and a reduced vocabulary. [Pinned Base checkpoint](https://huggingface.co/nvidia/Hymba-1.5B-Base/tree/c085c63815412892a7af9d0b53fad3421b2abdf8) · [Pinned Instruct checkpoint](https://huggingface.co/nvidia/Hymba-1.5B-Instruct/tree/bc2d2b43bc73d62ad8bfc9e6a3dcc26ab0795e77)
