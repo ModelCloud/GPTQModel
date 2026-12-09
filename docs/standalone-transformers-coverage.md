@@ -443,6 +443,31 @@ AWQ GEMM and GPTQ v2 pack the text projections. The audio tower, projector,
 token embedding, and language head stay dense. The full 300M LLM safetensors
 inventory contains 533 FP32 tensors. [Pinned OmniASR LLM checkpoint](https://huggingface.co/hf-audio/omniasr-llm-300m-v2/tree/5f8ae505a4872fdea051017b8d15ba35adefe353)
 
+## Decode Qwen2.5-Omni Thinker text from prepared media
+
+The `qwen2_5_omni` route converts the official 3B and 7B checkpoints to AWQ GEMM or GPTQ v2 and generates text on CPU or CUDA. Supply token IDs with the released media wrappers and expanded placeholders. Image and video inputs are flattened patches with their corresponding `image_grid_thw` or `video_grid_thw`. Video timing uses `video_second_per_grid`, with one second per temporal patch by default. Audio inputs are padded log-Mel tensors with either a frame mask or true frame lengths. A combined video and audio segment uses nested vision and audio markers and the processor’s interleaved placeholders.
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Weight-only conversion | Unsupported | `quantize_checkpoint` packs the Thinker decoder projections |
+| Media-conditioned decoding | Integrated Thinker | `load_checkpoint` runs the audio and vision towers with the packed Thinker |
+| Continuous generation | Unsupported | `ContinuousDispatch` keeps media KV and rotary offsets private and shares text-only radix pages |
+
+```mermaid
+flowchart LR
+    A[Log-Mel frames] --> B[Chunked audio encoder]
+    C[Prepared patches and grids] --> D[Windowed Qwen vision encoder]
+    B --> E[StandaloneQwen25Omni replaces media slots]
+    D --> E
+    F[Wrapped prompt token IDs] --> E
+    E --> G[Packed Qwen2 decoder with three-axis positions]
+    G --> H[Request-private paged KV and rotary offset]
+```
+
+Pass the same media fields as `processor_inputs` to `continuous_dispatch().submit`. The dispatcher takes a snapshot of the media payload. Quantization retains the speech-generation tensors in safetensors. Talker inference, waveform synthesis, raw media preprocessing, and activation-calibrated GPTQ remain on the integrated route.
+
+The three 3B shard headers contain 1,442 Thinker tensors and 252 packable decoder projections. The five 7B shard headers contain 1,346 Thinker tensors and 196 packable decoder projections. Their canonical Thinker name-and-shape SHA-256 digests are `d38ebea7aed9374ab5649fbb516d15b1ee9824c8c6d89eb38407f2aa99151601` and `4986021785b686ad90705907f52889a31fa8a5db5a17d7025ab5afe7b957080d`. [Pinned 3B checkpoint](https://huggingface.co/Qwen/Qwen2.5-Omni-3B/tree/f75b40e3da2003cdd6e1829b1f420ca70797c34e) · [Pinned 7B checkpoint](https://huggingface.co/Qwen/Qwen2.5-Omni-7B/tree/ae9e1690543ffd5c0221dc27f79834d0294cba00)
+
 ## Inspect checkpoint configs and packed tensors
 
 The standalone wheel can resolve a local config for every model type registered in GPT-QModel. Pass one or more checkpoint directories to inspect them in bulk. Each directory produces one JSON record. A failed inspection sets a nonzero exit status after the remaining directories have been inspected.

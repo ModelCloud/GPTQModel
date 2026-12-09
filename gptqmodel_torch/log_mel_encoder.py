@@ -52,7 +52,7 @@ class _AudioAttention(nn.Module):
 
 
 class _AudioLayer(nn.Module):
-    def __init__(self, config, activation):
+    def __init__(self, config, activation, *, clamp_fp16=True):
         super().__init__()
         width = config["d_model"]
         inner = config["encoder_ffn_dim"]
@@ -62,11 +62,12 @@ class _AudioLayer(nn.Module):
         self.fc1 = nn.Linear(width, inner)
         self.fc2 = nn.Linear(inner, width)
         self.activation = activation
+        self.clamp_fp16 = clamp_fp16
 
     def forward(self, x, mask):
         x = x + self.self_attn(self.self_attn_layer_norm(x), mask)
         x = x + self.fc2(self.activation(self.fc1(self.final_layer_norm(x))))
-        if x.dtype == torch.float16 and not torch.isfinite(x).all():
+        if self.clamp_fp16 and x.dtype == torch.float16 and not torch.isfinite(x).all():
             limit = torch.finfo(x.dtype).max - 1000
             x = x.clamp(-limit, limit)
         return x
