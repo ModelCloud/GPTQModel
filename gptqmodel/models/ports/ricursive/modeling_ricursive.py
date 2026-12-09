@@ -346,7 +346,7 @@ class RicursiveModel(RicursivePreTrainedModel):
         # the scale into embed_tokens.weight, so this is a no-op. This mirrors the SGLang native
         # port (sglang_ricursive) so served and trained forwards agree. It must run BEFORE the
         # value-residual seed below, whose source is the (scaled) layer-0 embeddings.
-        embed_scale = getattr(self.config, "embed_scale", None)
+        embed_scale = self.config.embed_scale
         if embed_scale is not None:
             inputs_embeds = inputs_embeds * embed_scale
 
