@@ -16,15 +16,15 @@
 """Qwen3MoE model configuration"""
 
 from huggingface_hub.dataclasses import strict
-
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
+
+from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 
 
 @auto_docstring(checkpoint="Qwen/Qwen3-30B-A3B-Base")
 @strict
-class Qwen3MoeConfig(PreTrainedConfig):
+class Qwen3MoeConfig(TokenClassificationConfig):
     r"""
     decoder_sparse_step (`int`, *optional*, defaults to 1):
         The frequency of the MoE layer.
