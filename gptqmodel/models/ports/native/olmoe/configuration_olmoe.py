@@ -19,10 +19,12 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..decoder_geometry import InferredHeadDim
+
 
 @auto_docstring(checkpoint="allenai/OLMoE-1B-7B-0924")
 @strict
-class OlmoeConfig(PreTrainedConfig):
+class OlmoeConfig(InferredHeadDim, PreTrainedConfig):
     r"""
     clip_qkv (`float`, *optional*):
         If not `None`, elements of query, key and value attention states are clipped so that their
@@ -63,6 +65,7 @@ class OlmoeConfig(PreTrainedConfig):
     intermediate_size: int = 2048
     num_hidden_layers: int = 16
     num_attention_heads: int = 16
+    head_dim: int | None = None
     num_key_value_heads: int | None = None
     hidden_act: str = "silu"
     max_position_embeddings: int = 4096

@@ -22,10 +22,12 @@ from transformers.utils import auto_docstring
 
 from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 
+from ..decoder_geometry import InferredHeadDim
+
 
 @auto_docstring(checkpoint="microsoft/phi-1")
 @strict
-class PhiConfig(TokenClassificationConfig):
+class PhiConfig(InferredHeadDim, TokenClassificationConfig):
     r"""
     qk_layernorm (`bool`, *optional*, defaults to `False`):
         Whether or not to normalize the Queries and Keys after projecting the hidden states.
@@ -66,6 +68,7 @@ class PhiConfig(TokenClassificationConfig):
     intermediate_size: int = 8192
     num_hidden_layers: int = 24
     num_attention_heads: int = 32
+    head_dim: int | None = None
     num_key_value_heads: int | None = None
     resid_pdrop: float | int = 0.0
     embd_pdrop: float | int = 0.0

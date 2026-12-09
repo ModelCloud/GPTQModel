@@ -22,10 +22,12 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..decoder_geometry import InferredHeadDim
+
 
 @auto_docstring(checkpoint="microsoft/Phi-3.5-MoE-instruct")
 @strict
-class PhimoeConfig(PreTrainedConfig):
+class PhimoeConfig(InferredHeadDim, PreTrainedConfig):
     r"""
     num_local_experts (`int`, *optional*, defaults to 16):
         Number of experts per Sparse MLP layer.
@@ -66,6 +68,7 @@ class PhimoeConfig(PreTrainedConfig):
     intermediate_size: int = 6400
     num_hidden_layers: int = 32
     num_attention_heads: int = 32
+    head_dim: int | None = None
     num_key_value_heads: int = 8
     hidden_act: str = "silu"
     max_position_embeddings: int = 4096 * 32
