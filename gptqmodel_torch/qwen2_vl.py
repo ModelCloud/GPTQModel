@@ -16,11 +16,12 @@ from .qwen_config import qwen2_vl_config, qwen2_vl_headless_config
 
 class _MultimodalPositions:
     select_axes = staticmethod(select_multimodal_rotary)
+    rotary_axes = 3
 
     def validate_position_ids(self, position_ids, batch, length):
         if (
             position_ids.ndim == 3
-            and position_ids.size(0) == 3
+            and position_ids.size(0) == self.rotary_axes
             and position_ids.size(1) in (1, batch)
             and position_ids.size(2) == length
         ):

@@ -108,9 +108,11 @@ class _VisionMLP(nn.Module):
 
 
 class _VisionLayer(nn.Module):
+    attention_class = _VisionAttention
+
     def __init__(self, config):
         super().__init__()
-        self.self_attn = _VisionAttention(config)
+        self.self_attn = self.attention_class(config)
         self.layer_norm1 = nn.LayerNorm(config["hidden_size"], eps=config["layer_norm_eps"])
         self.mlp = _VisionMLP(config)
         self.layer_norm2 = nn.LayerNorm(config["hidden_size"], eps=config["layer_norm_eps"])
