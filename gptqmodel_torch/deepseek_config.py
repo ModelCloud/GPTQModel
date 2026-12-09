@@ -274,3 +274,39 @@ def flint_config(config):
         mlp_layer_types=["dense" if i in dense or (i + 1) % step else "sparse" for i in range(layers)],
     )
     return expert_layer_config(settings)
+
+
+def longcat_flash_config(config):
+    settings = {
+        "router_bias": False, "mla_scale_q_lora": True, "mla_scale_kv_lora": True,
+        "num_layers": 28, "ffn_hidden_size": 12288, "expert_ffn_hidden_size": 2048,
+        "n_routed_experts": 512, "zero_expert_num": 256, "moe_topk": 12, "routed_scaling_factor": 6.0,
+        "q_lora_rank": 1536, "kv_lora_rank": 512, "qk_rope_head_dim": 64, "qk_nope_head_dim": 128,
+        "v_head_dim": 128, "rms_norm_eps": 1e-5, "rope_theta": 1e7, **config,
+    }
+    if settings.get("attention_method", "MLA") != "MLA" or settings.get("sliding_window") is not None:
+        raise ValueError("LongCat Flash requires full causal MLA")
+    if settings.get("zero_expert_type", "identity") != "identity":
+        raise ValueError("LongCat Flash requires identity skip experts")
+    if settings.get("architectures") == ["LongcatCausalLM"]:
+        settings["architectures"] = ["LongcatFlashForCausalLM"]
+    settings["num_hidden_layers"] = _positive_int(settings["num_layers"], "num_layers")
+    settings["head_dim"] = settings["qk_rope_head_dim"]
+    settings["intermediate_size"] = settings["ffn_hidden_size"]
+    settings["moe_intermediate_size"] = _positive_int(settings["expert_ffn_hidden_size"], "expert_ffn_hidden_size")
+    routed = _positive_int(settings["n_routed_experts"], "n_routed_experts")
+    skip = settings["zero_expert_num"] or 0
+    if type(skip) is not int or skip < 0:
+        raise ValueError("LongCat Flash zero_expert_num must be a nonnegative integer")
+    settings["zero_expert_num"] = skip
+    top_k = _positive_int(settings["moe_topk"], "moe_topk")
+    if top_k > routed + skip:
+        raise ValueError("LongCat Flash moe_topk exceeds its learned and identity routes")
+    settings["num_experts_per_tok"] = top_k
+    rope = settings.get("rope_parameters") or settings.get("rope_scaling")
+    if isinstance(rope, dict) and rope.get("rope_type", rope.get("type")) == "deepseek_yarn":
+        settings["rope_parameters"] = {
+            key: "yarn" if key in ("rope_type", "type") and value == "deepseek_yarn" else value
+            for key, value in rope.items()
+        }
+    return mla_config(settings)
