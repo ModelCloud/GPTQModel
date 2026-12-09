@@ -56,15 +56,17 @@ class GptOssExperts(nn.Module):
         return output.reshape_as(hidden_states)
 
 
-class GptOssTopKRouter(nn.Linear):
+class GptOssTopKRouter(nn.Module):
     def __init__(self, config):
-        super().__init__(config.hidden_size, config.num_local_experts, bias=True)
+        super().__init__()
         self.top_k = config.num_experts_per_tok
         self.num_experts = config.num_local_experts
         self.hidden_dim = config.hidden_size
+        self.weight = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim))
+        self.bias = nn.Parameter(torch.zeros(self.num_experts))
 
     def forward(self, hidden_states):
-        logits = super().forward(hidden_states.reshape(-1, self.hidden_dim))
+        logits = F.linear(hidden_states.reshape(-1, self.hidden_dim), self.weight, self.bias)
         values, ids = logits.topk(self.top_k, dim=-1)
         return logits, values.softmax(-1), ids
 
@@ -173,6 +175,9 @@ class GptOssPreTrainedModel(mixtral.MixtralPreTrainedModel):
 
     def _init_weights(self, module):
         super()._init_weights(module)
+        if isinstance(module, GptOssTopKRouter):
+            nn.init.normal_(module.weight, std=self.config.initializer_range)
+            nn.init.zeros_(module.bias)
         if isinstance(module, GptOssExperts):
             nn.init.normal_(module.gate_up_proj, std=self.config.initializer_range)
             nn.init.normal_(module.down_proj, std=self.config.initializer_range)

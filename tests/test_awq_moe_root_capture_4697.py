@@ -91,7 +91,12 @@ def _build_tiny_model(model_type: str, model_dir):
 
     config = _tiny_config(model_type)
     torch.manual_seed(0)
-    AutoModelForCausalLM.from_config(config).save_pretrained(model_dir)
+    model = AutoModelForCausalLM.from_config(config)
+    if model_type == "gpt_oss":
+        with torch.no_grad():
+            for layer in model.model.layers:
+                layer.mlp.router.bias.copy_(torch.linspace(-0.0625, 0.0625, config.num_local_experts))
+    model.save_pretrained(model_dir)
     _write_tokenizer(model_dir)
     return config
 
@@ -135,6 +140,20 @@ def test_declared_moe_root_capture_drives_gate_up_group(
         dtype=torch.float16,
     )
     model.quantize(CalibrationConfig(dataset=_calibration(), batch_size=4, min_length=1))
+
+    if model_type == "gpt_oss":
+        from gptqmodel.models.ports.native.gpt_oss.modeling_gpt_oss import GptOssTopKRouter
+
+        bias = torch.linspace(-0.0625, 0.0625, num_experts).half()
+        for layer in model.model.model.layers:
+            router = layer.mlp.router
+            assert isinstance(router, GptOssTopKRouter)
+            with torch.inference_mode():
+                logits, weights, indices = router(router.weight.new_zeros(1, 3, config.hidden_size))
+            expected_indices = bias.argsort(descending=True, stable=True)[:config.num_experts_per_tok]
+            torch.testing.assert_close(logits.cpu(), bias.expand(3, -1), rtol=0, atol=0)
+            torch.testing.assert_close(indices.cpu(), expected_indices.expand(3, -1))
+            torch.testing.assert_close(weights.cpu(), bias[expected_indices].softmax(-1).expand(3, -1))
 
     rows = {
         (int(row["layer"]), str(row["module"])): row
