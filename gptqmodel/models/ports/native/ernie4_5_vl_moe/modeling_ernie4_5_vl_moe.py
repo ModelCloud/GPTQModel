@@ -224,6 +224,11 @@ class Ernie4_5_VLMoeTextRotaryEmbedding(core.Ernie4_5_MoeRotaryEmbedding):
         return torch.cat((spatial[::2], spatial[1::2], freq[row + col :])), scale
 
     def forward(self, x, position_ids):
+        # Replay callers such as the AWQ scale search pass the decoder's
+        # (batch, sequence) positions. The mrope layout needs one row per axis,
+        # matching the text model's own expansion before it calls this module.
+        if position_ids.ndim == 2:
+            position_ids = position_ids.unsqueeze(0).expand(3, -1, -1)
         cos, sin = super().forward(x, position_ids)
         row, col, time = self.config.rope_parameters.get("mrope_section", (22, 22, 20))
 
