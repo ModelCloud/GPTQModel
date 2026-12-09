@@ -51,7 +51,9 @@ def _rope_config(config):
         "hunyuan_v1_dense", "hunyuan_v1_moe",
     ) and kind in ("linear", "dynamic")
     if kind not in ("default", "llama3") and not (scaled_rotary or linear) and not (
-        kind == "yarn" and (mla or config["model_type"] in ("qwen2", "qwen3", "qwen3_moe", "mellum", "ministral3", "olmo3", "exaone", "exaone4"))
+        kind == "yarn" and (mla or config["model_type"] in (
+            "qwen2", "qwen3", "qwen3_moe", "mellum", "ministral3", "olmo3", "exaone", "exaone4", "solar_open",
+        ))
     ):
         raise ValueError(f"Unsupported rotary type {kind!r}")
     fields = {"type", "rope_type", "rope_theta", "partial_rotary_factor"}
@@ -183,6 +185,7 @@ def _validate(config, family, *, dense_projections=False):
         "axk1": "AXK1",
         "deepseek_v2": "DeepseekV2",
         "glm4_moe": "Glm4Moe",
+        "solar_open": "SolarOpen",
         "deepseek_v3": "DeepseekV3",
         "deepseek_v32": "DeepseekV32",
         "kimi_k2": "DeepseekV3",
@@ -983,6 +986,7 @@ _DECODERS = {
     "deepseek_v32": (".deepseek_v32", "StandaloneDeepseekV32"),
     "deepseek_v4": (".deepseek_v4", "StandaloneDeepseekV4"),
     "sarvam_moe": (".glm4_moe", "StandaloneSarvamMoE"),
+    "solar_open": (".glm4_moe", "StandaloneSolarOpen"),
     "sarvam_mla": (".deepseek", "StandaloneSarvamMLA"),
     "kimi_k2": (".deepseek", "StandaloneKimiK2"),
     "codegen": (".classic_gpt", "StandaloneCodeGen"),

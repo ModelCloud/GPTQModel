@@ -359,6 +359,10 @@ DeciLM and Nemotron-NAS use the key and value head count, projection groups, and
 
 The registered TrOCR, MVP, and BigBird-Pegasus causal heads can condition on prepared encoder hidden states. RoCBert accepts prompt-aligned shape and pronunciation IDs along with tokens, preserving those features for each request. GLM-4 MoE and Sarvam-30B use the released expert layouts, and Sarvam's fused source query, key, and value rows are read as bounded safetensors ranges. Youtu uses DeepSeek-style latent KV and a separate calibration group for each low-rank projection input.
 
+Solar Open 100B shares the grouped-query expert layers used by GLM-4 MoE. The decoder uses the released full-head YaRN tables and keeps router weights and expert score corrections in FP32 during inference. The standalone converter accepts released split experts or fused expert banks and writes weight-only INT4 AWQ GEMM or GPTQ v2. Continuous dispatch reuses paged KV across prompts with a shared radix prefix.
+
+The pinned Solar Open inventory matches all 18,963 tensor keys and shapes, including 18,768 quantizable projections. The canonical name and shape inventory has SHA-256 `5cbd554af1501288ef5ed783c5cb508c92bf8f644de6d4659720cbf74289d3f7`. [Pinned Upstage checkpoint](https://huggingface.co/upstage/Solar-Open-100B/tree/1f591439b14055004d1a5d1a975608953a022fea)
+
 | Standalone entry point | Configuration selected by this expansion | Retained request state |
 | --- | --- | --- |
 | `load_checkpoint` for MPT, InternLM2, and Emu3 text | Fused QKV, grouped QKV, and Llama-style attention respectively | Paged KV |
