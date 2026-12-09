@@ -55,6 +55,10 @@ class HYV4VLVisionConfig(HunYuanVLVisionConfig):
     num_hidden_layers: int = 40
     out_hidden_size: int = 6144
 
+    def __post_init__(self, **kwargs):
+        self.max_vit_seq_len = (self.max_image_size // self.patch_size) ** 2
+        super().__post_init__(**kwargs)
+
 
 class HYV4VLConfig(PreTrainedConfig):
     model_type = "hy_v4_vl"
