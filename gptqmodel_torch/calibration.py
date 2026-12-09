@@ -326,6 +326,8 @@ def _mla_projection_groups(attention, path):
 
 class _MlaPlan(_RoutedGatedPlan):
     def attention_groups(self, layer):
+        if hasattr(layer.self_attn, "k_proj"):
+            return super().attention_groups(layer)
         return (*_mla_projection_groups(layer.self_attn, "self_attn"), self.groups[1])
 
 
@@ -468,6 +470,7 @@ _CALIBRATION_PLANS.update(dict.fromkeys(("granitemoe", "granitemoeshared", "gran
 _CALIBRATION_PLANS["longcat_flash"] = _LongcatPlan()
 _CALIBRATION_PLANS["dots3_note"] = _Dots3NotePlan(layers="model.language_model.layers", shared_path="mlp.shared_experts")
 _CALIBRATION_PLANS["dots3_note_text"] = _Dots3NotePlan(shared_path="mlp.shared_experts")
+_CALIBRATION_PLANS["deepseek_vl_v2"] = _MlaPlan(layers="language.model.layers", shared_path="mlp.shared_experts")
 _CALIBRATION_PLANS.update(dict.fromkeys(
     ("kolibri1", "kolibri1_1"), _KolibriPlan(shared_path="mlp.shared_experts"),
 ))

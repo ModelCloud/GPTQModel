@@ -12,7 +12,7 @@ from .attention import eager_gqa, split_heads
 from .checkpoint import CheckpointIndexView
 from .deepseek_config import _validate_groups as _validate_groups
 from .deepseek_config import deepseek_config, sarvam_mla_config, youtu_config
-from .llama import _MLP, _Layer, _RMSNorm, _StandaloneDecoder, packed_linear
+from .llama import _MLP, _Attention, _Layer, _RMSNorm, _StandaloneDecoder, packed_linear
 from .mixtral import apply_experts, normalize_expert_index
 from .mla import deepseek_v2_topk, deepseek_v3_topk, expand_mla_key_value, rotate_complex_pairs
 from .nn import apply_rotary_prefix
@@ -126,7 +126,9 @@ class _RoutedMLP(nn.Module):
         super().__init__()
         self.config = config
         count = config["n_routed_experts"]
-        self.v2 = self.softmax_routing or config["model_type"] == "deepseek_v2"
+        self.v2 = self.softmax_routing or (
+            config["model_type"] == "deepseek_v2" and config.get("topk_method") != "noaux_tc"
+        )
         self.gate = nn.Linear(config["hidden_size"], count, bias=False)
         if not self.v2:
             module, _, name = self.router_bias_path.rpartition(".")
@@ -224,11 +226,19 @@ class StandaloneDeepseekV3(_GroupedExpertDecoder):
         super().__init__(deepseek_config(config, self.family))
 
     def rotary_embeddings(self, position_ids, dtype):
-        return super().rotary_embeddings(position_ids, torch.float32 if self.family == "deepseek_v2" else dtype)
+        wide = self.family == "deepseek_v2" and self.config.get("use_mla", True)
+        return super().rotary_embeddings(position_ids, torch.float32 if wide else dtype)
+
+
+class _DeepseekV2Layer(_DeepseekLayer):
+    def __init__(self, config, index, heads, kv_heads, head_dim, group):
+        attention = None if config.get("use_mla", True) else _Attention(config, index, heads, kv_heads, head_dim, group)
+        super().__init__(config, index, heads, kv_heads, head_dim, group, attention=attention)
 
 
 class StandaloneDeepseekV2(StandaloneDeepseekV3):
     family = "deepseek_v2"
+    layer_class = _DeepseekV2Layer
 
 
 class StandaloneKimiK2(StandaloneDeepseekV3):

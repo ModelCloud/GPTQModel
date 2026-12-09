@@ -4,7 +4,7 @@
 
 from types import SimpleNamespace
 
-from .model_config import _positive_int, _rope_config, mla_config
+from .model_config import _positive_int, _rope_config, attention_head_dim, mla_config
 
 
 def expert_layer_config(config):
@@ -62,13 +62,27 @@ def deepseek_config(config, family):
         raise ValueError("Kimi-K2 requires n_group == topk_group")
     if config.get("sliding_window") is not None:
         raise ValueError("DeepSeek MLA requires full causal attention")
-    if v2 and (settings.get("ep_size", 1) != 1 or settings.get("scoring_func", "softmax") != "softmax"):
-        raise ValueError("DeepSeek V2 requires local experts with softmax routing")
-    if v2 and settings.get("topk_method", "greedy") not in ("greedy", "group_limited_greedy"):
-        raise ValueError("Unsupported DeepSeek V2 expert routing method")
+    if type(settings.get("use_mla", True)) is not bool or (not v2 and not settings.get("use_mla", True)):
+        raise ValueError("Only DeepSeek V2 can use grouped-query attention")
+    corrected = False
     if v2:
+        method = settings.get("topk_method", "greedy")
+        corrected = method == "noaux_tc"
+        expected_score = "sigmoid" if corrected else "softmax"
+        if (
+            settings.get("ep_size", 1) != 1 or settings.get("scoring_func", "softmax") != expected_score
+            or method not in ("greedy", "group_limited_greedy", "noaux_tc")
+        ):
+            raise ValueError("Unsupported DeepSeek V2 expert routing")
         _positive_int(settings.get("moe_layer_freq", 1), "moe_layer_freq")
-    _validate_groups(settings, v2)
+    _validate_groups(settings, v2 and not corrected)
+    if corrected and settings["num_experts_per_tok"] == 1:
+        settings["norm_topk_prob"] = False
+    if v2 and not settings.get("use_mla", True):
+        width = _positive_int(settings.get("hidden_size"), "hidden_size")
+        heads = _positive_int(settings.get("num_attention_heads"), "num_attention_heads")
+        settings["head_dim"] = attention_head_dim(None, width, heads)
+        return expert_layer_config(settings)
     settings["head_dim"] = settings["qk_rope_head_dim"]
     return mla_config(expert_layer_config(settings))
 

@@ -762,6 +762,7 @@ _DECODERS = {
     "dots3_note": (".dots3_note", "StandaloneDots3Note"),
     "dots3_note_text": (".dots3_note", "StandaloneDots3NoteText"),
     "deepseek_v2": (".deepseek", "StandaloneDeepseekV2"),
+    "deepseek_vl_v2": (".deepseek_vl2", "StandaloneDeepseekVLV2"),
     "axk1": (".axk1", "StandaloneAXK1"),
     "axk2": (".axk2", "StandaloneAXK2"),
     "deepseek_v3": (".deepseek", "StandaloneDeepseekV3"),
