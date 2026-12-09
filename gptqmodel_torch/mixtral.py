@@ -9,7 +9,8 @@ import torch
 from torch import nn
 
 from .checkpoint import CheckpointIndexView, TransposedCheckpointWeight
-from .llama import _MLP, _Layer, _positive_int, _StandaloneDecoder
+from .grouped_expert_config import mixtral_config
+from .llama import _MLP, _Layer, _StandaloneDecoder
 from .nn import softmax_expert_topk
 
 
@@ -101,19 +102,7 @@ class StandaloneMixtral(_StandaloneDecoder):
     expert_checkpoint_family = "Mixtral"
 
     def __init__(self, config):
-        config = dict(config)
-        config.setdefault("num_local_experts", 8)
-        config.setdefault("num_experts_per_tok", 2)
-        config.setdefault("rms_norm_eps", 1e-5)
-        config.setdefault("rope_theta", 1000000.0)
-        config.setdefault("num_key_value_heads", 8)
-        count = _positive_int(config["num_local_experts"], "num_local_experts")
-        top_k = _positive_int(config["num_experts_per_tok"], "num_experts_per_tok")
-        if top_k > count:
-            raise ValueError("num_experts_per_tok exceeds num_local_experts")
-        if config.get("attention_bias") or config.get("mlp_bias"):
-            raise ValueError("Mixtral requires bias-free attention and expert projections")
-        super().__init__(config)
+        super().__init__(mixtral_config(config))
 
     def normalize_checkpoint_index(self, index):
         return normalize_expert_index(
