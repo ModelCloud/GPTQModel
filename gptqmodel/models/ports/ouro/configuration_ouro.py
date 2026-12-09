@@ -22,11 +22,13 @@ class OuroConfig(Qwen2Config):
         num_key_value_heads=32,
         max_position_embeddings=32768,
         max_window_layers=28,
+        early_exit_step=None,
         **kwargs,
     ):
         if not isinstance(total_ut_steps, int) or isinstance(total_ut_steps, bool) or total_ut_steps < 1:
             raise ValueError("total_ut_steps must be a positive integer")
         self.total_ut_steps = total_ut_steps
+        self.early_exit_step = early_exit_step
         self.early_exit_threshold = early_exit_threshold
         kwargs.setdefault("rope_theta", 10000.0)
         kwargs.setdefault("tie_word_embeddings", False)

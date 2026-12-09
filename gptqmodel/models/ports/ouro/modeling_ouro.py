@@ -252,7 +252,7 @@ class OuroForCausalLM(OuroPreTrainedModel, GenerationMixin):
         super().__init__(config)
         self.model = OuroModel(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
-        self.early_exit_step = getattr(config, "early_exit_step", None)
+        self.early_exit_step = config.early_exit_step
         self.early_exit_threshold = config.early_exit_threshold
         self.post_init()
 
