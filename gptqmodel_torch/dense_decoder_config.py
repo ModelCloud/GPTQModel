@@ -153,3 +153,19 @@ def mobilellm_config(config):
             raise ValueError(f"MobileLLM {name} must be a boolean")
     settings["tie_word_embeddings"] = settings["share_embedding"] or settings.get("tie_word_embeddings", False)
     return settings
+
+
+def seed_oss_config(config):
+    if type(config.get("attention_out_bias", False)) is not bool:
+        raise ValueError("attention_out_bias must be boolean")
+    return {
+        "vocab_size": 155136,
+        "hidden_size": 4096,
+        "intermediate_size": 27648,
+        "num_hidden_layers": 64,
+        "num_attention_heads": 80,
+        "num_key_value_heads": 8,
+        "head_dim": 128,
+        "attention_bias": True,
+        **config,
+    }
