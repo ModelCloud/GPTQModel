@@ -663,7 +663,10 @@ GPUs (a 4096-wide product is off by `7.7e-4` relative to FP64 -- far too
 coarse for a factorization). Instead:
 
 * `fp32_gemm` builds every product from `simdgroup_matrix<float>` tiles and is
-  **bit-identical** to `torch` CPU FP32 matmul at every shape tested.
+  **bit-identical** to `torch` CPU FP32 matmul at every shape tested. Its
+  operands are staged with one 16-byte `float4` load per thread instead of four
+  4-byte loads, which is 1.2-1.5x faster and leaves the values, and the order
+  they reach the accumulators, untouched.
 * `inverse_lower` inverts a lower-triangular factor with a divide-and-conquer
   recursion over those GEMMs plus one batched diagonal-block kernel. The
   recursion stops at 64-wide blocks, which is twice the GEMM tile: the

@@ -93,32 +93,49 @@ _GEMM_BODY = r"""
     uint ac = sg & 1u;
     uint row0 = threadgroup_position_in_grid.y * 32u;
     uint col0 = threadgroup_position_in_grid.x * 32u;
-    threadgroup float As[32][17];
-    threadgroup float Bs[16][33];
+    // Row strides are padded to a multiple of four floats so the staging
+    // stores below can be 16-byte vector writes; the padding also keeps the
+    // simdgroup loads free of bank conflicts.
+    threadgroup float As[32][20];
+    threadgroup float Bs[16][36];
     simdgroup_float8x8 c00 = make_filled_simdgroup_matrix<float, 8>(0.0f);
     simdgroup_float8x8 c01 = make_filled_simdgroup_matrix<float, 8>(0.0f);
     simdgroup_float8x8 c10 = make_filled_simdgroup_matrix<float, 8>(0.0f);
     simdgroup_float8x8 c11 = make_filled_simdgroup_matrix<float, 8>(0.0f);
     for (uint k0 = 0; k0 < K; k0 += 16u) {
-        for (uint i = tid; i < 512u; i += 128u) {
-            uint r = i >> 4;
-            uint c = i & 15u;
-            As[r][c] = %(aload)s;
+        // One 16-byte load per thread per tile instead of four 4-byte loads.
+        // The values and the order they reach the accumulators are unchanged,
+        // so the result is bit-identical to the scalar staging it replaces.
+        {
+            uint r = tid >> 2;
+            uint c4 = (tid & 3u) * 4u;
+            float4 v = *(const device float4*)&%(a)s[(row0 + r) * LDA + k0 + c4];
+            if (NEG) { v = -v; }
+            *(threadgroup float4*)&As[r][c4] = v;
         }
-        for (uint i = tid; i < 512u; i += 128u) {
-            uint r = i >> 5;
-            uint c = i & 31u;
-            uint kk = k0 + r;
-            uint nn = col0 + c;
-            Bs[r][c] = BTRANS ? %(b)s[nn * LDB + kk] : %(b)s[kk * LDB + nn];
+        if (BTRANS) {
+            // Transposed operand: four consecutive k for one column, scattered
+            // into the k-major tile.
+            uint n = tid >> 2;
+            uint k4 = (tid & 3u) * 4u;
+            float4 v = *(const device float4*)&%(b)s[(col0 + n) * LDB + k0 + k4];
+            Bs[k4 + 0u][n] = v.x;
+            Bs[k4 + 1u][n] = v.y;
+            Bs[k4 + 2u][n] = v.z;
+            Bs[k4 + 3u][n] = v.w;
+        } else {
+            uint r = tid >> 3;
+            uint c4 = (tid & 7u) * 4u;
+            *(threadgroup float4*)&Bs[r][c4] =
+                *(const device float4*)&%(b)s[(k0 + r) * LDB + col0 + c4];
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint kk = 0; kk < 16u; kk += 8u) {
             simdgroup_float8x8 a0, a1, b0, b1;
-            simdgroup_load(a0, &As[ar * 16u][kk], 17u);
-            simdgroup_load(a1, &As[ar * 16u + 8u][kk], 17u);
-            simdgroup_load(b0, &Bs[kk][ac * 16u], 33u);
-            simdgroup_load(b1, &Bs[kk][ac * 16u + 8u], 33u);
+            simdgroup_load(a0, &As[ar * 16u][kk], 20u);
+            simdgroup_load(a1, &As[ar * 16u + 8u][kk], 20u);
+            simdgroup_load(b0, &Bs[kk][ac * 16u], 36u);
+            simdgroup_load(b1, &Bs[kk][ac * 16u + 8u], 36u);
             simdgroup_multiply_accumulate(c00, a0, b0, c00);
             simdgroup_multiply_accumulate(c01, a0, b1, c01);
             simdgroup_multiply_accumulate(c10, a1, b0, c10);
@@ -134,11 +151,7 @@ _GEMM_BODY = r"""
     simdgroup_store(c11, &%(c)s[(r0 + 8u) * N + c0 + 8u], N);
 """
 
-_GEMM_SOURCE = _GEMM_BODY % {
-    "aload": "A[(row0 + r) * LDA + k0 + c]",
-    "b": "B",
-    "c": "C",
-}
+_GEMM_SOURCE = _GEMM_BODY % {"a": "A", "b": "B", "c": "C"}
 
 # The batched kernel is the same inner loop with one grid slice per recursion
 # node, so each node's tiles accumulate in exactly the order (and therefore to
@@ -153,15 +166,7 @@ _BATCHED_GEMM_SOURCE = (
     const device float* Bb = B + IB[batch];
     device float* Cb = C + ulong(batch) * M * N;
 """
-    + _GEMM_BODY
-    % {
-        "aload": (
-            "NEG ? -Ab[(row0 + r) * LDA + k0 + c]"
-            " : Ab[(row0 + r) * LDA + k0 + c]"
-        ),
-        "b": "Bb",
-        "c": "Cb",
-    }
+    + _GEMM_BODY % {"a": "Ab", "b": "Bb", "c": "Cb"}
 )
 
 _BATCHED_ASSEMBLE_SOURCE = r"""
@@ -363,6 +368,7 @@ def _batched_gemm(
 ):
     """One launch for ``batch`` independent ``m x k @ k x n`` products."""
 
+    _check_gemm_strides(lda, ldb)
     return _batched_gemm_kernel()(
         inputs=[a, b, ia, ib],
         template=[
@@ -395,6 +401,21 @@ def _assemble_batched(left, corner, right, il, ir, *, h1: int, h2: int, batch: i
     )[0]
 
 
+def _check_gemm_strides(lda: int, ldb: int) -> None:
+    """Reject row strides the vectorized staging cannot address.
+
+    The kernel stages each operand with 16-byte ``float4`` loads, so a row has
+    to start on a four-float boundary. Every caller already satisfies this
+    (``K`` is a multiple of 16 and the block widths are multiples of 64); the
+    check is here so a future caller cannot silently misread a matrix.
+    """
+
+    if lda % 4 or ldb % 4:
+        raise ValueError(
+            f"fp32_gemm needs row strides that are multiples of 4, got LDA={lda} LDB={ldb}"
+        )
+
+
 def fp32_gemm(a, b, *, transpose_b: bool = False):
     """Return ``a @ b`` (or ``a @ b.T``) in true FP32 on Metal.
 
@@ -412,14 +433,17 @@ def fp32_gemm(a, b, *, transpose_b: bool = False):
         raise ValueError(
             f"fp32_gemm needs M,N multiples of 32 and K a multiple of 16, got {m}x{k}x{n}"
         )
+    lda = int(a.shape[1])
+    _check_gemm_strides(lda, int(ldb))
     return _gemm_kernel()(
         inputs=[a, b],
         template=[
             ("K", int(k)),
             ("N", int(n)),
-            ("LDA", int(a.shape[1])),
+            ("LDA", lda),
             ("LDB", int(ldb)),
             ("BTRANS", bool(transpose_b)),
+            ("NEG", False),
         ],
         grid=((n // 32) * 128, m // 32, 1),
         threadgroup=(128, 1, 1),
