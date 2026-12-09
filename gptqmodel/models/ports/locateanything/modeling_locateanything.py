@@ -218,7 +218,7 @@ class LocateAnythingForConditionalGeneration(LocateAnythingPreTrainedModel):
             input_ids = kwargs.pop("inputs", None)
         if input_ids is None:
             raise ValueError("input_ids is required")
-        block_size = getattr(self.config.text_config, "block_size", 6)
+        block_size = self.config.text_config.block_size
         if n_future_tokens != block_size:
             raise ValueError(f"n_future_tokens ({n_future_tokens}) must equal the block size ({block_size})")
         if pixel_values is not None:

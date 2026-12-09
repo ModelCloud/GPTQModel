@@ -28,10 +28,6 @@ from .mask_utils import (
 )
 
 
-DEFAULT_BLOCK_SIZE = 6
-DEFAULT_TEXT_MASK_TOKEN_ID = 151676
-
-
 def inject_visual_features(
     inputs_embeds: torch.Tensor,
     input_ids: torch.Tensor | None,
@@ -119,8 +115,8 @@ class LocateAnythingQwen2Model(Qwen2Model):
         if attention_mask is not None and attention_mask.dim() == 4:
             return attention_mask.to(dtype)
         batch_size, query_len = inputs_embeds.shape[:2]
-        block_size = getattr(self.config, "block_size", DEFAULT_BLOCK_SIZE)
-        causal_attn = bool(getattr(self.config, "causal_attn", False))
+        block_size = self.config.block_size
+        causal_attn = bool(self.config.causal_attn)
         if self.training:
             if past_len != 0:
                 raise ValueError("The training block mask requires an empty cache")
@@ -135,7 +131,7 @@ class LocateAnythingQwen2Model(Qwen2Model):
             sliding_window=self._sliding_window(),
             attention_mask=attention_mask,
         )
-        mask_token_id = getattr(self.config, "text_mask_token_id", DEFAULT_TEXT_MASK_TOKEN_ID)
+        mask_token_id = self.config.text_mask_token_id
         if query_len > 1 and input_ids is not None and int(input_ids[0, -1]) == mask_token_id:
             if use_cache:
                 visible = apply_cached_window(visible, block_size, causal_attn)
