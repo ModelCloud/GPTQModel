@@ -26,7 +26,8 @@ from gptqmodel_torch.attention import eager_gqa, split_heads
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
 from gptqmodel_torch.llama_layers import GatedMLP
 from gptqmodel_torch.llama_layers import LlamaRMSNorm as TorchLlamaRMSNorm
-from gptqmodel_torch.nn import apply_rotary, rotary_cos_sin
+from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
+from gptqmodel_torch.nn import rotary_cos_sin
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ..auto import NativePreTrainedModel
@@ -71,12 +72,6 @@ class LlamaRotaryEmbedding(nn.Module):
     @dynamic_rope_update
     def forward(self, x, position_ids):
         return rotary_cos_sin(position_ids, self.inv_freq, x.dtype, self.attention_scaling)
-
-
-def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
-    cos = cos.unsqueeze(unsqueeze_dim)
-    sin = sin.unsqueeze(unsqueeze_dim)
-    return apply_rotary(q, cos, sin), apply_rotary(k, cos, sin)
 
 
 def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):

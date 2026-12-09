@@ -84,6 +84,13 @@ def apply_rotary(x, cos, sin):
     return x * cos + rotate_half(x) * sin
 
 
+def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
+    """Rotate queries and keys with per-position split-half tables."""
+    cos = cos.unsqueeze(unsqueeze_dim)
+    sin = sin.unsqueeze(unsqueeze_dim)
+    return apply_rotary(q, cos, sin), apply_rotary(k, cos, sin)
+
+
 def apply_rotary_prefix(x, cos, sin, *, input_interleaved=False):
     """Rotate the prefix, converting adjacent-pair inputs to split-half layout when needed."""
     width = cos.size(-1)
