@@ -192,6 +192,10 @@ class CalibrationPlan:
     def replay(self, model, layer, hidden, positions, mask, **layer_inputs):
         return layer(hidden, positions, mask, None, **layer_inputs)
 
+    def advance(self, model, layer, hidden, positions, mask, **layer_inputs):
+        """Run the final packed pass and advance any sample-local state."""
+        return self.replay(model, layer, hidden, positions, mask, **layer_inputs)
+
     def projection_keys(self, model):
         return {
             f"{self.layers}.{i}.{path}.weight"
@@ -254,6 +258,21 @@ class _K2HorizonPlan(_RoutedGatedPlan):
             values = tuple((f"self_attn.v_experts.{i}",) for i in range(len(attention.v_experts)))
             phases += (_CalibrationPhase(values, expert=True),)
         return (*phases, _CalibrationPhase((("self_attn.o_proj",),)), *super().replay_phases(layer)[2:])
+
+
+class _KolibriPlan(_RoutedGatedPlan):
+    def attention_groups(self, layer):
+        first, output = super().attention_groups(layer)
+        return (first if hasattr(layer.self_attn, "k_proj") else first[:1]), output
+
+    def initial_layer_inputs(self, model, hidden):
+        return {"state": model.initial_layer_state(hidden)}
+
+    def replay(self, model, layer, hidden, positions, mask, *, state):
+        return model.run_layer(layer, hidden, positions, mask, None, state, commit=False)
+
+    def advance(self, model, layer, hidden, positions, mask, *, state):
+        return model.run_layer(layer, hidden, positions, mask, None, state)
 
 
 class _JetMoePlan(CalibrationPlan):
@@ -428,6 +447,9 @@ _CALIBRATION_PLANS["longcat_flash"] = _LongcatPlan()
 _CALIBRATION_PLANS["dots3_note"] = _Dots3NotePlan(layers="model.language_model.layers", shared_path="mlp.shared_experts")
 _CALIBRATION_PLANS["dots3_note_text"] = _Dots3NotePlan(shared_path="mlp.shared_experts")
 _CALIBRATION_PLANS.update(dict.fromkeys(
+    ("kolibri1", "kolibri1_1"), _KolibriPlan(shared_path="mlp.shared_experts"),
+))
+_CALIBRATION_PLANS.update(dict.fromkeys(
     ("cohere2_moe", "dots1", "glm4_moe", "hy_v3", "klear", "sarvam_moe", "solar_open"),
     _RoutedGatedPlan(shared_path="mlp.shared_experts"),
 ))
@@ -555,12 +577,13 @@ def calibrated_decoder_tensors(
         for path, module in inputs:
             _load_parameters(module, path, index, replay_dtype, keep_in_fp32)
 
-        def run(x, sample):
+        def run(x, sample, *, advance=False):
             length = x.size(1)
             pos = torch.arange(length, device=x.device)[None]
             rotations = decoder.rotary_embeddings(pos, x.dtype)
             mask = None if window is None else _window_mask(None, None, 0, length, window, x, layer_idx)
-            return plan.replay(model, layer, x, rotations, mask, **replay_inputs[sample])
+            replay = plan.advance if advance else plan.replay
+            return replay(model, layer, x, rotations, mask, **replay_inputs[sample])
 
         for phase in phases:
             for group, fit in _phase_fits(layer, phase, hidden, run, damp_percent, desc_act):
@@ -589,7 +612,7 @@ def calibrated_decoder_tensors(
                     del values, packed, dense
                 del fit
         for i, x in enumerate(hidden):
-            hidden[i] = run(x, i)
+            hidden[i] = run(x, i, advance=True)
         # Release this block before materializing the next one.
         layers[layer_idx] = nn.Identity()
         for _, module in inputs:

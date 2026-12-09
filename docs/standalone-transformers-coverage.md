@@ -805,6 +805,7 @@ The `kolibri1` and `kolibri1_1` routes convert published BF16 or block-scaled FP
 | Weight-only conversion | Unsupported | Block-FP8 and BF16 input to AWQ GEMM or GPTQ v2 |
 | Packed token inference | Integrated Kolibri ports | CPU and CUDA prefill, cached decode, and interleaved requests |
 | Shared KV in Kolibri 1.1 | Integrated Kolibri 1.1 port | Producer-owned paged KV with per-query candidate selection |
+| Activation-calibrated GPTQ | Integrated Kolibri ports | Standalone layerwise replay for dense and routed projections |
 
 ```mermaid
 flowchart LR
@@ -819,7 +820,19 @@ flowchart LR
 
 Local layers use rotary positions and the configured sliding window. The global layers of the released Kolibri 1 checkpoint use full attention without rotary positions. Kolibri 1.1 replaces global attention with sparse attention without rotary positions. Only the designated producer writes shared K and V. Pool selection, individual key scoring and NVFP4 attention operand rounding run in bounded query tiles. Pool state belongs to the current forward. Prefix reuse carries the published KV pages and preserves the source layer for each consumer.
 
-The canonical names and shapes agree across both Kolibri 1 releases with 58,353 tensors and 57,950 packed projections. Kolibri 1.1 has 56,027 canonical tensors and 55,634 packed projections. The physical inventories include 116,303 original FP8 Kolibri 1 tensors and 111,473 Kolibri 1.1 tensors counting their scales. Pack and decode verification used the original width with two Kolibri 1 layers or five Kolibri 1.1 layers, eight routed experts per sparse layer, and a reduced vocabulary. The standalone converter currently uses weight-only packing for these families. [Kolibri 1 FP8](https://huggingface.co/Aleph-Alpha/Kolibri-1/tree/89dc958db810bb8d6371403b129b246d88095ddb) · [Kolibri 1 BF16](https://huggingface.co/Aleph-Alpha/Kolibri-1-BF16/tree/a8c0b681612e3f2e60ead229d33dd529731b9053) · [Kolibri 1.1](https://huggingface.co/Aleph-Alpha/Kolibri-1.1/tree/bedf8f6910453e42025b63ce207366ecd13b8609)
+Pass unpadded token ID batches as `calibration_data` to convert into GPTQ or GPTQ v2. The standard routed GPTQ plan measures selected expert rows and keeps weight-only packing for experts that receive no rows. A shared KV consumer calibrates its query and output projections against the producer's packed K and V. Selector layers build their pools independently on each replay. Only the final packed pass updates the sample's shared KV and candidate pool, and the last consumer releases its producer's temporary KV.
+
+```mermaid
+flowchart LR
+    A[Unpadded calibration samples] --> B[Per-sample timeline and layer state]
+    B --> C[Replay projection groups and fit GPTQ]
+    C --> D[Final packed replay]
+    D --> E[Commit producer KV and selected pool]
+    E --> F[Next decoder layer]
+    E --> G[Release producer KV after last consumer]
+```
+
+The canonical names and shapes agree across both Kolibri 1 releases with 58,353 tensors and 57,950 packed projections. Kolibri 1.1 has 56,027 canonical tensors and 55,634 packed projections. The physical inventories include 116,303 original FP8 Kolibri 1 tensors and 111,473 Kolibri 1.1 tensors counting their scales. Pack and decode verification used the original width with two Kolibri 1 layers or five Kolibri 1.1 layers, eight routed experts per sparse layer, and a reduced vocabulary. [Kolibri 1 FP8](https://huggingface.co/Aleph-Alpha/Kolibri-1/tree/89dc958db810bb8d6371403b129b246d88095ddb) · [Kolibri 1 BF16](https://huggingface.co/Aleph-Alpha/Kolibri-1-BF16/tree/a8c0b681612e3f2e60ead229d33dd529731b9053) · [Kolibri 1.1](https://huggingface.co/Aleph-Alpha/Kolibri-1.1/tree/bedf8f6910453e42025b63ce207366ecd13b8609)
 
 ## MOSS Moon-003 text generation
 

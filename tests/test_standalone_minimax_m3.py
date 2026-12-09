@@ -111,7 +111,10 @@ def _unpack(packed, device):
         else:
             codes = ((words.unsqueeze(1) >> shifts[None, :, None]) & 15).flatten(0, 1)
         zeros = ((raw[prefix + "qzeros"].long().unsqueeze(-1) >> shifts) & 15).flatten(1)
-        groups = torch.arange(codes.size(0), device=device) // 32
+        if awq:
+            groups = torch.arange(codes.size(0), device=device) // (codes.size(0) // zeros.size(0))
+        else:
+            groups = raw[prefix + "g_idx"].long()
         state[prefix + "weight"] = ((codes - zeros[groups]) * raw[prefix + "scales"][groups]).T.contiguous()
     return state
 

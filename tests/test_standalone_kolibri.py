@@ -4,12 +4,14 @@
 
 import hashlib
 import json
+from unittest.mock import patch
 
 import pytest
 import torch
 from datashoal import SafeTensors
 
 from tests.test_standalone_minimax_m3 import _unpack
+from tests.test_standalone_moe_calibration import _capture_inputs, _column_groups
 
 
 _DEVICES = [
@@ -20,6 +22,7 @@ _PROMPTS = {
     "producer": [3, 5, 7, 9, 10, 8, 4, 8, 6],
     "consumer": [3, 5, 7, 9, 10, 8, 4, 3, 7, 8, 4, 11],
 }
+_CALIBRATION_IDS = tuple(_PROMPTS.values())
 
 
 def _config(indexed):
@@ -41,9 +44,10 @@ def _config(indexed):
     if indexed:
         config.update(
             architectures=["Kolibri1_1ForCausalLM"],
-            layer_types=["sliding_attention", "indexed_attention", "sliding_attention", "indexed_attention"],
-            kv_source_layers=[0, 1, 2, 1],
-            index_layers=[1],
+            num_hidden_layers=5,
+            layer_types=["sliding_attention", "indexed_attention", "sliding_attention", "indexed_attention", "indexed_attention"],
+            kv_source_layers=[0, 1, 2, 1, 1],
+            index_layers=[1, 3],
             mlp_only_layers=[0],
             mlp_only_intermediate_size=32,
             index_topk=2,
@@ -82,10 +86,45 @@ def source(request, tmp_path_factory):
     return root, config
 
 
-@pytest.fixture(scope="module", params=["gemm", "gptq_v2"], ids=["awq", "gptq-v2"])
+@pytest.fixture(scope="module")
+def activated(source):
+    from gptqmodel_torch import calibration
+    from gptqmodel_torch.checkpoint import quantize_checkpoint
+
+    root, config = source
+    observed = {}
+    fit, phases = calibration._inverse_factor, calibration._phase_fits
+
+    def record_phase(layer, phase, *args):
+        path = phase.groups[0][0]
+        if path not in {"self_attn.q_proj", "self_attn.o_proj", "mlp.shared_experts.down_proj"}:
+            yield from phases(layer, phase, *args)
+            return
+        name = f"model.layers.{layer.self_attn.index}.{path}"
+
+        def record_gram(hessian, *options):
+            assert name not in observed
+            observed[name] = hessian.clone()
+            return fit(hessian, *options)
+
+        with patch.object(calibration, "_inverse_factor", record_gram):
+            yield from phases(layer, phase, *args)
+
+    with patch.object(calibration, "_phase_fits", record_phase):
+        path = quantize_checkpoint(
+            root, root / "activated", group_size=16, checkpoint_format="gptq_v2",
+            calibration_data=_CALIBRATION_IDS, desc_act=True,
+        )
+    return path, config, observed
+
+
+@pytest.fixture(scope="module", params=["gemm", "gptq_v2", "activated"], ids=["awq", "gptq-v2", "activated"])
 def packed(source, request):
     from gptqmodel_torch.checkpoint import quantize_checkpoint
 
+    if request.param == "activated":
+        path, config, _ = request.getfixturevalue("activated")
+        return path, config
     root, config = source
     path = quantize_checkpoint(root, root / request.param, group_size=32, checkpoint_format=request.param)
     return path, config
@@ -167,6 +206,62 @@ def test_packed_kolibri_cache_and_requests(packed, device):
             break
     assert observed == expected_tokens
     assert min(position for length, position in reused if length == len(_PROMPTS["consumer"])) == 4
+
+
+@torch.inference_mode()
+def test_kolibri_calibration_observes_downstream_packed_inputs(activated):
+    from gptqmodel_torch import load_checkpoint
+
+    path, config, observed = activated
+    model = load_checkpoint(path)
+    owners = [
+        f"model.layers.{i}.self_attn.{projection}"
+        for i in range(config["num_hidden_layers"])
+        for projection in ("q_proj", "o_proj")
+    ]
+    owners.extend(f"model.layers.{i}.mlp.shared_experts.down_proj" for i in range(1, config["num_hidden_layers"]))
+    assert set(owners).issubset(observed)
+    inputs = _capture_inputs(model, owners, _CALIBRATION_IDS)
+    for name in owners:
+        rows = inputs[name]
+        assert torch.equal(model.get_submodule(name).g_idx, _column_groups(rows, group_size=16)), name
+        matrix = torch.cat(rows, dim=1).flatten(0, 1).double()
+        expected = matrix.T @ matrix / len(matrix)
+        error = (observed[name].double() - expected).norm() / expected.norm()
+        assert error <= 1e-6, (name, error)
+
+    if model.indexed:
+        _check_indexed_replay_state(model)
+
+
+def _check_indexed_replay_state(model):
+    from gptqmodel_torch.calibration import calibration_plan
+    from gptqmodel_torch.llama import _window_mask
+
+    plan = calibration_plan("kolibri1_1")
+    for tokens in _CALIBRATION_IDS:
+        hidden = model.embed(torch.tensor([tokens]))
+        inputs = plan.initial_layer_inputs(model, hidden)
+        state = inputs["state"]
+        assert state.timeline.positions.numel() == len(tokens)
+        rotations = model.rotary_embeddings(torch.arange(len(tokens))[None], hidden.dtype)
+        for index, (layer, window) in enumerate(zip(model.model.layers, model.layer_windows, strict=True)):
+            mask = None if window is None else _window_mask(None, None, 0, len(tokens), window, hidden, index)
+            pool, shared = state.pool, state.shared.copy()
+            replayed = plan.replay(model, layer, hidden, rotations, mask, **inputs)
+            assert state.pool is pool
+            assert state.shared.keys() == shared.keys()
+            assert all(state.shared[source] is kv for source, kv in shared.items())
+            hidden = plan.advance(model, layer, hidden, rotations, mask, **inputs)
+            torch.testing.assert_close(hidden, replayed, atol=0, rtol=0)
+            if index in model.config["index_layers"]:
+                assert state.pool is not pool and state.pool.shape[1] == len(tokens)
+            else:
+                assert state.pool is pool
+            if 1 <= index < 4:
+                assert state.shared[1][0].size(-2) == len(tokens)
+            else:
+                assert not state.shared
 
 
 @pytest.mark.parametrize("device", _DEVICES)
