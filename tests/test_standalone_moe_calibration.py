@@ -245,6 +245,7 @@ def test_mixtral_calibrates_routed_experts_in_a_clean_process(tmp_path, checkpoi
     ("granitemoe", 32), ("granitemoeshared", 36), ("granitemoe_swa", 36),
     ("qwen2_moe", 26), ("cohere2_moe", 26),
     ("glm4_moe", 26), ("sarvam_moe", 26), ("solar_open", 38), ("dots1", 26),
+    ("klear", 26), ("klear_no_shared", 23),
     ("deepseek_v2", 28), ("deepseek_v2_lite", 26), ("deepseek_v3", 28), ("sarvam_mla", 26),
     ("deepseek_v3_fp8", 28), ("kimi_k2_fp8", 28),
     ("glm_moe_dsa_fp8", 32), ("glm_moe_dsa_shared_fp8", 60),
@@ -339,6 +340,8 @@ def _run_family(root, family, expected_projections):
                        "num_nextn_predict_layers": 1},
         "sarvam_mla": {**mla, "q_lora_rank": None, "n_group": 1, "num_experts": 4, "num_shared_experts": 1},
         "qwen3_moe": {"mlp_only_layers": [0]},
+        "klear": {"mlp_only_layers": [0], "moe_intermediate_size": 64},
+        "klear_no_shared": {"model_type": "klear", "mlp_only_layers": [0], "n_shared_experts": 0},
         "mellum": {
             "mlp_layer_types": ["dense", "sparse"],
             "layer_types": ["full_attention", "sliding_attention"],
@@ -360,6 +363,8 @@ def _run_family(root, family, expected_projections):
     source.mkdir()
     checkpoint = dict(weights)
     source_config = config
+    if config["model_type"] == "klear":
+        source_config = dict(config, model_type="Klear", architectures=["KlearMoeForCausalLM"])
     if fp8:
         checkpoint, weights, metadata = _block_fp8_fixture(weights, projections)
         source_config = {**config, "quantization_config": metadata}
@@ -386,6 +391,10 @@ def _run_family(root, family, expected_projections):
                                  calibration_data=_SAMPLES, desc_act=True)
     packed = dict(checkpoint_tensors(target))
     assert projections == {name.removesuffix(".qweight") + ".weight" for name in packed if name.endswith(".qweight")}
+    if config["model_type"] == "klear":
+        for name, tensor in checkpoint.items():
+            if name.endswith((".coefficient.weight", ".coefficient.bias", ".expert_bias", ".mlp.gate.weight")):
+                torch.testing.assert_close(packed[name], tensor, atol=0, rtol=0)
     if mtp in checkpoint:
         assert mtp not in packed
     if fp8:

@@ -22,8 +22,8 @@ def select_expert_scores(scores, correction, top_k, *, normalize):
     return weights, selected
 
 
-def biased_sigmoid_route(logits, correction, top_k):
-    return select_expert_scores(logits.float().sigmoid(), correction, top_k, normalize=True)
+def biased_sigmoid_route(logits, correction, top_k, *, normalize=True):
+    return select_expert_scores(logits.float().sigmoid(), correction, top_k, normalize=normalize)
 
 
 class SparseExpertMLP(nn.Module):
