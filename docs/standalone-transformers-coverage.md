@@ -218,7 +218,9 @@ Mixtral, OLMoE, PhiMoE, Qwen2-MoE, Qwen3-MoE, Mellum, Cohere2-MoE, and the Grani
 
 Qwen3-MoE and Mellum choose dense or routed phases from the layer's instantiated MLP. Mellum selects the rotary table and attention mask for each layer's window during both calibration replay and inference.
 
-The MLA plan is shared with MiniCPM3 and Youtu. Its query input and the first key/value projection use the same hidden rows. When the query has a low-rank expansion, it gets a separate Gram matrix from the key/value expansion because each receives the output of a different normalization. Use group size 64 for the released DeepSeek V2-Lite dense down projection, which has 10,944 input channels. DeepSeek V3 calibration takes floating-point safetensors such as the ModelCloud V3-0324 BF16 release. Convert the original block-FP8 weights to floating-point safetensors first.
+The MLA plan is shared with Kimi K2, MiniCPM3, and Youtu. Its query input and the first key/value projection use the same hidden rows. When the query has a low-rank expansion, it gets a separate Gram matrix from the key/value expansion because each receives the output of a different normalization. Use group size 64 for the released DeepSeek V2-Lite dense down projection, which has 10,944 input channels.
+
+DeepSeek V3 and Kimi K2 accept floating-point safetensors and the released dynamic block-FP8 layout. The converter multiplies E4M3 weights by their inverse scales in FP32 and rounds to BF16. Weight-only conversion reads bounded row tiles. Calibration expands the projections for the active decoder layer before replay. Kimi K2 regenerates its nonpersistent MLA rotary frequencies from the model configuration. The loader discards the validated per-layer frequency buffers stored in the release checkpoint.
 
 A shared branch collects its Gram matrices from every row that reaches the branch. Separate gate and up projections share their input Gram, and the fused Granite shared input projection emits both activations from one fit. Replay uses the packed shared input projection or projections before collecting the shared output projection's Gram.
 
