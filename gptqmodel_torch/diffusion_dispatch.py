@@ -144,7 +144,7 @@ def _gemma_canvases(model, ids, budget, eos, options, page_size):
 
     native = getattr(model, "_generate_canvases", None)
     if native is not None:
-        yield from native(ids, budget, eos, options, page_size)
+        yield from native(ids, budget, options, page_size)
         return
     batch, prompt_length = ids.shape
     width = model.config.canvas_length

@@ -93,8 +93,8 @@ class _SelfConditioning(_GemmaMLP):
         self.pre_norm = GemmaScaledRMSNorm(config["hidden_size"], config["rms_norm_eps"])
         self.post_norm = GemmaScaledRMSNorm(config["hidden_size"], config["rms_norm_eps"], False)
 
-    def forward(self, x, signal):
-        return self.post_norm(x + super().forward(self.pre_norm(signal)))
+    def condition(self, x, signal):
+        return self.post_norm(x + self(self.pre_norm(signal)))
 
 
 class _ReadEncoderKV:
@@ -127,10 +127,6 @@ def _settings(options):
     if settings.t_min > settings.t_max:
         raise ValueError("DiffusionGemma t_min must not exceed t_max")
     return settings
-
-
-def _eos_ids(tokens):
-    return () if tokens is None else (tokens,) if isinstance(tokens, int) else tuple(tokens)
 
 
 class StandaloneDiffusionGemma(_StandaloneDecoder):
@@ -278,7 +274,7 @@ class StandaloneDiffusionGemma(_StandaloneDecoder):
             signal = signal * signal.new_tensor(math.sqrt(signal.size(-1)))
             if self_conditioning_mask is not None:
                 signal = signal * self_conditioning_mask[:, None, None].to(x)
-        x = self.text_backbone.self_conditioning(x, signal)
+        x = self.text_backbone.self_conditioning.condition(x, signal)
         start = cache.get_seq_length()
         position = torch.arange(start, start + x.size(1), device=x.device)[None]
         # Passing an explicit valid mask disables the Gemma attention helper's causal default.
@@ -294,7 +290,7 @@ class StandaloneDiffusionGemma(_StandaloneDecoder):
             raise TypeError(f"Unsupported DiffusionGemma options: {sorted(unexpected)}")
         return _settings(self.generation_options | overrides)
 
-    def _generate_canvases(self, ids, budget, _eos, options, page_size):
+    def _generate_canvases(self, ids, budget, options, page_size):
         options = dict(options)
         media = {k: options.pop(k) for k in _MEDIA_INPUTS if k in options}
         generation_config = options.pop("generation_config", None)
@@ -344,13 +340,14 @@ class StandaloneDiffusionGemma(_StandaloneDecoder):
         if input_ids.ndim != 2:
             raise ValueError("DiffusionGemma input_ids must have batch and sequence dimensions")
         settings = self._sampling_options(options, generation_config)
-        eos_ids = _eos_ids(settings.eos_token_id)
         result = [input_ids]
         stopped = torch.zeros(input_ids.size(0), device=self.device, dtype=torch.bool)
-        eos = torch.tensor(eos_ids, device=self.device, dtype=input_ids.dtype)
+        eos_ids = [] if settings.eos_token_id is None else settings.eos_token_id
+        eos = torch.as_tensor(eos_ids, device=self.device, dtype=input_ids.dtype).reshape(-1)
         media = {"pixel_values": pixel_values, "image_position_ids": image_position_ids, "mm_token_type_ids": mm_token_type_ids}
         for block in self._generate_canvases(
-            input_ids, settings.max_new_tokens, eos_ids, {**options, **media, "generation_config": generation_config}, _positive_int(page_size, "page_size"),
+            input_ids, settings.max_new_tokens, {**options, **media, "generation_config": generation_config},
+            _positive_int(page_size, "page_size"),
         ):
             if block is None:
                 continue
