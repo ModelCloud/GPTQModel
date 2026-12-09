@@ -9,6 +9,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from gptqmodel_torch.activations import ACT2FN
+from transformers import initialization as init
 from transformers.cache_utils import DynamicCache, EncoderDecoderCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
@@ -155,8 +156,8 @@ class WhisperPreTrainedModel(NativePreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, WhisperEncoder):
-            with torch.no_grad():
-                module.embed_positions.weight.copy_(sinusoids(self.config.max_source_positions, self.config.d_model))
+            weight = module.embed_positions.weight
+            init.copy_(weight, sinusoids(*weight.shape))
 
     def _get_feat_extract_output_lengths(self, input_lengths):
         return (input_lengths + 1) // 2
