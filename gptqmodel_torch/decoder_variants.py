@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Packed Arcee, Nemotron, HyperCLOVAX and VaultGemma decoders."""
 
-import math
 from functools import partial
 
 import torch
@@ -10,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from .activations import ACT2FN
+from .dense_decoder_config import hyperclovax_config, nanochat_config
 from .gemma import StandaloneGemma2, _Gemma2Layer, _GemmaLayer
 from .llama import (
     _Attention,
@@ -73,18 +73,7 @@ class StandaloneNanoChat(_StandaloneDecoder):
     norm_class = staticmethod(_unweighted_rms_norm)
 
     def __init__(self, config):
-        settings = {
-            "vocab_size": 50304, "hidden_size": 768, "intermediate_size": 8192,
-            "num_hidden_layers": 12, "num_attention_heads": 6,
-            "rms_norm_eps": 1e-6, "hidden_act": "relu2", "final_logit_softcapping": 15.0,
-            **config,
-        }
-        cap = settings["final_logit_softcapping"]
-        if cap is not None:
-            _positive_float(cap, "final_logit_softcapping")
-        if settings.get("mlp_bias"):
-            raise ValueError("NanoChat requires bias-free MLP projections")
-        super().__init__(settings)
+        super().__init__(nanochat_config(config))
 
     def prepare_embeddings(self, hidden):
         return self.text_backbone.norm(hidden)
@@ -212,11 +201,11 @@ class StandaloneNemotron(_StandaloneDecoder):
 class _HyperLayer(_Layer):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
-        self.self_attn.scale = config.get("attention_multiplier")
-        self.multiplier = config.get("residual_multiplier", 1.0)
-        width, eps = config["hidden_size"], config.get("rms_norm_eps", 1e-6)
-        self.post_norm1 = _RMSNorm(width, eps) if config.get("use_post_norm", True) else nn.Identity()
-        self.post_norm2 = _RMSNorm(width, eps) if config.get("use_post_norm", True) else nn.Identity()
+        self.self_attn.scale = config["attention_multiplier"]
+        self.multiplier = config["residual_multiplier"]
+        width, eps = config["hidden_size"], config["rms_norm_eps"]
+        self.post_norm1 = _RMSNorm(width, eps) if config["use_post_norm"] else nn.Identity()
+        self.post_norm2 = _RMSNorm(width, eps) if config["use_post_norm"] else nn.Identity()
 
     def forward(self, x, rotations, mask, cache):
         delta = self.self_attn(self.input_layernorm(x), rotations, mask, cache)
@@ -229,30 +218,13 @@ class StandaloneHyperCLOVAX(_StandaloneDecoder):
     layer_class = _HyperLayer
 
     def __init__(self, config):
-        if type(config.get("use_post_norm", True)) is not bool:
-            raise ValueError("use_post_norm must be boolean")
-        for name in ("residual_multiplier", "embedding_multiplier", "logits_scaling", "attention_multiplier"):
-            value = config.get(name, 1.0)
-            if name == "attention_multiplier" and value is None:
-                continue
-            if type(value) not in (int, float) or not math.isfinite(value):
-                raise ValueError(f"{name} must be a finite number")
-        super().__init__(
-            {
-                "hidden_size": 4096,
-                "intermediate_size": 11008,
-                "num_hidden_layers": 32,
-                "vocab_size": 32000,
-                "num_attention_heads": 32,
-                **config,
-            }
-        )
+        super().__init__(hyperclovax_config(config))
 
     def prepare_embeddings(self, hidden):
-        return hidden * self.config.get("embedding_multiplier", 1.0)
+        return hidden * self.config["embedding_multiplier"]
 
     def project_logits(self, hidden):
-        return super().project_logits(hidden) * self.config.get("logits_scaling", 1.0)
+        return super().project_logits(hidden) * self.config["logits_scaling"]
 
 
 class _VaultGemmaLayer(_GemmaLayer):

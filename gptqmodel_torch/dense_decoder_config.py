@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Checkpoint normalization for dense text decoders."""
 
+import math
+
 from .activations import ACT2FN
 from .model_config import _positive_float, _positive_int
 
@@ -86,3 +88,39 @@ def baichuan_config(config):
     if settings.get("architectures") == ["BaiChuanForCausalLM"]:
         settings["architectures"] = ["BaichuanForCausalLM"]
     return settings
+
+
+def nanochat_config(config):
+    settings = {
+        "vocab_size": 50304, "hidden_size": 768, "intermediate_size": 8192,
+        "num_hidden_layers": 12, "num_attention_heads": 6,
+        "rms_norm_eps": 1e-6, "hidden_act": "relu2", "final_logit_softcapping": 15.0,
+        **config,
+    }
+    cap = settings["final_logit_softcapping"]
+    if cap is not None:
+        _positive_float(cap, "final_logit_softcapping")
+    if settings.get("mlp_bias"):
+        raise ValueError("NanoChat requires bias-free MLP projections")
+    return settings
+
+
+def hyperclovax_config(config):
+    if type(config.get("use_post_norm", True)) is not bool:
+        raise ValueError("use_post_norm must be boolean")
+    for name in ("residual_multiplier", "embedding_multiplier", "logits_scaling", "attention_multiplier"):
+        value = config.get(name, 1.0)
+        if name == "attention_multiplier" and value is None:
+            continue
+        if type(value) not in (int, float) or not math.isfinite(value):
+            raise ValueError(f"{name} must be a finite number")
+    return {
+        "attention_multiplier": None, "embedding_multiplier": 1.0, "logits_scaling": 1.0,
+        "residual_multiplier": 1.0, "use_post_norm": True, "rms_norm_eps": 1e-6,
+        "hidden_size": 4096,
+        "intermediate_size": 11008,
+        "num_hidden_layers": 32,
+        "vocab_size": 32000,
+        "num_attention_heads": 32,
+        **config,
+    }
