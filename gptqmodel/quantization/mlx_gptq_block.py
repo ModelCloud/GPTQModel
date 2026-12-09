@@ -140,7 +140,7 @@ _FIT_SOURCE = r"""
     threadgroup_barrier(mem_flags::mem_threadgroup);
 """
 
-_SOURCE = r"""
+_SOURCE_TEMPLATE = r"""
     uint row = threadgroup_position_in_grid.x;
     uint lane = thread_position_in_threadgroup.x;
     uint base = row * B;
@@ -210,8 +210,7 @@ _SOURCE = r"""
     updated[base + lane] = w;
 """
 
-SOURCE_TEMPLATE = _SOURCE
-_SOURCE = _SOURCE % {"fit": _FIT_SOURCE}
+_SOURCE = _SOURCE_TEMPLATE % {"fit": _FIT_SOURCE}
 
 
 def block_update_available() -> bool:
