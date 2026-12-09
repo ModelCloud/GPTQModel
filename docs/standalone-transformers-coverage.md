@@ -106,6 +106,38 @@ flowchart LR
     D --> E[Request-local paged KV and continuous decoding]
 ```
 
+## Decode original InternVL chat checkpoints
+
+Use the `internvl_chat` route for the OpenGVLab `InternVLChatModel` checkpoint layout.
+It uses the published fused vision QKV, `mlp1` projector, and the checkpoint's
+Llama, Phi-3, InternLM2, Qwen2, Qwen3, or Qwen3 MoE text decoder. Weight-only INT4
+AWQ GEMM and GPTQ v2 pack the language projections. The vision tower and
+projector stay dense.
+
+Supply `img_context_token_id` from the checkpoint tokenizer's `<IMG_CONTEXT>`
+entry unless it is already set in the config. Each 448 × 448 tile in the
+verified releases replaces 256 markers in the token IDs. Pass tiles in prompt
+order as `pixel_values` or provide projected `visual_features`. Optional
+`image_flags` select which tiles contribute features. The same arguments go in
+`processor_inputs` for continuous dispatch.
+
+```python
+dispatcher = model.continuous_dispatch(page_size=32)
+dispatcher.submit(
+    "media", prompt_ids, max_new_tokens=32,
+    processor_inputs={"pixel_values": pixel_values, "img_context_token_id": context_token_id},
+)
+```
+
+```mermaid
+flowchart LR
+    I[Prepared tiles] --> V[Fused-QKV vision tower and projector]
+    V --> F[Projected features]
+    P[Precomputed visual features] --> F
+    F --> M[Select tiles and fill context markers]
+    M --> D[Packed text decoder and request-local paged KV]
+```
+
 ## Decode Aria text and images
 
 The `aria_text` route takes token IDs. The `aria` route also accepts normalized `pixel_values` shaped `[images, channels, height, width]` and an optional boolean `pixel_mask` shaped `[images, height, width]`. Supply the expanded image-token placeholders in prompt order. The released projector uses 128 tokens for a 490-pixel tile and 256 for a 980-pixel tile. Pass the same media tensors through `processor_inputs` to continuous dispatch.

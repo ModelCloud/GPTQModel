@@ -68,18 +68,22 @@ class _VisionEmbeddings(nn.Module):
 class _VisionAttention(nn.Module):
     output_projection_name = "out_proj"
 
-    def __init__(self, config, *, qkv_bias=True):
+    def __init__(self, config, *, qkv_bias=True, fused_qkv=False):
         super().__init__()
         width = config["hidden_size"]
         self.heads = config["num_attention_heads"]
         if width % self.heads:
             raise ValueError("CLIP hidden_size must be divisible by num_attention_heads")
-        self.k_proj = nn.Linear(width, width, bias=qkv_bias)
-        self.v_proj = nn.Linear(width, width, bias=qkv_bias)
-        self.q_proj = nn.Linear(width, width, bias=qkv_bias)
+        self.qkv = nn.Linear(width, 3 * width, bias=qkv_bias) if fused_qkv else None
+        if self.qkv is None:
+            self.k_proj = nn.Linear(width, width, bias=qkv_bias)
+            self.v_proj = nn.Linear(width, width, bias=qkv_bias)
+            self.q_proj = nn.Linear(width, width, bias=qkv_bias)
         self.add_module(self.output_projection_name, nn.Linear(width, width))
 
     def project_qkv(self, tokens):
+        if self.qkv is not None:
+            return self.qkv(tokens).chunk(3, dim=-1)
         return self.q_proj(tokens), self.k_proj(tokens), self.v_proj(tokens)
 
     def forward(self, tokens, attention_mask=None):

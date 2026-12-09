@@ -47,7 +47,7 @@ def _rope_config(config):
         raise ValueError(f"Unsupported Instella rotary type {kind!r}")
     mla = config["model_type"] in ("axk1", "deepseek_v2", "deepseek_v3", "deepseek_v32", "glm_moe_dsa", "kimi_k2")
     scaled_rotary = config["model_type"] in (
-        "internlm2", "deci", "nemotron-nas", "mobilellm", "nanbeige",
+        "llama", "internlm2", "deci", "nemotron-nas", "mobilellm", "nanbeige",
         "hunyuan_v1_dense", "hunyuan_v1_moe",
     ) and kind in ("linear", "dynamic")
     if kind not in ("default", "llama3") and not (scaled_rotary or linear) and not (
@@ -932,11 +932,12 @@ class _ScaledRotaryDecoder(_StandaloneDecoder):
 
     def __init__(self, config):
         super().__init__(config)
-        self.max_positions = _positive_int(config.get("max_position_embeddings", 2048), "max_position_embeddings")
-        if self.rope["type"] == "dynamic" and self.head_dim <= 2:
-            raise ValueError("Dynamic NTK requires a head dimension greater than two")
         # Dynamic NTK derives all prompt key rotations from the complete prefill length.
         self.dispatch_full_prefill = self.rope["type"] == "dynamic"
+        if self.dispatch_full_prefill:
+            self.max_positions = _positive_int(config.get("max_position_embeddings", 2048), "max_position_embeddings")
+            if self.head_dim <= 2:
+                raise ValueError("Dynamic NTK requires a head dimension greater than two")
 
     def rotary_embeddings(self, position_ids, dtype):
         return self.rotary_embeddings_for_step(position_ids, dtype, None)
@@ -961,7 +962,7 @@ class _ScaledRotaryDecoder(_StandaloneDecoder):
         return cos.unsqueeze(1), sin.unsqueeze(1)
 
 
-class StandaloneLlama(_StandaloneDecoder):
+class StandaloneLlama(_ScaledRotaryDecoder):
     """Llama causal decoder accepting ordinary AWQ GEMM checkpoint tensor names."""
 
     family = "llama"
@@ -1198,6 +1199,7 @@ _DECODERS = {
     "qwen2_audio": (".qwen2_audio", "StandaloneQwen2Audio"),
     "voxtral": (".voxtral", "StandaloneVoxtral"),
     "internvl": (".internvl", "StandaloneInternVL"),
+    "internvl_chat": (".internvl_chat", "StandaloneInternVLChat"),
     "qwen2_moe": (".qwen2_moe", "StandaloneQwen2Moe"),
     "qwen2_vl_text": (".qwen2_vl", "StandaloneQwenVLText"),
     "qwen2_5_vl_text": (".qwen2_vl", "StandaloneQwenVLText"),
