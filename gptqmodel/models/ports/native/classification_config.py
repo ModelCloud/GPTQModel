@@ -4,6 +4,22 @@
 from transformers.configuration_utils import PreTrainedConfig
 
 
+class DefaultClassifierDropoutConfig(PreTrainedConfig):
+    """Use the historical 0.1 dropout for missing, null, and zero checkpoint values."""
+
+    classifier_dropout: float | int | None = 0.1
+
+    @classmethod
+    def from_dict(cls, config_dict, **kwargs):
+        if "classifier_dropout" in kwargs:
+            config_dict = {**config_dict, "classifier_dropout": kwargs.pop("classifier_dropout")}
+        return super().from_dict(config_dict, **kwargs)
+
+    def __post_init__(self, **kwargs):
+        self.classifier_dropout = self.classifier_dropout or 0.1
+        super().__post_init__(**kwargs)
+
+
 class TokenClassificationConfig(PreTrainedConfig):
     """Resolve checkpoint defaults shared by native token classification heads."""
 

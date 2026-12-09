@@ -2,24 +2,34 @@
 # SPDX-License-Identifier: Apache-2.0
 """Qwen3_5 hybrid decoder and task heads."""
 
-from dataclasses import dataclass
 
 from torch import nn
-from transformers.modeling_layers import GenericForQuestionAnswering, GenericForSequenceClassification, GenericForTokenClassification
-from transformers.modeling_outputs import BaseModelOutputWithPooling, MoeModelOutputWithPast, MultimodalMoeBaseModelOutputWithPast, MultimodalMoeCausalLMOutputWithPast
-from transformers.utils.output_capturing import OutputRecorder
+from transformers.modeling_layers import GenericForSequenceClassification, GenericForTokenClassification
+from transformers.modeling_outputs import BaseModelOutputWithPooling
 
 from gptqmodel.utils.leapquant import LeapQuantGenerationMixin
 
-from .._qwen_delta import GatedDeltaNet, GatedRMSNorm, OffsetRMSNorm, l2norm, torch_chunk_gated_delta_rule, torch_recurrent_gated_delta_rule
-from .._qwen_hybrid import HybridAttention, HybridDecoderLayer, HybridMoE, HybridMultimodalRotaryEmbedding, HybridPreTrainedModel, HybridRotaryEmbedding, HybridTextModel, apply_rotary_pos_emb
-from ..qwen2.modeling_qwen2 import Qwen2ForCausalLM, eager_attention_forward
+from .._qwen_delta import GatedDeltaNet, GatedRMSNorm, OffsetRMSNorm
+from .._qwen_delta import l2norm as l2norm
+from .._qwen_hybrid import (
+    HybridAttention,
+    HybridDecoderLayer,
+    HybridMultimodalRotaryEmbedding,
+    HybridPreTrainedModel,
+    HybridTextModel,
+)
+from ..qwen2.modeling_qwen2 import Qwen2ForCausalLM
 from ..qwen2_moe.modeling_qwen2_moe import Qwen2MoeMLP
-from ..qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM, Qwen3MoeTopKRouter, load_balancing_loss_func
 from ..qwen3_vl.modeling_qwen3_vl import (
-    Qwen3VLVisionRotaryEmbedding, Qwen3VLVisionMLP, Qwen3VLForConditionalGeneration, Qwen3VLModel, Qwen3VLVisionModel,
-    Qwen3VLVisionAttention, Qwen3VLVisionBlock,
-    Qwen3VLVisionPatchEmbed, Qwen3VLVisionPatchMerger,
+    Qwen3VLForConditionalGeneration,
+    Qwen3VLModel,
+    Qwen3VLVisionAttention,
+    Qwen3VLVisionBlock,
+    Qwen3VLVisionMLP,
+    Qwen3VLVisionModel,
+    Qwen3VLVisionPatchEmbed,
+    Qwen3VLVisionPatchMerger,
+    Qwen3VLVisionRotaryEmbedding,
 )
 from .configuration_qwen3_5 import Qwen3_5Config, Qwen3_5TextConfig, Qwen3_5VisionConfig
 
@@ -165,7 +175,7 @@ class Qwen3_5ForTokenClassification(GenericForTokenClassification, Qwen3_5PreTra
         Qwen3_5PreTrainedModel.__init__(self, config)
         self.model = Qwen3_5TextModel(config)
         self.num_labels = config.num_labels
-        self.dropout = nn.Dropout(getattr(config, "classifier_dropout", None) or 0.1)
+        self.dropout = nn.Dropout(config.classifier_dropout)
         self.score = nn.Linear(config.hidden_size, config.num_labels, bias=True)
         self.post_init()
 

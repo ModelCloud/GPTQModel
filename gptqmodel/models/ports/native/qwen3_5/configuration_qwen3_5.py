@@ -14,15 +14,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..classification_config import DefaultClassifierDropoutConfig
+
 
 @auto_docstring(checkpoint="Qwen/Qwen3.5-27B")
 @strict
-class Qwen3_5TextConfig(PreTrainedConfig):
+class Qwen3_5TextConfig(DefaultClassifierDropoutConfig):
     r"""
     linear_conv_kernel_dim (`int`, *optional*, defaults to 4):
         Kernel size of the convolution used in linear attention layers.
