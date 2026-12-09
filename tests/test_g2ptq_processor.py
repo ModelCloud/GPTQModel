@@ -631,6 +631,62 @@ def test_solver_runs_with_installed_statistics():
     assert task.group_hessians is None and task.weight_gradient is None
 
 
+def test_solver_does_not_materialize_the_dense_inverse():
+    """The trust region reads the Cholesky factor instead of ``U^T U``.
+
+    ``U^T U`` is a batched ``bmm`` whose operands are a transpose pair sharing
+    one storage. The factor path multiplies the gradient by ``U^T`` and then
+    by ``U``, so it never issues that shared-storage ``bmm``. Observing the
+    dispatcher proves the dense matrix is not built, rather than only checking
+    that the result happens to match.
+    """
+
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    torch.manual_seed(0)
+    module = nn.Linear(16, 8, bias=False)
+    qcfg = QuantizeConfig(bits=4, group_size=8, g2ptq=G2PTQConfig(num_groups=2))
+    task = G2PTQ(module=module, qcfg=qcfg)
+    task.quantizer.configure(perchannel=True)
+    generator = torch.Generator().manual_seed(3)
+    activations = torch.randn(32, 16, generator=generator)
+    task.add_batch(activations, None)
+    task.set_block_statistics(
+        group_hessians=torch.stack(
+            [activations.t() @ activations, activations.t() @ activations]
+        ),
+        weight_gradient=torch.randn(8, 16, generator=generator),
+        activation_square=activations.square().mean(dim=0),
+        trust_alpha=0.1,
+    )
+
+    dense_inverse_bmms = []
+
+    class _DenseInverseSpy(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            kwargs = kwargs or {}
+            if (
+                func is torch.ops.aten.matmul.default
+                or func is torch.ops.aten.bmm.default
+            ) and len(args) >= 2:
+                left, right = args[0], args[1]
+                if (
+                    left.ndim == 3
+                    and right.ndim == 3
+                    and left.shape == right.shape
+                    and left.shape[-1] == left.shape[-2]
+                    and left.untyped_storage().data_ptr()
+                    == right.untyped_storage().data_ptr()
+                ):
+                    dense_inverse_bmms.append(tuple(left.shape))
+            return func(*args, **kwargs)
+
+    with _DenseInverseSpy():
+        task.quantize()
+
+    assert dense_inverse_bmms == []
+
+
 def _tiny_llama_fixture(directory):
     """Write a one-layer Llama checkpoint with an untied head and calibration rows."""
 

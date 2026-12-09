@@ -53,29 +53,50 @@ log = setup_logger()
 
 def trust_region_beta(
     weight: torch.Tensor,
-    inverse_hessian: torch.Tensor,
-    gradient: torch.Tensor,
-    fake_quantized: torch.Tensor,
-    alpha: float,
+    inverse_hessian: Optional[torch.Tensor] = None,
+    gradient: Optional[torch.Tensor] = None,
+    fake_quantized: Optional[torch.Tensor] = None,
+    alpha: float = 0.0,
+    *,
+    factor: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """Return the row-wise trust-region factor from Eq. 13/14 and Eq. 56.
 
     Args:
         weight: ``[groups, rows, columns]`` working weights.
-        inverse_hessian: ``[groups, columns, columns]`` dense ``H^-1``.
+        inverse_hessian: ``[groups, columns, columns]`` dense ``H^-1``. Kept
+            for tests and callers that already hold the dense matrix; the
+            solver passes ``factor`` instead so it never materializes it.
         gradient: ``[groups, rows, columns]`` weight gradient ``G``.
         fake_quantized: ``[groups, rows, columns]`` fake-quantized ``W``.
         alpha: Trust-region budget; ``alpha == 0`` disables the gradient step.
+        factor: ``[groups, columns, columns]`` upper Cholesky factor ``U`` of
+            ``H^-1`` with ``U^T U = H^-1``. Mutually exclusive with
+            ``inverse_hessian``.
 
     Returns:
         ``[groups, rows, 1]`` factors in ``[0, 1]``. A zero budget, zero
         gradient or zero diagonal yields zeros rather than NaNs.
     """
 
+    if gradient is None or fake_quantized is None:
+        raise ValueError("G2PTQ trust region: `gradient` and `fake_quantized` are required.")
+    if (inverse_hessian is None) == (factor is None):
+        raise ValueError(
+            "G2PTQ trust region: provide exactly one of `inverse_hessian` or `factor`."
+        )
     if weight.shape != gradient.shape or weight.shape != fake_quantized.shape:
         raise ValueError("G2PTQ trust region: weight, gradient and fake-quantized shapes must match.")
     if weight.ndim != 3:
         raise ValueError("G2PTQ trust region: expected [groups, rows, columns] tensors.")
+    expected_matrix = (weight.shape[0], weight.shape[2], weight.shape[2])
+    matrix = factor if factor is not None else inverse_hessian
+    if matrix.shape != expected_matrix:
+        source = "factor" if factor is not None else "inverse_hessian"
+        raise ValueError(
+            f"G2PTQ trust region: `{source}` must be "
+            f"{expected_matrix}, got {tuple(matrix.shape)}."
+        )
     if alpha <= 0.0:
         return torch.zeros(
             (weight.shape[0], weight.shape[1], 1),
@@ -85,9 +106,19 @@ def trust_region_beta(
 
     # ``g H^-1`` for every row (Eq. 14). The paper's cross term is
     # ``+(w_hat - w) * (g H^-1 e_t)``; ``quant_err`` is ``w_hat - w``.
-    ghinv = torch.bmm(gradient, inverse_hessian)
+    if factor is not None:
+        # ``H^-1 = U^T U``, so ``g H^-1 = (g U^T) U``. This keeps the
+        # ``[groups, columns, columns]`` dense inverse out of memory; the two
+        # batched products only hold ``[groups, rows, columns]`` scratch.
+        ghinv = torch.bmm(torch.bmm(gradient, factor.transpose(1, 2)), factor)
+        # ``diag(U^T U)`` is the column-wise sum of squared factor entries.
+        # The reduction avoids materializing another ``columns x columns``
+        # tensor the way ``factor.square().sum(dim=-2)`` would.
+        diag = torch.einsum("gij,gij->gj", factor, factor).unsqueeze(1)
+    else:
+        ghinv = torch.bmm(gradient, inverse_hessian)
+        diag = torch.diagonal(inverse_hessian, dim1=-2, dim2=-1).unsqueeze(1)
     quant_err = fake_quantized - weight
-    diag = torch.diagonal(inverse_hessian, dim1=-2, dim2=-1).unsqueeze(1)
     tiny = torch.finfo(torch.float32).tiny
 
     # ``diag`` can only be zero for a dead channel; the caller neutralizes
@@ -539,11 +570,14 @@ class G2PTQ(GPTQ):
             fake = self._fake_quantize_groups(
                 weight_groups, groups, static_group_of_column
             )
-            inverse = factor.transpose(1, 2) @ factor
             beta = trust_region_beta(
-                weight_groups, inverse, gradient, fake, alpha
+                weight_groups,
+                gradient=gradient,
+                fake_quantized=fake,
+                alpha=alpha,
+                factor=factor,
             )
-            del fake, inverse
+            del fake
         else:
             beta = weight_groups.new_zeros((num_groups, rows_per_group, 1))
 
