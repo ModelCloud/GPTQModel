@@ -5,7 +5,6 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from gptqmodel_torch.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
@@ -24,6 +23,8 @@ from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..auto import NativePreTrainedModel
 from ..gpt_neox.modeling_gpt_neox import GPTNeoXRotaryEmbedding, apply_rotary_pos_emb
@@ -308,10 +309,7 @@ class FalconForTokenClassification(GenericForTokenClassification, FalconPreTrain
         FalconPreTrainedModel.__init__(self, config)
         self.num_labels = config.num_labels
         self.transformer = FalconModel(config)
-        probability = getattr(config, "classifier_dropout", None)
-        if probability is None:
-            probability = getattr(config, "hidden_dropout", 0.1)
-        self.dropout = nn.Dropout(probability)
+        self.dropout = nn.Dropout(config.classifier_dropout)
         self.classifier = nn.Linear(config.hidden_size, config.num_labels)
         self.post_init()
 
