@@ -17,11 +17,11 @@ class _Layer(nn.Module):
         super().__init__()
         self.input_layernorm = _RMSNorm(c["hidden_size"], c["rms_norm_eps"])
         self.post_attention_layernorm = _RMSNorm(c["hidden_size"], c["rms_norm_eps"])
-        self.residual_multiplier = c.get("residual_multiplier", 1.0)
+        self.residual_multiplier = c["residual_multiplier"]
         self.full_attention = c["layers_block_type"][index] == "full_attention"
         if self.full_attention:
             self.self_attn = _Attention(c, index, heads, kv_heads, head_dim, group)
-            self.self_attn.scale = c.get("attention_multiplier", 1.0)
+            self.self_attn.scale = c["attention_multiplier"]
         else:
             self.mamba = _Mixer.from_hybrid_config(c, index, group)
         self.block_sparse_moe = _GraniteExperts(c, group, stable_routing=False) if c["num_local_experts"] else None

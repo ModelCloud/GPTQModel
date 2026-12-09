@@ -51,8 +51,8 @@ class _GraniteMoeLayer(nn.Module):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
         self.self_attn = self.attention_class(config, index, heads, kv_heads, head_dim, group)
-        self.self_attn.scale = config.get("attention_multiplier", 1.0)
-        self.residual_multiplier = config.get("residual_multiplier", 1.0)
+        self.self_attn.scale = config["attention_multiplier"]
+        self.residual_multiplier = config["residual_multiplier"]
         self.block_sparse_moe = _GraniteExperts(config, group)
         self.shared_mlp = _SharedMLP(config, group) if config.get("shared_intermediate_size") else None
         self.input_layernorm = _RMSNorm(config["hidden_size"], config.get("rms_norm_eps", 1e-6))

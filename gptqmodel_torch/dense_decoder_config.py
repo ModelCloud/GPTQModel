@@ -278,3 +278,16 @@ def granite_swa_config(config):
         raise ValueError("layer_rope_theta must declare one nonnegative finite base per Granite SWA layer")
     config["layer_rope_theta"] = theta
     return config
+
+
+def granite_config(config, *, sliding):
+    config = granite_swa_config(config) if sliding else config.copy()
+    if not sliding and config.get("sliding_window") is not None:
+        raise ValueError("Dense Granite requires full attention")
+    for name in ("attention_multiplier", "residual_multiplier", "embedding_multiplier", "logits_scaling"):
+        value = config.setdefault(name, 1.0)
+        if type(value) not in (float, int) or not math.isfinite(value):
+            raise ValueError(f"{name} must be a finite number")
+    if config["logits_scaling"] == 0:
+        raise ValueError("Granite logits_scaling must be nonzero")
+    return config
