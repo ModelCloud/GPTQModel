@@ -93,13 +93,13 @@ def _rope_config(config):
         "axk1", "axk2", "deepseek_v2", "deepseek_v3", "deepseek_v32", "glm_moe_dsa", "kimi_k2", "longcat_flash", "xing4_0",
     )
     scaled_rotary = config["model_type"] in (
-        "llama", "internlm2", "deci", "nemotron-nas", "mobilellm", "nanbeige",
-        "hunyuan_v1_dense", "hunyuan_v1_moe", "dream",
+        "dream", "llama", "internlm2", "deci", "nemotron-nas", "mobilellm", "nanbeige",
+        "hunyuan_v1_dense", "hunyuan_v1_moe",
     ) and kind in ("linear", "dynamic")
     if kind not in ("default", "llama3") and not (scaled_rotary or linear) and not (
         kind == "yarn" and (mla or config["model_type"] in (
-            "qwen2", "qwen3", "qwen3_moe", "mellum", "ministral3", "olmo3", "exaone", "exaone4", "solar_open",
-            "laguna", "gpt_oss", "k2_horizon", "klear", "dream",
+            "dream", "qwen2", "qwen3", "qwen3_moe", "mellum", "ministral3", "olmo3", "exaone", "exaone4", "solar_open",
+            "laguna", "gpt_oss", "k2_horizon", "klear",
         ))
     ):
         raise ValueError(f"Unsupported rotary type {kind!r}")
