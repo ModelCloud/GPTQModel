@@ -726,6 +726,36 @@ def test_dense_parent_expert_cache_keeps_moe_dispatch(family, dense, monkeypatch
         assert local._can_set_experts_implementation() == reference._can_set_experts_implementation()
 
 
+@pytest.mark.parametrize(("family", "top_k"), [("qwen3_vl_moe", 4), ("qwen3_5_moe", 2)])
+@pytest.mark.parametrize("normalize", [None, False], ids=["default", "explicit_false"])
+@torch.inference_mode()
+def test_qwen3_shared_router_normalization(tmp_path, family, top_k, normalize):
+    from gptqmodel.models.auto import MODEL_MAP
+
+    data = json.loads((FIXTURES / f"{family}.json").read_text())["config"]
+    if normalize is not None:
+        data["text_config"]["norm_topk_prob"] = normalize
+    (tmp_path / "config.json").write_text(json.dumps(data))
+
+    loader = MODEL_MAP[family].loader
+    model = loader.from_config(loader.load_config(tmp_path), attn_implementation="eager")
+    router = model.model.language_model.layers[0].mlp.gate
+    expert_logits = torch.arange(8, dtype=torch.float32)
+    router.weight.zero_()
+    router.weight[:, 0] = expert_logits
+    hidden = torch.zeros(1, data["text_config"]["hidden_size"])
+    hidden[0, 0] = 1
+
+    _, weights, indices = router(hidden)
+    expected_indices = torch.arange(7, 7 - top_k, -1).unsqueeze(0)
+    if normalize is None:
+        expected_weights = expert_logits[expected_indices].softmax(dim=-1)
+    else:
+        expected_weights = expert_logits.softmax(dim=-1)[expected_indices]
+    torch.testing.assert_close(indices, expected_indices)
+    torch.testing.assert_close(weights, expected_weights)
+
+
 @pytest.mark.parametrize("families", [("granite", "granitemoe"), ("granitemoe", "granite"),
                                       ("cohere2", "cohere2_moe"), ("cohere2_moe", "cohere2")])
 @torch.no_grad()
