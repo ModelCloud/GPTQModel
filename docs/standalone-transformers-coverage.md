@@ -2097,6 +2097,44 @@ flowchart LR
 
 The publisher specifies one dense layer, 20 sparse layers, 64 routed experts, and two shared experts. The public derived checkpoint inventories resolve to 4,113 tensor names and shapes with 3,987 packable projections. The official Safetensors index and shards require publisher access. [BharatGen release](https://huggingface.co/bharatgenai/Param2-17B-A2.4B-Thinking/tree/a49618234cc317129db8c77778973d3b2bb0d6d1) · [Derived Safetensors index](https://huggingface.co/neuralnets/Param2-17B-A2.4B-Thinking-4bit/tree/8fbb7dd68ad90124cd09867ad82c338c963542b6) · [F16 GGUF derivative](https://huggingface.co/arunmcops/Param2-17B-A2.4B-Thinking-GGUF/tree/2245b8460a7956d2153815b7495880a804c1ae5a)
 
+## Ovis 2.5 and 2.6 prepared images and video
+
+Convert the publisher's `ovis2_5`, `ovis2_6_moe`, and `ovis2_6_next` BF16 safetensors using `quantize_checkpoint`. Ovis2.5 also accepts the community configuration and its Transformers-style physical key layout. The converter packs the Qwen3, Qwen3 MoE, or Qwen3 Next language projections and retains the vision tower, soft visual vocabulary, embeddings, and routers in floating point.
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Floating-point safetensors conversion | Integrated Ovis quantizer | Weight-only INT4 AWQ GEMM and GPTQ v2, plus layerwise GPTQ with token IDs and prepared media |
+| Post-quantization generation | Integrated Ovis loader | Text, images, video, and mixed media on CPU and CUDA with continuous token dispatch |
+
+| Pinned release | Physical tensors | Packable language projections | Name and shape SHA-256 |
+| --- | ---: | ---: | --- |
+| [Ovis2.5 2B](https://huggingface.co/ATH-MaaS/Ovis2.5-2B/tree/393c932b2a03e28eb9aaa503e3c4ab3ad384d958) and [community 2B](https://huggingface.co/ovis-community/Ovis2.5-2B/tree/da59606320c7e77f3c167c4ac6436f9f3d4f75c4) | 751 | 196 | `1989ed38a2aa11885516d29312f4a248883fa77a7f7ec3cedcbe9f4038b44ba3` |
+| [Ovis2.5 9B](https://huggingface.co/ATH-MaaS/Ovis2.5-9B/tree/d73b2283ae2a930b7762f8d7b8b8a3f0f3b5c3bd) | 840 | 252 | `88280e5593c7d619b9cb4f46a04cc613f4fbb689d0ac868c395ec2bc6bf803c8` |
+| [Ovis2.6 30B](https://huggingface.co/ATH-MaaS/Ovis2.6-30B-A3B/tree/44beb8e150b28c7ca537a1673582c64f57d342e3) | 19,308 | 18,624 | `f8b7f51cd00271be8eefbf22723a8ad4f1f23d629139b96bd7758d1ed1daddbf` |
+| [Ovis2.6 80B](https://huggingface.co/ATH-MaaS/Ovis2.6-80B-A3B/tree/96dd72344e17f098ba7cbe108e6872d12ba7cbfb) | 74,832 | 73,992 | `f02b75a7e605566ba31f1e46c6cbc9d594bdf1e7d974c3a669cbca3209edd2c2` |
+
+The 30B release index omits two final vision normalization tensors stored in its last shard. Conversion accepts those tensors for the exact published weight map after checking their shapes, dtype, and shard. Both 2.6 releases contain NaNs in those unused normalization tensors. The converter preserves their stored bytes. The visual vocabulary uses the unnormalized vision features.
+
+```mermaid
+flowchart LR
+    A[Local safetensors and config] --> B[quantize_checkpoint]
+    B --> C[Packed language weights and floating-point media tower]
+    A --> Z[Reject inconsistent shard inventory]
+    D[Token IDs and optional patches and grids] --> E[StandaloneOvisNaViT.media_embeddings]
+    D --> F[Reject unmatched media slots]
+    E --> G[NaViT vision tower and soft visual vocabulary]
+    G --> H[Qwen language decoder]
+    E -->|Text only| H
+    C --> H
+    H --> I[ContinuousDispatch paged decoding]
+    I --> J[Reuse complete text prefix pages through the radix index]
+    I --> K[Keep media request pages private]
+    classDef error fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class Z,F error
+```
+
+Supply flattened patches in spatial-merge order and one `[frames, height, width]` grid per image or video. For the publisher schema, pass `pixel_values` and `grid_thws`. Each visual grid occupies `frames * height * width / hidden_stride**2` occurrences of `-300` in the prompt. Surround image slots with `-301` and `-302` and video slots with `-303` and `-304`. For the community schema, use its configured positive token IDs, `pixel_values` with `image_grid_thw`, and `pixel_values_videos` with `video_grid_thw`. Submit the same prepared tensors as `processor_inputs` to `model.continuous_dispatch()` or include them with `input_ids` in each unpadded calibration sample. Ovis1 and Ovis2, raw-media preprocessing, and activation-based AWQ scaling remain on the integrated path.
+
 ## LLaVA-OneVision-1.5
 
 The `llava_onevision1_5` route reads the published RiceViT and Qwen3 tensor names and their canonical equivalents. Weight-only conversion packs the 252 text projections in each of the 4B and 8B Instruct releases. The vision encoder, merger, embeddings, and output head stay dense. [4B Instruct](https://huggingface.co/Deep-VLM/LLaVA-OneVision-1.5-4B-Instruct-hf/tree/a0e80894787a0f0eb801dd4dfd5ad2a15a09902b) · [8B Instruct](https://huggingface.co/Deep-VLM/LLaVA-OneVision-1.5-8B-Instruct-hf/tree/b506cb01dc6110ec5436f28f86eacb3d067e3d6d)
