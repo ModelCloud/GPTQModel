@@ -16,15 +16,15 @@
 """Qwen2 model configuration"""
 
 from huggingface_hub.dataclasses import strict
-
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
+
+from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 
 
 @auto_docstring(checkpoint="Qwen/Qwen2-7B")
 @strict
-class Qwen2Config(PreTrainedConfig):
+class Qwen2Config(TokenClassificationConfig):
     r"""
     Example:
 
