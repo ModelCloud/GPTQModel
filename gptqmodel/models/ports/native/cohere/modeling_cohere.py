@@ -18,6 +18,7 @@ from transformers.utils.output_capturing import capture_outputs
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
+from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
 
 from ..auto import NativePreTrainedModel
 from .configuration_cohere import CohereConfig
@@ -62,10 +63,6 @@ class CohereRotaryEmbedding(nn.Module):
         phase = position_ids.float().unsqueeze(-1) * self.inv_freq.float()
         phase = phase.repeat_interleave(2, dim=-1)
         return tuple((wave(phase) * self.attention_scaling).to(x.dtype) for wave in (torch.cos, torch.sin))
-
-
-def rotate_half(x):
-    return torch.stack((-x[..., 1::2], x[..., ::2]), dim=-1).flatten(-2)
 
 
 def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):

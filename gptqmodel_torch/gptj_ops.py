@@ -4,9 +4,7 @@
 import torch
 from torch.nn import functional as F
 
-
-def rotate_every_two(x):
-    return torch.stack((-x[..., 1::2], x[..., ::2]), dim=-1).flatten(-2)
+from .nn import rotate_adjacent_pairs as rotate_every_two
 
 
 def create_sinusoidal_positions(num_pos, dim):

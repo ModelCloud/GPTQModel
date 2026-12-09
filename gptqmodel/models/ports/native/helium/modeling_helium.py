@@ -24,6 +24,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
+from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
 
 from ..auto import NativePreTrainedModel
 from .configuration_helium import HeliumConfig
@@ -57,10 +58,6 @@ class HeliumRotaryEmbedding(nn.Module):
         angles = position_ids.float().unsqueeze(-1) * self.inv_freq.float()
         phase = torch.cat([angles, angles], dim=-1)
         return (phase.cos() * self.attention_scaling).to(x.dtype), (phase.sin() * self.attention_scaling).to(x.dtype)
-
-
-def rotate_half(x):
-    return torch.stack((-x[..., 1::2], x[..., ::2]), dim=-1).flatten(-2)
 
 
 def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):

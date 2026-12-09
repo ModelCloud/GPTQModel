@@ -79,6 +79,10 @@ def rotate_pairs(x, sin, cos):
     return torch.stack((even * cos - odd * sin, odd * cos + even * sin), dim=-1).flatten(-2)
 
 
+def rotate_adjacent_pairs(x):
+    return torch.stack((-x[..., 1::2], x[..., ::2]), dim=-1).flatten(-2)
+
+
 def rotate_half(x):
     left, right = x.chunk(2, dim=-1)
     return torch.cat((-right, left), dim=-1)
