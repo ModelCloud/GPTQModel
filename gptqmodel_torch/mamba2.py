@@ -50,9 +50,17 @@ class _Mixer(nn.Module):
         if self.heads * config["head_dim"] != width or self.heads % self.groups:
             raise ValueError("Mamba2 heads must span the intermediate width and divide evenly into groups")
         bounds = config["time_step_limit"]
-        if len(bounds) != 2 or not 0 <= bounds[0] <= bounds[1] or not math.isfinite(bounds[0]):
+        if not isinstance(bounds, (list, tuple)) or len(bounds) != 2:
             raise ValueError("Invalid Mamba2 time_step_limit")
-        self.bounds = tuple(bounds)
+        lower, upper = bounds
+        if upper == {"__float__": "Infinity"}:
+            upper = math.inf
+        if (
+            type(lower) not in (int, float) or type(upper) not in (int, float)
+            or not math.isfinite(lower) or not 0 <= lower <= upper
+        ):
+            raise ValueError("Invalid Mamba2 time_step_limit")
+        self.bounds = lower, upper
         self.epsilon = config["layer_norm_epsilon"]
         self.state_width = self.groups * config["state_size"]
         channels = self.width + 2 * self.state_width

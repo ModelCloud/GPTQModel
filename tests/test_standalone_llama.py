@@ -257,7 +257,9 @@ def _run(mode, checkpoint, device, destination):
         "nanbeige", "xverse", "doge", "gpt_pangu",
     )
     lfm = family in {"lfm2", "lfm2_moe", "lfm3"}
-    conv_hybrid = lfm or family in {"falcon_h1", "bamba", "jamba", "zamba", "nemotron_h", "granitemoehybrid"}
+    conv_hybrid = lfm or family in {
+        "falcon_h1", "bamba", "jamba", "zamba", "nemotron_h", "nemotron_h_puzzle", "granitemoehybrid",
+    }
     stream_reference = qwen4 or cached_reference or conv_hybrid or family in {
         "mamba2", "modernbert-decoder", "roformer", "electra", "megatron-bert", "rembert", "roc_bert", "youtu",
         "big_bird", "nanochat", "ctrl",
@@ -300,11 +302,12 @@ def _run(mode, checkpoint, device, destination):
                 outputs[f"v{index}"] = value.float().cpu().contiguous()
         if conv_hybrid:
             for i, layer in enumerate(model.model.layers):
-                if hasattr(layer, "self_attn") or hasattr(layer, "mamba_decoder") or getattr(layer, "block_type", None) == "full_attention":
+                block_type = getattr(layer, "block_type", None)
+                if hasattr(layer, "self_attn") or hasattr(layer, "mamba_decoder") or block_type in ("attention", "full_attention"):
                     k, v = cache.layers[i] if mode == "standalone" else (cache.layers[i].keys, cache.layers[i].values)
                     outputs[f"k{i}"] = k.float().cpu().contiguous()
                     outputs[f"v{i}"] = v.float().cpu().contiguous()
-                if hasattr(layer, "mamba") or hasattr(layer, "mamba_decoder") or getattr(layer, "block_type", None) == "linear_attention":
+                if hasattr(layer, "mamba") or hasattr(layer, "mamba_decoder") or block_type in ("mamba", "linear_attention"):
                     outputs[f"conv{i}"] = cache.get_conv_state(i).float().cpu().contiguous()
                     outputs[f"ssm{i}"] = cache.get_recurrent_state(i).float().cpu().contiguous()
                 if lfm and hasattr(layer, "conv"):

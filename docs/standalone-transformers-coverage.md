@@ -520,6 +520,22 @@ The `llava_qwen2` route supports FastVLM and CLIP-based visual towers with a Qwe
 
 Nemotron-H text uses separate recurrent, attention, dense MLP, and expert blocks in the order specified by the checkpoint. Requests retain Mamba2 state and KV pages only for the layers that use them. The 8B dense-text and sparse Nano checkpoint schemas were checked. The standalone route serves the causal language model without auxiliary MTP blocks.
 
+Nemotron-H Puzzle uses the same request-local Mamba2 state and paged attention. Each MoE block sets its own expert width and routing count. Standalone AWQ and GPTQ v2 conversion accepts the published BF16 layout and preserves the separate MTP weights. The standalone scheduler runs ordinary decoding over the main decoder. [Pinned Nemotron-H Puzzle release](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-3-Puzzle-75B-A9B-BF16/tree/8fe5546888e9bd03fdbf52d808adebdfca901b52)
+
+| Route | Before | After |
+| --- | --- | --- |
+| `nemotron_h_puzzle` | Integrated Transformers loader | Standalone weight-only conversion, packed reload, and paged continuous decoding |
+
+```mermaid
+flowchart LR
+    A[Puzzle BF16 checkpoint] --> B[Per-block dimensions]
+    A --> M[Preserved MTP tensors]
+    B --> C[AWQ or GPTQ v2 packed decoder]
+    M --> C
+    C --> D[Main decoder reload]
+    D --> E[Request-local Mamba2 state and attention pages]
+```
+
 CWM uses Llama decoder blocks with full or sliding attention according to each layer's schedule. Sarvam-105B reuses DeepSeek's compressed latent cache and normalizes released expert tensor names during load. JAIS 2 uses affine LayerNorm and squared ReLU with the shared dense projection layer. Megatron-BERT and RemBERT use the same causal checkpoint and request-cache path as the other BERT variants, with their own checkpoint names and embedding widths.
 
 The Bailing GQA route keeps published `attention.query_key_value` and `attention.dense` tensor names through packing and reload. Lite and Plus use full-head rotary, softmax routing, and a column-normalized language-model head. Mini 2.0, Flash 2.0, and 1T use partial rotary, separate per-head query and key norms, and group-limited sigmoid routing. The shared eager attention implementation preserves the rounding of scores and probabilities in the activation dtype. Routed terms accumulate in FP32 before the shared expert branch is added.
