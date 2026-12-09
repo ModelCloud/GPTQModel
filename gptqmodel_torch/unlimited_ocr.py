@@ -11,11 +11,9 @@ from torch.nn import functional as F
 from .checkpoint import CheckpointIndexView, rename_checkpoint_keys, split_checkpoint_rows
 from .deepseek import _fp32_router_keys
 from .deepseek_ocr2 import _LANGUAGE_LAYERS, _checkpoint_key, _count_local_views, _OcrSamTower, _OcrText
-from .got_ocr2 import _vision_config as _sam_config
-from .llama import _positive_int
 from .llava import _ImageTokenDecoder, _VisionLayer
 from .mixtral import normalize_expert_index
-from .ocr_config import deepseek_ocr2_text_config
+from .ocr_config import unlimited_ocr_text_config, unlimited_ocr_vision_configs
 
 
 _VISION = "model.vision_tower.vision_encoder"
@@ -30,27 +28,6 @@ def _release_key(name):
             field = "encoder." + field.removeprefix("transformer.")
         return f"{_VISION}.{field}"
     return _checkpoint_key(name)
-
-
-def _unlimited_text(config):
-    raw = config.get("text_config", config.get("language_config"))
-    if not isinstance(raw, dict):
-        raise ValueError("Unlimited-OCR requires a text configuration")
-    text = {key: value for key, value in raw.items() if key not in ("architectures", "auto_map", "model_type")}
-    window = text.pop("sliding_window", config.get("sliding_window", text.get("sliding_window_size", 128)))
-    window = _positive_int(window, "Unlimited-OCR sliding_window")
-    schedule = text.pop("layer_types", None)
-    options = deepseek_ocr2_text_config(dict(config, text_config=text), False)
-    depth = options["num_hidden_layers"]
-    if schedule is None:
-        schedule = ["reference_sliding_attention"] * depth
-    if not isinstance(schedule, (list, tuple)) or len(schedule) != depth or any(
-        kind not in ("full_attention", "reference_sliding_attention") for kind in schedule
-    ):
-        raise ValueError("Unlimited-OCR requires one supported attention type per text layer")
-    options["reference_window"] = window
-    options["reference_layers"] = tuple(kind == "reference_sliding_attention" for kind in schedule)
-    return options
 
 
 class _UnlimitedText(_OcrText):
@@ -115,34 +92,6 @@ class _UnlimitedVisionEncoder(nn.Module):
         return torch.cat((hidden[:, 1:], patches.flatten(2).transpose(1, 2)), dim=-1)
 
 
-def _vision_configs(vision):
-    if not isinstance(vision, dict):
-        raise ValueError("Unlimited-OCR requires a vision configuration")
-    sam_options = vision.get("sam_config")
-    clip_options = vision.get("encoder_config")
-    if vision.get("model_type") == "vision":
-        widths = vision.get("width", {})
-        sam_source = widths.get("sam_vit_b", {})
-        clip_source = widths.get("clip-l-14-224", {})
-        sam_options = {"image_size": vision.get("image_size", 1024), **{
-            target: sam_source[source] for source, target in (
-                ("width", "hidden_size"), ("heads", "num_attention_heads"), ("layers", "num_hidden_layers"),
-                ("downsample_channels", "downsample_channels"), ("global_attn_indexes", "global_attn_indexes"),
-            ) if source in sam_source
-        }}
-        clip_options = {target: clip_source[source] for source, target in (
-            ("width", "hidden_size"), ("heads", "num_attention_heads"), ("layers", "num_hidden_layers"),
-            ("image_size", "image_size"), ("patch_size", "patch_size"),
-        ) if source in clip_source}
-    sam = _sam_config(sam_options, "unlimited_ocr_sam_vision_model", "Unlimited-OCR")
-    clip = {
-        "hidden_size": 1024, "intermediate_size": 4096, "num_hidden_layers": 24, "num_attention_heads": 16,
-        "image_size": 224, "patch_size": 14, "hidden_act": "quick_gelu", "layer_norm_eps": 1e-5,
-        **(clip_options or {}),
-    }
-    return sam, clip
-
-
 class StandaloneUnlimitedOcr(_ImageTokenDecoder):
     """Decode tokenized Unlimited-OCR prompts with prepared image views."""
 
@@ -157,11 +106,11 @@ class StandaloneUnlimitedOcr(_ImageTokenDecoder):
         ):
             raise ValueError("Expected an Unlimited-OCR checkpoint")
         self.config = dict(config)
-        text = _unlimited_text(config)
+        text = unlimited_ocr_text_config(config)
         self.image_token_id = config.get("image_token_id", 128815)
         if type(self.image_token_id) is not int or not 0 <= self.image_token_id < text["vocab_size"]:
             raise ValueError("Unlimited-OCR image token ID must be within the decoder vocabulary")
-        sam, clip = _vision_configs(config.get("vision_config"))
+        sam, clip = unlimited_ocr_vision_configs(config.get("vision_config"))
         channels = sam.get("downsample_channels", (512, 1024))
         if not isinstance(channels, (tuple, list)) or len(channels) != 2 or channels[-1] != clip["hidden_size"]:
             raise ValueError("Unlimited-OCR SAM and CLIP vision widths must match")
