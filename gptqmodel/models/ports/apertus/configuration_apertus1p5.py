@@ -16,6 +16,7 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..native.decoder_geometry import InferredHeadDim
 from .configuration_wavtokenizer import WavTokenizerEncoderConfig
 
 
@@ -81,8 +82,10 @@ class Apertus1p5VisionTokenizerConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="swiss-ai/Apertus-v1.5-8B")
 @strict
-class Apertus1p5TextConfig(PreTrainedConfig):
+class Apertus1p5TextConfig(InferredHeadDim, PreTrainedConfig):
     r"""
+    head_dim (`int`, *optional*):
+        Width of each attention head. Defaults to `hidden_size // num_attention_heads`.
     output_vocab_size (`int`, *optional*):
         Number of LM-head rows kept after pruning the multimodal token rows from the output projection; the
         retained output ids are `0..output_vocab_size - 1`. `None` means the head is unpruned (`vocab_size`
@@ -132,6 +135,7 @@ class Apertus1p5TextConfig(PreTrainedConfig):
     intermediate_size: int = 14336
     num_hidden_layers: int = 32
     num_attention_heads: int = 32
+    head_dim: int | None = None
     num_key_value_heads: int | None = None
     hidden_act: str = "xielu"
     max_position_embeddings: int = 65536
