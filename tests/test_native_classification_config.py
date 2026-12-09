@@ -10,6 +10,7 @@ import pytest
 
 @pytest.mark.parametrize("family", [
     "llama",
+    "gemma2",
     "gemma",
 ])
 def test_token_classification_config_round_trip(family, tmp_path):
@@ -29,3 +30,13 @@ def test_token_classification_config_round_trip(family, tmp_path):
         assert restored.classifier_dropout == expected
         assert restored.token_classification_bias is False
         assert model_class(restored).dropout.p == expected
+
+    config, unused = config_class.from_dict(
+        {**spec["config"], "hidden_dropout": 0.4},
+        hidden_dropout=0.2,
+        classifier_dropout=None,
+        unused_option=True,
+        return_unused_kwargs=True,
+    )
+    assert unused == {"unused_option": True}
+    assert model_class(config).dropout.p == 0.2
