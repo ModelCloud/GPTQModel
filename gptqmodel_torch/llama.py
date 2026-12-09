@@ -46,7 +46,7 @@ def _rope_config(config):
     if config["model_type"] == "instella" and kind != "default" and not linear:
         raise ValueError(f"Unsupported Instella rotary type {kind!r}")
     mla = config["model_type"] in (
-        "axk1", "axk2", "deepseek_v2", "deepseek_v3", "deepseek_v32", "glm_moe_dsa", "kimi_k2", "longcat_flash",
+        "axk1", "axk2", "deepseek_v2", "deepseek_v3", "deepseek_v32", "glm_moe_dsa", "kimi_k2", "longcat_flash", "xing4_0",
     )
     scaled_rotary = config["model_type"] in (
         "llama", "internlm2", "deci", "nemotron-nas", "mobilellm", "nanbeige",
@@ -208,6 +208,7 @@ def _validate(config, family, *, dense_projections=False):
         "deepseek_v3": "DeepseekV3",
         "deepseek_v32": "DeepseekV32",
         "dots3_note_text": "Dots3Note",
+        "xing4_0": "Xing4_0",
         "kimi_k2": "DeepseekV3",
         "longcat_flash": "LongcatFlash",
         "mimo": "MiMo",
@@ -1090,6 +1091,7 @@ _DECODERS = {
     "biogpt": (".xglm", "StandaloneBioGPT"),
     "xglm": (".xglm","StandaloneXGLM"),
     "xverse": (".xverse", "StandaloneXverse"),
+    "xing4_0": (".xing4_0", "StandaloneXing4"),
     "baichuan": (".baichuan", "StandaloneBaichuan"),
     "beam": (".beam", "StandaloneBeam"),
     "bloom": (".bloom", "StandaloneBloom"),

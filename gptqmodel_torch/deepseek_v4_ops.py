@@ -29,6 +29,13 @@ class DeepseekV4RMSNorm(DeepseekV4UnweightedRMSNorm):
         return (self.weight * super().forward(hidden_states)).to(hidden_states.dtype)
 
 
+def sinkhorn_balance(mix, steps, eps):
+    for _ in range(steps):
+        mix = mix / (mix.sum(dim=-1, keepdim=True) + eps)
+        mix = mix / (mix.sum(dim=-2, keepdim=True) + eps)
+    return mix
+
+
 class DeepseekV4HyperConnection(nn.Module):
     def __init__(self, config):
         super().__init__()
@@ -49,9 +56,7 @@ class DeepseekV4HyperConnection(nn.Module):
         post = (post * self.scale[1] + post_b).sigmoid() * 2
         mix = (mix * self.scale[2] + mix_b).unflatten(-1, (m, m)).softmax(-1) + self.hc_eps
         mix = mix / (mix.sum(dim=-2, keepdim=True) + self.hc_eps)
-        for _ in range(self.hc_sinkhorn_iters - 1):
-            mix = mix / (mix.sum(dim=-1, keepdim=True) + self.hc_eps)
-            mix = mix / (mix.sum(dim=-2, keepdim=True) + self.hc_eps)
+        mix = sinkhorn_balance(mix, self.hc_sinkhorn_iters - 1, self.hc_eps)
         return post, mix, (pre[..., None] * hidden_streams).sum(-2).to(hidden_streams.dtype)
 
     @staticmethod

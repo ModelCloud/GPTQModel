@@ -1524,6 +1524,29 @@ Text pages follow tokenizer positions. The model inserts learned memory in its p
 
 Both released safetensors headers contain 611 BF16 tensors and share canonical name-and-shape SHA-256 `5feca650c966d932355c705dd2139a9f616b6fc199bcf41cd593dd78ae5635ca`. The packed path was verified on reduced models and a 60-tensor Instruct subset with three released-width layers, all 128 memory vectors and a reduced vocabulary. [Pinned Base checkpoint](https://huggingface.co/nvidia/Hymba-1.5B-Base/tree/c085c63815412892a7af9d0b53fad3421b2abdf8) · [Pinned Instruct checkpoint](https://huggingface.co/nvidia/Hymba-1.5B-Instruct/tree/bc2d2b43bc73d62ad8bfc9e6a3dcc26ab0795e77)
 
+## Xing4.0
+
+The `xing4_0` route packs the dense and routed decoder projections from the released Xing4.0-29B-A4B safetensors. All 12 shard headers contain 8,307 physical records. The 8,095 causal tensors include 7,616 packed projections and have canonical name and shape SHA-256 `452269d727e54fc2a310f435c2ee693c2b4b9280d3eee6ddeb3aa1407f5fd258`. The writer retains 212 auxiliary draft-block records at their original names and dtypes. The causal model executes the first 40 layers. [Pinned Xing4.0-29B-A4B release](https://huggingface.co/XingChen-AGI/Xing4.0-29B-A4B/tree/acbdebfe496d117e6fde3ce152d2450fb0d5fa53)
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Quantization | Unsupported | AWQ GEMM and GPTQ v2 weight-only conversion, plus calibrated GPTQ v2 |
+| Packed decoding | Unsupported | CPU and CUDA with multistream residual mixing and compressed MLA |
+| Continuous dispatch | Unsupported | Paged latent and rotary keys with radix prefix reuse |
+
+```mermaid
+flowchart LR
+    A[Token embeddings] --> B[Expand residual streams]
+    B --> C[Hyperconnection before attention]
+    C --> D[Shared latent attention with YaRN]
+    D --> K[Paged latent and rotary keys]
+    D --> E[Hyperconnection before MLP]
+    E --> F[Dense or routed packed MLP]
+    F --> G[Mean over final streams and logits]
+```
+
+Each attention and MLP branch reads a learned collapse of the residual streams. Its scaled update is added to a balanced mix of the old streams. The released FP32 expert correction remains FP32 on reload. When calibration is enabled, the layerwise worker replays the same collapse and routing before measuring projection input rows. Standalone AWQ GEMM conversion uses the existing weight-only packing policy.
+
 ## ZAYA1
 
 Standalone ZAYA1 converts the published BF16 and FP32 checkpoint layouts to weight-only INT4 AWQ GEMM or GPTQ v2. It handles the original alternating attention and expert block names and the reshaped Hugging Face names. The original per-block pretraining descriptors determine the runtime layer count and dimensions. Both checkpoint layouts write the same packed projection names.
