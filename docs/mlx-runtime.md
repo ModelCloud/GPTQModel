@@ -456,6 +456,32 @@ plus the output and input transforms) that is 1.36-1.54x per projection:
 `q_proj` 8.74 to 5.89 ms, `gate_proj` 11.88 to 7.91 ms and `down_proj` 12.18
 to 7.88 ms.
 
+### EXL3 order-128 butterflies
+
+The regularizer, the Hadamard transform and the Hessian finalizer all apply
+EXL3's order-128 Walsh-Hadamard transform. The serial loop walked all seven
+strides through threadgroup memory with two barriers each. The first five
+strides (`1, 2, 4, 8, 16`) stay inside a warp, so they now run as
+`simd_shuffle_xor` in registers; only the two cross-warp strides (`32, 64`)
+touch threadgroup memory, and they share two barriers instead of four. The
+butterfly order is unchanged, so every kernel stays bit-identical.
+
+The Hadamard wrapper also stopped scanning the whole matrix for non-finite
+values: each threadgroup records one flag per 128-value vector, and the check
+reads that flag array instead.
+
+| Kernel | Before | After | Speedup |
+| --- | ---: | ---: | ---: |
+| Hadamard, axis 0 (5120x12288) | 3.15 ms | **1.80 ms** | **1.75x** |
+| Hadamard, axis 1 (5120x12288) | 2.60 ms | **1.18 ms** | **2.21x** |
+| Output regularize (5120x12288) | 1.46 ms | **1.18 ms** | **1.24x** |
+| Input regularize (5120x12288) | 1.95 ms | **1.78 ms** | **1.10x** |
+| Hessian transform, axis 1 (4096) | 1.30 ms | **0.46 ms** | **2.84x** |
+| Hessian transform, axis 0 (4096) | 1.44 ms | **0.70 ms** | **2.06x** |
+
+Measured on an M5 Ultra with MLX 0.32.5. The whole regularizer drops from 5.89
+to 5.41 ms for `q_proj`, on top of the blockwise RMS change above.
+
 ### TT block-float linear and embedding dispatch
 
 `MlxTTBlockfloatLinear` and `MlxTTBlockfloatEmbedding` read the Tenstorrent

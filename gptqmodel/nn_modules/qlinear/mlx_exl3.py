@@ -34,14 +34,17 @@ def _hadamard_128(matrix):
     """Apply the normalized block-128 Hadamard without synchronizing the stream."""
     rows, columns = matrix.shape
     column_blocks = columns // 128
-    return _exl3_hadamard_kernel(columns, 1)(
+    # The kernel also reports a per-vector non-finite flag for the public
+    # wrapper; the decode path validates its inputs elsewhere and drops it.
+    output, _nonfinite = _exl3_hadamard_kernel(columns, 1)(
         inputs=[mx.contiguous(matrix)],
         template=[("AXIS", 1), ("COLUMNS", columns), ("COLUMN_BLOCKS", column_blocks)],
         grid=(rows * column_blocks * 128, 1, 1),
         threadgroup=(128, 1, 1),
-        output_shapes=[matrix.shape],
-        output_dtypes=[mx.float32],
-    )[0]
+        output_shapes=[matrix.shape, (rows * column_blocks,)],
+        output_dtypes=[mx.float32, mx.int32],
+    )
+    return output
 
 
 @lru_cache(maxsize=120)

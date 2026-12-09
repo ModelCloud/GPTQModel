@@ -42,25 +42,33 @@ def _exl3_hessian_transform_kernel(axis: int):
             } else {
                 value *= signs[row];
             }
+            // The first five butterflies stay inside a warp, so they run as
+            // register shuffles with no barrier. Only the two cross-warp
+            // strides need threadgroup memory, and they share two barriers
+            // instead of the four the serial loop spent on them.
+            for (uint stride = 1; stride < 32; stride <<= 1) {
+                float other = simd_shuffle_xor(value, stride);
+                value = (lane & stride) == 0
+                    ? value + other
+                    : other - value;
+            }
             current[lane] = value;
             threadgroup_barrier(mem_flags::mem_threadgroup);
-
-            for (uint stride = 1; stride < 128; stride <<= 1) {
-                uint partner = lane ^ stride;
-                float own = current[lane];
-                float other = current[partner];
-                next_values[lane] = (lane & stride) == 0
-                    ? own + other
-                    : other - own;
-                threadgroup_barrier(mem_flags::mem_threadgroup);
-                current[lane] = next_values[lane];
-                threadgroup_barrier(mem_flags::mem_threadgroup);
-            }
+            float partner32 = current[lane ^ 32u];
+            value = (lane & 32u) == 0
+                ? value + partner32
+                : partner32 - value;
+            next_values[lane] = value;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            float partner64 = next_values[lane ^ 64u];
+            value = (lane & 64u) == 0
+                ? value + partner64
+                : partner64 - value;
 
             // The two order-128 transforms contribute 1/sqrt(128) each.
             // Applying their combined factor once avoids an intermediate
             // rounding pass and the factor is exactly representable.
-            output[element] = current[lane] * (AXIS == 0 ? 0.0078125f : 1.0f);
+            output[element] = value * (AXIS == 0 ? 0.0078125f : 1.0f);
         """,
     )
 
