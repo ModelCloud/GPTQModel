@@ -23,6 +23,27 @@ def repeat_kv(hidden_states, n_rep):
     return hidden_states.repeat_interleave(n_rep, dim=1)
 
 
+def selected_gqa(query, key, value, indices, mask, *, transform=None):
+    """Attend to selected keys per query and KV group without repeating the full cache."""
+    batch, heads, length, width = query.shape
+    groups = key.size(1)
+    selected = indices.size(-1)
+    indices = indices.expand(batch, groups, length, selected)
+    rows = torch.arange(batch, device=query.device)[:, None, None, None]
+    group_ids = torch.arange(groups, device=query.device)[None, :, None, None]
+    key, value = key[rows, group_ids, indices], value[rows, group_ids, indices]
+    if transform is not None:
+        key, value = transform(key), transform(value)
+    query = query.unflatten(1, (groups, heads // groups)).transpose(2, 3)
+    output = F.scaled_dot_product_attention(
+        query.reshape(-1, heads // groups, 1, width),
+        key.reshape(-1, 1, selected, width),
+        value.reshape(-1, 1, selected, value.size(-1)),
+        attn_mask=mask.expand_as(indices).reshape(-1, 1, 1, selected),
+    )
+    return output.reshape(batch, groups, length, heads // groups, value.size(-1)).transpose(2, 3).flatten(1, 2)
+
+
 def doge_attention_bias(value, mask, queries, groups, decay, project_decay, keep):
     """Rank visible keys by Doge's value-dependent bias, breaking ties by position."""
     keys = value.size(-2)
