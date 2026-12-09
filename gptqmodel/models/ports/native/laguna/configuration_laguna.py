@@ -118,6 +118,11 @@ class LagunaConfig(PreTrainedConfig):
     moe_apply_router_weight_on_input: bool = False
     moe_router_logit_softcapping: float = 0.0
 
+    @classmethod
+    def from_dict(cls, config_dict, **kwargs):
+        overrides = {key: kwargs.pop(key) for key in ("rms_norm_eps", "norm_eps") if key in kwargs}
+        return super().from_dict({**config_dict, **overrides}, **kwargs)
+
     def __post_init__(self, **kwargs):
         if self.norm_eps is None:
             self.norm_eps = self.rms_norm_eps
