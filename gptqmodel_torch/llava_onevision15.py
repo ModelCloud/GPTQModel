@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """LLaVA-OneVision-1.5 generation from prepared image and video patches."""
 
-from itertools import accumulate
 from types import SimpleNamespace
 
 import torch
@@ -171,10 +170,10 @@ class StandaloneLlavaOnevision15(_ImageTokenDecoder):
                 raise ValueError(f"OneVision requires both patches and a grid for {kind} inputs")
             features = self.model.visual(patches, grid)
             slots = input_ids == token
-            sizes = grid.prod(-1).tolist()
-            boundaries = {0, *accumulate(size // self.model.visual.merge**2 for size in sizes)}
-            if not boundaries.issuperset(slots.sum(-1).cumsum(0).tolist()):
-                raise ValueError(f"OneVision {kind} feature groups cannot cross prompt rows")
+            sizes = (grid.prod(-1) // self.model.visual.merge**2).tolist()
+            self.validate_media_groups(
+                slots, sizes, f"OneVision {kind} feature groups cannot cross prompt rows and must match placeholders",
+            )
             if embeds is None:
                 embeds = self.get_input_embeddings()(input_ids)
             embeds = self.merge_features(embeds, slots, features, modality=kind)

@@ -2,8 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Standalone Unlimited-OCR with prepared views and a reference-prefix mask."""
 
-from itertools import accumulate
-
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -205,10 +203,10 @@ class StandaloneUnlimitedOcr(_ImageTokenDecoder):
         global_side = self.image_size // self.patch_stride
         global_tokens = global_side * (global_side + 1) + 1
         local_side = 0 if local is None else local.size(-1) // self.patch_stride
-        ends = set(accumulate(global_tokens + (rows * local_side * (columns * local_side + 1) if count else 0)
-                              for count, (columns, rows) in zip(counts, grids, strict=True)))
-        rows = slots.sum(-1).cumsum(0).tolist()
-        if rows[-1] != max(ends) or not (ends | {0}).issuperset(rows):
-            raise ValueError("Each Unlimited-OCR row must reserve complete image placeholder groups")
+        sizes = (
+            global_tokens + (rows * local_side * (columns * local_side + 1) if count else 0)
+            for count, (columns, rows) in zip(counts, grids, strict=True)
+        )
+        self.validate_media_groups(slots, sizes, "Each Unlimited-OCR row must reserve complete image placeholder groups")
         groups = self._image_groups(pixel_values, local, counts, grids)
         return self.merge_features(self.get_input_embeddings()(input_ids), slots, torch.cat(groups))

@@ -3,6 +3,7 @@
 """Standalone LLaVA inference with a CLIP vision tower and packed Llama decoder."""
 
 from dataclasses import dataclass
+from itertools import accumulate
 
 import torch
 from torch import nn
@@ -294,6 +295,13 @@ class _ImageTokenDecoder(nn.Module):
         features = self.get_image_features(pixel_values, **vision_options)
         embeds = self.get_input_embeddings()(input_ids)
         return self.merge_features(embeds, input_ids == self.image_token_id, features)
+
+    @staticmethod
+    def validate_media_groups(slots, sizes, message):
+        ends = [0, *accumulate(sizes)]
+        rows = slots.sum(-1).cumsum(0).tolist()
+        if not rows or rows[-1] != ends[-1] or not set(ends).issuperset(rows):
+            raise ValueError(message)
 
     @staticmethod
     def merge_features(embeds, slots, features, *, modality="image"):
