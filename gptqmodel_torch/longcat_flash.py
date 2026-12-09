@@ -8,9 +8,9 @@ from torch.nn import functional as F
 
 from .checkpoint import CheckpointIndexView
 from .deepseek import _GroupedExpertDecoder, _LatentAttention
-from .llama import _MLP, _positive_int, _RMSNorm
+from .deepseek_config import longcat_flash_config
+from .llama import _MLP, _RMSNorm
 from .mixtral import apply_experts
-from .model_config import mla_config
 
 
 class _LongcatRouter(nn.Module):
@@ -45,7 +45,7 @@ class _LongcatMoE(nn.Module):
         count = config["n_routed_experts"]
         self.router = _LongcatRouter(
             config["hidden_size"], count + config["zero_expert_num"], config["num_experts_per_tok"],
-            config["routed_scaling_factor"], config.get("router_bias", False),
+            config["routed_scaling_factor"], config["router_bias"],
         )
         expert_config = {**config, "intermediate_size": config["moe_intermediate_size"]}
         self.experts = nn.ModuleList(_MLP(expert_config, group) for _ in range(count))
@@ -61,9 +61,9 @@ class _LongcatMoE(nn.Module):
 class _LongcatAttention(_LatentAttention):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
-        if config.get("mla_scale_q_lora", True) and config["q_lora_rank"] is not None:
+        if config["mla_scale_q_lora"] and config["q_lora_rank"] is not None:
             self.query_lora_scale = (config["hidden_size"] / config["q_lora_rank"]) ** 0.5
-        if config.get("mla_scale_kv_lora", True):
+        if config["mla_scale_kv_lora"]:
             self.kv_lora_scale = (config["hidden_size"] / config["kv_lora_rank"]) ** 0.5
 
 
@@ -95,38 +95,7 @@ class StandaloneLongcatFlash(_GroupedExpertDecoder):
     layer_repetitions = 2
 
     def __init__(self, config):
-        settings = {
-            "num_layers": 28, "ffn_hidden_size": 12288, "expert_ffn_hidden_size": 2048,
-            "n_routed_experts": 512, "zero_expert_num": 256, "moe_topk": 12, "routed_scaling_factor": 6.0,
-            "q_lora_rank": 1536, "kv_lora_rank": 512, "qk_rope_head_dim": 64, "qk_nope_head_dim": 128,
-            "v_head_dim": 128, "rms_norm_eps": 1e-5, "rope_theta": 1e7, **config,
-        }
-        if settings.get("attention_method", "MLA") != "MLA" or settings.get("sliding_window") is not None:
-            raise ValueError("LongCat Flash requires full causal MLA")
-        if settings.get("zero_expert_type", "identity") != "identity":
-            raise ValueError("LongCat Flash requires identity skip experts")
-        if settings.get("architectures") == ["LongcatCausalLM"]:
-            settings["architectures"] = ["LongcatFlashForCausalLM"]
-        settings["num_hidden_layers"] = _positive_int(settings["num_layers"], "num_layers")
-        settings["head_dim"] = settings["qk_rope_head_dim"]
-        settings["intermediate_size"] = settings["ffn_hidden_size"]
-        settings["moe_intermediate_size"] = _positive_int(settings["expert_ffn_hidden_size"], "expert_ffn_hidden_size")
-        routed = _positive_int(settings["n_routed_experts"], "n_routed_experts")
-        skip = settings["zero_expert_num"] or 0
-        if type(skip) is not int or skip < 0:
-            raise ValueError("LongCat Flash zero_expert_num must be a nonnegative integer")
-        settings["zero_expert_num"] = skip
-        top_k = _positive_int(settings["moe_topk"], "moe_topk")
-        if top_k > routed + skip:
-            raise ValueError("LongCat Flash moe_topk exceeds its learned and identity routes")
-        settings["num_experts_per_tok"] = top_k
-        rope = settings.get("rope_parameters") or settings.get("rope_scaling")
-        if isinstance(rope, dict) and rope.get("rope_type", rope.get("type")) == "deepseek_yarn":
-            settings["rope_parameters"] = {
-                key: "yarn" if key in ("rope_type", "type") and value == "deepseek_yarn" else value
-                for key, value in rope.items()
-            }
-        super().__init__(mla_config(settings))
+        super().__init__(longcat_flash_config(config))
         self.layer_windows *= self.layer_repetitions
         self.keep_in_fp32 = {"e_score_correction_bias"} | {
             f"model.layers.{i}.mlp.router.classifier.{name}"
