@@ -257,7 +257,7 @@ def test_processor_image_forward_cache_generation_and_calibration(tmp_path, mla,
         embedded = model.language.generate(
             inputs_embeds=embeds, attention_mask=batch.attention_mask, max_new_tokens=2, do_sample=False
         )
-        assert torch.equal(generated[:, -2:], embedded[:, -2:])
+        assert torch.equal(generated[:, batch.input_ids.shape[1]:], embedded)
         empty = model.language(batch.input_ids, attention_mask=batch.attention_mask, use_cache=False)
         assert not torch.allclose(empty.logits, actual.logits)
     qmodel = object.__new__(DeepSeekVLV2QModel)
