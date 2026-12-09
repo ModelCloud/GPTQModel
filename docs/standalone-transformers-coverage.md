@@ -30,6 +30,36 @@ with torch.inference_mode():
     logits = model(input_ids=torch.tensor([[1, 2, 3]])).logits
 ```
 
+## Tokenize text from local checkpoint assets
+
+Build `tokenicer-serialized` from the Tokenicer source and install the resulting wheel in the standalone environment. Install the wheel with its `native` extra for binary SentencePiece models or tiktoken-compatible rank files. [Tokenicer standalone wheel instructions](https://github.com/ModelCloud/Tokenicer/blob/492421262c0a92166e4f236257aed5e17694a1e2/docs/tokenizer-engines.md#standalone-wheel)
+
+```python
+from pathlib import Path
+
+from gptqmodel_torch import load_tokenizer
+
+packed = Path("/path/to/packed")
+tokenizer = load_tokenizer(packed / "tokenizer.json")
+input_ids = tokenizer.encode("Hello", add_special_tokens=True)
+```
+
+| Asset | `asset_format` | Options passed to Tokenicer |
+| --- | --- | --- |
+| `tokenizer.json` | `serialized` (default) | The graph supplies normalization, vocabulary, post-processing and decoding. |
+| Binary SentencePiece model | `sentencepiece` | Pass `add_bos` or `add_eos` to select special-token insertion. |
+| BPE rank file | `tiktoken` | Supply the checkpoint's `pattern` and `special_tokens`. Pass `expected_hash` to verify the vocabulary. |
+
+Standalone conversion now copies `spiece.model`, `sentencepiece.bpe.model`, `source.spm`, `target.spm` and `target_vocab.json` into the packed directory alongside the previously supported tokenizer assets. Pass the local file and its format explicitly. For raw engines, apply the checkpoint's vocabulary mapping and prompt formatting when the model requires them.
+
+```mermaid
+flowchart LR
+    A[quantize_checkpoint] --> B[Packed checkpoint assets]
+    B --> C[load_tokenizer with asset format]
+    C --> D[Tokenicer local factory]
+    D --> E[Token IDs for calibration or decoding]
+```
+
 ## Prepare images for LLaVA checkpoints using CLIP
 
 `ClipImagePreprocessor.from_checkpoint(directory)` reads CLIP settings from the local processor sidecar and returns the batched NCHW `pixel_values` accepted by standalone LLaVA. It accepts uint8 RGB PyTorch tensors in CHW or NCHW order. Install Pillow if you want to pass a Pillow image. Pass expanded token IDs alongside the pixels, or use the prompt processor below.
