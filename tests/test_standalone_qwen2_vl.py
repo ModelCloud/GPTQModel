@@ -21,7 +21,8 @@ def _source(path, family):
     if family == "exaone4_5":
         return _exaone_source(path)
     if family in _GLM_VISION:
-        return _glm_vision_source(path, family)
+        _glm_vision_source(path, family)
+        return
 
     from tokenizers import Tokenizer, models, pre_tokenizers
     from transformers import (

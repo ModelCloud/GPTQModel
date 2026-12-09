@@ -115,13 +115,16 @@ class _GlmVisionText(_MultimodalPositions, StandaloneGlm4):
             raise ValueError("GLM vision text needs three rotary sections covering the rotary width")
 
     def forward(
-        self, input_ids=None, position_ids=None, attention_mask=None, cache=None, use_cache=None, *, inputs_embeds=None
+        self, input_ids=None, position_ids=None, attention_mask=None, cache=None, use_cache=None, *,
+        inputs_embeds=None, **layer_inputs,
     ):
         use_cache = self.config.get("use_cache", True) if use_cache is None else use_cache
         position_ids, attention_mask = _packed_positions(
             position_ids, attention_mask, cache, use_cache, self.layer_windows
         )
-        return super().forward(input_ids, position_ids, attention_mask, cache, use_cache, inputs_embeds=inputs_embeds)
+        return super().forward(
+            input_ids, position_ids, attention_mask, cache, use_cache, inputs_embeds=inputs_embeds, **layer_inputs,
+        )
 
 
 class _GlmOcrText(_GlmVisionText):
