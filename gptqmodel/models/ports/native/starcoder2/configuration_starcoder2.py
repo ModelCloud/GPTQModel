@@ -16,15 +16,15 @@
 """Starcoder2 model configuration"""
 
 from huggingface_hub.dataclasses import strict
-
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
+
+from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 
 
 @auto_docstring(checkpoint="bigcode/starcoder2-7b")
 @strict
-class Starcoder2Config(PreTrainedConfig):
+class Starcoder2Config(TokenClassificationConfig):
     r"""
     use_bias (`bool`, *optional*, defaults to `True`):
         Whether to use bias term on linear layers of the model.
