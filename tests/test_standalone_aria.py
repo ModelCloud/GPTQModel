@@ -227,3 +227,29 @@ def test_aria_legacy_reduction_preserves_bf16_slot_sum(device):
     out = apply_experts(tokens, (lambda x: 8192 * x, lambda x: 4 * x, lambda x: -8192 * x),
                         routed, weights, reduce_slots=True)
     torch.testing.assert_close(out, tokens, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
+)
+@torch.inference_mode()
+def test_aria_vision_projector_preserves_bf16_probability_rounding(device):
+    from types import SimpleNamespace
+
+    from gptqmodel.models.ports.aria import _CrossAttention
+    from gptqmodel_torch.aria import _VisionCrossAttention
+
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(71)
+        expected = _CrossAttention(SimpleNamespace(hidden_size=128, num_attention_heads=16))
+        actual = _VisionCrossAttention(128, 16)
+        actual.load_state_dict(expected.state_dict())
+        queries = torch.randn((2, 19, 128))
+        patches = torch.randn((2, 95, 128))
+    expected.to(device=device, dtype=torch.bfloat16).eval()
+    actual.to(device=device, dtype=torch.bfloat16).eval()
+    queries = queries.to(device=device, dtype=torch.bfloat16)
+    patches = patches.to(device=device, dtype=torch.bfloat16)
+    mask = torch.arange(patches.size(1), device=device)[None, :] >= torch.tensor([[37], [81]], device=device)
+    torch.testing.assert_close(actual(queries, patches, mask), expected(queries, patches, mask), atol=0, rtol=0)

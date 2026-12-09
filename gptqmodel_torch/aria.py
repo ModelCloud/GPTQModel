@@ -88,8 +88,10 @@ class _VisionCrossAttention(nn.Module):
     def forward(self, queries, features, mask):
         queries = self.q_proj(self.layer_norm(queries))
         memory = self.layer_norm_kv(features)
+        # The released projector rounds the attention probabilities before
+        # their value product, as in the eager MultiheadAttention path.
         attended, _ = self.multihead_attn(
-            queries, self.k_proj(memory), self.v_proj(memory), key_padding_mask=mask, need_weights=False,
+            queries, self.k_proj(memory), self.v_proj(memory), key_padding_mask=mask,
         )
         return self.linear(attended)
 
