@@ -52,3 +52,23 @@ def iquestcoder_config(config):
             "rms_norm_eps": 1e-5,
         },
     )
+
+
+def emu3_config(config):
+    family = config.get("model_type")
+    if family not in ("Emu3", "emu3_text_model") or any(key in config for key in ("vq_config", "text_config")):
+        raise ValueError("Emu3 requires a standalone discrete-token checkpoint")
+    if config.get("architectures") and config["architectures"] != ["Emu3ForCausalLM"]:
+        raise ValueError("Emu3 requires an Emu3ForCausalLM checkpoint")
+    settings = _llama_config(config, family, "Emu3ForCausalLM", {
+        "vocab_size": 184622,
+        "hidden_size": 4096,
+        "intermediate_size": 14336,
+        "num_hidden_layers": 32,
+        "num_attention_heads": 32,
+        "num_key_value_heads": 8,
+        "max_position_embeddings": 9216,
+        "rope_theta": 1_000_000.0,
+        "rms_norm_eps": 1e-5,
+    })
+    return settings
