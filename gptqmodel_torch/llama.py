@@ -409,16 +409,19 @@ class _StandaloneDecoder(nn.Module):
         width = config["hidden_size"]
         if self.accepts_input_ids:
             backbone.add_module(self.token_embedding_name, nn.Embedding(config["vocab_size"] + self.extra_input_tokens, width))
-        backbone.layers = nn.ModuleList(
-            self.layer_class(config, i, heads, kv_heads, self.head_dim, group)
-            for i in range(config["num_hidden_layers"])
-        )
-        backbone.add_module(self.final_norm_name, self.norm_class(width, config.get("rms_norm_eps", 1e-6)))
+        self.build_decoder_layers(backbone, config, heads, kv_heads, group)
         if not self.backbone_only:
             self.add_module("model", backbone)
             self.add_module(self.lm_projection_name, nn.Linear(width, config["vocab_size"], bias=False))
             self.tie_weights()
         self.eval()
+
+    def build_decoder_layers(self, backbone, config, heads, kv_heads, group):
+        backbone.layers = nn.ModuleList(
+            self.layer_class(config, i, heads, kv_heads, self.head_dim, group)
+            for i in range(config["num_hidden_layers"])
+        )
+        backbone.add_module(self.final_norm_name, self.norm_class(config["hidden_size"], config.get("rms_norm_eps", 1e-6)))
 
     @property
     def text_backbone(self):
@@ -760,6 +763,7 @@ _DECODERS = {
     "beam": (".beam", "StandaloneBeam"),
     "bloom": (".bloom", "StandaloneBloom"),
     "brumby": (".brumby", "StandaloneBrumby"),
+    "hrm_text": (".hrm_text", "StandaloneHrmText"),
     "diffllama": (".diffllama", "StandaloneDiffLlama"),
     "doge": (".doge", "StandaloneDoge"),
     "dots1": (".dots1", "StandaloneDots1"),
