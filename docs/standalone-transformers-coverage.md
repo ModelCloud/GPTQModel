@@ -170,15 +170,18 @@ Falcon and legacy RefinedWeb, Apertus and Apertus 1.5 text, the classic GPT fami
 
 ### Routed calibration
 
-Mixtral, OLMoE, PhiMoE, Qwen3-MoE, and Mellum support standalone routed GPTQ. Pass `calibration_data` to `quantize_checkpoint` with `checkpoint_format="gptq_v2"` or `"gptq"`. The floating-point router selects experts during calibration. Each expert's gate and up projections share the Gram matrix of its selected token rows. Its down projection uses the activations produced after packing that expert's gate and up projections. The converter independently fits each observed expert and uses weight-only round-to-nearest for expert projections that receive no calibration rows.
+Mixtral, OLMoE, PhiMoE, Qwen2-MoE, Qwen3-MoE, Mellum, Cohere2-MoE, and the Granite MoE, Granite MoE Shared, and Granite MoE SWA routes support standalone routed GPTQ. Pass `calibration_data` to `quantize_checkpoint` with `checkpoint_format="gptq_v2"` or `"gptq"`. The floating-point router selects experts during calibration. Each expert's gate and up projections share the Gram matrix of its selected token rows. Its down projection uses the activations produced after packing that expert's gate and up projections. The converter independently fits each observed expert and uses weight-only round-to-nearest for expert projections that receive no calibration rows.
 
 | Operation | Before | After |
 | --- | --- | --- |
 | Mixtral conversion with calibration rows | Rejected | Sequential GPTQ collection and packing on CPU |
 | Mixtral expert without routed rows | Weight-only conversion for the entire checkpoint | RTN for the unobserved expert, calibrated packing for observed projections |
 | OLMoE, PhiMoE, Qwen3-MoE, and Mellum with calibration rows | Rejected | The same routed phases, plus dense phases where a layer uses a dense MLP |
+| Granite MoE, Qwen2-MoE, and Cohere2-MoE with calibration rows | Rejected | Routed phases plus calibration for shared branches where the checkpoint declares them |
 
 Qwen3-MoE and Mellum choose dense or routed phases from the layer's instantiated MLP. Mellum selects the rotary table and attention mask for each layer's window during both calibration replay and inference.
+
+A shared branch collects its Gram matrices from every row that reaches the branch. Separate gate and up projections share their input Gram, and the fused Granite shared input projection emits both activations from one fit. Replay uses the packed shared input projection or projections before collecting the shared output projection's Gram.
 
 ```mermaid
 flowchart LR
@@ -186,7 +189,11 @@ flowchart LR
     B --> C[Capture routed gate and up projections]
     C --> D[Replay with packed gate and up projections]
     D --> E[Capture routed down projections]
-    E --> F[Replay fully packed layer]
+    E --> I{Shared branch present}
+    I -->|Yes| J[Calibrate shared input projections]
+    J --> K[Replay and calibrate shared output]
+    K --> F[Replay fully packed layer]
+    I -->|No| F
     F --> G[Next decoder layer]
     C --> H[RTN for unobserved projections]
     E --> H
@@ -320,7 +327,7 @@ Granite SWASH uses the Granite multipliers and shared grouped-query attention wi
 | Checkpoint model type | Previous standalone route | Current standalone route |
 | --- | --- | --- |
 | `granite_swa` | Unsupported | AWQ GEMM and GPTQ checkpoint loading, weight-only conversion, and calibrated GPTQ |
-| `granitemoe_swa` | Unsupported | AWQ GEMM and GPTQ checkpoint loading and weight-only conversion, including optional shared experts |
+| `granitemoe_swa` | Unsupported | AWQ GEMM and GPTQ checkpoint loading, weight-only conversion, and calibrated GPTQ for routed and optional shared experts |
 
 ```mermaid
 flowchart LR
