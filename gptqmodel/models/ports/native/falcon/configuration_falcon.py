@@ -16,15 +16,15 @@
 """Falcon configuration"""
 
 from huggingface_hub.dataclasses import strict
-
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
+
+from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 
 
 @auto_docstring(checkpoint="tiiuae/falcon-7b")
 @strict
-class FalconConfig(PreTrainedConfig):
+class FalconConfig(TokenClassificationConfig):
     r"""
     num_ln_in_parallel_attn (`int`, *optional*):
         Set to 2 if separate layer norms are to be used for the MLP and the attention output when using parallel
