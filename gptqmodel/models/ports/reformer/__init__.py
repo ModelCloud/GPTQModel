@@ -10,6 +10,7 @@ from transformers import GenerationMixin, PreTrainedConfig
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 
 from gptqmodel_torch.reformer_layers import ReformerBackbone
+from gptqmodel_torch.reformer_layers import ReformerCache as ReformerCache
 
 from ..native.auto import NativePreTrainedModel
 
