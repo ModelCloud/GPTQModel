@@ -30,6 +30,26 @@ with torch.inference_mode():
     logits = model(input_ids=torch.tensor([[1, 2, 3]])).logits
 ```
 
+## DiffusionGemma
+
+The standalone `diffusion_gemma` route converts the tied BF16 DiffusionGemma checkpoint to weight-only INT4 AWQ GEMM or GPTQ v2. Use group size 64 with the published 26B-A4B checkpoint. Its 704-wide expert projections do not align to group size 128. Conversion keeps the tied token embedding, routers and vision tower in floating point. The released index contains 1,047 physical tensors and expands to 11,728 packable projections after splitting the expert banks. [Pinned DiffusionGemma release](https://huggingface.co/google/diffusiongemma-26B-A4B-it/tree/cd40195554d3cfcb56f34b9adfb66efc790ed5b6)
+
+Pass token IDs to `model.generate(input_ids, max_new_tokens=256)`. It returns the prompt and completed canvases, rounding the requested budget up to a whole canvas as the publisher's sampler does. Supply prepared `pixel_values`, `image_position_ids` and `mm_token_type_ids` for image prompts. The converter copies the tokenizer and generation assets. Read the released `tokenizer.json` with standalone `load_tokenizer` after installing the compiled Tokenicer asset loader.
+
+Continuous dispatch uses `model.continuous_dispatch()`. Submit token IDs and a budget, plus per-request `processor_inputs` for an image prompt. The scheduler advances one encoder or denoiser pass per live cohort on each step and caps emitted tokens at the requested budget. The full-attention encoder KV grows in page-sized increments and sliding layers retain a bounded tail. Each canvas reads the committed cache and builds its own temporary keys until finalization.
+
+```mermaid
+flowchart LR
+    A[Text prompt or prepared image prompt] --> B[Encode committed tokens]
+    B --> C[Encoder KV]
+    C --> D[Refine draft canvas]
+    D -->|More denoising passes| D
+    D -->|Final canvas| E[Emit accepted tokens]
+    E -->|More tokens requested| B
+```
+
+This route still needs standalone raw-image preprocessing, activation-calibrated packing and cross-request radix reuse. The expanded release shapes and a reduced checkpoint with the original projection widths were verified separately.
+
 ## Dream v0
 
 The `dream` route recognizes the published `Dream` checkpoint type and `DreamModel` architecture. Convert the Instruct or Base 7B BF16 checkpoint to INT4 AWQ GEMM or GPTQ v2. Sequential GPTQ also takes unpadded token-ID rows, which can include the model's mask token to calibrate denoising activations. Both release indexes contain 339 tensors and 196 packable projections. Their canonical name and shape SHA-256 is `0dc452da980466275cacb3cbd86f64cc6bf2dd61fda70fa8a42ab50f678b7928`. [Instruct checkpoint](https://huggingface.co/Dream-org/Dream-v0-Instruct-7B/tree/05334cb9faaf763692dcf9d8737c642be2b2a6ae) · [Base checkpoint](https://huggingface.co/Dream-org/Dream-v0-Base-7B/tree/6572adb5535263e4d1a337b56942ba48b6dee2a9)
