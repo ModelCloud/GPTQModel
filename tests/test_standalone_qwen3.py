@@ -9,6 +9,28 @@ from safetensors.torch import load_file
 from tests.test_standalone_llama import _worker, assert_greedy_decoding
 
 
+def test_standalone_marin_matches_released_shape_inventory():
+    from gptqmodel_torch.checkpoint import _source_shapes
+    from gptqmodel_torch.checkpoint_inspection import resolve_config
+    from gptqmodel_torch.llama import StandaloneQwen3, decoder_class
+    from tests.port_assets import read_port_json
+    from tests.test_qwen3_local_port import FIXTURES, asset
+
+    config = resolve_config(json.loads(asset("marin", "config.json"))).config
+    assert config["model_type"] == "qwen3"
+    config["quantization_config"] = {"quant_method": "gptq", "checkpoint_format": "gptq_v2", "bits": 4, "group_size": 128}
+    cls = decoder_class(config)
+    assert cls is StandaloneQwen3
+    with torch.device("meta"):
+        model = cls(config)
+    shapes, projections = _source_shapes(model)
+    released = read_port_json(FIXTURES / "marin-headers.json")
+    assert shapes == {name: tuple(item["shape"]) for name, item in released.items()}
+    assert (len(shapes), len(projections)) == (707, 448)
+    assert model.layer_windows == (None,) * 64
+    assert model.rope["type"] == "llama3"
+
+
 @pytest.fixture(scope="module", params=["full", "mixed_bias"])
 def qwen3_checkpoint(request, tmp_path_factory):
     from transformers import Qwen2Tokenizer, Qwen3Config, Qwen3ForCausalLM
