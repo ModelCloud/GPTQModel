@@ -4,8 +4,9 @@
 
 from torch.nn import functional as F
 
+from .hybrid_config import jamba_config
 from .hybrid_decoder import HybridDecoder, SequentialHybridLayer
-from .llama import _MLP, _Attention, _positive_int, _RMSNorm
+from .llama import _MLP, _Attention, _RMSNorm
 from .mamba import _Mixer
 from .mixtral import SparseExpertMLP, normalize_expert_index
 
@@ -60,48 +61,7 @@ class StandaloneJamba(HybridDecoder):
     layer_class = _Layer
 
     def __init__(self, config):
-        cfg = {
-            "attn_layer_offset": 4,
-            "attn_layer_period": 8,
-            "expert_layer_offset": 1,
-            "expert_layer_period": 2,
-            "num_experts": 16,
-            "num_experts_per_tok": 2,
-            "num_key_value_heads": 8,
-            "rms_norm_eps": 1e-6,
-            "mamba_expand": 2,
-            "mamba_d_state": 16,
-            "mamba_d_conv": 4,
-            "mamba_dt_rank": "auto",
-            "mamba_proj_bias": False,
-            "mamba_conv_bias": True,
-            **config,
-        }
-        for name in ("attn", "expert"):
-            period = _positive_int(cfg[name + "_layer_period"], name + "_layer_period")
-            offset = cfg[name + "_layer_offset"]
-            if type(offset) is not int or not 0 <= offset < period:
-                raise ValueError(f"Invalid {name} layer offset")
-        if cfg["mamba_dt_rank"] == "auto":
-            cfg["mamba_dt_rank"] = (cfg["hidden_size"] + 15) // 16
-        for key in (
-            "mamba_expand",
-            "mamba_d_state",
-            "mamba_d_conv",
-            "mamba_dt_rank",
-            "num_experts",
-            "num_experts_per_tok",
-        ):
-            _positive_int(cfg[key], key)
-        cfg["num_local_experts"] = cfg["num_experts"]
-        if cfg["num_experts_per_tok"] > cfg["num_experts"] or cfg.get("sliding_window") is not None:
-            raise ValueError("Unsupported Jamba routing or sliding attention configuration")
-        if cfg.get("attention_bias") or cfg.get("mlp_bias"):
-            raise ValueError("Jamba requires bias-free attention and feed-forward projections")
-        heads = _positive_int(cfg["num_attention_heads"], "num_attention_heads")
-        if cfg.get("head_dim") not in (None, cfg["hidden_size"] // heads):
-            raise ValueError("Jamba uses hidden_size // num_attention_heads for its attention head width")
-        super().__init__(cfg)
+        super().__init__(jamba_config(config))
 
     def rotary_embeddings(self, position_ids, dtype):
         return None
