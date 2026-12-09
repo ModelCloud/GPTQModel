@@ -42,6 +42,8 @@ def resolve_config(payload):
         key = candidates.pop()
     if key == "emu3":
         raise ValueError("The composite Emu3 model_type is unsupported by the standalone discrete-token decoder")
+    if key == "deepseek_vl_v2" and payload.get("architectures") == ["DeepseekOCR2ForCausalLM"]:
+        key = "deepseek_ocr2"
     schedule = payload.get("layer_types")
     if key == "mistral" and isinstance(schedule, list) and {"full_attention", "sliding_attention"}.issubset(schedule):
         key = "ministral"

@@ -133,6 +133,31 @@ GOT-OCR2 uses the same attention path for unpadded direct and paged decoding. A 
 
 The complete release has 471 physical BF16 tensors, including 168 quantizable projections. The normalized inventory including the tied head has 472 named tensors and shape SHA-256 `98319eb524fa8c5a76c4aa25dceee7a260d53b13038ab610b69a765cb8f19c1b`. Global vision attention bounds the number of score elements in each query tile. [Pinned release](https://huggingface.co/stepfun-ai/GOT-OCR-2.0-hf/tree/d3017ef2c2c1395888c8d635c5e0508bcb0ac78d) · [Transformers behavioral reference](https://huggingface.co/docs/transformers/model_doc/got_ocr2)
 
+## DeepSeek-OCR2
+
+The `deepseek_ocr2` route converts the published dense checkpoint to weight-only INT4 AWQ GEMM or GPTQ v2 with `group_size=64`. It accepts the original indexed checkpoint tagged `deepseek_vl_v2` and `DeepseekOCR2ForCausalLM` and the native `deepseek_ocr2` configuration. The two releases contain identical weights. Conversion packs the language decoder's attention, dense FFN, routed experts, and shared experts. It preserves the vision weights, projector, router, token embeddings, and output head. The runtime holds the router weights and computes routing in FP32.
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Dense conversion | Unsupported | AWQ GEMM and GPTQ v2 |
+| OCR decoding | Unsupported | Prepared global images and optional local tiles with continuous dispatch |
+| Text decoding | Unsupported | Causal inference with paged KV and text radix prefix reuse |
+
+```mermaid
+flowchart LR
+    A[Global images and local tiles] --> B[Shared SAM tower]
+    B --> C[Vision decoder with learned queries]
+    C --> D[Local and global features and separator]
+    D --> E[Packed MoE language decoder]
+    F[Prompt with expanded image tokens] --> E
+    E --> G[Request-private media KV pages]
+    H[Text-only prompt] --> I[Text radix cache]
+```
+
+Pass normalized `pixel_values` in `[images, 3, 1024, 1024]` order and optional `pixel_values_local` in `[tiles, 3, 768, 768]` order. Pass `num_local_patches` with one tile count per image, including zeros. Reserve `144 × tile_count + 257` occurrences of image token `128815` per image. Groups are ordered by prompt row and then by image, with local features followed by the global view and a separator. Submit the same prepared inputs as `processor_inputs` to continuous dispatch. This route begins with normalized pixels and expanded token IDs.
+
+Both releases normalize to 2,707 tensors including 2,196 packable projections. The canonical name and shape SHA-256 is `64870dc8a08a5d5fd0b6c13d1e31e9bbf723419b98fdcc9d16fb149997e92a66`. [Pinned official release](https://huggingface.co/deepseek-ai/DeepSeek-OCR-2/tree/aaa02f3811945a91062062994c5c4a3f4c0af2b0) · [Pinned native configuration](https://huggingface.co/deepseek-community/DeepSeek-OCR-2/tree/838dc37567aa97106fcd590e2be6a8f279881813) · [Transformers behavioral reference](https://github.com/huggingface/transformers/tree/v5.26.0/src/transformers/models/deepseek_ocr2)
+
 ## Decode from InternVL image tiles and video frames
 
 The `internvl` route accepts prepared image tiles and video frames in one `pixel_values` tensor with shape `[tiles, 3, height, width]`. For the published InternVL3.5-HF 1B, 2B, and 4B checkpoints, each 448 × 448 tile corresponds to 256 occurrences of image token ID `151671` in the prompt. Flatten image tiles and video frames into the order of their placeholder groups. Continuous dispatch encodes the pixels once and retains the conditioned KV pages for that request.

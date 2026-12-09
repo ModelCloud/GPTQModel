@@ -592,6 +592,15 @@ def _dynamic_ntk_frequencies(positions, head_dim, theta, factor, original_length
     return base.pow(exponent).reciprocal()
 
 
+class _UnpaddedCausalMask:
+    def padding_attention_mask(self, causal, padding, dtype):
+        queries, keys = causal.shape
+        if (queries == keys or queries == 1) and padding.bool().all():
+            # Select the same SDPA path for paged and direct unpadded decoding.
+            return None
+        return super().padding_attention_mask(causal, padding, dtype)
+
+
 class _ScaledRotaryDecoder(_StandaloneDecoder):
     """Decoder with request-local linear or dynamic NTK rotary scaling."""
 
@@ -815,6 +824,7 @@ _DECODERS = {
     "glm4": (".glm", "StandaloneGlm4"),
     "glm4v": (".glm_vision", "StandaloneGlm4V"),
     "got_ocr2": (".got_ocr2", "StandaloneGotOcr2"),
+    "deepseek_ocr2": (".deepseek_ocr2", "StandaloneDeepseekOcr2"),
     "glm4v_moe": (".glm_vision", "StandaloneGlm4VMoe"),
     "glm4v_moe_text": (".glm_vision", "StandaloneGlm4VMoeText"),
     "glm_ocr": (".glm_vision", "StandaloneGlmOcr"),
