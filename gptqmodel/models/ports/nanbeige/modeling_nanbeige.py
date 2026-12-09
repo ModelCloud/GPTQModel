@@ -90,13 +90,6 @@ def _get_loop_cache_layer_idx(
     return layer_idx + loop_idx * num_hidden_layers
 
 
-def _get_num_physical_layers(config: NanbeigeConfig) -> int:
-    physical = getattr(config, "num_physical_layers", None)
-    if physical is not None:
-        return physical
-    return config.num_hidden_layers
-
-
 def _apply_loop_shared_kv(
     loop_share_kv_cache: Optional[Dict[int, Tuple[torch.Tensor, torch.Tensor]]],
     layer_idx: Optional[int],
@@ -204,7 +197,7 @@ def _apply_depth_attention_then_update_cache(
     )
     if past_key_values is not None and (not skip_cache_update):
         cache_layer_idx = _get_loop_cache_layer_idx(
-            layer_idx, loop_idx, _get_num_physical_layers(config), loop_cache_layer_idx
+            layer_idx, loop_idx, config.num_hidden_layers, loop_cache_layer_idx
         )
         key_states, value_states = past_key_values.update(key_states, value_states, cache_layer_idx)
     return (key_states, value_states)
@@ -908,7 +901,7 @@ class NanbeigeAttention(nn.Module):
         if depth_attention_kv_cache is None:
             if past_key_values is not None and (not skip_cache_update):
                 cache_layer_idx = _get_loop_cache_layer_idx(
-                    self.layer_idx, loop_idx, _get_num_physical_layers(self.config), loop_cache_layer_idx
+                    self.layer_idx, loop_idx, self.config.num_hidden_layers, loop_cache_layer_idx
                 )
                 key_states, value_states = past_key_values.update(key_states, value_states, cache_layer_idx)
             key_states, value_states = _apply_loop_shared_kv(
@@ -1026,7 +1019,7 @@ class NanbeigeDecoderLayer(GradientCheckpointingLayer):
             self.mlp_mhc_loop_hcs = None
 
     def _get_mhc_loop_count(self) -> int:
-        physical = _get_num_physical_layers(self.config)
+        physical = self.config.num_hidden_layers
         loop_middle_layers = self.config.loop_middle_layers
         if loop_middle_layers is None:
             if physical <= 0 or physical % 2 != 0:
@@ -1035,7 +1028,7 @@ class NanbeigeDecoderLayer(GradientCheckpointingLayer):
         return (physical + loop_middle_layers) // loop_middle_layers
 
     def _get_mhc_loop_middle_bounds(self) -> Tuple[int, int]:
-        physical = _get_num_physical_layers(self.config)
+        physical = self.config.num_hidden_layers
         loop_middle_layers = self.config.loop_middle_layers
         if loop_middle_layers is None:
             if physical <= 0 or physical % 2 != 0:
@@ -1219,14 +1212,14 @@ class NanbeigeModel(NanbeigePreTrainedModel):
     def _get_layer_order(self) -> List[int]:
         if self.config.enable_double_loop_split:
             return _get_double_loop_split_layer_order(
-                _get_num_physical_layers(self.config), self.config.loop_middle_layers
+                self.config.num_hidden_layers, self.config.loop_middle_layers
             )
         return list(range(len(self.layers)))
 
     def _get_layer_execution_order(self) -> List[Tuple[int, Optional[int]]]:
         if self.config.enable_double_loop_split:
             return _get_double_loop_split_layer_order_with_mhc_loop_indices(
-                _get_num_physical_layers(self.config), self.config.loop_middle_layers
+                self.config.num_hidden_layers, self.config.loop_middle_layers
             )
         return [(layer_idx, None) for layer_idx in range(len(self.layers))]
 
@@ -1256,7 +1249,7 @@ class NanbeigeModel(NanbeigePreTrainedModel):
             return 0
         max_seq_length = 0
         for loop_idx in range(self._get_num_loops()):
-            layer_idx = loop_idx * _get_num_physical_layers(self.config)
+            layer_idx = loop_idx * self.config.num_hidden_layers
             max_seq_length = max(max_seq_length, past_key_values.get_seq_length(layer_idx))
         return max_seq_length
 
