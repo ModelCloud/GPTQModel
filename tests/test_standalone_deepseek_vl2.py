@@ -65,12 +65,15 @@ def _trace(model, ids, media):
     return initial.logits, current.logits, tokens
 
 
-@pytest.mark.parametrize(("layout", "kind"), [("gqa", "gemm"), ("mla", "gptq_v2"), ("corrected", "gemm")])
+@pytest.mark.parametrize(("layout", "kind", "calibrated"), [
+    ("gqa", "gemm", False), ("mla", "gptq_v2", False), ("corrected", "gemm", False),
+    ("gqa", "gptq_v2", True), ("corrected", "gptq_v2", True),
+])
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
     not torch.cuda.is_available(), reason="requires CUDA",
 ))])
 @torch.inference_mode()
-def test_deepseek_vl2_packed_images_cache_and_dispatch(tmp_path, layout, kind, device):
+def test_deepseek_vl2_packed_images_cache_and_dispatch(tmp_path, layout, kind, calibrated, device):
     config = _reference_config(layout)
     from gptqmodel.models.ports.deepseek_vl_v2.modeling_deepseek_vl_v2 import DeepseekVLV2ForCausalLM
 
@@ -86,9 +89,15 @@ def test_deepseek_vl2_packed_images_cache_and_dispatch(tmp_path, layout, kind, d
     config.to_json_file(dense / "config.json")
     save_file(source.state_dict(), dense / "model.safetensors")
     packed = tmp_path / "packed"
-    quantize_checkpoint(dense, packed, checkpoint_format=kind, group_size=16)
+    calibration = torch.arange(64).reshape(4, 16) if calibrated else None
+    quantize_checkpoint(
+        dense, packed, checkpoint_format=kind, group_size=16, calibration_data=calibration, desc_act=calibrated,
+    )
     tensors = dict(checkpoint_tensors(packed))
     assert sum(name.endswith(".qweight") for name in tensors) == 23
+    if calibrated:
+        group_map = tensors["language.model.layers.0.self_attn.q_proj.g_idx"]
+        assert not torch.equal(group_map, torch.arange(32, dtype=torch.int32) // 16)
     assert "vision.blocks.0.self_attn.qkv.weight" in tensors
     for name, weight in source.state_dict().items():
         if not name.startswith("language."):

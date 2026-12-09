@@ -459,6 +459,7 @@ _CALIBRATION_PLANS.update(dict.fromkeys(("granitemoe", "granitemoeshared", "gran
 _CALIBRATION_PLANS["longcat_flash"] = _LongcatPlan()
 _CALIBRATION_PLANS["dots3_note"] = _Dots3NotePlan(layers="model.language_model.layers", shared_path="mlp.shared_experts")
 _CALIBRATION_PLANS["dots3_note_text"] = _Dots3NotePlan(shared_path="mlp.shared_experts")
+_CALIBRATION_PLANS["deepseek_vl_v2"] = _MlaPlan(layers="language.model.layers", shared_path="mlp.shared_experts")
 _CALIBRATION_PLANS.update(dict.fromkeys(
     ("kolibri1", "kolibri1_1"), _KolibriPlan(shared_path="mlp.shared_experts"),
 ))

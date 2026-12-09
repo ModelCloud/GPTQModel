@@ -1846,6 +1846,7 @@ The `deepseek_vl_v2` route converts the published Tiny, Small, and full releases
 | Operation | Previous standalone support | Current standalone support |
 | --- | --- | --- |
 | Dense conversion and packed reload | Unsupported | Weight-only AWQ GEMM and GPTQ v2 |
+| Text-token GPTQ calibration | Integrated DeepSeek-VL2 | Sequential calibration of attention and routed expert projections |
 | Prepared image and text generation | Integrated DeepSeek-VL2 | CPU and CUDA with paged KV and continuous dispatch |
 
 ```mermaid
@@ -1858,6 +1859,6 @@ flowchart LR
     E --> F[Paged KV and continuous dispatch]
 ```
 
-Pass prepared `images` with shape `[batch, tiles, 3, height, width]`, `images_spatial_crop` with one `[width_tiles, height_tiles]` row per image, and a boolean `images_seq_mask` shaped like `input_ids`. Each image starts with its global tile, followed by its local tiles in row-major order. Dispatch keeps the completed image-conditioned KV pages private to the request. Text prompts can reuse radix prefix pages. Preparing tiles from raw media and activation-calibrated quantization remain available through the integrated model.
+Pass prepared `images` with shape `[batch, tiles, 3, height, width]`, `images_spatial_crop` with one `[width_tiles, height_tiles]` row per image, and a boolean `images_seq_mask` shaped like `input_ids`. Each image starts with its global tile, followed by its local tiles in row-major order. Dispatch keeps the completed image-conditioned KV pages private to the request. Text prompts can reuse radix prefix pages. Sequential GPTQ accepts unpadded token-ID rows. Preparing tiles from raw media and calibrating on image-conditioned inputs remain integrated operations.
 
 The release headers match the standalone layouts exactly. Tiny owns 2,582 tensors including 2,196 packable projections, Small owns 5,639 including 5,181 projections, and the full model owns 6,973 including 6,474 projections.
