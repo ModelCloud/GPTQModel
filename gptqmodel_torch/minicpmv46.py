@@ -46,7 +46,7 @@ class _VisionTower(_SiglipEncoder):
         self.vit_merger = _WindowMerger(config, self.window)
         self.position_grid = _downsample_grid(self.size, self.embeddings.patch_embedding.kernel_size)
 
-    def forward(self, pixels, grids, use_window_merger):
+    def encode_packed(self, pixels, grids, use_window_merger):
         patch = self.embeddings.patch_embedding
         if (
             pixels.ndim != 4 or pixels.size(0) != 1 or pixels.size(1) != patch.in_channels
@@ -156,7 +156,8 @@ class StandaloneMiniCPMV46(_ImageTokenDecoder):
                         zip(tower.window if use_windows else (1, 1), merger.window))
         if any(size < factor or size % factor for grid in grids for size, factor in zip(grid, factors)):
             raise ValueError("MiniCPM-V target grids must be divisible by the selected merge windows")
-        return torch.cat([merger(features, grid) for features, grid in tower(pixel_values, grids, use_windows)])
+        encoded = tower.encode_packed(pixel_values, grids, use_windows)
+        return torch.cat([merger(features, grid) for features, grid in encoded])
 
     def media_embeddings(
         self, input_ids, pixel_values, *, target_sizes=None, pixel_values_videos=None,
