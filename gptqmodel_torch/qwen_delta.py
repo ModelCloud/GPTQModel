@@ -115,7 +115,9 @@ class GatedRMSNorm(nn.Module):
     def forward(self, hidden_states, gate):
         x = hidden_states.float()
         x = x * torch.rsqrt(x.square().mean(-1, keepdim=True) + self.variance_epsilon)
-        return (x * self.weight * nn.functional.silu(gate.float())).to(hidden_states.dtype)
+        # Round the normalized states before the learned scale and SiLU gate.
+        scaled = x.to(hidden_states.dtype) * self.weight
+        return (scaled * nn.functional.silu(gate.float())).to(hidden_states.dtype)
 
 
 def apply_mask_to_padding_states(hidden_states, attention_mask):

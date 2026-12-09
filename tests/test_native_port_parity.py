@@ -747,6 +747,15 @@ def test_interleaved_dense_and_moe_cached_decode(families):
         torch.testing.assert_close(local(**local_step).logits, reference(**ref_step).logits, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize(
+    "family,prefix", [("qwen3_5", "Qwen3_5"), ("qwen3_5_moe", "Qwen3_5Moe")]
+)
+def test_hybrid_qwen3_5_placement_metadata(family, prefix):
+    for suffix in ("Model", "ForCausalLM", "ForConditionalGeneration"):
+        reference, local = _classes(family, f"modeling_{family}", prefix + suffix)
+        assert set(local._no_split_modules) == set(reference._no_split_modules)
+
+
 @pytest.mark.parametrize(("family", "backend"), [("qwen3_5", "experts"), ("qwen3_5_moe", "experts"),
                                                  ("gpt_neo", "attn"), ("deepseek_v4", "attn")])
 def test_native_backend_switching_capability(family, backend):

@@ -22,6 +22,10 @@ __all__ = [
 
 
 class GatedDeltaNet(TorchGatedDeltaNet):
+    def __init__(self, config, layer_idx, *, projection_factory=None):
+        super().__init__(config, layer_idx, projection_factory=projection_factory)
+        self.layer_type = config.layer_types[layer_idx]
+
     def _quantized_history(self, cache, attention_mask, kwargs):
         enabled = cache is not None and getattr(cache.layers[self.layer_idx], "state_quant", None) is not None
         if enabled:

@@ -110,6 +110,8 @@ def test_definition_inherits_the_qwen35_awq_planner():
 def test_deltanet_awq_replay_gets_a_planar_keep_mask():
     model = ZDTaichu5_0_ForConditionalGeneration(tiny_config(layout="hybrid")).eval()
     linear, full = (layer for layer in model.language_model.model.layers)
+    assert linear.linear_attn.layer_type == linear.block_type == "linear_attention"
+    assert full.self_attn.layer_type == full.block_type == "full_attention"
     wrapper = ZDTaichu5QModel.__new__(ZDTaichu5QModel)
     x = torch.randn(1, 5, 32)
     grid = torch.zeros(1, 1, 5, 5)
