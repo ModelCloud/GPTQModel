@@ -2812,6 +2812,33 @@ def test_sinq_awq_identity_scale_matches_plain_affine_fit(tiling_mode):
     assert identity.sinkhorn_stats["tiling_mode"] == tiling_mode
 
 
+@pytest.mark.parametrize("out_features", [32, 3], ids=["block", "original"])
+def test_sinq_pack_preserves_row_scale_before_column_scaling(out_features):
+    linear = nn.Linear(32, out_features, bias=False, dtype=torch.float16)
+    with torch.no_grad():
+        linear.weight.zero_()
+        linear.weight[:, :2] = torch.tensor([32752.0, 2184.0])
+
+    cfg = SINQConfig(bits=4, group_size=32, kurtosis_threshold=None, offload_to_disk=False)
+    task = SINQ(linear, cfg, awq_scale=torch.full((32,), 2.0))
+    replay, scales, zeros, g_idx, *_ = task.quantize()
+    with torch.no_grad():
+        linear.weight.copy_(replay)
+    module = SinqLinear(
+        bits=4, group_size=32, desc_act=False, sym=False, in_features=32,
+        out_features=out_features, bias=False, compile=False,
+    )
+    hf_pack_layer(module, linear, scales, zeros, g_idx, scales_extra=task.sinq_scale)
+    module.post_init()
+
+    # The row scale rounds to 4368. The largest affine value (15 * 4368)
+    # only narrows after applying the 0.5 column scale.
+    actual = module(torch.eye(2, 32, dtype=torch.float16))
+    expected = torch.tensor([[32768.0], [2184.0]], dtype=torch.float16).expand_as(actual)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert (module.scales == 4368).all()
+
+
 def test_sinq_awq_scale_rejects_invalid_values():
     linear = _make_linear(64, 32, dtype=torch.float32)
     qcfg = SINQConfig(bits=4, group_size=32, offload_to_disk=False)

@@ -59,9 +59,9 @@ def _module(bits, in_f, out_f, gs, fmt, pack_dtype):
     )
 
 
-def _affine(out_f, n_groups):
+def _affine(out_f, n_groups, bits):
     scales = torch.rand(out_f, n_groups) * 0.01 + 1e-3
-    zeros = torch.full((out_f, n_groups), 8.0)
+    zeros = torch.full_like(scales, 1 << (bits - 1))
     return scales, zeros
 
 
@@ -137,7 +137,7 @@ def _run(bits, in_f, out_f, gs, fmt=FORMAT.GPTQ, pack_dtype=torch.int32,
     with torch.no_grad():
         dense.weight.copy_(torch.randn_like(dense.weight.float(), generator=None) * 0.02)
     n_groups = 1 if gs == -1 else in_f // gs
-    scales, zeros = _affine(out_f, n_groups)
+    scales, zeros = _affine(out_f, n_groups, bits)
     g_idx = g_idx_override if g_idx_override is not None else _g_idx(in_f, gs)
     expected = _legacy_qweight(module, dense, scales, zeros, g_idx)
     module.pack_original(dense, scales, zeros, g_idx)
@@ -208,7 +208,7 @@ def test_no_intermediate_reaches_the_full_weight_shape():
 
     module = _module(4, in_f, out_f, 128, FORMAT.GPTQ, torch.int32)
     dense = nn.Linear(in_f, out_f, bias=False)
-    scales, zeros = _affine(out_f, in_f // 128)
+    scales, zeros = _affine(out_f, in_f // 128, module.bits)
     g_idx = _g_idx(in_f, 128)
 
     # Views and `.data` aliases share the caller's storage, so only a storage
@@ -270,7 +270,7 @@ def test_embedding_and_linear_pack_the_same_codes_for_transposed_weights():
     torch.manual_seed(11)
     base = torch.randn(in_f, out_f) * 0.02
 
-    scales, zeros = _affine(out_f, in_f // gs)
+    scales, zeros = _affine(out_f, in_f // gs, 4)
     g_idx = _g_idx(in_f, gs)
 
     embed = nn.Embedding(in_f, out_f)

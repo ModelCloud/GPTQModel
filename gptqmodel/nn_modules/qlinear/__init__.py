@@ -20,6 +20,7 @@ from gptqmodel_torch.layout import is_transformers_conv1d
 from ...adapter.adapter import LORA_MERGED_WEIGHT_PATHS, Adapter
 from ...models._const import DEVICE, PLATFORM, normalize_device
 from ...quantization import FORMAT, METHOD
+from ...quantization.config import GPTQ_EXPORT_FORMATS
 from ...utils.backend import BACKEND
 from ...utils.backend_config import resolve_backend_config
 from ...utils.checkpoint_state import is_checkpoint_serialization
@@ -3041,6 +3042,37 @@ class PackableQuantLinear(GPTQQuantLinear):
 
         return weights
 
+    def _affine_scales_for_storage(
+        self, scales: t.Tensor, zeros: t.Tensor, *, weight_dtype: t.dtype,
+    ) -> t.Tensor:
+        """Cast GPTQ scales and repair FP16 overflow introduced by that cast.
+
+        For FP16 replay, preserve every code magnitude that rounded to finite on
+        the supplied asymmetric grid. Wider replay can use legitimately wide
+        codes, so only repair it when the whole grid originally fit FP16.
+        """
+        stored = _scales_for_storage(scales, name=f"{self.name}.scales")
+        # Other formats can reuse the word layout while applying more scales
+        # before the decoded weight is narrowed (e.g. SINQ column scales).
+        if self.sym or scales.dtype == t.float16 or (self.format or FORMAT.GPTQ) not in GPTQ_EXPORT_FORMATS:
+            return stored
+
+        factor = t.maximum(zeros, self.maxq - zeros)
+        if weight_dtype == t.float16:
+            # A bounded fit can exclude the nominal endpoint while using an
+            # interior code right at the FP16 limit. Check the first step that
+            # overflows with the stored scale (65520 is the overflow midpoint).
+            first_overflow = (65520.0 / stored.float()).ceil()
+            factor = t.minimum(factor, first_overflow)
+        fits_before_rounding = t.isfinite((scales * factor).to(t.float16))
+        overflows_after_rounding = ~t.isfinite(stored * factor.to(t.float16))
+        # The cast rounded up across the bound, so the previous FP16 value is
+        # the largest safe scale. These scales are normal. Subtracting half the
+        # relative FP16 spacing rounds to the predecessor within a binade and
+        # lands exactly on it at a power of two.
+        previous = stored - stored * (t.finfo(t.float16).eps / 2)
+        return t.where(fits_before_rounding & overflows_after_rounding, previous, stored)
+
     def _register_pack_g_idx(self, g_idx: t.Tensor) -> None:
         """Register the group map as the first buffer written by a packer."""
         self.register_buffer("g_idx", g_idx)
@@ -3103,7 +3135,8 @@ class PackableQuantLinear(GPTQQuantLinear):
         scales = scales.T.to(t.float32).contiguous()  # [G, out]
         zeros = zeros.T.to(t.float32).contiguous()  # [G, out]
         _validate_pack_affine(scales, zeros, maxq=self.maxq)
-        stored_scales = _scales_for_storage(scales, name=f"{self.name}.scales")
+        # Recover codes from the supplied grid. Only the stored scale is repaired.
+        stored_scales = self._affine_scales_for_storage(scales, zeros, weight_dtype=linear.weight.dtype)
         scale_zeros = zeros * scales
         num_groups = scales.shape[0]
 
@@ -3358,9 +3391,8 @@ class PackableQuantLinear(GPTQQuantLinear):
         zeros_g = zeros.T.to(t.float32).contiguous()  # [G, out]
         scales_fp32 = scales_g.to(t.float32)
         _validate_pack_affine(scales_fp32, zeros_g, maxq=self.maxq)
-        # The FP16 checkpoint cast uses the supplied scale dtype. The affine
-        # multiplication uses FP32, matching the CPU packer.
-        stored_scales = _scales_for_storage(scales_g, name=f"{self.name}.scales")
+        # Recover codes from the supplied grid. Only the stored scale is repaired.
+        stored_scales = self._affine_scales_for_storage(scales_g, zeros_g, weight_dtype=linear.weight.dtype)
         scale_zeros_g = zeros_g * scales_fp32
         del scales_fp32
 
@@ -3633,7 +3665,8 @@ class PackableQuantLinear(GPTQQuantLinear):
             scales = scales.T.to(t.float32).contiguous()
             zeros = zeros.T.to(t.float32).contiguous()
             _validate_pack_affine(scales, zeros, maxq=self.maxq)
-            stored_scales = _scales_for_storage(scales, name=f"{self.name}.scales")
+            # Recover codes from the supplied grid. Only the stored scale is repaired.
+            stored_scales = self._affine_scales_for_storage(scales, zeros, weight_dtype=linear.weight.dtype)
             scale_zeros = zeros * scales
 
             # TODO why did we need to clone? at packing, the original weight is no longer used by other processors?
