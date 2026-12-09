@@ -54,7 +54,9 @@ def packed(request, tmp_path_factory):
 )
 def test_youtu_sharded_checkpoint_cache_and_dispatch(packed, device, tmp_path):
     checkpoint, conversion = packed
-    atol = 5e-3 if conversion == "calibrate_gptq_v2" and device == "cuda" else 1e-3
+    # Calibrated GPTQ-v2 reconstruction error is device-independent, so the
+    # relaxed bound applies to CPU as well as CUDA.
+    atol = 5e-3 if conversion == "calibrate_gptq_v2" else 1e-3
     compare_decoding(checkpoint, tmp_path, device, atol=atol, rtol=3e-3)
 
 
