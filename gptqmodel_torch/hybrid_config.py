@@ -48,3 +48,22 @@ def jamba_config(config):
     if cfg.get("head_dim") not in (None, cfg["hidden_size"] // heads):
         raise ValueError("Jamba uses hidden_size // num_attention_heads for its attention head width")
     return cfg
+
+
+def bamba_config(config):
+    config = {"rms_norm_eps": 1e-5, "num_key_value_heads": 8, **config}
+    indices = config.get("attn_layer_indices") or []
+    if any(type(i) is not int or i < 0 or i >= config["num_hidden_layers"] for i in indices) or len(
+        set(indices)
+    ) != len(indices):
+        raise ValueError("Invalid Bamba attention layer indices")
+    schedule = [
+        "full_attention" if i in indices else "linear_attention" for i in range(config["num_hidden_layers"])
+    ]
+    if (
+        config.pop("layer_types", schedule) != schedule
+        or config.get("sliding_window") is not None
+        or config.get("qk_layernorm")
+    ):
+        raise ValueError("Unsupported Bamba layer configuration")
+    return {**config, "attn_layer_indices": indices}
