@@ -30,7 +30,7 @@ _VISION_DEFAULTS = {
 
 
 class _StripEncoder(_SiglipEncoder):
-    def forward(self, pixels, mask, target_sizes):
+    def encode_strips(self, pixels, mask, target_sizes):
         patch = self.embeddings.patch_embedding
         tokens = patch(pixels.to(patch.weight)).flatten(2).transpose(1, 2)
         positions = strip_position_ids(mask, self.size[0] // patch.kernel_size[0], target_sizes)
@@ -110,8 +110,9 @@ class StandaloneMiniCPMV(_ImageTokenDecoder):
         flat_grid = self.version == 2.5
         if flat_grid and not self.batch_vision_input:
             return torch.cat([
-                self.resampler(self.vpm(px[None], torch.ones(1, 1, length, dtype=torch.bool, device=self.device), None),
-                               grid[None])
+                self.resampler(self.vpm.encode_strips(
+                    px[None], torch.ones(1, 1, length, dtype=torch.bool, device=self.device), None,
+                ), grid[None])
                 for px, length, grid in zip(pixels, lengths.tolist(), sizes, strict=True)
             ])
         max_length = lengths.max().item()
@@ -123,7 +124,9 @@ class StandaloneMiniCPMV(_ImageTokenDecoder):
         encoded = []
         for start in range(0, len(pixels), self.vision_batch_size):
             stop = start + self.vision_batch_size
-            encoded.append(self.vpm(pixels[start:stop], valid[start:stop], None if flat_grid else sizes[start:stop]))
+            encoded.append(self.vpm.encode_strips(
+                pixels[start:stop], valid[start:stop], None if flat_grid else sizes[start:stop],
+            ))
         return self.resampler(torch.cat(encoded), sizes, temporal_ids)
 
     def media_embeddings(self, input_ids, pixel_values, *, tgt_sizes=None, image_bound=None, temporal_ids=None):
