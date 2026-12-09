@@ -297,6 +297,38 @@ flowchart LR
     E --> F[Request-local paged KV and continuous decode]
 ```
 
+## Decode text from prepared GLM-ASR audio
+
+Standalone `glmasr` accepts `input_features` shaped
+`[audio_segments, mel_bins, mel_frames]` and an `input_features_mask` over the
+same segments and frames. Prepare features at 128 mel bins for GLM-ASR-Nano.
+After the stride-two convolution, every four encoder frames form one projected
+row. The feature mask selects `ceil(valid_mel_frames / 2) // 4` rows per segment.
+Place that many `59260` markers in the prompt for each segment in prompt order.
+
+```python
+dispatcher = model.continuous_dispatch(page_size=16)
+dispatcher.submit(
+    "transcribe", prompt_ids, max_new_tokens=64,
+    processor_inputs={"input_features": input_features, "input_features_mask": input_features_mask},
+)
+```
+
+```mermaid
+flowchart LR
+    A[Prepared log-Mel segments] --> B[Convolution and rotary audio encoder]
+    B --> C[Group four frames and project]
+    M[Valid frame mask] --> D[Select projected rows]
+    C --> D
+    D --> E[Fill audio markers in the packed Llama prompt]
+    E --> F[Request-local paged KV and continuous decoding]
+```
+
+Weight-only AWQ GEMM and GPTQ v2 pack the text projections. The audio tower,
+projector, and tied token embeddings remain in floating point. The standalone
+checkpoint inventory matches all 745 tensors in the released BF16 file.
+[Pinned GLM-ASR-Nano-2512](https://huggingface.co/zai-org/GLM-ASR-Nano-2512/tree/61ba4e0b3309b6656edea3e93e419f7bd5c61957)
+
 ## Inspect checkpoint configs and packed tensors
 
 The standalone wheel can resolve a local config for every model type registered in GPT-QModel. Pass one or more checkpoint directories to inspect them in bulk. Each directory produces one JSON record. A failed inspection sets a nonzero exit status after the remaining directories have been inspected.

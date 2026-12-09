@@ -1201,6 +1201,7 @@ _DECODERS = {
     "qwen2_5_vl": (".qwen2_vl", "StandaloneQwen25VL"),
     "qwen2_audio": (".qwen2_audio", "StandaloneQwen2Audio"),
     "voxtral": (".voxtral", "StandaloneVoxtral"),
+    "glmasr": (".glmasr", "StandaloneGlmAsr"),
     "internvl": (".internvl", "StandaloneInternVL"),
     "internvl_chat": (".internvl_chat", "StandaloneInternVLChat"),
     "qwen2_moe": (".qwen2_moe", "StandaloneQwen2Moe"),
