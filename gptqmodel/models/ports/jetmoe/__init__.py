@@ -10,6 +10,7 @@ from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.output_capturing import OutputRecorder
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.mixtral import select_expert_scores
 
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import (
@@ -82,7 +83,7 @@ class JetMoeRouter(nn.Module):
 
     def forward(self, x):
         logits = self.layer(x).float()
-        scores, indices = logits.topk(self.top_k, dim=-1)
+        scores, indices = select_expert_scores(logits, None, self.top_k, normalize=False)
         return logits, indices, scores.softmax(-1).to(x.dtype)
 
 
