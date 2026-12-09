@@ -806,6 +806,29 @@ implementation returns `(x, module_kwargs)` unchanged, and TeleChat2 promotes
 the 2-D capture to 3-D, passes the block input as `residual` (an additive
 constant shared by reference and candidate), and builds a causal bool mask.
 
+### GLM shared-indexer replay
+
+GLM-MoE-DSA and GLM-5.3 can reuse a full attention layer's selected token
+indices in later `shared` layers. The indices address positions within each
+sample, so replay needs the original batch and sequence geometry.
+
+| Path | Before | After |
+| --- | --- | --- |
+| `GlmMoeDsaAttention` and `GlmMoeDsaModel._forward_layers` | Each layer built and ran an indexer. The decoder loop passed only hidden states. | Full layers compute indices and the decoder passes them through consecutive shared layers. |
+| `Glm5NextTextAttention` | Shared layers reused indices in the model forward, but AWQ could not identify them. | `skip_topk` exposes the configured indexer mode to AWQ. |
+| `GlmSharedIndexerAwqReplayMixin.awq_module_replay_inputs` | Missing consumer flags bypassed validation. | Shared attention requires producer indices with matching batch and sequence dimensions. |
+
+```mermaid
+flowchart TD
+    A["Full attention computes per-sample top-k indices"] --> B["Decoder passes prev_topk_indices to shared attention"]
+    B --> C["AWQ captures and reassembles calibration batches"]
+    C --> D{"awq_module_replay_inputs<br/>Indices match batch and sequence?"}
+    D -- yes --> E["indexed_attention_mask selects the same token positions"]
+    D -- no --> F["Reject shared attention replay"]
+    classDef rejected fill:#7c2626,color:#fff
+    class F rejected
+```
+
 ### Module replay failures and the scale-group fallback
 
 A replay can fail for reasons the processor cannot pre-check. Two contracts keep

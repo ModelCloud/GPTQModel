@@ -17,12 +17,26 @@ class GlmMoeDsaIndexer(indexed.DeepseekV32Indexer):
     rotate = staticmethod(core.apply_rotary_pos_emb_interleave)
 
 
-class GlmMoeDsaAttention(indexed.DeepseekV32Attention):
+class GlmMoeDsaAttention(core.DeepseekV3Attention):
     norm_class = GlmMoeDsaRMSNorm
 
     def __init__(self, config, layer_idx):
-        core.DeepseekV3Attention.__init__(self, config, layer_idx)
-        self.indexer = GlmMoeDsaIndexer(config, layer_idx)
+        super().__init__(config, layer_idx)
+        self.skip_topk = config.indexer_types[layer_idx] == "shared"
+        if not self.skip_topk:
+            self.indexer = GlmMoeDsaIndexer(config, layer_idx)
+
+    def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None,
+                prev_topk_indices=None, **kwargs):
+        if self.skip_topk and prev_topk_indices is None:
+            raise ValueError("Shared DSA layers require top-k indices from a previous full indexer layer.")
+        query, key, value, latent = self._project_attention(hidden_states, position_embeddings, cache)
+        indices = prev_topk_indices if self.skip_topk else self.indexer(
+            hidden_states, latent, position_embeddings, attention_mask, cache=cache,
+        )
+        mask = indexed.indexed_attention_mask(query, indices, key.shape[-2], self.config._attn_implementation)
+        output, weights = self._attend(hidden_states, query, key, value, mask, **kwargs)
+        return output, weights, indices
 
 
 class GlmMoeDsaRotaryEmbedding(core.DeepseekV3RotaryEmbedding):
@@ -57,6 +71,11 @@ class GlmMoeDsaDecoderLayer(core.DeepseekV3DecoderLayer):
     mlp_class = GlmMoeDsaMLP
     moe_class = GlmMoeDsaMoE
 
+    def forward(self, hidden_states, **kwargs):
+        attended, _, indices = self.self_attn(hidden_states=self.input_layernorm(hidden_states), **kwargs)
+        residual = hidden_states + attended
+        return residual + self.mlp(self.post_attention_layernorm(residual)), indices
+
 
 class GlmMoeDsaPreTrainedModel(core.DeepseekV3PreTrainedModel):
     _keep_in_fp32_modules_strict = ["e_score_correction_bias", "gate.weight"]
@@ -77,6 +96,12 @@ class GlmMoeDsaModel(GlmMoeDsaPreTrainedModel, indexed.DeepseekV32Model):
     norm_class = GlmMoeDsaRMSNorm
     layer_class = GlmMoeDsaDecoderLayer
     rotary_class = GlmMoeDsaRotaryEmbedding
+
+    def _forward_layers(self, hidden_states, **layer_kwargs):
+        indices = None
+        for layer in self.layers:
+            hidden_states, indices = layer(hidden_states, prev_topk_indices=indices, **layer_kwargs)
+        return hidden_states
 
 
 class GlmMoeDsaForCausalLM(GlmMoeDsaPreTrainedModel, core.DeepseekV3ForCausalLM):
