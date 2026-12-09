@@ -11,8 +11,8 @@ from torch.nn import functional as F
 from .attention import eager_gqa, split_heads
 from .checkpoint import CheckpointIndexView
 from .deepseek_config import _validate_groups as _validate_groups
-from .deepseek_config import deepseek_config, sarvam_mla_config
-from .llama import _MLP, _Layer, _positive_int, _RMSNorm, _StandaloneDecoder, packed_linear
+from .deepseek_config import deepseek_config, sarvam_mla_config, youtu_config
+from .llama import _MLP, _Layer, _RMSNorm, _StandaloneDecoder, packed_linear
 from .mixtral import apply_experts, normalize_expert_index
 from .mla import deepseek_v2_topk, deepseek_v3_topk, expand_mla_key_value, rotate_complex_pairs
 from .nn import apply_rotary_prefix
@@ -227,7 +227,6 @@ class StandaloneDeepseekV3(_GroupedExpertDecoder):
         return super().rotary_embeddings(position_ids, torch.float32 if self.family == "deepseek_v2" else dtype)
 
 
-
 class StandaloneDeepseekV2(StandaloneDeepseekV3):
     family = "deepseek_v2"
 
@@ -260,16 +259,7 @@ class StandaloneYoutu(StandaloneDeepseekV3):
     family = "youtu"
 
     def __init__(self, config):
-        if config.get("num_mtp_layers") or config.get("num_nextn_predict_layers") or config.get("n_routed_experts"):
-            raise ValueError("Youtu requires dense decoder layers without auxiliary prediction blocks")
-        count = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
-        _positive_int(config.get("q_lora_rank", 1536), "q_lora_rank")
-        super().__init__({
-            "tie_word_embeddings": True,
-            **config,
-            "n_routed_experts": None,
-            "first_k_dense_replace": count,
-        })
+        super().__init__(youtu_config(config))
 
 
 class StandaloneSarvamMLA(StandaloneDeepseekV3):
