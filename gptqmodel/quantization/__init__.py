@@ -27,6 +27,7 @@ from .config import (
                      CalibrationConfig,
                      CodebookConfig,
                      CPTCConfig,
+                     CPTCodebookConfig,
                      EBSSConfig,
                      EXL3Config,
                      Fallback,

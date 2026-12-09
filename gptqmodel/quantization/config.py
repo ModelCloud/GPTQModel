@@ -2240,6 +2240,13 @@ class TensorParallelPadderConfig(BasePreProcessorConfig):
 
 
 @dataclass(frozen=True)
+class CodebookConfig:
+    """Base configuration for a quantizer's codebook format."""
+
+    format: str
+
+
+@dataclass(frozen=True)
 class TelemetryConfig:
     """Diagnostic controls; never part of quantization/resume algorithm identity."""
 
@@ -11111,7 +11118,7 @@ class FP8Config(PreProcessorConfig):
 
 
 @dataclass(frozen=True)
-class CodebookConfig:
+class CPTCodebookConfig(CodebookConfig):
     """Select the CPTC projection codebook and scale layout."""
 
     format: str = CPTC_CODEBOOK_BF16
@@ -11131,7 +11138,7 @@ class CPTCConfig(PreProcessorConfig):
     desc_act: Optional[bool] = field(default=False)
     trellis_depth: int = field(default=16)
     table_q: int = field(default=6)
-    codebook: CodebookConfig = field(default_factory=CodebookConfig)
+    codebook: CPTCodebookConfig = field(default_factory=CPTCodebookConfig)
     block_size: int = field(default=128)
     yaqa: bool = field(default=False)
     yaqa_seed: int = field(default=0)
@@ -11150,9 +11157,9 @@ class CPTCConfig(PreProcessorConfig):
         if type(self.yaqa) is not bool or type(self.yaqa_seed) is not int or not 0 <= self.yaqa_seed < 2**32:
             raise ValueError("CPTCConfig requires a boolean yaqa and a 32-bit unsigned yaqa_seed")
         if isinstance(self.codebook, Mapping):
-            self.codebook = CodebookConfig(**self.codebook)
-        if not isinstance(self.codebook, CodebookConfig):
-            raise TypeError("CPTCConfig.codebook requires a CodebookConfig or its serialized dictionary.")
+            self.codebook = CPTCodebookConfig(**self.codebook)
+        if not isinstance(self.codebook, CPTCodebookConfig):
+            raise TypeError("CPTCConfig.codebook requires a CPTCodebookConfig or its serialized dictionary.")
         CPTCSpec(self.bits, self.trellis_depth, self.table_q, self.block_size)
 
     def _normalize_dynamic_layer_config(self, layer_name, layer_dict, **kwargs):

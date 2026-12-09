@@ -11,7 +11,7 @@ from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer, models
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import CalibrationConfig, CodebookConfig, CPTCConfig, GPTQModel
+from gptqmodel import CalibrationConfig, CodebookConfig, CPTCConfig, CPTCodebookConfig, GPTQModel
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear.cptc import CPTCLinear
 from gptqmodel.quantization import FORMAT, METHOD, QuantizeConfig
@@ -547,17 +547,18 @@ def test_config_format_resolution_and_architecture(monkeypatch):
     parsed = QuantizeConfig.from_quant_config(raw)
     assert (parsed.method, parsed.format) == (METHOD.CPTC, FORMAT.CPTC)
     assert parsed.quant_linear_init_kwargs()["block_size"] == 256
-    assert parsed.codebook == CodebookConfig()
+    assert isinstance(parsed.codebook, CodebookConfig)
+    assert parsed.codebook == CPTCodebookConfig()
     assert parsed.quant_linear_init_kwargs()["codebook_format"] == CPTC_CODEBOOK_BF16
     raw.pop("codebook")
-    assert QuantizeConfig.from_quant_config(raw).codebook == CodebookConfig(format=CPTC_CODEBOOK_E2M5)
+    assert QuantizeConfig.from_quant_config(raw).codebook == CPTCodebookConfig(format=CPTC_CODEBOOK_E2M5)
     raw["codebook_format"] = CPTC_CODEBOOK_BF16
-    assert QuantizeConfig.from_quant_config(raw).codebook == CodebookConfig()
+    assert QuantizeConfig.from_quant_config(raw).codebook == CPTCodebookConfig()
     assert parsed.uses_weight_only_lifecycle()
     with pytest.raises(ValueError, match="codebook format"):
         CPTCConfig(codebook={"format": "fp16"}, offload_to_disk=False)
-    with pytest.raises(TypeError, match="CodebookConfig"):
-        CPTCConfig(codebook=None, offload_to_disk=False)
+    with pytest.raises(TypeError, match="CPTCodebookConfig"):
+        CPTCConfig(codebook=CodebookConfig(format="generic"), offload_to_disk=False)
     with pytest.raises(ValueError, match="trellis_depth"):
         CPTCConfig(bits=4, trellis_depth=3, offload_to_disk=False)
     with pytest.raises(ValueError, match="group_size"):
@@ -605,7 +606,7 @@ def test_gptqmodel_cptc_save_reload_and_resave(tmp_path, pack_on_gpu, yaqa, code
     qcfg = CPTCConfig(bits=4, trellis_depth=depth, yaqa=yaqa, offload_to_disk=False, device=pack_device,
                       compute_device_filter=lambda devices: [d for d in devices if d == pack_device],
                       dynamic={"+:.*q_proj$": {"bits": 3}},
-                      **({"codebook": CodebookConfig(format=codebook)} if codebook else {}))
+                      **({"codebook": CPTCodebookConfig(format=codebook)} if codebook else {}))
     model = GPTQModel.load(str(dense), quantize_config=qcfg, dtype=torch.float32)
     encoder_calls = []
 

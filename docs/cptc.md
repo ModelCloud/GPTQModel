@@ -40,7 +40,7 @@ Load CPTC safetensors checkpoints with `GPTQModel.load`.
 
 ## Codebook and scale storage
 
-`CPTCConfig` defaults to `codebook=CodebookConfig()`, which selects
+`CPTCConfig` defaults to `codebook=CPTCodebookConfig()`, which selects
 `format="fitted_bf16"`. GPT-QModel fits
 one absolute BF16 codebook per projection. It starts with the Gaussian table
 at the projection's RMS, then alternates tail-biting Viterbi assignments
@@ -48,14 +48,14 @@ with centroid updates on sampled weight blocks. A separate subset of weight
 blocks selects the final table. The packer encodes the projection using
 those exact BF16 levels and saves no scale tensor.
 
-Import `CodebookConfig` from `gptqmodel` and set
-`codebook=CodebookConfig(format="e2m5")` to use the Gaussian E2M5 lookup and
+Import `CPTCodebookConfig` from `gptqmodel` and set
+`codebook=CPTCodebookConfig(format="e2m5")` to use the Gaussian E2M5 lookup and
 FP32 block scales for a new quantization. Older checkpoints without a
 codebook marker load with the E2M5 layout.
 
 ### In-stream scales
 
-Set `codebook=CodebookConfig(format="instream_log8")` to keep the E2M5
+Set `codebook=CPTCodebookConfig(format="instream_log8")` to keep the E2M5
 codebook and encode one 8-bit scale per 64 weights using trellis parity.
 Each consecutive group of eight emitted symbols carries one bit of the
 scale byte, least-significant bit first. The stream retains its configured
