@@ -107,6 +107,13 @@ def apply_rotary_prefix(x, cos, sin, *, input_interleaved=False):
     return rotary if x.size(-1) == width else torch.cat((rotary, x[..., width:]), dim=-1)
 
 
+def apply_partial_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
+    """Rotate the leading query and key channels covered by the tables."""
+    cos = cos.unsqueeze(unsqueeze_dim)
+    sin = sin.unsqueeze(unsqueeze_dim)
+    return apply_rotary_prefix(q, cos, sin), apply_rotary_prefix(k, cos, sin)
+
+
 def select_rotary_axes(table, widths):
     """Select successive positional axes for the requested rotary channel widths."""
     return torch.cat([chunk[i % table.size(0)] for i, chunk in enumerate(table.split(widths, dim=-1))], dim=-1)
