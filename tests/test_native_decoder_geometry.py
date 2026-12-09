@@ -12,6 +12,7 @@ from gptqmodel.models.ports.native.minimax.configuration_minimax import MiniMaxC
 from gptqmodel.models.ports.native.olmo.configuration_olmo import OlmoConfig
 from gptqmodel.models.ports.native.olmo3.configuration_olmo3 import Olmo3Config
 from gptqmodel.models.ports.native.qwen2_moe.configuration_qwen2_moe import Qwen2MoeConfig
+from gptqmodel.models.ports.native.qwen3_moe.configuration_qwen3_moe import Qwen3MoeConfig
 from gptqmodel.models.ports.native.smollm3.configuration_smollm3 import SmolLM3Config
 from gptqmodel.models.ports.native.stablelm.configuration_stablelm import StableLmConfig
 from gptqmodel.models.ports.native.starcoder2.configuration_starcoder2 import Starcoder2Config
@@ -26,6 +27,7 @@ from gptqmodel.models.ports.native.starcoder2.configuration_starcoder2 import St
     Olmo3Config,
     OlmoConfig,
     Qwen2MoeConfig,
+    Qwen3MoeConfig,
     SmolLM3Config,
     StableLmConfig,
     Starcoder2Config,
