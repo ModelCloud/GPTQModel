@@ -411,6 +411,7 @@ def _quantize_checkpoint(
 
         normalize_online_source(config)
     fp8_block = None
+    fp8_channel = False
     source_quant = config.get("quantization_config")
     if (
         config.get("model_type") in (
@@ -422,7 +423,15 @@ def _quantize_checkpoint(
         from .fp8_checkpoint import block_fp8_shape
 
         fp8_block = block_fp8_shape(config.pop("quantization_config"))
-    if (
+    elif (
+        config["model_type"] == "beam" and isinstance(source_quant, dict)
+        and source_quant.get("quant_method") == "compressed-tensors"
+    ):
+        from .fp8_checkpoint import validate_channel_fp8_config
+
+        validate_channel_fp8_config(config.pop("quantization_config"))
+        fp8_channel = True
+    elif (
         config.get("model_type") in ("gpt_oss", "ergo") and required_family is None
         and isinstance(source_quant, dict) and source_quant.get("quant_method") == "mxfp4"
     ):
@@ -485,6 +494,10 @@ def _quantize_checkpoint(
         index = dequantize_block_fp8_index(
             index, projections, fp8_block, row_segments=getattr(model, "fp8_row_segments", None),
         )
+    elif fp8_channel:
+        from .fp8_checkpoint import dequantize_channel_fp8_index
+
+        index = dequantize_channel_fp8_index(index, projections)
     keys = set(index.keys())
     tied_keys = checkpoint_tied_keys(model)
     auxiliary = auxiliary_checkpoint_keys(index, model)

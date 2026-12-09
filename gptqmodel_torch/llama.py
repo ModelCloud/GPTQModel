@@ -226,7 +226,7 @@ def _validate(config, family, *, dense_projections=False):
     }.get(family, family.capitalize())
     mixed_schedule = family in ("afmoe", "exaone_moe", "ergo") or family in (
         "cohere2", "cohere2_moe", "cohere_compass_text", "cwm", "granite_swa", "granitemoe_swa", "mellum",
-        "dots1", "laguna", "gpt_oss", "dory", "flint", "mimo_v2_flash",
+        "dots1", "laguna", "gpt_oss", "dory", "flint", "mimo_v2_flash", "beam",
     )
     is_qwen = family in ("mimo", "qwen2", "qwen2_moe", "qwen3")
     if not isinstance(config, dict) or config.get("model_type") != family:
@@ -276,7 +276,7 @@ def _validate(config, family, *, dense_projections=False):
             )
         )
         or config.get("attention_logit_softcapping")
-        or (family != "nanochat" and config.get("final_logit_softcapping"))
+        or (family not in ("beam", "nanochat") and config.get("final_logit_softcapping"))
     ):
         raise ValueError(f"Unsupported {title} decoder configuration")
     if config.get("pretraining_tp", 1) != 1:
@@ -323,12 +323,13 @@ def _validate(config, family, *, dense_projections=False):
         windows = _explicit_layer_windows(config["layer_types"], config["num_hidden_layers"], window, title)
     else:
         windows = (window,) * config["num_hidden_layers"]
-    if family in ("mellum", "dory"):
+    if family in ("mellum", "dory", "beam"):
         parameters = config["rope_parameters"]
-        if not isinstance(parameters, dict) or not set(config["layer_types"]).issubset(parameters):
+        if not isinstance(parameters, dict) or (family != "beam" and not set(config["layer_types"]).issubset(parameters)):
             raise ValueError(f"{title} requires rotary parameters for each attention type")
         rope = {
-            window: _rope_config(dict(config, rope_parameters=parameters[kind]))
+            window: None if family == "beam" and parameters.get(kind) is None
+            else _rope_config(dict(config, rope_parameters=parameters[kind]))
             for window, kind in dict(zip(windows, config["layer_types"], strict=True)).items()
         }
     else:
@@ -1059,6 +1060,7 @@ _DECODERS = {
     "xglm": (".xglm","StandaloneXGLM"),
     "xverse": (".xverse", "StandaloneXverse"),
     "baichuan": (".baichuan", "StandaloneBaichuan"),
+    "beam": (".beam", "StandaloneBeam"),
     "bloom": (".bloom", "StandaloneBloom"),
     "diffllama": (".diffllama", "StandaloneDiffLlama"),
     "doge": (".doge", "StandaloneDoge"),
