@@ -165,3 +165,33 @@ def axk1_config(config):
     ):
         raise ValueError("AXK1 mlp_layer_types must declare a dense or sparse MLP for every layer")
     return settings
+
+
+def sarvam_mla_config(config):
+    if config.get("model_type") != "sarvam_mla" or config.get("architectures") not in (
+        None, [], ["SarvamMLAForCausalLM"], ["DeepseekV3ForCausalLM"]
+    ):
+        raise ValueError("Expected a SarvamMLAForCausalLM checkpoint")
+    if (
+        config.get("num_mtp_layers") or config.get("num_nextn_predict_layers")
+        or not config.get("moe_router_enable_expert_bias", True)
+    ):
+        raise ValueError("Sarvam MLA requires a bias-corrected expert router and no MTP layers")
+    settings = {
+        "vocab_size": 262144, "hidden_size": 4096, "intermediate_size": 16384,
+        "num_hidden_layers": 32, "num_attention_heads": 64, "q_lora_rank": None,
+        "n_group": 1, "topk_group": 1, "first_k_dense_replace": 1, **config,
+        "model_type": "deepseek_v3", "architectures": ["DeepseekV3ForCausalLM"],
+    }
+    for alias, target, default in (("num_experts", "n_routed_experts", 128),
+                                   ("num_shared_experts", "n_shared_experts", 1)):
+        if alias in config and target in config and config[alias] != config[target]:
+            raise ValueError(f"Conflicting Sarvam MLA expert settings {alias} and {target}")
+        settings[target] = config.get(alias, config.get(target, default))
+    # The released config declares use_qk_norm alongside ordinary MLA latent norms, with no per-head gains.
+    settings.pop("use_qk_norm", None)
+    scaling = config.get("rope_scaling")
+    if scaling and scaling.get("type") == "deepseek_yarn":
+        settings["rope_scaling"] = {k: v for k, v in scaling.items() if k != "type"}
+        settings["rope_scaling"]["rope_type"] = "yarn"
+    return settings
