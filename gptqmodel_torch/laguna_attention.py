@@ -7,33 +7,36 @@ from torch import nn
 from torch.nn import functional as F
 
 from .decoder_variants import _partial_rotary_width, _PartialRotaryAttention
-from .llama import _RMSNorm, _rope_config, _rotary_inv_freq
-from .nn import rotary_cos_sin
+from .llama import LAGUNA_CUDA_LINEAR_ROWS, _RMSNorm, _rope_config, _rotary_inv_freq
+from .nn import fixed_row_projection, rotary_cos_sin
 
 
 _DEFAULT_ROTARY = {
     "full_attention": {"rope_type": "default", "rope_theta": 500000.0, "partial_rotary_factor": 0.5},
     "sliding_attention": {"rope_type": "default", "rope_theta": 10000.0, "partial_rotary_factor": 1.0},
 }
-_CPU_ATTENTION_SCORE_ELEMENTS = 4 * 1024**2
+_ATTENTION_SCORE_ELEMENTS = 4 * 1024**2
 
 
-def _cpu_math_attention(q, k, v, mask, scale):
+def _math_attention(q, k, v, mask, scale):
     batch, heads, queries, _ = q.shape
     kv_heads, keys = k.shape[1:3]
     repeats = heads // kv_heads
-    group_stride = max(1, min(kv_heads, _CPU_ATTENTION_SCORE_ELEMENTS // (batch * repeats * keys)))
-    query_stride = max(1, _CPU_ATTENTION_SCORE_ELEMENTS // (batch * group_stride * repeats * keys))
+    # FP32 contractions can also change rounded results across CUDA prefill
+    # and append shapes. Use FP64 there and keep the score budget in bytes.
+    wide_dtype = torch.float64 if q.device.type == "cuda" else torch.float32
+    score_elements = _ATTENTION_SCORE_ELEMENTS // (2 if wide_dtype == torch.float64 else 1)
+    group_stride = max(1, min(kv_heads, score_elements // (batch * repeats * keys)))
+    query_stride = max(1, score_elements // (batch * group_stride * repeats * keys))
     result = torch.empty_like(q)
     key_positions = torch.arange(keys, device=q.device) if mask is None and queries > 1 else None
-    # The native math operator keeps softmax and value accumulation in FP32
-    # without changing the process-wide SDPA backend. Bound its score tensor
-    # by tiling queries and KV-head groups, with a one-query/group minimum.
+    # Bound the math operator's scores by tiling queries and KV-head groups,
+    # with a one-query/group minimum. This leaves SDPA backend flags alone.
     for group_start in range(0, kv_heads, group_stride):
         group_stop = min(group_start + group_stride, kv_heads)
         groups = slice(group_start, group_stop)
         head_slice = slice(group_start * repeats, group_stop * repeats)
-        key, value = k[:, groups].float(), v[:, groups].float()
+        key, value = k[:, groups].to(wide_dtype), v[:, groups].to(wide_dtype)
         head_mask = mask[..., head_slice, :, :] if mask is not None and mask.ndim >= 3 and mask.size(-3) > 1 else mask
         for start in range(0, queries, query_stride):
             stop = min(start + query_stride, queries)
@@ -45,13 +48,18 @@ def _cpu_math_attention(q, k, v, mask, scale):
                 query_mask = query_mask[..., start:stop, :]
             if query_mask is not None:
                 if query_mask.dtype == torch.bool:
-                    query_mask = torch.zeros_like(query_mask, dtype=torch.float32).masked_fill_(~query_mask, float("-inf"))
+                    query_mask = torch.zeros_like(query_mask, dtype=wide_dtype).masked_fill_(~query_mask, float("-inf"))
                 else:
-                    query_mask = query_mask.float()
+                    query_mask = query_mask.to(wide_dtype)
             result[:, head_slice, start:stop] = torch._scaled_dot_product_attention_math(
-                q[:, head_slice, start:stop].float(), key, value, query_mask, scale=scale, enable_gqa=repeats != 1,
+                q[:, head_slice, start:stop].to(wide_dtype), key, value, query_mask, scale=scale, enable_gqa=repeats != 1,
             )[0]
     return result
+
+
+class LagunaLinear(nn.Linear):
+    def forward(self, hidden):
+        return fixed_row_projection(hidden, super().forward, LAGUNA_CUDA_LINEAR_ROWS)
 
 
 class LagunaRotary(nn.Module):
@@ -109,17 +117,16 @@ class LagunaAttention(_PartialRotaryAttention):
         self.element_gate = gate == "per-element"
         if gate:
             width = heads * head_dim if self.element_gate else heads
-            self.g_proj = nn.Linear(config["hidden_size"], width, bias=False)
+            self.g_proj = LagunaLinear(config["hidden_size"], width, bias=False)
 
     def position_qk(self, q, k, rotations):
         return super().position_qk(q, k, rotations[self.kind])
 
     def attend(self, q, k, v, mask):
-        if q.device.type == "cpu" and q.dtype in (torch.float16, torch.bfloat16):
-            # CPU FlashAttention can round a causal prefix differently when
-            # future keys are present but masked. A Laguna expert cutoff can
-            # amplify that difference across layers.
-            return _cpu_math_attention(q, k, v, mask, self.scale)
+        if q.dtype in (torch.float16, torch.bfloat16):
+            # Attention can round a causal prefix differently when future
+            # keys are masked. A Laguna expert cutoff can amplify the drift.
+            return _math_attention(q, k, v, mask, self.scale)
         return super().attend(q, k, v, mask)
 
     def attention_context(self, x, q, k, v, mask):

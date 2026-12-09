@@ -8,10 +8,10 @@ import torch
 from torch import nn
 
 from .checkpoint import rename_checkpoint_keys
-from .laguna_attention import LagunaAttention, LagunaRotary
-from .llama import _MLP, _Layer, _positive_float, _positive_int, _StandaloneDecoder
+from .laguna_attention import LagunaAttention, LagunaLinear, LagunaRotary
+from .llama import _MLP, LAGUNA_CUDA_LINEAR_ROWS, _Layer, _positive_float, _positive_int, _StandaloneDecoder
 from .mixtral import apply_experts, normalize_expert_index
-from .nn import softcap_logits
+from .nn import fixed_row_projection, softcap_logits
 
 
 class _LagunaExperts(nn.Module):
@@ -22,7 +22,7 @@ class _LagunaExperts(nn.Module):
         self.normalize = config["norm_topk_prob"]
         self.softcap = config["moe_router_logit_softcapping"]
         self.scale = config["moe_routed_scaling_factor"]
-        self.gate = nn.Linear(config["hidden_size"], count, bias=False)
+        self.gate = LagunaLinear(config["hidden_size"], count, bias=False)
         self.gate.register_buffer("e_score_correction_bias", torch.zeros(count))
         expert = dict(config, intermediate_size=config["moe_intermediate_size"])
         self.experts = nn.ModuleList(_MLP(expert, group) for _ in range(count))
@@ -109,6 +109,9 @@ class StandaloneLaguna(_StandaloneDecoder):
 
     def initialize_runtime_buffers(self, device):
         self.rotary.initialize_runtime_buffers(device)
+
+    def project_logits(self, hidden):
+        return fixed_row_projection(hidden, self.lm_head, LAGUNA_CUDA_LINEAR_ROWS)
 
     def normalize_checkpoint_index(self, index):
         config = self.config

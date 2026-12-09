@@ -18,30 +18,47 @@ _HEAD_DIM = 16
 _HEADS = {"per-head": (4, 8), "per-element": (4, 6)}
 
 
+@pytest.mark.parametrize(
+    "device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"))],
+)
 @torch.inference_mode()
-def test_laguna_cpu_bf16_attention_is_invariant_to_cached_prefix(monkeypatch):
+def test_laguna_bf16_attention_is_invariant_to_cached_prefix(monkeypatch, device):
     from gptqmodel_torch import laguna_attention
 
     config = {"model_type": "laguna", "hidden_size": 32, "layer_types": ["full_attention"], "gating": False}
     with torch.device("meta"):
         attention = laguna_attention.LagunaAttention(config, 0, 4, 4, 8, None)
     generator = torch.Generator().manual_seed(24)
-    q, k, v = [torch.randn((1, 4, 7, 8), generator=generator).bfloat16() for _ in range(3)]
+    q, k, v = [torch.randn((1, 4, 7, 8), generator=generator).to(device, torch.bfloat16) for _ in range(3)]
     full = attention.attend(q, k, v, None)
     prefix = attention.attend(q[:, :, :3], k[:, :, :3], v[:, :, :3], None)
-    causal = torch.arange(7)[None, :] <= torch.arange(3, 7)[:, None]
+    causal = torch.arange(7, device=device)[None, :] <= torch.arange(3, 7, device=device)[:, None]
     suffix = attention.attend(q[:, :, 3:], k, v, causal)
     assert torch.equal(full, torch.cat((prefix, suffix), dim=2))
 
-    grouped_mask = torch.ones((1, 4, 7, 7), dtype=torch.bool).tril_()
+    grouped_mask = torch.ones((1, 4, 7, 7), device=device, dtype=torch.bool).tril_()
     grouped_mask[:, :, 0] = False
     grouped_mask[:, 2:, 1:, 0] = False
     k, v = k[:, ::2], v[:, ::2]
     expected = attention.attend(q, k, v, grouped_mask)
-    monkeypatch.setattr(laguna_attention, "_CPU_ATTENTION_SCORE_ELEMENTS", 14)
+    monkeypatch.setattr(laguna_attention, "_ATTENTION_SCORE_ELEMENTS", 14)
     sliced = attention.attend(q, k, v, grouped_mask)
     assert torch.equal(expected, sliced)
     assert sliced[:, :, 0].count_nonzero() == 0
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@torch.inference_mode()
+def test_laguna_bf16_packed_projections_are_invariant_to_token_batch(laguna_packed):
+    from gptqmodel_torch import load_checkpoint
+
+    for path in laguna_packed.values():
+        model = load_checkpoint(path, device="cuda", dtype=torch.bfloat16)
+        ids = torch.tensor([[1, 5, 3, 11, 7, 13, 29, 17, 2, 8, 6]], device="cuda")
+        expected = model(ids).logits
+        head = model(ids[:, :3], use_cache=True)
+        tail = model(ids[:, 3:], cache=head.cache, use_cache=True)
+        assert torch.equal(expected, torch.cat((head.logits, tail.logits), dim=1))
 
 
 def _release_weights(weights):

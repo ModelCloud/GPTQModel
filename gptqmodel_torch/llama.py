@@ -19,6 +19,9 @@ from .nn import rotary_cos_sin
 from .outputs import BackboneOutput, DecoderOutput
 
 
+LAGUNA_CUDA_LINEAR_ROWS = 8
+
+
 def _positive_int(value, name):
     if type(value) is not int or value <= 0:
         raise ValueError(f"{name} must be a positive integer")
@@ -353,16 +356,19 @@ def packed_linear(config, in_features, out_features, group_size, bias):
     if group_size is None:
         return nn.Linear(in_features, out_features, bias=bias)
     quant = config["quantization_config"]
+    row_tile_size = LAGUNA_CUDA_LINEAR_ROWS if config.get("model_type") == "laguna" else 0
     if str(quant.get("quant_method") or quant.get("method")).lower() == "gptq":
         from .gptq import GPTQLinear
 
         checkpoint_format = str(quant.get("checkpoint_format") or quant.get("format") or "gptq").lower()
-        return GPTQLinear(in_features, out_features, group_size, bias, checkpoint_format=checkpoint_format)
-    return _AWQLinear(in_features, out_features, group_size, bias)
+        return GPTQLinear(
+            in_features, out_features, group_size, bias, checkpoint_format=checkpoint_format, row_tile_size=row_tile_size,
+        )
+    return _AWQLinear(in_features, out_features, group_size, bias, row_tile_size=row_tile_size)
 
 
 class _AWQLinear(nn.Module):
-    def __init__(self, in_features, out_features, group_size, bias):
+    def __init__(self, in_features, out_features, group_size, bias, *, row_tile_size=0):
         super().__init__()
         group = in_features if group_size == -1 else group_size
         if out_features % 8 or in_features % group:
@@ -372,6 +378,7 @@ class _AWQLinear(nn.Module):
         self.in_features = in_features
         self.out_features = out_features
         self.group_size = group_size
+        self.row_tile_size = row_tile_size
         self.register_buffer("qweight", torch.empty(in_features, out_features // 8, dtype=torch.int32))
         self.register_buffer("qzeros", torch.empty(in_features // group, out_features // 8, dtype=torch.int32))
         self.register_buffer("scales", torch.empty(in_features // group, out_features))
@@ -379,7 +386,8 @@ class _AWQLinear(nn.Module):
 
     def forward(self, x):
         return awq_linear(
-            x, self.qweight, self.qzeros, self.scales, bits=4, group_size=self.group_size, bias=self.bias
+            x, self.qweight, self.qzeros, self.scales, bits=4, group_size=self.group_size, bias=self.bias,
+            row_tile_size=self.row_tile_size,
         )
 
 
