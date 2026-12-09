@@ -14,7 +14,6 @@ from transformers.modeling_layers import (
     GradientCheckpointingLayer,
 )
 from transformers.modeling_outputs import BaseModelOutputWithPast
-from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
@@ -30,31 +29,12 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import SlicedCausalLMForward528
 from ..decoder_forward import PreNormDecoderForward
+from ..decoder_rotary import DecoderRotaryEmbedding
 from .configuration_qwen3 import Qwen3Config
 
 
-class Qwen3RotaryEmbedding(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        self.config = config
-        self.original_max_seq_len = self.max_seq_len_cached = config.max_position_embeddings
-        self.rope_type = config.rope_parameters["rope_type"]
-        initialize = ROPE_INIT_FUNCTIONS.get(self.rope_type, self.compute_default_rope_parameters)
-        inv_freq, self.attention_scaling = initialize(config)
-        self.register_buffer("inv_freq", inv_freq, persistent=False)
-        self.register_buffer("original_inv_freq", inv_freq.clone(), persistent=False)
-
-    @staticmethod
-    def compute_default_rope_parameters(config, **kwargs):
-        powers = torch.arange(0, getattr(config, "head_dim", config.hidden_size // config.num_attention_heads), 2, dtype=torch.float32, device=kwargs.get("device"))
-        return 1 / (config.rope_parameters["rope_theta"] ** (powers / getattr(config, "head_dim", config.hidden_size // config.num_attention_heads))), 1.0
-
-    @torch.no_grad()
-    @dynamic_rope_update
-    def forward(self, x, position_ids):
-        angles = position_ids.float().unsqueeze(-1) * self.inv_freq.float()
-        phase = torch.cat((angles, angles), dim=-1)
-        return (phase.cos() * self.attention_scaling).to(x.dtype), (phase.sin() * self.attention_scaling).to(x.dtype)
+class Qwen3RotaryEmbedding(DecoderRotaryEmbedding):
+    pass
 
 
 class Qwen3Attention(nn.Module):
@@ -62,12 +42,11 @@ class Qwen3Attention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.head_dim = getattr(config, "head_dim", config.hidden_size // config.num_attention_heads)
+        self.head_dim = config.head_dim
         self.scaling = self.head_dim ** -0.5
         self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
         self.attention_dropout = config.attention_dropout
-        layer_types = getattr(config, "layer_types", None)
-        self.layer_type = layer_types[layer_idx] if layer_types is not None else None
+        self.layer_type = config.layer_types[layer_idx]
         self.sliding_window = config.sliding_window if self.layer_type == "sliding_attention" else None
         self.is_causal = True
         query_width = config.num_attention_heads * self.head_dim
