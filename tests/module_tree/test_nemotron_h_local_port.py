@@ -4,6 +4,7 @@
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -54,7 +55,9 @@ def test_full_released_checkpoint_shapes_equal_exact_native_meta_owners(variant)
     assert len(mtp) == (1040 if variant == "super" else 0)
     if mtp:
         assert cfg.num_nextn_predict_layers == 1
-        assert set(model._keys_to_ignore_on_load_unexpected) == {r"mtp.*"}
+        patterns = tuple(map(re.compile, model._keys_to_ignore_on_load_unexpected))
+        assert all(any(pattern.search(key) for pattern in patterns) for key in mtp)
+        assert not any(pattern.search(key) for pattern in patterns for key in expected)
         assert not hasattr(model, "mtp")
 
 

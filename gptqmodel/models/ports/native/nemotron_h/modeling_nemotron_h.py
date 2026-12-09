@@ -158,6 +158,7 @@ class NemotronHBlock(GradientCheckpointingLayer):
 
 class NemotronHPreTrainedModel(deepseek.DeepseekV3PreTrainedModel):
     _keep_in_fp32_modules_strict = ["e_score_correction_bias", "gate.weight"]
+    _keys_to_ignore_on_load_unexpected = [r"^mtp\."]
 
     config_class = NemotronHConfig
     _no_split_modules = ["NemotronHBlock"]
