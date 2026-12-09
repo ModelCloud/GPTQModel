@@ -358,3 +358,16 @@ def glm4_moe_lite_config(config):
                                  or any(kind not in ("dense", "sparse") for kind in schedule)):
         raise ValueError("GLM-4 MoE Lite requires an explicit dense/sparse MLP type for every layer")
     return settings
+
+
+def youtu_config(config):
+    if config.get("num_mtp_layers") or config.get("num_nextn_predict_layers") or config.get("n_routed_experts"):
+        raise ValueError("Youtu requires dense decoder layers without auxiliary prediction blocks")
+    count = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+    _positive_int(config.get("q_lora_rank", 1536), "q_lora_rank")
+    return {
+        "tie_word_embeddings": True,
+        **config,
+        "n_routed_experts": None,
+        "first_k_dense_replace": count,
+    }
