@@ -51,8 +51,8 @@ def mimo_mask_config(config):
     # uses eager equations even when SDPA was requested and needs that causal
     # mask explicitly; otherwise prefill can attend to future tokens.
     if config._attn_implementation == "sdpa" and (
-        getattr(config, "add_full_attention_sink_bias", False)
-        or getattr(config, "add_swa_attention_sink_bias", False)
+        config.add_full_attention_sink_bias
+        or config.add_swa_attention_sink_bias
     ):
         config = copy(config)
         config._attn_implementation = "eager"
@@ -272,7 +272,7 @@ class MiMoV2Attention(nn.Module):
         self.num_key_value_groups = self.num_attention_heads // self.num_key_value_heads
         self.attention_dropout = config.attention_dropout
         self.scaling = self.head_dim**-0.5
-        self.sliding_window = getattr(config, "sliding_window", None) if is_swa else None
+        self.sliding_window = config.sliding_window if is_swa else None
         self.q_size = self.num_attention_heads * self.head_dim
         self.k_size = self.num_key_value_heads * self.head_dim
         self.v_size = self.num_key_value_heads * self.v_head_dim
@@ -281,13 +281,13 @@ class MiMoV2Attention(nn.Module):
         self.attention_sink_bias = (
             nn.Parameter(torch.zeros(self.num_attention_heads), requires_grad=False)
             if (
-                (getattr(config, "add_full_attention_sink_bias", False) and not is_swa)
-                or (getattr(config, "add_swa_attention_sink_bias", False) and is_swa)
+                (config.add_full_attention_sink_bias and not is_swa)
+                or (config.add_swa_attention_sink_bias and is_swa)
             )
             else None
         )
 
-        attention_bias = getattr(config, "attention_bias", False)
+        attention_bias = config.attention_bias
         if self.projection_layout == "fused_qkv":
             self.qkv_proj = nn.Linear(
                 config.hidden_size,
@@ -413,7 +413,7 @@ class MiMoV2DecoderLayer(GradientCheckpointingLayer):
         )
         self.mlp = (
             MiMoV2MoE(config)
-            if getattr(config, "n_routed_experts", None) is not None and config.moe_layer_freq[layer_idx]
+            if config.n_routed_experts is not None and config.moe_layer_freq[layer_idx]
             else MiMoV2MLP(config)
         )
         self.input_layernorm = MiMoV2RMSNorm(config.hidden_size, eps=config.layernorm_epsilon)
@@ -1125,7 +1125,7 @@ class MiMoV2Model(MiMoV2PreTrainedModel):
                 "full_attention": create_causal_mask(**mask_kwargs),
             }
             if self.has_sliding_layers:
-                if getattr(self.config, "sliding_window", None) is None:
+                if self.config.sliding_window is None:
                     raise ValueError("MiMoV2 config `sliding_window` must be set when hybrid_layer_pattern uses SWA.")
                 causal_mask_mapping["sliding_window_attention"] = create_sliding_window_causal_mask(**mask_kwargs)
 
