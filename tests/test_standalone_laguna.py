@@ -23,6 +23,7 @@ _HEADS = {"per-head": (4, 8), "per-element": (4, 6)}
 )
 @torch.inference_mode()
 def test_laguna_bf16_attention_is_invariant_to_cached_prefix(monkeypatch, device):
+    from gptqmodel_torch import attention as attention_math
     from gptqmodel_torch import laguna_attention
 
     config = {"model_type": "laguna", "hidden_size": 32, "layer_types": ["full_attention"], "gating": False}
@@ -41,7 +42,7 @@ def test_laguna_bf16_attention_is_invariant_to_cached_prefix(monkeypatch, device
     grouped_mask[:, 2:, 1:, 0] = False
     k, v = k[:, ::2], v[:, ::2]
     expected = attention.attend(q, k, v, grouped_mask)
-    monkeypatch.setattr(laguna_attention, "_ATTENTION_SCORE_ELEMENTS", 14)
+    monkeypatch.setattr(attention_math, "_ATTENTION_SCORE_ELEMENTS", 14)
     sliced = attention.attend(q, k, v, grouped_mask)
     assert torch.equal(expected, sliced)
     assert sliced[:, :, 0].count_nonzero() == 0

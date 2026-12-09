@@ -23,7 +23,8 @@ def _reference_block_fp8(weight, block, scale_range):
     return codes, scales, (codes.float() * expanded).bfloat16()
 
 
-def test_block_fp8_reads_only_the_needed_rows():
+@pytest.mark.parametrize("segment", [None, 5], ids=["continuous", "head_aligned"])
+def test_block_fp8_reads_only_the_needed_rows(segment):
     from dataclasses import dataclass
 
     from gptqmodel_torch.checkpoint import CheckpointIndexView
@@ -47,19 +48,25 @@ def test_block_fp8_reads_only_the_needed_rows():
             return self.tensor[slice(*rows)]
 
     bits = torch.arange(80).reshape(10, 8).to(torch.float8_e4m3fn)
-    scales = torch.arange(6, dtype=torch.float32).reshape(3, 2)
+    blocks = 3 if segment is None else 4
+    scales = torch.arange(2 * blocks, dtype=torch.float32).reshape(blocks, 2)
     weight = MemoryRef(bits, [])
     scale = MemoryRef(scales, [])
     name = "weight"
     index = CheckpointIndexView({name: weight, name + "_scale_inv": scale})
-    ref = dequantize_block_fp8_index(index, {name}, (4, 4)).refs[name]
-    expected = (bits.float() * scales.repeat_interleave(4, 0)[:10].repeat_interleave(4, 1)).bfloat16()
+    layout = {name: segment} if segment is not None else None
+    ref = dequantize_block_fp8_index(index, {name}, (4, 4), row_segments=layout).refs[name]
+    if segment is None:
+        row_scales = scales.repeat_interleave(4, 0)[:10]
+    else:
+        row_scales = torch.cat([head.repeat_interleave(4, 0)[:5] for head in scales.split(2)])
+    expected = (bits.float() * row_scales.repeat_interleave(4, 1)).bfloat16()
     torch.testing.assert_close(ref.load(rows=(3, 9)), expected[3:9], rtol=0, atol=0)
     torch.testing.assert_close(ref.load(rows=(8, 10)), expected[8:], rtol=0, atol=0)
     assert weight.calls == [(3, 9), (8, 10)]
-    assert scale.calls == [(0, 3), (2, 3)]
+    assert scale.calls == [(0, 3), (2, blocks)]
 
-    scales[2, 1] = -1
+    scales[-1, 1] = -1
     with pytest.raises(ValueError, match="finite nonnegative"):
         ref.load(rows=(8, 10))
     scale.tensor = scales[:2]

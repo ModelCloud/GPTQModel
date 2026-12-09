@@ -7,9 +7,9 @@ from torch import nn
 from torch.nn import functional as F
 
 from .attention import bounded_math_attention
-from .decoder_variants import _partial_rotary_width, _PartialRotaryAttention
-from .llama import _RMSNorm, _rope_config, _rotary_inv_freq
-from .nn import CUDA_PROJECTION_TILE_ROWS, fixed_row_projection, rotary_cos_sin
+from .decoder_variants import LayerRotaryEmbedding, _PartialRotaryAttention
+from .llama import _RMSNorm
+from .nn import CUDA_PROJECTION_TILE_ROWS, fixed_row_projection
 
 
 _DEFAULT_ROTARY = {
@@ -23,9 +23,8 @@ class LagunaLinear(nn.Linear):
         return fixed_row_projection(hidden, super().forward, CUDA_PROJECTION_TILE_ROWS)
 
 
-class LagunaRotary(nn.Module):
+class LagunaRotary(LayerRotaryEmbedding):
     def __init__(self, config, head_dim):
-        super().__init__()
         raw = config.get("rope_parameters")
         if raw is None:
             raw = _DEFAULT_ROTARY
@@ -33,29 +32,7 @@ class LagunaRotary(nn.Module):
             raise ValueError("Laguna rope_parameters must be a dictionary")
         if not raw.keys() & _DEFAULT_ROTARY.keys():
             raw = {"full_attention": raw, "sliding_attention": config.get("swa_rope_parameters") or raw}
-        self.scales = {}
-        for kind in dict.fromkeys(config["layer_types"]):
-            settings = raw.get(kind)
-            if not isinstance(settings, dict):
-                raise ValueError(f"Laguna requires rotary parameters for {kind}")
-            layer_config = {**config, "rope_parameters": settings}
-            width = _partial_rotary_width(layer_config, head_dim, 1.0)
-            rope = _rope_config(layer_config)
-            frequencies = _rotary_inv_freq(width, rope, "cpu")
-            # Preserve the CPU-built float32 frequencies through module dtype casts.
-            self.register_buffer(f"{kind}_frequency_bits", frequencies.view(torch.int32), persistent=False)
-            self.scales[kind] = rope.get("attention_factor", 1.0)
-
-    def initialize_runtime_buffers(self, device):
-        self.to(device=device)
-
-    def forward(self, position_ids, dtype):
-        rotations = {}
-        for kind, scale in self.scales.items():
-            frequencies = getattr(self, f"{kind}_frequency_bits").to(position_ids.device).view(torch.float32)
-            cos, sin = rotary_cos_sin(position_ids, frequencies, dtype, scale)
-            rotations[kind] = (cos.unsqueeze(1), sin.unsqueeze(1))
-        return rotations
+        super().__init__(config, dict.fromkeys(config["layer_types"], head_dim), raw)
 
 
 class LagunaAttention(_PartialRotaryAttention):
