@@ -14,7 +14,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
@@ -77,6 +76,7 @@ class HYV3Config(PreTrainedConfig):
     num_attention_heads: int = 64
     num_key_value_heads: int = 8
     head_dim: int = 128
+    layer_types: list[str] | None = None
     hidden_act: str = "silu"
     max_position_embeddings: int = 131072
     initializer_range: float = 0.006
@@ -100,6 +100,8 @@ class HYV3Config(PreTrainedConfig):
     rope_parameters: RopeParameters | dict | None = None
 
     def __post_init__(self, **kwargs):
+        if self.layer_types is None:
+            self.layer_types = ["full_attention"] * self.num_hidden_layers
         if self.mlp_layer_types is None:
             self.mlp_layer_types = ["dense"] * (1 if self.num_hidden_layers > 0 else 0) + ["sparse"] * max(
                 self.num_hidden_layers - 1, 0
