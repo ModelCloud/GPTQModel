@@ -18,7 +18,9 @@ from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
+from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb_cast as apply_rotary_pos_emb
+from gptqmodel_torch.nn import rms_norm_with_float32_gain
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ..auto import NativePreTrainedModel
@@ -60,7 +62,17 @@ def eager_attention_forward(module, query, key, value, attention_mask, scaling, 
     return (weights @ value).transpose(1, 2).contiguous(), weights
 
 
+class Olmo2RMSNorm(LlamaRMSNorm):
+    def forward(self, hidden_states):
+        return rms_norm_with_float32_gain(hidden_states, self.weight, self.variance_epsilon)
+
+    def extra_repr(self):
+        return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
+
+
 class Olmo2Attention(nn.Module):
+    norm_class = Olmo2RMSNorm
+
     def __init__(self, config, layer_idx=None):
         super().__init__()
         self.config = config
@@ -77,9 +89,8 @@ class Olmo2Attention(nn.Module):
         self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.o_proj = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
 
-        norm = getattr(self, "norm_class", Olmo2RMSNorm)
-        self.q_norm = norm(query_width, config.rms_norm_eps)
-        self.k_norm = norm(kv_width, config.rms_norm_eps)
+        self.q_norm = self.norm_class(query_width, config.rms_norm_eps)
+        self.k_norm = self.norm_class(kv_width, config.rms_norm_eps)
 
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         batch, length, _ = hidden_states.shape
@@ -109,21 +120,6 @@ class Olmo2MLP(nn.Module):
 
     def forward(self, x):
         return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
-
-
-class Olmo2RMSNorm(nn.Module):
-    def __init__(self, hidden_size, eps=1e-6):
-        super().__init__()
-        self.weight = nn.Parameter(torch.ones(hidden_size))
-        self.variance_epsilon = eps
-
-    def forward(self, hidden_states):
-        values = hidden_states.float()
-        inverse_rms = torch.rsqrt(values.square().mean(dim=-1, keepdim=True) + self.variance_epsilon)
-        return (values * inverse_rms * self.weight).to(hidden_states.dtype)
-
-    def extra_repr(self):
-        return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
 
 
 class Olmo2DecoderLayer(GradientCheckpointingLayer):

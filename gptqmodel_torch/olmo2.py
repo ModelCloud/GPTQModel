@@ -6,14 +6,14 @@ from torch import nn
 
 from .dense_decoder_config import olmo2_config
 from .llama import _MLP, _ProjectedNormAttention, _RMSNorm, _StandaloneDecoder
-from .nn import rms_norm
+from .nn import rms_norm_with_float32_gain
 from .olmoe import StandaloneOlmoe, _OlmoeExperts
 
 
 class _Olmo2Norm(_RMSNorm):
     def forward(self, x):
         # OLMo 2 applies the learned gain before restoring activation precision.
-        return (self.weight * rms_norm(x.float(), self.eps)).to(x.dtype)
+        return rms_norm_with_float32_gain(x, self.weight, self.eps)
 
 
 class _Olmo2Attention(_ProjectedNormAttention):
