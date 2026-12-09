@@ -545,6 +545,12 @@ def _quantize_checkpoint(
         and isinstance(source_quant, dict) and source_quant.get("quant_method") == "mxfp4"
     ):
         del config["quantization_config"]
+    elif (
+        config.get("model_type") in ("inkling2", "inkling2_loop", "inkling2_text", "inkling2_loop_text")
+        and isinstance(source_quant, dict) and source_quant.get("quant_method") == "modelopt"
+        and source_quant.get("quant_algo") == "NVFP4"
+    ):
+        del config["quantization_config"]
     if config.get("quantization_config") is not None or any(
         _source_file(source, name).exists() for name in ("quantize_config.json", "quant_config.json")
     ):
