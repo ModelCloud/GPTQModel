@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import math
+import re
 
 import pytest
 import torch
@@ -65,6 +66,50 @@ def test_quantize_and_module_forward_agree(bits):
     # Integer buffers keep the fp16 row scales and the fp32 unit bit-exact.
     assert torch.equal(module.s_row_f16(), result.s_row)
     assert module.unit == result.unit
+
+
+def test_config_rejects_invalid_weight_error_threshold():
+    assert FITQConfig().max_weight_relative_error == pytest.approx(0.3)
+    for bad in (0.0, -0.1, float("inf"), float("nan")):
+        with pytest.raises(ValueError):
+            FITQConfig(max_weight_relative_error=bad)
+
+
+def test_bad_scale_candidate_is_rejected_by_weight_error_guard():
+    # A 0.1x row scale makes the decoder reproduce only a fraction of each row.
+    # The resulting weight error (~0.7) is finite and would have passed the old
+    # 1.0 guard, so this is the constructive case for the tightened default.
+    lin, x = _linear()
+    q = FITQ(lin, FITQConfig(bits=4, keep=32, scale_grid=(0.1,)), bits=4)
+    q.add_batch(x)
+    with pytest.raises(RuntimeError, match="weight relative error") as excinfo:
+        q.quantize()
+    match = re.search(r"weight relative error ([0-9.eE+-]+) exceeds", str(excinfo.value))
+    assert match is not None
+    assert 0.5 <= float(match.group(1)) <= 0.9
+
+
+def test_weight_error_guard_is_configurable():
+    # The same failed layer is accepted when the caller raises the limit, which
+    # proves the config field drives the guard rather than a module constant.
+    lin, x = _linear()
+    q = FITQ(
+        lin,
+        FITQConfig(bits=4, keep=32, scale_grid=(0.1,), max_weight_relative_error=1.0),
+        bits=4,
+    )
+    q.add_batch(x)
+    result, _, _ = q.quantize()
+    assert 0.5 <= result.stats["weight_relative_error"] <= 0.9
+
+
+def test_default_weight_error_guard_accepts_two_bit():
+    # 2-bit is the noisiest supported rate; the default must not reject it.
+    lin, x = _linear()
+    q = FITQ(lin, FITQConfig(bits=2, keep=32), bits=2)
+    q.add_batch(x)
+    result, _, _ = q.quantize()
+    assert 0 < result.stats["weight_relative_error"] < FITQConfig().max_weight_relative_error
 
 
 def test_fallback_threshold_skips_hessian_compensation(monkeypatch):

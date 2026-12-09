@@ -10566,6 +10566,11 @@ class FITQConfig(GPTQConfig):
     # KL to BF16 unchanged (0.1285 vs 0.1284) and scored lower on GSM8K
     # Platinum (17.2% vs 20.7%), so it is opt-in.
     refit_scales: bool = field(default=False)
+    # Reject a module whose decoded weight is this far from its source weight.
+    # Random weights land near 0.15 at 2 bits and below 0.05 from 3 bits up, so
+    # 0.3 catches a failed layer (bad scale or Hessian) without rejecting the
+    # lowest rate. Raise it only for a layer that is known to need the room.
+    max_weight_relative_error: float = field(default=0.3)
     percdamp: float = field(default=0.01)
     damp_auto_increment: float = field(default=0.0025)
 
@@ -10590,6 +10595,9 @@ class FITQConfig(GPTQConfig):
         if not grid or any(not math.isfinite(v) or v <= 0 for v in grid):
             raise ValueError("FITQConfig: `scale_grid` must hold positive finite factors.")
         self.scale_grid = grid
+        if not math.isfinite(float(self.max_weight_relative_error)) or float(self.max_weight_relative_error) <= 0:
+            raise ValueError("FITQConfig: `max_weight_relative_error` must be a positive finite number.")
+        self.max_weight_relative_error = float(self.max_weight_relative_error)
         if not 0 <= float(self.percdamp) < 1:
             raise ValueError("FITQConfig: `percdamp` must be between 0 and 1.")
         if float(self.damp_auto_increment) < 0:

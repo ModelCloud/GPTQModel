@@ -108,8 +108,13 @@ flowchart TD
 * **Scale floor.** `s_row` is fp16, so its smallest normal value is `2^-14`.
   An all-zero weight is stored as an exact zero record instead of decoding
   floor-amplified noise. A non-zero record whose final relative weight error
-  exceeds `1.0` is rejected: the fp16 scale floor (or a bad Hessian) made the
-  quantization useless, and writing it would amplify the weight.
+  exceeds `max_weight_relative_error` (default `0.3`) is rejected: the fp16
+  scale floor (or a bad Hessian) made the quantization useless, and writing
+  it would amplify the weight. Random weights land near `0.15` at 2 bits and
+  below `0.05` from 3 bits up, so the default leaves room for the lowest rate
+  while rejecting a layer that lost most of its signal. Raise the field only
+  for a layer that is known to need the room. The final error is recorded per
+  module as `stats["weight_relative_error"]`.
 
 ### Calibration-coverage fallback
 
