@@ -31,6 +31,22 @@ def _filters(n_fft, bins, rate):
     return (torch.minimum(rising, falling).clamp_min(0) * (2 / (edges[2:] - edges[:-2]))).float()
 
 
+def _pcm_batch(waveform):
+    if isinstance(waveform, torch.Tensor):
+        if waveform.ndim == 1:
+            waveform = (waveform,)
+        elif waveform.ndim != 2:
+            raise ValueError("Expected one or two PCM tensor dimensions")
+    elif not isinstance(waveform, (list, tuple)):
+        raise ValueError("Expected mono PCM or a batch of mono PCM tensors")
+    if not len(waveform) or not isinstance(waveform[0], torch.Tensor):
+        raise ValueError("Expected a nonempty batch of PCM tensors")
+    device = waveform[0].device
+    if any(not isinstance(pcm, torch.Tensor) or pcm.ndim != 1 or pcm.device != device for pcm in waveform):
+        raise ValueError("Each recording must be a mono PCM tensor on the same device")
+    return waveform
+
+
 class WhisperWaveformProcessor:
     """Prepare float PCM (unit amplitude) or signed int16 PCM at the configured rate."""
 
@@ -76,21 +92,11 @@ class WhisperWaveformProcessor:
         """Return float32 features and frame masks on the PCM device. A 2D tensor is a batch."""
         if sampling_rate != self.sampling_rate:
             raise ValueError(f"Expected PCM at {self.sampling_rate} Hz")
-        if isinstance(waveform, torch.Tensor):
-            if waveform.ndim == 1:
-                waveform = (waveform,)
-            elif waveform.ndim != 2:
-                raise ValueError("Expected one or two PCM tensor dimensions")
-        elif not isinstance(waveform, (list, tuple)):
-            raise ValueError("Expected mono PCM or a batch of mono PCM tensors")
-        if not len(waveform) or not isinstance(waveform[0], torch.Tensor):
-            raise ValueError("Expected a nonempty batch of PCM tensors")
+        waveform = _pcm_batch(waveform)
         device = waveform[0].device
         padded = torch.full((len(waveform), self.samples), self.padding, device=device, dtype=torch.float32)
         lengths = []
         for row, pcm in enumerate(waveform):
-            if not isinstance(pcm, torch.Tensor) or pcm.ndim != 1 or pcm.device != device:
-                raise ValueError("Each recording must be a mono PCM tensor on the same device")
             pcm = pcm[: self.samples]
             if pcm.dtype == torch.int16:
                 pcm = pcm.float() / 32768

@@ -329,6 +329,37 @@ projector, and tied token embeddings remain in floating point. The standalone
 checkpoint inventory matches all 745 tensors in the released BF16 file.
 [Pinned GLM-ASR-Nano-2512](https://huggingface.co/zai-org/GLM-ASR-Nano-2512/tree/61ba4e0b3309b6656edea3e93e419f7bd5c61957)
 
+## Decode prepared MOSS transcription and diarization audio
+
+`MossTranscribeDiarizeWaveformProcessor` prepares mono 16 kHz PCM with the
+published 30-second Whisper chunks and 80 mel bins. It returns log-Mel
+`input_features`, a per-chunk `input_features_mask`, and a per-waveform
+`padding_mask` at sample resolution. With the release's merge size of four,
+each chunk contributes `ceil(valid_mel_frames / 8)` projected rows. Supply
+that many `151671` audio markers per segment in prompt order, along with any
+timestamp markers from the prompt.
+
+```python
+from gptqmodel_torch.moss_transcribe_diarize import MossTranscribeDiarizeWaveformProcessor
+
+prepare = MossTranscribeDiarizeWaveformProcessor.from_checkpoint(checkpoint)
+media = prepare(waveform, sampling_rate=16000)
+dispatcher = model.continuous_dispatch(page_size=16)
+dispatcher.submit("recording", prompt_ids, max_new_tokens=128, processor_inputs=media)
+```
+
+```mermaid
+flowchart LR
+    W[Waveform] --> L[Whisper features and both padding masks]
+    L --> A[Encode audio and group four frames]
+    A --> M[Select valid groups and fill prompt markers]
+    M --> G[Packed Qwen3 with request-local paged KV]
+```
+
+Weight-only AWQ GEMM and GPTQ v2 pack the Qwen3 text projections. The Whisper
+tower, projector, and tied token embedding stay dense. The standalone
+checkpoint mapping covers all 683 released BF16 tensors. [Pinned MOSS release](https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize/tree/10304d926740cf5a5cee05a268086e3265197910)
+
 ## Inspect checkpoint configs and packed tensors
 
 The standalone wheel can resolve a local config for every model type registered in GPT-QModel. Pass one or more checkpoint directories to inspect them in bulk. Each directory produces one JSON record. A failed inspection sets a nonzero exit status after the remaining directories have been inspected.
