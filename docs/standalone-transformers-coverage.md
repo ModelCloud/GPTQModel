@@ -271,6 +271,8 @@ The MLA plan is shared with Kimi K2, MiniCPM3, and Youtu. Its query input and th
 
 DeepSeek V3 and Kimi K2 accept floating-point safetensors and the released dynamic block-FP8 layout. The converter multiplies E4M3 weights by their inverse scales in FP32 and rounds to BF16. Weight-only conversion reads bounded row tiles. Calibration expands the projections for the active decoder layer before replay. Kimi K2 regenerates its nonpersistent MLA rotary frequencies from the model configuration. The loader discards the validated per-layer frequency buffers stored in the release checkpoint.
 
+GLM-5 and GLM-5.1 reuse these conversion and calibration paths for their BF16 and dynamic block-FP8 checkpoints. The indexer's key and query projections share the Gram matrices of the first MLA projections and normalized query expansion, respectively. The index-head gate and expert router run in FP32. Standalone continuous dispatch stores the index keys with the rotary keys and latent KV in the shared paged cache. The route requires a full indexer in each layer. GLM-5.2 checkpoints use a shared indexer schedule.
+
 A shared branch collects its Gram matrices from every row that reaches the branch. Separate gate and up projections share their input Gram, and the fused Granite shared input projection emits both activations from one fit. Replay uses the packed shared input projection or projections before collecting the shared output projection's Gram.
 
 ```mermaid

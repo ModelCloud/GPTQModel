@@ -79,10 +79,14 @@ def apply_rotary(x, cos, sin):
     return x * cos + rotate_half(x) * sin
 
 
-def apply_rotary_prefix(x, cos, sin):
-    """Apply split-half rotation to the channels covered by the rotary tables."""
+def apply_rotary_prefix(x, cos, sin, *, input_interleaved=False):
+    """Rotate the prefix, converting adjacent-pair inputs to split-half layout when needed."""
     width = cos.size(-1)
-    return torch.cat((apply_rotary(x[..., :width], cos, sin), x[..., width:]), dim=-1)
+    rotary = x[..., :width]
+    if input_interleaved:
+        rotary = rotary.unflatten(-1, (-1, 2)).transpose(-1, -2).flatten(-2)
+    rotary = apply_rotary(rotary, cos, sin)
+    return rotary if x.size(-1) == width else torch.cat((rotary, x[..., width:]), dim=-1)
 
 
 def select_multimodal_rotary(table, sections):
