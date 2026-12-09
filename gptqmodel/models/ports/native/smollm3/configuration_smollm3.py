@@ -15,15 +15,15 @@
 # limitations under the License.
 
 from huggingface_hub.dataclasses import strict
-
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
+
+from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 
 
 @auto_docstring(checkpoint="HuggingFaceTB/SmolLM3-3B")
 @strict
-class SmolLM3Config(PreTrainedConfig):
+class SmolLM3Config(TokenClassificationConfig):
     r"""
     no_rope_layers (`List[int]`, *optional*):
         List with at least the same length as the number of layers in the model.
