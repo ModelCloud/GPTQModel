@@ -16,7 +16,7 @@ from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 
 from .configuration_locateanything import LocateAnythingConfig, normalize_attn_implementation
-from .generate_utils import build_token_ids, handle_pattern, select_multi_position
+from .generate_utils import handle_pattern, select_multi_position
 from .modeling_decoder import LocateAnythingQwen2ForCausalLM, LocateAnythingQwen3ForCausalLM
 from .modeling_vit import MoonViTPositionTable, MoonViTPreTrainedModel
 
@@ -107,7 +107,7 @@ class LocateAnythingForConditionalGeneration(LocateAnythingPreTrainedModel):
                 task_type="CAUSAL_LM",
             )
 
-        self.token_ids = build_token_ids(config)
+        self.token_ids = config.sampler_token_ids
         self.post_init()
 
     def get_input_embeddings(self):
