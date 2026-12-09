@@ -13,19 +13,29 @@ class _MiMoV2FusedLayer(_MiMoV2Layer):
     attention_class = _MiMoV2FusedAttention
 
 
-class StandaloneMiMoV2(_MiMoV2TextDecoder):
+def _has_media(config):
+    return any(config.get(key) is not None for key in (
+        "audio_config", "vision_config", "vision_model_type", "audio_token_id", "image_token_id", "video_token_id",
+    ))
+
+
+def resolve_mimo_v2(config):
+    if _has_media(config):
+        from .mimo_v2_media import StandaloneMiMoV2Media
+
+        return StandaloneMiMoV2Media
+    return StandaloneMiMoV2
+
+
+class _MiMoV2FusedDecoder(_MiMoV2TextDecoder):
     family = "mimo_v2"
     layer_class = _MiMoV2FusedLayer
 
     def __init__(self, config):
-        if any(config.get(key) is not None for key in (
-            "audio_config", "vision_config", "vision_model_type", "audio_token_id", "image_token_id", "video_token_id",
-        )):
-            raise ValueError("Standalone MiMo V2 text decoding requires a checkpoint without audio or vision encoders")
         if config.get("attention_projection_layout") != "fused_qkv":
-            raise ValueError("Standalone MiMo V2 Pro requires fused_qkv attention projections")
+            raise ValueError("Standalone MiMo V2 requires fused_qkv attention projections")
         if config.get("layer_types") is None and config.get("hybrid_layer_pattern") is None:
-            raise ValueError("Standalone MiMo V2 Pro requires an explicit attention schedule")
+            raise ValueError("Standalone MiMo V2 requires an explicit attention schedule")
         super().__init__({
             "num_attention_heads": 128, "num_key_value_heads": 8, "n_routed_experts": 384,
             "attention_value_scale": 0.612, "rope_theta": 10_000_000, **config,
@@ -39,7 +49,7 @@ class StandaloneMiMoV2(_MiMoV2TextDecoder):
             sizes = layer.self_attn.qkv_sizes
             heads, kv_heads, _, _ = self.config["attention_dimensions"][layer.self_attn.kind]
             if heads % tp or kv_heads % tp:
-                raise ValueError("MiMo V2 Pro Q and KV heads must divide the release tensor-parallel layout")
+                raise ValueError("MiMo V2 Q and KV heads must divide the release tensor-parallel layout")
             widths = tuple(size // tp for size in sizes)
             rank_rows = sum(widths)
             name = f"model.layers.{index}.self_attn.qkv_proj.weight"
@@ -49,3 +59,10 @@ class StandaloneMiMoV2(_MiMoV2TextDecoder):
                 for offset, width in zip((0, widths[0], widths[0] + widths[1]), widths)
                 for rank in range(tp)
             )
+
+
+class StandaloneMiMoV2(_MiMoV2FusedDecoder):
+    def __init__(self, config):
+        if _has_media(config):
+            raise ValueError("Standalone MiMo V2 text decoding requires a checkpoint without audio or vision encoders")
+        super().__init__(config)
