@@ -27,7 +27,6 @@ from transformers.utils import (
 )
 
 from gptqmodel_torch.dream_sampling import dream_refinement
-from gptqmodel_torch.dream_sampling import sample_tokens as sample_tokens
 
 
 logger = logging.get_logger(__name__)

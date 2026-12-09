@@ -12,10 +12,11 @@ from transformers.cache_utils import DynamicCache
 
 from gptqmodel.models.definitions.dream import DreamQModel
 from gptqmodel.models.ports.dream.configuration_dream import DreamConfig
-from gptqmodel.models.ports.dream.generation_utils import DreamGenerationConfig, sample_tokens
+from gptqmodel.models.ports.dream.generation_utils import DreamGenerationConfig
 from gptqmodel.models.ports.dream.modeling_dream import DreamModel
 from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
+from gptqmodel_torch.dream_sampling import sample_tokens
 
 
 @pytest.mark.parametrize("model_type", ["dream", "Dream"])
