@@ -58,8 +58,8 @@ def tiny_config(**kwargs):
     return NemotronHPuzzleConfig(**values)
 
 
-def varied_model(config=None, dtype=torch.float32):
-    torch.manual_seed(271)
+def varied_model(config=None, dtype=torch.float32, *, seed=271):
+    torch.manual_seed(seed)
     model = NemotronHPuzzleForCausalLM(config or tiny_config()).to(dtype).eval()
     for layer in model.model.layers:
         if layer.block_type == "moe":
