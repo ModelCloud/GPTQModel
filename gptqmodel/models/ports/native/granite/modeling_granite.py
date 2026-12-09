@@ -4,7 +4,6 @@
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
@@ -17,6 +16,7 @@ from transformers.utils.generic import can_return_tuple, merge_with_config_defau
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
@@ -50,17 +50,6 @@ class GraniteRotaryEmbedding(nn.Module):
         angles = position_ids.float().unsqueeze(-1) * self.inv_freq.float()
         phases = torch.cat((angles, angles), dim=-1)
         return tuple((fn(phases) * self.attention_scaling).to(x.dtype) for fn in (torch.cos, torch.sin))
-
-
-def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    groups = module.num_key_value_groups
-    scores = (query @ repeat_kv(key, groups).transpose(-1, -2)) * scaling
-    if attention_mask is not None:
-        scores = scores + attention_mask
-    weights = scores.softmax(dim=-1, dtype=torch.float32).to(query.dtype)
-    weights = F.dropout(weights, p=dropout, training=module.training)
-    mixed = weights @ repeat_kv(value, groups)
-    return mixed.transpose(1, 2).contiguous(), weights
 
 
 class GraniteAttention(nn.Module):
