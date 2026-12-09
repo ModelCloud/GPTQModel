@@ -19,14 +19,65 @@
 # Adapted for Transformers 5 by ModelCloud.ai, 2026. See NOTICE.
 """Pinned InclusionAI diffusion/edit decoders. Version selection belongs to config."""
 
+import logging
 from typing import Optional
 
 import torch
 import torch.nn.functional as F
-from transformers.utils import logging
 
 
-logger = logging.get_logger(__name__)
+logger = logging.getLogger(__name__)
+
+LLADA_VERSIONS = ("2.0", "2.0-mini-preview", "2.0-flash-preview", "2.0-cap", "2.1", "2.2")
+
+
+def prepare_attention_mask(mask, embeddings, past_seen_tokens=0):
+    """2D tokenizer masks are causal; 4D block masks preserve diffusion visibility."""
+    batch, length = embeddings.shape[:2]
+    keys = past_seen_tokens + length
+    if mask is None:
+        return None
+    mask = mask.to(embeddings.device)
+    if mask.ndim == 2:
+        if mask.shape != (batch, keys):
+            raise ValueError(f"Expected 2D attention_mask shape {(batch, keys)}")
+        visible = torch.arange(keys, device=embeddings.device)[None, :] <= (
+            past_seen_tokens + torch.arange(length, device=embeddings.device)[:, None]
+        )
+        visible = visible[None, None] & mask[:, None, None, :].bool()
+    elif mask.ndim == 4:
+        if mask.shape != (batch, 1, length, keys):
+            raise ValueError(f"Expected 4D attention_mask shape {(batch, 1, length, keys)}")
+        if mask.is_floating_point() and not bool((mask > 0).any()):
+            if bool(torch.isnan(mask).any()):
+                raise ValueError("attention_mask contains NaN")
+            return mask.to(embeddings.dtype)
+        if not bool(((mask == 0) | (mask == 1)).all()):
+            raise ValueError("A positive keep attention mask must contain only 0/1")
+        visible = mask.bool()
+    else:
+        raise ValueError("attention_mask must be a 2D tokenizer mask or 4D block mask")
+    return torch.zeros(visible.shape, dtype=embeddings.dtype, device=embeddings.device).masked_fill(
+        ~visible, torch.finfo(embeddings.dtype).min
+    )
+
+
+def block_visibility(positions, width, *, start=0, additive=False):
+    blocks = positions // width
+    visible = blocks[:, None, start:, None] >= blocks[:, None, None, :]
+    if additive:
+        return torch.zeros_like(visible, dtype=torch.bfloat16).masked_fill_(~visible, -torch.inf)
+    return visible
+
+
+def _canvas_inputs(inputs, device, budget, width, mask_token):
+    ids = inputs.to(device)
+    prompt = ids.size(1)
+    blocks = (prompt + budget + width - 1) // width
+    positions = torch.arange(blocks * width, device=device)[None]
+    canvas = torch.full_like(positions, mask_token)
+    canvas[:, :prompt] = ids
+    return ids, canvas, positions, prompt, blocks
 
 
 class LLaDA20Generation:
@@ -51,18 +102,25 @@ class LLaDA20Generation:
         mask_indices = torch.scatter(torch.full_like(logits, False, dtype=torch.bool), -1, sorted_indices, sorted_mask)
         return logits.masked_fill(mask_indices, float("-inf"))
 
+    random_generator = None
+
     def _sample_with_temperature_topk_topp(self, logits, temperature=1.0, top_k=0, top_p=1.0):
-        orig_shape = logits.shape[:-1]
-        vocab_size = logits.shape[-1]
-        logits = logits.reshape(-1, vocab_size)
-        if temperature > 0 and temperature != 1.0:
-            logits = logits / temperature
-        logits = self._top_k_logits(logits, top_k)
-        logits = self._top_p_logits(logits, top_p)
-        probs = F.softmax(logits, dim=-1)
-        token = torch.multinomial(probs, num_samples=1)
-        token_prob = torch.gather(probs, -1, token)
-        return (token.view(*orig_shape), token_prob.view(*orig_shape))
+        shape, vocabulary = logits.shape[:-1], logits.shape[-1]
+        logits = logits.reshape(-1, vocabulary)
+        version = self._generation_setting("llada_version")
+        preview_unfiltered = version == "2.0-mini-preview" and not top_k and (top_p is None or top_p >= 1)
+        greedy = temperature == 0.0 and (version == "2.1" or preview_unfiltered)
+        if greedy:
+            distribution = logits.softmax(dim=-1)
+            token = logits.argmax(dim=-1, keepdim=True)
+        else:
+            if temperature > 0 and temperature != 1.0:
+                logits = logits / temperature
+            logits = self._top_k_logits(logits, top_k)
+            logits = self._top_p_logits(logits, top_p)
+            distribution = logits.softmax(dim=-1)
+            token = torch.multinomial(distribution, num_samples=1, generator=self.random_generator)
+        return token.reshape(shape), distribution.gather(-1, token).reshape(shape)
 
     @staticmethod
     def _get_num_transfer_tokens(block_length, steps):
@@ -74,8 +132,7 @@ class LLaDA20Generation:
         num_transfer_tokens[:remainder] += 1
         return num_transfer_tokens
 
-    @torch.no_grad()
-    def generate(
+    def refine(
         self,
         inputs: Optional[torch.Tensor] = None,
         temperature: int = 0.0,
@@ -91,40 +148,23 @@ class LLaDA20Generation:
         mask_id: int = 156895,
     ):
         steps = min(steps, gen_length // minimal_topk)
-        input_ids = inputs.to(self.device)
-        prompt_length = input_ids.shape[1]
-        num_blocks = (prompt_length + gen_length + block_length - 1) // block_length
-        total_length = num_blocks * block_length
-        block_mask = torch.tril(torch.ones(num_blocks, num_blocks, device=self.device))
-        block_diffusion_attention_mask = (
-            block_mask.repeat_interleave(block_length, dim=0)
-            .repeat_interleave(block_length, dim=1)
-            .unsqueeze(0)
-            .unsqueeze(0)
-            .log()
-            .to(torch.bfloat16)
+        input_ids, x, position_ids, prompt_length, num_blocks = _canvas_inputs(
+            inputs, self.device, gen_length, block_length, mask_id,
         )
-        position_ids = torch.arange(total_length, device=self.device).unsqueeze(0)
-        x = torch.full((1, total_length), mask_id, dtype=torch.long, device=self.device)
-        x[:, :prompt_length] = input_ids.clone()
-        prompt_index_full = torch.zeros_like(x, dtype=torch.bool)
-        prompt_index_full[:, :prompt_length] = True
         prefill_blocks = prompt_length // block_length
         denoising_steps_per_block = steps
         num_transfer_tokens_schedule = self._get_num_transfer_tokens(block_length, denoising_steps_per_block)
         for num_block in range(prefill_blocks, num_blocks):
             current_window_end = (num_block + 1) * block_length
             cur_x = x[:, :current_window_end]
-            cur_attn_mask = block_diffusion_attention_mask[:, :, :current_window_end, :current_window_end]
             cur_position_ids = position_ids[:, :current_window_end]
             for step in range(denoising_steps_per_block):
                 active_block_mask = cur_x[:, -block_length:] == mask_id
                 if active_block_mask.sum() == 0:
                     break
-                logits = self.forward(
-                    cur_x, attention_mask=cur_attn_mask, position_ids=cur_position_ids, use_cache=False
-                ).logits
-                active_logits = logits[:, -block_length:, :]
+                active_logits = self.block_logits(
+                    cur_x, cur_position_ids, current_window_end - block_length,
+                )
                 x0, x0_p = self._sample_with_temperature_topk_topp(
                     active_logits, temperature=temperature, top_k=top_k, top_p=top_p
                 )
@@ -145,8 +185,10 @@ class LLaDA20Generation:
                     if len(eos_pos_in_x[0]) > 0:
                         eos_pos = eos_pos_in_x[0][0].item()
                         if (cur_x[0, prompt_length:eos_pos] != mask_id).all():
-                            final_x = x[:, :total_length][:, : eos_pos + 1]
-                            return final_x
+                            final_x = x[:, : eos_pos + 1]
+                            yield final_x
+                            return
+                yield None
             x[:, :current_window_end] = cur_x
             if eos_id is not None and (x[0, prompt_length:current_window_end] == eos_id).any():
                 break
@@ -160,245 +202,12 @@ class LLaDA20Generation:
             first_mask_position = mask_positions[0].item()
         else:
             first_mask_position = gen_length
-        return generated_answer[:, input_ids.shape[1] : input_ids.shape[1] + first_mask_position + 1]
-
-
-class LLaDA20PreviewGeneration(LLaDA20Generation):
-    def _sample_with_temperature_topk_topp(self, logits, temperature=1.0, top_k=0, top_p=1.0):
-        orig_shape = logits.shape[:-1]
-        vocab_size = logits.shape[-1]
-        logits = logits.reshape(-1, vocab_size)
-        if temperature == 0.0 and top_k in (None, 0) and (top_p is None or top_p >= 1.0):
-            probs = F.softmax(logits, dim=-1)
-            token = logits.argmax(dim=-1, keepdim=True)
-            token_prob = probs.gather(-1, token)
-            return (token.view(*orig_shape), token_prob.view(*orig_shape))
-        if temperature > 0 and temperature != 1.0:
-            logits = logits / temperature
-        logits = self._top_k_logits(logits, top_k)
-        logits = self._top_p_logits(logits, top_p)
-        probs = F.softmax(logits, dim=-1)
-        token = torch.multinomial(probs, num_samples=1)
-        token_prob = torch.gather(probs, -1, token)
-        return (token.view(*orig_shape), token_prob.view(*orig_shape))
-
-    @torch.no_grad()
-    def generate(
-        self,
-        inputs: Optional[torch.Tensor] = None,
-        temperature: int = 0.0,
-        block_length: int = 32,
-        steps: int = 32,
-        gen_length: int = 2048,
-        top_p: Optional[int] = None,
-        top_k: Optional[int] = None,
-        eos_early_stop: bool = False,
-        minimal_topk: int = 1,
-        threshold: float = 0.95,
-        eos_id: int = 156892,
-        mask_id: int = 156895,
-    ):
-        steps = min(steps, gen_length // minimal_topk)
-        input_ids = inputs.to(self.device)
-        prompt_length = input_ids.shape[1]
-        num_blocks = (prompt_length + gen_length + block_length - 1) // block_length
-        total_length = num_blocks * block_length
-        block_mask = torch.tril(torch.ones(num_blocks, num_blocks, device=self.device))
-        block_diffusion_attention_mask = (
-            block_mask.repeat_interleave(block_length, dim=0)
-            .repeat_interleave(block_length, dim=1)
-            .unsqueeze(0)
-            .unsqueeze(0)
-            .bool()
-        )
-        block_diffusion_attention_mask = torch.where(block_diffusion_attention_mask, 0.0, float("-inf")).to(
-            torch.bfloat16
-        )
-        position_ids = torch.arange(total_length, device=self.device).unsqueeze(0)
-        x = torch.full((1, total_length), mask_id, dtype=torch.long, device=self.device)
-        x[:, :prompt_length] = input_ids.clone()
-        prompt_index_full = torch.zeros_like(x, dtype=torch.bool)
-        prompt_index_full[:, :prompt_length] = True
-        prefill_blocks = prompt_length // block_length
-        denoising_steps_per_block = steps
-        num_transfer_tokens_schedule = self._get_num_transfer_tokens(block_length, denoising_steps_per_block)
-        for num_block in range(prefill_blocks, num_blocks):
-            current_window_end = (num_block + 1) * block_length
-            cur_x = x[:, :current_window_end]
-            cur_attn_mask = block_diffusion_attention_mask[:, :, :current_window_end, :current_window_end]
-            cur_position_ids = position_ids[:, :current_window_end]
-            for step in range(denoising_steps_per_block):
-                active_block_mask = cur_x[:, -block_length:] == mask_id
-                if active_block_mask.sum() == 0:
-                    break
-                logits = self.forward(
-                    cur_x, attention_mask=cur_attn_mask, position_ids=cur_position_ids, use_cache=False
-                ).logits
-                active_logits = logits[:, -block_length:, :]
-                x0, x0_p = self._sample_with_temperature_topk_topp(
-                    active_logits, temperature=temperature, top_k=top_k, top_p=top_p
-                )
-                num_to_transfer = num_transfer_tokens_schedule[step].item()
-                transfer_index = torch.zeros_like(x0, dtype=torch.bool)
-                confidence = torch.where(active_block_mask, x0_p, -torch.inf)
-                high_conf_mask = confidence[0] > threshold
-                num_high_confidence = high_conf_mask.sum().item()
-                if num_high_confidence >= num_to_transfer:
-                    transfer_index[0] = high_conf_mask
-                else:
-                    _, idx = torch.topk(confidence[0], k=min(num_to_transfer, active_block_mask.sum().item()))
-                    transfer_index[0, idx] = True
-                if transfer_index.any():
-                    cur_x[:, -block_length:][transfer_index] = x0[transfer_index]
-                if eos_early_stop and (x0[transfer_index] == eos_id).any():
-                    eos_pos_in_x = (cur_x[0] == eos_id).nonzero(as_tuple=True)
-                    if len(eos_pos_in_x[0]) > 0:
-                        eos_pos = eos_pos_in_x[0][0].item()
-                        if (cur_x[0, prompt_length:eos_pos] != mask_id).all():
-                            final_x = x[:, :total_length][:, : eos_pos + 1]
-                            return final_x
-            x[:, :current_window_end] = cur_x
-            if eos_id is not None and (x[0, prompt_length:current_window_end] == eos_id).any():
-                break
-        generated_answer = x[:, : prompt_length + gen_length]
-        mask_positions = (
-            (generated_answer[0][input_ids.shape[1] :] == eos_id).nonzero(as_tuple=True)[0]
-            if eos_id is not None
-            else torch.empty(0, dtype=torch.long)
-        )
-        if len(mask_positions) > 0:
-            first_mask_position = mask_positions[0].item()
-        else:
-            first_mask_position = gen_length
-        return generated_answer[:, : input_ids.shape[1] + first_mask_position + 1]
-
-
-class LLaDA20CAPGeneration(LLaDA20Generation):
-    def _sample_with_temperature_topk_topp(self, logits, temperature=1.0, top_k=0, top_p=1.0):
-        orig_shape = logits.shape[:-1]
-        vocab_size = logits.shape[-1]
-        logits = logits.reshape(-1, vocab_size)
-        if temperature > 0 and temperature != 1.0:
-            logits = logits / temperature
-        logits = self._top_k_logits(logits, top_k)
-        logits = self._top_p_logits(logits, top_p)
-        probs = F.softmax(logits, dim=-1)
-        token = torch.multinomial(probs, num_samples=1)
-        token_prob = torch.gather(probs, -1, token)
-        return (token.view(*orig_shape), token_prob.view(*orig_shape))
-
-    @torch.no_grad()
-    def generate(
-        self,
-        inputs: Optional[torch.Tensor] = None,
-        temperature: int = 0.0,
-        block_length: int = 32,
-        steps: int = 32,
-        gen_length: int = 2048,
-        top_p: Optional[int] = None,
-        top_k: Optional[int] = None,
-        eos_early_stop: bool = False,
-        minimal_topk: int = 1,
-        threshold: float = 0.95,
-        eos_id: int = 156892,
-        mask_id: int = 156895,
-    ):
-        steps = min(steps, gen_length // minimal_topk)
-        input_ids = inputs.to(self.device)
-        prompt_length = input_ids.shape[1]
-        num_blocks = (prompt_length + gen_length + block_length - 1) // block_length
-        total_length = num_blocks * block_length
-        block_mask = torch.tril(torch.ones(num_blocks, num_blocks, device=self.device))
-        block_diffusion_attention_mask = (
-            block_mask.repeat_interleave(block_length, dim=0)
-            .repeat_interleave(block_length, dim=1)
-            .unsqueeze(0)
-            .unsqueeze(0)
-            .bool()
-        )
-        block_diffusion_attention_mask = torch.where(block_diffusion_attention_mask, 0.0, float("-inf")).to(
-            torch.bfloat16
-        )
-        position_ids = torch.arange(total_length, device=self.device).unsqueeze(0)
-        x = torch.full((1, total_length), mask_id, dtype=torch.long, device=self.device)
-        x[:, :prompt_length] = input_ids.clone()
-        prompt_index_full = torch.zeros_like(x, dtype=torch.bool)
-        prompt_index_full[:, :prompt_length] = True
-        prefill_blocks = prompt_length // block_length
-        denoising_steps_per_block = steps
-        num_transfer_tokens_schedule = self._get_num_transfer_tokens(block_length, denoising_steps_per_block)
-        for num_block in range(prefill_blocks, num_blocks):
-            current_window_end = (num_block + 1) * block_length
-            cur_x = x[:, :current_window_end]
-            cur_attn_mask = block_diffusion_attention_mask[:, :, :current_window_end, :current_window_end]
-            cur_position_ids = position_ids[:, :current_window_end]
-            for step in range(denoising_steps_per_block):
-                active_block_mask = cur_x[:, -block_length:] == mask_id
-                if active_block_mask.sum() == 0:
-                    break
-                logits = self.forward(
-                    cur_x, attention_mask=cur_attn_mask, position_ids=cur_position_ids, use_cache=False
-                ).logits
-                active_logits = logits[:, -block_length:, :]
-                x0, x0_p = self._sample_with_temperature_topk_topp(
-                    active_logits, temperature=temperature, top_k=top_k, top_p=top_p
-                )
-                num_to_transfer = num_transfer_tokens_schedule[step].item()
-                transfer_index = torch.zeros_like(x0, dtype=torch.bool)
-                confidence = torch.where(active_block_mask, x0_p, -torch.inf)
-                high_conf_mask = confidence[0] > threshold
-                num_high_confidence = high_conf_mask.sum().item()
-                if num_high_confidence >= num_to_transfer:
-                    transfer_index[0] = high_conf_mask
-                else:
-                    _, idx = torch.topk(confidence[0], k=min(num_to_transfer, active_block_mask.sum().item()))
-                    transfer_index[0, idx] = True
-                if transfer_index.any():
-                    cur_x[:, -block_length:][transfer_index] = x0[transfer_index]
-                if eos_early_stop and (x0[transfer_index] == eos_id).any():
-                    eos_pos_in_x = (cur_x[0] == eos_id).nonzero(as_tuple=True)
-                    if len(eos_pos_in_x[0]) > 0:
-                        eos_pos = eos_pos_in_x[0][0].item()
-                        if (cur_x[0, prompt_length:eos_pos] != mask_id).all():
-                            final_x = x[:, :total_length][:, : eos_pos + 1]
-                            return final_x
-            x[:, :current_window_end] = cur_x
-            if eos_id is not None and (x[0, prompt_length:current_window_end] == eos_id).any():
-                break
-        generated_answer = x[:, : prompt_length + gen_length]
-        mask_positions = (
-            (generated_answer[0][input_ids.shape[1] :] == eos_id).nonzero(as_tuple=True)[0]
-            if eos_id is not None
-            else torch.empty(0, dtype=torch.long)
-        )
-        if len(mask_positions) > 0:
-            first_mask_position = mask_positions[0].item()
-        else:
-            first_mask_position = gen_length
-        return generated_answer[:, input_ids.shape[1] : input_ids.shape[1] + first_mask_position + 1]
+        start = 0 if self._generation_setting("llada_version") == "2.0-mini-preview" else prompt_length
+        yield generated_answer[:, start : prompt_length + first_mask_position + 1]
 
 
 class LLaDA21Generation(LLaDA20Generation):
-    def _sample_with_temperature_topk_topp(self, logits, temperature=1.0, top_k=0, top_p=1.0):
-        orig_shape = logits.shape[:-1]
-        vocab_size = logits.shape[-1]
-        logits = logits.reshape(-1, vocab_size)
-        if temperature == 0.0:
-            token = torch.argmax(logits, dim=-1, keepdim=True)
-            probs = F.softmax(logits, dim=-1)
-            token_prob = torch.gather(probs, -1, token)
-            return (token.view(*orig_shape), token_prob.view(*orig_shape))
-        if temperature > 0 and temperature != 1.0:
-            logits = logits / temperature
-        logits = self._top_k_logits(logits, top_k)
-        logits = self._top_p_logits(logits, top_p)
-        probs = F.softmax(logits, dim=-1)
-        token = torch.multinomial(probs, num_samples=1)
-        token_prob = torch.gather(probs, -1, token)
-        return (token.view(*orig_shape), token_prob.view(*orig_shape))
-
-    @torch.no_grad()
-    def generate(
+    def refine(
         self,
         inputs: Optional[torch.Tensor] = None,
         temperature: float = 0.0,
@@ -418,28 +227,13 @@ class LLaDA21Generation(LLaDA20Generation):
         max_steps_per_block: int = 1000,
     ):
         steps = min(steps, gen_length // minimal_topk)
-        input_ids = inputs.to(self.device)
-        prompt_length = input_ids.shape[1]
-        num_blocks = (prompt_length + gen_length + block_length - 1) // block_length
-        total_length = num_blocks * block_length
-        block_mask = torch.tril(torch.ones(num_blocks, num_blocks, device=self.device))
-        block_diffusion_attention_mask = (
-            block_mask.repeat_interleave(block_length, dim=0)
-            .repeat_interleave(block_length, dim=1)
-            .unsqueeze(0)
-            .unsqueeze(0)
-            .to(torch.bfloat16)
+        input_ids, x, position_ids, prompt_length, num_blocks = _canvas_inputs(
+            inputs, self.device, gen_length, block_length, mask_id,
         )
-        position_ids = torch.arange(total_length, device=self.device).unsqueeze(0)
-        x = torch.full((1, total_length), mask_id, dtype=torch.long, device=self.device)
-        x[:, :prompt_length] = input_ids.clone()
-        prompt_index_full = torch.zeros_like(x, dtype=torch.bool)
-        prompt_index_full[:, :prompt_length] = True
         prefill_blocks = prompt_length // block_length
         for num_block in range(prefill_blocks, num_blocks):
             current_window_end = (num_block + 1) * block_length
             cur_x = x[:, :current_window_end]
-            cur_attn_mask = block_diffusion_attention_mask[:, :, :current_window_end, :current_window_end]
             cur_position_ids = position_ids[:, :current_window_end]
             block_start_pos = num_block * block_length
             post_steps = 0
@@ -460,15 +254,7 @@ class LLaDA21Generation(LLaDA20Generation):
                 if block_start_pos < prompt_length:
                     prompt_end_in_block = min(prompt_length - block_start_pos, block_length)
                     prompt_mask_in_block[:prompt_end_in_block] = True
-                outputs = self.forward(
-                    cur_x,
-                    attention_mask=cur_attn_mask,
-                    position_ids=cur_position_ids,
-                    use_cache=False,
-                    output_attentions=True,
-                )
-                logits = outputs.logits
-                active_logits = logits[:, -block_length:, :]
+                active_logits = self.block_logits(cur_x, cur_position_ids, block_start_pos, additive=False)
                 x0, x0_p = self._sample_with_temperature_topk_topp(
                     active_logits, temperature=temperature, top_k=top_k, top_p=top_p
                 )
@@ -495,6 +281,7 @@ class LLaDA21Generation(LLaDA20Generation):
                 final_transfer_index = mask_transfer_index | editing_transfer_index
                 if final_transfer_index.any():
                     cur_x[:, -block_length:][final_transfer_index] = x0[final_transfer_index]
+                yield None
                 if active_block_mask.sum() == 0 and (not editing_transfer_index.any()):
                     break
             x[:, :current_window_end] = cur_x
@@ -514,23 +301,10 @@ class LLaDA21Generation(LLaDA20Generation):
             first_mask_position = mask_positions[0].item()
         else:
             first_mask_position = gen_length
-        return generated_answer[:, input_ids.shape[1] : input_ids.shape[1] + first_mask_position + 1]
+        yield generated_answer[:, prompt_length : prompt_length + first_mask_position + 1]
 
 
 class LLaDA22Generation(LLaDA20Generation):
-    def _sample_with_temperature_topk_topp(self, logits, temperature=1.0, top_k=0, top_p=1.0):
-        orig_shape = logits.shape[:-1]
-        vocab_size = logits.shape[-1]
-        logits = logits.reshape(-1, vocab_size)
-        if temperature > 0 and temperature != 1.0:
-            logits = logits / temperature
-        logits = self._top_k_logits(logits, top_k)
-        logits = self._top_p_logits(logits, top_p)
-        probs = F.softmax(logits, dim=-1)
-        token = torch.multinomial(probs, num_samples=1)
-        token_prob = torch.gather(probs, -1, token)
-        return (token.view(*orig_shape), token_prob.view(*orig_shape))
-
     @staticmethod
     def _apply_edit_operations_with_tracking(
         block_tokens,
@@ -576,7 +350,7 @@ class LLaDA22Generation(LLaDA20Generation):
             scaled = self._top_k_logits(scaled, top_k or 0)
             scaled = self._top_p_logits(scaled, top_p if top_p is not None else 1.0)
             probs = F.softmax(scaled, dim=-1)
-            token = torch.multinomial(probs, num_samples=1)
+            token = torch.multinomial(probs, num_samples=1, generator=self.random_generator)
         token_prob = torch.gather(probs_full, -1, token)
         return (token.view(*orig_shape), token_prob.view(*orig_shape))
 
@@ -599,7 +373,7 @@ class LLaDA22Generation(LLaDA20Generation):
             changed_positions = (block_ids != old_block_ids).nonzero(as_tuple=True)[0].tolist()
             if not changed_positions:
                 break
-            rand_idx = torch.randint(len(changed_positions), (1,), device=block_ids.device).item()
+            rand_idx = torch.randint(len(changed_positions), (1,), device=block_ids.device, generator=self.random_generator).item()
             pos = changed_positions[rand_idx]
             current_token = block_ids[pos].item()
             pos_logits = block_logits[pos, :].clone()
@@ -622,7 +396,6 @@ class LLaDA22Generation(LLaDA20Generation):
         x,
         block_start,
         block_end,
-        attention_mask,
         position_ids,
         temperature,
         top_k,
@@ -642,7 +415,7 @@ class LLaDA22Generation(LLaDA20Generation):
         block_ids = x[0, block_start:block_end]
         prompt_edit_tokens = prompt_mask_block & ((block_ids == delete_token_id) | (block_ids == split_token_id))
         if prompt_edit_tokens.any():
-            logger.warning_once(
+            logger.warning(
                 "Reserved edit token(s) found in a prompt/context segment of block@%d; they will be deleted/expanded by the edit-op pass.",
                 block_start,
             )
@@ -689,10 +462,7 @@ class LLaDA22Generation(LLaDA20Generation):
                     "block@%d terminating: max_steps_per_block (%d) reached", block_start, max_steps_per_block
                 )
                 break
-            logits = self.forward(
-                x[:, :block_end], attention_mask=attention_mask, position_ids=position_ids, use_cache=False
-            ).logits
-            block_logits = logits[0, block_start:block_end, :]
+            block_logits = self.block_logits(x[:, :block_end], position_ids, block_start)[0]
             x_s, p_s = self._diffusion_sample(block_logits, temperature, top_k, top_p)
             if temperature != 0.0:
                 x0, p0 = self._diffusion_sample(block_logits, 0.0, None, None)
@@ -771,6 +541,7 @@ class LLaDA22Generation(LLaDA20Generation):
                 split_token_id=split_token_id,
             )
             x[0, block_start:block_end] = torch.tensor(edited_block, device=device, dtype=x.dtype)
+            yield None
             if (
                 x[0, block_start:block_end].tolist() == list(input_key)
                 and (x[0, block_start:block_end] == mask_id).sum() == 0
@@ -779,8 +550,7 @@ class LLaDA22Generation(LLaDA20Generation):
                 break
             step_id += 1
 
-    @torch.no_grad()
-    def generate(
+    def refine(
         self,
         inputs: Optional[torch.Tensor] = None,
         temperature: float = 0.0,
@@ -799,33 +569,18 @@ class LLaDA22Generation(LLaDA20Generation):
         split_token_id: int = 156931,
         max_steps_per_block: int = 1000,
     ):
-        input_ids = inputs.to(self.device)
-        prompt_length = input_ids.shape[1]
-        num_blocks = (prompt_length + gen_length + block_length - 1) // block_length
-        total_length = num_blocks * block_length
-        block_mask = torch.tril(torch.ones(num_blocks, num_blocks, device=self.device))
-        block_diffusion_attention_mask = (
-            block_mask.repeat_interleave(block_length, dim=0)
-            .repeat_interleave(block_length, dim=1)
-            .unsqueeze(0)
-            .unsqueeze(0)
-            .log()
-            .to(torch.bfloat16)
+        input_ids, x, position_ids, prompt_length, num_blocks = _canvas_inputs(
+            inputs, self.device, gen_length, block_length, mask_id,
         )
-        position_ids = torch.arange(total_length, device=self.device).unsqueeze(0)
-        x = torch.full((1, total_length), mask_id, dtype=torch.long, device=self.device)
-        x[:, :prompt_length] = input_ids.clone()
         prefill_blocks = prompt_length // block_length
         for num_block in range(prefill_blocks, num_blocks):
             block_start = num_block * block_length
             block_end = (num_block + 1) * block_length
-            cur_attn_mask = block_diffusion_attention_mask[:, :, :block_end, :block_end]
             cur_position_ids = position_ids[:, :block_end]
-            self._joint_decode_block(
+            yield from self._joint_decode_block(
                 x,
                 block_start,
                 block_end,
-                cur_attn_mask,
                 cur_position_ids,
                 temperature=temperature,
                 top_k=top_k,
@@ -858,4 +613,76 @@ class LLaDA22Generation(LLaDA20Generation):
                 "Decoding finished with %d residual mask/split/delete token(s) in the output; the generation may be malformed.",
                 int(residual.sum().item()),
             )
-        return output
+        yield output
+
+
+_GENERATORS = {
+    "2.0": LLaDA20Generation,
+    "2.0-mini-preview": LLaDA20Generation,
+    "2.0-flash-preview": LLaDA20Generation,
+    "2.0-cap": LLaDA20Generation,
+    "2.1": LLaDA21Generation,
+    "2.2": LLaDA22Generation,
+}
+
+
+class LLaDA2Generation(LLaDA22Generation):
+    """Shared version selection for the integrated and standalone decoders."""
+
+    def _generation_setting(self, name):
+        if isinstance(self.config, dict):
+            return self.config.get(name)
+        return getattr(self.config, name)
+
+    def block_logits(self, ids, positions, start, *, additive=True):
+        mask = block_visibility(positions, ids.size(1) - start, additive=additive)
+        return self.forward(ids, attention_mask=mask, position_ids=positions, use_cache=False).logits[:, start:]
+
+    def generation_runner(self, max_length, page_size, generator=None):
+        if generator is not None:
+            raise ValueError("An explicit generator requires standalone LLaDA2")
+        return self
+
+    @torch.no_grad()
+    def generate(self, inputs=None, **kwargs):
+        return next(tokens for tokens in self.generation_steps(inputs, **kwargs) if tokens is not None)
+
+    def generation_steps(self, inputs=None, *, page_size=16, generator=None, **kwargs):
+        version = self._generation_setting("llada_version")
+        if (validate := getattr(self.config, "validate_local_architecture", None)) is not None:
+            validate()
+        if inputs is None:
+            inputs = kwargs.pop("input_ids", None)
+        if inputs is None or inputs.ndim != 2 or inputs.shape[0] != 1:
+            raise ValueError("LLaDA2 diffusion generate requires input ids of shape (1, prompt_length)")
+        if "input_ids" in kwargs:
+            raise ValueError("Specify inputs or input_ids, not both")
+        if kwargs.pop("use_cache", False):
+            raise ValueError("Diffusion refinement recomputes mutable blocks; use_cache=True is unsupported")
+        block_length = kwargs.get("block_length", 32)
+        gen_length = kwargs.get("gen_length", 2048)
+        steps = kwargs.get("steps", 32)
+        if block_length <= 0 or steps <= 0 or gen_length < 0:
+            raise ValueError("block_length and steps must be positive; gen_length must be nonnegative")
+        if version == "2.2" and block_length % self._generation_setting("block_size"):
+            raise ValueError("generation block_length must be divisible by routing block_size")
+        if gen_length == 0:
+            yield inputs[:, :0].to(self.device)
+            return
+        minimal_topk = kwargs.get("minimal_topk", 1)
+        if minimal_topk <= 0 or (version != "2.2" and gen_length // minimal_topk == 0):
+            raise ValueError("minimal_topk must be positive and not exceed gen_length")
+        if kwargs.get("num_to_transfer", 1) <= 0 or kwargs.get("max_post_steps", 16) < 0:
+            raise ValueError("num_to_transfer must be positive; max_post_steps must be nonnegative")
+        if kwargs.get("max_steps_per_block", 1000) <= 0:
+            raise ValueError("max_steps_per_block must be positive")
+        for name, default in (("mask_id", 156895), ("eos_id", 156892)):
+            value = kwargs.get(name, default)
+            if value is not None and not 0 <= value < self._generation_setting("vocab_size"):
+                raise ValueError(f"{name} must be in vocabulary; pass the checkpoint's token ids")
+        if version == "2.2":
+            kwargs.setdefault("delete_token_id", self._generation_setting("delete_token_id"))
+            kwargs.setdefault("split_token_id", self._generation_setting("split_token_id"))
+        max_length = (inputs.size(1) + gen_length + block_length - 1) // block_length * block_length
+        runner = self.generation_runner(max_length, page_size, generator)
+        yield from _GENERATORS[version].refine(runner, inputs=inputs, **kwargs)

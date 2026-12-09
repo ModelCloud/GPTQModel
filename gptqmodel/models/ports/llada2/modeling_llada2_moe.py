@@ -40,46 +40,9 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.llada_sampling import LLaDA2Generation, prepare_attention_mask
 
 from .configuration_llada2_moe import LLaDA2MoeConfig
-from .generation_llada2 import (
-    LLaDA20CAPGeneration,
-    LLaDA20Generation,
-    LLaDA20PreviewGeneration,
-    LLaDA21Generation,
-    LLaDA22Generation,
-)
-
-
-def prepare_attention_mask(mask, embeddings, past_seen_tokens=0):
-    """2D tokenizer masks are causal; 4D block masks preserve diffusion visibility."""
-    batch, length = embeddings.shape[:2]
-    keys = past_seen_tokens + length
-    if mask is None:
-        return None
-    mask = mask.to(embeddings.device)
-    if mask.ndim == 2:
-        if mask.shape != (batch, keys):
-            raise ValueError(f"Expected 2D attention_mask shape {(batch, keys)}")
-        visible = torch.arange(keys, device=embeddings.device)[None, :] <= (
-            past_seen_tokens + torch.arange(length, device=embeddings.device)[:, None]
-        )
-        visible = visible[None, None] & mask[:, None, None, :].bool()
-    elif mask.ndim == 4:
-        if mask.shape != (batch, 1, length, keys):
-            raise ValueError(f"Expected 4D attention_mask shape {(batch, 1, length, keys)}")
-        if mask.is_floating_point() and not bool((mask > 0).any()):
-            if bool(torch.isnan(mask).any()):
-                raise ValueError("attention_mask contains NaN")
-            return mask.to(embeddings.dtype)
-        if not bool(((mask == 0) | (mask == 1)).all()):
-            raise ValueError("A positive keep attention mask must contain only 0/1")
-        visible = mask.bool()
-    else:
-        raise ValueError("attention_mask must be a 2D tokenizer mask or 4D block mask")
-    return torch.zeros(visible.shape, dtype=embeddings.dtype, device=embeddings.device).masked_fill(
-        ~visible, torch.finfo(embeddings.dtype).min
-    )
 
 
 class LLaDA2MoeRMSNorm(nn.Module):
@@ -538,7 +501,7 @@ class LLaDA2MoeModel(LLaDA2MoePreTrainedModel):
         return MoeModelOutputWithPast(last_hidden_state=hidden_states, past_key_values=cache)
 
 
-class LLaDA2MoeModelLM(LLaDA2MoePreTrainedModel, LLaDA22Generation, GenerationMixin):
+class LLaDA2MoeModelLM(LLaDA2MoePreTrainedModel, LLaDA2Generation, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.word_embeddings.weight"}
 
     def __init__(self, config: LLaDA2MoeConfig, llada_version=None):
@@ -604,59 +567,3 @@ class LLaDA2MoeModelLM(LLaDA2MoePreTrainedModel, LLaDA22Generation, GenerationMi
             attentions=outputs.attentions,
             router_logits=outputs.router_logits,
         )
-
-    def _sample_with_temperature_topk_topp(self, *args, **kwargs):
-        sampler = {
-            "2.0": LLaDA20Generation,
-            "2.0-mini-preview": LLaDA20PreviewGeneration,
-            "2.0-flash-preview": LLaDA20CAPGeneration,
-            "2.0-cap": LLaDA20CAPGeneration,
-            "2.1": LLaDA21Generation,
-            "2.2": LLaDA22Generation,
-        }[self.config.llada_version]
-        return sampler._sample_with_temperature_topk_topp(self, *args, **kwargs)
-
-    @torch.no_grad()
-    def generate(self, inputs=None, **kwargs):
-        version = self.config.llada_version
-        implementations = {
-            "2.0": LLaDA20Generation,
-            "2.0-mini-preview": LLaDA20PreviewGeneration,
-            "2.0-flash-preview": LLaDA20CAPGeneration,
-            "2.0-cap": LLaDA20CAPGeneration,
-            "2.1": LLaDA21Generation,
-            "2.2": LLaDA22Generation,
-        }
-        self.config.validate_local_architecture()
-        if inputs is None:
-            inputs = kwargs.pop("input_ids", None)
-        if inputs is None or inputs.ndim != 2 or inputs.shape[0] != 1:
-            raise ValueError("LLaDA2 diffusion generate requires input ids of shape (1, prompt_length)")
-        if "input_ids" in kwargs:
-            raise ValueError("Specify inputs or input_ids, not both")
-        if kwargs.pop("use_cache", False):
-            raise ValueError("Diffusion refinement recomputes mutable blocks; use_cache=True is unsupported")
-        block_length = kwargs.get("block_length", 32)
-        gen_length = kwargs.get("gen_length", 2048)
-        steps = kwargs.get("steps", 32)
-        if block_length <= 0 or steps <= 0 or gen_length < 0:
-            raise ValueError("block_length and steps must be positive; gen_length must be nonnegative")
-        if version == "2.2" and block_length % self.config.block_size:
-            raise ValueError("generation block_length must be divisible by routing block_size")
-        if gen_length == 0:
-            return inputs[:, :0].to(self.device)
-        minimal_topk = kwargs.get("minimal_topk", 1)
-        if minimal_topk <= 0 or (version != "2.2" and gen_length // minimal_topk == 0):
-            raise ValueError("minimal_topk must be positive and not exceed gen_length")
-        if kwargs.get("num_to_transfer", 1) <= 0 or kwargs.get("max_post_steps", 16) < 0:
-            raise ValueError("num_to_transfer must be positive; max_post_steps must be nonnegative")
-        if kwargs.get("max_steps_per_block", 1000) <= 0:
-            raise ValueError("max_steps_per_block must be positive")
-        for name, default in (("mask_id", 156895), ("eos_id", 156892)):
-            value = kwargs.get(name, default)
-            if value is not None and not 0 <= value < self.config.vocab_size:
-                raise ValueError(f"{name} must be in vocabulary; pass the checkpoint's token ids")
-        if version == "2.2":
-            kwargs.setdefault("delete_token_id", self.config.delete_token_id)
-            kwargs.setdefault("split_token_id", self.config.split_token_id)
-        return implementations[version].generate(self, inputs=inputs, **kwargs)

@@ -47,6 +47,32 @@ flowchart LR
 
 `model.continuous_dispatch(generation_kwargs={"steps": 16, "alg": "entropy"})` accepts concurrent requests and groups compatible prompt lengths, budgets, and EOS settings. Each dispatch step advances one denoising pass per active cohort. A request emits tokens after its final pass. Mutable canvas tokens can change the context of every prompt position, so Dream recomputes keys and values at each pass and does not retain paged KV or share radix prefixes.
 
+## LLaDA2 MoE
+
+The `llada2_moe` route supports 2.0, 2.0 Mini Preview, 2.0 Flash Preview, 2.0 CAP, 2.1 and 2.2. Set `llada_version` in your local checkpoint's `config.json` when converting a 2.0 or 2.1 release. Their checkpoint geometry is shared, and the version selects the denoising and editing policy. The block routing and edit tokens identify 2.2. [LLaDA2.0 Mini](https://huggingface.co/inclusionAI/LLaDA2.0-mini/tree/dad945cac317da394b390f82c7b40691d8a881ed) · [LLaDA2.2 Flash](https://huggingface.co/inclusionAI/LLaDA2.2-flash/tree/9b78da3f9149f1e239fb6d15f20a326fde574b9f)
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| BF16 checkpoint conversion | Integrated quantizer | Weight-only AWQ GEMM and GPTQ v2, plus sequential GPTQ |
+| Packed block diffusion | Integrated LLaDA2 model and scheduler | Shared versioned sampler, request-local KV, and continuous dispatch |
+
+The sequential GPTQ quantizer accepts token ID rows, including masked calibration positions. For 2.2, provide complete routing blocks so the router measures the released token grouping. Activation-based AWQ scaling remains available through the integrated quantizer.
+
+Call `model.generate(input_ids, gen_length=32, block_length=32, steps=8)` for one row. For concurrent requests, call `model.continuous_dispatch(generation_kwargs={"block_length": 32, "steps": 8})` and submit prompt token IDs. The scheduler advances one refinement per live request at each step. It emits tokens after the versioned sampler completes the request. A generator supplied to `generation_kwargs` gives each request a private copy of that random state.
+
+```mermaid
+flowchart LR
+    A[Prompt token IDs] --> B[Versioned refinement]
+    B --> C[Commit KV for completed blocks]
+    C --> D[Read committed KV with current block keys]
+    D --> E[Update masks and edits]
+    E -->|More refinement| D
+    E -->|Next block| C
+    E -->|Completed request| F[Emit tokens]
+```
+
+The packed decoder projects grouped queries, keys and values from the original fused tensor. For 2.2, every routing block selects a candidate set of experts before each token selects its own routes. The prefix cache belongs to one request. It commits complete blocks and uses temporary keys for the current mutable block.
+
 ## Ricursive Ripple
 
 The `ricursive` route converts the BF16 Ripple-65B Preview and Base Preview checkpoint layouts to INT4 AWQ GEMM or GPTQ v2. Sequential GPTQ accepts unpadded token IDs and records the blended value projection input independently of query and key. Both BF16 releases contain 1,203 tensors, including 640 packable projections. Their canonical tensor name and shape SHA-256 is `42ea993abc96d415e59d0e3a7c50798541f952a7e9aaa34b45a980fbc9ba715e`. [Pinned Preview](https://huggingface.co/ricursiveAI/Ripple-65B-Preview/tree/d58dbcf43344e27494a40cec6727e180450f4a6b) · [Pinned Base Preview](https://huggingface.co/ricursiveAI/Ripple-65B-Base-Preview/tree/6187d1108a25fcc31681ec942ec3c581721b9fe1)

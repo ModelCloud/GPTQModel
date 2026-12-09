@@ -120,7 +120,7 @@ def _rope_config(config):
         config["model_type"] not in (
             "nemotron", "stablelm", "glm", "glm4", "glm4_moe", "bamba", "minimax", "minimax_m2", "laguna", "bailing_moe",
             "minimax_m3_vl_text", "solar_open2", "bailing_hybrid", "recurrent_gemma", "mimo_v2", "mimo_v2_flash", "zaya",
-            "spark2_5",
+            "spark2_5", "llada2_moe",
         )
         and scaling.get("partial_rotary_factor", config.get("partial_rotary_factor", 1.0)) != 1
     ):
@@ -334,7 +334,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
             and family not in (
                 "bailing_moe", "bailing_hybrid", "glm4_moe", "llama4_text", "qwen3", "qwen3_moe", "mellum", "cohere", "cohere2",
                 "cohere2_moe", "cohere_compass_text", "hunyuan_v1_dense", "hunyuan_v1_moe", "minimax_m2",
-                "minimax_m3_vl_text", "solar_open2", "klear",
+                "minimax_m3_vl_text", "solar_open2", "klear", "llada2_moe",
             )
         )
         or config.get("attention_logit_softcapping")
