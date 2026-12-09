@@ -18,6 +18,7 @@ from transformers.modeling_outputs import (
 )
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 
+from ..native.deepseek_v3.modeling_deepseek_v3 import apply_rotary_pos_emb_interleave
 from ..native.deepseek_v32.modeling_deepseek_v32 import (
     DeepseekV32Attention,
     DeepseekV32Experts,
@@ -28,7 +29,6 @@ from ..native.deepseek_v32.modeling_deepseek_v32 import (
     DeepseekV32RMSNorm,
     DeepseekV32RotaryEmbedding,
     DeepseekV32TopkRouter,
-    apply_rotary_pos_emb_interleave,
 )
 from ..native.hunyuan_vl.modeling_hunyuan_vl import HunYuanVLVisionBlock, HunYuanVLVisionPatchEmbed
 from .checkpoint import checkpoint_mapping
@@ -307,9 +307,15 @@ class HYV4VLTextModel(DeepseekV32PreTrainedModel):
 
 
 class _PatchEmbedding(HunYuanVLVisionPatchEmbed):
+    def embed_frame(self, pixels, height, width):
+        projection = self.patch_embedding
+        patches = pixels.unflatten(-1, (projection.in_channels, *projection.kernel_size))
+        tokens = projection(patches.to(projection.weight)).flatten(1).unsqueeze(0)
+        return tokens + self.interpolate_pos_encoding(tokens, height, width)
+
     def interpolate_pos_encoding(self, embeddings, height, width):
         # The released encoder samples the learned position grid with a 0.1-patch resize offset.
-        edge = self.position_edge
+        edge = self.config.max_image_size // self.config.patch_size
         table = self.position_embedding.weight[1:].reshape(edge, edge, -1).permute(2, 0, 1)[None]
         table = F.interpolate(
             table.float(),
@@ -354,7 +360,7 @@ class HYV4VLVisionModel(PreTrainedModel):
         inputs = patches.split(lengths)
         merged, encoded = [], []
         for frame, (h, w) in zip(inputs, frames, strict=True):
-            x = self.embeddings(frame, [(1, h, w)])
+            x = self.embeddings.embed_frame(frame, h, w)
             boundaries = torch.tensor([0, h * w], device=x.device, dtype=torch.int32)
             for layer in self.layers:
                 x = layer(x, cu_seqlens=boundaries, max_seqlen=h * w, attention_mask=None, **kwargs)
