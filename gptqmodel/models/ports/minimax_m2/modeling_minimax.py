@@ -13,6 +13,7 @@ from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.deprecation import deprecate_kwarg
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import eager_masked_grouped_attention
 
 from ...dispatch import is_dispatch_cache
 from ..native.minimax.modeling_minimax import (
@@ -25,7 +26,6 @@ from ..native.minimax.modeling_minimax import (
     MiniMaxPreTrainedModel,
     MiniMaxRMSNorm,
     MiniMaxRotaryEmbedding,
-    eager_attention_forward,
 )
 from .configuration_minimax import MiniMaxText01Config
 
@@ -117,7 +117,7 @@ class MiniMaxText01Attention(MiniMaxAttention):
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation or "eager", eager_attention_forward
+            self.config._attn_implementation or "eager", eager_masked_grouped_attention
         )
         output, weights = attention(
             self,

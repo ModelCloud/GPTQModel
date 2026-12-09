@@ -17,15 +17,16 @@
 """GraniteMoeHybrid model configuration"""
 
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..decoder_geometry import InferredHeadDim
+
 
 @auto_docstring(checkpoint="ibm-granite/granite-speech-3.2-8b")
 @strict
-class GraniteMoeHybridConfig(PreTrainedConfig):
+class GraniteMoeHybridConfig(InferredHeadDim, PreTrainedConfig):
     r"""
     embedding_multiplier (`float`, *optional*, defaults to 1.0):
         embedding multiplier.
@@ -71,6 +72,7 @@ class GraniteMoeHybridConfig(PreTrainedConfig):
     intermediate_size: int = 11008
     num_hidden_layers: int = 32
     num_attention_heads: int = 32
+    head_dim: int | None = None
     num_key_value_heads: int | None = None
     hidden_act: str = "silu"
     max_position_embeddings: int = 2048

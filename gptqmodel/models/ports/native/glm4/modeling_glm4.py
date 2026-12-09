@@ -4,24 +4,20 @@
 
 import torch
 from torch import nn
-from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
-from transformers.masking_utils import create_causal_mask
 from transformers.modeling_layers import (
     GenericForSequenceClassification,
     GenericForTokenClassification,
     GradientCheckpointingLayer,
 )
-from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
-from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
-from transformers.utils.generic import merge_with_config_defaults
-from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 
 from ..auto import NativePreTrainedModel
+from ..causal_lm_forward import IndexedCausalLMForward
+from ..decoder_forward import DenseDecoderForward
 from ..helium.modeling_helium import apply_rotary_pos_emb
 from ..llama.modeling_llama import LlamaRMSNorm
 from ..phi.modeling_phi import PhiRotaryEmbedding
@@ -54,7 +50,7 @@ class Glm4Attention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.head_dim = getattr(config, "head_dim", config.hidden_size // config.num_attention_heads)
+        self.head_dim = config.head_dim
         self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
@@ -145,7 +141,7 @@ class Glm4PreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": Glm4DecoderLayer, "attentions": Glm4Attention}
 
 
-class Glm4Model(Glm4PreTrainedModel):
+class Glm4Model(DenseDecoderForward, Glm4PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -157,43 +153,8 @@ class Glm4Model(Glm4PreTrainedModel):
         self.gradient_checkpointing = False
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
-    @merge_with_config_defaults
-    @capture_outputs
-    def forward(
-        self,
-        input_ids=None,
-        attention_mask=None,
-        position_ids=None,
-        cache=None,
-        inputs_embeds=None,
-        use_cache=None,
-        **kwargs,
-    ):
-        if (inputs_embeds is None) == (input_ids is None):
-            raise ValueError("Supply exactly one of input_ids and inputs_embeds")
-        hidden = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
-        if use_cache and cache is None:
-            cache = DynamicCache(config=self.config)
-        if position_ids is None:
-            offset = cache.get_seq_length() if cache is not None else 0
-            position_ids = (torch.arange(hidden.size(1), device=hidden.device) + offset).unsqueeze(0)
-        mask = create_causal_mask(self.config, hidden, attention_mask, cache, position_ids)
-        rotary = self.rotary_emb(hidden, position_ids)
-        for layer in self.layers:
-            hidden = layer(
-                hidden,
-                attention_mask=mask,
-                cache=cache,
-                position_ids=position_ids,
-                position_embeddings=rotary,
-                use_cache=use_cache,
-                **kwargs,
-            )
-        return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden), cache=cache)
 
-
-class Glm4ForCausalLM(Glm4PreTrainedModel, GenerationMixin):
+class Glm4ForCausalLM(IndexedCausalLMForward, Glm4PreTrainedModel, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -205,50 +166,6 @@ class Glm4ForCausalLM(Glm4PreTrainedModel, GenerationMixin):
         self.vocab_size = config.vocab_size
         self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
         self.post_init()
-
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
-    @can_return_tuple
-    def forward(
-        self,
-        input_ids=None,
-        attention_mask=None,
-        position_ids=None,
-        cache=None,
-        inputs_embeds=None,
-        labels=None,
-        use_cache=None,
-        logits_to_keep=0,
-        **kwargs,
-    ):
-        output = self.model(
-            input_ids=input_ids,
-            inputs_embeds=inputs_embeds,
-            attention_mask=attention_mask,
-            cache=cache,
-            position_ids=position_ids,
-            use_cache=use_cache,
-            return_dict=True,
-            **kwargs,
-        )
-        selection = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
-        logits = self.lm_head(output.last_hidden_state[:, selection])
-        loss = (
-            None
-            if labels is None
-            else self.loss_function(
-                logits=logits,
-                labels=labels,
-                vocab_size=self.vocab_size,
-                **kwargs,
-            )
-        )
-        return CausalLMOutputWithPast(
-            loss=loss,
-            logits=logits,
-            cache=output.cache,
-            hidden_states=output.hidden_states,
-            attentions=output.attentions,
-        )
 
 
 class Glm4ForSequenceClassification(GenericForSequenceClassification, Glm4PreTrainedModel):

@@ -16,15 +16,15 @@
 """Qwen3-Next model configuration"""
 
 from huggingface_hub.dataclasses import strict
-
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
+
+from ..classification_config import DefaultClassifierDropoutConfig
 
 
 @auto_docstring(checkpoint="Qwen/Qwen3-Next-80B-A3B-Instruct")
 @strict
-class Qwen3NextConfig(PreTrainedConfig):
+class Qwen3NextConfig(DefaultClassifierDropoutConfig):
     r"""
     linear_conv_kernel_dim (`int`, *optional*, defaults to 4):
         Kernel size of the convolution used in linear attention layers.

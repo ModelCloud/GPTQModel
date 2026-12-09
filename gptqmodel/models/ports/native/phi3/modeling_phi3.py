@@ -12,10 +12,9 @@ from transformers.modeling_layers import (
     GenericForTokenClassification,
     GradientCheckpointingLayer,
 )
-from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
-from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
-from transformers.utils import can_return_tuple
+from transformers.modeling_outputs import BaseModelOutputWithPast
+from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
@@ -28,10 +27,12 @@ from gptqmodel_torch.nn import apply_partial_rotary_pos_emb as apply_rotary_pos_
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ..auto import NativePreTrainedModel
+from ..causal_lm_forward import SlicedCausalLMForward
+from ..rotary_forward import RotaryEmbeddingForward
 from .configuration_phi3 import Phi3Config
 
 
-class Phi3RotaryEmbedding(nn.Module):
+class Phi3RotaryEmbedding(RotaryEmbeddingForward, nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -44,20 +45,10 @@ class Phi3RotaryEmbedding(nn.Module):
 
     @staticmethod
     def compute_default_rope_parameters(config, device=None, seq_len=None, layer_type=None):
-        width = getattr(config, "head_dim", config.hidden_size // config.num_attention_heads)
+        width = config.head_dim
         width = int(width * config.rope_parameters.get("partial_rotary_factor", 1.0))
         exponent = torch.arange(0, width, 2, device=device).float() / width
         return 1.0 / (config.rope_parameters["rope_theta"] ** exponent), 1.0
-
-    @torch.no_grad()
-    @dynamic_rope_update
-    def forward(self, x, position_ids):
-        with torch.autocast(x.device.type if x.device.type != "mps" else "cpu", enabled=False):
-            phase = position_ids.float().unsqueeze(-1) * self.inv_freq.float()
-            phase = torch.cat([phase, phase], dim=-1)
-            cos = phase.cos() * self.attention_scaling
-            sin = phase.sin() * self.attention_scaling
-        return cos.to(x.dtype), sin.to(x.dtype)
 
 
 class Phi3Attention(nn.Module):
@@ -66,7 +57,7 @@ class Phi3Attention(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         width = config.hidden_size
-        self.head_dim = getattr(config, "head_dim", width // config.num_attention_heads)
+        self.head_dim = config.head_dim
         self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
@@ -212,7 +203,7 @@ class Phi3Model(Phi3PreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden), cache=cache)
 
 
-class Phi3ForCausalLM(Phi3PreTrainedModel, GenerationMixin):
+class Phi3ForCausalLM(SlicedCausalLMForward, Phi3PreTrainedModel, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -224,41 +215,6 @@ class Phi3ForCausalLM(Phi3PreTrainedModel, GenerationMixin):
         self.vocab_size = config.vocab_size
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
         self.post_init()
-
-    @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
-    @can_return_tuple
-    def forward(
-        self,
-        input_ids=None,
-        attention_mask=None,
-        position_ids=None,
-        cache=None,
-        inputs_embeds=None,
-        labels=None,
-        use_cache=None,
-        logits_to_keep=0,
-        **kwargs,
-    ):
-        result = self.model(
-            input_ids=input_ids,
-            attention_mask=attention_mask,
-            position_ids=position_ids,
-            cache=cache,
-            inputs_embeds=inputs_embeds,
-            use_cache=use_cache,
-            **kwargs,
-        )
-        logits = self.lm_head(slice_logits_to_keep(result.last_hidden_state, logits_to_keep))
-        loss = None
-        if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)
-        return CausalLMOutputWithPast(
-            loss=loss,
-            logits=logits,
-            cache=result.cache,
-            hidden_states=result.hidden_states,
-            attentions=result.attentions,
-        )
 
     def prepare_inputs_for_generation(
         self,

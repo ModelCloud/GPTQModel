@@ -11,15 +11,21 @@ from tests.test_standalone_llama import compare_decoding, convert_sharded
 from tests.test_standalone_rwkv import write_tokenizer
 
 
-@pytest.fixture(scope="module", params=[pytest.param((f, m), id=f"{f}-{m}") for f in ("glm4_moe", "sarvam_moe") for m in ("convert", "convert_gptq_v2")])
+@pytest.fixture(scope="module", params=[
+    pytest.param((family, mode), id=f"{family}-{mode}")
+    for family in ("glm4_moe", "sarvam_moe", "param2moe")
+    for mode in ("convert", "convert_gptq_v2", "calibrate_gptq_v2")
+    if family == "param2moe" or mode != "calibrate_gptq_v2"
+])
 def packed(request, tmp_path_factory):
     family, mode = request.param
     root = tmp_path_factory.mktemp(family)
-    norm = mode == "convert"
-    if family == "sarvam_moe":
-        from gptqmodel.models.ports.language_variants import SarvamMoEConfig
+    norm = mode == "convert" or family == "param2moe"
+    fused_layout = family != "glm4_moe"
+    if fused_layout:
+        from gptqmodel.models.ports.language_variants import Param2MoeConfig, SarvamMoEConfig
 
-        config_class = SarvamMoEConfig
+        config_class = Param2MoeConfig if family == "param2moe" else SarvamMoEConfig
     else:
         config_class = Glm4MoeConfig
     cfg = config_class(
@@ -29,7 +35,7 @@ def packed(request, tmp_path_factory):
         n_routed_experts=4, n_group=2, topk_group=1, num_experts_per_tok=2,
         first_k_dense_replace=1, n_shared_experts=1, moe_intermediate_size=32,
         routed_scaling_factor=2.5, norm_topk_prob=norm, num_nextn_predict_layers=1,
-        rope_parameters={"rope_type": "default", "rope_theta": 1e6, "partial_rotary_factor": 1.0 if family == "sarvam_moe" else 0.5},
+        rope_parameters={"rope_type": "default", "rope_theta": 1e6, "partial_rotary_factor": 1.0 if fused_layout else 0.5},
         bos_token_id=1, eos_token_id=2, pad_token_id=0,
     )
     torch.manual_seed(113)
@@ -44,20 +50,21 @@ def packed(request, tmp_path_factory):
     model.save_pretrained(source, max_shard_size="48KB")
     file = source / "model.safetensors.index.json"
     index = json.loads(file.read_text())
-    if family == "sarvam_moe":
-        # Transformers writes the original Sarvam checkpoint layout, including fused GQA rows.
+    if fused_layout:
+        # The source exporter writes each family's original tensor names and fused GQA rows.
         assert "model.layers.0.attention.query_key_value.weight" in index["weight_map"]
         assert "model.layers.1.mlp.gate.expert_bias" in index["weight_map"]
         file = source / "config.json"
         payload = json.loads(file.read_text())
-        payload.update(architectures=["SarvamMoEForCausalLM"], num_experts=payload.pop("n_routed_experts"),
+        architecture = "Param2MoEForCausalLM" if family == "param2moe" else "SarvamMoEForCausalLM"
+        payload.update(architectures=[architecture], num_experts=payload.pop("n_routed_experts"),
                        num_shared_experts=payload.pop("n_shared_experts"), use_qkv_bias=payload.pop("attention_bias"))
         file.write_text(json.dumps(payload))
         from gptqmodel_torch.checkpoint import checkpoint_tensors
-        from gptqmodel_torch.glm4_moe import StandaloneSarvamMoE
+        from gptqmodel_torch.llama import decoder_class
 
         with torch.device("meta"):
-            shell = StandaloneSarvamMoE({**payload, "quantization_config": {
+            shell = decoder_class(payload)({**payload, "quantization_config": {
                 "quant_method": "awq", "version": "gemm", "bits": 4, "group_size": 32,
             }})
         native = model.state_dict()
@@ -96,3 +103,5 @@ def test_router_precision_is_preserved(packed):
     gate = model.model.layers[1].mlp.gate
     assert gate.weight.dtype == gate.e_score_correction_bias.dtype == torch.float32
     torch.testing.assert_close(gate.e_score_correction_bias, torch.tensor([0.1, -0.17, 0.31, -0.23]), rtol=0, atol=0)
+    if model.config["model_type"] == "param2moe":
+        assert model.lm_head.weight is model.model.embed_tokens.weight

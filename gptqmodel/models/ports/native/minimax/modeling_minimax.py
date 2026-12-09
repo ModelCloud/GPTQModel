@@ -6,8 +6,6 @@ import math
 
 import torch
 from torch import nn
-from torch.nn import functional as F
-from gptqmodel_torch.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.masking_utils import create_causal_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
@@ -16,17 +14,20 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
+from gptqmodel_torch.activations import ACT2FN
+
 from ..llama.modeling_llama import (
     LlamaRMSNorm as MiniMaxRMSNorm,
+)
+from ..llama.modeling_llama import (
     LlamaRotaryEmbedding as MiniMaxRotaryEmbedding,
-    eager_attention_forward,
 )
 from ..mistral.modeling_mistral import MistralAttention
 from ..mixtral.modeling_mixtral import (
     MixtralForCausalLM,
+    MixtralForQuestionAnswering,
     MixtralForSequenceClassification,
     MixtralForTokenClassification,
-    MixtralForQuestionAnswering,
     MixtralModel,
     MixtralPreTrainedModel,
     MixtralSparseMoeBlock,
@@ -75,7 +76,7 @@ class MiniMaxLightningAttention(nn.Module):
         self.layer_idx = layer_idx
         self.num_attention_heads = config.num_attention_heads
         self.num_hidden_layers = config.num_hidden_layers
-        self.head_dim = getattr(config, "head_dim", None) or config.hidden_size // config.num_attention_heads
+        self.head_dim = config.head_dim
         self.block_size = config.block_size
         self.layer_type = "linear_attention"
         width = self.num_attention_heads * self.head_dim

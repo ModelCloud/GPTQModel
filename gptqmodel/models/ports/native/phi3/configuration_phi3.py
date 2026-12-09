@@ -22,10 +22,12 @@ from transformers.utils import auto_docstring
 
 from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 
+from ..decoder_geometry import InferredHeadDim
+
 
 @auto_docstring(checkpoint="microsoft/Phi-3-mini-4k-instruct")
 @strict
-class Phi3Config(TokenClassificationConfig):
+class Phi3Config(InferredHeadDim, TokenClassificationConfig):
     r"""
     original_max_position_embeddings (`int`, *optional*, defaults to 4096):
         The maximum sequence length that this model was trained with. This is used to determine the size of the
@@ -64,6 +66,7 @@ class Phi3Config(TokenClassificationConfig):
     intermediate_size: int = 8192
     num_hidden_layers: int = 32
     num_attention_heads: int = 32
+    head_dim: int | None = None
     num_key_value_heads: int | None = None
     resid_pdrop: float | int = 0.0
     embd_pdrop: float | int = 0.0

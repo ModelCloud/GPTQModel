@@ -2,26 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """SmolVLM with masked SigLIP patch encoding and pixel-shuffle projection."""
 
-import math
 
 import torch
 from torch import nn
 
-from .deepseek_vl import _SiglipEncoder
+from .deepseek_vl import _MaskedSiglipEncoder
 from .llava import _ImageTokenDecoder
-from .vision_patches import merge_square_patches, patch_position_ids
-
-
-class _VisionEncoder(_SiglipEncoder):
-    def forward(self, pixels, patch_mask=None, *, feature_layer=None):
-        proj = self.embeddings.patch_embedding
-        grid = proj(pixels.to(dtype=proj.weight.dtype))
-        if patch_mask is None:
-            patch_mask = torch.ones_like(grid[:, 0], dtype=torch.bool)
-        tokens = grid.flatten(2).transpose(1, 2)
-        side = math.isqrt(self.embeddings.position_embedding.num_embeddings)
-        tokens = tokens + self.embeddings.position_embedding(patch_position_ids(patch_mask, side))
-        return self.encode_tokens(tokens, patch_mask.flatten(1)[:, None, None, :], feature_layer=feature_layer)
+from .vision_patches import merge_square_patches
 
 
 class _Connector(nn.Module):
@@ -82,7 +69,7 @@ class StandaloneSmolVLM(_ImageTokenDecoder):
         text["tie_word_embeddings"] = self.tied_weights
         text["quantization_config"] = config.get("quantization_config")
         self.model = nn.Module()
-        self.model.vision_model = _VisionEncoder(vision)
+        self.model.vision_model = _MaskedSiglipEncoder(vision)
         self.model.connector = _Connector(vision["hidden_size"], text["hidden_size"], config.get("scale_factor", 2))
         self._attach_decoder(text)
 

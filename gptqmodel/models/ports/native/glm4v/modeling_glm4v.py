@@ -3,18 +3,19 @@
 """GLM-4V packed vision encoder and multimodal decoder."""
 
 import copy
+
 import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers.modeling_outputs import BaseModelOutputWithPooling
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
-from transformers.vision_utils import get_vision_position_ids, get_vision_attention_seqlens
+from transformers.vision_utils import get_vision_attention_seqlens, get_vision_position_ids
 
 from .. import _qwen2_vision as vision
-from .._qwen2_multimodal import CompositeModel, ConditionalGeneration, MultimodalTextModel, MultimodalRotaryEmbedding
-from ..glm4.modeling_glm4 import Glm4DecoderLayer, Glm4RMSNorm, Glm4Attention, Glm4MLP, Glm4PreTrainedModel
-from ..glm5_next.modeling_glm5_next import Glm5NextVisionPatchMerger, Glm5NextVisionBlock
+from .._qwen2_multimodal import CompositeModel, ConditionalGeneration, MultimodalRotaryEmbedding, MultimodalTextModel
+from ..glm4.modeling_glm4 import Glm4Attention, Glm4DecoderLayer, Glm4MLP, Glm4PreTrainedModel, Glm4RMSNorm
+from ..glm5_next.modeling_glm5_next import Glm5NextVisionBlock, Glm5NextVisionPatchMerger
 from .configuration_glm4v import Glm4vConfig, Glm4vTextConfig, Glm4vVisionConfig
 
 
@@ -97,10 +98,7 @@ class Glm4vTextDecoderLayer(Glm4DecoderLayer):
     mlp_class = Glm4vTextMLP
 
     def __init__(self, config, layer_idx):
-        attention_config = copy.copy(config)
-        attention_config.attention_bias = getattr(config, "attention_bias", True)
-        super().__init__(attention_config, layer_idx)
-        self.self_attn.config = config
+        super().__init__(config, layer_idx)
         self.self_attn.layer_type = "full_attention"
 
 

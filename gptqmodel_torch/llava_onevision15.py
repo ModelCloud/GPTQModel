@@ -105,6 +105,14 @@ def _vision_settings(vision, text_width):
     return options
 
 
+def _media_token_ids(config):
+    ids = config.get("image_token_id", 151655), config.get("video_token_id", 151656)
+    vocab_size = _positive_int(config["text_config"].get("vocab_size"), "text_config.vocab_size")
+    if any(type(token) is not int or not 0 <= token < vocab_size for token in ids) or ids[0] == ids[1]:
+        raise ValueError("OneVision requires distinct image and video IDs in the text vocabulary")
+    return ids
+
+
 class StandaloneLlavaOnevision15(_ImageTokenDecoder):
     vision_options = frozenset({
         "image_grid_thw", "pixel_values_videos", "video_grid_thw", "mm_token_type_ids", "second_per_grid_ts",
@@ -124,14 +132,7 @@ class StandaloneLlavaOnevision15(_ImageTokenDecoder):
             raise ValueError("OneVision requires nested Qwen3 text and RiceViT vision settings")
         self.config = dict(config)
         self.tied_weights = config.get("tie_word_embeddings", False)
-        self.image_token_id = config.get("image_token_id", 151655)
-        self.video_token_id = config.get("video_token_id", 151656)
-        vocab_size = _positive_int(text.get("vocab_size"), "text_config.vocab_size")
-        media_tokens = (self.image_token_id, self.video_token_id)
-        if any(type(token) is not int or not 0 <= token < vocab_size for token in media_tokens) or (
-            self.image_token_id == self.video_token_id
-        ):
-            raise ValueError("OneVision requires distinct image and video IDs in the text vocabulary")
+        self.image_token_id, self.video_token_id = _media_token_ids(config)
         self.model = nn.Module()
         self.model.visual = _OneVisionTower(_vision_settings(vision, text["hidden_size"]))
         settings = {

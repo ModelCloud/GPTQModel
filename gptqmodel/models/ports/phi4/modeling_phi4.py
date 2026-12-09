@@ -254,7 +254,6 @@ class AudioEncoder(native.Phi4MultimodalAudioModel):
         self.gradient_checkpointing = False
 
     def forward(self, hidden_states, mask=None, **kwargs):
-        hidden_states = self.encoder_embedding(hidden_states)
         hidden_states, hs_mask, mask = self.forward_embeddings(hidden_states, mask)
         bs, seq_len, dim = hidden_states.shape
         padding = (-seq_len) % 500 if seq_len > 500 else 0

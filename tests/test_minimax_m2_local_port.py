@@ -402,7 +402,7 @@ def test_released_rotary_width_64_of_128_has_independent_source_equations():
 def test_config_omitting_head_dim_derives_width_from_hidden_size():
     """A MiniMax checkpoint config without head_dim (the class default) must still build."""
     config = tiny_config("minimax", head_dim=None)
-    assert config.head_dim is None
+    assert config.head_dim == config.hidden_size // config.num_attention_heads
     expected = config.hidden_size // config.num_attention_heads
     model = MODEL_MAP["minimax"].loader.from_config(config).eval()
     assert [layer.self_attn.head_dim for layer in model.model.layers] == [expected] * config.num_hidden_layers

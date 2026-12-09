@@ -7,12 +7,12 @@ from torch import nn
 
 from .activations import ACT2FN
 from .checkpoint import rename_checkpoint_keys
+from .deepseek_vl import _MaskedSiglipEncoder
 from .grouped_expert_config import aria_text_config
 from .llama import _MLP, _Layer, _positive_int, _StandaloneDecoder
 from .llava import _ImageTokenDecoder, _normalize_image_checkpoint_index
 from .llava_config import llava_image_token_id
 from .mixtral import SparseExpertMLP, normalize_expert_index
-from .smolvlm import _VisionEncoder
 
 
 class _AriaMLP(SparseExpertMLP):
@@ -141,7 +141,7 @@ class StandaloneAria(_ImageTokenDecoder):
         if kind not in ("idefics3_vision", "aria_vision_model"):
             raise ValueError(f"Unsupported Aria vision encoder {kind!r}")
         self.model = nn.Module()
-        self.model.vision_tower = _VisionEncoder(vision)
+        self.model.vision_tower = _MaskedSiglipEncoder(vision)
         if kind == "aria_vision_model":
             self.model.vision_tower.post_layernorm = nn.Identity()
         queries = config.get("projector_patch_to_query_dict") or {1225: 128, 4900: 256}

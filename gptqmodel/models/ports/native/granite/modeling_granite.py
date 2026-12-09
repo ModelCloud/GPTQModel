@@ -40,7 +40,7 @@ class GraniteRotaryEmbedding(nn.Module):
 
     @staticmethod
     def compute_default_rope_parameters(config, **kwargs):
-        width = getattr(config, "head_dim", config.hidden_size // config.num_attention_heads)
+        width = config.head_dim
         exponent = torch.arange(0, width, 2, dtype=torch.float32, device=kwargs.get("device")) / width
         return 1.0 / (config.rope_parameters["rope_theta"] ** exponent), 1.0
 
@@ -59,7 +59,7 @@ class GraniteAttention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.head_dim = getattr(config, "head_dim", config.hidden_size // config.num_attention_heads)
+        self.head_dim = config.head_dim
         self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
         self.scaling = config.attention_multiplier
         self.attention_dropout = config.attention_dropout

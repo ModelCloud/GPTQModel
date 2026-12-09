@@ -24,7 +24,7 @@ class Glm4MoeAttention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.head_dim = getattr(config, "head_dim", config.hidden_size // config.num_attention_heads)
+        self.head_dim = config.head_dim
         self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
@@ -35,7 +35,7 @@ class Glm4MoeAttention(nn.Module):
         self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.o_proj = nn.Linear(query_width, config.hidden_size, bias=False)
-        if getattr(config, "use_qk_norm", False):
+        if config.use_qk_norm:
             self.q_norm = Glm4MoeRMSNorm(self.head_dim, config.rms_norm_eps)
             self.k_norm = Glm4MoeRMSNorm(self.head_dim, config.rms_norm_eps)
 
@@ -48,7 +48,7 @@ class Glm4MoeAttention(nn.Module):
             return projected.reshape(batch, length, -1, self.head_dim).transpose(1, 2)
 
         query, key = project(self.q_proj), project(self.k_proj)
-        if getattr(self.config, "use_qk_norm", False):
+        if self.config.use_qk_norm:
             query, key = self.q_norm(query), self.k_norm(key)
         query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
         value = project(self.v_proj)

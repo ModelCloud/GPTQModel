@@ -339,6 +339,8 @@ def test_nonconstant_image_features_and_decoder_match_independent_source_equatio
 def test_audio_subsampling_conformer_mask_and_500_frame_unfold_oracle(frames, empty_second):
     model = _model()
     encoder = model.model.embed_tokens_extend.audio_embed.encoder
+    encoder.encoder_embedding.global_mean.copy_(torch.linspace(-1, 2, 8))
+    encoder.encoder_embedding.global_invstd.copy_(torch.linspace(0.2, 0.6, 8))
     features = torch.sin(torch.arange(2 * frames * 8).reshape(2, frames, 8) * 0.013)
     mask = torch.arange(frames)[None] < torch.tensor([frames, 0 if empty_second else frames - 9])[:, None]
     with torch.inference_mode():

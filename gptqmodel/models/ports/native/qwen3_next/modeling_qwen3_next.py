@@ -2,20 +2,29 @@
 # SPDX-License-Identifier: Apache-2.0
 """Qwen3Next hybrid decoder and task heads."""
 
-from dataclasses import dataclass
 
 from torch import nn
-from transformers.modeling_layers import GenericForQuestionAnswering, GenericForSequenceClassification, GenericForTokenClassification
-from transformers.modeling_outputs import BaseModelOutputWithPooling, MoeModelOutputWithPast, MultimodalMoeBaseModelOutputWithPast, MultimodalMoeCausalLMOutputWithPast
+from transformers.modeling_layers import (
+    GenericForQuestionAnswering,
+    GenericForSequenceClassification,
+    GenericForTokenClassification,
+)
+from transformers.modeling_outputs import MoeModelOutputWithPast
 from transformers.utils.output_capturing import OutputRecorder
 
 from gptqmodel.utils.leapquant import LeapQuantGenerationMixin
 
-from .._qwen_delta import GatedDeltaNet, GatedRMSNorm, OffsetRMSNorm, l2norm, torch_chunk_gated_delta_rule, torch_recurrent_gated_delta_rule
-from .._qwen_hybrid import HybridAttention, HybridDecoderLayer, HybridMoE, HybridMultimodalRotaryEmbedding, HybridPreTrainedModel, HybridRotaryEmbedding, HybridTextModel, apply_rotary_pos_emb
-from ..qwen2.modeling_qwen2 import Qwen2ForCausalLM, eager_attention_forward
+from .._qwen_delta import GatedDeltaNet, GatedRMSNorm, OffsetRMSNorm
+from .._qwen_hybrid import (
+    HybridAttention,
+    HybridDecoderLayer,
+    HybridMoE,
+    HybridPreTrainedModel,
+    HybridRotaryEmbedding,
+    HybridTextModel,
+)
 from ..qwen2_moe.modeling_qwen2_moe import Qwen2MoeMLP
-from ..qwen3_moe.modeling_qwen3_moe import Qwen3MoeExperts, Qwen3MoeForCausalLM, Qwen3MoeTopKRouter, load_balancing_loss_func
+from ..qwen3_moe.modeling_qwen3_moe import Qwen3MoeExperts, Qwen3MoeForCausalLM, Qwen3MoeTopKRouter
 from .configuration_qwen3_next import Qwen3NextConfig
 
 
@@ -113,7 +122,7 @@ class Qwen3NextForTokenClassification(GenericForTokenClassification, Qwen3NextPr
         Qwen3NextPreTrainedModel.__init__(self, config)
         self.model = Qwen3NextModel(config)
         self.num_labels = config.num_labels
-        self.dropout = nn.Dropout(getattr(config, "classifier_dropout", None) or 0.1)
+        self.dropout = nn.Dropout(config.classifier_dropout)
         self.score = nn.Linear(config.hidden_size, config.num_labels, bias=True)
         self.post_init()
 

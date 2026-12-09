@@ -36,6 +36,8 @@ def _drain(dispatcher, count):
 )
 def test_gemma_commits_only_encoder_kv_and_matches_native_sample(device):
     model = _gemma().to(device)
+    for stack in (model.model.encoder.language_model, model.model.decoder):
+        assert all(layer.mlp.gate_proj.out_features == 24 for layer in stack.layers)
     ids = torch.tensor([[4, 5, 6, 7, 8, 9, 10, 11, 12], [12, 11, 10, 9, 8, 7, 6, 5, 4]], device=device)
     options = {"max_denoising_steps": 2}
     torch.manual_seed(27)

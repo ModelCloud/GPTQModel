@@ -30,6 +30,23 @@ with torch.inference_mode():
     logits = model(input_ids=torch.tensor([[1, 2, 3]])).logits
 ```
 
+## Dream v0
+
+The `dream` route recognizes the published `Dream` checkpoint type and `DreamModel` architecture. Convert the Instruct or Base 7B BF16 checkpoint to INT4 AWQ GEMM or GPTQ v2. Sequential GPTQ also takes unpadded token-ID rows, which can include the model's mask token to calibrate denoising activations. Both release indexes contain 339 tensors and 196 packable projections. Their canonical name and shape SHA-256 is `0dc452da980466275cacb3cbd86f64cc6bf2dd61fda70fa8a42ab50f678b7928`. [Instruct checkpoint](https://huggingface.co/Dream-org/Dream-v0-Instruct-7B/tree/05334cb9faaf763692dcf9d8737c642be2b2a6ae) · [Base checkpoint](https://huggingface.co/Dream-org/Dream-v0-Base-7B/tree/6572adb5535263e4d1a337b56942ba48b6dee2a9)
+
+Pass a rank-two token-ID tensor to `model.diffusion_generate(input_ids, max_new_tokens=32, steps=16, alg="entropy")`. The result includes the original prompt followed by the completed canvas. The converter copies the checkpoint's generation settings and tokenizer assets. Prepare token IDs with a tokenizer that understands the publisher's `vocab.json` and `merges.txt` assets.
+
+```mermaid
+flowchart LR
+    A[Prompt token IDs] --> B[Append mask tokens]
+    B --> C[Bidirectional packed model]
+    C --> D[Shift logits and refine masked positions]
+    D -->|Remaining steps| C
+    D -->|Final step| E[Emit completed tokens]
+```
+
+`model.continuous_dispatch(generation_kwargs={"steps": 16, "alg": "entropy"})` accepts concurrent requests and groups compatible prompt lengths, budgets, and EOS settings. Each dispatch step advances one denoising pass per active cohort. A request emits tokens after its final pass. Mutable canvas tokens can change the context of every prompt position, so Dream recomputes keys and values at each pass and does not retain paged KV or share radix prefixes.
+
 ## Ricursive Ripple
 
 The `ricursive` route converts the BF16 Ripple-65B Preview and Base Preview checkpoint layouts to INT4 AWQ GEMM or GPTQ v2. Sequential GPTQ accepts unpadded token IDs and records the blended value projection input independently of query and key. Both BF16 releases contain 1,203 tensors, including 640 packable projections. Their canonical tensor name and shape SHA-256 is `42ea993abc96d415e59d0e3a7c50798541f952a7e9aaa34b45a980fbc9ba715e`. [Pinned Preview](https://huggingface.co/ricursiveAI/Ripple-65B-Preview/tree/d58dbcf43344e27494a40cec6727e180450f4a6b) · [Pinned Base Preview](https://huggingface.co/ricursiveAI/Ripple-65B-Base-Preview/tree/6187d1108a25fcc31681ec942ec3c581721b9fe1)
@@ -72,6 +89,7 @@ input_ids = tokenizer.encode("Hello", add_special_tokens=True)
 | `tokenizer.json` | `serialized` (default) | The graph supplies normalization, vocabulary, post-processing and decoding. |
 | Binary SentencePiece model | `sentencepiece` | Pass `add_bos` or `add_eos` to select special-token insertion. |
 | BPE rank file | `tiktoken` | Supply the checkpoint's `pattern` and `special_tokens`. Pass `expected_hash` to verify the vocabulary. |
+| Qwen BPE `vocab.json` | `qwen_bpe` | Pass local `merges_file` and `tokenizer_config_file` paths. |
 
 Standalone conversion now copies `spiece.model`, `sentencepiece.bpe.model`, `source.spm`, `target.spm` and `target_vocab.json` into the packed directory alongside the previously supported tokenizer assets. Pass the local file and its format explicitly. For raw engines, apply the checkpoint's vocabulary mapping and prompt formatting when the model requires them.
 
@@ -408,6 +426,31 @@ flowchart LR
 Supply `pixel_values` with shape `[batch, tiles, 3, 512, 512]` and a `pixel_attention_mask` for padded tile slots. Expand each tile to 64 image placeholder IDs for the 500M coarse route or 256 for the 500M fine route and the 2B release. For fine prefill, pass an all-true `tile_fine_mask` with one entry per batch row. The 500M model exposes `predict_fine_route` to select the route before expanding placeholders. Pass the prepared tensors as `processor_inputs` to continuous dispatch. Raw page preparation and calibrated GPTQ remain on the integrated path.
 
 The full physical archives contain 543 tensors for 500M and 721 for 2B, including 39 multi-token prediction tensors per release. The 500M checkpoint stores the tied vocabulary once. The 2B checkpoint stores both names with identical values. [Pinned 500M release](https://huggingface.co/ibm-granite/granite-docling-v2-500m/tree/5c755096c2bda47ca448794fb842f758dd959a58) · [Pinned 2B release](https://huggingface.co/ibm-granite/granite-docling-v2-2b/tree/1188de9c73d1944d15bbd03ea8691fffe9d1ac09)
+
+## Phi-4 multimodal
+
+The `phi4mm` route packs the 128 base text projections in Microsoft's released checkpoint as INT4 AWQ GEMM or GPTQ v2. The tied embeddings, SigLIP image tower, Conformer audio tower, projector, and the released speech and vision LoRA matrices stay in floating point. The `phi4_multimodal` route also accepts the native dense layout with its corresponding image and audio tensor names. [Pinned Microsoft release](https://huggingface.co/microsoft/Phi-4-multimodal-instruct/tree/93f923e1a7727d1c4f446756212d9d3e8fcc5d81)
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Weight-only conversion and reload | Unsupported | AWQ GEMM and GPTQ v2 |
+| Generation from prepared images or speech | Integrated Phi-4 loader | Cached continuation and continuous dispatch |
+| Text generation | Integrated Phi-4 loader | Packed Phi-3 decoder with partial LongRoPE |
+
+```mermaid
+flowchart LR
+    A[Prepared image tiles and patch masks] --> B[SigLIP and spatial tile merge]
+    C[Prepared mel frames and lengths] --> D[Conformer and audio projection]
+    B --> E[Replace media token embeddings]
+    D --> E
+    E --> F[Packed decoder plus request-local LoRA]
+    G[Text token IDs] --> F
+    F --> H[Paged KV and continuous dispatch]
+```
+
+The runtime accepts `image_pixel_values`, `image_sizes`, and `image_attention_mask` for prepared image tiles. For speech use `audio_input_features`, `audio_embed_sizes`, and an optional `audio_attention_mask`. The released processor's `input_image_embeds` and `input_audio_embeds` spellings also work. Pass expanded prompt IDs with one placeholder per feature. Each conditioned request retains its own inputs and KV pages, including its speech or vision adapter selection. Text-only requests use the base weights. The released LongRoPE configuration prefills complete prompts so the rotary regime reflects prompt length. Raw media preprocessing and activation-calibrated quantization remain integrated operations.
+
+The published `phi4mm` layout covers 2,047 tensors with a canonical name and shape SHA-256 digest of `bfb6eef2cf1ba2091699da5ccb02b76a612a3126a4647325eda8f08be4135f75`. The integrated legacy audio path also applies the checkpoint's mean and inverse standard deviation once, matching the standalone path and the published reference.
 
 ## Decode a Whisper segment
 
@@ -1785,6 +1828,30 @@ flowchart LR
 
 Each attention and MLP branch reads a learned collapse of the residual streams. Its scaled update is added to a balanced mix of the old streams. The released FP32 expert correction remains FP32 on reload. When calibration is enabled, the layerwise worker replays the same collapse and routing before measuring projection input rows. Standalone AWQ GEMM conversion uses the existing weight-only packing policy.
 
+## Reformer
+
+The `reformer` route converts the causal Crime and Punishment and Enwik8 checkpoints from safetensors to weight-only INT4 AWQ GEMM or GPTQ v2. The original publishers distribute legacy archives. For standalone conversion, first export the trusted weights as safetensors. All attention and feed-forward projections are packed. Position and token embeddings, layer norms, and the language head stay dense. [Crime and Punishment](https://huggingface.co/google/reformer-crime-and-punishment/tree/8fcd50a33ea773f3bacf3fecdf193c9ca2c060ac) · [Enwik8](https://huggingface.co/google/reformer-enwik8/tree/852b2f5e8109e6b6714d978857c19fd87dc8be60)
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Weight-only conversion and reload | Unsupported | AWQ GEMM and GPTQ v2 |
+| Activation-calibrated GPTQ | Integrated model | Sequential GPTQ with unpadded token-ID samples |
+| Causal generation with local and LSH attention | Integrated model | CPU and CUDA with one-token cached continuation and continuous dispatch |
+
+```mermaid
+flowchart LR
+    A[Token IDs] --> B[Position embeddings and two residual streams]
+    B --> C[ReformerLayer]
+    C --> D[Local chunks or stable LSH buckets]
+    D --> E[Packed projections and LM head]
+    D --> F[Request-private pages and hash state]
+    F --> D
+```
+
+Continuous dispatch evaluates each prompt with its full chunk layout. Page storage retains normalized attention inputs. LSH bucket IDs, bucket factors, and the seed remain request-local. Sorting can move prior tokens between chunks when the prompt length changes, so requests retain private pages even when their token IDs share a prefix. Callers pass token IDs and opt into caching for one-token continuation.
+
+GPTQ calibration replays the two residual streams, the local or LSH attention layout, and each feed-forward layer in checkpoint order. Only attention operands are padded to chunk boundaries, so projection statistics count live tokens. Calibration fixes the hash seed across replay passes. It uses zero when the checkpoint leaves the seed unset.
+
 ## ZAYA1
 
 Standalone ZAYA1 converts the published BF16 and FP32 checkpoint layouts to weight-only INT4 AWQ GEMM or GPTQ v2. It handles the original alternating attention and expert block names and the reshaped Hugging Face names. The original per-block pretraining descriptors determine the runtime layer count and dimensions. Both checkpoint layouts write the same packed projection names.
@@ -1814,6 +1881,25 @@ The 8B releases normalize to 3,123 tensor names and shapes with SHA-256 `ba2da18
 
 Numerical checks used two published layers per slice. The 8B slices retain all 16 experts. The 74B slice retains the published width, one sliding layer, one full layer, and four experts per layer. Both formats crossed the released 4,097-slot window on GB10.
 
+## Param2MoE text generation
+
+The `param2moe` route shares the GLM-4 MoE decoder and Sarvam's checkpoint normalization. The loader splits the original fused query, key, and value rows using the configured head counts. It maps the embedding, attention output and norms, and expert correction to their canonical names. Routed and shared MLP projections are packed, and the correction, router weights, and tied embedding remain floating point.
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Checkpoint conversion | Integrated GLM-4 MoE port | INT4 AWQ GEMM or GPTQ v2 weight-only conversion, or sequential GPTQ from unpadded token IDs |
+| Text generation | Integrated GLM-4 MoE port | Cached CPU and CUDA decoding, continuous dispatch, and radix prefix reuse |
+
+```mermaid
+flowchart LR
+    A[Param2 checkpoint] --> B[Normalize names and split fused QKV rows]
+    B --> C[Pack attention and MLP projections]
+    C --> D[GLM-4 MoE decoder]
+    D --> E[Paged KV and continuous dispatch]
+```
+
+The publisher specifies one dense layer, 20 sparse layers, 64 routed experts, and two shared experts. The public derived checkpoint inventories resolve to 4,113 tensor names and shapes with 3,987 packable projections. The official Safetensors index and shards require publisher access. [BharatGen release](https://huggingface.co/bharatgenai/Param2-17B-A2.4B-Thinking/tree/a49618234cc317129db8c77778973d3b2bb0d6d1) · [Derived Safetensors index](https://huggingface.co/neuralnets/Param2-17B-A2.4B-Thinking-4bit/tree/8fbb7dd68ad90124cd09867ad82c338c963542b6) · [F16 GGUF derivative](https://huggingface.co/arunmcops/Param2-17B-A2.4B-Thinking-GGUF/tree/2245b8460a7956d2153815b7495880a804c1ae5a)
+
 ## LLaVA-OneVision-1.5
 
 The `llava_onevision1_5` route reads the published RiceViT and Qwen3 tensor names and their canonical equivalents. Weight-only conversion packs the 252 text projections in each of the 4B and 8B Instruct releases. The vision encoder, merger, embeddings, and output head stay dense. [4B Instruct](https://huggingface.co/Deep-VLM/LLaVA-OneVision-1.5-4B-Instruct-hf/tree/a0e80894787a0f0eb801dd4dfd5ad2a15a09902b) · [8B Instruct](https://huggingface.co/Deep-VLM/LLaVA-OneVision-1.5-8B-Instruct-hf/tree/b506cb01dc6110ec5436f28f86eacb3d067e3d6d)
@@ -1833,7 +1919,20 @@ flowchart LR
     D --> F[Paged KV and continuous dispatch]
 ```
 
-Pass `pixel_values` and `image_grid_thw` for images, or `pixel_values_videos` and `video_grid_thw` for video. Use one flattened floating-point row per patch and one `[frames, height, width]` grid row per item. The expanded prompt needs one media token per spatially merged patch group. The scheduler snapshots the prepared inputs and keeps media KV private to their request. Text-only requests can reuse radix prefix pages. Prepare raw media and expand prompt placeholders before calling the runtime.
+`OneVision15Processor.from_checkpoint(path)` reads the local processor sidecars and the serialized Tokenicer asset. It accepts one rendered prompt with a `<|image_pad|>` or `<|video_pad|>` marker per media item. Pass RGB images as uint8 CHW tensors or Pillow images. Pass each decoded video as a uint8 `[frames, 3, height, width]` tensor. It resizes and normalizes the media, expands each marker, and returns CPU tensors. Render the chat template and select video frames before calling the processor.
+
+```python
+from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch.onevision15_processor import OneVision15Processor
+
+processor = OneVision15Processor.from_checkpoint(packed_path)
+row = processor(rendered_prompt, images=[image], videos=[frames])
+model = load_checkpoint(packed_path, device="cuda")
+dispatch = model.continuous_dispatch()
+dispatch.submit("request", row["input_ids"][0].tolist(), processor_inputs=row, max_new_tokens=32)
+```
+
+Callers with prepared inputs can pass `pixel_values` and `image_grid_thw` for images or `pixel_values_videos` and `video_grid_thw` for video. The scheduler snapshots the prepared inputs and keeps media KV private to their request. Text-only requests can reuse radix prefix pages.
 
 For sequential GPTQ, pass an iterable to `quantize_checkpoint(..., calibration_data=rows, checkpoint_format="gptq_v2")`. Each row can be a text token sequence or a mapping with `input_ids` and the prepared media fields. An optional `attention_mask` must match the IDs and contain all ones. The standalone converter captures the language input after RiceViT replaces the media placeholders. It releases vision weights before replaying the existing Qwen3 calibration plan. The packed checkpoint keeps the vision encoder and merger in their source precision.
 

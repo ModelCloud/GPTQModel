@@ -28,9 +28,10 @@ def load_tokenizer(asset_file, *, asset_format="serialized", **options):
     """Load a local tokenizer asset through the separately installed Tokenicer wheel.
 
     Use ``serialized`` for tokenizer.json, ``sentencepiece`` for a binary model,
-    and ``tiktoken`` for a rank file. Options go directly to the selected factory.
+    ``tiktoken`` for a rank file, or ``qwen_bpe`` for Qwen vocabulary and merges.
+    Options go directly to the selected factory.
     """
-    if asset_format not in ("serialized", "sentencepiece", "tiktoken"):
+    if asset_format not in ("serialized", "sentencepiece", "tiktoken", "qwen_bpe"):
         raise ValueError(f"Unsupported tokenizer asset format {asset_format!r}")
     try:
         import tokenicer_serialized

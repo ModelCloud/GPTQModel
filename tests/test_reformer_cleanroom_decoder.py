@@ -5,7 +5,7 @@ import torch
 from transformers import AutoConfig, AutoModelForCausalLM
 
 from gptqmodel.models.definitions.reformer import ReformerQModel
-from gptqmodel.models.ports.reformer import ReformerConfig, ReformerModelWithLMHead
+from gptqmodel.models.ports.reformer import ReformerCache, ReformerConfig, ReformerModelWithLMHead
 
 
 def test_reformer_decoder_requires_autoregressive_checkpoint():
@@ -28,7 +28,7 @@ def test_chunked_autoregressive_reformer_checkpoint(tmp_path, positional):
         full = model(ids, attention_mask=ids.ne(0))
         torch.testing.assert_close(full.logits, ref(ids, attention_mask=ids.ne(0)).logits)
         # The short-prefix continuation can be compared to full-context logits.
-        prefix = model(ids[:, :2])
+        prefix = model(ids[:, :2], cache=ReformerCache())
         actual = model(ids[:, 2:3], past_buckets_states=prefix.past_buckets_states)
         torch.testing.assert_close(actual.logits, ref(ids[:, :3]).logits[:, -1:])
         assert model.generate(ids[:1], max_new_tokens=2).shape == (1, 11)

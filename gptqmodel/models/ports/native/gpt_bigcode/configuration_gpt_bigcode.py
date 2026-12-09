@@ -16,14 +16,14 @@
 """GPTBigCode configuration"""
 
 from huggingface_hub.dataclasses import strict
-
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
+
+from ..classification_config import DefaultClassifierDropoutConfig
 
 
 @auto_docstring(checkpoint="bigcode/gpt_bigcode-santacoder")
 @strict
-class GPTBigCodeConfig(PreTrainedConfig):
+class GPTBigCodeConfig(DefaultClassifierDropoutConfig):
     r"""
     scale_attn_weights (`bool`, *optional*, defaults to `True`):
         Scale attention weights by dividing by sqrt(hidden_size)..

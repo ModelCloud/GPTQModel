@@ -31,23 +31,34 @@ def _rotary_head_dim(config):
     return _positive_int(head_dim, "head_dim")
 
 
-def phi3_config(config):
+def phi3_config(config, *, multimodal=False):
     rotary = rotary_parameters(config)
     if not isinstance(rotary, dict):
         raise ValueError("Expected a Phi-3 rotary configuration")
     kind = rotary.get("rope_type", rotary.get("type", "default"))
-    if kind not in ("default", "longrope", "su") or rotary.get("type", kind) != kind:
+    kinds = ("default", "longrope", "su", "yarn") if multimodal else ("default", "longrope", "su")
+    if kind not in kinds or rotary.get("type", kind) != kind:
         raise ValueError(f"Unsupported Phi-3 rotary type {kind!r}")
     if any(config.get(key) for key in ("attention_bias", "mlp_bias", "vision_config", "num_local_experts")):
         raise ValueError("StandalonePhi3 requires bias-free dense text decoder projections")
+    fraction = _positive_float(
+        rotary.get("partial_rotary_factor", config.get("partial_rotary_factor", 1)), "partial_rotary_factor",
+    )
+    head_dim = _rotary_head_dim(config)
+    rotary_width = int(fraction * head_dim)
+    if fraction > 1 or (fraction != 1 and not multimodal) or rotary_width < 2 or rotary_width % 2:
+        raise ValueError("Unexpected Phi-3 rotary width")
     config = config.copy()
     config.setdefault("rms_norm_eps", 1e-5)
     if kind == "default":
-        return config, None
+        if fraction != 1:
+            config["rope_parameters"] = {"rope_theta": rotary.get("rope_theta", config.get("rope_theta", 10000.0))}
+            config["partial_rotary_factor"] = 1
+        return config, None, rotary_width
     if rotary.keys() - {
         "rope_type", "type", "rope_theta", "partial_rotary_factor", "original_max_position_embeddings",
         "factor", "attention_factor", "short_factor", "long_factor",
-    } or rotary.get("partial_rotary_factor", config.get("partial_rotary_factor", 1)) != 1:
+    }:
         raise ValueError("Unexpected Phi-3 LongRoPE parameters")
     original_length = _positive_int(
         rotary.get("original_max_position_embeddings", config.get("original_max_position_embeddings")),
@@ -60,12 +71,13 @@ def phi3_config(config):
     factor = maximum / original_length if factor is None else _positive_float(factor, "factor")
     scale = rotary.get("attention_factor")
     if scale is None:
-        scale = math.sqrt(1 + math.log(max(1, factor)) / math.log(original_length))
+        stretch = math.log(max(1, factor))
+        scale = 1 + 0.1 * stretch if kind == "yarn" else math.sqrt(1 + stretch / math.log(original_length))
     scale = _positive_float(scale, "attention_factor")
-    head_dim = _rotary_head_dim(config)
-    factors = tuple(frequency_factors(rotary, name, head_dim) for name in ("short_factor", "long_factor"))
+    factors = tuple(frequency_factors(rotary, name, rotary_width) for name in ("short_factor", "long_factor"))
     config["rope_parameters"] = {"rope_theta": rotary.get("rope_theta", config.get("rope_theta", 10000.0))}
-    return config, Phi3LongRoPE(original_length, scale, factors)
+    config["partial_rotary_factor"] = 1
+    return config, Phi3LongRoPE(original_length, scale, factors), rotary_width
 
 
 _SPARSEMIXER_DEFAULTS = {

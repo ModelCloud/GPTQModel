@@ -14,15 +14,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..decoder_geometry import InferredHeadDim
+
 
 @auto_docstring(checkpoint="ibm-granite/granite-swash-2b")
 @strict
-class GraniteSWAConfig(PreTrainedConfig):
+class GraniteSWAConfig(InferredHeadDim, PreTrainedConfig):
     r"""
     sliding_window (`int`, *optional*, defaults to 128):
         Size of the sliding attention window used by layers whose `layer_types` entry is
@@ -74,6 +75,7 @@ class GraniteSWAConfig(PreTrainedConfig):
     intermediate_size: int = 8192
     num_hidden_layers: int = 24
     num_attention_heads: int = 20
+    head_dim: int | None = None
     num_key_value_heads: int | None = 4
     hidden_act: str = "silu"
     max_position_embeddings: int = 8192

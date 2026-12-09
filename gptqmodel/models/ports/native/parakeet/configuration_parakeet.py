@@ -15,7 +15,6 @@
 # limitations under the License.
 
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
 
@@ -161,6 +160,7 @@ class ParakeetRNNTConfig(PreTrainedConfig):
     """
 
     model_type = "parakeet_rnnt"
+    durations: list[int] | tuple[int, ...] = ()
     sub_configs_defaults = {"encoder_config": ParakeetEncoderConfig}
 
     vocab_size: int = 8193

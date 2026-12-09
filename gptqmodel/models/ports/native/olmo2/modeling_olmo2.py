@@ -8,10 +8,9 @@ from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
 from transformers.modeling_layers import GenericForSequenceClassification, GradientCheckpointingLayer
-from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
-from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
-from transformers.utils import can_return_tuple
+from transformers.modeling_outputs import BaseModelOutputWithPast
+from transformers.modeling_rope_utils import dynamic_rope_update
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
@@ -25,25 +24,13 @@ from gptqmodel_torch.nn import rms_norm_with_float32_gain
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ..auto import NativePreTrainedModel
+from ..causal_lm_forward import SlicedCausalLMForward528
+from ..decoder_forward import PostNormDecoderForward
+from ..decoder_rotary import DecoderRotaryEmbedding
 from .configuration_olmo2 import Olmo2Config
 
 
-class Olmo2RotaryEmbedding(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        self.config = config
-        self.original_max_seq_len = self.max_seq_len_cached = config.max_position_embeddings
-        self.rope_type = config.rope_parameters["rope_type"]
-        initialize = ROPE_INIT_FUNCTIONS.get(self.rope_type, self.compute_default_rope_parameters)
-        inv_freq, self.attention_scaling = initialize(config)
-        self.register_buffer("inv_freq", inv_freq, persistent=False)
-        self.register_buffer("original_inv_freq", inv_freq.clone(), persistent=False)
-
-    @staticmethod
-    def compute_default_rope_parameters(config, **kwargs):
-        powers = torch.arange(0, getattr(config, "head_dim", config.hidden_size // config.num_attention_heads), 2, dtype=torch.float32, device=kwargs.get("device"))
-        return 1 / (config.rope_parameters["rope_theta"] ** (powers / getattr(config, "head_dim", config.hidden_size // config.num_attention_heads))), 1.0
-
+class Olmo2RotaryEmbedding(DecoderRotaryEmbedding):
     @torch.no_grad()
     @dynamic_rope_update
     def forward(self, x, position_ids):
@@ -67,7 +54,7 @@ class Olmo2Attention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.head_dim = getattr(config, "head_dim", config.hidden_size // config.num_attention_heads)
+        self.head_dim = config.head_dim
         self.scaling = self.head_dim ** -0.5
         self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
         self.attention_dropout = config.attention_dropout
@@ -112,7 +99,7 @@ class Olmo2MLP(nn.Module):
         return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
 
 
-class Olmo2DecoderLayer(GradientCheckpointingLayer):
+class Olmo2DecoderLayer(PostNormDecoderForward, GradientCheckpointingLayer):
     attention_class = Olmo2Attention
     norm_class = Olmo2RMSNorm
     mlp_class = Olmo2MLP
@@ -124,13 +111,6 @@ class Olmo2DecoderLayer(GradientCheckpointingLayer):
         self.mlp = self.mlp_class(config)
         self.post_attention_layernorm = self.norm_class(self.hidden_size, config.rms_norm_eps)
         self.post_feedforward_layernorm = self.norm_class(self.hidden_size, config.rms_norm_eps)
-
-    def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=False,
-                position_embeddings=None, **kwargs):
-        update, _ = self.self_attn(hidden_states, position_embeddings=position_embeddings,
-                                   attention_mask=attention_mask, cache=cache, position_ids=position_ids, **kwargs)
-        hidden_states = hidden_states + self.post_attention_layernorm(update)
-        return hidden_states + self.post_feedforward_layernorm(self.mlp(hidden_states))
 
 
 class Olmo2PreTrainedModel(NativePreTrainedModel):
@@ -176,7 +156,7 @@ class Olmo2Model(Olmo2PreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden), cache=cache)
 
 
-class Olmo2ForCausalLM(Olmo2PreTrainedModel, GenerationMixin):
+class Olmo2ForCausalLM(SlicedCausalLMForward528, Olmo2PreTrainedModel, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -188,17 +168,6 @@ class Olmo2ForCausalLM(Olmo2PreTrainedModel, GenerationMixin):
         self.vocab_size = config.vocab_size
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
         self.post_init()
-
-    @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
-    @can_return_tuple
-    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
-                labels=None, use_cache=None, logits_to_keep=0, **kwargs):
-        output = self.model(input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
-                            cache=cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs)
-        logits = self.lm_head(slice_logits_to_keep(output.last_hidden_state, logits_to_keep))
-        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs) if labels is not None else None
-        return CausalLMOutputWithPast(loss=loss, logits=logits, cache=output.cache,
-                                      hidden_states=output.hidden_states, attentions=output.attentions)
 
 
 class Olmo2ForSequenceClassification(GenericForSequenceClassification, Olmo2PreTrainedModel):

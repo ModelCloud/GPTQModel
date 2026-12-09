@@ -11,6 +11,11 @@ from torch.nn import functional as F
 from .checkpoint_metadata import checkpoint_config
 
 
+_RGB_MEAN = (0.48145466, 0.4578275, 0.40821073)
+_RGB_STD = (0.26862954, 0.26130258, 0.27577711)
+_RESAMPLE_MODES = {0: "nearest-exact", 2: "bilinear", 3: "bicubic"}
+
+
 def center_crop(image, height, width):
     """Take a centered crop on the final two axes, padding missing pixels with zeros."""
     if height is None or width is None:
@@ -62,6 +67,50 @@ def _rgb_tensor(image, convert_rgb):
     )
 
 
+def _resize_rgb(batch, size, mode):
+    if size is None or batch.shape[-2:] == size:
+        return batch
+    # ATen provides native byte bicubic on CPU and optimized byte bilinear on SIMD CPUs.
+    native = mode == "nearest-exact" or batch.device.type == "cpu" and (
+        mode == "bicubic" or platform.machine() in ("arm64", "aarch64")
+        or torch.backends.cpu.get_cpu_capability() in ("AVX2", "AVX512")
+    )
+    options = {} if mode == "nearest-exact" else {"antialias": True, "align_corners": False}
+    values = F.interpolate(batch if native else batch.float(), size=size, mode=mode, **options)
+    return values if native else values.clamp_(0, 255).round_().to(torch.uint8)
+
+
+def _rgb_normalization(config):
+    scale = config.get("rescale_factor", 1 / 255) if config.get("do_rescale", True) else None
+    normalize = config.get("do_normalize", True)
+    mean = config.get("image_mean", _RGB_MEAN)
+    std = config.get("image_std", _RGB_STD)
+    if normalize:
+        for values, name in ((mean, "image_mean"), (std, "image_std")):
+            channels = [values] if isinstance(values, (int, float)) else values
+            if (
+                not isinstance(channels, (tuple, list)) or len(channels) not in (1, 3)
+                or not all(
+                    isinstance(v, (float, int)) and math.isfinite(v) and (name != "image_std" or v != 0)
+                    for v in channels
+                )
+            ):
+                raise ValueError(f"Invalid RGB normalization parameter {name}")
+    if scale is not None and (not math.isfinite(scale) or scale == 0):
+        raise ValueError("Expected a finite nonzero RGB rescale_factor")
+    return scale, normalize, mean, std
+
+
+def _normalize_rgb(batch, scale, normalize, mean, std):
+    if normalize:
+        mean = torch.as_tensor(mean, dtype=torch.float32, device=batch.device).reshape(-1, 1, 1)
+        std = torch.as_tensor(std, dtype=torch.float32, device=batch.device).reshape(-1, 1, 1)
+        if scale is not None:
+            mean, std = mean * (1 / scale), std * (1 / scale)
+        return (batch.float() - mean) / std
+    return batch if scale is None else batch * scale
+
+
 class ClipImagePreprocessor:
     """Return batched NCHW pixel_values from Pillow images or uint8 RGB CHW/NCHW tensors."""
 
@@ -88,50 +137,18 @@ class ClipImagePreprocessor:
         size = 224 if config.get("use_square_size") else config.get("size", 224)
         self.size = _size(size, not config.get("use_square_size")) if config.get("do_resize", True) else None
         self.crop = _size(config.get("crop_size", 224), False) if config.get("do_center_crop", True) else None
-        self.mode = {0: "nearest-exact", 2: "bilinear", 3: "bicubic"}.get(config.get("resample", 3))
+        self.mode = _RESAMPLE_MODES.get(config.get("resample", 3))
         if self.size and self.mode is None:
             raise ValueError("Standalone CLIP supports nearest, bilinear, and bicubic resizing")
         self.convert_rgb = config.get("do_convert_rgb", True)
-        self.scale = config.get("rescale_factor", 1 / 255) if config.get("do_rescale", True) else None
-        self.normalize = config.get("do_normalize", True)
-        self.mean = config.get("image_mean", [0.48145466, 0.4578275, 0.40821073])
-        self.std = config.get("image_std", [0.26862954, 0.26130258, 0.27577711])
-        if self.normalize:
-            for values, name in ((self.mean, "image_mean"), (self.std, "image_std")):
-                channels = [values] if isinstance(values, (int, float)) else values
-                if (
-                    not isinstance(channels, (tuple, list))
-                    or len(channels) not in (1, 3)
-                    or not all(
-                        isinstance(v, (float, int)) and math.isfinite(v) and (name != "image_std" or v != 0)
-                        for v in channels
-                    )
-                ):
-                    raise ValueError(f"Invalid RGB normalization parameter {name}")
-        if self.scale is not None and (not math.isfinite(self.scale) or self.scale == 0):
-            raise ValueError("Expected a finite nonzero CLIP rescale_factor")
+        self.scale, self.normalize, self.mean, self.std = _rgb_normalization(config)
 
     def _resize(self, image):
         h, w = image.shape[-2:]
         target = self.size
         if isinstance(target, int):
             target = (target, target * w // h) if h <= w else (target * h // w, target)
-        if target is None or target == (h, w):
-            return image
-        # ATen provides native byte bicubic on CPU and optimized byte bilinear on SIMD CPUs.
-        native = (
-            self.mode == "nearest-exact"
-            or image.device.type == "cpu"
-            and (
-                self.mode == "bicubic"
-                or platform.machine() in ("arm64", "aarch64")
-                or torch.backends.cpu.get_cpu_capability() in ("AVX2", "AVX512")
-            )
-        )
-        values = image if native else image.float()
-        options = {} if self.mode == "nearest-exact" else {"antialias": True, "align_corners": False}
-        values = F.interpolate(values.unsqueeze(0), size=target, mode=self.mode, **options)[0]
-        return values if native else values.clamp_(0, 255).round_().to(torch.uint8)
+        return _resize_rgb(image.unsqueeze(0), target, self.mode)[0]
 
     def __call__(self, images):
         if isinstance(images, torch.Tensor) and images.ndim == 4:
@@ -148,11 +165,4 @@ class ClipImagePreprocessor:
             if pixels and image.shape != pixels[0].shape:
                 raise ValueError("Images must have matching processed dimensions to form a batch")
             pixels.append(image)
-        batch = torch.stack(pixels)
-        if self.normalize:
-            mean = torch.as_tensor(self.mean, dtype=torch.float32, device=batch.device).reshape(-1, 1, 1)
-            std = torch.as_tensor(self.std, dtype=torch.float32, device=batch.device).reshape(-1, 1, 1)
-            if self.scale is not None:
-                mean, std = mean * (1 / self.scale), std * (1 / self.scale)
-            return (batch.float() - mean) / std
-        return batch if self.scale is None else batch * self.scale
+        return _normalize_rgb(torch.stack(pixels), self.scale, self.normalize, self.mean, self.std)
