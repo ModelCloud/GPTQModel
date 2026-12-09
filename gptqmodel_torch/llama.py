@@ -1149,6 +1149,7 @@ _DECODERS = {
     "gpt_neox": (".gpt_neox", "StandaloneGPTNeoX"),
     "gpt_neox_japanese": (".gpt_neox", "StandaloneGPTNeoXJapanese"),
     "granite": (".granite", "StandaloneGranite"),
+    "granite_docling": (".granite_docling", "StandaloneGraniteDocling"),
     "granite_swa": (".granite", "StandaloneGraniteSWA"),
     "granitemoehybrid": (".granitemoehybrid", "StandaloneGraniteMoeHybrid"),
     "granitemoe": (".granitemoe", "StandaloneGraniteMoe"),
