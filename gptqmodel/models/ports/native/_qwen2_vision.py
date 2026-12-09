@@ -147,12 +147,12 @@ class SpatialMerger(nn.Module):
 
 class PackedVisionModel(Qwen2PreTrainedModel):
     input_modalities = ("image", "video")
+    windowed = True
     _can_record_outputs = {"hidden_states": VisionBlock, "attentions": VisionAttention}
     _no_split_modules = ["VisionBlock"]
 
     def __init__(self, config):
         super().__init__(config)
-        self.windowed = hasattr(config, "window_size")
         width = config.hidden_size if self.windowed else config.embed_dim
         self.spatial_merge_size = config.spatial_merge_size
         self.patch_embed = PatchEmbedding(config, width)

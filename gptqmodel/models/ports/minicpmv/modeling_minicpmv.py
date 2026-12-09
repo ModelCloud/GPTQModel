@@ -52,7 +52,7 @@ class MiniCPMV(PreTrainedModel, GenerationMixin):
 
             if config.vision_encoder != "vit_so400m_patch14_siglip_384.webli":
                 raise ValueError(f"Unqualified MiniCPM-V vision encoder: {config.vision_encoder}")
-            options = getattr(config, "legacy_vision_config", {})
+            options = config.legacy_vision_config
             self.vpm = vit_so400m_patch14_siglip_384(
                 pretrained=False, num_classes=0, dynamic_img_size=True, dynamic_img_pad=True, **options,
             )

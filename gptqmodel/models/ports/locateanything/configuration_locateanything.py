@@ -107,6 +107,9 @@ class LocateAnythingConfig(PreTrainedConfig):
         text_config_class = _DECODER_CONFIGS.get(architecture)
         if text_config_class is None:
             raise ValueError(f"Unsupported LocateAnything decoder: {architecture}")
+        text.setdefault("block_size", 6)
+        text.setdefault("text_mask_token_id", 151676)
+        text.setdefault("causal_attn", False)
         text["architectures"] = [architecture]
         text.pop("_attn_implementation", None)
         text.pop("model_type", None)
@@ -114,6 +117,10 @@ class LocateAnythingConfig(PreTrainedConfig):
 
         self.vision_config._attn_implementation = self._attn_implementation
         self.text_config._attn_implementation = self._attn_implementation
+
+        self.initializer_range = kwargs.get("initializer_range")
+        if self.initializer_range is None:
+            self.initializer_range = self.text_config.initializer_range
 
         self.use_backbone_lora = use_backbone_lora
         self.use_llm_lora = use_llm_lora

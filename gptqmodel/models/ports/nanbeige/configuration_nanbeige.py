@@ -257,6 +257,10 @@ class NanbeigeConfig(PretrainedConfig):
                     "enable_double_loop_split requires num_hidden_layers to be divisible by 2 when loop_middle_layers is not set."
                 )
             self.loop_middle_layers = self.num_hidden_layers // 2
+        if self.mhc_double_stream_position_for_loop is not None and self.loop_middle_layers is None:
+            if self.num_hidden_layers % 2:
+                raise ValueError("mhc_diff_for_loop requires loop_middle_layers or even num_hidden_layers.")
+            self.loop_middle_layers = self.num_hidden_layers // 2
         if self.loop_middle_layers is not None:
             if self.num_hidden_layers <= 0:
                 raise ValueError("loop_middle_layers requires num_hidden_layers to be greater than 0.")

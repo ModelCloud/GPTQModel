@@ -59,7 +59,7 @@ class _Decoder(BartPreTrainedModel):
         super().__init__(config)
         kind = config.model_type
         width = config.d_model
-        vocab = getattr(config, "decoder_vocab_size", None) or config.vocab_size
+        vocab = config.output_vocab_size
         self.embed_tokens = BartScaledWordEmbedding(vocab, width, config.pad_token_id,
                                                      math.sqrt(width) if config.scale_embedding else 1)
         self.position_offset = 2 if kind in _OFFSET_TWO else 0
@@ -78,10 +78,10 @@ class _Decoder(BartPreTrainedModel):
         for idx in range(config.decoder_layers):
             if kind in _PRE_NORM:
                 layer = XGLMDecoderLayer(config, idx, ffn_dim=config.decoder_ffn_dim, cross_attention=True,
-                                         bias=getattr(config, "use_bias", True))
+                                         bias=config.use_bias)
             else:
                 layer = BartDecoderLayer(config, idx)
-            cross_width = getattr(config, "cross_attention_hidden_size", None)
+            cross_width = config.cross_attention_hidden_size
             if cross_width is not None and cross_width != width:
                 layer.encoder_attn.k_proj = nn.Linear(cross_width, width)
                 layer.encoder_attn.v_proj = nn.Linear(cross_width, width)

@@ -556,9 +556,7 @@ class InternS1Model(InternS1PreTrainedModel):
         self.multi_modal_projector = InternS1MultiModalProjector(config)
         self.language_model = (Qwen3Model if config.text_config.model_type == "qwen3" else InternS1MoeModel)._from_config(config.text_config)
 
-        self.is_moe_model = False
-        if hasattr(config.text_config, 'output_router_logits'):
-            self.is_moe_model = True
+        self.is_moe_model = config.text_config.model_type == "qwen3_moe"
 
         self.post_init()
 
@@ -880,9 +878,7 @@ class InternS1ForConditionalGeneration(InternS1PreTrainedModel, GenerationMixin)
         self.model = InternS1Model(config)
         self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
 
-        self.is_moe_model = False
-        if hasattr(config.text_config, 'output_router_logits'):
-            self.is_moe_model = True
+        self.is_moe_model = self.model.is_moe_model
         self.post_init()
 
     def get_input_embeddings(self):
