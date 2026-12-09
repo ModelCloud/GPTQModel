@@ -55,6 +55,11 @@ def rms_norm(x, eps):
     return (values * inverse_rms).to(x.dtype)
 
 
+def rms_norm_with_float32_gain(x, weight, eps):
+    """Apply the gain before rounding normalized activations to their input dtype."""
+    return (rms_norm(x.float(), eps) * weight).to(x.dtype)
+
+
 def rotary_cos_sin(position_ids, inv_freq, dtype, scaling=1.0, *, interleaved=False, position_scale=None):
     """Build rotary tables for split-half or adjacent-pair channels."""
     positions = position_ids.float().unsqueeze(-1)
