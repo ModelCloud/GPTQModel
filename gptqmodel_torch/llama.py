@@ -14,12 +14,9 @@ from .attention import repeat_kv, split_heads
 from .awq import awq_linear
 from .dispatch import ContinuousBatcher, ContinuousDispatch
 from .llama_layers import GatedMLP, LlamaRMSNorm
+from .nn import CUDA_PROJECTION_TILE_ROWS, rotary_cos_sin
 from .nn import apply_rotary as _rotate
-from .nn import rotary_cos_sin
 from .outputs import BackboneOutput, DecoderOutput
-
-
-LAGUNA_CUDA_LINEAR_ROWS = 8
 
 
 def _positive_int(value, name):
@@ -170,6 +167,7 @@ def _validate(config, family, *, dense_projections=False):
         "apertus1p5_text": "Apertus1p5Text",
         "aria_text": "AriaText",
         "minicpm": "MiniCPM",
+        "minicpm3": "MiniCPM3",
         "ernie4_5": "Ernie4_5",
         "ernie4_5_moe": "Ernie4_5_Moe",
         "hunyuan_v1_dense": "HunYuanDenseV1",
@@ -228,13 +226,13 @@ def _validate(config, family, *, dense_projections=False):
         raise ValueError(f"Standalone{title} requires a {title}ForCausalLM checkpoint")
     if family not in (
         "bitnet", "zamba", "starcoder2", "ministral3", "phimoe", "jais2", "nanochat", "arcee", "nemotron",
-        "apertus", "apertus1p5_text", "minicpm", "hunyuan_v1_dense", "hunyuan_v1_moe", "minimax_m3_vl_text",
+        "apertus", "apertus1p5_text", "minicpm", "minicpm3", "hunyuan_v1_dense", "hunyuan_v1_moe", "minimax_m3_vl_text",
     ) and config.get("hidden_act", "silu") != "silu":
         raise ValueError(f"Standalone{title} requires SiLU")
     window = config.get("sliding_window", 4096 if family == "mistral" else None)
     if family in (
         "llama", "jais2", "glm", "glm4", "helium", "seed_oss", "stablelm", "apertus", "apertus1p5_text",
-        "minicpm", "mobilellm", "nanbeige", "ernie4_5", "ernie4_5_moe",
+        "minicpm", "minicpm3", "mobilellm", "nanbeige", "ernie4_5", "ernie4_5_moe",
     ) and window is not None:
         raise ValueError(f"Standalone{title} requires full causal attention")
     if not is_qwen and window is not None:
@@ -365,7 +363,7 @@ def packed_linear(config, in_features, out_features, group_size, bias):
     if group_size is None:
         return nn.Linear(in_features, out_features, bias=bias)
     quant = config["quantization_config"]
-    row_tile_size = LAGUNA_CUDA_LINEAR_ROWS if config.get("model_type") == "laguna" else 0
+    row_tile_size = CUDA_PROJECTION_TILE_ROWS if config.get("model_type") in ("laguna", "minicpm3") else 0
     if str(quant.get("quant_method") or quant.get("method")).lower() == "gptq":
         from .gptq import GPTQLinear
 
@@ -1116,6 +1114,7 @@ _DECODERS = {
     "mamba2": (".mamba2", "StandaloneMamba2"),
     "mimo": StandaloneMiMo,
     "minicpm": (".minicpm", "StandaloneMiniCPM"),
+    "minicpm3": (".minicpm", "StandaloneMiniCPM3"),
     "mobilellm": (".mobilellm", "StandaloneMobileLLM"),
     "ministral": (".ministral3", "StandaloneMinistral"),
     "ministral3": (".ministral3", "StandaloneMinistral3"),

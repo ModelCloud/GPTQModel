@@ -191,6 +191,12 @@ The standalone converter supports weight-only round-to-nearest for its registere
 
 Falcon and legacy RefinedWeb, Apertus and Apertus 1.5 text, the classic GPT families, and EXAONE 3 and 4 use this replay path with their own projection layouts. The MiniCPM plan covers dense MLP checkpoints. MiniCPM expert checkpoints use weight-only conversion.
 
+### MiniCPM3
+
+The standalone `minicpm3` route reads the official MiniCPM3-4B-GPTQ-Int4 safetensors checkpoint. It also converts local floating-point safetensors to AWQ GEMM or GPTQ, with optional activation calibration for GPTQ. The original MiniCPM3-4B floating-point release uses a PyTorch archive and requires conversion to safetensors first.
+
+MiniCPM3 uses the shared compressed MLA cache and MiniCPM's scaled residual blocks. The calibration plan packs the first query and latent projections before calibrating their expansion projections. The official LongRoPE configuration has identical short and long factors, so dispatch can reuse radix pages across prompt lengths.
+
 ### Routed calibration
 
 Mixtral, OLMoE, PhiMoE, Qwen2-MoE, Qwen3-MoE, Mellum, Cohere2-MoE, and the Granite MoE, Granite MoE Shared, and Granite MoE SWA routes support standalone routed GPTQ. The same calibration phases cover GLM-4 MoE, Sarvam-30B, Solar Open, and dots.llm1. Pass `calibration_data` to `quantize_checkpoint` with `checkpoint_format="gptq_v2"` or `"gptq"`. The floating-point router selects experts during calibration. Each expert's gate and up projections share the Gram matrix of its selected token rows. Its down projection uses the activations produced after packing that expert's gate and up projections. The converter independently fits each observed expert and uses weight-only round-to-nearest for expert projections that receive no calibration rows.

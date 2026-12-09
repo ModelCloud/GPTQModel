@@ -199,6 +199,20 @@ class CalibrationPlan:
         }
 
 
+class _MiniCPM3Plan(CalibrationPlan):
+    def layer_groups(self, layer):
+        if hasattr(layer.self_attn, "q_proj"):
+            query_input, query_expansion = "self_attn.q_proj", ()
+        else:
+            query_input, query_expansion = "self_attn.q_a_proj", (("self_attn.q_b_proj",),)
+        return (
+            (query_input, "self_attn.kv_a_proj_with_mqa"),
+            *query_expansion,
+            ("self_attn.kv_b_proj",),
+            *_GROUPS[1:],
+        )
+
+
 @dataclass(frozen=True)
 class _RoutedGatedPlan(CalibrationPlan):
     routed_path: str = "mlp"
@@ -337,6 +351,7 @@ _CALIBRATION_PLANS.update({
     ),
     "mpt": CalibrationPlan((("attn.Wqkv",), ("attn.out_proj",), ("ffn.up_proj",), ("ffn.down_proj",)), "transformer.blocks"),
     "mellum": _MellumPlan(),
+    "minicpm3": _MiniCPM3Plan(),
     "nanochat": CalibrationPlan((*_GROUPS[:2], ("mlp.fc1",), ("mlp.fc2",))),
     "modernbert-decoder": CalibrationPlan(
         (("attn.q_proj", "attn.k_proj", "attn.v_proj"), ("attn.Wo",), ("mlp.Wi",), ("mlp.Wo",)),

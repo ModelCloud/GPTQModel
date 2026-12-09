@@ -9,9 +9,9 @@ from torch import nn
 
 from .checkpoint import rename_checkpoint_keys
 from .laguna_attention import LagunaAttention, LagunaLinear, LagunaRotary
-from .llama import _MLP, LAGUNA_CUDA_LINEAR_ROWS, _Layer, _positive_float, _positive_int, _StandaloneDecoder
+from .llama import _MLP, _Layer, _positive_float, _positive_int, _StandaloneDecoder
 from .mixtral import apply_experts, normalize_expert_index
-from .nn import fixed_row_projection, softcap_logits
+from .nn import CUDA_PROJECTION_TILE_ROWS, fixed_row_projection, softcap_logits
 
 
 class _LagunaExperts(nn.Module):
@@ -111,7 +111,7 @@ class StandaloneLaguna(_StandaloneDecoder):
         self.rotary.initialize_runtime_buffers(device)
 
     def project_logits(self, hidden):
-        return fixed_row_projection(hidden, self.lm_head, LAGUNA_CUDA_LINEAR_ROWS)
+        return fixed_row_projection(hidden, self.lm_head, CUDA_PROJECTION_TILE_ROWS)
 
     def normalize_checkpoint_index(self, index):
         config = self.config
