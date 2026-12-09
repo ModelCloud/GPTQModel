@@ -20,10 +20,12 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..liquid_config import LiquidDecoderConfig
+
 
 @auto_docstring(checkpoint="LiquidAI/LFM2-1.2B")
 @strict
-class Lfm2Config(PreTrainedConfig):
+class Lfm2Config(LiquidDecoderConfig, PreTrainedConfig):
     r"""
     conv_bias (`bool`, *optional*, defaults to `False`):
         Whether to use bias in the conv layers.
@@ -61,6 +63,12 @@ class Lfm2Config(PreTrainedConfig):
     intermediate_size: int = 12288
     num_hidden_layers: int = 32
     num_attention_heads: int = 32
+    head_dim: int | None = None
+    num_attention_heads_per_layer: list[int] | None = None
+    sliding_window: int | None = None
+    attention_bias: bool = False
+    gating: bool | str = False
+    use_sandwich_norm: bool = False
     attention_dropout: float | int = 0.0
     num_key_value_heads: int = 8
     max_position_embeddings: int = 128_000

@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Liquid hybrid convolutional and attention decoder."""
 
-import math
 
 import torch
 from torch import nn
@@ -46,10 +45,7 @@ class Lfm2MLP(nn.Module):
     def __init__(self, c):
         super().__init__()
         h = c.hidden_size
-        width = c.intermediate_size
-        if getattr(c, "block_auto_adjust_ff_dim", False):
-            width = int(int(2 * width / 3) * c.block_ffn_dim_multiplier)
-            width = math.ceil(width / c.block_multiple_of) * c.block_multiple_of
+        width = c.ffn_width
         self.w1 = nn.Linear(h, width, bias=False)
         self.w3 = nn.Linear(h, width, bias=False)
         self.w2 = nn.Linear(width, h, bias=False)
@@ -86,32 +82,32 @@ class Lfm2Attention(nn.Module):
         super().__init__()
         self.config = c
         self.layer_idx = index
-        self.head_dim = getattr(c, "head_dim", c.hidden_size // c.num_attention_heads)
+        self.head_dim = c.head_dim
         h = c.hidden_size
-        heads = getattr(c, "num_attention_heads_per_layer", None)
-        heads = heads[index] if heads is not None else c.num_attention_heads
+        heads = c.num_attention_heads_per_layer[index]
         q = heads * self.head_dim
         kv = c.num_key_value_heads * self.head_dim
         self.num_key_value_groups = heads // c.num_key_value_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
         self.sliding_window = (
-            getattr(c, "sliding_window", None) if c.layer_types[index] == "sliding_attention" else None
+            c.sliding_window if c.layer_types[index] == "sliding_attention" else None
         )
         self.modern = c.model_type in ("lfm3", "laguna")
-        bias = getattr(c, "attention_bias", False)
+        bias = c.attention_bias
         self.q_proj = nn.Linear(h, q, bias=bias)
         self.k_proj = nn.Linear(h, kv, bias=bias)
         self.v_proj = nn.Linear(h, kv, bias=bias)
-        setattr(self, "o_proj" if self.modern else "out_proj", nn.Linear(q, h, bias=bias))
-        for letter in ("q", "k"):
-            setattr(
-                self,
-                letter + ("_norm" if self.modern else "_layernorm"),
-                Lfm2RMSNorm(self.head_dim, eps=getattr(c, "norm_eps", getattr(c, "rms_norm_eps", None))),
-            )
-        if getattr(c, "use_attention_gate", getattr(c, "gating", False)):
-            self.element_gate = getattr(c, "gating", None) == "per-element"
+        output = nn.Linear(q, h, bias=bias)
+        q_norm = Lfm2RMSNorm(self.head_dim, eps=c.norm_eps)
+        k_norm = Lfm2RMSNorm(self.head_dim, eps=c.norm_eps)
+        if self.modern:
+            self.o_proj, self.q_norm, self.k_norm = output, q_norm, k_norm
+        else:
+            self.out_proj, self.q_layernorm, self.k_layernorm = output, q_norm, k_norm
+        self.g_proj = None
+        if c.attention_gate_mode is not None:
+            self.element_gate = c.attention_gate_mode == "per-element"
             self.g_proj = nn.Linear(h, q if self.element_gate else heads, bias=False)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
@@ -120,8 +116,9 @@ class Lfm2Attention(nn.Module):
         def project(linear):
             return linear(x).view(*x.shape[:2], -1, self.head_dim).transpose(1, 2)
 
-        q = getattr(self, "q_norm" if self.modern else "q_layernorm")(project(self.q_proj))
-        k = getattr(self, "k_norm" if self.modern else "k_layernorm")(project(self.k_proj))
+        q_norm, k_norm = (self.q_norm, self.k_norm) if self.modern else (self.q_layernorm, self.k_layernorm)
+        q = q_norm(project(self.q_proj))
+        k = k_norm(project(self.k_proj))
         if position_embeddings is None:
             positions = kwargs.get("position_ids")
             if positions is None:
@@ -148,11 +145,12 @@ class Lfm2Attention(nn.Module):
             dropout=self.config.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        if hasattr(self, "g_proj"):
+        if self.g_proj is not None:
             gate = self.g_proj(x)
             gate = F.softplus(gate) if self.config.model_type == "laguna" else gate.sigmoid()
             y = y * (gate.view_as(y) if self.element_gate else gate.unsqueeze(-1))
-        return getattr(self, "o_proj" if self.modern else "out_proj")(y.reshape(*x.shape[:2], -1)), attn
+        output = self.o_proj if self.modern else self.out_proj
+        return output(y.reshape(*x.shape[:2], -1)), attn
 
 
 class Lfm2DecoderLayer(GradientCheckpointingLayer):
@@ -166,7 +164,8 @@ class Lfm2DecoderLayer(GradientCheckpointingLayer):
         self.feed_forward = self.make_ffn(c, index)
         self.operator_norm = Lfm2RMSNorm(c.hidden_size, eps=c.norm_eps)
         self.ffn_norm = Lfm2RMSNorm(c.hidden_size, eps=c.norm_eps)
-        if getattr(c, "use_sandwich_norm", False):
+        self.use_sandwich_norm = c.use_sandwich_norm
+        if self.use_sandwich_norm:
             self.post_operator_norm = Lfm2RMSNorm(c.hidden_size, eps=c.norm_eps)
             self.post_ffn_norm = Lfm2RMSNorm(c.hidden_size, eps=c.norm_eps)
 
@@ -175,13 +174,13 @@ class Lfm2DecoderLayer(GradientCheckpointingLayer):
 
     def forward(self, x, attention_mask=None, position_embeddings=None, cache=None, **kwargs):
         y = self.operator_norm(x)
-        if hasattr(self, "conv"):
+        if not self.is_attention_layer:
             y = self.conv(y, attention_mask=attention_mask, cache=cache)
         else:
             y = self.self_attn(y, position_embeddings, attention_mask, cache=cache, **kwargs)[0]
-        x = x + (self.post_operator_norm(y) if hasattr(self, "post_operator_norm") else y)
+        x = x + (self.post_operator_norm(y) if self.use_sandwich_norm else y)
         y = self.feed_forward(self.ffn_norm(x))
-        return x + (self.post_ffn_norm(y) if hasattr(self, "post_ffn_norm") else y)
+        return x + (self.post_ffn_norm(y) if self.use_sandwich_norm else y)
 
 
 class Lfm2RotaryEmbedding(nn.Module):
@@ -204,7 +203,7 @@ class Lfm2RotaryEmbedding(nn.Module):
         label = kind if kind in props else None
         props = props[label] if label else props
         if props["rope_type"] == "default":
-            dim = getattr(c, "head_dim", c.hidden_size // c.num_attention_heads)
+            dim = c.head_dim
             dim = int(dim * props.get("partial_rotary_factor", 1.0))
             frequencies = (props["rope_theta"] ** (torch.arange(0, dim, 2, device=device).float() / dim)).reciprocal()
             scale = 1

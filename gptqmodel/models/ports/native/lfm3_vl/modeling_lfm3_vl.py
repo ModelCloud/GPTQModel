@@ -341,9 +341,9 @@ class Lfm3VlForConditionalGeneration(Lfm3VlPreTrainedModel, GenerationMixin):
             **kwargs,
         )
         logits = self.lm_head(slice_logits_to_keep(out.last_hidden_state, logits_to_keep))
-        cap = getattr(self.config.text_config, "final_logit_softcapping", None)
+        cap = self.config.text_config.final_logit_softcapping
         if cap:
-            logits = (logits * getattr(self.config.text_config, "output_multiplier", 1.0) / cap).tanh() * cap
+            logits = (logits * self.config.text_config.output_multiplier / cap).tanh() * cap
         loss = (
             self.loss_function(logits=logits, labels=labels, vocab_size=self.config.text_config.vocab_size, **kwargs)
             if labels is not None

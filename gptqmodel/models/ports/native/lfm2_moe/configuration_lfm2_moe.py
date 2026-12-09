@@ -19,10 +19,12 @@ from huggingface_hub.dataclasses import strict
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
 
+from ..liquid_config import LiquidDecoderConfig
+
 
 @auto_docstring(checkpoint="LiquidAI/LFM2-8B-A1B")
 @strict
-class Lfm2MoeConfig(PreTrainedConfig):
+class Lfm2MoeConfig(LiquidDecoderConfig, PreTrainedConfig):
     r"""
     conv_bias (`bool`, *optional*, defaults to `False`):
         Whether to use bias in the conv layers.
@@ -78,6 +80,13 @@ class Lfm2MoeConfig(PreTrainedConfig):
     use_cache: bool = True
     norm_eps: float = 0.00001
     num_attention_heads: int = 32
+    head_dim: int | None = None
+    num_attention_heads_per_layer: list[int] | None = None
+    sliding_window: int | None = None
+    attention_bias: bool = False
+    gating: bool | str = False
+    use_sandwich_norm: bool = False
+    block_auto_adjust_ff_dim: bool = False
     attention_dropout: float | int = 0.0
     num_key_value_heads: int = 8
     conv_bias: bool = False
