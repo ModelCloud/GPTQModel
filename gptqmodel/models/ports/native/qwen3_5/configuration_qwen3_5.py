@@ -51,6 +51,9 @@ class Qwen3_5TextConfig(DefaultClassifierDropoutConfig):
     """
 
     model_type = "qwen3_5_text"
+    mlp_only_layers: tuple[int, ...] | list[int] = ()
+    decoder_sparse_step: int = 1
+    num_experts: int = 0
 
     base_model_tp_plan = {
         "layers.*.self_attn.q_proj": "colwise",
