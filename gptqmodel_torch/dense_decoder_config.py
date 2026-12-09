@@ -30,3 +30,13 @@ def bitnet_config(config):
         raise ValueError("Unsupported BitNet attention, activation or online mode")
     config["_attn_implementation"] = config.get("_attn_implementation") or "eager"
     return config
+
+
+def internlm2_config(config):
+    config = dict(config)
+    if type(config.setdefault("bias", True)) is not bool:
+        raise ValueError("InternLM2 bias must be a boolean")
+    if config.get("sliding_window") is not None or config.get("mlp_bias"):
+        raise ValueError("InternLM2 requires full attention and bias-free MLP projections")
+    config.setdefault("rms_norm_eps", 1e-6)
+    return config

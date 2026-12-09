@@ -7,6 +7,7 @@ from copy import copy
 import torch
 from torch import nn
 
+from .dense_decoder_config import internlm2_config
 from .llama import (
     _W1W3W2MLP,
     _AppendCache,
@@ -156,7 +157,7 @@ class _InternLayer(nn.Module):
         super().__init__()
         self.attention = _InternAttention(config, index, heads, kv_heads, head_dim, group)
         self.feed_forward = _W1W3W2MLP(config, group)
-        width, eps = config["hidden_size"], config.get("rms_norm_eps", 1e-6)
+        width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.attention_norm = _RMSNorm(width, eps)
         self.ffn_norm = _RMSNorm(width, eps)
 
@@ -174,11 +175,7 @@ class StandaloneInternLM2(_ScaledRotaryDecoder):
     tied_head_key = "output.weight"
 
     def __init__(self, config):
-        config = dict(config)
-        if type(config.setdefault("bias", True)) is not bool:
-            raise ValueError("InternLM2 bias must be a boolean")
-        if config.get("sliding_window") is not None or config.get("mlp_bias"):
-            raise ValueError("InternLM2 requires full attention and bias-free MLP projections")
+        config = internlm2_config(config)
         super().__init__(config)
         if self.head_dim * config["num_attention_heads"] != config["hidden_size"]:
             raise ValueError("InternLM2 head dimensions must cover hidden_size")
