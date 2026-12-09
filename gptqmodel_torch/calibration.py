@@ -231,6 +231,21 @@ class _RoutedGatedPlan(CalibrationPlan):
         return phases
 
 
+class _K2HorizonPlan(_RoutedGatedPlan):
+    def replay_phases(self, layer):
+        attention = layer.self_attn
+        input_group = ["self_attn.q_proj", "self_attn.k_proj"]
+        if hasattr(attention, "v_proj"):
+            input_group.append("self_attn.v_proj")
+        if hasattr(attention, "gate_proj"):
+            input_group.append("self_attn.gate_proj")
+        phases = (_CalibrationPhase((tuple(input_group),)),)
+        if hasattr(attention, "v_experts"):
+            values = tuple((f"self_attn.v_experts.{i}",) for i in range(len(attention.v_experts)))
+            phases += (_CalibrationPhase(values, expert=True),)
+        return (*phases, _CalibrationPhase((("self_attn.o_proj",),)), *super().replay_phases(layer)[2:])
+
+
 class _MlaPlan(_RoutedGatedPlan):
     def attention_groups(self, layer):
         if hasattr(layer.self_attn, "q_proj"):
@@ -344,6 +359,7 @@ _CALIBRATION_PLANS.update(dict.fromkeys(
 _CALIBRATION_PLANS.update(dict.fromkeys(("falcon", "refinedweb", "refinedwebmodel"), _FALCON))
 _CALIBRATION_PLANS.update(dict.fromkeys(("gpt2", "gpt-sw3", "gpt_bigcode"), _GPT2))
 _CALIBRATION_PLANS.update({
+    "k2_horizon": _K2HorizonPlan(shared_path="mlp.shared_experts"),
     "baichuan": CalibrationPlan((("self_attn.W_pack",), *_GROUPS[1:])),
     "bloom": CalibrationPlan(
         _FALCON.groups, _FALCON.layers, ("transformer.word_embeddings_layernorm",),

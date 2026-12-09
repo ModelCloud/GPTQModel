@@ -702,6 +702,22 @@ Reduced-precision attention uses the Torch math operator with bounded query and 
 
 The release inventories contain 30,513 tensors for XS.2 and XS 2.1 and 36,769 for S 2.1. The XS releases share the canonical name and shape SHA-256 digest `f1a85c0a774f42eba0b6915bfc0622a11f29067eb59eedec4807a47e6898486d`. The S 2.1 digest is `23f2a993b85aa13193160f4747f0d0e388cdc6b8a425608d0c1c13f7b2fbb5f3`. [Pinned Laguna XS.2 release](https://huggingface.co/poolside/Laguna-XS.2/tree/a397bde04501591d0ac3d74a5d9d0a4ec298ffb8) · [Pinned Laguna XS 2.1 release](https://huggingface.co/poolside/Laguna-XS-2.1/tree/c5f36269bbdbd3f27fddc9a9f9dbae0cf2cf57db) · [Pinned Laguna S 2.1 release](https://huggingface.co/poolside/Laguna-S-2.1/tree/0f573140834b11cfac0c2af97a101a7a69a13e22)
 
+| Entry point | Before | After |
+| --- | --- | --- |
+| `quantize_checkpoint` and `load_checkpoint` for `k2_horizon` | Integrated runtime | Standalone AWQ GEMM and GPTQ conversion and decoding, with optional GPTQ calibration |
+
+```mermaid
+flowchart LR
+    C[Local K2-Horizon BF16 safetensors] --> P[Pack attention and MLP projections]
+    P --> D[Standalone decoder]
+    D --> V[Dense or routed attention values]
+    V --> K[Shared paged KV and radix cache]
+```
+
+The decoder supports dense, sparse, and MoVA checkpoints. Grouped normalization and rotary channels follow the configuration. MoVA routes each token's value projections before attention. Its correction bias selects experts, while the original scores weight their outputs. Calibrated GPTQ observes routed value projections separately and uses weight-only rounding for experts that receive no calibration tokens. Router tensors, embeddings, normalization weights, and the language model head keep their floating-point layout.
+
+Released K2-Horizon channel sizes support quantization group size 128. The full 0.9B checkpoint exercises YaRN near absolute position 131,071. BF16 slices retain the published projection widths of MoVA-36B-A4B and 375B-A23B. The release headers for all six variants match the standalone tensor names and dimensions. [0.9B](https://huggingface.co/IFM/K2-Horizon-0.9B/tree/6b4f28e81b8a77c8b44465a93a452eea198d4ceb) · [3.7B](https://huggingface.co/IFM/K2-Horizon-3.7B/tree/364e884e27fad049a325b9246902a28d25f2da11) · [7B](https://huggingface.co/IFM/K2-Horizon-7B/tree/4e551ff236eed827690a6804b6d360135347a835) · [32B](https://huggingface.co/IFM/K2-Horizon-32B/tree/ddf8fe2bf05b403790061f7d458cb31f22d9761f) · [MoVA-36B-A4B](https://huggingface.co/IFM/K2-Horizon-MoVA-36B-A4B/tree/3fb5edfa484350459fb6b7461f80b5701b7dd6b4) · [375B-A23B](https://huggingface.co/IFM/K2-Horizon-375B-A23B/tree/7a17b47a74b9371e71ed64b4080192e01caa6174)
+
 LFM3-VL uses the packed LFM3 text decoder and the same paged attention and convolution history. Pass expanded prompt IDs with flattened `pixel_values` and `image_grid_thw` for images, `pixel_values_videos` and `video_grid_thw` for video, or both. Continuous dispatch accepts those tensors through `processor_inputs`. The media tower runs during each request's prefill, and decoding continues from its own KV pages and convolution state.
 
 Weight-only INT4 conversion packs the 142 language projections, leaving the vision tower and projector in floating point. The 424-tensor release inventory has SHA-256 `88032d932236bec6dae859d25cb938b3391ef35aa0528ca6ec16682e2628e88b`. [Pinned LFM3-VL-2B release](https://huggingface.co/LiquidAI/LFM3-VL-2B/tree/2c4698d322e04fd09df81e41d9a21dbe88b438ea)

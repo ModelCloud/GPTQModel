@@ -53,7 +53,7 @@ def _rope_config(config):
     if kind not in ("default", "llama3") and not (scaled_rotary or linear) and not (
         kind == "yarn" and (mla or config["model_type"] in (
             "qwen2", "qwen3", "qwen3_moe", "mellum", "ministral3", "olmo3", "exaone", "exaone4", "solar_open",
-            "laguna", "gpt_oss",
+            "laguna", "gpt_oss", "k2_horizon",
         ))
     ):
         raise ValueError(f"Unsupported rotary type {kind!r}")
@@ -182,6 +182,7 @@ def _validate(config, family, *, dense_projections=False):
         "falcon_h1": "FalconH1",
         "flex_olmo": "FlexOlmo",
         "gpt_oss": "GptOss",
+        "k2_horizon": "K2Horizon",
         "grinmoe": "GRINMoE",
         "nanochat": "NanoChat",
         "internlm": "InternLM",
@@ -368,7 +369,9 @@ def packed_linear(config, in_features, out_features, group_size, bias):
     if group_size is None:
         return nn.Linear(in_features, out_features, bias=bias)
     quant = config["quantization_config"]
-    row_tile_size = CUDA_PROJECTION_TILE_ROWS if config.get("model_type") in ("laguna", "minicpm3", "minicpm5_moe") else 0
+    row_tile_size = CUDA_PROJECTION_TILE_ROWS if config.get("model_type") in (
+        "laguna", "minicpm3", "minicpm5_moe", "k2_horizon",
+    ) else 0
     if str(quant.get("quant_method") or quant.get("method")).lower() == "gptq":
         from .gptq import GPTQLinear
 
@@ -465,6 +468,7 @@ class _Attention(nn.Module):
     output_projection_name = "o_proj"
     q_norm_name = "q_norm"
     k_norm_name = "k_norm"
+    dense_values = True
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
@@ -480,7 +484,8 @@ class _Attention(nn.Module):
             packed_linear(config, width, heads * head_dim * self.query_projection_multiplier, group, bias),
         )
         self.k_proj = packed_linear(config, width, kv_heads * head_dim, group, bias)
-        self.v_proj = packed_linear(config, width, kv_heads * head_dim, group, bias)
+        if self.dense_values:
+            self.v_proj = packed_linear(config, width, kv_heads * head_dim, group, bias)
         out_bias = config.get("attention_out_bias", False) if config["model_type"] in ("seed_oss", "recurrent_gemma") else (
             bias and not qwen2 and config["model_type"] not in ("helium", "stablelm", "glm", "glm4", "glm4_moe", "solar_open2")
         )
@@ -983,6 +988,7 @@ class StandaloneMiMo(StandaloneQwen2):
 
 
 _DECODERS = {
+    "k2_horizon": (".k2_horizon", "StandaloneK2Horizon"),
     "longllama": (".longllama", "StandaloneLongLlama"),
     "aria": (".aria", "StandaloneAria"),
     "aria_text": (".aria", "StandaloneAriaText"),
