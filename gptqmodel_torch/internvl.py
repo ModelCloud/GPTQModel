@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""InternVL's tiled vision encoder and packed text decoder."""
+"""Tiled InternViT vision encoders with packed Qwen decoders."""
 
 import math
 
@@ -8,7 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .llama import StandaloneQwen2, StandaloneQwen3, _positive_int, _RMSNorm
+from .llama import _positive_int, _RMSNorm, decoder_class
 from .llava import (
     _ImageTokenDecoder,
     _normalize_image_checkpoint_index,
@@ -62,8 +62,9 @@ class _InternVLAttention(_VisionAttention):
     def __init__(self, config, *, fused_qkv=False):
         super().__init__(config, qkv_bias=config["attention_bias"], fused_qkv=fused_qkv)
         if config["use_qk_norm"]:
-            self.q_norm = _RMSNorm(config["hidden_size"], config["layer_norm_eps"])
-            self.k_norm = _RMSNorm(config["hidden_size"], config["layer_norm_eps"])
+            eps = config.get("qk_norm_eps", config["layer_norm_eps"])
+            self.q_norm = _RMSNorm(config["hidden_size"], eps)
+            self.k_norm = _RMSNorm(config["hidden_size"], eps)
         else:
             self.q_norm = nn.Identity()
             self.k_norm = nn.Identity()
@@ -109,17 +110,20 @@ def _select_vision_patches(embeddings, layers, pixels, index):
 
 
 class _InternVLVision(nn.Module):
-    def __init__(self, config):
+    def __init__(self, config, *, normalize_final=False):
         super().__init__()
         self.embeddings = _PatchEmbeddings(config)
         self.encoder = nn.Module()
         self.encoder.layer = nn.ModuleList(_VisionLayer(config) for _ in range(config["num_hidden_layers"]))
+        self.normalize_final = normalize_final
         if not config["use_mean_pooling"]:
             self.layernorm = nn.LayerNorm(config["hidden_size"], eps=config["layer_norm_eps"])
 
     def forward(self, pixels, index):
-        # The projector selects encoder hidden states before the optional pooler norm.
-        return _select_vision_patches(self.embeddings, self.encoder.layer, pixels, index)
+        patches = _select_vision_patches(self.embeddings, self.encoder.layer, pixels, index)
+        if self.normalize_final and index == -1 and hasattr(self, "layernorm"):
+            patches = self.layernorm(patches)
+        return patches
 
 
 class _InternVLProjector(_Projector):
@@ -163,24 +167,32 @@ def _internvl_merge_size(vision, ratio, force_image_size=None):
 
 
 class StandaloneInternVL(_ImageTokenDecoder):
+    family = "internvl"
+    architecture = "InternVLForConditionalGeneration"
+    text_families = ("qwen2", "qwen3")
+    vision_defaults = {}
+    normalize_final_vision = False
     vision_options = frozenset({"vision_feature_layer"})
     normalize_checkpoint_index = staticmethod(_normalize_image_checkpoint_index)
 
     def __init__(self, config):
         super().__init__()
-        if config.get("model_type") != "internvl" or config.get("architectures") not in (
-            None, [], ["InternVLForConditionalGeneration"],
+        if config.get("model_type") != self.family or config.get("architectures") not in (
+            None, [], [self.architecture],
         ):
-            raise ValueError("Expected InternVLForConditionalGeneration")
+            raise ValueError(f"Expected {self.architecture}")
         self.config = config.copy()
-        vision = _internvl_vision_config({"model_type": "internvl_vision", **(config.get("vision_config") or {})})
-        text = {"model_type": "qwen2", **(config.get("text_config") or {})}
-        decoder = {"qwen2": StandaloneQwen2, "qwen3": StandaloneQwen3}.get(text["model_type"])
+        vision_family = f"{self.family}_vision"
+        vision = _internvl_vision_config({
+            "model_type": vision_family, **self.vision_defaults, **(config.get("vision_config") or {}),
+        })
+        text = {"model_type": self.text_families[0], **(config.get("text_config") or {})}
         if (
-            decoder is None or vision["model_type"] != "internvl_vision" or vision.get("use_mask_token")
+            text["model_type"] not in self.text_families or vision["model_type"] != vision_family
+            or vision.get("use_mask_token")
             or config.get("vision_feature_select_strategy", "default") != "default"
         ):
-            raise ValueError("Expected an InternVL patch tower and a dense Qwen2 or Qwen3 text decoder")
+            raise ValueError(f"Expected the {self.family} patch tower and a supported Qwen text decoder")
         ratio = config.get("downsample_ratio", 0.5)
         self.spatial_merge, expected_tokens = _internvl_merge_size(vision, ratio)
         if config.get("image_seq_length", expected_tokens) != expected_tokens:
@@ -193,15 +205,25 @@ class StandaloneInternVL(_ImageTokenDecoder):
         self.tied_weights = config.get("tie_word_embeddings", text.get("tie_word_embeddings", False))
         text.update(tie_word_embeddings=self.tied_weights, quantization_config=config.get("quantization_config"))
         self.model = nn.Module()
-        self.model.vision_tower = _InternVLVision(vision)
+        self.model.vision_tower = _InternVLVision(vision, normalize_final=self.normalize_final_vision)
         self.model.multi_modal_projector = _InternVLProjector(
             vision["hidden_size"] * self.spatial_merge**2,
             _positive_int(text.get("hidden_size"), "text hidden_size"),
             config.get("projector_hidden_act", "gelu"),
         )
-        self._attach_decoder(text, decoder)
+        self._attach_decoder(text, decoder_class(text))
 
     def get_image_features(self, pixel_values, vision_feature_layer=None):
         layer = self.vision_feature_layer if vision_feature_layer is None else vision_feature_layer
         hidden = self.model.vision_tower(pixel_values, layer)
         return self.model.multi_modal_projector(merge_square_patches(hidden, self.spatial_merge))
+
+
+class StandaloneInternS1(StandaloneInternVL):
+    """Intern-S1 Mini and MoE with image and video tiles in prompt order."""
+
+    family = "interns1"
+    architecture = "InternS1ForConditionalGeneration"
+    text_families = ("qwen3", "qwen3_moe")
+    vision_defaults = {"attention_bias": False, "qk_norm_eps": 1e-6}
+    normalize_final_vision = True
