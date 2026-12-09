@@ -1829,7 +1829,20 @@ flowchart LR
     D --> F[Paged KV and continuous dispatch]
 ```
 
-Pass `pixel_values` and `image_grid_thw` for images, or `pixel_values_videos` and `video_grid_thw` for video. Use one flattened floating-point row per patch and one `[frames, height, width]` grid row per item. The expanded prompt needs one media token per spatially merged patch group. The scheduler snapshots the prepared inputs and keeps media KV private to their request. Text-only requests can reuse radix prefix pages. Prepare raw media and expand prompt placeholders before calling the runtime.
+`OneVision15Processor.from_checkpoint(path)` reads the local processor sidecars and the serialized Tokenicer asset. It accepts one rendered prompt with a `<|image_pad|>` or `<|video_pad|>` marker per media item. Pass RGB images as uint8 CHW tensors or Pillow images. Pass each decoded video as a uint8 `[frames, 3, height, width]` tensor. It resizes and normalizes the media, expands each marker, and returns CPU tensors. Render the chat template and select video frames before calling the processor.
+
+```python
+from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch.onevision15_processor import OneVision15Processor
+
+processor = OneVision15Processor.from_checkpoint(packed_path)
+row = processor(rendered_prompt, images=[image], videos=[frames])
+model = load_checkpoint(packed_path, device="cuda")
+dispatch = model.continuous_dispatch()
+dispatch.submit("request", row["input_ids"][0].tolist(), processor_inputs=row, max_new_tokens=32)
+```
+
+Callers with prepared inputs can pass `pixel_values` and `image_grid_thw` for images or `pixel_values_videos` and `video_grid_thw` for video. The scheduler snapshots the prepared inputs and keeps media KV private to their request. Text-only requests can reuse radix prefix pages.
 
 For sequential GPTQ, pass an iterable to `quantize_checkpoint(..., calibration_data=rows, checkpoint_format="gptq_v2")`. Each row can be a text token sequence or a mapping with `input_ids` and the prepared media fields. An optional `attention_mask` must match the IDs and contain all ones. The standalone converter captures the language input after RiceViT replaces the media placeholders. It releases vision weights before replaying the existing Qwen3 calibration plan. The packed checkpoint keeps the vision encoder and merger in their source precision.
 
