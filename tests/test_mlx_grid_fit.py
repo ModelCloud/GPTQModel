@@ -172,3 +172,26 @@ def test_layer_is_bit_identical_without_the_fused_fit():
 
     assert torch.equal(fused[0], eager[0])
     assert fused[1] == eager[1]
+
+
+def test_mse_grid_keeps_the_torch_fit():
+    """The kernel fits the plain grid, so an ``mse`` config must not take it.
+
+    ``find_params`` returns as soon as the fused fit has run, which would skip
+    the MSE shrink entirely and silently ignore the configured objective.
+    """
+
+    from gptqmodel.quantization.quantizer import Quantizer
+
+    torch.manual_seed(0)
+    x = torch.randn(4096, 128) * 3
+    fitted = {}
+    for device in ("cpu", "mps"):
+        quantizer = Quantizer(QuantizeConfig(bits=4, group_size=128, mse=2.5))
+        quantizer.configure(perchannel=True)
+        source = x.clone() if device == "cpu" else x.clone().to(device)
+        assert quantizer._mlx_grid_fit_supported(source, True) is False
+        quantizer.find_params(source, weight=True)
+        fitted[device] = quantizer.scale.cpu()
+
+    assert torch.equal(fitted["mps"], fitted["cpu"])

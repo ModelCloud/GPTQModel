@@ -18,6 +18,7 @@ the loss differs, which is why the sum stays on the caller's side.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from functools import lru_cache
 
 
@@ -33,18 +34,134 @@ _KERNEL_NAME = "gptqmodel_gptq_block_update_v2"
 #: Env switch to force the eager torch column loop (``1`` disables the kernel).
 DISABLE_ENV = "GPTQMODEL_DISABLE_MLX_GPTQ_BLOCK"
 
-_SOURCE = r"""
+
+@dataclass(frozen=True)
+class BlockFit:
+    """The grid a block segment should fit for itself on Metal.
+
+    Mirrors the arguments ``Quantizer.find_params`` receives for a weight fit,
+    so the kernel reproduces that fit instead of the caller issuing it: the
+    segment's group width, and whether the grid is symmetric, groupwise (QQQ),
+    and bounded by the module dtype's finite range.
+    """
+
+    width: int
+    sym: bool
+    groupwise: bool
+    scale_min: object = 0.0
+    value_limit: object = None
+
+
+_FIT_SOURCE = r"""
+    // The group's grid, fitted from the same reduction ``find_params`` runs:
+    // ``aminmax`` over the group's columns, then the arithmetic of
+    // ``_affine_scale`` / ``_floor_scale_for_storage`` / ``_finite_code_bounds``
+    // copied operation for operation from ``mlx_grid_fit``, which is already
+    // bit-identical to the torch fit.  Folding it in here removes the fit's own
+    // dispatch and, more importantly, the two device synchronizations its
+    // torch/MLX hand-off costs per group.
+    float g_lo = 0.0f;
+    float g_hi = 0.0f;
+    int g_nan = 0;
+    for (uint k = START + lane; k < STOP; k += B) {
+        float v = origin[base + k];
+        if (v != v) g_nan = 1;
+        g_lo = metal::min(g_lo, v);
+        g_hi = metal::max(g_hi, v);
+    }
+    red_lo[lane] = g_lo;
+    red_hi[lane] = g_hi;
+    red_nan[lane] = g_nan;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint step = B / 2u; step > 0u; step >>= 1u) {
+        if (lane < step) {
+            red_lo[lane] = metal::min(red_lo[lane], red_lo[lane + step]);
+            red_hi[lane] = metal::max(red_hi[lane], red_hi[lane + step]);
+            red_nan[lane] |= red_nan[lane + step];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (lane == 0u) {
+        float lo = red_lo[0];
+        float hi = red_hi[0];
+        // ``aminmax`` propagates NaN and ``metal::min/max`` do not.
+        if (red_nan[0]) { lo = NAN; hi = NAN; }
+        if (SYM) { hi = metal::max(metal::abs(lo), hi); lo = -hi; }
+        bool both_zero = SYM ? (hi == 0.0f) : (lo == 0.0f && hi == 0.0f);
+        if (both_zero) { lo = lo - 1.0f; hi = hi + 1.0f; }
+
+        // _affine_scale, including the guard for a span that overflows to inf.
+        float s;
+        if (GROUPWISE) {
+            s = hi / float(MAXQ);
+        } else {
+            float span = hi - lo;
+            bool wide = metal::isfinite(hi) && metal::isfinite(lo)
+                && metal::isinf(span);
+            s = wide ? (hi / float(MAXQ) - lo / float(MAXQ))
+                     : (span / float(MAXQ));
+        }
+        // _floor_scale_for_storage
+        if (s >= 0.0f && s < fit_scale_min[row]) s = fit_scale_min[row];
+        float z;
+        if (GROUPWISE) z = 0.0f;
+        else if (SYM) z = float((MAXQ + 1) / 2);
+        else z = metal::rint(-lo / s);
+
+        // _finite_code_bounds
+        float clo = 0.0f;
+        float chi = float(MAXQ);
+        if (HAS_LIMIT) {
+            float lim = fit_value_limit[row];
+            bool usable = metal::isfinite(s) && (s > 0.0f)
+                && metal::isfinite(lim) && (lim >= 0.0f);
+            float safe_s = usable ? s : 1.0f;
+            float safe_l = usable ? lim : 0.0f;
+            float steps = metal::floor(safe_l / safe_s);
+            if (safe_s * steps > safe_l) steps = steps - 1.0f;
+            steps = usable ? metal::max(steps, 0.0f) : float(MAXQ);
+            float tlo = GROUPWISE ? -steps : (z - steps);
+            float thi = GROUPWISE ? steps : (z + steps);
+            float lmin = GROUPWISE ? -float(MAXQ) : 0.0f;
+            // Ternary clamps: ``metal::clamp`` drops NaN, ``torch.clamp`` keeps it.
+            clo = tlo < lmin ? lmin : (tlo > float(MAXQ) ? float(MAXQ) : tlo);
+            chi = thi < 0.0f ? 0.0f : (thi > float(MAXQ) ? float(MAXQ) : thi);
+            clo = clo < chi ? clo : chi;
+        }
+        fitted[0] = s;
+        fitted[1] = z;
+        fitted[2] = clo;
+        fitted[3] = chi;
+        fit_scale[row] = s;
+        fit_zero[row] = z;
+        fit_code_lo[row] = clo;
+        fit_code_hi[row] = chi;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+"""
+
+_SOURCE_TEMPLATE = r"""
     uint row = threadgroup_position_in_grid.x;
     uint lane = thread_position_in_threadgroup.x;
     uint base = row * B;
+    // Threadgroup memory is block-scoped, so the fit's reduction scratch is
+    // declared here and only used when FIT is on.
+    threadgroup float red_lo[B];
+    threadgroup float red_hi[B];
+    threadgroup int red_nan[B];
+    threadgroup float fitted[4];
+    if (FIT) {
+%(fit)s    }
     // Double-buffered so the next column can publish its error while the
     // previous one is still being consumed: one barrier per column instead of
     // two.  Two columns apart, a slot is only rewritten after a barrier every
     // lane has passed since its read, so the reuse is ordered.
     threadgroup float shared_delta[2];
     threadgroup float shared_value[2];
-    float scale = scales[row];
-    float zero = zeros[row];
+    float scale = FIT ? fitted[0] : scales[row];
+    float zero = FIT ? fitted[1] : zeros[row];
+    float code_lo = FIT ? fitted[2] : 0.0f;
+    float code_hi = FIT ? fitted[3] : float(MAXQ);
     // Lane j owns column j in a register.  The in-block propagation only ever
     // touches column j from lane j, so the updated value is already local to
     // the lane that will quantize it -- no second barrier and no threadgroup
@@ -54,7 +171,7 @@ _SOURCE = r"""
         if (lane == i) {
             // ``rint`` is round-half-to-even, matching ``torch.round``; the
             // division and the dequantization keep the eager loop's order.
-            float code = metal::clamp(metal::rint(w / scale) + zero, 0.0f, float(MAXQ));
+            float code = metal::clamp(metal::rint(w / scale) + zero, code_lo, code_hi);
             float q = scale * (code - zero);
             float d = hinv[i * B + i];
             float raw = w - q;
@@ -93,6 +210,8 @@ _SOURCE = r"""
     updated[base + lane] = w;
 """
 
+_SOURCE = _SOURCE_TEMPLATE % {"fit": _FIT_SOURCE}
+
 
 def block_update_available() -> bool:
     """Whether this host can run the Metal block update."""
@@ -114,13 +233,26 @@ def _kernel(block: int):
         raise RuntimeError("mlx.core is not installed")
     return mx.fast.metal_kernel(
         name=_KERNEL_NAME,
-        input_names=["weight", "hinv", "scales", "zeros", "correction"],
+        input_names=[
+            "weight",
+            "hinv",
+            "scales",
+            "zeros",
+            "correction",
+            "origin",
+            "fit_scale_min",
+            "fit_value_limit",
+        ],
         output_names=[
             "quantized",
             "updated",
             "losses",
             "scaled_error",
             "pre_update",
+            "fit_scale",
+            "fit_zero",
+            "fit_code_lo",
+            "fit_code_hi",
         ],
         source=_SOURCE,
     )
@@ -174,6 +306,8 @@ def gptq_block_update_mlx(
     stop: int,
     maxq: int,
     correction=None,
+    fit=None,
+    origin=None,
 ):
     """Run one block segment of the GPTQ column loop on Metal.
 
@@ -196,6 +330,14 @@ def gptq_block_update_mlx(
     meaningful; the rest of those buffers is left as allocated. ``updated``
     covers the whole block, because the in-block error propagation reaches
     every column at or after ``start``, exactly like the eager loop.
+
+    ``fit`` asks the kernel to fit the segment's grid itself, which is the only
+    part of the column loop that is not already here. It is a
+    :class:`BlockFit` naming the segment's group width and grid options;
+    ``origin`` is then the block's *original* weights (the fit reads ``W``,
+    which the block pass does not modify, while ``weight`` carries the
+    in-block updates). The fitted grid comes back as
+    ``(fit_scale, fit_zero, fit_code_lo, fit_code_hi)``, each ``[rows, 1]``.
     """
     if mx is None:
         raise RuntimeError("mlx.core is not installed")
@@ -206,15 +348,30 @@ def gptq_block_update_mlx(
         raise ValueError("hinv must match the block width")
     if not 0 <= start <= stop <= block:
         raise ValueError("start/stop must bound a segment of the block")
+    import torch
+
     rows = weight.shape[0]
     for name, tensor in (("scales", scales), ("zeros", zeros)):
         if tensor.numel() not in (1, rows):
             raise ValueError(f"{name} must hold one value per row")
 
     def per_row(tensor):
+        if not torch.is_tensor(tensor):
+            # ``find_params`` accepts a bare scalar for both bounds; a fresh
+            # row vector per group would cost a host-to-device copy of the same
+            # value, so fill it on the device instead.
+            return weight.new_full((rows,), float(tensor))
         if tensor.numel() == rows:
             return tensor.reshape(rows)
         return tensor.reshape(1).expand(rows)
+
+    if fit is not None:
+        if origin is None or origin.shape != weight.shape:
+            raise ValueError("fit needs origin to hold the block's original weights")
+        if fit.width != stop - start:
+            raise ValueError(
+                f"fit width {fit.width} must span the segment [{start}, {stop})"
+            )
 
     has_correction = correction is not None
     if has_correction:
@@ -224,12 +381,19 @@ def gptq_block_update_mlx(
         # The kernel never reads this when the template flag is off.
         correction = weight.new_zeros(1)
 
+    scalar = weight.new_zeros(1)
     inputs = [
         weight,
         hinv,
         per_row(scales).float(),
         per_row(zeros).float(),
         correction,
+        # ``origin`` is ``weight`` itself for a block's first segment, where the
+        # two are the same buffer.
+        weight if origin is None else origin,
+        scalar if fit is None else per_row(fit.scale_min).float(),
+        scalar if fit is None or fit.value_limit is None
+        else per_row(fit.value_limit).float(),
     ]
     kernel = _kernel(block)
     inputs, _backing = _to_mx(inputs)
@@ -241,15 +405,28 @@ def gptq_block_update_mlx(
             ("STOP", int(stop)),
             ("MAXQ", int(maxq)),
             ("HAS_CORRECTION", int(has_correction)),
+            ("FIT", int(fit is not None)),
+            ("SYM", int(bool(fit.sym)) if fit is not None else 0),
+            ("GROUPWISE", int(bool(fit.groupwise)) if fit is not None else 0),
+            ("HAS_LIMIT", int(bool(fit is not None and fit.value_limit is not None))),
         ],
         grid=(block * rows, 1, 1),
         threadgroup=(block, 1, 1),
-        output_shapes=[(rows, block)] * 5,
-        output_dtypes=[mx.float32] * 5,
+        output_shapes=[(rows, block)] * 5 + [(rows, 1)] * 4,
+        output_dtypes=[mx.float32] * 9,
     )
     # Every output must be evaluated before the input buffers are released:
     # the hand-off is zero-copy.
-    return tuple(_to_torch(outputs, weight))
+    tensors = _to_torch(outputs, weight)
+    columns = tensors[:5]
+    if fit is None:
+        return tuple(columns)
+    return (*columns, *tensors[5:])
 
 
-__all__ = ["DISABLE_ENV", "block_update_available", "gptq_block_update_mlx"]
+__all__ = [
+    "DISABLE_ENV",
+    "BlockFit",
+    "block_update_available",
+    "gptq_block_update_mlx",
+]

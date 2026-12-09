@@ -136,3 +136,56 @@ a block size that differs from the group keep the eager loop.
 
 Square layers, 64 calibration rows, 4-bit group 128, alpha 0.25, median of 3
 runs. Weights and `avg_loss` are bit-identical in every row.
+
+## Fitting the group grid inside the block kernel
+
+The block kernel owned every step of the column loop except the grid fit, and
+the fit was the largest remaining one: a 4096x4096 layer spent about 30% of its
+time there (18.2 ms of 60.5 ms). Both ways of fitting it cost the same, because
+neither is compute-bound — `find_params` issues fifteen to twenty small
+dispatches per group on the torch path, and the fused `fit_grid_mlx` replaces
+them with one dispatch plus the two device synchronizations its torch/MLX
+hand-off needs.
+
+The kernel already holds each lane's column weight in a register, so the group's
+`aminmax` is a threadgroup reduction over values it has anyway. `FIT` turns that
+into the whole grid: the reduction plus the `_affine_scale` /
+`_floor_scale_for_storage` / `_finite_code_bounds` arithmetic of
+`mlx_grid_fit`, copied operation for operation, which makes the merged grid
+bit-identical to the caller's fit rather than merely close. The kernel then
+clamps codes to the fitted bounds instead of the raw `[0, maxq]` range, so a
+bounded grid is now honoured here as well.
+
+Two details decide correctness:
+
+* The fit reads the block as it **entered** the loop, not the in-block updates.
+  `_propagate_block_error` only writes columns after the block, so `W[:, i1:i2]`
+  is constant across the block, and the kernel takes that original block as a
+  separate `origin` operand. When a block holds one group — the usual
+  `group=128, block=128` — the two operands are the same buffer.
+* A segment must be a whole group. A group straddling a block boundary is fitted
+  from columns that are not all in this block, so the caller falls back to
+  `find_params` for it (and for the truncated last block of a layer whose width
+  is not a multiple of the group).
+
+Only the plain per-channel affine weight fit is fused: `static_groups`, an `mse`
+shrink, a non-`Quantizer` subclass and a block that is not a whole number of
+groups all keep the caller's fit.
+
+| Layer | Caller fit | Fused fit | Speedup |
+| --- | ---: | ---: | ---: |
+| 1024x1024 | 12.6 ms | **9.4 ms** | **1.33x** |
+| 2048x2048 | 23.3 ms | **16.5 ms** | **1.42x** |
+| 4096x4096 | 65.8 ms | **47.8 ms** | **1.38x** |
+
+Square layers, 128 calibration rows, 4-bit group 128, median of 7 alternating
+runs. Weights and `avg_loss` are bit-identical in every row, and peak MPS
+allocation is unchanged (1283 -> 1285 MiB at 4096 rows, within run noise).
+
+GPTAQ's block pass takes the same path: 55.3 ms to 44.0 ms at 4096 rows
+(1.26x), also bit-identical. Its end-to-end gain is smaller than GPTQ's because
+the Hessian and native-delta stages outside the block pass dominate its total.
+
+The fused fit also removes the synchronization jitter the hand-off caused: the
+caller-fit timings above spread over 57-75 ms at 4096 rows while the fused ones
+stay within 45-52 ms.

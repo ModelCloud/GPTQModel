@@ -24,7 +24,7 @@ from gptqmodel_torch.layout import is_transformers_conv1d
 from .._alloc_conf import large_hessian_alloc_hint
 from ..looper.named_module import NamedModule
 from ..quantization import QuantizeConfig
-from ..quantization.config import FallbackStrategy, SmoothMSE
+from ..quantization.config import FallbackStrategy, MSEConfig, SmoothMSE
 from ..utils.device import get_device
 from ..utils.env import env_flag
 from ..utils.kernel import resolve_kernel_config
@@ -60,6 +60,7 @@ from .quantizer import (
     _affine_scale,
     _finite_code_bounds,
     _floor_scale_for_storage,
+    _lane_aligned,
     _neutralize_dead_columns,
     _replace_zero_scale,
     narrowing_loses_codes,
@@ -3467,13 +3468,78 @@ class GPTQ:
 
         return block_update_available()
 
+    def _mlx_block_fit_spec(self, blocksize):
+        """The grid a block may fit for itself, or ``None`` to keep the caller's fit.
+
+        The fit is the only part of the column loop the Metal kernel did not
+        already own, and measuring it showed it is also the largest: a
+        4096x4096 layer spends about 30% of its time there, because each group
+        costs fifteen to twenty small dispatches on either path. Folding it into
+        the block kernel turns it into a threadgroup reduction over weights the
+        kernel already reads.
+
+        Only the plain per-channel affine weight fit qualifies: a grid that
+        needs the MSE shrink or a static group's own quantizer still goes
+        through ``find_params``. The segment must also be a whole group inside
+        one block, because the fit reads the *original* ``W`` for every column
+        of the group at once.
+        """
+
+        if self.qcfg.mock_quantization or self.qcfg.static_groups:
+            return None
+        group_size = self.qcfg.group_size
+        if group_size <= 0 or blocksize % group_size:
+            return None
+        quantizer = self.quantizer
+        if type(quantizer) is not Quantizer or not quantizer.perchannel:
+            return None
+        if quantizer._maxq_value <= 0:
+            return None
+        mse_cfg = getattr(self.qcfg, "mse", None)
+        mse = mse_cfg.norm if isinstance(mse_cfg, MSEConfig) else float(mse_cfg or 0.0)
+        if mse > 0.0:
+            return None
+
+        from .mlx_gptq_block import BlockFit
+
+        limits = FitLimits.for_module(self.module)
+        return BlockFit(
+            width=group_size,
+            sym=bool(self.qcfg.sym),
+            groupwise=bool(quantizer.requires_groupwise_processing()),
+            scale_min=_lane_aligned(limits.scale_floor),
+            value_limit=_lane_aligned(limits.max_abs_value),
+        )
+
+    def _accept_block_grid(self, grid, has_limit, group, state):
+        """Adopt a grid the block kernel fitted, exactly as a caller fit would."""
+
+        scale, zero, code_lo, code_hi = grid
+        target = self.quantizer
+        target._prepared_grid_cache = None
+        target.scale = scale
+        target.zero = zero
+        target._last_grid = WeightGrid(
+            scale=scale, zero=zero,
+            code_lo=code_lo if has_limit else None,
+            code_hi=code_hi if has_limit else None,
+        )
+        target.code_lo = target._last_grid.code_lo
+        target.code_hi = target._last_grid.code_hi
+        if group - state["now_idx"] == -1:
+            state["scale"].append(target.scale)
+            state["zero"].append(target.zero)
+            state["now_idx"] += 1
+
     def _quantize_blocks_mlx(self, W, Q, Hinv, blocksize, correction=None):
         """Run the GPTQ block pass with the row-parallel Metal kernel.
 
         Mirrors the eager loop's ordering exactly: a group is fitted from ``W``
         (which only the trailing propagation writes), the fitted grid is
         appended at the same column, and the loss is reduced over the same
-        ``[rows, block]`` shape so ``avg_loss`` stays bit-identical.
+        ``[rows, block]`` shape so ``avg_loss`` stays bit-identical. The kernel
+        fits that grid itself whenever ``_mlx_block_fit_spec`` allows it, which
+        removes the fit's dispatch and hand-off from the loop entirely.
 
         ``correction`` is GPTAQ's activation-correction matrix. Passing it runs
         the GPTAQ update (``delta * Hinv - value * correction``) and adds the
@@ -3485,13 +3551,20 @@ class GPTQ:
         scale, zero = [], []
         loss_total = torch.zeros((), dtype=torch.float32, device=W.device)
         group_size = self.qcfg.group_size
-        now_idx = 1
         current_group = None
         maxq = self.quantizer._maxq_value
+        fit_spec = self._mlx_block_fit_spec(blocksize)
+        grid_state = {"scale": scale, "zero": zero, "now_idx": 1}
+        # ``scales``/``zeros`` are unread once the kernel fits the grid itself.
+        no_grid = W.new_zeros(W.shape[0]) if fit_spec is not None else None
 
         for i1 in range(0, self.columns, blocksize):
             i2 = min(i1 + blocksize, self.columns)
             block = W[:, i1:i2].contiguous()
+            # The fit reads ``W``, which the block pass does not modify, so the
+            # kernel needs the block as it entered the loop even after the
+            # in-block updates have moved on.
+            origin = block
             factor = Hinv[i1:i2, i1:i2]
             correction_block = (
                 None if correction is None else correction[i1:i2, i1:i2]
@@ -3504,26 +3577,53 @@ class GPTQ:
             position = i1
             while position < i2:
                 group = position // group_size
-                if group != current_group:
-                    self._fit_weight_params(W[:, position : position + group_size])
-                    if group - now_idx == -1:
-                        scale.append(self.quantizer.scale)
-                        zero.append(self.quantizer.zero)
-                        now_idx += 1
-                    current_group = group
 
                 stop = min((group + 1) * group_size, i2)
                 lo, hi = position - i1, stop - i1
-                q, block, loss_segment, scaled_segment, pre_segment = gptq_block_update_mlx(
-                    block,
-                    factor,
-                    self.quantizer.scale,
-                    self.quantizer.zero,
-                    start=lo,
-                    stop=hi,
-                    maxq=maxq,
-                    correction=correction_block,
-                )
+                fitted = fit_spec
+                if fitted is not None and fitted.width != stop - position:
+                    fitted = None
+                if fitted is not None:
+                    outputs = gptq_block_update_mlx(
+                        block,
+                        factor,
+                        no_grid,
+                        no_grid,
+                        start=lo,
+                        stop=hi,
+                        maxq=maxq,
+                        correction=correction_block,
+                        fit=fitted,
+                        origin=origin,
+                    )
+                    q, block, loss_segment, scaled_segment, pre_segment = outputs[:5]
+                    self._accept_block_grid(
+                        outputs[5:],
+                        fitted.value_limit is not None,
+                        group,
+                        grid_state,
+                    )
+                    # Keep the fallback below in step: a truncated last block
+                    # can still reach ``_fit_weight_params`` for a partial group.
+                    current_group = group
+                else:
+                    if group != current_group:
+                        self._fit_weight_params(W[:, position : position + group_size])
+                        if group - grid_state["now_idx"] == -1:
+                            scale.append(self.quantizer.scale)
+                            zero.append(self.quantizer.zero)
+                            grid_state["now_idx"] += 1
+                        current_group = group
+                    q, block, loss_segment, scaled_segment, pre_segment = gptq_block_update_mlx(
+                        block,
+                        factor,
+                        self.quantizer.scale,
+                        self.quantizer.zero,
+                        start=lo,
+                        stop=hi,
+                        maxq=maxq,
+                        correction=correction_block,
+                    )
                 quantized[:, lo:hi] = q[:, lo:hi]
                 losses[:, lo:hi] = loss_segment[:, lo:hi]
                 scaled[:, lo:hi] = scaled_segment[:, lo:hi]
