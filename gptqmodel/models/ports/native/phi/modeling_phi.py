@@ -287,10 +287,7 @@ class PhiForTokenClassification(GenericForTokenClassification, PhiPreTrainedMode
         PhiPreTrainedModel.__init__(self, config)
         self.num_labels = config.num_labels
         self.model = PhiModel(config)
-        probability = getattr(config, "classifier_dropout", None)
-        if probability is None:
-            probability = getattr(config, "hidden_dropout", 0.1)
-        self.dropout = nn.Dropout(probability)
+        self.dropout = nn.Dropout(config.classifier_dropout)
         self.score = nn.Linear(config.hidden_size, config.num_labels)
         self.post_init()
 
