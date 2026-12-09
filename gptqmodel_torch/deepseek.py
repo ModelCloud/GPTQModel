@@ -41,13 +41,13 @@ class _LatentAttention(nn.Module):
             self.q_proj = packed_linear(config, width, query_width, group, False)
         else:
             self.q_a_proj = packed_linear(config, width, rank, group, bias)
-            self.q_a_layernorm = self.norm_class(rank, 1e-6)
+            self.q_a_layernorm = self.norm_class(rank, config.get("projection_norm_eps", 1e-6))
             if self.fused_query_gate:
                 rank *= 2
                 query_width += heads * self.value_width
             self.add_module(self.query_expansion_name, packed_linear(config, rank, query_width, group, False))
         self.kv_a_proj_with_mqa = packed_linear(config, width, self.latent_width + self.rope_width, group, bias)
-        self.kv_a_layernorm = self.norm_class(self.latent_width, 1e-6)
+        self.kv_a_layernorm = self.norm_class(self.latent_width, config.get("projection_norm_eps", 1e-6))
         self.kv_b_proj = packed_linear(
             config, self.latent_width, heads * (self.key_width + self.value_width), group, False
         )
@@ -92,18 +92,20 @@ class _LatentAttention(nn.Module):
         if self.kv_lora_scale != 1.0:
             latent = latent * self.kv_lora_scale
         latent, kr, mask = self._cache_and_select(x, query_residual, rotations, latent, kr, mask, cache, index_selection)
+        context = self.attend(torch.cat((q, qr), dim=-1), latent, kr, mask, index_selection)
+        return self.project_context(x, context if gate is None else context * gate.sigmoid())
+
+    def attend(self, query, latent, kr, mask, index_selection):
         # Cache one latent vector and one position key per token; only expand for attention.
         key, value = expand_mla_key_value(
             self.kv_b_proj(latent.squeeze(1)), kr, self.heads, self.key_width, self.value_width
         )
-        query = torch.cat((q, qr), dim=-1)
         if self.indexed_attention:
             context, _ = eager_gqa(query, key, value, mask, self.scale, 1, 0.0, False)
-        else:
-            context = F.scaled_dot_product_attention(
-                query, key, value, attn_mask=mask, scale=self.scale, is_causal=mask is None and q.size(2) > 1
-            ).transpose(1, 2)
-        return self.project_context(x, context if gate is None else context * gate.sigmoid())
+            return context
+        return F.scaled_dot_product_attention(
+            query, key, value, attn_mask=mask, scale=self.scale, is_causal=mask is None and query.size(2) > 1
+        ).transpose(1, 2)
 
     def project_context(self, x, context):
         return getattr(self, self.output_projection_name)(context.flatten(2))
@@ -111,6 +113,7 @@ class _LatentAttention(nn.Module):
 
 class _RoutedMLP(nn.Module):
     expert_class = _MLP
+    shared_expert_class = None
     wide_expert_sum = False
     inactive_router_score = 0
 
@@ -126,7 +129,9 @@ class _RoutedMLP(nn.Module):
         self.experts = nn.ModuleList(self.expert_class(expert, group) for _ in range(count))
         shared = config["n_shared_experts"]
         self.shared_experts = (
-            self.expert_class(dict(expert, intermediate_size=shared * expert["intermediate_size"]), group)
+            (self.shared_expert_class or self.expert_class)(
+                dict(expert, intermediate_size=shared * expert["intermediate_size"]), group
+            )
             if shared else None
         )
 
