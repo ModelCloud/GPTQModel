@@ -8,6 +8,8 @@ class MiniMaxText01Config(MiniMaxConfig):
     """Native hybrid MiniMax config retaining the released partial-RoPE width."""
 
     model_type = "minimax"
+    postnorm: bool = True
+    shared_intermediate_size: int = 0
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)

@@ -148,8 +148,8 @@ class MiniMaxText01SharedMLP(nn.Module):
 class MiniMaxText01DecoderLayer(MiniMaxDecoderLayer):
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
-        self.postnorm = getattr(config, "postnorm", True)
-        self.shared_moe = getattr(config, "shared_intermediate_size", 0) > 0
+        self.postnorm = config.postnorm
+        self.shared_moe = config.shared_intermediate_size > 0
         if self.shared_moe:
             self.shared_mlp = MiniMaxText01SharedMLP(config)
             self.coefficient = nn.Linear(config.hidden_size, 1, bias=False)
