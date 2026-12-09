@@ -2,15 +2,18 @@
 # SPDX-License-Identifier: Apache-2.0
 """Nemotron-H decoder alternating independent attention, state-space and feed-forward blocks."""
 
+import math
 from types import SimpleNamespace
+
 import torch
 from torch import nn
 from transformers import initialization as init
-from gptqmodel_torch.activations import ACT2FN
 from transformers.integrations.moe import use_experts_implementation
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import MoeModelOutputWithPast
 from transformers.utils.output_capturing import OutputRecorder
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..deepseek_v3 import modeling_deepseek_v3 as deepseek
 from ..granitemoehybrid.modeling_granitemoehybrid import GraniteMoeHybridModel
@@ -171,9 +174,52 @@ class NemotronHPreTrainedModel(deepseek.DeepseekV3PreTrainedModel):
     @torch.no_grad()
     def _init_weights(self, module):
         super()._init_weights(module)
-        if isinstance(module, NemotronHExperts):
-            init.normal_(module.up_proj, std=self.config.initializer_range)
-            init.normal_(module.down_proj, std=self.config.initializer_range)
+        if isinstance(module, NemotronHMamba2Mixer):
+            # Only re-initialise params that were NOT loaded from a checkpoint.
+            # `_is_hf_initialized` is set by `from_pretrained` on each loaded
+            # parameter; without this guard a post-load safety pass of
+            # `_init_weights` would overwrite checkpoint values of
+            # A_log / D / dt_bias with fresh random draws.
+            if not getattr(module.A_log, "_is_hf_initialized", False):
+                A = torch.arange(1, self.config.mamba_num_heads + 1)
+                init.copy_(module.A_log, torch.log(A))
+            if not getattr(module.D, "_is_hf_initialized", False):
+                init.ones_(module.D)
+            if not getattr(module.dt_bias, "_is_hf_initialized", False):
+                dt = torch.exp(
+                    torch.rand(self.config.mamba_num_heads)
+                    * (math.log(self.config.time_step_max) - math.log(self.config.time_step_min))
+                    + math.log(self.config.time_step_min)
+                ).clamp(min=self.config.time_step_floor)
+
+                # Inverse of softplus: https://github.com/pytorch/pytorch/issues/72759
+                inv_dt = dt + torch.log(-torch.expm1(-dt))
+                with torch.no_grad():
+                    init.copy_(module.dt_bias, inv_dt)
+        elif isinstance(module, NemotronHExperts):
+            init.normal_(module.up_proj, mean=0.0, std=self.config.initializer_range)
+            init.normal_(module.down_proj, mean=0.0, std=self.config.initializer_range)
+
+        if isinstance(module, nn.Linear):
+            if module.bias is not None:
+                if not getattr(module.bias, "_is_hf_initialized", False):
+                    init.zeros_(module.bias)
+        elif isinstance(module, nn.Embedding):
+            init.normal_(module.weight, std=self.config.initializer_range)
+
+        if self.config.rescale_prenorm_residual:
+            # Reinitialize selected weights subject to the OpenAI GPT-2 Paper Scheme:
+            #   > A modified initialization which accounts for the accumulation on the residual path with model depth.
+            # Scale the weights of residual layers at initialization by a factor of 1/√N where N is the number of
+            # residual layers.
+            for name, parameter in module.named_parameters():
+                if name == "out_proj.weight":
+                    if getattr(parameter, "_is_hf_initialized", False):
+                        continue
+                    init.kaiming_uniform_(parameter, a=math.sqrt(5))
+                    with torch.no_grad():
+                        parameter_new = parameter / math.sqrt(self.config.num_hidden_layers)
+                        init.copy_(parameter, parameter_new)
 
 
 class NemotronHModel(NemotronHPreTrainedModel):

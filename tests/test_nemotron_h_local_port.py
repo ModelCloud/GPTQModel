@@ -153,6 +153,40 @@ def test_native_checkpoint_load_ignores_only_mtp_namespace(tmp_path):
     assert not info["missing_keys"]
 
 
+def test_missing_mixer_parameters_are_initialized_from_the_config(tmp_path):
+    # A checkpoint that omits the state-space parameters must receive the
+    # documented initialization instead of the shared mixer's placeholder values.
+    from safetensors.torch import load_file, save_file
+    from transformers import NemotronHConfig as OracleConfig
+    from transformers import NemotronHForCausalLM as OracleModel
+
+    torch.manual_seed(2301)
+    oracle = OracleModel(OracleConfig(**config().to_dict(), attn_implementation="eager")).eval()
+    oracle.save_pretrained(tmp_path, safe_serialization=True)
+    state_path = next(tmp_path.glob("*.safetensors"))
+    state = load_file(str(state_path))
+    removed = sorted(name for name in state if name.endswith((".mixer.A_log", ".mixer.D", ".mixer.dt_bias")))
+    assert removed
+    for name in removed:
+        del state[name]
+    save_file(state, str(state_path), metadata={"format": "pt"})
+
+    loaded = NemotronHQModel.loader.from_pretrained(tmp_path, attn_implementation="eager").eval()
+    parameters = dict(loaded.named_parameters())
+    for checkpoint_name in removed:
+        value = parameters[checkpoint_name.replace("backbone.", "model.", 1)]
+        if checkpoint_name.endswith("A_log"):
+            expected = torch.arange(1, loaded.config.mamba_num_heads + 1, dtype=value.dtype).log()
+            torch.testing.assert_close(value, expected)
+        elif checkpoint_name.endswith("D"):
+            torch.testing.assert_close(value, torch.ones_like(value))
+        else:
+            time_step = torch.nn.functional.softplus(value)
+            assert not torch.allclose(value, torch.zeros_like(value))
+            assert time_step.min() >= loaded.config.time_step_floor - 1e-7
+            assert time_step.max() <= loaded.config.time_step_max + 1e-6
+
+
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
 def test_public_native_loading_ignores_malicious_config_and_model_maps(tmp_path, monkeypatch, trust, bypass):
