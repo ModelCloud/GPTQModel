@@ -170,6 +170,7 @@ def _validate(config, family, *, dense_projections=False):
         "apertus1p5_text": "Apertus1p5Text",
         "aria_text": "AriaText",
         "minicpm": "MiniCPM",
+        "minicpm3": "MiniCPM3",
         "ernie4_5": "Ernie4_5",
         "ernie4_5_moe": "Ernie4_5_Moe",
         "hunyuan_v1_dense": "HunYuanDenseV1",
@@ -228,13 +229,13 @@ def _validate(config, family, *, dense_projections=False):
         raise ValueError(f"Standalone{title} requires a {title}ForCausalLM checkpoint")
     if family not in (
         "bitnet", "zamba", "starcoder2", "ministral3", "phimoe", "jais2", "nanochat", "arcee", "nemotron",
-        "apertus", "apertus1p5_text", "minicpm", "hunyuan_v1_dense", "hunyuan_v1_moe", "minimax_m3_vl_text",
+        "apertus", "apertus1p5_text", "minicpm", "minicpm3", "hunyuan_v1_dense", "hunyuan_v1_moe", "minimax_m3_vl_text",
     ) and config.get("hidden_act", "silu") != "silu":
         raise ValueError(f"Standalone{title} requires SiLU")
     window = config.get("sliding_window", 4096 if family == "mistral" else None)
     if family in (
         "llama", "jais2", "glm", "glm4", "helium", "seed_oss", "stablelm", "apertus", "apertus1p5_text",
-        "minicpm", "mobilellm", "nanbeige", "ernie4_5", "ernie4_5_moe",
+        "minicpm", "minicpm3", "mobilellm", "nanbeige", "ernie4_5", "ernie4_5_moe",
     ) and window is not None:
         raise ValueError(f"Standalone{title} requires full causal attention")
     if not is_qwen and window is not None:
@@ -1116,6 +1117,7 @@ _DECODERS = {
     "mamba2": (".mamba2", "StandaloneMamba2"),
     "mimo": StandaloneMiMo,
     "minicpm": (".minicpm", "StandaloneMiniCPM"),
+    "minicpm3": (".minicpm", "StandaloneMiniCPM3"),
     "mobilellm": (".mobilellm", "StandaloneMobileLLM"),
     "ministral": (".ministral3", "StandaloneMinistral"),
     "ministral3": (".ministral3", "StandaloneMinistral3"),
