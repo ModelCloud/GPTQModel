@@ -8,21 +8,25 @@ import numpy as np
 import torch
 from torch import nn
 from torch.nn import functional as F
-from gptqmodel_torch.activations import ACT2FN
 from transformers import initialization as init
 from transformers.cache_utils import DynamicCache, EncoderDecoderCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import (
-    BaseModelOutput, BaseModelOutputWithPastAndCrossAttentions, CausalLMOutputWithCrossAttentions,
-    Seq2SeqLMOutput, Seq2SeqModelOutput, SequenceClassifierOutput,
+    BaseModelOutput,
+    BaseModelOutputWithPastAndCrossAttentions,
+    CausalLMOutputWithCrossAttentions,
+    Seq2SeqLMOutput,
+    Seq2SeqModelOutput,
+    SequenceClassifierOutput,
 )
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils import can_return_tuple
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
+from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.log_mel_encoder import log_mel_embeddings
 
 from ..auto import NativePreTrainedModel
@@ -270,11 +274,13 @@ class WhisperModel(WhisperPreTrainedModel):
     def _mask_input_features(self, input_features, attention_mask=None):
         if self.training and self.config.apply_spec_augment:
             batch, channels, frames = input_features.shape
-            for axis, size, valid in (("time", frames, attention_mask), ("feature", channels, None)):
-                prob = getattr(self.config, f"mask_{axis}_prob")
+            config = self.config
+            for axis, size, valid, prob, length, min_masks in (
+                ("time", frames, attention_mask, config.mask_time_prob, config.mask_time_length, config.mask_time_min_masks),
+                ("feature", channels, None, config.mask_feature_prob, config.mask_feature_length, config.mask_feature_min_masks),
+            ):
                 if prob > 0:
-                    selected = _compute_mask_indices((batch, size), prob, getattr(self.config, f"mask_{axis}_length"),
-                                                     valid, getattr(self.config, f"mask_{axis}_min_masks"))
+                    selected = _compute_mask_indices((batch, size), prob, length, valid, min_masks)
                     mask = torch.from_numpy(selected).to(input_features.device)
                     input_features.masked_fill_(mask[:, None, :] if axis == "time" else mask[:, :, None], 0)
         return input_features
