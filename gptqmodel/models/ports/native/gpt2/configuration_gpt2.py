@@ -17,7 +17,6 @@
 """OpenAI GPT-2 configuration"""
 
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
 
@@ -46,7 +45,9 @@ class GPT2Config(PreTrainedConfig):
         Whether the projection outputs should have `config.num_labels` or `config.hidden_size` classes.
     summary_first_dropout (`float`, *optional*, defaults to 0.1):
         Argument used when doing sequence summary, used in the models [`GPT2DoubleHeadsModel`].
-        The dropout ratio to be used after the projection and activation.
+        The dropout ratio applied before the summary projection.
+    summary_last_dropout (`float`, *optional*, defaults to 0.0):
+        Dropout applied after the summary projection and activation.
     scale_attn_by_inverse_layer_idx (`bool`, *optional*, defaults to `False`):
         Whether to additionally scale attention weights by `1 / layer_idx + 1`.
     reorder_and_upcast_attn (`bool`, *optional*, defaults to `False`):
@@ -92,6 +93,7 @@ class GPT2Config(PreTrainedConfig):
     summary_use_proj: bool = True
     summary_activation: str | None = None
     summary_proj_to_labels: bool = True
+    summary_last_dropout: float | int | None = 0.0
     summary_first_dropout: float | int = 0.1
     scale_attn_weights: bool = True
     use_cache: bool = True
