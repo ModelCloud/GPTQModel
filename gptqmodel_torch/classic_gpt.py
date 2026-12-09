@@ -31,6 +31,7 @@ def _attend(query, key, value, index, mask, cache, scale=None):
 
 class _SplitAttention(nn.Module):
     projection_bias = False
+    input_projection_names = ("q_proj", "k_proj", "v_proj")
     output_projection_name = "out_proj"
     scaled_attention = False
 
@@ -40,15 +41,15 @@ class _SplitAttention(nn.Module):
         width = config["hidden_size"]
         self.head_dim = width // config["n_head"]
         self.scale = self.head_dim**-0.5 if self.scaled_attention and config.get("scale_attn_weights", True) else 1.0
-        for name in ("q_proj", "k_proj", "v_proj"):
+        for name in self.input_projection_names:
             self.add_module(name, packed_linear(config, width, width, group, self.projection_bias))
         self.add_module(self.output_projection_name, packed_linear(config, width, width, group, True))
 
     def forward(self, hidden, mask, cache, *, custom_query=None):
         query_source = hidden if custom_query is None else custom_query
         query, key, value = (
-            projection(source).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
-            for projection, source in ((self.q_proj, query_source), (self.k_proj, hidden), (self.v_proj, hidden))
+            getattr(self, name)(source).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
+            for name, source in zip(self.input_projection_names, (query_source, hidden, hidden), strict=True)
         )
         mixed = _attend(query, key, value, self.index, mask, cache, self.scale)
         return getattr(self, self.output_projection_name)(mixed)
