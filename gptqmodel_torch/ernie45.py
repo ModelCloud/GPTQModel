@@ -42,7 +42,7 @@ class _ErnieExperts(nn.Module):
         self.shared_experts = _MLP({**config, "intermediate_size": shared_width}, group) if shared_width else None
 
     def forward(self, hidden):
-        tokens = hidden.flatten(0, 1)
+        tokens = hidden.flatten(0, -2)
         _, weights, indices = self.gate(tokens)
         output = apply_experts(tokens, self.experts, indices, weights)
         if self.shared_experts is not None:

@@ -721,6 +721,8 @@ _DECODERS = {
     "hunyuan_v1_moe": (".hunyuan", "StandaloneHunyuanMoe"),
     "ernie4_5": (".ernie45", "StandaloneErnie45"),
     "ernie4_5_moe": (".ernie45", "StandaloneErnie45Moe"),
+    "ernie4_5_moe_vl": (".ernie45_vl", "StandaloneErnie45VL"),
+    "ernie4_5_vl_moe": (".ernie45_vl", "StandaloneErnie45VL"),
     "llava_qwen2": (".fastvlm.model", "StandaloneLlavaQwen2"),
     "fuyu": (".fuyu", "StandaloneFuyu"),
     "afmoe": (".afmoe", "StandaloneAfmoe"),
