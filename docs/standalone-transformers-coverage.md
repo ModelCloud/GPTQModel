@@ -1799,6 +1799,7 @@ The `llava_onevision1_5` route reads the published RiceViT and Qwen3 tensor name
 | --- | --- | --- |
 | Released dense checkpoint conversion | Unsupported | INT4 AWQ GEMM or GPTQ v2 |
 | Image, video, and text generation | Integrated OneVision decoder | Cached decoding and continuous dispatch on CPU or CUDA |
+| Activation-calibrated GPTQ | Integrated quantizer | Standalone sequential GPTQ from prepared text, image, and video rows |
 
 ```mermaid
 flowchart LR
@@ -1809,7 +1810,19 @@ flowchart LR
     D --> F[Paged KV and continuous dispatch]
 ```
 
-Pass `pixel_values` and `image_grid_thw` for images, or `pixel_values_videos` and `video_grid_thw` for video. Use one flattened floating-point row per patch and one `[frames, height, width]` grid row per item. The expanded prompt needs one media token per spatially merged patch group. The scheduler snapshots the prepared inputs and keeps media KV private to their request. Text-only requests can reuse radix prefix pages. Raw media preparation and prompt expansion are caller operations. Activation-calibrated quantization remains on the integrated path.
+Pass `pixel_values` and `image_grid_thw` for images, or `pixel_values_videos` and `video_grid_thw` for video. Use one flattened floating-point row per patch and one `[frames, height, width]` grid row per item. The expanded prompt needs one media token per spatially merged patch group. The scheduler snapshots the prepared inputs and keeps media KV private to their request. Text-only requests can reuse radix prefix pages. Prepare raw media and expand prompt placeholders before calling the runtime.
+
+For sequential GPTQ, pass an iterable to `quantize_checkpoint(..., calibration_data=rows, checkpoint_format="gptq_v2")`. Each row can be a text token sequence or a mapping with `input_ids` and the prepared media fields. An optional `attention_mask` must match the IDs and contain all ones. The standalone converter captures the language input after RiceViT replaces the media placeholders. It releases vision weights before replaying the existing Qwen3 calibration plan. The packed checkpoint keeps the vision encoder and merger in their source precision.
+
+```mermaid
+flowchart LR
+    A[Unpadded prepared processor rows] --> B[media_embeddings]
+    C[Unpadded token IDs] --> D[Token embeddings]
+    B --> E[Qwen3 input rows]
+    D --> E
+    E --> F[Release vision encoder from calibration memory]
+    F --> G[Shared layerwise Qwen3 GPTQ]
+```
 
 ## Dots3 Note Preview
 

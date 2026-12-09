@@ -36,12 +36,7 @@ def _trace(model, ids, media):
     return prefill, out.logits, tokens
 
 
-@pytest.mark.parametrize("kind", ["gemm", "gptq_v2"])
-@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
-    not torch.cuda.is_available(), reason="requires CUDA",
-))])
-@torch.inference_mode()
-def test_packed_onevision_images_video_cache_and_dispatch(tmp_path, device, kind):
+def _onevision_source(tmp_path, device, *, publisher_names=False):
     options = configuration("LlavaOnevision15")
     options["vision_config"]["intermediate_size"] = 29
     config = LlavaOnevision15Config(**options, tie_word_embeddings=False, eos_token_id=None)
@@ -57,9 +52,25 @@ def test_packed_onevision_images_video_cache_and_dispatch(tmp_path, device, kind
     config.architectures = ["LlavaOnevision1_5ForConditionalGeneration"]
     config.to_json_file(source / "config.json")
     tensors = reference.state_dict()
-    if kind == "gemm":
+    if publisher_names:
         tensors = {_publisher_name(name): value for name, value in tensors.items()}
     save_file(tensors, source / "model.safetensors")
+
+    ids = torch.tensor([[1, 5, 6, 7, 97, 97, 98, 98, 98, 98, 9]], device=device)
+    media = {
+        "pixel_values": pixels, "image_grid_thw": torch.tensor([[1, 2, 4]], device=device),
+        "pixel_values_videos": frames, "video_grid_thw": torch.tensor([[2, 4, 2]], device=device),
+    }
+    return source, reference, ids, media
+
+
+@pytest.mark.parametrize("kind", ["gemm", "gptq_v2"])
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA",
+))])
+@torch.inference_mode()
+def test_packed_onevision_images_video_cache_and_dispatch(tmp_path, device, kind):
+    source, reference, ids, media = _onevision_source(tmp_path, device, publisher_names=kind == "gemm")
 
     packed = tmp_path / "packed"
     quantize_checkpoint(source, packed, group_size=16, checkpoint_format=kind)
@@ -73,13 +84,8 @@ def test_packed_onevision_images_video_cache_and_dispatch(tmp_path, device, kind
     model = load_checkpoint(packed, dtype=torch.float32, device=device)
 
     text = torch.tensor([[1, 5, 6, 7]], device=device)
-    ids = torch.tensor([[1, 5, 6, 7, 97, 97, 98, 98, 98, 98, 9]], device=device)
-    image_grid = torch.tensor([[1, 2, 4]], device=device)
-    video_grid = torch.tensor([[2, 4, 2]], device=device)
-    media = {
-        "pixel_values": pixels, "image_grid_thw": image_grid,
-        "pixel_values_videos": frames, "video_grid_thw": video_grid,
-    }
+    pixels, frames = media["pixel_values"], media["pixel_values_videos"]
+    image_grid, video_grid = media["image_grid_thw"], media["video_grid_thw"]
     other = {**media, "pixel_values": -pixels, "pixel_values_videos": frames.flip(0)}
     batched = {key: torch.cat((value, other[key])) for key, value in media.items()}
     together = model(ids.repeat(2, 1), **batched).logits
@@ -136,3 +142,64 @@ def test_packed_onevision_images_video_cache_and_dispatch(tmp_path, device, kind
             actual[key].append(token)
             assert finished == (len(actual[key]) == 3)
     assert actual == expected
+
+
+@torch.inference_mode()
+def test_onevision_calibration_uses_prepared_image_and_video_activations(tmp_path):
+    source, reference, ids, media = _onevision_source(tmp_path, "cpu", publisher_names=True)
+    text = [[3, 12, 5, 4, 7]]
+    row = {
+        "input_ids": ids, "attention_mask": torch.ones_like(ids), **media,
+        "mm_token_type_ids": (ids == 97).long() + 2 * (ids == 98),
+    }
+    projection = reference.model.language_model.layers[0].self_attn.q_proj
+    observed = []
+    with projection.register_forward_pre_hook(lambda module, args: observed.append(args[0].flatten(0, 1))):
+        reference(torch.tensor(text), use_cache=False)
+        reference(ids, use_cache=False)
+        reference(ids, **media, use_cache=False)
+
+    def group_order(media_activations):
+        powers = torch.cat((observed[0], media_activations)).float().square().sum(0)
+        order = torch.argsort(powers, descending=True, stable=True)
+        groups = torch.empty_like(order, dtype=torch.int32)
+        groups[order] = torch.arange(order.numel(), dtype=torch.int32) // 16
+        return groups
+
+    expected = group_order(observed[2])
+    assert not expected.equal(group_order(observed[1]))
+    path = tmp_path / "calibrated"
+    quantize_checkpoint(
+        source, path, group_size=16, checkpoint_format="gptq_v2", calibration_data=iter((text, row)), desc_act=True,
+    )
+    weights = dict(checkpoint_tensors(path))
+    assert weights["model.language_model.layers.0.self_attn.q_proj.g_idx"].equal(expected)
+    assert sum(name.endswith(".qweight") for name in weights) == 14
+    for name, tensor in reference.state_dict().items():
+        if name.startswith("model.visual."):
+            torch.testing.assert_close(weights[name], tensor, rtol=0, atol=0)
+    reference.load_state_dict(unpack_weights(weights, "gptq_v2", 16, torch.float32), strict=True)
+    model = load_checkpoint(path, dtype=torch.float32)
+    prefill, cached, tokens = _trace(model, ids, media)
+    want, want_cached, want_tokens = _trace(reference, ids, media)
+    torch.testing.assert_close(prefill.logits, want.logits, atol=4e-6, rtol=4e-5)
+    torch.testing.assert_close(cached, want_cached, atol=4e-6, rtol=4e-5)
+    assert tokens == want_tokens
+
+
+@torch.inference_mode()
+def test_invalid_onevision_calibration_rows_never_publish(tmp_path):
+    source, _, ids, media = _onevision_source(tmp_path, "cpu")
+    row = {"input_ids": ids, **media}
+    for update, message in (
+        ({"attention_mask": ids.ne(97)}, "must be unpadded"),
+        ({"position_ids": torch.arange(ids.size(-1))[None]}, "Unsupported calibration processor inputs"),
+        ({"image_grid_thw": None}, "both patches and a grid"),
+        ({"input_ids": ids.masked_fill(ids == 98, 4)}, "must match placeholders"),
+    ):
+        target = tmp_path / "invalid"
+        with pytest.raises(ValueError, match=message):
+            quantize_checkpoint(
+                source, target, group_size=16, checkpoint_format="gptq_v2", calibration_data=[row | update],
+            )
+        assert not target.exists()
