@@ -3,7 +3,7 @@
 """Llama decoders whose public checkpoint formats define different configuration defaults."""
 
 from .llama import StandaloneLlama, _positive_int
-from .llama_variant_config import _llama_config, internlm3_config
+from .llama_variant_config import _llama_config, internlm3_config, iquestcoder_config
 
 
 class _LlamaCheckpointDecoder(StandaloneLlama):
@@ -16,25 +16,8 @@ class StandaloneInternLM3(_LlamaCheckpointDecoder):
     normalize_config = staticmethod(internlm3_config)
 
 
-class StandaloneIQuestCoder(StandaloneLlama):
-    def __init__(self, config):
-        settings = _llama_config(
-            config,
-            "iquestcoder",
-            "IQuestCoderForCausalLM",
-            {
-                "vocab_size": 76800,
-                "hidden_size": 5120,
-                "intermediate_size": 27648,
-                "num_hidden_layers": 80,
-                "num_attention_heads": 40,
-                "num_key_value_heads": 8,
-                "head_dim": 128,
-                "rms_norm_eps": 1e-5,
-            },
-        )
-        super().__init__(settings)
-        self.config.update(model_type="iquestcoder", architectures=config.get("architectures"))
+class StandaloneIQuestCoder(_LlamaCheckpointDecoder):
+    normalize_config = staticmethod(iquestcoder_config)
 
 
 class StandaloneEmu3(StandaloneLlama):
