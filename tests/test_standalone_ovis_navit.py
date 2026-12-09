@@ -53,25 +53,25 @@ def test_exact_released_safetensors_inventory(release):
 
 
 def test_unindexed_ovis_norm_requires_exact_release_map_shard_and_geometry(tmp_path, monkeypatch):
-    import gptqmodel_torch.checkpoint as checkpoint
+    from gptqmodel_torch.checkpoint import _OVIS26_FINAL_VISION_NORM, _checkpoint_index, _weight_map_digest
 
     shard = "model-00013-of-00013.safetensors"
-    keys = checkpoint._OVIS26_FINAL_VISION_NORM
+    keys = _OVIS26_FINAL_VISION_NORM
     tensors = {"example.weight": torch.zeros(4)} | {key: torch.zeros(1152, dtype=torch.bfloat16) for key in keys}
     weight_map = {"example.weight": shard}
     index_path = tmp_path / "model.safetensors.index.json"
     index_path.write_text(json.dumps({"weight_map": weight_map}))
     SafeTensors.save(tmp_path / shard, tensors)
     with pytest.raises(ValueError, match="do not match"):
-        checkpoint._checkpoint_index(tmp_path, model_type="ovis2_6_moe")
-    monkeypatch.setattr(checkpoint, "_OVIS26_MOE_RELEASE_SHARD_MAP_SHA256", checkpoint._weight_map_digest(weight_map))
-    assert set(checkpoint._checkpoint_index(tmp_path, model_type="ovis2_6_moe").keys()) == tensors.keys()
+        _checkpoint_index(tmp_path, model_type="ovis2_6_moe")
+    monkeypatch.setattr("gptqmodel_torch.checkpoint._OVIS26_MOE_RELEASE_SHARD_MAP_SHA256", _weight_map_digest(weight_map))
+    assert set(_checkpoint_index(tmp_path, model_type="ovis2_6_moe").keys()) == tensors.keys()
     with pytest.raises(ValueError, match="do not match"):
-        checkpoint._checkpoint_index(tmp_path, model_type="ovis2_6_next")
+        _checkpoint_index(tmp_path, model_type="ovis2_6_next")
     tensors[min(keys)] = torch.zeros(1152, dtype=torch.float32)
     SafeTensors.save(tmp_path / shard, tensors)
     with pytest.raises(ValueError, match="do not match"):
-        checkpoint._checkpoint_index(tmp_path, model_type="ovis2_6_moe")
+        _checkpoint_index(tmp_path, model_type="ovis2_6_moe")
 
 
 def test_nonfinite_unused_norm_is_preserved_and_active_vision_weights_are_rejected(tmp_path):
