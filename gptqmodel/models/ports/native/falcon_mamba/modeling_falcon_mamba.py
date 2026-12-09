@@ -6,10 +6,9 @@ import math
 from dataclasses import dataclass
 
 import torch
-from transformers import initialization as init
 from torch import nn
 from torch.nn import functional as F
-from gptqmodel_torch.activations import ACT2FN
+from transformers import initialization as init
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
@@ -18,6 +17,9 @@ from transformers.utils import ModelOutput, can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.nn import rms_norm
 
 from ..auto import NativePreTrainedModel
 from ..llama.modeling_llama import LlamaRMSNorm
@@ -50,8 +52,7 @@ class FalconMambaWeightlessRMSNorm(nn.Module):
         self.eps = eps
 
     def forward(self, x):
-        fp = x.float()
-        return (fp * (fp.square().mean(-1, keepdim=True) + self.eps).rsqrt()).to(x.dtype)
+        return rms_norm(x, self.eps)
 
 
 def apply_mask_to_padding_states(hidden_states, attention_mask):
