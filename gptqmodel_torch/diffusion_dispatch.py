@@ -10,6 +10,8 @@ from threading import Lock
 
 import torch
 
+from .dispatch import _PrefixPageIndex
+
 
 def _config_value(config, name, default=None):
     return config.get(name, default) if isinstance(config, dict) else getattr(config, name, default)
@@ -111,26 +113,6 @@ class BlockDiffusionCache:
     def update(self, key_states, value_states, layer_idx, **kwargs):
         return self.layers[layer_idx].append(key_states, value_states)
 
-    def preview(self):
-        """Read committed layers together with transient keys for one refinement."""
-        return _BlockDiffusionPreview(self)
-
-
-class _BlockDiffusionPreview:
-    def __init__(self, committed):
-        self.committed = committed
-
-    def get_seq_length(self, layer_idx=0):
-        return self.committed.get_seq_length(layer_idx)
-
-    def update(self, keys, values, layer_idx):
-        layer = self.committed.layers[layer_idx]
-        if layer.length:
-            keys = torch.cat((layer.keys, keys), dim=2)
-            values = torch.cat((layer.values, values), dim=2)
-        return keys, values
-
-
 def _gemma_canvases(model, ids, budget, eos, options, page_size):
     """Yield between encoder and denoiser passes, and expose only accepted complete canvases."""
 
@@ -216,7 +198,7 @@ def _nemotron_blocks(model, ids, budget, eos, options, page_size):
     yield from model._generate_blocks(ids, max_new_tokens=budget, initial_cache=cache, **opts)
 
 
-def _native_refinement(model, ids, budget, eos, options, page_size):
+def _native_refinement(model, ids, budget, eos, options, page_size, prefix_index):
     """Dream refines a bidirectional sequence; LLaDA2 uses its checkpoint's version-specific edit loop."""
     if _config_value(model.config, "model_type").lower() == "dream":
         if (refine := getattr(model, "dispatch_refinement", None)) is not None:
@@ -234,7 +216,10 @@ def _native_refinement(model, ids, budget, eos, options, page_size):
     if mask_id is not None:
         options.setdefault("mask_id", mask_id)
     refine = getattr(model, "dispatch_refinement", None)
-    steps = (model.generate(ids, gen_length=budget, **options),) if refine is None else refine(ids, budget, options, page_size)
+    steps = (
+        (model.generate(ids, gen_length=budget, **options),)
+        if refine is None else refine(ids, budget, options, page_size, prefix_index)
+    )
     for output in steps:
         if output is not None and _config_value(model.config, "llada_version") == "2.0-mini-preview":
             output = output[:, ids.size(1) :]
@@ -251,7 +236,10 @@ class DiffusionDispatch:
     native refinement loop before emitting tokens. Each emitted tuple is (request_id, token_id, finished).
     """
 
-    def __init__(self, model, *, max_batch_size=8, page_size=16, generation_kwargs=None, forward_context=nullcontext):
+    def __init__(
+        self, model, *, max_batch_size=8, page_size=16, max_prefix_pages=0,
+        generation_kwargs=None, forward_context=nullcontext,
+    ):
         if not supports_diffusion_dispatch(model):
             raise ValueError("model does not expose a supported native diffusion sampler")
         self.max_batch_size = index(max_batch_size)
@@ -260,6 +248,10 @@ class DiffusionDispatch:
         self.page_size = index(page_size)
         if self.page_size < 1:
             raise ValueError("page_size must be positive")
+        max_prefix_pages = index(max_prefix_pages)
+        if max_prefix_pages < 0:
+            raise ValueError("max_prefix_pages must be nonnegative")
+        self._prefix = _PrefixPageIndex(max_prefix_pages) if max_prefix_pages else None
         self.forward_context = forward_context
         self.model = model
         self.device = torch.device(model.device)
@@ -323,12 +315,13 @@ class DiffusionDispatch:
                         rows.append(other)
                         self._waiting.remove(other)
             ids = torch.tensor([r.tokens for r in rows], device=self.device)
-            sampler = {"diffusion_gemma": _gemma_canvases, "nemotron_labs_diffusion": _nemotron_blocks}.get(
-                self.family, _native_refinement
+            refine = {"diffusion_gemma": _gemma_canvases, "nemotron_labs_diffusion": _nemotron_blocks}.get(self.family)
+            arguments = (self.model, ids, first.budget, first.eos, self.options, self.page_size)
+            steps = (
+                _native_refinement(*arguments, self._prefix)
+                if refine is None else refine(*arguments)
             )
-            self._cohorts.append(
-                (rows, sampler(self.model, ids, first.budget, first.eos, self.options, self.page_size))
-            )
+            self._cohorts.append((rows, steps))
             room -= len(rows)
 
     @torch.inference_mode()

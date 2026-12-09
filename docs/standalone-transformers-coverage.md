@@ -54,7 +54,7 @@ The `llada2_moe` route supports 2.0, 2.0 Mini Preview, 2.0 Flash Preview, 2.0 CA
 | Operation | Previous standalone support | Current standalone support |
 | --- | --- | --- |
 | BF16 checkpoint conversion | Integrated quantizer | Weight-only AWQ GEMM and GPTQ v2, plus sequential GPTQ |
-| Packed block diffusion | Integrated LLaDA2 model and scheduler | Shared versioned sampler, request-local KV, and continuous dispatch |
+| Packed block diffusion | Request-local KV and continuous dispatch | Shared versioned sampler, native paged KV, and bounded radix reuse |
 
 The sequential GPTQ quantizer accepts token ID rows, including masked calibration positions. For 2.2, provide complete routing blocks so the router measures the released token grouping. Activation-based AWQ scaling remains available through the integrated quantizer.
 
@@ -63,15 +63,17 @@ Call `model.generate(input_ids, gen_length=32, block_length=32, steps=8)` for on
 ```mermaid
 flowchart LR
     A[Prompt token IDs] --> B[Versioned refinement]
-    B --> C[Commit KV for completed blocks]
-    C --> D[Read committed KV with current block keys]
+    B --> C{Complete page matches prefix}
+    C -->|Match| D[Read history pages with current block keys]
+    C -->|Miss| G[Compute and index complete pages]
+    G --> D
     D --> E[Update masks and edits]
     E -->|More refinement| D
     E -->|Next block| C
     E -->|Completed request| F[Emit tokens]
 ```
 
-The packed decoder projects grouped queries, keys and values from the original fused tensor. For 2.2, every routing block selects a candidate set of experts before each token selects its own routes. The prefix cache belongs to one request. It commits complete blocks and uses temporary keys for the current mutable block.
+The packed decoder projects grouped queries, keys and values from the original fused tensor. For 2.2, every routing block selects a candidate set of experts before each token selects its own routes. The dispatcher rounds `page_size` up to a whole number of diffusion blocks. Its radix index keys each complete page by the preceding page, the diffusion block length and the exact committed token IDs. Prompt and completed generation pages can be reused across requests with different budgets. A partial page stays private until it fills, and attention reads temporary keys for the current mutable block. Use `max_prefix_pages=0` to disable cross-request reuse.
 
 ## Ricursive Ripple
 

@@ -9,6 +9,7 @@ from safetensors.torch import save_file
 
 from gptqmodel_torch import load_checkpoint
 from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint
+from gptqmodel_torch.dispatch import _BatchCache
 from gptqmodel_torch.llada import StandaloneLlada2
 from tests.test_llada2_local_port import AUDITS, VERSIONS, tiny_model
 from tests.test_standalone_beam import unpack_weights
@@ -61,7 +62,7 @@ def test_packed_generation_parity_and_committed_prefix(tmp_path, version, kind):
     oracle = reference(ids, attention_mask=mask, use_cache=False).logits
     torch.testing.assert_close(model(ids, attention_mask=mask).logits, oracle, rtol=2e-5, atol=2e-6)
 
-    refiner = model.generation_runner(ids.size(1), 2)
+    refiner = model.generation_runner(2, 2)
     active = refiner.block_logits(ids, positions, 4)
     assert refiner.cache.get_seq_length() == 4
     saved = [layer.keys.clone() for layer in refiner.cache.layers]
@@ -96,6 +97,9 @@ def test_packed_generation_parity_and_committed_prefix(tmp_path, version, kind):
         assert {label: [token for key, token, _ in events if key == label] for label in prompts} == expected
         assert sum(done for _, _, done in events) == len(prompts)
 
+    if kind == "gptq_v2":
+        _assert_radix_prefix(model, options)
+
     if version == "2.2":
         # The editor can draw RNG even at zero temperature when escaping a loop.
         options.update(editing_threshold=0.0, max_steps_per_block=32)
@@ -117,3 +121,58 @@ def test_packed_generation_parity_and_committed_prefix(tmp_path, version, kind):
         events = [event for _ in range(96) for event in engine.step()]
         assert {label: [token for key, token, _ in events if key == label] for label in prompts} == expected
         assert torch.equal(generator.get_state(), state_before)
+
+
+def _assert_radix_prefix(model, options):
+    original = [2, 3, 4, 5, 6]
+    multi_block = model.config["llada_version"] == "2.2"
+    width = 4 if multi_block else 2
+    engine = model.continuous_dispatch(
+        page_size=width - 1, max_batch_size=1, max_prefix_pages=8, generation_kwargs=options,
+    )
+    engine.submit("warm", original, max_new_tokens=width + 1)
+    assert engine.step() == []
+    # The initial prompt has two full blocks. The first draft has already
+    # changed, but the active block and its masks must stay out of the index.
+    assert [tokens[1:] for _, tokens in engine._prefix] == [
+        tuple(original[start:start + width]) for start in range(0, 4, width)
+    ]
+    for _ in range(32):
+        if len(engine._prefix) == 4 // width + 1:
+            break
+        assert engine.step() == []
+    assert engine.cancel("warm")
+    page_keys = [tokens[1:] for _, tokens in engine._prefix]
+    assert len(page_keys) == 4 // width + 1
+    assert page_keys[-1][0] == 6 and options["mask_id"] not in page_keys[-1]
+
+    committed = [token for page in page_keys for token in page]
+    frozen = {page: {name: kv.clone() for name, kv in page.layers.items()} for page in engine._prefix.values()}
+    observed = []
+
+    def record(_, args, kwargs):
+        if isinstance(kwargs.get("cache"), _BatchCache):
+            observed.extend(args[0].tolist())
+
+    for prefix, budget, commits in [
+        (committed + [7], 5, []),
+        ([2, 3, 4, 8, 7], 4, [[2, 3, 4, 8]] if multi_block else [[4, 8]]),
+    ]:
+        expected = model.generate(torch.tensor([prefix]), gen_length=budget, eos_id=None, **options)[0, -budget:]
+        observed.clear()
+        engine.submit("reuse", prefix, max_new_tokens=budget)
+        with model.register_forward_pre_hook(record, with_kwargs=True):
+            assert engine.step() == []
+        assert observed == commits
+        outputs = [token for _ in range(32) for _, token, _ in engine.step()]
+        assert outputs == expected.tolist()
+    assert all(torch.equal(page.layers[name], kv) for page, values in frozen.items() for name, kv in values.items())
+
+    if multi_block:
+        # Same token IDs and physical page size, with different block attention.
+        engine.options["block_length"] = 4
+        observed.clear()
+        engine.submit("different-blocks", original, max_new_tokens=4)
+        with model.register_forward_pre_hook(record, with_kwargs=True):
+            assert engine.step() == []
+        assert observed == [[2, 3, 4, 5]]
