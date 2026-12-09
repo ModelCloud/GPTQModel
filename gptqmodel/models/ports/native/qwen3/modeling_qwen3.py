@@ -2,22 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Qwen 3 decoder and task heads."""
 
-import torch
 from torch import nn
-from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
-from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
 from transformers.modeling_layers import (
     GenericForQuestionAnswering,
     GenericForSequenceClassification,
     GenericForTokenClassification,
     GradientCheckpointingLayer,
 )
-from transformers.modeling_outputs import BaseModelOutputWithPast
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
-from transformers.utils.deprecation import deprecate_kwarg
-from transformers.utils.generic import merge_with_config_defaults
-from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_single_head_kv as repeat_kv  # noqa: F401 - model module export
@@ -30,6 +23,7 @@ from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import SlicedCausalLMForward528
 from ..decoder_forward import PreNormDecoderForward
 from ..decoder_rotary import DecoderRotaryEmbedding
+from ..qwen2.modeling_qwen2 import Qwen2Model
 from .configuration_qwen3 import Qwen3Config
 
 
@@ -132,30 +126,7 @@ class Qwen3Model(Qwen3PreTrainedModel):
         self.has_sliding_layers = "sliding_attention" in config.layer_types
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
-    @merge_with_config_defaults
-    @capture_outputs
-    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
-                use_cache=None, **kwargs):
-        if (input_ids is None) == (inputs_embeds is None):
-            raise ValueError("Supply exactly one of input_ids and inputs_embeds.")
-        hidden = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
-        if use_cache and cache is None:
-            cache = DynamicCache(config=self.config)
-        if position_ids is None:
-            start = cache.get_seq_length() if cache is not None else 0
-            position_ids = (torch.arange(hidden.size(1), device=hidden.device) + start).unsqueeze(0)
-        masks = attention_mask
-        if not isinstance(masks, dict):
-            mask_args = (self.config, hidden, attention_mask, cache, position_ids)
-            masks = {"full_attention": create_causal_mask(*mask_args)}
-            if self.has_sliding_layers:
-                masks["sliding_attention"] = create_sliding_window_causal_mask(*mask_args)
-        rotary = self.rotary_emb(hidden, position_ids)
-        for layer in self.layers:
-            hidden = layer(hidden, attention_mask=masks[layer.self_attn.layer_type], position_ids=position_ids, cache=cache,
-                           use_cache=use_cache, position_embeddings=rotary, **kwargs)
-        return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden), cache=cache)
+    forward = Qwen2Model.forward
 
 
 class Qwen3ForCausalLM(SlicedCausalLMForward528, Qwen3PreTrainedModel, GenerationMixin):
