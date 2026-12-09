@@ -46,6 +46,24 @@ def test_every_released_checkpoint_key_and_shape(name):
     assert hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest() == entry["sha256"]
 
 
+@pytest.mark.parametrize("name", ["MiniCPM-Llama3-V-2_5", "MiniCPM-V-4", "MiniCPM-V-4_5"])
+def test_every_released_standalone_checkpoint_key_and_shape(name):
+    from gptqmodel_torch.checkpoint import _source_shapes
+    from gptqmodel_torch.minicpmv import StandaloneMiniCPMV
+
+    entry = RELEASES[name]
+    config = entry["config"] | {
+        "quantization_config": {"bits": 4, "group_size": 64, "quant_method": "gptq", "format": "gptq_v2"},
+    }
+    with torch.device("meta"):
+        model = StandaloneMiniCPMV(config)
+    shapes, projections = _source_shapes(model)
+    rows = sorted([key, list(shape)] for key, shape in shapes.items())
+    assert len(rows) == entry["tensors"]
+    assert hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest() == entry["sha256"]
+    assert len(projections) == 7 * config["num_hidden_layers"]
+
+
 @pytest.mark.parametrize("version", VERSIONS)
 @pytest.mark.parametrize("device", ["cpu", "meta"])
 @pytest.mark.parametrize("kv,bias", [(1, False), (2, True), (4, False)])

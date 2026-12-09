@@ -93,7 +93,7 @@ class BlockDiffusionCache:
 
     def __init__(self, config, max_length, page_size, *, full_cache=False):
         self.is_full_block_cache = full_cache
-        kinds = ["full_attention"] * config.num_hidden_layers if full_cache else config.layer_types
+        kinds = ["full_attention"] * _config_value(config, "num_hidden_layers") if full_cache else config.layer_types
         self.layers = [
             _EncoderLayerKV(config.sliding_window if kind == "sliding_attention" else None, max_length, page_size)
             for kind in kinds
@@ -110,6 +110,25 @@ class BlockDiffusionCache:
 
     def update(self, key_states, value_states, layer_idx, **kwargs):
         return self.layers[layer_idx].append(key_states, value_states)
+
+    def preview(self):
+        """Read committed layers together with transient keys for one refinement."""
+        return _BlockDiffusionPreview(self)
+
+
+class _BlockDiffusionPreview:
+    def __init__(self, committed):
+        self.committed = committed
+
+    def get_seq_length(self, layer_idx=0):
+        return self.committed.get_seq_length(layer_idx)
+
+    def update(self, keys, values, layer_idx):
+        layer = self.committed.layers[layer_idx]
+        if layer.length:
+            keys = torch.cat((layer.keys, keys), dim=2)
+            values = torch.cat((layer.values, values), dim=2)
+        return keys, values
 
 
 def _gemma_canvases(model, ids, budget, eos, options, page_size):
@@ -211,13 +230,15 @@ def _native_refinement(model, ids, budget, eos, options, page_size):
     # All versions expose the same public entry point, but preview returns the prompt as well.
     options["eos_id"] = next(iter(eos)) if len(eos) == 1 else None
     options["eos_early_stop"] = False
-    mask_id = model.config.mask_token_id
+    mask_id = _config_value(model.config, "mask_token_id")
     if mask_id is not None:
         options.setdefault("mask_id", mask_id)
-    output = model.generate(ids, gen_length=budget, **options)
-    if model.config.llada_version == "2.0-mini-preview":
-        output = output[:, ids.size(1) :]
-    yield output
+    refine = getattr(model, "dispatch_refinement", None)
+    steps = (model.generate(ids, gen_length=budget, **options),) if refine is None else refine(ids, budget, options, page_size)
+    for output in steps:
+        if output is not None and _config_value(model.config, "llada_version") == "2.0-mini-preview":
+            output = output[:, ids.size(1) :]
+        yield output
 
 
 class DiffusionDispatch:

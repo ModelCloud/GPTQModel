@@ -47,6 +47,32 @@ flowchart LR
 
 `model.continuous_dispatch(generation_kwargs={"steps": 16, "alg": "entropy"})` accepts concurrent requests and groups compatible prompt lengths, budgets, and EOS settings. Each dispatch step advances one denoising pass per active cohort. A request emits tokens after its final pass. Mutable canvas tokens can change the context of every prompt position, so Dream recomputes keys and values at each pass and does not retain paged KV or share radix prefixes.
 
+## LLaDA2 MoE
+
+The `llada2_moe` route supports 2.0, 2.0 Mini Preview, 2.0 Flash Preview, 2.0 CAP, 2.1 and 2.2. Set `llada_version` in your local checkpoint's `config.json` when converting a 2.0 or 2.1 release. Their checkpoint geometry is shared, and the version selects the denoising and editing policy. The block routing and edit tokens identify 2.2. [LLaDA2.0 Mini](https://huggingface.co/inclusionAI/LLaDA2.0-mini/tree/dad945cac317da394b390f82c7b40691d8a881ed) · [LLaDA2.2 Flash](https://huggingface.co/inclusionAI/LLaDA2.2-flash/tree/9b78da3f9149f1e239fb6d15f20a326fde574b9f)
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| BF16 checkpoint conversion | Integrated quantizer | Weight-only AWQ GEMM and GPTQ v2, plus sequential GPTQ |
+| Packed block diffusion | Integrated LLaDA2 model and scheduler | Shared versioned sampler, request-local KV, and continuous dispatch |
+
+The sequential GPTQ quantizer accepts token ID rows, including masked calibration positions. For 2.2, provide complete routing blocks so the router measures the released token grouping. Activation-based AWQ scaling remains available through the integrated quantizer.
+
+Call `model.generate(input_ids, gen_length=32, block_length=32, steps=8)` for one row. For concurrent requests, call `model.continuous_dispatch(generation_kwargs={"block_length": 32, "steps": 8})` and submit prompt token IDs. The scheduler advances one refinement per live request at each step. It emits tokens after the versioned sampler completes the request. A generator supplied to `generation_kwargs` gives each request a private copy of that random state.
+
+```mermaid
+flowchart LR
+    A[Prompt token IDs] --> B[Versioned refinement]
+    B --> C[Commit KV for completed blocks]
+    C --> D[Read committed KV with current block keys]
+    D --> E[Update masks and edits]
+    E -->|More refinement| D
+    E -->|Next block| C
+    E -->|Completed request| F[Emit tokens]
+```
+
+The packed decoder projects grouped queries, keys and values from the original fused tensor. For 2.2, every routing block selects a candidate set of experts before each token selects its own routes. The prefix cache belongs to one request. It commits complete blocks and uses temporary keys for the current mutable block.
+
 ## Ricursive Ripple
 
 The `ricursive` route converts the BF16 Ripple-65B Preview and Base Preview checkpoint layouts to INT4 AWQ GEMM or GPTQ v2. Sequential GPTQ accepts unpadded token IDs and records the blended value projection input independently of query and key. Both BF16 releases contain 1,203 tensors, including 640 packable projections. Their canonical tensor name and shape SHA-256 is `42ea993abc96d415e59d0e3a7c50798541f952a7e9aaa34b45a980fbc9ba715e`. [Pinned Preview](https://huggingface.co/ricursiveAI/Ripple-65B-Preview/tree/d58dbcf43344e27494a40cec6727e180450f4a6b) · [Pinned Base Preview](https://huggingface.co/ricursiveAI/Ripple-65B-Base-Preview/tree/6187d1108a25fcc31681ec942ec3c581721b9fe1)
@@ -675,13 +701,31 @@ A selected class can still reject a given configuration, quantizer, feature or t
 
 ## Decode MiniCPM-V 4.6 from prepared images and video
 
-The `minicpmv4_6` route converts the released safetensors layout to weight-only AWQ GEMM and GPTQ v2. It packs the Qwen3.5 language projections and keeps the SigLIP vision tower, spatial mergers, tied embeddings, and recurrent state parameters in floating point. [Pinned MiniCPM-V 4.6 release](https://huggingface.co/openbmb/MiniCPM-V-4.6/tree/97328f3c2d70c4645b6a35594807eb6932068635)
+The `minicpmv4_6` route converts the released safetensors layout to weight-only AWQ GEMM or GPTQ v2. GPTQ v2 also accepts calibration rows with prepared image and video patches. It packs the Qwen3.5 language projections and keeps the SigLIP vision tower, spatial mergers, tied embeddings, and recurrent state parameters in floating point. [Pinned MiniCPM-V 4.6 release](https://huggingface.co/openbmb/MiniCPM-V-4.6/tree/97328f3c2d70c4645b6a35594807eb6932068635)
 
 Pass normalized image tiles or video frames packed into a patch row, with a two-column tensor of patch-grid sizes for each modality. `prepare_tiles` packs a list of normalized CHW tensors. The prompt supplies the corresponding image and video placeholder tokens. The `4x` mode skips the vision window merger, and the `16x` mode applies both merger stages.
 
-Continuous dispatch uses the shared paged Qwen3.5 attention and recurrent caches. Text requests can reuse radix prefixes. Each prepared-media request has private pages. The standalone route covers prepared inputs and weight-only quantization. Raw media preprocessing and activation-calibrated GPTQ use other entry points.
+Continuous dispatch uses the shared paged Qwen3.5 attention and recurrent caches. Text requests can reuse radix prefixes. Each prepared-media request has private pages. Prepare image and video tensors before passing them to the standalone route.
 
 The physical checkpoint inventory matched all 779 released tensor names and shapes, with 150 packable text projections. The numerical comparison used exact released widths and weights, two language layers, three vision layers, and a reduced vocabulary. Independently unpacked CPU references matched both merger modes bit for bit at the visual feature boundary and within `4.3e-5` at the logits.
+
+## Decode legacy MiniCPM-V from prepared media
+
+The standalone `minicpmv` route accepts versions 2.5, 2.6, 4.0, and 4.5. It preserves the released `llm`, `vpm`, and `resampler` tensor names. Weight-only AWQ GEMM and GPTQ conversion pack the seven language projections in each layer. Activation-calibrated GPTQ also accepts prepared media rows, so the image or video embeddings participate in language projection calibration. [Pinned MiniCPM-V 4 release](https://huggingface.co/openbmb/MiniCPM-V-4/tree/c0d840f2874630f618bb5e6b23c697de4d76f055)
+
+Pass normalized, resized CHW tiles to `prepare_tiles` for a single prompt. It returns nested `pixel_values` and `tgt_sizes` ready for direct forward, conversion, or `continuous_dispatch`. Supply `image_bound` as one sequence of half-open token intervals per prompt. Each interval marks the positions to replace with resampled image features. MiniCPM-V 4.5 also accepts `temporal_ids`, with one list of frame IDs per temporal group. Text and prepared media can decode concurrently. Text requests reuse radix prefixes when their RoPE factors are fixed. Each media request owns its prompt pages.
+
+```mermaid
+flowchart TD
+    A["Prepared prompt with patch strips and image bounds"] --> B["StandaloneMiniCPMV.media_embeddings"]
+    B --> C["SigLIP patch encoder and shared Resampler"]
+    C --> D["Replace the bounded token embeddings"]
+    D --> E["Llama or Qwen language decoder"]
+    D --> F["Layerwise GPTQ calibration"]
+    E --> G["Shared paged KV and continuous dispatch"]
+```
+
+Original MiniCPM-V and MiniCPM-V 2 use a different vision tower and are outside this standalone route. Raw media preprocessing remains in the integrated processor. MiniCPM-V 4.6 has its own checkpoint and media layout.
 
 ## Calibration coverage
 
@@ -1680,6 +1724,8 @@ The Qwen3-VL cases in `tests/test_standalone_qwen2_vl.py` use processor-produced
 The `qwen3_vl_moe` conditional generator shares the dense Qwen3-VL vision tower, DeepStack injection, multimodal rotary positions, and paged request handling. Its language model uses the Qwen3-MoE layer selection, packed expert projections, and native top-k tie ordering. The loader splits fused expert banks under `model.language_model.layers` using the same checked safetensors byte ranges as the text-only MoE routes. Dense-only MLP layers retain their floating-point production layout.
 
 The MoE cases in `tests/test_standalone_qwen2_vl.py` cover a tied router, a dense-only layer, and sharded fused source experts. They compare processor-produced images, timestamped video, mixed media, independent cached continuations and interleaved generation across CPU and CUDA for both converted and production-calibrated packed checkpoints.
+
+The `qwen3_next`, `qwen3_5_text`, and `qwen3_5_moe_text` routes support sequential GPTQ calibration from token IDs. The plan replays gated delta and full-attention layers and calibrates the routed and shared experts in sparse layers. Recurrent coefficients and router weights stay dense during conversion.
 
 The full `qwen3_5` and `qwen3_5_moe` generators reuse the Qwen3-VL patch tower and spatial merger, without DeepStack layers. The same request-local media positions feed the hybrid text decoder’s gated delta and full-attention layers. MoE checkpoints use the shared fused expert index reader under `model.language_model.layers`. Conversion preserves indexed `mtp.*` draft tensors for both families. Ordinary decoding reads only the main model. The Qwen3.5 tests in `tests/test_standalone_qwen2_vl.py` compare image, video and mixed-media features, cached logits, and interleaved generation.
 
