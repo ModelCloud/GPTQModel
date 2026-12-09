@@ -59,7 +59,7 @@ class _Decoder(BartPreTrainedModel):
         super().__init__(config)
         kind = config.model_type
         width = config.d_model
-        vocab = getattr(config, "decoder_vocab_size", None) or config.vocab_size
+        vocab = config.output_vocab_size
         self.embed_tokens = BartScaledWordEmbedding(vocab, width, config.pad_token_id,
                                                      math.sqrt(width) if config.scale_embedding else 1)
         self.position_offset = 2 if kind in _OFFSET_TWO else 0

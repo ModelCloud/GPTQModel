@@ -4,6 +4,12 @@ from ..native.bart.configuration_bart import BartConfig
 
 
 class StandaloneDecoderConfig(BartConfig):
+    decoder_vocab_size: int | None = None
+
+    @property
+    def output_vocab_size(self):
+        return self.decoder_vocab_size or self.vocab_size
+
     attribute_map = {"hidden_size": "d_model", "num_hidden_layers": "decoder_layers",
                      "num_attention_heads": "decoder_attention_heads"}
 
@@ -59,7 +65,6 @@ class MarianConfig(StandaloneDecoderConfig):
     eos_token_id: int = 0
     decoder_start_token_id: int = 58100
     forced_eos_token_id: int = 0
-    decoder_vocab_size: int | None = None
 
 
 class MBartConfig(StandaloneDecoderConfig):
