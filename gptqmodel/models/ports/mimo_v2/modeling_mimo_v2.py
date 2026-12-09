@@ -460,10 +460,10 @@ class MiMoV2RotaryEmbedding(nn.Module):
         self.original_max_seq_len = config.max_position_embeddings
 
         self.config = copy(config)
-        self.config.rope_parameters = copy(getattr(config, "rope_parameters", None) or {})
+        self.config.rope_parameters = copy(config.rope_parameters)
         if is_swa:
-            self.config.rope_theta = getattr(config, "swa_rope_theta", config.rope_theta)
-            self.config.head_dim = getattr(config, "swa_head_dim", getattr(config, "head_dim", None))
+            self.config.rope_theta = config.swa_rope_theta
+            self.config.head_dim = config.swa_head_dim
             if self.config.rope_parameters:
                 self.config.rope_parameters["rope_theta"] = self.config.rope_theta
         self.rope_init_fn = (
@@ -482,7 +482,7 @@ class MiMoV2RotaryEmbedding(nn.Module):
         rope_parameters = config.rope_parameters[layer_type] if layer_type is not None else config.rope_parameters
         base = rope_parameters["rope_theta"]
         partial_rotary_factor = rope_parameters.get("partial_rotary_factor", 1.0)
-        head_dim = getattr(config, "head_dim", None) or config.hidden_size // config.num_attention_heads
+        head_dim = config.head_dim
         dim = int(head_dim * partial_rotary_factor)
         if dim % 2 != 0:
             raise ValueError(
