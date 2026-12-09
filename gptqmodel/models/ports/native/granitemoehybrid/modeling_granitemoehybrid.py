@@ -36,7 +36,7 @@ class GraniteMoeHybridMambaLayer(Zamba2MambaMixer):
                 hidden_size=config.hidden_size,
                 n_mamba_heads=config.mamba_n_heads,
                 mamba_d_state=config.mamba_d_state,
-                mamba_expand=config.mamba_expand,
+                mamba_inner_size=config.mamba_expand * config.hidden_size,
                 mamba_d_conv=config.mamba_d_conv,
                 mamba_ngroups=config.mamba_n_groups,
                 mamba_headdim=config.mamba_d_head,

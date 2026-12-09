@@ -4,6 +4,7 @@ import torch
 from torch import nn
 from transformers import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
+from transformers.modeling_outputs import BaseModelOutputWithPast
 
 from ...dispatch import is_dispatch_cache
 from ..native.granitemoehybrid.modeling_granitemoehybrid import (
@@ -79,6 +80,7 @@ class BambaBlock(GradientCheckpointingLayer):
 
 
 class BambaModel(GraniteMoeHybridPreTrainedModel):
+    output_class = BaseModelOutputWithPast
     config_class = BambaConfig
     _no_split_modules = ["BambaBlock"]
     embedding_multiplier = 1.0

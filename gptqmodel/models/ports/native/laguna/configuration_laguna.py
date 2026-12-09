@@ -134,8 +134,6 @@ class LagunaConfig(LiquidAttentionConfig, PreTrainedConfig):
             self.layer_types = ["full_attention"] * self.num_hidden_layers
         if self.mlp_layer_types is None:
             self.mlp_layer_types = ["dense"] + ["sparse"] * (self.num_hidden_layers - 1)
-        if self.num_attention_heads_per_layer is None:
-            self.num_attention_heads_per_layer = [self.num_attention_heads] * self.num_hidden_layers
 
         default_rope_params: dict[Literal["full_attention", "sliding_attention"], dict[str, Any]] = {
             "full_attention": {"rope_type": "default", "rope_theta": 500000.0, "partial_rotary_factor": 0.5},

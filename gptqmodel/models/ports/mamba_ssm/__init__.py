@@ -81,10 +81,10 @@ class Mamba2Mixer(Zamba2MambaMixer):
     def __init__(self, config, index):
         parameters = SimpleNamespace(
             n_mamba_heads=config.num_heads, hidden_size=config.hidden_size, mamba_d_state=config.state_size,
-            mamba_d_conv=config.conv_kernel, mamba_expand=config.expand, use_conv_bias=config.use_conv_bias,
+            mamba_d_conv=config.conv_kernel, mamba_inner_size=config.expand * config.hidden_size, use_conv_bias=config.use_conv_bias,
             mamba_ngroups=config.n_groups, mamba_headdim=config.head_dim, chunk_size=config.chunk_size,
             time_step_min=config.time_step_min, add_bias_linear=config.use_bias, layer_types=config.layer_types,
-            use_mamba_kernels=True,
+            hidden_mamba_act="silu",
         )
         super().__init__(parameters, index)
         self.time_step_limit = tuple(config.time_step_limit)
