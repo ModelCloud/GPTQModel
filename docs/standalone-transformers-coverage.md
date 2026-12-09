@@ -368,6 +368,27 @@ flowchart LR
 
 The pinned English–German and English–French releases each contain 103 source tensors and 36 packable projections. Both published configs declare `causal=false`, so causal verification uses an explicitly configured local copy. The English–French weights are published in a legacy PyTorch archive. Verification reads that revision with `weights_only=True` and converts it to safetensors before packing. [Pinned English–German release](https://huggingface.co/FacebookAI/xlm-clm-ende-1024/tree/a749c3083a9ccd2b4e0daa19f34758b2f6b31d52) · [Pinned English–French release](https://huggingface.co/FacebookAI/xlm-clm-enfr-1024/tree/715cf0b3b4486b757a707886e62ae8e906867a18)
 
+The `xlnet` route loads `XLNetLMHeadModel` safetensors with `attn_type="uni"`. Weight-only INT4 AWQ GEMM and GPTQ v2 pack each layer's two feed-forward projections. The rank-three relative attention projections, position and segment biases, embedding, and output head retain floating-point weights. Direct forwards accept XLNet's permutation mask, target mapping, and segment IDs, and can return a hidden-state memory tuple in `mems`.
+
+| Causal XLNet generation | Before | After |
+| --- | --- | --- |
+| Unbounded memory | Integrated positional attention reprojects every retained hidden-state segment | Standalone dispatch shares content KV pages through the radix cache and scores the separate query stream |
+| Bounded, reused, or same-length segments | Integrated last-two-token replay | Both runtimes use the shared replay helper with request-local hidden-state memory |
+
+```mermaid
+flowchart LR
+    A["ContinuousDispatch.step"] --> B{Segmented memory configured}
+    B -->|Yes| C["xlnet_recurrent_step"]
+    C --> D[Retain the request's next memory segment]
+    B -->|No| E["StandaloneXLNet._paged_step"]
+    E --> F[Store content keys and values]
+    E --> G[Score query stream against content]
+    C --> H[Emit next token]
+    G --> H
+```
+
+The pinned Base and Large releases have 208 and 412 tensor names and shapes, with digests `e9112ee98036202933f749eaed606583c9ecdeecfc2142905a812ca07f423693` and `0fea0881c7fd0f61055da9fbb4fdbd8223517dd8397b04fafa29a7fe40b9cf6d`. They ship legacy PyTorch weights and declare bidirectional attention. Release verification validates both archive digests, reads them with `weights_only=True`, and writes safetensors with explicit causal `uni` metadata. [Pinned XLNet Base release](https://huggingface.co/xlnet/xlnet-base-cased/tree/ceaa69c7bc5e512b5007106a7ccbb7daf24b2c79) · [Pinned XLNet Large release](https://huggingface.co/xlnet/xlnet-large-cased/tree/37658b4f179eaf971d127d16bfbd9ca676a93034)
+
 The integrated and standalone Llama decoders share gated MLP, weighted RMS normalization, and attention head operations. The integrated eager attention adapter preserves the attention weights it returns to callers. The standalone attention path uses PyTorch SDPA. Both Qwen hybrid paths use the same gated-delta update and convolution state operations. Standalone DeepSeek V2, DeepSeek V3, and Kimi-K2 store compressed latent KV and a rotary key in the paged cache.
 
 ERNIE 4.5 text decoders use interleaved rotary positions and the shared paged KV cache. The MoE route preserves the FP32 routing weights and score correction, supports dense and routed layer schedules, and retains the checkpoint's draft tensors during conversion. Ordinary generation loads the main decoder layers.

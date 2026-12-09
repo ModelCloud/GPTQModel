@@ -111,19 +111,11 @@ class DispatchModel:
                 logits.append(output.logits)
             return SimpleNamespace(logits=torch.cat(logits))
         if self.family == "xlnet":
-            memories = None
-            if cache.get_seq_length():
-                last_token = cache.get_recurrent_state(0, 1)
-                input_ids = torch.cat((last_token, input_ids), dim=1)
-                memories = tuple(
-                    cache.get_recurrent_state(i).transpose(0, 1) for i in range(self.model.config.n_layer)
-                )
-            prepared = self.model.prepare_inputs_for_generation(input_ids, mems=memories, use_mems=True)
-            output = self.forward(**prepared)
-            cache.update_recurrent_state(input_ids[:, -1:], 0, 1)
-            for i, state in enumerate(output.mems):
-                cache.update_recurrent_state(state.transpose(0, 1), i)
-            return output
+            from gptqmodel_torch.xlnet_state import xlnet_recurrent_step
+
+            return xlnet_recurrent_step(
+                self.forward, self.model.prepare_inputs_for_generation, cache, input_ids, self.model.config.n_layer,
+            )
         if self.family == "chatglm" and self.model.config.pre_seq_len:
             cache = _LearnedPrefixCache(cache, self.model.config.pre_seq_len, separate_prefix=True)
         if self.family == "qwen":
