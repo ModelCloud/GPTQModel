@@ -2427,7 +2427,7 @@ class MiniCPMODuplex:
         # Create instance without calling __init__
         instance = cls.__new__(cls)
 
-        instance.name_or_path = getattr(model.config, "_name_or_path", "")
+        instance.name_or_path = model.config._name_or_path
 
         # Get default params helper
         def get_param(name):
