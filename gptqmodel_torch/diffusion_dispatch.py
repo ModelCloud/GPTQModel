@@ -3,6 +3,7 @@
 """Dispatch finalized tokens from native text diffusion samplers."""
 
 from collections import deque
+from collections.abc import Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass
 from operator import index
@@ -20,7 +21,7 @@ def _config_value(config, name, default=None):
 def supports_diffusion_dispatch(model):
     family = _config_value(getattr(model, "config", None), "model_type", "").lower()
     if family == "diffusion_gemma":
-        return callable(getattr(model, "_denoising_step", None))
+        return callable(getattr(model, "_generate_canvases", None)) or callable(getattr(model, "_denoising_step", None))
     if family == "nemotron_labs_diffusion":
         return callable(getattr(model, "_generate_blocks", None))
     if family == "dream":
@@ -34,6 +35,8 @@ class _Request:
     tokens: tuple
     budget: int
     eos: frozenset
+    processor_inputs: dict | None = None
+    processor_ready: torch.cuda.Event | None = None
     produced: int = 0
 
 
@@ -95,9 +98,11 @@ class BlockDiffusionCache:
 
     def __init__(self, config, max_length, page_size, *, full_cache=False):
         self.is_full_block_cache = full_cache
-        kinds = ["full_attention"] * _config_value(config, "num_hidden_layers") if full_cache else config.layer_types
+        kinds = _config_value(config, "layer_types")
+        if full_cache:
+            kinds = ["full_attention"] * _config_value(config, "num_hidden_layers")
         self.layers = [
-            _EncoderLayerKV(config.sliding_window if kind == "sliding_attention" else None, max_length, page_size)
+            _EncoderLayerKV(_config_value(config, "sliding_window") if kind == "sliding_attention" else None, max_length, page_size)
             for kind in kinds
         ]
 
@@ -113,9 +118,34 @@ class BlockDiffusionCache:
     def update(self, key_states, value_states, layer_idx, **kwargs):
         return self.layers[layer_idx].append(key_states, value_states)
 
+def gemma_encoder_masks(text_config, cache, position, query_length, dtype, vision_groups=None):
+    masks = {}
+    device = position.device
+    for layer, kind in enumerate(_config_value(text_config, "layer_types")):
+        if kind in masks:
+            continue
+        length, offset = cache.get_mask_sizes(query_length, layer)
+        keys = torch.arange(offset, offset + length, device=device)
+        query = position[..., None]
+        valid = keys <= query
+        if kind == "sliding_attention":
+            valid = valid & (keys > query - _config_value(text_config, "sliding_window"))
+        if vision_groups is not None:
+            left = vision_groups[:, offset : offset + length]
+            right = vision_groups[:, -query_length:]
+            valid = valid | ((right[..., None] >= 0) & (right[..., None] == left[:, None, :]))
+        bias = torch.zeros(valid.shape, dtype=dtype, device=device)
+        masks[kind] = bias.masked_fill_(~valid, torch.finfo(dtype).min)[:, None]
+    return masks
+
+
 def _gemma_canvases(model, ids, budget, eos, options, page_size):
     """Yield between encoder and denoiser passes, and expose only accepted complete canvases."""
 
+    native = getattr(model, "_generate_canvases", None)
+    if native is not None:
+        yield from native(ids, budget, eos, options, page_size)
+        return
     batch, prompt_length = ids.shape
     width = model.config.canvas_length
     device = ids.device
@@ -137,18 +167,7 @@ def _gemma_canvases(model, ids, budget, eos, options, page_size):
     length = prompt_length
     for start in range(0, budget, width):
         tokens = ids if start == 0 else ids[:, -width:]
-        enc_mask = {}
-        for layer, kind in enumerate(text_config.layer_types):
-            if kind in enc_mask:
-                continue
-            length_kv, offset = cache.get_mask_sizes(tokens.size(1), layer)
-            keys = torch.arange(offset, offset + length_kv, device=device)
-            query = position[..., None]
-            valid = keys <= query
-            if kind == "sliding_attention":
-                valid = valid & (keys > query - text_config.sliding_window)
-            bias = torch.zeros(valid.shape, dtype=model.dtype, device=device)
-            enc_mask[kind] = bias.masked_fill_(~valid, torch.finfo(model.dtype).min)[:, None]
+        enc_mask = gemma_encoder_masks(text_config, cache, position, tokens.size(1), model.dtype)
 
         cache = model.model.encoder(
             input_ids=tokens, attention_mask=enc_mask, cache=cache, position_ids=position, **kwargs
@@ -257,15 +276,25 @@ class DiffusionDispatch:
         self.device = torch.device(model.device)
         self.stream = torch.cuda.current_stream(self.device) if self.device.type == "cuda" else None
         self.family = _config_value(model.config, "model_type").lower()
-        text_config = model.config.text_config if self.family == "diffusion_gemma" else model.config
+        text_config = _config_value(model.config, "text_config") if self.family == "diffusion_gemma" else model.config
         self.vocab_size = _config_value(text_config, "vocab_size")
         self.options = dict(generation_kwargs or {})
+        self.processor_fields = getattr(model, "diffusion_processor_inputs", frozenset())
+        if self.processor_fields.intersection(self.options):
+            raise ValueError("Supply diffusion media tensors through request processor_inputs")
         self._waiting = deque()
         self._requests = {}
         self._cohorts = []
         self._lock = Lock()
 
-    def submit(self, request_id, input_ids, *, max_new_tokens, eos_token_ids=()):
+    def submit(self, request_id, input_ids, *, max_new_tokens, eos_token_ids=(), processor_inputs=None):
+        if processor_inputs is not None:
+            if not isinstance(processor_inputs, Mapping):
+                raise TypeError("Diffusion processor_inputs must be a mapping")
+            if unknown := processor_inputs.keys() - self.processor_fields:
+                raise ValueError(f"Unsupported diffusion processor inputs: {sorted(unknown)}")
+            if any(not isinstance(value, torch.Tensor) for value in processor_inputs.values()):
+                raise ValueError("Diffusion processor inputs must be prepared tensors")
         tokens = tuple(map(index, input_ids))
         budget = index(max_new_tokens)
         eos = frozenset(map(index, eos_token_ids))
@@ -280,7 +309,14 @@ class DiffusionDispatch:
         with self._lock:
             if request_id in self._requests:
                 raise ValueError("duplicate request ID")
-            req = _Request(request_id, tokens, budget, eos)
+            ready = None
+            if processor_inputs:
+                processor_inputs = {
+                    key: tensor.detach().to(self.device, copy=True) for key, tensor in processor_inputs.items()
+                }
+                if self.stream is not None:
+                    ready = torch.cuda.current_stream(self.device).record_event()
+            req = _Request(request_id, tokens, budget, eos, processor_inputs, ready)
             self._requests[request_id] = req
             self._waiting.append(req)
 
@@ -307,16 +343,23 @@ class DiffusionDispatch:
         while self._waiting and room:
             first = self._waiting.popleft()
             rows = [first]
-            if self.family != "llada2_moe":
+            if self.family != "llada2_moe" and not first.processor_inputs:
                 for other in list(self._waiting):
                     if len(rows) == room:
                         break
-                    if (len(other.tokens), other.budget, other.eos) == (len(first.tokens), first.budget, first.eos):
+                    if not other.processor_inputs and (len(other.tokens), other.budget, other.eos) == (len(first.tokens), first.budget, first.eos):
                         rows.append(other)
                         self._waiting.remove(other)
             ids = torch.tensor([r.tokens for r in rows], device=self.device)
             refine = {"diffusion_gemma": _gemma_canvases, "nemotron_labs_diffusion": _nemotron_blocks}.get(self.family)
-            arguments = (self.model, ids, first.budget, first.eos, self.options, self.page_size)
+            options = self.options
+            if first.processor_inputs:
+                if first.processor_ready is not None:
+                    self.stream.wait_event(first.processor_ready)
+                    for tensor in first.processor_inputs.values():
+                        tensor.record_stream(self.stream)
+                options = options | first.processor_inputs
+            arguments = (self.model, ids, first.budget, first.eos, options, self.page_size)
             steps = (
                 _native_refinement(*arguments, self._prefix)
                 if refine is None else refine(*arguments)

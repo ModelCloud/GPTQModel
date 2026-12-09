@@ -14,6 +14,18 @@ from .llama import _StandaloneDecoder, packed_group_size, packed_linear
 from .nn import apply_rotary, rotary_cos_sin, scaled_embedding_ids
 
 
+def gemma4_rotary_embeddings(position_ids, widths, parameters, dtype):
+    out = {}
+    for kind, dim in widths.items():
+        p = parameters[kind]
+        freq = p["rope_theta"] ** (-torch.arange(0, dim, 2, device=position_ids.device, dtype=torch.float32) / dim)
+        if p["rope_type"] == "proportional":
+            freq[int(dim * p["partial_rotary_factor"]) // 2 :] = 0
+        out[kind] = tuple(t.unsqueeze(1) for t in rotary_cos_sin(position_ids, freq, dtype))
+    return out
+
+
+
 class _Attention(nn.Module):
     def __init__(self, cfg, layer, index, kind, shared, source, group):
         super().__init__()
@@ -137,14 +149,7 @@ class StandaloneGemma4Text(_StandaloneDecoder):
         self.eval()
 
     def rotary_embeddings(self, position_ids, dtype):
-        out = {}
-        for kind, dim in self.rotary_widths.items():
-            p = self.rotary[kind]
-            freq = p["rope_theta"] ** (-torch.arange(0, dim, 2, device=position_ids.device, dtype=torch.float32) / dim)
-            if p["rope_type"] == "proportional":
-                freq[int(dim * p["partial_rotary_factor"]) // 2 :] = 0
-            out[kind] = tuple(t.unsqueeze(1) for t in rotary_cos_sin(position_ids, freq, dtype))
-        return out
+        return gemma4_rotary_embeddings(position_ids, self.rotary_widths, self.rotary, dtype)
 
     def lookup_per_layer_inputs(self, ids):
         terms = self.model.embed_tokens_per_layer(ids).unflatten(-1, (-1, self.ple_width))
