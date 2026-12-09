@@ -22,11 +22,16 @@ def test_inherited_head_split_with_custom_attention_constructor():
     assert [tensor.shape for tensor in projections] == [(1, 4, 3, 8), (1, 2, 3, 8), (1, 2, 3, 8)]
 
 
-@pytest.fixture(scope="module", params=["convert", "convert_gptq_v2", "calibrate_gptq_v2"])
-def packed_flash(request, tmp_path_factory):
-    source = tmp_path_factory.mktemp(request.param)
+@pytest.fixture(scope="module", params=[
+    (family, mode) for family in ("mimo_v2_flash", "mimo_v2")
+    for mode in ("convert", "convert_gptq_v2", "calibrate_gptq_v2")
+])
+def packed_mimo(request, tmp_path_factory):
+    family, mode = request.param
+    fused = family == "mimo_v2"
+    source = tmp_path_factory.mktemp(f"{family}-{mode}")
     config = {
-        "model_type": "mimo_v2_flash", "architectures": ["MiMoV2FlashForCausalLM"],
+        "model_type": family, "architectures": ["MiMoV2ForCausalLM" if fused else "MiMoV2FlashForCausalLM"],
         "num_hidden_layers": 2, "vocab_size": 96, "hidden_size": 64, "intermediate_size": 96,
         "num_attention_heads": 4, "num_key_value_heads": 2, "head_dim": 16, "v_head_dim": 8,
         "swa_num_attention_heads": 4, "swa_num_key_value_heads": 4, "swa_head_dim": 12, "swa_v_head_dim": 16,
@@ -38,6 +43,8 @@ def packed_flash(request, tmp_path_factory):
             "quant_method": "fp8", "fmt": "e4m3", "activation_scheme": "dynamic", "weight_block_size": [12, 16],
         },
     }
+    if fused:
+        config["attention_projection_layout"] = "fused_qkv"
     rng = torch.Generator().manual_seed(1701)
 
     def dense(*shape):
@@ -57,14 +64,28 @@ def packed_flash(request, tmp_path_factory):
         scale = torch.linspace(0.008, 0.03, row_blocks * (cols // 16)).reshape(row_blocks, -1)
         tensors[name + ".weight_scale_inv"] = scale
 
+    canonical = {}
     for i, (q_rows, k_rows, v_rows, out_width) in enumerate(((64, 32, 16, 32), (48, 48, 64, 64))):
         layer = f"model.layers.{i}"
         tensors[layer + ".input_layernorm.weight"] = torch.ones(64, dtype=torch.bfloat16)
         tensors[layer + ".post_attention_layernorm.weight"] = torch.ones(64, dtype=torch.bfloat16)
         attention = layer + ".self_attn"
-        projection(attention + ".q_proj", q_rows, 64)
-        projection(attention + ".k_proj", k_rows, 64, row_segment=16 if i == 0 else None)
-        projection(attention + ".v_proj", v_rows, 64)
+        if fused:
+            name = attention + ".qkv_proj"
+            rank_widths = (q_rows // 2, k_rows // 2, v_rows // 2)
+            rank_rows = sum(rank_widths)
+            projection(name, 2 * rank_rows, 64, row_segment=rank_rows)
+            weights = tensors[name + ".weight"].float().chunk(2)
+            scales = tensors[name + ".weight_scale_inv"].chunk(2)
+            parts = [
+                (weight * scale.repeat_interleave(12, dim=0)[:rank_rows].repeat_interleave(16, dim=1)).split(rank_widths)
+                for weight, scale in zip(weights, scales)
+            ]
+            canonical[name] = torch.cat([part for same_projection in zip(*parts) for part in same_projection]).bfloat16()
+        else:
+            projection(attention + ".q_proj", q_rows, 64)
+            projection(attention + ".k_proj", k_rows, 64, row_segment=16 if i == 0 else None)
+            projection(attention + ".v_proj", v_rows, 64)
         tensors[attention + ".o_proj.weight"] = dense(64, out_width)
         if i:
             tensors[attention + ".attention_sink_bias"] = torch.linspace(-2, 2, 4, dtype=torch.bfloat16)
@@ -79,23 +100,43 @@ def packed_flash(request, tmp_path_factory):
     (source / "config.json").write_text(json.dumps(config))
     SafeTensors.save(source / "model.safetensors", tensors)
     destination = source / "packed"
-    _worker(request.param, source, "cpu", destination)
+    _worker(mode, source, "cpu", destination)
+    if canonical and not mode.startswith("calibrate"):
+        from gptqmodel_torch.awq_quantize import quantize_awq_weight
+        from gptqmodel_torch.gptq import quantize_gptq_weight
+
+        packed = load_file(destination / "model.safetensors")
+        for name, weight in canonical.items():
+            expected = (
+                quantize_awq_weight(weight, group_size=32) if mode == "convert"
+                else quantize_gptq_weight(weight, group_size=32, checkpoint_format="gptq_v2")
+            )
+            for key, value in expected.items():
+                torch.testing.assert_close(packed[f"{name}.{key}"], value, atol=0, rtol=0)
     return destination
+
+
+@pytest.mark.parametrize("encoder", ["vision_config", "audio_config"])
+def test_mimo_v2_text_decoder_rejects_encoder_configs(encoder):
+    from gptqmodel_torch.mimo_v2 import StandaloneMiMoV2
+
+    with pytest.raises(ValueError, match="without audio or vision encoders"):
+        StandaloneMiMoV2({encoder: {}})
 
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param(
     "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"),
 )])
 @torch.inference_mode()
-def test_mimo_v2_flash_window_head_layout_and_dispatch(packed_flash, tmp_path, device):
+def test_mimo_v2_window_head_layout_and_dispatch(packed_mimo, tmp_path, device):
     from gptqmodel_torch import load_checkpoint
 
     output_path = tmp_path / "blocked-decode.json"
-    _worker("standalone", packed_flash, device, output_path)
+    _worker("standalone", packed_mimo, device, output_path)
     trace = load_file(output_path.with_suffix(".safetensors"))
     torch.testing.assert_close(trace["logits"], trace["streamed"], atol=2e-3, rtol=2e-3)
 
-    model = load_checkpoint(packed_flash, device=device, dtype=torch.bfloat16)
+    model = load_checkpoint(packed_mimo, device=device, dtype=torch.bfloat16)
     assert model.layer_windows == (None, 5)
     assert model.model.layers[1].mlp.gate.weight.dtype == torch.float32
     ids = (torch.arange(19, device=device) * 43 % 96)[None]

@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""MiMo-V2-Flash text decoding with unequal key and value head widths."""
+"""Shared MiMo V2 text decoding and the Flash split-projection layout."""
 
 import torch
 from torch import nn
@@ -21,12 +21,12 @@ def _layer_schedule(config, key, legacy, types, default):
         pattern = config.get(legacy)
         if pattern is not None:
             if not isinstance(pattern, list) or any(type(bit) is not int or bit not in (0, 1) for bit in pattern):
-                raise ValueError(f"MiMo-V2-Flash requires binary {legacy} values")
+                raise ValueError(f"MiMo V2 requires binary {legacy} values")
             choices = [types[bit] for bit in pattern]
         else:
             choices = default
     if not isinstance(choices, list) or len(choices) != count or any(choice not in types for choice in choices):
-        raise ValueError(f"MiMo-V2-Flash requires one supported {key} entry per layer")
+        raise ValueError(f"MiMo V2 requires one supported {key} entry per layer")
     return choices
 
 
@@ -36,11 +36,11 @@ def _attention_dimensions(config, prefix):
         for name in ("num_attention_heads", "num_key_value_heads", "head_dim", "v_head_dim")
     )
     if heads % kv_heads or head_dim % 2:
-        raise ValueError("MiMo-V2-Flash requires whole query groups and even Q/K head widths")
+        raise ValueError("MiMo V2 requires whole query groups and even Q/K head widths")
     return heads, kv_heads, head_dim, value_dim
 
 
-class _MiMoV2FlashAttention(_PartialRotaryAttention):
+class _MiMoV2Attention(_PartialRotaryAttention):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         self.kind = config["layer_types"][index]
         sliding = self.kind == "sliding_attention"
@@ -64,7 +64,7 @@ class _MiMoV2FlashAttention(_PartialRotaryAttention):
         return super().attend(q, k, v, mask)
 
 
-class _MiMoV2FlashExperts(_RoutedMLP):
+class _MiMoV2Experts(_RoutedMLP):
     wide_expert_sum = True
 
     def router_logits(self, tokens):
@@ -80,18 +80,17 @@ class _MiMoV2FlashExperts(_RoutedMLP):
         )
 
 
-class _MiMoV2FlashLayer(_Layer):
-    attention_class = _MiMoV2FlashAttention
+class _MiMoV2Layer(_Layer):
+    attention_class = _MiMoV2Attention
     norm_class = _FixedRowRMSNorm
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
-        experts = _MiMoV2FlashExperts if config["mlp_layer_types"][index] == "sparse" else None
+        experts = _MiMoV2Experts if config["mlp_layer_types"][index] == "sparse" else None
         super().__init__(config, index, heads, kv_heads, head_dim, group, mlp_class=experts)
 
 
-class StandaloneMiMoV2Flash(_GroupedExpertDecoder):
-    family = "mimo_v2_flash"
-    layer_class = _MiMoV2FlashLayer
+class _MiMoV2TextDecoder(_GroupedExpertDecoder):
+    layer_class = _MiMoV2Layer
     norm_class = _FixedRowRMSNorm
 
     def __init__(self, config):
@@ -129,12 +128,12 @@ class StandaloneMiMoV2Flash(_GroupedExpertDecoder):
         if any(type(settings[key]) is not bool for key in (
             "norm_topk_prob", "add_full_attention_sink_bias", "add_swa_attention_sink_bias",
         )):
-            raise ValueError("MiMo-V2-Flash router and sink flags must be boolean")
+            raise ValueError("MiMo V2 router and sink flags must be boolean")
         if (
             settings.get("scoring_func", "sigmoid") != "sigmoid" or settings.get("topk_method", "noaux_tc") != "noaux_tc"
             or settings["n_shared_experts"] not in (None, 0) or settings.get("mlp_bias")
         ):
-            raise ValueError("Unsupported MiMo-V2-Flash expert layout or router")
+            raise ValueError("Unsupported MiMo V2 expert layout or router")
         if "sparse" in settings["mlp_layer_types"]:
             _positive_int(settings["n_routed_experts"], "n_routed_experts")
             _positive_int(settings["moe_intermediate_size"], "moe_intermediate_size")
@@ -146,7 +145,7 @@ class StandaloneMiMoV2Flash(_GroupedExpertDecoder):
                 "sliding_attention": {"rope_theta": settings.get("swa_rope_theta", 10_000)},
             }
         if not isinstance(rotary, dict):
-            raise ValueError("MiMo-V2-Flash requires a rotary parameter dictionary")
+            raise ValueError("MiMo V2 requires a rotary parameter dictionary")
         super().__init__(dict(settings, rope_parameters=None))
         self.config["rope_parameters"] = rotary
         self.rotary = LayerRotaryEmbedding(
@@ -154,11 +153,6 @@ class StandaloneMiMoV2Flash(_GroupedExpertDecoder):
             rotary, default_factor=0.334,
         )
         self.keep_in_fp32 = _fp32_router_keys(self)
-        # Each full-attention key head starts its own FP8 row-block grid.
-        self.fp8_row_segments = {
-            f"model.layers.{index}.self_attn.k_proj.weight": dimensions["full_attention"][2]
-            for index, kind in enumerate(settings["layer_types"]) if kind == "full_attention"
-        }
 
     def rotary_embeddings(self, position_ids, dtype):
         return self.rotary(position_ids, dtype)
@@ -174,6 +168,18 @@ class StandaloneMiMoV2Flash(_GroupedExpertDecoder):
             index = CheckpointIndexView({name: ref for name, ref in index.refs.items() if not name.startswith("model.mtp.")})
         index = rename_checkpoint_keys(
             index, lambda name: name.removesuffix("sinks") + "attention_sink_bias" if name.endswith(".self_attn.sinks") else name,
-            "MiMo-V2-Flash",
+            self.family,
         )
         return super().normalize_checkpoint_index(index)
+
+
+class StandaloneMiMoV2Flash(_MiMoV2TextDecoder):
+    family = "mimo_v2_flash"
+
+    def __init__(self, config):
+        super().__init__(config)
+        # Each full-attention key head starts its own FP8 row-block grid.
+        self.fp8_row_segments = {
+            f"model.layers.{index}.self_attn.k_proj.weight": layer.self_attn.head_dim
+            for index, layer in enumerate(self.model.layers) if layer.self_attn.kind == "full_attention"
+        }
