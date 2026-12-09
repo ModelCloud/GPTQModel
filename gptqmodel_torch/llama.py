@@ -14,12 +14,9 @@ from .attention import repeat_kv, split_heads
 from .awq import awq_linear
 from .dispatch import ContinuousBatcher, ContinuousDispatch
 from .llama_layers import GatedMLP, LlamaRMSNorm
+from .nn import CUDA_PROJECTION_TILE_ROWS, rotary_cos_sin
 from .nn import apply_rotary as _rotate
-from .nn import rotary_cos_sin
 from .outputs import BackboneOutput, DecoderOutput
-
-
-LAGUNA_CUDA_LINEAR_ROWS = 8
 
 
 def _positive_int(value, name):
@@ -366,7 +363,7 @@ def packed_linear(config, in_features, out_features, group_size, bias):
     if group_size is None:
         return nn.Linear(in_features, out_features, bias=bias)
     quant = config["quantization_config"]
-    row_tile_size = LAGUNA_CUDA_LINEAR_ROWS if config.get("model_type") == "laguna" else 0
+    row_tile_size = CUDA_PROJECTION_TILE_ROWS if config.get("model_type") in ("laguna", "minicpm3") else 0
     if str(quant.get("quant_method") or quant.get("method")).lower() == "gptq":
         from .gptq import GPTQLinear
 

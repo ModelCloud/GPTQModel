@@ -14,6 +14,7 @@ from .deepseek import _LatentAttention
 from .granite import _GraniteLayer
 from .llama import _Attention, _positive_float, _positive_int, _RMSNorm, _StandaloneDecoder, packed_linear
 from .minicpm_layers import MiniCPMMLP, MiniCPMMoE, MiniCPMRotaryEmbedding, _rotate
+from .nn import CUDA_PROJECTION_TILE_ROWS, fixed_row_projection
 
 
 class _MiniCPMAttention(_Attention):
@@ -29,8 +30,8 @@ class _MiniCPMLayer(_GraniteLayer):
         self.self_attn = self.attention_class(config, index, heads, kv, dim, group)
         mlp = MiniCPMMoE if config.get("num_experts") else MiniCPMMLP
         self.mlp = mlp(SimpleNamespace(**config), linear=partial(packed_linear, config, group_size=group))
-        self.input_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
-        self.post_attention_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
+        self.input_layernorm = self.norm_class(config["hidden_size"], config["rms_norm_eps"])
+        self.post_attention_layernorm = self.norm_class(config["hidden_size"], config["rms_norm_eps"])
         self.residual_multiplier = config["scale_depth"] / math.sqrt(config["num_hidden_layers"])
 
 
@@ -149,18 +150,27 @@ class StandaloneMiniCPM(_MiniCPMDecoder):
             raise ValueError("MiniCPM requires head_dim = hidden_size / num_attention_heads")
 
 
+class _MiniCPM3RMSNorm(_RMSNorm):
+    def forward(self, hidden):
+        return fixed_row_projection(hidden, super().forward, CUDA_PROJECTION_TILE_ROWS)
+
+
 class _MiniCPM3Attention(_LatentAttention):
+    norm_class = _MiniCPM3RMSNorm
+
     def rotate(self, tensor, rotations):
         return _rotate(tensor, *rotations)
 
 
 class _MiniCPM3Layer(_MiniCPMLayer):
     attention_class = _MiniCPM3Attention
+    norm_class = _MiniCPM3RMSNorm
 
 
 class StandaloneMiniCPM3(_MiniCPMDecoder):
     family = "minicpm3"
     layer_class = _MiniCPM3Layer
+    norm_class = _MiniCPM3RMSNorm
     round_rotary_tables = True
 
     def __init__(self, config):
@@ -204,3 +214,6 @@ class StandaloneMiniCPM3(_MiniCPMDecoder):
         # The serialized head_dim can include the unrotated query channels.
         settings["head_dim"] = settings["qk_rope_head_dim"]
         super().__init__(settings)
+
+    def project_logits(self, hidden):
+        return fixed_row_projection(hidden, super().project_logits, CUDA_PROJECTION_TILE_ROWS)

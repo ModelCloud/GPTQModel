@@ -19,6 +19,7 @@ from .nn import apply_rotary
 
 class _LatentAttention(nn.Module):
     output_projection_name = "o_proj"
+    norm_class = _RMSNorm
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
@@ -36,10 +37,10 @@ class _LatentAttention(nn.Module):
             self.q_proj = packed_linear(config, width, query_width, group, False)
         else:
             self.q_a_proj = packed_linear(config, width, rank, group, bias)
-            self.q_a_layernorm = _RMSNorm(rank, 1e-6)
+            self.q_a_layernorm = self.norm_class(rank, 1e-6)
             self.q_b_proj = packed_linear(config, rank, query_width, group, False)
         self.kv_a_proj_with_mqa = packed_linear(config, width, self.latent_width + self.rope_width, group, bias)
-        self.kv_a_layernorm = _RMSNorm(self.latent_width, 1e-6)
+        self.kv_a_layernorm = self.norm_class(self.latent_width, 1e-6)
         self.kv_b_proj = packed_linear(
             config, self.latent_width, heads * (self.key_width + self.value_width), group, False
         )

@@ -7,8 +7,8 @@ from torch import nn
 from torch.nn import functional as F
 
 from .decoder_variants import _partial_rotary_width, _PartialRotaryAttention
-from .llama import LAGUNA_CUDA_LINEAR_ROWS, _RMSNorm, _rope_config, _rotary_inv_freq
-from .nn import fixed_row_projection, rotary_cos_sin
+from .llama import _RMSNorm, _rope_config, _rotary_inv_freq
+from .nn import CUDA_PROJECTION_TILE_ROWS, fixed_row_projection, rotary_cos_sin
 
 
 _DEFAULT_ROTARY = {
@@ -59,7 +59,7 @@ def _math_attention(q, k, v, mask, scale):
 
 class LagunaLinear(nn.Linear):
     def forward(self, hidden):
-        return fixed_row_projection(hidden, super().forward, LAGUNA_CUDA_LINEAR_ROWS)
+        return fixed_row_projection(hidden, super().forward, CUDA_PROJECTION_TILE_ROWS)
 
 
 class LagunaRotary(nn.Module):

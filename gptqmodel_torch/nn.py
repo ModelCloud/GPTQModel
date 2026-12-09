@@ -6,6 +6,9 @@ import torch
 from torch.nn import functional as F
 
 
+CUDA_PROJECTION_TILE_ROWS = 8
+
+
 def linear_with_checkpoint_bias(x, weight, bias):
     if bias is None or bias.dtype == x.dtype:
         return F.linear(x, weight, bias)

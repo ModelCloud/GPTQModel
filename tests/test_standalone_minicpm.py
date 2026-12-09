@@ -112,6 +112,34 @@ def test_minicpm3_packed_latent_cache_and_dispatch(packed_minicpm3, device, tmp_
     compare_decoding(packed_minicpm3, tmp_path, device)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize("checkpoint_format", ["gemm", "gptq_v2"])
+@torch.inference_mode()
+def test_minicpm3_cuda_latent_projection_is_independent_of_chunk_size(checkpoint_format):
+    from gptqmodel_torch.awq_quantize import quantize_awq_weight
+    from gptqmodel_torch.gptq import quantize_gptq_weight
+    from gptqmodel_torch.llama import packed_linear
+
+    is_awq = checkpoint_format == "gemm"
+    config = {
+        "model_type": "minicpm3",
+        "quantization_config": {
+            "bits": 4, "group_size": 128, "quant_method": "awq" if is_awq else "gptq",
+            "checkpoint_format": checkpoint_format,
+        },
+    }
+    generator = torch.Generator().manual_seed(523)
+    weight = torch.randn(288, 2560, generator=generator, dtype=torch.bfloat16) / 32
+    quantize = quantize_awq_weight if is_awq else quantize_gptq_weight
+    projection = packed_linear(config, 2560, 288, 128, False)
+    projection.load_state_dict(quantize(weight, group_size=128))
+    projection.to(device="cuda", dtype=torch.bfloat16)
+    hidden = torch.randn(1, 19, 2560, generator=generator, dtype=torch.bfloat16).cuda()
+    expected = projection(hidden)
+    chunks = [projection(hidden[:, start:stop]) for start, stop in ((0, 3), (3, 14), (14, 19))]
+    torch.testing.assert_close(torch.cat(chunks, dim=1), expected, atol=0, rtol=0)
+
+
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 def test_minicpm3_longrope_scales_positions_before_frequencies(dtype):
     from gptqmodel_torch.minicpm import StandaloneMiniCPM3
