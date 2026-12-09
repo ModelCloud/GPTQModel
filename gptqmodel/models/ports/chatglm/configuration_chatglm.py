@@ -8,6 +8,7 @@ from transformers import PretrainedConfig
 
 class ChatGLMConfig(PretrainedConfig):
     model_type = "chatglm"
+    initializer_range: float = 0.02
     attribute_map = {
         "num_hidden_layers": "num_layers",
         "max_position_embeddings": "seq_length",
