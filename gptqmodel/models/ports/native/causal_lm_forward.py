@@ -102,3 +102,7 @@ class SlicedCausalLMProjection:
 
 class SlicedCausalLMForward(SlicedCausalLMProjection):
     forward = deprecate_kwarg("past_key_values", "5.30", new_name="cache")(SlicedCausalLMProjection.forward)
+
+
+class SlicedCausalLMForward528(SlicedCausalLMProjection):
+    forward = deprecate_kwarg("past_key_values", "5.28", new_name="cache")(SlicedCausalLMProjection.forward)
