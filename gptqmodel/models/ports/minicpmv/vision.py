@@ -13,6 +13,8 @@ from torch import nn
 from transformers.masking_utils import create_bidirectional_mask
 from transformers.modeling_outputs import BaseModelOutputWithPooling
 
+from gptqmodel_torch.minicpmv_vision import strip_position_ids
+
 from ..native.idefics2.modeling_idefics2 import Idefics2EncoderLayer
 
 
@@ -29,17 +31,7 @@ class VisionEmbeddings(nn.Module):
 
     def forward(self, pixels, mask, tgt_sizes=None):
         x = self.patch_embedding(pixels).flatten(2).transpose(1, 2)
-        positions = torch.zeros(x.shape[:2], dtype=torch.long, device=x.device)
-        # Match upstream FP32 bucket construction, including right=True edges.
-        boundaries = torch.arange(1 / self.num_patches_per_side, 1.0, 1 / self.num_patches_per_side)
-        for i, keep in enumerate(mask):
-            h, w = (map(int, tgt_sizes[i]) if tgt_sizes is not None
-                    else (int(keep[:, 0].sum()), int(keep[0].sum())))
-            if h <= 0 or w <= 0 or h * w != int(keep.sum()):
-                raise ValueError("tgt_sizes must match the valid patch count")
-            bh = torch.bucketize(torch.arange(0, 1 - 1e-6, 1 / h), boundaries, right=True)
-            bw = torch.bucketize(torch.arange(0, 1 - 1e-6, 1 / w), boundaries, right=True)
-            positions[i, keep.flatten()] = (bh[:, None] * self.num_patches_per_side + bw).flatten().to(x.device)
+        positions = strip_position_ids(mask, self.num_patches_per_side, tgt_sizes)
         return x + self.position_embedding(positions)
 
 

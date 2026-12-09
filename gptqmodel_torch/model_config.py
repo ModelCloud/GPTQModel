@@ -75,6 +75,13 @@ def _positive_float(value, name):
     return float(value)
 
 
+def frequency_factors(params, name, head_dim):
+    factors = params.get(name)
+    if not isinstance(factors, (tuple, list)) or len(factors) != head_dim // 2:
+        raise ValueError(f"{name} requires one value per rotary frequency")
+    return tuple(_positive_float(value, name) for value in factors)
+
+
 def _rope_config(config):
     scaling = config.get("rope_parameters")
     if scaling is None:
@@ -96,7 +103,8 @@ def _rope_config(config):
         "dream", "llama", "internlm2", "deci", "nemotron-nas", "mobilellm", "nanbeige",
         "hunyuan_v1_dense", "hunyuan_v1_moe", "brumby",
     ) and kind in ("linear", "dynamic")
-    if kind not in ("default", "llama3") and not (scaled_rotary or linear) and not (
+    longrope = kind == "longrope" and config["model_type"] == "llama"
+    if kind not in ("default", "llama3") and not (scaled_rotary or linear or longrope) and not (
         kind == "yarn" and (mla or config["model_type"] in (
             "dream", "qwen2", "qwen3", "qwen3_moe", "mellum", "ministral3", "olmo3", "exaone", "exaone4", "solar_open",
             "laguna", "gpt_oss", "k2_horizon", "klear", "brumby",
@@ -108,6 +116,8 @@ def _rope_config(config):
         fields.add("factor")
     if kind == "llama3":
         fields.update(("factor", "low_freq_factor", "high_freq_factor", "original_max_position_embeddings"))
+    if longrope:
+        fields.update(("factor", "original_max_position_embeddings", "attention_factor", "short_factor", "long_factor"))
     if kind == "yarn":
         fields.update(
             ("factor", "original_max_position_embeddings", "attention_factor", "beta_fast", "beta_slow", "truncate")
@@ -145,6 +155,19 @@ def _rope_config(config):
         high = rope["high_freq_factor"]
         if rope["factor"] < 1 or high < low or (high == low and config.get("model_type") != "llama4_text"):
             raise ValueError("Invalid Llama 3 rotary scaling factors")
+    if longrope:
+        maximum = _positive_int(config.get("max_position_embeddings", 2048), "max_position_embeddings")
+        original = _positive_int(scaling.get("original_max_position_embeddings", maximum),
+                                 "original_max_position_embeddings")
+        factor = _positive_float(scaling.get("factor", maximum / original), "factor")
+        scale = scaling.get("attention_factor")
+        if original < 2:
+            raise ValueError("LongRoPE requires at least two original positions")
+        if scale is None:
+            scale = math.sqrt(1 + math.log(max(1, factor)) / math.log(original))
+        width = attention_head_dim(config.get("head_dim"), config["hidden_size"], config["num_attention_heads"])
+        rope.update(original=original, attention_factor=_positive_float(scale, "attention_factor"),
+                    factors=tuple(frequency_factors(scaling, name, width) for name in ("short_factor", "long_factor")))
     if kind == "yarn":
         maximum = config.get("max_position_embeddings", 32768)
         original = _positive_int(

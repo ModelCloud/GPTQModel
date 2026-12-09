@@ -5,7 +5,7 @@
 import math
 from dataclasses import dataclass
 
-from .model_config import _positive_float, _positive_int, rotary_parameters
+from .model_config import _positive_float, _positive_int, frequency_factors, rotary_parameters
 
 
 @dataclass(frozen=True)
@@ -13,13 +13,6 @@ class Phi3LongRoPE:
     original_length: int
     scale: float
     factors: tuple
-
-
-def frequency_factors(params, name, head_dim):
-    factors = params.get(name)
-    if not isinstance(factors, (tuple, list)) or len(factors) != head_dim // 2:
-        raise ValueError(f"{name} requires one value per rotary frequency")
-    return tuple(_positive_float(value, name) for value in factors)
 
 
 def _rotary_head_dim(config):

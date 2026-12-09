@@ -49,6 +49,7 @@ class DreamConfig(PreTrainedConfig):
         attention_dropout=0.0,
         mask_token_id=151666,
         pad_token_id=151643,
+        head_dim=None,
         **kwargs,
     ):
         self.vocab_size = vocab_size
@@ -57,6 +58,9 @@ class DreamConfig(PreTrainedConfig):
         self.intermediate_size = intermediate_size
         self.num_hidden_layers = num_hidden_layers
         self.num_attention_heads = num_attention_heads
+        self.head_dim, remainder = divmod(hidden_size, num_attention_heads)
+        if remainder or self.head_dim % 2 or head_dim not in (None, self.head_dim):
+            raise ValueError("Dream requires an even head dimension dividing hidden_size")
         self.use_sliding_window = use_sliding_window
         self.sliding_window = sliding_window if use_sliding_window else None
         self.max_window_layers = max_window_layers
@@ -84,7 +88,5 @@ class DreamConfig(PreTrainedConfig):
         )
         self.mask_token_id = mask_token_id
         self.pad_token_id = pad_token_id
-        if hidden_size % num_attention_heads or (hidden_size // num_attention_heads) % 2:
-            raise ValueError("Dream requires an even head dimension dividing hidden_size")
         if num_attention_heads % num_key_value_heads:
             raise ValueError("Dream attention heads must be divisible by key/value heads")

@@ -709,6 +709,24 @@ Continuous dispatch uses the shared paged Qwen3.5 attention and recurrent caches
 
 The physical checkpoint inventory matched all 779 released tensor names and shapes, with 150 packable text projections. The numerical comparison used exact released widths and weights, two language layers, three vision layers, and a reduced vocabulary. Independently unpacked CPU references matched both merger modes bit for bit at the visual feature boundary and within `4.3e-5` at the logits.
 
+## Decode legacy MiniCPM-V from prepared media
+
+The standalone `minicpmv` route accepts versions 2.5, 2.6, 4.0, and 4.5. It preserves the released `llm`, `vpm`, and `resampler` tensor names. Weight-only AWQ GEMM and GPTQ conversion pack the seven language projections in each layer. Activation-calibrated GPTQ also accepts prepared media rows, so the image or video embeddings participate in language projection calibration. [Pinned MiniCPM-V 4 release](https://huggingface.co/openbmb/MiniCPM-V-4/tree/c0d840f2874630f618bb5e6b23c697de4d76f055)
+
+Pass normalized, resized CHW tiles to `prepare_tiles` for a single prompt. It returns nested `pixel_values` and `tgt_sizes` ready for direct forward, conversion, or `continuous_dispatch`. Supply `image_bound` as one sequence of half-open token intervals per prompt. Each interval marks the positions to replace with resampled image features. MiniCPM-V 4.5 also accepts `temporal_ids`, with one list of frame IDs per temporal group. Text and prepared media can decode concurrently. Text requests reuse radix prefixes when their RoPE factors are fixed. Each media request owns its prompt pages.
+
+```mermaid
+flowchart TD
+    A["Prepared prompt with patch strips and image bounds"] --> B["StandaloneMiniCPMV.media_embeddings"]
+    B --> C["SigLIP patch encoder and shared Resampler"]
+    C --> D["Replace the bounded token embeddings"]
+    D --> E["Llama or Qwen language decoder"]
+    D --> F["Layerwise GPTQ calibration"]
+    E --> G["Shared paged KV and continuous dispatch"]
+```
+
+Original MiniCPM-V and MiniCPM-V 2 use a different vision tower and are outside this standalone route. Raw media preprocessing remains in the integrated processor. MiniCPM-V 4.6 has its own checkpoint and media layout.
+
 ## Calibration coverage
 
 The standalone converter supports weight-only round-to-nearest for its registered decoder families. The audit lists the models that also support sequential, activation-calibrated GPTQ on CPU. The caller supplies representative unpadded token IDs. The converter initializes the model's embedding and position modules, collects projection input covariance, applies Hessian-based error feedback, and replays packed groups before calibrating later projections. It materializes one decoder layer at a time and keeps calibration hidden states in host memory. A separate tokenizer can produce these token IDs. The quantized checkpoint uses the same standalone loader and paged decoder as an RTN checkpoint.
