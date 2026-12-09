@@ -81,6 +81,9 @@ class AfmoeConfig(InferredHeadDim, PreTrainedConfig):
         "layers.*.mlp.experts": "ep_dispatch_experts",
     }
 
+    attribute_map = {"n_routed_experts": "num_experts"}
+
+    mlp_bias: bool | None = False
     vocab_size: int = 200192
     hidden_size: int = 2048
     intermediate_size: int = 6144

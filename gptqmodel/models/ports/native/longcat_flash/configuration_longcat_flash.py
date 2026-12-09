@@ -82,6 +82,8 @@ class LongcatFlashConfig(PreTrainedConfig):
         "norm": (["hidden_states"], ["hidden_states"]),
     }
 
+    mlp_bias: bool | None = False
+    rope_interleave: bool | None = True
     vocab_size: int = 131072
     hidden_size: int = 6144
     num_layers: int = 28

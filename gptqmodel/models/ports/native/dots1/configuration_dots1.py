@@ -20,10 +20,12 @@ from transformers.utils import auto_docstring
 
 from ..decoder_geometry import InferredHeadDim
 
+from ..mlp_schedule import DensePrefixMLPConfig
+
 
 @auto_docstring(checkpoint="rednote-hilab/dots.llm1.base")
 @strict
-class Dots1Config(InferredHeadDim, PreTrainedConfig):
+class Dots1Config(DensePrefixMLPConfig, InferredHeadDim, PreTrainedConfig):
     r"""
     n_group (`int`, *optional*, defaults to 1):
         Number of groups for routed experts.
@@ -73,6 +75,8 @@ class Dots1Config(InferredHeadDim, PreTrainedConfig):
         "num_local_experts": "n_routed_experts",
     }
 
+    mlp_layer_types: list[str] | None = None
+    mlp_bias: bool | None = False
     vocab_size: int = 152064
     hidden_size: int = 4608
     intermediate_size: int = 10944

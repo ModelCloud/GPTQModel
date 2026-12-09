@@ -5,7 +5,11 @@ from transformers import PreTrainedConfig
 
 class Kolibri1_1Config(PreTrainedConfig):
     model_type = "kolibri1_1"
-    attribute_map = {"num_experts": "num_local_experts"}
+    attribute_map = {
+        "num_experts": "num_local_experts",
+        "n_routed_experts": "num_local_experts",
+    }
+    mlp_bias: bool | None = False
     pad_token_id: int | None = None
     bos_token_id: int | None = None
     eos_token_id: int | list[int] | None = None

@@ -45,6 +45,7 @@ class HYV3Config(DecoderGeometryOverrides, PreTrainedConfig):
     default_theta = 11_158_840.0
     attribute_map = {
         "num_local_experts": "num_experts",
+        "n_routed_experts": "num_experts",
     }
     base_model_tp_plan = {
         "layers.*.self_attn.q_proj": "colwise",

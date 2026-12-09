@@ -20,10 +20,12 @@ from transformers.utils import auto_docstring
 
 from ..decoder_geometry import InferredHeadDim
 
+from ..mlp_schedule import DensePrefixMLPConfig
+
 
 @auto_docstring(checkpoint="zai-org/GLM-4.5")
 @strict
-class Glm4MoeConfig(InferredHeadDim, PreTrainedConfig):
+class Glm4MoeConfig(DensePrefixMLPConfig, InferredHeadDim, PreTrainedConfig):
     r"""
     n_group (`int`, *optional*, defaults to 1):
         Number of groups for routed experts.
@@ -81,6 +83,8 @@ class Glm4MoeConfig(InferredHeadDim, PreTrainedConfig):
         "num_mtp_layers": "num_nextn_predict_layers",
     }
 
+    mlp_layer_types: list[str] | None = None
+    mlp_bias: bool | None = False
     vocab_size: int = 151552
     hidden_size: int = 4096
     intermediate_size: int = 10944

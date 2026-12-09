@@ -67,6 +67,7 @@ class MiMoV2FlashConfig(PreTrainedConfig):
     attribute_map = {"num_local_experts": "n_routed_experts"}
 
     # Overrides from Glm4MoeConfig
+    mlp_bias: bool | None = False
     vocab_size: int = 152576
     hidden_size: int = 4096
     intermediate_size: int = 16384

@@ -21,6 +21,8 @@ from transformers.utils import auto_docstring
 
 from ..decoder_geometry import InferredHeadDim
 
+from ..mlp_schedule import DensePrefixMLPConfig
+
 
 @auto_docstring(checkpoint="deepseek-community/DeepSeek-OCR-2")
 @strict
@@ -164,7 +166,7 @@ class DeepseekOcr2VisionConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="deepseek-community/DeepSeek-OCR-2")
 @strict
-class DeepseekOcr2TextConfig(PreTrainedConfig):
+class DeepseekOcr2TextConfig(DensePrefixMLPConfig, PreTrainedConfig):
     r"""
     n_group (`int`, *optional*):
         Number of groups for grouped top-k expert routing.
@@ -195,6 +197,7 @@ class DeepseekOcr2TextConfig(PreTrainedConfig):
         "norm": (["hidden_states"], ["hidden_states"]),
     }
 
+    first_k_dense_replace: int = 1
     vocab_size: int = 102400
     hidden_size: int = 4096
     intermediate_size: int = 11008
