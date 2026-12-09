@@ -7,28 +7,7 @@ from dataclasses import dataclass, replace
 import torch
 
 from .checkpoint import _FLOAT_TYPES, CheckpointIndexView, TransposedCheckpointWeight
-from .mx import decode_e8m0_e2m1
-
-
-@dataclass(frozen=True)
-class _MxWeight:
-    name: str
-    blocks: object
-    exponents: object
-
-    @property
-    def shape(self):
-        rows, blocks = self.exponents.shape
-        return rows, blocks * 32
-
-    dtype = torch.bfloat16
-
-    @property
-    def row_bytes(self):
-        return self.shape[1] * self.dtype.itemsize
-
-    def load(self, *, rows=None):
-        return decode_e8m0_e2m1(self.blocks.load(rows=rows), self.exponents.load(rows=rows), self.dtype)
+from .mx import MxFp4Weight
 
 
 @dataclass(frozen=True)
@@ -89,7 +68,7 @@ def _normalize_bank(refs, bank, count, inputs, outputs, *, native, interleaved):
             views = {projection: {"blocks": blocks[expert], "scales": scales[expert], "bias": bias_ref}}
         else:
             name = f"{prefix}{projection}.weight"
-            weight = _MxWeight(name, blocks[expert], scales[expert]) if mx else TransposedCheckpointWeight(name, weights[expert])
+            weight = MxFp4Weight(name, blocks[expert], scales[expert]) if mx else TransposedCheckpointWeight(name, weights[expert])
             if interleaved:
                 views = {
                     name: {

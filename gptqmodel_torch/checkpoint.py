@@ -422,11 +422,11 @@ def _quantize_checkpoint(
         from .fp8_checkpoint import block_fp8_shape
 
         fp8_block = block_fp8_shape(config.pop("quantization_config"))
-    if config.get("model_type") == "gpt_oss" and required_family is None:
-        from .gpt_oss import is_native_gpt_oss
-
-        if is_native_gpt_oss(config):
-            del config["quantization_config"]
+    if (
+        config.get("model_type") in ("gpt_oss", "ergo") and required_family is None
+        and isinstance(source_quant, dict) and source_quant.get("quant_method") == "mxfp4"
+    ):
+        del config["quantization_config"]
     if config.get("quantization_config") is not None or any(
         _source_file(source, name).exists() for name in ("quantize_config.json", "quant_config.json")
     ):

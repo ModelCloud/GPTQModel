@@ -81,11 +81,12 @@ def load_checkpoint(directory, *, device, dtype, required_family=None):
         index = CheckpointIndexView({k: ref for k, ref in index.refs.items() if k not in auxiliary})
     if dtype is None:
         embedding = getattr(model, "tied_embedding_key", "model.embed_tokens.weight")
-        for key in tied or (embedding,):
+        activation_weight = getattr(model, "activation_dtype_key", embedding)
+        for key in tied or (activation_weight,):
             if key in index.refs:
                 dtype = index.refs[key].dtype
                 if dtype not in _FLOAT_TYPES:
-                    raise ValueError(f"{key}: expected a floating-point embedding tensor")
+                    raise ValueError(f"{key}: expected a floating-point tensor for selecting the activation dtype")
                 break
     # Older Unix Python keeps one descriptor per live mmap. Materialize CPU
     # weights there so resident models do not consume descriptors per tensor.
