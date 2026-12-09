@@ -11,6 +11,23 @@ from gptqmodel.models.ports.xlstm import xLSTMConfig, xLSTMForCausalLM
 from gptqmodel_torch.dispatch import _BatchCache, _Page, _Request
 
 
+def test_continuous_dispatch_rejects_a_multi_device_model_with_actionable_error():
+    from gptqmodel.models.base import BaseQModel
+
+    class ShardedModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.first = torch.nn.Parameter(torch.zeros(1))
+            self.second = torch.nn.Parameter(torch.zeros(1, device="meta"))
+
+    model = ShardedModel().eval()
+    with pytest.raises(
+        ValueError,
+        match=r"single resident CPU or GPU model; found tensors on cpu, meta",
+    ):
+        BaseQModel.continuous_dispatch(SimpleNamespace(model=model))
+
+
 @pytest.mark.parametrize("family", ["rwkv", "xlstm"])
 @torch.inference_mode()
 def test_recurrent_cohort_preserves_each_rows_state_when_reordered(family):
