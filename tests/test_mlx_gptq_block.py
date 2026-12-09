@@ -330,3 +330,123 @@ def test_gptaq_gate_rejects_a_block_that_differs_from_the_group():
 
     assert solver._mlx_gptaq_block_supported(weight, hinv, 128) is True
     assert solver._mlx_gptaq_block_supported(weight, hinv, 64) is False
+
+
+# ---------------------------------------------------------------------------
+# Fitting the group grid inside the block kernel
+# ---------------------------------------------------------------------------
+
+
+def _fitted_grid(weight, *, sym, groupwise, limit, scale_min=0.0):
+    from gptqmodel.quantization.mlx_gptq_block import BlockFit
+
+    rows, group = weight.shape
+    spec = BlockFit(
+        width=group,
+        sym=sym,
+        groupwise=groupwise,
+        scale_min=scale_min,
+        value_limit=limit,
+    )
+    outputs = gptq_block_update_mlx(
+        weight,
+        torch.eye(group, device="mps"),
+        weight.new_zeros(rows),
+        weight.new_zeros(rows),
+        start=0,
+        stop=group,
+        maxq=15,
+        fit=spec,
+        origin=weight,
+    )
+    return outputs[5:]
+
+
+@pytest.mark.parametrize(
+    ("sym", "groupwise", "limit"),
+    [
+        (False, False, 65504.0),
+        (True, False, 65504.0),
+        (False, True, 65504.0),
+        (False, False, None),
+        (False, False, 2.0),
+        (False, False, 1.0),
+    ],
+    ids=["affine", "sym", "groupwise", "unbounded", "bounded2", "bounded1"],
+)
+def test_fused_grid_is_bit_identical_to_the_grid_fit_kernel(sym, groupwise, limit):
+    """The in-kernel fit must reproduce ``fit_grid_mlx`` exactly.
+
+    ``limit`` smaller than the group's range is what makes the code bounds
+    bite, which is the branch that decides whether an endpoint is storable.
+    """
+
+    from gptqmodel.quantization.mlx_grid_fit import fit_grid_mlx
+
+    torch.manual_seed(13)
+    weight = (torch.randn(2048, 128, device="mps") * 0.7).float()
+    expected = fit_grid_mlx(
+        weight,
+        scale_min=5.960464477539063e-08,
+        value_limit=limit,
+        maxq=15,
+        sym=sym,
+        groupwise=groupwise,
+    )
+    actual = _fitted_grid(
+        weight, sym=sym, groupwise=groupwise, limit=limit, scale_min=5.960464477539063e-08
+    )
+    for got, want in zip(actual, expected):
+        if want is None:
+            continue
+        assert torch.equal(got, want.reshape(-1, 1))
+
+
+def test_fused_grid_matches_a_caller_fit_for_the_whole_block_pass():
+    """Adopting the kernel's grid must not move a single weight or the loss."""
+
+    from gptqmodel.quantization.gptq import GPTQ
+
+    def solve(size, group, *, fused):
+        generator = torch.Generator().manual_seed(0)
+        layer = nn.Linear(size, size, bias=False, dtype=torch.float16, device="mps").eval()
+        layer.weight.data.copy_(
+            torch.randn(size, size, generator=generator, dtype=torch.float16)
+        )
+        x = torch.randn(32, size, generator=generator, dtype=torch.float16).to("mps")
+        solver = GPTQ(layer, qcfg=QuantizeConfig(bits=4, group_size=group))
+        solver.quantizer.configure(perchannel=True)
+        solver.add_batch(x, None)
+        if not fused:
+            solver._mlx_block_fit_spec = lambda blocksize: None
+        weight, _scale, _zero, _g_idx, _elapsed, avg_loss, *_ = solver.quantize()
+        return weight.clone(), avg_loss
+
+    # ``group=64`` puts two groups in one block, so the second group's fit reads
+    # the block as it entered the loop rather than the in-block updates.
+    for group in (128, 64):
+        eager = solve(512, group, fused=False)
+        fused = solve(512, group, fused=True)
+        assert torch.equal(fused[0], eager[0])
+        assert fused[1] == eager[1]
+
+
+def test_block_fit_spec_declines_configs_the_kernel_cannot_reproduce():
+    solver = _gptaq_solver(256)
+
+    assert solver._mlx_block_fit_spec(128) is not None
+    # A block that is not a whole number of groups cannot fit the group inside
+    # the kernel, because the fit reads every column of the group at once.
+    assert solver._mlx_block_fit_spec(192) is None
+
+
+def test_block_fit_spec_declines_an_mse_grid():
+    """The kernel fits the plain grid, so an ``mse`` shrink keeps the caller's fit."""
+
+    generator = torch.Generator().manual_seed(0)
+    layer = nn.Linear(256, 256, bias=False, dtype=torch.float16, device="mps").eval()
+    solver = GPTQ(layer, qcfg=QuantizeConfig(bits=4, group_size=128, mse=2.5))
+    solver.quantizer.configure(perchannel=True)
+    solver.add_batch(torch.randn(32, 256, generator=generator, dtype=torch.float16).to("mps"), None)
+
+    assert solver._mlx_block_fit_spec(128) is None

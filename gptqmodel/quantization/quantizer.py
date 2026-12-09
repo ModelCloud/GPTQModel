@@ -853,6 +853,12 @@ class Quantizer(nn.Module):
         self._last_grid = grid
         return grid
 
+    def _mse_strength(self) -> float:
+        """The configured MSE shrink exponent, or ``0.0`` when it is off."""
+
+        mse_cfg = getattr(self.qcfg, "mse", None)
+        return mse_cfg.norm if isinstance(mse_cfg, MSEConfig) else float(mse_cfg or 0.0)
+
     def _mlx_grid_fit_supported(self, x: torch.Tensor, weight: bool) -> bool:
         """Whether the fused Metal grid fit reproduces the torch sequence.
 
@@ -862,6 +868,11 @@ class Quantizer(nn.Module):
         """
 
         if not weight or not self.perchannel or self._maxq_value <= 0:
+            return False
+        # The kernel reproduces the plain grid; the MSE shrink is a separate
+        # search over candidate scales that ``find_params`` would skip on the
+        # early return below, silently ignoring an ``mse`` config.
+        if self._mse_strength() > 0.0:
             return False
         if x.dim() != 2 or x.dtype is not torch.float32 or x.device.type != "mps":
             return False
@@ -992,8 +1003,7 @@ class Quantizer(nn.Module):
                 else:
                     self.zero = torch.round(-xmin / self.scale)
 
-        mse_cfg = getattr(self.qcfg, "mse", None)
-        mse = mse_cfg.norm if isinstance(mse_cfg, MSEConfig) else float(mse_cfg or 0.0)
+        mse = self._mse_strength()
         if mse > 0.0:
             self._mse_shrink_grid(
                 x, xmin, xmax, mse,

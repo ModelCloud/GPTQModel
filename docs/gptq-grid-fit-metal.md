@@ -77,3 +77,22 @@ costs about 0.2 ms on its own -- more than the kernel -- because it is a
 host-to-device scalar transfer. The bound and the floor are constant per module,
 so their row vectors are built once with `torch.full` and cached; without that
 the fused path measured *slower* than the torch sequence it replaces.
+
+## The block kernel fits the grid itself
+
+A group's grid is now fitted inside the GPTQ block kernel rather than
+by a separate dispatch, because the fit was 30% of a 4096x4096 layer and both
+of its paths were dominated by dispatch and hand-off rather than arithmetic.
+The kernel already has each lane's column weight, so the group's `aminmax` is a
+threadgroup reduction and the grid arithmetic is the same `mlx_grid_fit` code.
+See [GPTQ Metal block update](gptq-metal-block-update.md#fitting-the-group-grid-inside-the-block-kernel).
+The standalone `fit_grid_mlx` remains the entry point for every fit the block
+kernel does not own: activations, static groups, the MSE shrink, and a group
+that straddles a block boundary.
+
+## Configurations that keep the torch fit
+
+The fused fit runs before `find_params` reaches its MSE shrink, so a config with
+`mse > 0` never takes it. That guard is what keeps the shrink from being
+silently skipped: without it the MPS grid ignores the configured objective and
+disagrees with the CPU grid.
