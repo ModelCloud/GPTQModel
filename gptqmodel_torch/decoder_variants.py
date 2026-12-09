@@ -5,14 +5,25 @@
 import math
 from functools import partial
 
+import torch
 from torch import nn
 from torch.nn import functional as F
 
 from .activations import ACT2FN
 from .gemma import StandaloneGemma2, _Gemma2Layer, _GemmaLayer
-from .llama import _Attention, _Layer, _positive_float, _RMSNorm, _rotary, _StandaloneDecoder, packed_linear
+from .llama import (
+    _Attention,
+    _Layer,
+    _positive_float,
+    _RMSNorm,
+    _rope_config,
+    _rotary,
+    _rotary_inv_freq,
+    _StandaloneDecoder,
+    packed_linear,
+)
 from .llama_layers import TwoProjectionMLP
-from .nn import apply_rotary_prefix, softcap_logits
+from .nn import apply_rotary_prefix, rotary_cos_sin, softcap_logits
 
 
 class _TwoProjectionMLP(TwoProjectionMLP):
@@ -128,6 +139,34 @@ def _partial_rotary_width(config, head_dim, default_factor):
     if factor > 1 or width < 2 or width % 2:
         raise ValueError("Partial rotary width must be even and between two and head_dim")
     return width
+
+
+class LayerRotaryEmbedding(nn.Module):
+    def __init__(self, config, head_dims, parameters, *, default_factor=1.0):
+        super().__init__()
+        self.scales = {}
+        for kind, head_dim in head_dims.items():
+            settings = parameters.get(kind)
+            if not isinstance(settings, dict):
+                raise ValueError(f"Expected rotary parameters for {kind}")
+            layer_config = dict(config, rope_parameters=settings)
+            width = _partial_rotary_width(layer_config, head_dim, default_factor)
+            rope = _rope_config(layer_config)
+            frequencies = _rotary_inv_freq(width, rope, "cpu")
+            # Preserve the CPU-built float32 frequencies through module dtype casts.
+            self.register_buffer(f"{kind}_frequency_bits", frequencies.view(torch.int32), persistent=False)
+            self.scales[kind] = rope.get("attention_factor", 1.0)
+
+    def initialize_runtime_buffers(self, device):
+        self.to(device=device)
+
+    def forward(self, position_ids, dtype):
+        rotations = {}
+        for kind, scale in self.scales.items():
+            frequencies = getattr(self, f"{kind}_frequency_bits").to(position_ids.device).view(torch.float32)
+            cos, sin = rotary_cos_sin(position_ids, frequencies, dtype, scale)
+            rotations[kind] = (cos.unsqueeze(1), sin.unsqueeze(1))
+        return rotations
 
 
 class _PartialRotaryAttention(_Attention):

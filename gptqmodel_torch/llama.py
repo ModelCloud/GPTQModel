@@ -73,7 +73,7 @@ def _rope_config(config):
     if (
         config["model_type"] not in (
             "nemotron", "stablelm", "glm", "glm4", "glm4_moe", "bamba", "minimax_m2", "laguna", "bailing_moe",
-            "minimax_m3_vl_text", "solar_open2", "bailing_hybrid", "recurrent_gemma",
+            "minimax_m3_vl_text", "solar_open2", "bailing_hybrid", "recurrent_gemma", "mimo_v2_flash",
         )
         and scaling.get("partial_rotary_factor", config.get("partial_rotary_factor", 1.0)) != 1
     ):
@@ -204,6 +204,7 @@ def _validate(config, family, *, dense_projections=False):
         "deepseek_v32": "DeepseekV32",
         "kimi_k2": "DeepseekV3",
         "mimo": "MiMo",
+        "mimo_v2_flash": "MiMoV2Flash",
         "qwen2_moe": "Qwen2Moe",
         "qwen3_moe": "Qwen3Moe",
         "cohere2_moe": "Cohere2Moe",
@@ -225,7 +226,7 @@ def _validate(config, family, *, dense_projections=False):
     }.get(family, family.capitalize())
     mixed_schedule = family in ("afmoe", "exaone_moe") or family in (
         "cohere2", "cohere2_moe", "cohere_compass_text", "cwm", "granite_swa", "granitemoe_swa", "mellum",
-        "dots1", "laguna", "gpt_oss", "dory", "flint",
+        "dots1", "laguna", "gpt_oss", "dory", "flint", "mimo_v2_flash",
     )
     is_qwen = family in ("mimo", "qwen2", "qwen2_moe", "qwen3")
     if not isinstance(config, dict) or config.get("model_type") != family:
@@ -373,7 +374,7 @@ def packed_linear(config, in_features, out_features, group_size, bias):
         return nn.Linear(in_features, out_features, bias=bias)
     quant = config["quantization_config"]
     row_tile_size = CUDA_PROJECTION_TILE_ROWS if config.get("model_type") in (
-        "dory", "k2_horizon", "laguna", "minicpm3", "minicpm5_moe",
+        "dory", "k2_horizon", "laguna", "mimo_v2_flash", "minicpm3", "minicpm5_moe",
     ) else 0
     if str(quant.get("quant_method") or quant.get("method")).lower() == "gptq":
         from .gptq import GPTQLinear
@@ -473,10 +474,11 @@ class _Attention(nn.Module):
     k_norm_name = "k_norm"
     dense_values = True
 
-    def __init__(self, config, index, heads, kv_heads, head_dim, group):
+    def __init__(self, config, index, heads, kv_heads, head_dim, group, *, value_head_dim=None):
         super().__init__()
         self.index = index
         self.head_dim = head_dim
+        self.value_head_dim = head_dim if value_head_dim is None else value_head_dim
         self.scale = None
         self.repeats = heads // kv_heads
         width = config["hidden_size"]
@@ -488,11 +490,13 @@ class _Attention(nn.Module):
         )
         self.k_proj = packed_linear(config, width, kv_heads * head_dim, group, bias)
         if self.dense_values:
-            self.v_proj = packed_linear(config, width, kv_heads * head_dim, group, bias)
+            self.v_proj = packed_linear(config, width, kv_heads * self.value_head_dim, group, bias)
         out_bias = config.get("attention_out_bias", False) if config["model_type"] in ("seed_oss", "recurrent_gemma") else (
-            bias and not qwen2 and config["model_type"] not in ("helium", "stablelm", "glm", "glm4", "glm4_moe", "solar_open2")
+            bias and not qwen2 and config["model_type"] not in (
+                "helium", "stablelm", "glm", "glm4", "glm4_moe", "solar_open2", "mimo_v2_flash",
+            )
         )
-        self.add_module(self.output_projection_name, packed_linear(config, heads * head_dim, width, group, out_bias))
+        self.add_module(self.output_projection_name, packed_linear(config, heads * self.value_head_dim, width, group, out_bias))
         self.per_head_qk_norm = config["model_type"] in (
             "qwen3", "qwen3_moe", "mellum", "apertus", "apertus1p5_text", "doge", "dots1", "lfm3", "flint",
         )
@@ -514,7 +518,9 @@ class _Attention(nn.Module):
         return _rotate(q, *rotations), _rotate(k, *rotations)
 
     def project_heads(self, x):
-        q, k, v = (split_heads(projection, self.head_dim) for projection in self.project_qkv(x))
+        query, key, value = self.project_qkv(x)
+        q, k = split_heads(query, self.head_dim), split_heads(key, self.head_dim)
+        v = split_heads(value, getattr(self, "value_head_dim", self.head_dim))
         if self.per_head_qk_norm:
             q = getattr(self, self.q_norm_name)(q)
             k = getattr(self, self.k_norm_name)(k)
@@ -1154,6 +1160,7 @@ _DECODERS = {
     "mamba": (".mamba", "StandaloneMamba"),
     "mamba2": (".mamba2", "StandaloneMamba2"),
     "mimo": StandaloneMiMo,
+    "mimo_v2_flash": (".mimo_v2_flash", "StandaloneMiMoV2Flash"),
     "minicpm": (".minicpm", "StandaloneMiniCPM"),
     "minicpm3": (".minicpm", "StandaloneMiniCPM3"),
     "minicpm5_moe": (".minicpm5_moe", "StandaloneMiniCPM5MoE"),

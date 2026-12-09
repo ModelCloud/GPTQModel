@@ -26,6 +26,7 @@ class _FP8Weight:
     weight: object
     scale: object
     block: tuple[int, int]
+    row_segment: int | None = None
 
     @property
     def dtype(self):
@@ -43,17 +44,21 @@ class _FP8Weight:
         total, width = self.shape
         row_block, col_block = self.block
         start, stop = (0, total) if rows is None else rows
-        first = start // row_block
-        last = (stop + row_block - 1) // row_block
+        rows = torch.arange(start, stop)
+        if self.row_segment is None:
+            blocks = rows // row_block
+        else:
+            per_segment = (self.row_segment + row_block - 1) // row_block
+            blocks = (rows // self.row_segment) * per_segment + (rows % self.row_segment) // row_block
+        first, last = blocks[0].item(), blocks[-1].item() + 1
         scales = self.scale.load(rows=(first, last))
         if not torch.isfinite(scales).all() or (scales < 0).any():
             raise ValueError(f"{self.name}: expected finite nonnegative FP8 dequantization scales")
-        blocks = torch.arange(start, stop) // row_block - first
         values = self.weight.load(rows=(start, stop)).float().reshape(stop - start, width // col_block, col_block)
-        return values.mul_(scales.index_select(0, blocks).unsqueeze(-1)).flatten(1).to(self.dtype)
+        return values.mul_(scales.index_select(0, blocks - first).unsqueeze(-1)).flatten(1).to(self.dtype)
 
 
-def dequantize_block_fp8_index(index, projections, block):
+def dequantize_block_fp8_index(index, projections, block, *, row_segments=None):
     """Pair each FP8 weight with its per-block scale without materializing the checkpoint."""
     refs = dict(index.refs)
     row_block, col_block = block
@@ -65,10 +70,14 @@ def dequantize_block_fp8_index(index, projections, block):
         if len(weight.shape) != 2:
             raise ValueError(f"{name}: expected a matrix of E4M3FN weights")
         rows, width = weight.shape
-        if (
-            scale is None or width % col_block or scale.dtype != torch.float32
-            or scale.shape != ((rows + row_block - 1) // row_block, width // col_block)
-        ):
+        if scale is None or width % col_block or scale.dtype != torch.float32:
             raise ValueError(f"{name}: missing or invalid FP8 dequantization scales")
-        refs[name] = _FP8Weight(name, weight, scale, block)
+        segment = None
+        if scale.shape != ((rows + row_block - 1) // row_block, width // col_block):
+            segment = (row_segments or {}).get(name)
+            if not segment or rows % segment or scale.shape != (
+                (rows // segment) * ((segment + row_block - 1) // row_block), width // col_block,
+            ):
+                raise ValueError(f"{name}: missing or invalid FP8 dequantization scales")
+        refs[name] = _FP8Weight(name, weight, scale, block, segment)
     return CheckpointIndexView(refs)

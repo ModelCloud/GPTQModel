@@ -639,6 +639,22 @@ MPT preserves fused QKV, ALiBi, and the checkpoint's optional projection clippin
 
 MiMo 7B uses the packed Qwen2 decoder and its paged KV cache for continuous generation. The standalone converter supports weight-only AWQ and calibrated GPTQ. It preserves the dense multi-token prediction tensors in the checkpoint for speculative-decoding consumers. Ordinary generation loads the causal decoder weights.
 
+| Entry point | Before | After |
+| --- | --- | --- |
+| `quantize_checkpoint` and `load_checkpoint` for `mimo_v2_flash` | Integrated text decoder | Standalone conversion and packed text decoding with paged KV and radix reuse |
+
+```mermaid
+flowchart LR
+    A[MiMo-V2-Flash block-scaled FP8 and BF16] --> B[Read FP8 scales by projection and key head]
+    B --> C[Pack AWQ GEMM or GPTQ]
+    C --> D[Full and sliding attention with separate rotary tables]
+    D --> E[Shared paged KV and radix cache]
+```
+
+MiMo-V2-Flash and MiMo-V2-Flash-Base use four full-attention KV heads and eight sliding-attention KV heads. Queries and keys have 192 channels per head, and values have 128. Sliding attention uses a learned sink and retains 128 previous tokens. FP32 router weights and correction biases remain in floating point. GPTQ supports optional token-ID calibration through the shared routed projection plan.
+
+The converter consumes both the ordinary 128-by-128 FP8 scale grids and the head-aligned grids on full-attention keys. It packs the BF16 attention output projections alongside the FP8 projections. Standalone text decoding excludes the separate multi-token prediction tensors. Both release inventories contain 72,826 tensors and share canonical shape SHA-256 `239b56abd1c3a5819a8d141fb2276b24bd70cfb93b74bf48380e9e258bbe186b`. The end-to-end release checks use source-width full and sliding layers with a reduced expert bank and vocabulary. [MiMo-V2-Flash release](https://huggingface.co/XiaomiMiMo/MiMo-V2-Flash/tree/7bcd25152243a37043045e8196144c8b65e11494) · [MiMo-V2-Flash-Base release](https://huggingface.co/XiaomiMiMo/MiMo-V2-Flash-Base/tree/bfda3fd1434ad2dd1f78bf287d2b88aaf3d40582) · [Published full-attention scale grid](https://huggingface.co/XiaomiMiMo/MiMo-V2-Flash/discussions/44)
+
 The `gpt_oss` route accepts the original 20B and 120B MXFP4 safetensors. The published expert banks use packed E2M1 values, E8M0 block-32 scales, and separate biases. Loading retains those buffers and decodes only the current expert's output tile. Attention preserves the learned sink inside the softmax and alternates the checkpoint's full and sliding windows. Continuous dispatch uses the shared paged KV and radix cache.
 
 | Entry point | Before | After |
