@@ -203,7 +203,7 @@ def _pack_projection(ref, group_size, checkpoint_format, *, row_bytes=None):
     # Eight output channels share a packed zero-point word. Keeping whole words
     # in every tile works for both AWQ GEMM and GPTQ.
     outputs = ref.shape[0]
-    row_bytes = row_bytes or ref.wire.nbytes // outputs
+    row_bytes = row_bytes or max(ref.wire.nbytes // outputs, ref.dtype.itemsize * ref.shape[1])
     step = max(8, (_TILE_BYTES // row_bytes // 8) * 8)
     if checkpoint_format == "gemm":
         pack = quantize_awq_weight
@@ -359,6 +359,15 @@ def _quantize_checkpoint(
         from .bitnet_ops import normalize_online_source
 
         normalize_online_source(config)
+    fp8_block = None
+    source_quant = config.get("quantization_config")
+    if (
+        config.get("model_type") == "minimax_m2" and isinstance(source_quant, dict)
+        and source_quant.get("quant_method") == "fp8"
+    ):
+        from .fp8_checkpoint import block_fp8_shape
+
+        fp8_block = block_fp8_shape(config.pop("quantization_config"))
     if config.get("quantization_config") is not None or any(
         _source_file(source, name).exists() for name in ("quantize_config.json", "quant_config.json")
     ):
@@ -407,6 +416,10 @@ def _quantize_checkpoint(
     if index is None:
         index = _checkpoint_index(source)
     index = _model_index(index, model)
+    if fp8_block is not None:
+        from .fp8_checkpoint import dequantize_block_fp8_index
+
+        index = dequantize_block_fp8_index(index, projections, fp8_block)
     keys = set(index.keys())
     tied_keys = checkpoint_tied_keys(model)
     auxiliary = auxiliary_checkpoint_keys(index, model)

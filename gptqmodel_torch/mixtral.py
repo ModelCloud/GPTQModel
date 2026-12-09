@@ -56,6 +56,7 @@ class StandaloneMixtral(_StandaloneDecoder):
 
     family = "mixtral"
     layer_class = _MixtralLayer
+    expert_checkpoint_family = "Mixtral"
 
     def __init__(self, config):
         config = dict(config)
@@ -78,7 +79,7 @@ class StandaloneMixtral(_StandaloneDecoder):
             self.config["num_local_experts"],
             self.config["hidden_size"],
             self.config["intermediate_size"],
-            "Mixtral",
+            self.expert_checkpoint_family,
         )
 
 
@@ -95,7 +96,7 @@ def normalize_expert_index(index, count, width, inner, family, *, module="mlp", 
     bank_pattern = re.compile(rf"({re.escape(layers)}\.\d+\.{re.escape(module)}\.experts)\.({up_name}|down_proj)")
     for source, ref in index.refs.items():
         name = source
-        if family in ("Mixtral", "Phimoe"):
+        if family in ("Mixtral", "MiniMax M2", "Phimoe"):
             name = source.replace(".block_sparse_moe.", ".mlp.")
             if family == "Phimoe":
                 name = name.replace(".mlp.gate.", ".mlp.router.")

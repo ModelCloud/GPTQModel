@@ -179,6 +179,22 @@ flowchart LR
     E -->|Layer complete| F[Activations for the next layer]
 ```
 
+## MiniMax M2 text generation
+
+The standalone `minimax_m2` route performs weight-only RTN conversion from local BF16 or released block-scaled FP8 safetensors. Pass `checkpoint_format="gemm"` for AWQ or `checkpoint_format="gptq_v2"` for GPTQ v2. The converter reads the FP8 codes and their FP32 inverse scales in bounded row tiles. It multiplies each tile in FP32, rounds to BF16, and packs the result into INT4. Use `load_checkpoint` for the resulting CPU or CUDA checkpoint and pass token IDs to the model or its continuous dispatcher.
+
+```mermaid
+flowchart LR
+    A[FP8 weight and FP32 scale blocks] --> B[Bounded BF16 row tiles]
+    B --> C[INT4 packed checkpoint]
+    C --> D[MiniMax M2 decoder]
+    D --> E[Paged KV and continuous dispatch]
+```
+
+The decoder applies RMS normalization to the projected Q and K channels before splitting them into heads. It rotates the configured prefix of each head and uses full causal attention. The sigmoid router uses the FP32 correction bias to choose experts and normalizes their original scores to combine their outputs. It uses the releases' main autoregressive decoder. The block-scaled FP8 source is a conversion input. Standalone inference uses the packed checkpoint.
+
+The released M2, M2.1, M2.5 and M2.7 shard headers have the same 96,103 tensor names and shapes. The released-weight numerical checks use two layers and two of the original experts from M2 and M2.7, retaining the original attention and expert projection widths. [M2](https://huggingface.co/MiniMaxAI/MiniMax-M2/tree/2a6104622dd83ee7e424e7d218736021a56745bd), [M2.1](https://huggingface.co/MiniMaxAI/MiniMax-M2.1/tree/369ab97103ad5fa93f79081d1733529520d408fa), [M2.5](https://huggingface.co/MiniMaxAI/MiniMax-M2.5/tree/36f171c15db66576b4b40a4011eb77fe9ac770c2), [M2.7](https://huggingface.co/MiniMaxAI/MiniMax-M2.7/tree/0a6536713b0b03f3be97494e5cf8d22f668a3164)
+
 ## Reusing port implementations
 
 Keep the installed Transformers implementation as the development oracle for the integrated surface. Move shared inference code into ordinary modules under `gptqmodel_torch`. Existing integrated ports can import those modules and keep their Transformers-facing config, pretrained-model, processor and output wrappers. The standalone loader imports the shared modules directly. This direction avoids importing `gptqmodel` during standalone startup and avoids installing a substitute package named `transformers`.

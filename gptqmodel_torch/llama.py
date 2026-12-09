@@ -70,7 +70,7 @@ def _rope_config(config):
     if scaling.keys() - fields:
         raise ValueError(f"Unsupported rotary fields {sorted(scaling.keys() - fields)}")
     if (
-        config["model_type"] not in ("nemotron", "stablelm", "glm", "glm4", "glm4_moe", "bamba")
+        config["model_type"] not in ("nemotron", "stablelm", "glm", "glm4", "glm4_moe", "bamba", "minimax_m2")
         and scaling.get("partial_rotary_factor", config.get("partial_rotary_factor", 1.0)) != 1
     ):
         raise ValueError("Llama requires full-head rotary embeddings")
@@ -202,6 +202,7 @@ def _validate(config, family, *, dense_projections=False):
         "granitemoe_swa": "GraniteMoeSWA",
         "granitemoehybrid": "GraniteMoeHybrid",
         "granitemoeshared": "GraniteMoeShared",
+        "minimax_m2": "MiniMaxM2",
     }.get(family, family.capitalize())
     mixed_schedule = family in ("afmoe", "exaone_moe") or family in (
         "cohere2", "cohere2_moe", "cohere_compass_text", "cwm", "granite_swa", "granitemoe_swa", "mellum",
@@ -249,7 +250,7 @@ def _validate(config, family, *, dense_projections=False):
             config.get("use_qk_norm")
             and family not in (
                 "glm4_moe", "llama4_text", "qwen3", "qwen3_moe", "mellum", "cohere", "cohere2",
-                "cohere2_moe", "cohere_compass_text", "hunyuan_v1_dense", "hunyuan_v1_moe",
+                "cohere2_moe", "cohere_compass_text", "hunyuan_v1_dense", "hunyuan_v1_moe", "minimax_m2",
             )
         )
         or config.get("attention_logit_softcapping")
@@ -1076,6 +1077,7 @@ _DECODERS = {
     "mistral3": (".mistral3", "StandaloneMistral3"),
     "mpt": (".mpt", "StandaloneMpt"),
     "mixtral": (".mixtral", "StandaloneMixtral"),
+    "minimax_m2": (".minimax_m2", "StandaloneMiniMaxM2"),
     "mllama": (".mllama", "StandaloneMllama"),
     "mllama_text_model": (".mllama", "StandaloneMllamaText"),
     "modernbert-decoder": (".modernbert_decoder", "StandaloneModernBertDecoder"),
