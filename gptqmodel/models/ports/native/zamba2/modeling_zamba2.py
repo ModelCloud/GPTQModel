@@ -36,7 +36,7 @@ class Zamba2MambaMixer(nn.Module):
         self.layer_idx = layer_idx
         self.num_heads = config.n_mamba_heads
         self.ssm_state_size = config.mamba_d_state
-        self.intermediate_size = inner = getattr(config, "mamba_inner_size", config.mamba_expand * config.hidden_size)
+        self.intermediate_size = inner = config.mamba_inner_size
         self.conv_kernel_size = config.mamba_d_conv
         self.n_groups = config.mamba_ngroups
         self.head_dim = config.mamba_headdim

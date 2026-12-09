@@ -39,7 +39,6 @@ class NemotronHMamba2Mixer(Zamba2MambaMixer):
                 n_mamba_heads=config.mamba_num_heads,
                 hidden_size=config.hidden_size,
                 mamba_d_state=config.ssm_state_size,
-                mamba_expand=width // config.hidden_size,
                 mamba_ngroups=config.n_groups,
                 mamba_d_conv=config.conv_kernel,
                 mamba_headdim=config.mamba_head_dim,

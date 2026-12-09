@@ -453,3 +453,18 @@ def test_safetensors_import_guard_detects_violations(tmp_path):
         "import safetensors",
         "import safetensors.torch",
     }
+
+
+def test_native_modeling_reads_normalized_config_fields():
+    violations = []
+    for path in (PORTS / "native").glob("*/modeling*.py"):
+        for call in ast.walk(ast.parse(path.read_text(), filename=str(path))):
+            if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
+                continue
+            if call.func.id not in {"getattr", "hasattr"} or not call.args:
+                continue
+            owner = call.args[0]
+            name = owner.id if isinstance(owner, ast.Name) else owner.attr if isinstance(owner, ast.Attribute) else ""
+            if name in {"config", "cfg", "c"} or name.endswith("_config"):
+                violations.append(f"{path.relative_to(PORTS)}:{call.lineno}")
+    assert not violations, "\n".join(violations)

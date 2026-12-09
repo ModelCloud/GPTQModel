@@ -17,3 +17,12 @@ def test_liquid_checkpoint_overrides_precede_layer_construction(tmp_path):
     restored = Lfm2Config.from_pretrained(tmp_path)
     assert (restored.ffn_width, restored.attention_gate_mode) == (64, "per-element")
     assert Lfm3Config.from_dict({}, use_attention_gate=False, gating="per-element").attention_gate_mode is None
+
+
+def test_legacy_liquid_width_and_gate_respect_loader_overrides():
+    raw = {"block_ff_dim": 96, "use_attention_gate": True, "block_auto_adjust_ff_dim": False}
+    config, unused = Lfm2Config.from_dict(raw, intermediate_size=80, use_attention_gate=False, return_unused_kwargs=True)
+    assert config.ffn_width == 80
+    assert config.attention_gate_mode is None
+    assert raw == {"block_ff_dim": 96, "use_attention_gate": True, "block_auto_adjust_ff_dim": False}
+    assert unused == {}

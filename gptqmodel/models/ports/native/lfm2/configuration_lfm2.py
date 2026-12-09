@@ -88,6 +88,13 @@ class Lfm2Config(LiquidDecoderConfig, PreTrainedConfig):
     full_attn_idxs: list[int] | None = None
     layer_types: list[str] | None = None
 
+    @classmethod
+    def from_dict(cls, config_dict, **kwargs):
+        if "intermediate_size" in kwargs and "block_ff_dim" in config_dict:
+            config_dict = dict(config_dict)
+            del config_dict["block_ff_dim"]
+        return super().from_dict(config_dict, **kwargs)
+
     def __post_init__(self, **kwargs):
         if self.layer_types is None:
             self.full_attn_idxs = (

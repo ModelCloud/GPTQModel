@@ -22,10 +22,12 @@ from transformers.configuration_utils import PreTrainedConfig, remap_legacy_laye
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..decoder_geometry import DecoderGeometryOverrides
+
 
 @auto_docstring(checkpoint="Zyphra/Zamba2-2.7B")
 @strict
-class Zamba2Config(PreTrainedConfig):
+class Zamba2Config(DecoderGeometryOverrides, PreTrainedConfig):
     r"""
     mamba_ngroups (`int`, *optional*, defaults to 1):
         Number of groups for the evolution matrices of mamba 2.
@@ -79,7 +81,10 @@ class Zamba2Config(PreTrainedConfig):
     layers_block_type: list[str] | None = None
     mamba_d_state: int = 64
     mamba_d_conv: int = 4
+    geometry_fields = ("hidden_size", "mamba_expand", "mamba_inner_size", "n_mamba_heads")
+
     mamba_expand: int = 2
+    mamba_inner_size: int | None = None
     hidden_mamba_act: str = "silu"
     mamba_ngroups: int = 1
     time_step_min: float = 0.001
@@ -118,6 +123,8 @@ class Zamba2Config(PreTrainedConfig):
         self.intermediate_size = self.intermediate_size or 4 * self.hidden_size
         self.attention_hidden_size = 2 * self.hidden_size
         self.attention_head_dim = 2 * self.hidden_size // self.num_attention_heads
+        if self.mamba_inner_size is None:
+            self.mamba_inner_size = self.mamba_expand * self.hidden_size
         self.mamba_headdim = int(self.mamba_expand * self.hidden_size) // self.n_mamba_heads
         if self.use_long_context:
             self.max_position_embeddings = 16384

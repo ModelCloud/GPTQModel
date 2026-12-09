@@ -9,7 +9,10 @@ class DecoderGeometryOverrides:
 
     @classmethod
     def from_dict(cls, config_dict, **kwargs):
-        overrides = {key: kwargs.pop(key) for key in cls.geometry_fields if key in kwargs and key in cls.__dataclass_fields__}
+        overrides = {
+            key: kwargs.pop(key) for key in cls.geometry_fields
+            if key in kwargs and (key in cls.__dataclass_fields__ or key in config_dict)
+        }
         return super().from_dict({**config_dict, **overrides}, **kwargs)
 
 
