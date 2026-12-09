@@ -143,7 +143,7 @@ class DreamGenerationMixin:
         elif has_default_max_length:
             if generation_config.max_length == DreamGenerationConfig().max_length:
                 generation_config.max_length = generation_config.max_length + input_ids_length
-                max_position_embeddings = getattr(self.config, "max_position_embeddings", None)
+                max_position_embeddings = self.config.max_position_embeddings
                 if max_position_embeddings is not None:
                     generation_config.max_length = min(generation_config.max_length, max_position_embeddings)
 
