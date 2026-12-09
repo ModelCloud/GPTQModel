@@ -24,11 +24,6 @@ from .modeling_vit import MoonViTPositionTable, MoonViTPreTrainedModel
 _GENERATION_MODES = ("fast", "slow", "hybrid")
 
 
-def _decoder_architecture(config: LocateAnythingConfig) -> str:
-    architectures = getattr(config.text_config, "architectures", None) or ["Qwen2ForCausalLM"]
-    return architectures[0]
-
-
 def _wrap_lora(module: nn.Module, rank: int, target_modules: list[str], task_type: str | None = None):
     from peft import LoraConfig, get_peft_model
 
@@ -59,9 +54,7 @@ class LocateAnythingPreTrainedModel(PreTrainedModel):
         )
 
     def _init_weights(self, module):
-        std = getattr(self.config, "initializer_range", None)
-        if std is None:
-            std = self.config.text_config.initializer_range
+        std = self.config.initializer_range
         if isinstance(module, (nn.Linear, nn.Conv2d)):
             init.normal_(module.weight, mean=0.0, std=std)
             if module.bias is not None:
@@ -82,7 +75,7 @@ class LocateAnythingForConditionalGeneration(LocateAnythingPreTrainedModel):
     def __init__(self, config: LocateAnythingConfig):
         config._attn_implementation = normalize_attn_implementation(config._attn_implementation)
         super().__init__(config)
-        architecture = _decoder_architecture(config)
+        architecture = config.text_config.architectures[0]
         self._no_split_modules = ["Qwen3DecoderLayer"] if "Qwen3" in architecture else ["Qwen2DecoderLayer"]
         self.template = config.template
         self.mlp_checkpoint = config.mlp_checkpoint

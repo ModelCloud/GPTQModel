@@ -115,6 +115,10 @@ class LocateAnythingConfig(PreTrainedConfig):
         self.vision_config._attn_implementation = self._attn_implementation
         self.text_config._attn_implementation = self._attn_implementation
 
+        self.initializer_range = kwargs.get("initializer_range")
+        if self.initializer_range is None:
+            self.initializer_range = self.text_config.initializer_range
+
         self.use_backbone_lora = use_backbone_lora
         self.use_llm_lora = use_llm_lora
         self.downsample_ratio = downsample_ratio
