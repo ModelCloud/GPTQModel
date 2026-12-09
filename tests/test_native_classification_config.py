@@ -10,6 +10,7 @@ import pytest
 
 @pytest.mark.parametrize("family", [
     "llama",
+    "qwen2_moe",
     "qwen2",
     "helium",
     "gemma2",
