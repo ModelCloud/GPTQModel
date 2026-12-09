@@ -18,6 +18,7 @@ from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
+from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
@@ -101,16 +102,8 @@ class GraniteAttention(nn.Module):
         return self.o_proj(values.reshape(batch, length, -1)), weights
 
 
-class GraniteRMSNorm(nn.Module):
-    def __init__(self, hidden_size, eps=1e-6):
-        super().__init__()
-        self.weight = nn.Parameter(torch.ones(hidden_size))
-        self.variance_epsilon = eps
-
-    def forward(self, hidden_states):
-        values = hidden_states.float()
-        factor = torch.rsqrt(values.square().mean(dim=-1, keepdim=True) + self.variance_epsilon)
-        return self.weight * (values * factor).to(hidden_states.dtype)
+class GraniteRMSNorm(LlamaRMSNorm):
+    pass
 
 
 class GraniteMLP(nn.Module):
