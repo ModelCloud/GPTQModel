@@ -140,7 +140,16 @@ class GatedDeltaNet(nn.Module):
         self.value_dim = self.num_v_heads * self.head_v_dim
         self.conv_dim = 2 * self.key_dim + self.value_dim
         self.conv_kernel_size = config.linear_conv_kernel_dim
-        self.conv1d = nn.Conv1d(
+
+        def linear(name, inputs, outputs):
+            if projection_factory is None:
+                return nn.Linear(inputs, outputs, bias=False)
+            return projection_factory(name, inputs, outputs)
+
+        self._init_layers(config, linear)
+
+    def _new_convolution(self):
+        return nn.Conv1d(
             self.conv_dim,
             self.conv_dim,
             self.conv_kernel_size,
@@ -148,13 +157,11 @@ class GatedDeltaNet(nn.Module):
             groups=self.conv_dim,
             bias=False,
         )
+
+    def _init_layers(self, config, linear):
+        self.conv1d = self._new_convolution()
         self.dt_bias = nn.Parameter(torch.ones(self.num_v_heads))
         self.A_log = nn.Parameter(torch.empty(self.num_v_heads).uniform_(0, 16).log())
-
-        def linear(name, inputs, outputs):
-            if projection_factory is None:
-                return nn.Linear(inputs, outputs, bias=False)
-            return projection_factory(name, inputs, outputs)
 
         if self.combined_projections:
             self.in_proj_qkvz = linear("in_proj_qkvz", self.hidden_size, self.conv_dim + self.value_dim)

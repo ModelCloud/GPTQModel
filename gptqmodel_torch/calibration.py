@@ -250,6 +250,17 @@ class _MellumPlan(_RoutedGatedPlan):
         return super().replay(model, layer, hidden, model.rotary_for_layer(layer, rotations), mask)
 
 
+class _OlmoHybridPlan(CalibrationPlan):
+    def layer_groups(self, layer):
+        if hasattr(layer, "linear_attn"):
+            return (
+                ("linear_attn.q_proj", "linear_attn.k_proj", "linear_attn.v_proj", "linear_attn.g_proj"),
+                ("linear_attn.o_proj",),
+                *self.groups[2:],
+            )
+        return self.groups
+
+
 class _DeciPlan(CalibrationPlan):
     def layer_groups(self, layer):
         groups = []
@@ -365,6 +376,7 @@ _CALIBRATION_PLANS.update({
     ),
     "mpt": CalibrationPlan((("attn.Wqkv",), ("attn.out_proj",), ("ffn.up_proj",), ("ffn.down_proj",)), "transformer.blocks"),
     "mellum": _MellumPlan(),
+    "olmo_hybrid": _OlmoHybridPlan(),
     "nanochat": CalibrationPlan((*_GROUPS[:2], ("mlp.fc1",), ("mlp.fc2",))),
     "modernbert-decoder": CalibrationPlan(
         (("attn.q_proj", "attn.k_proj", "attn.v_proj"), ("attn.Wo",), ("mlp.Wi",), ("mlp.Wo",)),

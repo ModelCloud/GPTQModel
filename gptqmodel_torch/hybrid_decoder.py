@@ -16,6 +16,8 @@ class _HybridCache(_AppendCache, _StateCache):
     def get_seq_length(self, layer_idx=None):
         return _AppendCache.get_seq_length(self, layer_idx)
 
+    def has_previous_state(self, layer_idx, state_idx=0):
+        return state_idx == 0 and layer_idx in self.recurrent
 
 class SequentialHybridLayer(torch.nn.Module):
     def forward(self, x, rotations, mask, recurrent_mask, cache):

@@ -4,12 +4,11 @@
 
 import math
 import re
-from dataclasses import dataclass
 
 import torch
 from torch import nn
 
-from .checkpoint import CheckpointIndexView
+from .checkpoint import CheckpointIndexView, JoinedCheckpointRows
 from .qwen4_ops import Qwen4ExpTextRMSNorm
 
 
@@ -154,37 +153,6 @@ class TorchPLELayer(nn.Module):
         return branch + nn.functional.silu(self.conv1d(conv)).transpose(1, 2)
 
 
-@dataclass(frozen=True)
-class _JoinedEmbedding:
-    name: str
-    parts: tuple
-    shape: tuple
-    dtype: torch.dtype
-
-    def load(self):
-        return self.assemble("cpu")
-
-    def assemble(self, device, dtype=None):
-        # The release table exceeds the single-read budget. Validate each
-        # original row range and copy it directly into the final storage.
-        result = torch.empty(self.shape, dtype=dtype or self.dtype, device=device)
-        start = 0
-        for part in self.parts:
-            end = start + part.shape[0]
-            budget = min(part.limits.max_materialized_bytes, 16 << 20)
-            if part.wire.nbytes > budget:
-                row_bytes = part.wire.nbytes // part.shape[0]
-                stride = max(1, budget // row_bytes)
-                for lo in range(0, part.shape[0], stride):
-                    hi = min(lo + stride, part.shape[0])
-                    result[start + lo : start + hi].copy_(part.load(rows=(lo, hi)))
-            else:
-                result[start:end].copy_(part.load())
-            start = end
-        result[start:].zero_()
-        return result
-
-
 def normalize_ple_index(index, layer_ids, model, *, backbone="model", split_parts):
     if not layer_ids:
         return index
@@ -235,5 +203,5 @@ def normalize_ple_index(index, layer_ids, model, *, backbone="model", split_part
             raise ValueError(f"Incompatible Qwen4 PLE shard dimensions or dtype for {name}")
         if sum(part.shape[0] for part in parts) > shape[0]:
             raise ValueError(f"Excess Qwen4 PLE rows for {name}")
-        refs[name] = _JoinedEmbedding(name, parts, shape, dtype)
+        refs[name] = JoinedCheckpointRows(name, parts, shape, dtype)
     return CheckpointIndexView(refs)

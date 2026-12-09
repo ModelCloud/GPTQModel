@@ -106,6 +106,37 @@ class TransposedCheckpointWeight:
         return result
 
 
+@dataclass(frozen=True)
+class JoinedCheckpointRows:
+    """Assemble validated checkpoint parts into one contiguous tensor."""
+
+    name: str
+    parts: tuple
+    shape: tuple
+    dtype: torch.dtype
+
+    def load(self):
+        return self.assemble("cpu")
+
+    def assemble(self, device, dtype=None):
+        result = torch.empty(self.shape, dtype=dtype or self.dtype, device=device)
+        start = 0
+        for part in self.parts:
+            end = start + part.shape[0]
+            budget = min(part.limits.max_materialized_bytes, 16 << 20)
+            if part.wire.nbytes > budget:
+                row_bytes = part.wire.nbytes // part.shape[0]
+                stride = max(1, budget // row_bytes)
+                for lo in range(0, part.shape[0], stride):
+                    hi = min(lo + stride, part.shape[0])
+                    result[start + lo : start + hi].copy_(part.load(rows=(lo, hi)))
+            else:
+                result[start:end].copy_(part.load())
+            start = end
+        result[start:].zero_()
+        return result
+
+
 class CheckpointIndexView:
     """Expose canonical keys while validating reads against original safetensors headers."""
 
