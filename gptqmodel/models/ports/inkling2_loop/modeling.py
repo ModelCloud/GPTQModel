@@ -55,11 +55,11 @@ from gptqmodel_torch.inkling2_layers import (
     Inkling2LoopRelativePositionBias,
     Inkling2LoopRMSNorm,
     Inkling2LoopScaledL2Clip,
+    Inkling2LoopShortConvolution,
     Inkling2LoopSoftcap,
     Inkling2LoopTopKRouter,
     run_inkling2_layers,
 )
-from gptqmodel_torch.inkling2_layers import Inkling2LoopShortConvolution as Inkling2LoopShortConvolution
 
 from .configuration import Inkling2LoopConfig, Inkling2LoopTextConfig
 from .conversion import build_checkpoint_mapping, dense_expert_conversions
@@ -540,6 +540,7 @@ __all__ = [
     "Inkling2LoopModel",
     "Inkling2LoopModelOutputWithPast",
     "Inkling2LoopPreTrainedModel",
+    "Inkling2LoopShortConvolution",
     "Inkling2LoopTextModel",
     "get_relative_distance",
 ]

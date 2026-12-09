@@ -127,7 +127,7 @@ def test_inkling2_packed_logits_paged_and_radix(tmp_path, device, looped, fmt, m
                 assert finished == (len(output[key]) == 3)
             if all(len(tokens) == 3 for tokens in output.values()):
                 return output
-        pytest.fail("Dispatcher did not finish")
+        raise AssertionError("Dispatcher did not finish")
 
     submit("left", ids[:1])
     submit("right", ids[1:])
