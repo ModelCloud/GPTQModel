@@ -411,8 +411,8 @@ def quantize_checkpoint(
     """Convert supported floating-point or block-FP8 safetensors to 4-bit AWQ GEMM or GPTQ.
 
     Supplying unpadded token ID sequences as calibration_data enables sequential
-    GPTQ for supported decoders. OneVision also accepts prepared media inputs
-    alongside token IDs. Conversion without calibration uses RTN.
+    GPTQ for supported decoders. Models with a multimodal calibration plan
+    accept prepared media inputs alongside token IDs. Conversion without calibration uses RTN.
     """
     if type(desc_act) is not bool:
         raise ValueError("desc_act must be a boolean")
@@ -478,7 +478,7 @@ def _quantize_checkpoint(
             source_quant = {"fmt": "e4m3", **source_quant}
         fp8_block = block_fp8_shape(source_quant)
     elif (
-        config["model_type"] == "beam" and isinstance(source_quant, dict)
+        config["model_type"] in ("beam", "apertus1p5") and isinstance(source_quant, dict)
         and source_quant.get("quant_method") == "compressed-tensors"
     ):
         from .fp8_checkpoint import validate_channel_fp8_config

@@ -689,6 +689,29 @@ The standalone converter supports weight-only round-to-nearest for its registere
 
 Falcon and legacy RefinedWeb, Apertus and Apertus 1.5 text, the classic GPT families, and EXAONE 3 and 4 use this replay path with their own projection layouts. The MiniCPM plan covers dense MLP checkpoints. MiniCPM expert checkpoints use weight-only conversion.
 
+## Apertus 1.5 multimodal
+
+The `apertus1p5` route reads dense and per-channel E4M3FN checkpoints and packs the Apertus attention and MLP projections. Sequential GPTQ accepts unpadded text token IDs and prepared image or audio calibration rows. The image and audio tokenizers stay in FP32 to preserve code assignment. The language head retains its checkpoint width, including the text-only head in the 8B release derivative. Audio synthesis tensors in the source remain in the converted checkpoint for round trips. The runtime loads the input encoders and language model. [Public 8B checkpoint](https://huggingface.co/artificialy-sa/Apertus-v1.5-8B-FP8-DYNAMIC/tree/8485c340d0df8415fc72bf038d9272e2790fb90a)
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Multimodal checkpoint conversion | Text export only | INT4 AWQ GEMM or GPTQ v2 from dense or channel-scaled FP8 tensors |
+| Calibration | Text-only checkpoint | Text and prepared media with sequential GPTQ |
+| Text generation | Text-only checkpoint | Text and prepared media on CPU or CUDA with paged KV and continuous dispatch |
+
+```mermaid
+flowchart LR
+    I[Prepared RGB pixels and image sizes] --> V[Image codebook]
+    A[Prepared mono PCM and valid sample mask] --> W[WavTokenizer codebook]
+    V --> T[Replace expanded placeholders with vocabulary IDs]
+    W --> T
+    T --> D[Packed Apertus text decoder]
+    P[Text token IDs] --> D
+    D --> K[Paged KV and continuous dispatch]
+```
+
+Pass RGB images normalized to `[-1, 1]` as `pixel_values` with `image_sizes`, or 24 kHz mono audio as `input_features` with its right-padded `feature_attention_mask`. The text prompt must include one image placeholder per code cell and one audio placeholder per started sample hop. Continuous dispatch snapshots prepared inputs and keeps the resulting KV pages private to the media request. Text-only requests can reuse radix pages. Raw file preprocessing and chat template expansion are caller operations.
+
 ### MiniCPM3
 
 The standalone `minicpm3` route reads the official MiniCPM3-4B-GPTQ-Int4 safetensors checkpoint. It also converts local floating-point safetensors to AWQ GEMM or GPTQ, with optional activation calibration for GPTQ. The original MiniCPM3-4B floating-point release uses a PyTorch archive and requires conversion to safetensors first.
