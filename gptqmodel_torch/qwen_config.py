@@ -145,6 +145,12 @@ _WINDOWED_VISION_DEFAULTS = {
 }
 
 
+def qwen_vision_config(config, **defaults):
+    vision = {**_WINDOWED_VISION_DEFAULTS, **defaults, **config}
+    vision["rope_parameters"] = {"rope_theta": 10000.0, **(vision.get("rope_parameters") or {})}
+    return vision
+
+
 def qwen2_vl_text_config(config, family):
     text = {
         "hidden_size": 8192,
@@ -195,10 +201,10 @@ def qwen2_vl_config(config, family, architecture):
     text = qwen2_vl_text_config(config, family)
     text["tie_word_embeddings"] = bool(config.get("tie_word_embeddings") or text.get("tie_word_embeddings"))
     windowed = family == "qwen2_5_vl"
-    vision = {
-        **_WINDOWED_VISION_DEFAULTS, "embed_dim": 1280, "mlp_ratio": 4,
-        "hidden_act": "silu" if windowed else "quick_gelu", **(config.get("vision_config") or {}),
-    }
+    vision = qwen_vision_config(
+        config.get("vision_config") or {}, embed_dim=1280, mlp_ratio=4,
+        hidden_act="silu" if windowed else "quick_gelu",
+    )
     if vision.get("model_type") not in (None, family, family + "_vision"):
         raise ValueError(f"Unexpected vision backbone in {family}")
     if windowed:
@@ -245,7 +251,7 @@ def qwen25_omni_config(config):
         raise ValueError("Qwen2.5-Omni marker IDs must be distinct tokens in the text vocabulary")
     thinker["position_id_per_seconds"] = _positive_float(thinker.get("position_id_per_seconds", 25), "position_id_per_seconds")
     width = text["hidden_size"]
-    vision = {**_WINDOWED_VISION_DEFAULTS, **raw_vision, "out_hidden_size": raw_vision.get("out_hidden_size", width)}
+    vision = qwen_vision_config(raw_vision, out_hidden_size=width)
     if vision["out_hidden_size"] != width or vision.get("model_type") not in (None, "qwen2_5_omni_vision_encoder"):
         raise ValueError("Qwen2.5-Omni requires its windowed vision encoder and the text output width")
     thinker.update(text_config=text, vision_config=vision, audio_config=_omni_audio_config(thinker["audio_config"], width))

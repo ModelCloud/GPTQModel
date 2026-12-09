@@ -6,6 +6,7 @@ import math
 
 from .deepseek_config import _validate_groups
 from .model_config import _positive_int
+from .qwen_config import qwen_vision_config
 
 
 def _exaone_attention_types(settings, count):
@@ -121,3 +122,26 @@ def exaone_moe_config(config):
     _positive_int(settings["moe_intermediate_size"], "moe_intermediate_size")
     _validate_groups(settings)
     return settings
+
+
+def exaone45_config(config):
+    architecture = "Exaone4_5_ForConditionalGeneration"
+    if config.get("model_type") != "exaone4_5" or config.get("architectures") not in (None, [], [architecture]):
+        raise ValueError(f"Expected an {architecture} checkpoint")
+    text = config.get("text_config") or {}
+    vision = qwen_vision_config(config.get("vision_config") or {}, num_key_value_heads=8)
+    if text.get("model_type") not in (None, "exaone4", "exaone4_5_text") or vision.get("model_type") not in (
+        None, "exaone4_5_vision",
+    ):
+        raise ValueError("Unexpected EXAONE 4.5 text or vision architecture")
+    tied = bool(config.get("tie_word_embeddings", False))
+    text = {
+        "hidden_size": 4096, **text, "model_type": "exaone4",
+        "tie_word_embeddings": tied, "quantization_config": config.get("quantization_config"),
+    }
+    if vision["out_hidden_size"] != text["hidden_size"]:
+        raise ValueError("EXAONE 4.5 merged patch width must match the decoder width")
+    return {
+        "image_token_id": 67, "video_token_id": 68, **config,
+        "tie_word_embeddings": tied, "text_config": text, "vision_config": vision,
+    }
