@@ -495,7 +495,7 @@ def _quantize_checkpoint(
     return destination
 
 
-def split_checkpoint_rows(refs, source, targets, tail):
+def split_checkpoint_rows(refs, source, targets, tail, *, drop_row_axis=False):
     """Expose contiguous output-row partitions of a validated fused dense tensor."""
     ref = refs.pop(source, None)
     if ref is None:
@@ -503,13 +503,16 @@ def split_checkpoint_rows(refs, source, targets, tail):
     rows = sum(count for _, count in targets)
     if ref.shape != (rows, *tail):
         raise ValueError(f"Invalid fused projection shape for {source}: {ref.shape}")
+    if drop_row_axis and any(count != 1 for _, count in targets):
+        raise ValueError(f"Expected one matrix per row at {source}")
     row_bytes = ref.wire.nbytes // rows
     begin = ref.wire.begin
     for name, count in targets:
         if name in refs:
             raise ValueError(f"Conflicting projection layout for {source}")
         end = begin + count * row_bytes
-        refs[name] = replace(ref, wire=ref.wire._replace(shape=(count, *tail), begin=begin, end=end))
+        shape = tail if drop_row_axis else (count, *tail)
+        refs[name] = replace(ref, wire=ref.wire._replace(shape=shape, begin=begin, end=end))
         begin = end
 
 

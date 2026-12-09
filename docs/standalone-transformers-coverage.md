@@ -345,6 +345,22 @@ flowchart LR
     D --> E[Cached decoding and continuous dispatch]
 ```
 
+## JetMoE text generation
+
+The standalone `jetmoe` route packs local JetMoE BF16 safetensors with `quantize_checkpoint`. Use `checkpoint_format="gemm"` for AWQ GEMM or `checkpoint_format="gptq_v2"` for GPTQ v2 weight-only RTN. The converter splits each three-dimensional expert tensor into bounded per-expert matrix ranges. `load_checkpoint` loads the packed model on CPU or CUDA with tied token embeddings and output weights. Call `model.continuous_dispatch()` for mixed-length requests with paged KV and radix prefix reuse.
+
+```mermaid
+flowchart LR
+    A[BF16 expert banks] --> B[Packed per-expert projections]
+    B --> C[Routed attention and shared KV pages]
+    C --> D[Routed feed-forward and text logits]
+    D --> E[Continuous dispatch]
+```
+
+JetMoE selects attention and feed-forward experts independently. The attention router selects query and output projections per token. Each query slot attends to the same rotated keys and values. The cache stores the original 16 KV heads per layer. The feed-forward router selects gated expert projections. Both routers normalize the selected logits before summing the expert outputs and applying the output bias.
+
+The base and Chat releases share 266 source tensor names and shapes across 24 layers, yielding 792 packable projection matrices. Both loaders accept the Chat release's legacy config fields for the layer count and head geometry. The released-weight numerical checks use layer zero, three original experts and 96 token rows from each release, retaining the original projection widths. [JetMoE-8B](https://huggingface.co/jetmoe/jetmoe-8b/tree/d8fd02ccf7911aa8148a63c7984ffd2e465b0352) · [JetMoE-8B-Chat](https://huggingface.co/jetmoe/jetmoe-8b-chat/tree/962cfc471ee571ef550f683af8b32b3cac5d0024)
+
 ## Reusing port implementations
 
 Keep the installed Transformers implementation as the development oracle for the integrated surface. Move shared inference code into ordinary modules under `gptqmodel_torch`. Existing integrated ports can import those modules and keep their Transformers-facing config, pretrained-model, processor and output wrappers. The standalone loader imports the shared modules directly. This direction avoids importing `gptqmodel` during standalone startup and avoids installing a substitute package named `transformers`.

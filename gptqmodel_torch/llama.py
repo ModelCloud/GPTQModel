@@ -213,6 +213,7 @@ def _validate(config, family, *, dense_projections=False):
         "granitemoe_swa": "GraniteMoeSWA",
         "granitemoehybrid": "GraniteMoeHybrid",
         "granitemoeshared": "GraniteMoeShared",
+        "jetmoe": "JetMoE",
         "minimax_m2": "MiniMaxM2",
         "minimax_m3_vl_text": "MiniMaxM3VL",
     }.get(family, family.capitalize())
@@ -1085,6 +1086,7 @@ _DECODERS = {
     "refinedWebModel": (".falcon", "StandaloneFalcon"),
     "nemotron_h": (".nemotron_h", "StandaloneNemotronH"),
     "jamba": (".jamba", "StandaloneJamba"),
+    "jetmoe": (".jetmoe", "StandaloneJetMoe"),
     "zamba": (".zamba", "StandaloneZamba"),
     "zamba2": (".zamba2", "StandaloneZamba2"),
     "bamba": (".bamba", "StandaloneBamba"),

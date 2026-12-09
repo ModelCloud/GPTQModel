@@ -48,24 +48,29 @@ class SparseExpertMLP(nn.Module):
         return routed.reshape_as(hidden)
 
 
+def iter_expert_routes(modules, experts):
+    for index, expert in enumerate(modules):
+        rows, slots = torch.where(experts == index)
+        if rows.numel():
+            yield expert, rows, slots
+
+
 def apply_experts(tokens, modules, experts, weights, *, reduction="index_add", accumulation_dtype=None):
     by_slot, dot = reduction != "index_add", reduction == "dot"
     if by_slot:
         result = tokens.new_zeros((*experts.shape, tokens.size(-1)), dtype=accumulation_dtype)
     else:
         result = torch.zeros_like(tokens, dtype=accumulation_dtype)
-    for index, expert in enumerate(modules):
-        rows, slots = torch.where(experts == index)
-        if rows.numel():
-            values = expert(tokens[rows])
-            if not dot:
-                if accumulation_dtype is not None:
-                    values = values.to(accumulation_dtype)
-                values = (values * weights[rows, slots, None]).to(result.dtype)
-            if by_slot:
-                result[rows, slots] = values
-            else:
-                result.index_add_(0, rows, values)
+    for expert, rows, slots in iter_expert_routes(modules, experts):
+        values = expert(tokens[rows])
+        if not dot:
+            if accumulation_dtype is not None:
+                values = values.to(accumulation_dtype)
+            values = (values * weights[rows, slots, None]).to(result.dtype)
+        if by_slot:
+            result[rows, slots] = values
+        else:
+            result.index_add_(0, rows, values)
     if dot:
         return torch.einsum("nke,nk->ne", result, weights.to(result.dtype))
     return result.sum(dim=1) if by_slot else result
