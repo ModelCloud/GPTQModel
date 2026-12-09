@@ -430,7 +430,8 @@ def _quantize_checkpoint(
     source_quant = config.get("quantization_config")
     if (
         config.get("model_type") in (
-            "axk2", "bailing_hybrid", "deepseek_v3", "dots3_note", "dots3_note_text", "glm_moe_dsa", "kimi_k2", "longcat_flash",
+            "axk2", "bailing_hybrid", "deepseek_v3", "dots3_note", "dots3_note_text", "glm_moe_dsa", "kimi_k2",
+            "kolibri1", "kolibri1_1", "longcat_flash",
             "mimo_v2", "mimo_v2_flash", "minimax_m2",
         )
         and isinstance(source_quant, dict)
@@ -438,7 +439,11 @@ def _quantize_checkpoint(
     ):
         from .fp8_checkpoint import block_fp8_shape
 
-        fp8_block = block_fp8_shape(config.pop("quantization_config"))
+        del config["quantization_config"]
+        if config["model_type"] in ("kolibri1", "kolibri1_1"):
+            # The released FP8 recipe omits fmt; the header reader still checks E4M3FN tensors.
+            source_quant = {"fmt": "e4m3", **source_quant}
+        fp8_block = block_fp8_shape(source_quant)
     elif (
         config["model_type"] == "beam" and isinstance(source_quant, dict)
         and source_quant.get("quant_method") == "compressed-tensors"

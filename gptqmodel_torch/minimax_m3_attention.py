@@ -6,7 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .attention import split_heads
+from .attention import selected_gqa, split_heads
 from .compressed_cache import update_dense_compressed_states
 from .decoder_variants import _PartialRotaryAttention
 from .llama import _AppendCache, packed_linear
@@ -95,17 +95,14 @@ class MiniMaxM3IndexedAttention(_MiniMaxM3Attention):
         return self.project_output(output.transpose(1, 2).reshape(*x.shape[:2], -1))
 
     def _indexed_attention(self, q, k, v, index_q, index_k, offsets, positions, mask):
-        batch, heads, length, width = q.shape
+        batch, _, length, width = q.shape
         groups, keys = k.shape[1:3]
         if mask is not None and mask.ndim == 4 and mask.size(1) not in (1, groups):
             raise ValueError("MiniMax M3 indexed masks must broadcast to the index head groups")
         max_keys = min(keys + (-keys) % self.block_size, self.topk * self.block_size)
         per_query = max(keys * 4, max_keys * width * k.element_size() * 2) * batch * groups
         tile_size = max(1, _SPARSE_TILE_BYTES // per_query)
-        q = q.unflatten(1, (groups, heads // groups)).transpose(2, 3)
         index_k = index_k[:, None].float()
-        rows = torch.arange(batch, device=q.device)[:, None, None, None]
-        groups_idx = torch.arange(groups, device=q.device)[None, :, None, None]
         block_offsets = torch.arange(self.block_size, device=q.device)
         chunks = []
         for lo in range(0, length, tile_size):
@@ -126,13 +123,5 @@ class MiniMaxM3IndexedAttention(_MiniMaxM3Attention):
             if extra is not None and extra.dtype != torch.bool:
                 gathered = extra.expand(batch, groups, hi - lo, keys).gather(-1, indices)
                 live = gathered.masked_fill(~live, -torch.inf).to(q.dtype)
-            queries = q[:, :, lo:hi].reshape(-1, heads // groups, 1, width)
-            selected_keys = indices.size(-1)
-            attn = F.scaled_dot_product_attention(
-                queries,
-                k[rows, groups_idx, indices].reshape(-1, 1, selected_keys, width),
-                v[rows, groups_idx, indices].reshape(-1, 1, selected_keys, width),
-                attn_mask=live.reshape(-1, 1, 1, selected_keys),
-            )
-            chunks.append(attn.reshape(batch, groups, hi - lo, heads // groups, width))
-        return torch.cat(chunks, dim=2).transpose(2, 3).reshape(batch, heads, length, width)
+            chunks.append(selected_gqa(q[:, :, lo:hi], k, v, indices, live))
+        return torch.cat(chunks, dim=2)

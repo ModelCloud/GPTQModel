@@ -761,6 +761,31 @@ Indexed layers score each causal key block by its strongest index-key match and 
 
 The BF16 release has 22,893 language tensors and 22,422 packable projections. The numerical check uses its first indexed layer with the original attention, hidden and expert widths, and two released experts. The parent `minimax_m3_vl` media route requires temporal Conv3d patches, a segmented 3D-rotary vision encoder and a separate spatial-merge projector. The MXFP8 and M3.1-Flash releases need additional source weight decoders. [MiniMax M3 BF16](https://huggingface.co/MiniMaxAI/MiniMax-M3/tree/8f11016727d9e05be3ca12d45ce8ad88ccb2bafe), [MiniMax M3 MXFP8](https://huggingface.co/MiniMaxAI/MiniMax-M3-MXFP8/tree/d2be410f483297907301ec94fdf0ca5385f9b169), [MiniMax M3.1 Flash](https://huggingface.co/MiniMaxAI/MiniMax-M3.1-Flash/tree/ce7f4df87d2e05262f5775f373dac4772f134041)
 
+## Kolibri 1 and 1.1 text generation
+
+The `kolibri1` and `kolibri1_1` routes convert published BF16 or block-scaled FP8 safetensors to weight-only INT4 AWQ GEMM or GPTQ v2. The converter preserves the router correction biases and the released FP32 language head. It reads one FP8 scale per 128 × 128 weight block and accepts the split expert projections used in the releases. It also accepts equivalent fused floating-point expert banks.
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Weight-only conversion | Unsupported | Block-FP8 and BF16 input to AWQ GEMM or GPTQ v2 |
+| Packed token inference | Integrated Kolibri ports | CPU and CUDA prefill, cached decode, and interleaved requests |
+| Shared KV in Kolibri 1.1 | Integrated Kolibri 1.1 port | Producer-owned paged KV with per-query candidate selection |
+
+```mermaid
+flowchart LR
+    A[Published tensor index] --> B[Normalize names and expand FP8 by block]
+    B --> C[Pack attention and MLP projections]
+    C --> D[Standalone Kolibri prefill and decoding]
+    D --> E[ContinuousDispatch owns request pages]
+    E --> F[KV producer writes bounded or full history]
+    F --> G[Kolibri 1.1 indexers choose a query-specific pool]
+    G --> H[Consumers score keys and attend to selected KV]
+```
+
+Local layers use rotary positions and the configured sliding window. The global layers of the released Kolibri 1 checkpoint use full attention without rotary positions. Kolibri 1.1 replaces global attention with sparse attention without rotary positions. Only the designated producer writes shared K and V. Pool selection, individual key scoring and NVFP4 attention operand rounding run in bounded query tiles. Pool state belongs to the current forward. Prefix reuse carries the published KV pages and preserves the source layer for each consumer.
+
+The canonical names and shapes agree across both Kolibri 1 releases with 58,353 tensors and 57,950 packed projections. Kolibri 1.1 has 56,027 canonical tensors and 55,634 packed projections. The physical inventories include 116,303 original FP8 Kolibri 1 tensors and 111,473 Kolibri 1.1 tensors counting their scales. Pack and decode verification used the original width with two Kolibri 1 layers or five Kolibri 1.1 layers, eight routed experts per sparse layer, and a reduced vocabulary. The standalone converter currently uses weight-only packing for these families. [Kolibri 1 FP8](https://huggingface.co/Aleph-Alpha/Kolibri-1/tree/89dc958db810bb8d6371403b129b246d88095ddb) · [Kolibri 1 BF16](https://huggingface.co/Aleph-Alpha/Kolibri-1-BF16/tree/a8c0b681612e3f2e60ead229d33dd529731b9053) · [Kolibri 1.1](https://huggingface.co/Aleph-Alpha/Kolibri-1.1/tree/bedf8f6910453e42025b63ce207366ecd13b8609)
+
 ## MOSS Moon-003 text generation
 
 Standalone `moss` uses the CodeGen projections and parallel residual block. It keeps rotated keys and attention scores in FP32. Values and attention probabilities use the model's activation dtype. Both cache streams are stored in the shared paged runtime for continuous dispatch.

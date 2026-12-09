@@ -130,7 +130,7 @@ class _Attention(nn.Module):
     k_norm_name = "k_norm"
     dense_values = True
 
-    def __init__(self, config, index, heads, kv_heads, head_dim, group, *, value_head_dim=None):
+    def __init__(self, config, index, heads, kv_heads, head_dim, group, *, value_head_dim=None, owns_kv=True):
         super().__init__()
         self.index = index
         self.head_dim = head_dim
@@ -148,9 +148,10 @@ class _Attention(nn.Module):
             self.qkv_proj = packed_linear(config, width, sum(self.qkv_sizes), group, bias)
         else:
             self.add_module(self.query_projection_name, packed_linear(config, width, query_width, group, bias))
-            self.k_proj = packed_linear(config, width, key_width, group, bias)
-            if self.dense_values:
-                self.v_proj = packed_linear(config, width, value_width, group, bias)
+            if owns_kv:
+                self.k_proj = packed_linear(config, width, key_width, group, bias)
+                if self.dense_values:
+                    self.v_proj = packed_linear(config, width, value_width, group, bias)
         out_bias = config.get("attention_out_bias", False) if config["model_type"] in ("seed_oss", "recurrent_gemma") else (
             bias and not qwen2 and config["model_type"] not in (
                 "helium", "stablelm", "glm", "glm4", "glm4_moe", "solar_open2", "mimo_v2", "mimo_v2_flash",
@@ -534,17 +535,23 @@ class _StandaloneDecoder(nn.Module):
                     raise ValueError("A complete attention mask must be boolean or additive floating-point")
             elif window is not None:
                 mask = _window_mask(mask, cache, offset, length, window, x, i, chunked=self.chunked_attention)
-            elif mask is None or mask.ndim == 2:
-                if mask is not None and mask.shape != (x.size(0), offset + length):
-                    raise ValueError("2-D attention_mask must cover the current and all cached tokens")
-                if mask is not None or (offset and length > 1):
-                    causal = torch.arange(offset + length, device=x.device) <= timeline[:, None]
-                    mask = causal if mask is None else self.padding_attention_mask(causal, mask, x.dtype)
-            elif mask.ndim != 4:
-                raise ValueError("attention_mask must be a 2-D padding mask or 4-D attention mask")
+            else:
+                mask = self.full_attention_mask(mask, offset, timeline, x)
             masks[window] = mask
         x = self.run_layers(x, input_ids, rotations, masks, cache, **layer_inputs)
         return self.decoder_output(getattr(self.text_backbone, self.final_norm_name)(x), cache)
+
+    def full_attention_mask(self, mask, offset, timeline, hidden):
+        length = hidden.size(1)
+        if mask is None or mask.ndim == 2:
+            if mask is not None and mask.shape != (hidden.size(0), offset + length):
+                raise ValueError("2-D attention_mask must cover the current and all cached tokens")
+            if mask is not None or (offset and length > 1):
+                causal = torch.arange(offset + length, device=hidden.device) <= timeline[:, None]
+                return causal if mask is None else self.padding_attention_mask(causal, mask, hidden.dtype)
+        elif mask.ndim != 4:
+            raise ValueError("attention_mask must be a 2-D padding mask or a 4-D attention mask")
+        return mask
 
     def padding_attention_mask(self, causal, padding, dtype):
         return causal & padding[:, None, None, :].bool()
@@ -670,6 +677,8 @@ class StandaloneMiMo(StandaloneQwen2):
 
 _DECODERS = {
     "zaya": (".zaya", "StandaloneZaya"),
+    "kolibri1": (".kolibri", "StandaloneKolibri1"),
+    "kolibri1_1": (".kolibri", "StandaloneKolibri1_1"),
     "flint": (".flint", "StandaloneFlint"),
     "k2_horizon": (".k2_horizon", "StandaloneK2Horizon"),
     "longcat_flash": (".longcat_flash", "StandaloneLongcatFlash"),
