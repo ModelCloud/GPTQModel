@@ -84,6 +84,8 @@ class Qwen3VLTextConfig(PreTrainedConfig):
     num_hidden_layers: int = 32
     num_attention_heads: int = 32
     num_key_value_heads: int | None = 32
+    attribute_map = {"attention_head_dim": "head_dim"}
+
     head_dim: int = 128
     hidden_act: str = "silu"
     max_position_embeddings: int = 128000

@@ -67,3 +67,18 @@ def test_layer_count_override_precedes_hy_v3_schedule():
 def test_minimax_zero_head_width_uses_checkpoint_geometry():
     config = MiniMaxConfig.from_dict({"head_dim": 0, "hidden_size": 32, "num_attention_heads": 4}, hidden_size=64)
     assert config.head_dim == 16
+
+
+def test_qwen_omni_thinker_width_round_trip(tmp_path):
+    from gptqmodel.models.ports.native.qwen3_omni_moe.configuration_qwen3_omni_moe import Qwen3OmniMoeTextConfig
+
+    config = Qwen3OmniMoeTextConfig()
+    assert config.head_dim is None
+    assert config.attention_head_dim == 73
+    config.save_pretrained(tmp_path)
+    restored = Qwen3OmniMoeTextConfig.from_pretrained(tmp_path)
+    assert restored.attention_head_dim == 73
+    overridden = Qwen3OmniMoeTextConfig.from_pretrained(tmp_path, hidden_size=1792)
+    assert overridden.attention_head_dim == 64
+    explicit = Qwen3OmniMoeTextConfig.from_pretrained(tmp_path, head_dim=128)
+    assert explicit.attention_head_dim == 128
