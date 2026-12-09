@@ -146,6 +146,29 @@ The standalone converter supports weight-only round-to-nearest for its registere
 
 Falcon and legacy RefinedWeb, Apertus and Apertus 1.5 text, the classic GPT families, and EXAONE 3 and 4 use this replay path with their own projection layouts. The MiniCPM plan covers dense MLP checkpoints. MiniCPM expert checkpoints use weight-only conversion.
 
+### Routed calibration for Mixtral
+
+Pass `calibration_data` to `quantize_checkpoint` with `checkpoint_format="gptq_v2"` or `"gptq"`. The floating-point router selects experts during calibration. Each expert's gate and up projections share the Gram matrix of its selected token rows. Its down projection uses the activations produced after packing that expert's gate and up projections. The converter independently fits each observed expert and uses weight-only round-to-nearest for expert projections that receive no calibration rows.
+
+| Operation | Before | After |
+| --- | --- | --- |
+| Mixtral conversion with calibration rows | Rejected | Sequential GPTQ collection and packing on CPU |
+| Mixtral expert without routed rows | Weight-only conversion for the entire checkpoint | RTN for the unobserved expert, calibrated packing for observed projections |
+
+```mermaid
+flowchart LR
+    A[Calibrate QKV] --> B[Calibrate attention output]
+    B --> C[Capture routed gate and up projections]
+    C --> D[Replay with packed gate and up projections]
+    D --> E[Capture routed down projections]
+    E --> F[Replay fully packed layer]
+    F --> G[Next decoder layer]
+    C --> H[RTN for unobserved projections]
+    E --> H
+```
+
+Each replay batch of projection groups collects at most 128 MiB of FP32 Gram matrices, except when a single projection requires a larger matrix. A larger matrix runs alone. Factorization uses temporary storage for one projection group at a time. The converter reruns the current layer when the next set of expert projections needs a separate collection pass.
+
 ```mermaid
 flowchart LR
     A[Source embeddings and positions] --> B[Calibration activations]

@@ -1,0 +1,193 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Routed row calibration, bounded replay and clean-process Mixtral reload."""
+
+import json
+import subprocess
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+import pytest
+import torch
+from safetensors.torch import save_file
+from torch.nn import functional as F
+
+from tests.test_standalone_llama import _block_model_dependencies
+
+
+_GROUP = 16
+_SAMPLES = [[2, 3, 5, 7, 9, 11, 51], [49, 55, 59, 63, 80, 78, 37], [21, 60, 38, 53, 10, 18]]
+_PROJECTIONS = ("gate_proj", "up_proj", "down_proj")
+
+
+def _write_source(root, *, fused):
+    from gptqmodel_torch.checkpoint import _source_shapes
+    from gptqmodel_torch.mixtral import StandaloneMixtral
+
+    config = {
+        "model_type": "mixtral", "vocab_size": 96, "hidden_size": 32, "intermediate_size": 64,
+        "num_hidden_layers": 2, "num_attention_heads": 4, "num_key_value_heads": 2,
+        "num_local_experts": 4, "num_experts_per_tok": 2, "sliding_window": 5,
+    }
+    with torch.device("meta"):
+        model = StandaloneMixtral({**config, "quantization_config": {
+            "quant_method": "gptq", "bits": 4, "group_size": _GROUP, "checkpoint_format": "gptq_v2",
+        }})
+    shapes, _ = _source_shapes(model)
+    rng = torch.Generator().manual_seed(4713)
+    source = {}
+    for name, shape in shapes.items():
+        source[name] = torch.ones(shape) if name.endswith("norm.weight") else torch.randn(shape, generator=rng) * 0.08
+    embedding = source["model.embed_tokens.weight"]
+    embedding[:, 0] = 0.8
+    embedding[48:, 0].neg_()
+    embedding[:, 1] = 0.4
+    for i in range(2):
+        gate = source[f"model.layers.{i}.mlp.gate.weight"].zero_()
+        gate[:, :2] = torch.tensor([[1.0, 0], [0, 0.1], [-1.0, 0], [0, -0.1]])
+    root.mkdir()
+    (root / "config.json").write_text(json.dumps(config))
+    checkpoint = dict(source)
+    for i in range(2):
+        prefix = f"model.layers.{i}.mlp.experts"
+        if fused:
+            owners = [f"{prefix}.{j}" for j in range(4)]
+            checkpoint[prefix + ".gate_up_proj"] = torch.stack([
+                torch.cat(tuple(checkpoint.pop(f"{owner}.{name}.weight") for name in _PROJECTIONS[:2]))
+                for owner in owners
+            ])
+            checkpoint[prefix + ".down_proj"] = torch.stack([
+                checkpoint.pop(owner + ".down_proj.weight") for owner in owners
+            ])
+        else:
+            for j in range(4):
+                for name, alias in zip(_PROJECTIONS, ("w1", "w3", "w2"), strict=True):
+                    original = f"{prefix}.{j}.{name}.weight"
+                    released = original.replace(".mlp.", ".block_sparse_moe.").replace(f".{name}.", f".{alias}.")
+                    checkpoint[released] = checkpoint.pop(original)
+    names = sorted(checkpoint)
+    weight_map = {}
+    for shard in range(2):
+        filename = f"model-{shard:05d}.safetensors"
+        data = {name: checkpoint[name] for name in names[shard::2]}
+        save_file(data, root / filename)
+        weight_map.update(dict.fromkeys(data, filename))
+    (root / "model.safetensors.index.json").write_text(json.dumps({"weight_map": weight_map}))
+    return source
+
+
+def _column_groups(rows):
+    energy = torch.cat(rows).double().square().sum(dim=0)
+    order = energy.argsort(descending=True, stable=True)
+    result = torch.empty(order.numel(), dtype=torch.int32)
+    result[order] = torch.arange(order.numel(), dtype=torch.int32) // _GROUP
+    return result
+
+
+def _check_routed_grams(model, source, fallback):
+    rows = defaultdict(list)
+
+    def capture(name):
+        return lambda _module, args: rows[name].append(args[0])
+
+    hooks = []
+    for i, layer in enumerate(model.model.layers):
+        for j, expert in enumerate(layer.mlp.experts):
+            prefix = f"model.layers.{i}.mlp.experts.{j}"
+            for projection in _PROJECTIONS:
+                name = f"{prefix}.{projection}"
+                hooks.append(getattr(expert, projection).register_forward_pre_hook(capture(name)))
+    for sample in _SAMPLES:
+        model(torch.tensor([sample]))
+    for hook in hooks:
+        hook.remove()
+    stale_down = 0
+    for i, layer in enumerate(model.model.layers):
+        for j, expert in enumerate(layer.mlp.experts):
+            prefix = f"model.layers.{i}.mlp.experts.{j}"
+            gate = prefix + ".gate_proj"
+            if j == 3:
+                for projection in _PROJECTIONS:
+                    name = f"{prefix}.{projection}"
+                    assert not rows[name], name
+                    for field, val in getattr(expert, projection).state_dict().items():
+                        assert torch.equal(val, fallback[f"{name}.{field}"]), (name, field)
+                continue
+            torch.testing.assert_close(torch.cat(rows[gate]), torch.cat(rows[prefix + ".up_proj"]), atol=0, rtol=0)
+            for projection in _PROJECTIONS:
+                name = f"{prefix}.{projection}"
+                assert torch.equal(getattr(expert, projection).g_idx, _column_groups(rows[name])), name
+            dense_down = [
+                F.silu(F.linear(x, source[gate + ".weight"])) * F.linear(x, source[prefix + ".up_proj.weight"])
+                for x in rows[gate]
+            ]
+            stale_down += not torch.equal(_column_groups(dense_down), expert.down_proj.g_idx)
+    assert stale_down, "the fixture must distinguish dense from packed gate/up replay"
+
+
+def _check_dispatch(model, device):
+    prompts = {"a": [2, 51, 50, 12, 15, 43, 44], "b": [52, 49, 11, 8, 28]}
+    standalone = {}
+    for name, prompt in prompts.items():
+        ids = torch.tensor([prompt], device=device)
+        head = model(ids[:, :4], use_cache=True)
+        assert head.cache.layers[0][0].size(2) == 4
+        tail = model(ids[:, 4:], cache=head.cache).logits
+        torch.testing.assert_close(tail, model(ids).logits[:, 4:], atol=2e-5, rtol=2e-5)
+        for _ in range(3):
+            token = model(ids).logits[:, -1:].argmax(dim=-1)
+            ids = torch.cat((ids, token), dim=-1)
+        standalone[name] = ids[0, -3:].tolist()
+    continuous = model.continuous_dispatch(page_size=2)
+    continuous.submit("a", prompts["a"], max_new_tokens=3)
+    continuous.step()
+    continuous.submit("b", prompts["b"], max_new_tokens=3)
+    tokens = defaultdict(list)
+    finished = set()
+    for _ in range(15):
+        for name, token, final in continuous.step():
+            tokens[name].append(token)
+            if final:
+                finished.add(name)
+    assert finished == set(prompts)
+    assert dict(tokens) == standalone
+
+
+@pytest.mark.parametrize("checkpoint_format", ["gptq", "gptq_v2"])
+def test_mixtral_calibrates_routed_experts_in_a_clean_process(tmp_path, checkpoint_format):
+    subprocess.run(
+        [sys.executable, "-m", "tests.test_standalone_moe_calibration", str(tmp_path), checkpoint_format],
+        cwd=Path(__file__).resolve().parents[1],
+        check=True,
+        timeout=150,
+    )
+
+
+@torch.inference_mode()
+def _run(root, checkpoint_format):
+    _block_model_dependencies()
+    from gptqmodel_torch import calibration, load_checkpoint
+    from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint
+
+    torch.set_num_threads(1)
+    source = root / "source"
+    weights = _write_source(source, fused=checkpoint_format == "gptq_v2")
+    options = {"checkpoint_format": checkpoint_format, "group_size": _GROUP}
+    output = quantize_checkpoint(source, root / "calibrated", calibration_data=iter(_SAMPLES), desc_act=True, **options)
+    rtn = quantize_checkpoint(source, root / "rtn", **options)
+    cpu = load_checkpoint(output, device="cpu")
+    _check_routed_grams(cpu, weights, dict(checkpoint_tensors(rtn)))
+    _check_dispatch(cpu, "cpu")
+    if torch.cuda.is_available():
+        _check_dispatch(load_checkpoint(output, device="cuda"), "cuda")
+    # One small Gram fits. Each larger down-projection Gram must run by itself.
+    calibration._GRAM_BUDGET = 4 * 32**2
+    bounded = quantize_checkpoint(source, root / "bounded", calibration_data=_SAMPLES, desc_act=True, **options)
+    actual, expected = dict(checkpoint_tensors(bounded)), dict(checkpoint_tensors(output))
+    assert actual.keys() == expected.keys()
+    assert all(torch.equal(actual[name], expected[name]) for name in actual)
+
+
+if __name__ == "__main__":
+    _run(Path(sys.argv[1]), sys.argv[2])
