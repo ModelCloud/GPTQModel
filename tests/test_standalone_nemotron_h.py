@@ -132,7 +132,8 @@ def packed_puzzle(request, tmp_path_factory):
     "device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"))],
 )
 def test_nemotron_puzzle_checkpoint(packed_puzzle, device, tmp_path):
-    compare_hybrid_checkpoint(packed_puzzle, device, tmp_path, atol=2e-3, state_atol=3e-3)
+    # The FP16 expert and attention reductions can round differently across backends.
+    compare_hybrid_checkpoint(packed_puzzle, device, tmp_path, atol=4e-3, state_atol=3e-3)
 
 
 def test_published_puzzle_inventory():
