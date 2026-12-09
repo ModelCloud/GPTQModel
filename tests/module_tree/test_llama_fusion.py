@@ -9,11 +9,12 @@ import inspect
 import io
 import weakref
 from dataclasses import replace
+from functools import wraps
 
 import pytest
 import torch
 from torch.utils.cpp_extension import CUDA_HOME
-from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedModel
+from transformers import DynamicCache, LlamaConfig, LlamaForCausalLM, PreTrainedModel
 
 import gptqmodel.models.fusion as fusion
 from gptqmodel.models.definitions.llama import LlamaQModel
@@ -201,6 +202,41 @@ def test_real_llama_fusion_oracle_logits_and_generation(method, dtype, device):
     assert all(group.packed is None for group in planner.groups)
     with torch.inference_mode():
         torch.testing.assert_close(model.model(ids).logits, baseline, rtol=0, atol=0)
+
+
+def test_fused_llama_attention_preserves_deprecated_cache_keyword():
+    model, _ = _wrapper()
+    attention = model.model.model.layers[0].self_attn
+    original = attention.forward
+    x = torch.randn(1, 3, 64, dtype=torch.float16)
+    cos = torch.ones(1, 3, attention.head_dim, dtype=x.dtype)
+    rope = (cos, torch.zeros_like(cos))
+    config = model.model.config
+    baseline_cache = DynamicCache(config=config)
+    with torch.inference_mode():
+        expected = attention(x, rope, cache=baseline_cache)[0]
+    try:
+        plan = model.fuse()
+        group = next(group for group in plan.groups if group.parent is attention)
+        assert inspect.signature(attention.forward) == inspect.signature(original)
+        cache = DynamicCache(config=config)
+        with torch.inference_mode(), pytest.warns(FutureWarning, match="past_key_values.*cache") as warnings:
+            actual = attention(x, rope, past_key_values=cache)[0]
+        assert len(warnings) == 1
+        assert group.calls == 1
+        assert cache.get_seq_length() == baseline_cache.get_seq_length() == x.shape[1]
+        torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+        ignored_cache = DynamicCache(config=config)
+        cache = DynamicCache(config=config)
+        with torch.inference_mode(), pytest.warns(FutureWarning, match="Both.*past_key_values.*cache"):
+            actual = attention(x, rope, past_key_values=ignored_cache, cache=cache)[0]
+        assert group.calls == 2
+        assert ignored_cache.get_seq_length() == 0
+        assert cache.get_seq_length() == x.shape[1]
+        torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+    finally:
+        model.fuse(False)
+    assert attention.forward == original
 
 
 def test_automatic_opt_out_and_definition_overrides(monkeypatch):
@@ -704,6 +740,15 @@ def test_stale_parent_forward_cannot_reenable_removed_fusion():
     assert group.packed is None
 
 
+def _projection_pair(self, x):
+    return self.gate_proj(x) * self.up_proj(x)
+
+
+@wraps(_projection_pair)
+def _wrapped_projection_pair(self, x):
+    return _projection_pair(self, x) + 1
+
+
 def _different_inputs(self, x):
     return self.gate_proj(x) * self.up_proj(x + 1)
 
@@ -749,7 +794,8 @@ def _dynamic_metadata_axis(self, x, axis=0):
     return self.gate_proj(x) * self.up_proj(x)
 
 
-@pytest.mark.parametrize("forward", [_different_inputs, _repeated_projection, _projection_weight_access,
+@pytest.mark.parametrize("forward", [_wrapped_projection_pair, _different_inputs, _repeated_projection,
+                                     _projection_weight_access,
                                      _preprocess_input, _mutate_input, _indirectly_mutate_input,
                                      _escape_input_alias, _conditional_projection, _dynamic_metadata_axis])
 def test_unfamiliar_forward_fails_closed(forward):
