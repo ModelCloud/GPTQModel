@@ -20,10 +20,12 @@ from transformers.utils import auto_docstring
 
 from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 
+from ..decoder_geometry import InferredHeadDim
+
 
 @auto_docstring(checkpoint="swiss-ai/Apertus-8B-Instruct-2509")
 @strict
-class ApertusConfig(TokenClassificationConfig):
+class ApertusConfig(InferredHeadDim, TokenClassificationConfig):
     r"""
     ```python
     >>> from transformers import ApertusModel, ApertusConfig
@@ -61,6 +63,7 @@ class ApertusConfig(TokenClassificationConfig):
     intermediate_size: int = 14336
     num_hidden_layers: int = 32
     num_attention_heads: int = 32
+    head_dim: int | None = None
     num_key_value_heads: int | None = None
     hidden_act: str = "xielu"
     max_position_embeddings: int = 65536
