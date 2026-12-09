@@ -1969,7 +1969,7 @@ GPTQ calibration replays the two residual streams, the local or LSH attention la
 
 ## Inkling 2 Mini and Small
 
-The `inkling2_loop` and `inkling2` routes convert the published ModelOpt expert payloads to weight-only INT4 AWQ GEMM or GPTQ v2. The converter reads alternating gate and up rows with their scales and converts NVFP4 and MXFP8 experts one projection at a time. The `inkling2_loop_text` and `inkling2_text` routes also accept dense text-only safetensors. Language attention and expert projections use the packed runtime. The image tower, output head, and routing weights remain floating point.
+The `inkling2_loop` and `inkling2` routes convert the published ModelOpt expert payloads to weight-only INT4 AWQ GEMM or GPTQ v2. The converter reads alternating gate and up rows with their scales and converts NVFP4 and MXFP8 experts one projection at a time. The converter also accepts dense exports with the published tensor names. The `inkling2_loop_text` and `inkling2_text` routes accept dense text-only safetensors. Language attention and expert projections use the packed runtime. The image tower, output head, and routing weights remain floating point.
 
 Mini visits its 12 core blocks three times and maintains 48 logical layers of KV and convolution state for its 24 stored layers. Small makes one pass over its 48 stored layers. Both support cached text and image-conditioned decoding. Supply expanded token IDs alongside prepared channels-last pixel blocks and `image_grid_thw`. Continuous dispatch retains paged KV and convolution state per request and supports radix prefix reuse for text prompts.
 

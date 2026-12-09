@@ -63,14 +63,17 @@ def _consume_bank(refs, prefix, storage, names, count, rows, width, dtype):
         return f"{prefix}.{storage}_{suffix}"
 
     nvfp4 = dtype == torch.uint8
-    if dtype not in (torch.uint8, torch.float8_e4m3fn):
-        raise ValueError(f"{key('weight')}: expected NVFP4 or MXFP8 codes")
+    mxfp8 = dtype == torch.float8_e4m3fn
     block = 16 if nvfp4 else 32
-    if width % block:
+    if not (nvfp4 or mxfp8 or dtype in (torch.float16, torch.bfloat16, torch.float32)):
+        raise ValueError(f"{key('weight')}: expected dense, NVFP4, or MXFP8 weights")
+    if (nvfp4 or mxfp8) and width % block:
         raise ValueError(f"{key('weight')}: expert inputs do not fit checkpoint blocks")
     weights = _slice_experts(refs, key("weight"), count, (rows, width // (2 if nvfp4 else 1)), dtype)
-    scales = _slice_experts(refs, key("scales"), count, (rows, width // block),
-                            torch.float8_e4m3fn if nvfp4 else torch.uint8)
+    scales = [None] * count
+    if nvfp4 or mxfp8:
+        scales = _slice_experts(refs, key("scales"), count, (rows, width // block),
+                                torch.float8_e4m3fn if nvfp4 else torch.uint8)
     amax, denominator = None, None
     if nvfp4:
         amax, denominator = refs.pop(key("amax"), None), refs.pop(key("outer_scale"), None)
@@ -79,17 +82,17 @@ def _consume_bank(refs, prefix, storage, names, count, rows, width, dtype):
             or denominator is None or denominator.dtype != torch.float32 or denominator.shape != (1,)
         ):
             raise ValueError(f"{key('weight')}: invalid NVFP4 global dequantization factors")
-    for index, (weight, scale) in enumerate(zip(weights, scales, strict=True)):
+    for index, (matrix, scale_matrix) in enumerate(zip(weights, scales, strict=True)):
         for part, name in enumerate(names):
             target = f"{prefix}.{index}.{name}.weight"
             if target in refs:
                 raise ValueError(f"Conflicting expert projection keys for {target}")
+            weight, scale = matrix, scale_matrix
             if len(names) == 2:
-                weight_part = InterleavedCheckpointRows(target, weight, part)
-                scale_part = InterleavedCheckpointRows(target, scale, part)
-            else:
-                weight_part, scale_part = weight, scale
-            refs[target] = _ScaledExpertRows(target, weight_part, scale_part, amax, denominator, index)
+                weight = InterleavedCheckpointRows(target, matrix, part)
+                if scale_matrix is not None:
+                    scale = InterleavedCheckpointRows(target, scale_matrix, part)
+            refs[target] = weight if scale is None else _ScaledExpertRows(target, weight, scale, amax, denominator, index)
 
 
 def normalize_inkling2_index(index, arch, family, *, layers, composite):

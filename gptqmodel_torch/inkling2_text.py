@@ -208,8 +208,16 @@ class StandaloneInkling2Text(HybridDecoder):
 
     @classmethod
     def from_dense_index(cls, config, index):
+        config = config.copy()
         head = index.refs.get("lm_head.weight") or index.refs.get("model.llm.unembed.weight")
-        return cls(config if head is None else dict(config, lm_head_size=head.shape[0]))
+        if head is not None:
+            config["lm_head_size"] = head.shape[0]
+        query_names = ("model.message_input.query", "model.language_model.message_input.query",
+                       "model.llm.middle_cycle_cross_pass_queries")
+        queries = next((index.refs[name] for name in query_names if name in index.refs), None)
+        if cls.looped and queries is not None:
+            config["fused_message_queries"] = len(queries.shape) == 3
+        return cls(config)
 
     from_packed_index = from_dense_index
 

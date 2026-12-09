@@ -48,6 +48,12 @@ def _write_source(source, model):
 def _packed_dense_oracle(reference, folder, fmt):
     state = reference.state_dict()
     weights = unpack_weights(dict(checkpoint_tensors(folder)), fmt, 16, torch.float32)
+    for key in tuple(weights):
+        if key.endswith(".message_input.kv_query") and key not in state:
+            query_key = key.removesuffix(".kv_query") + ".query"
+            query, mlp = weights[query_key].unflatten(0, (-1, 2)).unbind(1)
+            k, v = weights.pop(key).unflatten(0, (-1, 2)).unbind(1)
+            weights[query_key] = torch.stack((query, k, v, mlp), dim=1)
     for key in state:
         if key.endswith(".mlp.experts.gate_up_proj"):
             bank = key.removesuffix(".gate_up_proj")
@@ -212,3 +218,17 @@ def test_inkling2_published_mixed_expert_banks(tmp_path):
     for name, tensor in expected.items():
         assert torch.equal(checked.refs[name].load(rows=(1, 3)), tensor[1:3])
         assert torch.equal(checked.refs[name].load(), tensor)
+
+
+
+@torch.inference_mode()
+def test_inkling2_legacy_dense_export(tmp_path):
+    oracle = _reference(looped=True, media=True)
+    source, packed = tmp_path / "legacy", tmp_path / "packed"
+    oracle.save_pretrained(source, save_original_format=True)
+    quantize_checkpoint(source, packed, group_size=16, checkpoint_format="gptq_v2")
+    restored = load_checkpoint(packed)
+    expected = _packed_dense_oracle(oracle, packed, "gptq_v2")
+    tokens = torch.tensor([[1, 47, 3, 6, 9, 5]])
+    inputs = {"pixel_values": torch.ones(1, 4, 4, 3), "image_grid_thw": torch.tensor([[1, 1, 1]])}
+    torch.testing.assert_close(restored(tokens, **inputs).logits, expected(tokens, **inputs).logits, atol=3e-6, rtol=2e-5)
