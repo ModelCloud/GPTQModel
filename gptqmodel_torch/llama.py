@@ -73,7 +73,7 @@ def _rope_config(config):
     if (
         config["model_type"] not in (
             "nemotron", "stablelm", "glm", "glm4", "glm4_moe", "bamba", "minimax_m2", "laguna", "bailing_moe",
-            "minimax_m3_vl_text", "solar_open2", "bailing_hybrid",
+            "minimax_m3_vl_text", "solar_open2", "bailing_hybrid", "recurrent_gemma",
         )
         and scaling.get("partial_rotary_factor", config.get("partial_rotary_factor", 1.0)) != 1
     ):
@@ -208,6 +208,7 @@ def _validate(config, family, *, dense_projections=False):
         "seed_oss": "SeedOss",
         "solar_open2": "SolarOpen2",
         "kimi_linear": "KimiLinear",
+        "recurrent_gemma": "RecurrentGemma",
         "cohere_compass_text": "CohereCompass",
         "granite_swa": "GraniteSWA",
         "granitemoe": "GraniteMoe",
@@ -230,6 +231,7 @@ def _validate(config, family, *, dense_projections=False):
     if family not in (
         "bitnet", "zamba", "zamba2", "starcoder2", "ministral3", "phimoe", "jais2", "nanochat", "arcee", "nemotron",
         "apertus", "apertus1p5_text", "minicpm", "minicpm3", "hunyuan_v1_dense", "hunyuan_v1_moe", "minimax_m3_vl_text",
+        "recurrent_gemma",
     ) and config.get("hidden_act", "silu") != "silu":
         raise ValueError(f"Standalone{title} requires SiLU")
     window = config.get("sliding_window", 4096 if family == "mistral" else None)
@@ -479,7 +481,7 @@ class _Attention(nn.Module):
         )
         self.k_proj = packed_linear(config, width, kv_heads * head_dim, group, bias)
         self.v_proj = packed_linear(config, width, kv_heads * head_dim, group, bias)
-        out_bias = config.get("attention_out_bias", False) if config["model_type"] == "seed_oss" else (
+        out_bias = config.get("attention_out_bias", False) if config["model_type"] in ("seed_oss", "recurrent_gemma") else (
             bias and not qwen2 and config["model_type"] not in ("helium", "stablelm", "glm", "glm4", "glm4_moe", "solar_open2")
         )
         self.add_module(self.output_projection_name, packed_linear(config, heads * head_dim, width, group, out_bias))
@@ -669,9 +671,9 @@ def _window_mask(attention_mask, cache, offset, length, window, x, layer_idx, *,
         return allowed
     if attention_mask.ndim not in (2, 4) or attention_mask.size(0) not in (1, x.size(0)):
         raise ValueError("Expected a 2-D padding mask or a 4-D attention mask matching the batch")
-    if getattr(cache, "layer_windows", None) is not None and attention_mask.size(-1) == end:
-        # The mixed dispatcher supplies an absolute full-attention mask. Align
-        # its columns to the sliding layer's locally gathered KV for each row.
+    if first_key is None and attention_mask.size(-1) == end:
+        # A model-owned mask can cover absolute positions while the dispatcher
+        # gathers only the visible span of each row's sliding KV.
         shape = (x.size(0), *attention_mask.shape[1:-1], keys.size(-1))
         indices = keys.view(x.size(0), *([1] * (attention_mask.ndim - 2)), -1).expand(shape)
         attention_mask = attention_mask.expand(x.size(0), *attention_mask.shape[1:]).gather(-1, indices)
@@ -1188,6 +1190,7 @@ _DECODERS = {
     "qwen4_text": (".qwen4", "StandaloneQwen4"),
     "qwen4_dense_text": (".qwen4", "StandaloneQwen4"),
     "qwen3_5_moe_text": (".qwen_hybrid", "StandaloneQwenHybrid"),
+    "recurrent_gemma": (".recurrent_gemma", "StandaloneRecurrentGemma"),
     "rwkv": (".rwkv", "StandaloneRWKV"),
     "seed_oss": (".native_dense", "StandaloneSeedOss"),
     "smollm3": (".smollm3", "StandaloneSmolLM3"),

@@ -28,6 +28,7 @@ class SequentialHybridLayer(torch.nn.Module):
 
 
 class HybridDecoder(_StandaloneDecoder):
+    cache_class = _HybridCache
     dispatch_model_masks = True
     final_norm_name = "final_layernorm"
     mask_single_recurrent_token = False
@@ -41,9 +42,10 @@ class HybridDecoder(_StandaloneDecoder):
         use_cache=False,
         *,
         inputs_embeds=None,
+        **layer_inputs,
     ):
         if use_cache and cache is None:
-            cache = _HybridCache(self.layer_windows)
+            cache = self.cache_class(self.layer_windows)
         return super().forward(
             input_ids,
             position_ids,
@@ -52,6 +54,7 @@ class HybridDecoder(_StandaloneDecoder):
             use_cache,
             inputs_embeds=inputs_embeds,
             padding=attention_mask,
+            **layer_inputs,
         )
 
     def layer_context(self, x, rotations):
