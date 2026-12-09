@@ -14,7 +14,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
@@ -98,6 +97,7 @@ class CohereCompassTextConfig(PreTrainedConfig):
 
     rope_parameters: dict[str, RopeParameters | dict | float | str | int | None] | None = None
     attention_bias: bool = False
+    use_qk_norm: bool | None = False
     attention_dropout: float | int = 0.0
     sliding_window: int | None = 4096
     layer_types: list[str] | None = None
