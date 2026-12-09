@@ -260,6 +260,24 @@ class StandaloneDeepseekV2(StandaloneDeepseekV3):
 class StandaloneKimiK2(StandaloneDeepseekV3):
     family = "kimi_k2"
 
+    def normalize_checkpoint_index(self, index):
+        index = super().normalize_checkpoint_index(index)
+        # The runtime constructs its nonpersistent RoPE frequencies from config.
+        # K2 also published a table sized for the full hidden width per query head.
+        full_head = self.config["hidden_size"] // self.config["num_attention_heads"]
+        frequency_shapes = {(self.head_dim // 2,), (full_head // 2,)}
+        rotary = set()
+        for i in range(self.config["num_hidden_layers"]):
+            name = f"model.layers.{i}.self_attn.rotary_emb.inv_freq"
+            ref = index.refs.get(name)
+            if ref is not None:
+                if ref.shape not in frequency_shapes or ref.dtype not in (torch.float32, torch.float16, torch.bfloat16):
+                    raise ValueError(f"Invalid Kimi K2 rotary frequency buffer: {name}")
+                rotary.add(name)
+        if rotary:
+            return CheckpointIndexView({name: ref for name, ref in index.refs.items() if name not in rotary})
+        return index
+
 
 class StandaloneYoutu(StandaloneDeepseekV3):
     """Youtu uses dense feed-forward blocks and low-rank MLA projections."""

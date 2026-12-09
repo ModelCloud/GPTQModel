@@ -54,6 +54,19 @@ def _fuse_expert_weights(checkpoint, prefix, count):
     ])
 
 
+def _block_fp8_fixture(weights, projections):
+    from tests.test_standalone_minimax_m2 import _reference_block_fp8
+
+    encoded, expanded = dict(weights), dict(weights)
+    block = 16
+    for name in projections:
+        encoded[name], encoded[name + "_scale_inv"], expanded[name] = _reference_block_fp8(weights[name], block, (0.002, 0.02))
+    metadata = {
+        "quant_method": "fp8", "fmt": "e4m3", "activation_scheme": "dynamic", "weight_block_size": [block, block],
+    }
+    return encoded, expanded, metadata
+
+
 def _sarvam_checkpoint(weights, layers):
     for i in range(layers):
         prefix = f"model.layers.{i}.self_attn."
@@ -176,7 +189,7 @@ def _check_shared_grams(model, weights):
             gate, up = weights[f"{name}.input_linear.weight"].chunk(2)
         else:
             gate, up = (weights[f"{name}.{projection}.weight"] for projection in projections[:2])
-        original_down = [F.silu(F.linear(x, gate)) * F.linear(x, up) for x in rows[f"{name}.{projections[0]}"]]
+        original_down = [F.silu(F.linear(x, gate.to(x))) * F.linear(x, up.to(x)) for x in rows[f"{name}.{projections[0]}"]]
         down = model.get_submodule(f"{name}.{projections[-1]}")
         stale_down += not torch.equal(_column_groups(original_down), down.g_idx)
     assert stale_down, "the fixture must distinguish dense from packed shared activation replay"
@@ -233,6 +246,7 @@ def test_mixtral_calibrates_routed_experts_in_a_clean_process(tmp_path, checkpoi
     ("qwen2_moe", 26), ("cohere2_moe", 26),
     ("glm4_moe", 26), ("sarvam_moe", 26), ("solar_open", 38), ("dots1", 26),
     ("deepseek_v2", 28), ("deepseek_v2_lite", 26), ("deepseek_v3", 28), ("sarvam_mla", 26),
+    ("deepseek_v3_fp8", 28), ("kimi_k2_fp8", 28),
 ])
 def test_routed_calibration_plans_pack_all_projections(tmp_path, family, expected_projections):
     _worker(tmp_path, family, str(expected_projections))
@@ -276,6 +290,8 @@ def _run_family(root, family, expected_projections):
     from gptqmodel_torch.calibration import calibration_plan
     from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint
 
+    fp8 = family.endswith("_fp8")
+    family = family.removesuffix("_fp8")
     grouped = {
         "n_routed_experts": 4, "n_shared_experts": 1, "n_group": 2, "topk_group": 1, "moe_intermediate_size": 64,
     }
@@ -314,6 +330,7 @@ def _run_family(root, family, expected_projections):
             **mla, "model_type": "deepseek_v2", "q_lora_rank": None, "n_group": 1, "moe_intermediate_size": 128,
         },
         "deepseek_v3": {**mla, "num_nextn_predict_layers": 1},
+        "kimi_k2": {**mla, "hidden_size": 64, "n_group": 1},
         "sarvam_mla": {**mla, "q_lora_rank": None, "n_group": 1, "num_experts": 4, "num_shared_experts": 1},
         "qwen3_moe": {"mlp_only_layers": [0]},
         "mellum": {
@@ -333,11 +350,18 @@ def _run_family(root, family, expected_projections):
     assert len(projections) == expected_projections
     source = root / "source"
     source.mkdir()
-    (source / "config.json").write_text(json.dumps(config))
     checkpoint = dict(weights)
+    source_config = config
+    if fp8:
+        checkpoint, weights, metadata = _block_fp8_fixture(weights, projections)
+        source_config = {**config, "quantization_config": metadata}
+    (source / "config.json").write_text(json.dumps(source_config))
     mtp = "model.layers.2.eh_proj.weight"
     if family in {"glm4_moe", "deepseek_v3"}:
         checkpoint[mtp] = torch.ones(32, 64)
+    rotary = "model.layers.0.self_attn.rotary_emb.inv_freq"
+    if family == "kimi_k2":
+        checkpoint[rotary] = torch.ones(8, dtype=torch.bfloat16)
     if family == "sarvam_moe":
         checkpoint = _sarvam_checkpoint(checkpoint, config["num_hidden_layers"])
     if family.startswith("granite"):
@@ -356,6 +380,21 @@ def _run_family(root, family, expected_projections):
     assert projections == {name.removesuffix(".qweight") + ".weight" for name in packed if name.endswith(".qweight")}
     if mtp in checkpoint:
         assert mtp not in packed
+    if fp8:
+        expanded = root / "expanded"
+        expanded.mkdir()
+        (expanded / "config.json").write_text(json.dumps(config))
+        save_file(weights, expanded / "model.safetensors")
+        reference = quantize_checkpoint(expanded, root / "reference", group_size=_GROUP, checkpoint_format="gptq_v2",
+                                        calibration_data=_SAMPLES, desc_act=True)
+        reference_tensors = dict(checkpoint_tensors(reference))
+        assert packed.keys() == reference_tensors.keys()
+        assert all(torch.equal(tensor, reference_tensors[name]) for name, tensor in packed.items())
+    if family == "kimi_k2":
+        checkpoint[rotary] = torch.ones(9, dtype=torch.bfloat16)
+        save_file(checkpoint, source / "model.safetensors")
+        with pytest.raises(ValueError, match="Invalid Kimi K2 rotary frequency buffer"):
+            quantize_checkpoint(source, root / "invalid", group_size=_GROUP, checkpoint_format="gptq_v2")
     attention = shell.model.layers[0].self_attn
     query = "q_a_proj" if hasattr(attention, "q_a_proj") else "q_proj"
     q_groups = packed[f"model.layers.0.self_attn.{query}.g_idx"]

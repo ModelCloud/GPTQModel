@@ -327,7 +327,8 @@ _CALIBRATION_PLANS.update(dict.fromkeys(
     ("cohere2_moe", "dots1", "glm4_moe", "sarvam_moe", "solar_open"), _RoutedGatedPlan(shared_path="mlp.shared_experts"),
 ))
 _CALIBRATION_PLANS.update(dict.fromkeys(
-    ("deepseek_v2", "deepseek_v3", "minicpm3", "sarvam_mla", "youtu"), _MlaPlan(shared_path="mlp.shared_experts"),
+    ("deepseek_v2", "deepseek_v3", "kimi_k2", "minicpm3", "sarvam_mla", "youtu"),
+    _MlaPlan(shared_path="mlp.shared_experts"),
 ))
 _CALIBRATION_PLANS.update(dict.fromkeys(("falcon", "refinedweb", "refinedwebmodel"), _FALCON))
 _CALIBRATION_PLANS.update(dict.fromkeys(("gpt2", "gpt-sw3", "gpt_bigcode"), _GPT2))

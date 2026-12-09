@@ -326,10 +326,10 @@ def quantize_checkpoint(
     source, destination, *, group_size=128, checkpoint_format="gemm",
     calibration_data=None, damp_percent=0.01, desc_act=False,
 ):
-    """Convert local safetensors to 4-bit AWQ GEMM or GPTQ.
+    """Convert supported floating-point or block-FP8 safetensors to 4-bit AWQ GEMM or GPTQ.
 
     Supplying unpadded token ID sequences as calibration_data enables sequential
-    GPTQ for supported dense decoders. Otherwise conversion uses RTN.
+    GPTQ for supported decoders. Otherwise conversion uses RTN.
     """
     if type(desc_act) is not bool:
         raise ValueError("desc_act must be a boolean")
@@ -377,7 +377,7 @@ def _quantize_checkpoint(
     fp8_block = None
     source_quant = config.get("quantization_config")
     if (
-        config.get("model_type") in ("minimax_m2", "bailing_hybrid") and isinstance(source_quant, dict)
+        config.get("model_type") in ("bailing_hybrid", "deepseek_v3", "kimi_k2", "minimax_m2") and isinstance(source_quant, dict)
         and source_quant.get("quant_method") == "fp8"
     ):
         from .fp8_checkpoint import block_fp8_shape

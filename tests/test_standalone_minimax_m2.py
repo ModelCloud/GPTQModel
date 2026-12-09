@@ -14,6 +14,15 @@ from tests.test_standalone_llama import _worker
 from tests.test_standalone_mixtral import check_packed_moe
 
 
+def _reference_block_fp8(weight, block, scale_range):
+    rows, columns = weight.shape
+    grid = ((rows + block - 1) // block, columns // block)
+    scales = torch.linspace(*scale_range, grid[0] * grid[1]).reshape(grid)
+    expanded = scales.repeat_interleave(block, 0).repeat_interleave(block, 1)[:rows]
+    codes = (weight.float() / expanded).to(torch.float8_e4m3fn)
+    return codes, scales, (codes.float() * expanded).bfloat16()
+
+
 def test_block_fp8_reads_only_the_needed_rows():
     from dataclasses import dataclass
 
@@ -83,14 +92,7 @@ def sources(tmp_path_factory):
             dense[name] = weight.float() if name.endswith(".e_score_correction_bias") else weight
             encoded[name] = dense[name]
             continue
-        rows, columns = weight.shape
-        block_sizes = (rows // 32, columns // 32)
-        scale = torch.linspace(0.012, 0.045, block_sizes[0] * block_sizes[1]).reshape(block_sizes)
-        expanded = scale.repeat_interleave(32, 0).repeat_interleave(32, 1)
-        bits = (weight.float() / expanded).to(torch.float8_e4m3fn)
-        encoded[name] = bits
-        encoded[name + "_scale_inv"] = scale
-        dense[name] = (bits.float() * expanded).bfloat16()
+        encoded[name], encoded[name + "_scale_inv"], dense[name] = _reference_block_fp8(weight, 32, (0.012, 0.045))
 
     for name, weights in (("dense", dense), ("fp8", encoded)):
         source = root / name
