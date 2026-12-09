@@ -9,30 +9,7 @@ from typing import Any
 
 import torch
 
-
-_TOP_LEVEL_DEFAULTS = {
-    "box_start_token_id": 151668,
-    "box_end_token_id": 151669,
-    "coord_start_token_id": 151677,
-    "coord_end_token_id": 152677,
-    "ref_start_token_id": 151672,
-    "ref_end_token_id": 151673,
-    "none_token_id": 4064,
-}
-
-
-def build_token_ids(config) -> dict:
-    """Collect the special-token table the localization sampler works with."""
-    token_ids = {name: int(getattr(config, name, default)) for name, default in _TOP_LEVEL_DEFAULTS.items()}
-    text_config = getattr(config, "text_config", None)
-    eos = getattr(text_config, "eos_token_id", None)
-    if isinstance(eos, (list, tuple)):
-        eos = eos[0] if eos else None
-    token_ids["null_token_id"] = int(getattr(text_config, "null_token_id", 152678))
-    token_ids["im_end_token_id"] = int(151645 if eos is None else eos)
-    token_ids["switch_token_id"] = int(getattr(text_config, "switch_token_id", 152679))
-    token_ids["default_mask_token_id"] = int(getattr(text_config, "text_mask_token_id", 151676))
-    return token_ids
+from .configuration_locateanything import build_token_ids
 
 
 def _is_coord(token_id: int, token_ids: dict) -> bool:
