@@ -291,7 +291,7 @@ class SolarOpen2Attention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.head_dim = getattr(config, "head_dim", config.hidden_size // config.num_attention_heads)
+        self.head_dim = config.head_dim
         self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
         self.scaling = self.head_dim**-0.5
         self.rope_parameters = config.rope_parameters
@@ -548,7 +548,7 @@ class SolarOpen2DynamicCache(DynamicCache):
 class SolarOpen2Model(SolarOpen2PreTrainedModel):
     def __init__(self, config: SolarOpen2Config):
         super().__init__(config)
-        if getattr(config, "hc_rate", 0) > 0:
+        if config.hc_rate > 0:
             raise NotImplementedError("Hyper-Connections (hc_rate > 0) are not supported by this implementation.")
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab_size

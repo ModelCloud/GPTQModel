@@ -118,6 +118,7 @@ class SolarOpen2Config(PreTrainedConfig):
     pad_token_id: int | None = None
     # Released checkpoints store `rope_theta`; configs without it keep the 10k base.
     default_theta = 10_000.0
+    hc_rate: int = 0
     head_dim: int = 128
     intermediate_size: int = 10240
     first_k_dense_replace: int = 0
