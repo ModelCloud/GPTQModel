@@ -364,7 +364,7 @@ class NanbeigeHyperConnectionModule(nn.Module):
         self.module_name = module_name
         self.enable_mhc = config.enable_mhc
         self.enable_h_res_identity = config.enable_h_res_identity
-        self.mhc_identity_nohresparam = getattr(config, "mhc_identity_nohresparam", False)
+        self.mhc_identity_nohresparam = config.mhc_identity_nohresparam
         self.num_residual_streams = (
             config.num_residual_streams if num_residual_streams is None else num_residual_streams
         )
@@ -834,7 +834,7 @@ class NanbeigeAttention(nn.Module):
         self.attention_dropout = config.attention_dropout
         self.hidden_size = config.hidden_size
         self.num_heads = config.num_attention_heads
-        self.head_dim = getattr(config, "head_dim", self.hidden_size // self.num_heads)
+        self.head_dim = config.head_dim
         self.num_key_value_heads = config.num_key_value_heads
         self.num_key_value_groups = self.num_heads // self.num_key_value_heads
         self.max_position_embeddings = config.max_position_embeddings
@@ -973,9 +973,9 @@ class NanbeigeDecoderLayer(GradientCheckpointingLayer):
         self.layer_idx = layer_idx
         self._mhc_loop_middle_layer = (
             self._is_mhc_loop_middle_layer()
-            if getattr(config, "enable_double_loop_split", False)
-            or getattr(config, "mhc_diff_for_loop", False)
-            or getattr(config, "mhc_double_stream_position_for_loop", None) is not None
+            if config.enable_double_loop_split
+            or config.mhc_diff_for_loop
+            or config.mhc_double_stream_position_for_loop is not None
             else False
         )
         self.num_residual_streams = self._get_layer_num_residual_streams()
@@ -993,7 +993,7 @@ class NanbeigeDecoderLayer(GradientCheckpointingLayer):
             self.mlp_hc = NanbeigeHyperConnectionModule(
                 config, layer_idx=layer_idx, module_name="mlp", num_residual_streams=self.num_residual_streams
             )
-            if getattr(config, "mhc_diff_for_loop", False) and self._mhc_loop_middle_layer:
+            if config.mhc_diff_for_loop and self._mhc_loop_middle_layer:
                 self.self_attn_mhc_loop_hcs = nn.ModuleList(
                     [
                         NanbeigeHyperConnectionModule(
@@ -1050,7 +1050,7 @@ class NanbeigeDecoderLayer(GradientCheckpointingLayer):
 
     def _get_layer_num_residual_streams(self) -> int:
         num_residual_streams = self.config.num_residual_streams
-        double_stream_position = getattr(self.config, "mhc_double_stream_position_for_loop", None)
+        double_stream_position = self.config.mhc_double_stream_position_for_loop
         if double_stream_position is None:
             return num_residual_streams
         is_middle_layer = self._mhc_loop_middle_layer
@@ -1209,24 +1209,24 @@ class NanbeigeModel(NanbeigePreTrainedModel):
         self.embed_tokens = value
 
     def _get_num_loops(self) -> int:
-        if getattr(self.config, "enable_double_loop_split", False):
+        if self.config.enable_double_loop_split:
             return 1
-        loop_weights = getattr(self.config, "loop_loss_weights", [])
+        loop_weights = self.config.loop_loss_weights
         if loop_weights is not None and len(loop_weights) > 0:
             return len(loop_weights) + 1
-        return getattr(self.config, "num_loops", 1)
+        return self.config.num_loops
 
     def _get_layer_order(self) -> List[int]:
-        if getattr(self.config, "enable_double_loop_split", False):
+        if self.config.enable_double_loop_split:
             return _get_double_loop_split_layer_order(
-                _get_num_physical_layers(self.config), getattr(self.config, "loop_middle_layers", None)
+                _get_num_physical_layers(self.config), self.config.loop_middle_layers
             )
         return list(range(len(self.layers)))
 
     def _get_layer_execution_order(self) -> List[Tuple[int, Optional[int]]]:
-        if getattr(self.config, "enable_double_loop_split", False):
+        if self.config.enable_double_loop_split:
             return _get_double_loop_split_layer_order_with_mhc_loop_indices(
-                _get_num_physical_layers(self.config), getattr(self.config, "loop_middle_layers", None)
+                _get_num_physical_layers(self.config), self.config.loop_middle_layers
             )
         return [(layer_idx, None) for layer_idx in range(len(self.layers))]
 
@@ -1278,7 +1278,7 @@ class NanbeigeModel(NanbeigePreTrainedModel):
                 "You cannot specify both input_ids and inputs_embeds at the same time, and must specify either one"
             )
         num_loops = self._get_num_loops()
-        double_loop_split = getattr(self.config, "enable_double_loop_split", False)
+        double_loop_split = self.config.enable_double_loop_split
         if cache is not None and not isinstance(cache, DynamicCache) and not is_dispatch_cache(cache):
             raise ValueError("Nanbeige requires a Transformers DynamicCache, not static/quantized caches.")
         if cache is not None and not use_cache:
@@ -1352,10 +1352,10 @@ class NanbeigeModel(NanbeigePreTrainedModel):
         hidden_states = inputs_embeds
         layer_order = self._get_layer_execution_order()
         layer_lookup = list(self.layers)
-        loop_share_kv_cache = {} if getattr(self.config, "loop_share_kv", False) else None
+        loop_share_kv_cache = {} if self.config.loop_share_kv else None
         if loop_share_kv_cache is not None and self.gradient_checkpointing and self.training:
             raise ValueError("loop_share_kv does not support gradient checkpointing during training.")
-        depth_attention_kv_cache = [] if getattr(self.config, "enable_depth_attention", False) else None
+        depth_attention_kv_cache = [] if self.config.enable_depth_attention else None
         if depth_attention_kv_cache is not None and self.gradient_checkpointing and self.training:
             raise ValueError("enable_depth_attention does not support gradient checkpointing during training.")
         for loop_idx in range(num_loops):
@@ -1400,9 +1400,9 @@ class NanbeigeModel(NanbeigePreTrainedModel):
                 )
             if self.config.enable_hyper_connection:
                 hidden_states = self._contract_hyper_connection_streams(hidden_states)
-            if not getattr(self.config, "skip_loop_final_norm", False):
+            if not self.config.skip_loop_final_norm:
                 hidden_states = self.norm(hidden_states)
-        if getattr(self.config, "skip_loop_final_norm", False):
+        if self.config.skip_loop_final_norm:
             hidden_states = self.norm(hidden_states)
         self.hidden_state_tap(hidden_states)
         return BaseModelOutputWithPast(
