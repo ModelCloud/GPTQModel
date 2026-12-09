@@ -155,6 +155,37 @@ class TransposedCheckpointWeight:
 
 
 @dataclass(frozen=True)
+class InterleavedCheckpointRows:
+    """Read an alternating row partition from a validated checkpoint tensor."""
+
+    name: str
+    source: object
+    offset: int
+    axis: int = 0
+
+    @property
+    def shape(self):
+        shape = self.source.shape
+        return (*shape[:self.axis], shape[self.axis] // 2, *shape[self.axis + 1:])
+
+    @property
+    def dtype(self):
+        return self.source.dtype
+
+    @property
+    def row_bytes(self):
+        return 2 * math.prod(self.source.shape[1:]) * self.dtype.itemsize
+
+    def load(self, *, rows=None):
+        if self.axis == 0:
+            lo, hi = rows or (0, self.shape[0])
+            return self.source.load(rows=(2 * lo, 2 * hi))[self.offset::2].contiguous()
+        tensor = self.source.load(rows=rows) if rows is not None else self.source.load()
+        indices = (slice(None),) * self.axis + (slice(self.offset, None, 2),)
+        return tensor[indices].contiguous()
+
+
+@dataclass(frozen=True)
 class JoinedCheckpointRows:
     """Assemble validated checkpoint parts into one contiguous tensor."""
 
@@ -495,6 +526,12 @@ def _quantize_checkpoint(
     elif (
         config.get("model_type") in ("gpt_oss", "ergo") and required_family is None
         and isinstance(source_quant, dict) and source_quant.get("quant_method") == "mxfp4"
+    ):
+        del config["quantization_config"]
+    elif (
+        config.get("model_type") in ("inkling2", "inkling2_loop", "inkling2_text", "inkling2_loop_text")
+        and isinstance(source_quant, dict) and source_quant.get("quant_method") == "modelopt"
+        and source_quant.get("quant_algo") == "NVFP4"
     ):
         del config["quantization_config"]
     if config.get("quantization_config") is not None or any(

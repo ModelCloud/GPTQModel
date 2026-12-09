@@ -1967,6 +1967,14 @@ Continuous dispatch evaluates each prompt with its full chunk layout. Page stora
 
 GPTQ calibration replays the two residual streams, the local or LSH attention layout, and each feed-forward layer in checkpoint order. Only attention operands are padded to chunk boundaries, so projection statistics count live tokens. Calibration fixes the hash seed across replay passes. It uses zero when the checkpoint leaves the seed unset.
 
+## Inkling 2 Mini and Small
+
+The `inkling2_loop` and `inkling2` routes convert the published ModelOpt expert payloads to weight-only INT4 AWQ GEMM or GPTQ v2. The converter reads alternating gate and up rows with their scales and converts NVFP4 and MXFP8 experts one projection at a time. The `inkling2_loop_text` and `inkling2_text` routes also accept dense text-only safetensors. Language attention and expert projections use the packed runtime. The image tower, output head, and routing weights remain floating point.
+
+Mini visits its 12 core blocks three times and maintains 48 logical layers of KV and convolution state for its 24 stored layers. Small makes one pass over its 48 stored layers. Both support cached text and image-conditioned decoding. Supply expanded token IDs alongside prepared channels-last pixel blocks and `image_grid_thw`. Continuous dispatch retains paged KV and convolution state per request and supports radix prefix reuse for text prompts.
+
+Published headers match all 10,284 canonical tensors for Mini and all 56,714 for Small, including the padded vocabulary matrices. Activation-calibrated quantization and raw image preparation are outside the standalone routes. [Pinned Inkling 2 Mini release](https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/fcd43a4241eb71e9f56f5f4d4bb125438cc613d9) · [Pinned Inkling 2 Small release](https://huggingface.co/thinkingmachines/Inkling-2-Small/tree/885d78bfca61a7e9a498e33cfa7ad35850533b8c)
+
 ## HRM-Text
 
 The `hrm_text` route converts the public HRM-Text-1B release to weight-only INT4 AWQ GEMM or GPTQ v2. The publisher stores 131 physical tensors across 16 blocks in each of two stacks. The converter splits the fused attention `[gate, q, k, v]` and MLP `[gate, up]` rows into 256 canonical projections and preserves the token embedding, language head, and low-stream seed as dense tensors. The canonical 259-tensor name and shape SHA-256 is `9a0ab83b064d0e6996a5678268fb2190695d3ff4e0d779684430c39a25bb9753`. [Pinned HRM-Text-1B release](https://huggingface.co/sapientinc/HRM-Text-1B/tree/22097cbcecdd1301afe30a19a3ee61b96a9863e5) · [Transformers 5.26 behavior reference](https://github.com/huggingface/transformers/blob/v5.26.0/src/transformers/models/hrm_text/modeling_hrm_text.py)

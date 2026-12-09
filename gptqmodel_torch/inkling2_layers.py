@@ -15,6 +15,7 @@ from torch.nn import functional as F
 
 from .activations import ACT2FN
 from .attention import repeat_kv as _repeat_key_value
+from .nn import rms_norm, softcap_logits
 
 
 class Inkling2LoopUnweightedRMSNorm(nn.Module):
@@ -25,10 +26,7 @@ class Inkling2LoopUnweightedRMSNorm(nn.Module):
         self.eps = eps
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        dtype = hidden_states.dtype
-        states = hidden_states.float()
-        states = states * torch.rsqrt(states.square().mean(-1, keepdim=True) + self.eps)
-        return states.to(dtype)
+        return rms_norm(hidden_states, self.eps)
 
 
 class Inkling2LoopRMSNorm(nn.Module):
@@ -40,13 +38,16 @@ class Inkling2LoopRMSNorm(nn.Module):
         self.variance_epsilon = eps
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        dtype = hidden_states.dtype
-        states = hidden_states.float()
-        states = states * torch.rsqrt(states.pow(2).mean(-1, keepdim=True) + self.variance_epsilon)
-        return (self.weight * states).to(dtype)
+        states = rms_norm(hidden_states.float(), self.variance_epsilon)
+        return (self.weight * states).to(hidden_states.dtype)
 
     def extra_repr(self) -> str:
         return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
+
+
+def _clip_l2(states, threshold):
+    norm = torch.linalg.vector_norm(states, dim=-1, keepdim=True)
+    return states * (threshold / (norm + 1e-6)).clamp(max=1.0)
 
 
 class Inkling2LoopL2Clip(nn.Module):
@@ -57,10 +58,7 @@ class Inkling2LoopL2Clip(nn.Module):
         self.threshold = threshold
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        dtype = hidden_states.dtype
-        states = hidden_states.float()
-        norm = torch.linalg.vector_norm(states, dim=-1, keepdim=True)
-        return (states * (self.threshold / (norm + 1e-6)).clamp(max=1.0)).to(dtype)
+        return _clip_l2(hidden_states.float(), self.threshold).to(hidden_states.dtype)
 
 
 class Inkling2LoopScaledL2Clip(nn.Module):
@@ -72,10 +70,8 @@ class Inkling2LoopScaledL2Clip(nn.Module):
         self.scale = nn.Parameter(torch.ones(num_heads, head_dim))
 
     def forward(self, hidden_states: torch.Tensor, position_ids=None) -> torch.Tensor:
-        dtype = hidden_states.dtype
         states = hidden_states.float() * self.scale.float()
-        norm = torch.linalg.vector_norm(states, dim=-1, keepdim=True)
-        return (states * (self.threshold / (norm + 1e-6)).clamp(max=1.0)).to(dtype)
+        return _clip_l2(states, self.threshold).to(hidden_states.dtype)
 
 
 class Inkling2LoopLogScale(nn.Module):
@@ -115,7 +111,7 @@ class Inkling2LoopSoftcap(nn.Module):
         self.softcap = softcap
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        return torch.tanh(hidden_states / self.softcap) * self.softcap
+        return softcap_logits(hidden_states, self.softcap)
 
 
 class Inkling2LoopSoftcappedSwiGLU(nn.Module):
@@ -135,8 +131,8 @@ class Inkling2LoopSoftcappedSwiGLU(nn.Module):
 def inkling2_swiglu(gate, up, gate_cap, up_cap, routing_weight):
     dtype = gate.dtype
     gate, up = gate.float(), up.float()
-    bounded_gate = torch.tanh(gate / gate_cap) * gate_cap
-    bounded_up = torch.tanh(up / up_cap) * up_cap
+    bounded_gate = softcap_logits(gate, gate_cap)
+    bounded_up = softcap_logits(up, up_cap)
     activated = bounded_gate * torch.sigmoid(gate) * bounded_up
     if routing_weight is not None:
         activated = activated * routing_weight.float()

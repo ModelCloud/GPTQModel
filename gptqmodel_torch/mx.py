@@ -14,12 +14,12 @@ from .forward_dtype_lock import ForwardDtypeLockMixin, require_no_forward
 _LEVELS = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
 
 
-def decode_e2m1_rows(weight, scale, dtype):
+def decode_e2m1_rows(weight, scale, dtype, *, block_size=32):
     wide = torch.float64 if dtype == torch.float64 else torch.float32
     bits = weight.view(torch.uint8)
     codes = torch.stack((bits & 15, bits >> 4), dim=-1).flatten(-2)
     table = torch.tensor((*_LEVELS, 0., *(-v for v in _LEVELS[1:])), dtype=wide, device=weight.device)
-    values = table[codes.long()].unflatten(-1, (-1, 32))
+    values = table[codes.long()].unflatten(-1, (-1, block_size))
     return (values * scale.to(wide)[..., None]).flatten(-2).to(dtype)
 
 

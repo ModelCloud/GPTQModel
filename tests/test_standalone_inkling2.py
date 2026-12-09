@@ -12,8 +12,8 @@ from tests.test_inkling2_local_port import tiny_config
 from tests.test_standalone_beam import unpack_weights
 
 
-def _reference(looped):
-    from transformers import AutoConfig, AutoModelForCausalLM
+def _reference(looped, media):
+    from transformers import AutoConfig, AutoModelForCausalLM, AutoModelForImageTextToText
 
     settings = tiny_config()["text_config"]
     settings.update(
@@ -22,9 +22,15 @@ def _reference(looped):
     )
     if looped:
         settings.update(loop_layer_index_start=1, loop_layer_index_end=4, loop_num_passes=3, loop_gate_rank=8)
-    config = AutoConfig.for_model("inkling2_loop_text" if looped else "inkling2_text", **settings,
-                                  attn_implementation="eager")
-    model = AutoModelForCausalLM.from_config(config).eval()
+    family = "inkling2_loop" if looped else "inkling2"
+    if media:
+        options = tiny_config()
+        options["text_config"] = settings
+        config = AutoConfig.for_model(family, **options, attn_implementation="eager")
+        model = AutoModelForImageTextToText.from_config(config).eval()
+    else:
+        config = AutoConfig.for_model(family + "_text", **settings, attn_implementation="eager")
+        model = AutoModelForCausalLM.from_config(config).eval()
     with torch.random.fork_rng(), torch.no_grad():
         torch.manual_seed(731)
         for name, parameter in model.named_parameters():
@@ -72,11 +78,12 @@ def _tokens(model, seq, count):
     not torch.cuda.is_available(), reason="CUDA unavailable",
 ))])
 @pytest.mark.parametrize("looped", [False, True])
+@pytest.mark.parametrize("media", [False, True])
 @pytest.mark.parametrize("fmt", ["gemm", "gptq_v2"])
 @torch.inference_mode()
-def test_inkling2_packed_logits_paged_and_radix(tmp_path, device, looped, fmt):
+def test_inkling2_packed_logits_paged_and_radix(tmp_path, device, looped, fmt, media):
     source, destination = tmp_path / "source", tmp_path / "packed"
-    oracle = _reference(looped)
+    oracle = _reference(looped, media)
     _write_source(source, oracle)
     quantize_checkpoint(source, destination, group_size=16, checkpoint_format=fmt)
     native = load_checkpoint(destination, device=device, dtype=torch.float32)
@@ -127,3 +134,81 @@ def test_inkling2_packed_logits_paged_and_radix(tmp_path, device, looped, fmt):
     scheduler._admit()
     assert scheduler._active["branch"].position >= 4
     assert drain(("branch",)) == {"branch": _tokens(oracle, branch, 3)}
+
+    if media:
+        image_ids = ids.clone()
+        image_ids[0, 2:4] = 47
+        image_ids[1, 1] = 47
+        grids = torch.tensor([[1, 1, 2], [1, 1, 1]], device=device)
+        pixels = torch.linspace(-1., 1., 3 * 4 * 4 * 3, device=device).reshape(3, 4, 4, 3)
+        visual = {"image_grid_thw": grids, "pixel_values": pixels}
+        expected = oracle(image_ids, use_cache=True, **visual)
+        actual = native(image_ids, use_cache=True, **visual)
+        torch.testing.assert_close(actual.logits, expected.logits, atol=3e-6, rtol=2e-5)
+        expected_next = oracle(ids[:, :2], cache=expected.cache, use_cache=True).logits
+        actual_next = native(ids[:, :2], cache=actual.cache, use_cache=True).logits
+        torch.testing.assert_close(actual_next, expected_next, atol=3e-6, rtol=2e-5)
+        with pytest.raises(ValueError, match="one prompt"):
+            native(image_ids.flip(0), **visual)
+
+        expected_tokens = {}
+        for row, (grid, blocks) in enumerate(zip(grids, pixels.split((2, 1)), strict=True)):
+            values = {"image_grid_thw": grid[None], "pixel_values": blocks}
+            key, sequence = "image" + str(row), image_ids[row:row + 1]
+            scheduler.submit(key, sequence.flatten().tolist(), max_new_tokens=3, processor_inputs=values)
+            generated = []
+            for _ in range(3):
+                token = oracle(sequence, **values).logits[:, -1].argmax(-1, keepdim=True)
+                generated.append(token.item())
+                sequence = torch.cat((sequence, token), dim=-1)
+            expected_tokens[key] = generated
+        assert drain(tuple(expected_tokens)) == expected_tokens
+
+
+def test_inkling2_published_mixed_expert_banks(tmp_path):
+    from types import SimpleNamespace
+
+    from gptqmodel_torch.checkpoint import _checkpoint_index
+    from gptqmodel_torch.inkling2_checkpoint import normalize_inkling2_index
+
+    weights, expected = {}, {}
+    case = (
+        ("w13", 64, ("gate_proj", "up_proj")),
+        ("w2", 32, ("down_proj",)),
+    )
+    for layer in (0, 1):
+        for stem, rows, projections in case:
+            key = f"model.llm.layers.{layer}.mlp.experts.{stem}_weight"
+            if layer == 0:
+                codes = torch.arange(2 * rows * 32).reshape(2, rows, 32).remainder(16)
+                codes = (codes + torch.arange(rows)[None, :, None] + torch.arange(2)[:, None, None]).remainder(16)
+                pairs = codes.unflatten(-1, (-1, 2))
+                weights[key] = (pairs[..., 0] | (pairs[..., 1] << 4)).byte()
+                scales = torch.tensor([0.5, 1.0]).expand(2, rows, 2).contiguous()
+                weights[key + "_scale"] = scales.to(torch.float8_e4m3fn)
+                weights[key + "_amax"] = torch.tensor([8., 16.])
+                weights[key + "_outer_scale_denominator"] = torch.tensor([16.])
+                levels = torch.tensor([0, 0.5, 1, 1.5, 2, 3, 4, 6])
+                signs = torch.where(codes >= 8, -1, 1)
+                decoded = levels[codes % 8] * signs * scales.repeat_interleave(16, -1)
+                decoded *= torch.tensor([0.5, 1.0])[:, None, None]
+            else:
+                data = torch.arange(2 * rows * 32).reshape(2, rows, 32).remainder(12).float() - 6
+                exponent = torch.arange(2 * rows).reshape(2, rows, 1).remainder(16).byte() + 115
+                weights[key] = data.to(torch.float8_e4m3fn)
+                weights[key + "_scale"] = exponent
+                decoded = data * torch.exp2(exponent.float() - 127)
+            for expert, bank in enumerate(decoded):
+                for part, projection in enumerate(projections):
+                    target = f"model.layers.{layer}.mlp.experts.{expert}.{projection}.weight"
+                    expected[target] = bank[part::len(projections)].bfloat16().clone()
+
+    SafeTensors.save(tmp_path / "model.safetensors", weights, metadata={"format": "pt"})
+    arch = SimpleNamespace(num_hidden_layers=2, n_routed_experts=2, hidden_size=32, moe_intermediate_size=32)
+    checked = normalize_inkling2_index(
+        _checkpoint_index(tmp_path), arch, "inkling2_text", layers="model.layers", composite=False,
+    )
+    assert checked.keys() == expected.keys()
+    for name, tensor in expected.items():
+        assert torch.equal(checked.refs[name].load(rows=(1, 3)), tensor[1:3])
+        assert torch.equal(checked.refs[name].load(), tensor)

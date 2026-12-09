@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from .hybrid_decoder import HybridDecoder, _HybridCache
+from .inkling2_checkpoint import normalize_inkling2_index
 from .inkling2_layers import (
     Inkling2DecoderLayer,
     Inkling2LoopBlockAttentionResidual,
@@ -19,7 +20,7 @@ from .inkling2_layers import (
     run_inkling2_layers,
 )
 from .llama import packed_linear
-from .mixtral import iter_expert_routes, normalize_expert_index
+from .mixtral import iter_expert_routes
 from .model_config import _positive_float, _positive_int
 
 
@@ -207,21 +208,24 @@ class StandaloneInkling2Text(HybridDecoder):
 
     @classmethod
     def from_dense_index(cls, config, index):
-        head = index.refs.get("lm_head.weight")
+        head = index.refs.get("lm_head.weight") or index.refs.get("model.llm.unembed.weight")
         return cls(config if head is None else dict(config, lm_head_size=head.shape[0]))
 
     from_packed_index = from_dense_index
 
     def normalize_checkpoint_index(self, index):
-        return normalize_expert_index(
-            index, self.arch.n_routed_experts, self.arch.hidden_size, self.arch.moe_intermediate_size, self.family,
+        return self.normalize_text_index(index, layers="model.layers")
+
+    def normalize_text_index(self, index, *, layers):
+        return normalize_inkling2_index(
+            index, self.arch, self.family, layers=layers, composite=layers != "model.layers",
         )
 
     def rotary_embeddings_for_step(self, position_ids, dtype, cache):
         return position_ids, 0 if cache is None else cache.get_seq_length()
 
-    def run_layers(self, x, input_ids, positions, masks, cache, *, padding=None):
-        position_ids, offset = positions
+    def run_layers(self, x, input_ids, rotations, masks, cache, *, padding=None):
+        position_ids, offset = rotations
         distances = {window: _relative_distance(x, offset, window) for window in masks}
         conv_mask = padding.get("linear_attention") if isinstance(padding, dict) else padding
         conv_mask = conv_mask[:, -x.size(1):] if isinstance(conv_mask, torch.Tensor) and conv_mask.ndim == 2 else None
