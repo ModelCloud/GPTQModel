@@ -71,6 +71,7 @@ class MoshiDecoderLayer(GradientCheckpointingLayer):
 
 class MoshiModel(LlamaPreTrainedModel):
     config_class = MoshiConfig
+    output_class = MistralModel.output_class
     _no_split_modules = ["MoshiDecoderLayer"]
     _can_record_outputs = {"hidden_states": MoshiDecoderLayer, "attentions": MistralAttention}
     forward = MistralModel.forward
