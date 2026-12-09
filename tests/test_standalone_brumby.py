@@ -68,6 +68,10 @@ def test_packed_brumby_prefill_continuation_and_dispatch(tmp_path, monkeypatch, 
     assert append.cache.get_seq_length() == 5
     last = model(ids[:, 5:], attention_mask=mask, cache=append.cache, use_cache=True)
     assert last.cache.get_seq_length() == ids.size(1)
+    if mode in ("compressed", "calibrated"):
+        for slot in ("keys", "values", "gates", "valid"):
+            tail = last.cache.get_recurrent_state((0, slot))
+            assert tail.untyped_storage().nbytes() == tail.nbytes
     torch.testing.assert_close(torch.cat((prefill.logits, append.logits, last.logits), dim=1), expected, atol=8e-6, rtol=7e-5)
 
     def greedy(prompt):

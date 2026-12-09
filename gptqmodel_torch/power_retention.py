@@ -113,6 +113,12 @@ def power_retention(query, key, value, log_gate, valid, layer, chunk_size, scali
         layer.keys, layer.values, layer.gates, layer.valid = k, v, g, mask
         if chunk_size is not None and k.shape[2] >= chunk_size:
             _compress(layer)
+        elif chunk_size is not None and end == query.size(2) and not pending:
+            # A trailing view after compression must release the full prefill
+            # allocation. The padding view can also retain the caller's mask.
+            if start:
+                layer.keys, layer.values, layer.gates = k.clone(), v.clone(), g.clone()
+            layer.valid = mask.clone()
         start = end
     layer.cumulative_length += query.shape[2]
     layer.is_initialized = True
