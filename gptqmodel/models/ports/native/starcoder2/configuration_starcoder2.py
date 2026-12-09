@@ -21,10 +21,12 @@ from transformers.utils import auto_docstring
 
 from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 
+from ..decoder_geometry import InferredHeadDim
+
 
 @auto_docstring(checkpoint="bigcode/starcoder2-7b")
 @strict
-class Starcoder2Config(TokenClassificationConfig):
+class Starcoder2Config(InferredHeadDim, TokenClassificationConfig):
     r"""
     use_bias (`bool`, *optional*, defaults to `True`):
         Whether to use bias term on linear layers of the model.
@@ -64,6 +66,7 @@ class Starcoder2Config(TokenClassificationConfig):
     intermediate_size: int = 12288
     num_hidden_layers: int = 30
     num_attention_heads: int = 24
+    head_dim: int | None = None
     num_key_value_heads: int = 2
     hidden_act: str = "gelu_pytorch_tanh"
     max_position_embeddings: int = 4096
