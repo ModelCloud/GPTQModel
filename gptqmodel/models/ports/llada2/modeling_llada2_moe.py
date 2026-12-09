@@ -31,7 +31,7 @@ from transformers.cache_utils import Cache, DynamicCache
 from transformers.generation.utils import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import MoeCausalLMOutputWithPast, MoeModelOutputWithPast
-from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
+from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, can_return_tuple
@@ -41,7 +41,9 @@ from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llada_sampling import LLaDA2Generation, prepare_attention_mask
+from gptqmodel_torch.nn import rms_norm
 
+from ..native.decoder_rotary import BatchedRotaryForward
 from .configuration_llada2_moe import LLaDA2MoeConfig
 
 
@@ -52,11 +54,7 @@ class LLaDA2MoeRMSNorm(nn.Module):
         self.variance_epsilon = eps
 
     def forward(self, hidden_states):
-        input_dtype = hidden_states.dtype
-        hidden_states = hidden_states.to(torch.float32)
-        variance = hidden_states.pow(2).mean(-1, keepdim=True)
-        hidden_states = hidden_states * torch.rsqrt(variance + self.variance_epsilon)
-        return self.weight * hidden_states.to(input_dtype)
+        return self.weight * rms_norm(hidden_states, self.variance_epsilon)
 
 
 class LLaDA2MoeRotaryEmbedding(nn.Module):
@@ -87,18 +85,7 @@ class LLaDA2MoeRotaryEmbedding(nn.Module):
         )
         return (inv_freq, attention_factor)
 
-    @torch.no_grad()
-    @dynamic_rope_update
-    def forward(self, x, position_ids):
-        inv_freq_expanded = self.inv_freq[None, :, None].float().expand(position_ids.shape[0], -1, 1).to(x.device)
-        position_ids_expanded = position_ids[:, None, :].float()
-        device_type = x.device.type if isinstance(x.device.type, str) and x.device.type != "mps" else "cpu"
-        with torch.autocast(device_type=device_type, enabled=False):
-            freqs = (inv_freq_expanded.float() @ position_ids_expanded.float()).transpose(1, 2)
-            emb = torch.cat((freqs, freqs), dim=-1)
-            cos = emb.cos() * self.attention_scaling
-            sin = emb.sin() * self.attention_scaling
-        return (cos.to(dtype=x.dtype), sin.to(dtype=x.dtype))
+    forward = BatchedRotaryForward.forward
 
 
 def rotate_half(x):

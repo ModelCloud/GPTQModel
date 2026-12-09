@@ -537,15 +537,6 @@ class InnerRADIOModel(nn.Module):
         return RadioOutput(bb_summary.flatten(1), fmt_feat)
 
 
-def _dtype_from_config(config: RADIOConfig) -> torch.dtype:
-    dtype_name = getattr(config, "dtype", None) or getattr(config, "amp_dtype", None)
-    if isinstance(dtype_name, torch.dtype):
-        return dtype_name
-    if isinstance(dtype_name, str) and hasattr(torch, dtype_name):
-        return getattr(torch, dtype_name)
-    return torch.float32
-
-
 def create_vit_from_config(config: RADIOConfig) -> VisionTransformer:
     args = config.args
     model_name = args["model"] or "vit_huge_patch16_224"
@@ -602,7 +593,7 @@ class RADIOModel(PreTrainedModel):
     def __init__(self, config: RADIOConfig) -> None:
         super().__init__(config)
         args = config.args
-        dtype = _dtype_from_config(config)
+        dtype = config.compute_dtype
         vit = create_vit_from_config(config)
 
         summary_idxs = None

@@ -5,12 +5,11 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.output_capturing import OutputRecorder
 
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
+from ..dots1.modeling_dots1 import Dots1Attention
 from ..mistral import modeling_mistral as mistral
-from ..qwen3 import modeling_qwen3 as qwen
 from .configuration_hy_v3 import HYV3Config
 
 
@@ -30,54 +29,8 @@ class HYV3Experts(mla.DeepseekV3Experts):
     pass
 
 
-class HYV3Attention(nn.Module):
-    def __init__(self, config, layer_idx):
-        super().__init__()
-        self.config = config
-        self.layer_idx = layer_idx
-        self.head_dim = config.head_dim
-        self.scaling = self.head_dim**-0.5
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
-        self.attention_dropout = config.attention_dropout
-        self.layer_type = config.layer_types[layer_idx]
-        self.sliding_window = config.sliding_window if self.layer_type == "sliding_attention" else None
-        self.is_causal = True
-        query_width = config.num_attention_heads * self.head_dim
-        kv_width = config.num_key_value_heads * self.head_dim
-        self.q_proj = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.o_proj = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
-
-        self.q_norm = HYV3RMSNorm(self.head_dim, config.rms_norm_eps)
-        self.k_norm = HYV3RMSNorm(self.head_dim, config.rms_norm_eps)
-
-    def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
-        batch, length, _ = hidden_states.shape
-        shape = (batch, length, -1, self.head_dim)
-        q = self.q_norm(self.q_proj(hidden_states).reshape(shape)).transpose(1, 2)
-        k = self.k_norm(self.k_proj(hidden_states).reshape(shape)).transpose(1, 2)
-        v = self.v_proj(hidden_states).reshape(shape).transpose(1, 2)
-        if isinstance(attention_mask, dict):
-            attention_mask = attention_mask[self.layer_type]
-        q, k = qwen.apply_rotary_pos_emb(q, k, *position_embeddings)
-        if cache is not None:
-            k, v = cache.update(k, v, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, qwen.eager_attention_forward
-        )
-        context, weights = attention(
-            self,
-            q,
-            k,
-            v,
-            attention_mask,
-            scaling=self.scaling,
-            sliding_window=self.sliding_window,
-            dropout=self.attention_dropout if self.training else 0.0,
-            **kwargs,
-        )
-        return self.o_proj(context.reshape(batch, length, -1)), weights
+class HYV3Attention(Dots1Attention):
+    norm_class = HYV3RMSNorm
 
 
 class HYV3TopKRouter(nn.Module):

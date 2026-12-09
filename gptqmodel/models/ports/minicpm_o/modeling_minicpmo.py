@@ -51,8 +51,6 @@ from transformers.utils.output_capturing import capture_outputs
 from gptqmodel_torch.activations import ACT2FN
 
 from ..native.llama.configuration_llama import LlamaConfig
-from ..native.qwen2.configuration_qwen2 import Qwen2Config
-from ..native.qwen3.configuration_qwen3 import Qwen3Config
 from ..native.qwen3.modeling_qwen3 import Qwen3PreTrainedModel
 from ..native.whisper.configuration_whisper import WhisperConfig
 from ..native.whisper.modeling_whisper import WhisperAttention, WhisperEncoder
@@ -69,7 +67,6 @@ from .utils import (
     StreamingWindowConfig,
     TTSSamplingParams,
     TTSStreamingGenerator,
-    config_rope_theta,
     drop_tokens_from_cache,
     get_kv_cache_length,
     normalize_content,
@@ -114,23 +111,8 @@ class MiniCPMO(MiniCPMOPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
 
-        text_values = config.to_dict()
-        for key in (
-            "vision_config",
-            "audio_config",
-            "tts_config",
-            "slice_config",
-            "model_type",
-            "auto_map",
-            "architectures",
-        ):
-            text_values.pop(key, None)
-        text_values["head_dim"] = text_values.get("head_dim") or config.hidden_size // config.num_attention_heads
-        text_values["attn_implementation"] = config._attn_implementation
-        if config.version == "2.6":
-            self.llm = Qwen2ForCausalLM(Qwen2Config(**text_values))
-        else:
-            self.llm = Qwen3ForCausalLM(Qwen3Config(**text_values))
+        decoder_class = Qwen2ForCausalLM if config.version == "2.6" else Qwen3ForCausalLM
+        self.llm = decoder_class(config.decoder_config())
         self.embed_dim = self.llm.config.hidden_size
 
         # init vision module
@@ -300,6 +282,7 @@ class MiniCPMO(MiniCPMOPreTrainedModel):
         self.llm.lm_head = new_embeddings
 
     def set_decoder(self, decoder):
+        self.config.normalize_decoder_scale(decoder.config)
         self.llm = decoder
 
     def get_decoder(self):
@@ -511,13 +494,15 @@ class MiniCPMO(MiniCPMOPreTrainedModel):
 
         return vision_hidden_states
 
+    def _scaled_embeddings(self, input_ids):
+        embeddings = self.llm.model.embed_tokens(input_ids)
+        scale = self.llm.config.scale_emb
+        return embeddings if scale == 1.0 else embeddings * scale
+
     def get_vllm_embedding(self, data):
         vision_hidden_states = self.get_vision_embedding(data)
 
-        if hasattr(self.llm.config, "scale_emb"):
-            vllm_embedding = self.llm.model.embed_tokens(data["input_ids"]) * self.llm.config.scale_emb
-        else:
-            vllm_embedding = self.llm.model.embed_tokens(data["input_ids"])
+        vllm_embedding = self._scaled_embeddings(data["input_ids"])
 
         vision_hidden_states = [
             i.type(vllm_embedding.dtype) if isinstance(i, torch.Tensor) else i for i in vision_hidden_states
@@ -1447,7 +1432,7 @@ class MiniCPMO(MiniCPMOPreTrainedModel):
         return get_kv_cache_length(cache)
 
     def _get_rope_theta(self) -> float:
-        return config_rope_theta(self.llm.config)
+        return float(self.llm.config.rope_parameters["rope_theta"])
 
     def _encode_text(self, tokenizer, text) -> Optional[torch.Tensor]:
         if tokenizer is None or not text:

@@ -16,14 +16,12 @@ from transformers.modeling_layers import (
 )
 from transformers.modeling_outputs import MoeModelOutputWithPast
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_single_head_kv as repeat_kv  # noqa: F401 - model module export
-from gptqmodel_torch.attention import qwen_eager_attention as eager_attention_forward
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
@@ -33,6 +31,7 @@ from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import RoutedCausalLMForward
 from ..decoder_forward import PreNormDecoderForward
 from ..expert_forward import GatedExpertsForward
+from ..qwen2.modeling_qwen2 import Qwen2Attention
 from .configuration_qwen2_moe import Qwen2MoeConfig
 
 
@@ -60,39 +59,8 @@ class Qwen2MoeRotaryEmbedding(nn.Module):
         return (phase.cos() * self.attention_scaling).to(x.dtype), (phase.sin() * self.attention_scaling).to(x.dtype)
 
 
-class Qwen2MoeAttention(nn.Module):
-    def __init__(self, config, layer_idx):
-        super().__init__()
-        self.config = config
-        self.layer_idx = layer_idx
-        self.head_dim = config.head_dim
-        self.scaling = self.head_dim ** -0.5
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
-        self.attention_dropout = config.attention_dropout
-        self.layer_type = config.layer_types[layer_idx]
-        self.sliding_window = config.sliding_window if self.layer_type == "sliding_attention" else None
-        self.is_causal = True
-        query_width = config.num_attention_heads * self.head_dim
-        kv_width = config.num_key_value_heads * self.head_dim
-        self.q_proj = nn.Linear(config.hidden_size, query_width, bias=True)
-        self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=True)
-        self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=True)
-        self.o_proj = nn.Linear(query_width, config.hidden_size, bias=False)
-
-    def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
-        batch, length, _ = hidden_states.shape
-        shape = (batch, length, -1, self.head_dim)
-        q = self.q_proj(hidden_states).reshape(shape).transpose(1, 2)
-        k = self.k_proj(hidden_states).reshape(shape).transpose(1, 2)
-        v = self.v_proj(hidden_states).reshape(shape).transpose(1, 2)
-        q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
-        if cache is not None:
-            k, v = cache.update(k, v, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        context, weights = attention(self, q, k, v, attention_mask, scaling=self.scaling,
-                                     sliding_window=self.sliding_window,
-                                     dropout=self.attention_dropout if self.training else 0.0, **kwargs)
-        return self.o_proj(context.reshape(batch, length, -1)), weights
+class Qwen2MoeAttention(Qwen2Attention):
+    pass
 
 
 class Qwen2MoeMLP(nn.Module):

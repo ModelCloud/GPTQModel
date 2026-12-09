@@ -13,9 +13,8 @@ from transformers.modeling_layers import (
     GenericForTokenClassification,
     GradientCheckpointingLayer,
 )
-from transformers.modeling_outputs import BaseModelOutputWithPastAndCrossAttentions, CausalLMOutputWithCrossAttentions
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
-from transformers.utils import can_return_tuple
+from transformers.modeling_outputs import BaseModelOutputWithPastAndCrossAttentions
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
@@ -24,6 +23,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
 
 from ..auto import NativePreTrainedModel
+from ..gpt2.modeling_gpt2 import GPT2Block, GPT2LMHeadModel
 from .configuration_gpt_bigcode import GPTBigCodeConfig
 
 
@@ -121,15 +121,7 @@ class GPTBigCodeBlock(GradientCheckpointingLayer):
             self.ln_cross_attn = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         self.mlp = GPTBigCodeMLP(config.n_inner or 4 * config.hidden_size, config)
 
-    def forward(self, hidden_states, cache=None, attention_mask=None, encoder_hidden_states=None, encoder_attention_mask=None,
-                use_cache=False, **kwargs):
-        attended, _ = self.attn(self.ln_1(hidden_states), cache, attention_mask, **kwargs)
-        hidden_states = hidden_states + attended
-        if encoder_hidden_states is not None:
-            cross, _ = self.crossattention(self.ln_cross_attn(hidden_states), cache, attention_mask,
-                                            encoder_hidden_states, encoder_attention_mask, **kwargs)
-            hidden_states = hidden_states + cross
-        return hidden_states + self.mlp(self.ln_2(hidden_states))
+    forward = GPT2Block.forward
 
 
 class GPTBigCodePreTrainedModel(NativePreTrainedModel):
@@ -232,43 +224,7 @@ class GPTBigCodeForCausalLM(GPTBigCodePreTrainedModel, GenerationMixin):
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
-    @can_return_tuple
-    def forward(
-        self,
-        input_ids=None,
-        cache=None,
-        attention_mask=None,
-        token_type_ids=None,
-        position_ids=None,
-        inputs_embeds=None,
-        labels=None,
-        use_cache=None,
-        logits_to_keep=0,
-        **kwargs,
-    ):
-        result = self.transformer(
-            input_ids=input_ids,
-            token_type_ids=token_type_ids,
-            attention_mask=attention_mask,
-            position_ids=position_ids,
-            cache=cache,
-            inputs_embeds=inputs_embeds,
-            use_cache=use_cache,
-            **kwargs,
-        )
-        logits = self.lm_head(slice_logits_to_keep(result.last_hidden_state, logits_to_keep))
-        loss = None
-        if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)
-        return CausalLMOutputWithCrossAttentions(
-            loss=loss,
-            logits=logits,
-            cache=result.cache,
-            hidden_states=result.hidden_states,
-            attentions=result.attentions,
-            cross_attentions=result.cross_attentions,
-        )
+    forward = GPT2LMHeadModel.forward
 
 
 class GPTBigCodeForSequenceClassification(GenericForSequenceClassification, GPTBigCodePreTrainedModel):
