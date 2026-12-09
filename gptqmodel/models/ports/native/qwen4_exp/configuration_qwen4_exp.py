@@ -71,6 +71,7 @@ class Qwen4ExpTextConfig(PreTrainedConfig):
         Activation used by the output gate of linear attention. If unset, `hidden_act` is used.
     """
 
+    engram_bits: int | None = None
     model_type = "qwen4_exp_text"
     base_model_tp_plan = {
         "layers.*.mlp.shared_expert.gate_proj": "colwise",
