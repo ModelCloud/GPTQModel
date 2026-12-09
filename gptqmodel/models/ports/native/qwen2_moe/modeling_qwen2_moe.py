@@ -47,8 +47,8 @@ class Qwen2MoeRotaryEmbedding(nn.Module):
 
     @staticmethod
     def compute_default_rope_parameters(config, **kwargs):
-        powers = torch.arange(0, getattr(config, "head_dim", config.hidden_size // config.num_attention_heads), 2, dtype=torch.float32, device=kwargs.get("device"))
-        return 1 / (config.rope_parameters["rope_theta"] ** (powers / getattr(config, "head_dim", config.hidden_size // config.num_attention_heads))), 1.0
+        powers = torch.arange(0, config.head_dim, 2, dtype=torch.float32, device=kwargs.get("device"))
+        return 1 / (config.rope_parameters["rope_theta"] ** (powers / config.head_dim)), 1.0
 
     @torch.no_grad()
     @dynamic_rope_update
@@ -63,7 +63,7 @@ class Qwen2MoeAttention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.head_dim = getattr(config, "head_dim", config.hidden_size // config.num_attention_heads)
+        self.head_dim = config.head_dim
         self.scaling = self.head_dim ** -0.5
         self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
         self.attention_dropout = config.attention_dropout
