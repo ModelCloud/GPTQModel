@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """DataShoal materialization budgets shared by the integrated and standalone loaders."""
 
+from collections import Counter
 from dataclasses import replace
+from itertools import islice
 
 from datashoal.safetensors import TensorLimits
 from datashoal.torch_ranges import CheckpointIndex as _DataShoalCheckpointIndex
@@ -34,3 +36,19 @@ class CheckpointIndex(_DataShoalCheckpointIndex):
             files,
             limits=model_weight_limits() if limits is None else limits,
         )
+
+    def load(self, names=None, *, limits=None, **options):
+        budget = (self.limits if limits is None else limits).max_tensors
+        selected = self.refs.keys() if names is None else tuple(names)
+        if not budget or len(selected) <= budget:
+            yield from super().load(None if names is None else selected, limits=limits, **options)
+            return
+
+        # A sharded model can exceed the reader's reference budget even when
+        # every archive fits it. Keep each call bounded without raising it.
+        counts = Counter(self.refs[name].path for name in selected)
+        if max(counts.values()) > budget:
+            raise ValueError("Too many tensor references in one shard")
+        remaining = iter(selected)
+        while batch := tuple(islice(remaining, budget)):
+            yield from super().load(batch, limits=limits, **options)

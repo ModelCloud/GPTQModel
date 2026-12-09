@@ -53,6 +53,7 @@ def _rope_config(config):
     if kind not in ("default", "llama3") and not (scaled_rotary or linear) and not (
         kind == "yarn" and (mla or config["model_type"] in (
             "qwen2", "qwen3", "qwen3_moe", "mellum", "ministral3", "olmo3", "exaone", "exaone4", "solar_open",
+            "laguna",
         ))
     ):
         raise ValueError(f"Unsupported rotary type {kind!r}")
@@ -70,7 +71,7 @@ def _rope_config(config):
     if scaling.keys() - fields:
         raise ValueError(f"Unsupported rotary fields {sorted(scaling.keys() - fields)}")
     if (
-        config["model_type"] not in ("nemotron", "stablelm", "glm", "glm4", "glm4_moe", "bamba", "minimax_m2")
+        config["model_type"] not in ("nemotron", "stablelm", "glm", "glm4", "glm4_moe", "bamba", "minimax_m2", "laguna")
         and scaling.get("partial_rotary_factor", config.get("partial_rotary_factor", 1.0)) != 1
     ):
         raise ValueError("Llama requires full-head rotary embeddings")
@@ -207,7 +208,7 @@ def _validate(config, family, *, dense_projections=False):
     }.get(family, family.capitalize())
     mixed_schedule = family in ("afmoe", "exaone_moe") or family in (
         "cohere2", "cohere2_moe", "cohere_compass_text", "cwm", "granite_swa", "granitemoe_swa", "mellum",
-        "dots1",
+        "dots1", "laguna",
     )
     is_qwen = family in ("mimo", "qwen2", "qwen2_moe", "qwen3")
     if not isinstance(config, dict) or config.get("model_type") != family:
@@ -398,11 +399,9 @@ class _RMSNorm(LlamaRMSNorm):
         return super().forward(hidden)
 
 
-def _rotary(position_ids, head_dim, rope, dtype, *, interleaved=False):
-    exponent = torch.arange(0, head_dim, 2, device=position_ids.device, dtype=torch.float32) / head_dim
+def _rotary_inv_freq(head_dim, rope, device):
+    exponent = torch.arange(0, head_dim, 2, device=device, dtype=torch.float32) / head_dim
     inv = 1.0 / rope["theta"] ** exponent
-    if rope["type"] == "linear":
-        position_ids = position_ids.float() / rope["factor"]
     if rope["type"] == "llama3":
         # Interpolate original and scaled frequencies across the medium wavelength band.
         cycles = rope["original_max_position_embeddings"] * inv / (2 * math.pi)
@@ -421,9 +420,16 @@ def _rotary(position_ids, head_dim, rope, dtype, *, interleaved=False):
         if rope["truncate"]:
             lower, upper = math.floor(lower), math.ceil(upper)
         lower, upper = max(0, lower), min(head_dim - 1, upper)
-        band = torch.arange(head_dim // 2, device=position_ids.device)
+        band = torch.arange(head_dim // 2, device=device)
         ramp = ((band - lower) / (upper - lower if upper != lower else 0.001)).clamp(0, 1)
         inv = inv * (1 - ramp) + (inv / rope["factor"]) * ramp
+    return inv
+
+
+def _rotary(position_ids, head_dim, rope, dtype, *, interleaved=False):
+    inv = _rotary_inv_freq(head_dim, rope, position_ids.device)
+    if rope["type"] == "linear":
+        position_ids = position_ids.float() / rope["factor"]
     cos, sin = rotary_cos_sin(position_ids, inv, dtype, rope.get("attention_factor", 1.0), interleaved=interleaved)
     return cos.unsqueeze(1), sin.unsqueeze(1)
 
@@ -994,6 +1000,7 @@ _DECODERS = {
     "solar_open": (".glm4_moe", "StandaloneSolarOpen"),
     "sarvam_mla": (".deepseek", "StandaloneSarvamMLA"),
     "kimi_k2": (".deepseek", "StandaloneKimiK2"),
+    "laguna": (".laguna", "StandaloneLaguna"),
     "codegen": (".classic_gpt", "StandaloneCodeGen"),
     "ctrl": (".classic_gpt", "StandaloneCTRL"),
     "cohere": (".cohere", "StandaloneCohere"),
