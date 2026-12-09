@@ -71,7 +71,13 @@ L_shape  = L_TriGMM + beta * mean_i (mean_j r_ij0 - rho)^2
 ```
 
 where `r_ij0` is the posterior responsibility of the central component. The
-factors are optimized with Adam for `kotms_iters` steps at `kotms_lr`.
+factors are optimized with Adam for at most `kotms_iters` steps at `kotms_lr`.
+The loop stops early once the objective has failed to improve by more than the
+absolute `kotms_tol` for `kotms_patience` consecutive steps, so a layer that
+converges before the cap does not pay for the remaining steps. The TriGMM loss
+has a scale-dependent Gaussian normalizer, but its step-to-step differences do
+not, so the threshold is scale invariant. Set `kotms_tol=0` to run the exact
+fixed-step schedule.
 
 The same rotation is applied to the layer input at inference. Because a
 Kronecker product of orthogonal factors is orthogonal, the full-precision
@@ -86,6 +92,9 @@ The calibration second moment is rotated analytically,
 deployed activation path. `kotms_guard` compares the E2M objective with and
 without the learned rotation and keeps the identity when the shaped rotation is
 worse for that layer; `kotms_guard=False` runs the unguarded paper schedule.
+When the layer has no GPTQ error feedback (no calibration Hessian), the
+guard's winning E2M result is exactly the final block pass, so it is reused
+instead of recomputed.
 
 ### ILA-AMP: inter-layer aware activation mixed precision
 
@@ -122,16 +131,19 @@ flowchart TD
     J --> K{guard: rotated E2M objective better?}
     K -- no --> H
     K -- yes --> L[keep rotated weight and S]
-    H --> M[GPTQ error feedback across blocks]
+    H --> M{GPTQ feedback available?}
     L --> M
-    M --> N[pack ternary words and FP16 scales/shifts]
-    N --> O[rotate the replay reconstruction back to the model frame]
-    O --> P[install replay weight for the next layer's capture]
-    N --> Q[pack TwlaTorchLinear]
-    Q --> R{ila_amp?}
-    R -- no --> S[finalize]
-    R -- yes --> T[NLL search plus DP over layer bit widths]
-    T --> S
+    M -- yes --> N[GPTQ error feedback across blocks]
+    M -- no --> O[reuse the guard's winning E2M result]
+    N --> P[pack ternary words and FP16 scales/shifts]
+    O --> P
+    P --> Q[rotate the replay reconstruction back to the model frame]
+    Q --> R[install replay weight for the next layer's capture]
+    P --> S[pack TwlaTorchLinear]
+    S --> T{ila_amp?}
+    T -- no --> U[finalize]
+    T -- yes --> V[NLL search plus DP over layer bit widths]
+    V --> U
 ```
 
 The replay step matters: calibration replay feeds a plain `F.linear` with the
@@ -174,6 +186,8 @@ config = TWLAConfig(
     kotms_iters=100,
     kotms_lr=0.01,
     kotms_guard=True,
+    kotms_tol=1e-3,          # absolute objective-improvement floor for early stop
+    kotms_patience=5,        # stale steps before stopping
     act_bits=16,             # 16, 2, 4, 6 or 8
     act_clip=1.0,
     ila_amp=False,

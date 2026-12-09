@@ -8957,6 +8957,11 @@ class TWLAConfig(GPTQConfig):
     # Keep the shaped rotation only when it improves the calibrated E2M
     # reconstruction; ``False`` runs the unguarded paper schedule.
     kotms_guard: bool = field(default=True)
+    # Stop the TriGMM Adam loop once the objective stops improving by this
+    # absolute amount for ``kotms_patience`` consecutive steps. ``kotms_iters``
+    # is the upper bound; ``kotms_tol=0`` runs every step.
+    kotms_tol: float = field(default=1e-3)
+    kotms_patience: int = field(default=5)
 
     # Runtime activation quantizer.  16 keeps activations in the model dtype.
     act_bits: int = field(default=16, metadata={"choices": [16, 2, 4, 6, 8]})
@@ -8988,6 +8993,8 @@ class TWLAConfig(GPTQConfig):
         "kotms_sigma1_ratio",
         "kotms_seed",
         "kotms_guard",
+        "kotms_tol",
+        "kotms_patience",
         "act_bits",
         "act_clip",
         "ila_amp",
@@ -9057,6 +9064,14 @@ class TWLAConfig(GPTQConfig):
             value = getattr(self, name)
             if not math.isfinite(value) or value <= 0:
                 raise ValueError(f"TWLAConfig: `{name}` must be finite and positive.")
+        if not math.isfinite(self.kotms_tol) or self.kotms_tol < 0:
+            raise ValueError("TWLAConfig: `kotms_tol` must be finite and non-negative.")
+        if (
+            isinstance(self.kotms_patience, bool)
+            or not isinstance(self.kotms_patience, int)
+            or self.kotms_patience < 1
+        ):
+            raise ValueError("TWLAConfig: `kotms_patience` must be an integer >= 1.")
         if self.act_bits not in (16, 2, 4, 6, 8):
             raise ValueError("TWLAConfig: `act_bits` must be one of 16, 2, 4, 6 or 8.")
         if not math.isfinite(self.act_clip) or not 0.0 < self.act_clip <= 1.0:

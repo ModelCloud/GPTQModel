@@ -214,12 +214,21 @@ def learn_kotms_rotation(
     sigma1_ratio: float = 0.25,
     seed: int = 0,
     factors: Optional[Tuple[int, int]] = None,
+    tol: float = 1e-3,
+    patience: int = 5,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Learn the KOTMS Kronecker factors for one linear weight.
 
     Returns ``(left, right, rotated_weight)``.  The weight is rotated as
     ``left @ W @ right`` per row block, matching the activation transform the
     runtime applies to the layer input.
+
+    ``iters`` is an upper bound.  The Adam loop stops once the TriGMM objective
+    has failed to improve by more than the absolute ``tol`` for ``patience``
+    consecutive steps, so a converged layer does not pay for the full cap.
+    The TriGMM loss carries a scale-dependent Gaussian normalizer, but its
+    differences do not, so the absolute threshold is scale invariant.
+    ``tol=0`` disables the early stop and runs every step.
     """
 
     if weight.ndim != 2:
@@ -238,6 +247,10 @@ def learn_kotms_rotation(
         raise ValueError("kotms_sigma_min must be positive")
     if sigma0_ratio <= 0.0 or sigma1_ratio <= 0.0:
         raise ValueError("kotms sigma ratios must be positive")
+    if tol < 0.0:
+        raise ValueError("kotms_tol must be non-negative")
+    if patience < 1:
+        raise ValueError("kotms_patience must be at least 1")
 
     device = weight.device
     w = weight.detach().float()
@@ -260,6 +273,8 @@ def learn_kotms_rotation(
     s_right.requires_grad_(True)
     optimizer = torch.optim.Adam([s_left, s_right], lr=float(lr))
 
+    best_loss = math.inf
+    stale = 0
     for _ in range(int(iters)):
         optimizer.zero_grad(set_to_none=True)
         left = _cayley(s_left - s_left.transpose(0, 1))
@@ -276,6 +291,17 @@ def learn_kotms_rotation(
         )
         loss.backward()
         optimizer.step()
+        if tol > 0.0:
+            value = float(loss.detach())
+            if not math.isfinite(value):
+                break
+            if not math.isfinite(best_loss) or best_loss - value > float(tol):
+                best_loss = value
+                stale = 0
+            else:
+                stale += 1
+                if stale >= int(patience):
+                    break
 
     with torch.no_grad():
         left = _cayley(s_left - s_left.transpose(0, 1))
@@ -554,19 +580,23 @@ def twla_block_quantize(
 
 
 @torch.no_grad()
-def e2m_weighted_error(
+def e2m_weighted_result(
     weight: torch.Tensor,
     second_moment: Optional[torch.Tensor],
     *,
     group_size: int,
     blocksize: int,
     e2m_iters: int,
-) -> float:
-    """Return the calibration-weighted E2M reconstruction error.
+) -> Tuple[Dict[str, torch.Tensor], float]:
+    """Return the E2M block result and its calibration-weighted error.
 
     This is the E2M-only objective used by the guarded KOTMS decision: it
     scores a candidate rotation before the GPTQ error-propagation pass runs.
     ``second_moment=None`` falls back to the Euclidean objective.
+
+    The returned block result is exactly what ``twla_block_quantize`` produces
+    with ``hinv=None``, so the guard can hand it to the final quantization
+    instead of recomputing it when there is no GPTQ error feedback.
     """
 
     result = twla_block_quantize(
@@ -580,8 +610,29 @@ def e2m_weighted_error(
     )
     error = weight - result["reconstruction"]
     if second_moment is None:
-        return float(error.square().sum())
-    return float(torch.einsum("oi,ij,oj->", error, second_moment, error))
+        return result, float(error.square().sum())
+    return result, float(torch.einsum("oi,ij,oj->", error, second_moment, error))
+
+
+@torch.no_grad()
+def e2m_weighted_error(
+    weight: torch.Tensor,
+    second_moment: Optional[torch.Tensor],
+    *,
+    group_size: int,
+    blocksize: int,
+    e2m_iters: int,
+) -> float:
+    """Return the calibration-weighted E2M reconstruction error."""
+
+    _, error = e2m_weighted_result(
+        weight,
+        second_moment,
+        group_size=group_size,
+        blocksize=blocksize,
+        e2m_iters=e2m_iters,
+    )
+    return error
 
 
 def pack_trits(trits: torch.Tensor) -> torch.Tensor:
@@ -864,6 +915,7 @@ class TWLA(GPTQ):
         group_size = int(self.qcfg.group_size)
         block = in_features if group_size == -1 else group_size
         kotms_enabled = bool(self.qcfg.kotms)
+        guard_result = None
         if kotms_enabled:
             base_weight = weight
             base_hessian = hessian
@@ -883,6 +935,8 @@ class TWLA(GPTQ):
                     sigma1_ratio=float(self.qcfg.kotms_sigma1_ratio),
                     seed=int(self.qcfg.kotms_seed),
                     factors=(dim_l, dim_r),
+                    tol=float(self.qcfg.kotms_tol),
+                    patience=int(self.qcfg.kotms_patience),
                 )
             rotated_hessian = None
             if hessian is not None:
@@ -896,14 +950,14 @@ class TWLA(GPTQ):
             # for this module.  ``kotms_guard=False`` reproduces the
             # unguarded paper schedule.
             if bool(getattr(self.qcfg, "kotms_guard", True)):
-                base_error = e2m_weighted_error(
+                base_result, base_error = e2m_weighted_result(
                     base_weight,
                     base_hessian,
                     group_size=group_size,
                     blocksize=block,
                     e2m_iters=int(self.qcfg.e2m_iters),
                 )
-                rotated_error = e2m_weighted_error(
+                rotated_result, rotated_error = e2m_weighted_result(
                     rotated_weight,
                     rotated_hessian,
                     group_size=group_size,
@@ -913,12 +967,14 @@ class TWLA(GPTQ):
                 if rotated_error <= base_error:
                     weight = rotated_weight
                     hessian = rotated_hessian
+                    guard_result = rotated_result
                 else:
                     left = torch.eye(dim_l, device=base_weight.device, dtype=torch.float32)
                     right = torch.eye(dim_r, device=base_weight.device, dtype=torch.float32)
                     kotms_enabled = False
                     weight = base_weight
                     hessian = base_hessian
+                    guard_result = base_result
             else:
                 weight = rotated_weight
                 hessian = rotated_hessian
@@ -942,18 +998,23 @@ class TWLA(GPTQ):
                     self.name,
                 )
 
-        result = twla_block_quantize(
-            weight,
-            hessian,
-            hinv,
-            group_size=group_size,
-            blocksize=block,
-            e2m_iters=int(self.qcfg.e2m_iters),
-            # The kernel stores one FP16 scale and shift per group.  Round the
-            # metadata before propagating the GPTQ error so calibration and
-            # deployment reconstruct the same weight.
-            metadata_dtype=torch.float16,
-        )
+        if guard_result is not None and hinv is None:
+            # No GPTQ error feedback means the final block pass is exactly the
+            # E2M pass the guard already ran for the winning candidate.
+            result = guard_result
+        else:
+            result = twla_block_quantize(
+                weight,
+                hessian,
+                hinv,
+                group_size=group_size,
+                blocksize=block,
+                e2m_iters=int(self.qcfg.e2m_iters),
+                # The kernel stores one FP16 scale and shift per group.  Round
+                # the metadata before propagating the GPTQ error so calibration
+                # and deployment reconstruct the same weight.
+                metadata_dtype=torch.float16,
+            )
 
         reconstruction = result["reconstruction"]
         # Calibration replay installs this tensor as the dense module's plain
@@ -1070,6 +1131,7 @@ __all__ = [
     "apply_kronecker",
     "e2m_atq",
     "e2m_weighted_error",
+    "e2m_weighted_result",
     "ila_amp_dp",
     "kotms_factorize",
     "learn_kotms_rotation",
