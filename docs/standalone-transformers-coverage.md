@@ -1854,7 +1854,7 @@ GPTQ calibration replays the two residual streams, the local or LSH attention la
 
 ## HRM-Text
 
-The `hrm_text` route converts the public HRM-Text-1B release to weight-only INT4 AWQ GEMM or GPTQ v2. The publisher stores 131 physical tensors across 16 blocks in each of two stacks. The converter splits the fused attention `[gate, q, k, v]` and MLP `[gate, up]` rows into 256 canonical projections and preserves the token embedding, language head, and low-stream seed as dense tensors. The canonical 259-tensor name and shape SHA-256 is `9a0ab83b064d0e6996a5678268fb2190695d3ff4e0d779684430c39a25bb9753`. [Pinned HRM-Text-1B release](https://huggingface.co/sapientinc/HRM-Text-1B/tree/22097cbcecdd1301afe30a19a3ee61b96a9863e5) · [Transformers 5.26 behavior reference](https://huggingface.co/docs/transformers/v5.26.0/en/model_doc/hrm_text)
+The `hrm_text` route converts the public HRM-Text-1B release to weight-only INT4 AWQ GEMM or GPTQ v2. The publisher stores 131 physical tensors across 16 blocks in each of two stacks. The converter splits the fused attention `[gate, q, k, v]` and MLP `[gate, up]` rows into 256 canonical projections and preserves the token embedding, language head, and low-stream seed as dense tensors. The canonical 259-tensor name and shape SHA-256 is `9a0ab83b064d0e6996a5678268fb2190695d3ff4e0d779684430c39a25bb9753`. [Pinned HRM-Text-1B release](https://huggingface.co/sapientinc/HRM-Text-1B/tree/22097cbcecdd1301afe30a19a3ee61b96a9863e5) · [Transformers 5.26 behavior reference](https://github.com/huggingface/transformers/blob/v5.26.0/src/transformers/models/hrm_text/modeling_hrm_text.py)
 
 | Operation | Previous standalone support | Current standalone support |
 | --- | --- | --- |

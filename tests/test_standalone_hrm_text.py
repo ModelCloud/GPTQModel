@@ -71,6 +71,29 @@ def _drain(dispatch):
     return tokens
 
 
+def _causal_dispatch_trace(dispatch, prompts):
+    predictions = {tuple(prompt): [] for prompt in prompts}
+    starts = []
+    forward = dispatch.forward
+
+    def record(**inputs):
+        output = forward(**inputs)
+        requests = inputs["cache"].requests
+        starts.append(tuple(request.position for request in requests))
+        for row, request in enumerate(requests):
+            prompt = tuple(request.tokens[:request.prompt_length])
+            if request.position + 1 >= request.prompt_length:
+                predictions[prompt].append(output.logits[row, -1].detach().cpu())
+        return output
+
+    dispatch.forward = record
+    for index, prompt in enumerate(prompts):
+        dispatch.submit(index, prompt, max_new_tokens=2)
+    tokens = _drain(dispatch)
+    logits = {prompt: torch.stack(scores) for prompt, scores in predictions.items()}
+    return starts, logits, tokens
+
+
 @pytest.mark.parametrize("kind", ["gemm", "gptq_v2"])
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
     not torch.cuda.is_available(), reason="requires CUDA",
@@ -139,8 +162,21 @@ def test_hrm_text_packed_logits_cache_dispatch_and_prefix(tmp_path, kind, device
     assert dispatch._prefix
     assert all(set(page.layers) == {(layer, part) for layer in range(12) for part in (0, 1)}
                for page in dispatch._prefix.values())
-    dispatch.submit("warm", causal_prompt[0].tolist(), max_new_tokens=2)
-    assert _drain(dispatch) == {"warm": expected_tokens["causal"]}
+
+    shared_prompt = causal_prompt[0].tolist()
+    prompts = (shared_prompt + [19, 23], shared_prompt + [21, 25])
+    warm = model.continuous_dispatch(page_size=2, max_batch_size=2)
+    warm.submit("prime", prompts[0], max_new_tokens=1)
+    assert _drain(warm)["prime"]
+    cold = model.continuous_dispatch(page_size=2, max_batch_size=2, max_prefix_pages=0)
+    cold_starts, cold_logits, cold_tokens = _causal_dispatch_trace(cold, prompts)
+    warm_starts, warm_logits, warm_tokens = _causal_dispatch_trace(warm, prompts)
+    assert cold_starts[0] == (0, 0) and warm_starts[0] == (4, 4)
+    assert warm_tokens == cold_tokens
+    for index, prompt in enumerate(prompts):
+        oracle = _greedy(reference, torch.tensor([prompt], device=device))
+        assert warm_tokens[index] == oracle
+        torch.testing.assert_close(warm_logits[tuple(prompt)], cold_logits[tuple(prompt)], atol=9e-6, rtol=7e-5)
 
 
 def test_hrm_text_published_projection_inventory():
