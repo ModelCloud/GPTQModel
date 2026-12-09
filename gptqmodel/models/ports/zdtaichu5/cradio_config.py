@@ -19,11 +19,20 @@
 
 from typing import Dict, List, Optional, Tuple, Union
 
+import torch
 from transformers import PreTrainedConfig
 
 
 class RADIOConfig(PreTrainedConfig):
     model_type = "radio"
+    amp_dtype: str | torch.dtype | None = None
+
+    @property
+    def compute_dtype(self):
+        value = self.dtype or self.amp_dtype
+        if isinstance(value, torch.dtype):
+            return value
+        return getattr(torch, value, torch.float32) if isinstance(value, str) else torch.float32
 
     def __init__(
         self,
