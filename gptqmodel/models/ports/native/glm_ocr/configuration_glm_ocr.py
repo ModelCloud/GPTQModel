@@ -19,6 +19,8 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..decoder_geometry import InferredHeadDim
+
 
 @auto_docstring(checkpoint="zai-org/GLM-OCR")
 @strict
@@ -67,7 +69,7 @@ class GlmOcrVisionConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="zai-org/GLM-OCR")
 @strict
-class GlmOcrTextConfig(PreTrainedConfig):
+class GlmOcrTextConfig(InferredHeadDim, PreTrainedConfig):
     r"""
     Example:
 
@@ -86,6 +88,7 @@ class GlmOcrTextConfig(PreTrainedConfig):
 
     model_type = "glm_ocr_text"
     attention_bias: bool = True
+    head_dim: int | None = None
     base_config_key = "text_config"
     # Default tensor parallel plan for base model `GlmOcr`
     base_model_tp_plan = {

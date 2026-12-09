@@ -19,7 +19,7 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
-from ..decoder_geometry import DecoderGeometryOverrides
+from ..decoder_geometry import InferredHeadDim
 
 
 @auto_docstring(
@@ -100,7 +100,7 @@ class HunYuanVLVisionConfig(PreTrainedConfig):
     checkpoint="tencent/HunyuanOCR",
 )
 @strict
-class HunYuanVLTextConfig(DecoderGeometryOverrides, PreTrainedConfig):
+class HunYuanVLTextConfig(InferredHeadDim, PreTrainedConfig):
     r"""
     eod_token_id (`int`, *optional*, defaults to 3):
         Token id representing the end-of-document marker. Inherited from [`HunYuanDenseV1Config`] and re-documented
@@ -162,8 +162,6 @@ class HunYuanVLTextConfig(DecoderGeometryOverrides, PreTrainedConfig):
             self.num_key_value_heads = self.num_attention_heads
         super().__post_init__(**kwargs)
         rope_parameters = getattr(self, "rope_parameters", None)
-        if self.head_dim is None:
-            self.head_dim = self.hidden_size // self.num_attention_heads
         self._validate_mrope_section(rope_parameters, self.head_dim)
 
     @staticmethod

@@ -10,3 +10,12 @@ class DecoderGeometryOverrides:
         fields = ("hidden_size", "num_attention_heads", "head_dim", "num_hidden_layers", "layer_types")
         overrides = {key: kwargs.pop(key) for key in fields if key in kwargs and key in cls.__dataclass_fields__}
         return super().from_dict({**config_dict, **overrides}, **kwargs)
+
+
+class InferredHeadDim(DecoderGeometryOverrides):
+    """Derive a missing attention head width before rotary configuration is validated."""
+
+    def __post_init__(self, **kwargs):
+        if self.head_dim is None:
+            self.head_dim = self.hidden_size // self.num_attention_heads
+        super().__post_init__(**kwargs)
