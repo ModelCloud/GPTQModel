@@ -31,6 +31,8 @@ class Dots1Experts(mla.DeepseekV3Experts):
 
 
 class Dots1Attention(nn.Module):
+    norm_class = Dots1RMSNorm
+
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -49,8 +51,8 @@ class Dots1Attention(nn.Module):
         self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.o_proj = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
 
-        self.q_norm = Dots1RMSNorm(self.head_dim, config.rms_norm_eps)
-        self.k_norm = Dots1RMSNorm(self.head_dim, config.rms_norm_eps)
+        self.q_norm = self.norm_class(self.head_dim, config.rms_norm_eps)
+        self.k_norm = self.norm_class(self.head_dim, config.rms_norm_eps)
 
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         batch, length, _ = hidden_states.shape
