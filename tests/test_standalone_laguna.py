@@ -42,10 +42,22 @@ def test_laguna_bf16_attention_is_invariant_to_cached_prefix(monkeypatch, device
     grouped_mask[:, 2:, 1:, 0] = False
     k, v = k[:, ::2], v[:, ::2]
     expected = attention.attend(q, k, v, grouped_mask)
+    math_calls = []
+    math_attention = torch._scaled_dot_product_attention_math
+
+    def count_math_attention(*args, **kwargs):
+        math_calls.append(args[0].shape[-2])
+        return math_attention(*args, **kwargs)
+
     monkeypatch.setattr(attention_math, "_ATTENTION_SCORE_ELEMENTS", 14)
+    monkeypatch.setattr(torch, "_scaled_dot_product_attention_math", count_math_attention)
     sliced = attention.attend(q, k, v, grouped_mask)
     assert torch.equal(expected, sliced)
     assert sliced[:, :, 0].count_nonzero() == 0
+    # A 14-element score budget splits this 4-head, 7-query, 7-key problem into
+    # several math calls. A single call means the budget was not read and the
+    # tiled path was never exercised.
+    assert len(math_calls) > 1
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
