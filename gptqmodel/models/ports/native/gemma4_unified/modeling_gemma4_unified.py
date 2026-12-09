@@ -251,10 +251,9 @@ class Gemma4UnifiedTextModel(Gemma4UnifiedPreTrainedModel):
         keep_last = (
             isinstance(logits_to_keep, int)
             and logits_to_keep == 1
-            and not any(
-                kwargs.get(flag, getattr(self.config, flag, False))
-                for flag in ("output_attentions", "output_hidden_states", "output_router_logits")
-            )
+            and not kwargs.get("output_attentions", self.config.output_attentions)
+            and not kwargs.get("output_hidden_states", self.config.output_hidden_states)
+            and not kwargs.get("output_router_logits", self.config.output_router_logits)
         )
         first_shared = len(self.layers) - self.config.num_kv_shared_layers
         for i, (layer, kind) in enumerate(zip(self.layers, self.config.layer_types)):
