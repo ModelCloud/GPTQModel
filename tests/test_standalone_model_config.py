@@ -120,3 +120,19 @@ def test_headless_qwen2_vl_rebuilds_with_checkpoint_rotary_sections():
         second = StandaloneQwenVLText(first.config)
     assert first.config == second.config
     assert second.sections == (2, 3, 3)
+
+
+def test_exaone45_normalizes_nested_checkpoint_without_mutation():
+    from gptqmodel_torch.exaone_config import exaone45_config
+
+    text = {"model_type": "exaone4_5_text", "hidden_size": 64, "tie_word_embeddings": True}
+    vision = {"out_hidden_size": 64, "rope_parameters": {"rope_theta": 8192}}
+    checkpoint = {"model_type": "exaone4_5", "text_config": text, "vision_config": vision}
+    normalized = exaone45_config(checkpoint)
+    assert normalized["text_config"]["model_type"] == "exaone4"
+    assert normalized["text_config"]["tie_word_embeddings"] is False
+    assert normalized["vision_config"]["num_key_value_heads"] == 8
+    assert normalized["vision_config"]["rope_parameters"]["rope_theta"] == 8192
+    assert exaone45_config(normalized) == normalized
+    assert text["tie_word_embeddings"] is True
+    assert "num_key_value_heads" not in vision

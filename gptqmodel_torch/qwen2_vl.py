@@ -222,11 +222,11 @@ class _Vision(nn.Module):
         self.head_dim = width // config["num_heads"]
         if width % config["num_heads"] or self.head_dim % 4:
             raise ValueError("Vision rotary attention requires head width divisible by four")
-        self.theta = (config.get("rope_parameters") or {}).get("rope_theta", 10000.0)
+        self.theta = config["rope_parameters"]["rope_theta"]
         self.window = config["window_size"] // (patch * self.merge) if windowed else None
         if windowed and self.window < 1:
             raise ValueError("Vision window must cover at least one merge block")
-        self.full = config.get("fullatt_block_indexes", ())
+        self.full = config["fullatt_block_indexes"]
         self.blocks = nn.ModuleList(
             _Block(config, width, windowed, kv_heads, split_qkv=split_qkv) for _ in range(config["depth"])
         )
