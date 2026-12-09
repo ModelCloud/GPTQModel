@@ -9,7 +9,7 @@ from torch.nn import functional as F
 from .attention import split_heads
 from .checkpoint import CheckpointIndexView, split_checkpoint_rows
 from .llama import _Layer, _positive_int, _rotate, _StandaloneDecoder, packed_linear
-from .mixtral import iter_expert_routes
+from .mixtral import iter_expert_routes, select_expert_scores
 
 
 def normalize_jetmoe_config(config):
@@ -67,9 +67,8 @@ class _Router(nn.Module):
 
     def forward(self, tokens):
         logits = self.layer(tokens).float()
-        indices = logits.argsort(dim=-1, descending=True, stable=True)[:, :self.top_k]
-        weights = logits.gather(-1, indices).softmax(-1).to(tokens.dtype)
-        return indices, weights
+        scores, indices = select_expert_scores(logits, None, self.top_k, normalize=False)
+        return indices, scores.softmax(-1).to(tokens.dtype)
 
 
 class _ExpertPair(nn.Module):

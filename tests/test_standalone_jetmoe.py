@@ -151,3 +151,24 @@ def test_released_jetmoe_graph(chat):
     assert len(released) == 266
     digest = hashlib.sha256(json.dumps(released, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert digest == "92311ea42cc133c640009adf207aa954f1bb6b6c100536bcf52fca9320e5dee0"
+
+
+@pytest.mark.parametrize("device", [
+    "cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
+])
+@torch.inference_mode()
+def test_jetmoe_router_agrees_across_runtimes_on_equal_logits(device):
+    from gptqmodel.models.ports.jetmoe import JetMoeConfig, JetMoeRouter
+    from gptqmodel_torch.jetmoe import _Router
+
+    options = {"hidden_size": 32, "num_local_experts": 4, "num_experts_per_tok": 2}
+    standalone = _Router(options).to(device=device, dtype=torch.bfloat16)
+    integrated = JetMoeRouter(JetMoeConfig(**options)).to(device=device, dtype=torch.bfloat16)
+    standalone.layer.weight.zero_()
+    integrated.layer.weight.zero_()
+    tokens = torch.ones(2, options["hidden_size"], device=device, dtype=torch.bfloat16)
+    logits, indices, scores = integrated(tokens)
+    expected_indices, expected_scores = standalone(tokens)
+    assert logits.tolist() == [[0.0] * 4] * 2
+    assert indices.tolist() == expected_indices.tolist() == [[0, 1]] * 2
+    torch.testing.assert_close(scores, expected_scores, rtol=0, atol=0)

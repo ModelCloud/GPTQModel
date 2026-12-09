@@ -462,7 +462,7 @@ flowchart LR
     D --> E[Continuous dispatch]
 ```
 
-JetMoE selects attention and feed-forward experts independently. The attention router selects query and output projections per token. Each query slot attends to the same rotated keys and values. The cache stores the original 16 KV heads per layer. The feed-forward router selects gated expert projections. Both routers normalize the selected logits before summing the expert outputs and applying the output bias.
+JetMoE selects attention and feed-forward experts independently. The attention router selects query and output projections per token. Each query slot attends to the same rotated keys and values. The cache stores the original 16 KV heads per layer. The feed-forward router selects gated expert projections. Both routers resolve equal scores by expert ID, then normalize the selected logits before summing the expert outputs and applying the output bias.
 
 The base and Chat releases share 266 source tensor names and shapes across 24 layers, yielding 792 packable projection matrices. Both loaders accept the Chat release's legacy config fields for the layer count and head geometry. The released-weight numerical checks use layer zero, three original experts and 96 token rows from each release, retaining the original projection widths. [JetMoE-8B](https://huggingface.co/jetmoe/jetmoe-8b/tree/d8fd02ccf7911aa8148a63c7984ffd2e465b0352) · [JetMoE-8B-Chat](https://huggingface.co/jetmoe/jetmoe-8b-chat/tree/962cfc471ee571ef550f683af8b32b3cac5d0024)
 
