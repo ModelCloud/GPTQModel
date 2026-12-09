@@ -43,7 +43,7 @@ class _BailingAttention(_PartialRotaryAttention):
 
 
 class _BailingMoE(nn.Module):
-    def __init__(self, config, group):
+    def __init__(self, config, group, *, routed_limit=None, shared_limit=None):
         super().__init__()
         count, width = config["num_experts"], config["hidden_size"]
         self.gate = nn.Linear(width, count, bias=False)
@@ -56,9 +56,12 @@ class _BailingMoE(nn.Module):
         if not self.legacy:
             self.gate.register_buffer("expert_bias", torch.zeros(count, dtype=torch.float32))
         expert = dict(config, intermediate_size=config["moe_intermediate_size"])
-        self.experts = nn.ModuleList(_MLP(expert, group) for _ in range(count))
+        self.experts = nn.ModuleList(_MLP(expert, group, post_activation_limit=routed_limit) for _ in range(count))
         shared_width = config["moe_shared_expert_intermediate_size"]
-        self.shared_experts = _MLP(dict(config, intermediate_size=shared_width), group) if shared_width else None
+        self.shared_experts = (
+            _MLP(dict(config, intermediate_size=shared_width), group, post_activation_limit=shared_limit)
+            if shared_width else None
+        )
 
     def route(self, tokens):
         if self.legacy:

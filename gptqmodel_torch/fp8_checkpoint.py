@@ -12,7 +12,7 @@ from .checkpoint import CheckpointIndexView
 def block_fp8_shape(metadata):
     block = metadata.get("weight_block_size")
     if (
-        metadata.get("fmt") != "float8_e4m3fn" or metadata.get("activation_scheme") != "dynamic"
+        metadata.get("fmt") not in ("e4m3", "float8_e4m3fn") or metadata.get("activation_scheme") != "dynamic"
         or not isinstance(block, (list, tuple)) or len(block) != 2
         or any(type(size) is not int or size <= 0 for size in block)
     ):

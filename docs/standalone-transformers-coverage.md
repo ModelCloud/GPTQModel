@@ -548,6 +548,24 @@ flowchart LR
     P --> D
 ```
 
+Ling 3.0 and 3.1 Flash pair KDA layers with gated MLA. Each KDA layer stores its short-convolution history and FP32 recurrent state. The MLA layers use compressed KV pages. Radix reuse restores the convolution, recurrence, and MLA state together. Ling 3.1 applies the per-layer SwiGLU limits after the activation in routed and shared experts. Ling 3.0 uses unclipped SwiGLU. The published checkpoint geometry selects the profile. Set `bailing_v3_profile` to `"3.0"` or `"3.1"` in `config.json` for a custom geometry.
+
+The pinned Ling 3.0 BF16 release has 62,230 main-decoder tensors and 1,553 auxiliary tensors across 24 shards. The pinned Ling 3.1 block-FP8 release has 105,838 main-decoder tensors, 105,087 main-decoder scales, and 3,100 auxiliary tensors across 54 shards. Conversion dequantizes the FP8 projections in bounded BF16 tiles before packing INT4 and preserves the auxiliary tensors as stored. [Ling-3.0-flash](https://huggingface.co/inclusionAI/Ling-3.0-flash/tree/fcc60a52b34c69c6271d0ac8a8cb0815020b6a43) · [Ling-3.1-flash](https://huggingface.co/inclusionAI/Ling-3.1-flash/tree/c252f7838ab7192c982ec503f3a32b32bad0bd1f)
+
+| Route | Before | After |
+| --- | --- | --- |
+| `bailing_hybrid` Ling 3.0 and 3.1 | Integrated Transformers loader | Standalone INT4 AWQ GEMM or GPTQ v2 conversion, packed reload, and continuous causal decoding |
+
+```mermaid
+flowchart LR
+    C[Ling 3.x checkpoint] --> Q[quantize_checkpoint]
+    Q --> L[load_checkpoint]
+    L --> R[KDA convolution and recurrent state]
+    L --> P[Compressed MLA pages]
+    R --> D[Continuous dispatch]
+    P --> D
+```
+
 The LFM2-MoE route retains released `w1`, `w3`, and `w2` expert names. It reads fused source weights through checked shard ranges and keeps convolution state through the dense LFM2 cache. Granite 4.0 H-Tiny uses shared Mamba2 and attention layers with routed and shared experts in the released schedule. Baichuan 1 and 2 select rotary or ALiBi by checkpoint layout. Instella uses the shared OLMo2 query and key projection path with full-width RMS normalization before splitting into heads.
 
 FlexOlmo combines OLMo 2 full attention and post-branch normalization with OLMoE expert routing. The standalone converter accepts released split expert tensors and fused OLMoE expert banks, and emits independently packed expert projections for AWQ GEMM or GPTQ. Continuous dispatch uses the shared paged KV cache from prefill onward.
