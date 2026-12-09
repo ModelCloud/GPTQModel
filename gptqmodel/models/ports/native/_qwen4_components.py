@@ -56,7 +56,7 @@ class Qwen4ExpTextRotaryEmbedding(HybridMultimodalRotaryEmbedding):
 class Qwen4ExpTextNGramEmbedding(TorchNGramEmbedding):
     @staticmethod
     def make_embedding(config, rows, width):
-        bits = getattr(config, "engram_bits", None)
+        bits = config.engram_bits
         if bits is None:
             return nn.Embedding(rows, width)
         from ....utils.engram import PackedEngramEmbedding
