@@ -13,6 +13,7 @@ from .checkpoint import rename_checkpoint_prefixes
 from .conditional_dispatch import _CrossAttentionCache
 from .llama import _AppendCache, _Layer, _RMSNorm, _StandaloneDecoder
 from .llama_layers import GatedMLP
+from .llama_variant_config import mllama_modal_configs, mllama_text_config
 from .llava import _ImageTokenDecoder, _ModalPrefill, _ModalRequest
 from .mllama_layers import cross_qkv, gated_cross_residual, image_visibility
 from .mllama_vision import MllamaVisionEncoder, encode_tiles, init_vision
@@ -70,22 +71,8 @@ class StandaloneMllamaText(_StandaloneDecoder):
     extra_input_tokens = 8
 
     def __init__(self, config):
-        cfg = {
-            "vocab_size": 128256,
-            "hidden_size": 4096,
-            "num_hidden_layers": 40,
-            "num_attention_heads": 32,
-            "num_key_value_heads": 8,
-            "intermediate_size": 14336,
-            "rms_norm_eps": 1e-5,
-            "rope_theta": 500000.0,
-            "cross_attention_layers": [3, 8, 13, 18, 23, 28, 33, 38],
-            **config,
-        }
-        if cfg.get("tie_word_embeddings"):
-            raise ValueError("Mllama uses eight additional input-only embeddings and requires an untied head")
-        super().__init__(cfg)
-        self.cross_layers = frozenset(cfg["cross_attention_layers"])
+        super().__init__(mllama_text_config(config))
+        self.cross_layers = frozenset(self.config["cross_attention_layers"])
         self.first_self_layer = next((i for i in range(len(self.layer_windows)) if i not in self.cross_layers), 0)
 
     def forward(self, input_ids=None, *, cache=None, use_cache=False, **kwargs):
@@ -156,42 +143,12 @@ class StandaloneMllama(_ImageTokenDecoder):
 
     def __init__(self, config):
         super().__init__()
-        if config.get("model_type") != "mllama" or config.get("architectures") not in (
-            None,
-            [],
-            ["MllamaForConditionalGeneration"],
-        ):
-            raise ValueError("Expected an Mllama conditional generation checkpoint")
+        text, vision = mllama_modal_configs(config)
         self.config = config.copy()
         self.model = nn.Module()
-        text = {
-            **config.get("text_config", {}),
-            "model_type": "mllama_text_model",
-            "quantization_config": config["quantization_config"],
-        }
-        vision = {
-            "hidden_size": 1280,
-            "hidden_act": "gelu",
-            "num_hidden_layers": 32,
-            "num_global_layers": 8,
-            "attention_heads": 16,
-            "num_channels": 3,
-            "intermediate_size": 5120,
-            "vision_output_dim": 7680,
-            "image_size": 448,
-            "patch_size": 14,
-            "norm_eps": 1e-5,
-            "max_num_tiles": 4,
-            "intermediate_layers_indices": [3, 7, 15, 23, 30],
-            **config.get("vision_config", {}),
-        }
-        vision["max_aspect_ratio_id"] = (
-            len(vision["supported_aspect_ratios"]) if vision.get("supported_aspect_ratios") is not None else 8
-        )
-        vision.setdefault("num_attention_heads", vision["attention_heads"])
         cfg = SimpleNamespace(**vision)
         self.model.vision_model = _VisionTower(cfg)
-        self.model.multi_modal_projector = nn.Linear(cfg.vision_output_dim, text.get("hidden_size", 4096))
+        self.model.multi_modal_projector = nn.Linear(cfg.vision_output_dim, text["hidden_size"])
         self._attach_decoder(text, StandaloneMllamaText)
         self.cross_layers = self._text_forward.__self__.cross_layers
 
