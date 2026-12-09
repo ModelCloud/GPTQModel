@@ -12,7 +12,7 @@ from threading import Condition, Lock
 
 import torch
 
-from .dispatch import _BatchCache, _Page
+from .dispatch import _BatchCache, _Page, _PrefixPageIndex
 from .encoder_decoder import _CrossAttentionCache, _CrossLayer, _EncoderDecoderCache
 from .speech_dispatch import SpeechBatcher
 
@@ -41,6 +41,7 @@ class _Recording:
     eos: tuple
     finished: torch.Tensor
     output_pad: int
+    prefix_keys: tuple
     future: Future = field(default_factory=Future)
 
     def group(self):
@@ -53,11 +54,6 @@ class _Recording:
         )
 
 
-class _MusicCache(_EncoderDecoderCache):
-    def __getattr__(self, key):
-        return getattr(self.self_attention_cache, key)
-
-
 class MusicgenDispatch:
     """Submit one [codebooks, prompt length] audio prompt per request.
 
@@ -65,8 +61,12 @@ class MusicgenDispatch:
     Completion returns the native [1, codebooks, frames] delayed-pattern reconstruction.
     """
 
-    def __init__(self, model, *, max_batch_size=8, page_size=16, generation_kwargs=None, forward_context=nullcontext):
-        if model.config.model_type not in MUSICGEN_MODEL_TYPES or model.training:
+    def __init__(
+        self, model, *, max_batch_size=8, page_size=16, max_prefix_pages=256,
+        generation_kwargs=None, forward_context=nullcontext,
+    ):
+        self.config = getattr(model, "codebook_config", model.config)
+        if self.config.model_type not in MUSICGEN_MODEL_TYPES or model.training:
             raise ValueError("MusicgenDispatch requires an evaluation-mode MusicGen decoder")
         self.model = model
         self.device = model.device
@@ -76,6 +76,10 @@ class MusicgenDispatch:
         self.page_size = index(page_size)
         if min(self.max_batch_size, self.page_size) < 1:
             raise ValueError("max_batch_size and page_size must be positive")
+        max_prefix_pages = index(max_prefix_pages)
+        if max_prefix_pages < 0:
+            raise ValueError("max_prefix_pages must be nonnegative")
+        self._prefix = _PrefixPageIndex(max_prefix_pages)
         self.options = dict(generation_kwargs or {})
         self._pending = OrderedDict()
         self._condition = Condition()
@@ -85,9 +89,9 @@ class MusicgenDispatch:
     def submit(self, request_id, input_ids=None, *, max_new_tokens, processor_inputs=None, eos_token_ids=(), **kwargs):
         options = {**self.options, **(processor_inputs or {}), **kwargs}
         config = self.model.generation_config
-        books = self.model.config.num_codebooks
+        books = self.config.num_codebooks
         pad = options.pop("decoder_start_token_id", config.decoder_start_token_id)
-        pad = self.model.config.pad_token_id if pad is None else index(pad)
+        pad = self.config.pad_token_id if pad is None else index(pad)
         guidance = options.pop("guidance_scale", config.guidance_scale) or 1.0
         branches = 2 if guidance > 1 else 1
         if options.pop("do_sample", False) or options.pop("num_beams", 1) != 1:
@@ -96,7 +100,7 @@ class MusicgenDispatch:
         if eos_token_ids:
             eos = eos_token_ids
         eos = () if eos is None else (index(eos),) if isinstance(eos, int) else tuple(map(index, eos))
-        output_pad = config.pad_token_id if config.pad_token_id is not None else self.model.config.pad_token_id
+        output_pad = config.pad_token_id if config.pad_token_id is not None else self.config.pad_token_id
         budget = index(max_new_tokens)
         if input_ids is None:
             input_ids = torch.full((books, 1), pad, device=self.device)
@@ -106,7 +110,7 @@ class MusicgenDispatch:
         if (
             ids.dtype not in (torch.int32, torch.int64)
             or (ids < 0).any()
-            or (ids > self.model.config.vocab_size).any()
+            or (ids > self.config.vocab_size).any()
         ):
             raise ValueError("Codebook IDs must be valid integer embedding indices")
         ids = ids.detach().clone()
@@ -123,7 +127,7 @@ class MusicgenDispatch:
             if (
                 condition.ndim != 3
                 or condition.size(0) != branches
-                or condition.size(2) != self.model.config.hidden_size
+                or condition.size(2) != self.config.hidden_size
             ):
                 raise ValueError("encoder_hidden_states must contain one sample per guidance branch")
         if condition_mask is not None:
@@ -131,6 +135,15 @@ class MusicgenDispatch:
             if condition is None or condition_mask.shape != condition.shape[:2]:
                 raise ValueError("encoder_attention_mask must match the conditioning sequence")
         ids, pattern = self.model.build_delay_pattern_mask(ids, pad, ids.size(1) + budget)
+        prefix_keys = ()
+        reusable = ((ids.size(1) - 1) // self.page_size) * self.page_size
+        if self._prefix.limit and condition is None and branches == 1 and reusable:
+            # Cache the delayed codes and effective padding together. The final
+            # prompt column must run to produce a new set of codebook scores.
+            steps = tuple((tuple(codes), valid) for codes, valid in zip(
+                ids[:, :reusable].T.tolist(), mask[0, :reusable].bool().tolist(), strict=True,
+            ))
+            prefix_keys = tuple(steps[i : i + self.page_size] for i in range(0, reusable, self.page_size))
         ready = torch.cuda.current_stream(self.device).record_event() if self.stream is not None else None
         req = _Recording(
             ids,
@@ -146,6 +159,7 @@ class MusicgenDispatch:
             eos,
             torch.zeros(books, dtype=torch.bool, device=ids.device),
             output_pad,
+            prefix_keys,
         )
         with self._condition:
             if self._closed:
@@ -169,13 +183,35 @@ class MusicgenDispatch:
         for req in pending.values():
             req.future.cancel()
 
+    def _admit_prefix(self, request):
+        row = request.rows[0]
+        if row.position != 0:
+            return
+        parent = None
+        for codes in request.prefix_keys:
+            parent = self._prefix.lookup(parent, codes)
+            if parent is None:
+                break
+            row.pages.append(parent)
+            row.position += self.page_size
+
+    def _publish_prefix(self, request, start):
+        row = request.rows[0]
+        for i in range(start // self.page_size, len(request.prefix_keys)):
+            parent = row.pages[i - 1] if i else None
+            codes = request.prefix_keys[i]
+            if (shared := self._prefix.lookup(parent, codes)) is not None:
+                row.pages[i] = shared
+            elif self._prefix.reserve(parent):
+                self._prefix.publish(parent, codes, row.pages[i])
+
     def _advance(self, requests):
         first = requests[0]
         rows = [row for req in requests for row in req.rows]
         branches = len(first.rows)
         past = rows[0].position
-        width = 1 if past else first.ids.size(1)
-        if not past and first.condition is not None and self.model.config.model_type == "musicgen_melody_decoder":
+        width = first.ids.size(1) - past
+        if first.condition is not None and self.config.model_type == "musicgen_melody_decoder":
             width += first.condition.size(1)
         page_count = (past + width + self.page_size - 1) // self.page_size
         for row in rows:
@@ -184,12 +220,12 @@ class MusicgenDispatch:
         for layer in first.cross:
             cross.update(*(torch.cat([req.cross[layer][slot] for req in requests]) for slot in (0, 1)), layer)
             cross.is_updated[layer] = True
-        cache = _MusicCache(_BatchCache(rows, self.page_size, self.model.config.num_hidden_layers), cross)
+        cache = _EncoderDecoderCache(_BatchCache(rows, self.page_size, self.config.num_hidden_layers), cross)
         prepared = [
             self.model.prepare_inputs_for_generation(
                 req.ids,
                 cache=cache,
-                next_sequence_length=1 if past else None,
+                next_sequence_length=width if past else None,
                 attention_mask=req.mask,
                 delay_pattern_mask=req.pattern,
                 codebook_guidance=branches == 2,
@@ -204,7 +240,7 @@ class MusicgenDispatch:
             if prepared[0][key] is not None
         }
         result = self.model(**kwargs, cache=cache, use_cache=True, logits_to_keep=1)
-        scores = result.logits[:, -1].float().reshape(len(requests), branches, self.model.config.num_codebooks, -1)
+        scores = result.logits[:, -1].float().reshape(len(requests), branches, self.config.num_codebooks, -1)
         results = []
         for i, req in enumerate(requests):
             if not past:
@@ -213,6 +249,7 @@ class MusicgenDispatch:
                     req.cross[layer] = _CrossLayer(keys[sl].clone(), values[sl].clone())
             for row in req.rows:
                 row.position += width
+            self._publish_prefix(req, past)
             logits = scores[i, 0]
             if branches == 2:
                 logits = scores[i, 1] + req.guidance * (logits - scores[i, 1])
@@ -230,7 +267,7 @@ class MusicgenDispatch:
                 if bool((keep.sum(-1) != frames).any()):
                     results.append(ValueError("The completed codebooks have different frame counts"))
                 else:
-                    results.append(sequence.masked_select(keep).reshape(1, self.model.config.num_codebooks, frames))
+                    results.append(sequence.masked_select(keep).reshape(1, self.config.num_codebooks, frames))
             else:
                 results.append(None)
         return results
@@ -243,6 +280,8 @@ class MusicgenDispatch:
                     del self._pending[key]
                 if not self._pending:
                     return []
+                for req in self._pending.values():
+                    self._admit_prefix(req)
                 signature = next(iter(self._pending.values())).group()
                 group = list(
                     islice(((k, r) for k, r in self._pending.items() if r.group() == signature), self.max_batch_size)

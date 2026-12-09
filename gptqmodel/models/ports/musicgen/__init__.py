@@ -15,6 +15,7 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.musicgen_inputs import MusicgenInputPreparation, musicgen_positions
 
 from ..native.auto import NativePreTrainedModel
 from ..native.bart.modeling_bart import BartAttention
@@ -83,6 +84,8 @@ class MusicgenDecoderLayer(GradientCheckpointingLayer):
 
 
 class MusicgenDecoder(nn.Module):
+    positions = staticmethod(musicgen_positions)
+
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -92,13 +95,6 @@ class MusicgenDecoder(nn.Module):
         self.layer_norm = nn.LayerNorm(config.hidden_size)
         self.dropout = nn.Dropout(config.dropout)
 
-    def positions(self, x, past):
-        half = x.shape[-1] // 2
-        frequencies = torch.arange(half, device=x.device).float() / (half - 1)
-        times = torch.arange(past, past + x.shape[1], device=x.device)
-        angles = times[:, None] * 10000.0**(-frequencies)
-        embedding = torch.cat([angles.cos(), angles.sin()], dim=-1)
-        return F.pad(embedding, (0, x.shape[-1] % 2)).to(x.dtype)
 
 
 class MusicgenModel(NativePreTrainedModel):
@@ -157,7 +153,7 @@ class MusicgenMelodyModel(MusicgenModel):
     config_class = MusicgenMelodyDecoderConfig
 
 
-class MusicgenForCausalLM(NativePreTrainedModel, GenerationMixin):
+class MusicgenForCausalLM(MusicgenInputPreparation, NativePreTrainedModel, GenerationMixin):
     config_class = MusicgenDecoderConfig
     base_model_prefix = "model"
     _no_split_modules = MusicgenModel._no_split_modules
@@ -177,48 +173,6 @@ class MusicgenForCausalLM(NativePreTrainedModel, GenerationMixin):
 
     def get_output_embeddings(self):
         return self.lm_heads
-
-    def build_delay_pattern_mask(self, input_ids, pad_token_id, max_length):
-        books, channels = self.config.num_codebooks, self.config.audio_channels
-        rows, length = input_ids.shape
-        if rows % books or books % channels:
-            raise ValueError("Codebook rows must form complete audio samples and channel pairs.")
-        tracks = books // channels
-        pattern = input_ids.new_full((rows, max_length), -1)
-        if max_length < 2 * tracks - 1:
-            return input_ids, pattern
-        for index in range(books):
-            delay = index // channels
-            pattern[index::books, :delay] = pad_token_id
-            available = min(length, max_length - delay)
-            pattern[index::books, delay:delay + available] = input_ids[index::books, :available]
-            end_padding = tracks - delay - 1
-            if end_padding:
-                pattern[index::books, -end_padding:] = pad_token_id
-        return pattern[:, :length].clone(), pattern
-
-    def prepare_inputs_for_generation(self, input_ids, next_sequence_length=None, cache=None,
-                                      attention_mask=None, delay_pattern_mask=None, codebook_guidance=False, **kwargs):
-        if delay_pattern_mask is not None:
-            fixed = delay_pattern_mask[:, :input_ids.shape[-1]]
-            input_ids = torch.where(fixed < 0, input_ids, fixed)
-        if next_sequence_length is not None:
-            input_ids = input_ids[:, -next_sequence_length:]
-        if codebook_guidance:
-            input_ids = torch.cat([input_ids, input_ids])
-            if attention_mask is not None:
-                attention_mask = torch.cat([attention_mask, attention_mask])
-        encoder = kwargs.get("encoder_hidden_states")
-        encoder_mask = kwargs.get("encoder_attention_mask")
-        if self.config.model_type == "musicgen_melody_decoder" and cache is not None and cache.get_seq_length():
-            if attention_mask is not None and encoder is not None:
-                prefix = (encoder_mask if encoder_mask is not None else attention_mask.new_ones(encoder.shape[:2]))
-                attention_mask = attention_mask.reshape(encoder.shape[0], -1, attention_mask.shape[-1])[:, 0]
-                attention_mask = torch.cat((prefix, attention_mask), dim=-1)
-            encoder = None
-        return {"input_ids": input_ids, "attention_mask": attention_mask, "cache": cache,
-                "use_cache": kwargs.get("use_cache", True), "encoder_hidden_states": encoder,
-                "encoder_attention_mask": encoder_mask}
 
     @torch.no_grad()
     def generate(self, inputs=None, generation_config=None, **kwargs):

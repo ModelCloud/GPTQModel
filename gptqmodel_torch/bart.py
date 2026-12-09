@@ -30,15 +30,15 @@ class _SelfCache(_AppendCache):
 
 
 class _CrossAttention(nn.Module):
-    def __init__(self, width, heads, index, *, key_bias=True, bias=True, source_width=None):
+    def __init__(self, width, heads, index, *, key_bias=True, bias=True, source_width=None, linear=nn.Linear):
         super().__init__()
         self.heads = heads
         self.index = index
         # Production BART retains encoder_attn in checkpoint precision.
-        self.q_proj = nn.Linear(width, width, bias=bias)
-        self.k_proj = nn.Linear(source_width or width, width, bias=key_bias and bias)
-        self.v_proj = nn.Linear(source_width or width, width, bias=bias)
-        self.out_proj = nn.Linear(width, width, bias=bias)
+        self.q_proj = linear(width, width, bias=bias)
+        self.k_proj = linear(source_width or width, width, bias=key_bias and bias)
+        self.v_proj = linear(source_width or width, width, bias=bias)
+        self.out_proj = linear(width, width, bias=bias)
 
     def split(self, tensor):
         return tensor.unflatten(-1, (self.heads, -1)).transpose(1, 2)

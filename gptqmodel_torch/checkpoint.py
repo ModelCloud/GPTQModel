@@ -446,6 +446,13 @@ def quantize_moshi_temporal_checkpoint(
     )
 
 
+def quantize_musicgen_decoder_checkpoint(source, destination, *, group_size=128, checkpoint_format="gemm"):
+    """Extract and pack the codebook decoder from a MusicGen or MusicGen Melody checkpoint."""
+    return _quantize_checkpoint(
+        source, destination, group_size=group_size, checkpoint_format=checkpoint_format, required_family="musicgen",
+    )
+
+
 def quantize_checkpoint(
     source, destination, *, group_size=128, checkpoint_format="gemm",
     calibration_data=None, damp_percent=0.01, desc_act=False,
@@ -485,7 +492,14 @@ def _quantize_checkpoint(
         raise ValueError("group_size must be one of -1, 16, 32, 64 or 128 for the standalone quantizer")
     from .checkpoint_inspection import read_config
 
-    config = read_config(source).config
+    composite_musicgen = False
+    if required_family == "musicgen":
+        from .musicgen import musicgen_decoder_config
+
+        config, composite_musicgen = musicgen_decoder_config(checkpoint_config(source))
+        required_family = config["model_type"]
+    else:
+        config = read_config(source).config
     composite_moshi = (
         required_family == config["model_type"] == "moshi"
         and config.get("architectures") == ["MoshiForConditionalGeneration"]
@@ -609,6 +623,10 @@ def _quantize_checkpoint(
         from .moshi import moshi_temporal_index
 
         index = moshi_temporal_index(index)
+    if composite_musicgen:
+        from .musicgen import musicgen_decoder_index
+
+        index = musicgen_decoder_index(index)
     index = _model_index(index, model)
     if fp8_block is not None:
         from .fp8_checkpoint import dequantize_block_fp8_index

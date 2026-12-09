@@ -736,6 +736,8 @@ _DECODERS = {
     "arcee": (".decoder_variants", "StandaloneArcee"),
     "whisper": (".whisper", "whisper_decoder_class"),
     "bart": (".bart", "StandaloneBart"),
+    "musicgen_decoder": (".musicgen", "StandaloneMusicgen"),
+    "musicgen_melody_decoder": (".musicgen", "StandaloneMusicgen"),
     "mvp": (".bart", "StandaloneMvp"),
     "trocr": (".bart", "StandaloneTrOCR"),
     "bigbird_pegasus": (".bart", "StandaloneBigBirdPegasus"),
