@@ -17,15 +17,15 @@
 
 
 from huggingface_hub.dataclasses import strict
-
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
+
+from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 
 
 @auto_docstring(checkpoint="THUDM/glm-4-9b-chat")
 @strict
-class GlmConfig(PreTrainedConfig):
+class GlmConfig(TokenClassificationConfig):
     r"""
     Example:
 
