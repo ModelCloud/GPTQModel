@@ -36,7 +36,7 @@ class OmniAudioAttention(nn.Module):
         self.num_key_value_groups = 1
         self.scaling = (config.d_model // self.num_heads) ** -0.5
         self.is_causal = False
-        self.k_proj = nn.Linear(config.d_model, config.d_model, bias=hasattr(config, "conv_chunksize"))
+        self.k_proj = nn.Linear(config.d_model, config.d_model, bias=config.spatial_convolution)
         self.v_proj = nn.Linear(config.d_model, config.d_model)
         self.q_proj = nn.Linear(config.d_model, config.d_model)
         self.out_proj = nn.Linear(config.d_model, config.d_model)
@@ -104,7 +104,7 @@ class OmniAudioEncoder(Qwen2PreTrainedModel):
         self.max_source_positions = config.max_source_positions
         self.embed_scale = width**0.5 if config.scale_embedding else 1.0
         self.dropout = config.dropout
-        self.spatial_conv = hasattr(config, "conv_chunksize")
+        self.spatial_conv = config.spatial_convolution
         if not self.spatial_conv:
             self.conv1 = nn.Conv1d(config.num_mel_bins, width, 3, padding=1)
             self.conv2 = nn.Conv1d(width, width, 3, stride=2, padding=1)
