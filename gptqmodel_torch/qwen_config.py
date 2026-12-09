@@ -276,3 +276,60 @@ def qwen2_moe_config(config):
             for i in range(config["num_hidden_layers"])
         ]
     return config
+
+
+def qwen3_moe_config(config):
+    config = dict(config)
+    count = config.setdefault("num_local_experts", config.get("num_experts", 128))
+    if type(count) is not int or count < 0 or config.get("num_experts", count) != count:
+        raise ValueError("Qwen3MoE expert count must be a consistent nonnegative integer")
+    top_k = _positive_int(config.setdefault("num_experts_per_tok", 8), "num_experts_per_tok")
+    if count and top_k > count:
+        raise ValueError("num_experts_per_tok exceeds num_local_experts")
+    _positive_int(config.setdefault("decoder_sparse_step", 1), "decoder_sparse_step")
+    _positive_int(config.setdefault("moe_intermediate_size", 768), "moe_intermediate_size")
+    if type(config.setdefault("norm_topk_prob", False)) is not bool:
+        raise ValueError("norm_topk_prob must be a boolean")
+    if config.get("mlp_only_layers") is None:
+        config["mlp_only_layers"] = []
+    dense = config["mlp_only_layers"]
+    if not isinstance(dense, list) or any(
+        type(i) is not int or not 0 <= i < config["num_hidden_layers"] for i in dense
+    ):
+        raise ValueError("mlp_only_layers must contain valid layer indices")
+    if config.get("mlp_bias"):
+        raise ValueError("Qwen3MoE requires bias-free MLPs")
+    sliding = config.get("use_sliding_window", False)
+    if type(sliding) is not bool:
+        raise ValueError("use_sliding_window must be a boolean")
+    config["sliding_window"] = config.get("sliding_window", 4096) if sliding else None
+    config.setdefault("num_key_value_heads", 4)
+    config.setdefault("rms_norm_eps", 1e-6)
+    return config
+
+
+def mellum_config(config):
+    config = dict(config)
+    layers = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+    if config.get("layer_types") is None:
+        config["layer_types"] = ["full_attention"] * layers
+    mlp_types = config.get("mlp_layer_types")
+    if mlp_types is None:
+        mlp_types = ["sparse"] * layers
+    if not isinstance(mlp_types, list) or len(mlp_types) != layers or any(
+        kind not in ("dense", "sparse") for kind in mlp_types
+    ):
+        raise ValueError("Mellum mlp_layer_types must declare dense or sparse for each layer")
+    config["mlp_only_layers"] = [index for index, kind in enumerate(mlp_types) if kind == "dense"]
+    config.setdefault("num_experts", config.get("num_local_experts", 64))
+    config.setdefault("moe_intermediate_size", 896)
+    config.setdefault("head_dim", 128)
+    config.setdefault("norm_topk_prob", True)
+    config.setdefault("use_sliding_window", True)
+    config.setdefault("sliding_window", 1024)
+    if config.get("rope_parameters") is None:
+        config["rope_parameters"] = {
+            "full_attention": {"rope_theta": 500000.0},
+            "sliding_attention": {"rope_theta": 10000.0},
+        }
+    return config
