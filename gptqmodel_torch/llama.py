@@ -1050,6 +1050,7 @@ _DECODERS = {
     "roformer": (".bert", "StandaloneBert"),
     "roc_bert": (".bert", "StandaloneBert"),
     "xmod": (".bert", "StandaloneBert"),
+    "git": (".git", "StandaloneGit"),
     "camembert": (".bert", "StandaloneBert"),
     "data2vec-text": (".bert", "StandaloneBert"),
     "roberta": (".bert", "StandaloneBert"),
