@@ -25,6 +25,15 @@ ROOT = Path(__file__).resolve().parents[1]
 PORTS = "gptqmodel.models.ports."
 sys.path.insert(0, str(ROOT))
 
+# Pinned releases whose checkpoint model_type differs from their MODEL_MAP key.
+PUBLISHED_CHECKPOINT_ROUTES = {
+    "marin": {
+        "repository": "marin-community/marin-32b-base",
+        "revision": "f19b346615212ff9a6d92c10861a9cdb100cbf97",
+        "model_type": "qwen3",
+    },
+}
+
 DIFFUSION = {"diffusion_gemma", "dream", "llada2_moe", "nemotron_labs_diffusion"}
 SPECIAL_TASK = {
     "musicgen_decoder": "parallel audio codebooks",
@@ -327,6 +336,7 @@ def inventory():
             "standalone_decoder": standalone,
             "standalone_import_error": standalone_error,
             "standalone_calibrated_gptq": calibrated,
+            "published_checkpoint_route": PUBLISHED_CHECKPOINT_ROUTES.get(key),
             "processor_loader": loader.processor_class,
             "tokenizer_loader": loader.tokenizer_class,
             "framework_groups": sorted(groups),
@@ -356,6 +366,13 @@ def main():
     print(f"Importable standalone decoders: {len(standalone)} ({', '.join(standalone)})")
     calibrated = [key for key, row in rows.items() if row["standalone_calibrated_gptq"]]
     print(f"Standalone calibrated GPTQ plans: {len(calibrated)} ({', '.join(calibrated)})")
+    published = [
+        f"{key} uses {route['model_type']}"
+        for key, row in rows.items()
+        if (route := row["published_checkpoint_route"]) and rows[route["model_type"]]["standalone_decoder"]
+    ]
+    if published:
+        print(f"Published checkpoints using another registered model type: {len(published)} ({', '.join(published)})")
     missing = [k for k, v in rows.items() if not v["standalone_registered"] or not v["standalone_decoder"]]
     print(f"Registry entries without an importable registration: {len(missing)}")
     for key, row in rows.items():

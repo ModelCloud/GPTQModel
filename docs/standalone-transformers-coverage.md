@@ -451,7 +451,9 @@ The summary gives the registry total, declared standalone entries, importable st
 python -c 'import json; r=json.load(open("/tmp/gptqmodel-standalone.json"))["mixtral"]; print(r["model_source"], r["standalone_decoder"], r["architecture_features_in_model_source"])'
 ```
 
-For a completion gate, add `--require-all`. The command writes the entire report, prints every missing or unimportable registration, and exits with status 1 if any remain. This gate measures **selection and import coverage**. It runs before checkpoint loading or model construction.
+For an exact registry-key gate, add `--require-all`. The command writes the entire report, prints every missing or unimportable registration, and exits with status 1 if any remain. This gate measures **selection and import coverage**. It runs before checkpoint loading or model construction.
+
+The report gives the published repository and revision when a pinned checkpoint uses a different model type. Marin-32B Base declares `qwen3` and uses the Qwen3 standalone decoder and calibrated GPTQ plan. The exact-key gate still lists `marin` because the loader rejects that spelling in checkpoint metadata. [Pinned Marin-32B Base config](https://huggingface.co/marin-community/marin-32b-base/blob/f19b346615212ff9a6d92c10861a9cdb100cbf97/config.json)
 
 ## What the audit measures
 
@@ -463,6 +465,7 @@ For a completion gate, add `--require-all`. The command writes the entire report
 | Transitive Transformers symbols and groups | Imports reachable by following explicit Python import statements into other local port modules. These include optional training, processor and generation imports. Dynamic imports and non-port third-party dependencies are outside this scan. Group totals count registry keys and can overlap. |
 | Declared standalone entry, importable standalone class, import error | A separate Python process queries the standalone registry and resolves each model type while refusing imports of `transformers` and `gptqmodel`. A missing module and a missing registry key remain distinguishable. |
 | Standalone calibrated GPTQ | The selected standalone class has a layerwise calibration plan associated with its model type. Conversion validates the plan against the checkpoint's full packed projection set before publishing. |
+| Published checkpoint route | An explicitly pinned release declares a different model type. The target model type's own row reports its standalone class and calibration plan. |
 
 A selected class can still reject a given configuration, quantizer, feature or tensor layout. **End-to-end support** requires a numerical checkpoint test through `gptqmodel_torch.load_checkpoint` in the clean process. Exercise a real single-file or indexed fixture, compare dense or packed logits with the integrated port, then compare cached continuations and the public generation or task output. A tokenizer or media processor, where required, has its own input contract. The framework-free boundary for pretokenized or preprocessed inputs can be tested separately from text or media preprocessing.
 
