@@ -958,6 +958,17 @@ Ergo applies interleaved rotary positions to sliding attention. Global layers us
 
 The pinned MXFP4 checkpoint has 1,275 tensors across 65 shards. Numerical verification uses two original-width sparse layers, three of the original experts, and 96 vocabulary rows. The test uses a shorter sliding window to exercise both attention masks with a bounded prompt. [Ergo MXFP4](https://huggingface.co/Amazon-FMR/Ergo/tree/746d7568105afa62f08e88f7632cef007897e1be)
 
+## Spark X2.5 and X2.6 text generation
+
+The `spark2_5` route uses the released fused QKV names and tied embeddings. AWQ GEMM and GPTQ v2 pack the fused QKV, attention output, and three MLP projections. The optional head gates stay dense. Sequential GPTQ accepts unpadded calibration token IDs and preserves the activation-order group mapping.
+
+| Operation | Previous standalone behavior | Current standalone behavior |
+| --- | --- | --- |
+| Dense checkpoint conversion | Unsupported | AWQ GEMM and GPTQ v2 with optional GPTQ calibration |
+| Cached and continuous decoding | Unsupported | Full and sliding attention share the package dispatcher with per-layer rotary widths |
+
+The decoder keeps the residual stream in FP32 and applies rotary positions from physical cache slots. Sliding layers release pages outside their window while full attention layers keep the entire sequence. Dense checkpoint inputs can use the local Tokenicer wheel with the release's serialized tokenizer. [Spark X2.5 1.7B](https://huggingface.co/XHToken/Spark-X2.5-1.7B/tree/7552f08b85980cb9fe68c29213554293cb79bc07) · [Spark X2.5 4B](https://huggingface.co/XHToken/Spark-X2.5-4B/tree/607bb1f124c3fa3377fdb01a636ef1b76acf7e00) · [Spark X2.6 1.7B](https://huggingface.co/XHToken/Spark-X2.6-1.7B/tree/68502687140ab16c523253f667bc9c74265da7e0) · [Spark X2.6 4B](https://huggingface.co/XHToken/Spark-X2.6-4B/tree/17e5f5b18c36bf32f2a91032070746dc94a7aaf0)
+
 ## Reusing port implementations
 
 Keep the installed Transformers implementation as the development oracle for the integrated surface. Move shared inference code into ordinary modules under `gptqmodel_torch`. Existing integrated ports can import those modules and keep their Transformers-facing config, pretrained-model, processor and output wrappers. The standalone loader imports the shared modules directly. This direction avoids importing `gptqmodel` during standalone startup and avoids installing a substitute package named `transformers`.

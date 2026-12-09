@@ -125,6 +125,7 @@ class _Attention(nn.Module):
     query_projection_name = "q_proj"
     query_projection_multiplier = 1
     fused_qkv = False
+    fused_projection_name = "qkv_proj"
     output_projection_name = "o_proj"
     q_norm_name = "q_norm"
     k_norm_name = "k_norm"
@@ -145,7 +146,7 @@ class _Attention(nn.Module):
         value_width = kv_heads * self.value_head_dim
         if self.fused_qkv:
             self.qkv_sizes = (query_width, key_width, value_width)
-            self.qkv_proj = packed_linear(config, width, sum(self.qkv_sizes), group, bias)
+            self.add_module(self.fused_projection_name, packed_linear(config, width, sum(self.qkv_sizes), group, bias))
         else:
             self.add_module(self.query_projection_name, packed_linear(config, width, query_width, group, bias))
             if owns_kv:
@@ -172,7 +173,7 @@ class _Attention(nn.Module):
 
     def project_qkv(self, x):
         if self.fused_qkv:
-            return self.qkv_proj(x).split(self.qkv_sizes, dim=-1)
+            return getattr(self, self.fused_projection_name)(x).split(self.qkv_sizes, dim=-1)
         return getattr(self, self.query_projection_name)(x), self.k_proj(x), self.v_proj(x)
 
     def position_qk(self, q, k, rotations):
@@ -698,6 +699,7 @@ _DECODERS = {
     "bailing_moe": (".bailing", "StandaloneBailingMoe"),
     "bailing_hybrid": (".bailing_hybrid", "bailing_hybrid_decoder_class"),
     "gpt_oss": (".gpt_oss", "StandaloneGptOss"),
+    "spark2_5": (".spark", "StandaloneSpark"),
     "ergo": (".ergo", "StandaloneErgo"),
     "exaone_moe": (".exaone", "StandaloneExaoneMoe"),
     "hunyuan_v1_dense": (".hunyuan", "StandaloneHunyuan"),

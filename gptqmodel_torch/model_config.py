@@ -120,6 +120,7 @@ def _rope_config(config):
         config["model_type"] not in (
             "nemotron", "stablelm", "glm", "glm4", "glm4_moe", "bamba", "minimax_m2", "laguna", "bailing_moe",
             "minimax_m3_vl_text", "solar_open2", "bailing_hybrid", "recurrent_gemma", "mimo_v2", "mimo_v2_flash", "zaya",
+            "spark2_5",
         )
         and scaling.get("partial_rotary_factor", config.get("partial_rotary_factor", 1.0)) != 1
     ):
@@ -280,10 +281,12 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         "jetmoe": "JetMoE",
         "minimax_m2": "MiniMaxM2",
         "minimax_m3_vl_text": "MiniMaxM3VL",
+        "spark2_5": "Spark2_5",
     }.get(family, family.capitalize())
     mixed_schedule = family in ("afmoe", "exaone_moe", "ergo") or family in (
         "cohere2", "cohere2_moe", "cohere_compass_text", "cwm", "granite_swa", "granitemoe_swa", "mellum",
         "dots1", "laguna", "gpt_oss", "dory", "flint", "mimo_v2", "mimo_v2_flash", "beam", "hy_v3", "ricursive",
+        "spark2_5",
     )
     is_qwen = family in ("mimo", "qwen2", "qwen2_moe", "qwen3")
     if not isinstance(config, dict) or config.get("model_type") != family:
@@ -293,7 +296,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
     if family not in (
         "bitnet", "zamba", "zamba2", "starcoder2", "ministral3", "phimoe", "jais2", "nanochat", "arcee", "nemotron",
         "apertus", "apertus1p5_text", "minicpm", "minicpm3", "hunyuan_v1_dense", "hunyuan_v1_moe", "minimax_m3_vl_text",
-        "recurrent_gemma", "ergo",
+        "recurrent_gemma", "ergo", "spark2_5",
     ) and config.get("hidden_act", "silu") != "silu":
         raise ValueError(f"Standalone{title} requires SiLU")
     window = config.get("sliding_window", 4096 if family == "mistral" else None)
@@ -385,7 +388,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         )
     else:
         windows = (window,) * config["num_hidden_layers"]
-    if family in ("mellum", "dory", "beam"):
+    if family in ("mellum", "dory", "beam", "spark2_5"):
         parameters = config["rope_parameters"]
         if not isinstance(parameters, dict) or (family != "beam" and not set(config["layer_types"]).issubset(parameters)):
             raise ValueError(f"{title} requires rotary parameters for each attention type")
