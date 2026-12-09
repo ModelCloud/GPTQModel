@@ -6,7 +6,8 @@ GPTQ stores group scales as FP16. An asymmetric grid with its zero point at a
 code endpoint decodes the top code as ``maxq * scale``. The FP32 scale can be
 finite while its FP16 rounding makes that product exceed the FP16 maximum, so
 the checkpoint decodes to ``inf``. Packing must lower only those scales to the
-largest FP16 value whose widest code stays finite.
+largest FP16 value whose widest code stays finite when the original endpoint
+would round to finite FP16.
 """
 
 import pytest
@@ -31,7 +32,7 @@ def _fit(bits, weight):
     return grid
 
 
-def _module(bits, device="cpu"):
+def _module(bits):
     return TorchLinear(
         bits=bits,
         group_size=-1,
@@ -43,7 +44,7 @@ def _module(bits, device="cpu"):
         register_buffers=False,
         format=FORMAT.GPTQ,
         name="layer.q_proj",
-    ).to(device)
+    )
 
 
 def _pack(module, method, linear, grid):
@@ -56,6 +57,13 @@ def _pack(module, method, linear, grid):
         module.pack_original(linear, grid.scale, grid.zero, g_idx)
 
 
+def _linear(weight):
+    linear = nn.Linear(IN_FEATURES, OUT_FEATURES, bias=False, device=weight.device, dtype=weight.dtype)
+    with torch.no_grad():
+        linear.weight.copy_(weight)
+    return linear
+
+
 def _widest_code_factor(module, grid):
     """``max(zero, maxq - zero)`` per stored group, in the checkpoint layout."""
 
@@ -63,7 +71,7 @@ def _widest_code_factor(module, grid):
     return torch.maximum(zero, float(module.maxq) - zero)
 
 
-def _extreme_weight(bits):
+def _extreme_weight():
     weight = torch.full((OUT_FEATURES, IN_FEATURES), 10.0, dtype=torch.float16)
     weight[0, 0] = torch.finfo(torch.float16).max
     return weight
@@ -71,10 +79,10 @@ def _extreme_weight(bits):
 
 @pytest.mark.parametrize("bits", [2, 3, 4, 8])
 def test_asymmetric_top_code_decodes_finitely_in_fp16(bits):
-    weight = _extreme_weight(bits)
+    weight = _extreme_weight()
     grid = _fit(bits, weight)
     module = _module(bits)
-    _pack(module, "pack_block", nn.Linear(IN_FEATURES, OUT_FEATURES, bias=False), grid)
+    _pack(module, "pack_block", _linear(weight), grid)
 
     assert module.scales.dtype is torch.float16
     factor = _widest_code_factor(module, grid)
@@ -88,28 +96,35 @@ def test_asymmetric_top_code_decodes_finitely_in_fp16(bits):
     dense = module.dequantize_weight(dtype=torch.float16)
     assert dense.dtype is torch.float16
     assert torch.isfinite(dense).all()
+    assert dense[0, 0] == (module.scales[0, 0] * module.maxq)
 
 
 @pytest.mark.parametrize("bits", [2, 3, 4, 8])
-def test_asymmetric_top_code_decodes_finitely_in_fp16_mixed_sign(bits):
-    weight = torch.full((OUT_FEATURES, IN_FEATURES), 10.0, dtype=torch.float16)
-    weight[0, 0] = torch.finfo(torch.float16).max
-    weight[0, 1] = -torch.finfo(torch.float16).max
+def test_mixed_sign_replay_preserves_selected_codes(bits):
+    weight = _extreme_weight()
+    weight[0, 1] = -FP16_MAX
     grid = _fit(bits, weight)
-    module = _module(bits)
-    _pack(module, "pack_block", nn.Linear(IN_FEATURES, OUT_FEATURES, bias=False), grid)
+    # The fit can exclude an endpoint of a mixed-sign grid. Packing receives
+    # the reconstruction after those code bounds have been applied.
+    codes = ((weight.double() / grid.scale).round() + grid.zero).clamp(grid.code_lo, grid.code_hi)
+    centered_codes = codes - grid.zero
+    replay = (centered_codes * grid.scale).to(torch.float16)
 
-    factor = _widest_code_factor(module, grid)
-    decoded = module.scales.float() * factor
-    assert torch.isfinite(decoded).all()
-    assert decoded.max().item() <= FP16_MAX
+    module = _module(bits)
+    _pack(module, "pack_block", _linear(replay), grid)
+
+    torch.testing.assert_close(module.scales, grid.scale.T.to(torch.float16), rtol=0, atol=0)
+    decoded = module.dequantize_weight(dtype=torch.float32)
+    expected = centered_codes.T.to(decoded) * module.scales.float()
+    torch.testing.assert_close(decoded, expected, rtol=0, atol=0)
+    assert torch.isfinite(decoded.to(torch.float16)).all()
 
 
 def test_ordinary_asymmetric_scale_is_unchanged():
     weight = torch.linspace(-0.5, 0.5, IN_FEATURES, dtype=torch.float16).repeat(OUT_FEATURES, 1)
     grid = _fit(4, weight)
     module = _module(4)
-    _pack(module, "pack_block", nn.Linear(IN_FEATURES, OUT_FEATURES, bias=False), grid)
+    _pack(module, "pack_block", _linear(weight), grid)
 
     expected = grid.scale.T.to(torch.float16)
     assert torch.equal(module.scales, expected)
@@ -128,7 +143,7 @@ def test_symmetric_scale_is_not_lowered():
         in_features=IN_FEATURES, out_features=OUT_FEATURES, bias=False,
         register_buffers=False, format=FORMAT.GPTQ, name="layer.q_proj",
     )
-    _pack(module, "pack_block", nn.Linear(IN_FEATURES, OUT_FEATURES, bias=False), grid)
+    _pack(module, "pack_block", _linear(weight), grid)
     assert torch.equal(module.scales, grid.scale.T.to(torch.float16))
 
 
@@ -137,46 +152,62 @@ def test_all_packers_repair_asymmetric_scale(method):
     if method == "pack_gpu" and not torch.cuda.is_available():
         pytest.skip("pack_gpu requires a CUDA or ROCm device")
     device = "cuda" if method == "pack_gpu" else "cpu"
-    weight = _extreme_weight(4)
+    weight = _extreme_weight().to(device)
     grid = _fit(4, weight)
-    linear = nn.Linear(IN_FEATURES, OUT_FEATURES, bias=False, device=device)
-    with torch.no_grad():
-        linear.weight.copy_(weight.float())
-    module = _module(4, device=device)
-    _pack(module, method, linear, grid)
+    module = _module(4)
+    _pack(module, method, _linear(weight), grid)
 
-    factor = _widest_code_factor(module, grid)
+    factor = _widest_code_factor(module, grid).to(module.scales.device)
     decoded = module.scales.float() * factor
     assert torch.isfinite(decoded).all()
     assert decoded.max().item() <= FP16_MAX
 
 
-def test_helper_leaves_representable_scale_bitwise_identical():
-    from gptqmodel.nn_modules.qlinear import _bound_affine_scale_for_storage
+@pytest.mark.parametrize("method", ["pack_block", "pack_original", "pack_gpu"])
+def test_pack_preserves_wide_asymmetric_grid(method):
+    if method == "pack_gpu" and not torch.cuda.is_available():
+        pytest.skip("pack_gpu requires a CUDA or ROCm device")
+    device = "cuda" if method == "pack_gpu" else "cpu"
+    scale = torch.full((OUT_FEATURES, 1), 8192.0, device=device)
+    zero = torch.zeros_like(scale)
+    linear = nn.Linear(IN_FEATURES, OUT_FEATURES, bias=False, device=device, dtype=torch.bfloat16)
+    with torch.no_grad():
+        linear.weight.zero_()
+        linear.weight[:, 0] = 122880.0
+        linear.weight[:, 1] = 65536.0
 
-    scales = torch.tensor([[1.0, 2.0, 4.0]], dtype=torch.float32)
-    zeros = torch.tensor([[0.0, 8.0, 15.0]], dtype=torch.float32)
-    out = _bound_affine_scale_for_storage(scales, zeros, maxq=15, sym=False)
-    assert torch.equal(out, scales)
+    module = _module(4)
+    g_idx = torch.zeros(IN_FEATURES, dtype=torch.int32, device=device)
+    getattr(module, method)(linear, scale, zero, g_idx)
+
+    torch.testing.assert_close(module.scales, scale.T.to(module.scales), rtol=0, atol=0)
+    decoded = module.dequantize_weight(dtype=torch.float32)
+    torch.testing.assert_close(decoded, linear.weight.detach().T.to(decoded), rtol=0, atol=0)
 
 
-def test_helper_repairs_only_overflowing_lanes():
-    from gptqmodel.nn_modules.qlinear import _bound_affine_scale_for_storage
+@pytest.mark.parametrize("method", ["pack_block", "pack_original", "pack_gpu"])
+def test_pack_repairs_stored_scale_without_moving_code_thresholds(method):
+    if method == "pack_gpu" and not torch.cuda.is_available():
+        pytest.skip("pack_gpu requires a CUDA or ROCm device")
+    device = "cuda" if method == "pack_gpu" else "cpu"
+    scale = torch.full((OUT_FEATURES, 1), 65504 / 15, device=device)
+    zero = torch.zeros_like(scale)
+    # Exercise both endpoint zero points. 6549 is below 1.5 steps of the
+    # supplied scale, but above 1.5 steps of the repaired checkpoint scale.
+    zero[1::2] = 15
+    sign = torch.where(zero == 0, 1, -1)
+    linear = nn.Linear(IN_FEATURES, OUT_FEATURES, bias=False, device=device)
+    with torch.no_grad():
+        linear.weight.zero_()
+        linear.weight[:, :2] = sign * torch.tensor([65504.0, 6549.0], device=device)
 
-    scales = torch.tensor([[4366.93, 1.0]], dtype=torch.float32)
-    zeros = torch.tensor([[0.0, 8.0]], dtype=torch.float32)
-    out = _bound_affine_scale_for_storage(scales, zeros, maxq=15, sym=False)
-    assert out[0, 1].item() == 1.0
-    assert out[0, 0].item() < scales[0, 0].item()
-    assert torch.isfinite(out.to(torch.float16) * torch.tensor([[15.0, 7.0]], dtype=torch.float16)).all()
+    module = _module(4)
+    g_idx = torch.zeros(IN_FEATURES, dtype=torch.int32, device=device)
+    getattr(module, method)(linear, scale, zero, g_idx)
 
-
-def test_unrepresentable_scale_still_fails_closed():
-    from gptqmodel.nn_modules.qlinear import _bound_affine_scale_for_storage
-
-    scales = torch.tensor([[65520.0]], dtype=torch.float32)
-    zeros = torch.tensor([[0.0]], dtype=torch.float32)
-    out = _bound_affine_scale_for_storage(scales, zeros, maxq=15, sym=False)
-    # The scale itself is not representable, so the storage validator keeps
-    # owning that failure instead of silently lowering it.
-    assert torch.equal(out, scales)
+    # 4368 * 15 is the overflow midpoint. 4364 is its FP16 predecessor.
+    assert (module.scales == 4364).all()
+    decoded = module.dequantize_weight(dtype=torch.float32)
+    expected = torch.zeros_like(decoded)
+    expected[:2] = torch.tensor([[65460.0], [4364.0]], device=decoded.device) * sign.T.to(decoded)
+    torch.testing.assert_close(decoded, expected, rtol=0, atol=0)
