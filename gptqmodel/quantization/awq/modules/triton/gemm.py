@@ -288,6 +288,18 @@ def awq_dequantize_triton(
         raise ValueError("AWQ Triton dequantization tensors must be on the same device")
     if not all(t.is_contiguous() for t in (qweight, zeros, scales)):
         raise ValueError("AWQ Triton dequantization tensors must be contiguous")
+    # Triton's tl.arange requires power-of-two extents for both tile axes.
+    for name, size in (("block_size_x", block_size_x), ("block_size_y", block_size_y)):
+        if not isinstance(size, int) or size <= 0 or size & (size - 1):
+            raise ValueError(f"AWQ Triton dequantization {name} ({size}) must be a positive power of two")
+
+    # Each row tile broadcasts one group's zeros and scales. With one group
+    # every tile starts in that group and the row mask covers any partial tail.
+    if scales.shape[0] > 1 and group_size % block_size_y:
+        raise ValueError(
+            f"AWQ Triton dequantization block_size_y ({block_size_y}) must divide "
+            f"group_size ({group_size}) when there are multiple groups"
+        )
 
     # Result tensor:
     # number of rows = same as input tensor

@@ -9,6 +9,7 @@ import torch
 pytest.importorskip("triton")
 
 from gptqmodel.nn_modules.qlinear.gemm_awq_triton import AwqGEMMTritonLinear
+from gptqmodel.quantization.awq.modules.triton import gemm as triton_gemm
 from gptqmodel.quantization.awq.modules.triton.gemm import awq_gemm_triton
 from gptqmodel.quantization.awq.utils.packing_utils import dequantize_gemm
 
@@ -42,6 +43,62 @@ def _make_packed_buffers(bits: int, in_features: int, out_features: int, group_s
         scales,
         bias,
     )
+
+
+@pytest.mark.parametrize(
+    ("in_features", "group_size", "block_size_x", "block_size_y", "message"),
+    [
+        pytest.param(64, 32, 4, 64, "block_size_y.*group_size", id="cross-group"),
+        pytest.param(64, 32, 3, 32, "block_size_x.*power of two", id="non-power-of-two-x"),
+        pytest.param(48, 48, 4, 3, "block_size_y.*power of two", id="non-power-of-two-y"),
+        pytest.param(64, 32, 0, 32, "positive", id="zero-x"),
+        pytest.param(64, 32, 4, -1, "positive", id="negative-y"),
+    ],
+)
+def test_awq_triton_dequant_rejects_invalid_tiles(
+    monkeypatch, in_features, group_size, block_size_x, block_size_y, message
+):
+    groups = in_features // group_size
+    qweight = torch.zeros((in_features, 5), dtype=torch.int32)
+    qzeros = torch.zeros((groups, 5), dtype=torch.int32)
+    scales = torch.ones((groups, 40), dtype=torch.float16)
+
+    def unexpected_launch(_):
+        pytest.fail("invalid tile reached the Triton launch")
+
+    monkeypatch.setattr(triton_gemm, "get_same_device_cm", unexpected_launch)
+    with pytest.raises(ValueError, match=message):
+        triton_gemm.awq_dequantize_triton(
+            qweight, scales, qzeros, block_size_x=block_size_x, block_size_y=block_size_y
+        )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm required for AWQ Triton")
+@pytest.mark.parametrize(
+    ("in_features", "group_size", "block_size_y"),
+    [
+        pytest.param(64, 32, 16, id="aligned-multiple-groups"),
+        pytest.param(48, 48, 32, id="single-group-partial-tail"),
+        pytest.param(24, 24, 32, id="single-group-smaller-than-tile"),
+    ],
+)
+def test_awq_triton_dequant_tile_matches_torch(in_features, group_size, block_size_y):
+    groups, out_features = in_features // group_size, 40
+    codes = torch.arange(in_features * out_features, dtype=torch.int32).view(in_features, out_features) % 16
+    zeros = (torch.arange(groups * out_features, dtype=torch.int32).view(groups, out_features) + 3) % 16
+    scales = torch.arange(1, groups + 1, dtype=torch.float16)[:, None].expand_as(zeros).contiguous()
+    group_indices = torch.arange(in_features) // group_size
+    expected = ((codes - zeros[group_indices]).float() * scales[group_indices].float()).half()
+
+    actual = triton_gemm.awq_dequantize_triton(
+        _pack_awq_tensor(codes, 4).cuda(),
+        scales.cuda(),
+        _pack_awq_tensor(zeros, 4).cuda(),
+        block_size_x=4,
+        block_size_y=block_size_y,
+    )
+
+    torch.testing.assert_close(actual.cpu(), expected, rtol=0, atol=0)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required for AWQ Triton kernel parity test")
