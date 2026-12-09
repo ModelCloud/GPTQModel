@@ -424,6 +424,23 @@ The `minicpm5_moe` route uses the grouped expert decoder, paged KV cache, and th
 
 Reduced-precision MiniCPM5 attention uses the bounded math path shared with Laguna. CUDA projections and normalization use fixed-size row tiles so prefill and cached updates use the same arithmetic.
 
+### A.X-K2
+
+The `axk2` route uses indexed latent attention and the existing grouped experts. The converter preserves the released fused query and output gate layout, including its FP8 scale grid. The query expansion consumes normalized and raw query latents in that order. Attention applies the per-head sigmoid gate before the output projection. The gated layer norms stay floating point. The two FP8 indexer projections expand to BF16 and stay outside the INT4 packing plan, while index-head weights and expert router weights use FP32 arithmetic. [Pinned A.X-K2 release](https://huggingface.co/skt/A.X-K2/tree/52db6630c21d47cee9abdf126d121d4d3abefb33)
+
+The converter accepts floating-point safetensors and the released dynamic block-FP8 checkpoint. It writes weight-only AWQ GEMM, weight-only GPTQ, or activation-calibrated GPTQ. Calibration shares the input Gram between the first query and KV projections. The fused query and gate expansion and the KV expansion each use their own input Gram. Standalone continuous dispatch stores latent KV, rotary keys, and index keys in the existing paged MLA cache.
+
+```mermaid
+flowchart LR
+    A[Released A.X-K2 safetensors] --> B[Resolve fused projection and gated norm names]
+    B --> C[Expand FP8 block values to BF16]
+    C --> D[Pack MLA and expert projections]
+    C --> E[Retain floating indexer and norms]
+    D --> F[Packed A.X-K2 decoder]
+    E --> F
+    F --> G[Paged latent KV and sparse decoding]
+```
+
 ### Routed calibration
 
 Mixtral, OLMoE, PhiMoE, Qwen2-MoE, Qwen3-MoE, Mellum, Cohere2-MoE, and the Granite MoE, Granite MoE Shared, and Granite MoE SWA routes support standalone routed GPTQ. The same calibration phases cover GLM-4 MoE, Sarvam-30B, Solar Open, and dots.llm1. DeepSeek V2 and V3 and Sarvam-105B combine the routed phases with latent attention calibration. Pass `calibration_data` to `quantize_checkpoint` with `checkpoint_format="gptq_v2"` or `"gptq"`. The floating-point router selects experts during calibration. Each expert's gate and up projections share the Gram matrix of its selected token rows. Its down projection uses the activations produced after packing that expert's gate and up projections. The converter independently fits each observed expert and uses weight-only round-to-nearest for expert projections that receive no calibration rows.

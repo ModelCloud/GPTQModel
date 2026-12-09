@@ -9,7 +9,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .attention import eager_gqa
+from .attention import eager_gqa, split_heads
 from .checkpoint import CheckpointIndexView
 from .llama import _MLP, _Layer, _positive_int, _RMSNorm, _StandaloneDecoder, packed_linear
 from .mixtral import apply_experts, normalize_expert_index
@@ -19,6 +19,8 @@ from .nn import apply_rotary_prefix
 
 class _LatentAttention(nn.Module):
     output_projection_name = "o_proj"
+    query_expansion_name = "q_b_proj"
+    fused_query_gate = False
     norm_class = _RMSNorm
     indexed_attention = False
 
@@ -39,7 +41,10 @@ class _LatentAttention(nn.Module):
         else:
             self.q_a_proj = packed_linear(config, width, rank, group, bias)
             self.q_a_layernorm = self.norm_class(rank, 1e-6)
-            self.q_b_proj = packed_linear(config, rank, query_width, group, False)
+            if self.fused_query_gate:
+                rank *= 2
+                query_width += heads * self.value_width
+            self.add_module(self.query_expansion_name, packed_linear(config, rank, query_width, group, False))
         self.kv_a_proj_with_mqa = packed_linear(config, width, self.latent_width + self.rope_width, group, bias)
         self.kv_a_layernorm = self.norm_class(self.latent_width, 1e-6)
         self.kv_b_proj = packed_linear(
@@ -65,14 +70,18 @@ class _LatentAttention(nn.Module):
             latent, kr = cache.update(latent, kr, self.index)
         return latent, kr, mask
 
+    def expand_query(self, normalized, compressed):
+        return split_heads(self.q_b_proj(normalized), self.key_width + self.rope_width), None
+
     def forward(self, x, rotations, mask, cache, *, index_selection=None):
-        query_residual = None
+        query_residual = gate = None
         if hasattr(self, "q_proj"):
-            query = self.q_proj(x)
+            query = split_heads(self.q_proj(x), self.key_width + self.rope_width)
         else:
-            query_residual = self.q_a_layernorm(self.q_a_proj(x))
-            query = self.q_b_proj(query_residual)
-        query = query.unflatten(-1, (self.heads, -1)).transpose(1, 2)
+            compressed = self.q_a_proj(x)
+            query_residual = self.q_a_layernorm(compressed)
+            query, gate = self.expand_query(query_residual, compressed)
+        query = query.transpose(1, 2)
         q, qr = query.split((self.key_width, self.rope_width), dim=-1)
         latent, kr = self.kv_a_proj_with_mqa(x).unsqueeze(1).split((self.latent_width, self.rope_width), dim=-1)
         qr, kr = self.rotate(qr, rotations), self.rotate(kr, rotations)
@@ -89,7 +98,7 @@ class _LatentAttention(nn.Module):
             context = F.scaled_dot_product_attention(
                 query, key, value, attn_mask=mask, scale=self.scale, is_causal=mask is None and q.size(2) > 1
             ).transpose(1, 2)
-        return self.project_context(x, context)
+        return self.project_context(x, context if gate is None else context * gate.sigmoid())
 
     def project_context(self, x, context):
         return getattr(self, self.output_projection_name)(context.flatten(2))

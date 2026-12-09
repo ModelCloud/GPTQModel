@@ -2,17 +2,20 @@
 # SPDX-License-Identifier: Apache-2.0
 """GLM-5 sparse MLA with full or shared indexers."""
 
-from .deepseek import _fp32_router_keys, _RoutedMLP
-from .deepseek_v32 import StandaloneDeepseekV32, _IndexedAttention, _IndexedLayer, _Indexer, _IndexSelection
+from .deepseek import _RoutedMLP
+from .deepseek_v32 import (
+    StandaloneDeepseekV32,
+    _fp32_indexed_router_keys,
+    _IndexedAttention,
+    _IndexedLayer,
+    _IndexSelection,
+    _ScaledIndexer,
+)
 from .llama import _positive_int
-from .mla import glm_index_scores
 
 
-class _GlmIndexer(_Indexer):
+class _GlmIndexer(_ScaledIndexer):
     input_interleaved = True
-
-    def combine_scores(self, dot, weights):
-        return glm_index_scores(dot, weights, self.head_dim)
 
 
 class _GlmAttention(_IndexedAttention):
@@ -69,10 +72,7 @@ class StandaloneGlmMoeDsa(StandaloneDeepseekV32):
             "index_n_heads": 32, "n_group": 1, "topk_group": 1, **config, "indexer_types": indexers,
         })
         self.has_shared_indexers = "shared" in indexers
-        self.keep_in_fp32 = _fp32_router_keys(self) | {
-            f"model.layers.{index}.self_attn.indexer.weights_proj.weight"
-            for index, kind in enumerate(indexers) if kind == "full"
-        }
+        self.keep_in_fp32 = _fp32_indexed_router_keys(self)
 
     def initial_layer_inputs(self):
         return {"index_selection": _IndexSelection()} if self.has_shared_indexers else {}

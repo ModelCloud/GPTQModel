@@ -248,7 +248,7 @@ def test_mixtral_calibrates_routed_experts_in_a_clean_process(tmp_path, checkpoi
     ("klear", 26), ("klear_no_shared", 23),
     ("deepseek_v2", 28), ("deepseek_v2_lite", 26), ("deepseek_v3", 28), ("sarvam_mla", 26),
     ("deepseek_v3_fp8", 28), ("kimi_k2_fp8", 28),
-    ("glm_moe_dsa_fp8", 32), ("glm_moe_dsa_shared_fp8", 60),
+    ("glm_moe_dsa_fp8", 32), ("glm_moe_dsa_shared_fp8", 60), ("axk2_fp8", 28),
 ])
 def test_routed_calibration_plans_pack_all_projections(tmp_path, family, expected_projections):
     _worker(tmp_path, family, str(expected_projections))
@@ -338,6 +338,7 @@ def _run_family(root, family, expected_projections):
         "kimi_k2": {**mla, "hidden_size": 64, "n_group": 1},
         "glm_moe_dsa": {**mla, "index_n_heads": 4, "index_head_dim": 16, "index_topk": 3,
                        "num_nextn_predict_layers": 1},
+        "axk2": {**mla, "index_n_heads": 4, "index_head_dim": 16, "index_topk": 3, "gated_norm_rank": 8},
         "sarvam_mla": {**mla, "q_lora_rank": None, "n_group": 1, "num_experts": 4, "num_shared_experts": 1},
         "qwen3_moe": {"mlp_only_layers": [0]},
         "klear": {"mlp_only_layers": [0], "moe_intermediate_size": 64},
@@ -366,8 +367,15 @@ def _run_family(root, family, expected_projections):
     if config["model_type"] == "klear":
         source_config = dict(config, model_type="Klear", architectures=["KlearMoeForCausalLM"])
     if fp8:
-        checkpoint, weights, metadata = _block_fp8_fixture(weights, projections)
+        fp8_projections = projections.union(getattr(shell, "unpacked_fp8_projections", ()))
+        checkpoint, weights, metadata = _block_fp8_fixture(weights, fp8_projections)
         source_config = {**config, "quantization_config": metadata}
+    if family == "axk2":
+        checkpoint = {
+            name.replace(".self_attn.q_gate_proj.", ".self_attn.q_b_proj.")
+                .replace(".mlp.fc1.", ".W_down.").replace(".mlp.fc2.", ".W_up."): tensor
+            for name, tensor in checkpoint.items()
+        }
     (source / "config.json").write_text(json.dumps(source_config))
     mtp = f"model.layers.{config['num_hidden_layers']}.eh_proj.weight"
     if family in {"glm4_moe", "deepseek_v3", "glm_moe_dsa"}:
@@ -395,6 +403,8 @@ def _run_family(root, family, expected_projections):
         for name, tensor in checkpoint.items():
             if name.endswith((".coefficient.weight", ".coefficient.bias", ".expert_bias", ".mlp.gate.weight")):
                 torch.testing.assert_close(packed[name], tensor, atol=0, rtol=0)
+    elif family == "axk2":
+        assert all(torch.equal(packed[name], weights[name]) for name in shell.unpacked_fp8_projections)
     if mtp in checkpoint:
         assert mtp not in packed
     if fp8:

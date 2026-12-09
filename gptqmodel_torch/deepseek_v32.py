@@ -7,8 +7,9 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
-from .deepseek import StandaloneDeepseekV3, _DeepseekLayer, _LatentAttention
+from .deepseek import StandaloneDeepseekV3, _DeepseekLayer, _fp32_router_keys, _LatentAttention
 from .llama import _positive_int, packed_linear
+from .mla import scaled_index_scores
 from .nn import apply_rotary_prefix
 
 
@@ -21,6 +22,7 @@ class _IndexSelection:
 
 class _Indexer(nn.Module):
     input_interleaved = False
+    pack_projections = True
 
     def __init__(self, config, group):
         super().__init__()
@@ -28,6 +30,7 @@ class _Indexer(nn.Module):
         self.head_dim = config["index_head_dim"]
         self.heads = config["index_n_heads"]
         self.top_k = config["index_topk"]
+        group = group if self.pack_projections else None
         self.wq_b = packed_linear(config, config["q_lora_rank"], self.heads * self.head_dim, group, False)
         self.wk = packed_linear(config, width, self.head_dim, group, False)
         self.k_norm = nn.LayerNorm(self.head_dim, eps=1e-6)
@@ -56,6 +59,18 @@ class _Indexer(nn.Module):
 
     def combine_scores(self, dot, weights):
         return (dot.relu() * weights.transpose(1, 2).unsqueeze(-1)).sum(1)
+
+
+class _ScaledIndexer(_Indexer):
+    def combine_scores(self, dot, weights):
+        return scaled_index_scores(dot, weights, self.head_dim)
+
+
+def _fp32_indexed_router_keys(model):
+    return _fp32_router_keys(model) | {
+        f"model.layers.{index}.self_attn.indexer.weights_proj.weight"
+        for index, layer in enumerate(model.model.layers) if layer.self_attn.indexer is not None
+    }
 
 
 class _IndexedAttention(_LatentAttention):
