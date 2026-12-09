@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Standalone Kolibri decoders with released-layout checkpoint conversion."""
 
+from dataclasses import dataclass, field
+
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -42,7 +44,9 @@ class _KolibriAttention(_Attention):
         source = config["kv_source_layers"][index]
         super().__init__(config, index, heads, kv_heads, head_dim, group, owns_kv=source == index)
         self.source = source
-        self.store = any(value == index for value in config["kv_source_layers"][index + 1:])
+        later_sources = config["kv_source_layers"][index + 1:]
+        self.store = index in later_sources
+        self.last_consumer = source != index and source not in later_sources
         kind = config["layer_types"][index]
         self.indexer = KolibriIndex(config, index) if kind == "indexed_attention" else None
         self.q_norm = _RMSNorm(head_dim, config["rms_norm_eps"])
@@ -50,13 +54,13 @@ class _KolibriAttention(_Attention):
             self.k_norm = _RMSNorm(head_dim, config["rms_norm_eps"])
         self.use_rope = kind == "sliding_attention" or (kind == "full_attention" and config["sliding_window"] is None)
 
-    def forward(self, hidden, rotations, mask, cache, *, shared, pool, timeline):
+    def forward(self, hidden, rotations, mask, cache, *, shared, pool, timeline, commit=True):
         q = self.q_norm(split_heads(self.q_proj(hidden), self.head_dim)).transpose(1, 2)
         if self.source == self.index:
             k = self.k_norm(split_heads(self.k_proj(hidden), self.head_dim)).transpose(1, 2)
             v = split_heads(self.v_proj(hidden), self.head_dim).transpose(1, 2)
             q, k, v = self.position_and_cache(q, k, v, rotations if self.use_rope else None, cache)
-            if self.store:
+            if self.store and commit:
                 shared[self.index] = k, v
         else:
             k, v = shared[self.source]
@@ -86,6 +90,13 @@ class _KolibriLayer(nn.Module):
         hidden = hidden + self.post_self_attn_layernorm(attended)
         hidden = hidden + self.post_mlp_layernorm(self.mlp(self.post_attention_layernorm(hidden)))
         return hidden, pool
+
+
+@dataclass
+class _KolibriLayerState:
+    timeline: IndexedTimeline | None
+    shared: dict[int, tuple[torch.Tensor, torch.Tensor]] = field(default_factory=dict)
+    pool: torch.Tensor | None = None
 
 
 def _layer_indices(values, count, name):
@@ -202,13 +213,27 @@ class StandaloneKolibri1(_StandaloneDecoder):
             self.config["num_local_experts"], self.config["hidden_size"], self.config["moe_intermediate_size"], self.family,
         )
 
+    def initial_layer_state(self, hidden, mask=None, cache=None):
+        timeline = IndexedTimeline(hidden, mask, cache) if self.indexed and None in self.layer_windows else None
+        return _KolibriLayerState(timeline)
+
+    def run_layer(self, layer, hidden, rotations, mask, cache, state, *, commit=True):
+        attention = layer.self_attn
+        selector = attention.indexer is not None and attention.indexer.make_pool
+        pool = None if selector else state.pool
+        hidden, pool = layer(
+            hidden, rotations, mask, cache, shared=state.shared, pool=pool, timeline=state.timeline, commit=commit,
+        )
+        if commit:
+            state.pool = pool
+            if attention.last_consumer:
+                del state.shared[attention.source]
+        return hidden
+
     def run_layers(self, x, input_ids, rotations, masks, cache):
-        timeline = IndexedTimeline(x, masks.get(None), cache) if self.indexed and None in masks else None
-        pool, shared = None, {}
-        for index, (layer, window) in enumerate(zip(self.model.layers, self.layer_windows, strict=True)):
-            if index in self.config["index_layers"]:
-                pool = None
-            x, pool = layer(x, rotations, masks[window], cache, shared=shared, pool=pool, timeline=timeline)
+        state = self.initial_layer_state(x, masks.get(None), cache)
+        for layer, window in zip(self.model.layers, self.layer_windows, strict=True):
+            x = self.run_layer(layer, x, rotations, masks[window], cache, state)
         return x
 
 
