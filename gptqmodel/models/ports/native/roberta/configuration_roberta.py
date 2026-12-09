@@ -17,7 +17,6 @@
 """RoBERTa configuration"""
 
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
 
@@ -45,6 +44,8 @@ class RobertaConfig(PreTrainedConfig):
 
     vocab_size: int = 50265
     hidden_size: int = 768
+    embedding_size: int | None = None
+    input_embedding_size: int | None = None
     num_hidden_layers: int = 12
     num_attention_heads: int = 12
     intermediate_size: int = 3072
@@ -63,6 +64,13 @@ class RobertaConfig(PreTrainedConfig):
     is_decoder: bool = False
     add_cross_attention: bool = False
     tie_word_embeddings: bool = True
+
+    def __post_init__(self, **kwargs):
+        if self.embedding_size is None:
+            self.embedding_size = self.hidden_size
+        if self.input_embedding_size is None:
+            self.input_embedding_size = self.embedding_size
+        super().__post_init__(**kwargs)
 
 
 __all__ = ["RobertaConfig"]
