@@ -8,7 +8,7 @@ from torch.nn import functional as F
 
 from .activations import ACT2FN
 from .attention import _ATTENTION_SCORE_ELEMENTS
-from .llama import StandaloneQwen2, _positive_float, _positive_int
+from .llama import StandaloneQwen2, _positive_float, _positive_int, _UnpaddedCausalMask
 from .llava import _ImageTokenDecoder, _normalize_image_checkpoint_index
 
 
@@ -25,6 +25,14 @@ class _GridAttention(nn.Module):
         self.rel_pos_h = nn.Parameter(torch.zeros(shape)) if config["use_rel_pos"] else None
         self.rel_pos_w = nn.Parameter(torch.zeros(shape)) if config["use_rel_pos"] else None
 
+    @staticmethod
+    def relative_positions(table, size):
+        length = 2 * size - 1
+        if table.size(0) != length:
+            table = F.interpolate(table.T[None], size=length, mode="linear", align_corners=False)[0].T
+        index = torch.arange(size, device=table.device)
+        return table[index[:, None] - index + size - 1]
+
     def forward(self, grid):
         batch, height, width, channels = grid.shape
         count = height * width
@@ -34,10 +42,8 @@ class _GridAttention(nn.Module):
         rows = max(1, _ATTENTION_SCORE_ELEMENTS // (batch * self.heads * count))
         result = torch.empty_like(query)
         if self.rel_pos_h is not None:
-            row = torch.arange(height, device=grid.device)
-            col = torch.arange(width, device=grid.device)
-            vertical = self.rel_pos_h[row[:, None] - row + height - 1]
-            horizontal = self.rel_pos_w[col[:, None] - col + width - 1]
+            vertical = self.relative_positions(self.rel_pos_h, height)
+            horizontal = self.relative_positions(self.rel_pos_w, width)
         for start in range(0, count, rows):
             stop = min(count, start + rows)
             tile = query[:, :, start:stop]
@@ -113,7 +119,13 @@ class _PatchTower(nn.Module):
         patch = self.patch_embed.projection
         grid = patch(pixels.to(patch.weight)).movedim(1, -1)
         if self.pos_embed is not None:
-            grid = grid + self.pos_embed
+            positions = self.pos_embed
+            if positions.shape[1:3] != grid.shape[1:3]:
+                positions = F.interpolate(
+                    positions.movedim(-1, 1).float(), size=grid.shape[1:3], mode="bicubic",
+                    align_corners=False, antialias=True,
+                ).movedim(1, -1).to(grid.dtype)
+            grid = grid + positions
         for block in self.layers:
             grid = block(grid)
         neck = self.neck
@@ -133,17 +145,17 @@ class _PatchProjector(nn.Module):
         return self.multimodal_projector(features.flatten(2).transpose(1, 2))
 
 
-def _vision_config(config):
+def _vision_config(config, model_type="got_ocr2_vision", family="GOT-OCR2"):
     if config is not None and not isinstance(config, dict):
-        raise ValueError("Expected a GOT-OCR2 vision configuration")
+        raise ValueError(f"Expected a {family} vision configuration")
     vision = {
         "hidden_size": 768, "output_channels": 256, "num_hidden_layers": 12, "num_attention_heads": 12,
         "num_channels": 3, "image_size": 1024, "patch_size": 16, "hidden_act": "gelu", "layer_norm_eps": 1e-6,
         "qkv_bias": True, "use_abs_pos": True, "use_rel_pos": True, "window_size": 14,
         "global_attn_indexes": (2, 5, 8, 11), "mlp_dim": 3072, **(config or {}),
     }
-    if vision.get("model_type") not in (None, "", "got_ocr2_vision"):
-        raise ValueError("Expected a GOT-OCR2 vision configuration")
+    if vision.get("model_type") not in (None, "", model_type):
+        raise ValueError(f"Expected a {family} vision configuration")
     for field in (
         "hidden_size", "output_channels", "num_hidden_layers", "num_attention_heads", "num_channels",
         "image_size", "patch_size", "mlp_dim",
@@ -151,27 +163,22 @@ def _vision_config(config):
         _positive_int(vision[field], f"vision_config.{field}")
     _positive_float(vision["layer_norm_eps"], "vision_config.layer_norm_eps")
     if vision["image_size"] % vision["patch_size"] or vision["hidden_size"] % vision["num_attention_heads"]:
-        raise ValueError("GOT-OCR2 image and attention dimensions must divide into whole patches and heads")
+        raise ValueError(f"{family} image and attention dimensions must divide into whole patches and heads")
     if type(vision["window_size"]) is not int or vision["window_size"] < 0:
-        raise ValueError("GOT-OCR2 window_size must be a nonnegative integer")
+        raise ValueError(f"{family} window_size must be a nonnegative integer")
     indexes = vision["global_attn_indexes"]
     if not isinstance(indexes, (list, tuple)) or any(type(index) is not int or index < 0 for index in indexes):
-        raise ValueError("GOT-OCR2 global_attn_indexes must contain nonnegative integers")
+        raise ValueError(f"{family} global_attn_indexes must contain nonnegative integers")
     for field in ("qkv_bias", "use_abs_pos", "use_rel_pos"):
         if type(vision[field]) is not bool:
-            raise ValueError(f"GOT-OCR2 {field} must be a boolean")
+            raise ValueError(f"{family} {field} must be a boolean")
     if vision["hidden_act"] not in ACT2FN:
-        raise ValueError("Unsupported GOT-OCR2 vision activation")
+        raise ValueError(f"Unsupported {family} vision activation")
     return vision
 
 
-class _GotOcr2Text(StandaloneQwen2):
-    def padding_attention_mask(self, causal, padding, dtype):
-        queries, keys = causal.shape
-        if (queries == keys or queries == 1) and padding.bool().all():
-            # Select the same SDPA path for paged and direct unpadded decoding.
-            return None
-        return super().padding_attention_mask(causal, padding, dtype)
+class _GotOcr2Text(_UnpaddedCausalMask, StandaloneQwen2):
+    pass
 
 
 class StandaloneGotOcr2(_ImageTokenDecoder):

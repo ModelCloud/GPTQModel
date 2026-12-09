@@ -120,12 +120,13 @@ class _RoutedMLP(nn.Module):
     inactive_router_score = 0
     router_bias_path = "gate.e_score_correction_bias"
     stable_routing = False
+    softmax_routing = False
 
     def __init__(self, config, group):
         super().__init__()
         self.config = config
         count = config["n_routed_experts"]
-        self.v2 = config["model_type"] == "deepseek_v2"
+        self.v2 = self.softmax_routing or config["model_type"] == "deepseek_v2"
         self.gate = nn.Linear(config["hidden_size"], count, bias=False)
         if not self.v2:
             module, _, name = self.router_bias_path.rpartition(".")
