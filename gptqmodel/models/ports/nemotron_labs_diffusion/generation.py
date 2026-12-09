@@ -106,7 +106,7 @@ class DiffusionGenerationMixin:
         if block_length < 1 or max_new_tokens % block_length:
             raise ValueError("max_new_tokens must be divisible by positive block_length")
         if eos_token_id is None:
-            eos_token_id = getattr(self.config, "eos_token_id", None)
+            eos_token_id = self.config.eos_token_id
         mask_id = self.mask_token_id
 
         x_accum = prompt_ids.clone()
@@ -259,7 +259,7 @@ class DiffusionGenerationMixin:
         diffusion_lm = False
 
         if eos_token_id is None:
-            eos_token_id = getattr(self.config, 'eos_token_id', None)
+            eos_token_id = self.config.eos_token_id
 
         _validate_decode(prompt_ids, max_new_tokens, temperature)
         device = prompt_ids.device
@@ -359,7 +359,7 @@ class DiffusionGenerationMixin:
 
         token_mask_id = mask_token_id if mask_token_id is not None else self.config.mask_token_id
         if eos_token_id is None:
-            eos_token_id = getattr(self.config, "eos_token_id", None)
+            eos_token_id = self.config.eos_token_id
 
         _validate_decode(prompt_ids, max_new_tokens, temperature)
         device = prompt_ids.device
