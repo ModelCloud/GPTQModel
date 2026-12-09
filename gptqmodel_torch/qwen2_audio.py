@@ -8,7 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .checkpoint import rename_checkpoint_prefixes
+from .audio_text import normalize_audio_checkpoint
 from .llama import StandaloneQwen2
 from .llava import _activation, _ImageTokenDecoder, _ModalPrefill
 from .log_mel_encoder import LogMelEncoder
@@ -136,13 +136,7 @@ class StandaloneQwen2Audio(_ImageTokenDecoder):
 
     @staticmethod
     def normalize_checkpoint_index(index):
-        aliases = (
-            ("language_model.model.", "model.language_model."),
-            ("language_model.lm_head.", "lm_head."),
-            ("multi_modal_projector.", "model.multi_modal_projector."),
-            ("audio_tower.", "model.audio_tower."),
-        )
-        return rename_checkpoint_prefixes(index, aliases, "Qwen2-Audio")
+        return normalize_audio_checkpoint(index, "Qwen2-Audio")
 
     @staticmethod
     def _lengths(feature_attention_mask):

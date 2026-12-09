@@ -160,6 +160,34 @@ Input features have shape `[1, num_mel_bins, 2 * max_source_positions]`. The enc
 
 For a decoder-only `WhisperForCausalLM` checkpoint, supply `input_ids` directly. To condition on already encoded audio, pass `encoder_outputs=(hidden_states,)` to each forward call or `processor_inputs={"encoder_outputs": (hidden_states,)}` once at dispatch submission. Each source has shape `[1, source_length, d_model]`. Omit the source for text-only generation. A dispatcher can interleave both kinds of request.
 
+## Decode text from prepared Voxtral audio
+
+Convert a local Voxtral Mini 3B or Small 24B checkpoint with `quantize_checkpoint` and load it with `load_checkpoint`. AWQ GEMM and GPTQ v2 pack the Llama text projections and keep the audio tower and projector dense. The 13 pinned shard headers contain 762 Mini tensors and 852 Small tensors. [Voxtral Mini 3B](https://huggingface.co/mistralai/Voxtral-Mini-3B-2507/tree/3060fe34b35ba5d44202ce9ff3c097642914f8f3) · [Voxtral Small 24B](https://huggingface.co/mistralai/Voxtral-Small-24B-2507/tree/da5b42409f279fdd92febee0511a6c32828569c1)
+
+For the published checkpoints, `input_features` has shape `[segments, 128, 3000]`. Supply prompt token IDs with 375 audio placeholders per segment in recording order. The audio placeholder ID is 24. Pass the log-Mel features directly to the model for one prefill or at dispatch submission for continuous decoding. The dispatcher encodes the audio once and keeps its KV cache local to the request, including when other recordings have the same prompt IDs.
+
+```python
+dispatcher = model.continuous_dispatch(page_size=32)
+dispatcher.submit(
+    "recording",
+    prompt_ids,
+    max_new_tokens=32,
+    processor_inputs={"input_features": input_features},
+)
+for _ in range(32):
+    for request_id, token, done in dispatcher.step():
+        print(request_id, token, done)
+```
+
+```mermaid
+flowchart LR
+    A[Prepared log-Mel segments] --> B[LogMelEncoder]
+    B --> C[Voxtral audio projector]
+    C --> D[Audio placeholder embeddings]
+    D --> E[Packed Llama decoder]
+    E --> F[Request-local paged KV and continuous decode]
+```
+
 ## Inspect checkpoint configs and packed tensors
 
 The standalone wheel can resolve a local config for every model type registered in GPT-QModel. Pass one or more checkpoint directories to inspect them in bulk. Each directory produces one JSON record. A failed inspection sets a nonzero exit status after the remaining directories have been inspected.

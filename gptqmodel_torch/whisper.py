@@ -18,7 +18,7 @@ from .outputs import BackboneOutput
 class _WhisperEncoder(LogMelEncoder):
     def forward(self, input_features, attention_mask=None, return_dict=True):
         # Whisper includes padded mel frames in acoustic attention.
-        output = BackboneOutput(self.layer_norm(self.encode_frames(input_features)))
+        output = BackboneOutput(super().forward(input_features))
         return output if return_dict else output.to_tuple()
 
 
