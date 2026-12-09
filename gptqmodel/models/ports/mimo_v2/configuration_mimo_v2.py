@@ -233,6 +233,13 @@ class MiMoV2Config(PretrainedConfig):
             vision["vit_window_attn_types"] = vision.get("vit_window_attn_types") or [-1] * vision["depth"]
             vision["in_channels"] = vision.get("in_channels") or vision.get("in_chans", 3)
         self.audio_config = _to_plain_dict(audio_config)
+        if self.audio_config:
+            self.audio_config.setdefault("input_full_attention", True)
+            self.audio_config.setdefault("input_local_hidden_dropout", 0.0)
+            self.audio_config.setdefault("rope_theta", 640000.0)
+            self.audio_config.setdefault("partial_rotary_factor", 1.0)
+            self.audio_config.setdefault("add_post_norm", True)
+            self.audio_config.setdefault("projection_layers", 2)
         self.processor_config = _to_plain_dict(processor_config)
         self.image_token_id = image_token_id
         self.video_token_id = video_token_id

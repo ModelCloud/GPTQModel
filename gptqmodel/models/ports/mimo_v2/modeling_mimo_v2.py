@@ -944,7 +944,7 @@ class MiMoAudioEncoder(nn.Module):
         self.group_size = config.group_size
         self.input_local_dim = config.input_local_dim
         self.out_hidden_size = config.out_hidden_size
-        self.input_full_attention = getattr(config, "input_full_attention", True)
+        self.input_full_attention = config.input_full_attention
 
         input_local_config = Qwen2Config(
             hidden_size=config.input_local_dim,
@@ -952,17 +952,17 @@ class MiMoAudioEncoder(nn.Module):
             num_attention_heads=config.input_local_attn_heads,
             num_key_value_heads=config.input_local_attn_heads,
             intermediate_size=config.input_local_intermediate_size,
-            attention_dropout=getattr(config, "input_local_hidden_dropout", 0.0),
-            rope_theta=getattr(config, "rope_theta", 640000.0),
-            partial_rotary_factor=getattr(config, "partial_rotary_factor", 1.0),
+            attention_dropout=config.input_local_hidden_dropout,
+            rope_theta=config.rope_theta,
+            partial_rotary_factor=config.partial_rotary_factor,
         )
         self.input_local_transformer = Qwen2Model(input_local_config)
 
-        if not getattr(config, "add_post_norm", True):
+        if not config.add_post_norm:
             self.input_local_transformer.norm = nn.Identity()
 
         proj_in = self.input_local_dim * self.group_size
-        projection_layers = getattr(config, "projection_layers", 2)
+        projection_layers = config.projection_layers
         if projection_layers == 1:
             self.projection = nn.Linear(proj_in, self.out_hidden_size, bias=False)
         elif projection_layers == 2:
