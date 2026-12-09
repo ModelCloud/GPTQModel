@@ -2,8 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Encode WavTokenizer waveforms into a single Euclidean codebook."""
 
-from math import prod
-
 import torch
 import torch.nn.functional as F
 from torch import nn
@@ -103,7 +101,6 @@ class WavTokenizerEncoder(nn.Module):
             or type(residuals) is not int or residuals < 0
         ):
             raise ValueError("Apertus requires a mono WavTokenizer encoder with a matching codebook width")
-        self.hop_length = prod(ratios)
         self.codebook_size = config["codebook_size"]
         width = config["num_filters"]
         layers = [_FramedConv(config, 1, width, config["kernel_size"])]

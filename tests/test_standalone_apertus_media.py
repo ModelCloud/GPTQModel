@@ -107,14 +107,13 @@ def test_apertus15_packed_media_codes_calibration_and_dispatch(tmp_path, path, d
     expected = {}
     for key, prompt, options in (("first", ids, media), ("second", ids, alt), ("text", text, {})):
         if options:
-            assert torch.equal(
-                model.get_image_tokens(options["pixel_values"], options["image_sizes"]),
-                reference.model.get_image_tokens(options["pixel_values"], options["image_sizes"]),
-            )
-            assert torch.equal(
-                model.get_audio_tokens(options["input_features"], options["feature_attention_mask"]),
-                reference.model.get_audio_tokens(options["input_features"], options["feature_attention_mask"]),
-            )
+            images = options["pixel_values"], options["image_sizes"]
+            audio = options["input_features"], options["feature_attention_mask"]
+            image_codes = reference.model.get_image_tokens(*images)
+            audio_codes = reference.model.get_audio_tokens(*audio)
+            for actual in (model, half):
+                assert torch.equal(actual.get_image_tokens(*images), image_codes)
+                assert torch.equal(actual.get_audio_tokens(*audio), audio_codes)
         want = reference(prompt, **options, use_cache=True)
         got = model(prompt, **options, use_cache=True)
         torch.testing.assert_close(got.logits, want.logits, atol=5e-6, rtol=5e-5)

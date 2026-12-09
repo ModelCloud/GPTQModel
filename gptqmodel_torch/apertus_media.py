@@ -119,7 +119,7 @@ class _ImageTokenizer(nn.Module):
                 inputs, width, config["num_res_blocks"], config["resolution"] // 2**i in attention,
                 i < len(multipliers) - 1,
             )
-            for i, (inputs, width) in enumerate(zip(widths, widths[1:]))
+            for i, (inputs, width) in enumerate(zip(widths[:-1], widths[1:], strict=True))
         ))
         width = widths[-1]
         self.encoder.mid = nn.Sequential()
