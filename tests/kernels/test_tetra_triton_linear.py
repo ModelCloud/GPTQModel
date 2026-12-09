@@ -265,8 +265,16 @@ def test_fused_shape_checks_row_and_chunk_mix_tiles():
     assert not tetra_triton_supported(129)
 
 
+@pytest.mark.parametrize("in_features", [0, -1])
+def test_fused_support_probe_rejects_nonpositive_widths(in_features):
+    pytest.importorskip("triton")
+    from gptqmodel.quantization.tetra_triton_kernel import tetra_triton_supported
+
+    assert not tetra_triton_supported(in_features)
+
+
 @requires_gpu
-@pytest.mark.parametrize("in_features", [14336, 1025])
+@pytest.mark.parametrize("in_features", [14336, 129])
 def test_oversize_tiles_take_the_portable_fallback(in_features):
     from gptqmodel.quantization.tetra_triton_kernel import tetra_triton_supported
 
