@@ -198,3 +198,68 @@ def test_trust_region_retains_small_fp32_budgets():
     expected = 1 - math.sqrt(1 - 3 * alpha)
     actual = trust_region_beta(weight, inverse, gradient, weight + 1, alpha)
     assert actual.item() == pytest.approx(expected, rel=1e-6, abs=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float64, torch.float32])
+def test_trust_region_beta_factor_matches_dense_inverse(dtype):
+    """``U^T U`` is ``H^-1``, so the factor path must reproduce the dense one."""
+
+    torch.manual_seed(6)
+    groups, rows, columns = 2, 5, 9
+    weight = torch.randn((groups, rows, columns), dtype=dtype)
+    hessian = _spd(columns, groups, dtype=dtype)
+    inverse = torch.linalg.inv(hessian)
+    factor = torch.linalg.cholesky(inverse, upper=True)
+    gradient = torch.randn((groups, rows, columns), dtype=dtype) * 1e-3
+    fake = _fake_quantize(weight)
+
+    dense = trust_region_beta(weight, inverse, gradient, fake, alpha=0.05)
+    factored = trust_region_beta(
+        weight,
+        gradient=gradient,
+        fake_quantized=fake,
+        alpha=0.05,
+        factor=factor,
+    )
+
+    tolerance = 1e-12 if dtype == torch.float64 else 1e-6
+    torch.testing.assert_close(factored, dense, atol=tolerance, rtol=tolerance)
+
+
+def test_trust_region_beta_factor_is_finite_with_zero_diagonal():
+    groups, rows, columns = 1, 2, 4
+    weight = torch.randn((groups, rows, columns), dtype=torch.float64)
+    factor = torch.eye(columns, dtype=torch.float64).expand(groups, -1, -1).clone()
+    factor[:, 2, 2] = 0.0
+    gradient = torch.randn((groups, rows, columns), dtype=torch.float64)
+    fake = weight + 0.1
+
+    beta = trust_region_beta(
+        weight,
+        gradient=gradient,
+        fake_quantized=fake,
+        alpha=0.1,
+        factor=factor,
+    )
+
+    assert beta.shape == (groups, rows, 1)
+    assert torch.isfinite(beta).all()
+    assert (beta >= 0).all() and (beta <= 1).all()
+
+
+def test_trust_region_beta_requires_exactly_one_hessian_form():
+    weight = torch.zeros(1, 1, 2)
+    gradient = torch.zeros_like(weight)
+    fake = torch.zeros_like(weight)
+
+    with pytest.raises(ValueError, match="exactly one"):
+        trust_region_beta(weight, gradient=gradient, fake_quantized=fake, alpha=0.1)
+    with pytest.raises(ValueError, match="exactly one"):
+        trust_region_beta(
+            weight,
+            torch.eye(2).unsqueeze(0),
+            gradient=gradient,
+            fake_quantized=fake,
+            alpha=0.1,
+            factor=torch.eye(2).unsqueeze(0),
+        )
