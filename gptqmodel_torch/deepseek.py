@@ -23,6 +23,7 @@ class _LatentAttention(nn.Module):
     fused_query_gate = False
     norm_class = _RMSNorm
     indexed_attention = False
+    query_lora_scale = kv_lora_scale = 1.0
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
@@ -83,9 +84,13 @@ class _LatentAttention(nn.Module):
             query, gate = self.expand_query(query_residual, compressed)
         query = query.transpose(1, 2)
         q, qr = query.split((self.key_width, self.rope_width), dim=-1)
+        if self.query_lora_scale != 1.0:
+            q, qr = q * self.query_lora_scale, qr * self.query_lora_scale
         latent, kr = self.kv_a_proj_with_mqa(x).unsqueeze(1).split((self.latent_width, self.rope_width), dim=-1)
         qr, kr = self.rotate(qr, rotations), self.rotate(kr, rotations)
         latent = self.kv_a_layernorm(latent)
+        if self.kv_lora_scale != 1.0:
+            latent = latent * self.kv_lora_scale
         latent, kr, mask = self._cache_and_select(x, query_residual, rotations, latent, kr, mask, cache, index_selection)
         # Cache one latent vector and one position key per token; only expand for attention.
         key, value = expand_mla_key_value(

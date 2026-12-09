@@ -13,6 +13,7 @@ class LongCatFlashQModel(BaseQModel):
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
+        config_architectures=("LongcatFlashForCausalLM", "LongcatCausalLM"),
     )
 
     fusable = FusableConfig("longcat_flash").merge(LlamaFusableConfig(), profiles=("gate_up",))

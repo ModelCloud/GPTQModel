@@ -501,6 +501,25 @@ flowchart LR
     F --> G[Paged latent KV and sparse decoding]
 ```
 
+### LongCat Flash
+
+The `longcat_flash` route converts Chat, Thinking, and Thinking-2601 BF16 and block-FP8 safetensors to INT4 AWQ GEMM or GPTQ. Each checkpoint block contains two MLA and dense MLP pairs. Continuous dispatch keeps an independent latent KV and rotary key slot for each MLA call. Thinking-2601 uses DeepSeek YaRN. The FP32 router chooses among 512 learned experts and 256 weighted identity routes. The identity routes have no weights to pack. GPTQ calibration replays both attention and dense branches and uses each learned expert's selected tokens for its routed projections.
+
+```mermaid
+flowchart LR
+    A[Input] --> B[First MLA and cache slot]
+    B --> C[First dense MLP]
+    B --> D[Learned experts and weighted identity routes]
+    C --> E[Second MLA and cache slot]
+    E --> F[Second dense MLP]
+    F --> G[Add shortcut and return]
+    D --> G
+```
+
+The three official FP8 indexes omit their inverse scale entries. Conversion reads each omitted scale from its indexed FP8 weight's shard and validates that relationship before expanding the weight. The six released checkpoint inventories normalize to 43,739 causal tensors and 43,456 packable projections. Causal conversion excludes the auxiliary multi-token prediction head. [Chat BF16](https://huggingface.co/meituan-longcat/LongCat-Flash-Chat/tree/f0b8e8d7380330f450ca1fde4ec56823a514584c) · [Chat FP8](https://huggingface.co/meituan-longcat/LongCat-Flash-Chat-FP8/tree/a373e08a1c4897ab12cbac2a540e497502d55118) · [Thinking BF16](https://huggingface.co/meituan-longcat/LongCat-Flash-Thinking/tree/7c9aad1e2daceaeab3a5a03deedb8e11e7a7819f) · [Thinking FP8](https://huggingface.co/meituan-longcat/LongCat-Flash-Thinking-FP8/tree/a16dd8dc6b6ff44dcfe6b72445d00a5649bb469e) · [Thinking-2601 BF16](https://huggingface.co/meituan-longcat/LongCat-Flash-Thinking-2601/tree/dc72d0840cc7b4f1488bf32a14eedc5c3c8a2164) · [Thinking-2601 FP8](https://huggingface.co/meituan-longcat/LongCat-Flash-Thinking-2601-FP8/tree/eca4bd5022ccccad26791cd8eecfc788e7becdcb)
+
+GPTQ v2 conversion of a released-width Thinking-2601 FP8 slice reproduced the independently expanded BF16 build byte for byte. Prefill, cached logits, and continuous decoding were verified on CPU and GB10 with one paired block, eight learned and 16 identity routes, and a 128-token vocabulary. Reduced-size fixtures cover activation-calibrated GPTQ and weight-only AWQ.
+
 ### Routed calibration
 
 Mixtral, OLMoE, PhiMoE, Qwen2-MoE, Qwen3-MoE, Mellum, Cohere2-MoE, and the Granite MoE, Granite MoE Shared, and Granite MoE SWA routes support standalone routed GPTQ. The same calibration phases cover GLM-4 MoE, Sarvam-30B, Solar Open, and dots.llm1. DeepSeek V2 and V3 and Sarvam-105B combine the routed phases with latent attention calibration. Pass `calibration_data` to `quantize_checkpoint` with `checkpoint_format="gptq_v2"` or `"gptq"`. The floating-point router selects experts during calibration. Each expert's gate and up projections share the Gram matrix of its selected token rows. Its down projection uses the activations produced after packing that expert's gate and up projections. The converter independently fits each observed expert and uses weight-only round-to-nearest for expert projections that receive no calibration rows.

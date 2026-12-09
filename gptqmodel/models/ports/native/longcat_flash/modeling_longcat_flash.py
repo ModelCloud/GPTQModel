@@ -7,6 +7,8 @@ from torch import nn
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.output_capturing import OutputRecorder
 
+from gptqmodel_torch.longcat_flash import _LongcatRouter, identity_expert_output
+
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
 from ..mistral import modeling_mistral as mistral
 from .configuration_longcat_flash import LongcatFlashConfig
@@ -65,20 +67,16 @@ class LongcatFlashMLA(mla.DeepseekV3Attention):
         return self.o_proj(result.reshape(batch, length, -1)), weights
 
 
-class LongcatFlashTopkRouter(nn.Module):
+class LongcatFlashTopkRouter(_LongcatRouter):
     def __init__(self, config):
-        super().__init__()
-        self.top_k = config.moe_topk
-        self.routed_scaling_factor = config.routed_scaling_factor
-        total = config.n_routed_experts + config.zero_expert_num
-        self.classifier = nn.Linear(config.hidden_size, total, bias=getattr(config, "router_bias", False))
-        self.register_buffer("e_score_correction_bias", torch.zeros(total))
+        super().__init__(
+            config.hidden_size, config.n_routed_experts + config.zero_expert_num, config.moe_topk,
+            config.routed_scaling_factor, getattr(config, "router_bias", False),
+        )
 
     def forward(self, hidden_states):
         logits = self.classifier(hidden_states.flatten(0, 1)).float()
-        scores = logits.softmax(-1)
-        indices = (scores + self.e_score_correction_bias).topk(self.top_k, dim=-1).indices
-        return logits, scores.gather(-1, indices) * self.routed_scaling_factor, indices
+        return self.route(logits, sort_selected=True)
 
 
 class LongcatFlashMoE(nn.Module):
@@ -93,7 +91,7 @@ class LongcatFlashMoE(nn.Module):
         states = hidden_states.flatten(0, 1)
         identity = indices >= self.num_routed_experts
         routed = self.experts(states, indices.masked_fill(identity, 0), weights.masked_fill(identity, 0))
-        return (routed + states * weights.masked_fill(~identity, 0).sum(-1, keepdim=True)).reshape_as(hidden_states)
+        return (routed + identity_expert_output(states, weights, identity)).reshape_as(hidden_states)
 
 
 class LongcatFlashDecoderLayer(mistral.MistralDecoderLayer):
