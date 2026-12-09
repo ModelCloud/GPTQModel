@@ -76,8 +76,8 @@ class SituAndMul(nn.Module):
 
 
 def _get_situ_activation_params(config: KimiLinearConfig):
-    beta = getattr(config, "activation_situ_beta", None)
-    linear_beta = getattr(config, "activation_situ_linear_beta", None)
+    beta = config.activation_situ_beta
+    linear_beta = config.activation_situ_linear_beta
     return beta or 1.0, linear_beta
 
 
@@ -315,7 +315,7 @@ class KimiMLAAttention(nn.Module):
         self.is_causal = True
         assert self.use_nope
 
-        self.use_output_gate = getattr(config, "mla_use_output_gate", False)
+        self.use_output_gate = config.mla_use_output_gate
         if self.use_output_gate:
             projection_size = self.num_heads * self.v_head_dim
             self.g_proj = nn.Linear(self.hidden_size, projection_size, bias=False)
@@ -612,8 +612,8 @@ class KimiMoEGate(nn.Module):
         self.num_experts = config.num_experts
         self.routed_scaling_factor = config.routed_scaling_factor
         self.moe_router_activation_func = config.moe_router_activation_func
-        self.num_expert_group = getattr(config, "num_expert_group", 1)
-        self.topk_group = getattr(config, "topk_group", 1)
+        self.num_expert_group = config.num_expert_group
+        self.topk_group = config.topk_group
 
         # topk selection algorithm
         self.moe_renormalize = config.moe_renormalize
@@ -708,9 +708,9 @@ class KimiSparseMoeBlock(nn.Module):
         self.top_k = config.num_experts_per_token
         self.moe_renormalize = config.moe_renormalize
 
-        self.use_latent_moe = getattr(config, "routed_expert_hidden_size", None) is not None
+        self.use_latent_moe = config.routed_expert_hidden_size is not None
         self.moe_hidden_size = config.routed_expert_hidden_size if self.use_latent_moe else config.hidden_size
-        self.latent_moe_use_norm = getattr(config, "latent_moe_use_norm", False)
+        self.latent_moe_use_norm = config.latent_moe_use_norm
 
         self.ep_size = 1
         self.experts_per_rank = config.num_experts
@@ -828,7 +828,7 @@ class KimiDecoderLayer(nn.Module):
         if (
             config.num_experts is not None
             and layer_idx >= config.first_k_dense_replace
-            and layer_idx % getattr(config, "moe_layer_freq", 1) == 0
+            and layer_idx % config.moe_layer_freq == 0
         ):
             self.block_sparse_moe = KimiSparseMoeBlock(config)
         else:
@@ -837,7 +837,7 @@ class KimiDecoderLayer(nn.Module):
         self.post_attention_layernorm = KimiRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
 
         # Attention residual
-        self.use_attn_residuals = getattr(config, "attn_res_block_size", None) is not None
+        self.use_attn_residuals = config.attn_res_block_size is not None
         if self.use_attn_residuals:
             self.attn_res_block_size = config.attn_res_block_size
             self.self_attention_res_norm = KimiRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
@@ -1029,7 +1029,7 @@ class KimiLinearModel(KimiPreTrainedModel):
         )
         self.norm = KimiRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
 
-        self.use_attn_residuals = getattr(config, "attn_res_block_size", None) is not None
+        self.use_attn_residuals = config.attn_res_block_size is not None
         if self.use_attn_residuals:
             self.output_attn_res_norm = KimiRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
             self.output_attn_res_proj = nn.Linear(config.hidden_size, 1, bias=False)
