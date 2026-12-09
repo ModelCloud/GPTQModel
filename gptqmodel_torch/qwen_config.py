@@ -256,3 +256,23 @@ def qwen25_omni_config(config):
         raise ValueError("Qwen2.5-Omni requires its windowed vision encoder and the text output width")
     thinker.update(text_config=text, vision_config=vision, audio_config=_omni_audio_config(thinker["audio_config"], width))
     return {**config, "thinker_config": thinker}
+
+
+def qwen2_moe_config(config):
+    config = config.copy()
+    config.setdefault("num_experts", 60)
+    config.setdefault("num_experts_per_tok", 4)
+    config.setdefault("moe_intermediate_size", 1408)
+    config.setdefault("num_key_value_heads", 16)
+    _positive_int(config.setdefault("shared_expert_intermediate_size", 5632), "shared_expert_intermediate_size")
+    if config.get("layer_types") is None:
+        limit = config.get("max_window_layers", 28)
+        if type(limit) is not int or limit < 0:
+            raise ValueError("max_window_layers must be a nonnegative integer")
+        config["layer_types"] = [
+            "sliding_attention"
+            if config.get("use_sliding_window") and i % 2 == 0 and i < limit
+            else "full_attention"
+            for i in range(config["num_hidden_layers"])
+        ]
+    return config
