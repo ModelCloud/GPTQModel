@@ -8,7 +8,7 @@ from torch.nn import functional as F
 
 from .attention import eager_gqa
 from .decoder_variants import _partial_rotary_width, _PartialRotaryAttention
-from .llama import _MLP, _Layer, _positive_int, _RMSNorm, _rotary, _StandaloneDecoder, packed_linear
+from .llama import _MLP, _Layer, _positive_int, _rotary, _StandaloneDecoder, packed_linear
 from .mixtral import apply_experts, normalize_expert_index
 from .mla import deepseek_v3_topk
 from .nn import softmax_expert_topk
@@ -16,6 +16,8 @@ from .nn import softmax_expert_topk
 
 class _BailingAttention(_PartialRotaryAttention):
     output_projection_name = "dense"
+    q_norm_name = "query_layernorm"
+    k_norm_name = "key_layernorm"
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         nn.Module.__init__(self)
@@ -29,17 +31,7 @@ class _BailingAttention(_PartialRotaryAttention):
         self.dense = packed_linear(config, heads * head_dim, width, group, config["use_bias"])
         self.per_head_qk_norm = config["use_qk_norm"]
         if self.per_head_qk_norm:
-            eps = config["rms_norm_eps"]
-            self.query_layernorm = _RMSNorm(head_dim, eps)
-            self.key_layernorm = _RMSNorm(head_dim, eps)
-
-    @property
-    def q_norm(self):
-        return self.query_layernorm
-
-    @property
-    def k_norm(self):
-        return self.key_layernorm
+            self._init_qk_norms(head_dim, config["rms_norm_eps"])
 
     def project_qkv(self, x):
         return self.query_key_value(x).split(self.qkv_widths, dim=-1)

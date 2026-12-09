@@ -450,6 +450,8 @@ def _rotary(position_ids, head_dim, rope, dtype, *, interleaved=False):
 
 class _Attention(nn.Module):
     output_projection_name = "o_proj"
+    q_norm_name = "q_norm"
+    k_norm_name = "k_norm"
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
@@ -473,8 +475,11 @@ class _Attention(nn.Module):
         if config["model_type"] == "glm4_moe":
             self.per_head_qk_norm = config.get("use_qk_norm", False)
         if self.per_head_qk_norm:
-            self.q_norm = _RMSNorm(head_dim, config.get("rms_norm_eps", 1e-6))
-            self.k_norm = _RMSNorm(head_dim, config.get("rms_norm_eps", 1e-6))
+            self._init_qk_norms(head_dim, config.get("rms_norm_eps", 1e-6))
+
+    def _init_qk_norms(self, head_dim, eps):
+        self.add_module(self.q_norm_name, _RMSNorm(head_dim, eps))
+        self.add_module(self.k_norm_name, _RMSNorm(head_dim, eps))
 
     def project_qkv(self, x):
         return self.q_proj(x), self.k_proj(x), self.v_proj(x)
@@ -487,7 +492,8 @@ class _Attention(nn.Module):
     def forward(self, x, rotations, mask, cache, *, cache_slot=None):
         q, k, v = (split_heads(projection, self.head_dim) for projection in self.project_qkv(x))
         if self.per_head_qk_norm:
-            q, k = self.q_norm(q), self.k_norm(k)
+            q = getattr(self, self.q_norm_name)(q)
+            k = getattr(self, self.k_norm_name)(k)
         q, k, v = self.position_and_cache(
             q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2), rotations, cache, cache_slot=cache_slot,
         )
