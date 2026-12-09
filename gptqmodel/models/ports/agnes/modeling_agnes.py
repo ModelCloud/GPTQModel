@@ -402,7 +402,7 @@ class AgnesDecoderLayer(GradientCheckpointingLayer):
             self.delta_attn = AgnesDeltaAttention(config, layer_idx)
         elif self.layer_type == LAYER_GLOBAL:
             self.global_attn = AgnesGlobalAttention(config, layer_idx)
-        self.mlp = AgnesMLP(config, config.intermediate_size, getattr(config, "parallel_ffn_intermediate_size", 0) or 0)
+        self.mlp = AgnesMLP(config, config.intermediate_size, config.parallel_ffn_intermediate_size or 0)
         self.input_layernorm = AgnesRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.post_attention_layernorm = AgnesRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
 
