@@ -41,7 +41,7 @@ def bounded_torch_threads():
     torch.set_num_threads(before)
 
 
-def tiny_config(model_type, kv=2, layout="mixed", rotary_dim=4, shared=False, postnorm=True):
+def tiny_config(model_type, kv=2, layout="mixed", rotary_dim=4, shared=False, postnorm=True, head_dim=8):
     values = {
         "vocab_size": 64,
         "hidden_size": 32,
@@ -49,7 +49,6 @@ def tiny_config(model_type, kv=2, layout="mixed", rotary_dim=4, shared=False, po
         "num_hidden_layers": 2,
         "num_attention_heads": 4,
         "num_key_value_heads": kv,
-        "head_dim": 8,
         "num_local_experts": 3,
         "num_experts_per_tok": 2,
         "max_position_embeddings": 64,
@@ -77,6 +76,8 @@ def tiny_config(model_type, kv=2, layout="mixed", rotary_dim=4, shared=False, po
             postnorm=postnorm,
             shared_intermediate_size=32 if shared else 0,
         )
+    if head_dim is not None:
+        values["head_dim"] = head_dim
     config = AutoConfig.for_model(model_type, **values)
     config._attn_implementation = "eager"
     return config
@@ -396,6 +397,19 @@ def test_released_rotary_width_64_of_128_has_independent_source_equations():
         wrong = full_attention_oracle(attn, x.double(), model.config, rotary_dim=128)
     torch.testing.assert_close(actual.double(), expected, rtol=2e-5, atol=3e-7)
     assert (actual.double() - wrong).abs().max() > 1e-4
+
+
+def test_config_omitting_head_dim_derives_width_from_hidden_size():
+    """A MiniMax checkpoint config without head_dim (the class default) must still build."""
+    config = tiny_config("minimax", head_dim=None)
+    assert config.head_dim is None
+    expected = config.hidden_size // config.num_attention_heads
+    model = MODEL_MAP["minimax"].loader.from_config(config).eval()
+    assert [layer.self_attn.head_dim for layer in model.model.layers] == [expected] * config.num_hidden_layers
+    with torch.inference_mode():
+        logits = model(IDS).logits
+    assert logits.shape == (2, IDS.shape[1], config.vocab_size)
+    assert torch.isfinite(logits).all()
 
 
 @pytest.mark.parametrize("width", [0, 3, 10, -2])

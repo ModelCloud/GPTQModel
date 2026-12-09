@@ -54,6 +54,26 @@ logits = model(**inputs).logits
 
 This path supports generic `TokenizersBackend` and `PreTrainedTokenizerFast` checkpoints, plus the byte-fallback BPE `LlamaTokenizer` serialized with LLaVA 1.5 (`legacy=false`, BOS enabled and EOS disabled). The local `tokenizer.json` must encode the complete normalization, added tokens, and optional BOS/EOS postprocessor. Use `add_special_tokens=False` when the rendered string already includes them. The LLaVA processor settings must specify the CLIP patch size, one extra CLS token and the model’s feature selection strategy. Tokenizer subclasses with Python-specific behavior and message-to-chat-template rendering require their original processor.
 
+## Decode Aria text and images
+
+The `aria_text` route takes token IDs. The `aria` route also accepts normalized `pixel_values` shaped `[images, channels, height, width]` and an optional boolean `pixel_mask` shaped `[images, height, width]`. Supply the expanded image-token placeholders in prompt order. The released projector uses 128 tokens for a 490-pixel tile and 256 for a 980-pixel tile. Pass the same media tensors through `processor_inputs` to continuous dispatch.
+
+| Entry point | Before | After |
+| --- | --- | --- |
+| INT4 conversion and paged decoding | Integrated loader | Standalone `aria_text` and `aria` routes |
+
+```mermaid
+flowchart LR
+    A[Aria checkpoint] --> B[Normalize transposed or split expert tensors]
+    B --> C[Pack the language projections]
+    I[Prepared image tiles and pixel masks] --> V[Masked patch encoder and learned queries]
+    V --> P[Fill image prompt slots]
+    P --> D[Paged language decoder]
+    C --> D
+```
+
+Weight-only INT4 AWQ GEMM and GPTQ v2 cover 5,572 language projections in each release. Embeddings, the language head, routers, vision tower, and image projector stay in floating point. The canonical shape inventory has 6,114 tensors for the current release and 6,112 for the Base and sequential-expert releases. The respective SHA-256 digests are `beb0bed709a5a64c666f021561bcf93763c30b5029f9fcb5d492873d6e2d74e9` and `4109184d5fa3e73c15861b175350904f315529e51660243e67e547be1b088ca0`. [Pinned Aria release](https://huggingface.co/rhymes-ai/Aria/tree/53a09c77895d7025efa6239ea71cf1a8991064e8) · [Pinned Base 8K release](https://huggingface.co/rhymes-ai/Aria-Base-8K/tree/04fa0334dd208bb8824cb67e00ab9e96d44b8c7e) · [Pinned Base 64K release](https://huggingface.co/rhymes-ai/Aria-Base-64K/tree/bef65944315b913f8899a575337d578df487866e) · [Pinned sequential-expert release](https://huggingface.co/rhymes-ai/Aria-sequential_mlp/tree/5d840d64b8eb48b504791e9980f11a476a0ad823)
+
 ## Gemma 4 media inputs
 
 Standalone `gemma4` accepts regular Gemma 4 processor outputs for image, video and audio conditioning. Image and video inputs use flattened RGB patches with two-axis patch positions. Audio inputs use batched mel spectrograms and their time masks. Pass the expanded `input_ids`, `mm_token_type_ids`, and corresponding media tensors to the model or as `processor_inputs` to continuous dispatch. Use the checkpoint's processor to prepare raw images, videos, and waveforms. The regular and Unified checkpoints have distinct media encoders and preprocessing contracts. The regular route currently supports the dense Gemma 4 text decoder.
@@ -109,6 +129,8 @@ Config inspection preserves nested architecture metadata and uses the same trust
 
 Full inspection reads safetensors headers and checks shard membership, packed projection companions, dtype, group count, and dimensions for INT4 AWQ GEMM or GPTQ. It reports the stored tensor bytes and number of logical weights in packed projections. These checks apply even before a family has a standalone forward implementation. They verify the physical checkpoint layout. Numerical support requires executing the particular model and quantizer. For ordinary floating-point checkpoints the report describes the stored tensors.
 
+Packed reload streams model-wide tensor references in batches within the reader's configured count budget. The same limit still applies to validating each safetensors archive. This lets a sharded checkpoint such as Laguna XS 2.1 load its 90,977 packed tensors across 67 archives.
+
 After changing model definitions, regenerate the trusted registry in a development environment with `python scripts/generate_checkpoint_registry.py`. Its `--check` option verifies the committed export. The runtime wheel consumes only declarative metadata. The integrated and standalone RWKV and xLSTM decoders also reuse the same tensor blocks, including their stabilized recurrent updates. Their constructors select ordinary or packed projections according to the checkpoint format, while xLSTM keeps the exponential memory gates dense.
 
 ## Audit model coverage
@@ -146,6 +168,40 @@ The standalone converter supports weight-only round-to-nearest for its registere
 
 Falcon and legacy RefinedWeb, Apertus and Apertus 1.5 text, the classic GPT families, and EXAONE 3 and 4 use this replay path with their own projection layouts. The MiniCPM plan covers dense MLP checkpoints. MiniCPM expert checkpoints use weight-only conversion.
 
+### Routed calibration
+
+Mixtral, OLMoE, PhiMoE, Qwen2-MoE, Qwen3-MoE, Mellum, Cohere2-MoE, and the Granite MoE, Granite MoE Shared, and Granite MoE SWA routes support standalone routed GPTQ. The same calibration phases cover GLM-4 MoE, Sarvam-30B, Solar Open, and dots.llm1. Pass `calibration_data` to `quantize_checkpoint` with `checkpoint_format="gptq_v2"` or `"gptq"`. The floating-point router selects experts during calibration. Each expert's gate and up projections share the Gram matrix of its selected token rows. Its down projection uses the activations produced after packing that expert's gate and up projections. The converter independently fits each observed expert and uses weight-only round-to-nearest for expert projections that receive no calibration rows.
+
+| Operation | Before | After |
+| --- | --- | --- |
+| Mixtral conversion with calibration rows | Rejected | Sequential GPTQ collection and packing on CPU |
+| Mixtral expert without routed rows | Weight-only conversion for the entire checkpoint | RTN for the unobserved expert, calibrated packing for observed projections |
+| OLMoE, PhiMoE, Qwen3-MoE, and Mellum with calibration rows | Rejected | The same routed phases, plus dense phases where a layer uses a dense MLP |
+| Granite MoE, Qwen2-MoE, and Cohere2-MoE with calibration rows | Rejected | Routed phases plus calibration for shared branches where the checkpoint declares them |
+| GLM-4 MoE, Sarvam-30B, Solar Open, and dots.llm1 with calibration rows | Rejected | Routed and shared phases with the existing grouped sigmoid router |
+
+Qwen3-MoE and Mellum choose dense or routed phases from the layer's instantiated MLP. Mellum selects the rotary table and attention mask for each layer's window during both calibration replay and inference.
+
+A shared branch collects its Gram matrices from every row that reaches the branch. Separate gate and up projections share their input Gram, and the fused Granite shared input projection emits both activations from one fit. Replay uses the packed shared input projection or projections before collecting the shared output projection's Gram.
+
+```mermaid
+flowchart LR
+    A[Calibrate QKV] --> B[Calibrate attention output]
+    B --> C[Capture routed gate and up projections]
+    C --> D[Replay with packed gate and up projections]
+    D --> E[Capture routed down projections]
+    E --> I{Shared branch present}
+    I -->|Yes| J[Calibrate shared input projections]
+    J --> K[Replay and calibrate shared output]
+    K --> F[Replay fully packed layer]
+    I -->|No| F
+    F --> G[Next decoder layer]
+    C --> H[RTN for unobserved projections]
+    E --> H
+```
+
+Each replay batch of projection groups collects at most 128 MiB of FP32 Gram matrices, except when a single projection requires a larger matrix. A larger matrix runs alone. Factorization uses temporary storage for one projection group at a time. The converter reruns the current layer when the next set of expert projections needs a separate collection pass.
+
 ```mermaid
 flowchart LR
     A[Source embeddings and positions] --> B[Calibration activations]
@@ -156,6 +212,53 @@ flowchart LR
     E -->|Layer complete| F[Activations for the next layer]
 ```
 
+## MiniMax M2 text generation
+
+The standalone `minimax_m2` route performs weight-only RTN conversion from local BF16 or released block-scaled FP8 safetensors. Pass `checkpoint_format="gemm"` for AWQ or `checkpoint_format="gptq_v2"` for GPTQ v2. The converter reads the FP8 codes and their FP32 inverse scales in bounded row tiles. It multiplies each tile in FP32, rounds to BF16, and packs the result into INT4. Use `load_checkpoint` for the resulting CPU or CUDA checkpoint and pass token IDs to the model or its continuous dispatcher.
+
+```mermaid
+flowchart LR
+    A[FP8 weight and FP32 scale blocks] --> B[Bounded BF16 row tiles]
+    B --> C[INT4 packed checkpoint]
+    C --> D[MiniMax M2 decoder]
+    D --> E[Paged KV and continuous dispatch]
+```
+
+The decoder applies RMS normalization to the projected Q and K channels before splitting them into heads. It rotates the configured prefix of each head and uses full causal attention. The sigmoid router uses the FP32 correction bias to choose experts and normalizes their original scores to combine their outputs. It uses the releases' main autoregressive decoder. The block-scaled FP8 source is a conversion input. Standalone inference uses the packed checkpoint.
+
+The released M2, M2.1, M2.5 and M2.7 shard headers have the same 96,103 tensor names and shapes. The released-weight numerical checks use two layers and two of the original experts from M2 and M2.7, retaining the original attention and expert projection widths. [M2](https://huggingface.co/MiniMaxAI/MiniMax-M2/tree/2a6104622dd83ee7e424e7d218736021a56745bd), [M2.1](https://huggingface.co/MiniMaxAI/MiniMax-M2.1/tree/369ab97103ad5fa93f79081d1733529520d408fa), [M2.5](https://huggingface.co/MiniMaxAI/MiniMax-M2.5/tree/36f171c15db66576b4b40a4011eb77fe9ac770c2), [M2.7](https://huggingface.co/MiniMaxAI/MiniMax-M2.7/tree/0a6536713b0b03f3be97494e5cf8d22f668a3164)
+
+## MiniMax M3 text generation
+
+Use the standalone converter to extract and pack the language weights from a local MiniMax M3 BF16 release. It writes a `minimax_m3_vl_text` checkpoint and copies the local tokenizer and generation sidecars. `checkpoint_format="gptq_v2"` selects GPTQ v2 weight-only RTN. The default uses the AWQ GEMM layout.
+
+```python
+from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch.checkpoint import quantize_minimax_m3_text_checkpoint
+
+path = quantize_minimax_m3_text_checkpoint("/path/to/MiniMax-M3", "/path/to/m3-text-awq")
+model = load_checkpoint(path, device="cuda")
+engine = model.continuous_dispatch()
+```
+
+| Entry point | Before | Current |
+| --- | --- | --- |
+| Released BF16 language weights | Integrated multimodal checkpoint | Standalone INT4 text extraction |
+| Packed text generation | Integrated runtime | CPU and CUDA decoding with paged KV and radix prefix reuse |
+
+```mermaid
+flowchart LR
+    A[BF16 release language weights] --> B[INT4 text checkpoint]
+    B --> C[Full or indexed text attention]
+    C --> D[Page-backed index-key and main KV streams]
+    D --> E[Causal attention over selected blocks]
+    E --> F[Text logits and continuous dispatch]
+```
+
+Indexed layers score each causal key block by its strongest index-key match and reserve the configured local blocks before selecting the remaining blocks. Query tiles bound the score and gather intermediates. Main attention gathers only the selected keys and values. Request pages hold the index keys alongside main KV through prefix sharing. Routed layers keep the gate and its selection bias in FP32 and combine an independently packed shared SwiGLU-OAI expert with the weighted routed experts.
+
+The BF16 release has 22,893 language tensors and 22,422 packable projections. The numerical check uses its first indexed layer with the original attention, hidden and expert widths, and two released experts. The parent `minimax_m3_vl` media route requires temporal Conv3d patches, a segmented 3D-rotary vision encoder and a separate spatial-merge projector. The MXFP8 and M3.1-Flash releases need additional source weight decoders. [MiniMax M3 BF16](https://huggingface.co/MiniMaxAI/MiniMax-M3/tree/8f11016727d9e05be3ca12d45ce8ad88ccb2bafe), [MiniMax M3 MXFP8](https://huggingface.co/MiniMaxAI/MiniMax-M3-MXFP8/tree/d2be410f483297907301ec94fdf0ca5385f9b169), [MiniMax M3.1 Flash](https://huggingface.co/MiniMaxAI/MiniMax-M3.1-Flash/tree/ce7f4df87d2e05262f5775f373dac4772f134041)
+
 ## Reusing port implementations
 
 Keep the installed Transformers implementation as the development oracle for the integrated surface. Move shared inference code into ordinary modules under `gptqmodel_torch`. Existing integrated ports can import those modules and keep their Transformers-facing config, pretrained-model, processor and output wrappers. The standalone loader imports the shared modules directly. This direction avoids importing `gptqmodel` during standalone startup and avoids installing a substitute package named `transformers`.
@@ -163,6 +266,23 @@ Keep the installed Transformers implementation as the development oracle for the
 The native ports and standalone GPT decoders share a package-owned PyTorch activation registry. The CTRL route uses the classic GPT checkpoint backbone, sinusoidal positions, and the original control tokens. The DBRX ports share rotary and router operations, and Qwen2-VL and Qwen2.5-VL share multimodal rotary channel selection. The standalone Qwen vision paths accept processor-produced image patches or video frames and grids. Each paged request retains its own rotary offset for subsequent text tokens.
 
 PanGu-α uses the classic GPT backbone and learned position embeddings. Its final block applies `ln_f` before attention and uses a separate `wqe` query for each request position. Calibrated GPTQ replays that same block and measures query and key/value inputs separately. Conversion preserves the released causal-mask buffers for the integrated loader. The standalone dispatcher builds its active causal masks from request state. The published 2.6B release provides a legacy PyTorch file. The standalone loader and converter require safetensors.
+
+The `xlm` route loads `XLMWithLMHeadModel` safetensors with `causal=true`. Weight-only INT4 AWQ GEMM and GPTQ v2 pack the six attention and MLP projections in each layer. Language and position embeddings, normalization, and the tied or adaptive output head retain floating-point weights. Supply tokenwise `langs` to `forward`. A new dispatch request can use the configured `lang_id` or pass `processor_inputs={"lang_id": language_id}` with optional prompt `langs`. If only prompt `langs` are supplied, the final prompt language also conditions generation.
+
+| Causal XLM entry point | Before | After |
+| --- | --- | --- |
+| Greedy generation | Integrated model reevaluates the prefix and one mask position | Standalone dispatch commits real tokens to paged KV while scoring a temporary mask position |
+| Prefix sharing | Full-prefix replay | Default-language requests reuse radix pages. Explicit language contexts own their pages. |
+
+```mermaid
+flowchart LR
+    A[Next real tokens and language IDs] --> B[Append the XLM mask position]
+    B --> C[Score the mask with the packed decoder]
+    C --> D[Commit only real-token keys and values]
+    C --> E[Emit the highest scoring token]
+```
+
+The pinned English–German and English–French releases each contain 103 source tensors and 36 packable projections. Both published configs declare `causal=false`, so causal verification uses an explicitly configured local copy. The English–French weights are published in a legacy PyTorch archive. Verification reads that revision with `weights_only=True` and converts it to safetensors before packing. [Pinned English–German release](https://huggingface.co/FacebookAI/xlm-clm-ende-1024/tree/a749c3083a9ccd2b4e0daa19f34758b2f6b31d52) · [Pinned English–French release](https://huggingface.co/FacebookAI/xlm-clm-enfr-1024/tree/715cf0b3b4486b757a707886e62ae8e906867a18)
 
 The integrated and standalone Llama decoders share gated MLP, weighted RMS normalization, and attention head operations. The integrated eager attention adapter preserves the attention weights it returns to callers. The standalone attention path uses PyTorch SDPA. Both Qwen hybrid paths use the same gated-delta update and convolution state operations. Standalone DeepSeek V2, DeepSeek V3, and Kimi-K2 store compressed latent KV and a rotary key in the paged cache.
 
@@ -185,14 +305,47 @@ The published 0.3B dense checkpoint matches 164 decoder tensors with 126 packabl
 
 The installed standalone wheel converted the released 0.3B checkpoint to INT4 AWQ. Its BF16 prefill and cached chunk logits matched the integrated eager route bitwise on CPU and NVIDIA GB10. The CUDA AWQ projection keeps split reductions and any stored bias in FP32 before rounding to the activation dtype.
 
-The standalone `lfm2` causal decoder uses the hybrid paged cache. Attention layers store KV pages. Short-convolution layers retain each request's last `conv_L_cache` projected inputs and share the causal depthwise operation with Mamba. The AWQ and GPTQ v2 checkpoint routes keep depthwise convolution weights dense.
+Hunyuan v1 text rotates query and key channels before applying their respective per-head RMS norms. The released checkpoints use a fixed NTK alpha that defines one rotary base for all requests and positions. The A13B model keeps the router weights in FP32 and uses the configured top-k per layer.
+
+| Model type | Previous standalone route | Current standalone route |
+| --- | --- | --- |
+| `hunyuan_v1_dense` | Unsupported | AWQ GEMM and GPTQ loading, weight-only conversion, and calibrated GPTQ |
+| `hunyuan_v1_moe` | Unsupported | AWQ GEMM and GPTQ loading and weight-only conversion for routed and shared experts |
+
+```mermaid
+flowchart LR
+    A[Checkpoint config] --> B[Resolve rotary base]
+    B --> C[Rotate and normalize Q and K]
+    C --> D[Paged KV and grouped attention]
+    D --> E[Dense MLP or routed and shared experts]
+```
+
+The published 7B checkpoint matches 354 tensors and 224 packable projections. The A13B checkpoint matches 6,530 tensors and 6,368 packable projections. [7B release](https://huggingface.co/tencent/Hunyuan-7B-Instruct/tree/6fd6ecb05e76589bc43b79f49e3619445c6b4593), [A13B release](https://huggingface.co/tencent/Hunyuan-A13B-Instruct/tree/290ddb9a56ed23c2c83a1c8081533e58925df952)
+
+The standalone `lfm2` causal decoder uses the hybrid paged cache. Attention layers store KV pages. Short-convolution layers retain each request's last `conv_L_cache` projected inputs and share the causal depthwise operation with Mamba. The AWQ and GPTQ v2 checkpoint routes keep depthwise convolution weights dense. Dense LFM2 text supports activation-calibrated GPTQ using the same per-layer replay plan as LFM3 text.
+
+The `lfm3` route adds LFM3-1.7B text and Base to the same hybrid cache. It uses the rotary table selected by each layer, including partial rotation for full attention and the local rotary base for sliding attention. INT4 AWQ GEMM and GPTQ v2 conversion retain the per-head sigmoid gates, depthwise convolution, sandwich norms, and tied embedding in floating point. Calibration replays each convolution or attention block with its original mask and rotary table.
+
+| Checkpoint type | Previous standalone route | Current standalone route |
+| --- | --- | --- |
+| `lfm3` | Unsupported | INT4 conversion, packed reload, and continuous text generation |
+
+```mermaid
+flowchart LR
+    A[Packed LFM3 text checkpoint] --> B[Hybrid decoder]
+    B --> C[Full attention KV pages]
+    B --> D[Sliding attention KV pages]
+    B --> E[Request-local convolution history]
+```
+
+Both published checkpoint inventories match 286 tensors and 142 quantizable projections. The canonical name and shape inventory has SHA-256 `4bccf5691a8ad1b533f1d437b1d1bcc06676c0ef0f9a2add75284d088f332336`. [Pinned LFM3-1.7B release](https://huggingface.co/LiquidAI/LFM3-1.7B/tree/f382538cba9c99c6706a608e91c567c7b530b751) · [Pinned Base release](https://huggingface.co/LiquidAI/LFM3-1.7B-Base/tree/52affabf8b04f9e77dda82287582feff984472a0)
 
 Granite SWASH uses the Granite multipliers and shared grouped-query attention with one learned sink per head. Each layer selects its own window and rotary base. A base of zero skips rotation. The standalone dispatcher retains full history for full-attention layers and gathers only the visible history for each sliding layer.
 
 | Checkpoint model type | Previous standalone route | Current standalone route |
 | --- | --- | --- |
 | `granite_swa` | Unsupported | AWQ GEMM and GPTQ checkpoint loading, weight-only conversion, and calibrated GPTQ |
-| `granitemoe_swa` | Unsupported | AWQ GEMM and GPTQ checkpoint loading and weight-only conversion, including optional shared experts |
+| `granitemoe_swa` | Unsupported | AWQ GEMM and GPTQ checkpoint loading, weight-only conversion, and calibrated GPTQ for routed and optional shared experts |
 
 ```mermaid
 flowchart LR
@@ -218,11 +371,64 @@ The released Nanbeige4.2 decoder uses two visits to the same physical layer stac
 
 Dense Doge retains learned residual gains and derives attention biases from the current and cached values. The cache retains the full history because `keep_window_size` ranks keys by their learned scores. Equal scores retain the earlier keys, including in a padded batch. Standalone conversion supports AWQ and calibrated GPTQ for the Doge-20M layout with per-KV-head masks and Q/K normalization. The product-key MoE and older Doge layouts are outside this route.
 
+The `dots1` route combines grouped-query attention with per-head Q/K normalization and DeepSeek's sigmoid routing. It converts dense and expert projections to INT4 AWQ GEMM or GPTQ v2 and runs continuous decoding with paged KV. Use group size 64 for the released 10,944-channel dense feed-forward projections and 1,408-channel expert projections, including during calibrated GPTQ.
+
+| Checkpoint | Previous standalone route | Current standalone route |
+| --- | --- | --- |
+| dots.llm1 | Unsupported | `StandaloneDots1` with full or sliding paged attention |
+
+```mermaid
+flowchart LR
+    A[Dense or split expert checkpoint] --> B[Pack projections]
+    B --> C[StandaloneDots1]
+    C --> D[Shared grouped-query paged attention]
+    C --> E[Shared sigmoid expert routing]
+```
+
+All 67 shard headers in each pinned base and instruction release match 24,231 tensors and 23,858 packable projections. The shared tensor name and shape inventory has SHA-256 `2f2b826227a253543d7a12793130798ed3c00bcca847dad69e1937b84cc58294`. The verified base repository is `dots-studio/dots.llm1.base`. The separate `rednote-hilab` base index references missing shards. [Pinned base checkpoint](https://huggingface.co/dots-studio/dots.llm1.base/tree/e73576bb6d3b810e616a949aa8f785d6940cbe51) · [Pinned instruction checkpoint](https://huggingface.co/rednote-hilab/dots.llm1.inst/tree/d18d3ecfbb3c030d4be5fd911521d2d714bf7718)
+
 North Micro Vision uses the Cohere Compass text decoder and shared DeepStack feature injection. Pass processor-prepared `pixel_values` and `image_grid_thw` with the expanded prompt IDs. Continuous dispatch keeps the image state request-local through prefill.
 
 MPT preserves fused QKV, ALiBi, and the checkpoint's optional projection clipping. InternLM 1 keeps unrotated keys in the paged cache so every visible key can be rotated using the request's current NTK base. Its original checkpoint owns the per-layer rotary frequency buffers. InternLM2 and InternLM2.5 keep queries grouped with their corresponding key and value heads. All three use request-local rotary positions and calibrated GPTQ plans that follow their respective split or fused projections. LFM2 and InternLM2 share the packed feed-forward implementation for the `w1`, `w3`, and `w2` checkpoint projections.
 
+MiMo 7B uses the packed Qwen2 decoder and its paged KV cache for continuous generation. The standalone converter supports weight-only AWQ and calibrated GPTQ. It preserves the dense multi-token prediction tensors in the checkpoint for speculative-decoding consumers. Ordinary generation loads the causal decoder weights.
+
+The `gpt_oss` route accepts the original 20B and 120B MXFP4 safetensors. The published expert banks use packed E2M1 values, E8M0 block-32 scales, and separate biases. Loading retains those buffers and decodes only the current expert's output tile. Attention preserves the learned sink inside the softmax and alternates the checkpoint's full and sliding windows. Continuous dispatch uses the shared paged KV and radix cache.
+
+| Entry point | Before | After |
+| --- | --- | --- |
+| `load_checkpoint` on the original GPT-OSS release | Integrated loader | Direct MXFP4 inference and paged decoding |
+| `quantize_checkpoint` on GPT-OSS | Integrated model conversion | Standalone weight-only AWQ GEMM or GPTQ v2 from the release or a dense checkpoint |
+
+```mermaid
+flowchart LR
+    R[GPT-OSS safetensors] --> V[Validate expert banks and projection shapes]
+    V --> N[Load native MXFP4 buffers]
+    V --> B[Decode bounded weight tiles and preserve biases]
+    B --> P[Pack INT4 projections]
+    P --> G[Load standalone decoder]
+    N --> G
+    G --> K[Alternating full and sliding paged KV]
+```
+
+Pass `group_size=64` or `group_size=32` for these releases. The expert and attention input widths include 2,880 channels. Weight-only conversion preserves the original interleaved gate and up channels as separate packed projections, and keeps the router, sinks, norms, and projection biases in floating point. The original expert values and scales use 4.25 bits per weight before bias storage. Standalone INT4 uses 4.3125 bits per packed weight with 64-element groups, BF16 scales and INT4 zero points. GPTQ v2 additionally stores `g_idx` with one INT32 entry per input channel. [Pinned GPT-OSS 20B checkpoint](https://huggingface.co/openai/gpt-oss-20b/tree/6cee5e81ee83917806bbde320786a8fb61efebee) · [Pinned GPT-OSS 120B checkpoint](https://huggingface.co/openai/gpt-oss-120b/tree/b5c939de8f754692c1647ca79fbf85e8c1e70f8a) · [OpenAI Torch reference](https://github.com/openai/gpt-oss/tree/277020131d524f06bed5f66b694a92ed7f6e5224/gpt_oss/torch)
+
 RoBERTa-PreLayerNorm keeps its pre-attention, pre-MLP, and final norms in the checkpoint's original locations. The ELECTRA causal generator keeps its factored embeddings and uses GELU in the prediction head even when the decoder blocks select another activation. Both reuse the standalone BERT decoder and cache.
+
+The `xmod` route loads `XmodForCausalLM` safetensors checkpoints with `is_decoder=true`. Weight-only INT4 AWQ GEMM and GPTQ v2 pack the decoder's self-attention and feed-forward projections. Language adapters, norms, and optional encoder cross-attention projections remain floating point. Each row uses its `lang_ids` index into the checkpoint's `languages` array. Omit `lang_ids` in a new forward to use `default_language`, or in a cached continuation to keep the existing selection. Pass a single language ID in `processor_inputs={"lang_ids": [language_id]}` for continuous dispatch. Explicit language choices and optional encoder states remain request-local. Each request retains its paged KV through generation.
+
+| Causal X-MOD entry point | Before | After |
+| --- | --- | --- |
+| Packed loading and generation | Integrated X-MOD decoder | Shared standalone BERT decoder with floating language adapters |
+
+```mermaid
+flowchart LR
+    A[Token IDs and language choice] --> B[Shared packed BERT projections]
+    B --> C[Selected floating language adapter]
+    C --> D[Request-local paged KV and decoding]
+```
+
+The pinned X-MOD Base release contains a legacy PyTorch masked-LM checkpoint. Its 4,090 floating tensor names and shapes match the standalone causal layout after canonicalizing the tied decoder head, with SHA-256 `bed6c2529d296297768d258f43f97ab02de69563fb4696d3c4eea319f2a91b05`. The standalone input requires a causal safetensors checkpoint. [Pinned X-MOD Base release](https://huggingface.co/facebook/xmod-base/tree/1ff23836a9ee8b9656553630c33506a9a8a59c4f)
 
 Fuyu uses the standalone Persimmon text decoder with a linear projection of flattened image patches. Pass the prepared patch tensor as `pixel_values` or `image_patches` alongside token IDs containing one placeholder per patch. Continuous dispatch projects each request's patches at prefill. The `Emu3` and `emu3_text_model` routes accept discrete token IDs and generate text or image token IDs. The image codec and composite Emu3 checkpoints have a separate runtime contract.
 
@@ -232,9 +438,45 @@ Nemotron-H text uses separate recurrent, attention, dense MLP, and expert blocks
 
 CWM uses Llama decoder blocks with full or sliding attention according to each layer's schedule. Sarvam-105B reuses DeepSeek's compressed latent cache and normalizes released expert tensor names during load. JAIS 2 uses affine LayerNorm and squared ReLU with the shared dense projection layer. Megatron-BERT and RemBERT use the same causal checkpoint and request-cache path as the other BERT variants, with their own checkpoint names and embedding widths.
 
+The Bailing GQA route keeps published `attention.query_key_value` and `attention.dense` tensor names through packing and reload. Lite and Plus use full-head rotary, softmax routing, and a column-normalized language-model head. Mini 2.0, Flash 2.0, and 1T use partial rotary, separate per-head query and key norms, and group-limited sigmoid routing. The shared eager attention implementation preserves the rounding of scores and probabilities in the activation dtype. Routed terms accumulate in FP32 before the shared expert branch is added.
+
+| Route | Before | After |
+| --- | --- | --- |
+| `bailing_moe` GQA | Integrated Transformers loader | Standalone weight-only INT4 conversion, packed reload, and paged continuous text decoding |
+
+```mermaid
+flowchart LR
+    C[Bailing GQA checkpoint] --> Q[quantize_checkpoint]
+    Q --> L[load_checkpoint]
+    L --> A[Fused QKV and paged KV]
+    L --> M[Shared and routed experts]
+    M --> R[FP32 accumulation]
+```
+
+The pinned checkpoint inventories contain 5,603 tensors per Lite release and 17,603 tensors for Plus. [Ling-lite](https://huggingface.co/inclusionAI/Ling-lite/tree/d80333a0f637caa11a37629af46e0c0cf387de45) · [Ring-lite](https://huggingface.co/inclusionAI/Ring-lite/tree/237e860a5d7eec45a6bd9dcc8301a77708c62bd3) · [Ling-plus](https://huggingface.co/inclusionAI/Ling-plus/tree/a31ce668a94c64d9bff94c456f42a1c7acd39e43)
+
+The other GQA releases contain 14,813 tensors per Mini 2.0 release, 24,161 tensors per Flash 2.0 release, and 59,243 tensors per 1T release. [Ling-mini-2.0](https://huggingface.co/inclusionAI/Ling-mini-2.0/tree/a810f6416bc4e1e29c9d7f271dd2fa7e56e71eab) · [Ring-mini-2.0](https://huggingface.co/inclusionAI/Ring-mini-2.0/tree/e807a1d16dc358dd7fcc46f0ad243a743adc2439) · [Ling-flash-2.0](https://huggingface.co/inclusionAI/Ling-flash-2.0/tree/96f9b7a73e531b0ca05f8839ea9f271948ad8ea4) · [Ring-flash-2.0](https://huggingface.co/inclusionAI/Ring-flash-2.0/tree/a73b44bcef0a7cb682a6dbd392a985a44b76913c) · [Ling-1T](https://huggingface.co/inclusionAI/Ling-1T/tree/9fd8c406bbd60bdad34dcd8be6af6f1896d7e8da) · [Ring-1T](https://huggingface.co/inclusionAI/Ring-1T/tree/97ba07d0e076408786be22a9332875599f03833c)
+
 The LFM2-MoE route retains released `w1`, `w3`, and `w2` expert names. It reads fused source weights through checked shard ranges and keeps convolution state through the dense LFM2 cache. Granite 4.0 H-Tiny uses shared Mamba2 and attention layers with routed and shared experts in the released schedule. Baichuan 1 and 2 select rotary or ALiBi by checkpoint layout. Instella uses the shared OLMo2 query and key projection path with full-width RMS normalization before splitting into heads.
 
 FlexOlmo combines OLMo 2 full attention and post-branch normalization with OLMoE expert routing. The standalone converter accepts released split expert tensors and fused OLMoE expert banks, and emits independently packed expert projections for AWQ GEMM or GPTQ. Continuous dispatch uses the shared paged KV cache from prefill onward.
+
+The `afmoe` route covers Arcee Trinity Nano Preview, Mini, and Large Preview checkpoint layouts. It applies rotary positions on sliding-window attention layers, keeps global attention unrotated, and gates each output channel before the attention output projection. Router correction biases stay in FP32 and influence expert selection. The selected expert weights use the original scores, and the router gate stays in the activation dtype.
+
+| Route | Before | After |
+| --- | --- | --- |
+| `afmoe` | Integrated Transformers loader | Standalone INT4 AWQ GEMM or GPTQ v2 conversion, packed reload, and continuous text decoding |
+
+```mermaid
+flowchart LR
+    C[AFMoE checkpoint] --> Q[quantize_checkpoint]
+    Q --> L[load_checkpoint]
+    L --> M[Full and sliding attention]
+    L --> E[Dense or shared and routed experts]
+    M --> P[Request-local KV pages and radix prefix reuse]
+```
+
+Weight-only conversion packs the channel gate with the other attention projections and reads fused expert banks through bounded safetensors ranges. The released Nano Preview, Mini, and Large Preview headers match 21,631, 12,031, and 42,423 tensors respectively. [Nano Preview](https://huggingface.co/arcee-ai/Trinity-Nano-Preview/tree/e2ef4a3bebfb265283736454a24c8fb07cd30e75) · [Mini](https://huggingface.co/arcee-ai/Trinity-Mini/tree/e7fa016763d03089ab547c9ee19044980073669b) · [Large Preview](https://huggingface.co/arcee-ai/Trinity-Large-Preview/tree/fe24811cce621d64a499aa22f6718c99d2fbee2d)
 
 GRIN-MoE shares PhiMoE's inference-time SparseMixer and retains the published `block_sparse_moe.experts` names. A checkpoint with `sliding_window` attends to that many preceding tokens plus the query, matching the released eager implementation. The standalone cache bounds its retained pages to the active attention span.
 
@@ -244,9 +486,78 @@ The `mistral3` route supports Mistral Small 3.1 with a dense language decoder an
 
 LFM2-VL projects SigLIP2 image features into the existing LFM2 text decoder. Pass the checkpoint processor's pixel tensors, spatial shapes, and pixel masks with the prompt IDs. The CPU and CUDA tests cover independent requests and two images in one request.
 
+The `laguna` route accepts the released split expert tensors or an equivalent fused dense expert bank. It normalizes the shared expert and router correction names before packing. Weight-only INT4 AWQ GEMM and GPTQ v2 pack the attention, dense, shared, and routed projections. The per-head output gates, router weights, correction biases, and normalization parameters remain in floating point.
+
+| Entry point | Before | After |
+| --- | --- | --- |
+| `load_checkpoint` for Laguna XS.2, XS 2.1, and S 2.1 | Integrated loader | Standalone mixed-window decoding with paged KV and radix reuse |
+
+```mermaid
+flowchart LR
+    C[Laguna config and checkpoint] --> I[Normalize expert and router tensor owners]
+    I --> P[Pack INT4 projections]
+    P --> D[Load standalone decoder]
+    D --> F[Full attention with partial YaRN]
+    D --> S[Sliding attention]
+    F --> K[Shared paged KV and radix cache]
+    S --> K
+```
+
+The decoder takes the query-head count and rotary parameters from each layer's configuration. In sparse layers, the router correction bias affects expert selection. The selected sigmoid scores provide the mixing weights. The release rounds those weights to the activation dtype and applies the routed scaling factor after expert accumulation, before adding the shared expert result.
+
+Reduced-precision attention uses the Torch math operator with bounded query and head groups. It accumulates in FP32 on CPU and FP64 on CUDA before rounding to the activation dtype. Laguna's reduced-precision CUDA projections use fixed groups of eight GEMM rows so the contraction does not change when a request is split or batched. In the full XS run, prefix-dependent rounding in attention and projections changed later expert selections. These paths preserve the cache and checkpoint dtypes and use no global backend setting.
+
+The release inventories contain 30,513 tensors for XS.2 and XS 2.1 and 36,769 for S 2.1. The XS releases share the canonical name and shape SHA-256 digest `f1a85c0a774f42eba0b6915bfc0622a11f29067eb59eedec4807a47e6898486d`. The S 2.1 digest is `23f2a993b85aa13193160f4747f0d0e388cdc6b8a425608d0c1c13f7b2fbb5f3`. [Pinned Laguna XS.2 release](https://huggingface.co/poolside/Laguna-XS.2/tree/a397bde04501591d0ac3d74a5d9d0a4ec298ffb8) · [Pinned Laguna XS 2.1 release](https://huggingface.co/poolside/Laguna-XS-2.1/tree/c5f36269bbdbd3f27fddc9a9f9dbae0cf2cf57db) · [Pinned Laguna S 2.1 release](https://huggingface.co/poolside/Laguna-S-2.1/tree/0f573140834b11cfac0c2af97a101a7a69a13e22)
+
+LFM3-VL uses the packed LFM3 text decoder and the same paged attention and convolution history. Pass expanded prompt IDs with flattened `pixel_values` and `image_grid_thw` for images, `pixel_values_videos` and `video_grid_thw` for video, or both. Continuous dispatch accepts those tensors through `processor_inputs`. The media tower runs during each request's prefill, and decoding continues from its own KV pages and convolution state.
+
+Weight-only INT4 conversion packs the 142 language projections, leaving the vision tower and projector in floating point. The 424-tensor release inventory has SHA-256 `88032d932236bec6dae859d25cb938b3391ef35aa0528ca6ec16682e2628e88b`. [Pinned LFM3-VL-2B release](https://huggingface.co/LiquidAI/LFM3-VL-2B/tree/2c4698d322e04fd09df81e41d9a21dbe88b438ea)
+
+LFM3-Omni uses the same vision tower and a shared LFM3 text decoder with its own rotary layout. Weight-only INT4 AWQ GEMM and GPTQ v2 quantize the 142 language projections. The encoder, speech depth decoder, codebooks, and media projectors retain floating-point weights. The converter preserves the published checkpoint names and copies the bundled `audio_tokenizer` weights and config when present. The 665-tensor main inventory has SHA-256 `f228494247acc3ca3454009d999608b11ed782caad83bf08a5c8b3fe20059e1d`. [Pinned LFM3-Omni-2B release](https://huggingface.co/LiquidAI/LFM3-Omni-2B/tree/8a1db8d1217a2d50931d2b2e65038c9b362e2a83)
+
+Pass expanded prompt IDs with prepared image and video tensors as in LFM3-VL. `Lfm3OmniWaveformProcessor.from_checkpoint(path)` accepts mono 16 kHz PCM and returns `input_features` and `feature_attention_mask` for audio placeholders. Each group of up to eight valid spectrogram frames consumes one audio placeholder. To replay generated speech as part of a prompt, pass `audio_out_codes` with one row per output-speech placeholder and one column per codebook.
+
+```mermaid
+flowchart LR
+    A[PCM frames and vision patches] --> B[Request-local media prefill]
+    B --> C[LFM3 paged decoder]
+    C --> D[Text token IDs]
+    C --> E[Speech codebooks]
+    E --> C
+    E --> F[LiquidCodec PCM]
+```
+
+Continuous dispatch accepts `generation_mode="text"`, `"audio"`, `"interleaved"`, or `"auto"`. Text events carry integer token IDs. Speech events carry an `OmniAudioFrame` with codebook IDs in checkpoint order and an `is_eos` flag. Each request retains its own speech state and KV pages. Text-only prompts can reuse radix prefixes. Conditioned requests keep their prefill state private to the request. Speech defaults to greedy scoring with deterministic codebook reveal order. Set `audio_seed` for request-local randomized reveal order or use `audio_temperature` to sample codes.
+
+Load speech synthesis with `LiquidCodec.from_checkpoint(path, device=device)`. Pass integer codebooks as `[batch, codebooks, frames]` to `decode`, excluding terminal speech frames. Use a separate `codec.new_stream()` for each live output and set `finalize=True` on its final chunk. The codec emits float32 PCM at its configured 24 kHz rate. Use `dtype=torch.float32` for inference that needs closer cross-runtime agreement near scalar quantizer thresholds.
+
 DeciLM and Nemotron-NAS use the key and value head count, projection groups, and residual blocks declared for each layer. The standalone cache handles windowed layers and distinguishes retained sink tokens from the sliding window. Dynamic NTK prefill processes the full prompt for each request so it uses the intended rotary base from the first token. Jamba retains Mamba-v1 state for recurrent layers and KV pages for attention layers.
 
+Solar Open 2 and Kimi Linear 48B use the same Torch implementation of Kimi Delta Attention. Each recurrent layer tracks a depthwise-convolution tail and one FP32 memory matrix per head. The KDA gate decays each key channel before the delta update. Solar Open 2 supports grouped or ungrouped KDA, factored or full gate projections, and optional gated GQA with partial RoPE. Kimi Linear uses NoPE MLA and keeps the latent vector and unrotated position key in each KV page. Its loader recognizes the released split convolution, routed expert names, and forget-gate parameters, as well as the native port's fused convolution and expert banks.
+
+| Model | Previous entry point | Standalone checkpoint and inference |
+| --- | --- | --- |
+| Solar Open 2 | Integrated Transformers-backed model | Weight-only AWQ GEMM or GPTQ v2 conversion, packed reload, append and paged GQA/KDA decoding |
+| Kimi Linear 48B | Integrated Transformers-backed model | Weight-only AWQ GEMM or GPTQ v2 conversion, packed reload, append and paged MLA/KDA decoding |
+
+```mermaid
+flowchart LR
+    A[Packed projection] --> B{Layer schedule}
+    B -->|KDA| C[Causal short convolution]
+    C --> D[Key-channel delta update]
+    D --> E[Request-local matrix and convolution tail]
+    B -->|GQA or MLA| F[Attention with paged KV]
+    D --> G[Expert or dense MLP]
+    F --> G
+```
+
+Packed verification covers reduced models and bounded subsets of released weights. The Solar Open 2 released shape inventory contains 47,019 tensors with SHA-256 `7d52b485b3108c3cecba8dff1b1ace109441c81c0165680a6b08533234d15467`. Kimi Linear Base and Instruct each have 20,493 tensors and share shape SHA-256 `135e270a6a14cc431b828823a8b0abe2d3155305c2b7121fc1546fd17b915c66`. A radix snapshot at Solar Open 2's released width includes 144 MiB of FP32 KDA matrices across its 36 recurrent layers. The dispatcher caps the number of retained snapshots with `max_prefix_pages`. [Solar Open 2](https://huggingface.co/upstage/Solar-Open2-250B/tree/9190fbe63a2ad8e17fc766ccceb36de7c66f004b) · [Kimi Linear Base](https://huggingface.co/moonshotai/Kimi-Linear-48B-A3B-Base/tree/dbe5e2512131accfd15c022abc096910e16e95ab) · [Kimi Linear Instruct](https://huggingface.co/moonshotai/Kimi-Linear-48B-A3B-Instruct/tree/919416f364ebe0eaf6733decbe0ad9f89b77001a)
+
 The registered TrOCR, MVP, and BigBird-Pegasus causal heads can condition on prepared encoder hidden states. RoCBert accepts prompt-aligned shape and pronunciation IDs along with tokens, preserving those features for each request. GLM-4 MoE and Sarvam-30B use the released expert layouts, and Sarvam's fused source query, key, and value rows are read as bounded safetensors ranges. Youtu uses DeepSeek-style latent KV and a separate calibration group for each low-rank projection input.
+
+Solar Open 100B shares the grouped-query expert layers used by GLM-4 MoE. The decoder uses the released full-head YaRN tables and keeps router weights and expert score corrections in FP32 during inference. The standalone converter accepts released split experts or fused expert banks and writes weight-only INT4 AWQ GEMM, weight-only GPTQ, or calibrated GPTQ checkpoints. Continuous dispatch reuses paged KV across prompts with a shared radix prefix.
+
+The pinned Solar Open inventory matches all 18,963 tensor keys and shapes, including 18,768 quantizable projections. The canonical name and shape inventory has SHA-256 `5cbd554af1501288ef5ed783c5cb508c92bf8f644de6d4659720cbf74289d3f7`. [Pinned Upstage checkpoint](https://huggingface.co/upstage/Solar-Open-100B/tree/1f591439b14055004d1a5d1a975608953a022fea)
 
 | Standalone entry point | Configuration selected by this expansion | Retained request state |
 | --- | --- | --- |
@@ -255,6 +566,22 @@ The registered TrOCR, MVP, and BigBird-Pegasus causal heads can condition on pre
 | `load_checkpoint` for mBART and Pegasus | Registered causal decoder and prepared source states | Paged KV and request-local source projections |
 | `load_checkpoint` for Fuyu | Persimmon plus prepared image patches | Paged KV after media prefill |
 | `load_checkpoint` for LFM2 | Full-attention and short-convolution schedule | Paged KV and bounded convolution history |
+
+Paged dispatch retains the current convolution, recurrent, and compressor tail tensors on each live request. A reusable radix page captures those tensors at the end of its token span. The KV page can stay live after its radix entry is evicted, and eviction releases the snapshot's references.
+
+| State operation | Previous lifetime | Current lifetime |
+| --- | --- | --- |
+| Advance a request | Sequence state stayed on each past page | The request replaces its current state |
+| Publish a radix prefix | The index reused page-owned sequence state | The index retains a snapshot of the current state |
+| Evict a radix prefix | A live KV page still owned its sequence state | The page releases its snapshot while the request retains its current state |
+
+```mermaid
+flowchart LR
+    A["_BatchCache writes sequence state"] --> B[Current request state]
+    B -->|Radix publication| C[Page snapshot]
+    C -->|Prefix admission| D[New request state]
+    C -->|Eviction| E[Release snapshot references]
+```
 
 The production AWQ processor shares channel statistics, scale grid selection, and reconstruction-error reductions through `gptqmodel_torch.awq_search`. Model capture, replay, and folding still use the integrated processor. Registry coverage for standalone conversion continues to distinguish RTN and calibrated GPTQ.
 
@@ -304,6 +631,25 @@ flowchart LR
 ```
 
 The 33B release's safetensors headers match 1,049 main tensor names and shapes, with 15 auxiliary tensors under `mtp.*`. The canonical main name and shape inventory has SHA-256 `24748407c52b13572552abbe77a88e07ffef90804223109335bfbb74bb25a23e`. [Pinned EXAONE 4.5 checkpoint](https://huggingface.co/LGAI-EXAONE/EXAONE-4.5-33B/tree/04a56cce97bc69861bd8120bad4ebf9f03c1856d)
+
+The `exaone_moe` route supports K-EXAONE 236B and K-EXAONE 2.0 750B with local rotary attention, global attention, and FP32 expert routing. Weight-only conversion supports INT4 AWQ GEMM and GPTQ v2 and preserves the dense `mtp.*` payload. The 750B revision sets each layer's attention window and applies clipped SwiGLU to routed and shared experts in its final 16 layers. [K-EXAONE 2.0 technical report](https://arxiv.org/html/2608.04505v1#S2)
+
+| Checkpoint | Previous route | Standalone route |
+| --- | --- | --- |
+| K-EXAONE 236B | Integrated loader | `StandaloneExaoneMoe` with paged continuous decoding |
+| K-EXAONE 2.0 750B | Unsupported by the standalone loader | The same decoder with layer-specific windows and SwiGLU limits |
+
+```mermaid
+flowchart LR
+    A[Checkpoint shards] --> B[Normalize expert names and router bias]
+    B --> C[Pack dense and expert projections]
+    C --> D[StandaloneExaoneMoe]
+    D --> E[Full or sliding paged KV by layer]
+```
+
+The 96 published shard headers match 18,673 main tensors and 15 auxiliary tensors, with 18,384 packable projections. The canonical main name and shape inventory has SHA-256 `b2053e713d510d2cfee45ea98bf941f89b7489ebf07b8f0ace23da6c264580a8`. [Pinned K-EXAONE 236B checkpoint](https://huggingface.co/LGAI-EXAONE/K-EXAONE-236B-A23B/tree/61e6d578eb102b578e5704e2916ac841df9eca0a)
+
+For the 750B release, all 17 shard headers match 59,381 main tensors and 15 auxiliary tensors, with 58,914 packable projections. The canonical main name and shape inventory has SHA-256 `3da21009ed6422d10532c25d9e5cdfcc54ca8fe008399fdca92805bf5d733da7`. [Pinned K-EXAONE 2.0 checkpoint](https://huggingface.co/LGAI-EXAONE/K-EXAONE-2.0-750B-A37B/tree/fec0c8dd25fdd20ffd09869d5af5277966d5523d)
 
 The `glm_ocr` route uses the packed GLM-4 text layers with three-axis positions, the shared patch attention with per-head query and key normalization, and a convolutional spatial merger. Supply flattened patches, grid tensors and `mm_token_type_ids` from a compatible processor. Prefill keeps the position offset with each request so interleaved generation can continue after either image or video inputs.
 

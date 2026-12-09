@@ -8,7 +8,24 @@ import torch
 from gptqmodel.models.dispatch import resolve_dispatch_model
 from gptqmodel.models.ports.rwkv import RwkvConfig, RwkvForCausalLM
 from gptqmodel.models.ports.xlstm import xLSTMConfig, xLSTMForCausalLM
-from gptqmodel_torch.dispatch import _BatchCache, _Page
+from gptqmodel_torch.dispatch import _BatchCache, _Page, _Request
+
+
+def test_continuous_dispatch_rejects_a_multi_device_model_with_actionable_error():
+    from gptqmodel.models.base import BaseQModel
+
+    class ShardedModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.first = torch.nn.Parameter(torch.zeros(1))
+            self.second = torch.nn.Parameter(torch.zeros(1, device="meta"))
+
+    model = ShardedModel().eval()
+    with pytest.raises(
+        ValueError,
+        match=r"single resident CPU or GPU model; found tensors on cpu, meta",
+    ):
+        BaseQModel.continuous_dispatch(SimpleNamespace(model=model))
 
 
 @pytest.mark.parametrize("family", ["rwkv", "xlstm"])
@@ -33,7 +50,7 @@ def test_recurrent_cohort_preserves_each_rows_state_when_reordered(family):
     call = resolve_dispatch_model(model, forward=model.forward)
     assert not call.replay_prefix
     ids = torch.tensor([[1, 4, 7, 9], [1, 12, 3, 5]])
-    rows = [SimpleNamespace(position=0, pages=[_Page()]) for _ in ids]
+    rows = [_Request(row.tolist(), 1, frozenset(), pages=[_Page()]) for row in ids]
     for i in range(ids.shape[1]):
         order = [1, 0] if i % 2 else [0, 1]
         for row in rows:
@@ -119,7 +136,7 @@ def test_custom_kv_decoder_matches_full_context_batched_logits(family, factory):
     call = resolve_dispatch_model(model)
     assert call is not None and not call.replay_prefix
     ids = torch.tensor([[4, 9, 7], [3, 5, 8]])
-    rows = [SimpleNamespace(position=0, pages=[_Page()]) for _ in ids]
+    rows = [_Request(row.tolist(), 1, frozenset(), pages=[_Page()]) for row in ids]
     for i in range(ids.shape[1]):
         for row in rows:
             row.position = i
@@ -199,7 +216,7 @@ def test_prompt_sensitive_dispatch_matches_cached_standalone_generation(family):
     assert call.replay_prefix == (family == "blt")
     assert call.full_prefill == (family not in {"blt", "chatglm"})
     ids = torch.tensor([[4, 5, 6, 7, 8, 9, 3, 4], [5, 4, 6, 7, 9, 3, 4, 2]])
-    rows = [SimpleNamespace(position=0, pages=[], tokens=tokens.tolist(), model_state={}) for tokens in ids]
+    rows = [_Request(row.tolist(), 1, frozenset()) for row in ids]
     states = [None, None]
     for start, stop in [(0, 5), (5, 6), (6, 7), (7, 8)]:
         order = [1, 0] if stop % 2 else [0, 1]
@@ -256,7 +273,7 @@ def test_text_only_composite_uses_its_token_head(family):
     call = resolve_dispatch_model(model)
     assert call.model is decoder
     ids = torch.tensor([[4, 5, 8], [3, 9, 2]])
-    rows = [SimpleNamespace(position=0, pages=[_Page()]) for _ in ids]
+    rows = [_Request(row.tolist(), 1, frozenset(), pages=[_Page()]) for row in ids]
     with eager_torch_ssm_kernels():
         for pos in range(3):
             for row in rows:
@@ -284,7 +301,7 @@ def test_original_minimax_and_localization_decoder(family):
         model = load("qwen3_bias" if family.endswith("3") else "qwen2_gqa", "eager")
     call = resolve_dispatch_model(model)
     ids = torch.tensor([[1, 4, 6], [1, 5, 7]])
-    rows = [SimpleNamespace(position=0, pages=[_Page()]) for _ in ids]
+    rows = [_Request(row.tolist(), 1, frozenset(), pages=[_Page()]) for row in ids]
     for pos in range(3):
         for row in rows:
             row.position = pos

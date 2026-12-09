@@ -60,6 +60,8 @@ class LocateAnythingQModel(BaseQModel):
 
     calibration_device_modules = (
         "language_model.model.embed_tokens",
+        "language_model.model.norm",
+        "language_model.model.rotary_emb",
         "vision_model",
         "mlp1",
     )

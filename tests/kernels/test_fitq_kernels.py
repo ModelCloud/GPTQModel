@@ -49,12 +49,60 @@ def test_native_matches_torch(name, shape):
     ref.pack(lin, fitq_result=res)
     nat.pack(lin, fitq_result=res)
     ref, nat = ref.cuda(), nat.cuda()
-    for m in (1, 5, 8, 9, 33, 200):
+    for m in (1, 5, 8, 9, 33, 64, 65, 200):
         x = torch.randn(m, k, device="cuda")
         y_ref, y_nat = ref(x), nat(x)
         rel = ((y_nat - y_ref).norm() / y_ref.norm()).item()
-        # GEMV (<= 8 tokens) multiplies in fp32; the tensor-core path rounds x~ to bf16.
-        assert rel < (5e-6 if m <= 8 else 1e-2), (name, shape, m, rel)
+        # GEMV (<= 8 tokens) and every fp32 path multiply in fp32. Only the
+        # fp16/bf16 tensor-core path rounds x~ to the activation dtype.
+        assert rel < (5e-6 if m <= 8 else 2e-5), (name, shape, m, rel)
+    assert nat._native_state is not None and "ops" in nat._native_state
+
+
+@pytest.mark.parametrize("dtype", (torch.float32, torch.float16, torch.bfloat16))
+def test_native_matches_torch_activation_dtype(dtype):
+    """Compute dtype follows the activation dtype; fp32 never falls back to bf16."""
+
+    _ops()
+    n, k = 2816, 1024
+    res = _result("t3", n, k)
+    lin = torch.nn.Linear(k, n, bias=True)
+    ref = FITQLinear(bits=3, in_features=k, out_features=n, bias=True)
+    nat = FITQCudaLinear(bits=3, in_features=k, out_features=n, bias=True)
+    ref.pack(lin, fitq_result=res)
+    nat.pack(lin, fitq_result=res)
+    ref, nat = ref.cuda(), nat.cuda()
+    limits = {torch.float32: 5e-5, torch.float16: 2e-3, torch.bfloat16: 1e-2}
+    for m in (9, 32, 64, 65, 128, 512):
+        x = torch.randn(m, k, device="cuda", dtype=dtype)
+        y_ref, y_nat = ref(x), nat(x)
+        assert y_nat.dtype == dtype and y_ref.dtype == dtype
+        rel = ((y_nat.float() - y_ref.float()).norm() / y_ref.float().norm()).item()
+        assert rel < limits[dtype], (dtype, m, rel)
+    assert nat._native_state is not None and "ops" in nat._native_state
+
+
+@pytest.mark.parametrize("name", sorted(codec.CODES))
+@pytest.mark.parametrize("dtype", (torch.float16, torch.bfloat16))
+def test_native_mma_matches_torch(name, dtype):
+    """The 9-64 token tensor-core path covers every code family and both dtypes."""
+
+    _ops()
+    n, k = 1024, 2048
+    res = _result(name, n, k)
+    lin = torch.nn.Linear(k, n, bias=True)
+    ref = FITQLinear(bits=codec.get_code(name).bits, in_features=k, out_features=n, bias=True)
+    nat = FITQCudaLinear(bits=codec.get_code(name).bits, in_features=k, out_features=n, bias=True)
+    ref.pack(lin, fitq_result=res)
+    nat.pack(lin, fitq_result=res)
+    ref, nat = ref.cuda(), nat.cuda()
+    limit = 2e-3 if dtype == torch.float16 else 1e-2
+    for m in (9, 33, 64):
+        x = torch.randn(m, k, device="cuda", dtype=dtype)
+        y_ref, y_nat = ref(x), nat(x)
+        rel = ((y_nat.float() - y_ref.float()).norm() / y_ref.float().norm()).item()
+        assert rel < limit, (name, dtype, m, rel)
+    assert nat._native_state is not None and "ops" in nat._native_state
 
 
 @pytest.mark.parametrize("name", ("t2p5", "t3", "t3p5", "t4"))

@@ -6,7 +6,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
-from tests.test_standalone_llama import _worker
+from tests.test_standalone_llama import _worker, assert_greedy_decoding
 
 
 @pytest.fixture(scope="module", params=["Yi", "smollm3"])
@@ -96,7 +96,7 @@ def test_yi_smollm3_packed_parity(packed, device, tmp_path):
     logits = load_file(oracle.with_suffix(".safetensors"))["logits"]
     for result in load_file(actual.with_suffix(".safetensors")).values():
         torch.testing.assert_close(result, logits, atol=1e-3, rtol=2e-3)
-    assert json.loads(oracle.read_text()) == json.loads(actual.read_text())
+    assert_greedy_decoding(actual, oracle)
 
 
 def test_smollm3_explicit_schedules():

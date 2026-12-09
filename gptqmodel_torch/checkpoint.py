@@ -17,12 +17,12 @@ from tempfile import TemporaryDirectory
 
 import torch
 from datashoal import SafeTensors
-from datashoal.torch_ranges import CheckpointIndex
 
 from .awq_quantize import quantize_awq_weight
 from .checkpoint_metadata import checkpoint_config as checkpoint_config
 from .checkpoint_metadata import source_file as _source_file
 from .checkpoint_metadata import unique_object as _unique_object
+from .datashoal_limits import CheckpointIndex
 
 
 _SHARD_BYTES = 256 * 1024**2
@@ -203,7 +203,9 @@ def _pack_projection(ref, group_size, checkpoint_format, *, row_bytes=None):
     # Eight output channels share a packed zero-point word. Keeping whole words
     # in every tile works for both AWQ GEMM and GPTQ.
     outputs = ref.shape[0]
-    row_bytes = row_bytes or ref.wire.nbytes // outputs
+    row_bytes = row_bytes or getattr(ref, "row_bytes", None) or max(
+        ref.wire.nbytes // outputs, ref.dtype.itemsize * ref.shape[1],
+    )
     step = max(8, (_TILE_BYTES // row_bytes // 8) * 8)
     if checkpoint_format == "gemm":
         pack = quantize_awq_weight
@@ -312,6 +314,14 @@ def quantize_llama_checkpoint(source, destination, *, group_size=128):
     )
 
 
+def quantize_minimax_m3_text_checkpoint(source, destination, *, group_size=128, checkpoint_format="gemm"):
+    """Extract and pack text weights from a local MiniMax M3 BF16 checkpoint."""
+    return _quantize_checkpoint(
+        source, destination, group_size=group_size, checkpoint_format=checkpoint_format,
+        required_family="minimax_m3_vl_text",
+    )
+
+
 def quantize_checkpoint(
     source, destination, *, group_size=128, checkpoint_format="gemm",
     calibration_data=None, damp_percent=0.01, desc_act=False,
@@ -351,6 +361,11 @@ def _quantize_checkpoint(
     from .checkpoint_inspection import read_config
 
     config = read_config(source).config
+    composite_m3 = required_family == "minimax_m3_vl_text" and config["model_type"] == "minimax_m3_vl"
+    if composite_m3:
+        from .minimax_m3 import m3_release_text_config
+
+        config = m3_release_text_config(config)
     if config.get("model_type") == "deepseek_v41" and required_family is None:
         from .deepseek_v41.checkpoint import convert
 
@@ -359,6 +374,20 @@ def _quantize_checkpoint(
         from .bitnet_ops import normalize_online_source
 
         normalize_online_source(config)
+    fp8_block = None
+    source_quant = config.get("quantization_config")
+    if (
+        config.get("model_type") == "minimax_m2" and isinstance(source_quant, dict)
+        and source_quant.get("quant_method") == "fp8"
+    ):
+        from .fp8_checkpoint import block_fp8_shape
+
+        fp8_block = block_fp8_shape(config.pop("quantization_config"))
+    if config.get("model_type") == "gpt_oss" and required_family is None:
+        from .gpt_oss import is_native_gpt_oss
+
+        if is_native_gpt_oss(config):
+            del config["quantization_config"]
     if config.get("quantization_config") is not None or any(
         _source_file(source, name).exists() for name in ("quantize_config.json", "quant_config.json")
     ):
@@ -396,14 +425,25 @@ def _quantize_checkpoint(
     from .llama import decoder_class
 
     cls = decoder_class(config, required_family=required_family)
-    index = _checkpoint_index(source)
     construct = getattr(cls, "from_dense_index", None)
+    # Open weight shards early only when the decoder needs them to determine its layout.
+    index = _checkpoint_index(source) if construct is not None else None
     with torch.device("meta"):
         model = cls(config) if construct is None else construct(config, index)
     shapes, projections = _source_shapes(model)
     if calibrated and plan.projection_keys(model) != projections:
         raise ValueError("Calibration groups do not cover the checkpoint's packed projections")
+    if index is None:
+        index = _checkpoint_index(source)
+    if composite_m3:
+        from .minimax_m3 import m3_release_text_index
+
+        index = m3_release_text_index(index)
     index = _model_index(index, model)
+    if fp8_block is not None:
+        from .fp8_checkpoint import dequantize_block_fp8_index
+
+        index = dequantize_block_fp8_index(index, projections, fp8_block)
     keys = set(index.keys())
     tied_keys = checkpoint_tied_keys(model)
     auxiliary = auxiliary_checkpoint_keys(index, model)
@@ -439,6 +479,9 @@ def _quantize_checkpoint(
                 damp_percent=damp_percent, desc_act=desc_act,
             )
             tensors = chain(tensors, packed)
+        export_key = getattr(model, "checkpoint_export_key", None)
+        if export_key is not None:
+            tensors = ((export_key(name), tensor) for name, tensor in tensors)
         _write_shards(stage, tensors)
         (stage / "config.json").write_text(json.dumps(getattr(model, "packed_config", config), indent=2) + "\n", encoding="utf-8")
         (stage / "quantize_config.json").write_text(json.dumps(quant, indent=2) + "\n", encoding="utf-8")

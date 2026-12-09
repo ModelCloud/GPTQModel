@@ -7,6 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from .activations import ACT2FN
+from .llama_layers import clamped_glu
 
 
 class DeepseekV4UnweightedRMSNorm(nn.Module):
@@ -95,9 +96,7 @@ class DeepseekV4MLP(nn.Module):
         self.limit = config.swiglu_limit
 
     def forward(self, x):
-        return self.down_proj(
-            self.act_fn(self.gate_proj(x).clamp(max=self.limit)) * self.up_proj(x).clamp(-self.limit, self.limit)
-        )
+        return self.down_proj(clamped_glu(self.gate_proj(x), self.up_proj(x), self.act_fn, self.limit))
 
 
 class _Router(nn.Module):

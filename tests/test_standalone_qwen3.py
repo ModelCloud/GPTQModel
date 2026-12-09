@@ -6,7 +6,7 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
-from tests.test_standalone_llama import _worker
+from tests.test_standalone_llama import _worker, assert_greedy_decoding
 
 
 @pytest.fixture(scope="module", params=["full", "mixed_bias"])
@@ -74,4 +74,4 @@ def test_production_qwen3_matches_standalone_qk_norm_and_cached_decode(qwen3_che
     outputs = load_file(standalone.with_suffix(".safetensors"))
     for logits in outputs.values():
         torch.testing.assert_close(logits, expected, atol=1e-3, rtol=2e-3)
-    assert json.loads(standalone.read_text()) == json.loads(reference.read_text())
+    assert_greedy_decoding(standalone, reference)

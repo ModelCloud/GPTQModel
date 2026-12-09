@@ -207,6 +207,15 @@ class RadioPreTrainedModel(NativePreTrainedModel):
         if isinstance(module, RadioPatchEmbeddings):
             nn.init.normal_(module.position_embedding, std=self.config.initializer_range)
             nn.init.normal_(module.cls_register_token, std=self.config.initializer_range)
+        elif isinstance(module, RadioLayerScale):
+            nn.init.constant_(module.lambda1, self.config.layerscale_value)
+        elif isinstance(module, RadioInputConditioner):
+            module.norm_mean.copy_(torch.tensor(self.config.norm_mean).view(-1, 1, 1))
+            module.norm_std.copy_(torch.tensor(self.config.norm_std).view(-1, 1, 1))
+        elif isinstance(module, RadioModel):
+            # Derived from config, not checkpointed: Transformers replaces a
+            # missing persistent buffer with empty storage, so restore it.
+            module.summary_idxs.copy_(torch.tensor(self.config.summary_idxs, dtype=module.summary_idxs.dtype))
 
 
 class RadioEncoder(RadioPreTrainedModel):

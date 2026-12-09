@@ -3,6 +3,37 @@
 """Parameter-free tensor operations shared by production and standalone decoders."""
 
 import torch
+from torch.nn import functional as F
+
+
+def linear_with_checkpoint_bias(x, weight, bias):
+    input_dtype = x.dtype
+    output_shape = (*x.shape[:-1], weight.shape[0])
+    dtype = torch.promote_types(input_dtype, weight.dtype)
+    if bias is not None:
+        dtype = torch.promote_types(dtype, bias.dtype)
+        # The 2-D linear uses addmm even for strided batches. A separate
+        # low-precision matmul can overflow before the bias is added.
+        x = x.reshape(-1, x.shape[-1])
+        bias = bias.to(dtype)
+    with torch.autocast(x.device.type, enabled=False):
+        output = F.linear(x.to(dtype), weight.to(dtype), bias)
+    return output.to(input_dtype).reshape(output_shape)
+
+
+def fixed_row_projection(x, project, rows):
+    """Keep CUDA low-precision GEMM geometry independent of the token batch."""
+    if not rows or x.device.type != "cuda" or x.dtype not in (torch.float16, torch.bfloat16) or not x.numel():
+        return project(x)
+    flat = x.reshape(-1, x.size(-1))
+    outputs = []
+    for block in flat.split(rows):
+        count = block.size(0)
+        if count < rows:
+            block = torch.nn.functional.pad(block, (0, 0, 0, rows - count))
+        outputs.append(project(block)[:count])
+    output = outputs[0] if len(outputs) == 1 else torch.cat(outputs, dim=0)
+    return output.reshape(*x.shape[:-1], output.size(-1))
 
 
 def softcap_logits(logits, cap):

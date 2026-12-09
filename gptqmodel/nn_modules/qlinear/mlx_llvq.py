@@ -8,18 +8,21 @@ import mlx.core as mx
 from mlx import nn
 
 from ...quantization.mlx_llvq import (
-    GEMV_MAX_TOKENS,
+    gemv_applies,
     llvq_decode_mlx,
     llvq_gemv_mlx,
     llvq_rotate_mlx,
 )
 
 
-_PREFILL_ROWS = 512
-# A decoded weight at or below this size (16 Mi values, 64 MB FP32) is cheaper
+# Each tile costs one forced evaluation, so wide layers want wide tiles: a
+# 4096-column MLP layer drops from 7.6 ms to 3.3 ms at 128 tokens when the
+# tile grows from 512 to 2048 rows. A 2048-row tile holds at most 33 MB.
+_PREFILL_ROWS = 2048
+# A decoded weight at or below this size (72 Mi values, 288 MB FP32) is cheaper
 # to rebuild in one call than through the tiled loop, which evaluates every
-# output tile.
-_FULL_DECODE_VALUES = 16 * 1024 * 1024
+# output tile. The cap covers the 56-65 Mi MLP layers of 7-8B models.
+_FULL_DECODE_VALUES = 72 * 1024 * 1024
 
 
 class MlxLLVQLinear(nn.Module):
@@ -120,9 +123,12 @@ class MlxLLVQLinear(nn.Module):
         original_dtype = x.dtype
         rows = x.size // self.in_features
         rotated = self._rotate(x.reshape(rows, self.in_features).astype(mx.float32))
+        used_gemv = bool(self.nblocks) and gemv_applies(
+            rows, self.in_features, self.out_features,
+        )
         if self.nblocks:
             main = rotated[:, : self.nblocks * 24]
-            if rows <= GEMV_MAX_TOKENS:
+            if used_gemv:
                 output = llvq_gemv_mlx(
                     main,
                     self.codes,
@@ -140,7 +146,7 @@ class MlxLLVQLinear(nn.Module):
             output = output + (
                 rotated[:, self.nblocks * 24 :][:, None, :] * self.tail[None, :, :]
             ).sum(axis=-1)
-        if "bias" in self and (self.nblocks == 0 or rows > GEMV_MAX_TOKENS):
+        if "bias" in self and not used_gemv:
             output = output + self.bias
         return output.reshape(output_shape).astype(original_dtype)
 

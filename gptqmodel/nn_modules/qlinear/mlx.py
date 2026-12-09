@@ -1432,7 +1432,7 @@ class TetraMlxQuantLinear(_MlxDenseContract, TetraLinear):
 
 
 class CPTCMlxQuantLinear(_MlxDenseContract, CPTCLinear):
-    """CPTC E2M5 trellis holder decoded by the MLX Metal kernels."""
+    """CPTC trellis holder decoded by the MLX Metal kernels."""
 
     SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
     SUPPORTS_GRAPH_CAPTURE = False
@@ -1459,42 +1459,24 @@ class CPTCMlxQuantLinear(_MlxDenseContract, CPTCLinear):
     def source_compatible(cls, module):
         if not super().source_compatible(module):
             return False
-        if (
-            module.cptc_packed.ndim != 3
-            or module.cptc_packed.dtype != torch.uint8
-            or tuple(module.cptc_table.shape) != (module.spec.table_size,)
-            or module.cptc_table.dtype != torch.uint8
-            or tuple(module.cptc_coeffs.shape) != (2,)
-            or tuple(module.cptc_scale_bits.shape) != module.cptc_packed.shape[:2]
-        ):
-            return False
-        if not module.yaqa:
-            return True
-        if module.tile_rows < 1 or module.in_features % TILE_COLUMNS:
-            return False
-        if module.out_features % module.tile_rows:
-            return False
-        expected = (
-            module.out_features // module.tile_rows,
-            module.in_features // TILE_COLUMNS,
-            module.spec.block_bytes,
-        )
-        return (
-            tuple(module.cptc_packed.shape) == expected
-            and tuple(module.cptc_input_signs.shape) == (module.in_features,)
-            and tuple(module.cptc_output_signs.shape) == (module.out_features,)
-        )
+        for name, (shape, dtype) in module._payload_layout().items():
+            tensor = getattr(module, name, None)
+            if tensor is None or tensor.shape != shape or tensor.dtype != dtype or not tensor.is_contiguous():
+                return False
+        return True
 
     @classmethod
     def native_payload(cls, module):
-        """Return packed trellis bytes, E2M5 table, coefficients and scales."""
+        """Return packed trellis bytes, table, coefficients and optional scales."""
         if not cls.source_compatible(module):
             raise ValueError(f"CPTC layer {module.name} cannot be transferred to MLX")
+        anchor = getattr(module, "cptc_scale_anchor_bits", None)
+        scales = module._scale_values() if anchor is None else anchor.view(torch.float32)
         return {
             "packed": module.cptc_packed.detach().to("cpu").numpy(),
             "table": module.cptc_table.detach().to("cpu").numpy(),
             "coefficients": module.cptc_coeffs.detach().to("cpu").numpy(),
-            "scales": module.cptc_scale_bits.view(torch.float32).detach().to("cpu").numpy(),
+            "scales": None if scales is None else scales.detach().to("cpu").numpy(),
             "bits": module.bits,
             "trellis_depth": module.spec.trellis_depth,
             "table_q": module.spec.table_q,

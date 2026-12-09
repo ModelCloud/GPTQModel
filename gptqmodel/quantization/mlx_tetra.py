@@ -9,9 +9,26 @@ from functools import lru_cache
 import numpy as np
 
 
-# The fused kernel decodes codes in registers, so it stays ahead of a decoded
-# weight multiply up to these row counts on an M5 Ultra.
-GEMV_MAX_TOKENS = 64
+# The fused GEMV accumulates in FP32, so it is the exact path and stays in use
+# for the single-token decode step on every layer shape. Above eight rows the
+# one-shot decode plus matmul is faster on a square layer, but it runs on the
+# reduced-precision matrix units; a layer at least twice as wide as it is deep
+# fills the GPU with the GEMV's four lanes per column and keeps the exact path
+# to sixteen rows.
+GEMV_MAX_TOKENS = 8
+GEMV_MAX_TOKENS_WIDE = 16
+GEMV_MIN_OUT_RATIO = 2
+
+
+def gemv_applies(rows, in_features, out_features):
+    if rows <= GEMV_MAX_TOKENS:
+        return True
+    return (
+        rows <= GEMV_MAX_TOKENS_WIDE
+        and out_features >= GEMV_MIN_OUT_RATIO * in_features
+    )
+
+
 _GEMV_ROWS = 32
 _GEMV_LANES = 4
 _DECODE_THREADS = 256
@@ -252,6 +269,9 @@ def tetra_decode_mlx(codes, row_scales, gains):
 
 __all__ = [
     "GEMV_MAX_TOKENS",
+    "GEMV_MAX_TOKENS_WIDE",
+    "GEMV_MIN_OUT_RATIO",
+    "gemv_applies",
     "tetra_decode_mlx",
     "tetra_gemv_mlx",
     "tetra_metal_tables",

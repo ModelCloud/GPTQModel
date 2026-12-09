@@ -161,7 +161,7 @@ def test_phi3_converted_split_checkpoint_loads_in_production(tmp_path, device):
     from safetensors.torch import load_file
 
     from tests.test_llama_local_port import save_tokenizer
-    from tests.test_standalone_llama import _worker
+    from tests.test_standalone_llama import _worker, assert_greedy_decoding
 
     source, packed = tmp_path / "source", tmp_path / "packed"
     torch.manual_seed(762)
@@ -184,7 +184,7 @@ def test_phi3_converted_split_checkpoint_loads_in_production(tmp_path, device):
     expected = load_file(production.with_suffix(".safetensors"))["logits"]
     for value in load_file(standalone.with_suffix(".safetensors")).values():
         torch.testing.assert_close(value, expected, atol=1e-3, rtol=2e-3)
-    assert json.loads(standalone.read_text()) == json.loads(production.read_text())
+    assert_greedy_decoding(standalone, production)
 
 
 @torch.inference_mode()

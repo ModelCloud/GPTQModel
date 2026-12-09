@@ -51,6 +51,15 @@ class NemotronH_Omni_Reasoning_V3(NativePreTrainedModel, GenerationMixin):
     _supports_attention_backend = True
     supports_gradient_checkpointing = True
     input_modalities = ("image", "video", "audio", "text")
+    # The processor normalizes images and extracts mel features, so the
+    # checkpoint's in-tower conditioner and featurizer buffers are unused.
+    _keys_to_ignore_on_load_unexpected = [
+        r"audio_tower\.feature_extractor\.",
+        r"vision_model\.input_conditioner\.",
+    ]
+    # `summary_idxs` is derived from the vision config; released checkpoints
+    # do not carry it, and RadioPreTrainedModel re-initializes it from config.
+    _keys_to_ignore_on_load_missing = [r"vision_model\.summary_idxs"]
 
     def __init__(self, config):
         super().__init__(config)

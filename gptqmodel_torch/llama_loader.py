@@ -20,6 +20,7 @@ from .checkpoint import (
 from .checkpoint_inspection import read_config
 from .gptq import GPTQLinear
 from .llama import _AWQLinear, decoder_class
+from .mx import E8M0Linear
 
 
 _FLOAT_TYPES = (torch.float16, torch.bfloat16, torch.float32)
@@ -118,15 +119,18 @@ def load_checkpoint(directory, *, device, dtype, required_family=None):
                     raise ValueError("Tied embedding and language head contain different weights")
                 continue
             shared = tensor
-        keep_scale = isinstance(module, GPTQLinear) and name == "scales"
-        if keep_scale:
+        if name == "scales" and isinstance(module, (GPTQLinear, E8M0Linear)):
             module.set_scales(tensor, device=device)
             continue
-        # The bias key can precede the weight key for a dense override.
-        keep_bias = name == "bias" and isinstance(module, GPTQLinear) and owner + ".weight" not in index.refs
-        tensor_dtype = None
-        if slot.is_floating_point() and not keep_bias:
-            tensor_dtype = checkpoint_float_dtype(key, dtype, keep_in_fp32)
+        tensor_dtype = checkpoint_float_dtype(key, dtype, keep_in_fp32) if slot.is_floating_point() else None
+        if name == "bias":
+            # A bias can be read before the weight that marks a dense override.
+            packed_gptq = isinstance(module, GPTQLinear) and owner + ".weight" not in index.refs
+            preserve_model_bias = (
+                getattr(model, "preserve_packed_bias_dtype", False) and isinstance(module, (_AWQLinear, E8M0Linear))
+            )
+            if packed_gptq or preserve_model_bias:
+                tensor_dtype = tensor.dtype
         value = tensor.to(device=device, dtype=tensor_dtype)
         if isinstance(slot, nn.Parameter):
             value = nn.Parameter(value, requires_grad=False)
@@ -152,7 +156,7 @@ def load_checkpoint(directory, *, device, dtype, required_family=None):
                 missing.remove(key)
     if missing:
         raise ValueError(f"Missing checkpoint tensors: {', '.join(sorted(missing))}")
-    if not any(key.endswith(".qweight") for key in seen):
+    if not getattr(model, "has_native_packed_weights", False) and not any(key.endswith(".qweight") for key in seen):
         raise ValueError("Quantized checkpoint contains no packed projections")
     initialize = getattr(model, "initialize_runtime_buffers", None)
     if initialize is not None:

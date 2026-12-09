@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -180,3 +181,77 @@ def test_optional_config_rejects_escape_and_invalid_data(tmp_path):
     (source / "generation_config.json").write_text("[]")
     with pytest.raises(ValueError, match="object"):
         checkpoint.checkpoint_config(source, "generation_config.json", optional=True)
+
+
+def test_standalone_checkpoint_index_uses_the_model_weight_materialization_budget(tmp_path, monkeypatch):
+    """A tensor above DataShoal's archive default must still materialize.
+
+    The standalone loader built its index with the 1 GiB archive default, so a
+    checkpoint storing one larger tensor (Apertus 1.5 keeps a 2.04 GiB bf16
+    embedding) raised ``Tensor copy exceeds max_materialized_bytes``. Shrink the
+    archive default and the read window so the copy branch such a tensor takes
+    is reachable without a >1 GiB fixture.
+    """
+
+    import datashoal.torch_ranges as torch_ranges
+    from datashoal.safetensors import TensorLimits
+
+    from gptqmodel_torch.datashoal_limits import MODEL_WEIGHT_MATERIALIZATION_BYTES
+
+    small = replace(TensorLimits(), max_materialized_bytes=64)
+    index_defaults = dict(torch_ranges.CheckpointIndex.__init__.__kwdefaults__)
+    index_defaults["limits"] = small
+    monkeypatch.setattr(torch_ranges.CheckpointIndex.__init__, "__kwdefaults__", index_defaults)
+    load_defaults = dict(torch_ranges.CheckpointIndex.load.__kwdefaults__)
+    load_defaults["window_bytes"] = 4096
+    monkeypatch.setattr(torch_ranges.CheckpointIndex.load, "__kwdefaults__", load_defaults)
+
+    value = torch.arange(2048, dtype=torch.float32).reshape(64, 32)  # 8 KiB, above the 4 KiB window
+    save_file({"embed.weight": value}, tmp_path / "model.safetensors")
+
+    index = checkpoint._checkpoint_index(tmp_path)
+    assert index.limits.max_materialized_bytes == MODEL_WEIGHT_MATERIALIZATION_BYTES
+    assert index.refs["embed.weight"].limits.max_materialized_bytes == MODEL_WEIGHT_MATERIALIZATION_BYTES
+
+    loaded = dict(checkpoint.checkpoint_tensors(tmp_path))
+    torch.testing.assert_close(loaded["embed.weight"], value, atol=0, rtol=0)
+
+    explicit = checkpoint.CheckpointIndex(
+        [str(tmp_path / "model.safetensors")],
+        limits=replace(TensorLimits(), max_materialized_bytes=4096),
+    )
+    assert explicit.limits.max_materialized_bytes == 4096
+    with pytest.raises(ValueError, match="max_materialized_bytes"):
+        list(explicit.load(["embed.weight"], zero_copy=False))
+
+
+def test_standalone_checkpoint_streams_shards_beyond_the_reader_tensor_budget(tmp_path, monkeypatch):
+    from datashoal.safetensors import TensorLimits
+
+    from gptqmodel_torch import datashoal_limits
+
+    values = {f"layer.{i}.weight": torch.full((4,), i, dtype=torch.float32) for i in range(6)}
+    weight_map = {}
+    for start in range(0, 6, 2):
+        filename = f"model-{start}.safetensors"
+        shard = {name: values[name] for name in tuple(values)[start : start + 2]}
+        save_file(shard, tmp_path / filename)
+        weight_map.update(dict.fromkeys(shard, filename))
+    (tmp_path / "model.safetensors.index.json").write_text(json.dumps({"weight_map": weight_map}))
+    monkeypatch.setattr(datashoal_limits, "model_weight_limits", lambda: TensorLimits(max_tensors=2))
+
+    loaded = dict(checkpoint.checkpoint_tensors(tmp_path))
+    assert loaded.keys() == values.keys()
+    for name, value in values.items():
+        assert torch.equal(loaded[name], value)
+
+    files = [str(tmp_path / name) for name in dict.fromkeys(weight_map.values())]
+    index = checkpoint.CheckpointIndex(files, limits=TensorLimits())
+    selected = iter(tuple(values)[::-2])
+    limits = replace(index.limits, max_tensors=2)
+    loaded = {ref.name: value for ref, value in index.load(selected, limits=limits, zero_copy=False)}
+    assert tuple(loaded) == ("layer.5.weight", "layer.3.weight", "layer.1.weight")
+    for name, value in loaded.items():
+        assert torch.equal(value, values[name])
+    with pytest.raises(ValueError, match="Too many tensor references in one shard"):
+        list(index.load(["layer.0.weight"] * 3, limits=limits))

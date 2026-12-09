@@ -27,6 +27,7 @@ from transformers.vision_utils import get_vision_attention_seqlens, get_vision_p
 from .. import _qwen2_vision as vision
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration
 from ..deepseek_v3 import modeling_deepseek_v3 as core
+from ..deepseek_v32.modeling_deepseek_v32 import indexed_attention_mask
 from ..llama.modeling_llama import LlamaRMSNorm, eager_attention_forward
 from ..qwen3_moe.modeling_qwen3_moe import load_balancing_loss_func
 from .configuration_glm5_next import Glm5NextConfig, Glm5NextTextConfig, Glm5NextVisionConfig
@@ -49,7 +50,11 @@ class Glm5NextVisionRotaryEmbedding(vision.AxialRotaryEmbedding):
 
 
 class Glm5NextTextTopkRouter(core.DeepseekV3TopkRouter):
-    pass
+    def __init__(self, config):
+        super().__init__(config)
+        self.top_k = config.num_experts_per_tok
+        self.num_group = config.n_group
+        self.topk_group = config.topk_group
 
 
 class Glm5NextPreTrainedModel(core.DeepseekV3PreTrainedModel):
@@ -420,10 +425,13 @@ class Glm5NextTextAttention(nn.Module):
         self.kv_a_layernorm = Glm5NextTextRMSNorm(config.kv_lora_rank, config.rms_norm_eps)
         self.kv_b_proj = nn.Linear(config.kv_lora_rank, h * (d + config.v_head_dim), bias=False)
         self.o_proj = nn.Linear(config.v_head_dim * h, config.hidden_size, bias=config.attention_bias)
-        if config.indexer_types[layer_idx] == "full":
+        self.skip_topk = config.indexer_types[layer_idx] == "shared"
+        if not self.skip_topk:
             self.indexer = Glm5NextTextIndexer(config, layer_idx)
 
     def forward(self, hidden_states, attention_mask, cache=None, prev_topk_indices=None, **kwargs):
+        if self.skip_topk and prev_topk_indices is None:
+            raise ValueError("Shared DSA layers require top-k indices from a previous full indexer layer.")
         cfg = self.config
         latent = self.q_a_layernorm(self.q_a_proj(hidden_states))
         q = self.q_b_proj(latent).unflatten(-1, (cfg.num_attention_heads, cfg.qk_head_dim)).transpose(1, 2)
@@ -436,20 +444,10 @@ class Glm5NextTextAttention(nn.Module):
             .transpose(1, 2)
             .split([cfg.qk_head_dim, cfg.v_head_dim], -1)
         )
-        indices = (
-            self.indexer(hidden_states, latent, attention_mask, cache=cache)
-            if hasattr(self, "indexer")
-            else prev_topk_indices
+        indices = prev_topk_indices if self.skip_topk else self.indexer(
+            hidden_states, latent, attention_mask, cache=cache,
         )
-        cap = k.size(2)
-        selected = q.new_zeros((q.size(0), q.size(2), cap + 1), dtype=torch.bool)
-        selected.scatter_(-1, indices.long().masked_fill(indices < 0, cap), True)
-        allowed = selected[:, None, :, :cap]
-        mask = (
-            allowed
-            if cfg._attn_implementation == "sdpa"
-            else q.new_zeros(allowed.shape).masked_fill(~allowed, torch.finfo(q.dtype).min)
-        )
+        mask = indexed_attention_mask(q, indices, k.shape[-2], cfg._attn_implementation)
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(cfg._attn_implementation, eager_attention_forward)
         out, weights = attend(
             self, q, k, v, mask, scaling=cfg.qk_head_dim**-0.5, dropout=cfg.attention_dropout if self.training else 0.0

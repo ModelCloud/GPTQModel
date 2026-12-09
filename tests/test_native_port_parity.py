@@ -755,3 +755,26 @@ def test_native_backend_switching_capability(family, backend):
         reference, local = _classes(family, module, name)
         method = f"_can_set_{backend}_implementation"
         assert getattr(local, method)() == getattr(reference, method)()
+
+
+def test_olmo_hybrid_without_rope_matches_transformers():
+    """Released OLMo Hybrid checkpoints declare a null ``rope_theta`` and no RoPE."""
+
+    family = "olmo_hybrid"
+    spec = json.loads((FIXTURES / f"{family}.json").read_text())
+    configs = _classes(family, spec["config_module"], spec["config_class"])
+    payload = dict(spec["config"])
+    payload["rope_parameters"] = {"rope_theta": None, "rope_type": "default"}
+    inputs = _class_inputs(spec["model_classes"][0][1], _inputs(family, spec))
+    for module, name in spec["model_classes"]:
+        native, vendored = _build_pair(
+            *_classes(family, module, name),
+            *(config.from_dict(dict(payload)) for config in configs),
+        )
+        assert getattr(vendored, "model", vendored).rotary_emb is None
+        with torch.no_grad():
+            expected = _flatten(native(**inputs))
+            actual = _flatten(vendored(**inputs))
+        assert len(actual) == len(expected), f"{name}: output structure differs"
+        for want, got in zip(expected, actual):
+            assert torch.equal(want, got), f"{name}: output differs without RoPE"

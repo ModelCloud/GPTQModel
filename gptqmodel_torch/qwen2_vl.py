@@ -10,7 +10,6 @@ from .checkpoint import rename_checkpoint_prefixes
 from .llama import StandaloneQwen2, _RMSNorm
 from .llava import _activation, _ImageTokenDecoder, _ModalPrefill
 from .nn import apply_rotary, select_multimodal_rotary
-from .outputs import BackboneOutput
 from .qwen3_vl_ops import merge_deepstack
 
 
@@ -141,9 +140,6 @@ class StandaloneQwenVLText(_Text):
             position_ids, attention_mask, cache, use_cache, self.layer_windows
         )
         return super().forward(input_ids, position_ids, attention_mask, cache, use_cache, inputs_embeds=inputs_embeds)
-
-    def decoder_output(self, hidden, cache):
-        return BackboneOutput(hidden, cache)
 
     def continuous_dispatch(self, **kwargs):
         raise NotImplementedError("Headless Qwen2-VL returns features. Token generation requires a trained LM head.")

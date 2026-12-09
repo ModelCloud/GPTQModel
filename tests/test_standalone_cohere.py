@@ -2,13 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Production and Torch-only parity for packed Cohere Command R checkpoints."""
 
-import json
 
 import pytest
 import torch
 from safetensors.torch import load_file
 
-from tests.test_standalone_llama import _worker
+from tests.test_standalone_llama import _worker, assert_greedy_decoding
 
 
 @pytest.fixture(scope="module", params=["convert", "convert_gptq_v2"], ids=["awq", "gptq-v2"])
@@ -72,4 +71,52 @@ def test_cohere_packed_logits_and_interleaved_greedy(cohere_checkpoint, device, 
     assert set(outputs) == {"logits", "streamed"}
     for logits in outputs.values():
         torch.testing.assert_close(logits, expected, atol=1e-3, rtol=2e-3)
-    assert json.loads(actual.read_text()) == json.loads(reference.read_text())
+    assert_greedy_decoding(actual, reference)
+
+
+def test_attention_forwards_kwargs_to_the_cache():
+    """Continuous batching mutates the caller's kwargs inside ``cache.update``.
+
+    ``PagedAttentionCache.update`` takes ``kwargs`` as a required positional
+    argument, so dropping it turns paged generation into a ``TypeError`` and
+    silently degrades evaluation to the slower generate backend.
+    """
+
+    from gptqmodel.models.ports.native.cohere.configuration_cohere import CohereConfig
+    from gptqmodel.models.ports.native.cohere.modeling_cohere import CohereAttention
+
+    config = CohereConfig(
+        vocab_size=32,
+        hidden_size=16,
+        intermediate_size=32,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        num_key_value_heads=1,
+        max_position_embeddings=16,
+        attention_bias=False,
+        bos_token_id=1,
+        eos_token_id=2,
+        pad_token_id=0,
+    )
+    config._attn_implementation = "eager"
+    attention = CohereAttention(config, layer_idx=0).eval()
+
+    class KwargRequiringCache:
+        def __init__(self):
+            self.seen = None
+
+        def update(self, key, value, layer_idx, kwargs):
+            self.seen = dict(kwargs)
+            return key, value
+
+    cache = KwargRequiringCache()
+    hidden_states = torch.randn(1, 3, config.hidden_size)
+    with torch.no_grad():
+        attention(
+            hidden_states,
+            position_embeddings=None,
+            attention_mask=None,
+            cache=cache,
+            marker="value",
+        )
+    assert cache.seen == {"marker": "value"}

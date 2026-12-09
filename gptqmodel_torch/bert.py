@@ -16,6 +16,7 @@ from .llama import _positive_float, _positive_int, _StandaloneDecoder, packed_gr
 from .nn import positions_from_nonpadding_ids, rotate_pairs
 from .outputs import DecoderOutput
 from .roc_bert import CharacterAdapter
+from .xmod import LanguageAdapter, LanguageBank, XmodCache, language_rows, validate_xmod_config
 
 
 _ROBERTA_HEADS = {
@@ -25,6 +26,7 @@ _ROBERTA_HEADS = {
     "xlm-roberta": "XLMRobertaForCausalLM",
     "xlm-roberta-xl": "XLMRobertaXLForCausalLM",
     "data2vec-text": "Data2VecTextForCausalLM",
+    "xmod": "XmodForCausalLM",
 }
 _HEADS = {
     "bert": "BertLMHeadModel",
@@ -48,6 +50,7 @@ class _Attention(nn.Module):
         self.index = index
         self.cross = cross
         self.rotary_value = config.get("rotary_value", False)
+        self.xmod_pre_norm = config["model_type"] == "xmod" and config["pre_norm"]
 
         def projection(bias=True):
             return nn.Linear(width, width, bias=bias) if cross else packed_linear(config, width, width, group, bias)
@@ -72,7 +75,10 @@ class _Attention(nn.Module):
         return tensor.unflatten(-1, (self.heads, -1)).transpose(1, 2)
 
     def forward(self, hidden, source, mask, cache, rotations=None):
-        query_input = getattr(self, self.input_norm)(hidden) if self.input_norm else hidden
+        if self.xmod_pre_norm:
+            query_input = self.output.LayerNorm(hidden)
+        else:
+            query_input = getattr(self, self.input_norm)(hidden) if self.input_norm else hidden
         if not self.cross:
             source = query_input
         q = self.split(self.self.query(query_input))
@@ -89,7 +95,8 @@ class _Attention(nn.Module):
                 if self.cross:
                     cache.is_updated[self.index] = True
         mixed = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
-        return self.output.LayerNorm(hidden + self.output.dense(mixed.transpose(1, 2).reshape_as(hidden)))
+        residual = hidden + self.output.dense(mixed.transpose(1, 2).reshape_as(hidden))
+        return residual if self.xmod_pre_norm else self.output.LayerNorm(residual)
 
 
 class _Layer(nn.Module):
@@ -116,12 +123,40 @@ class _Layer(nn.Module):
             self.output.LayerNorm = norm
         self.activate = activation
 
-    def forward(self, x, mask, source, source_mask, cache, rotations):
+    def forward(self, x, mask, source, source_mask, cache, rotations, rows=None):
         x = self.attention(x, x, mask, getattr(cache, "self_attention_cache", cache), rotations)
         if source is not None:
             x = self.crossattention(x, source, source_mask, getattr(cache, "cross_attention_cache", None))
+        return self.feed_forward(x, rows)
+
+    def mlp_update(self, x):
+        return self.output.dense(self.activate(self.intermediate.dense(x)))
+
+    def feed_forward(self, x, rows):
         mlp_input = self.get_submodule(self.input_norm)(x) if self.input_norm else x
-        return self.output.LayerNorm(x + self.output.dense(self.activate(self.intermediate.dense(mlp_input))))
+        return self.output.LayerNorm(x + self.mlp_update(mlp_input))
+
+
+class _XmodLayer(_Layer):
+    def __init__(self, config, index, group, activation):
+        super().__init__(config, index, group, activation)
+        width = config["hidden_size"]
+        narrow = width // config["adapter_reduction_factor"]
+        self.pre_norm = config["pre_norm"]
+        self.reuse_norm = config["adapter_reuse_layer_norm"]
+        self.normalized_residual = config["ln_before_adapter"]
+        self.output.adapter_modules = LanguageBank(config["languages"], width, narrow, activation)
+        if config["adapter_layer_norm"]:
+            self.output.adapter_layer_norm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
+
+    def feed_forward(self, x, rows):
+        out = self.output
+        residual = x + self.mlp_update(out.LayerNorm(x) if self.pre_norm else x)
+        adapter_norm = getattr(out, "adapter_layer_norm", out.LayerNorm if self.reuse_norm else None)
+        adapter_input = residual if adapter_norm is None else adapter_norm(residual)
+        update = out.adapter_modules(adapter_input, rows)
+        hidden = (adapter_input if self.normalized_residual else residual) + update
+        return hidden if self.pre_norm else out.LayerNorm(hidden)
 
 
 class _LMHead(nn.Module):
@@ -176,6 +211,8 @@ class StandaloneBert(_StandaloneDecoder):
         ):
             _positive_int(config.get(name), name)
         width = config["hidden_size"]
+        if family == "xmod":
+            validate_xmod_config(config, width)
         if width % config["num_attention_heads"]:
             raise ValueError("hidden_size must be divisible by num_attention_heads")
         eps = _positive_float(config.setdefault("layer_norm_eps", 1e-5 if family == "xlm-roberta-xl" else 1e-12), "layer_norm_eps")
@@ -230,11 +267,14 @@ class StandaloneBert(_StandaloneDecoder):
                 raise ValueError("RoFormer requires even attention head dimensions")
             backbone.encoder.embed_positions = nn.Embedding(config["max_position_embeddings"], head_dim, _freeze=True)
         backbone.encoder.layer = nn.ModuleList(
-            _Layer(config, i, group, activation) for i in range(config["num_hidden_layers"])
+            (_XmodLayer if family == "xmod" else _Layer)(config, i, group, activation)
+            for i in range(config["num_hidden_layers"])
         )
         self.final_norm = {
             "roberta-prelayernorm": "LayerNorm", "megatron-bert": "encoder.ln", "xlm-roberta-xl": "encoder.LayerNorm",
         }.get(family)
+        if family == "xmod" and config["pre_norm"]:
+            self.final_norm = "encoder.LayerNorm"
         if self.final_norm:
             backbone.set_submodule(self.final_norm, nn.LayerNorm(width, eps=eps))
         self.layer_windows = (None,) * len(backbone.encoder.layer)
@@ -315,6 +355,7 @@ class StandaloneBert(_StandaloneDecoder):
         input_pronunciation_ids=None,
         encoder_hidden_states=None,
         encoder_attention_mask=None,
+        lang_ids=None,
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds")
@@ -323,7 +364,12 @@ class StandaloneBert(_StandaloneDecoder):
         if x.ndim != 3 or x.size(-1) != emb.word_embeddings.embedding_dim or not x.size(1):
             raise ValueError("Expected a nonempty sequence of decoder embeddings")
         if use_cache and cache is None:
-            cache = _SelfCache(self.layer_windows)
+            cache = (XmodCache if self.family == "xmod" else _SelfCache)(self.layer_windows)
+        rows = None
+        if self.family == "xmod":
+            rows = language_rows(self.config, lang_ids, x, getattr(cache, "self_attention_cache", cache))
+        elif lang_ids is not None:
+            raise ValueError("lang_ids requires an X-MOD checkpoint")
         if encoder_hidden_states is not None:
             if not self.config.get("add_cross_attention"):
                 raise ValueError("Encoder states require add_cross_attention=True")
@@ -376,7 +422,7 @@ class StandaloneBert(_StandaloneDecoder):
                 raise ValueError("encoder_attention_mask must cover the encoder states")
             source_mask = encoder_attention_mask[:, None, None, :].bool()
         for layer in self.backbone.encoder.layer:
-            x = layer(x, mask, encoder_hidden_states, source_mask, cache, rotations)
+            x = layer(x, mask, encoder_hidden_states, source_mask, cache, rotations, rows)
         if self.final_norm:
             x = self.backbone.get_submodule(self.final_norm)(x)
         if self.family == "electra":
@@ -395,7 +441,7 @@ class StandaloneBert(_StandaloneDecoder):
             max_prefix_pages=max_prefix_pages,
             layer_count=len(self.layer_windows),
             vocab_size=self.config["vocab_size"],
-            conditional=CharacterAdapter(self) if self.family == "roc_bert" else _SourceAdapter(self),
+            conditional={"roc_bert": CharacterAdapter, "xmod": LanguageAdapter}.get(self.family, _SourceAdapter)(self),
             model_masks=self.relative_to_pad,
             full_prefill=self.relative_to_pad,
         )

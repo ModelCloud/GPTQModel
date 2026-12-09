@@ -17,32 +17,53 @@ from gptqmodel.nn_modules.qlinear.cptc import CPTCLinear
 from gptqmodel.nn_modules.qlinear.mlx import CPTCMlxQuantLinear
 from gptqmodel.nn_modules.qlinear.mlx_cptc import MlxCPTCLinear
 from gptqmodel.quantization.config import FORMAT, METHOD
-from gptqmodel.quantization.cptc import CPTCSpec
+from gptqmodel.quantization.cptc import CPTC_CODEBOOK_BF16, CPTC_CODEBOOK_E2M5, CPTC_CODEBOOK_INSTREAM, CPTCSpec
 from gptqmodel.quantization.cptc_hessian import HessianSketch
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import select_quant_linear
 
 
-def _linear(in_features, out_features, *, bits=4, block_size=128, bias=True, seed=3):
+def _linear(in_features, out_features, *, bits=4, block_size=128, bias=True, seed=3, codebook=CPTC_CODEBOOK_E2M5):
     torch.manual_seed(seed)
     linear = CPTCLinear(
         bits, in_features, out_features, bias=bias, backend=BACKEND.CPTC,
-        trellis_depth=16, table_q=6, block_size=block_size,
+        trellis_depth=16, table_q=6, block_size=block_size, codebook_format=codebook,
     )
     spec = CPTCSpec(bits=bits, trellis_depth=16, table_q=6, block_size=block_size)
     linear.cptc_packed.copy_(
         torch.randint(0, 256, linear.cptc_packed.shape, dtype=torch.uint8)
     )
-    table = torch.randint(0, 127, (64,), dtype=torch.uint8)
+    if codebook == CPTC_CODEBOOK_BF16:
+        table = (torch.randn(64) / 8).bfloat16().view(torch.int16)
+    else:
+        table = torch.randint(0, 127, (64,), dtype=torch.uint8)
+        if codebook == CPTC_CODEBOOK_INSTREAM:
+            linear.cptc_scale_anchor_bits.view(torch.float32).fill_(0.25)
+        else:
+            linear.cptc_scale_bits.view(torch.float32).copy_(
+                torch.rand(linear.cptc_scale_bits.shape) * 0.5 + 0.1
+            )
     table[-1] = 0
     linear.cptc_table.copy_(table)
     linear.cptc_coeffs.copy_(torch.tensor(spec.coefficients(), dtype=torch.int32))
-    linear.cptc_scale_bits.view(torch.float32).copy_(
-        torch.rand(linear.cptc_scale_bits.shape) * 0.5 + 0.1
-    )
     if bias:
         linear.bias.copy_(torch.randn(out_features))
     return linear
+
+
+@pytest.mark.parametrize("rows", (4, 17))
+@pytest.mark.parametrize("codebook", (CPTC_CODEBOOK_BF16, CPTC_CODEBOOK_INSTREAM))
+def test_mlx_cptc_compact_codebook_forward(rows, codebook):
+    linear = _linear(145, 32, codebook=codebook)
+    payload = CPTCMlxQuantLinear.native_payload(linear)
+    if codebook == CPTC_CODEBOOK_INSTREAM:
+        assert payload["scales"].shape == ()
+    else:
+        assert payload["scales"] is None
+    x = torch.randn(rows, linear.in_features)
+    actual = _mlx_linear(linear)(mx.array(x.numpy()))
+    mx.eval(actual)
+    np.testing.assert_allclose(np.array(actual), linear(x).detach().numpy(), rtol=2e-5, atol=5e-5)
 
 
 def _mlx_linear(linear):
@@ -100,14 +121,32 @@ def test_mlx_cptc_prefill_path_matches_torch():
 
 
 def test_mlx_cptc_wide_gemv_matches_torch():
-    linear = _linear(512, 33, bits=4, block_size=128, bias=False)
-    x = torch.randn(64, 512)
+    # A layer twice as wide as it is deep keeps the fused GEMV in play.
+    linear = _linear(256, 512, bits=4, block_size=128, bias=False)
+    x = torch.randn(8, 256)
     expected = linear(x)
     actual = _mlx_linear(linear)(mx.array(x.numpy()))
     mx.eval(actual)
     np.testing.assert_allclose(
         np.array(actual), expected.detach().numpy(), rtol=0, atol=5e-4,
     )
+
+
+def test_mlx_cptc_square_layer_skips_gemv(monkeypatch):
+    from gptqmodel.nn_modules.qlinear import mlx_cptc
+
+    linear = _linear(256, 256, bits=4, block_size=128, bias=False)
+    module = _mlx_linear(linear)
+    calls = []
+    gemv = mlx_cptc.cptc_gemv_mlx
+
+    def counted(*args, **kwargs):
+        calls.append(args[0].shape[0])
+        return gemv(*args, **kwargs)
+
+    monkeypatch.setattr(mlx_cptc, "cptc_gemv_mlx", counted)
+    mx.eval(module(mx.array(torch.randn(32, 256).numpy())))
+    assert calls == []
 
 
 def test_mlx_cptc_prefill_matches_torch():
@@ -127,7 +166,7 @@ def test_mlx_cptc_dense_prefill_path_matches_torch(monkeypatch):
     linear = _linear(512, 33, bits=4, block_size=128, bias=False)
     x = torch.randn(17, 512)
     expected = linear(x)
-    monkeypatch.setattr(mlx_cptc, "GEMV_MAX_TOKENS", 0)
+    monkeypatch.setattr(mlx_cptc, "gemv_applies", lambda *a, **k: False)
     actual = _mlx_linear(linear)(mx.array(x.numpy()))
     mx.eval(actual)
     np.testing.assert_allclose(
@@ -145,6 +184,20 @@ def test_mlx_cptc_full_and_tiled_prefill_match(monkeypatch):
     monkeypatch.setattr(mlx_cptc, "_FULL_DECODE_VALUES", 0)
     tiled = np.array(module(x))
     np.testing.assert_allclose(tiled, full, rtol=0, atol=1e-6)
+
+
+def test_mlx_cptc_wide_tiled_prefill_matches_full(monkeypatch):
+    from gptqmodel.nn_modules.qlinear import mlx_cptc
+
+    # 4160 outputs span two 2048-row tiles plus a remainder tile.
+    linear = _linear(128, 4160, bits=4, block_size=128, bias=False)
+    module = _mlx_linear(linear)
+    x = mx.array(torch.randn(64, 128).numpy())
+    full = np.array(module(x))
+    monkeypatch.setattr(mlx_cptc, "_FULL_DECODE_VALUES", 0)
+    tiled = np.array(module(x))
+
+    np.testing.assert_allclose(tiled, full, rtol=0, atol=1e-5)
 
 
 def test_mlx_cptc_registry_and_auto_selection():

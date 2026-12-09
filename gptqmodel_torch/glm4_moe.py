@@ -1,27 +1,32 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""GLM-4 MoE with partial rotary grouped-query attention and grouped sigmoid routing."""
+"""Grouped-query decoders with rotary positions and grouped sigmoid expert routing."""
 
 from .checkpoint import CheckpointIndexView, rename_checkpoint_keys, split_checkpoint_rows
 from .decoder_variants import _partial_rotary_width, _PartialRotaryAttention
-from .deepseek import _DeepseekLayer, _GroupedExpertDecoder, _RoutedMLP, _validate_groups
+from .deepseek import _DeepseekLayer, _fp32_router_keys, _GroupedExpertDecoder, _validate_groups
 from .llama import _positive_int, _rotary
 
 
-def _fp32_router_keys(model):
-    return {"e_score_correction_bias"} | {
-        f"model.layers.{i}.mlp.gate.weight" for i, layer in enumerate(model.model.layers)
-        if isinstance(layer.mlp, _RoutedMLP)
-    }
-
-
-class _Glm4MoeLayer(_DeepseekLayer):
+class _GroupedQueryExpertLayer(_DeepseekLayer):
     attention_class = _PartialRotaryAttention
 
 
-class StandaloneGlm4Moe(_GroupedExpertDecoder):
+class _GroupedQueryExpertDecoder(_GroupedExpertDecoder):
+    layer_class = _GroupedQueryExpertLayer
+
+    def __init__(self, settings, *, rotary_fraction):
+        _validate_groups(settings)
+        super().__init__(settings)
+        self.rotary_width = _partial_rotary_width(settings, self.head_dim, rotary_fraction)
+        self.keep_in_fp32 = _fp32_router_keys(self)
+
+    def rotary_embeddings(self, position_ids, dtype):
+        return _rotary(position_ids, self.rotary_width, self.rope, dtype)
+
+
+class StandaloneGlm4Moe(_GroupedQueryExpertDecoder):
     family = "glm4_moe"
-    layer_class = _Glm4MoeLayer
 
     def __init__(self, config):
         settings = {
@@ -42,13 +47,30 @@ class StandaloneGlm4Moe(_GroupedExpertDecoder):
             raise ValueError("Invalid GLM-4 MoE MTP layer count")
         if settings.get("sliding_window") is not None:
             raise ValueError("GLM-4 MoE requires full causal attention")
-        _validate_groups(settings)
-        super().__init__(settings)
-        self.rotary_width = _partial_rotary_width(settings, self.head_dim, 0.5)
-        self.keep_in_fp32 = _fp32_router_keys(self)
+        super().__init__(settings, rotary_fraction=0.5)
 
-    def rotary_embeddings(self, position_ids, dtype):
-        return _rotary(position_ids, self.rotary_width, self.rope, dtype)
+
+class StandaloneSolarOpen(_GroupedQueryExpertDecoder):
+    """The Upstage 100B layout with a full-attention MoE backbone."""
+
+    family = "solar_open"
+
+    def __init__(self, config):
+        settings = {
+            "vocab_size": 196608, "hidden_size": 4096, "intermediate_size": 10240,
+            "num_hidden_layers": 48, "num_attention_heads": 64, "num_key_value_heads": 8, "head_dim": 128,
+            "rms_norm_eps": 1e-5, "rope_theta": 1e6, "moe_intermediate_size": 1280,
+            "num_experts_per_tok": 8, "n_routed_experts": 128, "n_shared_experts": 1,
+            "routed_scaling_factor": 1.0, "norm_topk_prob": True, "n_group": 1, "topk_group": 1,
+            "first_k_dense_replace": 0, **config,
+        }
+        if settings.get("sliding_window") is not None:
+            raise ValueError("Solar Open requires full causal attention")
+        if settings["first_k_dense_replace"] != 0 or any(
+            layer != "sparse" for layer in settings.get("mlp_layer_types") or ()
+        ):
+            raise ValueError("Solar Open requires routed experts in every layer")
+        super().__init__(settings, rotary_fraction=1.0)
 
 
 class StandaloneSarvamMoE(StandaloneGlm4Moe):

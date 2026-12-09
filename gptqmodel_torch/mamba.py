@@ -40,8 +40,12 @@ class _StateCache:
 
 
 def causal_depthwise(conv, signal, cache, index):
-    joined = signal if cache is None else cache.update_conv_state(signal, index, conv_kernel_size=conv.kernel_size[0])
-    return conv(joined)[..., joined.size(-1) - signal.size(-1) : joined.size(-1)]
+    return causal_convolution(conv, conv.kernel_size[0], signal, cache, index)
+
+
+def causal_convolution(convolve, kernel_size, signal, cache, index):
+    joined = signal if cache is None else cache.update_conv_state(signal, index, conv_kernel_size=kernel_size)
+    return convolve(joined)[..., joined.size(-1) - signal.size(-1) : joined.size(-1)]
 
 
 def _convolve(conv, signal, mask, cache, index):

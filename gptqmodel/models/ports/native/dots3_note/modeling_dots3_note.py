@@ -43,6 +43,27 @@ class Dots3NoteRMSNorm(mistral.MistralRMSNorm):
 
 
 class Dots3NoteTextRotaryEmbedding(DeepseekV4RotaryEmbedding):
+    def __init__(self, config, device=None):
+        # ``DeepseekV4RotaryEmbedding`` iterates ``rope_parameters`` keys, but this
+        # port keys RoPE parameters by layer type and released configs can carry a
+        # type no layer uses (for example ``sliding_attention`` on an
+        # ``indexed_attention``-only checkpoint). Iterate the declared layer types
+        # instead, and skip types without RoPE parameters.
+        nn.Module.__init__(self)
+        self.config = config
+        self.rope_type = {}
+        self.max_seq_len_cached = self.original_max_seq_len = config.max_position_embeddings
+        for layer_type in sorted(set(config.layer_types or ())):
+            params = (config.rope_parameters or {}).get(layer_type)
+            if params is None:
+                continue
+            self.rope_type[layer_type] = params["rope_type"]
+            init = ROPE_INIT_FUNCTIONS.get(params["rope_type"], self.compute_default_rope_parameters)
+            freq, scale = init(config, device=device, layer_type=layer_type)
+            self.register_buffer(layer_type + "_inv_freq", freq, persistent=False)
+            self.register_buffer(layer_type + "_original_inv_freq", freq.clone(), persistent=False)
+            setattr(self, layer_type + "_attention_scaling", scale)
+
     @staticmethod
     def compute_default_rope_parameters(config, device=None, seq_len=None, layer_type=None):
         width = config.per_layer_config[layer_type].qk_rope_head_dim
@@ -158,6 +179,8 @@ class Dots3NoteTextDecoderLayer(mla.DeepseekV3DecoderLayer):
 
 
 class Dots3NotePreTrainedModel(mla.DeepseekV3PreTrainedModel):
+    _keep_in_fp32_modules_strict = ["e_score_correction_bias", "gate.weight"]
+
     _supports_flash_attn = False
     _supports_flex_attn = False
 

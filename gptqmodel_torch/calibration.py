@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Layerwise GPTQ calibration of dense standalone text decoders on CPU."""
+"""Layerwise GPTQ calibration of standalone text decoders on CPU."""
 
 import math
+from collections import deque
 from dataclasses import dataclass
 
 import torch
@@ -10,7 +11,7 @@ from torch import nn
 
 from .awq_quantize import _awq_affine_qparams, _awq_bound_affine_codes
 from .checkpoint import checkpoint_float_dtype
-from .gptq import GPTQLinear, _pack_last
+from .gptq import GPTQLinear, _pack_last, quantize_gptq_weight
 from .llama import _window_mask
 
 
@@ -98,25 +99,62 @@ def _hidden_batches(data, model, embedding):
     return batches
 
 
-def _collect_factor(first, hidden, run, damp_percent, desc_act):
-    gram = torch.zeros((first.in_features, first.in_features), dtype=torch.float32)
-    tokens = 0
+_GRAM_BUDGET = 128 << 20
 
-    def record(module, args):
-        nonlocal tokens
-        x = args[0].reshape(-1, module.in_features).float()
-        gram.addmm_(x.T, x)
-        tokens += x.size(0)
 
-    hook = first.register_forward_pre_hook(record)
+class _ProjectionStats:
+    def __init__(self):
+        self.gram = None
+        self.tokens = 0
+
+    def record(self, module, args):
+        width = module.in_features
+        x = args[0].reshape(-1, width).float()
+        if self.gram is None:
+            self.gram = torch.zeros((width, width), dtype=torch.float32)
+        self.gram.addmm_(x.T, x)
+        self.tokens += x.size(0)
+
+
+def _bounded_groups(layer, groups):
+    chunk, used = [], 0
+    for group in groups:
+        size = 4 * layer.get_submodule(group[0]).in_features**2
+        if chunk and used + size > _GRAM_BUDGET:
+            yield chunk
+            chunk, used = [], 0
+        chunk.append(group)
+        used += size
+    if chunk:
+        yield chunk
+
+
+def _collect_stats(layer, groups, hidden, run):
+    stats = deque(_ProjectionStats() for _ in groups)
+    hooks = [
+        layer.get_submodule(group[0]).register_forward_pre_hook(projection.record)
+        for group, projection in zip(groups, stats, strict=True)
+    ]
     try:
         for x in hidden:
             run(x)
     finally:
-        hook.remove()
-    if tokens == 0:
-        raise ValueError("Calibration did not observe a projection input")
-    return _inverse_factor(gram.div_(tokens), damp_percent, desc_act)
+        for hook in hooks:
+            hook.remove()
+    return stats
+
+
+def _phase_fits(layer, phase, hidden, run, damp_percent, desc_act):
+    for chunk in _bounded_groups(layer, phase.groups):
+        stats = _collect_stats(layer, chunk, hidden, run)
+        for group in chunk:
+            captured = stats.popleft()
+            if not captured.tokens and not phase.expert:
+                raise ValueError("Calibration did not observe a projection input")
+            fit = _inverse_factor(captured.gram.div_(captured.tokens), damp_percent, desc_act) if captured.tokens else None
+            del captured
+            yield group, fit
+            del fit
 
 
 _GROUPS = (
@@ -128,6 +166,12 @@ _GROUPS = (
 
 
 @dataclass(frozen=True)
+class _CalibrationPhase:
+    groups: tuple[tuple[str, ...], ...]
+    expert: bool = False
+
+
+@dataclass(frozen=True)
 class CalibrationPlan:
     groups: tuple[tuple[str, ...], ...] = _GROUPS
     layers: str = "model.layers"
@@ -135,6 +179,9 @@ class CalibrationPlan:
 
     def layer_groups(self, layer):
         return self.groups
+
+    def replay_phases(self, layer):
+        return tuple(_CalibrationPhase((group,)) for group in self.layer_groups(layer))
 
     def layer_inputs(self, layer):
         return ()
@@ -146,9 +193,41 @@ class CalibrationPlan:
         return {
             f"{self.layers}.{i}.{path}.weight"
             for i, layer in enumerate(model.get_submodule(self.layers))
-            for group in self.layer_groups(layer)
+            for phase in self.replay_phases(layer)
+            for group in phase.groups
             for path in group
         }
+
+
+@dataclass(frozen=True)
+class _RoutedGatedPlan(CalibrationPlan):
+    routed_path: str = "mlp"
+    shared_path: str | None = None
+    shared_groups: tuple[tuple[str, ...], ...] = (("gate_proj", "up_proj"), ("down_proj",))
+
+    def replay_phases(self, layer):
+        routed = layer.get_submodule(self.routed_path)
+        if not hasattr(routed, "experts"):
+            return super().replay_phases(layer)
+        experts = tuple(f"{self.routed_path}.experts.{i}" for i in range(len(routed.experts)))
+        phases = (
+            *(_CalibrationPhase((group,)) for group in self.groups[:2]),
+            _CalibrationPhase(tuple((f"{expert}.gate_proj", f"{expert}.up_proj") for expert in experts), expert=True),
+            _CalibrationPhase(tuple((f"{expert}.down_proj",) for expert in experts), expert=True),
+        )
+        if self.shared_path is not None:
+            parent, _, name = self.shared_path.rpartition(".")
+            if getattr(layer.get_submodule(parent), name, None) is not None:
+                phases += tuple(
+                    _CalibrationPhase((tuple(f"{self.shared_path}.{projection}" for projection in group),))
+                    for group in self.shared_groups
+                )
+        return phases
+
+
+class _MellumPlan(_RoutedGatedPlan):
+    def replay(self, model, layer, hidden, rotations, mask):
+        return super().replay(model, layer, hidden, model.rotary_for_layer(layer, rotations), mask)
 
 
 class _DeciPlan(CalibrationPlan):
@@ -162,6 +241,18 @@ class _DeciPlan(CalibrationPlan):
             if module is not None:
                 groups.extend(((f"{name}.{replacement}",),) if hasattr(module, replacement) else full)
         return groups
+
+
+class _LfmPlan(CalibrationPlan):
+    def layer_groups(self, layer):
+        if hasattr(layer, "conv"):
+            operator = (("conv.in_proj",), ("conv.out_proj",))
+        else:
+            operator = (_GROUPS[0], (f"self_attn.{layer.self_attn.output_projection_name}",))
+        return (*operator, ("feed_forward.w1", "feed_forward.w3"), ("feed_forward.w2",))
+
+    def replay(self, model, layer, hidden, positions, mask):
+        return layer(hidden, positions, mask, None, None)
 
 
 class _PanguPlan(CalibrationPlan):
@@ -179,6 +270,11 @@ class _PanguPlan(CalibrationPlan):
 
 
 _GATED = CalibrationPlan()
+_ROUTED_GATED = _RoutedGatedPlan()
+_GRANITE_ROUTED = _RoutedGatedPlan(
+    routed_path="block_sparse_moe", shared_path="shared_mlp",
+    shared_groups=(("input_linear",), ("output_linear",)),
+)
 _TWO_PROJECTION = CalibrationPlan((*_GROUPS[:2], ("mlp.up_proj",), _GROUPS[3]))
 _FUSED_ATTENTION = (("self_attention.query_key_value",), ("self_attention.dense",))
 _FUSED_MLP = (("mlp.dense_h_to_4h",), ("mlp.dense_4h_to_h",))
@@ -197,13 +293,19 @@ _CALIBRATION_PLANS = dict.fromkeys((
     "diffllama", "doge", "emu3", "emu3_text_model", "glm", "glm4",
     "cohere", "cohere2", "cohere_compass_text", "cwm", "gemma", "gemma2", "gemma3_text", "granite", "granite_swa", "helium",
     "ernie4_5", "exaone4", "exaone4_5_text", "minicpm",
-    "hyperclovax", "instella", "internlm", "internlm3", "iquestcoder", "llama",
-    "ministral", "ministral3", "mistral", "mobilellm", "olmo",
+    "hunyuan_v1_dense", "hyperclovax", "instella", "internlm", "internlm3", "iquestcoder", "llama",
+    "mimo", "ministral", "ministral3", "mistral", "mobilellm", "olmo",
     "olmo2", "olmo3", "qwen2", "qwen3", "seed_oss", "smollm3", "stablelm", "stablelm_epoch", "vaultgemma", "xverse", "yi",
 ), _GATED)
 _CALIBRATION_PLANS.update(dict.fromkeys(("qwen2_vl_text", "qwen2_5_vl_text"), CalibrationPlan(layers="layers")))
 _CALIBRATION_PLANS.update(dict.fromkeys(("deci", "nemotron-nas"), _DeciPlan()))
+_CALIBRATION_PLANS.update(dict.fromkeys(("lfm2", "lfm3"), _LfmPlan()))
 _CALIBRATION_PLANS.update(dict.fromkeys(("apertus", "apertus1p5_text", "arcee", "jais2", "nemotron"), _TWO_PROJECTION))
+_CALIBRATION_PLANS.update(dict.fromkeys(("mixtral", "olmoe", "phimoe", "qwen3_moe"), _ROUTED_GATED))
+_CALIBRATION_PLANS.update(dict.fromkeys(("granitemoe", "granitemoeshared", "granitemoe_swa"), _GRANITE_ROUTED))
+_CALIBRATION_PLANS.update(dict.fromkeys(
+    ("cohere2_moe", "dots1", "glm4_moe", "sarvam_moe", "solar_open"), _RoutedGatedPlan(shared_path="mlp.shared_experts"),
+))
 _CALIBRATION_PLANS.update(dict.fromkeys(("falcon", "refinedweb", "refinedwebmodel"), _FALCON))
 _CALIBRATION_PLANS.update(dict.fromkeys(("gpt2", "gpt-sw3", "gpt_bigcode"), _GPT2))
 _CALIBRATION_PLANS.update({
@@ -234,6 +336,7 @@ _CALIBRATION_PLANS.update({
         "transformer.h",
     ),
     "mpt": CalibrationPlan((("attn.Wqkv",), ("attn.out_proj",), ("ffn.up_proj",), ("ffn.down_proj",)), "transformer.blocks"),
+    "mellum": _MellumPlan(),
     "nanochat": CalibrationPlan((*_GROUPS[:2], ("mlp.fc1",), ("mlp.fc2",))),
     "modernbert-decoder": CalibrationPlan(
         (("attn.q_proj", "attn.k_proj", "attn.v_proj"), ("attn.Wo",), ("mlp.Wi",), ("mlp.Wo",)),
@@ -248,6 +351,7 @@ _CALIBRATION_PLANS.update({
     "phi": CalibrationPlan(((*_GROUPS[0], "mlp.fc1"), ("self_attn.dense",), ("mlp.fc2",))),
     "internlm2": CalibrationPlan((("attention.wqkv",), ("attention.wo",), ("feed_forward.w1", "feed_forward.w3"), ("feed_forward.w2",))),
     "phi3": CalibrationPlan((("self_attn.qkv_proj",), *_GROUPS[1:])),
+    "qwen2_moe": _RoutedGatedPlan(shared_path="mlp.shared_expert"),
     "starcoder2": CalibrationPlan((*_GROUPS[:2], ("mlp.c_fc",), ("mlp.c_proj",))),
     "youtu": CalibrationPlan((
         ("self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa"),
@@ -306,13 +410,12 @@ def calibrated_decoder_tensors(
         prefix = f"{plan.layers}.{layer_idx}"
         # All unprocessed projections are original dense weights. Processed
         # projections replay through the same packed kernel used on reload.
-        groups = plan.layer_groups(layer)
-        for group in groups:
-            for path in group:
-                packed = layer.get_submodule(path)
-                with torch.device("meta"):
-                    dense = nn.Linear(packed.in_features, packed.out_features, bias=packed.bias is not None)
-                layer.set_submodule(path, dense)
+        phases = plan.replay_phases(layer)
+        for path in (path for phase in phases for group in phase.groups for path in group):
+            packed = layer.get_submodule(path)
+            with torch.device("meta"):
+                dense = nn.Linear(packed.in_features, packed.out_features, bias=packed.bias is not None)
+            layer.set_submodule(path, dense)
         _load_parameters(layer, prefix, index, replay_dtype, keep_in_fp32)
         inputs = tuple((path, model.get_submodule(path)) for path in plan.layer_inputs(layer))
         for path, module in inputs:
@@ -325,34 +428,35 @@ def calibrated_decoder_tensors(
             mask = None if window is None else _window_mask(None, None, 0, length, window, x, layer_idx)
             return plan.replay(model, layer, x, rotations, mask)
 
-        for group in groups:
-            first = layer.get_submodule(group[0])
-            factor, order, dead = _collect_factor(first, hidden, run, damp_percent, desc_act)
-            for path in group:
-                dense = layer.get_submodule(path)
-                ref = index.refs[f"{prefix}.{path}.weight"]
-                # Match the loader's default embedding dtype during replay while
-                # selecting and serializing scales in the source weight dtype.
-                source_weight = dense.weight if ref.dtype == replay_dtype else ref.load()
-                values = _quantize_projection(source_weight, factor, order, dead, group_size, checkpoint_format)
-                del source_weight
-                with torch.device("meta"):
-                    packed = GPTQLinear(dense.in_features, dense.out_features, group_size,
-                                        dense.bias is not None, checkpoint_format=checkpoint_format)
-                for name, value in values.items():
-                    yield f"{prefix}.{path}.{name}", value
-                    if name == "scales":
-                        packed.set_scales(value)
+        for phase in phases:
+            for group, fit in _phase_fits(layer, phase, hidden, run, damp_percent, desc_act):
+                for path in group:
+                    dense = layer.get_submodule(path)
+                    ref = index.refs[f"{prefix}.{path}.weight"]
+                    # Replay in the embedding dtype and store scales in the source weight dtype.
+                    source_weight = dense.weight if ref.dtype == replay_dtype else ref.load()
+                    if fit is None:
+                        # Integrated GPTQ uses RTN for an expert with no routed rows.
+                        values = quantize_gptq_weight(source_weight, group_size=group_size, checkpoint_format=checkpoint_format)
                     else:
-                        setattr(packed, name, value)
-                packed.bias = dense.bias
-                layer.set_submodule(path, packed)
-            del factor, first, dense
+                        values = _quantize_projection(source_weight, *fit, group_size, checkpoint_format)
+                    del source_weight
+                    with torch.device("meta"):
+                        packed = GPTQLinear(dense.in_features, dense.out_features, group_size,
+                                            dense.bias is not None, checkpoint_format=checkpoint_format)
+                    for name, value in values.items():
+                        yield f"{prefix}.{path}.{name}", value
+                        if name == "scales":
+                            packed.set_scales(value)
+                        else:
+                            setattr(packed, name, value)
+                    packed.bias = dense.bias
+                    layer.set_submodule(path, packed)
+                    del values, packed, dense
+                del fit
         for i, x in enumerate(hidden):
             hidden[i] = run(x)
         # Release this block before materializing the next one.
         layers[layer_idx] = nn.Identity()
         for _, module in inputs:
             module.to_empty(device="meta")
-        if groups:
-            del packed, values

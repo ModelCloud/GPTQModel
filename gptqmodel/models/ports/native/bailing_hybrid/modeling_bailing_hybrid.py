@@ -194,6 +194,14 @@ class BailingHybridDecoderLayer(mla.DeepseekV3DecoderLayer):
 
 
 class BailingHybridPreTrainedModel(mla.DeepseekV3PreTrainedModel):
+    _keep_in_fp32_modules_strict = [
+        "e_score_correction_bias",
+        "gate.weight",
+        "conv1d",
+        "dt_bias",
+        "A_log",
+    ]
+
     config_class = BailingHybridConfig
 
     @classmethod

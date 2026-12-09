@@ -3,18 +3,20 @@
 
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 import torch
 from transformers.cache_utils import DynamicCompressedLayer
 
 from gptqmodel_torch.compressed_cache import update_dense_compressed_states
-from gptqmodel_torch.dispatch import _BatchCache, _Page
+from gptqmodel_torch.dispatch import _BatchCache, _Page, _Request
 
 
-def request(pages=None):
-    return SimpleNamespace(pages=[_Page()] if pages is None else list(pages), position=0)
+def request(pages=None, *, source=None):
+    row = _Request([], 1, frozenset(), pages=[_Page()] if pages is None else list(pages))
+    if source is not None:
+        row.sequence_state.update(source.sequence_state)
+    return row
 
 
 @pytest.mark.parametrize(
@@ -45,7 +47,7 @@ def test_grouped_streams_across_pages_and_shared_prefix(group_size, device):
     refs = [DynamicCompressedLayer(), DynamicCompressedLayer()]
     for pos in range(1, 13):
         if pos == 5:
-            branches = [request(root.pages), request(root.pages)]
+            branches = [request(root.pages, source=root), request(root.pages, source=root)]
         rows = [root] if pos <= 4 else branches
         if pos > 1 and (pos - 1) % page_size == 0:
             for row in rows:
@@ -102,7 +104,7 @@ def test_linear_and_optional_tails_mix_new_rows_and_private_branches():
     seed.set_linear_cache(1, memory)
     seed.update_compressed_states(torch.ones(1, 1, 1), 1, torch.tensor([[0, 1]]), 1, tail=memory)
     memory.zero_()
-    fork = request(shared.pages + [_Page()])
+    fork = request(shared.pages + [_Page()], source=shared)
     fresh = request()
     cache = _BatchCache([fresh, fork], 2)
     expected = torch.stack([torch.zeros(2, 2, 2), torch.arange(8.0).reshape(2, 2, 2)])

@@ -2,13 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Production and Torch-only parity for packed OLMo 2 checkpoints."""
 
-import json
 
 import pytest
 import torch
 from safetensors.torch import load_file
 
-from tests.test_standalone_llama import _worker
+from tests.test_standalone_llama import _worker, assert_greedy_decoding
 
 
 @pytest.fixture(scope="module", params=["convert", "convert_gptq_v2"], ids=["awq", "gptq-v2"])
@@ -70,4 +69,4 @@ def test_olmo2_packed_logits_and_interleaved_greedy(olmo2_checkpoint, device, tm
     assert set(outputs) == {"logits", "streamed"}
     for logits in outputs.values():
         torch.testing.assert_close(logits, expected, atol=1e-3, rtol=2e-3)
-    assert json.loads(actual.read_text()) == json.loads(reference.read_text())
+    assert_greedy_decoding(actual, reference)

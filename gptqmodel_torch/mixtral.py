@@ -8,14 +8,22 @@ from dataclasses import replace
 import torch
 from torch import nn
 
-from .checkpoint import CheckpointIndexView
+from .checkpoint import CheckpointIndexView, TransposedCheckpointWeight
 from .llama import _MLP, _Layer, _positive_int, _StandaloneDecoder
 from .nn import softmax_expert_topk
+
+
+def biased_sigmoid_route(logits, correction, top_k):
+    scores = logits.float().sigmoid()
+    selected = (scores + correction).argsort(dim=-1, descending=True, stable=True)[..., :top_k]
+    weights = scores.gather(-1, selected)
+    return weights / weights.sum(dim=-1, keepdim=True), selected
 
 
 class SparseExpertMLP(nn.Module):
     router_name = "gate"
     expert_class = _MLP
+    reduce_slots = False
 
     def __init__(self, config, group, *, renormalize=True, stable_routing=True):
         super().__init__()
@@ -35,16 +43,32 @@ class SparseExpertMLP(nn.Module):
     def forward(self, hidden):
         tokens = hidden.flatten(0, 1)
         weights, experts = self.route(self.router_logits(tokens))
-        return apply_experts(tokens, self.experts, experts, weights.to(tokens.dtype)).reshape_as(hidden)
+        reduction = "slot_sum" if self.reduce_slots else "index_add"
+        routed = apply_experts(tokens, self.experts, experts, weights.to(tokens.dtype), reduction=reduction)
+        return routed.reshape_as(hidden)
 
 
-def apply_experts(tokens, modules, experts, weights):
-    result = torch.zeros_like(tokens)
+def apply_experts(tokens, modules, experts, weights, *, reduction="index_add", accumulation_dtype=None):
+    by_slot, dot = reduction != "index_add", reduction == "dot"
+    if by_slot:
+        result = tokens.new_zeros((*experts.shape, tokens.size(-1)), dtype=accumulation_dtype)
+    else:
+        result = torch.zeros_like(tokens, dtype=accumulation_dtype)
     for index, expert in enumerate(modules):
         rows, slots = torch.where(experts == index)
         if rows.numel():
-            result.index_add_(0, rows, (expert(tokens[rows]) * weights[rows, slots, None]).to(result.dtype))
-    return result
+            values = expert(tokens[rows])
+            if not dot:
+                if accumulation_dtype is not None:
+                    values = values.to(accumulation_dtype)
+                values = (values * weights[rows, slots, None]).to(result.dtype)
+            if by_slot:
+                result[rows, slots] = values
+            else:
+                result.index_add_(0, rows, values)
+    if dot:
+        return torch.einsum("nke,nk->ne", result, weights.to(result.dtype))
+    return result.sum(dim=1) if by_slot else result
 
 
 class _MixtralLayer(_Layer):
@@ -56,6 +80,7 @@ class StandaloneMixtral(_StandaloneDecoder):
 
     family = "mixtral"
     layer_class = _MixtralLayer
+    expert_checkpoint_family = "Mixtral"
 
     def __init__(self, config):
         config = dict(config)
@@ -78,11 +103,13 @@ class StandaloneMixtral(_StandaloneDecoder):
             self.config["num_local_experts"],
             self.config["hidden_size"],
             self.config["intermediate_size"],
-            "Mixtral",
+            self.expert_checkpoint_family,
         )
 
 
-def normalize_expert_index(index, count, width, inner, family, *, module="mlp", layers="model.layers", gated=True):
+def normalize_expert_index(
+    index, count, width, inner, family, *, module="mlp", layers="model.layers", gated=True, transposed=False,
+):
     """Resolve split and fused expert tensors using bounded safetensors byte ranges."""
     refs = {}
 
@@ -95,7 +122,7 @@ def normalize_expert_index(index, count, width, inner, family, *, module="mlp", 
     bank_pattern = re.compile(rf"({re.escape(layers)}\.\d+\.{re.escape(module)}\.experts)\.({up_name}|down_proj)")
     for source, ref in index.refs.items():
         name = source
-        if family in ("Mixtral", "Phimoe"):
+        if family in ("Mixtral", "MiniMax M2", "MiniMax M3", "Phimoe"):
             name = source.replace(".block_sparse_moe.", ".mlp.")
             if family == "Phimoe":
                 name = name.replace(".mlp.gate.", ".mlp.router.")
@@ -111,7 +138,8 @@ def normalize_expert_index(index, count, width, inner, family, *, module="mlp", 
         is_gate_up = bank[2] == "gate_up_proj"
         parts = ("gate_proj", "up_proj") if is_gate_up else (bank[2],)
         rows, columns = (inner, width) if bank[2] != "down_proj" else (width, inner)
-        if ref.shape != (count, len(parts) * rows, columns) or ref.dtype not in (
+        matrix = (columns, len(parts) * rows) if transposed else (len(parts) * rows, columns)
+        if ref.shape != (count, *matrix) or ref.dtype not in (
             torch.float16,
             torch.float32,
             torch.bfloat16,
@@ -120,9 +148,17 @@ def normalize_expert_index(index, count, width, inner, family, *, module="mlp", 
         size = ref.wire.nbytes // (count * len(parts))
         begin = ref.wire.begin
         for expert in range(count):
-            for projection in parts:
+            if transposed:
+                end = begin + size * len(parts)
+                wire = ref.wire._replace(shape=matrix, begin=begin, end=end)
+                view = replace(ref, wire=wire)
+                begin = end
+            for part, projection in enumerate(parts):
                 key = f"{bank[1]}.{expert}.{projection}.weight"
-                wire = ref.wire._replace(shape=(rows, columns), begin=begin, end=begin + size)
-                insert(key, replace(ref, wire=wire))
-                begin += size
+                if transposed:
+                    insert(key, TransposedCheckpointWeight(key, view, part * rows, rows))
+                else:
+                    wire = ref.wire._replace(shape=(rows, columns), begin=begin, end=begin + size)
+                    insert(key, replace(ref, wire=wire))
+                    begin += size
     return CheckpointIndexView(refs) if refs.keys() != index.refs.keys() else index

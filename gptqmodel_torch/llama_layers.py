@@ -8,6 +8,15 @@ from torch import nn
 from .nn import rms_norm
 
 
+def clamped_glu(gate, up, activation, limit):
+    return activation(gate.clamp(max=limit)) * up.clamp(-limit, limit)
+
+
+def swiglu_oai(gate, up, alpha, limit):
+    gate = gate.clamp(max=limit)
+    return (gate * (alpha * gate).sigmoid()) * (up.clamp(-limit, limit) + 1)
+
+
 class LlamaRMSNorm(nn.Module):
     def __init__(self, hidden_size, eps=1e-6):
         super().__init__()

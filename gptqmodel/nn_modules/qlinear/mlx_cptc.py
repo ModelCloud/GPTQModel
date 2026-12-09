@@ -8,23 +8,26 @@ import mlx.core as mx
 from mlx import nn
 
 from ...quantization.mlx_cptc import (
-    GEMV_MAX_TOKENS,
     cptc_decode_mlx,
     cptc_decode_yaqa_mlx,
     cptc_gemv_mlx,
+    gemv_applies,
     hadamard_mlx,
 )
 
 
-_PREFILL_ROWS = 512
-# A decoded weight at or below this size (16 Mi values, 64 MB FP32) is cheaper
+# Each tile costs one forced evaluation, so wide layers want wide tiles: a
+# 4096-column MLP layer drops from 7.2 ms to 2.6 ms at 128 tokens when the
+# tile grows from 512 to 2048 rows. A 2048-row tile holds at most 33 MB.
+_PREFILL_ROWS = 2048
+# A decoded weight at or below this size (72 Mi values, 288 MB FP32) is cheaper
 # to rebuild in one call than through the tiled loop, which evaluates every
-# output tile.
-_FULL_DECODE_VALUES = 16 * 1024 * 1024
+# output tile. The cap covers the 56-65 Mi MLP layers of 7-8B models.
+_FULL_DECODE_VALUES = 72 * 1024 * 1024
 
 
 class MlxCPTCLinear(nn.Module):
-    """Decode CPTC E2M5 trellis blocks inside Metal."""
+    """Decode packed CPTC trellis blocks inside Metal."""
 
     def __init__(
         self,
@@ -66,9 +69,9 @@ class MlxCPTCLinear(nn.Module):
             self.input_signs = mx.array(input_signs).astype(mx.float32)
             self.output_signs = mx.array(output_signs).astype(mx.float32)
         self.packed = mx.array(packed).astype(mx.uint8)
-        self.table = mx.array(table).astype(mx.uint8)
+        self.table = mx.array(table).astype(mx.int16 if scales is None else mx.uint8)
         self.coefficients = mx.array(coefficients).astype(mx.int32)
-        self.scales = mx.array(scales).astype(mx.float32)
+        self.scales = None if scales is None else mx.array(scales).astype(mx.float32)
         if bias is not None:
             if bias.shape != (out_features,):
                 raise ValueError("CPTC bias does not match the output width")
@@ -133,7 +136,7 @@ class MlxCPTCLinear(nn.Module):
                 self.packed[start:end],
                 self.table,
                 self.coefficients,
-                self.scales[start:end],
+                self.scales[start:end] if self.scales is not None and self.scales.ndim != 0 else self.scales,
                 bits=self.bits,
                 trellis_depth=self.trellis_depth,
                 table_q=self.table_q,
@@ -165,7 +168,7 @@ class MlxCPTCLinear(nn.Module):
             if "bias" in self:
                 output = output + self.bias
             return output.reshape(output_shape).astype(original_dtype)
-        if rows <= GEMV_MAX_TOKENS:
+        if gemv_applies(rows, self.in_features, self.out_features):
             output = cptc_gemv_mlx(
                 main,
                 self.packed,

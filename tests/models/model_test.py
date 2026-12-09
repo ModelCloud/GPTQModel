@@ -1710,6 +1710,30 @@ class ModelTest(unittest.TestCase):
             offload_to_disk=self._mode_specific_test_setting("OFFLOAD_TO_DISK"),
         )
 
+    @staticmethod
+    def _load_declared_processor(loaded_model, model_id_or_path, trust_remote_code=False):
+        """Load the processor the model definition declares, not only the Hub AutoProcessor.
+
+        Some checkpoints ship a processor that requires their custom code (which
+        GPT-QModel never executes) or that has no Hub AutoProcessor entry at all.
+        The model definition already carries the package-owned equivalent, so
+        prefer it and fall back to AutoProcessor for definitions that rely on it.
+        """
+        try:
+            processor = loaded_model.load_processor()
+        except Exception as exc:
+            log.warning(
+                f"Definition-declared processor load failed for `{model_id_or_path}` ({exc}); "
+                "falling back to AutoProcessor.from_pretrained"
+            )
+            processor = None
+        if processor is not None:
+            return processor
+        return AutoProcessor.from_pretrained(
+            model_id_or_path,
+            trust_remote_code=trust_remote_code,
+        )
+
     def quantModel(self, model_id_or_path, trust_remote_code=False, dtype="auto", need_eval=True, batch_size: int = QUANT_BATCH_SIZE, call_perform_post_quant_validation: bool = True, reload_after_save: bool = True, **kwargs):
         """Return `(model, tokenizer, processor)`; `processor` is `None` for text-only models."""
         if not reload_after_save and not self.SAVE_PATH:
@@ -1898,7 +1922,7 @@ class ModelTest(unittest.TestCase):
 
                     q_tokenizer = q_model.tokenizer or self.load_tokenizer(path, trust_remote_code=trust_remote_code)
                     if need_create_processor:
-                        processor = AutoProcessor.from_pretrained(path, trust_remote_code=trust_remote_code)
+                        processor = self._load_declared_processor(q_model, path, trust_remote_code=trust_remote_code)
                     if temp_dir_context is not None:
                         setattr(q_model, "_temp_dir_context", temp_dir_context)
                         temp_dir_context = None
@@ -1912,10 +1936,7 @@ class ModelTest(unittest.TestCase):
 
         else:
             if need_create_processor:
-                processor = AutoProcessor.from_pretrained(
-                    model_id_or_path,
-                    trust_remote_code=trust_remote_code,
-                )
+                processor = self._load_declared_processor(model, model_id_or_path, trust_remote_code=trust_remote_code)
         if not is_quantized:
             del model
             torch_empty_cache()

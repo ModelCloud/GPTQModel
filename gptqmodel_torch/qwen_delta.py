@@ -72,20 +72,26 @@ def torch_recurrent_gated_delta_rule(
     query, key, value, g, beta, initial_state=None, output_final_state=False, use_qk_l2norm_in_kernel=False, **kwargs
 ):
     q, k, v, gate, rate = _head_major(query, key, value, g, beta, use_qk_l2norm_in_kernel)
-    state = initial_state
+    output, state = recurrent_delta(q / (q.size(-1) ** 0.5), k, v, gate.unsqueeze(-1), rate, initial_state)
+    return output.to(query.dtype), state if output_final_state else None
+
+
+def recurrent_delta(q, k, v, log_decay, rate, state):
+    """Advance a float32 delta-rule state with one decay per head or key channel.
+
+    Projections are head-major [batch, heads, time, channels]. The state
+    stores one [key channels, value channels] matrix per batch row and head.
+    """
     if state is None:
         state = q.new_zeros(q.size(0), q.size(1), q.size(-1), v.size(-1))
-    q = q / (q.size(-1) ** 0.5)
     outputs = []
     for index in range(q.size(2)):
         key_column = k[:, :, index, :, None]
-        state = state * gate[:, :, index, None, None].exp()
+        state = state * log_decay[:, :, index, :, None].exp()
         residual = v[:, :, index] - (state * key_column).sum(-2)
         state = state + key_column * (residual * rate[:, :, index, None]).unsqueeze(-2)
         outputs.append((state * q[:, :, index, :, None]).sum(-2))
-    return torch.stack(outputs, dim=2).transpose(1, 2).contiguous().to(
-        query.dtype
-    ), state if output_final_state else None
+    return torch.stack(outputs, dim=1).contiguous(), state
 
 
 class OffsetRMSNorm(nn.Module):

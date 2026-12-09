@@ -12,7 +12,11 @@ nn = pytest.importorskip("mlx.nn")
 
 from gptqmodel.nn_modules.exllamav3_torch import ExllamaV3TorchLinear
 from gptqmodel.nn_modules.qlinear.mlx_exl3 import MlxEXL3Linear
-from gptqmodel.quantization.mlx_exl3_q4nx import decode_inner_weight
+from gptqmodel.quantization.mlx_exl3_q4nx import (
+    decode_inner_weight,
+    decode_q4nx_states,
+    decode_r4nx_states,
+)
 
 
 _CASES = (
@@ -71,6 +75,28 @@ def test_mlx_q4nx_inner_weight_matches_torch(codebook, words, bits):
     np.testing.assert_array_equal(np.array(actual), expected)
 
 
+@pytest.mark.parametrize("codebook", ["q4nx", "r4nx"])
+def test_mlx_q4nx_state_lut_is_bit_exact(codebook):
+    """Pin the byte lookup against the Torch decoder on arbitrary states."""
+
+    from gptqmodel.exllamav3.q4nx import decode_q4nx_states as torch_q4nx
+    from gptqmodel.exllamav3.r4nx import decode_r4nx_states as torch_r4nx
+
+    rng = np.random.default_rng(11)
+    raw = rng.integers(0, 1 << 22, (64, 4)).astype(np.uint32)
+    states = mx.array(raw)
+    if codebook == "q4nx":
+        expected = torch_q4nx(torch.from_numpy(raw.astype(np.int64)))
+        actual = decode_q4nx_states(states)
+    else:
+        expected = torch_r4nx(torch.from_numpy(raw.astype(np.int64)))
+        actual = decode_r4nx_states(states)
+    mx.eval(actual)
+    np.testing.assert_array_equal(
+        np.array(actual).reshape(expected.shape), expected.numpy(),
+    )
+
+
 @pytest.mark.parametrize("codebook,words,bits", _CASES)
 @pytest.mark.parametrize("rows", [1, 5])
 def test_mlx_q4nx_forward_matches_torch(codebook, words, bits, rows):
@@ -125,17 +151,17 @@ def test_mlx_q4nx_gemv_covers_short_prefill(monkeypatch):
         return gemv(*args, **kwargs)
 
     monkeypatch.setattr(mlx_exl3_q4nx, "q4nx_gemv_mlx", counted)
-    for rows in (48, 64):
+    for rows in (32, 48):
         calls.clear()
         mx.eval(module(mx.array(torch.randn(rows, 256).numpy())))
-        assert calls == ([48] if rows == 48 else [])
+        assert calls == ([32] if rows == 32 else [])
 
 
 def test_mlx_q4nx_gemv_prefill_matches_full_decode(monkeypatch):
     from gptqmodel.nn_modules.qlinear import mlx_exl3
 
     linear = _linear("r4nx", 64, in_features=256, out_features=640)
-    x = torch.randn(48, linear.in_features)
+    x = torch.randn(32, linear.in_features)
     module = _mlx_linear(linear, "r4nx", 64, 4.0)
     fused = np.array(module(mx.array(x.numpy())))
     monkeypatch.setattr(mlx_exl3._q4nx, "GEMV_MAX_TOKENS", 0)
@@ -143,6 +169,19 @@ def test_mlx_q4nx_gemv_prefill_matches_full_decode(monkeypatch):
     reference = np.linalg.norm(decoded)
     rel = np.linalg.norm(fused - decoded) / reference
     assert rel < 2e-3
+
+
+def test_mlx_q4nx_wide_tiled_prefill_matches_full(monkeypatch):
+    from gptqmodel.nn_modules.qlinear import mlx_exl3
+
+    # 8320 outputs span two 4096-column tiles plus a 128-column remainder.
+    linear = _linear("q4nx", 40, in_features=256, out_features=8320)
+    module = _mlx_linear(linear, "q4nx", 40, 2.5)
+    x = mx.array(torch.randn(96, 256).numpy())
+    full = np.array(module(x))
+    monkeypatch.setattr(mlx_exl3, "_Q4NX_FULL_DECODE_VALUES", 0)
+    tiled = np.array(module(x))
+    np.testing.assert_allclose(tiled, full, rtol=0, atol=1e-5)
 
 
 def test_mlx_q4nx_rejects_unsupported_rate():

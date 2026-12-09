@@ -7,7 +7,7 @@ CPTC, introduced by Muhammed Fatih Balın, quantizes blocks of weights
 jointly. A two-pass Viterbi search picks a tail-biting bitstream for each
 block. During inference, the decoder multiplies each overlapping state by
 two fixed coefficients and adds the top bits of their 16-bit products to
-index a small E2M5 codebook. [CPTC paper](https://arxiv.org/abs/2611.22019)
+index a small codebook. [CPTC paper](https://arxiv.org/abs/2611.22019)
 
 The encoder uses the tail-biting bitshift trellis construction from QTIP by
 Albert Tseng, Qingyao Sun, David Hou, and Christopher De Sa. [QTIP paper](https://arxiv.org/abs/2406.11235)
@@ -38,6 +38,59 @@ FP32 Torch search remains the fallback when the extension cannot build.
 
 Load CPTC safetensors checkpoints with `GPTQModel.load`.
 
+## Codebook and scale storage
+
+`CPTCConfig` defaults to `codebook=CPTCodebookConfig()`, which selects
+`format="fitted_bf16"`. GPT-QModel fits
+one absolute BF16 codebook per projection. It starts with the Gaussian table
+at the projection's RMS, then alternates tail-biting Viterbi assignments
+with centroid updates on sampled weight blocks. A separate subset of weight
+blocks selects the final table. The packer encodes the projection using
+those exact BF16 levels and saves no scale tensor.
+
+Import `CPTCodebookConfig` from `gptqmodel` and set
+`codebook=CPTCodebookConfig(format="e2m5")` to use the Gaussian E2M5 lookup and
+FP32 block scales for a new quantization. Older checkpoints without a
+codebook marker load with the E2M5 layout.
+
+### In-stream scales
+
+Set `codebook=CPTCodebookConfig(format="instream_log8")` to keep the E2M5
+codebook and encode one 8-bit scale per 64 weights using trellis parity.
+Each consecutive group of eight emitted symbols carries one bit of the
+scale byte, least-significant bit first. The stream retains its configured
+bits per weight. A single FP32 RMS-derived anchor per projection sets the
+units for the scale bytes. Code zero means zero scale. Codes 1 through 255
+decode to `anchor * 2**((code - 128) / 32)`.
+
+Appendix A.4 specifies the parity construction. GPT-QModel uses the
+logarithmic scale representation above and fits the codes to the
+64-weight groups during packing. CUDA and HIP use the single-parity
+heuristic for 3- and 4-bit, depth-16 encoding and retry with both parities
+when a path fails validation. The portable encoder keeps both parities.
+Native CUDA and HIP inference decodes weight tiles before multiplication
+for this format. [CPTC paper, Appendix A.4](https://arxiv.org/pdf/2611.22019#page=21)
+
+| Stage | FP32 block scales | In-stream scales |
+| --- | --- | --- |
+| Pack | `_encode_block_batch` normalizes each block and runs Viterbi. | `encode_scaled_parity` normalizes each 64-weight group and runs parity-constrained Viterbi. |
+| Save | Store FP32 scale bits for each block. | Store parity in the existing stream and one FP32 anchor per projection. |
+| Decode | Read each scale from its tensor. | `packed_scale_codes` recovers the scale bytes and `decode_scale_codes` converts them to FP32. |
+
+```mermaid
+flowchart TD
+    A["encode_scaled_parity chooses 8-bit scale codes"] --> B["encode_parity runs Viterbi with parity constraints"]
+    B --> C{"Closed path and matching scale bytes?"}
+    C -->|Yes| D["pack_states writes the trellis"]
+    C -->|Heuristic path failed| E["Retry with both parities"]
+    E -->|Valid| D
+    E -->|Invalid| F["Raise RuntimeError"]
+    D --> G["packed_scale_codes recovers the scale bytes"]
+    G --> H["decode_scale_codes applies the projection anchor"]
+    classDef error fill:#ffdddd,color:#411,stroke:#a22
+    class F error
+```
+
 ## YAQA calibration
 
 The calibrated path uses Sketch B and two-sided adaptive rounding from Yet
@@ -58,24 +111,24 @@ dense model, using next-token samples drawn from its own distribution.
 It rotates the weights and sketches with signed Hadamard transforms, damps
 each sketch by 0.01 of its mean diagonal, and uses two-sided block LDL error
 feedback to form the tile targets for Viterbi. The tiles are 8 × 16 with
-128-weight blocks and 16 × 16 with 256-weight blocks. The Gaussian
-codebook uses 0.9 loading and the packer applies the E2M5 range bound per tile.
+128-weight blocks and 16 × 16 with 256-weight blocks. The default codebook
+fit uses the rotated projection before the two-sided feedback pass.
+The legacy E2M5 path uses 0.9 loading and applies a range bound per tile.
 Calibration holds the complete teacher and its FP32 sketch pairs on the
 quantization device. Both projection dimensions need a supported Hadamard
 width and must be divisible by their tile dimensions.
 
 The CPTC paper's LLM experiment uses these transforms and two-sided rounding
-with a larger Sketch B corpus. GPT-QModel uses its E2M5 tables and traverses each
-tile in row-major order. The CUDA and RDNA4 kernels consume both checkpoint
-layouts. [CPTC paper](https://arxiv.org/abs/2611.22019)
+with a larger Sketch B corpus. GPT-QModel traverses each tile in row-major
+order. Both codebook formats use the same packed trellis layout. [CPTC paper](https://arxiv.org/abs/2611.22019)
 
 ```mermaid
 flowchart TD
     A["GPTQModel.quantize"] --> B{"CPTCConfig.yaqa"}
-    B -->|False| C["Encode source rows"]
+    B -->|False| C["Choose codebook and encode source rows"]
     B -->|True| D["collect_hessian_sketches"]
     D --> E["Rotate weights and both sketches"]
-    E --> F["Two-sided LDL feedback and tile encoding"]
+    E --> F["Choose codebook and encode tiles with two-sided LDL feedback"]
     C --> G["Save packed CPTC checkpoint"]
     F --> G
 ```
@@ -109,7 +162,7 @@ flowchart TD
     A["CPTCConfig validates bits, depth, taps and block size"] -->|Valid| B["WeightOnlyProcessor.submodule_finalize"]
     A -->|Invalid| E["Raise ValueError"]
     B --> C["CPTCLinear.pack_original on assigned quantization device"]
-    C --> D["quantize_weight normalizes blocks and calls viterbi_encode"]
+    C --> D["Fit a BF16 codebook or compute E2M5 block scales, then run Viterbi"]
     D -->|Finite weights| Q{"Decoded block values finite?"}
     D -->|Nonfinite weights| E
     Q -->|Yes| P["pack_states and save_quantized write the CPTC payload"]
@@ -127,17 +180,16 @@ flowchart TD
 | --- | --- | --- |
 | Format resolution | `gptqmodel/quantization/config.py:10013` resolves supported checkpoint methods. | `METHOD.CPTC` resolves to `CPTCConfig` and `FORMAT.CPTC`. |
 | Weight-only packing | `gptqmodel/looper/weight_only_processor.py:110` selects direct pack for GGUF, BitsAndBytes, and NF12. | CPTC joins direct pack and encodes on the selected worker device. |
-| Checkpoint load | The native loader verifies the buffers declared by each quantized kernel. | CPTC declares `.cptc_packed`, `.cptc_table`, `.cptc_coeffs`, and `.cptc_scale_bits` as required. |
+| Checkpoint load | The native loader verifies the buffers declared by each quantized kernel. | CPTC requires the packed stream, table and coefficients. E2M5 also requires `.cptc_scale_bits`. |
 
 For each output row, the input axis is divided into contiguous blocks and
 the last block is padded with zeros. Each block stores `block_size * bits / 8`
 bytes, little-endian, with its final windows wrapping to its own first bytes.
 The two Viterbi passes search in FP32 and pin the shared boundary bits in
 the second pass.
-The default depth and tap width use fitted Gaussian E2M5 tables from
-`fit_gaussian_table`. Other geometries initialize their tables from Gaussian
-conditional means. Direct weight encoding starts from a per-block RMS
-scale. Before Viterbi, it raises the scale as needed to bring the block's
+The default depth and tap width initialize from fitted Gaussian E2M5 tables.
+Other geometries initialize from Gaussian conditional means. Legacy E2M5
+encoding starts from a per-block RMS scale and raises it to bring the block's
 positive and negative extremes into the reachable codebook range. If the RMS
 scale would make a decoded code overflow FP32, the block is rejected instead of
 silently clamping the scale below the codebook range.
@@ -145,9 +197,10 @@ silently clamping the scale below the codebook range.
 | Tensor | Checkpoint representation |
 | --- | --- |
 | `cptc_packed` | `uint8`, `[out_features, blocks, block_bytes]` |
-| `cptc_table` | `uint8`, E2M5 codes, `2**table_q` entries. The upper indices use a mirrored lookup and sign flip. |
+| `cptc_table` | `2**table_q` entries. The default stores BF16 bit patterns in `int16`. E2M5 stores codes in `uint8`. Upper indices use a mirrored lookup and sign flip. |
 | `cptc_coeffs` | `int32`, two 16-bit multiplication constants |
-| `cptc_scale_bits` | `int32`, IEEE FP32 scale bits, `[out_features, blocks]` |
+| `cptc_scale_bits` | E2M5 only. `int32` IEEE FP32 scale bits, `[out_features, blocks]`. |
+| `cptc_scale_anchor_bits` | In-stream only. One scalar FP32 anchor stored as its `int32` bit pattern. |
 | `bias` | Optional stored bias in its original dtype |
 
 With YAQA calibration, `cptc_packed` and `cptc_scale_bits` are indexed by
@@ -156,9 +209,10 @@ sign vectors, `cptc_input_signs` and `cptc_output_signs`. Inference applies
 the input transform before the packed multiplication and inverts the
 output transform before bias and final rounding.
 
-The scale bit pattern survives model dtype conversion. FP32 scales add 0.25
-bits per weight with 128-value blocks and 0.125 with 256-value blocks, before
-padding and per-layer metadata. See the [forward dtype contract](../contracts/kernel/forward-dtype.md)
+Integer storage preserves the table and scale bit patterns during model dtype
+conversion. A Q6 BF16 table takes 128 bytes per projection. Legacy FP32 scales
+add 0.25 bits per weight for 128-value blocks or 0.125 for 256-value blocks,
+before padding and per-layer metadata. See the [forward dtype contract](../contracts/kernel/forward-dtype.md)
 for the module's activation dtype policy.
 
 ## Storage device contract
@@ -303,14 +357,19 @@ projection-fusion inventory classifies CPTC as a separate format.
 ### Apple Silicon MLX/Metal
 
 `MlxCPTCLinear` transfers the four packed checkpoint tensors unchanged and
-decodes them with `mx.fast.metal_kernel`. Up to 64 tokens use a fused GEMV:
+decodes them with `mx.fast.metal_kernel`. The fused GEMV is the exact path:
 four lanes cooperate on each output row, decode a 128- or 256-value window per
-lane and reduce the partial dot products in SIMD. A layer up to 16 Mi values
-(64 MB FP32) decodes its weight in one call for prefill; larger layers decode
-output-row tiles into FP32. Both paths guard columns past `in_features` when
+lane and reduce the partial dot products in FP32 SIMD. It covers eight tokens
+on any shape and sixteen on a layer at least twice as wide as it is deep;
+wider batches use the decoded weight. Each decoded value goes straight into the
+dot product, so a 128- or 256-value block never occupies registers. A layer up
+to 72 Mi values
+(288 MB FP32) decodes its weight in one call for prefill; larger layers decode
+2048 output rows at a time. Both paths guard columns past `in_features` when
 the block width does not divide it. The one-shot prefill measured 0.40 ms and
-0.52 ms at 128 and 512 tokens against 2.16 ms and 2.19 ms for the tile loop,
-with unchanged prefill accuracy.
+0.52 ms at 128 and 512 tokens against 2.16 ms and 2.19 ms for the 512-row tile
+loop, with unchanged prefill accuracy. On a 4096 x 14336 MLP layer the shipped
+path runs at 1.01 ms and 1.26 ms, against 7.16 ms and 7.29 ms before.
 
 Both CPTC layouts are transferable. A YAQA checkpoint keeps its tile-packed
 weights and the input/output sign vectors; the forward applies the normalized
@@ -320,11 +379,11 @@ applies the inverse output rotation and bias. The Hadamard port uses the same
 such as 3072.
 
 On an M5 Ultra with a synthetic `K=N=4096`, 4-bit, block-128 layer, MLX
-measured 0.39 ms, 0.53 ms, 1.15 ms and 1.46 ms at 1, 8, 32 and 48 tokens for
-the direct layout, against 1.84 ms at 64 tokens; the portable Torch MPS
-fallback measured 21.1 ms, 22.2 ms and 22.8 ms across that range. The wider
-fused window is 1.9x faster than the decoded path at 32 tokens and 1.5x at
-48, at relative L2 `1.2e-6` instead of `7.7e-4`.
+measured 0.45 ms, 0.65 ms, 0.45 ms, 0.69 ms and 0.39 ms at 1, 8, 16, 32 and 64
+tokens for the direct layout; the portable Torch MPS fallback measured 21.1 ms
+to 22.8 ms across that range. The first two are the exact GEMV at relative L2
+`1.2e-6`; the rest use the decoded weight at `7.7e-4` and are 1.8-4.7x faster
+than the GEMV would be.
 For YAQA the same geometry measured 0.85 ms, 0.82 ms and 0.99 ms against
 6.67 ms, 7.46 ms and 7.43 ms on Torch MPS. The fused GEMV matches the Torch CPU
 reference at FP32 rounding scale, and prefill stays at relative L2 `7.6e-4`.

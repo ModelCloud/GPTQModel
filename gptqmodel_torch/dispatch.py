@@ -16,6 +16,7 @@ from .compressed_cache import CompressedCacheMixin
 class _Page:
     def __init__(self):
         self.layers = {}
+        self.sequence_state = {}
         self.indexed = False
         self.children = 0
 
@@ -28,6 +29,7 @@ class _Request:
     context: object = None
     prompt_length: int = 0
     model_state: dict = field(default_factory=dict)
+    sequence_state: dict = field(default_factory=dict)
     pages: list = field(default_factory=list)
     position: int = 0
     first_page: int = 0
@@ -162,27 +164,25 @@ class _BatchCache(CompressedCacheMixin):
             )
         return type(self)(rows, self.page_size, len(self.layers))
 
-    def _read_state(self, key):
-        parts = []
-        for req in self.requests:
-            for page in reversed(req.pages[-2:]):
-                if key in page.layers:
-                    parts.append(page.layers[key])
-                    break
-            else:
+    def _read_state(self, key, *, fill_missing=False):
+        parts = [req.sequence_state.get(key) for req in self.requests]
+        if any(part is None for part in parts):
+            template = next((part for part in parts if part is not None), None) if fill_missing else None
+            if template is None:
                 return None
+            parts = [torch.zeros_like(template) if part is None else part for part in parts]
         return torch.stack(parts)
 
     def _write_state(self, key, state):
         for req, row in zip(self.requests, state):
-            req.pages[-1].layers[key] = row.clone()
+            req.sequence_state[key] = row.clone()
         return state
 
     def has_previous_state(self, layer_idx=None, state_idx=0):
         if layer_idx is None:
             return bool(self.get_seq_length())
         keys = (("conv", layer_idx, state_idx), ("recurrent", layer_idx, state_idx))
-        return any(key in page.layers for page in self.requests[0].pages[-2:] for key in keys)
+        return any(key in self.requests[0].sequence_state for key in keys)
 
     def get_conv_state(self, layer_idx, state_idx=0):
         return self._read_state(("conv", layer_idx, state_idx))
@@ -368,6 +368,8 @@ class ContinuousDispatch:
                 req.position += self.page_size
                 self._release_old_pages(req)
                 parent = page
+            if parent is not None:
+                req.sequence_state.update(parent.sequence_state)
 
     @torch.no_grad()
     def step(self, *, return_exceptions=False):
@@ -395,7 +397,7 @@ class ContinuousDispatch:
         if self.replay_prefix and requests[0].context is None:
             ids = torch.tensor([r.tokens[: r.position + length] for r in requests], device=device)
             logits = self.forward(input_ids=ids, attention_mask=torch.ones_like(ids), cache=None).logits
-            return logits[:, -1].argmax(-1).tolist()
+            return self._text_choices(logits[:, -1])
         for req in requests:
             total = req.position + length
             pages = (total + self.page_size - 1) // self.page_size - req.first_page
@@ -404,10 +406,7 @@ class ContinuousDispatch:
         if self.model_masks or requests[0].context is not None:
             mask = ids.new_ones(len(requests), positions[0] + length)
             if requests[0].context is not None:
-                logits = self.conditional.forward_step(
-                    input_ids=ids, attention_mask=mask, cache=cache, context=requests[0].context, position=positions[0]
-                )
-                return logits.argmax(-1).tolist()
+                return self._conditioned_choices(requests[0], ids, mask, cache)
             logits = self.forward(input_ids=ids, attention_mask=mask, cache=cache, use_cache=True).logits
         else:
             pos = torch.tensor(positions, device=device)[:, None]
@@ -429,7 +428,19 @@ class ContinuousDispatch:
             logits = self.forward(
                 input_ids=ids, position_ids=pos, attention_mask=mask, cache=cache, use_cache=True
             ).logits
-        return logits[:, -1].argmax(-1).tolist()
+        return self._text_choices(logits[:, -1])
+
+    def _text_choices(self, logits):
+        return logits.argmax(-1).tolist()
+
+    def _conditioned_choices(self, request, ids, mask, cache):
+        logits = self.conditional.forward_step(
+            input_ids=ids, attention_mask=mask, cache=cache, context=request.context, position=request.position,
+        )
+        return self._text_choices(logits)
+
+    def _unpack_choice(self, request, token):
+        return token, token, token in request.eos
 
     def _advance(self):
         groups = defaultdict(list)
@@ -481,10 +492,11 @@ class ContinuousDispatch:
                 self._publish_page(req)
             self._release_old_pages(req)
             if req.position == len(req.tokens):
-                req.tokens.append(token)
+                token_id, event, stop = self._unpack_choice(req, token)
+                req.tokens.append(token_id)
                 req.remaining -= 1
-                done = not req.remaining or token in req.eos
-                output.append((ident, token, done))
+                done = not req.remaining or stop
+                output.append((ident, event, done))
                 if done:
                     del self._active[ident]
                     self._ids.remove(ident)
@@ -514,7 +526,9 @@ class ContinuousDispatch:
             return
         key = parent, tuple(req.tokens[req.position - self.page_size : req.position])
         if key in self._prefix:
-            req.pages[-1] = self._prefix[key]
+            page = self._prefix[key]
+            req.pages[-1] = page
+            req.sequence_state = page.sequence_state.copy()
             self._prefix.move_to_end(key)
             return
         if len(self._prefix) == self.max_prefix_pages:
@@ -527,6 +541,7 @@ class ContinuousDispatch:
                 return
             evicted = self._prefix.pop(victim)
             evicted.indexed = False
+            evicted.sequence_state.clear()
             if self.layer_windows is not None:
                 # Active rows reference their own live window pages. Dropping the
                 # prefix snapshot here also frees stale KV on full-attention rows.
@@ -534,6 +549,7 @@ class ContinuousDispatch:
             if victim[0] is not None:
                 victim[0].children -= 1
         page = req.pages[-1]
+        page.sequence_state = req.sequence_state.copy()
         if self.layer_windows is not None:
             index = req.position // self.page_size - 1
             page.window_payloads = {layer: pages[index] for layer, pages in req.window_pages.items()}
@@ -556,7 +572,7 @@ class ContinuousBatcher:
         self._worker = Thread(target=self._run, name="gptqmodel-decode", daemon=True)
         self._worker.start()
 
-    def submit(self, input_ids, *, max_new_tokens, eos_token_ids=(), processor_inputs=None):
+    def submit(self, input_ids, *, max_new_tokens, eos_token_ids=(), processor_inputs=None, **dispatch_options):
         from concurrent.futures import Future
 
         future = Future()
@@ -569,7 +585,8 @@ class ContinuousBatcher:
 
             devices = {t.device for t in tree_leaves(processor_inputs) if torch.is_tensor(t) and t.is_cuda}
             ready = tuple(torch.cuda.current_stream(d).record_event() for d in devices)
-        request = (future, tuple(map(index, input_ids)), max_new_tokens, tuple(eos_token_ids), processor_inputs, ready)
+        request = (future, tuple(map(index, input_ids)), max_new_tokens, tuple(eos_token_ids),
+                   processor_inputs, ready, dispatch_options)
         with self._condition:
             if self._closed:
                 raise RuntimeError("continuous batcher is closed")
@@ -594,7 +611,7 @@ class ContinuousBatcher:
                     future.cancel()
                 self.dispatcher = None
                 return
-            for future, tokens, budget, eos, processor_inputs, ready in pending:
+            for future, tokens, budget, eos, processor_inputs, ready, options in pending:
                 if future.cancelled():
                     continue
                 try:
@@ -607,7 +624,7 @@ class ContinuousBatcher:
                             if torch.is_tensor(tensor) and tensor.is_cuda:
                                 tensor.record_stream(torch.cuda.current_stream(tensor.device))
                     extra = {} if processor_inputs is None else {"processor_inputs": processor_inputs}
-                    self.dispatcher.submit(future, tokens, max_new_tokens=budget, eos_token_ids=eos, **extra)
+                    self.dispatcher.submit(future, tokens, max_new_tokens=budget, eos_token_ids=eos, **extra, **options)
                     active[future] = []
                 except Exception as error:
                     try:

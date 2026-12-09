@@ -38,16 +38,20 @@ class _Attention(nn.Module):
 
 
 class _MLP(nn.Module):
+    input_projection_name = "c_fc"
+    output_projection_name = "c_proj"
+
     def __init__(self, config, group, activation):
         super().__init__()
         width = config["hidden_size"]
         inner = config.get("n_inner") or 4 * width
-        self.c_fc = packed_linear(config, width, inner, group, True)
-        self.c_proj = packed_linear(config, inner, width, group, True)
+        self.add_module(self.input_projection_name, packed_linear(config, width, inner, group, True))
+        self.add_module(self.output_projection_name, packed_linear(config, inner, width, group, True))
         self.activation = activation
 
     def forward(self, x):
-        return self.c_proj(self.activation(self.c_fc(x)))
+        hidden = self.activation(getattr(self, self.input_projection_name)(x))
+        return getattr(self, self.output_projection_name)(hidden)
 
 
 class _Block(nn.Module):
