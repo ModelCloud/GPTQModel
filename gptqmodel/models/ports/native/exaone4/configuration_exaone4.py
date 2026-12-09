@@ -20,10 +20,12 @@ from transformers.utils import auto_docstring
 
 from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 
+from ..decoder_geometry import InferredHeadDim
+
 
 @auto_docstring(checkpoint="LGAI-EXAONE/EXAONE-4.0-32B")
 @strict
-class Exaone4Config(TokenClassificationConfig):
+class Exaone4Config(InferredHeadDim, TokenClassificationConfig):
     r"""
     sliding_window_pattern (`str`, *optional*):
         The pattern to use for sliding window attention. Can be one of:
@@ -76,6 +78,7 @@ class Exaone4Config(TokenClassificationConfig):
     intermediate_size: int = 16384
     num_hidden_layers: int = 32
     num_attention_heads: int = 32
+    head_dim: int | None = None
     num_key_value_heads: int = 32
     hidden_act: str = "silu"
     max_position_embeddings: int = 2048
