@@ -11,6 +11,11 @@ def split_heads(projected, head_dim):
     return projected.unflatten(-1, (-1, head_dim))
 
 
+def split_gated_query(projected, head_dim):
+    """Separate the query and output gate stored side by side in each head."""
+    return split_heads(projected, 2 * head_dim).chunk(2, dim=-1)
+
+
 def repeat_kv(hidden_states, n_rep):
     if n_rep == 1:
         return hidden_states
@@ -69,3 +74,45 @@ def eager_gqa(
         share = (evidence - sinks.view(1, -1, 1, 1)).sigmoid().to(result.dtype)
         result = torch.where(evidence.isneginf(), 0, result * share)
     return result.transpose(1, 2).contiguous(), weights
+
+
+_ATTENTION_SCORE_ELEMENTS = 4 * 1024**2
+
+
+def bounded_math_attention(q, k, v, mask, scale):
+    batch, heads, queries, _ = q.shape
+    kv_heads, keys = k.shape[1:3]
+    repeats = heads // kv_heads
+    # FP32 contractions can also change rounded results across CUDA prefill
+    # and append shapes. Use FP64 there and keep the score budget in bytes.
+    wide_dtype = torch.float64 if q.device.type == "cuda" else torch.float32
+    score_elements = _ATTENTION_SCORE_ELEMENTS // (2 if wide_dtype == torch.float64 else 1)
+    group_stride = max(1, min(kv_heads, score_elements // (batch * repeats * keys)))
+    query_stride = max(1, score_elements // (batch * group_stride * repeats * keys))
+    result = torch.empty_like(q)
+    key_positions = torch.arange(keys, device=q.device) if mask is None and queries > 1 else None
+    # Bound the math operator's scores by tiling queries and KV-head groups,
+    # with a one-query/group minimum. This leaves SDPA backend flags alone.
+    for group_start in range(0, kv_heads, group_stride):
+        group_stop = min(group_start + group_stride, kv_heads)
+        groups = slice(group_start, group_stop)
+        head_slice = slice(group_start * repeats, group_stop * repeats)
+        key, value = k[:, groups].to(wide_dtype), v[:, groups].to(wide_dtype)
+        head_mask = mask[..., head_slice, :, :] if mask is not None and mask.ndim >= 3 and mask.size(-3) > 1 else mask
+        for start in range(0, queries, query_stride):
+            stop = min(start + query_stride, queries)
+            query_mask = head_mask
+            if key_positions is not None:
+                query_positions = torch.arange(start + keys - queries, stop + keys - queries, device=q.device)
+                query_mask = key_positions <= query_positions[:, None]
+            elif query_mask is not None and query_mask.size(-2) != 1:
+                query_mask = query_mask[..., start:stop, :]
+            if query_mask is not None:
+                if query_mask.dtype == torch.bool:
+                    query_mask = torch.zeros_like(query_mask, dtype=wide_dtype).masked_fill_(~query_mask, float("-inf"))
+                else:
+                    query_mask = query_mask.to(wide_dtype)
+            result[:, head_slice, start:stop] = torch._scaled_dot_product_attention_math(
+                q[:, head_slice, start:stop].to(wide_dtype), key, value, query_mask, scale=scale, enable_gqa=repeats != 1,
+            )[0]
+    return result

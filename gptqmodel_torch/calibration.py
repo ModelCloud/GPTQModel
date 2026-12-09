@@ -358,6 +358,10 @@ _CALIBRATION_PLANS.update({
         (("attn.q_proj", "attn.k_proj", "attn.v_proj"), ("attn.out_proj",), *_GPTJ_MLP),
         "transformer.h",
     ),
+    "minicpm5_moe": _RoutedGatedPlan(
+        (("self_attn.q_gate_proj", "self_attn.k_proj", "self_attn.v_proj"), *_GROUPS[1:]),
+        shared_path="mlp.shared_experts",
+    ),
     "mpt": CalibrationPlan((("attn.Wqkv",), ("attn.out_proj",), ("ffn.up_proj",), ("ffn.down_proj",)), "transformer.blocks"),
     "mellum": _MellumPlan(),
     "nanochat": CalibrationPlan((*_GROUPS[:2], ("mlp.fc1",), ("mlp.fc2",))),

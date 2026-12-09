@@ -12,7 +12,7 @@ from torch import nn
 from .activations import ACT2FN
 from .deepseek import _LatentAttention
 from .granite import _GraniteLayer
-from .llama import _Attention, _positive_float, _positive_int, _RMSNorm, _StandaloneDecoder, packed_linear
+from .llama import _Attention, _FixedRowRMSNorm, _positive_float, _positive_int, _StandaloneDecoder, packed_linear
 from .minicpm_layers import MiniCPMMLP, MiniCPMMoE, MiniCPMRotaryEmbedding, _rotate
 from .nn import CUDA_PROJECTION_TILE_ROWS, fixed_row_projection
 
@@ -150,13 +150,8 @@ class StandaloneMiniCPM(_MiniCPMDecoder):
             raise ValueError("MiniCPM requires head_dim = hidden_size / num_attention_heads")
 
 
-class _MiniCPM3RMSNorm(_RMSNorm):
-    def forward(self, hidden):
-        return fixed_row_projection(hidden, super().forward, CUDA_PROJECTION_TILE_ROWS)
-
-
 class _MiniCPM3Attention(_LatentAttention):
-    norm_class = _MiniCPM3RMSNorm
+    norm_class = _FixedRowRMSNorm
 
     def rotate(self, tensor, rotations):
         return _rotate(tensor, *rotations)
@@ -164,13 +159,13 @@ class _MiniCPM3Attention(_LatentAttention):
 
 class _MiniCPM3Layer(_MiniCPMLayer):
     attention_class = _MiniCPM3Attention
-    norm_class = _MiniCPM3RMSNorm
+    norm_class = _FixedRowRMSNorm
 
 
 class StandaloneMiniCPM3(_MiniCPMDecoder):
     family = "minicpm3"
     layer_class = _MiniCPM3Layer
-    norm_class = _MiniCPM3RMSNorm
+    norm_class = _FixedRowRMSNorm
     round_rotary_tables = True
 
     def __init__(self, config):

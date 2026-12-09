@@ -8,7 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .attention import repeat_kv
+from .attention import repeat_kv, split_gated_query
 from .llama import _MLP, _positive_float, _positive_int, packed_group_size, packed_linear
 from .mixtral import normalize_expert_index
 from .nn import apply_rotary_prefix, rotary_cos_sin
@@ -64,7 +64,7 @@ class _Attention(nn.Module):
         self.k_norm = OffsetRMSNorm(self.dim, config["rms_norm_eps"])
 
     def forward(self, x, rotary, mask, cache):
-        q, gate = self.q_proj(x).view(*x.shape[:2], -1, 2 * self.dim).chunk(2, -1)
+        q, gate = split_gated_query(self.q_proj(x), self.dim)
         q = self.q_norm(q).transpose(1, 2)
         k = self.k_norm(self.k_proj(x).reshape(*x.shape[:2], -1, self.dim)).transpose(1, 2)
         v = self.v_proj(x).reshape(*x.shape[:2], -1, self.dim).transpose(1, 2)

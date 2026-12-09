@@ -197,6 +197,12 @@ The standalone `minicpm3` route reads the official MiniCPM3-4B-GPTQ-Int4 safeten
 
 MiniCPM3 uses the shared compressed MLA cache and MiniCPM's scaled residual blocks. The calibration plan packs the first query and latent projections before calibrating their expansion projections. The official LongRoPE configuration has identical short and long factors, so dispatch can reuse radix pages across prompt lengths.
 
+### MiniCPM5 MoE
+
+The `minicpm5_moe` route uses the grouped expert decoder, paged KV cache, and the fused query and gate projection stored per head. It converts floating-point safetensors to AWQ GEMM or GPTQ, with activation calibration available for GPTQ. The official repository named MiniCPM5-15B-A2.5B-GPTQ declares an AWQ GEMM format. The standalone loader reads that archive directly.
+
+Reduced-precision MiniCPM5 attention uses the bounded math path shared with Laguna. CUDA projections and normalization use fixed-size row tiles so prefill and cached updates use the same arithmetic.
+
 ### Routed calibration
 
 Mixtral, OLMoE, PhiMoE, Qwen2-MoE, Qwen3-MoE, Mellum, Cohere2-MoE, and the Granite MoE, Granite MoE Shared, and Granite MoE SWA routes support standalone routed GPTQ. The same calibration phases cover GLM-4 MoE, Sarvam-30B, Solar Open, and dots.llm1. DeepSeek V2 and V3 and Sarvam-105B combine the routed phases with latent attention calibration. Pass `calibration_data` to `quantize_checkpoint` with `checkpoint_format="gptq_v2"` or `"gptq"`. The floating-point router selects experts during calibration. Each expert's gate and up projections share the Gram matrix of its selected token rows. Its down projection uses the activations produced after packing that expert's gate and up projections. The converter independently fits each observed expert and uses weight-only round-to-nearest for expert projections that receive no calibration rows.
