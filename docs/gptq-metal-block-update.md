@@ -27,9 +27,24 @@ Every row's update, however, only needs that row's error and the shared
 
 Keeping the weights in registers instead of threadgroup memory removes both
 the round-trip and the second barrier; the two together are worth about 1.3x on
-the kernel. A warp-per-row variant with `simd_shuffle` instead of any barrier
-measured *slower*, so the barrier is not the limit — memory traffic is.
+the kernel.
 
+### The barrier-free variant
+
+A block up to 128 wide also has a second kernel that gives **four contiguous
+columns to each of 32 lanes**, which keeps the whole block inside one warp:
+
+* the per-column error broadcast becomes `simd_shuffle`, so the loop issues no
+  barriers at all;
+* `weight`, `hinv` and `updated` load and store as 16-byte `float4` vectors;
+* the fused grid fit reduces over 32 lanes instead of 128.
+
+The arithmetic is unchanged, including the materialized `delta * hinv` product
+that keeps the compiler from contracting the subtraction into an FMA, so the
+result is bit-identical. On a 4096x4096 layer it takes the block kernel from
+0.36 to 0.31 ms per dispatch and the layer from 45.6 to 42.8 ms (1.07x). Blocks
+wider than 128 keep the barrier kernel; 64 and 32 are launch-bound and see no
+change.
 A block can be launched in segments (`start`/`stop`) so a group boundary that
 falls inside a block can refit the grid between launches. Columns at or after
 `start` receive the in-block propagation; columns before it are preserved, so

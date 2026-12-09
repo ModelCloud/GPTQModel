@@ -212,6 +212,176 @@ _SOURCE_TEMPLATE = r"""
 
 _SOURCE = _SOURCE_TEMPLATE % {"fit": _FIT_SOURCE}
 
+#: Widest block the barrier-free warp kernel covers.  Four columns per lane
+#: keeps the whole block inside one warp, which is what turns the per-column
+#: error broadcast into a register shuffle.
+_WARP_BLOCK_MAX = 128
+
+_WARP_FIT_SOURCE = r"""
+    float g_lo = 0.0f;
+    float g_hi = 0.0f;
+    int g_nan = 0;
+    for (uint k = START + lane; k < STOP; k += uint(NT)) {
+        float v = origin[base + k];
+        if (v != v) g_nan = 1;
+        g_lo = metal::min(g_lo, v);
+        g_hi = metal::max(g_hi, v);
+    }
+    red_lo[lane] = g_lo;
+    red_hi[lane] = g_hi;
+    red_nan[lane] = g_nan;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint step = uint(NT) / 2u; step > 0u; step >>= 1u) {
+        if (lane < step) {
+            red_lo[lane] = metal::min(red_lo[lane], red_lo[lane + step]);
+            red_hi[lane] = metal::max(red_hi[lane], red_hi[lane + step]);
+            red_nan[lane] |= red_nan[lane + step];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (lane == 0u) {
+        float lo = red_lo[0];
+        float hi = red_hi[0];
+        // ``aminmax`` propagates NaN and ``metal::min/max`` do not.
+        if (red_nan[0]) { lo = NAN; hi = NAN; }
+        if (SYM) { hi = metal::max(metal::abs(lo), hi); lo = -hi; }
+        bool both_zero = SYM ? (hi == 0.0f) : (lo == 0.0f && hi == 0.0f);
+        if (both_zero) { lo = lo - 1.0f; hi = hi + 1.0f; }
+
+        float s;
+        if (GROUPWISE) {
+            s = hi / float(MAXQ);
+        } else {
+            float span = hi - lo;
+            bool wide = metal::isfinite(hi) && metal::isfinite(lo)
+                && metal::isinf(span);
+            s = wide ? (hi / float(MAXQ) - lo / float(MAXQ))
+                     : (span / float(MAXQ));
+        }
+        if (s >= 0.0f && s < fit_scale_min[row]) s = fit_scale_min[row];
+        float z;
+        if (GROUPWISE) z = 0.0f;
+        else if (SYM) z = float((MAXQ + 1) / 2);
+        else z = metal::rint(-lo / s);
+
+        float clo = 0.0f;
+        float chi = float(MAXQ);
+        if (HAS_LIMIT) {
+            float lim = fit_value_limit[row];
+            bool usable = metal::isfinite(s) && (s > 0.0f)
+                && metal::isfinite(lim) && (lim >= 0.0f);
+            float safe_s = usable ? s : 1.0f;
+            float safe_l = usable ? lim : 0.0f;
+            float steps = metal::floor(safe_l / safe_s);
+            if (safe_s * steps > safe_l) steps = steps - 1.0f;
+            steps = usable ? metal::max(steps, 0.0f) : float(MAXQ);
+            float tlo = GROUPWISE ? -steps : (z - steps);
+            float thi = GROUPWISE ? steps : (z + steps);
+            float lmin = GROUPWISE ? -float(MAXQ) : 0.0f;
+            clo = tlo < lmin ? lmin : (tlo > float(MAXQ) ? float(MAXQ) : tlo);
+            chi = thi < 0.0f ? 0.0f : (thi > float(MAXQ) ? float(MAXQ) : thi);
+            clo = clo < chi ? clo : chi;
+        }
+        fitted[0] = s;
+        fitted[1] = z;
+        fitted[2] = clo;
+        fitted[3] = chi;
+        fit_scale[row] = s;
+        fit_zero[row] = z;
+        fit_code_lo[row] = clo;
+        fit_code_hi[row] = chi;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+"""
+
+#: Barrier-free block update for blocks up to 128 wide.
+#:
+#: The row-parallel kernel below broadcasts each column's error through
+#: threadgroup memory, so every column costs a barrier.  Four contiguous
+#: columns per lane keeps a 128-wide block inside a single warp: the broadcast
+#: becomes ``simd_shuffle``, the weight and inverse-Hessian rows load as
+#: 16-byte vectors, and the loop issues no barriers at all.  The arithmetic is
+#: unchanged, including the materialized ``delta * hinv`` product that keeps
+#: the compiler from contracting the subtraction into an FMA.
+_WARP_SOURCE_TEMPLATE = r"""
+    uint row = threadgroup_position_in_grid.x;
+    uint lane = thread_position_in_threadgroup.x;
+    uint base = row * B;
+    uint col0 = lane * 4u;
+    // Threadgroup memory is block-scoped, so the fit's reduction scratch is
+    // declared here and only used when FIT is on.
+    threadgroup float red_lo[32];
+    threadgroup float red_hi[32];
+    threadgroup int red_nan[32];
+    threadgroup float fitted[4];
+    if (FIT) {
+%(fit)s    }
+    float scale = FIT ? fitted[0] : scales[row];
+    float zero = FIT ? fitted[1] : zeros[row];
+    float code_lo = FIT ? fitted[2] : 0.0f;
+    float code_hi = FIT ? fitted[3] : float(MAXQ);
+    float4 wv = *(const device float4*)&weight[base + col0];
+    float w0 = wv.x;
+    float w1 = wv.y;
+    float w2 = wv.z;
+    float w3 = wv.w;
+    for (uint i = START; i < STOP; ++i) {
+        float delta = 0.0f;
+        float value = 0.0f;
+        if (lane == (i >> 2)) {
+            uint slot = i & 3u;
+            float w = slot == 0u ? w0 : (slot == 1u ? w1 : (slot == 2u ? w2 : w3));
+            // ``rint`` is round-half-to-even, matching ``torch.round``; the
+            // division and the dequantization keep the eager loop's order.
+            float code = metal::clamp(metal::rint(w / scale) + zero, code_lo, code_hi);
+            float q = scale * (code - zero);
+            float d = hinv[i * B + i];
+            float raw = w - q;
+            float scaled = raw / d;
+            quantized[base + i] = q;
+            scaled_error[base + i] = scaled;
+            if (HAS_CORRECTION) {
+                pre_update[base + i] = w;
+            }
+            losses[base + i] = ((raw * raw) / (d * d)) * 0.5f;
+            delta = scaled;
+            value = w;
+        }
+        delta = simd_shuffle(delta, i >> 2);
+        float owner_value = simd_shuffle(value, i >> 2);
+        if (col0 + 3u >= i) {
+            float4 hv = *(const device float4*)&hinv[i * B + col0];
+            // Two roundings, exactly like ``mul`` then ``sub`` in torch: a
+            // contracted FMA would change the last bit of the weight.
+            float s0 = delta * hv.x;
+            float s1 = delta * hv.y;
+            float s2 = delta * hv.z;
+            float s3 = delta * hv.w;
+            if (HAS_CORRECTION) {
+                // Scalar loads: MLX binds a one-element input (the disabled
+                // placeholder) in the constant address space, which a
+                // ``float4`` cast cannot cross.
+                float f0 = owner_value * correction[i * B + col0 + 0u];
+                float f1 = owner_value * correction[i * B + col0 + 1u];
+                float f2 = owner_value * correction[i * B + col0 + 2u];
+                float f3 = owner_value * correction[i * B + col0 + 3u];
+                if (col0 + 0u >= i) w0 = w0 - (s0 - f0);
+                if (col0 + 1u >= i) w1 = w1 - (s1 - f1);
+                if (col0 + 2u >= i) w2 = w2 - (s2 - f2);
+                if (col0 + 3u >= i) w3 = w3 - (s3 - f3);
+            } else {
+                if (col0 + 0u >= i) w0 = w0 - s0;
+                if (col0 + 1u >= i) w1 = w1 - s1;
+                if (col0 + 2u >= i) w2 = w2 - s2;
+                if (col0 + 3u >= i) w3 = w3 - s3;
+            }
+        }
+    }
+    *(device float4*)&updated[base + col0] = float4(w0, w1, w2, w3);
+"""
+
+_WARP_SOURCE = _WARP_SOURCE_TEMPLATE % {"fit": _WARP_FIT_SOURCE}
+
 
 def block_update_available() -> bool:
     """Whether this host can run the Metal block update."""
@@ -227,35 +397,60 @@ def block_update_available() -> bool:
     return not env_flag(DISABLE_ENV, "0")
 
 
+_INPUT_NAMES = [
+    "weight",
+    "hinv",
+    "scales",
+    "zeros",
+    "correction",
+    "origin",
+    "fit_scale_min",
+    "fit_value_limit",
+]
+
+_OUTPUT_NAMES = [
+    "quantized",
+    "updated",
+    "losses",
+    "scaled_error",
+    "pre_update",
+    "fit_scale",
+    "fit_zero",
+    "fit_code_lo",
+    "fit_code_hi",
+]
+
+
 @lru_cache(maxsize=8)
 def _kernel(block: int):
     if mx is None:  # pragma: no cover - non-Apple installs
         raise RuntimeError("mlx.core is not installed")
     return mx.fast.metal_kernel(
         name=_KERNEL_NAME,
-        input_names=[
-            "weight",
-            "hinv",
-            "scales",
-            "zeros",
-            "correction",
-            "origin",
-            "fit_scale_min",
-            "fit_value_limit",
-        ],
-        output_names=[
-            "quantized",
-            "updated",
-            "losses",
-            "scaled_error",
-            "pre_update",
-            "fit_scale",
-            "fit_zero",
-            "fit_code_lo",
-            "fit_code_hi",
-        ],
+        input_names=_INPUT_NAMES,
+        output_names=_OUTPUT_NAMES,
         source=_SOURCE,
     )
+
+
+@lru_cache(maxsize=8)
+def _warp_kernel(block: int):
+    """Barrier-free variant for blocks up to :data:`_WARP_BLOCK_MAX` wide."""
+
+    if mx is None:  # pragma: no cover - non-Apple installs
+        raise RuntimeError("mlx.core is not installed")
+    return mx.fast.metal_kernel(
+        name=f"{_KERNEL_NAME}_warp",
+        input_names=_INPUT_NAMES,
+        output_names=_OUTPUT_NAMES,
+        source=_WARP_SOURCE,
+    )
+
+
+def _use_warp_kernel(block: int) -> bool:
+    """Whether the block is narrow enough for the single-warp kernel."""
+
+    return block <= _WARP_BLOCK_MAX and block % 4 == 0
 
 
 def _to_mx(tensors):
@@ -395,23 +590,33 @@ def gptq_block_update_mlx(
         scalar if fit is None or fit.value_limit is None
         else per_row(fit.value_limit).float(),
     ]
-    kernel = _kernel(block)
+    warp = _use_warp_kernel(block)
+    kernel = _warp_kernel(block) if warp else _kernel(block)
     inputs, _backing = _to_mx(inputs)
+    template = [
+        ("B", block),
+        ("START", int(start)),
+        ("STOP", int(stop)),
+        ("MAXQ", int(maxq)),
+        ("HAS_CORRECTION", int(has_correction)),
+        ("FIT", int(fit is not None)),
+        ("SYM", int(bool(fit.sym)) if fit is not None else 0),
+        ("GROUPWISE", int(bool(fit.groupwise)) if fit is not None else 0),
+        ("HAS_LIMIT", int(bool(fit is not None and fit.value_limit is not None))),
+    ]
+    if warp:
+        lanes = block // 4
+        template.append(("NT", lanes))
+        grid = (lanes * rows, 1, 1)
+        threadgroup = (lanes, 1, 1)
+    else:
+        grid = (block * rows, 1, 1)
+        threadgroup = (block, 1, 1)
     outputs = kernel(
         inputs=inputs,
-        template=[
-            ("B", block),
-            ("START", int(start)),
-            ("STOP", int(stop)),
-            ("MAXQ", int(maxq)),
-            ("HAS_CORRECTION", int(has_correction)),
-            ("FIT", int(fit is not None)),
-            ("SYM", int(bool(fit.sym)) if fit is not None else 0),
-            ("GROUPWISE", int(bool(fit.groupwise)) if fit is not None else 0),
-            ("HAS_LIMIT", int(bool(fit is not None and fit.value_limit is not None))),
-        ],
-        grid=(block * rows, 1, 1),
-        threadgroup=(block, 1, 1),
+        template=template,
+        grid=grid,
+        threadgroup=threadgroup,
         output_shapes=[(rows, block)] * 5 + [(rows, 1)] * 4,
         output_dtypes=[mx.float32] * 9,
     )
