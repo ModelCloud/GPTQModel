@@ -4,7 +4,6 @@
 
 import torch
 from torch import nn
-from gptqmodel_torch.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
@@ -19,6 +18,8 @@ from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..auto import NativePreTrainedModel
 from ..llama.modeling_llama import apply_rotary_pos_emb, eager_attention_forward
@@ -279,12 +280,9 @@ class StableLmForTokenClassification(GenericForTokenClassification, StableLmPreT
         StableLmPreTrainedModel.__init__(self, config)
         self.num_labels = config.num_labels
         self.model = StableLmModel(config)
-        dropout = getattr(config, "classifier_dropout", None)
-        if dropout is None:
-            dropout = getattr(config, "hidden_dropout", None)
-        self.dropout = nn.Dropout(0.1 if dropout is None else dropout)
+        self.dropout = nn.Dropout(config.classifier_dropout)
         self.score = nn.Linear(
-            config.hidden_size, self.num_labels, bias=getattr(config, "token_classification_bias", True)
+            config.hidden_size, self.num_labels, bias=config.token_classification_bias
         )
         self.post_init()
 
