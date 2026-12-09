@@ -65,9 +65,9 @@ class InternVLChatModel(PreTrainedModel, GenerationMixin):
         width = config.vision_config.hidden_size * int(1 / self.downsample_ratio) ** 2
         self.mlp1 = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, config.llm_config.hidden_size),
                                   nn.GELU(), nn.Linear(config.llm_config.hidden_size, config.llm_config.hidden_size))
-        self.img_context_token_id = getattr(config, "img_context_token_id", None)
+        self.img_context_token_id = config.img_context_token_id
         self.conv_template = template
-        self.system_message = getattr(config, "system_message", template.system_message)
+        self.system_message = config.system_message
         if architecture == "InternLM2ForCausalLM":
             self._tied_weights_keys = {"language_model.output.weight": "language_model.model.tok_embeddings.weight"}
         self.post_init()

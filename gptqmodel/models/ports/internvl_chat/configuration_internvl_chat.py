@@ -13,6 +13,7 @@ from ..native.qwen2.configuration_qwen2 import Qwen2Config
 from ..native.qwen3.configuration_qwen3 import Qwen3Config
 from ..native.qwen3_moe.configuration_qwen3_moe import Qwen3MoeConfig
 from .configuration_intern_vit import InternVisionConfig
+from .conversation import get_conv_template
 
 
 def decoder_config_class(architecture):
@@ -85,6 +86,8 @@ class InternVLChatConfig(PretrainedConfig):
         self.force_image_size = force_image_size
         self.downsample_ratio = downsample_ratio
         self.template = template
+        self.img_context_token_id = kwargs.pop("img_context_token_id", None)
+        self.system_message = kwargs.pop("system_message", get_conv_template(template).system_message)
         self.dynamic_image_size = dynamic_image_size
         self.use_thumbnail = use_thumbnail
         self.ps_version = ps_version
