@@ -33,29 +33,14 @@ class _CompressedPage:
 class CompressedCacheMixin:
     """Compression and linear attention methods for a dispatch batch cache."""
 
-    def _optional_state(self, key):
-        value = self._read_state(key)
-        if value is not None:
-            return value
-        # A newly admitted row can share a batch with one that already has
-        # state. Streams that omitted their tail on an update keep the old one.
-        rows = [
-            next((page.layers[key] for page in reversed(req.pages) if key in page.layers), None)
-            for req in self.requests
-        ]
-        template = next((row for row in rows if row is not None), None)
-        if template is None:
-            return None
-        return torch.stack([torch.zeros_like(template) if row is None else row for row in rows])
-
     def get_linear_cache(self, layer_idx):
-        return self._optional_state(("linear", layer_idx))
+        return self._read_state(("linear", layer_idx), fill_missing=True)
 
     def set_linear_cache(self, layer_idx, linear_cache):
         self._write_state(("linear", layer_idx), linear_cache)
 
     def get_compression_tail(self, layer_idx, name="indexer"):
-        return self._optional_state(("compression_tail", layer_idx, name))
+        return self._read_state(("compression_tail", layer_idx, name), fill_missing=True)
 
     def update_compressed_states(
         self, states, layer_idx, attention_mask, query_length, group_size=1, name="indexer", tail=None, groups=None

@@ -83,4 +83,4 @@ def test_registered_decoder_preserves_logits_across_page_boundaries(family):
             actual = call(ids[order, pos : pos + 1], attention_mask=mask, cache=cache, use_cache=True)
             expected = model(input_ids=ids[order, : pos + 1], attention_mask=mask, use_cache=False)
             torch.testing.assert_close(actual.logits[:, -1], expected.logits[:, -1], atol=5e-6, rtol=2e-5)
-        assert all(row.pages[-1].layers for row in rows)
+        assert all(row.sequence_state or row.pages[-1].layers for row in rows)

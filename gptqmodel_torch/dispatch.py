@@ -16,6 +16,7 @@ from .compressed_cache import CompressedCacheMixin
 class _Page:
     def __init__(self):
         self.layers = {}
+        self.sequence_state = {}
         self.indexed = False
         self.children = 0
 
@@ -28,6 +29,7 @@ class _Request:
     context: object = None
     prompt_length: int = 0
     model_state: dict = field(default_factory=dict)
+    sequence_state: dict = field(default_factory=dict)
     pages: list = field(default_factory=list)
     position: int = 0
     first_page: int = 0
@@ -162,27 +164,25 @@ class _BatchCache(CompressedCacheMixin):
             )
         return type(self)(rows, self.page_size, len(self.layers))
 
-    def _read_state(self, key):
-        parts = []
-        for req in self.requests:
-            for page in reversed(req.pages[-2:]):
-                if key in page.layers:
-                    parts.append(page.layers[key])
-                    break
-            else:
+    def _read_state(self, key, *, fill_missing=False):
+        parts = [req.sequence_state.get(key) for req in self.requests]
+        if any(part is None for part in parts):
+            template = next((part for part in parts if part is not None), None) if fill_missing else None
+            if template is None:
                 return None
+            parts = [torch.zeros_like(template) if part is None else part for part in parts]
         return torch.stack(parts)
 
     def _write_state(self, key, state):
         for req, row in zip(self.requests, state):
-            req.pages[-1].layers[key] = row.clone()
+            req.sequence_state[key] = row.clone()
         return state
 
     def has_previous_state(self, layer_idx=None, state_idx=0):
         if layer_idx is None:
             return bool(self.get_seq_length())
         keys = (("conv", layer_idx, state_idx), ("recurrent", layer_idx, state_idx))
-        return any(key in page.layers for page in self.requests[0].pages[-2:] for key in keys)
+        return any(key in self.requests[0].sequence_state for key in keys)
 
     def get_conv_state(self, layer_idx, state_idx=0):
         return self._read_state(("conv", layer_idx, state_idx))
@@ -368,6 +368,8 @@ class ContinuousDispatch:
                 req.position += self.page_size
                 self._release_old_pages(req)
                 parent = page
+            if parent is not None:
+                req.sequence_state.update(parent.sequence_state)
 
     @torch.no_grad()
     def step(self, *, return_exceptions=False):
@@ -524,7 +526,9 @@ class ContinuousDispatch:
             return
         key = parent, tuple(req.tokens[req.position - self.page_size : req.position])
         if key in self._prefix:
-            req.pages[-1] = self._prefix[key]
+            page = self._prefix[key]
+            req.pages[-1] = page
+            req.sequence_state = page.sequence_state.copy()
             self._prefix.move_to_end(key)
             return
         if len(self._prefix) == self.max_prefix_pages:
@@ -537,6 +541,7 @@ class ContinuousDispatch:
                 return
             evicted = self._prefix.pop(victim)
             evicted.indexed = False
+            evicted.sequence_state.clear()
             if self.layer_windows is not None:
                 # Active rows reference their own live window pages. Dropping the
                 # prefix snapshot here also frees stale KV on full-attention rows.
@@ -544,6 +549,7 @@ class ContinuousDispatch:
             if victim[0] is not None:
                 victim[0].children -= 1
         page = req.pages[-1]
+        page.sequence_state = req.sequence_state.copy()
         if self.layer_windows is not None:
             index = req.position // self.page_size - 1
             page.window_payloads = {layer: pages[index] for layer, pages in req.window_pages.items()}
