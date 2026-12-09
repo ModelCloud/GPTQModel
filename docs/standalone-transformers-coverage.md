@@ -652,6 +652,10 @@ The standalone `minicpm3` route reads the official MiniCPM3-4B-GPTQ-Int4 safeten
 
 MiniCPM3 uses the shared compressed MLA cache and MiniCPM's scaled residual blocks. The calibration plan packs the first query and latent projections before calibrating their expansion projections. The official LongRoPE configuration has identical short and long factors, so dispatch can reuse radix pages across prompt lengths.
 
+### MiniMax-Text-01
+
+The `minimax` route converts local floating-point safetensors to INT4 AWQ GEMM or GPTQ and supports sequential activation calibration for GPTQ. The release has 70 Lightning Attention layers and 10 softmax attention layers. Continuous dispatch stores the Lightning state per request, pages the softmax KV cache, and reuses completed radix prefixes. The converter reads tensor placement from the validated shard headers when the input uses the pinned release's index. The release lists all 8,243 tensors but associates 7,967 with the wrong shard. [Pinned MiniMax-Text-01 release](https://huggingface.co/MiniMaxAI/MiniMax-Text-01-hf/tree/f7ce01366e8585a8948f19aedc8e20628c6965e5)
+
 ### MiniCPM5 MoE
 
 The `minicpm5_moe` route uses the grouped expert decoder, paged KV cache, and the fused query and gate projection stored per head. It converts floating-point safetensors to AWQ GEMM or GPTQ, with activation calibration available for GPTQ. The official repository named MiniCPM5-15B-A2.5B-GPTQ declares an AWQ GEMM format. The standalone loader reads that archive directly.

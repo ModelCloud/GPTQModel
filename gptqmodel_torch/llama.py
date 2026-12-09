@@ -886,6 +886,7 @@ _DECODERS = {
     "mpt": (".mpt", "StandaloneMpt"),
     "moss": (".classic_gpt", "StandaloneMoss"),
     "mixtral": (".mixtral", "StandaloneMixtral"),
+    "minimax": (".minimax01", "StandaloneMiniMax01"),
     "minimax_m2": (".minimax_m2", "StandaloneMiniMaxM2"),
     "minimax_m3_vl_text": (".minimax_m3", "StandaloneMiniMaxM3Text"),
     "mllama": (".mllama", "StandaloneMllama"),

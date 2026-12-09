@@ -245,6 +245,16 @@ class _RoutedGatedPlan(CalibrationPlan):
         return phases
 
 
+class _MiniMax01Plan(_RoutedGatedPlan):
+    def attention_groups(self, layer):
+        if layer.lightning:
+            return (("self_attn.qkv_proj", "self_attn.output_gate"), ("self_attn.out_proj",))
+        return super().attention_groups(layer)
+
+    def replay(self, model, layer, hidden, rotations, mask):
+        return model.run_layer(layer, hidden, rotations, mask, None, None)
+
+
 class _K2HorizonPlan(_RoutedGatedPlan):
     def replay_phases(self, layer):
         attention = layer.self_attn
@@ -450,6 +460,7 @@ _CALIBRATION_PLANS.update(dict.fromkeys(("deci", "nemotron-nas"), _DeciPlan()))
 _CALIBRATION_PLANS.update(dict.fromkeys(("lfm2", "lfm3"), _LfmPlan()))
 _CALIBRATION_PLANS.update(dict.fromkeys(("apertus", "apertus1p5_text", "arcee", "jais2", "nemotron"), _TWO_PROJECTION))
 _CALIBRATION_PLANS.update(dict.fromkeys(("mimo_v2_flash", "mixtral", "olmoe", "phimoe", "qwen3_moe"), _ROUTED_GATED))
+_CALIBRATION_PLANS["minimax"] = _MiniMax01Plan(shared_path="shared_mlp")
 _CALIBRATION_PLANS["mimo_v2"] = _RoutedGatedPlan((("self_attn.qkv_proj",), *_GROUPS[1:]))
 _CALIBRATION_PLANS["spark2_5"] = CalibrationPlan((("self_attn.q_k_v_proj",), ("self_attn.out_proj",), *_GROUPS[2:]))
 _CALIBRATION_PLANS.update(dict.fromkeys(("flint", "qwen2_moe"), _RoutedGatedPlan(shared_path="mlp.shared_expert")))
