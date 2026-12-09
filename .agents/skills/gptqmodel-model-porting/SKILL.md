@@ -93,6 +93,10 @@ docs/transformers5-model-ports.md). Every supported model is selected by its def
      The oracle may import `transformers.models.*` **in tests only**.
    - **Release inventory:** the full-size meta model's key/shape inventory
      matches the released checkpoint index (store a sha256, not the JSON).
+   - **Half-precision loads and optional RoPE:** when replacing a backbone,
+     check its protected checkpoint values on a half-precision load and retain
+     the release's active layer types when shrinking rotary configurations.
+     Use the [native port checkpoint fixtures](../gptqmodel-regression-test-design/SKILL.md#native-port-checkpoint-fixtures).
    - **Routed experts and packed vision.** When an expert representation changes,
      hand-label physical rows in released checkpoint order. Use distinct gate
      and up values and a fractional routing weight that distinguishes BF16
