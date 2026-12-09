@@ -72,3 +72,24 @@ def emu3_config(config):
         "rms_norm_eps": 1e-5,
     })
     return settings
+
+
+def yi_config(config):
+    if config.get("model_type") not in ("yi", "Yi"):
+        raise ValueError("Expected a Yi checkpoint")
+    return _llama_config(
+        {**config, "model_type": "yi"},
+        "yi",
+        "YiForCausalLM",
+        {
+            "vocab_size": 64000,
+            "hidden_size": 4096,
+            "intermediate_size": 11008,
+            "num_hidden_layers": 32,
+            "num_attention_heads": 32,
+            "num_key_value_heads": 4,
+            "rope_theta": 5_000_000,
+            "max_position_embeddings": 4096,
+            "rms_norm_eps": 1e-5,
+        },
+    )
