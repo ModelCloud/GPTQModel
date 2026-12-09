@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from .deepseek import StandaloneDeepseekV3, _DeepseekLayer, _fp32_router_keys, _LatentAttention
+from .deepseek_config import deepseek_v32_config
 from .llama import _positive_int, packed_linear
 from .mla import scaled_index_scores
 from .nn import apply_rotary_prefix
@@ -161,14 +162,7 @@ class StandaloneDeepseekV32(StandaloneDeepseekV3):
     layer_class = _IndexedLayer
 
     def __init__(self, config):
-        config = {"index_n_heads": 64, "index_head_dim": 128, "index_topk": 2048, **config}
-        for name in ("index_topk", "index_head_dim", "index_n_heads"):
-            _positive_int(config[name], name)
-        if config.get("q_lora_rank", 1536) is None or config["index_head_dim"] < config.get("qk_rope_head_dim", 64):
-            raise ValueError(
-                "DeepSeek DSA requires latent queries and an index head at least as wide as the rotary slice"
-            )
-        super().__init__(config)
+        super().__init__(deepseek_v32_config(config))
 
     def forward(
         self, input_ids=None, attention_mask=None, position_ids=None, cache=None, use_cache=False, inputs_embeds=None

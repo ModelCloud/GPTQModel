@@ -144,3 +144,14 @@ def deepseek_v4_config(config):
             }
         )
     return cfg
+
+
+def deepseek_v32_config(config):
+    config = {"index_n_heads": 64, "index_head_dim": 128, "index_topk": 2048, **config}
+    for name in ("index_topk", "index_head_dim", "index_n_heads"):
+        _positive_int(config[name], name)
+    if config.get("q_lora_rank", 1536) is None or config["index_head_dim"] < config.get("qk_rope_head_dim", 64):
+        raise ValueError(
+            "DeepSeek DSA requires latent queries and an index head at least as wide as the rotary slice"
+        )
+    return config
