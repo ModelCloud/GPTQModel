@@ -16,6 +16,9 @@ class TestOvis1_6_Llama(ModelTest):
     TRUST_REMOTE_CODE = False
     EVAL_BATCH_SIZE = 1
     USE_FLASH_ATTN = False
+    # AUTO selects Marlin, whose kernel for this checkpoint only serves FP16
+    # activations; the native checkpoint is BF16, so pin the compute dtype.
+    TORCH_DTYPE = torch.float16
 
     def test_ovis_1_6(self):
         with self.model_compat_test_context():
