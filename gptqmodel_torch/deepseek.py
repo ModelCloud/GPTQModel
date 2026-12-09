@@ -73,6 +73,9 @@ class _LatentAttention(nn.Module):
     def expand_query(self, normalized, compressed):
         return split_heads(self.q_b_proj(normalized), self.key_width + self.rope_width), None
 
+    def prepare_rotary_key(self, key):
+        return key
+
     def forward(self, x, rotations, mask, cache, *, index_selection=None):
         query_residual = gate = None
         if self.direct_query:
@@ -86,7 +89,7 @@ class _LatentAttention(nn.Module):
         if self.query_lora_scale != 1.0:
             q, qr = q * self.query_lora_scale, qr * self.query_lora_scale
         latent, kr = self.kv_a_proj_with_mqa(x).unsqueeze(1).split((self.latent_width, self.rope_width), dim=-1)
-        qr, kr = self.rotate(qr, rotations), self.rotate(kr, rotations)
+        qr, kr = self.rotate(qr, rotations), self.rotate(self.prepare_rotary_key(kr), rotations)
         latent = self.kv_a_layernorm(latent)
         if self.kv_lora_scale != 1.0:
             latent = latent * self.kv_lora_scale
@@ -116,6 +119,7 @@ class _RoutedMLP(nn.Module):
     wide_expert_sum = False
     inactive_router_score = 0
     router_bias_path = "gate.e_score_correction_bias"
+    stable_routing = False
 
     def __init__(self, config, group):
         super().__init__()
@@ -129,9 +133,10 @@ class _RoutedMLP(nn.Module):
         expert = dict(config, intermediate_size=config["moe_intermediate_size"])
         self.experts = nn.ModuleList(self.expert_class(expert, group) for _ in range(count))
         shared = config["n_shared_experts"]
+        shared_width = config.get("shared_experts_intermediate_size", expert["intermediate_size"])
         self.shared_experts = (
             (self.shared_expert_class or self.expert_class)(
-                dict(expert, intermediate_size=shared * expert["intermediate_size"]), group
+                dict(expert, intermediate_size=shared * shared_width), group
             )
             if shared else None
         )
@@ -150,7 +155,7 @@ class _RoutedMLP(nn.Module):
             return deepseek_v2_topk(logits, config.get("topk_method", "greedy"), *routing)
         return deepseek_v3_topk(
             logits, self.get_buffer(self.router_bias_path), *routing,
-            inactive_score=self.inactive_router_score, corrected_weights=corrected_weights,
+            inactive_score=self.inactive_router_score, corrected_weights=corrected_weights, stable=self.stable_routing,
         )
 
     def router_logits(self, tokens):
@@ -189,10 +194,12 @@ class _DeepseekLayer(_Layer):
 
 
 class _GroupedExpertDecoder(_StandaloneDecoder):
+    preserve_mtp = False
+
     def normalize_checkpoint_index(self, index):
         # Published MTP weights follow the numbered causal decoder layers.
         extra = self.config.get("num_nextn_predict_layers", 0)
-        if extra and self.family != "deepseek_v2":
+        if extra and self.family != "deepseek_v2" and not self.preserve_mtp:
             start = self.config["num_hidden_layers"]
             def is_mtp(name):
                 layer = re.match(r"model\.layers\.(0|[1-9][0-9]*)\.", name)

@@ -177,23 +177,39 @@ def _patch_coordinates(height, width, merge, device):
     )
 
 
+def _merged_coordinates(ticks, height, width, merge):
+    return torch.stack(torch.meshgrid(
+        ticks, torch.arange(height // merge, device=ticks.device),
+        torch.arange(width // merge, device=ticks.device), indexing="ij",
+    )).flatten(1)
+
+
 class _Attention(nn.Module):
-    def __init__(self, width, heads, kv_heads=None, *, qk_norm_eps=None, bias=True):
+    def __init__(self, width, heads, kv_heads=None, *, qk_norm_eps=None, bias=True, split_qkv=False):
         super().__init__()
         self.heads = heads
         self.kv_heads = heads if kv_heads is None else kv_heads
         if type(self.kv_heads) is not int or self.kv_heads < 1 or heads % self.kv_heads:
             raise ValueError("Vision attention heads must divide evenly into key/value groups")
         self.head_dim = width // heads
-        self.qkv = nn.Linear(width, self.head_dim * (heads + 2 * self.kv_heads), bias=bias)
+        self.split_qkv = split_qkv
+        if split_qkv:
+            self.q = nn.Linear(width, heads * self.head_dim, bias=bias)
+            self.k = nn.Linear(width, self.kv_heads * self.head_dim, bias=bias)
+            self.v = nn.Linear(width, self.kv_heads * self.head_dim, bias=bias)
+        else:
+            self.qkv = nn.Linear(width, self.head_dim * (heads + 2 * self.kv_heads), bias=bias)
         self.proj = nn.Linear(width, width, bias=bias)
         self.q_norm = _RMSNorm(self.head_dim, qk_norm_eps) if qk_norm_eps is not None else nn.Identity()
         self.k_norm = _RMSNorm(self.head_dim, qk_norm_eps) if qk_norm_eps is not None else nn.Identity()
 
     def forward(self, x, tables, lengths):
-        q, k, v = self.qkv(x).reshape(x.size(0), -1, self.head_dim).split(
-            (self.heads, self.kv_heads, self.kv_heads), dim=1,
-        )
+        if self.split_qkv:
+            q, k, v = (projection(x).reshape(x.size(0), -1, self.head_dim) for projection in (self.q, self.k, self.v))
+        else:
+            q, k, v = self.qkv(x).reshape(x.size(0), -1, self.head_dim).split(
+                (self.heads, self.kv_heads, self.kv_heads), dim=1,
+            )
         q, k = (apply_rotary(z.float(), *tables).to(z.dtype) for z in (self.q_norm(q), self.k_norm(k)))
         partitions = [z.transpose(0, 1).split(lengths, dim=1) for z in (q, k, v)]
         attended = torch.cat(
@@ -226,14 +242,16 @@ class _VisionMLP(nn.Module):
 
 class _Block(nn.Module):
     def __init__(
-        self, config, width, gated, kv_heads=None, *, norm_eps=1e-6, qk_norm=False, attention_bias=True, mlp_bias=True
+        self, config, width, gated, kv_heads=None, *, norm_eps=1e-6, qk_norm=False,
+        attention_bias=True, mlp_bias=True, split_qkv=False,
     ):
         super().__init__()
         norm = _RMSNorm if gated else nn.LayerNorm
         self.norm1 = norm(width, eps=norm_eps)
         self.norm2 = norm(width, eps=norm_eps)
         self.attn = _Attention(
-            width, config["num_heads"], kv_heads, qk_norm_eps=norm_eps if qk_norm else None, bias=attention_bias
+            width, config["num_heads"], kv_heads, qk_norm_eps=norm_eps if qk_norm else None,
+            bias=attention_bias, split_qkv=split_qkv,
         )
         self.mlp = _VisionMLP(config, width, gated, bias=mlp_bias)
 
@@ -243,7 +261,7 @@ class _Block(nn.Module):
 
 
 class _Vision(nn.Module):
-    def __init__(self, config, windowed, *, kv_heads=None):
+    def __init__(self, config, windowed, *, kv_heads=None, split_qkv=False):
         super().__init__()
         width = config["hidden_size"] if windowed else config["embed_dim"]
         self.merge = config["spatial_merge_size"]
@@ -259,7 +277,9 @@ class _Vision(nn.Module):
         if windowed and self.window < 1:
             raise ValueError("Vision window must cover at least one merge block")
         self.full = config.get("fullatt_block_indexes", ())
-        self.blocks = nn.ModuleList(_Block(config, width, windowed, kv_heads) for _ in range(config["depth"]))
+        self.blocks = nn.ModuleList(
+            _Block(config, width, windowed, kv_heads, split_qkv=split_qkv) for _ in range(config["depth"])
+        )
         self.merger = nn.Module()
         self.merger.ln_q = (_RMSNorm if windowed else nn.LayerNorm)(width, eps=1e-6)
         merged = width * self.merge**2
@@ -313,6 +333,19 @@ class _VisualPrefill(_ModalPrefill):
     def position_ids(self, mask, length):
         # The composite computes image-aware coordinates and keeps rotary deltas with the cache.
         return None
+
+
+def _cached_media_delta(cache):
+    if getattr(cache, "is_paged_dispatch_cache", False):
+        return cache.requests[0].model_state.get("qwen_vl_rope_delta")
+    return getattr(cache, "qwen_vl_rope_delta", None)
+
+
+def _store_media_delta(cache, delta):
+    if getattr(cache, "is_paged_dispatch_cache", False):
+        cache.requests[0].model_state["qwen_vl_rope_delta"] = delta
+    else:
+        cache.qwen_vl_rope_delta = delta
 
 
 class StandaloneQwen2VL(_ImageTokenDecoder):
@@ -407,14 +440,7 @@ class StandaloneQwen2VL(_ImageTokenDecoder):
                         raise ValueError("Missing grid for multimodal token segment")
                     t, h, w = grid
                     m = self.model.visual.merge
-                    coords = torch.stack(
-                        torch.meshgrid(
-                            torch.arange(t, device=ids.device),
-                            torch.arange(h // m, device=ids.device),
-                            torch.arange(w // m, device=ids.device),
-                            indexing="ij",
-                        )
-                    ).flatten(1)
+                    coords = _merged_coordinates(torch.arange(t, device=ids.device), h, w, m)
                     if kind == 2 and self.tokens_per_second:
                         coords[0] = (coords[0] * float(next(intervals, 1.0)) * self.tokens_per_second).long()
                     end = cursor + coords.size(1)
@@ -427,12 +453,6 @@ class StandaloneQwen2VL(_ImageTokenDecoder):
         if any(next(it, None) is not None for it in grids.values()):
             raise ValueError("Media grids exceed prompt segments")
         return positions, ids.new_tensor(deltas)[:, None]
-
-    @staticmethod
-    def _cached_delta(cache):
-        if getattr(cache, "is_paged_dispatch_cache", False):
-            return cache.requests[0].model_state.get("qwen_vl_rope_delta")
-        return getattr(cache, "qwen_vl_rope_delta", None)
 
     def _token_inputs(self, input_ids):
         return {}
@@ -475,7 +495,7 @@ class StandaloneQwen2VL(_ImageTokenDecoder):
                 position_ids, delta = self._positions(
                     input_ids, mm_token_type_ids, attention_mask, image_grid_thw, video_grid_thw, second_per_grid_ts
                 )
-            elif cache is not None and (delta := self._cached_delta(cache)) is not None:
+            elif (delta := _cached_media_delta(cache)) is not None:
                 start = cache.get_seq_length()
                 position_ids = start + torch.arange(input_ids.size(1), device=x.device) + delta
         layer_inputs = self._token_inputs(input_ids)
@@ -491,10 +511,7 @@ class StandaloneQwen2VL(_ImageTokenDecoder):
             use_cache=use_cache,
         )
         if result.cache is not None and delta is not None:
-            if getattr(result.cache, "is_paged_dispatch_cache", False):
-                result.cache.requests[0].model_state["qwen_vl_rope_delta"] = delta
-            else:
-                result.cache.qwen_vl_rope_delta = delta
+            _store_media_delta(result.cache, delta)
         return result
 
 class StandaloneQwen25VL(StandaloneQwen2VL):

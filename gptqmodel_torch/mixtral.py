@@ -127,7 +127,7 @@ class StandaloneMixtral(_StandaloneDecoder):
 
 def normalize_expert_index(
     index, count, width, inner, family, *, module="mlp", layers="model.layers", gated=True, transposed=False,
-    inner_by_layer=None,
+    inner_by_layer=None, count_by_layer=None,
 ):
     """Resolve split and fused expert tensors using bounded safetensors byte ranges."""
     refs = {}
@@ -159,18 +159,20 @@ def normalize_expert_index(
             continue
         projection = bank["projection"]
         parts = ("gate_proj", "up_proj") if projection == "gate_up_proj" else (projection,)
-        layer_inner = inner if inner_by_layer is None else inner_by_layer.get(int(bank["layer"]), inner)
+        layer = int(bank["layer"])
+        layer_inner = inner if inner_by_layer is None else inner_by_layer.get(layer, inner)
+        layer_count = count if count_by_layer is None else count_by_layer.get(layer, count)
         rows, columns = (width, layer_inner) if projection == "down_proj" else (layer_inner, width)
         matrix = (columns, len(parts) * rows) if transposed else (len(parts) * rows, columns)
-        if ref.shape != (count, *matrix) or ref.dtype not in (
+        if not layer_count or ref.shape != (layer_count, *matrix) or ref.dtype not in (
             torch.float16,
             torch.float32,
             torch.bfloat16,
         ):
             raise ValueError(f"Invalid {family} expert bank {source}: {ref.shape}, {ref.dtype}")
-        size = ref.wire.nbytes // (count * len(parts))
+        size = ref.wire.nbytes // (layer_count * len(parts))
         begin = ref.wire.begin
-        for expert in range(count):
+        for expert in range(layer_count):
             if transposed:
                 end = begin + size * len(parts)
                 wire = ref.wire._replace(shape=matrix, begin=begin, end=end)

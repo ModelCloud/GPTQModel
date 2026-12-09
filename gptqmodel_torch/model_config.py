@@ -84,7 +84,7 @@ def _rope_config(config):
     if config["model_type"] == "instella" and kind != "default" and not linear:
         raise ValueError(f"Unsupported Instella rotary type {kind!r}")
     mla = config["model_type"] in (
-        "axk1", "axk2", "deepseek_v2", "deepseek_v3", "deepseek_v32", "glm_moe_dsa", "kimi_k2", "longcat_flash",
+        "axk1", "axk2", "deepseek_v2", "deepseek_v3", "deepseek_v32", "glm_moe_dsa", "kimi_k2", "longcat_flash", "xing4_0",
     )
     scaled_rotary = config["model_type"] in (
         "llama", "internlm2", "deci", "nemotron-nas", "mobilellm", "nanbeige",
@@ -193,12 +193,12 @@ def _qwen_windows(config):
     return _explicit_layer_windows(types, count, window, "Qwen")
 
 
-def _explicit_layer_windows(types, count, window, title):
+def _explicit_layer_windows(types, count, window, title, *, allow_unbounded=False):
     if not isinstance(types, list) or len(types) != count or any(
         kind not in ("full_attention", "sliding_attention") for kind in types
     ):
         raise ValueError(f"layer_types must declare full or sliding attention for each {title} layer")
-    if "sliding_attention" in types and window is None:
+    if "sliding_attention" in types and window is None and not allow_unbounded:
         raise ValueError(f"{title} sliding layers require an enabled, positive sliding_window")
     return tuple(window if kind == "sliding_attention" else None for kind in types)
 
@@ -245,6 +245,8 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         "solar_open": "SolarOpen",
         "deepseek_v3": "DeepseekV3",
         "deepseek_v32": "DeepseekV32",
+        "dots3_note_text": "Dots3Note",
+        "xing4_0": "Xing4_0",
         "kimi_k2": "DeepseekV3",
         "longcat_flash": "LongcatFlash",
         "mimo": "MiMo",
@@ -272,7 +274,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
     }.get(family, family.capitalize())
     mixed_schedule = family in ("afmoe", "exaone_moe", "ergo") or family in (
         "cohere2", "cohere2_moe", "cohere_compass_text", "cwm", "granite_swa", "granitemoe_swa", "mellum",
-        "dots1", "laguna", "gpt_oss", "dory", "flint", "mimo_v2", "mimo_v2_flash", "beam", "hy_v3",
+        "dots1", "laguna", "gpt_oss", "dory", "flint", "mimo_v2", "mimo_v2_flash", "beam", "hy_v3", "ricursive",
     )
     is_qwen = family in ("mimo", "qwen2", "qwen2_moe", "qwen3")
     if not isinstance(config, dict) or config.get("model_type") != family:
@@ -352,6 +354,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         and not mixed_schedule
         and family not in (
             "lfm2", "lfm2_moe", "lfm3", "minimax_m3_vl_text", "solar_open2", "kimi_linear", "olmo_hybrid", "zaya",
+            "dots3_note_text",
         )
         and config.get("layer_types") is not None
         and config["layer_types"]
@@ -365,12 +368,14 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         windows = _qwen_windows(config)
     elif family == "exaone_moe" and config.get("sliding_windows") is not None:
         windows = tuple(window or None for window in config["sliding_windows"])
-    elif family in ("lfm3", "zaya"):
+    elif family in ("lfm3", "zaya", "dots3_note_text"):
         windows = tuple(
             window if kind in ("sliding_attention", "hybrid_sliding") else None for kind in config["layer_types"]
         )
     elif mixed_schedule:
-        windows = _explicit_layer_windows(config["layer_types"], config["num_hidden_layers"], window, title)
+        windows = _explicit_layer_windows(
+            config["layer_types"], config["num_hidden_layers"], window, title, allow_unbounded=family == "ricursive",
+        )
     else:
         windows = (window,) * config["num_hidden_layers"]
     if family in ("mellum", "dory", "beam"):

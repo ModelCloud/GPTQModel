@@ -180,7 +180,9 @@ class _Attention(nn.Module):
         return _rotate(q, *rotations), _rotate(k, *rotations)
 
     def project_heads(self, x):
-        query, key, value = self.project_qkv(x)
+        return self.reshape_qkv_heads(*self.project_qkv(x))
+
+    def reshape_qkv_heads(self, query, key, value):
         q, k = split_heads(query, self.head_dim), split_heads(key, self.head_dim)
         v = value.unflatten(-1, (k.size(-2), -1))
         if self.per_head_qk_norm:
@@ -189,7 +191,10 @@ class _Attention(nn.Module):
         return q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)
 
     def forward(self, x, rotations, mask, cache, *, cache_slot=None):
-        q, k, v = self.project_heads(x)
+        return self.forward_projected(x, self.project_heads(x), rotations, mask, cache, cache_slot=cache_slot)
+
+    def forward_projected(self, x, heads, rotations, mask, cache, *, cache_slot=None):
+        q, k, v = heads
         q, k, v = self.position_and_cache(
             q, k, v, rotations, cache, cache_slot=cache_slot,
         )
@@ -723,12 +728,15 @@ _DECODERS = {
     "biogpt": (".xglm", "StandaloneBioGPT"),
     "xglm": (".xglm","StandaloneXGLM"),
     "xverse": (".xverse", "StandaloneXverse"),
+    "xing4_0": (".xing4_0", "StandaloneXing4"),
     "baichuan": (".baichuan", "StandaloneBaichuan"),
     "beam": (".beam", "StandaloneBeam"),
     "bloom": (".bloom", "StandaloneBloom"),
     "diffllama": (".diffllama", "StandaloneDiffLlama"),
     "doge": (".doge", "StandaloneDoge"),
     "dots1": (".dots1", "StandaloneDots1"),
+    "dots3_note": (".dots3_note", "StandaloneDots3Note"),
+    "dots3_note_text": (".dots3_note", "StandaloneDots3NoteText"),
     "deepseek_v2": (".deepseek", "StandaloneDeepseekV2"),
     "axk1": (".axk1", "StandaloneAXK1"),
     "axk2": (".axk2", "StandaloneAXK2"),
@@ -793,6 +801,7 @@ _DECODERS = {
     "gpt_neox": (".gpt_neox", "StandaloneGPTNeoX"),
     "gpt_neox_japanese": (".gpt_neox", "StandaloneGPTNeoXJapanese"),
     "granite": (".granite", "StandaloneGranite"),
+    "granite_docling": (".granite_docling", "StandaloneGraniteDocling"),
     "granite_swa": (".granite", "StandaloneGraniteSWA"),
     "granitemoehybrid": (".granitemoehybrid", "StandaloneGraniteMoeHybrid"),
     "granitemoe": (".granitemoe", "StandaloneGraniteMoe"),
@@ -805,6 +814,7 @@ _DECODERS = {
     "glm_moe_dsa": (".glm_moe_dsa", "StandaloneGlmMoeDsa"),
     "glm4": (".glm", "StandaloneGlm4"),
     "glm4v": (".glm_vision", "StandaloneGlm4V"),
+    "got_ocr2": (".got_ocr2", "StandaloneGotOcr2"),
     "glm4v_moe": (".glm_vision", "StandaloneGlm4VMoe"),
     "glm4v_moe_text": (".glm_vision", "StandaloneGlm4VMoeText"),
     "glm_ocr": (".glm_vision", "StandaloneGlmOcr"),
@@ -867,6 +877,7 @@ _DECODERS = {
     "grinmoe": (".phimoe", "StandaloneGrinMoe"),
     "qwen": (".qwen", "StandaloneQwen"),
     "qwen2": StandaloneQwen2,
+    "qwen2_5_omni": (".qwen2_5_omni", "StandaloneQwen25Omni"),
     "qwen2_5_vl": (".qwen2_vl", "StandaloneQwen25VL"),
     "qwen2_audio": (".qwen2_audio", "StandaloneQwen2Audio"),
     "voxtral": (".voxtral", "StandaloneVoxtral"),
@@ -900,6 +911,7 @@ _DECODERS = {
     "qwen4_dense_text": (".qwen4", "StandaloneQwen4"),
     "qwen3_5_moe_text": (".qwen_hybrid", "StandaloneQwenHybrid"),
     "recurrent_gemma": (".recurrent_gemma", "StandaloneRecurrentGemma"),
+    "ricursive": (".ricursive", "StandaloneRicursive"),
     "rwkv": (".rwkv", "StandaloneRWKV"),
     "seed_oss": (".native_dense", "StandaloneSeedOss"),
     "smollm3": (".smollm3", "StandaloneSmolLM3"),

@@ -30,6 +30,29 @@ with torch.inference_mode():
     logits = model(input_ids=torch.tensor([[1, 2, 3]])).logits
 ```
 
+## Ricursive Ripple
+
+The `ricursive` route converts the BF16 Ripple-65B Preview and Base Preview checkpoint layouts to INT4 AWQ GEMM or GPTQ v2. Sequential GPTQ accepts unpadded token IDs and records the blended value projection input independently of query and key. Both BF16 releases contain 1,203 tensors, including 640 packable projections. Their canonical tensor name and shape SHA-256 is `42ea993abc96d415e59d0e3a7c50798541f952a7e9aaa34b45a980fbc9ba715e`. [Pinned Preview](https://huggingface.co/ricursiveAI/Ripple-65B-Preview/tree/d58dbcf43344e27494a40cec6727e180450f4a6b) · [Pinned Base Preview](https://huggingface.co/ricursiveAI/Ripple-65B-Base-Preview/tree/6187d1108a25fcc31681ec942ec3c581721b9fe1)
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| BF16 checkpoint conversion | Integrated quantizer | Weight-only AWQ GEMM and GPTQ v2, plus calibrated GPTQ |
+| Packed causal decoding | Integrated Ripple loader | CPU and CUDA append, continuous dispatch, and radix reuse |
+
+```mermaid
+flowchart LR
+    A[Scaled token embeddings] --> B[Decoder residual stream]
+    A --> C[ripple_value_input]
+    B --> C
+    C --> D[Value projection]
+    B --> E[Query, key, and gate projections]
+    D --> F[Full or sliding KV pages]
+    E --> F
+    F --> G[ContinuousDispatch]
+```
+
+Global layers omit rotary position transforms. Local layers rotate Q and K in FP32 with checkpoint-precision sine and cosine tables, then use the configured sliding window. The value projection blends each token's original scaled embedding with the layer input after normalization. Run checkpoint conversion against the BF16 release directory. The publisher's NVFP4 release uses a different packed format.
+
 ## Tokenize text from local checkpoint assets
 
 Build `tokenicer-serialized` from the Tokenicer source and install the resulting wheel in the standalone environment. Install the wheel with its `native` extra for binary SentencePiece models or tiktoken-compatible rank files. [Tokenicer standalone wheel instructions](https://github.com/ModelCloud/Tokenicer/blob/492421262c0a92166e4f236257aed5e17694a1e2/docs/tokenizer-engines.md#standalone-wheel)
@@ -83,6 +106,32 @@ logits = model(**inputs).logits
 ```
 
 This path supports generic `TokenizersBackend` and `PreTrainedTokenizerFast` checkpoints, plus the byte-fallback BPE `LlamaTokenizer` serialized with LLaVA 1.5 (`legacy=false`, BOS enabled and EOS disabled). The local `tokenizer.json` must encode the complete normalization, added tokens, and optional BOS/EOS postprocessor. Use `add_special_tokens=False` when the rendered string already includes them. The LLaVA processor settings must specify the CLIP patch size, one extra CLS token and the model’s feature selection strategy. Tokenizer subclasses with Python-specific behavior and message-to-chat-template rendering require their original processor.
+
+## GOT-OCR2
+
+The `got_ocr2` route converts the official dense safetensors to weight-only INT4 AWQ GEMM or GPTQ v2 and serves the packed Qwen2 decoder on CPU and CUDA. The image tower, feature projector, norms, and tied word embeddings retain their floating-point weights. The converter accepts the original checkpoint prefixes and writes the canonical module names.
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Dense conversion | Unsupported | AWQ GEMM or GPTQ v2 |
+| Packed image-to-text decoding | Unsupported | Prepared image patches, cached continuation, and continuous dispatch |
+| Text-only decoding | Unsupported | Shared Qwen2 paged cache and radix prefix reuse |
+
+```mermaid
+flowchart LR
+    A[Normalized image patches] --> B[Patch tower and projector]
+    C[Prompt with image placeholders] --> D[Image-token decoder]
+    B --> D
+    D --> E[Packed Qwen2 decoder]
+    E --> F[Request-private media KV pages]
+    G[Text-only prompt] --> H[Qwen2 text radix cache]
+```
+
+Pass normalized `pixel_values` in `[images, 3, 1024, 1024]` order and expand each image to 256 occurrences of token ID `151859`. The two strided convolutions reduce the 64 × 64 patch grid to 16 × 16, which determines the placeholder count. The release config still records `image_seq_length=576`. For multiple images or pages, supply each row's patches in placeholder order. Submit the same tensors as `processor_inputs` for continuous dispatch. The input API starts with prepared pixels and token IDs. Standalone activation-calibrated GPTQ is a separate route.
+
+GOT-OCR2 uses the same attention path for unpadded direct and paged decoding. A fully visible padding mask reduces to the implicit mask for causal prefill and single-token continuation. Padding and cached multi-token causality still control which keys the model can see.
+
+The complete release has 471 physical BF16 tensors, including 168 quantizable projections. The normalized inventory including the tied head has 472 named tensors and shape SHA-256 `98319eb524fa8c5a76c4aa25dceee7a260d53b13038ab610b69a765cb8f19c1b`. Global vision attention bounds the number of score elements in each query tile. [Pinned release](https://huggingface.co/stepfun-ai/GOT-OCR-2.0-hf/tree/d3017ef2c2c1395888c8d635c5e0508bcb0ac78d) · [Transformers behavioral reference](https://huggingface.co/docs/transformers/model_doc/got_ocr2)
 
 ## Decode from InternVL image tiles and video frames
 
@@ -273,6 +322,30 @@ The published image checkpoint has 307 tensors. Both video checkpoints have 313,
 
 The installed standalone wheel converted all three safetensors releases in both formats. On CPU and NVIDIA GB10, its FP32 prefill and cached logits matched eager logits from independently reconstructed packed weights within `2.62e-5` and `1.63e-5`, respectively. Greedy tokens matched in interleaved requests with the same text and distinct media. The GIT Base COCO archive matches the base image checkpoint's tensor inventory and requires a local safetensors import before conversion. [GIT Base COCO](https://huggingface.co/microsoft/git-base-coco/tree/a13141da42abd4a8cbf283601a8104265f537cee)
 
+## Decode Granite Docling V2 from page tiles
+
+The `granite_docling` route converts the released 500M and 2B BF16 safetensors to weight-only INT4 AWQ GEMM or GPTQ v2. It packs the Granite text projections and keeps the vision tower, connector, optional density router, and tied vocabulary weights in floating point. Conversion retains the published multi-token prediction tensors. The standalone decoder uses single-token generation.
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Checkpoint conversion | Unsupported | AWQ GEMM and GPTQ v2 |
+| Conditional generation | Unsupported | Prepared page tiles and expanded prompt IDs on CPU and CUDA |
+| Continuous dispatch | Unsupported | Request-private media prefill and paged text continuation |
+
+```mermaid
+flowchart LR
+    A[Prepared page tiles] --> B[_SiglipEncoder]
+    B --> C[_DoclingConnector]
+    C --> D{Projected tiles match each prompt row}
+    D -->|Yes| E[_DoclingText with DeepStack]
+    D -->|No| F[Reject the prefill]
+    E --> G[_ModalPrefill and private KV pages]
+```
+
+Supply `pixel_values` with shape `[batch, tiles, 3, 512, 512]` and a `pixel_attention_mask` for padded tile slots. Expand each tile to 64 image placeholder IDs for the 500M coarse route or 256 for the 500M fine route and the 2B release. For fine prefill, pass an all-true `tile_fine_mask` with one entry per batch row. The 500M model exposes `predict_fine_route` to select the route before expanding placeholders. Pass the prepared tensors as `processor_inputs` to continuous dispatch. Raw page preparation and calibrated GPTQ remain on the integrated path.
+
+The full physical archives contain 543 tensors for 500M and 721 for 2B, including 39 multi-token prediction tensors per release. The 500M checkpoint stores the tied vocabulary once. The 2B checkpoint stores both names with identical values. [Pinned 500M release](https://huggingface.co/ibm-granite/granite-docling-v2-500m/tree/5c755096c2bda47ca448794fb842f758dd959a58) · [Pinned 2B release](https://huggingface.co/ibm-granite/granite-docling-v2-2b/tree/1188de9c73d1944d15bbd03ea8691fffe9d1ac09)
+
 ## Decode a Whisper segment
 
 Load a packed `WhisperForConditionalGeneration` checkpoint and pass one fixed-length log-Mel segment per request. The processor for that checkpoint determines the number of mel bins and frames. Supply the decoder prefix IDs, including the desired language, task and timestamp-control tokens. Continuous dispatch performs greedy decoding and accepts caller-provided EOS IDs.
@@ -419,6 +492,31 @@ flowchart LR
 AWQ GEMM and GPTQ v2 pack the text projections. The audio tower, projector,
 token embedding, and language head stay dense. The full 300M LLM safetensors
 inventory contains 533 FP32 tensors. [Pinned OmniASR LLM checkpoint](https://huggingface.co/hf-audio/omniasr-llm-300m-v2/tree/5f8ae505a4872fdea051017b8d15ba35adefe353)
+
+## Decode Qwen2.5-Omni Thinker text from prepared media
+
+The `qwen2_5_omni` route converts the official 3B and 7B checkpoints to AWQ GEMM or GPTQ v2 and generates text on CPU or CUDA. Supply token IDs with the released media wrappers and expanded placeholders. Image and video inputs are flattened patches with their corresponding `image_grid_thw` or `video_grid_thw`. Video timing uses `video_second_per_grid`, with one second per temporal patch by default. Audio inputs are padded log-Mel tensors with either a frame mask or true frame lengths. A combined video and audio segment uses nested vision and audio markers and the processor’s interleaved placeholders.
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Weight-only conversion | Unsupported | `quantize_checkpoint` packs the Thinker decoder projections |
+| Media-conditioned decoding | Integrated Thinker | `load_checkpoint` runs the audio and vision towers with the packed Thinker |
+| Continuous generation | Unsupported | `ContinuousDispatch` keeps media KV and rotary offsets private and shares text-only radix pages |
+
+```mermaid
+flowchart LR
+    A[Log-Mel frames] --> B[Chunked audio encoder]
+    C[Prepared patches and grids] --> D[Windowed Qwen vision encoder]
+    B --> E[StandaloneQwen25Omni replaces media slots]
+    D --> E
+    F[Wrapped prompt token IDs] --> E
+    E --> G[Packed Qwen2 decoder with three-axis positions]
+    G --> H[Request-private paged KV and rotary offset]
+```
+
+Pass the same media fields as `processor_inputs` to `continuous_dispatch().submit`. The dispatcher takes a snapshot of the media payload. Quantization retains the speech-generation tensors in safetensors. Talker inference, waveform synthesis, raw media preprocessing, and activation-calibrated GPTQ remain on the integrated route.
+
+The three 3B shard headers contain 1,442 Thinker tensors and 252 packable decoder projections. The five 7B shard headers contain 1,346 Thinker tensors and 196 packable decoder projections. Their canonical Thinker name-and-shape SHA-256 digests are `d38ebea7aed9374ab5649fbb516d15b1ee9824c8c6d89eb38407f2aa99151601` and `4986021785b686ad90705907f52889a31fa8a5db5a17d7025ab5afe7b957080d`. [Pinned 3B checkpoint](https://huggingface.co/Qwen/Qwen2.5-Omni-3B/tree/f75b40e3da2003cdd6e1829b1f420ca70797c34e) · [Pinned 7B checkpoint](https://huggingface.co/Qwen/Qwen2.5-Omni-7B/tree/ae9e1690543ffd5c0221dc27f79834d0294cba00)
 
 ## Inspect checkpoint configs and packed tensors
 
@@ -1501,6 +1599,29 @@ Text pages follow tokenizer positions. The model inserts learned memory in its p
 
 Both released safetensors headers contain 611 BF16 tensors and share canonical name-and-shape SHA-256 `5feca650c966d932355c705dd2139a9f616b6fc199bcf41cd593dd78ae5635ca`. The packed path was verified on reduced models and a 60-tensor Instruct subset with three released-width layers, all 128 memory vectors and a reduced vocabulary. [Pinned Base checkpoint](https://huggingface.co/nvidia/Hymba-1.5B-Base/tree/c085c63815412892a7af9d0b53fad3421b2abdf8) · [Pinned Instruct checkpoint](https://huggingface.co/nvidia/Hymba-1.5B-Instruct/tree/bc2d2b43bc73d62ad8bfc9e6a3dcc26ab0795e77)
 
+## Xing4.0
+
+The `xing4_0` route packs the dense and routed decoder projections from the released Xing4.0-29B-A4B safetensors. All 12 shard headers contain 8,307 physical records. The 8,095 causal tensors include 7,616 packed projections and have canonical name and shape SHA-256 `452269d727e54fc2a310f435c2ee693c2b4b9280d3eee6ddeb3aa1407f5fd258`. The writer retains 212 auxiliary draft-block records at their original names and dtypes. The causal model executes the first 40 layers. [Pinned Xing4.0-29B-A4B release](https://huggingface.co/XingChen-AGI/Xing4.0-29B-A4B/tree/acbdebfe496d117e6fde3ce152d2450fb0d5fa53)
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Quantization | Unsupported | AWQ GEMM and GPTQ v2 weight-only conversion, plus calibrated GPTQ v2 |
+| Packed decoding | Unsupported | CPU and CUDA with multistream residual mixing and compressed MLA |
+| Continuous dispatch | Unsupported | Paged latent and rotary keys with radix prefix reuse |
+
+```mermaid
+flowchart LR
+    A[Token embeddings] --> B[Expand residual streams]
+    B --> C[Hyperconnection before attention]
+    C --> D[Shared latent attention with YaRN]
+    D --> K[Paged latent and rotary keys]
+    D --> E[Hyperconnection before MLP]
+    E --> F[Dense or routed packed MLP]
+    F --> G[Mean over final streams and logits]
+```
+
+Each attention and MLP branch reads a learned collapse of the residual streams. Its scaled update is added to a balanced mix of the old streams. The released FP32 expert correction remains FP32 on reload. When calibration is enabled, the layerwise worker replays the same collapse and routing before measuring projection input rows. Standalone AWQ GEMM conversion uses the existing weight-only packing policy.
+
 ## ZAYA1
 
 Standalone ZAYA1 converts the published BF16 and FP32 checkpoint layouts to weight-only INT4 AWQ GEMM or GPTQ v2. It handles the original alternating attention and expert block names and the reshaped Hugging Face names. The original per-block pretraining descriptors determine the runtime layer count and dimensions. Both checkpoint layouts write the same packed projection names.
@@ -1529,3 +1650,30 @@ Q/K normalization divides in FP32 before rounding the reciprocal to the activati
 The 8B releases normalize to 3,123 tensor names and shapes with SHA-256 `ba2da18450de2ae6c2b9ea36580a8a445cf1d0132f28d0cccecb61223870d739`. The 74B previews normalize to 6,123 with SHA-256 `a8cb1f523d87153f1de08ae51cdd23aae8911a5a1da5bfd9a8cd83c8265944f0`. The two actual 8B release slices normalize to byte-identical tensors and produce identical bytes in each packed format. [ZAYA1-8B](https://huggingface.co/Zyphra/ZAYA1-8B/tree/67d34da515b30409ee8daa67c3605c4402d03f6f) · [ZAYA1-8B legacy](https://huggingface.co/Zyphra/ZAYA1-8B-legacy/tree/1bef1fb587fc4bcb78f318f49ff2ef2b2510f073) · [ZAYA1 Base](https://huggingface.co/Zyphra/ZAYA1-base/tree/191077981b164c1fd8cf2f6f91283756c2c1b3d0) · [ZAYA1 reasoning-base](https://huggingface.co/Zyphra/ZAYA1-reasoning-base/tree/7c6397678f86557e82a4637c35e4c35cc76e8d08) · [74B Preview](https://huggingface.co/Zyphra/ZAYA1-74B-preview/tree/bc8eb46689f826a195f25878093b6737568a6bc0) · [74B Preview legacy](https://huggingface.co/Zyphra/ZAYA1-74B-preview-legacy/tree/6d86eb961bffd8021d9007be1979903e925c63dd)
 
 Numerical checks used two published layers per slice. The 8B slices retain all 16 experts. The 74B slice retains the published width, one sliding layer, one full layer, and four experts per layer. Both formats crossed the released 4,097-slot window on GB10.
+
+## Dots3 Note Preview
+
+The `dots3_note` route accepts the published BF16 and block-FP8 conditional checkpoints. The `dots3_note_text` route uses the same decoder with text-only checkpoint metadata and tensor names. Conversion supports INT4 AWQ GEMM and GPTQ v2. Sequential GPTQ accepts token-ID calibration rows for both routes. Conversion keeps the vision and audio towers dense and retains the index weight projections for FP32 runtime arithmetic. The original release stores the draft predictor after the causal decoder. Conversion selects the causal layers, and generation follows the main decoder.
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Preview checkpoint conversion | Unsupported | BF16 or block-FP8 source and INT4 AWQ GEMM or GPTQ v2 output |
+| Text continuation | Unsupported | CPU and CUDA with paged sparse MLA and sliding attention |
+| Prepared image, video, and audio requests | Unsupported | Private media prefills and continuous text decoding |
+
+```mermaid
+flowchart LR
+    A[Published checkpoint] --> B[Normalize decoder and tower tensor names]
+    B --> C[Pack causal projections]
+    C --> D[StandaloneDots3NoteText]
+    E[Image or video patches] --> F[Vision tower]
+    G[Log-mel chunks and sample counts] --> H[Audio tower]
+    F --> I[Replace media placeholder embeddings]
+    H --> I
+    I --> D
+    D --> J[ContinuousDispatch with compressed KV]
+```
+
+For conditional decoding, pass flattened image or video patches with their `[time, height, width]` grid rows, or log-mel chunks with their waveform sample counts. The expanded prompt must already contain one placeholder for each projected media feature. A caller can also pass projected tensors through `mm_encoder_outputs`. Continuous dispatch snapshots each prepared payload at submission and keeps the resulting KV pages private. Text prompts can reuse radix pages. Preparing media from raw files and applying the source chat template remain caller operations.
+
+Both release inventories normalize to 37,987 tensors for prepared-media decoding and 35,362 for text, with 35,000 packable projections. The canonical name and shape SHA-256 digests are `4cde31074bde0d602ed6fef3e127fdd462521be8987d94812d1ae51a8b65267c` and `7fe0715171eec0c1d6da3fda3085a5c05b603dec0fb2879e76084ae008f351aa`, respectively. [BF16 Preview release](https://huggingface.co/dots-studio/dots3-note-prev/tree/1e1e7b0cd37a3a48a6c8d7fa55d5f9d14377006b) · [FP8 Preview release](https://huggingface.co/dots-studio/dots3-note-prev-fp8/tree/7c14222e22423d6df6848eb0d1c5c3a88a00311a)
