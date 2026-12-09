@@ -24,6 +24,8 @@ class _GptOssRMSNorm(_RMSNorm):
 
 
 class _GptOssAttention(_Attention):
+    score_dtype = None
+
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.sinks = nn.Parameter(torch.empty(heads))
@@ -32,7 +34,7 @@ class _GptOssAttention(_Attention):
     def attend(self, query, key, value, mask):
         context, _ = eager_gqa(
             query, key, value, mask, self.scale, self.repeats, 0.0, False,
-            sinks=self.sinks, causal=True, normalize_sink_weights=True,
+            sinks=self.sinks, causal=True, normalize_sink_weights=True, score_dtype=self.score_dtype,
         )
         return context.transpose(1, 2)
 
