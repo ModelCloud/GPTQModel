@@ -315,6 +315,10 @@ class ModelTest(unittest.TestCase):
     DATASET_SIZE = 512
     DATASET_SIZE_FAST = None
     DATASET_SIZE_SLOW = None
+    # Image-to-text models normally calibrate on the shared image conversations.
+    # Set True when only the text decoder is quantized and the model should
+    # instead calibrate on the text corpus returned by `load_dataset`.
+    USE_TEXT_CALIBRATION = False
     DATASET_CONCAT_SIZE = None
     DATASET_CONCAT_SIZE_FAST = None
     DATASET_CONCAT_SIZE_SLOW = None
@@ -1808,9 +1812,15 @@ class ModelTest(unittest.TestCase):
         is_quantized = model.quantized
         is_image_to_text_model = MODALITY.IMAGE_TO_TEXT in model.modality
         if not is_quantized and quantize_config.requires_calibration_dataset():
+            use_text_calibration = is_image_to_text_model and self.USE_TEXT_CALIBRATION
+            if use_text_calibration:
+                # Keep the vision tower out of the calibration path: the text
+                # decoder consumes the text corpus directly, so the processor
+                # conversation path is not needed.
+                model.conversation_calibration = False
             calibration_dataset = (
                 get_calib_dataset(model)
-                if is_image_to_text_model
+                if is_image_to_text_model and not use_text_calibration
                 else self.load_dataset(tokenizer, dataset_size)
             )
         else:
