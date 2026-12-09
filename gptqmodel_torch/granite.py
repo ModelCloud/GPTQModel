@@ -8,23 +8,8 @@ import torch
 from torch import nn
 
 from .attention import eager_gqa
-from .llama import _Attention, _Layer, _StandaloneDecoder, _rope_config, _rotary
-
-
-def _swa_config(config):
-    config = {"sliding_window": 128, **config}
-    count = config["num_hidden_layers"]
-    if config.get("layer_types") is None:
-        config["layer_types"] = ["sliding_attention" if i % 4 else "full_attention" for i in range(count)]
-    theta = config.get("layer_rope_theta")
-    if theta is None:
-        theta = [_rope_config(config)["theta"]] * count
-    if not isinstance(theta, (list, tuple)) or len(theta) != count or any(
-        type(value) not in (int, float) or not math.isfinite(value) or value < 0 for value in theta
-    ):
-        raise ValueError("layer_rope_theta must declare one nonnegative finite base per Granite SWA layer")
-    config["layer_rope_theta"] = theta
-    return config
+from .dense_decoder_config import granite_swa_config
+from .llama import _Attention, _Layer, _rotary, _StandaloneDecoder
 
 
 class _GraniteLayer(_Layer):
@@ -48,7 +33,7 @@ class StandaloneGranite(_StandaloneDecoder):
 
     def __init__(self, config):
         if self.uses_swa_schedule:
-            config = _swa_config(config)
+            config = granite_swa_config(config)
         elif config.get("sliding_window") is not None:
             raise ValueError("Dense Granite requires full attention")
         for name in ("attention_multiplier", "residual_multiplier", "embedding_multiplier", "logits_scaling"):
