@@ -136,3 +136,22 @@ def test_exaone45_normalizes_nested_checkpoint_without_mutation():
     assert exaone45_config(normalized) == normalized
     assert text["tie_word_embeddings"] is True
     assert "num_key_value_heads" not in vision
+
+
+def test_headless_glm4v_moe_round_trips_custom_rotary_sections():
+    from gptqmodel_torch.glm_vision import StandaloneGlm4VMoeText
+
+    config = {
+        "model_type": "glm4v_moe_text", "num_hidden_layers": 1, "hidden_size": 32, "intermediate_size": 64,
+        "num_attention_heads": 2, "num_key_value_heads": 1, "head_dim": 16, "vocab_size": 64,
+        "num_local_experts": 4, "num_experts_per_tok": 2, "moe_intermediate_size": 32,
+        "rope_scaling": {"mrope_section": [2, 1, 1], "partial_rotary_factor": 0.5},
+        "quantization_config": {"bits": 4, "group_size": 32, "quant_method": "awq"},
+    }
+    with torch.device("meta"):
+        first = StandaloneGlm4VMoeText(config)
+        second = StandaloneGlm4VMoeText(first.config)
+    assert first.config == second.config
+    assert second.sections == (2, 1, 1)
+    assert second.config["n_routed_experts"] == 4
+    assert "n_routed_experts" not in config

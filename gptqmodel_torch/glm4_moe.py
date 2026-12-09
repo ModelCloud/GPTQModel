@@ -6,16 +6,8 @@ from .checkpoint import CheckpointIndexView, rename_checkpoint_keys, split_check
 from .decoder_variants import _partial_rotary_width, _PartialRotaryAttention
 from .deepseek import _DeepseekLayer, _fp32_router_keys, _GroupedExpertDecoder, _validate_groups
 from .deepseek_config import expert_layer_config
-from .llama import _positive_int, _rotary
-
-
-_GLM4_MOE_DEFAULTS = {
-    "vocab_size": 151552, "hidden_size": 4096, "intermediate_size": 10944,
-    "num_hidden_layers": 46, "num_attention_heads": 96, "num_key_value_heads": 8,
-    "rms_norm_eps": 1e-5, "moe_intermediate_size": 1408, "num_experts_per_tok": 8,
-    "n_routed_experts": 128, "n_shared_experts": 1, "routed_scaling_factor": 1.0,
-    "n_group": 1, "topk_group": 1, "first_k_dense_replace": 1, "norm_topk_prob": True,
-}
+from .glm_config import glm4_moe_config
+from .llama import _rotary
 
 
 class _GroupedQueryExpertLayer(_DeepseekLayer):
@@ -39,18 +31,7 @@ class StandaloneGlm4Moe(_GroupedQueryExpertDecoder):
     family = "glm4_moe"
 
     def __init__(self, config):
-        settings = {**_GLM4_MOE_DEFAULTS, **config}
-        if settings.get("head_dim") is None:
-            settings["head_dim"] = _positive_int(settings["hidden_size"], "hidden_size") // _positive_int(
-                settings["num_attention_heads"], "num_attention_heads"
-            )
-        settings.setdefault("num_nextn_predict_layers", settings.get("num_mtp_layers", 1))
-        mtp = settings["num_nextn_predict_layers"]
-        if type(mtp) is not int or mtp < 0:
-            raise ValueError("Invalid GLM-4 MoE MTP layer count")
-        if settings.get("sliding_window") is not None:
-            raise ValueError("GLM-4 MoE requires full causal attention")
-        super().__init__(settings, rotary_fraction=0.5)
+        super().__init__(glm4_moe_config(config), rotary_fraction=0.5)
 
 
 class StandaloneSolarOpen(_GroupedQueryExpertDecoder):
