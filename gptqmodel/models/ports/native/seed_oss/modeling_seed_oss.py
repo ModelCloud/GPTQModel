@@ -34,7 +34,7 @@ class SeedOssAttention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.head_dim = getattr(config, "head_dim", config.hidden_size // config.num_attention_heads)
+        self.head_dim = config.head_dim
         self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
@@ -249,12 +249,9 @@ class SeedOssForTokenClassification(GenericForTokenClassification, SeedOssPreTra
         SeedOssPreTrainedModel.__init__(self, config)
         self.num_labels = config.num_labels
         self.model = SeedOssModel(config)
-        dropout = getattr(config, "classifier_dropout", None)
-        if dropout is None:
-            dropout = getattr(config, "hidden_dropout", None)
-        self.dropout = nn.Dropout(0.1 if dropout is None else dropout)
+        self.dropout = nn.Dropout(config.classifier_dropout)
         self.score = nn.Linear(
-            config.hidden_size, self.num_labels, bias=getattr(config, "token_classification_bias", True)
+            config.hidden_size, self.num_labels, bias=config.token_classification_bias
         )
         self.post_init()
 
