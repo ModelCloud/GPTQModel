@@ -84,6 +84,28 @@ logits = model(**inputs).logits
 
 This path supports generic `TokenizersBackend` and `PreTrainedTokenizerFast` checkpoints, plus the byte-fallback BPE `LlamaTokenizer` serialized with LLaVA 1.5 (`legacy=false`, BOS enabled and EOS disabled). The local `tokenizer.json` must encode the complete normalization, added tokens, and optional BOS/EOS postprocessor. Use `add_special_tokens=False` when the rendered string already includes them. The LLaVA processor settings must specify the CLIP patch size, one extra CLS token and the model’s feature selection strategy. Tokenizer subclasses with Python-specific behavior and message-to-chat-template rendering require their original processor.
 
+## Decode from InternVL image tiles and video frames
+
+The `internvl` route accepts prepared image tiles and video frames in one `pixel_values` tensor with shape `[tiles, 3, height, width]`. For the published InternVL3.5-HF 1B, 2B, and 4B checkpoints, each 448 × 448 tile corresponds to 256 occurrences of image token ID `151671` in the prompt. Flatten image tiles and video frames into the order of their placeholder groups. Continuous dispatch encodes the pixels once and retains the conditioned KV pages for that request.
+
+```python
+dispatcher = model.continuous_dispatch(page_size=32)
+dispatcher.submit("media", prompt_ids, max_new_tokens=32, processor_inputs={"pixel_values": pixel_values})
+for _ in range(32):
+    for request_id, token, done in dispatcher.step():
+        print(request_id, token, done)
+```
+
+AWQ GEMM and GPTQ v2 keep the vision tower and projector dense and pack the Qwen text projections. The released 1B and 2B checkpoints each contain 753 tensors and the 4B checkpoint contains 841. [InternVL3.5-1B-HF](https://huggingface.co/OpenGVLab/InternVL3_5-1B-HF/tree/9191dbccf312b537016f041b25d61c72e7c5c9f3) · [InternVL3.5-2B-HF](https://huggingface.co/OpenGVLab/InternVL3_5-2B-HF/tree/3f301ffcf3dcbb47893afae6650ea3e78d96fb6d) · [InternVL3.5-4B-HF](https://huggingface.co/OpenGVLab/InternVL3_5-4B-HF/tree/6bd4487402110ef9889ba50eb7aefeb302526fed)
+
+```mermaid
+flowchart LR
+    A[Prepared tiles and video frames] --> B[Vision tower and patch merger]
+    B --> C[Projected image placeholder embeddings]
+    C --> D[Packed Qwen decoder]
+    D --> E[Request-local paged KV and continuous decoding]
+```
+
 ## Decode Aria text and images
 
 The `aria_text` route takes token IDs. The `aria` route also accepts normalized `pixel_values` shaped `[images, channels, height, width]` and an optional boolean `pixel_mask` shaped `[images, height, width]`. Supply the expanded image-token placeholders in prompt order. The released projector uses 128 tokens for a 490-pixel tile and 256 for a 980-pixel tile. Pass the same media tensors through `processor_inputs` to continuous dispatch.
