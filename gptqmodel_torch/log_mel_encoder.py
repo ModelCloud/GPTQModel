@@ -29,7 +29,7 @@ def log_mel_embeddings(input_features, conv1, conv2, positions):
 class _AudioAttention(nn.Module):
     output_projection_name = "out_proj"
 
-    def __init__(self, width, heads, *, kv_heads=None):
+    def __init__(self, width, heads, *, kv_heads=None, key_bias=False):
         super().__init__()
         kv_heads = heads if kv_heads is None else kv_heads
         if width % heads or heads % kv_heads:
@@ -37,7 +37,7 @@ class _AudioAttention(nn.Module):
         self.head_dim = width // heads
         self.repeats = heads // kv_heads
         self.q_proj = nn.Linear(width, width)
-        self.k_proj = nn.Linear(width, self.head_dim * kv_heads, bias=False)
+        self.k_proj = nn.Linear(width, self.head_dim * kv_heads, bias=key_bias)
         self.v_proj = nn.Linear(width, self.head_dim * kv_heads)
         self.add_module(self.output_projection_name, nn.Linear(width, width))
 

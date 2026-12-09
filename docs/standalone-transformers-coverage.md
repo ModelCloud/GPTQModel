@@ -360,6 +360,38 @@ Weight-only AWQ GEMM and GPTQ v2 pack the Qwen3 text projections. The Whisper
 tower, projector, and tied token embedding stay dense. The standalone
 checkpoint mapping covers all 683 released BF16 tensors. [Pinned MOSS release](https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize/tree/10304d926740cf5a5cee05a268086e3265197910)
 
+## Decode speech with OmniASR LLM
+
+The `omniasr` route supports the generative OmniASR LLM checkpoint.
+`OmniAsrWaveformProcessor` normalizes each mono 16 kHz waveform before
+right-padding it. It returns `input_values` shaped `[audio, 1, samples]` and
+a sample-level `padding_mask`. Use `audio_token_counts` to compute the
+number of `10289` prompt markers for each clip. The waveform encoder converts
+the sample mask into a subsampled attention mask and selects that many
+projected rows.
+
+```python
+from gptqmodel_torch.omniasr import OmniAsrWaveformProcessor
+
+prepare = OmniAsrWaveformProcessor.from_checkpoint(checkpoint)
+media = prepare(waveform, sampling_rate=16000)
+audio_slots = prepare.audio_token_counts(media["padding_mask"])
+dispatcher = model.continuous_dispatch(page_size=16)
+dispatcher.submit("transcribe", prompt_ids, max_new_tokens=128, processor_inputs=media)
+```
+
+```mermaid
+flowchart LR
+    W[Mono waveform] --> P[Normalize and pad]
+    P --> C[Convolution and masked audio encoder]
+    C --> M[Project valid frames into prompt slots]
+    M --> T[Packed Llama and request-local paged KV]
+```
+
+AWQ GEMM and GPTQ v2 pack the text projections. The audio tower, projector,
+token embedding, and language head stay dense. The full 300M LLM safetensors
+inventory contains 533 FP32 tensors. [Pinned OmniASR LLM checkpoint](https://huggingface.co/hf-audio/omniasr-llm-300m-v2/tree/5f8ae505a4872fdea051017b8d15ba35adefe353)
+
 ## Inspect checkpoint configs and packed tensors
 
 The standalone wheel can resolve a local config for every model type registered in GPT-QModel. Pass one or more checkpoint directories to inspect them in bulk. Each directory produces one JSON record. A failed inspection sets a nonzero exit status after the remaining directories have been inspected.
