@@ -86,6 +86,7 @@ def _quantize_projection(weight, factor, order, dead, group_size, checkpoint_for
 
 def _hidden_batches(data, decoder, embedding, plan, *, media_options=None, encode_media=None):
     batches = []
+    positions = []
     for sample in data:
         media, mask = {}, None
         if isinstance(sample, Mapping):
@@ -113,13 +114,14 @@ def _hidden_batches(data, decoder, embedding, plan, *, media_options=None, encod
             if mask.shape != ids.shape or not (mask == 1).all():
                 raise ValueError("Prepared calibration rows must be unpadded and attention_mask must match input_ids")
         ids = ids.long()
-        hidden = None
-        if media:
-            hidden = encode_media(ids, media)
-        batches.append(plan.prepare_embeddings(decoder, ids, hidden))
+        hidden, position_ids = encode_media(ids, media) if media else (None, None)
+        if position_ids is None:
+            position_ids = torch.arange(ids.size(1), device=ids.device)[None]
+        batches.append(plan.prepare_embeddings(decoder, ids, hidden, position_ids))
+        positions.append(position_ids)
     if not batches:
         raise ValueError("At least one calibration sample is required")
-    return batches
+    return batches, positions
 
 
 _GRAM_BUDGET = 128 << 20
@@ -210,10 +212,13 @@ class CalibrationPlan:
     def layer_inputs(self, layer):
         return ()
 
-    def prepare_embeddings(self, decoder, ids, hidden):
+    def prepare_media(self, model, ids, media):
+        pixels = media.pop("pixel_values", None)
+        return model.media_embeddings(ids, pixels, **media), None
+
+    def prepare_embeddings(self, decoder, ids, hidden, positions):
         if hidden is None:
             hidden = decoder.embed(ids)
-        positions = torch.arange(ids.size(1), device=ids.device)[None]
         return decoder.add_position_embeddings(decoder.prepare_embeddings(hidden), positions)
 
     def initial_layer_inputs(self, model, hidden):
@@ -426,8 +431,13 @@ class _GatedDeltaPlan(_RoutedGatedPlan, _HybridPlan):
 
 
 class _QwenHybridPlan(_GatedDeltaPlan):
-    def prepare_embeddings(self, decoder, ids, hidden):
+    def prepare_embeddings(self, decoder, ids, hidden, positions):
         return decoder.get_input_embeddings()(ids) if hidden is None else hidden
+
+
+class _Qwen35MediaPlan(_QwenHybridPlan):
+    def prepare_media(self, model, ids, media):
+        return model.calibration_media(ids, **media)
 
 
 class _LfmPlan(_HybridPlan):
@@ -528,6 +538,10 @@ _CALIBRATION_PLANS["spark2_5"] = CalibrationPlan((("self_attn.q_k_v_proj",), ("s
 _CALIBRATION_PLANS.update(dict.fromkeys(("flint", "qwen2_moe"), _RoutedGatedPlan(shared_path="mlp.shared_expert")))
 _QWEN_HYBRID = _QwenHybridPlan(shared_path="mlp.shared_expert")
 _CALIBRATION_PLANS.update(dict.fromkeys(("qwen3_next", "qwen3_5_text", "qwen3_5_moe_text"), _QWEN_HYBRID))
+_CALIBRATION_PLANS.update(dict.fromkeys(("qwen3_5", "qwen3_5_moe"), _Qwen35MediaPlan(
+    shared_path="mlp.shared_expert", layers="model.language_model.layers",
+    extra_embeddings=("model.visual",), prepared_media=True,
+)))
 _CALIBRATION_PLANS["minicpmv4_6"] = replace(
     _QWEN_HYBRID, layers="model.language_model.layers",
     extra_embeddings=("model.vision_tower", "model.merger"), prepared_media=True,
@@ -677,11 +691,11 @@ def calibrated_decoder_tensors(
         def encode_media(ids, media):
             load_extra_embeddings()
             media = {name: value.detach().cpu() if torch.is_tensor(value) else value for name, value in media.items()}
-            return model.media_embeddings(ids, media.pop("pixel_values", None), **media)
+            return plan.prepare_media(model, ids, media)
 
         if not plan.prepared_media:
             load_extra_embeddings()
-        hidden = _hidden_batches(
+        hidden, positions = _hidden_batches(
             calibration_data, decoder, embedding, plan,
             media_options=model.processor_options if plan.prepared_media else None, encode_media=encode_media,
         )
@@ -707,8 +721,7 @@ def calibrated_decoder_tensors(
 
         def run(x, sample, *, advance=False):
             length = x.size(1)
-            pos = torch.arange(length, device=x.device)[None]
-            rotations = decoder.rotary_embeddings(pos, x.dtype)
+            rotations = decoder.rotary_embeddings(positions[sample], x.dtype)
             mask = None if window is None else _window_mask(None, None, 0, length, window, x, layer_idx)
             replay = plan.advance if advance else plan.replay
             return replay(model, layer, x, rotations, mask, **replay_inputs[sample])

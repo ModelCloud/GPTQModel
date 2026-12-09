@@ -397,6 +397,23 @@ class StandaloneQwen2VL(_ImageTokenDecoder):
     def _visual_slots(self, ids, types, token, modality):
         return ids == token
 
+    def _visual_embeddings(self, input_ids, mm_token_type_ids, image, video):
+        x = self.get_input_embeddings()(input_ids)
+        deepstack = {}
+        for modality, ((pixels, grid), token) in enumerate((
+            (image, self.image_token_id),
+            (video, self.video_token_id),
+        ), start=1):
+            if pixels is not None:
+                features, levels = self._visual_features(pixels, grid)
+                mask = self._visual_slots(input_ids, mm_token_type_ids, token, modality)
+                if int(mask.sum()) != features.size(0):
+                    raise ValueError("Visual placeholder count must match merged patches")
+                x = x.masked_scatter(mask.unsqueeze(-1), features.to(x))
+                if levels:
+                    deepstack[modality] = (mask, levels)
+        return x, deepstack
+
     def forward(
         self,
         input_ids,
@@ -412,20 +429,9 @@ class StandaloneQwen2VL(_ImageTokenDecoder):
         mm_token_type_ids=None,
         second_per_grid_ts=None,
     ):
-        x = self.get_input_embeddings()(input_ids)
-        deepstack = {}
-        for modality, (pixels, grid, token) in enumerate((
-            (pixel_values, image_grid_thw, self.image_token_id),
-            (pixel_values_videos, video_grid_thw, self.video_token_id),
-        ), start=1):
-            if pixels is not None:
-                features, levels = self._visual_features(pixels, grid)
-                mask = self._visual_slots(input_ids, mm_token_type_ids, token, modality)
-                if int(mask.sum()) != features.size(0):
-                    raise ValueError("Visual placeholder count must match merged patches")
-                x = x.masked_scatter(mask.unsqueeze(-1), features.to(x))
-                if levels:
-                    deepstack[modality] = (mask, levels)
+        x, deepstack = self._visual_embeddings(
+            input_ids, mm_token_type_ids, (pixel_values, image_grid_thw), (pixel_values_videos, video_grid_thw),
+        )
         delta = None
         if position_ids is None:
             if image_grid_thw is not None or video_grid_thw is not None:

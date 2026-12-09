@@ -294,6 +294,22 @@ class StandaloneQwen35VL(StandaloneQwen3VL):
         "head_dim": 256,
     }
 
+    def calibration_media(
+        self, input_ids, *, pixel_values=None, image_grid_thw=None, pixel_values_videos=None, video_grid_thw=None,
+        mm_token_type_ids=None, second_per_grid_ts=None,
+    ):
+        image = pixel_values, image_grid_thw
+        video = pixel_values_videos, video_grid_thw
+        if any((pixels is None) != (grid is None) for pixels, grid in (image, video)):
+            raise ValueError("Qwen3.5 calibration requires pixels and grid metadata together for each modality")
+        positions = None
+        if image_grid_thw is not None or video_grid_thw is not None:
+            positions, _ = self._positions(
+                input_ids, mm_token_type_ids, None, image_grid_thw, video_grid_thw, second_per_grid_ts,
+            )
+        hidden, _ = self._visual_embeddings(input_ids, mm_token_type_ids, image, video)
+        return hidden, positions
+
 
 class StandaloneQwen35VLMoe(StandaloneQwen35VL):
     family = "qwen3_5_moe"

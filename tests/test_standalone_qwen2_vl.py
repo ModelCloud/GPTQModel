@@ -18,9 +18,10 @@ _GLM_TIMESTAMPED = {"glm4v", "glm4v_moe"}
 _GLM_VISION = {"glm_ocr"} | _GLM_TIMESTAMPED
 
 
-def _source(path, family):
+def _source(path, family, *, rope_theta=10000.0):
     if family == "exaone4_5":
-        return _exaone_source(path)
+        _exaone_source(path)
+        return
     if family in _GLM_VISION:
         _glm_vision_source(path, family)
         return
@@ -176,7 +177,7 @@ def _source(path, family):
             "eos_token_id": 63 if fourth else None,
             "rope_parameters": {
                 "rope_type": "default",
-                "rope_theta": 10000.0,
+                "rope_theta": rope_theta,
                 "mrope_section": [1, 1, 2],
                 **({"partial_rotary_factor": 0.5} if hybrid else {}),
             },
@@ -300,6 +301,7 @@ def _source(path, family):
             )
         )
     _save_prompt_baselines(path, model, prompts)
+    return
 
 
 def _exaone_source(path):
@@ -540,12 +542,35 @@ def _glm_vision_packed_reference(path, device, family):
     return model.eval()
 
 
+def _qwen35_calibration_rows(root):
+    from safetensors.torch import load_file
+
+    return [{"input_ids": torch.tensor([[1, 7, 8, 9]])},
+            *(load_file(root / f"prompt{i}.safetensors") for i in (0, 2, 4))]
+
+
+def _qwen35_attention_group_order(model, rows, *, flatten_positions=False):
+    observed = []
+    projection = model.model.language_model.layers[1].self_attn.o_proj
+    with projection.register_forward_pre_hook(lambda module, args: observed.append(args[0].flatten(0, 1))):
+        for row in rows:
+            positions = {"position_ids": torch.arange(row["input_ids"].size(1))[None]} if flatten_positions else {}
+            model(**row, **positions, use_cache=False)
+    energy = torch.cat(observed).float().square().sum(0)
+    order = energy.argsort(descending=True, stable=True)
+    groups = torch.empty_like(order, dtype=torch.int32)
+    groups[order] = torch.arange(order.numel(), dtype=torch.int32) // 16
+    return groups
+
+
 @torch.inference_mode()
 def _worker(mode, root, device):
     from safetensors.torch import load_file, save_file
 
     torch.set_num_threads(1)
     family = json.loads((root / "source/config.json").read_text())["model_type"]
+    calibrate = mode.startswith("calibrated-")
+    mode = mode.removeprefix("calibrated-")
     if mode == "standalone":
         from tests.test_standalone_llama import _block_model_dependencies
 
@@ -555,7 +580,18 @@ def _worker(mode, root, device):
 
         if not (root / "packed").exists():
             fmt = "gptq_v2" if family.endswith("_moe") or family in _QWEN4_ROUTED else "gemm"
-            quantize_checkpoint(root / "source", root / "packed", group_size=16, checkpoint_format=fmt)
+            options = {}
+            if calibrate:
+                fmt = "gptq_v2"
+                rows = _qwen35_calibration_rows(root)
+                invalid = dict(rows[1])
+                invalid.pop("image_grid_thw")
+                with pytest.raises(ValueError, match="pixels and grid metadata together"):
+                    quantize_checkpoint(root / "source", root / "packed", group_size=16,
+                                        checkpoint_format=fmt, calibration_data=[invalid])
+                assert not (root / "packed").exists()
+                options.update(calibration_data=[rows[0]["input_ids"], *rows[1:]], desc_act=True)
+            quantize_checkpoint(root / "source", root / "packed", group_size=16, checkpoint_format=fmt, **options)
             if family in _QWEN4_ROUTED:
                 from safetensors import safe_open
 
@@ -576,6 +612,13 @@ def _worker(mode, root, device):
             dtype=torch.float16,
             attn_implementation="eager",
         ).model.eval()
+        if calibrate and device == "cpu":
+            rows = _qwen35_calibration_rows(root)
+            expected = _qwen35_attention_group_order(model, rows)
+            flat = _qwen35_attention_group_order(model, rows, flatten_positions=True)
+            assert not expected.equal(flat)
+            group_map = load_file(root / "packed/model.safetensors")["model.language_model.layers.1.self_attn.o_proj.g_idx"]
+            assert group_map.equal(expected)
     prompts = [load_file(path, device=device) for path in sorted(root.glob("prompt*.safetensors"))]
     results = {}
     for i, prompt in enumerate(prompts):
@@ -669,6 +712,28 @@ def _worker(mode, root, device):
 def test_packed_vl_processor_and_interleaved_decode(tmp_path, family, device):
     _source(tmp_path, family)
     _compare_packed(tmp_path, device)
+
+
+@pytest.mark.parametrize("family", ["qwen3_5", "qwen3_5_moe"])
+@pytest.mark.parametrize(
+    "device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))]
+)
+def test_calibrated_qwen35_media_and_interleaved_decode(tmp_path, family, device):
+    from safetensors.torch import load_file
+
+    _source(tmp_path, family, rope_theta=16.0)
+    _compare_packed(tmp_path, device, calibrate=True)
+    source = {
+        name: value for file in (tmp_path / "source").glob("model*.safetensors")
+        for name, value in load_file(file).items() if name.startswith("model.visual.")
+    }
+    packed = load_file(tmp_path / "packed/model.safetensors")
+    assert source and source.keys() == {name for name in packed if name.startswith("model.visual.")}
+    for name, value in source.items():
+        assert packed[name].dtype == value.dtype
+        assert packed[name].equal(value)
+    group_map = packed["model.language_model.layers.1.self_attn.o_proj.g_idx"]
+    assert not group_map.equal(torch.arange(group_map.numel(), dtype=group_map.dtype) // 16)
 
 
 @pytest.mark.parametrize("family, counts, digest", [
@@ -775,12 +840,13 @@ def test_qwen3_5_preserves_auxiliary_mtp(tmp_path):
     assert name not in model.state_dict()
 
 
-def _compare_packed(tmp_path, device):
+def _compare_packed(tmp_path, device, *, calibrate=False):
     from safetensors.torch import load_file
 
     for mode in ("standalone", "reference"):
+        worker = f"calibrated-{mode}" if calibrate else mode
         subprocess.run(
-            [sys.executable, "-m", "tests.test_standalone_qwen2_vl", mode, str(tmp_path), device],
+            [sys.executable, "-m", "tests.test_standalone_qwen2_vl", worker, str(tmp_path), device],
             check=True,
             timeout=180,
         )
