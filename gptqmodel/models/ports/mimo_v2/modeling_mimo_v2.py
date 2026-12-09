@@ -1224,20 +1224,20 @@ class MiMoV2ForCausalLM(MiMoV2PreTrainedModel, GenerationMixin):
             cur_image_embeds = image_embeds if image_embeds is not None else self.visual(pixel_values=pixel_values, grid_thw=image_grid_thw)
             _replace_modal_embeddings_inplace(
                 input_ids=input_ids, inputs_embeds=inputs_embeds,
-                token_id=getattr(self.config, "image_token_id", None), modal_embeds=cur_image_embeds,
+                token_id=self.config.image_token_id, modal_embeds=cur_image_embeds,
             )
 
         if has_video:
             cur_video_embeds = video_embeds if video_embeds is not None else self.visual(pixel_values=video_pixel_values, grid_thw=video_grid_thw)
             _replace_modal_embeddings_inplace(
                 input_ids=input_ids, inputs_embeds=inputs_embeds,
-                token_id=getattr(self.config, "video_token_id", None), modal_embeds=cur_video_embeds,
+                token_id=self.config.video_token_id, modal_embeds=cur_video_embeds,
             )
 
         if has_audio:
             _replace_modal_embeddings_inplace(
                 input_ids=input_ids, inputs_embeds=inputs_embeds,
-                token_id=getattr(self.config, "audio_token_id", None),
+                token_id=self.config.audio_token_id,
                 modal_embeds=self.audio_encoder(
                     speech_embeddings=self.speech_embeddings, audio_codes=audio_codes, audio_embeds=audio_embeds,
                 ),
