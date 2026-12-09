@@ -33,7 +33,10 @@ def packed_hybrid(tmp_path_factory):
         model.model.layers[1].mlp.gate.expert_bias.copy_(torch.linspace(-0.03, 0.02, 4))
     root = tmp_path_factory.mktemp("ling-26")
     source = root / "source"
-    model.save_pretrained(source, max_shard_size="24KB", save_original_format=False)
+    weights = model.state_dict()
+    qkv_key = "model.layers.0.attention.query_key_value.weight"
+    weights[qkv_key] = weights[qkv_key].bfloat16()
+    model.save_pretrained(source, state_dict=weights, max_shard_size="24KB", save_original_format=False)
     save_tokenizer(source)
     config_path = source / "config.json"
     payload = json.loads(config_path.read_text())
@@ -55,6 +58,9 @@ def test_bailing_hybrid_packed_state_and_interleaved_decode(packed_hybrid, forma
     path = packed_hybrid[format_]
     check_packed_moe(path, tmp_path, device, 26)
     model = load_checkpoint(path, device=device)
+    assert model.dtype == torch.float16
+    expected_scale_dtype = torch.float16 if format_ == "convert" else torch.bfloat16
+    assert model.model.layers[0].attention.query_key_value.scales.dtype == expected_scale_dtype
     assert [layer.lightning for layer in model.model.layers] == [True, False]
     prompt = [3, 11, 5, 9, 13]
     ids = torch.tensor([prompt], device=device)

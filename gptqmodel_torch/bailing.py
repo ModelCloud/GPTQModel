@@ -89,6 +89,7 @@ class StandaloneBailingMoe(_StandaloneDecoder):
     family = "bailing_moe"
     layer_class = _BailingLayer
     token_embedding_name = "word_embeddings"
+    tied_embedding_key = "model.word_embeddings.weight"
     keep_in_fp32 = ("expert_bias",)
 
     def __init__(self, config):
