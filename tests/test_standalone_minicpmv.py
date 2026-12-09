@@ -69,9 +69,26 @@ def test_minicpmv_packed_media_and_interleaved_decoding(tmp_path, version, batch
     SafeTensors.save(source / "model.safetensors", state)
     rows, tiles = _sample(version)
     alt, _ = _sample(version, alternate=True)
+    if is_calibrated:
+        captured = []
+        projection = dense.llm.model.layers[0].self_attn.q_proj
+        with projection.register_forward_pre_hook(lambda _, args: captured.append(args[0])):
+            dense(**rows)
+            dense(**alt)
+            dense(rows["input_ids"])
+
+        def groups(samples):
+            order = torch.cat(samples, dim=1).square().sum((0, 1)).argsort(descending=True, stable=True)
+            mapping = torch.empty_like(order, dtype=torch.int32)
+            mapping[order] = torch.arange(order.numel(), dtype=torch.int32) // 16
+            return mapping
+
+        assert not torch.equal(groups(captured[:2]), groups(captured[2:]))
     packed = quantize_checkpoint(source, tmp_path / "packed", group_size=16, checkpoint_format=fmt,
                                  calibration_data=[rows, alt] if is_calibrated else None, desc_act=is_calibrated)
     tensors = dict(checkpoint_tensors(packed))
+    if is_calibrated:
+        assert torch.equal(tensors["llm.model.layers.0.self_attn.q_proj.g_idx"], groups(captured[:2]))
     assert {key for key in tensors if key.endswith(".qweight")} == {
         key.removesuffix(".weight") + ".qweight" for key, value in state.items()
         if key.startswith("llm.model.layers.") and key.endswith(".weight") and value.ndim == 2
