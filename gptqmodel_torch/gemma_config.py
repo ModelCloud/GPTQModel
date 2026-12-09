@@ -134,10 +134,25 @@ def gemma_decoder_config(config, family):
         window = config.get("sliding_window", 4096)
         if "sliding_attention" in schedule:
             _positive_int(window, "sliding_window")
+        config["layer_types"] = schedule
+        config["sliding_window"] = window
         windows = tuple(window if kind == "sliding_attention" else None for kind in schedule)
     else:
         config.setdefault("query_pre_attn_scalar", head_dim)
         config.setdefault("attn_logit_softcapping", None)
         config.setdefault("final_logit_softcapping", None)
         windows = (None,) * layers
+    config["hidden_activation"] = gemma_mlp_activation(config)
     return config, windows
+
+
+def gemma_mlp_activation(config):
+    if config["model_type"] == "gemma":
+        activation = config.get("hidden_act", "gelu_pytorch_tanh")
+        if activation == "gelu":
+            activation = "gelu_pytorch_tanh"
+    else:
+        activation = config.get("hidden_activation", "gelu_pytorch_tanh")
+    if activation not in ("gelu", "gelu_pytorch_tanh", "silu"):
+        raise ValueError(f"Unsupported Gemma activation {activation!r}")
+    return activation

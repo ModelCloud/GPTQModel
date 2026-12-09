@@ -6,10 +6,10 @@ import math
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 
 from .gemma import GemmaScaledRMSNorm as _Norm
 from .gemma import _gemma_attention, _GemmaEmbedding, _GemmaMLP
+from .gemma_config import gemma_mlp_activation
 from .llama import _StandaloneDecoder, packed_group_size, packed_linear
 from .nn import apply_rotary, rotary_cos_sin, scaled_embedding_ids
 
@@ -91,11 +91,7 @@ class _Layer(nn.Module):
         )
         x = x + self.post_feedforward_layernorm(self.mlp(self.pre_feedforward_layernorm(x)))
         if per_layer is not None:
-            gate = self.per_layer_input_gate(x)
-            if self.mlp.activation == "silu":
-                gate = F.silu(gate)
-            else:
-                gate = F.gelu(gate, approximate="none" if self.mlp.activation == "gelu" else "tanh")
+            gate = self.mlp.act_fn(self.per_layer_input_gate(x))
             x = x + self.post_per_layer_input_norm(self.per_layer_projection(gate * per_layer))
         return x * self.layer_scalar
 
@@ -129,6 +125,8 @@ class StandaloneGemma4Text(_StandaloneDecoder):
             "tie_word_embeddings": True,
             **config,
         }
+        if self.family != "gemma3n_text":
+            cfg["hidden_activation"] = gemma_mlp_activation(cfg)
         n = cfg["num_hidden_layers"]
         schedule = list(
             cfg.get("layer_types") or ["full_attention" if (i + 1) % 6 == 0 else "sliding_attention" for i in range(n)]
