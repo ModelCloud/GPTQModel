@@ -5,6 +5,7 @@
 from .checkpoint import CheckpointIndexView, rename_checkpoint_keys, split_checkpoint_rows
 from .decoder_variants import _partial_rotary_width, _PartialRotaryAttention
 from .deepseek import _DeepseekLayer, _fp32_router_keys, _GroupedExpertDecoder, _validate_groups
+from .deepseek_config import expert_layer_config
 from .llama import _positive_int, _rotary
 
 
@@ -26,7 +27,7 @@ class _GroupedQueryExpertDecoder(_GroupedExpertDecoder):
 
     def __init__(self, settings, *, rotary_fraction):
         _validate_groups(settings)
-        super().__init__(settings)
+        super().__init__(expert_layer_config(settings))
         self.rotary_width = _partial_rotary_width(settings, self.head_dim, rotary_fraction)
         self.keep_in_fp32 = _fp32_router_keys(self, layers="layers" if self.backbone_only else "model.layers")
 

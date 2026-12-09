@@ -3,7 +3,6 @@
 """Packed DeepSeek V4 causal decoding with local and compressed key/value streams."""
 
 import re
-from types import SimpleNamespace
 
 import torch
 from torch import nn
@@ -11,10 +10,10 @@ from torch import nn
 from . import deepseek_v4_ops as ops
 from .checkpoint import CheckpointIndexView
 from .compressed_cache import update_dense_compressed_states
+from .deepseek_config import deepseek_v4_config
 from .dispatch import ContinuousDispatch
 from .llama import (
     _AppendCache,
-    _rope_config,
     _rotary,
     _StandaloneDecoder,
     _window_mask,
@@ -29,17 +28,7 @@ class _Rotary(nn.Module):
     def __init__(self, cfg):
         super().__init__()
         self.width = cfg.qk_rope_head_dim
-        self.recipes = {}
-        for key, params in cfg.rope_parameters.items():
-            params = dict(params)
-            params.pop("partial_rotary_factor", None)
-            self.recipes[key] = _rope_config(
-                {
-                    "model_type": "deepseek_v3",
-                    "rope_parameters": params,
-                    "max_position_embeddings": cfg.max_position_embeddings,
-                }
-            )
+        self.recipes = cfg.rotary_recipes
 
     def forward(self, x, positions, kind):
         cos, sin = _rotary(positions, self.width, self.recipes[kind], x.dtype, interleaved=True)
@@ -139,63 +128,9 @@ class StandaloneDeepseekV4(_StandaloneDecoder):
 
     def __init__(self, config):
         nn.Module.__init__(self)
-        settings = {
-            "hidden_size": 4096,
-            "head_dim": 512,
-            "q_lora_rank": 1024,
-            "num_attention_heads": 64,
-            "num_hidden_layers": 43,
-            "hc_mult": 4,
-            "hc_sinkhorn_iters": 20,
-            "hc_eps": 1e-6,
-            "rms_norm_eps": 1e-6,
-            "attention_bias": False,
-            "mlp_bias": False,
-            "o_groups": 8,
-            "o_lora_rank": 1024,
-            "scoring_func": "sqrtsoftplus",
-            "swiglu_limit": 10.0,
-            "hidden_act": "silu",
-            "n_shared_experts": 1,
-            "n_routed_experts": 256,
-            "num_experts_per_tok": 6,
-            "routed_scaling_factor": 1.5,
-            "moe_intermediate_size": 2048,
-            "index_head_dim": 128,
-            "index_n_heads": 64,
-            "index_topk": 512,
-            "sliding_window": 128,
-            "attention_dropout": 0.0,
-            "max_position_embeddings": 1048576,
-            "compress_rates": {"compressed_sparse_attention": 4, "heavily_compressed_attention": 128},
-            **config,
-        }
-        cfg = SimpleNamespace(**settings)
+        cfg = deepseek_v4_config(config)
+        settings = vars(cfg)
         depth = cfg.num_hidden_layers
-        if cfg.model_type != self.family or config.get("architectures") not in (None, ["DeepseekV4ForCausalLM"]):
-            raise ValueError("Expected a DeepseekV4ForCausalLM checkpoint")
-        if not getattr(cfg, "layer_types", None):
-            ratios = config.get("compress_ratios", ([128] * 2 + [128, 4] * depth))[:depth]
-            cfg.layer_types = [
-                {0: "sliding_attention", 4: "compressed_sparse_attention", 128: "heavily_compressed_attention"}[ratio]
-                for ratio in ratios
-            ]
-        if not getattr(cfg, "mlp_layer_types", None):
-            cfg.mlp_layer_types = ["hash_moe" if i < config.get("num_hash_layers", 3) else "moe" for i in range(depth)]
-        cfg.qk_rope_head_dim = config.get(
-            "qk_rope_head_dim", int(cfg.head_dim * (config.get("partial_rotary_factor") or 0.125))
-        )
-        if not cfg.qk_rope_head_dim or cfg.qk_rope_head_dim % 2:
-            raise ValueError("DeepSeek V4 requires a positive even rotary width")
-        if not getattr(cfg, "rope_parameters", None) or "main" not in cfg.rope_parameters:
-            main = {"rope_type": "default", "rope_theta": config.get("rope_theta", 10000)}
-            compress = dict(
-                config.get("rope_scaling") or config.get("rope_parameters") or {},
-                rope_theta=config.get("compress_rope_theta", 160000),
-            )
-            if compress.get("rope_type", compress.get("type")) == "yarn":
-                compress.setdefault("attention_factor", 1.0)
-            cfg.rope_parameters = {"main": main, "compress": compress}
         self.config = settings
         self.layer_windows = (cfg.sliding_window,) * depth
         self.window = cfg.sliding_window

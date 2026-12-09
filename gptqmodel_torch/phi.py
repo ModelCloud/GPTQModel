@@ -7,21 +7,23 @@ from functools import partial
 from torch import nn
 
 from .activations import ACT2FN
-from .decoder_variants import _partial_rotary_width, _PartialRotaryAttention
+from .decoder_variants import _PartialRotaryAttention
 from .gpt_neox import _Attention as _NeoXAttention
 from .gpt_neox import _Layer as _NeoXLayer
-from .llama import _positive_float, _positive_int, _StandaloneDecoder, packed_group_size, packed_linear
+from .llama import _positive_float, _StandaloneDecoder, packed_group_size, packed_linear
 from .llama_layers import TwoProjectionMLP
+from .neox_config import phi_config
 
 
 class _QKLayerNorm:
     def init_qk_layernorm(self, config, head_dim):
-        if config.get("qk_layernorm", False):
+        self.qk_layernorm = config["qk_layernorm"]
+        if self.qk_layernorm:
             self.q_layernorm = nn.LayerNorm(head_dim, eps=config["layer_norm_eps"])
             self.k_layernorm = nn.LayerNorm(head_dim, eps=config["layer_norm_eps"])
 
     def apply_qk_layernorm(self, q, k):
-        if hasattr(self, "q_layernorm"):
+        if self.qk_layernorm:
             return self.q_layernorm(q), self.k_layernorm(k)
         return q, k
 
@@ -82,35 +84,10 @@ class StandalonePhi(_StandaloneDecoder):
 
     def __init__(self, config):
         nn.Module.__init__(self)
-        if config.get("model_type") != self.family or config.get("architectures") not in (
-            None,
-            [],
-            [self.architecture],
-        ):
-            raise ValueError(f"Expected a {self.architecture} checkpoint")
-        config = {"layer_norm_eps": 1e-5, **self.defaults, **config, "attention_bias": True}
-        if config.get("is_encoder_decoder") or config.get("add_cross_attention"):
-            raise ValueError(f"{self.family} requires a decoder-only checkpoint")
-        for name in ("hidden_size", "intermediate_size", "num_hidden_layers", "num_attention_heads", "vocab_size"):
-            _positive_int(config[name], name)
-        for name in ("qk_layernorm", "tie_word_embeddings"):
-            if name in config and type(config[name]) is not bool:
-                raise ValueError(f"{name} must be a boolean")
-        if config["hidden_act"] not in ACT2FN:
-            raise ValueError(f"Unsupported {self.family} activation {config['hidden_act']!r}")
-        width, heads = config["hidden_size"], config["num_attention_heads"]
-        kv_heads = config.get("num_key_value_heads")
-        kv_heads = heads if kv_heads is None else _positive_int(kv_heads, "num_key_value_heads")
-        if heads % kv_heads or ("head_dim" not in config and width % heads):
-            raise ValueError(f"Invalid {self.family} attention head dimensions")
-        head_dim = _positive_int(config.get("head_dim", width // heads), "head_dim")
-        rope = config.get("rope_parameters") or config.get("rope_scaling") or {}
-        if not isinstance(rope, dict) or rope.get("rope_type", rope.get("type", "default")) != "default":
-            raise ValueError(f"Standalone {self.family} supports default rotary embeddings")
-        self.head_dim = _partial_rotary_width(config, head_dim, 0.5)
-        theta = _positive_float(rope.get("rope_theta", config.get("rope_theta", 10000)), "rope_theta")
-        self.rope = {"type": "default", "theta": theta}
+        config, self.head_dim, self.rope = phi_config(config, self.family, self.architecture, self.defaults, ACT2FN)
         self.config = config
+        width, heads = config["hidden_size"], config["num_attention_heads"]
+        kv_heads, head_dim = config["num_key_value_heads"], config["head_dim"]
         self.layer_windows = (None,) * config["num_hidden_layers"]
         self.window = None
         self.mixed_windows = False

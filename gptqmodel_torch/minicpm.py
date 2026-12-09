@@ -14,6 +14,7 @@ from .deepseek import _LatentAttention
 from .granite import _GraniteLayer
 from .llama import _Attention, _FixedRowRMSNorm, _positive_float, _positive_int, _StandaloneDecoder, packed_linear
 from .minicpm_layers import MiniCPMMLP, MiniCPMMoE, MiniCPMRotaryEmbedding, _rotate
+from .model_config import mla_config, rotary_parameters
 from .nn import CUDA_PROJECTION_TILE_ROWS, fixed_row_projection
 
 
@@ -44,11 +45,11 @@ class _MiniCPMDecoder(_StandaloneDecoder):
             _positive_float(settings[field], field)
         if settings["hidden_act"] not in ACT2FN or settings.get("mlp_bias"):
             raise ValueError("MiniCPM requires a supported activation and bias-free MLP projections")
-        params = dict(settings.get("rope_parameters") or settings.get("rope_scaling") or {})
+        params = dict(rotary_parameters(settings))
         kind = params.setdefault("rope_type", params.pop("type", "default"))
         params.setdefault("rope_theta", settings.get("rope_theta", 10000))
         settings["rope_parameters"] = {"rope_type": "default", "rope_theta": params["rope_theta"]}
-        super().__init__(settings)
+        super().__init__(mla_config(settings) if self.family == "minicpm3" else settings)
         if kind not in ("default", "linear", "longrope", "dynamic"):
             raise ValueError(f"Unsupported MiniCPM rotary type {kind!r}")
         if kind in ("linear", "dynamic") and (

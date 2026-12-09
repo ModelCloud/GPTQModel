@@ -78,7 +78,7 @@ class RwkvBlock(nn.Module):
         self.index = index
 
     def forward(self, hidden_states, state=None, **kwargs):
-        if hasattr(self, "pre_ln"):
+        if self.index == 0:
             hidden_states = self.pre_ln(hidden_states)
         scale = 1.0
         if not self.training and self.rescale_every > 0:

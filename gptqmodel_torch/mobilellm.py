@@ -40,10 +40,5 @@ class StandaloneMobileLLM(_ScaledRotaryDecoder):
         self.layer_repetitions = 1 + settings["layer_sharing"]
         self.layer_windows *= self.layer_repetitions
 
-    def run_layers(self, x, input_ids, rotations, masks, cache):
-        for layer in self.model.layers:
-            x = layer(x, rotations, masks[None], cache)
-        return x
-
     def project_logits(self, hidden):
         return super().project_logits(hidden).float()

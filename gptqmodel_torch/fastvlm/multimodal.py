@@ -68,7 +68,7 @@ class LlavaMultimodalMixin:
         for index, image in enumerate(features):
             base = image[0]
             if image.shape[0] > 1:
-                if getattr(self.multimodal_config, "image_aspect_ratio", None) != "anyres" or image_sizes is None:
+                if self.multimodal_config.image_aspect_ratio != "anyres" or image_sizes is None:
                     raise ValueError("Spatial multicrop merging requires anyres metadata and image_sizes")
                 side = self.get_vision_tower().num_patches_per_side
                 if base.shape[0] != side * side:
@@ -102,7 +102,7 @@ class LlavaMultimodalMixin:
             return input_ids, position_ids, attention_mask, past_key_values, None, labels
         if input_ids is None or input_ids.ndim != 2:
             raise ValueError("Images require two-dimensional input_ids")
-        if getattr(self.multimodal_config, "tune_mm_mlp_adapter", False) and getattr(self.multimodal_config, "mm_use_im_start_end", False):
+        if self.multimodal_config.tune_mm_mlp_adapter and self.multimodal_config.mm_use_im_start_end:
             raise NotImplementedError("Training image-start/end adapters is not supported")
         mask = torch.ones_like(input_ids, dtype=torch.bool) if attention_mask is None else attention_mask.bool()
         if mask.shape != input_ids.shape:
@@ -135,7 +135,7 @@ class LlavaMultimodalMixin:
                     row_labels.append(torch.full((image.shape[0],), IGNORE_INDEX, device=target.device, dtype=target.dtype))
             if not locations:
                 image_index += 1
-            limit = getattr(self.multimodal_config, "tokenizer_model_max_length", None)
+            limit = self.multimodal_config.tokenizer_model_max_length
             embeddings.append(torch.cat(row_embeddings)[:limit])
             targets.append(torch.cat(row_labels)[:limit])
         length = max(row.shape[0] for row in embeddings)

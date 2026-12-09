@@ -149,7 +149,8 @@ class _Layer(nn.Module):
         super().__init__()
         self.parallel = config["new_decoder_architecture"] or config["parallel_attn"]
         norm = (config["hidden_size"], config["layer_norm_epsilon"])
-        if config["dual_norm"]:
+        self.dual_norm = config["dual_norm"]
+        if self.dual_norm:
             self.ln_attn = nn.LayerNorm(*norm)
             self.ln_mlp = nn.LayerNorm(*norm)
         else:
@@ -160,10 +161,10 @@ class _Layer(nn.Module):
         self.mlp = _MLP(config, group)
 
     def forward(self, x, positions, mask, cache):
-        normalized = self.ln_attn(x) if hasattr(self, "ln_attn") else self.input_layernorm(x)
+        normalized = self.ln_attn(x) if self.dual_norm else self.input_layernorm(x)
         attended = self.self_attention(normalized, positions, mask, cache)
         if self.parallel:
-            mlp_input = self.ln_mlp(x) if hasattr(self, "ln_mlp") else normalized
+            mlp_input = self.ln_mlp(x) if self.dual_norm else normalized
             return self.mlp(mlp_input) + attended + x
         x = x + attended
         return self.mlp(self.post_attention_layernorm(x)) + x

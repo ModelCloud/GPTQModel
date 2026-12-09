@@ -8,6 +8,7 @@ from torch import nn
 from .decoder_variants import _partial_rotary_width, _PartialRotaryAttention
 from .gptj import _rotate_prefix
 from .llama import _MLP, _Attention, _Layer, _positive_float, _rotary, _StandaloneDecoder
+from .model_config import rotary_parameters
 
 
 class _InterleavedRotaryAttention(_Attention):
@@ -141,7 +142,7 @@ class StandaloneStableLmEpoch(StandaloneStableLm):
             ["StableLMEpochForCausalLM"],
         ):
             raise ValueError("Expected a StableLM Epoch causal decoder")
-        rope = dict(config.get("rope_parameters") or config.get("rope_scaling") or {})
+        rope = dict(rotary_parameters(config))
         rope["partial_rotary_factor"] = config.get("rope_pct", 0.25)
         super().__init__(
             {

@@ -5,12 +5,14 @@
 import torch
 from torch import nn
 
-from .bailing import _BailingAttention, _BailingMoE, _validate_routing
+from .bailing import _BailingAttention, _BailingMoE
+from .bailing_config import _validate_routing, recurrent_schedule
 from .decoder_variants import _partial_rotary_width
 from .deepseek import _LatentAttention
 from .hybrid_decoder import HybridDecoder
 from .llama import _MLP, _Layer, _positive_int, _rotary, packed_linear
 from .mixtral import normalize_expert_index
+from .model_config import mla_config
 from .nn import rms_norm
 
 
@@ -86,8 +88,7 @@ class _BailingHybridLayer(_Layer):
     attention_name = "attention"
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
-        period, layers = config["layer_group_size"], config["num_hidden_layers"]
-        self.lightning = _periodic_recurrent(index, period, layers)
+        self.lightning = config["recurrent_layers"][index]
         attention = _LightningAttention if self.lightning else _BailingLatentAttention
         mlp = _BailingMoE if index >= config["first_k_dense_replace"] else _MLP
         super().__init__(config, index, heads, kv_heads, head_dim, group, attention_class=attention, mlp_class=mlp)
@@ -140,8 +141,9 @@ class StandaloneBailingHybrid(_BailingHybridDecoder):
         self.lightning_rotary_width = _partial_rotary_width(settings, head_dim, 0.5)
         if self.mla_rotary_width % 2 or settings.get("rotary_dim", self.lightning_rotary_width) != self.lightning_rotary_width:
             raise ValueError("Invalid Bailing 2.6 rotary widths")
+        settings["recurrent_layers"] = recurrent_schedule(settings["layer_group_size"], layers)
         _validate_routing(settings)
-        super().__init__(settings)
+        super().__init__(mla_config(settings))
         if self.rope["type"] != "default":
             raise ValueError("Bailing 2.6 supports standard rotary embeddings")
         self.config["architectures"] = architectures
@@ -157,10 +159,6 @@ class StandaloneBailingHybrid(_BailingHybridDecoder):
         for layer in self.model.layers:
             if layer.lightning:
                 layer.attention.decay_bits = layer.attention.decay_bits.to(device)
-
-
-def _periodic_recurrent(index, period, layers):
-    return index < layers // period * period and (index + 1) % period != 0
 
 
 def bailing_hybrid_decoder_class(config):

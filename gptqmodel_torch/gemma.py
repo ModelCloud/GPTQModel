@@ -73,6 +73,7 @@ class _GemmaAttention(_Attention):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.scale = config.get("query_pre_attn_scalar", head_dim) ** -0.5
         self.softcap = config.get("attn_logit_softcapping")
+        self.layer_type = None
         if config["model_type"] == "gemma3_text":
             self.q_norm = _GemmaNorm(head_dim, config.get("rms_norm_eps", 1e-6))
             self.k_norm = _GemmaNorm(head_dim, config.get("rms_norm_eps", 1e-6))
@@ -82,7 +83,7 @@ class _GemmaAttention(_Attention):
         shape = (*x.shape[:2], -1, self.head_dim)
         q = self.q_proj(x).reshape(shape).transpose(1, 2)
         k = self.k_proj(x).reshape(shape).transpose(1, 2)
-        if hasattr(self, "q_norm"):
+        if self.layer_type is not None:
             q, k = self.q_norm(q), self.k_norm(k)
             rotations = rotations[self.layer_type]
         q = apply_rotary(q, *rotations)

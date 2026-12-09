@@ -250,12 +250,11 @@ class DeepseekV4Compressor(_Compression):
         sparse = config.layer_types[layer_idx] == "compressed_sparse_attention"
         super().__init__(config, layer_idx, config.head_dim, sparse)
         self.rotary_emb = self.rotary_class(config)
-        if sparse:
-            self.indexer = self.indexer_class(config, layer_idx)
+        self.indexer = self.indexer_class(config, layer_idx) if sparse else None
 
     def forward(self, hidden_states, q_residual, position_ids, attention_mask, cache=None, **kwargs):
         keys, allowed = self._pool(hidden_states, attention_mask, cache, "compressor")
-        if hasattr(self, "indexer"):
+        if self.indexer is not None:
             indices = self.indexer(hidden_states, q_residual, position_ids, attention_mask, cache)
             accepted = allowed.new_zeros(*allowed.shape[:-1], allowed.size(-1) + 1)
             accepted.scatter_(-1, indices.masked_fill(indices < 0, allowed.size(-1)), True)
@@ -283,7 +282,7 @@ class V4AttentionForward:
         if cache is not None:
             kv, _ = cache.update(kv, kv, self.layer_idx)
         mask = attention_mask["sliding_attention"]
-        if hasattr(self, "compressor"):
+        if self.layer_type != "sliding_attention":
             extra, allowed = self.compressor(hidden_states, q_low, position_ids, attention_mask["compression"], cache)
             kv = torch.cat((kv, extra), dim=-2)
             bias = query.new_zeros(allowed.shape).masked_fill(~allowed, torch.finfo(query.dtype).min)

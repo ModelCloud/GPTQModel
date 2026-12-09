@@ -8,6 +8,7 @@ from .checkpoint import CheckpointIndexView, rename_checkpoint_keys, split_check
 from .deepseek import _LatentAttention, _RoutedMLP
 from .kda import _KDADecoder, _KDALayer
 from .llama import _positive_int
+from .model_config import mla_config
 
 
 class _KimiLatentAttention(_LatentAttention):
@@ -103,7 +104,7 @@ class StandaloneKimiLinear(_KDADecoder):
         schedule = settings.get("mlp_layer_types")
         if schedule is not None and (len(schedule) != count or any(kind not in ("dense", "sparse") for kind in schedule)):
             raise ValueError("mlp_layer_types must declare dense or sparse MLPs for each Kimi Linear layer")
-        super().__init__(settings)
+        super().__init__(mla_config(settings))
 
     @classmethod
     def from_dense_index(cls, config, index):

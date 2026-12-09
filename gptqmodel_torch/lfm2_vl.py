@@ -10,6 +10,7 @@ from torch import nn
 from .activations import ACT2FN
 from .deepseek_vl import _SiglipEncoder
 from .lfm2 import StandaloneLfm2
+from .lfm_config import lfm_tied_embeddings
 from .llava import _ImageTokenDecoder, _normalize_image_checkpoint_index
 from .siglip2 import Siglip2VisionEmbeddings
 
@@ -72,7 +73,7 @@ class StandaloneLfm2Vl(_ImageTokenDecoder):
             raise ValueError("LFM2-VL requires SigLIP2 vision and LFM2 text")
         self.config = dict(config)
         self.image_token_id = config.get("image_token_id", 396)
-        self.tied_weights = config.get("tie_embedding", config.get("tie_word_embeddings", True))
+        self.tied_weights = lfm_tied_embeddings(config)
         text.update(
             model_type="lfm2",
             tie_word_embeddings=self.tied_weights,

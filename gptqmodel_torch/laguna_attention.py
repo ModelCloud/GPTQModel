@@ -2,10 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Laguna's grouped-query attention, output gates, and layer-specific rotary tables."""
 
-import torch
 from torch.nn import functional as F
 
-from .attention import bounded_math_attention
+from .attention import BoundedMathAttention
 from .decoder_variants import LayerRotaryEmbedding, _PartialRotaryAttention
 from .llama import _RMSNorm
 from .nn import FixedRowLinear as LagunaLinear
@@ -29,7 +28,7 @@ class LagunaRotary(LayerRotaryEmbedding):
         super().__init__(config, dict.fromkeys(config["layer_types"], head_dim), raw)
 
 
-class LagunaAttention(_PartialRotaryAttention):
+class LagunaAttention(BoundedMathAttention, _PartialRotaryAttention):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         schedule = config.get("num_attention_heads_per_layer")
         heads = heads if schedule is None else schedule[index]
@@ -47,6 +46,7 @@ class LagunaAttention(_PartialRotaryAttention):
 
         gate = config["gating"]
         self.element_gate = gate == "per-element"
+        self.g_proj = None
         if gate:
             width = heads * head_dim if self.element_gate else heads
             self.g_proj = LagunaLinear(config["hidden_size"], width, bias=False)
@@ -54,16 +54,9 @@ class LagunaAttention(_PartialRotaryAttention):
     def position_qk(self, q, k, rotations):
         return super().position_qk(q, k, rotations[self.kind])
 
-    def attend(self, q, k, v, mask):
-        if q.dtype in (torch.float16, torch.bfloat16):
-            # Attention can round a causal prefix differently when future
-            # keys are masked. A Laguna expert cutoff can amplify the drift.
-            return bounded_math_attention(q, k, v, mask, self.scale)
-        return super().attend(q, k, v, mask)
-
     def attention_context(self, x, q, k, v, mask):
         context = super().attention_context(x, q, k, v, mask)
-        if hasattr(self, "g_proj"):
+        if self.g_proj is not None:
             gate = F.softplus(self.g_proj(x).float()).to(context.dtype)
             gate = gate.reshape(*x.shape[:2], -1, self.head_dim if self.element_gate else 1)
             context = context * gate.transpose(1, 2)

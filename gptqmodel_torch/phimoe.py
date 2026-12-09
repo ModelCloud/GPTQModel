@@ -11,6 +11,8 @@ from torch.nn import functional as F
 from .attention import eager_gqa
 from .llama import _W1W3W2MLP, _Attention, _Layer, _positive_float, _positive_int, _StandaloneDecoder
 from .mixtral import SparseExpertMLP, normalize_expert_index
+from .model_config import rotary_parameters
+from .phi_config import frequency_factors
 from .phimoe_ops import longrope_tables, sparsemixer
 
 
@@ -82,7 +84,7 @@ class StandalonePhimoe(_StandaloneDecoder):
         _validate_sparsemixer(config)
         if type(config.get("lm_head_bias", False)) is not bool or config.get("mlp_bias"):
             raise ValueError("Expected a boolean lm_head_bias and bias-free PhiMoE experts")
-        params = config.get("rope_parameters") or config.get("rope_scaling") or {}
+        params = rotary_parameters(config)
         if not isinstance(params, dict):
             raise ValueError("Expected a PhiMoE rotary configuration")
         kind = params.get("rope_type", params.get("type", "default"))
@@ -126,13 +128,8 @@ class StandalonePhimoe(_StandaloneDecoder):
         super().__init__(settings)
         self.config = config
         if self.longrope:
-            for name in ("short_factor", "long_factor"):
-                factors = params.get(name)
-                if not isinstance(factors, (tuple, list)) or len(factors) != self.head_dim // 2:
-                    raise ValueError(f"{name} requires one value per rotary frequency")
-                for factor in factors:
-                    _positive_float(factor, name)
-            self.short_factor = tuple(params["short_factor"])
+            self.short_factor = frequency_factors(params, "short_factor", self.head_dim)
+            frequency_factors(params, "long_factor", self.head_dim)
         if config.get("lm_head_bias"):
             self.lm_head.bias = nn.Parameter(self.lm_head.weight.new_zeros(config["vocab_size"]))
 

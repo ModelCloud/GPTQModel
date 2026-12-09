@@ -42,6 +42,7 @@ class DeepSeekV41TextConfig(PreTrainedConfig):
 
 class DeepSeekV41VisionConfig(PreTrainedConfig):
     model_type = "deepseek_v41_vision"
+    rms_norm_eps: float = 1e-6
 
 
 class DeepSeekV41FlashConfig(PreTrainedConfig):

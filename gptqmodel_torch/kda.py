@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from .deepseek import _DeepseekLayer, _fp32_router_keys, _GroupedExpertDecoder, _validate_groups
+from .deepseek_config import expert_layer_config
 from .hybrid_decoder import HybridDecoder
 from .llama import _positive_int, _RMSNorm, packed_linear
 from .mamba import causal_convolution
@@ -173,7 +174,7 @@ class _KDADecoder(HybridDecoder, _GroupedExpertDecoder):
             if field in config and type(config[field]) is not bool:
                 raise ValueError(f"{field} must be a boolean")
         _validate_groups(config)
-        super().__init__(config)
+        super().__init__(expert_layer_config(config))
         self.keep_in_fp32 = _fp32_router_keys(self) | {"A_log", "dt_bias"}
 
     def run_layer(self, layer, x, context, mask, recurrent_mask, cache):

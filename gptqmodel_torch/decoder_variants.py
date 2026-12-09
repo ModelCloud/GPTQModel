@@ -23,6 +23,7 @@ from .llama import (
     packed_linear,
 )
 from .llama_layers import TwoProjectionMLP
+from .model_config import _partial_rotary_width as _partial_rotary_width
 from .nn import apply_rotary_prefix, rotary_cos_sin, softcap_logits
 
 
@@ -128,17 +129,6 @@ class _TwoProjectionLayer(_Layer):
             eps = config.get("rms_norm_eps", 1e-5)
         self.input_layernorm = norm(config["hidden_size"], eps=eps)
         self.post_attention_layernorm = norm(config["hidden_size"], eps=eps)
-
-
-def _partial_rotary_width(config, head_dim, default_factor):
-    rope = config.get("rope_parameters") or config.get("rope_scaling") or {}
-    factor = _positive_float(
-        rope.get("partial_rotary_factor", config.get("partial_rotary_factor", default_factor)), "partial_rotary_factor"
-    )
-    width = int(factor * head_dim)
-    if factor > 1 or width < 2 or width % 2:
-        raise ValueError("Partial rotary width must be even and between two and head_dim")
-    return width
 
 
 class LayerRotaryEmbedding(nn.Module):

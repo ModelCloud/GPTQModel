@@ -10,6 +10,7 @@ from .llama import _positive_int, _rotary, packed_linear
 class _SolarOpen2Attention(_PartialRotaryAttention):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
+        self.g_proj = None
         if config["use_gqa_gate"]:
             self.g_proj = packed_linear(
                 config, config["hidden_size"], heads * head_dim, group, config["use_gqa_gate_bias"],
@@ -20,7 +21,7 @@ class _SolarOpen2Attention(_PartialRotaryAttention):
 
     def attention_context(self, x, q, k, v, mask):
         output = super().attention_context(x, q, k, v, mask)
-        if hasattr(self, "g_proj"):
+        if self.g_proj is not None:
             gate = self.g_proj(x).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
             output = output * gate.sigmoid()
         return output

@@ -11,6 +11,7 @@ from torch import nn
 
 from .llama import _MLP, StandaloneQwen3
 from .mixtral import SparseExpertMLP, normalize_expert_index
+from .model_config import rotary_parameters
 from .qwen2_vl import (
     StandaloneQwen2VL,
     _Attention,
@@ -28,7 +29,8 @@ from .qwen3_vl_ops import (
     interleaved_multimodal_rotary,
     timestamped_video_grids,
 )
-from .qwen4 import QWEN4_TEXT_TYPES, StandaloneQwen4, qwen4_text_only
+from .qwen4 import StandaloneQwen4
+from .qwen4_metadata import QWEN4_TEXT_TYPES, qwen4_text_only
 from .qwen4_ple import normalize_ple_index
 from .qwen_hybrid import StandaloneQwenHybrid
 
@@ -60,7 +62,7 @@ class Qwen3VisionTower(nn.Module):
             raise ValueError("Expected a square Qwen3-VL position table")
         self.blocks = nn.ModuleList(_Block(config) for _ in range(config.depth))
         self.merger = Qwen3VLVisionPatchMerger(config)
-        self.deepstack_visual_indexes = tuple(getattr(config, "deepstack_visual_indexes", ()))
+        self.deepstack_visual_indexes = tuple(config.deepstack_visual_indexes)
         self.deepstack_merger_list = nn.ModuleList(
             Qwen3VLVisionPatchMerger(config, True) for _ in self.deepstack_visual_indexes
         )
@@ -197,7 +199,7 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
             quantization_config=config.get("quantization_config"),
         )
         if self.default_theta is not None:
-            rope = dict(text.get("rope_parameters") or text.get("rope_scaling") or {})
+            rope = dict(rotary_parameters(text))
             rope.setdefault("rope_theta", text.get("rope_theta", self.default_theta))
             text["rope_parameters"] = rope
         self.image_token_id = config.get("image_token_id", self.media_token_ids[0])

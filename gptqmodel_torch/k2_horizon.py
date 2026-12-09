@@ -9,7 +9,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .attention import bounded_math_attention
+from .attention import BoundedMathAttention
 from .llama import (
     _MLP,
     CUDA_PROJECTION_TILE_ROWS,
@@ -47,7 +47,7 @@ def _route(tokens, router, config, top_k, *, normalize):
     return (weights * config["router_scaling_factor"]).to(tokens.dtype), selected
 
 
-class _HorizonAttention(_Attention):
+class _HorizonAttention(BoundedMathAttention, _Attention):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.rope_width = config["rope_head_dim"]
@@ -82,13 +82,6 @@ class _HorizonAttention(_Attention):
             return torch.cat((first, left[..., width:], second, right[..., width:]), -1)
 
         return rotate(q), rotate(k)
-
-    def attend(self, q, k, v, mask):
-        if q.dtype in (torch.float16, torch.bfloat16):
-            # Fused attention rounds a visible prefix differently when the
-            # request is split. The difference can change subsequent tokens.
-            return bounded_math_attention(q, k, v, mask, self.scale)
-        return super().attend(q, k, v, mask)
 
     def attention_context(self, x, q, k, v, mask):
         context = super().attention_context(x, q, k, v, mask)

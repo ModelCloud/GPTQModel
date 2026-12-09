@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """MiMo V2's fused-projection text decoder and release checkpoint format."""
 
+from .mimo_v2_config import mimo_v2_fused_config
 from .mimo_v2_flash import _MiMoV2Attention, _MiMoV2Layer, _MiMoV2TextDecoder
 
 
@@ -31,15 +32,10 @@ class _MiMoV2FusedDecoder(_MiMoV2TextDecoder):
     family = "mimo_v2"
     layer_class = _MiMoV2FusedLayer
 
+    normalize_config = staticmethod(mimo_v2_fused_config)
+
     def __init__(self, config):
-        if config.get("attention_projection_layout") != "fused_qkv":
-            raise ValueError("Standalone MiMo V2 requires fused_qkv attention projections")
-        if config.get("layer_types") is None and config.get("hybrid_layer_pattern") is None:
-            raise ValueError("Standalone MiMo V2 requires an explicit attention schedule")
-        super().__init__({
-            "num_attention_heads": 128, "num_key_value_heads": 8, "n_routed_experts": 384,
-            "attention_value_scale": 0.612, "rope_theta": 10_000_000, **config,
-        })
+        super().__init__(config)
         tp = self.config["num_key_value_heads"]
         self.fp8_row_segments = {}
         self.fp8_row_orders = {}

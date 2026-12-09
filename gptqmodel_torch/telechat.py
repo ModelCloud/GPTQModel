@@ -11,14 +11,13 @@ from torch.nn import functional as F
 from .falcon import _Transformer
 from .llama import (
     _Attention,
-    _positive_float,
-    _positive_int,
     _RMSNorm,
     _StandaloneDecoder,
     packed_group_size,
     packed_linear,
 )
 from .llama_layers import GatedMLP
+from .model_config import telechat_config
 from .nn import rotary_cos_sin
 
 
@@ -87,43 +86,15 @@ class StandaloneTelechat(_StandaloneDecoder):
 
     def __init__(self, config):
         nn.Module.__init__(self)
-        if config.get("model_type") != self.family or config.get("architectures") not in (
-            None, [], ["TelechatForCausalLM"], ["Telechat2ForCausalLM"], ["TeleChat2ForCausalLM"],
-        ):
-            raise ValueError("Expected a TeleChat causal language model")
-        cfg = self.config = {
-            "layer_norm_epsilon": 1e-5,
-            "training_seqlen": 8192,
-            "base_seqlen": 4096,
-            "rope_theta": 10000.0,
-            "apply_residual_connection_post_layernorm": False,
-            **config,
-        }
-        layers = _positive_int(config.get("n_layer", config.get("num_hidden_layers")), "n_layer")
-        heads = _positive_int(config.get("n_head", config.get("num_attention_heads")), "n_head")
-        width = _positive_int(config.get("n_embed", config.get("hidden_size")), "hidden_size")
-        vocab = _positive_int(config.get("vocab_size"), "vocab_size")
-        kv_heads = _positive_int(config.get("num_key_value_heads") or heads, "num_key_value_heads")
-        self.head_dim = width // heads
-        if heads % kv_heads or width % heads or self.head_dim <= 2 or self.head_dim % 2:
-            raise ValueError("Invalid TeleChat grouped attention geometry")
-        for name in ("training_seqlen", "base_seqlen", "ffn_hidden_size"):
-            _positive_int(cfg[name], name)
-        _positive_float(cfg["rope_theta"], "rope_theta")
-        eps = _positive_float(cfg["layer_norm_epsilon"], "layer_norm_epsilon")
-        policy = cfg.get("telechat_rope_policy") or ("modern" if "rope_theta" in config else "legacy")
-        if policy not in ("modern", "legacy"):
-            raise ValueError("Invalid TeleChat rotary policy")
-        precision = cfg.get("telechat_rope_precision") or (
-            str(cfg.get("dtype", cfg.get("torch_dtype", "float16"))).removeprefix("torch.")
-            if policy == "modern" else "float16"
-        )
-        self.bf16_rotary = precision == "bfloat16"
-        cfg.update(hidden_size=width, num_attention_heads=heads, num_key_value_heads=kv_heads, num_hidden_layers=layers)
+        cfg = self.config = telechat_config(config)
+        layers, width, vocab = cfg["num_hidden_layers"], cfg["hidden_size"], cfg["vocab_size"]
+        self.head_dim = cfg["head_dim"]
+        eps = cfg["layer_norm_epsilon"]
+        self.bf16_rotary = cfg["telechat_rope_precision"] == "bfloat16"
         group = packed_group_size(cfg)
         self.transformer = _Transformer()
         self.transformer.word_embeddings = nn.Embedding(vocab, width)
-        self.transformer.word_embeddings_layernorm = _RMSNorm(width, eps) if cfg.get("embed_layernorm") else nn.Identity()
+        self.transformer.word_embeddings_layernorm = _RMSNorm(width, eps) if cfg["embed_layernorm"] else nn.Identity()
         self.transformer.h = nn.ModuleList(_TelechatLayer(cfg, i, self.head_dim, group) for i in range(layers))
         self.transformer.ln_f = _RMSNorm(width, eps)
         self.lm_head = nn.Linear(width, vocab, bias=False)

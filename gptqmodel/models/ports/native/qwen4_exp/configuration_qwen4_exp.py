@@ -14,7 +14,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
@@ -174,6 +173,7 @@ class Qwen4ExpTextConfig(PreTrainedConfig):
                 "indexed_attention" if layer == "full_attention" else layer for layer in self.layer_types
             ]
 
+        self.output_gate_type = self.output_gate_type or self.hidden_act
         super().__post_init__(**kwargs)
 
     def validate_architecture(self):
@@ -181,9 +181,8 @@ class Qwen4ExpTextConfig(PreTrainedConfig):
         unsupported_layer_types = sorted(set(self.layer_types) - {"linear_attention", "indexed_attention"})
         if unsupported_layer_types:
             raise ValueError(f"Unsupported Qwen4-Exp layer types: {unsupported_layer_types}.")
-        output_gate_type = self.output_gate_type or self.hidden_act
-        if output_gate_type not in {"sigmoid", "silu"}:
-            raise ValueError(f"Unsupported Qwen4-Exp output gate activation: {output_gate_type}.")
+        if self.output_gate_type not in {"sigmoid", "silu"}:
+            raise ValueError(f"Unsupported Qwen4-Exp output gate activation: {self.output_gate_type}.")
         if self.hc_count <= 1:
             raise ValueError(f"Qwen4-Exp requires hc_count > 1, got {self.hc_count}.")
         if self.num_experts <= 0:

@@ -10,6 +10,7 @@ from .checkpoint import CheckpointIndexView
 from .deepseek import _GroupedExpertDecoder, _LatentAttention
 from .llama import _MLP, _positive_int, _RMSNorm
 from .mixtral import apply_experts
+from .model_config import mla_config
 
 
 class _LongcatRouter(nn.Module):
@@ -125,17 +126,12 @@ class StandaloneLongcatFlash(_GroupedExpertDecoder):
                 key: "yarn" if key in ("rope_type", "type") and value == "deepseek_yarn" else value
                 for key, value in rope.items()
             }
-        super().__init__(settings)
+        super().__init__(mla_config(settings))
         self.layer_windows *= self.layer_repetitions
         self.keep_in_fp32 = {"e_score_correction_bias"} | {
             f"model.layers.{i}.mlp.router.classifier.{name}"
             for i in range(len(self.model.layers)) for name in ("weight", "bias")
         }
-
-    def run_layers(self, x, input_ids, rotations, masks, cache):
-        for layer in self.model.layers:
-            x = layer(x, rotations, masks[None], cache)
-        return x
 
     def normalize_checkpoint_index(self, index):
         causal = CheckpointIndexView({name: ref for name, ref in index.refs.items() if not name.startswith("model.mtp.")})

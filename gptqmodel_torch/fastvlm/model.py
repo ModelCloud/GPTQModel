@@ -3,7 +3,6 @@
 """Flat LLaVA-Qwen2 checkpoints with expanded visual prompts and physical KV positions."""
 
 from dataclasses import dataclass
-from types import SimpleNamespace
 
 import torch
 from torch import nn
@@ -12,6 +11,7 @@ from ..llama import StandaloneQwen2
 from ..llava import _ClipVision, _ModalPrefill, _ModalRequest
 from ..llava_config import llava_vision_config
 from ..visual_tokens import LLAVA_IMAGE_TOKEN_INDEX
+from .config import multimodal_config
 from .multimodal import LlavaMultimodalMixin
 from .vision import MobileCLIPVisionTower, build_vision_projector, clip_config, multiscale_features
 
@@ -28,8 +28,8 @@ class _ClipTower(nn.Module):
         self.input_image_size = vision["image_size"]
         self.num_patches_per_side = self.input_image_size // vision["patch_size"]
         self.scales = []
-        if getattr(config, "s2", False):
-            self.scales = sorted(int(s) for s in getattr(config, "s2_scales", "336,672,1008").split(","))
+        if config.s2:
+            self.scales = sorted(int(s) for s in config.s2_scales.split(","))
             if self.scales[0] != self.input_image_size or any(s % self.input_image_size for s in self.scales):
                 raise ValueError("S2 scales must be multiples of the configured CLIP image size")
         self.hidden_size = vision["hidden_size"] * max(len(self.scales), 1)
@@ -87,18 +87,8 @@ class StandaloneLlavaQwen2(LlavaMultimodalMixin, StandaloneQwen2):
         text.pop("vision_config", None)
         super().__init__(text)
         self.config = {**self.config, **config}
-        mm = {
-            "mm_vision_tower": config.get("vision_tower", "mobileclip_l_1024"),
-            "mm_hidden_size": 3072,
-            "mm_projector_type": "mlp2x_gelu",
-            "mm_patch_merge_type": "flat",
-            "mm_vision_select_layer": -2,
-            "mm_vision_select_feature": "patch",
-            "vision_config": None,
-            "tokenizer_padding_side": "right",
-            **config,
-        }
-        self._mm = SimpleNamespace(**mm)
+        self._mm = multimodal_config(config)
+        self.model.vision_tower = None
         if self._mm.mm_vision_tower is not None:
             tower = (
                 MobileCLIPVisionTower(self._mm)
@@ -118,7 +108,7 @@ class StandaloneLlavaQwen2(LlavaMultimodalMixin, StandaloneQwen2):
         return self._mm
 
     def get_vision_tower(self):
-        return getattr(self.model, "vision_tower", None)
+        return self.model.vision_tower
 
     def continuous_dispatch(self, **kwargs):
         engine = super().continuous_dispatch(**kwargs)
