@@ -3,9 +3,9 @@
 """Granite hybrid decoder with shared and routed feed-forward branches."""
 
 from types import SimpleNamespace
+
 import torch
 from torch import nn
-from gptqmodel_torch.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.masking_utils import create_causal_mask, create_recurrent_attention_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
@@ -13,6 +13,8 @@ from transformers.modeling_outputs import MoeModelOutputWithPast
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..granitemoe import modeling_granitemoe as granite
 from ..zamba2.modeling_zamba2 import Zamba2MambaMixer, Zamba2RMSNormGated
@@ -181,8 +183,7 @@ class GraniteMoeHybridModel(GraniteMoeHybridPreTrainedModel):
                 use_cache=use_cache,
                 **kwargs,
             )
-        output_class = getattr(self, "output_class", MoeModelOutputWithPast)
-        return output_class(last_hidden_state=self.norm(x), cache=cache)
+        return self.output_class(last_hidden_state=self.norm(x), cache=cache)
 
 
 class GraniteMoeHybridForCausalLM(GraniteMoeHybridPreTrainedModel, granite.GraniteMoeForCausalLM):

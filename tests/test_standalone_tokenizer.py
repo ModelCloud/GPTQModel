@@ -13,6 +13,9 @@ from gptqmodel_torch import load_tokenizer
     ("tokenizer.json", None, "load_serialized", {}),
     ("spiece.model", "sentencepiece", "load_sentencepiece", {"add_bos": True}),
     ("tokenizer.model", "tiktoken", "load_tiktoken", {"pattern": r"\p{L}+", "special_tokens": {"<eos>": 32}}),
+    ("vocab.json", "qwen_bpe", "load_qwen_bpe", {
+        "merges_file": "merges.txt", "tokenizer_config_file": "tokenizer_config.json",
+    }),
 ])
 def test_explicit_tokenizer_asset_uses_matching_factory(tmp_path, monkeypatch, filename, asset_format, factory, options):
     asset = tmp_path / filename

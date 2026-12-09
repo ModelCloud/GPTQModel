@@ -17,13 +17,14 @@
 """OpenAI GPT-2 configuration"""
 
 from huggingface_hub.dataclasses import strict
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
+
+from ..classification_config import DefaultClassifierDropoutConfig
 
 
 @auto_docstring(checkpoint="openai-community/gpt2")
 @strict
-class GPT2Config(PreTrainedConfig):
+class GPT2Config(DefaultClassifierDropoutConfig):
     r"""
     summary_type (`string`, *optional*, defaults to `"cls_index"`):
         Argument used when doing sequence summary, used in the models [`GPT2DoubleHeadsModel`].

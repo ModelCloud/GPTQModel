@@ -6,7 +6,7 @@ from .checkpoint import CheckpointIndexView, rename_checkpoint_keys, split_check
 from .decoder_variants import _PartialRotaryAttention
 from .deepseek import _DeepseekLayer, _fp32_router_keys, _GroupedExpertDecoder
 from .glm_config import glm4_moe_config
-from .grouped_expert_config import grouped_expert_config, sarvam_config, solar_open_config
+from .grouped_expert_config import grouped_expert_config, param2moe_config, sarvam_config, solar_open_config
 from .llama import _rotary
 
 
@@ -42,12 +42,10 @@ class StandaloneSolarOpen(_GroupedQueryExpertDecoder):
         super().__init__(solar_open_config(config))
 
 
-class StandaloneSarvamMoE(StandaloneGlm4Moe):
-    """Sarvam-30B dense source names and GLM grouped-MoE packed execution."""
-
-    def __init__(self, config):
-        super().__init__(sarvam_config(config))
-        self.config.update(model_type="sarvam_moe", architectures=config.get("architectures"))
+class _FusedGroupedQueryExpertDecoder(StandaloneGlm4Moe):
+    def __init__(self, settings, source):
+        super().__init__(settings)
+        self.config.update(model_type=source["model_type"], architectures=source.get("architectures"))
 
     def normalize_checkpoint_index(self, index):
         def canonical(name):
@@ -59,7 +57,7 @@ class StandaloneSarvamMoE(StandaloneGlm4Moe):
                     .replace(".self_attn.key_layernorm.", ".self_attn.k_norm.")
                     .replace(".mlp.gate.expert_bias", ".mlp.gate.e_score_correction_bias"))
 
-        index = rename_checkpoint_keys(index, canonical, "Sarvam MoE")
+        index = rename_checkpoint_keys(index, canonical, self.config["model_type"])
         refs = dict(index.refs)
         kv = self.config["num_key_value_heads"] * self.head_dim
         rows = (("q_proj", self.config["num_attention_heads"] * self.head_dim), ("k_proj", kv), ("v_proj", kv))
@@ -71,3 +69,17 @@ class StandaloneSarvamMoE(StandaloneGlm4Moe):
         if refs.keys() != index.refs.keys():
             index = CheckpointIndexView(refs)
         return super().normalize_checkpoint_index(index)
+
+
+class StandaloneSarvamMoE(_FusedGroupedQueryExpertDecoder):
+    """Sarvam-30B dense source names and GLM grouped-MoE packed execution."""
+
+    def __init__(self, config):
+        super().__init__(sarvam_config(config), config)
+
+
+class StandaloneParam2Moe(_FusedGroupedQueryExpertDecoder):
+    """BharatGen Param2MoE with full-head rotary embeddings and a tied output head."""
+
+    def __init__(self, config):
+        super().__init__(param2moe_config(config), config)

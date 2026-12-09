@@ -289,7 +289,7 @@ class GPTBigCodeForTokenClassification(GenericForTokenClassification, GPTBigCode
         GPTBigCodePreTrainedModel.__init__(self, config)
         self.num_labels = config.num_labels
         self.transformer = GPTBigCodeModel(config)
-        self.dropout = nn.Dropout(getattr(config, "classifier_dropout", None) or 0.1)
+        self.dropout = nn.Dropout(config.classifier_dropout)
         self.classifier = nn.Linear(config.hidden_size, config.num_labels)
         self.post_init()
 

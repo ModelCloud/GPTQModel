@@ -16,10 +16,10 @@
 """Ministral model configuration"""
 
 from huggingface_hub.dataclasses import strict
-
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring, logging
+
+from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 
 
 logger = logging.get_logger(__name__)
@@ -27,7 +27,7 @@ logger = logging.get_logger(__name__)
 
 @auto_docstring(checkpoint="mistralai/Ministral-3-8B-Base-2512")
 @strict
-class Ministral3Config(PreTrainedConfig):
+class Ministral3Config(TokenClassificationConfig):
     r"""
     Example:
 

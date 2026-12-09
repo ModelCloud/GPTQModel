@@ -7,7 +7,6 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
-from gptqmodel_torch.activations import ACT2FN
 from transformers.cache_utils import DynamicCache, KVSharingDict
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_masks_for_generate, create_sliding_window_causal_mask
@@ -24,6 +23,8 @@ from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..auto import NativePreTrainedModel
 from ..gemma3.modeling_gemma3 import (
@@ -58,8 +59,8 @@ class Gemma4UnifiedTextAttention(nn.Module):
         self.head_dim = layer.head_dim
         self.attention_dropout = config.attention_dropout
         self.num_key_value_groups = layer.num_attention_heads // layer.num_key_value_heads
-        self.use_alternative_attention = getattr(config, "attention_k_eq_v", False) and not self.is_sliding
-        first_shared = config.num_hidden_layers - getattr(config, "num_kv_shared_layers", 0)
+        self.use_alternative_attention = config.attention_k_eq_v and not self.is_sliding
+        first_shared = config.num_hidden_layers - config.num_kv_shared_layers
         self.is_kv_shared_layer = layer_idx >= first_shared
         self.store_full_length_kv = (
             not self.is_kv_shared_layer and self.layer_type not in config.layer_types[layer_idx + 1 : first_shared]
@@ -117,12 +118,8 @@ class Gemma4UnifiedTextAttention(nn.Module):
 
 
 class Gemma4UnifiedTextMLP(nn.Module):
-    def __init__(self, config, layer_idx):
+    def __init__(self, config, width):
         super().__init__()
-        wide = getattr(config, "use_double_wide_mlp", False) and layer_idx >= config.num_hidden_layers - getattr(
-            config, "num_kv_shared_layers", 0
-        )
-        width = config.per_layer_config[layer_idx].intermediate_size * (2 if wide else 1)
         self.gate_proj = nn.Linear(config.hidden_size, width, bias=False)
         self.up_proj = nn.Linear(config.hidden_size, width, bias=False)
         self.down_proj = nn.Linear(width, config.hidden_size, bias=False)
@@ -136,7 +133,10 @@ class Gemma4UnifiedTextDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.self_attn = Gemma4UnifiedTextAttention(config, layer_idx)
-        self.mlp = Gemma4UnifiedTextMLP(config, layer_idx)
+        width = config.per_layer_config[layer_idx].intermediate_size
+        if config.use_double_wide_mlp and layer_idx >= config.num_hidden_layers - config.num_kv_shared_layers:
+            width *= 2
+        self.mlp = Gemma4UnifiedTextMLP(config, width)
         for name in (
             "input_layernorm",
             "post_attention_layernorm",

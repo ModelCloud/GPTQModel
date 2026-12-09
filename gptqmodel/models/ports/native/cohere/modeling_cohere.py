@@ -18,6 +18,7 @@ from transformers.utils.output_capturing import capture_outputs
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
+from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
 
 from ..auto import NativePreTrainedModel
 from .configuration_cohere import CohereConfig
@@ -52,7 +53,7 @@ class CohereRotaryEmbedding(nn.Module):
 
     @staticmethod
     def compute_default_rope_parameters(config, device=None, seq_len=None):
-        width = getattr(config, "head_dim", config.hidden_size // config.num_attention_heads)
+        width = config.head_dim
         exponent = torch.arange(0, width, 2, device=device, dtype=torch.float32) / width
         return (config.rope_parameters["rope_theta"] ** exponent).reciprocal(), 1.0
 
@@ -62,10 +63,6 @@ class CohereRotaryEmbedding(nn.Module):
         phase = position_ids.float().unsqueeze(-1) * self.inv_freq.float()
         phase = phase.repeat_interleave(2, dim=-1)
         return tuple((wave(phase) * self.attention_scaling).to(x.dtype) for wave in (torch.cos, torch.sin))
-
-
-def rotate_half(x):
-    return torch.stack((-x[..., 1::2], x[..., ::2]), dim=-1).flatten(-2)
 
 
 def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
@@ -86,7 +83,7 @@ class CohereAttention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.head_dim = getattr(config, "head_dim", config.hidden_size // config.num_attention_heads)
+        self.head_dim = config.head_dim
         self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout

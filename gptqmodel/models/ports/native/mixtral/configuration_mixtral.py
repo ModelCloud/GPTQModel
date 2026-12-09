@@ -16,15 +16,15 @@
 """Mixtral model configuration"""
 
 from huggingface_hub.dataclasses import strict
-
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
+
+from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 
 
 @auto_docstring(checkpoint="mistralai/Mixtral-8x7B-v0.1")
 @strict
-class MixtralConfig(PreTrainedConfig):
+class MixtralConfig(TokenClassificationConfig):
     r"""
     Example:
 

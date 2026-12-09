@@ -15,15 +15,16 @@
 # limitations under the License.
 
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..decoder_geometry import InferredHeadDim
+
 
 @auto_docstring(checkpoint="allenai/Olmo-3-7B-Instruct")
 @strict
-class Olmo3Config(PreTrainedConfig):
+class Olmo3Config(InferredHeadDim, PreTrainedConfig):
     r"""
     Example:
 
@@ -62,6 +63,7 @@ class Olmo3Config(PreTrainedConfig):
     intermediate_size: int = 11008
     num_hidden_layers: int = 32
     num_attention_heads: int = 32
+    head_dim: int | None = None
     num_key_value_heads: int | None = None
     hidden_act: str = "silu"
     max_position_embeddings: int = 2048

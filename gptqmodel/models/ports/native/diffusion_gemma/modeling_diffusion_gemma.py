@@ -121,7 +121,7 @@ class DiffusionGemmaEncoderTextLayer(Gemma4TextDecoderLayer):
         nn.Module.__init__(self)
         self.hidden_size_per_layer_input = 0
         self.self_attn = DiffusionGemmaAttention(config, layer_idx, decoder)
-        self.mlp = Gemma4UnifiedTextMLP(config, layer_idx)
+        self.mlp = Gemma4UnifiedTextMLP(config, config.per_layer_config[layer_idx].intermediate_size)
         size = config.hidden_size
         for name in (
             "input_layernorm",

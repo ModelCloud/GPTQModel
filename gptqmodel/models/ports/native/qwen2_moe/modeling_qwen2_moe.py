@@ -14,10 +14,9 @@ from transformers.modeling_layers import (
     GenericForTokenClassification,
     GradientCheckpointingLayer,
 )
-from transformers.modeling_outputs import MoeCausalLMOutputWithPast, MoeModelOutputWithPast
+from transformers.modeling_outputs import MoeModelOutputWithPast
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
-from transformers.utils import can_return_tuple
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
@@ -31,6 +30,9 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 from gptqmodel_torch.router_loss import load_balancing_loss_func as load_balancing_loss_func
 
 from ..auto import NativePreTrainedModel
+from ..causal_lm_forward import RoutedCausalLMForward
+from ..decoder_forward import PreNormDecoderForward
+from ..expert_forward import GatedExpertsForward
 from .configuration_qwen2_moe import Qwen2MoeConfig
 
 
@@ -47,8 +49,8 @@ class Qwen2MoeRotaryEmbedding(nn.Module):
 
     @staticmethod
     def compute_default_rope_parameters(config, **kwargs):
-        powers = torch.arange(0, getattr(config, "head_dim", config.hidden_size // config.num_attention_heads), 2, dtype=torch.float32, device=kwargs.get("device"))
-        return 1 / (config.rope_parameters["rope_theta"] ** (powers / getattr(config, "head_dim", config.hidden_size // config.num_attention_heads))), 1.0
+        powers = torch.arange(0, config.head_dim, 2, dtype=torch.float32, device=kwargs.get("device"))
+        return 1 / (config.rope_parameters["rope_theta"] ** (powers / config.head_dim)), 1.0
 
     @torch.no_grad()
     @dynamic_rope_update
@@ -63,7 +65,7 @@ class Qwen2MoeAttention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.head_dim = getattr(config, "head_dim", config.hidden_size // config.num_attention_heads)
+        self.head_dim = config.head_dim
         self.scaling = self.head_dim ** -0.5
         self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
         self.attention_dropout = config.attention_dropout
@@ -114,7 +116,7 @@ class Qwen2MoeRMSNorm(LlamaRMSNorm):
 
 
 @use_experts_implementation
-class Qwen2MoeExperts(nn.Module):
+class Qwen2MoeExperts(GatedExpertsForward, nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -124,19 +126,6 @@ class Qwen2MoeExperts(nn.Module):
         self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, 2 * self.intermediate_dim, self.hidden_dim))
         self.down_proj = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
         self.act_fn = ACT2FN[config.hidden_act]
-
-    def forward(self, hidden_states, top_k_index, top_k_weights):
-        output = torch.zeros_like(hidden_states)
-        slots = top_k_index.transpose(0, 1)
-        for expert in range(self.num_experts):
-            rank, tokens = torch.where(slots == expert)
-            if tokens.numel() == 0:
-                continue
-            gate, up = nn.functional.linear(hidden_states[tokens], self.gate_up_proj[expert]).chunk(2, dim=-1)
-            update = nn.functional.linear(self.act_fn(gate) * up, self.down_proj[expert])
-            weighted = update * top_k_weights[tokens, rank, None]
-            output.index_add_(0, tokens, weighted.to(output.dtype))
-        return output
 
 
 class Qwen2MoeTopKRouter(nn.Module):
@@ -174,7 +163,7 @@ class Qwen2MoeSparseMoeBlock(nn.Module):
         return result.reshape_as(hidden_states)
 
 
-class Qwen2MoeDecoderLayer(GradientCheckpointingLayer):
+class Qwen2MoeDecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
@@ -184,13 +173,6 @@ class Qwen2MoeDecoderLayer(GradientCheckpointingLayer):
         self.mlp = Qwen2MoeSparseMoeBlock(config) if sparse else Qwen2MoeMLP(config)
         self.input_layernorm = Qwen2MoeRMSNorm(self.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = Qwen2MoeRMSNorm(self.hidden_size, config.rms_norm_eps)
-
-    def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=False,
-                position_embeddings=None, **kwargs):
-        update, _ = self.self_attn(self.input_layernorm(hidden_states), position_embeddings=position_embeddings,
-                                   attention_mask=attention_mask, cache=cache, position_ids=position_ids, **kwargs)
-        hidden_states = hidden_states + update
-        return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
 
 
 class Qwen2MoePreTrainedModel(NativePreTrainedModel):
@@ -250,7 +232,7 @@ class Qwen2MoeModel(Qwen2MoePreTrainedModel):
         return MoeModelOutputWithPast(last_hidden_state=self.norm(hidden), cache=cache)
 
 
-class Qwen2MoeForCausalLM(Qwen2MoePreTrainedModel, GenerationMixin):
+class Qwen2MoeForCausalLM(RoutedCausalLMForward, Qwen2MoePreTrainedModel, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -265,24 +247,6 @@ class Qwen2MoeForCausalLM(Qwen2MoePreTrainedModel, GenerationMixin):
         self.vocab_size = config.vocab_size
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
         self.post_init()
-
-    @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
-    @can_return_tuple
-    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
-                labels=None, use_cache=None, output_router_logits=None, logits_to_keep=0, **kwargs):
-        if output_router_logits is None:
-            output_router_logits = self.config.output_router_logits
-        output = self.model(output_router_logits=output_router_logits, input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
-                            cache=cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs)
-        logits = self.lm_head(slice_logits_to_keep(output.last_hidden_state, logits_to_keep))
-        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs) if labels is not None else None
-        aux_loss = None
-        if output_router_logits:
-            aux_loss = load_balancing_loss_func(output.router_logits, self.num_experts, self.num_experts_per_tok, attention_mask)
-            if loss is not None:
-                loss = loss + self.router_aux_loss_coef * aux_loss.to(loss.device)
-        return MoeCausalLMOutputWithPast(loss=loss, aux_loss=aux_loss, router_logits=output.router_logits, logits=logits, cache=output.cache,
-                                      hidden_states=output.hidden_states, attentions=output.attentions)
 
 
 class Qwen2MoeForSequenceClassification(GenericForSequenceClassification, Qwen2MoePreTrainedModel):
