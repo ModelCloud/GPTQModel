@@ -7,12 +7,11 @@ import math
 import torch
 from torch import nn
 
+from .grouped_expert_config import afmoe_config
 from .llama import (
     _MLP,
     _Attention,
     _Layer,
-    _positive_float,
-    _positive_int,
     _RMSNorm,
     _StandaloneDecoder,
     packed_linear,
@@ -100,36 +99,7 @@ class StandaloneAfmoe(_StandaloneDecoder):
     keep_in_fp32 = ("expert_bias",)
 
     def __init__(self, config):
-        config = {
-            "num_attention_heads": 16, "head_dim": 128, "num_dense_layers": 1, "rms_norm_eps": 1e-5,
-            "num_experts": 64, "num_experts_per_tok": 6, "num_shared_experts": 2, "moe_intermediate_size": 1408,
-            "global_attn_every_n_layers": 4, "sliding_window": 1024, "mup_enabled": False,
-            "score_func": "sigmoid", "route_norm": True, "route_scale": 1.0, **config,
-        }
-        layers = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
-        if config.get("layer_types") is None:
-            period = _positive_int(config["global_attn_every_n_layers"], "global_attn_every_n_layers")
-            config["layer_types"] = [
-                "full_attention" if (index + 1) % period == 0 else "sliding_attention" for index in range(layers)
-            ]
-        dense = config["num_dense_layers"]
-        if type(dense) is not int or not 0 <= dense <= layers:
-            raise ValueError("num_dense_layers must be between zero and num_hidden_layers")
-        if config.get("mlp_bias") or type(config["mup_enabled"]) is not bool:
-            raise ValueError("AFMoE requires bias-free MLP projections and a boolean mup_enabled")
-        if dense < layers:
-            count = _positive_int(config["num_experts"], "num_experts")
-            if _positive_int(config["num_experts_per_tok"], "num_experts_per_tok") > count:
-                raise ValueError("num_experts_per_tok exceeds num_experts")
-            _positive_int(config["moe_intermediate_size"], "moe_intermediate_size")
-            shared = config["num_shared_experts"]
-            if type(shared) is not int or shared < 0:
-                raise ValueError("num_shared_experts must be a nonnegative integer")
-            if config["score_func"] not in ("sigmoid", "softmax") or type(config["route_norm"]) is not bool:
-                raise ValueError("AFMoE requires sigmoid or softmax routing and a boolean route_norm")
-            _positive_float(config["route_scale"], "route_scale")
-            if any(config.get(key, 1) != 1 for key in ("num_expert_groups", "num_limited_groups", "n_group", "topk_group")):
-                raise ValueError("Grouped AFMoE expert routing is unsupported")
+        config = afmoe_config(config)
         super().__init__(config)
         self.embedding_scale = math.sqrt(config["hidden_size"]) if config["mup_enabled"] else 1.0
 
