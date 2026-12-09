@@ -17,15 +17,15 @@
 """Phi-3 model configuration"""
 
 from huggingface_hub.dataclasses import strict
-
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
+
+from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 
 
 @auto_docstring(checkpoint="microsoft/Phi-3-mini-4k-instruct")
 @strict
-class Phi3Config(PreTrainedConfig):
+class Phi3Config(TokenClassificationConfig):
     r"""
     original_max_position_embeddings (`int`, *optional*, defaults to 4096):
         The maximum sequence length that this model was trained with. This is used to determine the size of the
