@@ -6,21 +6,22 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
-from gptqmodel_torch.activations import ACT2FN
 from transformers.generation import GenerationMixin
 from transformers.modeling_outputs import CausalLMOutputWithPast, MoeCausalLMOutputWithPast
 from transformers.utils.generic import can_return_tuple
 
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.router_loss import load_balancing_loss_func
+
 from .._qwen_hybrid import HybridMoE
 from ..qwen3.modeling_qwen3 import Qwen3Model
-from ..qwen3_moe.modeling_qwen3_moe import load_balancing_loss_func
 from ..qwen3_vl_moe.modeling_qwen3_vl_moe import Qwen3VLMoeTextDecoderLayer
+from .base import Qwen3OmniMoePreTrainedModel, Qwen3OmniMoeThinkerTextPreTrainedModel
 from .configuration_qwen3_omni_moe import (
     Qwen3OmniMoeTalkerCodePredictorConfig,
     Qwen3OmniMoeTalkerConfig,
     Qwen3OmniMoeTalkerTextConfig,
 )
-from .base import Qwen3OmniMoePreTrainedModel, Qwen3OmniMoeThinkerTextPreTrainedModel
 from .thinker import Qwen3OmniMoeThinkerTextModel
 
 

@@ -29,6 +29,7 @@ from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 from gptqmodel_torch.nn import softmax_expert_topk
+from gptqmodel_torch.router_loss import load_balancing_loss_func as load_balancing_loss_func
 
 from ..auto import NativePreTrainedModel
 from .configuration_qwen3_moe import Qwen3MoeConfig
@@ -167,22 +168,6 @@ class Qwen3MoeSparseMoeBlock(nn.Module):
         _, weights, indices = self.gate(flat)
         result = self.experts(flat, indices, weights)
         return result.reshape_as(hidden_states)
-
-
-def load_balancing_loss_func(gate_logits, num_experts=None, top_k=2, attention_mask=None):
-    if not isinstance(gate_logits, tuple) or not gate_logits:
-        return 0
-    logits = torch.cat([part.to(gate_logits[0].device) for part in gate_logits])
-    probabilities = logits.softmax(dim=-1)
-    assignments = nn.functional.one_hot(probabilities.topk(top_k, dim=-1).indices, num_classes=num_experts).float()
-    if attention_mask is None:
-        frequency = assignments.mean(dim=0)
-        importance = probabilities.mean(dim=0)
-    else:
-        mask = attention_mask.reshape(-1).repeat(logits.shape[0] // attention_mask.numel()).to(device=logits.device, dtype=torch.float32)
-        frequency = (assignments * mask[:, None, None]).sum(0) / mask.sum()
-        importance = (probabilities * mask[:, None]).sum(0) / mask.sum()
-    return (frequency * importance).sum() * num_experts
 
 
 class Qwen3MoeDecoderLayer(GradientCheckpointingLayer):

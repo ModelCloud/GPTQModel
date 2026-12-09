@@ -350,7 +350,7 @@ class ConditionalGeneration(Qwen2PreTrainedModel, GenerationMixin):
 
     @staticmethod
     def router_auxiliary_loss(router_logits, expert_count, top_k, attention_mask):
-        from .qwen3_moe.modeling_qwen3_moe import load_balancing_loss_func
+        from gptqmodel_torch.router_loss import load_balancing_loss_func
 
         return load_balancing_loss_func(router_logits, expert_count, top_k, attention_mask)
 
