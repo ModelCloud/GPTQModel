@@ -523,17 +523,11 @@ def _as_namespace(config_like):
     return config_like
 
 
-def _parse_maybe_list(value: str | int, length: int) -> list[int]:
-    if isinstance(value, str) and "-" in value:
-        return [int(x) for x in value.split("-")]
-    return [int(value)] * length
-
-
 def _build_speech_embeddings(config) -> nn.ModuleList:
     audio_channels = config.audio_channels
     input_local_dim = config.input_local_dim
-    speech_empty_ids = _parse_maybe_list(config.speech_zeroemb_idx, audio_channels)
-    speech_vocab_sizes = _parse_maybe_list(config.speech_vocab_size, audio_channels)
+    speech_empty_ids = config.speech_zeroemb_idx
+    speech_vocab_sizes = config.speech_vocab_size
     return nn.ModuleList(
         [
             nn.Embedding(speech_vocab_sizes[i], input_local_dim, padding_idx=speech_empty_ids[i])

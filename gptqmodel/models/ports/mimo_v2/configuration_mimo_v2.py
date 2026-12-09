@@ -63,6 +63,14 @@ def _to_plain_dict(value):
     raise TypeError(f"Unsupported config value type: {type(value)!r}")
 
 
+def _speech_channels(value, count):
+    if isinstance(value, (list, tuple)):
+        return [int(item) for item in value]
+    if isinstance(value, str) and "-" in value:
+        return [int(item) for item in value.split("-")]
+    return [int(value)] * count
+
+
 class MiMoV2Config(PretrainedConfig):
 
     model_type = "mimo_v2"
@@ -241,6 +249,9 @@ class MiMoV2Config(PretrainedConfig):
             self.audio_config.setdefault("add_post_norm", True)
             self.audio_config.setdefault("projection_layers", 2)
         self.processor_config = _to_plain_dict(processor_config)
+        if self.audio_config:
+            for field in ("speech_zeroemb_idx", "speech_vocab_size"):
+                self.audio_config[field] = _speech_channels(self.audio_config[field], self.audio_config["audio_channels"])
         self.image_token_id = image_token_id
         self.video_token_id = video_token_id
         self.vision_start_token_id = vision_start_token_id
