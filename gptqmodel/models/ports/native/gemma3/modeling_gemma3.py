@@ -4,19 +4,31 @@
 
 import torch
 from torch import nn
-from gptqmodel_torch.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
-from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask, create_masks_for_generate
-from transformers.modeling_layers import GenericForSequenceClassification, GenericForTokenClassification, GradientCheckpointingLayer
-from transformers.modeling_outputs import (BaseModelOutputWithPast, BaseModelOutputWithPooling, CausalLMOutputWithPast,
-                                           MultimodalBaseModelOutputWithPast, MultimodalCausalLMOutputWithPast)
+from transformers.masking_utils import create_causal_mask, create_masks_for_generate, create_sliding_window_causal_mask
+from transformers.modeling_layers import (
+    GenericForSequenceClassification,
+    GradientCheckpointingLayer,
+)
+from transformers.modeling_outputs import (
+    BaseModelOutputWithPast,
+    CausalLMOutputWithPast,
+    MultimodalBaseModelOutputWithPast,
+    MultimodalCausalLMOutputWithPast,
+)
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import repeat_kv as repeat_kv
+from gptqmodel_torch.attention import softcapped_eager_attention as eager_attention_forward
+from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
+from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ..auto import AutoModel, NativePreTrainedModel
 from .configuration_gemma3 import Gemma3Config, Gemma3TextConfig
@@ -69,7 +81,7 @@ class Gemma3RotaryEmbedding(nn.Module):
 
     @staticmethod
     def compute_default_rope_parameters(config, layer_type=None, **kwargs):
-        head_dim = getattr(config, "head_dim", None) or config.hidden_size // config.num_attention_heads
+        head_dim = config.head_dim or config.hidden_size // config.num_attention_heads
         powers = torch.arange(0, head_dim, 2, device=kwargs.get("device")).float() / head_dim
         return (config.rope_parameters[layer_type]["rope_theta"] ** powers).reciprocal(), 1.0
 
@@ -81,36 +93,6 @@ class Gemma3RotaryEmbedding(nn.Module):
         phase = torch.cat([angles, angles], dim=-1)
         scale = getattr(self, layer_type + "_attention_scaling")
         return (phase.cos() * scale).to(x.dtype), (phase.sin() * scale).to(x.dtype)
-
-
-def rotate_half(x):
-    first, second = x.chunk(2, dim=-1)
-    return torch.cat((-second, first), dim=-1)
-
-
-def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
-    cosine = cos.unsqueeze(unsqueeze_dim)
-    sine = sin.unsqueeze(unsqueeze_dim)
-    return q * cosine + rotate_half(q) * sine, k * cosine + rotate_half(k) * sine
-
-
-def repeat_kv(hidden_states, n_rep):
-    return hidden_states if n_rep == 1 else hidden_states.repeat_interleave(n_rep, dim=1)
-
-
-def eager_attention_forward(module, query, key, value, attention_mask, dropout=0.0, scaling=None, softcap=None, **kwargs):
-    keys = repeat_kv(key, module.num_key_value_groups)
-    if scaling is None:
-        scaling = query.shape[-1] ** -0.5
-    scores = (query @ keys.transpose(-1, -2)) * scaling
-    if softcap is not None:
-        scores = (scores / softcap).tanh() * softcap
-    if attention_mask is not None:
-        scores = scores + attention_mask
-    weights = scores.softmax(dim=-1, dtype=torch.float32).to(query.dtype)
-    weights = nn.functional.dropout(weights, p=dropout, training=module.training)
-    context = weights @ repeat_kv(value, module.num_key_value_groups)
-    return context.transpose(1, 2).contiguous(), weights
 
 
 class Gemma3Attention(nn.Module):
