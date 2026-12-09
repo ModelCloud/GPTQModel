@@ -31,6 +31,8 @@ from transformers.vision_utils import (
     get_vision_position_ids,
 )
 
+from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
+from gptqmodel_torch.nn import rotate_half as rotate_half
 from gptqmodel_torch.qwen3_vl_ops import (
     Qwen3VLVisionMLP,
     Qwen3VLVisionPatchEmbed,
@@ -57,16 +59,6 @@ class CohereCompassMLP(CohereMLP):
 
 class CohereCompassLayerNorm(CohereLayerNorm):
     pass
-
-
-def rotate_half(x):
-    left, right = x.chunk(2, dim=-1)
-    return torch.cat((-right, left), dim=-1)
-
-
-def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
-    cos, sin = cos.unsqueeze(unsqueeze_dim), sin.unsqueeze(unsqueeze_dim)
-    return q * cos + rotate_half(q) * sin, k * cos + rotate_half(k) * sin
 
 
 class CohereCompassRotaryEmbedding(nn.Module):
