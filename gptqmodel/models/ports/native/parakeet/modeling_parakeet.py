@@ -232,8 +232,7 @@ class ParakeetPreTrainedModel(NativePreTrainedModel):
             nn.init.normal_(module.bias_v, std=std)
 
     def _get_subsampling_output_length(self, input_lengths):
-        config = getattr(self.config, "encoder_config", self.config)
-        return (input_lengths + config.subsampling_factor - 1) // config.subsampling_factor
+        return self.encoder._get_subsampling_output_length(input_lengths)
 
     def _get_output_attention_mask(self, attention_mask, target_length=None):
         lengths = self._get_subsampling_output_length(attention_mask.sum(-1))
@@ -243,6 +242,10 @@ class ParakeetPreTrainedModel(NativePreTrainedModel):
 
 
 class ParakeetEncoder(ParakeetPreTrainedModel):
+    def _get_subsampling_output_length(self, input_lengths):
+        factor = self.config.subsampling_factor
+        return (input_lengths + factor - 1) // factor
+
     _can_record_outputs = {"hidden_states": ParakeetEncoderBlock, "attentions": ParakeetEncoderAttention}
 
     def __init__(self, config):
