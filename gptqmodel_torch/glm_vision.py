@@ -12,20 +12,13 @@ from .activations import ACT2FN
 from .checkpoint import split_gate_up_index
 from .deepseek import _fp32_router_keys
 from .glm import StandaloneGlm4
-from .glm4_moe import _GLM4_MOE_DEFAULTS, StandaloneGlm4Moe
-from .llama import _positive_int, _RMSNorm
+from .glm4_moe import StandaloneGlm4Moe
+from .glm_config import glm4v_headless_config, glm4v_moe_text_config, glm_multimodal_text_config, glm_vision_config
+from .llama import _RMSNorm
 from .llama_layers import GatedMLP
 from .mixtral import normalize_expert_index
-from .model_config import rotary_parameters
 from .qwen2_vl import StandaloneQwen2VL, _Block, _MultimodalPositions, _packed_positions, _vision_grid, _vision_rotary
 from .qwen3_vl_ops import Qwen3VLVisionPatchEmbed, timestamped_video_grids
-
-
-_VISION_DEFAULTS = {
-    "depth": 24, "num_heads": 12, "hidden_size": 1536, "out_hidden_size": 4096,
-    "intermediate_size": 13696, "patch_size": 14, "temporal_patch_size": 2, "spatial_merge_size": 2,
-    "in_channels": 3, "hidden_act": "silu", "rms_norm_eps": 1e-5, "image_size": 336,
-}
 
 
 class _GlmPatchPositions(nn.Module):
@@ -63,7 +56,7 @@ class _GlmVision(nn.Module):
         self.head_dim = width // config.num_heads
         if width % config.num_heads or self.head_dim % 4:
             raise ValueError("GLM vision needs whole attention heads with two rotary axes")
-        self.theta = (options.get("rope_parameters") or {}).get("rope_theta", 10000.0)
+        self.theta = config.rope_parameters["rope_theta"]
         self.patch_embed = Qwen3VLVisionPatchEmbed(config)
         self.embeddings = _GlmPatchPositions(config.image_size // config.patch_size, width) if learned_positions else None
         self.post_conv_layernorm = _RMSNorm(width, config.rms_norm_eps) if learned_positions else nn.Identity()
@@ -71,7 +64,7 @@ class _GlmVision(nn.Module):
         self.blocks = nn.ModuleList(
             _Block(
                 block_options, width, True, norm_eps=config.rms_norm_eps, qk_norm=not learned_positions,
-                attention_bias=not learned_positions or options.get("attention_bias", False),
+                attention_bias=not learned_positions or config.attention_bias,
                 mlp_bias=not learned_positions,
             )
             for _ in range(config.depth)
@@ -108,11 +101,8 @@ class _GlmMultimodalText(_MultimodalPositions):
     default_rotary_factor = 0.5
 
     def __init__(self, config):
-        rope = dict(rotary_parameters(config))
-        self.sections = tuple(rope.pop("mrope_section", self.sections))
-        factor = config.get("partial_rotary_factor", self.default_rotary_factor)
-        rope.setdefault("partial_rotary_factor", factor)
-        super().__init__({**config, "rope_parameters": rope})
+        settings, self.sections = glm_multimodal_text_config(config, self.sections, self.default_rotary_factor)
+        super().__init__(settings)
         if len(self.sections) != 3 or any(type(n) is not int or n < 0 for n in self.sections) or (
             sum(self.sections) * 2 != self.rotary_width
         ):
@@ -122,7 +112,7 @@ class _GlmMultimodalText(_MultimodalPositions):
         self, input_ids=None, position_ids=None, attention_mask=None, cache=None, use_cache=None, *,
         inputs_embeds=None, **layer_inputs,
     ):
-        use_cache = self.config.get("use_cache", True) if use_cache is None else use_cache
+        use_cache = self.config["use_cache"] if use_cache is None else use_cache
         position_ids, attention_mask = _packed_positions(
             position_ids, attention_mask, cache, use_cache, self.layer_windows
         )
@@ -143,14 +133,20 @@ class _GlmOcrText(_GlmVisionText):
 class _GlmVisionDecoder(StandaloneQwen2VL):
     text_backbone_family = "glm4"
 
-    def _attach_glm_text(self, text, decoder, *, attention_bias):
-        self.tied_weights = bool(self.config.get("tie_word_embeddings") or text.get("tie_word_embeddings"))
-        text = {
-            **text, "model_type": self.text_backbone_family, "attention_bias": attention_bias,
-            "tie_word_embeddings": self.tied_weights,
-            "quantization_config": self.config.get("quantization_config"),
-        }
-        self.text_config = self._attach_decoder(text, decoder).config
+    learned_positions = True
+
+    def __init__(self, config):
+        nn.Module.__init__(self)
+        self.config = glm_vision_config(config, self.family, self.architecture)
+        text = self.config["text_config"]
+        vision = self.config["vision_config"]
+        self.tied_weights = self.config["tie_word_embeddings"]
+        self.image_token_id = self.config["image_token_id"]
+        self.video_token_id = self.config["video_token_id"]
+        self.tokens_per_second = None if self.learned_positions else vision["tokens_per_second"]
+        self.model = nn.Module()
+        self.model.visual = _GlmVision(vision, learned_positions=self.learned_positions)
+        self.text_config = self._attach_decoder({**text, "model_type": self.text_backbone_family}, self.text_decoder).config
 
     def normalize_checkpoint_index(self, index):
         return split_gate_up_index(super().normalize_checkpoint_index(index), self.text_config, layers="model.language_model.layers")
@@ -160,74 +156,22 @@ class StandaloneGlmOcr(_GlmVisionDecoder):
     family = "glm_ocr"
     architecture = "GlmOcrForConditionalGeneration"
 
+    text_decoder = _GlmOcrText
+    learned_positions = False
+
     def __init__(self, config):
-        nn.Module.__init__(self)
-        if config.get("model_type") != self.family or config.get("architectures") not in (None, [], [self.architecture]):
-            raise ValueError(f"Expected a {self.architecture} checkpoint")
-        text, vision = config.get("text_config"), config.get("vision_config")
-        if not isinstance(text, dict) or not isinstance(vision, dict):
-            raise ValueError("GLM-OCR requires text and vision checkpoint configs")
-        if text.get("model_type") not in (None, "glm_ocr_text") or vision.get("model_type") not in (None, "glm_ocr_vision"):
-            raise ValueError("Unexpected GLM-OCR text or vision architecture")
-        if text.get("attention_bias") or text.get("sliding_window"):
-            raise ValueError("GLM-OCR uses full text attention with bias-free projections")
-        vision = {
-            **_VISION_DEFAULTS, "hidden_size": 1024, "out_hidden_size": 1536, "intermediate_size": 4096,
-            "num_heads": 16, **vision,
-        }
-        if text.get("hidden_size") != vision["out_hidden_size"]:
-            raise ValueError("GLM-OCR merged patch width must match the decoder width")
-        draft_layers = text.get("num_nextn_predict_layers", 0)
-        if type(draft_layers) is not int or draft_layers not in (0, 1):
-            raise ValueError("Expected zero or one GLM-OCR draft layer")
-        self.config = config.copy()
-        self.image_token_id = config.get("image_token_id", 59280)
-        self.video_token_id = config.get("video_token_id", 59281)
-        self.tokens_per_second = vision.get("tokens_per_second")
-        self.model = nn.Module()
-        self.model.visual = _GlmVision(vision)
-        self._attach_glm_text(text, _GlmOcrText, attention_bias=False)
-        self.auxiliary_tensor_prefixes = (f"model.language_model.layers.{text['num_hidden_layers']}.",) if draft_layers else ()
+        super().__init__(config)
+        text = self.config["text_config"]
+        if text["num_nextn_predict_layers"]:
+            self.auxiliary_tensor_prefixes = (f"model.language_model.layers.{text['num_hidden_layers']}.",)
+        else:
+            self.auxiliary_tensor_prefixes = ()
 
 
 class StandaloneGlm4V(_GlmVisionDecoder):
     family = "glm4v"
     architecture = "Glm4vForConditionalGeneration"
     text_decoder = _GlmVisionText
-    default_image_token_id = 151343
-    default_video_token_id = 151344
-    vision_defaults = _VISION_DEFAULTS
-    text_defaults = {
-        "hidden_size": 4096, "intermediate_size": 13696, "num_hidden_layers": 40,
-        "num_attention_heads": 32, "num_key_value_heads": 2, "rms_norm_eps": 1e-5, "vocab_size": 151552,
-    }
-
-    def __init__(self, config):
-        nn.Module.__init__(self)
-        if config.get("model_type") != self.family or config.get("architectures") not in (None, [], [self.architecture]):
-            raise ValueError(f"Expected a {self.architecture} checkpoint")
-        text, vision = config.get("text_config"), config.get("vision_config")
-        if not isinstance(text, dict) or not isinstance(vision, dict):
-            raise ValueError("GLM-4V requires text and vision checkpoint configs")
-        if text.get("model_type") not in (None, self.family + "_text") or vision.get("model_type") not in (
-            None, self.family, self.family + "_vision",
-        ):
-            raise ValueError("Unexpected GLM-4V text or vision architecture")
-        vision = {**self.vision_defaults, **vision}
-        text = {**self.text_defaults, **text}
-        width = _positive_int(text["hidden_size"], "hidden_size")
-        heads = _positive_int(text["num_attention_heads"], "num_attention_heads")
-        if width != vision["out_hidden_size"] or (text.get("head_dim") is None and width % heads):
-            raise ValueError("GLM-4V requires matching text and merged patch widths and whole attention heads")
-        if text.get("head_dim") is None:
-            text["head_dim"] = width // heads
-        self.config = config.copy()
-        self.image_token_id = config.get("image_token_id", self.default_image_token_id)
-        self.video_token_id = config.get("video_token_id", self.default_video_token_id)
-        self.tokens_per_second = None
-        self.model = nn.Module()
-        self.model.visual = _GlmVision(vision, learned_positions=True)
-        self._attach_glm_text(text, self.text_decoder, attention_bias=text.get("attention_bias", True))
 
     def _positions(self, ids, types, mask, image_grid, video_grid, seconds):
         return super()._positions(ids, types, mask, image_grid, timestamped_video_grids(video_grid), None)
@@ -243,16 +187,7 @@ class StandaloneGlm4V(_GlmVisionDecoder):
 
 class _Glm4VMoeText(_GlmMultimodalText, StandaloneGlm4Moe):
     def __init__(self, config):
-        if config.get("num_nextn_predict_layers") or config.get("num_mtp_layers"):
-            raise ValueError("GLM-4V MoE checkpoints use the main decoder without draft layers")
-        if config.get("use_qk_norm") or config.get("qk_layernorm"):
-            raise ValueError("GLM-4V MoE uses grouped attention without query or key normalization")
-        configured = config.get("num_local_experts")
-        if configured is not None:
-            if config.get("n_routed_experts", configured) != configured:
-                raise ValueError("Conflicting GLM-4V MoE expert counts")
-            config = {**config, "n_routed_experts": configured}
-        super().__init__({"head_dim": 128, "num_nextn_predict_layers": 0, **config})
+        super().__init__(glm4v_moe_text_config(config))
 
 
 def _normalize_glm4v_moe(index, config, layers):
@@ -267,14 +202,6 @@ class StandaloneGlm4VMoe(StandaloneGlm4V):
     architecture = "Glm4vMoeForConditionalGeneration"
     text_decoder = _Glm4VMoeText
     text_backbone_family = "glm4_moe"
-    default_image_token_id = 151363
-    default_video_token_id = 151364
-    vision_defaults = {**_VISION_DEFAULTS, "intermediate_size": 10944}
-    text_defaults = {
-        "hidden_size": _GLM4_MOE_DEFAULTS["hidden_size"],
-        "num_attention_heads": _GLM4_MOE_DEFAULTS["num_attention_heads"],
-        "head_dim": 128,
-    }
 
     def __init__(self, config):
         super().__init__(config)
@@ -292,13 +219,8 @@ class StandaloneGlm4VMoeText(_Glm4VMoeText):
     tied_embedding_key = "embed_tokens.weight"
 
     def __init__(self, config):
-        if config.get("model_type") != "glm4v_moe_text" or config.get("architectures") not in (
-            None, [], ["Glm4vMoeTextModel"],
-        ):
-            raise ValueError("Expected a headless GLM-4V MoE text checkpoint")
-        if "vision_config" in config or "text_config" in config:
-            raise ValueError("Expected a flat GLM-4V MoE text config")
-        super().__init__({"attention_bias": True, **config, "model_type": "glm4_moe", "architectures": None})
+        super().__init__(glm4v_headless_config(config))
+        self.config["rope_parameters"] = {**self.config["rope_parameters"], "mrope_section": list(self.sections)}
         self.config.update(model_type="glm4v_moe_text", architectures=config.get("architectures"))
 
     def normalize_checkpoint_index(self, index):
