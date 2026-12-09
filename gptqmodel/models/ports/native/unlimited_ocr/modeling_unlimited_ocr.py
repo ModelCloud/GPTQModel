@@ -58,6 +58,7 @@ class UnlimitedOcrCausalLMOutputWithPast(DeepseekOcr2CausalLMOutputWithPast):
 
 class UnlimitedOcrSamVisionEncoder(DeepseekOcr2SamVisionEncoder):
     config_class = UnlimitedOcrSamVisionConfig
+    position_antialias = True
 
 
 class UnlimitedOcrVisionEmbeddings(nn.Module):

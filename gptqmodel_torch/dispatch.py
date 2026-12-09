@@ -271,6 +271,7 @@ class ContinuousDispatch:
         requires_source=False,
         replay_prefix=False,
         full_prefill=False,
+        prompt_only_prefix=False,
         page_size=16,
         max_batch_size=8,
         max_prefix_pages=256,
@@ -296,6 +297,7 @@ class ContinuousDispatch:
         self.requires_source = requires_source
         self.replay_prefix = replay_prefix
         self.full_prefill = full_prefill
+        self.prompt_only_prefix = prompt_only_prefix
         self.layer_count = layer_count
         self.model_masks = model_masks
         self.forward_context = forward_context
@@ -498,6 +500,7 @@ class ContinuousDispatch:
                 req.context is None
                 and not self.full_prefill
                 and not self.replay_prefix
+                and (not self.prompt_only_prefix or req.position <= req.prompt_length)
                 and self.max_prefix_pages
                 and req.position % self.page_size == 0
             ):

@@ -132,6 +132,33 @@ class _OcrVisionEncoder(StandaloneQwen2):
     accepts_input_ids = False
 
 
+class _OcrSamTower(_PatchTower):
+    def __init__(self, config, channels):
+        super().__init__(config)
+        self.proj = nn.Module()
+        self.proj.conv1 = nn.Conv2d(
+            config["output_channels"], _positive_int(channels[0], "downsample_channels[0]"),
+            3, stride=2, padding=1, bias=False,
+        )
+        self.proj.conv2 = nn.Conv2d(channels[0], _positive_int(channels[1], "downsample_channels[1]"),
+                                   3, stride=2, padding=1, bias=False)
+
+    def project(self, pixels):
+        return self.proj.conv2(self.proj.conv1(self(pixels)))
+
+
+def _count_local_views(value, image_count, local_count, family):
+    counts = value.tolist() if isinstance(value, torch.Tensor) else value
+    if counts is None and local_count == 0:
+        return (0,) * image_count
+    if (
+        not isinstance(counts, (list, tuple)) or len(counts) != image_count
+        or any(type(count) is not int or count < 0 for count in counts) or sum(counts) != local_count
+    ):
+        raise ValueError(f"{family} num_local_patches must count every local view for each global image")
+    return counts
+
+
 class _OcrVision(nn.Module):
     global_tokens = 16 ** 2
     local_tokens = 12 ** 2
@@ -152,21 +179,13 @@ class _OcrVision(nn.Module):
             raise ValueError("DeepSeek-OCR2 requires matching vision widths and 64-by-64 and 48-by-48 patch grids")
         self.global_shape = (sam["num_channels"], sam["image_size"], sam["image_size"])
         self.local_shape = (sam["num_channels"], 48 * sam["patch_size"], 48 * sam["patch_size"])
-        self.sam_encoder = _PatchTower(sam)
-        self.sam_encoder.proj = nn.Module()
-        self.sam_encoder.proj.conv1 = nn.Conv2d(
-            sam["output_channels"], _positive_int(channels[0], "downsample_channels[0]"),
-            3, stride=2, padding=1, bias=False,
-        )
-        self.sam_encoder.proj.conv2 = nn.Conv2d(channels[0], channels[1], 3, stride=2, padding=1, bias=False)
+        self.sam_encoder = _OcrSamTower(sam, channels)
         self.vision_encoder = _OcrVisionEncoder(encoder)
         self.query_1024_resolution = nn.Embedding(self.global_tokens, channels[-1])
         self.query_768_resolution = nn.Embedding(self.local_tokens, channels[-1])
 
     def forward(self, pixels, *, local):
-        features = self.sam_encoder(pixels)
-        downsample = self.sam_encoder.proj
-        features = downsample.conv2(downsample.conv1(features)).flatten(2).transpose(1, 2)
+        features = self.sam_encoder.project(pixels).flatten(2).transpose(1, 2)
         queries = (self.query_768_resolution if local else self.query_1024_resolution).weight
         stream = torch.cat((features, queries.expand(features.size(0), -1, -1)), dim=1)
         patches = features.size(1)
@@ -222,15 +241,7 @@ class StandaloneDeepseekOcr2(_ImageTokenDecoder):
         if pixel_values_local is not None:
             self._check_pixels(pixel_values_local, tower.local_shape, "pixel_values_local")
         local_count = 0 if pixel_values_local is None else pixel_values_local.size(0)
-        counts = num_local_patches.tolist() if isinstance(num_local_patches, torch.Tensor) else num_local_patches
-        if counts is None and local_count == 0:
-            return (0,) * image_count
-        if (
-            not isinstance(counts, (list, tuple)) or len(counts) != image_count
-            or any(type(count) is not int or count < 0 for count in counts) or sum(counts) != local_count
-        ):
-            raise ValueError("DeepSeek-OCR2 num_local_patches must count every local view for each global image")
-        return counts
+        return _count_local_views(num_local_patches, image_count, local_count, "DeepSeek-OCR2")
 
     def _project_views(self, global_pixels, local_pixels, counts):
         tower = self.model.vision_tower
