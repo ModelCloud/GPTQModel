@@ -5,7 +5,6 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from gptqmodel_torch.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
@@ -22,6 +21,11 @@ from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import repeat_kv as repeat_kv
+from gptqmodel_torch.nn import apply_partial_rotary_pos_emb as apply_rotary_pos_emb
+from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ..auto import NativePreTrainedModel
 from .configuration_gpt_neox import GPTNeoXConfig
@@ -54,25 +58,6 @@ class GPTNeoXRotaryEmbedding(nn.Module):
             cos = phase.cos() * self.attention_scaling
             sin = phase.sin() * self.attention_scaling
         return cos.to(x.dtype), sin.to(x.dtype)
-
-
-def rotate_half(x):
-    left, right = x.chunk(2, dim=-1)
-    return torch.cat((-right, left), dim=-1)
-
-
-def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
-    cos = cos.unsqueeze(unsqueeze_dim)
-    sin = sin.unsqueeze(unsqueeze_dim)
-    n = cos.size(-1)
-    def rotate(states):
-        prefix = states[..., :n]
-        return torch.cat((prefix * cos + rotate_half(prefix) * sin, states[..., n:]), dim=-1)
-    return rotate(q), rotate(k)
-
-
-def repeat_kv(hidden_states, n_rep):
-    return hidden_states.repeat_interleave(n_rep, dim=1) if n_rep != 1 else hidden_states
 
 
 def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
@@ -292,9 +277,9 @@ class GPTNeoXForTokenClassification(GenericForTokenClassification, GPTNeoXPreTra
         GPTNeoXPreTrainedModel.__init__(self, config)
         self.num_labels = config.num_labels
         self.gpt_neox = GPTNeoXModel(config)
-        probability = getattr(config, "classifier_dropout", None)
+        probability = config.classifier_dropout
         if probability is None:
-            probability = getattr(config, "hidden_dropout", 0.1)
+            probability = config.hidden_dropout
         self.dropout = nn.Dropout(probability)
         self.classifier = nn.Linear(config.hidden_size, config.num_labels)
         self.post_init()
