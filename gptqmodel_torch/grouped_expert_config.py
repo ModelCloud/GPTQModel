@@ -263,13 +263,18 @@ _TEXT_TYPE = "minimax_m3_vl_text"
 _TEXT_ARCHITECTURE = "MiniMaxM3VLForCausalLM"
 
 
-def m3_release_text_config(config):
+def minimax_m3_language_config(config):
     text = config.get("text_config")
     if not isinstance(text, dict) or text.get("model_type") not in (None, _TEXT_TYPE):
         raise ValueError("Expected the MiniMax M3 language configuration")
+    return {**text, "model_type": _TEXT_TYPE, "architectures": [_TEXT_ARCHITECTURE]}
+
+
+def m3_release_text_config(config):
+    text = minimax_m3_language_config(config)
     if config.get("quantization_config") is not None or text.get("quantization_config") is not None:
         raise ValueError("MiniMax M3 text extraction requires the BF16 release")
-    return {**text, "model_type": _TEXT_TYPE, "architectures": [_TEXT_ARCHITECTURE]}
+    return text
 
 
 def _minimax_m3_layer_types(config, name, legacy, labels, default):

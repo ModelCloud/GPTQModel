@@ -295,6 +295,14 @@ class _MiniMax01Plan(_RoutedGatedPlan):
         return model.run_layer(layer, hidden, rotations, mask, None, None)
 
 
+class _MiniMaxM3Plan(_RoutedGatedPlan):
+    def attention_groups(self, layer):
+        inputs, output = super().attention_groups(layer)
+        if hasattr(layer.self_attn, "indexer"):
+            inputs += ("self_attn.indexer.q_proj", "self_attn.indexer.k_proj")
+        return inputs, output
+
+
 class _K2HorizonPlan(_RoutedGatedPlan):
     def replay_phases(self, layer):
         attention = layer.self_attn
@@ -544,6 +552,10 @@ _CALIBRATION_PLANS["apertus1p5"] = replace(
 )
 _CALIBRATION_PLANS.update(dict.fromkeys(("mimo_v2_flash", "mixtral", "olmoe", "phimoe", "qwen3_moe"), _ROUTED_GATED))
 _CALIBRATION_PLANS["minimax"] = _MiniMax01Plan(shared_path="shared_mlp")
+_CALIBRATION_PLANS["minimax_m3_vl"] = _MiniMaxM3Plan(
+    layers="model.language_model.layers", shared_path="mlp.shared_experts", prepared_media=True,
+    extra_embeddings=("model.vision_tower", "model.multi_modal_projector", "model.patch_merge_mlp"),
+)
 _CALIBRATION_PLANS["llada2_moe"] = _RoutedGatedPlan(
     (("attention.query_key_value",), ("attention.dense",), *_GROUPS[2:]), shared_path="mlp.shared_experts",
 )

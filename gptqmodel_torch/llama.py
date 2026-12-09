@@ -916,6 +916,7 @@ _DECODERS = {
     "mixtral": (".mixtral", "StandaloneMixtral"),
     "minimax": (".minimax01", "StandaloneMiniMax01"),
     "minimax_m2": (".minimax_m2", "StandaloneMiniMaxM2"),
+    "minimax_m3_vl": (".minimax_m3_vl", "StandaloneMiniMaxM3VL"),
     "minimax_m3_vl_text": (".minimax_m3", "StandaloneMiniMaxM3Text"),
     "mllama": (".mllama", "StandaloneMllama"),
     "mllama_text_model": (".mllama", "StandaloneMllamaText"),

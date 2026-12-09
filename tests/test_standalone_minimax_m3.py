@@ -121,7 +121,11 @@ def _unpack(packed, device):
 
 def _dense_reference(packed, config, device):
     model = _reference(config).to(device)
-    state = _unpack(packed, device)
+    _load_text_reference(model, _unpack(packed, device), config)
+    return model
+
+
+def _load_text_reference(model, state, config):
     reference = {}
     for key in model.state_dict():
         if key.endswith((".experts.gate_up_proj", ".experts.down_proj")):
@@ -138,7 +142,6 @@ def _dense_reference(packed, config, device):
         else:
             reference[key] = state[key]
     model.load_state_dict(reference, strict=True)
-    return model
 
 
 @torch.inference_mode()
