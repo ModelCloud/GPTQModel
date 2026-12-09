@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import math
+
 import pytest
 import torch
 
@@ -52,6 +54,30 @@ def test_llvq_shell_indices(device):
     assert (blocks - decoded).square().sum() < 0.3 * blocks.square().sum()
 
 
+@pytest.mark.parametrize("device", DEVICES)
+def test_llvq_packed_forward(device):
+    layer = LLVQLinear(bits=2, in_features=32, out_features=2, bias=True)
+    layer.codes[1, 0, -1] = GAIN_BIT >> 40
+    layer.row_scales.copy_(torch.tensor([0.5, 2.0]))
+    layer.gain_centroids.copy_(torch.tensor([0.5, 1.5]))
+    layer.bias.copy_(torch.tensor([0.375, -0.25]))
+    layer = layer.to(device).eval()
+    layer.post_init()
+
+    x = torch.zeros((2, 32), device=device, dtype=torch.float16)
+    x[:, 0] = x.new_tensor([1.0, -2.0])
+    # Shape zero decodes to (-12, -4, -4, -4, 0, ...). A basis input
+    # in the first column becomes constant under the normalized Hadamard.
+    unit_response = -24 / math.sqrt(192 * 32)
+    scales = torch.tensor([0.25, 3.0], device=device)
+    bias = torch.tensor([0.375, -0.25], device=device)
+    expected = x[:, :1].float() * unit_response * scales + bias
+    expected = expected.to(x.dtype)
+    with torch.inference_mode():
+        for _ in range(2):
+            torch.testing.assert_close(layer(x), expected, atol=0, rtol=0)
+
+
 def test_llvq_rejects_reserved_shape_index():
     layer = LLVQLinear(bits=2, in_features=24, out_features=1)
     word = SHAPE_COUNT | GAIN_BIT
@@ -81,8 +107,6 @@ def test_shell_counts_match_leech_theta_series():
 @pytest.mark.parametrize("effort", ["balanced", "all_shells"])
 @pytest.mark.parametrize("device", DEVICES)
 def test_gaussian_rate_distortion_against_table_8(device, effort, record_property):
-    import math
-
     from gptqmodel.quantization.tetra import fit_gain_centroids
 
     # Unit Gaussian eval vectors, independent of gain fitting. A common RMS
