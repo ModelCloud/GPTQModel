@@ -3,6 +3,7 @@
 """Local safetensors I/O and streaming conversion of dense decoder checkpoints."""
 
 import ctypes
+import hashlib
 import json
 import math
 import os
@@ -30,6 +31,8 @@ _TILE_BYTES = 16 * 1024**2
 _FLOAT_TYPES = {torch.float16, torch.bfloat16, torch.float32}
 _EMBEDDING = "model.embed_tokens.weight"
 _HEAD = "lm_head.weight"
+_MINIMAX_TEXT01_RELEASE_SHARD_MAP_SHA256 = "f13e308a51eb1e484d1fade699ec816a594a8d6bcbada173aca8526028231157"
+_MINIMAX_TEXT01_RELEASE_EMBEDDING_SHAPE = (200064, 6144)
 _AUXILIARY = (
     "generation_config.json",
     "preprocessor_config.json",
@@ -55,11 +58,24 @@ _AUXILIARY = (
 )
 
 
-def _checkpoint_index(directory, *, unindexed_fp8_scales=False):
+def _minimax_embedding_budget(index):
+    # The release stores its embedding in FP32, above the normal per-weight copy limit.
+    ref = index.refs.get(_EMBEDDING)
+    if (
+        ref is not None and ref.shape == _MINIMAX_TEXT01_RELEASE_EMBEDDING_SHAPE and ref.dtype == torch.float32
+        and ref.wire.nbytes > ref.limits.max_materialized_bytes
+    ):
+        limits = replace(ref.limits, max_materialized_bytes=ref.wire.nbytes)
+        index.refs[_EMBEDDING] = replace(ref, limits=limits)
+    return index
+
+
+def _checkpoint_index(directory, *, unindexed_fp8_scales=False, model_type=None):
     directory = Path(directory)
     index_file = _source_file(directory, "model.safetensors.index.json")
     if not index_file.is_file():
-        return CheckpointIndex([os.fspath(_source_file(directory, "model.safetensors"))])
+        index = CheckpointIndex([os.fspath(_source_file(directory, "model.safetensors"))])
+        return _minimax_embedding_budget(index) if model_type == "minimax" else index
     data = json.loads(index_file.read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
     weight_map = data.get("weight_map") if isinstance(data, dict) else None
     if not isinstance(weight_map, dict) or not weight_map:
@@ -82,11 +98,16 @@ def _checkpoint_index(directory, *, unindexed_fp8_scales=False):
                 and weight.dtype == torch.float8_e4m3fn and scale.dtype == torch.float32
             ):
                 unexpected.remove(name)
-    if unexpected or set(weight_map).difference(keys) or any(
+    if unexpected or weight_map.keys() - keys:
+        raise ValueError("Safetensors shard contents do not match the index weight_map")
+    if any(
         ref.name not in members[ref.path] for ref in index.refs.values() if ref.name in weight_map
     ):
-        raise ValueError("Safetensors shard contents do not match the index weight_map")
-    return index
+        # MiniMax-Text-01-hf@f7ce0136 lists the right keys and archives, but pairs them incorrectly.
+        fingerprint = hashlib.sha256(json.dumps(weight_map, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        if model_type != "minimax" or fingerprint != _MINIMAX_TEXT01_RELEASE_SHARD_MAP_SHA256:
+            raise ValueError("Safetensors shard contents do not match the index weight_map")
+    return _minimax_embedding_budget(index) if model_type == "minimax" else index
 
 
 @dataclass(frozen=True)
@@ -215,7 +236,7 @@ def auxiliary_checkpoint_keys(index, model):
 
 def checkpoint_tensors(directory, *, model=None):
     """Yield (name, CPU tensor) from a local single-file or indexed checkpoint."""
-    index = _model_index(_checkpoint_index(directory), model)
+    index = _model_index(_checkpoint_index(directory, model_type=getattr(model, "family", None)), model)
     for ref, tensor in index.load(granularity="tensor"):
         yield ref.name, tensor
 
@@ -503,7 +524,7 @@ def _quantize_checkpoint(
     cls = decoder_class(config, required_family=required_family)
     construct = getattr(cls, "from_dense_index", None)
     # Open weight shards early only when the decoder needs them to determine its layout.
-    index = _checkpoint_index(source) if construct is not None else None
+    index = _checkpoint_index(source, model_type=config["model_type"]) if construct is not None else None
     with torch.device("meta"):
         model = cls(config) if construct is None else construct(config, index)
     shapes, projections = _source_shapes(model)
@@ -512,6 +533,7 @@ def _quantize_checkpoint(
     if index is None:
         index = _checkpoint_index(
             source, unindexed_fp8_scales=fp8_block is not None and config.get("model_type") == "longcat_flash",
+            model_type=config["model_type"],
         )
     if composite_m3:
         from .minimax_m3 import m3_release_text_index

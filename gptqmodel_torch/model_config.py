@@ -118,7 +118,7 @@ def _rope_config(config):
         raise ValueError(f"Unsupported rotary fields {sorted(scaling.keys() - fields)}")
     if (
         config["model_type"] not in (
-            "nemotron", "stablelm", "glm", "glm4", "glm4_moe", "bamba", "minimax_m2", "laguna", "bailing_moe",
+            "nemotron", "stablelm", "glm", "glm4", "glm4_moe", "bamba", "minimax", "minimax_m2", "laguna", "bailing_moe",
             "minimax_m3_vl_text", "solar_open2", "bailing_hybrid", "recurrent_gemma", "mimo_v2", "mimo_v2_flash", "zaya",
             "spark2_5",
         )
@@ -279,6 +279,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         "granitemoehybrid": "GraniteMoeHybrid",
         "granitemoeshared": "GraniteMoeShared",
         "jetmoe": "JetMoE",
+        "minimax": "MiniMax",
         "minimax_m2": "MiniMaxM2",
         "minimax_m3_vl_text": "MiniMaxM3VL",
         "spark2_5": "Spark2_5",
@@ -363,7 +364,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         not is_qwen
         and not mixed_schedule
         and family not in (
-            "lfm2", "lfm2_moe", "lfm3", "minimax_m3_vl_text", "solar_open2", "kimi_linear", "olmo_hybrid", "zaya",
+            "lfm2", "lfm2_moe", "lfm3", "minimax", "minimax_m3_vl_text", "solar_open2", "kimi_linear", "olmo_hybrid", "zaya",
             "dots3_note_text", "kolibri1", "kolibri1_1", "lara_mini",
         )
         and config.get("layer_types") is not None

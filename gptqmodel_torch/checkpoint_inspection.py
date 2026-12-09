@@ -117,7 +117,7 @@ def inspect_checkpoint(directory):
     if quant is not None:
         group_size = packed_group_size(selected.config)
         method = str(quant.get("quant_method") or quant.get("method")).lower()
-    refs = _checkpoint_index(directory).refs
+    refs = _checkpoint_index(directory, model_type=selected.model_type).refs
     projections = {}
     total_bytes = 0
     for key, ref in refs.items():

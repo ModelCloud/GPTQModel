@@ -133,7 +133,7 @@ def normalize_expert_index(
     )
     for source, ref in index.refs.items():
         name = source
-        if family in ("Mixtral", "MiniMax M2", "MiniMax M3", "Phimoe"):
+        if family in ("Mixtral", "MiniMax-Text-01", "MiniMax M2", "MiniMax M3", "Phimoe"):
             name = source.replace(".block_sparse_moe.", ".mlp.")
             if family == "Phimoe":
                 name = name.replace(".mlp.gate.", ".mlp.router.")

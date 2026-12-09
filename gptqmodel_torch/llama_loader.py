@@ -62,7 +62,7 @@ def load_checkpoint(directory, *, device, dtype, required_family=None):
 
     config = read_config(directory).config
     cls = decoder_class(config, required_family=required_family)
-    index = _checkpoint_index(directory)
+    index = _checkpoint_index(directory, model_type=config["model_type"])
     if config["model_type"] == "deepseek_v41":
         from .deepseek_v41.checkpoint import load
 

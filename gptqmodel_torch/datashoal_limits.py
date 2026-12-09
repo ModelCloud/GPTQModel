@@ -38,8 +38,15 @@ class CheckpointIndex(_DataShoalCheckpointIndex):
         )
 
     def load(self, names=None, *, limits=None, **options):
-        budget = (self.limits if limits is None else limits).max_tensors
         selected = self.refs.keys() if names is None else tuple(names)
+        if limits is None:
+            overrides = tuple(name for name in selected if self.refs[name].limits is not self.limits)
+            if overrides:
+                # Keep each model-specific allowance out of the shared shard read.
+                for name in overrides:
+                    yield from super().load((name,), limits=self.refs[name].limits, **options)
+                names = selected = tuple(name for name in selected if name not in overrides)
+        budget = (self.limits if limits is None else limits).max_tensors
         if not budget or len(selected) <= budget:
             yield from super().load(None if names is None else selected, limits=limits, **options)
             return

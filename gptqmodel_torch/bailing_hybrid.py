@@ -10,6 +10,7 @@ from .bailing_config import _validate_routing, recurrent_schedule
 from .decoder_variants import _partial_rotary_width
 from .deepseek import _LatentAttention
 from .hybrid_decoder import HybridDecoder
+from .lightning import lightning_head_rates, lightning_step
 from .llama import _MLP, _Layer, _positive_int, _rotary, packed_linear
 from .mixtral import normalize_expert_index
 from .model_config import mla_config
@@ -29,11 +30,7 @@ class _GroupedNorm(nn.Module):
 
 
 def _lightning_decay(heads, index, layers):
-    base = 1 << (heads.bit_length() - 1)
-    regular = [8 * head / base for head in range(1, base + 1)]
-    additional = [4 * (2 * head + 1) / base for head in range(heads - base)]
-    levels = torch.tensor(regular + additional, dtype=torch.float32, device="cpu")
-    return (-torch.exp2(-levels) * (1 - (index - 1) / max(layers - 1, 1) + 1e-5)).exp()
+    return (-lightning_head_rates(heads) * (1 - (index - 1) / max(layers - 1, 1) + 1e-5)).exp()
 
 
 class _LightningAttention(_BailingAttention):
@@ -58,8 +55,8 @@ class _LightningAttention(_BailingAttention):
         decay = self.decay_bits.to(x.device).view(torch.float32)[None, :, None, None]
         outputs = []
         for query, key, value in zip(q.float().unbind(2), k.float().unbind(2), values.unbind(2), strict=True):
-            state = state * decay + key.unsqueeze(-1) * value.unsqueeze(-2)
-            outputs.append(torch.einsum("bhd,bhdv->bhv", query, state) * self.scale)
+            part, state = lightning_step(query, key, value, state, decay)
+            outputs.append(part * self.scale)
         if cache is not None:
             cache.update_recurrent_state(state, slot)
         context = torch.stack(outputs, dim=1).flatten(-2).to(x.dtype)
