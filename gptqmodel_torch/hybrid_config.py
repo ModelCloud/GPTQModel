@@ -419,3 +419,43 @@ def solar_open2_config(config):
             raise ValueError("gqa_layers must contain valid zero-based layer indices")
         settings["layer_types"] = ["full_attention" if i in full else "linear_attention" for i in range(count)]
     return settings
+
+
+_LARA_LAYER_PATTERN = ("linear_attention", "sliding_attention", "linear_attention", "full_attention", "sliding_attention")
+
+
+def lara_mini_config(config):
+    settings = {
+        "vocab_size": 151936, "hidden_size": 1024, "num_hidden_layers": 34, "num_attention_heads": 16,
+        "num_key_value_heads": 4, "head_dim": 128, "rms_norm_eps": 1e-6, "tie_word_embeddings": True,
+        "sliding_window": 512, "linear_conv_kernel_dim": 4, "linear_key_head_dim": 128,
+        "linear_value_head_dim": 128, "linear_num_key_heads": 8, "linear_num_value_heads": 16,
+        "moe_intermediate_size": 512, "shared_expert_intermediate_size": 512, "num_experts": 128,
+        "num_experts_per_tok": 4, "norm_topk_prob": True,
+        **config,
+    }
+    count = _positive_int(settings["num_hidden_layers"], "num_hidden_layers")
+    kinds = settings.get("layer_types")
+    if kinds is None:
+        kinds = [_LARA_LAYER_PATTERN[i % len(_LARA_LAYER_PATTERN)] for i in range(count)]
+    if not isinstance(kinds, list) or len(kinds) != count or any(kind not in _LARA_LAYER_PATTERN for kind in kinds):
+        raise ValueError("Lara Mini layer_types must declare linear, sliding, or full attention for every layer")
+    if "sliding_attention" in kinds:
+        _positive_int(settings["sliding_window"], "sliding_window")
+    for name in (
+        "linear_conv_kernel_dim", "linear_key_head_dim", "linear_value_head_dim", "linear_num_key_heads",
+        "linear_num_value_heads", "moe_intermediate_size", "shared_expert_intermediate_size", "num_experts",
+        "num_experts_per_tok",
+    ):
+        _positive_int(settings[name], name)
+    if settings["linear_num_value_heads"] % settings["linear_num_key_heads"]:
+        raise ValueError("Lara Mini DeltaNet value heads must be a multiple of its key heads")
+    if settings["num_experts_per_tok"] > settings["num_experts"]:
+        raise ValueError("Lara Mini num_experts_per_tok exceeds num_experts")
+    if type(settings["norm_topk_prob"]) is not bool or settings.get("mlp_bias"):
+        raise ValueError("Lara Mini requires a boolean norm_topk_prob and bias-free expert projections")
+
+    settings.update(
+        layer_types=kinds, intermediate_size=settings["moe_intermediate_size"], num_local_experts=settings["num_experts"],
+    )
+    return settings
