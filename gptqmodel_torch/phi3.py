@@ -3,6 +3,7 @@
 """Standalone Phi-3 causal decoder."""
 
 import math
+from functools import partial
 
 import torch
 from torch import nn
@@ -10,6 +11,7 @@ from torch.nn import functional as F
 
 from .checkpoint import split_gate_up_index
 from .llama import _MLP, _Layer, _positive_float, _positive_int, _RMSNorm, _rotate, _StandaloneDecoder, packed_linear
+from .llama_layers import FusedSwiGLU
 from .nn import rotary_cos_sin
 
 
@@ -37,16 +39,12 @@ class _Phi3Attention(nn.Module):
         return self.o_proj(output.transpose(1, 2).reshape(*x.shape[:2], -1))
 
 
-class _FusedPhi3MLP(nn.Module):
+class _FusedPhi3MLP(FusedSwiGLU):
     def __init__(self, config, group):
-        super().__init__()
-        width, inner = config["hidden_size"], config["intermediate_size"]
-        self.gate_up_proj = packed_linear(config, width, inner * 2, group, False)
-        self.down_proj = packed_linear(config, inner, width, group, False)
-
-    def forward(self, x):
-        gate, up = self.gate_up_proj(x).chunk(2, dim=-1)
-        return self.down_proj(F.silu(gate) * up)
+        super().__init__(
+            config["hidden_size"], config["intermediate_size"], bias=False,
+            linear=partial(packed_linear, config, group_size=group),
+        )
 
 
 class _Phi3Layer(_Layer):

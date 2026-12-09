@@ -1136,6 +1136,25 @@ flowchart LR
     B --> I[Reject conflicting expert tensors]
 ```
 
+The standalone `chatglm` route runs the safetensors releases of ChatGLM3-6B and text GLM-4-9B-Chat. It preserves `transformer.encoder.layers`, the fused QKV and SwiGLU tensors, and `transformer.output_layer`, so packed projections keep their checkpoint names. The decoder rotates adjacent channel pairs over half of each query and key head. GLM-4-9B-Chat sets the rotary base with `rope_ratio`. The converter preserves the optional rotary frequency tensor for serialized compatibility and computes positions from config during inference.
+
+| Checkpoint | Previous standalone route | Current standalone route |
+| --- | --- | --- |
+| `chatglm` with ChatGLM3-6B or text GLM-4-9B-Chat safetensors | Checkpoint metadata inspection | Weight-only AWQ GEMM and GPTQ v2, cached text inference and continuous dispatch |
+
+```mermaid
+flowchart LR
+    A[ChatGLM safetensors] --> B[StandaloneChatGLM validates the layout]
+    B --> C[Pack fused attention and SwiGLU tensors]
+    C --> D[_ChatGLMAttention applies partial pairwise rotary]
+    D --> E[ContinuousDispatch owns grouped KV pages]
+    B --> F[Reject ChatGLM1 and incompatible layouts]
+```
+
+The seven ChatGLM3-6B shard headers contain 200 tensors, including 112 packable projections and the optional rotary buffer. Their canonical name and shape SHA-256 is `0b81d47b5f7b80f3ac32f626c8303a332256cc1f47ef9d0e47e67efdf3037c02`. The ten GLM-4-9B-Chat headers contain 284 tensors, including 160 packable projections, with SHA-256 `17339871026cb8916ed08759bed3981fee273366aad4d22c88645d58947d8e95`. ChatGLM2-6B's official index names match ChatGLM3's layout. Its released payload is legacy PyTorch binary. Original ChatGLM1 uses a different tensor layout and two-axis positions. [ChatGLM3-6B](https://huggingface.co/zai-org/chatglm3-6b/tree/e9e0406d062cdb887444fe5bd546833920abd4ac) · [GLM-4-9B-Chat](https://huggingface.co/zai-org/glm-4-9b-chat/tree/bd8234fe5e0c09c48637a92abb0c797cb5fa0e73) · [ChatGLM2-6B](https://huggingface.co/zai-org/chatglm2-6b/tree/d2e2d91789248536a747d9ce60642a336444186c) · [ChatGLM-6B](https://huggingface.co/zai-org/chatglm-6b/tree/bf0f5cfb575eebebf9b655c5861177acfee03f16)
+
+The optional Tokenicer serialized wheel can read ChatGLM3's `tokenizer.model` with `load_tokenizer(path, asset_format="sentencepiece")`. For text GLM-4, use `asset_format="tiktoken"` with the checkpoint's regex pattern and an explicit special-token map. Tokenicer's `native` extra provides compiled CPython tokenization. Apply the checkpoint's prompt formatting and prefix before calling the decoder.
+
 The Qwen4 dense, released MoE and Qwen4-Exp conditional generators use the same Qwen3.5 vision tower, image and video positions, and request-local media prefill. Both routed variants retain the original placeholder IDs for n-gram embeddings and reconstruct sharded PLE tables under `model.language_model.layers`. Conversion preserves the released `tokenizer-compat` assets when present. All three variants use the Qwen4 decoder's compressed attention and recurrent state across decoding steps.
 
 | Checkpoint model type | Previous standalone route | Current standalone route |
