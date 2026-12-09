@@ -117,7 +117,7 @@ class Olmo2PreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": Olmo2DecoderLayer, "attentions": Olmo2Attention}
 
 
-class Olmo2Model(Olmo2PreTrainedModel):
+class Olmo2Model(CausalMaskDecoderForward528, Olmo2PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -128,8 +128,6 @@ class Olmo2Model(Olmo2PreTrainedModel):
         self.rotary_emb = Olmo2RotaryEmbedding(config)
         self.gradient_checkpointing = False
         self.post_init()
-
-    forward = CausalMaskDecoderForward528.forward
 
 
 class Olmo2ForCausalLM(SlicedCausalLMForward528, Olmo2PreTrainedModel, GenerationMixin):

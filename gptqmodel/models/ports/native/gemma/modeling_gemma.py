@@ -157,7 +157,7 @@ class GemmaPreTrainedModel(NativePreTrainedModel):
             module.embed_scale.fill_(module.scalar_embed_scale)
 
 
-class GemmaModel(GemmaPreTrainedModel):
+class GemmaModel(CausalMaskDecoderForward, GemmaPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -170,8 +170,6 @@ class GemmaModel(GemmaPreTrainedModel):
         self.rotary_emb = GemmaRotaryEmbedding(config)
         self.gradient_checkpointing = False
         self.post_init()
-
-    forward = CausalMaskDecoderForward.forward
 
 
 class GemmaForCausalLM(SlicedCausalLMForward, GemmaPreTrainedModel, GenerationMixin):

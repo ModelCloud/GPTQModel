@@ -124,7 +124,7 @@ class HeliumPreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": HeliumDecoderLayer, "attentions": HeliumAttention}
 
 
-class HeliumModel(HeliumPreTrainedModel):
+class HeliumModel(CausalMaskDecoderForward, HeliumPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -135,8 +135,6 @@ class HeliumModel(HeliumPreTrainedModel):
         self.rotary_emb = HeliumRotaryEmbedding(config)
         self.gradient_checkpointing = False
         self.post_init()
-
-    forward = CausalMaskDecoderForward.forward
 
 
 class HeliumForCausalLM(SlicedCausalLMForward, HeliumPreTrainedModel, GenerationMixin):
