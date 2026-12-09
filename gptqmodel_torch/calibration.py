@@ -346,7 +346,8 @@ class _RoutedGatedPlan(CalibrationPlan):
 
     def expert_phases(self, layer):
         routed = layer.get_submodule(self.routed_path)
-        experts = tuple(f"{self.routed_path}.experts.{i}" for i in range(len(routed.experts)))
+        expert_path = f"{self.routed_path}.experts" if self.routed_path else "experts"
+        experts = tuple(f"{expert_path}.{i}" for i in range(len(routed.experts)))
         phases = (
             _CalibrationPhase(tuple((f"{expert}.gate_proj", f"{expert}.up_proj") for expert in experts), expert=True),
             _CalibrationPhase(tuple((f"{expert}.down_proj",) for expert in experts), expert=True),
@@ -360,6 +361,21 @@ class _RoutedGatedPlan(CalibrationPlan):
                     for group in self.shared_groups
                 )
         return phases
+
+
+class _DiffusionGemmaPlan(_RoutedGatedPlan):
+    def attention_groups(self, layer):
+        qkv = ("self_attn.q_proj", "self_attn.k_proj")
+        if hasattr(layer.self_attn, "v_proj"):
+            qkv += ("self_attn.v_proj",)
+        return (qkv, ("self_attn.o_proj",))
+
+    def layer_inputs(self, layer):
+        return (f"model.encoder.language_model.layers.{layer.self_attn.index}",)
+
+    def replay(self, model, layer, hidden, rotations, mask, **layer_inputs):
+        encoder = model.get_submodule(self.layer_inputs(layer)[0])
+        return layer(hidden, rotations[layer.self_attn.kind], mask, None, encoder.layer_scalar)
 
 
 class _MiniMax01Plan(_RoutedGatedPlan):
@@ -654,6 +670,9 @@ _CALIBRATION_PLANS["minimax"] = _MiniMax01Plan(shared_path="shared_mlp")
 _CALIBRATION_PLANS["minimax_m3_vl"] = _MiniMaxM3Plan(
     layers="model.language_model.layers", shared_path="mlp.shared_experts", prepared_media=True,
     extra_embeddings=("model.vision_tower", "model.multi_modal_projector", "model.patch_merge_mlp"),
+)
+_CALIBRATION_PLANS["diffusion_gemma"] = _DiffusionGemmaPlan(
+    layers="model.decoder.layers", routed_path="", shared_path="mlp",
 )
 _CALIBRATION_PLANS["llada2_moe"] = _RoutedGatedPlan(
     (("attention.query_key_value",), ("attention.dense",), *_GROUPS[2:]), shared_path="mlp.shared_experts",
