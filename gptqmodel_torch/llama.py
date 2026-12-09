@@ -906,6 +906,8 @@ _DECODERS = {
     "persimmon": (".phi", "StandalonePersimmon"),
     "phi": (".phi", "StandalonePhi"),
     "phi3": (".phi3", "StandalonePhi3"),
+    "phi4_multimodal": (".phi4_media", "StandalonePhi4Media"),
+    "phi4mm": (".phi4_media", "StandalonePhi4Media"),
     "phimoe": (".phimoe", "StandalonePhimoe"),
     "grinmoe": (".phimoe", "StandaloneGrinMoe"),
     "qwen": (".qwen", "StandaloneQwen"),

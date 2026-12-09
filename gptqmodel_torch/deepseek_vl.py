@@ -2,10 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """DeepSeek-VL with a SigLIP patch encoder and packed Llama decoder."""
 
+import math
+
 import torch
 from torch import nn
 
 from .llava import _ImageTokenDecoder, _pair, _VisionLayer, _VisionMLP
+from .vision_patches import patch_position_ids
 
 
 class _SiglipEncoder(nn.Module):
@@ -55,6 +58,18 @@ class _SiglipEncoder(nn.Module):
                 intermediate.append(tokens)
         output = self.post_layernorm(tokens) if feature_layer is None else tokens
         return output if feature_indices is None else (output, intermediate)
+
+
+class _MaskedSiglipEncoder(_SiglipEncoder):
+    def forward(self, pixels, patch_mask=None, *, feature_layer=None):
+        proj = self.embeddings.patch_embedding
+        grid = proj(pixels.to(dtype=proj.weight.dtype))
+        if patch_mask is None:
+            patch_mask = torch.ones_like(grid[:, 0], dtype=torch.bool)
+        tokens = grid.flatten(2).transpose(1, 2)
+        side = math.isqrt(self.embeddings.position_embedding.num_embeddings)
+        tokens = tokens + self.embeddings.position_embedding(patch_position_ids(patch_mask, side))
+        return self.encode_tokens(tokens, patch_mask.flatten(1)[:, None, None, :], feature_layer=feature_layer)
 
 
 class StandaloneDeepseekVL(_ImageTokenDecoder):

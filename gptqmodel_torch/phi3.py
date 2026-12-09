@@ -7,14 +7,17 @@ from functools import partial
 import torch
 
 from .checkpoint import split_gate_up_index
-from .llama import _MLP, _Attention, _Layer, _StandaloneDecoder, packed_linear
+from .llama import _MLP, _Attention, _Layer, _rotary, _StandaloneDecoder, packed_linear
 from .llama_layers import FusedSwiGLU
-from .nn import rotary_cos_sin
+from .nn import apply_rotary_prefix, rotary_cos_sin
 from .phi_config import phi3_config
 
 
 class _Phi3Attention(_Attention):
     fused_qkv = True
+
+    def position_qk(self, q, k, rotations):
+        return apply_rotary_prefix(q, *rotations), apply_rotary_prefix(k, *rotations)
 
 
 class _FusedPhi3MLP(FusedSwiGLU):
@@ -27,6 +30,7 @@ class _FusedPhi3MLP(FusedSwiGLU):
 
 class StandalonePhi3(_StandaloneDecoder):
     family = "phi3"
+    multimodal_rotary = False
 
     def layer_class(self, config, index, heads, kv_heads, head_dim, group):
         return _Layer(
@@ -35,7 +39,7 @@ class StandalonePhi3(_StandaloneDecoder):
         )
 
     def __init__(self, config, *, fused_layers=()):
-        settings, self.longrope = phi3_config(config)
+        settings, self.longrope, self.rotary_width = phi3_config(config, multimodal=self.multimodal_rotary)
         self._fused_layers = frozenset(fused_layers)
         self.dispatch_full_prefill = self.longrope is not None
         super().__init__(settings)
@@ -47,15 +51,20 @@ class StandalonePhi3(_StandaloneDecoder):
 
     def rotary_embeddings_for_step(self, position_ids, dtype, cache):
         if not self.dispatch_full_prefill:
-            return super().rotary_embeddings(position_ids, dtype)
+            return _rotary(position_ids, self.rotary_width, self.rope, dtype)
         device = position_ids.device
         short, long = torch.tensor(self.longrope.factors, device=device, dtype=torch.float32)
-        last = position_ids.amax(dim=-1, keepdim=True) if getattr(cache, "is_paged_dispatch_cache", False) else position_ids.max()
+        last = self.last_rotary_position(position_ids, cache)
         factors = torch.where(last >= self.longrope.original_length, long, short).unsqueeze(-2)
-        powers = torch.arange(0, self.head_dim, 2, device=device, dtype=torch.float32) / self.head_dim
+        powers = torch.arange(0, self.rotary_width, 2, device=device, dtype=torch.float32) / self.rotary_width
         inverse = (factors * self.rope["theta"] ** powers).reciprocal()
         cos, sin = rotary_cos_sin(position_ids, inverse, dtype, self.longrope.scale)
         return cos.unsqueeze(1), sin.unsqueeze(1)
+
+    def last_rotary_position(self, position_ids, cache):
+        if getattr(cache, "is_paged_dispatch_cache", False):
+            return position_ids.amax(dim=-1, keepdim=True)
+        return position_ids.max()
 
     @classmethod
     def from_packed_index(cls, config, index):
