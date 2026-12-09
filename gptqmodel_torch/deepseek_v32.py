@@ -2,12 +2,21 @@
 # SPDX-License-Identifier: Apache-2.0
 """DeepSeek sparse attention with per-request cached index keys."""
 
+from dataclasses import dataclass
+
 import torch
 from torch import nn
 
 from .deepseek import StandaloneDeepseekV3, _DeepseekLayer, _LatentAttention
 from .llama import _positive_int, packed_linear
 from .nn import apply_rotary_prefix
+
+
+@dataclass
+class _IndexSelection:
+    """Token indices from the preceding full indexer in this forward call."""
+
+    indices: torch.Tensor | None = None
 
 
 class _Indexer(nn.Module):
@@ -30,7 +39,7 @@ class _Indexer(nn.Module):
     def key(self, hidden, rotations):
         return self.rotate(self.k_norm(self.wk(hidden)).unsqueeze(1), rotations)
 
-    def select(self, hidden, query_residual, rotations, keys, mask):
+    def select_indices(self, hidden, query_residual, rotations, keys, mask):
         query = self.wq_b(query_residual).unflatten(-1, (self.heads, self.head_dim)).transpose(1, 2)
         query = self.rotate(query, rotations)
         dot = query.float() @ keys.float().transpose(-1, -2)
@@ -43,8 +52,7 @@ class _Indexer(nn.Module):
         if allowed.ndim == 4:
             allowed = allowed.squeeze(1)
         values, indices = scores.masked_fill(~allowed, -torch.inf).topk(min(self.top_k, capacity), dim=-1)
-        selected = torch.zeros_like(scores, dtype=torch.bool).scatter_(-1, indices, values.isfinite())
-        return hidden.new_zeros(selected.shape).masked_fill(~selected, torch.finfo(hidden.dtype).min).unsqueeze(1)
+        return indices.masked_fill_(~values.isfinite(), capacity)
 
     def combine_scores(self, dot, weights):
         return (dot.relu() * weights.transpose(1, 2).unsqueeze(-1)).sum(1)
@@ -52,10 +60,32 @@ class _Indexer(nn.Module):
 
 class _IndexedAttention(_LatentAttention):
     indexer_class = _Indexer
+    indexed_attention = True
 
-    def __init__(self, config, index, heads, kv_heads, head_dim, group):
+    def __init__(self, config, index, heads, kv_heads, head_dim, group, *, full_indexer=True):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
-        self.indexer = self.indexer_class(config, group)
+        self.indexer = self.indexer_class(config, group) if full_indexer else None
+
+    def _cache_and_select(self, x, query_residual, rotations, latent, kr, mask, cache, index_selection):
+        if self.indexer is not None:
+            kr = torch.cat((kr, self.indexer.key(x, rotations)), dim=-1)
+        latent, kr, mask = super()._cache_and_select(x, query_residual, rotations, latent, kr, mask, cache, index_selection)
+        if self.indexer is None:
+            if index_selection is None or index_selection.indices is None:
+                raise ValueError("Shared sparse attention requires selections from a preceding indexer")
+            indices = index_selection.indices
+        else:
+            kr, keys = kr.split((self.rope_width, self.indexer.head_dim), dim=-1)
+            indices = self.indexer.select_indices(x, query_residual, rotations, keys, mask)
+            if index_selection is not None:
+                index_selection.indices = indices.int()
+        capacity = kr.size(-2)
+        # Unavailable entries target a sentinel column beyond the cached keys.
+        selected = x.new_zeros((*indices.shape[:-1], capacity + 1), dtype=torch.bool)
+        selected.scatter_(-1, indices.long(), True)
+        selected = selected[..., :capacity]
+        mask = x.new_zeros(selected.shape).masked_fill_(~selected, torch.finfo(x.dtype).min)
+        return latent, kr, mask.unsqueeze(1)
 
 
 class _IndexedLayer(_DeepseekLayer):

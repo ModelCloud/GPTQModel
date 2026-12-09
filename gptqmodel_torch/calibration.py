@@ -136,8 +136,8 @@ def _collect_stats(layer, groups, hidden, run):
         for group, projection in zip(groups, stats, strict=True)
     ]
     try:
-        for x in hidden:
-            run(x)
+        for sample, x in enumerate(hidden):
+            run(x, sample)
     finally:
         for hook in hooks:
             hook.remove()
@@ -186,8 +186,8 @@ class CalibrationPlan:
     def layer_inputs(self, layer):
         return ()
 
-    def replay(self, model, layer, hidden, positions, mask):
-        return layer(hidden, positions, mask, None)
+    def replay(self, model, layer, hidden, positions, mask, **layer_inputs):
+        return layer(hidden, positions, mask, None, **layer_inputs)
 
     def projection_keys(self, model):
         return {
@@ -465,6 +465,9 @@ def calibrated_decoder_tensors(
     for path in plan.extra_embeddings:
         _load_parameters(model.get_submodule(path), path, index, replay_dtype, keep_in_fp32)
     hidden = _hidden_batches(calibration_data, model, embedding)
+    # Stateful layers carry each sample's inputs through sequential replay.
+    new_layer_inputs = getattr(model, "initial_layer_inputs", dict)
+    replay_inputs = [new_layer_inputs() for _ in hidden]
     embedding_module.weight = shell_weight
     for path in plan.extra_embeddings:
         model.get_submodule(path).to_empty(device="meta")
@@ -486,12 +489,12 @@ def calibrated_decoder_tensors(
         for path, module in inputs:
             _load_parameters(module, path, index, replay_dtype, keep_in_fp32)
 
-        def run(x):
+        def run(x, sample):
             length = x.size(1)
             pos = torch.arange(length, device=x.device)[None]
             rotations = model.rotary_embeddings(pos, x.dtype)
             mask = None if window is None else _window_mask(None, None, 0, length, window, x, layer_idx)
-            return plan.replay(model, layer, x, rotations, mask)
+            return plan.replay(model, layer, x, rotations, mask, **replay_inputs[sample])
 
         for phase in phases:
             for group, fit in _phase_fits(layer, phase, hidden, run, damp_percent, desc_act):
@@ -520,7 +523,7 @@ def calibrated_decoder_tensors(
                     del values, packed, dense
                 del fit
         for i, x in enumerate(hidden):
-            hidden[i] = run(x)
+            hidden[i] = run(x, i)
         # Release this block before materializing the next one.
         layers[layer_idx] = nn.Identity()
         for _, module in inputs:
