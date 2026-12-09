@@ -137,6 +137,21 @@ def test_transformers_checkpoint_loads_bit_exactly_into_vendored_class(tmp_path,
         assert oracle.state_dict().keys() == loaded.state_dict().keys()
 
 
+def test_native_checkpoint_load_ignores_only_mtp_namespace(tmp_path):
+    from safetensors.torch import save_file
+
+    model = native(layers_block_type=["attention"])
+    model.config.save_pretrained(tmp_path)
+    tensors = {name: weight.contiguous() for name, weight in model.state_dict().items()}
+    tensors["mtp.layers.0.norm.weight"] = torch.ones(model.config.hidden_size)
+    tensors["mtp_extra.weight"] = torch.ones(1)
+    save_file(tensors, tmp_path / "model.safetensors", metadata={"format": "pt"})
+
+    _, info = NemotronHForCausalLM.from_pretrained(tmp_path, output_loading_info=True)
+    assert set(info["unexpected_keys"]) == {"mtp_extra.weight"}
+    assert not info["missing_keys"]
+
+
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
 def test_public_native_loading_ignores_malicious_config_and_model_maps(tmp_path, monkeypatch, trust, bypass):
