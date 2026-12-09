@@ -13,11 +13,17 @@ from .llama import _MLP, _Layer, _positive_int, _StandaloneDecoder
 from .nn import softmax_expert_topk
 
 
-def biased_sigmoid_route(logits, correction, top_k):
-    scores = logits.float().sigmoid()
-    selected = (scores + correction).argsort(dim=-1, descending=True, stable=True)[..., :top_k]
+def select_expert_scores(scores, correction, top_k, *, normalize):
+    ranking = scores if correction is None else scores + correction
+    selected = ranking.argsort(dim=-1, descending=True, stable=True)[..., :top_k]
     weights = scores.gather(-1, selected)
-    return weights / weights.sum(dim=-1, keepdim=True), selected
+    if normalize:
+        weights = weights / weights.sum(dim=-1, keepdim=True)
+    return weights, selected
+
+
+def biased_sigmoid_route(logits, correction, top_k):
+    return select_expert_scores(logits.float().sigmoid(), correction, top_k, normalize=True)
 
 
 class SparseExpertMLP(nn.Module):
@@ -55,14 +61,21 @@ def iter_expert_routes(modules, experts):
             yield expert, rows, slots
 
 
-def apply_experts(tokens, modules, experts, weights, *, reduction="index_add", accumulation_dtype=None):
+def apply_experts(
+    tokens, modules, experts, weights, *, reduction="index_add", accumulation_dtype=None,
+    output_width=None, activation=None,
+):
     by_slot, dot = reduction != "index_add", reduction == "dot"
-    if by_slot:
-        result = tokens.new_zeros((*experts.shape, tokens.size(-1)), dtype=accumulation_dtype)
-    else:
+    if output_width is None and not by_slot:
         result = torch.zeros_like(tokens, dtype=accumulation_dtype)
+    else:
+        shape = experts.shape if by_slot else tokens.shape[:-1]
+        width = tokens.size(-1) if output_width is None else output_width
+        result = tokens.new_zeros((*shape, width), dtype=accumulation_dtype)
     for expert, rows, slots in iter_expert_routes(modules, experts):
         values = expert(tokens[rows])
+        if activation is not None:
+            values = activation(values)
         if not dot:
             if accumulation_dtype is not None:
                 values = values.to(accumulation_dtype)
