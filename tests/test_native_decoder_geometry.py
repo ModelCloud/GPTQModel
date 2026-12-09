@@ -11,6 +11,7 @@ from gptqmodel.models.ports.native.exaone4.configuration_exaone4 import Exaone4C
 from gptqmodel.models.ports.native.glm.configuration_glm import GlmConfig
 from gptqmodel.models.ports.native.glm4_moe.configuration_glm4_moe import Glm4MoeConfig
 from gptqmodel.models.ports.native.gpt_neox.configuration_gpt_neox import GPTNeoXConfig
+from gptqmodel.models.ports.native.granite.configuration_granite import GraniteConfig
 from gptqmodel.models.ports.native.hy_v3.configuration_hy_v3 import HYV3Config
 from gptqmodel.models.ports.native.minimax.configuration_minimax import MiniMaxConfig
 from gptqmodel.models.ports.native.olmo.configuration_olmo import OlmoConfig
@@ -33,6 +34,7 @@ from gptqmodel.models.ports.native.starcoder2.configuration_starcoder2 import St
     GPTNeoXConfig,
     Glm4MoeConfig,
     GlmConfig,
+    GraniteConfig,
     MiniMaxConfig,
     Olmo2Config,
     Olmo3Config,
