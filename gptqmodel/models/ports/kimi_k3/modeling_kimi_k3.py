@@ -618,8 +618,8 @@ class MoonViT3dPretrainedModel(PreTrainedModel):
             pos_emb_width=config.init_pos_emb_width,
             pos_emb_time=config.init_pos_emb_time,
             pos_emb_type=config.pos_emb_type,
-            patch_embed_proj_bias=getattr(config, "patch_embed_proj_bias", True),
-            pos_emb_interpolation_mode=getattr(config, "pos_emb_interpolation_mode", "bicubic"),
+            patch_embed_proj_bias=config.patch_embed_proj_bias,
+            pos_emb_interpolation_mode=config.pos_emb_interpolation_mode,
         )
 
         self.encoder = MoonViT3dEncoder(
@@ -628,13 +628,13 @@ class MoonViT3dPretrainedModel(PreTrainedModel):
             block_cfg={
                 "num_heads": config.num_attention_heads,
                 "hidden_dim": config.hidden_size,
-                "qkv_hidden_size": getattr(config, "qkv_hidden_size", None),
+                "qkv_hidden_size": config.qkv_hidden_size,
                 "mlp_dim": config.intermediate_size,
-                "norm_type": getattr(config, "norm_type", "layernorm"),
-                "mlp_type": getattr(config, "mlp_type", "mlp2"),
+                "norm_type": config.norm_type,
+                "mlp_type": config.mlp_type,
                 "activation": PytorchGELUTanh(),
-                "attn_bias": getattr(config, "attn_bias", True),
-                "linear_bias": getattr(config, "linear_bias", True),
+                "attn_bias": config.attn_bias,
+                "linear_bias": config.linear_bias,
                 "attn_implementation": config._attn_implementation,
             },
             use_deterministic_attn=getattr(self, "use_deterministic_attn", False),
@@ -783,13 +783,13 @@ class VisionTowerConfig(PreTrainedConfig):
         self.merge_kernel_size = config.merge_kernel_size
         self.merge_type = config.merge_type
         self._attn_implementation = config._attn_implementation
-        self.qkv_hidden_size = getattr(config, "qkv_hidden_size", None)
-        self.norm_type = getattr(config, "norm_type", "layernorm")
-        self.attn_bias = getattr(config, "attn_bias", True)
-        self.patch_embed_proj_bias = getattr(config, "patch_embed_proj_bias", True)
-        self.mlp_type = getattr(config, "mlp_type", "mlp2")
-        self.linear_bias = getattr(config, "linear_bias", True)
-        self.pos_emb_interpolation_mode = getattr(config, "pos_emb_interpolation_mode", "bilinear")
+        self.qkv_hidden_size = config.qkv_hidden_size
+        self.norm_type = config.norm_type
+        self.attn_bias = config.attn_bias
+        self.patch_embed_proj_bias = config.patch_embed_proj_bias
+        self.mlp_type = config.mlp_type
+        self.linear_bias = config.linear_bias
+        self.pos_emb_interpolation_mode = config.pos_emb_interpolation_mode
 
 
 class ProjectorConfig:
