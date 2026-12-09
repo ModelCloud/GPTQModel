@@ -251,35 +251,33 @@ class MiMoV2Attention(nn.Module):
         self.is_causal = True
         self.projection_layout = projection_layout
 
-        default_head_dim = config.hidden_size // config.num_attention_heads
-        default_v_head_dim = getattr(config, "v_head_dim", default_head_dim)
 
         if is_swa:
-            self.head_dim = getattr(config, "swa_head_dim", getattr(config, "head_dim", default_head_dim))
-            self.v_head_dim = getattr(config, "swa_v_head_dim", default_v_head_dim)
-            self.num_attention_heads = getattr(config, "swa_num_attention_heads", config.num_attention_heads)
-            self.num_key_value_heads = getattr(config, "swa_num_key_value_heads", config.num_key_value_heads)
+            self.head_dim = config.swa_head_dim
+            self.v_head_dim = config.swa_v_head_dim
+            self.num_attention_heads = config.swa_num_attention_heads
+            self.num_key_value_heads = config.swa_num_key_value_heads
         else:
-            self.head_dim = getattr(config, "head_dim", default_head_dim)
-            self.v_head_dim = getattr(config, "v_head_dim", self.head_dim)
+            self.head_dim = config.head_dim
+            self.v_head_dim = config.v_head_dim
             self.num_attention_heads = config.num_attention_heads
             self.num_key_value_heads = config.num_key_value_heads
 
-        self.rope_dim = int(self.head_dim * getattr(config, "partial_rotary_factor", 1.0))
+        self.rope_dim = int(self.head_dim * config.partial_rotary_factor)
         if self.rope_dim % 2 != 0:
             raise ValueError(
                 f"MiMoV2 rotary dimension must be even, got {self.rope_dim} from "
-                f"head_dim={self.head_dim} and partial_rotary_factor={getattr(config, 'partial_rotary_factor', 1.0)}"
+                f"head_dim={self.head_dim} and partial_rotary_factor={config.partial_rotary_factor}"
             )
         self.num_key_value_groups = self.num_attention_heads // self.num_key_value_heads
-        self.attention_dropout = getattr(config, "attention_dropout", 0.0)
+        self.attention_dropout = config.attention_dropout
         self.scaling = self.head_dim**-0.5
         self.sliding_window = getattr(config, "sliding_window", None) if is_swa else None
         self.q_size = self.num_attention_heads * self.head_dim
         self.k_size = self.num_key_value_heads * self.head_dim
         self.v_size = self.num_key_value_heads * self.v_head_dim
         self.o_hidden_size = self.num_attention_heads * self.v_head_dim
-        self.v_scale = getattr(config, "attention_value_scale", None)
+        self.v_scale = config.attention_value_scale
         self.attention_sink_bias = (
             nn.Parameter(torch.zeros(self.num_attention_heads), requires_grad=False)
             if (
