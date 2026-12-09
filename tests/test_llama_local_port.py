@@ -103,11 +103,16 @@ def test_alias_ignores_hostile_code(tmp_path, monkeypatch, model_type, trust, by
 def test_exact_native_alias_forward_cache_generation_reload(tmp_path, model_type, implementation):
     from gptqmodel.models.ports.native.auto import MODEL_FOR_CAUSAL_LM_MAPPING
 
-    hostile_config(tmp_path, model_type, head_dim=8, attn_implementation=implementation)
+    config_overrides = {"use_qk_norm": True} if model_type in ("cohere", "cohere2") else {}
+    hostile_config(tmp_path, model_type, head_dim=8, attn_implementation=implementation, **config_overrides)
     config = load_model_config(tmp_path, trust_remote_code=True)
     config._attn_implementation = implementation
     model = LlamaQModel.loader.from_config(config).eval()
     assert type(model) is MODEL_FOR_CAUSAL_LM_MAPPING[config.model_type]
+    if model_type in ("cohere", "cohere2"):
+        attention = model.model.layers[0].self_attn
+        norm_weights = {"q_norm.weight", "k_norm.weight"} & attention.state_dict().keys()
+        assert norm_weights == ({"q_norm.weight", "k_norm.weight"} if model_type == "cohere" else set())
     ids = torch.tensor([[3, 7, 5, 9], [0, 4, 8, 6]])
     mask = torch.tensor([[1, 1, 1, 1], [0, 1, 1, 1]])
     with torch.inference_mode():
