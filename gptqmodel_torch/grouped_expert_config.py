@@ -133,3 +133,19 @@ def minicpm5_moe_config(config):
         if type(dense) is not int or not 0 <= dense <= count:
             raise ValueError("Invalid MiniCPM5 MoE dense prefix")
     return grouped_expert_config(settings, 1.0)
+
+
+def mixtral_config(config):
+    config = dict(config)
+    config.setdefault("num_local_experts", 8)
+    config.setdefault("num_experts_per_tok", 2)
+    config.setdefault("rms_norm_eps", 1e-5)
+    config.setdefault("rope_theta", 1000000.0)
+    config.setdefault("num_key_value_heads", 8)
+    count = _positive_int(config["num_local_experts"], "num_local_experts")
+    top_k = _positive_int(config["num_experts_per_tok"], "num_experts_per_tok")
+    if top_k > count:
+        raise ValueError("num_experts_per_tok exceeds num_local_experts")
+    if config.get("attention_bias") or config.get("mlp_bias"):
+        raise ValueError("Mixtral requires bias-free attention and expert projections")
+    return config
