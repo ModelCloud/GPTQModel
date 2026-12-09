@@ -18,9 +18,10 @@
 from typing import Literal
 
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
+
+from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 
 
 @auto_docstring(checkpoint="mosaicml/mpt-7b")
@@ -70,7 +71,7 @@ class MptAttentionConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="mosaicml/mpt-7b")
 @strict
-class MptConfig(PreTrainedConfig):
+class MptConfig(TokenClassificationConfig):
     r"""
     expansion_ratio (`int`, *optional*, defaults to 4):
         The ratio of the up/down scale in the MLP.
