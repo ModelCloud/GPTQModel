@@ -4,7 +4,6 @@
 
 import torch
 from torch import nn
-from gptqmodel_torch.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
@@ -20,10 +19,11 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
+from gptqmodel_torch.activations import ACT2FN
+
 from ..auto import NativePreTrainedModel
 from ..helium.modeling_helium import apply_rotary_pos_emb
-from ..llama.modeling_llama import LlamaRMSNorm
-from ..llama.modeling_llama import eager_attention_forward
+from ..llama.modeling_llama import LlamaRMSNorm, eager_attention_forward
 from ..phi.modeling_phi import PhiRotaryEmbedding
 from .configuration_glm import GlmConfig
 
@@ -260,12 +260,9 @@ class GlmForTokenClassification(GenericForTokenClassification, GlmPreTrainedMode
         GlmPreTrainedModel.__init__(self, config)
         self.num_labels = config.num_labels
         self.model = GlmModel(config)
-        dropout = getattr(config, "classifier_dropout", None)
-        if dropout is None:
-            dropout = getattr(config, "hidden_dropout", None)
-        self.dropout = nn.Dropout(0.1 if dropout is None else dropout)
+        self.dropout = nn.Dropout(config.classifier_dropout)
         self.score = nn.Linear(
-            config.hidden_size, self.num_labels, bias=getattr(config, "token_classification_bias", True)
+            config.hidden_size, self.num_labels, bias=config.token_classification_bias
         )
         self.post_init()
 
