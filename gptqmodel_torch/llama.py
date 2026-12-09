@@ -1239,6 +1239,7 @@ _DECODERS = {
     "grinmoe": (".phimoe", "StandaloneGrinMoe"),
     "qwen": (".qwen", "StandaloneQwen"),
     "qwen2": StandaloneQwen2,
+    "qwen2_5_omni": (".qwen2_5_omni", "StandaloneQwen25Omni"),
     "qwen2_5_vl": (".qwen2_vl", "StandaloneQwen25VL"),
     "qwen2_audio": (".qwen2_audio", "StandaloneQwen2Audio"),
     "voxtral": (".voxtral", "StandaloneVoxtral"),

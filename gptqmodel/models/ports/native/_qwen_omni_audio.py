@@ -11,6 +11,7 @@ from transformers.utils.generic import is_flash_attention_requested, merge_with_
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.log_mel_encoder import log_mel_frames
 
 from .qwen2.modeling_qwen2 import Qwen2PreTrainedModel, eager_attention_forward
 from .whisper.modeling_whisper import sinusoids
@@ -137,13 +138,13 @@ class OmniAudioEncoder(Qwen2PreTrainedModel):
         lengths = (input_lengths + 1) // 2
         return lengths, lengths // 2
 
-    def _encode_chunks(self, inputs):
+    def _encode_chunks(self, inputs, lengths):
         if self.spatial_conv:
             x = inputs[:, None]
             for conv in (self.conv2d1, self.conv2d2, self.conv2d3):
                 x = nn.functional.gelu(conv(x))
             return self.conv_out(x.permute(0, 3, 1, 2).flatten(2))
-        return nn.functional.gelu(self.conv2(nn.functional.gelu(self.conv1(inputs)))).transpose(1, 2)
+        return log_mel_frames(inputs, self.conv1, self.conv2, frame_lengths=lengths)
 
     @merge_with_config_defaults
     @capture_outputs
@@ -151,9 +152,10 @@ class OmniAudioEncoder(Qwen2PreTrainedModel):
         recordings = input_features.transpose(0, 1).split(feature_lens.tolist())
         chunks = [chunk for segment in recordings for chunk in segment.split(2 * self.n_window)]
         padded = nn.utils.rnn.pad_sequence(chunks, batch_first=True).transpose(1, 2)
-        hidden = self._encode_chunks(padded)
+        chunk_lengths = [chunk.size(0) for chunk in chunks]
+        hidden = self._encode_chunks(padded, chunk_lengths)
         stride = 8 if self.spatial_conv else 2
-        lengths = [(chunk.size(0) + stride - 1) // stride for chunk in chunks]
+        lengths = [(length + stride - 1) // stride for length in chunk_lengths]
         hidden = hidden + self.positional_embedding(hidden.size(1)).to(hidden)
         hidden = torch.cat([chunk[:n] for chunk, n in zip(hidden, lengths)])
         if self.spatial_conv:
