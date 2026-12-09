@@ -13,7 +13,6 @@ from transformers.modeling_layers import (
 )
 from transformers.modeling_outputs import (
     BaseModelOutputWithPast,
-    CausalLMOutputWithPast,
     MultimodalBaseModelOutputWithPast,
     MultimodalCausalLMOutputWithPast,
 )
@@ -32,6 +31,7 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 from gptqmodel_torch.qwen_delta import OffsetRMSNorm
 
 from ..auto import AutoModel, NativePreTrainedModel
+from ..gemma2.modeling_gemma2 import Gemma2DecoderLayer, Gemma2ForCausalLM
 from .configuration_gemma3 import Gemma3Config, Gemma3TextConfig
 
 
@@ -155,13 +155,7 @@ class Gemma3DecoderLayer(GradientCheckpointingLayer):
         self.pre_feedforward_layernorm = Gemma3RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_feedforward_layernorm = Gemma3RMSNorm(config.hidden_size, config.rms_norm_eps)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
-    def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=False,
-                position_embeddings=None, **kwargs):
-        attended, _ = self.self_attn(self.input_layernorm(hidden_states), position_embeddings=position_embeddings,
-                                     attention_mask=attention_mask, cache=cache, position_ids=position_ids, **kwargs)
-        residual = hidden_states + self.post_attention_layernorm(attended)
-        return residual + self.post_feedforward_layernorm(self.mlp(self.pre_feedforward_layernorm(residual)))
+    forward = Gemma2DecoderLayer.forward
 
 
 class Gemma3PreTrainedModel(NativePreTrainedModel):
@@ -250,19 +244,7 @@ class Gemma3ForCausalLM(Gemma3PreTrainedModel, GenerationMixin):
         self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
-    @can_return_tuple
-    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
-                labels=None, use_cache=None, logits_to_keep=0, **kwargs):
-        output = self.model(input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
-                            cache=cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs)
-        logits = self.lm_head(slice_logits_to_keep(output.last_hidden_state, logits_to_keep))
-        softcap = self.config.final_logit_softcapping
-        if softcap is not None:
-            logits = (logits / softcap).tanh() * softcap
-        loss = None if labels is None else self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)
-        return CausalLMOutputWithPast(loss=loss, logits=logits, cache=output.cache, hidden_states=output.hidden_states,
-                                      attentions=output.attentions)
+    forward = Gemma2ForCausalLM.forward
 
 
 class Gemma3TextForSequenceClassification(GenericForSequenceClassification, Gemma3PreTrainedModel):
