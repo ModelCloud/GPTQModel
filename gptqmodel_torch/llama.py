@@ -689,6 +689,7 @@ _DECODERS = {
     "kolibri1": (".kolibri", "StandaloneKolibri1"),
     "kolibri1_1": (".kolibri", "StandaloneKolibri1_1"),
     "flint": (".flint", "StandaloneFlint"),
+    "lara_mini": (".lara_mini", "StandaloneLaraMini"),
     "k2_horizon": (".k2_horizon", "StandaloneK2Horizon"),
     "longcat_flash": (".longcat_flash", "StandaloneLongcatFlash"),
     "longllama": (".longllama", "StandaloneLongLlama"),
