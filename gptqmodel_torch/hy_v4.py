@@ -185,7 +185,7 @@ def _checkpoint_name(name):
     name = (
         name.replace(".hc_head.hc_pre.hc_head_", ".hc_head.hc_")
         .replace(".hc_head.hc_head_", ".hc_head.hc_")
-        .replace(".self_attn.linear_gate.", ".self_attn.gate_proj.")
+        .replace(".linear_gate.", ".gate_proj.")
     )
     if name.endswith(".learnable_sink_param"):
         return name.removesuffix(".learnable_sink_param") + ".sinks"

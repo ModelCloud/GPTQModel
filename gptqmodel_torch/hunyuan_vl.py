@@ -15,19 +15,23 @@ from .nn import select_rotary_axes
 from .qwen2_vl import _MultimodalPositions, _VisualPrefill
 
 
+def _vision_checkpoint_key(key):
+    if key.startswith("layers."):
+        key = key.replace(".input_layernorm.", ".layer_norm1.")
+        key = key.replace(".post_attention_layernorm.", ".layer_norm2.")
+        key = key.replace(".mlp.dense_h_to_4h.", ".mlp.fc1.")
+        key = key.replace(".mlp.dense_4h_to_h.", ".mlp.fc2.")
+    elif key.startswith("perceive."):
+        key = "patch_merger." + key.removeprefix("perceive.")
+        key = key.replace(".proj.0.", ".proj_conv.").replace(".proj.2.", ".proj_out.")
+        key = key.replace(".norm.", ".before_rms.")
+    return key
+
+
 def _checkpoint_key(name):
     for prefix in ("vit.", "model.vit.", "model.vision_tower."):
         if name.startswith(prefix):
-            key = name[len(prefix):]
-            if key.startswith("layers."):
-                key = key.replace(".input_layernorm.", ".layer_norm1.")
-                key = key.replace(".post_attention_layernorm.", ".layer_norm2.")
-                key = key.replace(".mlp.dense_h_to_4h.", ".mlp.fc1.")
-                key = key.replace(".mlp.dense_4h_to_h.", ".mlp.fc2.")
-            elif key.startswith("perceive."):
-                key = "patch_merger." + key.removeprefix("perceive.")
-                key = key.replace(".proj.0.", ".proj_conv.").replace(".proj.2.", ".proj_out.")
-            return "model.vision_tower." + key
+            return "model.vision_tower." + _vision_checkpoint_key(name[len(prefix):])
     if name.startswith(("model.layers.", "model.norm.", "model.embed_tokens.")):
         return "model.language_model." + name.removeprefix("model.")
     return name
@@ -59,13 +63,14 @@ class _OcrVisionLayer(_VisionLayer):
     attention_class = _OcrVisionAttention
 
 
-class _OcrPatchEmbeddings(nn.Module):
-    def __init__(self, config):
+class _HunyuanPatchEmbeddings(nn.Module):
+    def __init__(self, config, *, position_offset=0.0):
         super().__init__()
         self.patch = config["patch_size"]
         self.channels = config["num_channels"]
         self.side = config["max_image_size"] // self.patch
         self.interpolation = config["interpolate_mode"]
+        self.position_offset = position_offset
         width = config["hidden_size"]
         self.patch_embedding = nn.Conv2d(self.channels, width, self.patch, stride=self.patch)
         self.position_embedding = nn.Embedding(self.side ** 2 + 1, width)
@@ -74,7 +79,13 @@ class _OcrPatchEmbeddings(nn.Module):
         pixels = pixels.reshape(-1, self.channels, self.patch, self.patch)
         hidden = self.patch_embedding(pixels.to(self.patch_embedding.weight)).flatten(1)
         table = self.position_embedding.weight[1:].T.reshape(1, hidden.size(-1), self.side, self.side)
-        position = F.interpolate(table.float(), (height, width), mode=self.interpolation, align_corners=False)
+        size = {"size": (height, width)}
+        if self.position_offset:
+            size = {
+                "scale_factor": ((height + self.position_offset) / self.side, (width + self.position_offset) / self.side),
+                "recompute_scale_factor": False,
+            }
+        position = F.interpolate(table.float(), mode=self.interpolation, align_corners=False, **size)
         return hidden.unsqueeze(0) + position.flatten(2).transpose(1, 2).to(hidden.dtype)
 
 
@@ -102,35 +113,41 @@ class _OcrPatchMerger(nn.Module):
         return self.after_rms(torch.cat((self.image_begin[None], self.mlp(rows)[0], self.image_end[None])))
 
 
-class _OcrVision(nn.Module):
+class _HunyuanPatchVision(nn.Module):
+    name = "HunyuanOCR"
+    single_frame = True
+    position_offset = 0.0
+    merger_class = _OcrPatchMerger
+
     def __init__(self, config, text_width):
         super().__init__()
-        self.embeddings = _OcrPatchEmbeddings(config)
+        self.embeddings = _HunyuanPatchEmbeddings(config, position_offset=self.position_offset)
         self.layers = nn.ModuleList(_OcrVisionLayer(config) for _ in range(config["num_hidden_layers"]))
-        self.patch_merger = _OcrPatchMerger(config, text_width)
+        self.patch_merger = self.merger_class(config, text_width)
         self.merge = config["spatial_merge_size"]
         self.max_patches = config["max_vit_seq_len"]
         self.patch_width = config["num_channels"] * config["patch_size"] ** 2
 
     def image_grids(self, pixels, patch_grids):
         if not isinstance(pixels, torch.Tensor) or pixels.ndim != 2 or pixels.size(1) != self.patch_width:
-            raise ValueError(f"HunyuanOCR pixel_values must have shape [patches, {self.patch_width}]")
+            raise ValueError(f"{self.name} pixel values must have shape [patches, {self.patch_width}]")
         if (
             not isinstance(patch_grids, torch.Tensor) or patch_grids.ndim != 2 or patch_grids.size(1) != 3
             or not patch_grids.size(0) or patch_grids.dtype not in (torch.int32, torch.int64)
         ):
-            raise ValueError("HunyuanOCR image_grid_thw must be a nonempty integer tensor with three columns")
+            raise ValueError(f"{self.name} grid must be a nonempty integer tensor with three columns")
         grids = []
         for frames, height, width in patch_grids.tolist():
             if (
-                frames != 1 or min(height, width) < self.merge or height % self.merge or width % self.merge
+                frames < 1 or (self.single_frame and frames != 1)
+                or min(height, width) < self.merge or height % self.merge or width % self.merge
                 or height * width > self.max_patches
             ):
-                raise ValueError("HunyuanOCR image grids must contain one frame with whole spatial merge blocks")
-            grids.append((height, width))
-        if sum(height * width for height, width in grids) != pixels.size(0):
-            raise ValueError("HunyuanOCR image grids must account for every pixel patch")
-        return grids
+                raise ValueError(f"{self.name} grids must contain positive frames with whole spatial merge blocks")
+            grids.append((frames, height, width))
+        if sum(frames * height * width for frames, height, width in grids) != pixels.size(0):
+            raise ValueError(f"{self.name} grids must account for every pixel patch")
+        return [(height, width) for frames, height, width in grids for _ in range(frames)]
 
     def forward(self, pixels, grids):
         segments = pixels.split([height * width for height, width in grids])
@@ -165,7 +182,9 @@ class StandaloneHunyuanVL(_ImageTokenDecoder):
         if type(self.image_token_id) is not int or not 0 <= self.image_token_id < vocab:
             raise ValueError("HunyuanOCR image token ID must be within the decoder vocabulary")
         self.model = nn.Module()
-        self.model.vision_tower = _OcrVision(hunyuan_ocr_vision_config(config.get("vision_config"), text["hidden_size"]), text["hidden_size"])
+        self.model.vision_tower = _HunyuanPatchVision(
+            hunyuan_ocr_vision_config(config.get("vision_config"), text["hidden_size"]), text["hidden_size"]
+        )
         self._attach_decoder(text, _HunyuanText)
 
     def normalize_checkpoint_index(self, index):

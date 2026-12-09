@@ -1234,6 +1234,28 @@ The paged KV cache stores latent content, rotary keys and each full indexer's ke
 
 The release has 2,006 physical tensors across 131 shards. After excluding the draft predictor and splitting the stacked expert tensors, the causal graph matches 60,961 tensors and 59,880 packable projections. Its canonical name and shape SHA-256 is `411cde844dca69ffed438350acf299927195257d3290a828861fb1836f48ad34`. Tokenicer can read the released `tokenizer.json` through the standalone tokenizer API. The speculative predictor and `hy_v4_vl` image and video routes have separate execution requirements. [Pinned Hy4-preview release](https://huggingface.co/tencent/Hy4-preview/tree/705d81ee51566a186d645b74c974d642ef2828fe)
 
+## Hy4 image and video generation
+
+The `hy_v4_vl` route accepts the dense Hy4 safetensors layout and packs the language projections as weight-only INT4 AWQ GEMM or GPTQ v2. The vision tower and projector keep their floating-point weights. The port uses Hy4's existing hyperconnections, sparse MLA and paged cache, and Hunyuan's patch encoder and vision blocks. Its projector appends a learned newline after each merged row. The vision and text decoder support packed reload on CPU and CUDA.
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Hy4 multimodal checkpoint | Inspection | Dense conversion and packed reload |
+| Prepared image and video | Integrated model | Standalone autoregressive generation and continuous dispatch |
+
+```mermaid
+flowchart LR
+    A[Prepared image and video patches] --> B[Encode each frame and append row newlines]
+    T[Text IDs and media placeholders] --> C[Splice embeddings and build three-axis positions]
+    B --> C
+    C --> D[Packed Hy4 sparse MLA decoder]
+    D --> E[Paged KV and continuous dispatch]
+```
+
+Supply flattened row-major RGB patches in `pixel_values` or `pixel_values_videos` with `image_grid_thw` or `video_grid_thw`. Each frame uses `(height // merge) × (width // merge + 1)` media placeholders. Supply frames and patches in prompt order. The forward pass derives `mm_token_type_ids` from the placeholder IDs and validates the field when supplied. The dispatcher snapshots prepared inputs and keeps media rotary offsets in request-local cache state. Text-only requests can reuse radix pages. Raw media preprocessing and chat template expansion are caller operations.
+
+The published 245 shard headers contain 2,710 tensors. After mapping released names and splitting stacked experts, the generation model has 61,610 named tensors including 649 vision tensors and 59,880 packable language projections. The normalized name and shape SHA-256 is `dbbbf692618d04aafe7b6b2b0fcda2d79818cc81a5257b38ecc909ee5fd699cc`. Conversion preserves all 82 DFly tensors as auxiliary checkpoint contents. The standalone route executes ordinary autoregressive generation. [Pinned Hy4 release](https://huggingface.co/tencent/Hy4/tree/d5189e504c89ca3bcf58a2d1b58e5a9f2ecdbe3d)
+
 The standalone `lfm2` causal decoder uses the hybrid paged cache. Attention layers store KV pages. Short-convolution layers retain each request's last `conv_L_cache` projected inputs and share the causal depthwise operation with Mamba. The AWQ and GPTQ v2 checkpoint routes keep depthwise convolution weights dense. Dense LFM2 text supports activation-calibrated GPTQ using the same per-layer replay plan as LFM3 text.
 
 The `lfm3` route adds LFM3-1.7B text and Base to the same hybrid cache. It uses the rotary table selected by each layer, including partial rotation for full attention and the local rotary base for sliding attention. INT4 AWQ GEMM and GPTQ v2 conversion retain the per-head sigmoid gates, depthwise convolution, sandwich norms, and tied embedding in floating point. Calibration replays each convolution or attention block with its original mask and rotary table.
