@@ -39,7 +39,7 @@ class InklingShortResidual(nn.Module):
         if cache is not None:
             signal = cache.update_conv_state(signal, self.layer, self.slot, conv_kernel_size=self.conv1d.kernel_size[0])
         update = causal_depthwise(self.conv1d, signal, None, self.layer)[..., -length:]
-        return hidden + update.transpose(1, 2).to(hidden.dtype)
+        return (update.to(hidden.dtype) + hidden.transpose(1, 2)).transpose(1, 2)
 
 class InklingRouter(nn.Module):
     def __init__(self, width, count, shared, top_k, scale):
