@@ -382,6 +382,25 @@ Nemotron-H text uses separate recurrent, attention, dense MLP, and expert blocks
 
 CWM uses Llama decoder blocks with full or sliding attention according to each layer's schedule. Sarvam-105B reuses DeepSeek's compressed latent cache and normalizes released expert tensor names during load. JAIS 2 uses affine LayerNorm and squared ReLU with the shared dense projection layer. Megatron-BERT and RemBERT use the same causal checkpoint and request-cache path as the other BERT variants, with their own checkpoint names and embedding widths.
 
+The Bailing GQA route keeps published `attention.query_key_value` and `attention.dense` tensor names through packing and reload. Lite and Plus use full-head rotary, softmax routing, and a column-normalized language-model head. Mini 2.0, Flash 2.0, and 1T use partial rotary, separate per-head query and key norms, and group-limited sigmoid routing. The shared eager attention implementation preserves the rounding of scores and probabilities in the activation dtype. Routed terms accumulate in FP32 before the shared expert branch is added.
+
+| Route | Before | After |
+| --- | --- | --- |
+| `bailing_moe` GQA | Integrated Transformers loader | Standalone weight-only INT4 conversion, packed reload, and paged continuous text decoding |
+
+```mermaid
+flowchart LR
+    C[Bailing GQA checkpoint] --> Q[quantize_checkpoint]
+    Q --> L[load_checkpoint]
+    L --> A[Fused QKV and paged KV]
+    L --> M[Shared and routed experts]
+    M --> R[FP32 accumulation]
+```
+
+The pinned checkpoint inventories contain 5,603 tensors per Lite release and 17,603 tensors for Plus. [Ling-lite](https://huggingface.co/inclusionAI/Ling-lite/tree/d80333a0f637caa11a37629af46e0c0cf387de45) · [Ring-lite](https://huggingface.co/inclusionAI/Ring-lite/tree/237e860a5d7eec45a6bd9dcc8301a77708c62bd3) · [Ling-plus](https://huggingface.co/inclusionAI/Ling-plus/tree/a31ce668a94c64d9bff94c456f42a1c7acd39e43)
+
+The other GQA releases contain 14,813 tensors per Mini 2.0 release, 24,161 tensors per Flash 2.0 release, and 59,243 tensors per 1T release. [Ling-mini-2.0](https://huggingface.co/inclusionAI/Ling-mini-2.0/tree/a810f6416bc4e1e29c9d7f271dd2fa7e56e71eab) · [Ring-mini-2.0](https://huggingface.co/inclusionAI/Ring-mini-2.0/tree/e807a1d16dc358dd7fcc46f0ad243a743adc2439) · [Ling-flash-2.0](https://huggingface.co/inclusionAI/Ling-flash-2.0/tree/96f9b7a73e531b0ca05f8839ea9f271948ad8ea4) · [Ring-flash-2.0](https://huggingface.co/inclusionAI/Ring-flash-2.0/tree/a73b44bcef0a7cb682a6dbd392a985a44b76913c) · [Ling-1T](https://huggingface.co/inclusionAI/Ling-1T/tree/9fd8c406bbd60bdad34dcd8be6af6f1896d7e8da) · [Ring-1T](https://huggingface.co/inclusionAI/Ring-1T/tree/97ba07d0e076408786be22a9332875599f03833c)
+
 The LFM2-MoE route retains released `w1`, `w3`, and `w2` expert names. It reads fused source weights through checked shard ranges and keeps convolution state through the dense LFM2 cache. Granite 4.0 H-Tiny uses shared Mamba2 and attention layers with routed and shared experts in the released schedule. Baichuan 1 and 2 select rotary or ALiBi by checkpoint layout. Instella uses the shared OLMo2 query and key projection path with full-width RMS normalization before splitting into heads.
 
 FlexOlmo combines OLMo 2 full attention and post-branch normalization with OLMoE expert routing. The standalone converter accepts released split expert tensors and fused OLMoE expert banks, and emits independently packed expert projections for AWQ GEMM or GPTQ. Continuous dispatch uses the shared paged KV cache from prefill onward.

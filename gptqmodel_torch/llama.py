@@ -74,7 +74,9 @@ def _rope_config(config):
     if scaling.keys() - fields:
         raise ValueError(f"Unsupported rotary fields {sorted(scaling.keys() - fields)}")
     if (
-        config["model_type"] not in ("nemotron", "stablelm", "glm", "glm4", "glm4_moe", "bamba", "minimax_m2", "laguna")
+        config["model_type"] not in (
+            "nemotron", "stablelm", "glm", "glm4", "glm4_moe", "bamba", "minimax_m2", "laguna", "bailing_moe",
+        )
         and scaling.get("partial_rotary_factor", config.get("partial_rotary_factor", 1.0)) != 1
     ):
         raise ValueError("Llama requires full-head rotary embeddings")
@@ -255,7 +257,7 @@ def _validate(config, family, *, dense_projections=False):
         or (
             config.get("use_qk_norm")
             and family not in (
-                "glm4_moe", "llama4_text", "qwen3", "qwen3_moe", "mellum", "cohere", "cohere2",
+                "bailing_moe", "glm4_moe", "llama4_text", "qwen3", "qwen3_moe", "mellum", "cohere", "cohere2",
                 "cohere2_moe", "cohere_compass_text", "hunyuan_v1_dense", "hunyuan_v1_moe", "minimax_m2",
             )
         )
@@ -554,20 +556,22 @@ class _W1W3W2MLP(_MLP):
 
 class _Layer(nn.Module):
     attention_class = _Attention
+    attention_name = "self_attn"
     mlp_class = _MLP
     mlp_name = "mlp"
     norm_class = _RMSNorm
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group, *, mlp_class=None):
         super().__init__()
-        self.self_attn = self.attention_class(config, index, heads, kv_heads, head_dim, group)
+        self.add_module(self.attention_name, self.attention_class(config, index, heads, kv_heads, head_dim, group))
         self.add_module(self.mlp_name, (self.mlp_class if mlp_class is None else mlp_class)(config, group))
         width, epsilon = config["hidden_size"], config.get("rms_norm_eps", 1e-6)
         self.input_layernorm = self.norm_class(width, epsilon)
         self.post_attention_layernorm = self.norm_class(width, epsilon)
 
     def forward(self, x, rotations, mask, cache, **attention_inputs):
-        x = x + self.self_attn(self.input_layernorm(x), rotations, mask, cache, **attention_inputs)
+        attention = getattr(self, self.attention_name)
+        x = x + attention(self.input_layernorm(x), rotations, mask, cache, **attention_inputs)
         return x + getattr(self, self.mlp_name)(self.post_attention_layernorm(x))
 
 
@@ -950,6 +954,7 @@ class StandaloneMiMo(StandaloneQwen2):
 _DECODERS = {
     "aria": (".aria", "StandaloneAria"),
     "aria_text": (".aria", "StandaloneAriaText"),
+    "bailing_moe": (".bailing", "StandaloneBailingMoe"),
     "gpt_oss": (".gpt_oss", "StandaloneGptOss"),
     "exaone_moe": (".exaone", "StandaloneExaoneMoe"),
     "hunyuan_v1_dense": (".hunyuan", "StandaloneHunyuan"),
