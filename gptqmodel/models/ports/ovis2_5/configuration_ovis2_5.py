@@ -33,6 +33,7 @@ class Siglip2NavitConfig(PreTrainedConfig):
 
 class Ovis2_5_Config(PreTrainedConfig):
     model_type = "ovis2_5"
+    native_media_inputs: bool = False
     sub_configs = {"llm_config": Qwen3Config, "vit_config": Siglip2NavitConfig}
 
     def __init__(self, llm_config=None, vit_config=None, visual_vocab_size=65536,

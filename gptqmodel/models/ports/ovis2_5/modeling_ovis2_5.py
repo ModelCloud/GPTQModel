@@ -135,7 +135,7 @@ class Ovis2_5(PreTrainedModel, GenerationMixin):
         enable_thinking_budget = kwargs.pop('enable_thinking_budget', False)
         thinking_budget = kwargs.pop('thinking_budget', 1024)
 
-        if getattr(self.config, "native_media_inputs", False) and not enable_thinking_budget:
+        if self.config.native_media_inputs and not enable_thinking_budget:
             return self.llm.generate(input_ids=inputs, inputs_embeds=inputs_embeds, attention_mask=attention_mask, **kwargs)
 
         if enable_thinking and enable_thinking_budget:
