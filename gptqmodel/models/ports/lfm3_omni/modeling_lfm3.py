@@ -99,7 +99,7 @@ class Lfm3RotaryEmbedding(nn.Module):
         """
         base = config.rope_parameters[layer_type]["rope_theta"]
         partial_rotary_factor = config.rope_parameters[layer_type].get("partial_rotary_factor", 1.0)
-        dim = getattr(config, "head_dim", None) or config.hidden_size // config.num_attention_heads
+        dim = config.head_dim or config.hidden_size // config.num_attention_heads
         rope_angles = int(partial_rotary_factor * dim) // 2
         inv_freq = 1.0 / (base ** (torch.arange(0, 2 * rope_angles, 2, dtype=torch.float) / dim))
         inv_freq = torch.cat((inv_freq, torch.zeros(dim // 2 - rope_angles, dtype=torch.float)))
@@ -135,7 +135,7 @@ class Lfm3RotaryEmbedding(nn.Module):
         inv_freq, attention_factor = ROPE_INIT_FUNCTIONS[rope_params["rope_type"]](
             full_config, device, layer_type=layer_type
         )
-        dim = getattr(config, "head_dim", None) or config.hidden_size // config.num_attention_heads
+        dim = config.head_dim or config.hidden_size // config.num_attention_heads
         rope_angles = int(rope_params.get("partial_rotary_factor", 1.0) * dim) // 2
         inv_freq = torch.cat((inv_freq[:rope_angles], inv_freq.new_zeros(dim // 2 - rope_angles)))
         return inv_freq, attention_factor
@@ -213,7 +213,7 @@ class Lfm3Attention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.head_dim = getattr(config, "head_dim", config.hidden_size // config.num_attention_heads)
+        self.head_dim = config.head_dim
         self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
