@@ -4,6 +4,7 @@
 
 import torch
 from torch import nn
+from torch.nn import functional as F
 
 from .nn import rms_norm
 
@@ -57,13 +58,26 @@ class TwoProjectionMLP(nn.Module):
     act_fn: nn.Module
     up_name = "up_proj"
     down_name = "down_proj"
+    up_multiplier = 1
 
     def __init__(self, hidden_size, intermediate_size, *, bias, linear):
         super().__init__()
         self.hidden_size = hidden_size
         self.intermediate_size = intermediate_size
-        self.add_module(self.up_name, linear(hidden_size, intermediate_size, bias=bias))
+        self.add_module(self.up_name, linear(hidden_size, self.up_multiplier * intermediate_size, bias=bias))
         self.add_module(self.down_name, linear(intermediate_size, hidden_size, bias=bias))
 
     def forward(self, x):
         return getattr(self, self.down_name)(self.act_fn(getattr(self, self.up_name)(x)))
+
+
+class FusedSwiGLU(TwoProjectionMLP):
+    """Pack the gate and up projection in one checkpoint tensor."""
+
+    up_name = "gate_up_proj"
+    up_multiplier = 2
+
+    @staticmethod
+    def act_fn(projected):
+        gate, up = projected.chunk(2, dim=-1)
+        return F.silu(gate) * up

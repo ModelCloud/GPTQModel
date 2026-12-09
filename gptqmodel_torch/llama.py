@@ -1078,6 +1078,7 @@ _DECODERS = {
     "ctrl": (".classic_gpt", "StandaloneCTRL"),
     "cpmant": (".cpmant", "StandaloneCpmAnt"),
     "cohere": (".cohere", "StandaloneCohere"),
+    "chatglm": (".chatglm", "StandaloneChatGLM"),
     "cwm": (".llama_variants", "StandaloneCwm"),
     "dory": (".dory", "StandaloneDory"),
     "cohere2": (".cohere2", "StandaloneCohere2"),
