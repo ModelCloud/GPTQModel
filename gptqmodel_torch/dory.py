@@ -6,7 +6,7 @@ import torch
 from torch import nn
 
 from .activations import ACT2FN
-from .attention import eager_gqa
+from .attention import bounded_math_attention, eager_gqa
 from .checkpoint import rename_checkpoint_keys
 from .llama import _Attention, _positive_float, _positive_int, _rotary, _StandaloneDecoder, packed_linear
 from .nn import CUDA_PROJECTION_TILE_ROWS, fixed_row_projection
@@ -105,7 +105,11 @@ class _DoryAttention(_Attention):
         if cache is not None:
             update = cache.update if write else cache.preview
             k, v = update(k, v, self.index if cache_slot is None else cache_slot)
-        context, _ = eager_gqa(q, k, v, mask, self.scale, self.repeats, 0.0, False, causal=True)
+        if q.device.type == "cuda" and q.dtype in (torch.bfloat16, torch.float16):
+            # Keep attention reductions stable across continuation batch and history shapes.
+            context = bounded_math_attention(q, k, v, mask, self.scale).transpose(1, 2)
+        else:
+            context, _ = eager_gqa(q, k, v, mask, self.scale, self.repeats, 0.0, False, causal=True)
         gate = dory_gate(self.gate_proj(x), self.s_gate, self.initial, x.size(-1))
         return self.o_proj(self.norm(context.reshape_as(gate) * gate))
 

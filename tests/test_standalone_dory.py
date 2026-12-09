@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import hashlib
 import json
+from copy import deepcopy
 
 import pytest
 import torch
@@ -63,3 +64,24 @@ def test_published_dory_inventory():
     digest = hashlib.sha256(json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert digest == "17a4e2c21181135f7d9a41dd87a4d9e159d4b228041506bb3676bfe6f45a7c13"
     assert (len(inventory), len(projections), len(model.layer_windows)) == (507, 288, 56)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_dory_bfloat16_append_chunking_is_exact(checkpoint):
+    from gptqmodel_torch import load_checkpoint
+
+    model = load_checkpoint(checkpoint, device="cuda", dtype=torch.bfloat16)
+    ids = (torch.arange(1028, device="cuda") * 7 + 3).remainder(95)[None]
+    positions = (65529 + torch.arange(ids.size(1), device="cuda"))[None]
+    with torch.inference_mode():
+        prefix = model(ids[:, :1023], position_ids=positions[:, :1023], use_cache=True)
+        sequential = deepcopy(prefix.cache)
+        grouped = model(ids[:, 1023:], position_ids=positions[:, 1023:], cache=prefix.cache, use_cache=True)
+        rows = []
+        for index in range(1023, ids.size(1)):
+            step = slice(index, index + 1)
+            rows.append(model(ids[:, step], position_ids=positions[:, step], cache=sequential, use_cache=True).logits)
+    torch.testing.assert_close(torch.cat(rows, dim=1), grouped.logits, atol=0, rtol=0)
+    for slot in range(len(model.layer_windows)):
+        for actual, expected in zip(sequential.layers[slot], grouped.cache.layers[slot], strict=True):
+            torch.testing.assert_close(actual, expected, atol=0, rtol=0)
