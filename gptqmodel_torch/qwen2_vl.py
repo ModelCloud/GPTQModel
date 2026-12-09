@@ -135,6 +135,22 @@ def _merged_coordinates(ticks, height, width, merge):
     )).flatten(1)
 
 
+def _window_groups(frames, height, width, window, offset, device):
+    blocks = torch.arange(frames * height * width, device=device).reshape(frames, height, width) + offset
+    return [
+        frame[row : row + window, col : col + window].flatten()
+        for frame in blocks for row in range(0, height, window) for col in range(0, width, window)
+    ]
+
+
+def _segmented_vision_attention(q, k, v, lengths, *, enable_gqa=False):
+    partitions = [value.transpose(0, 1).split(lengths, dim=1) for value in (q, k, v)]
+    return torch.cat(
+        [F.scaled_dot_product_attention(*group, enable_gqa=enable_gqa) for group in zip(*partitions, strict=True)],
+        dim=1,
+    ).transpose(0, 1)
+
+
 class _Attention(nn.Module):
     def __init__(self, width, heads, kv_heads=None, *, qk_norm_eps=None, bias=True, split_qkv=False):
         super().__init__()
@@ -162,12 +178,8 @@ class _Attention(nn.Module):
                 (self.heads, self.kv_heads, self.kv_heads), dim=1,
             )
         q, k = (apply_rotary(z.float(), *tables).to(z.dtype) for z in (self.q_norm(q), self.k_norm(k)))
-        partitions = [z.transpose(0, 1).split(lengths, dim=1) for z in (q, k, v)]
-        attended = torch.cat(
-            [F.scaled_dot_product_attention(*group, enable_gqa=self.heads != self.kv_heads) for group in zip(*partitions)],
-            dim=1,
-        )
-        return self.proj(attended.transpose(0, 1).reshape_as(x))
+        attended = _segmented_vision_attention(q, k, v, lengths, enable_gqa=self.heads != self.kv_heads)
+        return self.proj(attended.reshape_as(x))
 
 
 class _VisionMLP(nn.Module):
@@ -255,14 +267,10 @@ class _Vision(nn.Module):
             lengths.extend([h * w] * t)
             if self.window:
                 mh, mw = h // self.merge, w // self.merge
-                blocks = torch.arange(t * mh * mw, device=x.device).reshape(t, mh, mw) + offset
-                offset += blocks.numel()
-                for frame in blocks:
-                    for row in range(0, mh, self.window):
-                        for col in range(0, mw, self.window):
-                            chunk = frame[row : row + self.window, col : col + self.window].flatten()
-                            order.append(chunk)
-                            windows.append(len(chunk) * group)
+                blocks = _window_groups(t, mh, mw, self.window, offset, x.device)
+                offset += t * mh * mw
+                order.extend(blocks)
+                windows.extend(len(chunk) * group for chunk in blocks)
         if sum(lengths) != x.size(0):
             raise ValueError("Vision grid volume must match the number of processor patches")
         coords = torch.cat(coords)
