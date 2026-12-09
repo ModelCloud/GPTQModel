@@ -166,6 +166,7 @@ def test_native_exact_owner_and_forward_cache(layout, kv_heads, bias):
     (torch.float16, "sdpa", "video"), (torch.bfloat16, "sdpa", "image"),
 ])
 def test_media_native_parity_cache_and_greedy_beam(dtype, attention, kind):
+    torch.manual_seed(7039)
     config = tiny_config()
     config._attn_implementation = attention
     model = QwenDriveForConditionalGeneration(config).to(dtype).eval()

@@ -149,6 +149,7 @@ class Qwen3_5MoeVisionModel(Qwen3VLVisionModel, Qwen3_5MoePreTrainedModel):
 
 class Qwen3_5MoeModel(Qwen3VLModel, Qwen3_5MoePreTrainedModel):
     config_class = Qwen3_5MoeConfig
+    _no_split_modules = Qwen3_5MoePreTrainedModel._no_split_modules
     vision_class = Qwen3_5MoeVisionModel
     text_class = Qwen3_5MoeTextModel
     output_class = Qwen3_5MoeBaseModelOutputWithPast
@@ -156,6 +157,7 @@ class Qwen3_5MoeModel(Qwen3VLModel, Qwen3_5MoePreTrainedModel):
 
 class Qwen3_5MoeForConditionalGeneration(LeapQuantGenerationMixin, Qwen3VLForConditionalGeneration, Qwen3_5MoePreTrainedModel):
     config_class = Qwen3_5MoeConfig
+    _no_split_modules = Qwen3_5MoePreTrainedModel._no_split_modules
     composite_class = Qwen3_5MoeModel
     output_class = Qwen3_5MoeCausalLMOutputWithPast
 
