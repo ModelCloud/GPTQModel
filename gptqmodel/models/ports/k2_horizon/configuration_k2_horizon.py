@@ -73,6 +73,7 @@ class K2HorizonConfig(PreTrainedConfig):
     eos_token_id: int | list[int] | None = None
 
     head_dim: int = 128
+    padding_idx: int | None = None
     query_key_norm: bool = True
     moe_gate_bias: bool = False
     layernorm_num_groups: int = 1
