@@ -110,12 +110,6 @@ class MiniCPMO26(MiniCPMO):
     def set_output_embeddings(self, new_embeddings):
         self.llm.lm_head = new_embeddings
 
-    def set_decoder(self, decoder):
-        self.llm = decoder
-
-    def get_decoder(self):
-        return self.llm
-
     def subsequent_chunk_mask(
         self,
         size: int,

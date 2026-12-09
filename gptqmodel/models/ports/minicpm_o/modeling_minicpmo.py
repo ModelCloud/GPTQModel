@@ -57,7 +57,7 @@ from ..native.whisper.modeling_whisper import WhisperAttention, WhisperEncoder
 from .cache import cache_pairs, set_layer_states
 from .configuration_minicpmo import MiniCPMOConfig, MiniCPMTTSConfig
 from .modeling_navit_siglip import SiglipVisionTransformer
-from .native import LlamaModel, Qwen3ForCausalLM
+from .native import LlamaModel, Qwen2ForCausalLM, Qwen3ForCausalLM
 from .processing_minicpmo import MiniCPMOProcessor
 from .tts_26 import CustomRepetitionPenaltyLogitsProcessorRepeat
 from .utils import (
@@ -112,7 +112,8 @@ class MiniCPMO(MiniCPMOPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
 
-        self.llm = Qwen3ForCausalLM(config.decoder_config())
+        decoder_class = Qwen2ForCausalLM if config.version == "2.6" else Qwen3ForCausalLM
+        self.llm = decoder_class(config.decoder_config())
         self.embed_dim = self.llm.config.hidden_size
 
         # init vision module
@@ -282,6 +283,7 @@ class MiniCPMO(MiniCPMOPreTrainedModel):
         self.llm.lm_head = new_embeddings
 
     def set_decoder(self, decoder):
+        self.config.normalize_decoder_scale(decoder.config)
         self.llm = decoder
 
     def get_decoder(self):
@@ -495,7 +497,8 @@ class MiniCPMO(MiniCPMOPreTrainedModel):
 
     def _scaled_embeddings(self, input_ids):
         embeddings = self.llm.model.embed_tokens(input_ids)
-        return embeddings if self.config.scale_emb == 1.0 else embeddings * self.config.scale_emb
+        scale = self.llm.config.scale_emb
+        return embeddings if scale == 1.0 else embeddings * scale
 
     def get_vllm_embedding(self, data):
         vision_hidden_states = self.get_vision_embedding(data)

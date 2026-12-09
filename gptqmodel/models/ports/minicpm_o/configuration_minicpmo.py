@@ -181,8 +181,14 @@ class MiniCPMOConfig(Qwen3Config):
     model_type = "minicpmo"
     scale_emb: float = 1.0
 
+    @staticmethod
+    def normalize_decoder_scale(config):
+        if not hasattr(config, "scale_emb"):
+            config.scale_emb = 1.0
+
     def decoder_config(self):
         values = self.to_dict()
+        values["scale_emb"] = self.scale_emb
         values.pop("model_type", None)
         values["attn_implementation"] = self._attn_implementation
         if self.version == "2.6":
