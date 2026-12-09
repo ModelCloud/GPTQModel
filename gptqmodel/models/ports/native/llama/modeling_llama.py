@@ -4,22 +4,18 @@
 
 import torch
 from torch import nn
-from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
-from transformers.masking_utils import create_causal_mask
 from transformers.modeling_layers import (
     GenericForQuestionAnswering,
     GenericForSequenceClassification,
     GenericForTokenClassification,
     GradientCheckpointingLayer,
 )
-from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
+from transformers.modeling_outputs import CausalLMOutputWithPast
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
-from transformers.utils.generic import merge_with_config_defaults
-from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_masked_grouped_attention as eager_attention_forward
@@ -32,6 +28,7 @@ from gptqmodel_torch.nn import rotary_cos_sin
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ..auto import NativePreTrainedModel
+from ..decoder_forward import DenseDecoderForward
 from .configuration_llama import LlamaConfig
 
 
@@ -145,7 +142,7 @@ class LlamaPreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": LlamaDecoderLayer, "attentions": LlamaAttention}
 
 
-class LlamaModel(LlamaPreTrainedModel):
+class LlamaModel(DenseDecoderForward, LlamaPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -156,26 +153,6 @@ class LlamaModel(LlamaPreTrainedModel):
         self.rotary_emb = LlamaRotaryEmbedding(config)
         self.gradient_checkpointing = False
         self.post_init()
-
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
-    @merge_with_config_defaults
-    @capture_outputs
-    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
-                inputs_embeds=None, use_cache=None, **kwargs):
-        if (inputs_embeds is None) == (input_ids is None):
-            raise ValueError("Supply exactly one of input_ids and inputs_embeds")
-        hidden = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
-        if use_cache and cache is None:
-            cache = DynamicCache(config=self.config)
-        if position_ids is None:
-            offset = cache.get_seq_length() if cache is not None else 0
-            position_ids = (torch.arange(hidden.size(1), device=hidden.device) + offset).unsqueeze(0)
-        mask = create_causal_mask(self.config, hidden, attention_mask, cache, position_ids)
-        rotary = self.rotary_emb(hidden, position_ids)
-        for layer in self.layers:
-            hidden = layer(hidden, attention_mask=mask, cache=cache, position_ids=position_ids,
-                           position_embeddings=rotary, use_cache=use_cache, **kwargs)
-        return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden), cache=cache)
 
 
 class LlamaForCausalLM(LlamaPreTrainedModel, GenerationMixin):
