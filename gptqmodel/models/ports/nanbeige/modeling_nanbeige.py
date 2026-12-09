@@ -579,12 +579,12 @@ class NanbeigeNgramEmbedding(nn.Module):
         self.k = config.emb_split_num
         self.n = config.emb_neighbor_num
         self.tp = config.emb_tp_num
-        self.ngram_mod_force_prime = getattr(config, "ngram_mod_force_prime", False)
-        self.ngram_fused_mode = getattr(config, "ngram_fused_mode", "average")
+        self.ngram_mod_force_prime = config.ngram_mod_force_prime
+        self.ngram_fused_mode = config.ngram_fused_mode
         self.ngram_hash_base = _ngram_hash_base(config.vocab_size, self.ngram_mod_force_prime)
         self._init_ngram_embeddings()
         self._vocab_mods_cache = None
-        self.use_compressed_tokenizer = getattr(config, "ngram_compressed_tokenizer", False)
+        self.use_compressed_tokenizer = config.ngram_compressed_tokenizer
 
     def _init_ngram_embeddings(self) -> None:
         num_embedders = self.k * (self.n - 1)
@@ -1176,7 +1176,7 @@ class NanbeigeModel(NanbeigePreTrainedModel):
             and (config.ngram_vocab_size_ratio is not None)
         ):
             self.ngram_embeddings = NanbeigeNgramEmbedding(config, self.embed_tokens)
-            use_compressed_tokenizer = getattr(config, "ngram_compressed_tokenizer", False)
+            use_compressed_tokenizer = config.ngram_compressed_tokenizer
             if use_compressed_tokenizer:
                 lookup_table = torch.arange(config.vocab_size, dtype=torch.long)
                 self.register_buffer("lookup_table", lookup_table, persistent=True)
@@ -1192,8 +1192,8 @@ class NanbeigeModel(NanbeigePreTrainedModel):
                 str(layer_idx): NanbeigeNgramLayerFusion(config)
                 for layer_idx in (
                     range(physical)
-                    if getattr(config, "ngram_insert_all_layers", False)
-                    else getattr(config, "insert_ngram_layer_idx", [])
+                    if config.ngram_insert_all_layers
+                    else config.insert_ngram_layer_idx
                 )
             }
         )
