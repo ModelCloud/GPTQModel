@@ -16,7 +16,6 @@
 from typing import Any, Literal
 
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
 from transformers.utils import (
     auto_docstring,
@@ -121,6 +120,7 @@ class Gemma4UnifiedTextConfig(PreTrainedConfig):
     intermediate_size: int = 9216
     num_hidden_layers: int = 30
     num_attention_heads: int = 8
+    output_router_logits: bool = False
     num_key_value_heads: int = 4
     head_dim: int = 256
     hidden_activation: str = "gelu_pytorch_tanh"
