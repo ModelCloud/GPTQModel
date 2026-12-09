@@ -155,3 +155,17 @@ def test_headless_glm4v_moe_round_trips_custom_rotary_sections():
     assert second.sections == (2, 1, 1)
     assert second.config["n_routed_experts"] == 4
     assert "n_routed_experts" not in config
+
+
+def test_hy_v3_legacy_and_canonical_routing_settings_agree():
+    from gptqmodel_torch.grouped_expert_config import hy_v3_config
+
+    common = {"model_type": "hy_v3", "num_hidden_layers": 3, "num_experts_per_tok": 2}
+    legacy = dict(common, num_experts=12, num_shared_experts=2, router_scaling_factor=1.5, route_norm=False)
+    canonical = dict(common, n_routed_experts=12, n_shared_experts=2, routed_scaling_factor=1.5, norm_topk_prob=False)
+    normalized = hy_v3_config(canonical)
+    converted = hy_v3_config(legacy)
+    assert normalized == converted
+    assert "num_experts" not in normalized
+    assert normalized == hy_v3_config(normalized)
+    assert normalized["mlp_layer_types"] == ["dense", "sparse", "sparse"]

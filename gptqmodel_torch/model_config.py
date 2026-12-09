@@ -63,6 +63,12 @@ def _positive_int(value, name):
     return value
 
 
+def attention_head_dim(value, hidden, heads):
+    if value is None and hidden % heads:
+        raise ValueError("hidden_size must be divisible by num_attention_heads without an explicit head_dim")
+    return _positive_int(hidden // heads if value is None else value, "head_dim")
+
+
 def _positive_float(value, name):
     if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
         raise ValueError(f"{name} must be a positive finite number")
@@ -344,9 +350,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
     if heads % kv_heads:
         raise ValueError("num_attention_heads must be divisible by num_key_value_heads")
     head_dim = config.get("head_dim", 128 if family == "qwen3" else None)
-    if head_dim is None and hidden % heads:
-        raise ValueError("hidden_size must be divisible by num_attention_heads without an explicit head_dim")
-    head_dim = _positive_int(hidden // heads if head_dim is None else head_dim, "head_dim")
+    head_dim = attention_head_dim(head_dim, hidden, heads)
     if head_dim % 2:
         raise ValueError("head_dim must be even for rotary embeddings")
     uniform_attention = "sliding_attention" if window else "full_attention"
