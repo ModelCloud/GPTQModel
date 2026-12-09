@@ -20,6 +20,8 @@ class Data2VecTextConfig(RobertaConfig):
 
 class BertConfig(RobertaConfig):
     model_type = "bert"
+    rescale_embeddings: bool = False
+    use_task_id: bool = False
     vocab_size: int = 30522
     pad_token_id: int = 0
     eos_token_id: int | None = None
