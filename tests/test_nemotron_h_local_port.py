@@ -8,6 +8,7 @@ import pytest
 import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
 from torch.nn import functional as F
+from transformers.cache_utils import DynamicCache
 
 from gptqmodel import CalibrationConfig
 from gptqmodel.models.definitions.nemotron_h import NemotronHQModel
@@ -289,6 +290,9 @@ def test_native_dtype_cache_one_and_multi_token_continuation_and_generation(patt
         if "attention" not in pattern:
             with pytest.raises(ValueError, match="get_seq_length.*Attention"):
                 model(ids[:, :2], use_cache=True)
+            cache = DynamicCache(config=model.config)
+            with pytest.raises(ValueError, match="get_seq_length.*Attention"):
+                model(ids[:, :2], cache=cache, use_cache=False, position_ids=torch.arange(2).unsqueeze(0))
             generated = model.generate(ids[:, :3], use_cache=False, do_sample=False, max_new_tokens=3, eos_token_id=None)
             assert generated.shape == (2, 6)
             return
