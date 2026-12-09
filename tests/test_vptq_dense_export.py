@@ -294,3 +294,40 @@ def test_vptq_save_records_native_modules_under_checkpoint_keys(tmp_path, monkey
     state = _read_dense(dense)
     for key, weight in expected.items():
         torch.testing.assert_close(state[checkpoint_name(key)], weight, rtol=0, atol=0)
+
+
+
+def test_vptq_dense_export_preserves_gpt2_conv1d_layout(tmp_path):
+    source = tmp_path / "gpt2"
+    config = AutoConfig.for_model(
+        "gpt2",
+        vocab_size=64,
+        n_positions=64,
+        n_embd=64,
+        n_layer=1,
+        n_head=4,
+        n_inner=128,
+        pad_token_id=0,
+        bos_token_id=1,
+        eos_token_id=2,
+    )
+    AutoModelForCausalLM.from_config(config).eval().half().save_pretrained(source)
+    save_tokenizer(source)
+    model = _quantize(source)
+    weights, _ = _kernel_state(model)
+
+    checkpoint = tmp_path / "checkpoint"
+    model.save_quantized(str(checkpoint))
+    reloaded = GPTQModel.load(str(checkpoint), backend=BACKEND.VPTQ_TORCH, device="cpu")
+    resaved = tmp_path / "resaved"
+    reloaded.save_quantized(str(resaved))
+
+    for packed in (checkpoint, resaved):
+        dense = tmp_path / f"dense-{packed.name}"
+        dequantize_model(packed, dense, target_dtype=torch.float32, device="cpu")
+        state = _read_dense(dense)
+        for name in ("transformer.h.0.attn.c_attn.weight", "transformer.h.0.attn.c_proj.weight"):
+            torch.testing.assert_close(state[name], weights[name].t(), rtol=0, atol=0)
+        dense_model = AutoModelForCausalLM.from_pretrained(dense)
+        with torch.inference_mode():
+            assert torch.isfinite(dense_model(torch.tensor([[1, 3, 5, 7]])).logits).all()

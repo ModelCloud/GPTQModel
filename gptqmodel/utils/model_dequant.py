@@ -2062,8 +2062,8 @@ def convert_awq_file(
     return tensors
 
 
-def read_vptq_weight_shapes(model_path: Path) -> dict:
-    """Read the per-module ``[out_features, in_features]`` sidecar.
+def read_vptq_weight_shapes(model_path: Path) -> dict[str, tuple[int, int, bool]]:
+    """Read the logical shape and dense checkpoint orientation for each layer.
 
     VPTQ packs indices up to ``ceil(out_features / vector_len)`` and pads the
     final vector, so the exact output width is not recoverable from the
@@ -2078,14 +2078,23 @@ def read_vptq_weight_shapes(model_path: Path) -> dict:
             "checkpoint (the packed indices only describe a padded output width). "
             "Re-save the model with this version to record the module shapes."
         )
-    shapes = load_json(path)
-    if not isinstance(shapes, dict) or any(
-        not isinstance(shape, list)
-        or len(shape) != 2
-        or any(type(dimension) is not int or dimension <= 0 for dimension in shape)
-        for shape in shapes.values()
-    ):
+    entries = load_json(path)
+    if not isinstance(entries, dict):
         raise ValueError(f"Invalid VPTQ module shapes in `{VPTQ_WEIGHT_SHAPES_FILE}`.")
+    shapes = {}
+    for name, entry in entries.items():
+        if isinstance(entry, dict):
+            shape, transpose = entry.get("shape"), entry.get("transpose", False)
+        else:
+            shape, transpose = entry, False
+        if (
+            not isinstance(shape, list)
+            or len(shape) != 2
+            or any(type(dimension) is not int or dimension <= 0 for dimension in shape)
+            or not isinstance(transpose, bool)
+        ):
+            raise ValueError(f"Invalid VPTQ shape for `{name}` in `{VPTQ_WEIGHT_SHAPES_FILE}`.")
+        shapes[name] = (shape[0], shape[1], transpose)
     return shapes
 
 
@@ -2095,7 +2104,7 @@ def convert_vptq_file(
     config: dict,
     device: str,
     *,
-    shapes: dict,
+    shapes: dict[str, tuple[int, int, bool]],
     ignored_layers: Iterable[str] = (),
     tensor_lookup: Optional["_ShardTensorLookup"] = None,
 ) -> Dict[str, torch.Tensor]:
@@ -2147,7 +2156,7 @@ def convert_vptq_file(
         buf = _complete_module_buffers(prefix, buf, fields, tensor_lookup)
         if "centroids.weight" not in buf:
             raise KeyError(f"Incomplete VPTQ buffers for module {prefix}: missing centroids.weight")
-        out_features, in_features = shapes[prefix]
+        out_features, in_features, transpose = shapes[prefix]
 
         with torch.device(buf["indices"].device):
             module = VPTQLinear(
@@ -2172,9 +2181,8 @@ def convert_vptq_file(
         # tensors, which can hide a truncated index or codebook buffer.
         module.load_state_dict(buf)
         module._validate_loaded_state()
-        tensors[f"{prefix}.weight"] = finalize_for_save(
-            module.dequantize(dtype=torch.float32), target_dtype
-        )
+        weight = module.dequantize(dtype=torch.float32)
+        tensors[f"{prefix}.weight"] = finalize_for_save(weight.t() if transpose else weight, target_dtype)
 
     return tensors
 

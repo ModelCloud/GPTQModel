@@ -2908,9 +2908,12 @@ def ModelWriter(cls):
                     indices_key = f"{name}.indices"
                     if callable(checkpoint_key_for_save):
                         indices_key = checkpoint_key_for_save(indices_key)
-                    shapes[indices_key.removesuffix(".indices")] = [
-                        module.out_features, module.in_features,
-                    ]
+                    shape = [module.out_features, module.in_features]
+                    shapes[indices_key.removesuffix(".indices")] = (
+                        {"shape": shape, "transpose": True}
+                        if getattr(module, "dense_weight_transposed", False)
+                        else shape
+                    )
             with _atomic_shard_path(join(save_dir, VPTQ_WEIGHT_SHAPES_FILE)) as temporary:
                 with open(temporary, "w", encoding="utf-8") as handle:
                     handle.write(json.dumps(shapes, indent=2, sort_keys=True) + "\n")
