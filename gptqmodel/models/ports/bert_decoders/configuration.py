@@ -75,11 +75,6 @@ class RoFormerConfig(BertConfig):
     embedding_size: int | None = None
     rotary_value: bool = False
 
-    def __post_init__(self, **kwargs):
-        if self.embedding_size is None:
-            self.embedding_size = self.hidden_size
-        super().__post_init__(**kwargs)
-
 
 class MegatronBertConfig(BertConfig):
     model_type = "megatron-bert"

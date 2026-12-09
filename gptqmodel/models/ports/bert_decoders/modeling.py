@@ -86,7 +86,7 @@ class _Backbone(RobertaPreTrainedModel):
             "xlm-roberta-xl",
             "xmod",
         }
-        width = getattr(config, "input_embedding_size", getattr(config, "embedding_size", config.hidden_size))
+        width = config.input_embedding_size
         if self.relative_to_pad:
             self.embeddings = RobertaEmbeddings(config)
         elif config.model_type == "roc_bert":
@@ -219,7 +219,7 @@ class _Backbone(RobertaPreTrainedModel):
 class _PredictionHead(nn.Module):
     def __init__(self, config, with_transform):
         super().__init__()
-        width = getattr(config, "embedding_size", config.hidden_size)
+        width = config.embedding_size
         self.transform = (
             BertPredictionTransform(config.hidden_size, width, config.layer_norm_eps, ACT2FN[config.hidden_act])
             if with_transform else nn.Identity()
