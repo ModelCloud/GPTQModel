@@ -1119,6 +1119,8 @@ _DECODERS = {
     "glm4_moe": (".glm4_moe", "StandaloneGlm4Moe"),
     "glm4": (".glm", "StandaloneGlm4"),
     "glm4v": (".glm_vision", "StandaloneGlm4V"),
+    "glm4v_moe": (".glm_vision", "StandaloneGlm4VMoe"),
+    "glm4v_moe_text": (".glm_vision", "StandaloneGlm4VMoeText"),
     "glm_ocr": (".glm_vision", "StandaloneGlmOcr"),
     "hyperclovax": (".decoder_variants", "StandaloneHyperCLOVAX"),
     "hymba": (".hymba", "StandaloneHymba"),

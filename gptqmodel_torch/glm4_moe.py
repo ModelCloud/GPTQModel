@@ -8,6 +8,15 @@ from .deepseek import _DeepseekLayer, _fp32_router_keys, _GroupedExpertDecoder, 
 from .llama import _positive_int, _rotary
 
 
+_GLM4_MOE_DEFAULTS = {
+    "vocab_size": 151552, "hidden_size": 4096, "intermediate_size": 10944,
+    "num_hidden_layers": 46, "num_attention_heads": 96, "num_key_value_heads": 8,
+    "rms_norm_eps": 1e-5, "moe_intermediate_size": 1408, "num_experts_per_tok": 8,
+    "n_routed_experts": 128, "n_shared_experts": 1, "routed_scaling_factor": 1.0,
+    "n_group": 1, "topk_group": 1, "first_k_dense_replace": 1, "norm_topk_prob": True,
+}
+
+
 class _GroupedQueryExpertLayer(_DeepseekLayer):
     attention_class = _PartialRotaryAttention
 
@@ -19,7 +28,7 @@ class _GroupedQueryExpertDecoder(_GroupedExpertDecoder):
         _validate_groups(settings)
         super().__init__(settings)
         self.rotary_width = _partial_rotary_width(settings, self.head_dim, rotary_fraction)
-        self.keep_in_fp32 = _fp32_router_keys(self)
+        self.keep_in_fp32 = _fp32_router_keys(self, layers="layers" if self.backbone_only else "model.layers")
 
     def rotary_embeddings(self, position_ids, dtype):
         return _rotary(position_ids, self.rotary_width, self.rope, dtype)
@@ -29,14 +38,7 @@ class StandaloneGlm4Moe(_GroupedQueryExpertDecoder):
     family = "glm4_moe"
 
     def __init__(self, config):
-        settings = {
-            "vocab_size": 151552, "hidden_size": 4096, "intermediate_size": 10944,
-            "num_hidden_layers": 46, "num_attention_heads": 96, "num_key_value_heads": 8,
-            "rms_norm_eps": 1e-5, "moe_intermediate_size": 1408, "num_experts_per_tok": 8,
-            "n_routed_experts": 128, "n_shared_experts": 1, "routed_scaling_factor": 1.0,
-            "n_group": 1, "topk_group": 1, "first_k_dense_replace": 1, "norm_topk_prob": True,
-            **config,
-        }
+        settings = {**_GLM4_MOE_DEFAULTS, **config}
         if settings.get("head_dim") is None:
             settings["head_dim"] = _positive_int(settings["hidden_size"], "hidden_size") // _positive_int(
                 settings["num_attention_heads"], "num_attention_heads"
