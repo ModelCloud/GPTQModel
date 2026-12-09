@@ -134,20 +134,18 @@ def test_block_error_propagation_respects_product_budget(device_type, method, mo
     task.H = hessian.to(device_type, copy=True)
     task.nsamples = 1
 
-    # The first update needs several row tiles, including a ragged last tile.
-    # The narrower second update fits in a single product.
-    budget = 2 * (columns - blocksize) * weight.element_size()
-    monkeypatch.setattr(gptq_mod, "_BLOCK_ERROR_PRODUCT_BYTES", budget, raising=False)
+    # The propagation accumulates straight into the trailing weight, so it
+    # never allocates a product buffer at all.
     products = []
-    matmul = torch.Tensor.matmul
+    addmm = torch.addmm
 
-    def track_matmul(left, right):
-        product = matmul(left, right)
-        if left.ndim == 2 and left.shape[1] == blocksize:
-            products.append((product.shape, product.numel() * product.element_size()))
-        return product
+    def track_addmm(input, left, right, **kwargs):
+        out = kwargs.get("out")
+        if out is not None and left.ndim == 2 and left.shape[1] == blocksize:
+            products.append((tuple(out.shape), out.data_ptr() == input.data_ptr()))
+        return addmm(input, left, right, **kwargs)
 
-    monkeypatch.setattr(torch.Tensor, "matmul", track_matmul)
+    monkeypatch.setattr(torch, "addmm", track_addmm)
     actual, scales, zeros, groups, _, loss, *_ = task.quantize(blocksize=blocksize)
 
     # An independent FP64 oracle immediately propagates each column's error
@@ -174,7 +172,11 @@ def test_block_error_propagation_respects_product_budget(device_type, method, mo
     torch.testing.assert_close(zeros.cpu(), zero.float(), rtol=0, atol=0)
     torch.testing.assert_close(groups.cpu(), torch.zeros(columns, dtype=torch.int32))
     assert loss == pytest.approx(expected_loss, rel=1e-6, abs=1e-6)
-    assert products and max(size for _, size in products) <= budget
-    assert [shape for shape, _ in products if shape[1] < columns - blocksize] == [
-        (rows, columns - 2 * blocksize)
+    # Every propagation wrote in place, and the trailing width shrinks by one
+    # block each step, so the second update is the narrower ragged one.
+    assert products
+    assert all(in_place for _, in_place in products)
+    assert sorted({shape for shape, _ in products}) == [
+        (rows, columns - 2 * blocksize),
+        (rows, columns - blocksize),
     ]

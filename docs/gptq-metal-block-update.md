@@ -189,3 +189,36 @@ the Hessian and native-delta stages outside the block pass dominate its total.
 The fused fit also removes the synchronization jitter the hand-off caused: the
 caller-fit timings above spread over 57-75 ms at 4096 rows while the fused ones
 stay within 45-52 ms.
+
+## The trailing propagation accumulates in place
+
+After a block, the error the kernel produced has to reach every later column:
+`W[:, i2:] -= scaled @ Hinv[i1:i2, i2:]`. Written that way the product becomes a
+second full-width buffer, and on a 4096-wide layer the first block's product is
+65 MB — written once and read again by the subtraction.
+
+`torch.addmm(..., alpha=-1, beta=1, out=trailing)` accumulates straight into the
+trailing weight, so no product buffer exists at all. It is also faster than
+materializing and subtracting, because the temporary costs a full write plus a
+full read:
+
+| Step | Materialize + subtract | `addmm` in place |
+| --- | ---: | ---: |
+| 4096x128 @ 128x3968, M5 Ultra | 0.521 ms | **0.346 ms** |
+
+The result is bit-identical: `-1 * (A @ B) + W` and `W - A @ B` round the same
+way, and negation is exact. The row tiling this used to do existed only to
+bound that temporary, and rows are independent, so removing it changes nothing.
+
+GPTAQ's propagation has a second term (`- pre_update @ correction`). It now
+builds the scaled-error product and folds the correction into it with
+`addmm(out=...)`, which removes one of the two full-width temporaries. Its
+`A - B` rounding is unchanged.
+
+| Layer | Before | After | Speedup |
+| --- | ---: | ---: | ---: |
+| GPTQ 4096x4096 | 42.4 ms | **40.4 ms** | 1.05x |
+| GPTAQ 4096x4096 | 65.9 ms | **62.1 ms** | 1.06x |
+
+Best of 10-12 alternating runs; median moves the same way. Weights and
+`avg_loss` are bit-identical, and peak allocation is unchanged at 1285 MiB.

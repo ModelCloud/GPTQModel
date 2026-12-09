@@ -634,8 +634,6 @@ def _uniform_column_group(count: int, device: torch.device) -> torch.Tensor:
     return _uniform_column_group_cached(count, device, _uniform_column_group_stream(device))
 
 
-_BLOCK_ERROR_PRODUCT_BYTES = 256 * 1024 * 1024
-
 # Upper bound on the additive damping candidates materialized during recovery.
 # The default increment needs ~667 entries; a smaller increment would otherwise
 # grow the Python list in proportion to 1 / increment (#5790).
@@ -647,21 +645,25 @@ def _propagate_block_error(
     block_error: torch.Tensor,
     trailing_factor: torch.Tensor,
 ) -> None:
-    """Subtract the block's error with a byte budget for the matmul output."""
+    """Subtract the block's error in place, without a product buffer."""
     rows, columns = trailing_weight.shape
     if rows == 0 or columns == 0:
         return
 
-    # Rows are independent and each tile reuses the same Hessian factor view.
-    row_bytes = columns * trailing_weight.element_size()
-    rows_per_tile = max(1, _BLOCK_ERROR_PRODUCT_BYTES // row_bytes)
-    if rows <= rows_per_tile:
-        trailing_weight.sub_(block_error.matmul(trailing_factor))
-        return
-
-    for start in range(0, rows, rows_per_tile):
-        end = start + rows_per_tile
-        trailing_weight[start:end].sub_(block_error[start:end].matmul(trailing_factor))
+    # ``addmm`` with ``out=`` accumulates straight into the trailing weight, so
+    # the product never becomes a second full-size buffer. On MPS that is also
+    # 1.5x faster than materializing it and subtracting: the temporary costs a
+    # 65 MB write plus a 65 MB read for the subtraction on a 4096-wide layer.
+    # The row tiling this used to do existed only to bound that temporary, and
+    # rows are independent, so dropping it cannot change a single element.
+    torch.addmm(
+        trailing_weight,
+        block_error,
+        trailing_factor,
+        alpha=-1.0,
+        beta=1.0,
+        out=trailing_weight,
+    )
 
 
 def _static_group_of_column(static_group_perm, group_size: int):
@@ -3636,9 +3638,19 @@ class GPTQ:
             if correction is None:
                 _propagate_block_error(W[:, i2:], scaled, Hinv[i1:i2, i2:])
             elif i2 < self.columns:
-                W[:, i2:] -= scaled.matmul(
-                    Hinv[i1:i2, i2:]
-                ) - pre_update.matmul(correction[i1:i2, i2:])
+                # ``A - B`` in one buffer: the correction term is accumulated
+                # into the scaled-error product instead of allocating a second
+                # full-width temporary for the subtraction.
+                delta = scaled.matmul(Hinv[i1:i2, i2:])
+                torch.addmm(
+                    delta,
+                    pre_update,
+                    correction[i1:i2, i2:],
+                    alpha=-1.0,
+                    beta=1.0,
+                    out=delta,
+                )
+                W[:, i2:] -= delta
 
         return scale, zero, loss_total
 
