@@ -17,11 +17,13 @@
 from typing import Any, Literal
 
 from huggingface_hub.dataclasses import strict
-
-from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
+from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring, logging
-from ..auto import AutoConfig
-from ..auto import SubConfigSpec  # package-local registry
+
+from ..auto import (
+    AutoConfig,
+    SubConfigSpec,  # package-local registry
+)
 
 
 logger = logging.get_logger(__name__)
