@@ -261,11 +261,8 @@ class BeamForTokenClassification(BeamPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.model = BeamModel(config)
-        dropout = getattr(config, "classifier_dropout", None)
-        if dropout is None:
-            dropout = getattr(config, "hidden_dropout", None)
-        self.dropout = nn.Dropout(0.1 if dropout is None else dropout)
-        self.score = nn.Linear(config.hidden_size, config.num_labels, bias=getattr(config, "token_classification_bias", True))
+        self.dropout = nn.Dropout(config.classifier_dropout)
+        self.score = nn.Linear(config.hidden_size, config.num_labels, bias=config.token_classification_bias)
         self.post_init()
 
     @can_return_tuple
