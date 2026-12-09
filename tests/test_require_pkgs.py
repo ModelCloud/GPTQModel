@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pcre
 import pytest
-from packaging.specifiers import SpecifierSet
+from packaging.requirements import Requirement
 from packaging.version import Version
 
 from gptqmodel.models import loader
@@ -109,7 +109,7 @@ def test_tenstorrent_manifest_satisfies_project_runtime_requirements(package):
         if line.strip().startswith(package)
     ]
     assert len(requirements) == 1, requirements
-    specifier = SpecifierSet(requirements[0].removeprefix(package))
+    specifier = Requirement(requirements[0]).specifier
 
     manifest = (repo / "requirements" / "tenstorrent-py312.txt").read_text(encoding="utf-8")
     pins = [
