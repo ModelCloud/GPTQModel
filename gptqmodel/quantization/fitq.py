@@ -49,10 +49,6 @@ MAX_ROT_OUT = 128
 # scaled RMS falls below this cannot be represented by the format; clamping the
 # scale up would amplify the decoded row instead of encoding it.
 _FP16_MIN_NORMAL = 2.0 ** -14
-# A record this far from its source weight is not a useful quantization. The
-# normal range is far below 1.0; exceeding it means the fp16 scale floor (or a
-# bad Hessian) dominated the result.
-_MAX_WEIGHT_RELATIVE_ERROR = 1.0
 
 _STREAMS = threading.local()
 
@@ -440,7 +436,8 @@ class FITQ(Tetra):
         loss = float(delta.square().sum() / weight64.square().sum().clamp_min(1e-300))
         del weight64, delta
         underflow_rows = int(((rms * gamma) < _FP16_MIN_NORMAL).sum())
-        if not math.isfinite(loss) or loss > _MAX_WEIGHT_RELATIVE_ERROR:
+        max_weight_error = float(qcfg.max_weight_relative_error)
+        if not math.isfinite(loss) or loss > max_weight_error:
             if underflow_rows:
                 detail = (
                     f"{underflow_rows} of {rows} rows have an RMS below the fp16 scale floor "
@@ -450,11 +447,12 @@ class FITQ(Tetra):
             else:
                 detail = (
                     "The quantized weight is too far from the source weight; check the "
-                    "calibration Hessian or use another quantization method."
+                    "calibration Hessian, raise `max_weight_relative_error`, or use another "
+                    "quantization method."
                 )
             raise RuntimeError(
                 f"FITQ: `{self.name}` weight relative error {loss:.3g} exceeds "
-                f"{_MAX_WEIGHT_RELATIVE_ERROR:g}. {detail}"
+                f"{max_weight_error:g}. {detail}"
             )
         result = FITQQuantResult(
             code=code.name,
