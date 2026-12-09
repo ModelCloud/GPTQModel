@@ -10,43 +10,30 @@ from torch.nn.utils.rnn import pad_sequence
 
 from .activations import ACT2FN
 from .checkpoint import rename_checkpoint_prefixes
-from .llama import _positive_float, _positive_int
+from .llama import _positive_float
 from .llava import _ImageTokenDecoder
 from .log_mel_encoder import _AudioLayer, log_mel_convolutions, log_mel_frames
 from .qwen2_vl import (
-    _WINDOWED_VISION_DEFAULTS,
     _cached_media_delta,
     _merged_coordinates,
     _store_media_delta,
     _Text,
-    _text_config,
     _Vision,
     _VisualPrefill,
 )
+from .qwen_config import qwen25_omni_config
 
 
 class _ChunkedAudioEncoder(nn.Module):
     def __init__(self, config, text_width):
         super().__init__()
-        settings = {
-            "d_model": 1280, "encoder_ffn_dim": 5120, "encoder_attention_heads": 20, "encoder_layers": 32,
-            "num_mel_bins": 128, "n_window": 100, "max_source_positions": 1500, "activation_function": "gelu",
-            "output_dim": text_width, **config,
-        }
-        width = _positive_int(settings["d_model"], "audio d_model")
-        if (
-            width < 4 or width % 2 or settings["output_dim"] != text_width
-            or settings.get("model_type") not in (None, "qwen2_5_omni_audio_encoder")
-        ):
-            raise ValueError("Qwen2.5-Omni requires its chunked audio encoder and the text output width")
-        self.window = _positive_int(settings["n_window"], "audio n_window")
-        self.max_positions = _positive_int(settings["max_source_positions"], "audio max_source_positions")
-        if self.window > self.max_positions:
-            raise ValueError("Audio chunks exceed the sinusoidal position table")
-        self.conv1, self.conv2 = log_mel_convolutions(settings["num_mel_bins"], width)
+        width = config["d_model"]
+        self.window = config["n_window"]
+        self.max_positions = config["max_source_positions"]
+        self.conv1, self.conv2 = log_mel_convolutions(config["num_mel_bins"], width)
         self.layers = nn.ModuleList(
-            _AudioLayer(settings, ACT2FN[settings["activation_function"]], clamp_overflow_only=False)
-            for _ in range(settings["encoder_layers"])
+            _AudioLayer(config, ACT2FN[config["activation_function"]], clamp_overflow_only=False)
+            for _ in range(config["encoder_layers"])
         )
         self.ln_post = nn.LayerNorm(width)
         self.proj = nn.Linear(width, text_width)
@@ -95,39 +82,21 @@ class StandaloneQwen25Omni(_ImageTokenDecoder):
 
     def __init__(self, config):
         super().__init__()
-        if config.get("model_type") != self.family or config.get("architectures") not in (
-            None, [], ["Qwen2_5OmniModel"], ["Qwen2_5OmniForConditionalGeneration"],
-        ):
-            raise ValueError("Expected a Qwen2.5-Omni checkpoint")
-        self.config = config.copy()
-        thinker = config["thinker_config"]
-        raw_text = thinker["text_config"]
-        raw_vision = thinker["vision_config"]
-        text = _text_config({"text_config": raw_text, "quantization_config": config.get("quantization_config")},
-                            self.family)
-        text["rms_norm_eps"] = raw_text.get("rms_norm_eps", 1e-6)
-        self.tied_weights = bool(text.get("tie_word_embeddings", False))
-        self.audio_token = thinker.get("audio_token_id", thinker.get("audio_token_index", 151646))
-        self.image_token = thinker.get("image_token_id", thinker.get("image_token_index", 151655))
-        self.video_token = thinker.get("video_token_id", thinker.get("video_token_index", 151656))
-        self.audio_start = thinker.get("audio_start_token_id", 151647)
-        self.audio_end = thinker.get("audio_end_token_id", 151648)
-        self.vision_start = thinker.get("vision_start_token_id", 151652)
-        self.vision_end = thinker.get("vision_end_token_id", 151653)
-        markers = (self.audio_token, self.image_token, self.video_token, self.audio_start, self.audio_end,
-                   self.vision_start, self.vision_end)
-        if len(set(markers)) != len(markers) or any(
-            type(token) is not int or not 0 <= token < text["vocab_size"] for token in markers
-        ):
-            raise ValueError("Qwen2.5-Omni marker IDs must be distinct tokens in the text vocabulary")
-        self.ticks_per_second = _positive_float(thinker.get("position_id_per_seconds", 25), "position_id_per_seconds")
-        width = text["hidden_size"]
-        vision = {**_WINDOWED_VISION_DEFAULTS, **raw_vision, "out_hidden_size": raw_vision.get("out_hidden_size", width)}
-        if vision["out_hidden_size"] != width or vision.get("model_type") not in (None, "qwen2_5_omni_vision_encoder"):
-            raise ValueError("Qwen2.5-Omni requires its windowed vision encoder and the text output width")
+        self.config = qwen25_omni_config(config)
+        thinker = self.config["thinker_config"]
+        text = thinker["text_config"]
+        self.tied_weights = bool(text["tie_word_embeddings"])
+        self.audio_token = thinker["audio_token_id"]
+        self.image_token = thinker["image_token_id"]
+        self.video_token = thinker["video_token_id"]
+        self.audio_start = thinker["audio_start_token_id"]
+        self.audio_end = thinker["audio_end_token_id"]
+        self.vision_start = thinker["vision_start_token_id"]
+        self.vision_end = thinker["vision_end_token_id"]
+        self.ticks_per_second = thinker["position_id_per_seconds"]
         self.model = nn.Module()
-        self.model.visual = _Vision(vision, True, split_qkv=True)
-        self.model.audio_tower = _ChunkedAudioEncoder(thinker["audio_config"], width)
+        self.model.visual = _Vision(thinker["vision_config"], True, split_qkv=True)
+        self.model.audio_tower = _ChunkedAudioEncoder(thinker["audio_config"], text["hidden_size"])
         self._attach_decoder(text, _Text)
 
     @staticmethod

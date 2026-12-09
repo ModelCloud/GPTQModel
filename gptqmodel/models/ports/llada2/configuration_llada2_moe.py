@@ -71,6 +71,7 @@ class LLaDA2MoeConfig(PreTrainedConfig):
         block_size=None,
         delete_token_id=None,
         split_token_id=None,
+        mask_token_id=None,
         **kwargs,
     ):
         self.llada_version = llada_version
@@ -78,6 +79,7 @@ class LLaDA2MoeConfig(PreTrainedConfig):
         self.block_size = block_size
         self.delete_token_id = delete_token_id
         self.split_token_id = split_token_id
+        self.mask_token_id = mask_token_id
         signature = (expert_capacity, block_size, delete_token_id, split_token_id)
         if any(value is not None for value in signature):
             if not all(value is not None for value in signature):

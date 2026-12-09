@@ -6,7 +6,8 @@ from torch import nn
 
 from .exaone import StandaloneExaone4
 from .llava import _ModalPrefill
-from .qwen2_vl import _WINDOWED_VISION_DEFAULTS, StandaloneQwen2VL, _Vision
+from .qwen2_vl import StandaloneQwen2VL, _Vision
+from .qwen_config import _WINDOWED_VISION_DEFAULTS
 
 
 class StandaloneExaone45(StandaloneQwen2VL):

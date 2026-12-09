@@ -14,6 +14,7 @@ from torch.utils._pytree import tree_leaves, tree_map
 
 from .encoder_decoder import _CrossAttentionCache as _SourceAttentionCache
 from .encoder_decoder import _EncoderDecoderCache
+from .media_config import conditional_media_tokens
 from .visual_prompt import VisualPrompt
 
 
@@ -149,22 +150,7 @@ class ConditionalDispatchAdapter:
         except (AttributeError, NotImplementedError):
             embeddings = None
         self.input_vocab_size = getattr(embeddings, "num_embeddings", 0)
-        for config in (
-            model.config,
-            getattr(model.config, "vision_config", None),
-            getattr(model.config, "audio_config", None),
-        ):
-            for name in (
-                "image_token_id",
-                "audio_token_id",
-                "video_token_id",
-                "image_token_index",
-                "audio_token_index",
-                "video_token_index",
-            ):
-                value = getattr(config, name, None)
-                if isinstance(value, int):
-                    self.media_tokens.add(value)
+        self.media_tokens.update(conditional_media_tokens(model.config))
         self.fields = _model_state(model)
         self.requires_rotary_context = any(key.endswith("inv_freq") for _, key, _ in self.fields)
         self.cross_layers = set()

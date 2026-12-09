@@ -9,55 +9,9 @@ from torch.nn import functional as F
 from .checkpoint import rename_checkpoint_prefixes
 from .llama import StandaloneQwen2, _RMSNorm
 from .llava import _activation, _ImageTokenDecoder, _ModalPrefill
-from .model_config import rotary_parameters
 from .nn import apply_rotary, select_multimodal_rotary
 from .qwen3_vl_ops import merge_deepstack
-
-
-_WINDOWED_VISION_DEFAULTS = {
-    "hidden_size": 3584,
-    "out_hidden_size": 3584,
-    "intermediate_size": 3420,
-    "num_heads": 16,
-    "depth": 32,
-    "patch_size": 14,
-    "temporal_patch_size": 2,
-    "spatial_merge_size": 2,
-    "in_channels": 3,
-    "hidden_act": "silu",
-    "window_size": 112,
-    "fullatt_block_indexes": (7, 15, 23, 31),
-}
-
-
-def _text_config(config, family):
-    text = {
-        "hidden_size": 8192,
-        "intermediate_size": 29568,
-        "num_hidden_layers": 80,
-        "num_attention_heads": 64,
-        "num_key_value_heads": 8,
-        "rms_norm_eps": 1e-5,
-        "vocab_size": 152064,
-    }
-    # Original Qwen2-VL configs stored text fields on the composite.
-    text.update(
-        {k: v for k, v in config.items() if k not in {"model_type", "vision_config", "architectures", "text_config"}}
-    )
-    text.update(config.get("text_config") or {})
-    if text.get("model_type") not in (None, family, family + "_text", "qwen2"):
-        raise ValueError(f"Unexpected text backbone in {family}")
-    text["model_type"] = "qwen2"
-    text["quantization_config"] = config.get("quantization_config")
-    text.pop("architectures", None)
-    rotary = dict(rotary_parameters(text))
-    rotary.setdefault("rope_theta", text.get("rope_theta", 1000000.0))
-    rotary.setdefault("mrope_section", [16, 24, 24])
-    if rotary.get("type") == "mrope" or rotary.get("rope_type") == "mrope":
-        rotary.pop("type", None)
-        rotary["rope_type"] = "default"
-    text["rope_parameters"] = rotary
-    return text
+from .qwen_config import qwen2_vl_config, qwen2_vl_headless_config
 
 
 class _MultimodalPositions:
@@ -124,19 +78,15 @@ class StandaloneQwenVLText(_Text):
     tied_embedding_key = "embed_tokens.weight"
 
     def __init__(self, config):
-        families = {"qwen2_vl_text": "Qwen2VLTextModel", "qwen2_5_vl_text": "Qwen2_5_VLTextModel"}
-        family = config["model_type"]
-        if family not in families or config.get("architectures") not in (None, [], [families[family]]):
-            raise ValueError("Expected a headless Qwen2-VL text checkpoint")
-        if "vision_config" in config or "text_config" in config:
-            raise ValueError("Expected a flat Qwen2-VL text config")
-        super().__init__(_text_config(config, family.removesuffix("_text")))
-        self.config["model_type"] = family
+        text = qwen2_vl_headless_config(config)
+        super().__init__(text)
+        self.config["rope_parameters"] = text["rope_parameters"]
+        self.config["model_type"] = config["model_type"]
 
     def forward(
         self, input_ids=None, position_ids=None, attention_mask=None, cache=None, use_cache=None, *, inputs_embeds=None
     ):
-        use_cache = self.config.get("use_cache", True) if use_cache is None else use_cache
+        use_cache = self.config["use_cache"] if use_cache is None else use_cache
         position_ids, attention_mask = _packed_positions(
             position_ids, attention_mask, cache, use_cache, self.layer_windows
         )
@@ -365,29 +315,14 @@ class StandaloneQwen2VL(_ImageTokenDecoder):
 
     def __init__(self, config):
         super().__init__()
-        if config.get("model_type") != self.family or config.get("architectures") not in (
-            None,
-            [],
-            [self.architecture],
-        ):
-            raise ValueError(f"Expected a {self.architecture} checkpoint")
-        self.config = config.copy()
+        self.config = qwen2_vl_config(config, self.family, self.architecture)
+        text = self.config["text_config"]
+        vision = self.config["vision_config"]
         windowed = self.family == "qwen2_5_vl"
-        text = _text_config(config, self.family)
-        self.tied_weights = bool(config.get("tie_word_embeddings") or text.get("tie_word_embeddings"))
-        text["tie_word_embeddings"] = self.tied_weights
-        self.image_token_id = config.get("image_token_id", 151655)
-        self.video_token_id = config.get("video_token_id", 151656)
-        vision = {
-            **_WINDOWED_VISION_DEFAULTS,
-            "embed_dim": 1280,
-            "mlp_ratio": 4,
-            "hidden_act": "silu" if windowed else "quick_gelu",
-            **(config.get("vision_config") or {}),
-        }
-        if vision.get("model_type") not in (None, self.family, self.family + "_vision"):
-            raise ValueError(f"Unexpected vision backbone in {self.family}")
-        self.tokens_per_second = vision.get("tokens_per_second", 4) if windowed else None
+        self.tied_weights = text["tie_word_embeddings"]
+        self.image_token_id = self.config["image_token_id"]
+        self.video_token_id = self.config["video_token_id"]
+        self.tokens_per_second = vision["tokens_per_second"] if windowed else None
         self.model = nn.Module()
         self.model.visual = _Vision(vision, windowed)
         self._attach_decoder(text, _Text)

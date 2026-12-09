@@ -60,3 +60,63 @@ def test_phimoe_legacy_longrope_round_trip():
     assert rotary.short_factor == (1.0, 1.0)
     assert phimoe_config(checkpoint) == (settings, checkpoint, rotary)
     assert legacy["rope_scaling"]["type"] == "longrope"
+
+
+def test_qwen_audio_and_omni_keep_their_checkpoint_token_precedence():
+    from gptqmodel_torch.qwen_config import qwen2_audio_config, qwen25_omni_config
+
+    tokens = {"audio_token_id": 71, "audio_token_index": 72}
+    audio = qwen2_audio_config({"model_type": "qwen2_audio", **tokens})
+    assert audio["audio_token_index"] == 72
+    assert "audio_token_id" not in audio
+    assert qwen2_audio_config(audio) == audio
+
+    thinker = {**tokens, "text_config": {}, "vision_config": {}, "audio_config": {}}
+    omni = qwen25_omni_config({"model_type": "qwen2_5_omni", "thinker_config": thinker})
+    assert omni["thinker_config"]["audio_token_id"] == 71
+    assert "audio_token_index" not in omni["thinker_config"]
+    assert qwen25_omni_config(omni) == omni
+    assert thinker["audio_token_index"] == 72
+
+
+def test_conditional_media_tokens_preserve_distinct_nested_aliases():
+    from types import SimpleNamespace
+
+    from gptqmodel_torch.media_config import conditional_media_tokens
+
+    config = SimpleNamespace(
+        image_token_id=40, image_token_index=41,
+        vision_config=SimpleNamespace(video_token_id=42),
+        audio_config={"audio_token_index": 43, "audio_token_id": None},
+    )
+    assert conditional_media_tokens(config) == {40, 41, 42, 43}
+
+
+def test_qwen2_vl_flat_checkpoint_normalizes_to_nested_config():
+    from gptqmodel_torch.qwen_config import qwen2_vl_config
+
+    family = "qwen2_5_vl"
+    architecture = "Qwen2_5_VLForConditionalGeneration"
+    flat = {"model_type": family, "hidden_size": 80, "rope_scaling": {"type": "mrope"}}
+    normalized = qwen2_vl_config(flat, family, architecture)
+    assert normalized["text_config"]["hidden_size"] == 80
+    assert normalized["text_config"]["rope_parameters"]["rope_type"] == "default"
+    assert normalized["vision_config"]["tokens_per_second"] == 4
+    assert normalized == qwen2_vl_config(normalized, family, architecture)
+    assert "text_config" not in flat
+
+
+def test_headless_qwen2_vl_rebuilds_with_checkpoint_rotary_sections():
+    from gptqmodel_torch.qwen2_vl import StandaloneQwenVLText
+
+    config = {
+        "model_type": "qwen2_vl_text", "hidden_size": 32, "intermediate_size": 64, "vocab_size": 64,
+        "num_hidden_layers": 1, "num_attention_heads": 2, "num_key_value_heads": 1,
+        "rope_scaling": {"type": "mrope", "mrope_section": [2, 3, 3]},
+        "quantization_config": {"bits": 4, "group_size": 32, "quant_method": "awq"},
+    }
+    with torch.device("meta"):
+        first = StandaloneQwenVLText(config)
+        second = StandaloneQwenVLText(first.config)
+    assert first.config == second.config
+    assert second.sections == (2, 3, 3)

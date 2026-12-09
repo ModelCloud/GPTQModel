@@ -204,7 +204,7 @@ def _native_refinement(model, ids, budget, eos, options, page_size):
     # All versions expose the same public entry point, but preview returns the prompt as well.
     options["eos_id"] = next(iter(eos)) if len(eos) == 1 else None
     options["eos_early_stop"] = False
-    mask_id = getattr(model.config, "mask_token_id", None)
+    mask_id = model.config.mask_token_id
     if mask_id is not None:
         options.setdefault("mask_id", mask_id)
     output = model.generate(ids, gen_length=budget, **options)
@@ -236,7 +236,7 @@ class DiffusionDispatch:
         self.device = torch.device(model.device)
         self.stream = torch.cuda.current_stream(self.device) if self.device.type == "cuda" else None
         self.family = model.config.model_type.lower()
-        text_config = getattr(model.config, "text_config", model.config)
+        text_config = model.config.text_config if self.family == "diffusion_gemma" else model.config
         self.vocab_size = text_config.vocab_size
         self.options = dict(generation_kwargs or {})
         self._waiting = deque()
@@ -249,7 +249,7 @@ class DiffusionDispatch:
         budget = index(max_new_tokens)
         eos = frozenset(map(index, eos_token_ids))
         if self.family == "nemotron_labs_diffusion" and not eos:
-            configured = self.options.get("eos_token_id", getattr(self.model.config, "eos_token_id", None))
+            configured = self.options.get("eos_token_id", self.model.config.eos_token_id)
             if configured is not None:
                 eos = frozenset([configured] if isinstance(configured, int) else configured)
         if not tokens or budget < 1:

@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Standalone Qwen hybrid attention configuration."""
+"""Normalize standalone Qwen text and multimodal checkpoint configurations."""
 
 from .model_config import _positive_float, _positive_int, rotary_parameters
 
@@ -83,3 +83,170 @@ def qwen_hybrid_config(config, architectures):
     ):
         raise ValueError("mrope_section must contain three nonnegative integer widths")
     return config, rotary_dim, sections, theta
+
+
+_QWEN_AUDIO_DEFAULTS = {
+    "d_model": 1280,
+    "encoder_ffn_dim": 5120,
+    "encoder_attention_heads": 20,
+    "encoder_layers": 32,
+    "num_mel_bins": 128,
+    "max_source_positions": 1500,
+    "activation_function": "gelu",
+}
+
+
+def qwen2_audio_config(config):
+    if config.get("model_type") != "qwen2_audio" or config.get("architectures") not in (
+        None,
+        [],
+        ["Qwen2AudioForConditionalGeneration"],
+    ):
+        raise ValueError("Expected Qwen2AudioForConditionalGeneration")
+    audio = {**_QWEN_AUDIO_DEFAULTS, **(config.get("audio_config") or {})}
+    text = {
+        "model_type": "qwen2",
+        "hidden_size": 4096,
+        "intermediate_size": 22016,
+        "num_hidden_layers": 32,
+        "num_attention_heads": 32,
+        "num_key_value_heads": 32,
+        "vocab_size": 151936,
+        **(config.get("text_config") or {}),
+    }
+    if text["model_type"] != "qwen2" or audio.get("model_type", "qwen2_audio_encoder") != "qwen2_audio_encoder":
+        raise ValueError("Qwen2-Audio requires the Qwen2 text and Qwen2-Audio encoder configurations")
+    # Qwen2AudioForConditionalGeneration owns a separate output head,
+    # including checkpoints whose nested text config requests tying.
+    text["tie_word_embeddings"] = False
+    text["quantization_config"] = config.get("quantization_config")
+    audio_token = config.get("audio_token_index", config.get("audio_token_id", 151646))
+    pad_token = config.get("pad_token_id") or text.get("pad_token_id") or 0
+    normalized = {
+        **config, "audio_config": audio, "text_config": text, "audio_token_index": audio_token, "pad_token_id": pad_token,
+    }
+    normalized.pop("audio_token_id", None)
+    return normalized
+
+
+_WINDOWED_VISION_DEFAULTS = {
+    "hidden_size": 3584,
+    "out_hidden_size": 3584,
+    "intermediate_size": 3420,
+    "num_heads": 16,
+    "depth": 32,
+    "patch_size": 14,
+    "temporal_patch_size": 2,
+    "spatial_merge_size": 2,
+    "in_channels": 3,
+    "hidden_act": "silu",
+    "window_size": 112,
+    "fullatt_block_indexes": (7, 15, 23, 31),
+}
+
+
+def qwen2_vl_text_config(config, family):
+    text = {
+        "hidden_size": 8192,
+        "intermediate_size": 29568,
+        "num_hidden_layers": 80,
+        "num_attention_heads": 64,
+        "num_key_value_heads": 8,
+        "rms_norm_eps": 1e-5,
+        "vocab_size": 152064,
+    }
+    # Original Qwen2-VL configs stored text fields on the composite.
+    text.update(
+        {k: v for k, v in config.items() if k not in {"model_type", "vision_config", "architectures", "text_config"}}
+    )
+    text.update(config.get("text_config") or {})
+    if text.get("model_type") not in (None, family, family + "_text", "qwen2"):
+        raise ValueError(f"Unexpected text backbone in {family}")
+    text["model_type"] = "qwen2"
+    text["quantization_config"] = config.get("quantization_config")
+    text.pop("architectures", None)
+    rotary = dict(rotary_parameters(text))
+    rotary.setdefault("rope_theta", text.get("rope_theta", 1000000.0))
+    rotary.setdefault("mrope_section", [16, 24, 24])
+    if rotary.get("type") == "mrope" or rotary.get("rope_type") == "mrope":
+        rotary.pop("type", None)
+        rotary["rope_type"] = "default"
+    text["rope_parameters"] = rotary
+    text.pop("rope_scaling", None)
+    return text
+
+
+def qwen2_vl_headless_config(config):
+    families = {"qwen2_vl_text": "Qwen2VLTextModel", "qwen2_5_vl_text": "Qwen2_5_VLTextModel"}
+    family = config["model_type"]
+    if family not in families or config.get("architectures") not in (None, [], [families[family]]):
+        raise ValueError("Expected a headless Qwen2-VL text checkpoint")
+    if "vision_config" in config or "text_config" in config:
+        raise ValueError("Expected a flat Qwen2-VL text config")
+    text = qwen2_vl_text_config(config, family.removesuffix("_text"))
+    text.setdefault("use_cache", True)
+    return text
+
+
+def qwen2_vl_config(config, family, architecture):
+    if config.get("model_type") != family or config.get("architectures") not in (None, [], [architecture]):
+        raise ValueError(f"Expected a {architecture} checkpoint")
+    config = {"image_token_id": 151655, "video_token_id": 151656, **config}
+    text = qwen2_vl_text_config(config, family)
+    text["tie_word_embeddings"] = bool(config.get("tie_word_embeddings") or text.get("tie_word_embeddings"))
+    windowed = family == "qwen2_5_vl"
+    vision = {
+        **_WINDOWED_VISION_DEFAULTS, "embed_dim": 1280, "mlp_ratio": 4,
+        "hidden_act": "silu" if windowed else "quick_gelu", **(config.get("vision_config") or {}),
+    }
+    if vision.get("model_type") not in (None, family, family + "_vision"):
+        raise ValueError(f"Unexpected vision backbone in {family}")
+    if windowed:
+        vision.setdefault("tokens_per_second", 4)
+    return {**config, "vision_config": vision, "text_config": text}
+
+
+def _omni_audio_config(config, text_width):
+    settings = {**_QWEN_AUDIO_DEFAULTS, "n_window": 100, "output_dim": text_width, **config}
+    width = _positive_int(settings["d_model"], "audio d_model")
+    if (
+        width < 4 or width % 2 or settings["output_dim"] != text_width
+        or settings.get("model_type") not in (None, "qwen2_5_omni_audio_encoder")
+    ):
+        raise ValueError("Qwen2.5-Omni requires its chunked audio encoder and the text output width")
+    window = _positive_int(settings["n_window"], "audio n_window")
+    max_positions = _positive_int(settings["max_source_positions"], "audio max_source_positions")
+    if window > max_positions:
+        raise ValueError("Audio chunks exceed the sinusoidal position table")
+    return settings
+
+
+def qwen25_omni_config(config):
+    if config.get("model_type") != "qwen2_5_omni" or config.get("architectures") not in (
+        None, [], ["Qwen2_5OmniModel"], ["Qwen2_5OmniForConditionalGeneration"],
+    ):
+        raise ValueError("Expected a Qwen2.5-Omni checkpoint")
+    thinker = config["thinker_config"]
+    raw_text = thinker["text_config"]
+    raw_vision = thinker["vision_config"]
+    text = qwen2_vl_text_config({"text_config": raw_text, "quantization_config": config.get("quantization_config")},
+                        "qwen2_5_omni")
+    text["rms_norm_eps"] = raw_text.get("rms_norm_eps", 1e-6)
+    text.setdefault("tie_word_embeddings", False)
+    thinker = dict(thinker)
+    markers = []
+    for modality, default in (("audio", 151646), ("image", 151655), ("video", 151656)):
+        alias = thinker.pop(f"{modality}_token_index", default)
+        markers.append(thinker.setdefault(f"{modality}_token_id", alias))
+    for key, default in (("audio_start_token_id", 151647), ("audio_end_token_id", 151648),
+                         ("vision_start_token_id", 151652), ("vision_end_token_id", 151653)):
+        markers.append(thinker.setdefault(key, default))
+    if any(type(token) is not int or not 0 <= token < text["vocab_size"] for token in markers) or len(set(markers)) != len(markers):
+        raise ValueError("Qwen2.5-Omni marker IDs must be distinct tokens in the text vocabulary")
+    thinker["position_id_per_seconds"] = _positive_float(thinker.get("position_id_per_seconds", 25), "position_id_per_seconds")
+    width = text["hidden_size"]
+    vision = {**_WINDOWED_VISION_DEFAULTS, **raw_vision, "out_hidden_size": raw_vision.get("out_hidden_size", width)}
+    if vision["out_hidden_size"] != width or vision.get("model_type") not in (None, "qwen2_5_omni_vision_encoder"):
+        raise ValueError("Qwen2.5-Omni requires its windowed vision encoder and the text output width")
+    thinker.update(text_config=text, vision_config=vision, audio_config=_omni_audio_config(thinker["audio_config"], width))
+    return {**config, "thinker_config": thinker}

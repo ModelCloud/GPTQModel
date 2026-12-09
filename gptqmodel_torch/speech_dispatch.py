@@ -130,7 +130,7 @@ class SpeechDispatch:
             raise ValueError("max_new_tokens must be positive")
         start = values.pop("decoder_start_token_id", config.decoder_start_token_id)
         if start is None:
-            start = getattr(self.model.config, "blank_token_id", self.model.config.pad_token_id)
+            start = self.model.config.blank_token_id
         eos = values.pop("eos_token_id", config.eos_token_id)
         if eos is None:
             eos = ()

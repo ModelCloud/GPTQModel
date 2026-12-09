@@ -13,6 +13,7 @@ from .llama import StandaloneQwen2
 from .llava import _activation, _ImageTokenDecoder, _ModalPrefill
 from .log_mel_encoder import LogMelEncoder
 from .outputs import DecoderOutput
+from .qwen_config import qwen2_audio_config
 
 
 @dataclass
@@ -92,42 +93,12 @@ class StandaloneQwen2Audio(_ImageTokenDecoder):
 
     def __init__(self, config):
         super().__init__()
-        if config.get("model_type") != "qwen2_audio" or config.get("architectures") not in (
-            None,
-            [],
-            ["Qwen2AudioForConditionalGeneration"],
-        ):
-            raise ValueError("Expected Qwen2AudioForConditionalGeneration")
-        self.config = config.copy()
-        audio = {
-            "d_model": 1280,
-            "encoder_ffn_dim": 5120,
-            "encoder_attention_heads": 20,
-            "encoder_layers": 32,
-            "num_mel_bins": 128,
-            "max_source_positions": 1500,
-            "activation_function": "gelu",
-            **(config.get("audio_config") or {}),
-        }
-        text = {
-            "model_type": "qwen2",
-            "hidden_size": 4096,
-            "intermediate_size": 22016,
-            "num_hidden_layers": 32,
-            "num_attention_heads": 32,
-            "num_key_value_heads": 32,
-            "vocab_size": 151936,
-            **(config.get("text_config") or {}),
-        }
-        if text["model_type"] != "qwen2" or audio.get("model_type", "qwen2_audio_encoder") != "qwen2_audio_encoder":
-            raise ValueError("Qwen2-Audio requires the Qwen2 text and Qwen2-Audio encoder configurations")
-        # Qwen2AudioForConditionalGeneration owns a separate output head,
-        # including checkpoints whose nested text config requests tying.
-        self.tied_weights = False
-        text["tie_word_embeddings"] = self.tied_weights
-        text["quantization_config"] = config.get("quantization_config")
-        self.audio_token = config.get("audio_token_index", config.get("audio_token_id", 151646))
-        self.pad_token = config.get("pad_token_id") or text.get("pad_token_id") or 0
+        self.config = qwen2_audio_config(config)
+        audio = self.config["audio_config"]
+        text = self.config["text_config"]
+        self.tied_weights = text["tie_word_embeddings"]
+        self.audio_token = self.config["audio_token_index"]
+        self.pad_token = self.config["pad_token_id"]
         self.model = nn.Module()
         self.model.audio_tower = _AudioEncoder(audio)
         self.model.multi_modal_projector = nn.Module()
