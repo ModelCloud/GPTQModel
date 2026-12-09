@@ -130,6 +130,7 @@ class _Attention(nn.Module):
     q_norm_name = "q_norm"
     k_norm_name = "k_norm"
     dense_values = True
+    is_causal = True
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group, *, value_head_dim=None, owns_kv=True):
         super().__init__()
@@ -139,7 +140,7 @@ class _Attention(nn.Module):
         self.scale = None
         self.repeats = heads // kv_heads
         width = config["hidden_size"]
-        qwen2 = config["model_type"] in ("mimo", "qwen2", "qwen2_moe")
+        qwen2 = config["model_type"] in ("dream", "mimo", "qwen2", "qwen2_moe")
         bias = qwen2 or config.get("attention_bias", False)
         query_width = heads * head_dim * self.query_projection_multiplier
         key_width = kv_heads * head_dim
@@ -228,7 +229,7 @@ class _Attention(nn.Module):
         k = repeat_kv(k, self.repeats)
         v = repeat_kv(v, self.repeats)
         return F.scaled_dot_product_attention(
-            q, k, v, attn_mask=mask, is_causal=mask is None and q.shape[2] > 1, scale=self.scale
+            q, k, v, attn_mask=mask, is_causal=self.is_causal and mask is None and q.shape[2] > 1, scale=self.scale
         )
 
 
@@ -959,6 +960,7 @@ _DECODERS = {
     "youtu": (".deepseek", "StandaloneYoutu"),
     "yi": (".yi", "StandaloneYi"),
     "deepseek_v41": (".deepseek_v41.model", "StandaloneDeepseekV41"),
+    "dream": (".dream", "StandaloneDream"),
 }
 
 
@@ -977,8 +979,8 @@ def decoder_class(config, *, required_family=None):
         family = _RW_MODEL_TYPES.get(family.casefold(), family)
     if isinstance(required_family, str):
         required_family = _RW_MODEL_TYPES.get(required_family.casefold(), required_family)
-    if family == "Yi":
-        family = "yi"
+    if family in ("Dream", "Yi"):
+        family = family.lower()
     if required_family is not None and family != required_family:
         raise ValueError(f"Expected model_type={required_family!r}, found {family!r}")
     entry = _DECODERS.get(family) if isinstance(family, str) else None

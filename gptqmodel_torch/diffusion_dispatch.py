@@ -11,8 +11,12 @@ from threading import Lock
 import torch
 
 
+def _config_value(config, name, default=None):
+    return config.get(name, default) if isinstance(config, dict) else getattr(config, name, default)
+
+
 def supports_diffusion_dispatch(model):
-    family = getattr(getattr(model, "config", None), "model_type", "").lower()
+    family = _config_value(getattr(model, "config", None), "model_type", "").lower()
     if family == "diffusion_gemma":
         return callable(getattr(model, "_denoising_step", None))
     if family == "nemotron_labs_diffusion":
@@ -195,7 +199,10 @@ def _nemotron_blocks(model, ids, budget, eos, options, page_size):
 
 def _native_refinement(model, ids, budget, eos, options, page_size):
     """Dream refines a bidirectional sequence; LLaDA2 uses its checkpoint's version-specific edit loop."""
-    if model.config.model_type.lower() == "dream":
+    if _config_value(model.config, "model_type").lower() == "dream":
+        if (refine := getattr(model, "dispatch_refinement", None)) is not None:
+            yield from refine(ids, budget, options)
+            return
         output = model.diffusion_generate(ids, max_new_tokens=budget, **options)
         sequences = getattr(output, "sequences", output)
         yield sequences[:, ids.size(1) :]
@@ -218,8 +225,9 @@ class DiffusionDispatch:
 
     Submit equal-length prompts with the same budget and EOS set to batch compatible native
     samplers. LLaDA2's native edit loop accepts one prompt. Gemma advances one encoder or
-    denoising pass per cohort per step. Dream and LLaDA2 finish the native refinement loop
-    before emitting tokens. Each emitted tuple is (request_id, token_id, finished).
+    denoising pass per cohort per step. Standalone Dream advances one refinement pass
+    per cohort and emits its completed canvas. Integrated Dream and LLaDA2 finish the
+    native refinement loop before emitting tokens. Each emitted tuple is (request_id, token_id, finished).
     """
 
     def __init__(self, model, *, max_batch_size=8, page_size=16, generation_kwargs=None, forward_context=nullcontext):
@@ -235,9 +243,9 @@ class DiffusionDispatch:
         self.model = model
         self.device = torch.device(model.device)
         self.stream = torch.cuda.current_stream(self.device) if self.device.type == "cuda" else None
-        self.family = model.config.model_type.lower()
+        self.family = _config_value(model.config, "model_type").lower()
         text_config = model.config.text_config if self.family == "diffusion_gemma" else model.config
-        self.vocab_size = text_config.vocab_size
+        self.vocab_size = _config_value(text_config, "vocab_size")
         self.options = dict(generation_kwargs or {})
         self._waiting = deque()
         self._requests = {}

@@ -94,12 +94,12 @@ def _rope_config(config):
     )
     scaled_rotary = config["model_type"] in (
         "llama", "internlm2", "deci", "nemotron-nas", "mobilellm", "nanbeige",
-        "hunyuan_v1_dense", "hunyuan_v1_moe",
+        "hunyuan_v1_dense", "hunyuan_v1_moe", "dream",
     ) and kind in ("linear", "dynamic")
     if kind not in ("default", "llama3") and not (scaled_rotary or linear) and not (
         kind == "yarn" and (mla or config["model_type"] in (
             "qwen2", "qwen3", "qwen3_moe", "mellum", "ministral3", "olmo3", "exaone", "exaone4", "solar_open",
-            "laguna", "gpt_oss", "k2_horizon", "klear",
+            "laguna", "gpt_oss", "k2_horizon", "klear", "dream",
         ))
     ):
         raise ValueError(f"Unsupported rotary type {kind!r}")
@@ -292,8 +292,9 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
     is_qwen = family in ("mimo", "qwen2", "qwen2_moe", "qwen3")
     if not isinstance(config, dict) or config.get("model_type") != family:
         raise ValueError(f"Standalone{title} requires model_type='{family}'")
-    if config.get("architectures") and config["architectures"] != [title + "ForCausalLM"]:
-        raise ValueError(f"Standalone{title} requires a {title}ForCausalLM checkpoint")
+    architecture = "DreamModel" if family == "dream" else title + "ForCausalLM"
+    if config.get("architectures") and config["architectures"] != [architecture]:
+        raise ValueError(f"Standalone{title} requires a {architecture} checkpoint")
     if family not in (
         "bitnet", "zamba", "zamba2", "starcoder2", "ministral3", "phimoe", "jais2", "nanochat", "arcee", "nemotron",
         "apertus", "apertus1p5_text", "minicpm", "minicpm3", "hunyuan_v1_dense", "hunyuan_v1_moe", "minimax_m3_vl_text",

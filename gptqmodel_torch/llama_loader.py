@@ -162,4 +162,7 @@ def load_checkpoint(directory, *, device, dtype, required_family=None):
     initialize = getattr(model, "initialize_runtime_buffers", None)
     if initialize is not None:
         initialize(device)
+    load_generation_settings = getattr(model, "load_generation_settings", None)
+    if load_generation_settings is not None:
+        load_generation_settings(directory)
     return model.eval()
