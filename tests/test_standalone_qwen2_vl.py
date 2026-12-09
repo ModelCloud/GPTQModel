@@ -20,7 +20,8 @@ _GLM_VISION = {"glm_ocr"} | _GLM_TIMESTAMPED
 
 def _source(path, family, *, rope_theta=10000.0):
     if family == "exaone4_5":
-        return _exaone_source(path)
+        _exaone_source(path)
+        return
     if family in _GLM_VISION:
         _glm_vision_source(path, family)
         return
@@ -300,6 +301,7 @@ def _source(path, family, *, rope_theta=10000.0):
             )
         )
     _save_prompt_baselines(path, model, prompts)
+    return
 
 
 def _exaone_source(path):
