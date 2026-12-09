@@ -300,6 +300,15 @@ class _MlaPlan(_RoutedGatedPlan):
         return (*_mla_projection_groups(layer.self_attn, "self_attn"), self.groups[1])
 
 
+class _Dots3NotePlan(_MlaPlan):
+    def attention_groups(self, layer):
+        first, *following = super().attention_groups(layer)
+        return ((*first, "self_attn.g_proj"), *following)
+
+    def replay(self, model, layer, hidden, rotations, mask):
+        return super().replay(model, layer, hidden, rotations[layer.self_attn.kind], mask)
+
+
 class _LongcatPlan(_RoutedGatedPlan):
     def replay_phases(self, layer):
         phases = []
@@ -416,6 +425,8 @@ _CALIBRATION_PLANS["mimo_v2"] = _RoutedGatedPlan((("self_attn.qkv_proj",), *_GRO
 _CALIBRATION_PLANS.update(dict.fromkeys(("flint", "qwen2_moe"), _RoutedGatedPlan(shared_path="mlp.shared_expert")))
 _CALIBRATION_PLANS.update(dict.fromkeys(("granitemoe", "granitemoeshared", "granitemoe_swa"), _GRANITE_ROUTED))
 _CALIBRATION_PLANS["longcat_flash"] = _LongcatPlan()
+_CALIBRATION_PLANS["dots3_note"] = _Dots3NotePlan(layers="model.language_model.layers", shared_path="mlp.shared_experts")
+_CALIBRATION_PLANS["dots3_note_text"] = _Dots3NotePlan(shared_path="mlp.shared_experts")
 _CALIBRATION_PLANS.update(dict.fromkeys(
     ("cohere2_moe", "dots1", "glm4_moe", "hy_v3", "klear", "sarvam_moe", "solar_open"),
     _RoutedGatedPlan(shared_path="mlp.shared_experts"),
@@ -509,6 +520,7 @@ def calibrated_decoder_tensors(
     model, index, calibration_data, plan, *, group_size, checkpoint_format, damp_percent, desc_act,
 ):
     """Yield packed decoder weights after sequential GPTQ calibration on unpadded token batches."""
+    decoder = getattr(model, "calibration_decoder", model)
     embedding_key = getattr(model, "tied_embedding_key", "model.embed_tokens.weight")
     embed = index.refs.get(embedding_key) or index.refs[getattr(model, "tied_head_key", "lm_head.weight")]
     embedding = embed.load()
@@ -519,7 +531,7 @@ def calibrated_decoder_tensors(
     embedding_module.weight = nn.Parameter(embedding, requires_grad=False)
     for path in plan.extra_embeddings:
         _load_parameters(model.get_submodule(path), path, index, replay_dtype, keep_in_fp32)
-    hidden = _hidden_batches(calibration_data, model, embedding)
+    hidden = _hidden_batches(calibration_data, decoder, embedding)
     # Stateful layers carry each sample's inputs through sequential replay.
     replay_inputs = [plan.initial_layer_inputs(model, sample) for sample in hidden]
     embedding_module.weight = shell_weight
@@ -527,7 +539,7 @@ def calibrated_decoder_tensors(
         model.get_submodule(path).to_empty(device="meta")
     del embedding
     layers = model.get_submodule(plan.layers)
-    windows = model.layer_windows[::getattr(model, "layer_repetitions", 1)]
+    windows = decoder.layer_windows[::getattr(decoder, "layer_repetitions", 1)]
     for layer_idx, (layer, window) in enumerate(zip(layers, windows, strict=True)):
         prefix = f"{plan.layers}.{layer_idx}"
         # All unprocessed projections are original dense weights. Processed
@@ -546,7 +558,7 @@ def calibrated_decoder_tensors(
         def run(x, sample):
             length = x.size(1)
             pos = torch.arange(length, device=x.device)[None]
-            rotations = model.rotary_embeddings(pos, x.dtype)
+            rotations = decoder.rotary_embeddings(pos, x.dtype)
             mask = None if window is None else _window_mask(None, None, 0, length, window, x, layer_idx)
             return plan.replay(model, layer, x, rotations, mask, **replay_inputs[sample])
 

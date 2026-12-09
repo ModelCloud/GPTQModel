@@ -1552,3 +1552,30 @@ Q/K normalization divides in FP32 before rounding the reciprocal to the activati
 The 8B releases normalize to 3,123 tensor names and shapes with SHA-256 `ba2da18450de2ae6c2b9ea36580a8a445cf1d0132f28d0cccecb61223870d739`. The 74B previews normalize to 6,123 with SHA-256 `a8cb1f523d87153f1de08ae51cdd23aae8911a5a1da5bfd9a8cd83c8265944f0`. The two actual 8B release slices normalize to byte-identical tensors and produce identical bytes in each packed format. [ZAYA1-8B](https://huggingface.co/Zyphra/ZAYA1-8B/tree/67d34da515b30409ee8daa67c3605c4402d03f6f) · [ZAYA1-8B legacy](https://huggingface.co/Zyphra/ZAYA1-8B-legacy/tree/1bef1fb587fc4bcb78f318f49ff2ef2b2510f073) · [ZAYA1 Base](https://huggingface.co/Zyphra/ZAYA1-base/tree/191077981b164c1fd8cf2f6f91283756c2c1b3d0) · [ZAYA1 reasoning-base](https://huggingface.co/Zyphra/ZAYA1-reasoning-base/tree/7c6397678f86557e82a4637c35e4c35cc76e8d08) · [74B Preview](https://huggingface.co/Zyphra/ZAYA1-74B-preview/tree/bc8eb46689f826a195f25878093b6737568a6bc0) · [74B Preview legacy](https://huggingface.co/Zyphra/ZAYA1-74B-preview-legacy/tree/6d86eb961bffd8021d9007be1979903e925c63dd)
 
 Numerical checks used two published layers per slice. The 8B slices retain all 16 experts. The 74B slice retains the published width, one sliding layer, one full layer, and four experts per layer. Both formats crossed the released 4,097-slot window on GB10.
+
+## Dots3 Note Preview
+
+The `dots3_note` route accepts the published BF16 and block-FP8 conditional checkpoints. The `dots3_note_text` route uses the same decoder with text-only checkpoint metadata and tensor names. Conversion supports INT4 AWQ GEMM and GPTQ v2. Sequential GPTQ accepts token-ID calibration rows for both routes. Conversion keeps the vision and audio towers dense and retains the index weight projections for FP32 runtime arithmetic. The original release stores the draft predictor after the causal decoder. Conversion selects the causal layers, and generation follows the main decoder.
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Preview checkpoint conversion | Unsupported | BF16 or block-FP8 source and INT4 AWQ GEMM or GPTQ v2 output |
+| Text continuation | Unsupported | CPU and CUDA with paged sparse MLA and sliding attention |
+| Prepared image, video, and audio requests | Unsupported | Private media prefills and continuous text decoding |
+
+```mermaid
+flowchart LR
+    A[Published checkpoint] --> B[Normalize decoder and tower tensor names]
+    B --> C[Pack causal projections]
+    C --> D[StandaloneDots3NoteText]
+    E[Image or video patches] --> F[Vision tower]
+    G[Log-mel chunks and sample counts] --> H[Audio tower]
+    F --> I[Replace media placeholder embeddings]
+    H --> I
+    I --> D
+    D --> J[ContinuousDispatch with compressed KV]
+```
+
+For conditional decoding, pass flattened image or video patches with their `[time, height, width]` grid rows, or log-mel chunks with their waveform sample counts. The expanded prompt must already contain one placeholder for each projected media feature. A caller can also pass projected tensors through `mm_encoder_outputs`. Continuous dispatch snapshots each prepared payload at submission and keeps the resulting KV pages private. Text prompts can reuse radix pages. Preparing media from raw files and applying the source chat template remain caller operations.
+
+Both release inventories normalize to 37,987 tensors for prepared-media decoding and 35,362 for text, with 35,000 packable projections. The canonical name and shape SHA-256 digests are `4cde31074bde0d602ed6fef3e127fdd462521be8987d94812d1ae51a8b65267c` and `7fe0715171eec0c1d6da3fda3085a5c05b603dec0fb2879e76084ae008f351aa`, respectively. [BF16 Preview release](https://huggingface.co/dots-studio/dots3-note-prev/tree/1e1e7b0cd37a3a48a6c8d7fa55d5f9d14377006b) · [FP8 Preview release](https://huggingface.co/dots-studio/dots3-note-prev-fp8/tree/7c14222e22423d6df6848eb0d1c5c3a88a00311a)

@@ -207,6 +207,7 @@ def _validate(config, family, *, dense_projections=False):
         "solar_open": "SolarOpen",
         "deepseek_v3": "DeepseekV3",
         "deepseek_v32": "DeepseekV32",
+        "dots3_note_text": "Dots3Note",
         "kimi_k2": "DeepseekV3",
         "longcat_flash": "LongcatFlash",
         "mimo": "MiMo",
@@ -314,6 +315,7 @@ def _validate(config, family, *, dense_projections=False):
         and not mixed_schedule
         and family not in (
             "lfm2", "lfm2_moe", "lfm3", "minimax_m3_vl_text", "solar_open2", "kimi_linear", "olmo_hybrid", "zaya",
+            "dots3_note_text",
         )
         and config.get("layer_types") is not None
         and config["layer_types"]
@@ -327,7 +329,7 @@ def _validate(config, family, *, dense_projections=False):
         windows = _qwen_windows(config)
     elif family == "exaone_moe" and config.get("sliding_windows") is not None:
         windows = tuple(window or None for window in config["sliding_windows"])
-    elif family in ("lfm3", "zaya"):
+    elif family in ("lfm3", "zaya", "dots3_note_text"):
         windows = tuple(
             window if kind in ("sliding_attention", "hybrid_sliding") else None for kind in config["layer_types"]
         )
@@ -1094,6 +1096,8 @@ _DECODERS = {
     "diffllama": (".diffllama", "StandaloneDiffLlama"),
     "doge": (".doge", "StandaloneDoge"),
     "dots1": (".dots1", "StandaloneDots1"),
+    "dots3_note": (".dots3_note", "StandaloneDots3Note"),
+    "dots3_note_text": (".dots3_note", "StandaloneDots3NoteText"),
     "deepseek_v2": (".deepseek", "StandaloneDeepseekV2"),
     "axk1": (".axk1", "StandaloneAXK1"),
     "axk2": (".axk2", "StandaloneAXK2"),
