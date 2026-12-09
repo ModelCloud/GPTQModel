@@ -314,6 +314,14 @@ def quantize_llama_checkpoint(source, destination, *, group_size=128):
     )
 
 
+def quantize_minimax_m3_text_checkpoint(source, destination, *, group_size=128, checkpoint_format="gemm"):
+    """Extract and pack text weights from a local MiniMax M3 BF16 checkpoint."""
+    return _quantize_checkpoint(
+        source, destination, group_size=group_size, checkpoint_format=checkpoint_format,
+        required_family="minimax_m3_vl_text",
+    )
+
+
 def quantize_checkpoint(
     source, destination, *, group_size=128, checkpoint_format="gemm",
     calibration_data=None, damp_percent=0.01, desc_act=False,
@@ -353,6 +361,11 @@ def _quantize_checkpoint(
     from .checkpoint_inspection import read_config
 
     config = read_config(source).config
+    composite_m3 = required_family == "minimax_m3_vl_text" and config["model_type"] == "minimax_m3_vl"
+    if composite_m3:
+        from .minimax_m3 import m3_release_text_config
+
+        config = m3_release_text_config(config)
     if config.get("model_type") == "deepseek_v41" and required_family is None:
         from .deepseek_v41.checkpoint import convert
 
@@ -422,6 +435,10 @@ def _quantize_checkpoint(
         raise ValueError("Calibration groups do not cover the checkpoint's packed projections")
     if index is None:
         index = _checkpoint_index(source)
+    if composite_m3:
+        from .minimax_m3 import m3_release_text_index
+
+        index = m3_release_text_index(index)
     index = _model_index(index, model)
     if fp8_block is not None:
         from .fp8_checkpoint import dequantize_block_fp8_index

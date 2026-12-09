@@ -13,6 +13,13 @@ from .llama import _MLP, _Layer, _positive_int, _StandaloneDecoder
 from .nn import softmax_expert_topk
 
 
+def biased_sigmoid_route(logits, correction, top_k):
+    scores = logits.float().sigmoid()
+    selected = (scores + correction).argsort(dim=-1, descending=True, stable=True)[..., :top_k]
+    weights = scores.gather(-1, selected)
+    return weights / weights.sum(dim=-1, keepdim=True), selected
+
+
 class SparseExpertMLP(nn.Module):
     router_name = "gate"
     expert_class = _MLP
@@ -115,7 +122,7 @@ def normalize_expert_index(
     bank_pattern = re.compile(rf"({re.escape(layers)}\.\d+\.{re.escape(module)}\.experts)\.({up_name}|down_proj)")
     for source, ref in index.refs.items():
         name = source
-        if family in ("Mixtral", "MiniMax M2", "Phimoe"):
+        if family in ("Mixtral", "MiniMax M2", "MiniMax M3", "Phimoe"):
             name = source.replace(".block_sparse_moe.", ".mlp.")
             if family == "Phimoe":
                 name = name.replace(".mlp.gate.", ".mlp.router.")

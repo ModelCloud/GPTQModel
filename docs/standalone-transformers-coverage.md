@@ -220,6 +220,37 @@ The decoder applies RMS normalization to the projected Q and K channels before s
 
 The released M2, M2.1, M2.5 and M2.7 shard headers have the same 96,103 tensor names and shapes. The released-weight numerical checks use two layers and two of the original experts from M2 and M2.7, retaining the original attention and expert projection widths. [M2](https://huggingface.co/MiniMaxAI/MiniMax-M2/tree/2a6104622dd83ee7e424e7d218736021a56745bd), [M2.1](https://huggingface.co/MiniMaxAI/MiniMax-M2.1/tree/369ab97103ad5fa93f79081d1733529520d408fa), [M2.5](https://huggingface.co/MiniMaxAI/MiniMax-M2.5/tree/36f171c15db66576b4b40a4011eb77fe9ac770c2), [M2.7](https://huggingface.co/MiniMaxAI/MiniMax-M2.7/tree/0a6536713b0b03f3be97494e5cf8d22f668a3164)
 
+## MiniMax M3 text generation
+
+Use the standalone converter to extract and pack the language weights from a local MiniMax M3 BF16 release. It writes a `minimax_m3_vl_text` checkpoint and copies the local tokenizer and generation sidecars. `checkpoint_format="gptq_v2"` selects GPTQ v2 weight-only RTN. The default uses the AWQ GEMM layout.
+
+```python
+from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch.checkpoint import quantize_minimax_m3_text_checkpoint
+
+path = quantize_minimax_m3_text_checkpoint("/path/to/MiniMax-M3", "/path/to/m3-text-awq")
+model = load_checkpoint(path, device="cuda")
+engine = model.continuous_dispatch()
+```
+
+| Entry point | Before | Current |
+| --- | --- | --- |
+| Released BF16 language weights | Integrated multimodal checkpoint | Standalone INT4 text extraction |
+| Packed text generation | Integrated runtime | CPU and CUDA decoding with paged KV and radix prefix reuse |
+
+```mermaid
+flowchart LR
+    A[BF16 release language weights] --> B[INT4 text checkpoint]
+    B --> C[Full or indexed text attention]
+    C --> D[Page-backed index-key and main KV streams]
+    D --> E[Causal attention over selected blocks]
+    E --> F[Text logits and continuous dispatch]
+```
+
+Indexed layers score each causal key block by its strongest index-key match and reserve the configured local blocks before selecting the remaining blocks. Query tiles bound the score and gather intermediates. Main attention gathers only the selected keys and values. Request pages hold the index keys alongside main KV through prefix sharing. Routed layers keep the gate and its selection bias in FP32 and combine an independently packed shared SwiGLU-OAI expert with the weighted routed experts.
+
+The BF16 release has 22,893 language tensors and 22,422 packable projections. The numerical check uses its first indexed layer with the original attention, hidden and expert widths, and two released experts. The parent `minimax_m3_vl` media route requires temporal Conv3d patches, a segmented 3D-rotary vision encoder and a separate spatial-merge projector. The MXFP8 and M3.1-Flash releases need additional source weight decoders. [MiniMax M3 BF16](https://huggingface.co/MiniMaxAI/MiniMax-M3/tree/8f11016727d9e05be3ca12d45ce8ad88ccb2bafe), [MiniMax M3 MXFP8](https://huggingface.co/MiniMaxAI/MiniMax-M3-MXFP8/tree/d2be410f483297907301ec94fdf0ca5385f9b169), [MiniMax M3.1 Flash](https://huggingface.co/MiniMaxAI/MiniMax-M3.1-Flash/tree/ce7f4df87d2e05262f5775f373dac4772f134041)
+
 ## Reusing port implementations
 
 Keep the installed Transformers implementation as the development oracle for the integrated surface. Move shared inference code into ordinary modules under `gptqmodel_torch`. Existing integrated ports can import those modules and keep their Transformers-facing config, pretrained-model, processor and output wrappers. The standalone loader imports the shared modules directly. This direction avoids importing `gptqmodel` during standalone startup and avoids installing a substitute package named `transformers`.

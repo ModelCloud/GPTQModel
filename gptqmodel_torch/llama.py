@@ -76,6 +76,7 @@ def _rope_config(config):
     if (
         config["model_type"] not in (
             "nemotron", "stablelm", "glm", "glm4", "glm4_moe", "bamba", "minimax_m2", "laguna", "bailing_moe",
+            "minimax_m3_vl_text",
         )
         and scaling.get("partial_rotary_factor", config.get("partial_rotary_factor", 1.0)) != 1
     ):
@@ -211,6 +212,7 @@ def _validate(config, family, *, dense_projections=False):
         "granitemoehybrid": "GraniteMoeHybrid",
         "granitemoeshared": "GraniteMoeShared",
         "minimax_m2": "MiniMaxM2",
+        "minimax_m3_vl_text": "MiniMaxM3VL",
     }.get(family, family.capitalize())
     mixed_schedule = family in ("afmoe", "exaone_moe") or family in (
         "cohere2", "cohere2_moe", "cohere_compass_text", "cwm", "granite_swa", "granitemoe_swa", "mellum",
@@ -223,7 +225,7 @@ def _validate(config, family, *, dense_projections=False):
         raise ValueError(f"Standalone{title} requires a {title}ForCausalLM checkpoint")
     if family not in (
         "bitnet", "zamba", "starcoder2", "ministral3", "phimoe", "jais2", "nanochat", "arcee", "nemotron",
-        "apertus", "apertus1p5_text", "minicpm", "hunyuan_v1_dense", "hunyuan_v1_moe",
+        "apertus", "apertus1p5_text", "minicpm", "hunyuan_v1_dense", "hunyuan_v1_moe", "minimax_m3_vl_text",
     ) and config.get("hidden_act", "silu") != "silu":
         raise ValueError(f"Standalone{title} requires SiLU")
     window = config.get("sliding_window", 4096 if family == "mistral" else None)
@@ -259,6 +261,7 @@ def _validate(config, family, *, dense_projections=False):
             and family not in (
                 "bailing_moe", "glm4_moe", "llama4_text", "qwen3", "qwen3_moe", "mellum", "cohere", "cohere2",
                 "cohere2_moe", "cohere_compass_text", "hunyuan_v1_dense", "hunyuan_v1_moe", "minimax_m2",
+                "minimax_m3_vl_text",
             )
         )
         or config.get("attention_logit_softcapping")
@@ -290,7 +293,7 @@ def _validate(config, family, *, dense_projections=False):
     if (
         not is_qwen
         and not mixed_schedule
-        and family not in ("lfm2", "lfm2_moe", "lfm3")
+        and family not in ("lfm2", "lfm2_moe", "lfm3", "minimax_m3_vl_text")
         and config.get("layer_types") is not None
         and config["layer_types"]
         != [uniform_attention] * config["num_hidden_layers"]
@@ -1103,6 +1106,7 @@ _DECODERS = {
     "mpt": (".mpt", "StandaloneMpt"),
     "mixtral": (".mixtral", "StandaloneMixtral"),
     "minimax_m2": (".minimax_m2", "StandaloneMiniMaxM2"),
+    "minimax_m3_vl_text": (".minimax_m3", "StandaloneMiniMaxM3Text"),
     "mllama": (".mllama", "StandaloneMllama"),
     "mllama_text_model": (".mllama", "StandaloneMllamaText"),
     "modernbert-decoder": (".modernbert_decoder", "StandaloneModernBertDecoder"),

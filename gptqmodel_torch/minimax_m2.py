@@ -6,7 +6,7 @@ import torch
 
 from .decoder_variants import _partial_rotary_width, _PartialRotaryAttention
 from .llama import _positive_int, _ProjectedNormAttention, _rotary
-from .mixtral import SparseExpertMLP, StandaloneMixtral, _MixtralLayer
+from .mixtral import SparseExpertMLP, StandaloneMixtral, _MixtralLayer, biased_sigmoid_route
 
 
 class _MiniMaxAttention(_PartialRotaryAttention, _ProjectedNormAttention):
@@ -19,10 +19,7 @@ class _MiniMaxExperts(SparseExpertMLP):
         self.register_buffer("e_score_correction_bias", torch.zeros(config["num_local_experts"]))
 
     def route(self, logits):
-        scores = logits.float().sigmoid()
-        selected = (scores + self.e_score_correction_bias).argsort(dim=-1, descending=True, stable=True)[:, :self.top_k]
-        weights = scores.gather(-1, selected)
-        return weights / weights.sum(dim=-1, keepdim=True), selected
+        return biased_sigmoid_route(logits, self.e_score_correction_bias, self.top_k)
 
 
 class _MiniMaxLayer(_MixtralLayer):
