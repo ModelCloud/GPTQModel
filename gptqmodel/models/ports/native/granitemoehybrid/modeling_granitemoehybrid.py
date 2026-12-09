@@ -153,6 +153,8 @@ class GraniteMoeHybridModel(GraniteMoeHybridPreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds")
+        if (use_cache or cache is not None) and not getattr(self, "has_cache_layers", True):
+            raise ValueError("get_seq_length requires an Attention or recurrent layer to track cached tokens")
         x = self.get_input_embeddings()(input_ids) if inputs_embeds is None else inputs_embeds
         x = x * getattr(self, "embedding_multiplier", 1.0)
         if use_cache and cache is None:
