@@ -1212,6 +1212,7 @@ _DECODERS = {
     "qwen2_audio": (".qwen2_audio", "StandaloneQwen2Audio"),
     "voxtral": (".voxtral", "StandaloneVoxtral"),
     "glmasr": (".glmasr", "StandaloneGlmAsr"),
+    "omniasr": (".omniasr", "StandaloneOmniAsr"),
     "moss_transcribe_diarize": (".moss_transcribe_diarize", "StandaloneMossTranscribeDiarize"),
     "internvl": (".internvl", "StandaloneInternVL"),
     "internvl_chat": (".internvl_chat", "StandaloneInternVLChat"),
