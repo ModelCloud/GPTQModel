@@ -45,7 +45,9 @@ def _rope_config(config):
     linear = kind == "linear" and config["model_type"] in ("instella", "klear")
     if config["model_type"] == "instella" and kind != "default" and not linear:
         raise ValueError(f"Unsupported Instella rotary type {kind!r}")
-    mla = config["model_type"] in ("axk1", "axk2", "deepseek_v2", "deepseek_v3", "deepseek_v32", "glm_moe_dsa", "kimi_k2")
+    mla = config["model_type"] in (
+        "axk1", "axk2", "deepseek_v2", "deepseek_v3", "deepseek_v32", "glm_moe_dsa", "kimi_k2", "longcat_flash",
+    )
     scaled_rotary = config["model_type"] in (
         "llama", "internlm2", "deci", "nemotron-nas", "mobilellm", "nanbeige",
         "hunyuan_v1_dense", "hunyuan_v1_moe",
@@ -204,6 +206,7 @@ def _validate(config, family, *, dense_projections=False):
         "deepseek_v3": "DeepseekV3",
         "deepseek_v32": "DeepseekV32",
         "kimi_k2": "DeepseekV3",
+        "longcat_flash": "LongcatFlash",
         "mimo": "MiMo",
         "mimo_v2_flash": "MiMoV2Flash",
         "qwen2_moe": "Qwen2Moe",
@@ -1007,6 +1010,7 @@ class StandaloneMiMo(StandaloneQwen2):
 _DECODERS = {
     "flint": (".flint", "StandaloneFlint"),
     "k2_horizon": (".k2_horizon", "StandaloneK2Horizon"),
+    "longcat_flash": (".longcat_flash", "StandaloneLongcatFlash"),
     "longllama": (".longllama", "StandaloneLongLlama"),
     "aria": (".aria", "StandaloneAria"),
     "aria_text": (".aria", "StandaloneAriaText"),

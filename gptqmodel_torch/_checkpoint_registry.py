@@ -678,6 +678,12 @@ LEGACY_ARCHITECTURES = {
     "CpmAntForCausalLM": [
         "cpmant"
     ],
+    "LongcatCausalLM": [
+        "longcat_flash"
+    ],
+    "LongcatFlashForCausalLM": [
+        "longcat_flash"
+    ],
     "MiniCPMForCausalLM": [
         "minicpm"
     ]

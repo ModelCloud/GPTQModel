@@ -215,9 +215,15 @@ class _RoutedGatedPlan(CalibrationPlan):
         routed = layer.get_submodule(self.routed_path)
         if not hasattr(routed, "experts"):
             return super().replay_phases(layer)
+        return (
+            *(_CalibrationPhase((group,)) for group in self.attention_groups(layer)),
+            *self.expert_phases(layer),
+        )
+
+    def expert_phases(self, layer):
+        routed = layer.get_submodule(self.routed_path)
         experts = tuple(f"{self.routed_path}.experts.{i}" for i in range(len(routed.experts)))
         phases = (
-            *(_CalibrationPhase((group,)) for group in self.attention_groups(layer)),
             _CalibrationPhase(tuple((f"{expert}.gate_proj", f"{expert}.up_proj") for expert in experts), expert=True),
             _CalibrationPhase(tuple((f"{expert}.down_proj",) for expert in experts), expert=True),
         )
@@ -258,24 +264,35 @@ class _JetMoePlan(CalibrationPlan):
         return tuple(phases)
 
 
+def _mla_projection_groups(attention, path):
+    indexer = getattr(attention, "indexer", None)
+    packed_index = indexer is not None and indexer.pack_projections
+    index_key = (f"{path}.indexer.wk",) if packed_index else ()
+    index_query = (f"{path}.indexer.wq_b",) if packed_index else ()
+    if hasattr(attention, "q_proj"):
+        query_input, query_expansion = f"{path}.q_proj", ()
+    else:
+        query_input = f"{path}.q_a_proj"
+        query_expansion = ((f"{path}.{attention.query_expansion_name}", *index_query),)
+    return (query_input, f"{path}.kv_a_proj_with_mqa", *index_key), *query_expansion, (f"{path}.kv_b_proj",)
+
+
 class _MlaPlan(_RoutedGatedPlan):
     def attention_groups(self, layer):
-        attention = layer.self_attn
-        indexer = getattr(attention, "indexer", None)
-        packed_index = indexer is not None and indexer.pack_projections
-        index_key = ("self_attn.indexer.wk",) if packed_index else ()
-        index_query = ("self_attn.indexer.wq_b",) if packed_index else ()
-        if hasattr(attention, "q_proj"):
-            query_input, query_expansion = "self_attn.q_proj", ()
-        else:
-            query_input = "self_attn.q_a_proj"
-            query_expansion = ((f"self_attn.{attention.query_expansion_name}", *index_query),)
-        return (
-            (query_input, "self_attn.kv_a_proj_with_mqa", *index_key),
-            *query_expansion,
-            ("self_attn.kv_b_proj",),
-            self.groups[1],
-        )
+        return (*_mla_projection_groups(layer.self_attn, "self_attn"), self.groups[1])
+
+
+class _LongcatPlan(_RoutedGatedPlan):
+    def replay_phases(self, layer):
+        phases = []
+        for i, attention in enumerate(layer.self_attn):
+            prefix, dense = f"self_attn.{i}", f"mlps.{i}"
+            groups = (
+                *_mla_projection_groups(attention, prefix), (f"{prefix}.o_proj",),
+                (f"{dense}.gate_proj", f"{dense}.up_proj"), (f"{dense}.down_proj",),
+            )
+            phases.extend(_CalibrationPhase((group,)) for group in groups)
+        return (*phases, *self.expert_phases(layer))
 
 
 class _MellumPlan(_RoutedGatedPlan):
@@ -379,6 +396,7 @@ _CALIBRATION_PLANS.update(dict.fromkeys(("apertus", "apertus1p5_text", "arcee", 
 _CALIBRATION_PLANS.update(dict.fromkeys(("mimo_v2_flash", "mixtral", "olmoe", "phimoe", "qwen3_moe"), _ROUTED_GATED))
 _CALIBRATION_PLANS.update(dict.fromkeys(("flint", "qwen2_moe"), _RoutedGatedPlan(shared_path="mlp.shared_expert")))
 _CALIBRATION_PLANS.update(dict.fromkeys(("granitemoe", "granitemoeshared", "granitemoe_swa"), _GRANITE_ROUTED))
+_CALIBRATION_PLANS["longcat_flash"] = _LongcatPlan()
 _CALIBRATION_PLANS.update(dict.fromkeys(
     ("cohere2_moe", "dots1", "glm4_moe", "klear", "sarvam_moe", "solar_open"),
     _RoutedGatedPlan(shared_path="mlp.shared_experts"),

@@ -55,7 +55,7 @@ _AUXILIARY = (
 )
 
 
-def _checkpoint_index(directory):
+def _checkpoint_index(directory, *, unindexed_fp8_scales=False):
     directory = Path(directory)
     index_file = _source_file(directory, "model.safetensors.index.json")
     if not index_file.is_file():
@@ -70,7 +70,21 @@ def _checkpoint_index(directory):
             raise ValueError("Invalid name or shard in safetensors weight_map")
         members[os.fspath(_source_file(directory, filename))].add(name)
     index = CheckpointIndex(sorted(members))
-    if set(index.keys()) != set(weight_map) or any(ref.name not in members[ref.path] for ref in index.refs.values()):
+    keys = set(index.keys())
+    unexpected = keys.difference(weight_map)
+    if unindexed_fp8_scales:
+        # LongCat's released index lists the FP8 operands but omits their shard-local scales.
+        for name in tuple(unexpected):
+            owner = name.removesuffix("_scale_inv")
+            weight, scale = index.refs.get(owner), index.refs[name]
+            if (
+                owner in weight_map and weight is not None and weight.path == scale.path
+                and weight.dtype == torch.float8_e4m3fn and scale.dtype == torch.float32
+            ):
+                unexpected.remove(name)
+    if unexpected or set(weight_map).difference(keys) or any(
+        ref.name not in members[ref.path] for ref in index.refs.values() if ref.name in weight_map
+    ):
         raise ValueError("Safetensors shard contents do not match the index weight_map")
     return index
 
@@ -415,7 +429,8 @@ def _quantize_checkpoint(
     source_quant = config.get("quantization_config")
     if (
         config.get("model_type") in (
-            "axk2", "bailing_hybrid", "deepseek_v3", "glm_moe_dsa", "kimi_k2", "mimo_v2_flash", "minimax_m2",
+            "axk2", "bailing_hybrid", "deepseek_v3", "glm_moe_dsa", "kimi_k2", "longcat_flash",
+            "mimo_v2_flash", "minimax_m2",
         )
         and isinstance(source_quant, dict)
         and source_quant.get("quant_method") == "fp8"
@@ -482,7 +497,9 @@ def _quantize_checkpoint(
     if calibrated and plan.projection_keys(model) != projections:
         raise ValueError("Calibration groups do not cover the checkpoint's packed projections")
     if index is None:
-        index = _checkpoint_index(source)
+        index = _checkpoint_index(
+            source, unindexed_fp8_scales=fp8_block is not None and config.get("model_type") == "longcat_flash",
+        )
     if composite_m3:
         from .minimax_m3 import m3_release_text_index
 
