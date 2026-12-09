@@ -586,7 +586,7 @@ def create_vit_from_config(config: RADIOConfig) -> VisionTransformer:
         model.norm = nn.Identity()
     model.head = nn.Identity()
 
-    cpe_max_size = getattr(args, "cpe_max_size", None) or getattr(config, "max_resolution", None)
+    cpe_max_size = getattr(args, "cpe_max_size", None) or config.max_resolution
     if cpe_max_size is not None:
         teachers = getattr(args, "teachers", []) or []
         teacher_names = {t.get("name") for t in teachers if isinstance(t, dict) and t.get("name")}
@@ -626,21 +626,21 @@ class RADIOModel(PreTrainedModel):
                 )
 
         feature_normalizer = None
-        fn_cfg = getattr(config, "feature_normalizer_config", None)
+        fn_cfg = config.feature_normalizer_config
         if fn_cfg is not None:
             embed_dim = fn_cfg.get("embed_dim", vit.embed_dim) if isinstance(fn_cfg, dict) else vit.embed_dim
             feature_normalizer = FeatureNormalizer(embed_dim, dtype=torch.float32)
 
-        pref = getattr(config, "preferred_resolution", (512, 512))
+        pref = config.preferred_resolution
         self.radio_model = InnerRADIOModel(
             model=vit,
             input_conditioner=get_default_conditioner(),
-            patch_size=getattr(config, "patch_size", 16),
-            max_resolution=getattr(config, "max_resolution", 2048),
+            patch_size=config.patch_size,
+            max_resolution=config.max_resolution,
             preferred_resolution=Resolution(int(pref[0]), int(pref[1])),
             summary_idxs=summary_idxs,
             feature_normalizer=feature_normalizer,
-            window_size=getattr(config, "vitdet_window_size", None),
+            window_size=config.vitdet_window_size,
         )
         if dtype is not torch.float32:
             self.radio_model = self.radio_model.to(dtype=dtype)
