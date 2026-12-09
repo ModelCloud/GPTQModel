@@ -5,7 +5,7 @@
 import math
 
 from .activations import ACT2FN
-from .model_config import _positive_float, _positive_int
+from .model_config import _positive_float, _positive_int, _rope_config
 
 
 def doge_config(config):
@@ -262,3 +262,19 @@ def falcon_config(config):
         raise ValueError("Historical RW requires ffn_hidden_size=4*hidden_size")
     _positive_float(cfg["layer_norm_epsilon"], "layer_norm_epsilon")
     return cfg
+
+
+def granite_swa_config(config):
+    config = {"sliding_window": 128, **config}
+    count = config["num_hidden_layers"]
+    if config.get("layer_types") is None:
+        config["layer_types"] = ["sliding_attention" if i % 4 else "full_attention" for i in range(count)]
+    theta = config.get("layer_rope_theta")
+    if theta is None:
+        theta = [_rope_config(config)["theta"]] * count
+    if not isinstance(theta, (list, tuple)) or len(theta) != count or any(
+        type(value) not in (int, float) or not math.isfinite(value) or value < 0 for value in theta
+    ):
+        raise ValueError("layer_rope_theta must declare one nonnegative finite base per Granite SWA layer")
+    config["layer_rope_theta"] = theta
+    return config
