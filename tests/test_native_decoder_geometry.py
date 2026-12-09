@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+import pytest
+
+from gptqmodel.models.ports.native.afmoe.configuration_afmoe import AfmoeConfig
+from gptqmodel.models.ports.native.dots1.configuration_dots1 import Dots1Config
+from gptqmodel.models.ports.native.glm.configuration_glm import GlmConfig
+from gptqmodel.models.ports.native.hy_v3.configuration_hy_v3 import HYV3Config
+
+
+@pytest.mark.parametrize("config_cls", [GlmConfig, AfmoeConfig, Dots1Config])
+def test_load_overrides_precede_head_width_derivation(config_cls, tmp_path):
+    checkpoint = {"hidden_size": 32, "num_attention_heads": 4, "head_dim": None}
+    config, unused = config_cls.from_dict(checkpoint, hidden_size=64, return_unused_kwargs=True, unrelated=True)
+    assert config.head_dim == 16
+    assert checkpoint["hidden_size"] == 32
+    assert unused == {"unrelated": True}
+    config.save_pretrained(tmp_path)
+    assert config_cls.from_pretrained(tmp_path).head_dim == 16
+    assert config_cls.from_dict(checkpoint, hidden_size=64, head_dim=12).head_dim == 12
+
+
+def test_layer_count_override_precedes_hy_v3_schedule():
+    config = HYV3Config.from_dict({"num_hidden_layers": 1}, num_hidden_layers=3)
+    assert config.layer_types == ["full_attention"] * 3
