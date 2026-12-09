@@ -13,7 +13,7 @@ from transformers.modeling_layers import (
     GradientCheckpointingLayer,
 )
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
-from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
+from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
@@ -28,10 +28,11 @@ from gptqmodel_torch.nn import apply_partial_rotary_pos_emb as apply_rotary_pos_
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ..auto import NativePreTrainedModel
+from ..rotary_forward import RotaryEmbeddingForward
 from .configuration_phi3 import Phi3Config
 
 
-class Phi3RotaryEmbedding(nn.Module):
+class Phi3RotaryEmbedding(RotaryEmbeddingForward, nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -48,16 +49,6 @@ class Phi3RotaryEmbedding(nn.Module):
         width = int(width * config.rope_parameters.get("partial_rotary_factor", 1.0))
         exponent = torch.arange(0, width, 2, device=device).float() / width
         return 1.0 / (config.rope_parameters["rope_theta"] ** exponent), 1.0
-
-    @torch.no_grad()
-    @dynamic_rope_update
-    def forward(self, x, position_ids):
-        with torch.autocast(x.device.type if x.device.type != "mps" else "cpu", enabled=False):
-            phase = position_ids.float().unsqueeze(-1) * self.inv_freq.float()
-            phase = torch.cat([phase, phase], dim=-1)
-            cos = phase.cos() * self.attention_scaling
-            sin = phase.sin() * self.attention_scaling
-        return cos.to(x.dtype), sin.to(x.dtype)
 
 
 class Phi3Attention(nn.Module):
