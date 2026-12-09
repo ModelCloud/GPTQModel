@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Llama decoders whose public checkpoint formats define different configuration defaults."""
 
-from .llama import StandaloneLlama, _positive_int
-from .llama_variant_config import emu3_config, internlm3_config, iquestcoder_config
+from .llama import StandaloneLlama
+from .llama_variant_config import cwm_config, emu3_config, internlm3_config, iquestcoder_config
 
 
 class _LlamaCheckpointDecoder(StandaloneLlama):
@@ -32,32 +32,4 @@ class StandaloneCwm(StandaloneLlama):
     family = "cwm"
 
     def __init__(self, config):
-        if config.get("attention_bias"):
-            raise ValueError("CWM requires bias-free attention projections")
-        settings = {
-            "vocab_size": 128256,
-            "hidden_size": 6144,
-            "intermediate_size": 21504,
-            "num_hidden_layers": 64,
-            "num_attention_heads": 48,
-            "num_key_value_heads": 8,
-            "head_dim": 128,
-            "rms_norm_eps": 1e-5,
-            "sliding_window": 8192,
-            "rope_theta": 1000000.0,
-            "max_position_embeddings": 131072,
-            **config,
-        }
-        if settings.get("layer_types") is None:
-            count = _positive_int(settings["num_hidden_layers"], "num_hidden_layers")
-            settings["layer_types"] = ["full_attention" if i % 4 == 0 else "sliding_attention" for i in range(count)]
-        if settings.get("rope_parameters") is None and settings.get("rope_scaling") is None:
-            settings["rope_parameters"] = {
-                "rope_type": "llama3",
-                "rope_theta": 1000000.0,
-                "factor": 16.0,
-                "original_max_position_embeddings": 8192,
-                "low_freq_factor": 1.0,
-                "high_freq_factor": 4.0,
-            }
-        super().__init__(settings)
+        super().__init__(cwm_config(config))
