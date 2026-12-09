@@ -162,6 +162,7 @@ class _Attention(nn.Module):
         self.add_module(self.output_projection_name, packed_linear(config, heads * self.value_head_dim, width, group, out_bias))
         self.per_head_qk_norm = config["model_type"] in (
             "qwen3", "qwen3_moe", "mellum", "apertus", "apertus1p5_text", "doge", "dots1", "lfm3", "flint", "klear", "hy_v3",
+            "brumby",
         )
         if config["model_type"] in ("glm4_moe", "solar_open2"):
             self.per_head_qk_norm = config.get("use_qk_norm", False)
@@ -714,6 +715,7 @@ _DECODERS = {
     "fuyu": (".fuyu", "StandaloneFuyu"),
     "afmoe": (".afmoe", "StandaloneAfmoe"),
     "apertus": (".apertus", "StandaloneApertus"),
+    "apertus1p5": (".apertus_media", "StandaloneApertus1p5"),
     "apertus1p5_text": (".apertus", "StandaloneApertus1p5Text"),
     "jais2": (".decoder_variants", "StandaloneJais2"),
     "bitnet": (".bitnet", "StandaloneBitNet"),
@@ -757,6 +759,7 @@ _DECODERS = {
     "baichuan": (".baichuan", "StandaloneBaichuan"),
     "beam": (".beam", "StandaloneBeam"),
     "bloom": (".bloom", "StandaloneBloom"),
+    "brumby": (".brumby", "StandaloneBrumby"),
     "diffllama": (".diffllama", "StandaloneDiffLlama"),
     "doge": (".doge", "StandaloneDoge"),
     "dots1": (".dots1", "StandaloneDots1"),

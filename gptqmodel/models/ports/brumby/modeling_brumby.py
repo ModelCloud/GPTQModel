@@ -11,8 +11,6 @@ names). Retention is a portable Torch implementation; the optional
 Triton/CUDA kernels are not qualified.
 """
 
-import math
-
 import torch
 from torch import nn
 from transformers.cache_utils import Cache, CacheLayerMixin
@@ -24,6 +22,9 @@ from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
+
+from gptqmodel_torch.power_retention import exponential_retention
+from gptqmodel_torch.power_retention import power_retention as power_retention
 
 from ...dispatch import is_dispatch_cache
 from ..native.qwen3.modeling_qwen3 import Qwen3MLP as BrumbyMLP
@@ -96,109 +97,11 @@ class PowerAttentionDynamicCache(Cache):
         raise ValueError("Brumby cache offloading is not supported")
 
 
-def repeat_kv(x, repeats):
-    # Unlike Transformers' 4D helper, retention also expands 3D gate/normalizer tensors.
-    return x.repeat_interleave(repeats, dim=1)
-
-
-def _feature_map(x, key=False):
-    """Symmetric square: <phi_q(q), phi_k(k)> == (q @ k)**2.
-
-    Upper-triangular storage avoids retaining the duplicate off-diagonals.
-    The publisher's blocked expansion is an equivalent redundant basis.
-    """
-    rows, cols = torch.triu_indices(x.shape[-1], x.shape[-1], device=x.device)
-    features = x.float()[..., rows] * x.float()[..., cols]
-    if key:
-        features = features * torch.where(rows == cols, 1.0, 2.0)
-    return features
-
-
-def _compress(layer):
-    log_g = layer.gates.cumsum(-1)
-    discounted_keys = layer.keys.float() * ((log_g[..., -1:] - log_g) / 2).exp().unsqueeze(-1)
-    features = _feature_map(discounted_keys, key=True) * layer.valid[:, None, :, None]
-    state = features.transpose(-1, -2) @ layer.values.float()
-    normalizer = features.sum(-2)
-    if layer.state is not None:
-        decay = log_g[..., -1].exp()
-        state = state + layer.state * decay[..., None, None]
-        normalizer = normalizer + layer.normalizer * decay[..., None]
-    layer.state, layer.normalizer = state, normalizer
-    layer.keys = layer.values = layer.gates = layer.valid = None
-
-
-def power_retention(query, key, value, log_gate, valid, layer, chunk_size, scaling):
-    """Portable publisher attention formula plus equivalent recurrent prefix.
-
-    All accumulation is FP32 (including recurrent state). Query blocks end at
-    cache compression boundaries, so continuation may contain multiple tokens.
-    Mutations replace tensors: the model can restore a pre-call cache on error.
-    """
-    outputs = []
-    repeats = query.shape[1] // key.shape[1]
-    start = 0
-    while start < query.shape[2]:
-        pending = 0 if layer.keys is None else layer.keys.shape[2]
-        count = query.shape[2] - start if chunk_size is None else min(chunk_size - pending, query.shape[2] - start)
-        end = start + count
-        q, k, v, g, mask = (
-            query[:, :, start:end],
-            key[:, :, start:end],
-            value[:, :, start:end],
-            log_gate[:, :, start:end],
-            valid[:, start:end],
-        )
-        if layer.keys is not None:
-            k = torch.cat((layer.keys, k), dim=2)
-            v = torch.cat((layer.values, v), dim=2)
-            g = torch.cat((layer.gates, g), dim=2)
-            mask = torch.cat((layer.valid, mask), dim=1)
-        cumulative = g.float().cumsum(-1)
-        log_weights = (
-            2 * ((q.float() @ repeat_kv(k.float(), repeats).transpose(-1, -2)) * scaling).abs().add(1e-7).log()
-        )
-        log_weights = log_weights + repeat_kv(cumulative[:, :, -count:, None] - cumulative[:, :, None, :], repeats)
-        causal = (
-            torch.arange(k.shape[2], device=q.device)[None, :]
-            <= (pending + torch.arange(count, device=q.device))[:, None]
-        )
-        allowed = causal[None, None] & mask[:, None, None, :]
-        log_weights = log_weights.masked_fill(~allowed, -torch.inf)
-        rowmax = log_weights.amax(-1, keepdim=True)
-        rowmax = torch.where(torch.isfinite(rowmax), rowmax, 0.0)
-        weights = (log_weights - rowmax).exp()
-        numerator = weights @ repeat_kv(v.float(), repeats)
-        denominator = weights.sum(-1, keepdim=True) + 1e-6
-        if layer.state is not None:
-            # Query previous state at the tail's current gated coordinate.
-            features = _feature_map(q)
-            state_num = features @ repeat_kv(layer.state, repeats)
-            state_den = (features * repeat_kv(layer.normalizer, repeats).unsqueeze(2)).sum(-1, keepdim=True)
-            log_discount = repeat_kv(cumulative[:, :, -count:], repeats).unsqueeze(-1)
-            # Stable merge of unnormalized prefix and normalized local scores.
-            log_state_scale = log_discount + 2 * math.log(scaling)
-            alpha = torch.maximum(rowmax, log_state_scale)
-            local_factor = (rowmax - alpha).exp()
-            state_factor = (log_state_scale - alpha).exp()
-            numerator = numerator * local_factor + state_num * state_factor
-            denominator = denominator * local_factor + state_den * state_factor
-        outputs.append((numerator / denominator.clamp_min(torch.finfo(torch.float32).tiny)).to(query.dtype))
-        layer.keys, layer.values, layer.gates, layer.valid = k, v, g, mask
-        if chunk_size is not None and k.shape[2] >= chunk_size:
-            _compress(layer)
-        start = end
-    layer.cumulative_length += query.shape[2]
-    layer.is_initialized = True
-    return torch.cat(outputs, dim=2)
-
-
 class BrumbyAttention(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config, self.layer_idx = config, layer_idx
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
         self.scaling = self.head_dim**-0.5
         self.q_proj = nn.Linear(
             config.hidden_size, config.num_attention_heads * self.head_dim, bias=config.attention_bias
@@ -257,11 +160,14 @@ class BrumbyAttention(nn.Module):
             allowed = cols[None, :] <= rows[:, None]
             if self.sliding_window is not None:
                 allowed = allowed & (cols[None, :] > rows[:, None] - self.sliding_window)
-            scores = query.float() @ repeat_kv(key.float(), self.num_key_value_groups).transpose(-1, -2) * self.scaling
-            scores = scores.masked_fill(~(allowed[None, None] & valid[:, None, None, :]), -torch.inf)
-            weights = scores.softmax(-1).nan_to_num()
-            weights = nn.functional.dropout(weights, self.config.attention_dropout, self.training)
-            output = (weights @ repeat_kv(value.float(), self.num_key_value_groups)).to(query.dtype)
+            output = exponential_retention(
+                query,
+                key,
+                value,
+                allowed[None, None] & valid[:, None, None, :],
+                self.scaling,
+                self.config.attention_dropout if self.training else 0.0,
+            )
             layer.keys, layer.values, layer.valid = key, value, valid
             layer.cumulative_length += query.shape[2]
             layer.is_initialized = True

@@ -223,6 +223,7 @@ class Dots3NoteTextConfig(PreTrainedConfig):
 
     attribute_map = {"num_local_experts": "n_routed_experts"}
 
+    rope_interleave: bool | None = True
     vocab_size: int = 152064
     hidden_size: int = 5120
     intermediate_size: int = 13824

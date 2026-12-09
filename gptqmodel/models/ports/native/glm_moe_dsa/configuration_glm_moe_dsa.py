@@ -19,10 +19,12 @@ from huggingface_hub.dataclasses import strict
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
 
+from ..mlp_schedule import DensePrefixMLPConfig
+
 
 @auto_docstring(checkpoint="zai-org/GLM-5")
 @strict
-class GlmMoeDsaConfig(PreTrainedConfig):
+class GlmMoeDsaConfig(DensePrefixMLPConfig, PreTrainedConfig):
     r"""
     n_group (`int`, *optional*, defaults to 1):
         Number of groups for routed experts.
@@ -81,6 +83,7 @@ class GlmMoeDsaConfig(PreTrainedConfig):
 
     attribute_map = {"num_local_experts": "n_routed_experts"}
 
+    rope_interleave: bool | None = True
     vocab_size: int = 154880
     hidden_size: int = 6144
     intermediate_size: int = 12288
@@ -142,10 +145,6 @@ class GlmMoeDsaConfig(PreTrainedConfig):
         # RoPE applies only to the rope slice, so point `head_dim` at it: the inherited (Llama) rotary
         # embedding reads `config.head_dim` and then computes the right frequencies with no override needed.
         self.head_dim = self.qk_rope_head_dim
-        # MLP layer types: the first `first_k_dense_replace` layers are dense, the rest are MoE.
-        if self.mlp_layer_types is None:
-            n_dense = min(self.first_k_dense_replace, self.num_hidden_layers)
-            self.mlp_layer_types = ["dense"] * n_dense + ["sparse"] * (self.num_hidden_layers - n_dense)
         # Every layer is DSA — drives cache-class dispatch.
         if self.layer_types is None:
             self.layer_types = ["indexed_attention"] * self.num_hidden_layers

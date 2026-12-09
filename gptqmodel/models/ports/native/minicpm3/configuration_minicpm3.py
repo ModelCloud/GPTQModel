@@ -80,6 +80,7 @@ class MiniCPM3Config(PreTrainedConfig):
 
     # Only fields whose defaults differ from `LlamaConfig` are redeclared here; the rest are inherited.
     # Defaults match the `openbmb/MiniCPM3-4B` checkpoint.
+    rope_interleave: bool | None = False
     vocab_size: int = 73448
     hidden_size: int = 2560
     intermediate_size: int = 6400

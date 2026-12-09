@@ -49,7 +49,6 @@ class DeepseekV3RotaryEmbedding(mistral.MistralRotaryEmbedding):
 
 class DeepseekV3Attention(nn.Module):
     norm_class = DeepseekV3RMSNorm
-    interleaved = True
 
     def __init__(self, config, layer_idx):
         super().__init__()
@@ -84,7 +83,7 @@ class DeepseekV3Attention(nn.Module):
     def rotate_queries_keys(self, query, key, position_embeddings):
         rotate = (
             apply_rotary_pos_emb_interleave
-            if getattr(self.config, "rope_interleave", self.interleaved)
+            if self.config.rope_interleave
             else apply_rotary_pos_emb
         )
         return rotate(query, key, *position_embeddings)
@@ -143,7 +142,7 @@ class DeepseekV3MLP(mistral.MistralMLP):
         nn.Module.__init__(self)
         width = config.hidden_size
         inner = intermediate_size or config.intermediate_size
-        bias = getattr(config, "mlp_bias", False)
+        bias = config.mlp_bias
         self.gate_proj = nn.Linear(width, inner, bias=bias)
         self.up_proj = nn.Linear(width, inner, bias=bias)
         self.down_proj = nn.Linear(inner, width, bias=bias)
@@ -154,7 +153,7 @@ class DeepseekV3MLP(mistral.MistralMLP):
 class DeepseekV3Experts(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.num_experts = config.n_routed_experts if hasattr(config, "n_routed_experts") else config.num_experts
+        self.num_experts = config.n_routed_experts
         self.hidden_dim = config.hidden_size
         self.intermediate_dim = config.moe_intermediate_size
         self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, 2 * self.intermediate_dim, self.hidden_dim))
@@ -177,7 +176,7 @@ class DeepseekV3TopkRouter(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.num_experts = config.n_routed_experts if hasattr(config, "n_routed_experts") else config.num_experts
+        self.num_experts = config.n_routed_experts
         self.weight = nn.Parameter(torch.empty(self.num_experts, config.hidden_size, dtype=torch.float32))
         self.register_buffer("e_score_correction_bias", torch.zeros(self.num_experts, dtype=torch.float32))
 
@@ -219,8 +218,7 @@ class DeepseekV3DecoderLayer(mistral.MistralDecoderLayer):
     def __init__(self, config, layer_idx):
         nn.Module.__init__(self)
         self.self_attn = self.attention_class(config, layer_idx)
-        layout = getattr(config, "mlp_layer_types", None)
-        sparse = layout[layer_idx] != "dense" if layout else layer_idx >= config.first_k_dense_replace
+        sparse = config.mlp_layer_types[layer_idx] != "dense"
         self.mlp = self.moe_class(config) if sparse and config.n_routed_experts else self.mlp_class(config)
         self.input_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)

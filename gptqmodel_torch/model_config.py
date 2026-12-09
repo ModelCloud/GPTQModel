@@ -94,12 +94,12 @@ def _rope_config(config):
     )
     scaled_rotary = config["model_type"] in (
         "dream", "llama", "internlm2", "deci", "nemotron-nas", "mobilellm", "nanbeige",
-        "hunyuan_v1_dense", "hunyuan_v1_moe",
+        "hunyuan_v1_dense", "hunyuan_v1_moe", "brumby",
     ) and kind in ("linear", "dynamic")
     if kind not in ("default", "llama3") and not (scaled_rotary or linear) and not (
         kind == "yarn" and (mla or config["model_type"] in (
             "dream", "qwen2", "qwen3", "qwen3_moe", "mellum", "ministral3", "olmo3", "exaone", "exaone4", "solar_open",
-            "laguna", "gpt_oss", "k2_horizon", "klear",
+            "laguna", "gpt_oss", "k2_horizon", "klear", "brumby",
         ))
     ):
         raise ValueError(f"Unsupported rotary type {kind!r}")
@@ -183,7 +183,7 @@ def _rope_config(config):
     return rope
 
 
-def _qwen_windows(config):
+def _configured_sliding_windows(config, title, *, allow_unbounded=False):
     count = config["num_hidden_layers"]
     enabled = config.get("use_sliding_window", False)
     if type(enabled) is not bool:
@@ -197,7 +197,7 @@ def _qwen_windows(config):
         if type(start) is not int or start < 0:
             raise ValueError("max_window_layers must be a nonnegative integer")
         return tuple(window if i >= start else None for i in range(count))
-    return _explicit_layer_windows(types, count, window, "Qwen")
+    return _explicit_layer_windows(types, count, window, title, allow_unbounded=allow_unbounded)
 
 
 def _explicit_layer_windows(types, count, window, title, *, allow_unbounded=False):
@@ -289,7 +289,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         "dots1", "laguna", "gpt_oss", "dory", "flint", "mimo_v2", "mimo_v2_flash", "beam", "hy_v3", "ricursive",
         "spark2_5", "ouro", "olmo3",
     )
-    is_qwen = family in ("mimo", "qwen2", "qwen2_moe", "qwen3")
+    uses_qwen_windows = family in ("brumby", "mimo", "qwen2", "qwen2_moe", "qwen3")
     if not isinstance(config, dict) or config.get("model_type") != family:
         raise ValueError(f"Standalone{title} requires model_type='{family}'")
     architecture = "DreamModel" if family == "dream" else title + "ForCausalLM"
@@ -307,7 +307,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         "minicpm", "minicpm3", "mobilellm", "nanbeige", "ernie4_5", "ernie4_5_moe",
     ) and window is not None:
         raise ValueError(f"Standalone{title} requires full causal attention")
-    if not is_qwen and window is not None:
+    if not uses_qwen_windows and window is not None:
         _positive_int(window, "sliding_window")
     if family in ("mimo", "qwen2", "qwen3") and any(
         config.get(key) for key in ("mlp_bias", "num_experts", "num_local_experts", "vision_config")
@@ -362,7 +362,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
     if family in ("axk2", "deepseek_v32", "glm_moe_dsa"):
         uniform_attention = "indexed_attention"
     if (
-        not is_qwen
+        not uses_qwen_windows
         and not mixed_schedule
         and family not in (
             "lfm2", "lfm2_moe", "lfm3", "minimax", "minimax_m3_vl_text", "solar_open2", "kimi_linear", "olmo_hybrid", "zaya",
@@ -376,8 +376,8 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
     if family != "cohere2_moe" or config.get("rms_norm_eps") is not None:
         _positive_float(config.get("rms_norm_eps", 1e-6), "rms_norm_eps")
     group = None if dense_projections else packed_group_size(config)
-    if is_qwen:
-        windows = _qwen_windows(config)
+    if uses_qwen_windows:
+        windows = _configured_sliding_windows(config, title, allow_unbounded=family == "brumby")
     elif family == "exaone_moe" and config.get("sliding_windows") is not None:
         windows = tuple(window or None for window in config["sliding_windows"])
     elif family in ("lfm3", "zaya", "dots3_note_text", "kolibri1", "kolibri1_1", "lara_mini"):

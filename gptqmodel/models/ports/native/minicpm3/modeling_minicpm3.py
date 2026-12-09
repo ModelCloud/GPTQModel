@@ -46,7 +46,6 @@ class MiniCPM3MLP(latent.DeepseekV3MLP):
 
 class MiniCPM3Attention(latent.DeepseekV3Attention):
     norm_class = MiniCPM3RMSNorm
-    interleaved = False
 
 
 class MiniCPM3DecoderLayer(granite.GraniteDecoderLayer):

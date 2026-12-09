@@ -689,6 +689,29 @@ The standalone converter supports weight-only round-to-nearest for its registere
 
 Falcon and legacy RefinedWeb, Apertus and Apertus 1.5 text, the classic GPT families, and EXAONE 3 and 4 use this replay path with their own projection layouts. The MiniCPM plan covers dense MLP checkpoints. MiniCPM expert checkpoints use weight-only conversion.
 
+## Apertus 1.5 multimodal
+
+The `apertus1p5` route reads dense and per-channel E4M3FN checkpoints and packs the Apertus attention and MLP projections. Sequential GPTQ accepts unpadded text token IDs and prepared image or audio calibration rows. The image and audio tokenizers stay in FP32 to preserve code assignment. The language head retains its checkpoint width, including the text-only head in the 8B release derivative. Audio synthesis tensors in the source remain in the converted checkpoint for round trips. The runtime loads the input encoders and language model. [Public 8B checkpoint](https://huggingface.co/artificialy-sa/Apertus-v1.5-8B-FP8-DYNAMIC/tree/8485c340d0df8415fc72bf038d9272e2790fb90a)
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Multimodal checkpoint conversion | Text export only | INT4 AWQ GEMM or GPTQ v2 from dense or channel-scaled FP8 tensors |
+| Calibration | Text-only checkpoint | Text and prepared media with sequential GPTQ |
+| Text generation | Text-only checkpoint | Text and prepared media on CPU or CUDA with paged KV and continuous dispatch |
+
+```mermaid
+flowchart LR
+    I[Prepared RGB pixels and image sizes] --> V[Image codebook]
+    A[Prepared mono PCM and valid sample mask] --> W[WavTokenizer codebook]
+    V --> T[Replace expanded placeholders with vocabulary IDs]
+    W --> T
+    T --> D[Packed Apertus text decoder]
+    P[Text token IDs] --> D
+    D --> K[Paged KV and continuous dispatch]
+```
+
+Pass RGB images normalized to `[-1, 1]` as `pixel_values` with `image_sizes`, or 24 kHz mono audio as `input_features` with its right-padded `feature_attention_mask`. The text prompt must include one image placeholder per code cell and one audio placeholder per started sample hop. Continuous dispatch snapshots prepared inputs and keeps the resulting KV pages private to the media request. Text-only requests can reuse radix pages. Raw file preprocessing and chat template expansion are caller operations.
+
 ### MiniCPM3
 
 The standalone `minicpm3` route reads the official MiniCPM3-4B-GPTQ-Int4 safetensors checkpoint. It also converts local floating-point safetensors to AWQ GEMM or GPTQ, with optional activation calibration for GPTQ. The original MiniCPM3-4B floating-point release uses a PyTorch archive and requires conversion to safetensors first.
@@ -2004,3 +2027,27 @@ Pass prepared `images` with shape `[batch, tiles, 3, height, width]`, `images_sp
 For sequential GPTQ, pass unpadded token-ID rows or mappings with `input_ids` and the prepared image fields as `calibration_data`. An optional `attention_mask` must contain all ones. The calibration pass loads the dense vision tower, projector, and tile delimiters on the first image row. It releases those weights before replaying the language layers. The caller prepares tiles from raw images.
 
 The release headers match the standalone layouts exactly. Tiny owns 2,582 tensors including 2,196 packable projections, Small owns 5,639 including 5,181 projections, and the full model owns 6,973 including 6,474 projections.
+
+## Brumby text generation
+
+The `brumby` route uses the 40-layer Brumby-14B-Base checkpoint layout. Standalone conversion packs its 280 attention and MLP projections as INT4 AWQ GEMM or GPTQ. Sequential GPTQ accepts unpadded token-ID calibration batches. The retention gates, norms, embedding, and language head stay dense. The two vocabulary matrices each occupy about 2.90 GiB in the published FP32 release. [Brumby-14B-Base](https://huggingface.co/manifestai/Brumby-14B-Base/tree/8f162fefd95848f900b1ab743bb7d0a4c46d3adb)
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Dense checkpoint conversion and packed loading | Unsupported | AWQ GEMM, GPTQ v1, and GPTQ v2 |
+| Calibrated GPTQ | Integrated | Layerwise replay from token IDs |
+| Text generation | Integrated | CPU and CUDA with cached append and continuous dispatch |
+
+```mermaid
+flowchart LR
+    A[Token IDs] --> B[Packed projections and RoPE]
+    B --> C{Checkpoint attention mode}
+    C -->|Exponential or unchunked| D[Dispatcher KV pages]
+    C -->|Chunked degree 2| E[Current KV and gate tail]
+    E --> F[FP32 degree-2 summary at a chunk boundary]
+    F --> G[Request-owned recurrent state]
+    D --> H[Next token]
+    G --> H
+```
+
+The standalone and integrated ports share the degree-2 accumulation and exponential attention operators. Chunked retention reuses radix prefixes before the first compression boundary. Later prefixes would retain a separate degree-2 summary across all layers, so the dispatcher keeps those summaries request-local. Exponential attention and unchunked retention use the shared paged cache and retain radix reuse over their full prompts.

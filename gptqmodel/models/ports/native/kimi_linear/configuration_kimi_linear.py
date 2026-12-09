@@ -64,8 +64,10 @@ class KimiLinearConfig(PreTrainedConfig):
         "num_local_experts": "num_experts",
         "num_experts_per_tok": "num_experts_per_token",
         "n_shared_experts": "num_shared_experts",
+        "n_routed_experts": "num_experts",
     }
 
+    mlp_bias: bool | None = False
     vocab_size: int = 163840
     hidden_size: int = 2304
     intermediate_size: int = 9216
