@@ -3,24 +3,18 @@
 """Laguna's grouped-query attention, output gates, and layer-specific rotary tables."""
 
 import torch
-from torch import nn
 from torch.nn import functional as F
 
 from .attention import bounded_math_attention
 from .decoder_variants import LayerRotaryEmbedding, _PartialRotaryAttention
 from .llama import _RMSNorm
-from .nn import CUDA_PROJECTION_TILE_ROWS, fixed_row_projection
+from .nn import FixedRowLinear as LagunaLinear
 
 
 _DEFAULT_ROTARY = {
     "full_attention": {"rope_type": "default", "rope_theta": 500000.0, "partial_rotary_factor": 0.5},
     "sliding_attention": {"rope_type": "default", "rope_theta": 10000.0, "partial_rotary_factor": 1.0},
 }
-
-
-class LagunaLinear(nn.Linear):
-    def forward(self, hidden):
-        return fixed_row_projection(hidden, super().forward, CUDA_PROJECTION_TILE_ROWS)
 
 
 class LagunaRotary(LayerRotaryEmbedding):

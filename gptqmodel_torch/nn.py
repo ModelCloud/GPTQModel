@@ -39,6 +39,11 @@ def fixed_row_projection(x, project, rows):
     return output.reshape(*x.shape[:-1], output.size(-1))
 
 
+class FixedRowLinear(torch.nn.Linear):
+    def forward(self, hidden):
+        return fixed_row_projection(hidden, super().forward, CUDA_PROJECTION_TILE_ROWS)
+
+
 def softcap_logits(logits, cap):
     return logits if cap is None else (logits / cap).tanh() * cap
 

@@ -1381,3 +1381,32 @@ flowchart TD
 Text pages follow tokenizer positions. The model inserts learned memory in its physical timeline, so attention can keep memory keys visible after earlier text leaves the local window. Only a KV producer writes its group’s keys and values. A producer retains full text history when one of its consumers uses global attention. The radix index replays the same fixed memory and recurrent state for prompts sharing a text prefix.
 
 Both released safetensors headers contain 611 BF16 tensors and share canonical name-and-shape SHA-256 `5feca650c966d932355c705dd2139a9f616b6fc199bcf41cd593dd78ae5635ca`. The packed path was verified on reduced models and a 60-tensor Instruct subset with three released-width layers, all 128 memory vectors and a reduced vocabulary. [Pinned Base checkpoint](https://huggingface.co/nvidia/Hymba-1.5B-Base/tree/c085c63815412892a7af9d0b53fad3421b2abdf8) · [Pinned Instruct checkpoint](https://huggingface.co/nvidia/Hymba-1.5B-Instruct/tree/bc2d2b43bc73d62ad8bfc9e6a3dcc26ab0795e77)
+
+## ZAYA1
+
+Standalone ZAYA1 converts the published BF16 and FP32 checkpoint layouts to weight-only INT4 AWQ GEMM or GPTQ v2. It handles the original alternating attention and expert block names and the reshaped Hugging Face names. The original per-block pretraining descriptors determine the runtime layer count and dimensions. Both checkpoint layouts write the same packed projection names.
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Weight-only conversion and reload | Unsupported | AWQ GEMM and GPTQ v2 |
+| Cached causal inference | Integrated ZAYA1 | CPU and CUDA with full or sliding KV pages, continuous dispatch, and radix reuse |
+
+```mermaid
+flowchart TD
+    A[Token embeddings] --> B[Compressed convolutional attention]
+    B --> C[Causal convolution history and delayed value]
+    B --> D[Full or sliding KV pages]
+    C --> E[Attention and residual scaling]
+    D --> E
+    E --> F[Router state from preceding depth]
+    F --> G[One packed expert or skip]
+    G --> H[Residual scaling and next layer]
+```
+
+Each request’s pages and snapshots retain its own convolution history and one delayed value per layer. The evolving router state passes between layers for the current token block. The tied embedding, residual scales, normalization, learned temperatures, convolution weights, and router stay in floating point.
+
+Q/K normalization divides in FP32 before rounding the reciprocal to the activation dtype. CUDA low-precision inference uses the shared fixed-row projections and bounded attention math to keep the top-1 routing inputs consistent across prefill and append.
+
+The 8B releases normalize to 3,123 tensor names and shapes with SHA-256 `ba2da18450de2ae6c2b9ea36580a8a445cf1d0132f28d0cccecb61223870d739`. The 74B previews normalize to 6,123 with SHA-256 `a8cb1f523d87153f1de08ae51cdd23aae8911a5a1da5bfd9a8cd83c8265944f0`. The two actual 8B release slices normalize to byte-identical tensors and produce identical bytes in each packed format. [ZAYA1-8B](https://huggingface.co/Zyphra/ZAYA1-8B/tree/67d34da515b30409ee8daa67c3605c4402d03f6f) · [ZAYA1-8B legacy](https://huggingface.co/Zyphra/ZAYA1-8B-legacy/tree/1bef1fb587fc4bcb78f318f49ff2ef2b2510f073) · [ZAYA1 Base](https://huggingface.co/Zyphra/ZAYA1-base/tree/191077981b164c1fd8cf2f6f91283756c2c1b3d0) · [ZAYA1 reasoning-base](https://huggingface.co/Zyphra/ZAYA1-reasoning-base/tree/7c6397678f86557e82a4637c35e4c35cc76e8d08) · [74B Preview](https://huggingface.co/Zyphra/ZAYA1-74B-preview/tree/bc8eb46689f826a195f25878093b6737568a6bc0) · [74B Preview legacy](https://huggingface.co/Zyphra/ZAYA1-74B-preview-legacy/tree/6d86eb961bffd8021d9007be1979903e925c63dd)
+
+Numerical checks used two published layers per slice. The 8B slices retain all 16 experts. The 74B slice retains the published width, one sliding layer, one full layer, and four experts per layer. Both formats crossed the released 4,097-slot window on GB10.
