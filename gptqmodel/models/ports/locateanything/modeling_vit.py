@@ -114,7 +114,7 @@ class MoonViTBlock(nn.Module):
         q = apply_rope_2d(qkv[:, 0], rotations).transpose(0, 1)
         k = apply_rope_2d(qkv[:, 1], rotations).transpose(0, 1)
         v = qkv[:, 2].transpose(0, 1)
-        if (getattr(self.config, "_attn_implementation", None) or "sdpa") == "eager":
+        if self.config._attn_implementation == "eager":
             scores = (q @ k.transpose(-1, -2)) / math.sqrt(self.head_dim)
             scores = scores.masked_fill(~visible, float("-inf"))
             weights = torch.softmax(scores, dim=-1, dtype=torch.float32).to(q.dtype)
