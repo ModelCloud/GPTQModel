@@ -833,6 +833,7 @@ _DECODERS = {
     "glm4": (".glm", "StandaloneGlm4"),
     "glm4v": (".glm_vision", "StandaloneGlm4V"),
     "got_ocr2": (".got_ocr2", "StandaloneGotOcr2"),
+    "hunyuan_vl": (".hunyuan_vl", "StandaloneHunyuanVL"),
     "deepseek_ocr2": (".deepseek_ocr2", "StandaloneDeepseekOcr2"),
     "glm4v_moe": (".glm_vision", "StandaloneGlm4VMoe"),
     "glm4v_moe_text": (".glm_vision", "StandaloneGlm4VMoeText"),

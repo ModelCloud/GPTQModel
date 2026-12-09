@@ -94,9 +94,14 @@ def apply_rotary_prefix(x, cos, sin, *, input_interleaved=False):
     return rotary if x.size(-1) == width else torch.cat((rotary, x[..., width:]), dim=-1)
 
 
+def select_rotary_axes(table, widths):
+    """Select successive positional axes for the requested rotary channel widths."""
+    return torch.cat([chunk[i % table.size(0)] for i, chunk in enumerate(table.split(widths, dim=-1))], dim=-1)
+
+
 def select_multimodal_rotary(table, sections):
     """Select temporal, height and width channels for both halves of split-half RoPE."""
-    return torch.cat([chunk[i % 3] for i, chunk in enumerate(table.split(tuple(sections) * 2, dim=-1))], dim=-1)
+    return select_rotary_axes(table, tuple(sections) * 2)
 
 
 def softmax_expert_topk(logits, top_k, renormalize, *, stable=False):

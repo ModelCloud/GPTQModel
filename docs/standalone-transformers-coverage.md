@@ -158,6 +158,30 @@ Pass normalized `pixel_values` in `[images, 3, 1024, 1024]` order and optional `
 
 Both releases normalize to 2,707 tensors including 2,196 packable projections. The canonical name and shape SHA-256 is `64870dc8a08a5d5fd0b6c13d1e31e9bbf723419b98fdcc9d16fb149997e92a66`. [Pinned official release](https://huggingface.co/deepseek-ai/DeepSeek-OCR-2/tree/aaa02f3811945a91062062994c5c4a3f4c0af2b0) · [Pinned native configuration](https://huggingface.co/deepseek-community/DeepSeek-OCR-2/tree/838dc37567aa97106fcd590e2be6a8f279881813) · [Transformers behavioral reference](https://github.com/huggingface/transformers/tree/v5.26.0/src/transformers/models/deepseek_ocr2)
 
+## HunyuanOCR
+
+The `hunyuan_vl` route converts the HunyuanOCR 1.5 and 1.0 base weights to weight-only INT4 AWQ GEMM or GPTQ v2 with `group_size=128`. The converter accepts both the nested 1.5 configuration and the flat 1.0 configuration. It packs 168 language projections and retains the vision tower, patch merger, norms, and tied token weights.
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Dense conversion | Unsupported | AWQ GEMM and GPTQ v2 |
+| OCR decoding | Unsupported | Prepared image patches, cached continuation, and continuous dispatch |
+| Text decoding | Unsupported | Causal inference with paged KV and radix prefix reuse |
+
+```mermaid
+flowchart LR
+    A[Prepared patches and image grids] --> B[Vision encoder and row merger]
+    B --> C[Image placeholder embeddings]
+    D[Expanded prompt tokens] --> E[Four-axis rotary positions]
+    C --> F[Packed Hunyuan decoder]
+    E --> F
+    F --> G[Request-private media KV pages]
+```
+
+Pass `pixel_values` as a flat matrix with 768 values per patch and `image_grid_thw` with one `[1, height, width]` patch grid per image. Each spatial dimension divides into whole 2 × 2 merge blocks. Reserve `(height / 2) × (width / 2 + 1) + 2` occurrences of image token `120120` for each image. The extra column marks image row endings and the two outer tokens hold the learned image boundaries. The decoder supplies text position, width, height, and image ordinal to the four-axis rotary embedding. Submit the same prepared inputs as `processor_inputs` for continuous dispatch.
+
+The 1.5 release stores both copies of the tied token weights. The 1.0 release stores the embedding only. Both layouts normalize to 714 tensors with canonical name and shape SHA-256 `4b946dab7843593855847d33bbfdfe8f36022e5696a46b95ed8f96bb3c75468b`. [Pinned HunyuanOCR 1.5](https://huggingface.co/tencent/HunyuanOCR/tree/47644ecc4fc854efa4f505155158831f36773ee4) · [Pinned HunyuanOCR 1.0](https://huggingface.co/tencent/HunyuanOCR/tree/47644ecc4fc854efa4f505155158831f36773ee4/v1.0) · [Transformers behavioral reference](https://github.com/huggingface/transformers/tree/v5.26.0/src/transformers/models/hunyuan_vl)
+
 ## Decode from InternVL image tiles and video frames
 
 The `internvl` route accepts prepared image tiles and video frames in one `pixel_values` tensor with shape `[tiles, 3, height, width]`. For the published InternVL3.5-HF 1B, 2B, and 4B checkpoints, each 448 × 448 tile corresponds to 256 occurrences of image token ID `151671` in the prompt. Flatten image tiles and video frames into the order of their placeholder groups. Continuous dispatch encodes the pixels once and retains the conditioned KV pages for that request.
