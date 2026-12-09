@@ -21,10 +21,12 @@ from transformers.utils import auto_docstring
 
 from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 
+from ..decoder_geometry import InferredHeadDim
+
 
 @auto_docstring(checkpoint="stabilityai/stablelm-3b-4e1t")
 @strict
-class StableLmConfig(TokenClassificationConfig):
+class StableLmConfig(InferredHeadDim, TokenClassificationConfig):
     r"""
     use_parallel_residual (`bool`, *optional*, defaults to `False`):
         Whether to use a "parallel" formulation in each Transformer layer, which can provide a slight training
@@ -48,6 +50,7 @@ class StableLmConfig(TokenClassificationConfig):
     hidden_size: int = 2560
     num_hidden_layers: int = 32
     num_attention_heads: int = 32
+    head_dim: int | None = None
     num_key_value_heads: int = 32
     hidden_act: str = "silu"
     max_position_embeddings: int = 4096
