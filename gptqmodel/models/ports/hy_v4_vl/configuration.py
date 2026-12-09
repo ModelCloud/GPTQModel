@@ -20,6 +20,7 @@ class HYV4VLTextConfig(DeepseekV32Config):
     n_group: int = 1
     topk_group: int = 1
     rms_norm_eps: float = 1e-5
+    projection_norm_eps: float | None = None
     initializer_range: float = 0.006
     max_position_embeddings: int = 262144
     routed_scaling_factor: float = 2.827
@@ -35,6 +36,8 @@ class HYV4VLTextConfig(DeepseekV32Config):
     eos_token_id: int | list[int] | None = 120025
 
     def __post_init__(self, **kwargs):
+        if self.projection_norm_eps is None:
+            self.projection_norm_eps = self.rms_norm_eps
         if self.indexer_types is None:
             self.indexer_types = ["full" if i == 0 or i % 4 == 1 else "shared" for i in range(self.num_hidden_layers)]
         if len(self.indexer_types) != self.num_hidden_layers or self.indexer_types[0] != "full":
