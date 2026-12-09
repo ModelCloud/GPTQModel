@@ -16,7 +16,7 @@ from .model_config import rotary_parameters
 from .nn import softmax_expert_topk
 
 
-class _BailingAttention(_PartialRotaryAttention):
+class _PackedGroupedAttention(_PartialRotaryAttention):
     output_projection_name = "dense"
     q_norm_name = "query_layernorm"
     k_norm_name = "key_layernorm"
@@ -38,6 +38,8 @@ class _BailingAttention(_PartialRotaryAttention):
     def project_qkv(self, x):
         return self.query_key_value(x).split(self.qkv_widths, dim=-1)
 
+
+class _BailingAttention(_PackedGroupedAttention):
     def attend(self, q, k, v, mask):
         # Preserve the released rounding of scores and probabilities in the activation dtype.
         context, _ = eager_gqa(q, k, v, mask, self.scale, self.repeats, 0.0, False, causal=True)

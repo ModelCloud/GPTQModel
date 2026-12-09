@@ -21,8 +21,7 @@
 
 from transformers.configuration_utils import PreTrainedConfig
 
-
-LLADA_VERSIONS = ("2.0", "2.0-mini-preview", "2.0-flash-preview", "2.0-cap", "2.1", "2.2")
+from gptqmodel_torch.llada_sampling import LLADA_VERSIONS
 
 
 class LLaDA2MoeConfig(PreTrainedConfig):

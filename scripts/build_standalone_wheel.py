@@ -31,6 +31,9 @@ def build_wheel(destination):
         source = _ROOT / "gptqmodel/models/ports/llava_qwen2"
         for name in ("LICENSE-Apple", "LICENSE-S2", "ACKNOWLEDGEMENTS", "NOTICE"):
             shutil.copyfile(source / name, notices / name)
+        llada_notice = stage / "third_party/llada2/NOTICE"
+        llada_notice.parent.mkdir(parents=True)
+        shutil.copyfile(_ROOT / "gptqmodel/models/ports/llada2/NOTICE", llada_notice)
         shutil.copyfile(_ROOT / "scripts" / "standalone-wheel.toml", stage / "pyproject.toml")
         (stage / "VERSION").write_text(version + "\n", encoding="utf-8")
         subprocess.run(
