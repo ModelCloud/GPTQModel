@@ -540,7 +540,10 @@ class _StandaloneDecoder(nn.Module):
                 mask = self.full_attention_mask(mask, offset, timeline, x)
             masks[window] = mask
         x = self.run_layers(x, input_ids, rotations, masks, cache, **layer_inputs)
-        return self.decoder_output(getattr(self.text_backbone, self.final_norm_name)(x), cache)
+        return self.finalize_layers(x, cache)
+
+    def finalize_layers(self, hidden, cache):
+        return self.decoder_output(getattr(self.text_backbone, self.final_norm_name)(hidden), cache)
 
     def full_attention_mask(self, mask, offset, timeline, hidden):
         length = hidden.size(1)
@@ -779,6 +782,7 @@ _DECODERS = {
     "hy_v4": (".hy_v4", "StandaloneHYV4"),
     "cwm": (".llama_variants", "StandaloneCwm"),
     "dory": (".dory", "StandaloneDory"),
+    "ouro": (".ouro", "StandaloneOuro"),
     "cohere2": (".cohere2", "StandaloneCohere2"),
     "cohere2_moe": (".cohere2_moe", "StandaloneCohere2Moe"),
     "cohere_compass": (".cohere_compass_vl", "StandaloneCohereCompass"),
