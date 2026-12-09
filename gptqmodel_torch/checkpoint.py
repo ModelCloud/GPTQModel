@@ -61,9 +61,12 @@ _AUXILIARY = (
 def _minimax_embedding_budget(index):
     # The release stores its embedding in FP32, above the normal per-weight copy limit.
     ref = index.refs.get(_EMBEDDING)
-    if ref is not None and ref.shape == _MINIMAX_TEXT01_RELEASE_EMBEDDING_SHAPE and ref.dtype == torch.float32:
-        index.limits = replace(index.limits, max_materialized_bytes=ref.wire.nbytes)
-        index.refs[_EMBEDDING] = replace(ref, limits=index.limits)
+    if (
+        ref is not None and ref.shape == _MINIMAX_TEXT01_RELEASE_EMBEDDING_SHAPE and ref.dtype == torch.float32
+        and ref.wire.nbytes > ref.limits.max_materialized_bytes
+    ):
+        limits = replace(ref.limits, max_materialized_bytes=ref.wire.nbytes)
+        index.refs[_EMBEDDING] = replace(ref, limits=limits)
     return index
 
 
@@ -102,7 +105,7 @@ def _checkpoint_index(directory, *, unindexed_fp8_scales=False, model_type=None)
     ):
         # MiniMax-Text-01-hf@f7ce0136 lists the right keys and archives, but pairs them incorrectly.
         fingerprint = hashlib.sha256(json.dumps(weight_map, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-        if fingerprint != _MINIMAX_TEXT01_RELEASE_SHARD_MAP_SHA256:
+        if model_type != "minimax" or fingerprint != _MINIMAX_TEXT01_RELEASE_SHARD_MAP_SHA256:
             raise ValueError("Safetensors shard contents do not match the index weight_map")
     return _minimax_embedding_budget(index) if model_type == "minimax" else index
 

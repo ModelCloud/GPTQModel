@@ -149,16 +149,18 @@ def test_known_minimax01_index_uses_physical_shard_membership(tmp_path, monkeypa
     save_file({"b": torch.ones(1)}, tmp_path / first)
     save_file({"a": torch.zeros(1)}, tmp_path / second)
     with pytest.raises(ValueError, match="shard contents do not match"):
-        checkpoint._checkpoint_index(tmp_path)
+        checkpoint._checkpoint_index(tmp_path, model_type="minimax")
     digest = hashlib.sha256(json.dumps(weight_map, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     monkeypatch.setattr(checkpoint, "_MINIMAX_TEXT01_RELEASE_SHARD_MAP_SHA256", digest)
-    actual = checkpoint._checkpoint_index(tmp_path)
+    with pytest.raises(ValueError, match="shard contents do not match"):
+        checkpoint._checkpoint_index(tmp_path, model_type="mixtral")
+    actual = checkpoint._checkpoint_index(tmp_path, model_type="minimax")
     assert Path(actual.refs["a"].path).name == second
     assert Path(actual.refs["b"].path).name == first
 
     save_file({"c": torch.zeros(1)}, tmp_path / second)
     with pytest.raises(ValueError, match="shard contents do not match"):
-        checkpoint._checkpoint_index(tmp_path)
+        checkpoint._checkpoint_index(tmp_path, model_type="minimax")
 
 
 def test_release_embedding_copy_budget_is_only_for_the_embedding(tmp_path, monkeypatch):
@@ -172,8 +174,9 @@ def test_release_embedding_copy_budget_is_only_for_the_embedding(tmp_path, monke
     tensors = {"model.embed_tokens.weight": embedding, "other": embedding + 1}
     save_file(tensors, tmp_path / "model.safetensors")
     index = checkpoint._checkpoint_index(tmp_path, model_type="minimax")
-    [(ref, found)] = index.load(["model.embed_tokens.weight"], zero_copy=False)
-    assert found.equal(embedding)
-    assert ref.limits.max_materialized_bytes == embedding.nbytes
+    assert index.limits.max_materialized_bytes == 16
+    reader = index.load(granularity=lambda ref: ref.path, zero_copy=False)
+    ref, found = next(reader)
+    assert ref.name == "model.embed_tokens.weight" and found.equal(embedding)
     with pytest.raises(ValueError, match="max_materialized_bytes"):
-        list(index.load(["other"], zero_copy=False))
+        next(reader)
