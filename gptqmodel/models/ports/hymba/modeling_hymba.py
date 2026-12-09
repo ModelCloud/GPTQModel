@@ -113,11 +113,13 @@ class HybridMambaAttentionDynamicCache(Cache):
 
     @staticmethod
     def _signature(config):
-        return tuple(repr(getattr(config, key)) for key in (
-            "hidden_size", "num_hidden_layers", "num_attention_heads", "num_key_value_heads",
-            "mamba_expand", "mamba_d_state", "mamba_d_conv", "kv_sources", "num_memory_tokens",
-            "memory_tokens_interspersed_every", "rope_type", "rope_theta", "sliding_window", "global_attn_idx",
-        ))
+        return tuple(map(repr, (
+            config.hidden_size, config.num_hidden_layers, config.num_attention_heads,
+            config.num_key_value_heads, config.mamba_expand, config.mamba_d_state,
+            config.mamba_d_conv, config.kv_sources, config.num_memory_tokens,
+            config.memory_tokens_interspersed_every, config.rope_type, config.rope_theta,
+            config.sliding_window, config.global_attn_idx,
+        )))
 
     @contextmanager
     def transaction(self):
