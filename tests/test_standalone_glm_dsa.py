@@ -22,7 +22,10 @@ _TINY = {
 _PACKED = {"quant_method": "gptq", "bits": 4, "group_size": 32, "checkpoint_format": "gptq_v2"}
 
 
-@pytest.fixture(scope="module", params=["convert", "convert_gptq_v2", "calibrate_gptq_v2"])
+@pytest.fixture(scope="module", params=[
+    "convert", "convert_gptq_v2", "calibrate_gptq_v2",
+    "shared_convert", "shared_convert_gptq_v2", "shared_calibrate_gptq_v2",
+])
 def packed(tmp_path_factory, request):
     from gptqmodel.models.ports.native.glm_moe_dsa.configuration_glm_moe_dsa import GlmMoeDsaConfig
     from gptqmodel.models.ports.native.glm_moe_dsa.modeling_glm_moe_dsa import GlmMoeDsaForCausalLM
@@ -31,17 +34,22 @@ def packed(tmp_path_factory, request):
     path = tmp_path_factory.mktemp("glm-dsa")
     source = path / "source"
     torch.manual_seed(8101)
-    model = GlmMoeDsaForCausalLM(GlmMoeDsaConfig(**_TINY))
+    settings = dict(_TINY)
+    shared = request.param.startswith("shared_")
+    if shared:
+        settings.update(num_hidden_layers=4, first_k_dense_replace=3, index_topk_pattern="FSFS")
+    model = GlmMoeDsaForCausalLM(GlmMoeDsaConfig(**settings))
     model.save_pretrained(source, max_shard_size="32KB")
     save_tokenizer(source)
-    return convert_sharded(source, path / "packed", request.param)
+    return convert_sharded(source, path / "packed", request.param.removeprefix("shared_")), 48 if shared else 32
 
 
 @pytest.mark.parametrize("device", [
     "cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")),
 ])
 def test_glm_dsa_packed_prefill_and_dispatch(packed, tmp_path, device):
-    check_packed_moe(packed, tmp_path, device, projection_count=32, attention="eager")
+    path, projections = packed
+    check_packed_moe(path, tmp_path, device, projection_count=projections, attention="eager")
 
 
 def test_glm_router_excludes_inactive_negative_groups():
@@ -55,8 +63,8 @@ def test_glm_router_excludes_inactive_negative_groups():
     torch.testing.assert_close(weights, torch.full((2, 2), 1.25))
 
 
-def test_glm_rejects_shared_indexers():
+def test_glm_requires_first_full_indexer():
     from gptqmodel_torch.glm_moe_dsa import StandaloneGlmMoeDsa
 
     with pytest.raises(ValueError, match="full indexer"):
-        StandaloneGlmMoeDsa({**_TINY, "indexer_types": ["full", "shared"], "quantization_config": _PACKED})
+        StandaloneGlmMoeDsa({**_TINY, "indexer_types": ["shared", "full"], "quantization_config": _PACKED})

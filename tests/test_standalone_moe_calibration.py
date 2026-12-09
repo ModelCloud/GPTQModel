@@ -247,7 +247,7 @@ def test_mixtral_calibrates_routed_experts_in_a_clean_process(tmp_path, checkpoi
     ("glm4_moe", 26), ("sarvam_moe", 26), ("solar_open", 38), ("dots1", 26),
     ("deepseek_v2", 28), ("deepseek_v2_lite", 26), ("deepseek_v3", 28), ("sarvam_mla", 26),
     ("deepseek_v3_fp8", 28), ("kimi_k2_fp8", 28),
-    ("glm_moe_dsa_fp8", 32),
+    ("glm_moe_dsa_fp8", 32), ("glm_moe_dsa_shared_fp8", 60),
 ])
 def test_routed_calibration_plans_pack_all_projections(tmp_path, family, expected_projections):
     _worker(tmp_path, family, str(expected_projections))
@@ -293,6 +293,9 @@ def _run_family(root, family, expected_projections):
 
     fp8 = family.endswith("_fp8")
     family = family.removesuffix("_fp8")
+    shared_indexers = family == "glm_moe_dsa_shared"
+    if shared_indexers:
+        family = "glm_moe_dsa"
     grouped = {
         "n_routed_experts": 4, "n_shared_experts": 1, "n_group": 2, "topk_group": 1, "moe_intermediate_size": 64,
     }
@@ -347,6 +350,8 @@ def _run_family(root, family, expected_projections):
         },
     }
     config = {**_SHAPE, "head_dim": 8, "moe_intermediate_size": 32, "model_type": family, **extra.get(family, {})}
+    if shared_indexers:
+        config.update(num_hidden_layers=4, first_k_dense_replace=2, index_topk_pattern="FSFS")
     weights, shell, projections = _dense_fixture(config)
     plan = calibration_plan(config["model_type"])
     assert plan.projection_keys(shell) == projections
@@ -359,7 +364,7 @@ def _run_family(root, family, expected_projections):
         checkpoint, weights, metadata = _block_fp8_fixture(weights, projections)
         source_config = {**config, "quantization_config": metadata}
     (source / "config.json").write_text(json.dumps(source_config))
-    mtp = "model.layers.2.eh_proj.weight"
+    mtp = f"model.layers.{config['num_hidden_layers']}.eh_proj.weight"
     if family in {"glm4_moe", "deepseek_v3", "glm_moe_dsa"}:
         checkpoint[mtp] = torch.ones(32, 64)
     rotary = "model.layers.0.self_attn.rotary_emb.inv_freq"
@@ -409,6 +414,10 @@ def _run_family(root, family, expected_projections):
             _check_shared_grams(model, weights)
         if device == "cpu" and hasattr(attention, "kv_a_proj_with_mqa"):
             _check_mla_grams(model)
+        if shared_indexers:
+            ids = torch.tensor([_SAMPLES[0]], device=device)
+            cache = model(ids, use_cache=True).cache
+            assert [rotary.size(-1) for _, rotary in cache.layers.values()] == [24, 8, 24, 8]
         if family == "mellum":
             assert model.layer_windows == (None, 4)
             ids = torch.tensor([[2, 7, 13, 20, 22, 25]], device=device)

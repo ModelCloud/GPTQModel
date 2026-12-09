@@ -20,6 +20,7 @@ from .nn import apply_rotary_prefix
 class _LatentAttention(nn.Module):
     output_projection_name = "o_proj"
     norm_class = _RMSNorm
+    indexed_attention = False
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
@@ -59,7 +60,13 @@ class _LatentAttention(nn.Module):
             return rotate_complex_pairs(tensor, torch.complex(cos[..., :half], sin[..., :half]))
         return apply_rotary_prefix(tensor, cos, sin, input_interleaved=self.interleave)
 
-    def forward(self, x, rotations, mask, cache):
+    def _cache_and_select(self, x, query_residual, rotations, latent, kr, mask, cache, index_selection):
+        if cache is not None:
+            latent, kr = cache.update(latent, kr, self.index)
+        return latent, kr, mask
+
+    def forward(self, x, rotations, mask, cache, *, index_selection=None):
+        query_residual = None
         if hasattr(self, "q_proj"):
             query = self.q_proj(x)
         else:
@@ -70,20 +77,13 @@ class _LatentAttention(nn.Module):
         latent, kr = self.kv_a_proj_with_mqa(x).unsqueeze(1).split((self.latent_width, self.rope_width), dim=-1)
         qr, kr = self.rotate(qr, rotations), self.rotate(kr, rotations)
         latent = self.kv_a_layernorm(latent)
-        indexer = getattr(self, "indexer", None)
-        if indexer is not None:
-            kr = torch.cat((kr, indexer.key(x, rotations)), dim=-1)
-        if cache is not None:
-            latent, kr = cache.update(latent, kr, self.index)
-        if indexer is not None:
-            kr, index_keys = kr.split((self.rope_width, indexer.head_dim), dim=-1)
-            mask = indexer.select(x, query_residual, rotations, index_keys, mask)
+        latent, kr, mask = self._cache_and_select(x, query_residual, rotations, latent, kr, mask, cache, index_selection)
         # Cache one latent vector and one position key per token; only expand for attention.
         key, value = expand_mla_key_value(
             self.kv_b_proj(latent.squeeze(1)), kr, self.heads, self.key_width, self.value_width
         )
         query = torch.cat((q, qr), dim=-1)
-        if indexer is not None:
+        if self.indexed_attention:
             context, _ = eager_gqa(query, key, value, mask, self.scale, 1, 0.0, False)
         else:
             context = F.scaled_dot_product_attention(
