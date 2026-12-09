@@ -197,3 +197,48 @@ def aria_text_config(config):
         raise ValueError("moe_topk exceeds moe_num_experts")
     _positive_int(config["moe_num_shared_experts"], "moe_num_shared_experts")
     return config
+
+
+def normalize_jetmoe_config(config):
+    """Resolve the original base and chat spellings before applying model defaults."""
+    normalized = dict(config)
+    for field, aliases in (
+        ("hidden_size", ("n_embd",)),
+        ("intermediate_size", ("ffn_hidden_size",)),
+        ("num_hidden_layers", ("num_layers", "n_layer")),
+        ("num_key_value_heads", ("n_head",)),
+        ("num_local_experts", ("moe_num_experts",)),
+        ("num_experts_per_tok", ("moe_top_k",)),
+        ("max_position_embeddings", ("n_positions",)),
+        ("rms_norm_eps", ("layer_norm_epsilon",)),
+    ):
+        for alias in aliases:
+            if alias not in normalized:
+                continue
+            value = normalized.pop(alias)
+            if normalized.setdefault(field, value) != value:
+                raise ValueError(f"Conflicting JetMoE config fields {field} and {alias}")
+    return normalized
+
+
+def jetmoe_config(config):
+    options = {
+        "hidden_size": 2048, "intermediate_size": 5632, "num_hidden_layers": 12, "num_key_value_heads": 16,
+        "kv_channels": 128, "num_local_experts": 8, "num_experts_per_tok": 2, "max_position_embeddings": 4096,
+        "tie_word_embeddings": True, **normalize_jetmoe_config(config),
+    }
+    count = _positive_int(options["num_local_experts"], "num_local_experts")
+    top_k = _positive_int(options["num_experts_per_tok"], "num_experts_per_tok")
+    heads = _positive_int(options["num_key_value_heads"], "num_key_value_heads") * top_k
+    if (
+        top_k > count or options.setdefault("num_attention_heads", heads) != heads
+        or options.setdefault("head_dim", options["kv_channels"]) != options["kv_channels"]
+        or options.get("activation_function", "silu") != "silu"
+        or options.get("glu", True) is not True or options.get("bias", True) is not True
+        or options.get("rotary_percent", 1.0) != 1.0 or options.get("sliding_window") is not None
+        or options.get("attention_bias") or options.get("mlp_bias")
+    ):
+        raise ValueError("Expected JetMoE full attention, four expert banks, GLU and shared output biases")
+    if options.get("architectures") == ["JetMoeForCausalLM"]:
+        options["architectures"] = ["JetMoEForCausalLM"]
+    return options

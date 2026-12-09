@@ -41,7 +41,7 @@ class JetMoeConfig(LlamaConfig):
 
     @classmethod
     def from_dict(cls, config_dict, **kwargs):
-        from gptqmodel_torch.jetmoe import normalize_jetmoe_config
+        from gptqmodel_torch.grouped_expert_config import normalize_jetmoe_config
 
         return super().from_dict(normalize_jetmoe_config(config_dict), **kwargs)
 
