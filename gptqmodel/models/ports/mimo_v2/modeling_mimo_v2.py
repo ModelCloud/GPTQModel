@@ -1051,13 +1051,10 @@ class MiMoV2Model(MiMoV2PreTrainedModel):
     base_model_prefix = "model"
     _supports_sdpa = True
     config_class = MiMoV2Config
-    attention_projection_layout = "split"
 
     def __init__(self, config):
         super().__init__(config)
-        self.attention_projection_layout = getattr(
-            config, "attention_projection_layout", self.attention_projection_layout
-        )
+        self.attention_projection_layout = config.attention_projection_layout
         self.vocab_size = config.vocab_size
         self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size)
         self.layers = nn.ModuleList(
