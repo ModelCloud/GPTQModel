@@ -91,6 +91,12 @@ def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
     return apply_rotary(q, cos, sin), apply_rotary(k, cos, sin)
 
 
+def apply_rotary_pos_emb_cast(q, k, cos, sin, unsqueeze_dim=1):
+    """Apply rotary tables at their promoted precision and restore each input dtype."""
+    query, key = apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim)
+    return query.to(q.dtype), key.to(k.dtype)
+
+
 def apply_rotary_prefix(x, cos, sin, *, input_interleaved=False):
     """Rotate the prefix, converting adjacent-pair inputs to split-half layout when needed."""
     width = cos.size(-1)

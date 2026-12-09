@@ -291,3 +291,9 @@ def granite_config(config, *, sliding):
     if config["logits_scaling"] == 0:
         raise ValueError("Granite logits_scaling must be nonzero")
     return config
+
+
+def olmo2_config(config):
+    if config.get("sliding_window") is not None or config.get("mlp_bias"):
+        raise ValueError("OLMo2 uses full attention and bias-free feedforward projections")
+    return {"rms_norm_eps": 1e-5, **config}

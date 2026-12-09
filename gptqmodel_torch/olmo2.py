@@ -4,6 +4,7 @@
 
 from torch import nn
 
+from .dense_decoder_config import olmo2_config
 from .llama import _MLP, _ProjectedNormAttention, _RMSNorm, _StandaloneDecoder
 from .nn import rms_norm
 from .olmoe import StandaloneOlmoe, _OlmoeExperts
@@ -40,12 +41,11 @@ class _Layer(nn.Module):
 class StandaloneOlmo2(_StandaloneDecoder):
     family = "olmo2"
     layer_class = _Layer
+    norm_class = _Olmo2Norm
 
     def __init__(self, config):
-        if config.get("sliding_window") is not None or config.get("mlp_bias"):
-            raise ValueError("OLMo2 uses full attention and bias-free feedforward projections")
-        super().__init__(config)
-        self.model.norm = _Olmo2Norm(config["hidden_size"], config.get("rms_norm_eps", 1e-5))
+        super().__init__(olmo2_config(config))
+
 
 
 class _FlexOlmoLayer(_Layer):
