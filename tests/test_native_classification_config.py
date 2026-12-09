@@ -10,6 +10,7 @@ import pytest
 
 @pytest.mark.parametrize("family", [
     "llama",
+    "stablelm",
     "smollm3",
     "seed_oss",
     "glm4",

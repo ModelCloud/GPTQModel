@@ -16,15 +16,15 @@
 """StableLM model configuration"""
 
 from huggingface_hub.dataclasses import strict
-
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
+
+from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 
 
 @auto_docstring(checkpoint="stabilityai/stablelm-3b-4e1t")
 @strict
-class StableLmConfig(PreTrainedConfig):
+class StableLmConfig(TokenClassificationConfig):
     r"""
     use_parallel_residual (`bool`, *optional*, defaults to `False`):
         Whether to use a "parallel" formulation in each Transformer layer, which can provide a slight training
