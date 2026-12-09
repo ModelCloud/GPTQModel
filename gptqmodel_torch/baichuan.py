@@ -8,7 +8,8 @@ from types import SimpleNamespace
 import torch
 
 from .baichuan_layers import Attention, RMSNorm, attention_bias, document_mask, normalized_logits
-from .llama import _Layer, _positive_int, _StandaloneDecoder, packed_linear
+from .dense_decoder_config import baichuan_config
+from .llama import _Layer, _StandaloneDecoder, packed_linear
 
 
 class _BaichuanAttention(Attention):
@@ -38,36 +39,7 @@ class StandaloneBaichuan(_StandaloneDecoder):
     norm_class = RMSNorm
 
     def __init__(self, config):
-        settings = {
-            "vocab_size": 125696,
-            "hidden_size": 4096,
-            "intermediate_size": 11008,
-            "num_hidden_layers": 32,
-            "num_attention_heads": 32,
-            "max_position_embeddings": 4096,
-            "rms_norm_eps": 1e-6,
-            **config,
-        }
-        if settings.get("position_embedding_type") is None:
-            settings["position_embedding_type"] = "alibi" if settings["hidden_size"] == 5120 else "rope"
-        if settings.get("normalize_lm_head") is None:
-            settings["normalize_lm_head"] = settings["vocab_size"] == 125696
-        if (
-            settings["position_embedding_type"] not in ("rope", "alibi")
-            or type(settings["normalize_lm_head"]) is not bool
-        ):
-            raise ValueError("Invalid Baichuan positional encoding or head normalization")
-        if settings.get("num_key_value_heads", settings["num_attention_heads"]) != settings[
-            "num_attention_heads"
-        ] or any(
-            settings.get(k)
-            for k in ("attention_bias", "mlp_bias", "sliding_window", "rope_scaling", "rope_parameters")
-        ):
-            raise ValueError("Baichuan requires full bias-free fused-QKV attention")
-        _positive_int(settings["max_position_embeddings"], "max_position_embeddings")
-        if settings.get("architectures") == ["BaiChuanForCausalLM"]:
-            settings["architectures"] = ["BaichuanForCausalLM"]
-        super().__init__(settings)
+        super().__init__(baichuan_config(config))
 
     def project_logits(self, x):
         if self.config["normalize_lm_head"]:
