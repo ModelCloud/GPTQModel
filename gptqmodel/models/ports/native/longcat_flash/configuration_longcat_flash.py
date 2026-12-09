@@ -17,7 +17,6 @@
 """LongCat Flash model configuration"""
 
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
@@ -99,6 +98,7 @@ class LongcatFlashConfig(PreTrainedConfig):
     tie_word_embeddings: bool = False
     rope_parameters: RopeParameters | dict | None = None
     attention_bias: bool = False
+    router_bias: bool = False
     attention_dropout: float | int = 0.0
     ffn_hidden_size: int = 12288
     q_lora_rank: int = 1536
