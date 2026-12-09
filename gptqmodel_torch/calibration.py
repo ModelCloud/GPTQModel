@@ -316,6 +316,8 @@ def _mla_projection_groups(attention, path):
 
 class _MlaPlan(_RoutedGatedPlan):
     def attention_groups(self, layer):
+        if hasattr(layer.self_attn, "k_proj"):
+            return super().attention_groups(layer)
         return (*_mla_projection_groups(layer.self_attn, "self_attn"), self.groups[1])
 
 

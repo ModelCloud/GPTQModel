@@ -1838,3 +1838,26 @@ flowchart TD
 ```
 
 The module layout built from the published dimensions totals 7,281,684,672 parameters across 14 recurrent, 13 sliding-window, and 7 global layers. The two pinned Base revisions publish that BF16 parameter total and identical hashes for all three shards. Exact tensor names, shapes, and numerical verification of the released weights await approved access to the checkpoint. Numerical checks used generated tensors at reduced sizes and a three-layer checkpoint with the published hidden width, head dimensions, 128 experts, and 512-token sliding window. [Initial Base revision](https://huggingface.co/translated/Lara-4-Mini-Base/tree/c998c0e1251a734eeff364d532330790a4f93c65) · [Current pinned Base revision](https://huggingface.co/translated/Lara-4-Mini-Base/tree/48c46224189dca89b77e75a5a32c3beaa747d61d) · [Technical report](https://arxiv.org/abs/2611.16956)
+
+## DeepSeek-VL2
+
+The `deepseek_vl_v2` route converts the published Tiny, Small, and full releases to weight-only INT4 AWQ GEMM or GPTQ v2. Use group size 64 for all three layouts. Tiny uses grouped-query attention. Small and the full model use compressed MLA. The full model selects experts with sigmoid scores and a learned correction bias. The vision tower, downsampling projector, router, tile delimiters, token embeddings, and language head remain dense. [Tiny](https://huggingface.co/deepseek-ai/deepseek-vl2-tiny/tree/66c54660eae7e90c9ba259bfdf92d07d6e3ce8aa) · [Small](https://huggingface.co/deepseek-ai/deepseek-vl2-small/tree/6033e16432a1d771cf9fe4a6f894ff5e5e1459af) · [Full](https://huggingface.co/deepseek-ai/deepseek-vl2/tree/f363772d1c47f4239dd844015b4bd53beb87951b)
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Dense conversion and packed reload | Unsupported | Weight-only AWQ GEMM and GPTQ v2 |
+| Prepared image and text generation | Integrated DeepSeek-VL2 | CPU and CUDA with paged KV and continuous dispatch |
+
+```mermaid
+flowchart LR
+    A[Global and local image tiles] --> B[SigLIP patch encoder and downsampling projector]
+    B --> C[Assemble each image grid with row and view delimiters]
+    C --> D[Replace masked prompt embeddings]
+    D --> E[Packed DeepSeek decoder]
+    T[Text-only prompt] --> E
+    E --> F[Paged KV and continuous dispatch]
+```
+
+Pass prepared `images` with shape `[batch, tiles, 3, height, width]`, `images_spatial_crop` with one `[width_tiles, height_tiles]` row per image, and a boolean `images_seq_mask` shaped like `input_ids`. Each image starts with its global tile, followed by its local tiles in row-major order. Dispatch keeps the completed image-conditioned KV pages private to the request. Text prompts can reuse radix prefix pages. Preparing tiles from raw media and activation-calibrated quantization remain available through the integrated model.
+
+The release headers match the standalone layouts exactly. Tiny owns 2,582 tensors including 2,196 packable projections, Small owns 5,639 including 5,181 projections, and the full model owns 6,973 including 6,474 projections.
