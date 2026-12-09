@@ -70,6 +70,7 @@ def test_bfloat16_latent_tiles_share_the_projection_scale():
 
     source = torch.tensor([[0.2, -0.1], [2.0, -1.0]], dtype=torch.bfloat16)
     prepared = _TernaryProjection(SimpleNamespace(load=lambda: source, shape=source.shape, wire=None))
+    assert prepared.dtype == source.dtype
     mean = source.float().abs().mean()
     expected = ((source.float() / mean).round().clamp(-1, 1) * mean).bfloat16()
     for row in range(2):

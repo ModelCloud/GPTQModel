@@ -16,6 +16,9 @@ class _TernaryProjection:
         # the subsequent INT4 packing operation splits its output channels.
         self.tensor = ternary_weights(ref.load())
         self.shape = ref.shape
+        # Checkpoint packing sizes tiles from the stored element size, so the
+        # wrapper must expose the dtype of the tensor it replaces.
+        self.dtype = self.tensor.dtype
         self.wire = ref.wire
 
     def load(self, rows=None):
