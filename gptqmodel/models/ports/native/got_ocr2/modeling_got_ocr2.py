@@ -5,7 +5,6 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from gptqmodel_torch.activations import ACT2FN
 from transformers.generation import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import (
@@ -15,6 +14,8 @@ from transformers.modeling_outputs import (
 )
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..auto import AutoModel
 from ..deepseek_vl.modeling_deepseek_vl import DeepseekVLPreTrainedModel, ImageTokenDecoder, ImageTokenGeneration
@@ -179,6 +180,7 @@ class GotOcr2PreTrainedModel(DeepseekVLPreTrainedModel):
 
 
 class GotOcr2VisionEncoder(GotOcr2PreTrainedModel):
+    position_antialias = False
     config_class = GotOcr2VisionConfig
     input_modalities = ("image",)
     _can_record_outputs = {"hidden_states": GotOcr2VisionLayer, "attentions": GotOcr2VisionAttention}
@@ -206,7 +208,8 @@ class GotOcr2VisionEncoder(GotOcr2PreTrainedModel):
             if pos.shape[1:3] != x.shape[1:3]:
                 pos = (
                     F.interpolate(
-                        pos.permute(0, 3, 1, 2).float(), size=x.shape[1:3], mode="bicubic", align_corners=False
+                        pos.permute(0, 3, 1, 2).float(), size=x.shape[1:3], mode="bicubic", align_corners=False,
+                        antialias=self.position_antialias,
                     )
                     .permute(0, 2, 3, 1)
                     .to(x)

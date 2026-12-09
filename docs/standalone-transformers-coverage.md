@@ -182,6 +182,20 @@ Pass `pixel_values` as a flat matrix with 768 values per patch and `image_grid_t
 
 The 1.5 release stores both copies of the tied token weights. The 1.0 release stores the embedding only. Both layouts normalize to 714 tensors with canonical name and shape SHA-256 `4b946dab7843593855847d33bbfdfe8f36022e5696a46b95ed8f96bb3c75468b`. [Pinned HunyuanOCR 1.5](https://huggingface.co/tencent/HunyuanOCR/tree/47644ecc4fc854efa4f505155158831f36773ee4) · [Pinned HunyuanOCR 1.0](https://huggingface.co/tencent/HunyuanOCR/tree/47644ecc4fc854efa4f505155158831f36773ee4/v1.0) · [Transformers behavioral reference](https://github.com/huggingface/transformers/tree/v5.26.0/src/transformers/models/hunyuan_vl)
 
+## Unlimited-OCR
+
+The `unlimited_ocr` and `unlimited-ocr` routes convert the dense release to weight-only INT4 AWQ GEMM or GPTQ v2 with `group_size=64`. Conversion packs 2,196 text projections and retains the SAM and CLIP towers, multimodal projector, router, embeddings and output head. The runtime computes the router in FP32. Activation-calibrated quantization and raw image preparation remain outside this standalone route. [Pinned Baidu release](https://huggingface.co/baidu/Unlimited-OCR/tree/17613a82366d5139300f00cf8984aef90dbfe57f)
+
+| Operation | Previous standalone behavior | Current standalone behavior |
+| --- | --- | --- |
+| Dense checkpoint conversion | Unsupported | AWQ GEMM and GPTQ v2 |
+| OCR decoding | Unsupported | Prepared global views and optional local mosaics |
+| Continuous decoding | Unsupported | Private media pages and shared text prompt pages |
+
+Pass normalized `pixel_values` with shape `[images, 3, 1024, 1024]` and optional `pixel_values_local` with shape `[tiles, 3, 640, 640]`. The encoder uses the release's antialiased bicubic resize for SAM and CLIP position grids. Supply `num_local_patches` and `patches_grid` in image order. Each grid is `[columns, rows]` and each image consumes `273 + 10 × rows × (10 × columns + 1)` occurrences of token `128815`. Use 273 for an image with zero local views. Continuous dispatch accepts the same prepared inputs as `processor_inputs`.
+
+The decoder attends to the entire prompt and the most recent 128 generated positions. Text radix reuse is limited to complete prompt pages because generated KV depends on where the prompt ends. Media pages are request-private. Generated pages remain resident for the lifetime of the request, and the reference window mask controls which positions each query can see.
+
 ## Decode from InternVL image tiles and video frames
 
 The `internvl` route accepts prepared image tiles and video frames in one `pixel_values` tensor with shape `[tiles, 3, height, width]`. For the published InternVL3.5-HF 1B, 2B, and 4B checkpoints, each 448 × 448 tile corresponds to 256 occurrences of image token ID `151671` in the prompt. Flatten image tiles and video frames into the order of their placeholder groups. Continuous dispatch encodes the pixels once and retains the conditioned KV pages for that request.
