@@ -248,31 +248,36 @@ def _rotate_kernel():
         input_names=["x", "signs"],
         output_names=["output"],
         source=r"""
-            threadgroup float values[M];
+            // One lane per element.  The first five butterflies stay inside a
+            // warp and run as register shuffles; the wider strides ping-pong
+            // through two threadgroup buffers with one barrier each instead of
+            // the two the serial loop spent per stride.
+            threadgroup float buffers[2][M];
             uint row = threadgroup_position_in_grid.x;
             uint block = threadgroup_position_in_grid.y;
-            uint tid = thread_position_in_threadgroup.x;
-            for (uint index = tid; index < M; index += THREADS) {
-                ulong offset = ulong(block) * M;
-                values[index] = x[ulong(row) * K + offset + index]
-                    * signs[offset + index];
+            uint lane = thread_position_in_threadgroup.x;
+            ulong offset = ulong(block) * M;
+            float value = x[ulong(row) * K + offset + lane]
+                * signs[offset + lane];
+
+            for (uint width = 1u; width < 32u && width < M; width <<= 1u) {
+                float other = simd_shuffle_xor(value, width);
+                value = (lane & width) == 0u
+                    ? value + other
+                    : other - value;
             }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-            for (uint width = 1u; width < M; width <<= 1u) {
-                for (uint index = tid; index < M / 2u; index += THREADS) {
-                    uint base = (index / width) * (width * 2u) + index % width;
-                    float left = values[base];
-                    float right = values[base + width];
-                    values[base] = left + right;
-                    values[base + width] = left - right;
-                }
+            for (uint width = 32u, stage = 0u; width < M;
+                 width <<= 1u, ++stage) {
+                uint slot = stage & 1u;
+                buffers[slot][lane] = value;
                 threadgroup_barrier(mem_flags::mem_threadgroup);
+                float other = buffers[slot][lane ^ width];
+                value = (lane & width) == 0u
+                    ? value + other
+                    : other - value;
             }
             float scale = metal::rsqrt(float(M));
-            ulong offset = ulong(block) * M;
-            for (uint index = tid; index < M; index += THREADS) {
-                output[ulong(row) * K + offset + index] = values[index] * scale;
-            }
+            output[ulong(row) * K + offset + lane] = value * scale;
         """,
     )
 
@@ -283,9 +288,10 @@ def llvq_rotate_mlx(x, signs, *, width, blocks):
     import mlx.core as mx
 
     rows = x.size // x.shape[-1]
-    if width > 8192:
-        # Metal threadgroup memory tops out at 32 KiB. Very wide power-of-two
-        # blocks use the lazy MLX graph instead of failing to compile.
+    if width > 4096:
+        # Metal threadgroup memory tops out at 32 KiB and the shuffle kernel
+        # ping-pongs two `width`-float buffers. Very wide power-of-two blocks
+        # use the lazy MLX graph instead of failing to compile.
         values = x.reshape(rows, x.shape[-1]) * signs
         values = values.reshape(rows, int(blocks), int(width))
         stride = 1
@@ -302,9 +308,9 @@ def llvq_rotate_mlx(x, signs, *, width, blocks):
         return (values / math.sqrt(width)).reshape(rows, x.shape[-1])
     return _rotate_kernel()(
         inputs=[x.reshape(rows, x.shape[-1]), signs],
-        template=[("M", int(width)), ("K", int(x.shape[-1])), ("THREADS", 256)],
-        grid=(rows * 256, int(blocks), 1),
-        threadgroup=(256, 1, 1),
+        template=[("M", int(width)), ("K", int(x.shape[-1]))],
+        grid=(rows * int(width), int(blocks), 1),
+        threadgroup=(int(width), 1, 1),
         output_shapes=[(rows, x.shape[-1])],
         output_dtypes=[mx.float32],
     )[0]

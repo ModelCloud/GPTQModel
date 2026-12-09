@@ -20,6 +20,7 @@ from gptqmodel.quantization.mlx_llvq import (
     llvq_decode_mlx,
     llvq_gemv_mlx,
     llvq_metal_tables,
+    llvq_rotate_mlx,
 )
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import select_quant_linear
@@ -238,3 +239,52 @@ def test_mlx_llvq_tables_are_uploaded_once():
     first = llvq_metal_tables()
     second = llvq_metal_tables()
     assert all(left is right for left, right in zip(first, second))
+
+
+def _host_rotate(values, signs, *, width, blocks):
+    """Signed Walsh-Hadamard rotation in the kernel's butterfly order."""
+
+    rows = values.size // values.shape[-1]
+    rotated = (
+        values.reshape(rows, blocks, width) * signs.reshape(blocks, width)
+    ).astype(np.float32)
+    stride = 1
+    while stride < width:
+        rotated = rotated.reshape(rows, blocks, width // (2 * stride), 2, stride)
+        left = rotated[:, :, :, 0, :]
+        right = rotated[:, :, :, 1, :]
+        rotated = np.stack((left + right, left - right), axis=3).reshape(
+            rows, blocks, width
+        )
+        stride *= 2
+    return (rotated * np.float32(1.0 / np.sqrt(width))).reshape(
+        rows, values.shape[-1]
+    )
+
+
+@pytest.mark.parametrize(("rows", "width"), ((1, 128), (7, 128), (64, 256), (33, 64)))
+def test_mlx_llvq_rotate_matches_the_host_butterfly(rows, width):
+    columns = 4096
+    generator = torch.Generator().manual_seed(rows * 97 + width)
+    source = (
+        torch.randn(rows, columns, generator=generator, dtype=torch.float32) * 0.2
+    )
+    signs = torch.ones(columns, dtype=torch.float32)
+    signs[::3] = -1.0
+    blocks = columns // width
+
+    actual = np.asarray(
+        llvq_rotate_mlx(
+            mx.array(source.numpy()),
+            mx.array(signs.numpy()),
+            width=width,
+            blocks=blocks,
+        )
+    )
+    expected = _host_rotate(source.numpy(), signs.numpy(), width=width, blocks=blocks)
+
+    # ``metal::rsqrt`` is not correctly rounded, so the scale can sit a few ULP
+    # away from the host value; a changed butterfly order moves it much further.
+    np.testing.assert_allclose(
+        actual, expected, rtol=4.0 * np.finfo(np.float32).eps, atol=1e-30
+    )
