@@ -10,6 +10,7 @@ import torch
 from gptqmodel import FITQConfig
 from gptqmodel.nn_modules.qlinear.fitq import FITQLinear
 from gptqmodel.quantization import fitq as fitq_quant
+from gptqmodel.quantization import fitq_codec as codec
 from gptqmodel.quantization.config import FITQ_VALID_BITS, METHOD, Fallback, fitq_code_name
 from gptqmodel.quantization.fitq import FITQ, hessian_error, refit_row_scales
 
@@ -559,3 +560,81 @@ def test_post_init_rejects_buffer_dtype_after_assign_load():
     assert restored.fitq_streams.dtype == torch.int64
     with pytest.raises(ValueError, match="buffer `fitq_streams`"):
         restored.post_init()
+
+
+@pytest.mark.parametrize("compensate", (True, False))
+@pytest.mark.parametrize("shape", ((32, 64), (64, 128), (96, 96)))
+def test_ldlq_decoded_matches_stream_decode(shape, compensate):
+    """The encoder's in-place working buffer must not corrupt the decoded output."""
+
+    torch.manual_seed(0)
+    rows, columns = shape
+    weight = torch.randn(rows, columns)
+    if compensate:
+        a = torch.randn(columns, columns)
+        factor = torch.linalg.cholesky(a @ a.t() + torch.eye(columns)).contiguous()
+    else:
+        factor = None
+    s_row = weight.square().mean(1).sqrt().to(torch.float16)
+    code = codec.get_code("t3")
+
+    streams, decoded = fitq_quant.fitq_ldlq(
+        weight, factor, s_row, code, code.default_unit, 16, compensate=compensate
+    )
+    expected = codec.dequantize_rotated(streams, code, code.default_unit, s_row, rows, columns)
+    torch.testing.assert_close(decoded, expected, rtol=0, atol=0)
+
+
+def _require_native_fitq():
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA/ROCm device required")
+    from gptqmodel.utils.fitq import native_ops
+
+    if native_ops(torch.device("cuda", 0)) is None:
+        pytest.skip("FITQ native kernels unsupported on this device")
+
+
+def test_ldlq_scratch_stays_bounded():
+    """The encoder must not keep a second full-size working matrix."""
+
+    _require_native_fitq()
+    device = torch.device("cuda", 0)
+    rows = columns = 4096
+    code = codec.get_code("t3")
+    torch.manual_seed(0)
+    weight = torch.randn(rows, columns, device=device)
+    a = torch.randn(columns, columns, device=device)
+    factor = torch.linalg.cholesky(a @ a.t() + torch.eye(columns, device=device)).contiguous()
+    s_row = weight.square().mean(1).sqrt().to(torch.float16)
+    del a
+
+    # Warm up the native encoder before measuring the allocator peak.
+    warm = torch.randn(64, 64, device=device)
+    fitq_quant.fitq_ldlq(
+        warm,
+        torch.eye(64, device=device),
+        torch.ones(64, device=device, dtype=torch.float16),
+        code,
+        code.default_unit,
+        8,
+    )
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats(device)
+    base = torch.cuda.memory_allocated(device)
+
+    streams, decoded = fitq_quant.fitq_ldlq(
+        weight, factor, s_row, code, code.default_unit, 8
+    )
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated(device)
+    del streams, decoded
+    torch.cuda.empty_cache()
+
+    matrix_bytes = rows * columns * 4
+    # One matrix is the decoded output itself; the old separate `working`
+    # clone and full-size feedback product needed more than three matrices.
+    assert peak - base < 3.0 * matrix_bytes, (
+        f"FITQ encoder peak scratch {(peak - base) / 2**20:.1f} MiB exceeds "
+        f"3x the {matrix_bytes / 2**20:.1f} MiB decoded matrix"
+    )
