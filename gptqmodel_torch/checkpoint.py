@@ -430,7 +430,7 @@ def _quantize_checkpoint(
     source_quant = config.get("quantization_config")
     if (
         config.get("model_type") in (
-            "axk2", "bailing_hybrid", "deepseek_v3", "glm_moe_dsa", "kimi_k2", "longcat_flash",
+            "axk2", "bailing_hybrid", "deepseek_v3", "dots3_note", "dots3_note_text", "glm_moe_dsa", "kimi_k2", "longcat_flash",
             "mimo_v2", "mimo_v2_flash", "minimax_m2",
         )
         and isinstance(source_quant, dict)
