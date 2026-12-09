@@ -9,9 +9,9 @@ from torch import nn
 from torch.nn import functional as F
 
 from .activations import ACT2FN
-from .llama import _positive_int, _StandaloneDecoder, packed_group_size, packed_linear
+from .llama import _StandaloneDecoder, packed_group_size, packed_linear
 from .llama_layers import TwoProjectionMLP
-from .neox_config import neox_config
+from .neox_config import neox_config, neox_japanese_config
 from .nn import apply_rotary_prefix
 
 
@@ -135,10 +135,4 @@ class StandaloneGPTNeoXJapanese(StandaloneGPTNeoX):
     tied_embedding_key = "gpt_neox_japanese.embed_in.weight"
 
     def __init__(self, config):
-        width = _positive_int(config.get("hidden_size", 2560), "hidden_size")
-        multiple = _positive_int(config.get("intermediate_multiple_size", 4), "intermediate_multiple_size")
-        super().__init__({
-            "hidden_size": width, "num_hidden_layers": 32, "num_attention_heads": 32, "vocab_size": 32000,
-            "tie_word_embeddings": True, "attention_bias": False, "rotary_pct": 1.0, **config,
-            "intermediate_size": width * multiple, "use_parallel_residual": False,
-        })
+        super().__init__(neox_japanese_config(config))

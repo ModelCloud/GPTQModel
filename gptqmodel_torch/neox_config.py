@@ -76,3 +76,13 @@ def phi_config(config, family, architecture, defaults, activations):
     config["num_key_value_heads"] = kv_heads
     config["head_dim"] = head_dim
     return config, rotary_width, rope
+
+
+def neox_japanese_config(config):
+    width = _positive_int(config.get("hidden_size", 2560), "hidden_size")
+    multiple = _positive_int(config.get("intermediate_multiple_size", 4), "intermediate_multiple_size")
+    return {
+        "hidden_size": width, "num_hidden_layers": 32, "num_attention_heads": 32, "vocab_size": 32000,
+        "tie_word_embeddings": True, "attention_bias": False, "rotary_pct": 1.0, **config,
+        "intermediate_size": width * multiple, "use_parallel_residual": False,
+    }
