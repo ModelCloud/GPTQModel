@@ -185,6 +185,14 @@ class StandaloneGit(_StandaloneDecoder):
                 mask = mask & F.pad(padding, (media_length, 0), value=True)[:, None, None, :]
         elif mask.ndim != 4:
             raise ValueError("GIT attention_mask must be a 2-D padding mask or 4-D attention mask")
+        elif not paged:
+            shape = (x.size(0), self.config["num_attention_heads"], x.size(1), physical_past + x.size(1))
+            if (
+                any(size not in (1, expected) for size, expected in zip(mask.shape, shape))
+                or mask.device != x.device
+                or mask.dtype not in (torch.bool, torch.float32, x.dtype)
+            ):
+                raise ValueError("GIT 4-D attention_mask must match the attention shape, device, and dtype")
 
         for layer in self.git.encoder.layer:
             x = layer(x, mask, None, None, cache, None)

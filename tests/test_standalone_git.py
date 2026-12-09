@@ -94,6 +94,10 @@ def test_git_packed_prefix_cache_and_dispatch(git_checkpoint, device):
         torch.testing.assert_close(got.logits[:, start:], logits[:, start:prefix + 4], atol=1e-5, rtol=1e-5)
         with pytest.raises(ValueError, match="only be supplied at the start"):
             model(ids[:, 4:], pixel_values=pixels, cache=got.cache)
+        with pytest.raises(ValueError, match="4-D attention_mask"):
+            wrong_mask = torch.ones(1, 1, 2, prefix + 7, dtype=torch.bool, device=device)
+            model(ids[:, 4:], attention_mask=wrong_mask, cache=got.cache)
+        assert got.cache.get_seq_length() == prefix + 4
         after = model(ids[:, 4:], cache=got.cache)
         assert got.cache.get_seq_length() == prefix + 6
         torch.testing.assert_close(after.logits, logits[:, -2:], atol=1e-5, rtol=1e-5)
