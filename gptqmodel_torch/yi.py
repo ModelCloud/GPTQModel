@@ -6,7 +6,7 @@ import re
 
 from .checkpoint import rename_checkpoint_keys
 from .llama import StandaloneLlama
-from .llama_variants import _llama_config
+from .llama_variant_config import _llama_config
 
 
 class StandaloneYi(StandaloneLlama):
