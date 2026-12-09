@@ -15,15 +15,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
-
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
+
+from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 
 
 @auto_docstring(checkpoint="LGAI-EXAONE/EXAONE-4.0-32B")
 @strict
-class Exaone4Config(PreTrainedConfig):
+class Exaone4Config(TokenClassificationConfig):
     r"""
     sliding_window_pattern (`str`, *optional*):
         The pattern to use for sliding window attention. Can be one of:
