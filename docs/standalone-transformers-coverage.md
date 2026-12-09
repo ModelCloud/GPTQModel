@@ -170,7 +170,7 @@ Falcon and legacy RefinedWeb, Apertus and Apertus 1.5 text, the classic GPT fami
 
 ### Routed calibration
 
-Mixtral, OLMoE, PhiMoE, Qwen2-MoE, Qwen3-MoE, Mellum, Cohere2-MoE, and the Granite MoE, Granite MoE Shared, and Granite MoE SWA routes support standalone routed GPTQ. Pass `calibration_data` to `quantize_checkpoint` with `checkpoint_format="gptq_v2"` or `"gptq"`. The floating-point router selects experts during calibration. Each expert's gate and up projections share the Gram matrix of its selected token rows. Its down projection uses the activations produced after packing that expert's gate and up projections. The converter independently fits each observed expert and uses weight-only round-to-nearest for expert projections that receive no calibration rows.
+Mixtral, OLMoE, PhiMoE, Qwen2-MoE, Qwen3-MoE, Mellum, Cohere2-MoE, and the Granite MoE, Granite MoE Shared, and Granite MoE SWA routes support standalone routed GPTQ. The same calibration phases cover GLM-4 MoE, Sarvam-30B, Solar Open, and dots.llm1. Pass `calibration_data` to `quantize_checkpoint` with `checkpoint_format="gptq_v2"` or `"gptq"`. The floating-point router selects experts during calibration. Each expert's gate and up projections share the Gram matrix of its selected token rows. Its down projection uses the activations produced after packing that expert's gate and up projections. The converter independently fits each observed expert and uses weight-only round-to-nearest for expert projections that receive no calibration rows.
 
 | Operation | Before | After |
 | --- | --- | --- |
@@ -178,6 +178,7 @@ Mixtral, OLMoE, PhiMoE, Qwen2-MoE, Qwen3-MoE, Mellum, Cohere2-MoE, and the Grani
 | Mixtral expert without routed rows | Weight-only conversion for the entire checkpoint | RTN for the unobserved expert, calibrated packing for observed projections |
 | OLMoE, PhiMoE, Qwen3-MoE, and Mellum with calibration rows | Rejected | The same routed phases, plus dense phases where a layer uses a dense MLP |
 | Granite MoE, Qwen2-MoE, and Cohere2-MoE with calibration rows | Rejected | Routed phases plus calibration for shared branches where the checkpoint declares them |
+| GLM-4 MoE, Sarvam-30B, Solar Open, and dots.llm1 with calibration rows | Rejected | Routed and shared phases with the existing grouped sigmoid router |
 
 Qwen3-MoE and Mellum choose dense or routed phases from the layer's instantiated MLP. Mellum selects the rotary table and attention mask for each layer's window during both calibration replay and inference.
 
@@ -353,7 +354,7 @@ The released Nanbeige4.2 decoder uses two visits to the same physical layer stac
 
 Dense Doge retains learned residual gains and derives attention biases from the current and cached values. The cache retains the full history because `keep_window_size` ranks keys by their learned scores. Equal scores retain the earlier keys, including in a padded batch. Standalone conversion supports AWQ and calibrated GPTQ for the Doge-20M layout with per-KV-head masks and Q/K normalization. The product-key MoE and older Doge layouts are outside this route.
 
-The `dots1` route combines grouped-query attention with per-head Q/K normalization and DeepSeek's sigmoid routing. It converts dense and expert projections to INT4 AWQ GEMM or GPTQ v2 and runs continuous decoding with paged KV. Use group size 64 for the released 10,944-channel dense feed-forward projections and 1,408-channel expert projections.
+The `dots1` route combines grouped-query attention with per-head Q/K normalization and DeepSeek's sigmoid routing. It converts dense and expert projections to INT4 AWQ GEMM or GPTQ v2 and runs continuous decoding with paged KV. Use group size 64 for the released 10,944-channel dense feed-forward projections and 1,408-channel expert projections, including during calibrated GPTQ.
 
 | Checkpoint | Previous standalone route | Current standalone route |
 | --- | --- | --- |
@@ -537,7 +538,7 @@ Packed verification covers reduced models and bounded subsets of released weight
 
 The registered TrOCR, MVP, and BigBird-Pegasus causal heads can condition on prepared encoder hidden states. RoCBert accepts prompt-aligned shape and pronunciation IDs along with tokens, preserving those features for each request. GLM-4 MoE and Sarvam-30B use the released expert layouts, and Sarvam's fused source query, key, and value rows are read as bounded safetensors ranges. Youtu uses DeepSeek-style latent KV and a separate calibration group for each low-rank projection input.
 
-Solar Open 100B shares the grouped-query expert layers used by GLM-4 MoE. The decoder uses the released full-head YaRN tables and keeps router weights and expert score corrections in FP32 during inference. The standalone converter accepts released split experts or fused expert banks and writes weight-only INT4 AWQ GEMM or GPTQ v2. Continuous dispatch reuses paged KV across prompts with a shared radix prefix.
+Solar Open 100B shares the grouped-query expert layers used by GLM-4 MoE. The decoder uses the released full-head YaRN tables and keeps router weights and expert score corrections in FP32 during inference. The standalone converter accepts released split experts or fused expert banks and writes weight-only INT4 AWQ GEMM, weight-only GPTQ, or calibrated GPTQ checkpoints. Continuous dispatch reuses paged KV across prompts with a shared radix prefix.
 
 The pinned Solar Open inventory matches all 18,963 tensor keys and shapes, including 18,768 quantizable projections. The canonical name and shape inventory has SHA-256 `5cbd554af1501288ef5ed783c5cb508c92bf8f644de6d4659720cbf74289d3f7`. [Pinned Upstage checkpoint](https://huggingface.co/upstage/Solar-Open-100B/tree/1f591439b14055004d1a5d1a975608953a022fea)
 

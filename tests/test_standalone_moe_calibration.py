@@ -54,6 +54,22 @@ def _fuse_expert_weights(checkpoint, prefix, count):
     ])
 
 
+def _sarvam_checkpoint(weights, layers):
+    for i in range(layers):
+        prefix = f"model.layers.{i}.self_attn."
+        for suffix in ("weight", "bias"):
+            names = [f"{prefix}{projection}.{suffix}" for projection in ("q_proj", "k_proj", "v_proj")]
+            weights[f"{prefix}query_key_value.{suffix}"] = torch.cat([weights.pop(name) for name in names])
+    return {
+        name.replace("model.embed_tokens.weight", "model.word_embeddings.weight")
+            .replace(".self_attn.", ".attention.").replace(".attention.o_proj.", ".attention.dense.")
+            .replace(".attention.q_norm.", ".attention.query_layernorm.")
+            .replace(".attention.k_norm.", ".attention.key_layernorm.")
+            .replace(".mlp.gate.e_score_correction_bias", ".mlp.gate.expert_bias"): value
+        for name, value in weights.items()
+    }
+
+
 def _write_source(root, *, fused):
     config = {**_SHAPE, "model_type": "mixtral", "sliding_window": 5}
     source, _, _ = _dense_fixture(config)
@@ -203,6 +219,7 @@ def test_mixtral_calibrates_routed_experts_in_a_clean_process(tmp_path, checkpoi
     ("olmoe", 32), ("phimoe", 32), ("qwen3_moe", 23), ("mellum", 23),
     ("granitemoe", 32), ("granitemoeshared", 36), ("granitemoe_swa", 36),
     ("qwen2_moe", 26), ("cohere2_moe", 26),
+    ("glm4_moe", 26), ("sarvam_moe", 26), ("solar_open", 38), ("dots1", 26),
 ])
 def test_routed_calibration_plans_pack_all_projections(tmp_path, family, expected_projections):
     _worker(tmp_path, family, str(expected_projections))
@@ -246,6 +263,9 @@ def _run_family(root, family, expected_projections):
     from gptqmodel_torch.calibration import calibration_plan
     from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint
 
+    grouped = {
+        "n_routed_experts": 4, "n_shared_experts": 1, "n_group": 2, "topk_group": 1, "moe_intermediate_size": 64,
+    }
     extra = {
         "granitemoeshared": {"shared_intermediate_size": 48},
         "granitemoe_swa": {
@@ -259,6 +279,17 @@ def _run_family(root, family, expected_projections):
         "cohere2_moe": {
             "num_experts": 4, "num_shared_experts": 1, "first_k_dense_replace": 1, "rms_norm_eps": 1e-5,
             "tie_word_embeddings": False, "expert_selection_fn": "sigmoid", "attention_bias": True,
+            "layer_types": ["full_attention", "sliding_attention"], "sliding_window": 4,
+        },
+        "glm4_moe": {**grouped, "attention_bias": True},
+        "sarvam_moe": {**grouped, "use_qkv_bias": True},
+        "solar_open": {
+            **grouped, "max_position_embeddings": 64,
+            "rope_parameters": {"rope_type": "yarn", "rope_theta": 1e6, "factor": 2.0,
+                                "original_max_position_embeddings": 32},
+        },
+        "dots1": {
+            **grouped, "n_shared_experts": 2,
             "layer_types": ["full_attention", "sliding_attention"], "sliding_window": 4,
         },
         "qwen3_moe": {"mlp_only_layers": [0]},
@@ -281,6 +312,11 @@ def _run_family(root, family, expected_projections):
     source.mkdir()
     (source / "config.json").write_text(json.dumps(config))
     checkpoint = dict(weights)
+    mtp = "model.layers.2.eh_proj.weight"
+    if family == "glm4_moe":
+        checkpoint[mtp] = torch.ones(32, 64)
+    if family == "sarvam_moe":
+        checkpoint = _sarvam_checkpoint(checkpoint, config["num_hidden_layers"])
     if family.startswith("granite"):
         for i in range(config["num_hidden_layers"]):
             block = f"model.layers.{i}.block_sparse_moe"
@@ -295,12 +331,14 @@ def _run_family(root, family, expected_projections):
                                  calibration_data=_SAMPLES, desc_act=True)
     packed = dict(checkpoint_tensors(target))
     assert projections == {name.removesuffix(".qweight") + ".weight" for name in packed if name.endswith(".qweight")}
+    if family == "glm4_moe":
+        assert mtp not in packed
     q_groups = packed["model.layers.0.self_attn.q_proj.g_idx"]
     assert not torch.equal(q_groups, torch.arange(q_groups.numel(), dtype=torch.int32) // _GROUP)
     for device in ("cpu", "cuda") if torch.cuda.is_available() else ("cpu",):
         model = load_checkpoint(target, device=device)
         _check_dispatch(model, device)
-        if device == "cpu" and family in {"granitemoeshared", "granitemoe_swa", "qwen2_moe", "cohere2_moe"}:
+        if device == "cpu" and any(".shared_" in name for name in projections):
             _check_shared_grams(model, weights)
         if family == "mellum":
             assert model.layer_windows == (None, 4)

@@ -303,6 +303,9 @@ _CALIBRATION_PLANS.update(dict.fromkeys(("lfm2", "lfm3"), _LfmPlan()))
 _CALIBRATION_PLANS.update(dict.fromkeys(("apertus", "apertus1p5_text", "arcee", "jais2", "nemotron"), _TWO_PROJECTION))
 _CALIBRATION_PLANS.update(dict.fromkeys(("mixtral", "olmoe", "phimoe", "qwen3_moe"), _ROUTED_GATED))
 _CALIBRATION_PLANS.update(dict.fromkeys(("granitemoe", "granitemoeshared", "granitemoe_swa"), _GRANITE_ROUTED))
+_CALIBRATION_PLANS.update(dict.fromkeys(
+    ("cohere2_moe", "dots1", "glm4_moe", "sarvam_moe", "solar_open"), _RoutedGatedPlan(shared_path="mlp.shared_experts"),
+))
 _CALIBRATION_PLANS.update(dict.fromkeys(("falcon", "refinedweb", "refinedwebmodel"), _FALCON))
 _CALIBRATION_PLANS.update(dict.fromkeys(("gpt2", "gpt-sw3", "gpt_bigcode"), _GPT2))
 _CALIBRATION_PLANS.update({
@@ -318,7 +321,6 @@ _CALIBRATION_PLANS.update({
         ("multi_head_attention.Wq", "multi_head_attention.Wk", "multi_head_attention.Wv"),
         ("multi_head_attention.dense",), ("ffn.0",), ("ffn.2",),
     ), "transformer.h"),
-    "cohere2_moe": _RoutedGatedPlan(shared_path="mlp.shared_experts"),
     "exaone": CalibrationPlan(
         (*_NESTED_ATTENTION, ("mlp.c_fc_0", "mlp.c_fc_1"), ("mlp.c_proj",)),
         "transformer.h",
