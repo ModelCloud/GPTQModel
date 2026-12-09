@@ -1900,6 +1900,31 @@ Continuous dispatch evaluates each prompt with its full chunk layout. Page stora
 
 GPTQ calibration replays the two residual streams, the local or LSH attention layout, and each feed-forward layer in checkpoint order. Only attention operands are padded to chunk boundaries, so projection statistics count live tokens. Calibration fixes the hash seed across replay passes. It uses zero when the checkpoint leaves the seed unset.
 
+## HRM-Text
+
+The `hrm_text` route converts the public HRM-Text-1B release to weight-only INT4 AWQ GEMM or GPTQ v2. The publisher stores 131 physical tensors across 16 blocks in each of two stacks. The converter splits the fused attention `[gate, q, k, v]` and MLP `[gate, up]` rows into 256 canonical projections and preserves the token embedding, language head, and low-stream seed as dense tensors. The canonical 259-tensor name and shape SHA-256 is `9a0ab83b064d0e6996a5678268fb2190695d3ff4e0d779684430c39a25bb9753`. [Pinned HRM-Text-1B release](https://huggingface.co/sapientinc/HRM-Text-1B/tree/22097cbcecdd1301afe30a19a3ee61b96a9863e5) · [Transformers 5.26 behavior reference](https://github.com/huggingface/transformers/blob/v5.26.0/src/transformers/models/hrm_text/modeling_hrm_text.py)
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Checkpoint conversion | Unsupported | Weight-only AWQ GEMM and GPTQ v2 |
+| Packed generation | Integrated model | CPU and CUDA, including bidirectional prefix prefill and causal cached continuation |
+| Continuous dispatch | Unsupported | Paged KV with causal radix reuse and request-private PrefixLM pages |
+
+```mermaid
+flowchart LR
+    A[Token embeddings and stored low-stream seed] --> B[Low stack consumes both streams]
+    B -->|Repeat low cycles| B
+    B --> C[High stack consumes both streams]
+    C -->|Repeat high cycles| B
+    B <--> K[KV slot per block invocation]
+    C <--> K
+    C --> D[Language head after final high cycle]
+```
+
+The release runs three low cycles before each of two high cycles. The 32 blocks share their weights across calls and keep 128 independent KV slots. For PrefixLM, pass a `token_type_ids` matrix to prefill, with `1` for instruction tokens, or pass one row as `processor_inputs={"token_type_ids": [...]}` when submitting a dispatch request. The scheduler completes the bidirectional prefill before appending response tokens. Ordinary causal prompts can reuse radix pages across requests.
+
+Activation-calibrated standalone GPTQ remains outside this route. Each shared block sees multiple recurrent inputs, which require observing each invocation before packing the block.
+
 ## ZAYA1
 
 Standalone ZAYA1 converts the published BF16 and FP32 checkpoint layouts to weight-only INT4 AWQ GEMM or GPTQ v2. It handles the original alternating attention and expert block names and the reshaped Hugging Face names. The original per-block pretraining descriptors determine the runtime layer count and dimensions. Both checkpoint layouts write the same packed projection names.

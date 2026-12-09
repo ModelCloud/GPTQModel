@@ -290,6 +290,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         "klear": "KlearMoe",
         "cohere2_moe": "Cohere2Moe",
         "hyperclovax": "HyperCLOVAX",
+        "hrm_text": "HrmText",
         "stablelm": "StableLm",
         "seed_oss": "SeedOss",
         "solar_open2": "SolarOpen2",
