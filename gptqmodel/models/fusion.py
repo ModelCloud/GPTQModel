@@ -455,6 +455,7 @@ class _FusionGroup:
         self._published = None
         self.parent_state = vars(parent)
         self.active = False
+        self.installed_forward = None
         self.installed_clears = []
         self.calls = 0
 
@@ -785,8 +786,16 @@ class _FusionGroup:
         return self.parent_forward(*args, **kwargs)
 
     def install(self):
-        original = self.native_forward.__func__
+        forward = self.parent.forward
+        if self.installed_forward is not None:
+            return self.active and forward is self.installed_forward
+        # The live forward can change between planning and installation.
+        if not isinstance(forward, MethodType) or forward != self.native_forward:
+            return False
+        original = forward.__func__
         code = _parent_template(original, self.names)
+        if code is None:
+            return False
         namespace = original.__globals__.copy()
         namespace.update(__gptq_execute=self.execute, __gptq_fallback=self._fallback,
                          __gptq_group_state=vars(self), __gptq_native_forward=self.native_forward)
@@ -834,6 +843,7 @@ class _FusionGroup:
         # Build before serving tokens. Training/offloaded/partial models keep
         # the original path until their operands become eligible.
         self._refresh()
+        return True
 
     def remove(self):
         with self._lock:
@@ -841,7 +851,9 @@ class _FusionGroup:
 
     def _remove_locked(self):
         self.active = False
-        if self.parent.forward is self.installed_forward:
+        if self.installed_forward is None and self._published is None:
+            return
+        if self.installed_forward is not None and self.parent.forward is self.installed_forward:
             self.parent.forward = self.native_forward
         for module, clear, installed in zip(self.modules, self.original_clears, self.installed_clears):
             if vars(module).get("clear_weight_cache") is not installed:
@@ -875,6 +887,10 @@ class _FusionGroup:
                     if clear is not None:
                         clear()
         self._invalidate_locked()
+        # Keep the installation recorded until cleanup succeeds so a retry
+        # can finish restoring source operands after cache invalidation.
+        self.installed_forward = None
+        self.installed_clears = []
 
 
 class FusionPlanner:
