@@ -62,6 +62,11 @@ _SCALE_FALLBACK_TOLERANCE = 0.02
 
 _STREAMS = threading.local()
 
+# Upper bound on the transient error-feedback product. The decoded output is
+# already one full-size matrix; chunking the product keeps the encoder's extra
+# scratch bounded instead of allocating another full-size matrix per column.
+_FEEDBACK_CHUNK_BYTES = 16 << 20
+
 
 def _worker_stream(device: torch.device) -> Optional[torch.cuda.Stream]:
     """One CUDA stream per (worker thread, device).
@@ -177,25 +182,33 @@ def fitq_ldlq(
 
     rows, columns = weight_rot.shape
     tile_rows, tile_cols = rows // codec.TILE, columns // codec.TILE
-    working = weight_rot.clone()
-    decoded = torch.empty_like(weight_rot)
+    # The decoded output doubles as the working buffer: each 16-column block is
+    # read for its residual and then overwritten with its decoded value. This
+    # keeps one full-size matrix instead of a separate `working` clone.
+    decoded = weight_rot.clone()
     streams = torch.empty((tile_rows, tile_cols, code.W), dtype=torch.int32, device=weight_rot.device)
     s32 = s_row.to(torch.float32).unsqueeze(1)
     centre = torch.tensor(code.centre, dtype=torch.float32, device=weight_rot.device)
     unit_t = torch.tensor(unit, dtype=torch.float32, device=weight_rot.device)
+    chunk_cols = max(codec.TILE, _FEEDBACK_CHUNK_BYTES // max(1, rows * 4))
+    chunk_cols = (chunk_cols // codec.TILE) * codec.TILE or codec.TILE
     for j in range(tile_cols):
         start, end = j * codec.TILE, (j + 1) * codec.TILE
-        block = working[:, start:end]
+        block = decoded[:, start:end]
         targets = (block / s32) / unit_t + centre
         rings = targets.reshape(tile_rows, codec.TILE_VALUES)
         words, q = encode_tiles(rings, code, keep)
         streams[:, j] = words
         dq = ((q.reshape(rows, codec.TILE).to(torch.float32) - centre) * unit_t) * s32
-        decoded[:, start:end] = dq
-        if compensate and end < columns:
+        feedback = compensate and end < columns
+        if feedback:
             error = block - dq
+        decoded[:, start:end] = dq
+        if feedback:
             scaled = torch.linalg.solve_triangular(factor[start:end, start:end].t(), error.t(), upper=False).t()
-            working[:, end:] -= scaled @ factor[start:end, end:]
+            for c0 in range(end, columns, chunk_cols):
+                c1 = min(c0 + chunk_cols, columns)
+                decoded[:, c0:c1] -= scaled @ factor[start:end, c0:c1]
     return streams.reshape(tile_rows * tile_cols, code.W), decoded
 
 
