@@ -289,14 +289,19 @@ def test_safetensors_round_trip_and_direct_reload_equivalence(tmp_path, tied):
     model = DreamModel(tiny_config(tie_word_embeddings=tied)).eval()
     ids = torch.tensor([[1, 2, 3]])
     expected = model(ids).logits
-    for _ in range(2):
+    for reload_index in range(2):
         model.save_pretrained(tmp_path)
         assert list(tmp_path.glob("*.safetensors"))
         assert not list(tmp_path.glob("*.bin"))
         config_payload = json.loads((tmp_path / "config.json").read_text())
+        expected_head_dim = config_payload["hidden_size"] // config_payload["num_attention_heads"]
+        assert config_payload["head_dim"] == expected_head_dim
+        if reload_index == 0:
+            del config_payload["head_dim"]
         config_payload["auto_map"] = {"AutoConfig": "evil.Config", "AutoModel": "evil.Model"}
         (tmp_path / "config.json").write_text(json.dumps(config_payload))
         model = DreamQModel.loader.from_pretrained(tmp_path, trust_remote_code=True).eval()
+        assert model.config.head_dim == expected_head_dim
         torch.testing.assert_close(model(ids).logits, expected, atol=0, rtol=0)
         assert (model.lm_head.weight is model.model.embed_tokens.weight) is tied
         assert isinstance(model.generation_config, DreamGenerationConfig)
