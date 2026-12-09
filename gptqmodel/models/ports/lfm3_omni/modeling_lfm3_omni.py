@@ -615,13 +615,13 @@ class Lfm3OmniModel(Lfm3OmniPreTrainedModel):
         `transcribe_live` run eagerly."""
         if is_tracing(input_ids if input_ids is not None else inputs_embeds):
             return
-        for field, supplied, name in (
-            ("audio_token_id", input_features is not None, "input_features"),
-            ("audio_out_token_id", audio_out_codes is not None, "audio_out_codes"),
+        for field, token_id, supplied, name in (
+            ("audio_token_id", self.config.audio_token_id, input_features is not None, "input_features"),
+            ("audio_out_token_id", self.config.audio_out_token_id, audio_out_codes is not None, "audio_out_codes"),
         ):
             if not supplied:
                 torch_compilable_check(
-                    ~self.get_placeholder_positions(input_ids, inputs_embeds, getattr(self.config, field)),
+                    ~self.get_placeholder_positions(input_ids, inputs_embeds, token_id),
                     "Live transcription prompts cannot hold speech placeholders: the audio arrives as `input_features`"
                     if live
                     else f"{field} placeholders require `{name}`",
