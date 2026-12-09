@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Nemotron-H hybrid decoder with independent SSM, attention, MLP and MoE blocks."""
 
-import math
 
 import torch
 from torch import nn
@@ -10,6 +9,7 @@ from torch.nn import functional as F
 
 from .checkpoint import rename_checkpoint_prefixes
 from .decoder_variants import _TwoProjectionMLP
+from .hybrid_config import nemotron_h_config
 from .hybrid_decoder import HybridDecoder
 from .llama import _Attention, _positive_int, _RMSNorm, packed_linear
 from .mamba2 import _Mixer
@@ -121,77 +121,7 @@ class StandaloneNemotronH(HybridDecoder):
     expert_widths_by_layer = None
 
     def __init__(self, config):
-        cfg = {
-            "vocab_size": 131072,
-            "hidden_size": 4096,
-            "num_attention_heads": 32,
-            "num_key_value_heads": 8,
-            "intermediate_size": 21504,
-            "ssm_state_size": 128,
-            "mamba_num_heads": 128,
-            "mamba_head_dim": 64,
-            "n_groups": 8,
-            "conv_kernel": 4,
-            "chunk_size": 128,
-            "layer_norm_epsilon": 1e-5,
-            "mlp_bias": False,
-            "time_step_limit": (0.0, math.inf),
-            "use_conv_bias": True,
-            "n_routed_experts": 8,
-            "num_experts_per_tok": 2,
-            "n_group": 1,
-            "topk_group": 1,
-            "norm_topk_prob": True,
-            "routed_scaling_factor": 1.0,
-            "moe_intermediate_size": 7688,
-            "moe_shared_expert_intermediate_size": 7688,
-        }
-        cfg.update(config)
-        for old, new in (
-            ("mamba_n_groups", "n_groups"),
-            ("mamba_d_conv", "conv_kernel"),
-            ("mamba_dt_limit", "time_step_limit"),
-            ("mamba_conv_bias", "use_conv_bias"),
-            ("mamba_chunk_size", "chunk_size"),
-        ):
-            if old in cfg:
-                cfg[new] = cfg[old]
-        aliases = {
-            "M": "linear_attention",
-            "E": "moe",
-            "*": "full_attention",
-            "-": "mlp",
-            "mamba": "linear_attention",
-            "attention": "full_attention",
-        }
-        schedule = cfg.pop("layer_types", None)
-        if schedule is None:
-            schedule = cfg.get("layers_block_type")
-        if schedule is None:
-            schedule = cfg.get("hybrid_override_pattern", "ME*-")
-        if not isinstance(schedule, (str, list, tuple)):
-            raise ValueError("Invalid Nemotron-H layer schedule")
-        schedule = [aliases.get(kind, kind) for kind in schedule]
-        if not schedule or set(schedule) - {"linear_attention", "full_attention", "mlp", "moe"}:
-            raise ValueError("Invalid Nemotron-H layer schedule")
-        if (
-            cfg.get("sliding_window")
-            or cfg.get("num_nextn_predict_layers")
-            or cfg.get("mamba_hidden_act", "silu") != "silu"
-        ):
-            raise ValueError(
-                "Nemotron-H standalone requires full attention, SiLU SSM and a checkpoint without MTP blocks"
-            )
-        super().__init__(
-            dict(
-                cfg,
-                num_hidden_layers=len(schedule),
-                layers_block_type=schedule,
-                rms_norm_eps=cfg["layer_norm_epsilon"],
-                head_dim=cfg.get("head_dim", cfg.get("attention_head_dim", 128)),
-                attention_bias=cfg.get("use_bias", False),
-            )
-        )
+        super().__init__(nemotron_h_config(config))
 
     def project_logits(self, hidden):
         # A float32 residual may reach the final normalization when projections are in fp16 or bf16.
