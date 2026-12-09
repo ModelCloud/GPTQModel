@@ -107,6 +107,32 @@ logits = model(**inputs).logits
 
 This path supports generic `TokenizersBackend` and `PreTrainedTokenizerFast` checkpoints, plus the byte-fallback BPE `LlamaTokenizer` serialized with LLaVA 1.5 (`legacy=false`, BOS enabled and EOS disabled). The local `tokenizer.json` must encode the complete normalization, added tokens, and optional BOS/EOS postprocessor. Use `add_special_tokens=False` when the rendered string already includes them. The LLaVA processor settings must specify the CLIP patch size, one extra CLS token and the model’s feature selection strategy. Tokenizer subclasses with Python-specific behavior and message-to-chat-template rendering require their original processor.
 
+## GOT-OCR2
+
+The `got_ocr2` route converts the official dense safetensors to weight-only INT4 AWQ GEMM or GPTQ v2 and serves the packed Qwen2 decoder on CPU and CUDA. The image tower, feature projector, norms, and tied word embeddings retain their floating-point weights. The converter accepts the original checkpoint prefixes and writes the canonical module names.
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Dense conversion | Unsupported | AWQ GEMM or GPTQ v2 |
+| Packed image-to-text decoding | Unsupported | Prepared image patches, cached continuation, and continuous dispatch |
+| Text-only decoding | Unsupported | Shared Qwen2 paged cache and radix prefix reuse |
+
+```mermaid
+flowchart LR
+    A[Normalized image patches] --> B[Patch tower and projector]
+    C[Prompt with image placeholders] --> D[Image-token decoder]
+    B --> D
+    D --> E[Packed Qwen2 decoder]
+    E --> F[Request-private media KV pages]
+    G[Text-only prompt] --> H[Qwen2 text radix cache]
+```
+
+Pass normalized `pixel_values` in `[images, 3, 1024, 1024]` order and expand each image to 256 occurrences of token ID `151859`. The two strided convolutions reduce the 64 × 64 patch grid to 16 × 16, which determines the placeholder count. The release config still records `image_seq_length=576`. For multiple images or pages, supply each row's patches in placeholder order. Submit the same tensors as `processor_inputs` for continuous dispatch. The input API starts with prepared pixels and token IDs. Standalone activation-calibrated GPTQ is a separate route.
+
+GOT-OCR2 uses the same attention path for unpadded direct and paged decoding. A fully visible padding mask reduces to the implicit mask for causal prefill and single-token continuation. Padding and cached multi-token causality still control which keys the model can see.
+
+The complete release has 471 physical BF16 tensors, including 168 quantizable projections. The normalized inventory including the tied head has 472 named tensors and shape SHA-256 `98319eb524fa8c5a76c4aa25dceee7a260d53b13038ab610b69a765cb8f19c1b`. Global vision attention bounds the number of score elements in each query tile. [Pinned release](https://huggingface.co/stepfun-ai/GOT-OCR-2.0-hf/tree/d3017ef2c2c1395888c8d635c5e0508bcb0ac78d) · [Transformers behavioral reference](https://huggingface.co/docs/transformers/model_doc/got_ocr2)
+
 ## Decode from InternVL image tiles and video frames
 
 The `internvl` route accepts prepared image tiles and video frames in one `pixel_values` tensor with shape `[tiles, 3, height, width]`. For the published InternVL3.5-HF 1B, 2B, and 4B checkpoints, each 448 × 448 tile corresponds to 256 occurrences of image token ID `151671` in the prompt. Flatten image tiles and video frames into the order of their placeholder groups. Continuous dispatch encodes the pixels once and retains the conditioned KV pages for that request.
