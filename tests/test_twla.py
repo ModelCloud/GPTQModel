@@ -13,6 +13,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+import gptqmodel.quantization.twla as twla_module
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.twla_processor import apply_ila_amp
 from gptqmodel.models._const import DEVICE
@@ -1072,8 +1073,6 @@ def test_solver_guard_reuses_e2m_result_without_feedback(monkeypatch):
     result is exactly the final quantization. Reusing it removes one full E2M
     pass per layer on the calibration-free path.
     """
-
-    import gptqmodel.quantization.twla as twla_module
 
     calls = []
     real = twla_module.twla_block_quantize
