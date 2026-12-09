@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+
+
 import torch
 from transformers.cache_utils import DynamicCache
 from transformers.masking_utils import create_causal_mask
@@ -45,3 +47,12 @@ class PreNormDecoderForward:
 
 class CacheAliasPreNormForward(PreNormDecoderForward):
     forward = deprecate_kwarg("past_key_values", "5.30", new_name="cache")(PreNormDecoderForward.forward)
+
+
+class PostNormDecoderForward:
+    def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=False,
+                position_embeddings=None, **kwargs):
+        update, _ = self.self_attn(hidden_states, position_embeddings=position_embeddings,
+                                   attention_mask=attention_mask, cache=cache, position_ids=position_ids, **kwargs)
+        hidden_states = hidden_states + self.post_attention_layernorm(update)
+        return hidden_states + self.post_feedforward_layernorm(self.mlp(hidden_states))
