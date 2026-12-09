@@ -90,7 +90,8 @@ def test_apertus15_packed_media_codes_calibration_and_dispatch(tmp_path, path, d
     tensors = dict(checkpoint_tensors(packed))
     assert sum(key.endswith(".qweight") for key in tensors) == 6
     if path == "fp8":
-        assert torch.equal(tensors.pop("model.audio_tokenizer.head.linear.weight"), torch.ones(2, 3))
+        synthesis_weight = tensors.pop("model.audio_tokenizer.head.linear.weight")
+        assert torch.equal(synthesis_weight, torch.ones(2, 3))
     for name, value in reference.state_dict().items():
         if name.startswith(("model.vision_tokenizer.", "model.audio_tokenizer.")):
             torch.testing.assert_close(tensors[name], value, atol=0, rtol=0)
