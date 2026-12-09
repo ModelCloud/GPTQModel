@@ -21,10 +21,12 @@ from transformers.utils import auto_docstring
 
 from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 
+from ..decoder_geometry import InferredHeadDim
+
 
 @auto_docstring(checkpoint="Qwen/Qwen2-7B")
 @strict
-class Qwen2Config(TokenClassificationConfig):
+class Qwen2Config(InferredHeadDim, TokenClassificationConfig):
     r"""
     Example:
 
@@ -64,6 +66,7 @@ class Qwen2Config(TokenClassificationConfig):
     intermediate_size: int = 22016
     num_hidden_layers: int = 32
     num_attention_heads: int = 32
+    head_dim: int | None = None
     num_key_value_heads: int | None = 32
     hidden_act: str = "silu"
     max_position_embeddings: int = 32768
