@@ -168,10 +168,7 @@ class LocateAnythingConfig(PreTrainedConfig):
         self.ref_end_token_id = ref_end_token_id
         self.none_token_id = none_token_id
         self.tie_word_embeddings = self.text_config.tie_word_embeddings
-
-    @property
-    def sampler_token_ids(self):
-        return build_token_ids(self)
+        self.sampler_token_ids = build_token_ids(self)
 
 
 __all__ = ["LocateAnythingConfig", "MoonViTConfig", "normalize_attn_implementation"]
