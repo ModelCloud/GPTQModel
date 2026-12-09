@@ -7,7 +7,7 @@ from torch import nn
 from .. import _qwen2_vision as vision
 
 from .._qwen2_multimodal import ConditionalGeneration
-from ..glm4v.modeling_glm4v import Glm4vModel, Glm4vPreTrainedModel, Glm4vTextDecoderLayer, Glm4vTextModel
+from ..glm4v.modeling_glm4v import Glm4vModel, Glm4vPreTrainedModel, Glm4vTextModel
 from ..glm5_next.modeling_glm5_next import (
     Glm5NextVisionModel,
     Glm5NextVisionBlock,
@@ -47,16 +47,8 @@ class GlmOcrVisionModel(Glm5NextVisionModel):
     merger_class = GlmOcrVisionPatchMerger
 
 
-class GlmOcrTextDecoderLayer(Glm4vTextDecoderLayer):
-    def __init__(self, config, layer_idx):
-        super().__init__(config, layer_idx)
-        for proj in (self.self_attn.q_proj, self.self_attn.k_proj, self.self_attn.v_proj):
-            proj.register_parameter("bias", None)
-
-
 class GlmOcrTextModel(Glm4vTextModel):
     config_class = GlmOcrTextConfig
-    layer_class = GlmOcrTextDecoderLayer
 
 
 class GlmOcrModel(Glm4vModel, GlmOcrPreTrainedModel):
