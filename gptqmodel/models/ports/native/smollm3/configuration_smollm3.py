@@ -20,10 +20,12 @@ from transformers.utils import auto_docstring
 
 from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 
+from ..decoder_geometry import InferredHeadDim
+
 
 @auto_docstring(checkpoint="HuggingFaceTB/SmolLM3-3B")
 @strict
-class SmolLM3Config(TokenClassificationConfig):
+class SmolLM3Config(InferredHeadDim, TokenClassificationConfig):
     r"""
     no_rope_layers (`List[int]`, *optional*):
         List with at least the same length as the number of layers in the model.
@@ -69,6 +71,7 @@ class SmolLM3Config(TokenClassificationConfig):
     intermediate_size: int = 11008
     num_hidden_layers: int = 36
     num_attention_heads: int = 16
+    head_dim: int | None = None
     num_key_value_heads: int | None = 4
     hidden_act: str = "silu"
     max_position_embeddings: int = 32768

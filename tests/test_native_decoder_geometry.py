@@ -9,9 +9,10 @@ from gptqmodel.models.ports.native.glm.configuration_glm import GlmConfig
 from gptqmodel.models.ports.native.hy_v3.configuration_hy_v3 import HYV3Config
 from gptqmodel.models.ports.native.minimax.configuration_minimax import MiniMaxConfig
 from gptqmodel.models.ports.native.qwen2_moe.configuration_qwen2_moe import Qwen2MoeConfig
+from gptqmodel.models.ports.native.smollm3.configuration_smollm3 import SmolLM3Config
 
 
-@pytest.mark.parametrize("config_cls", [AfmoeConfig, Qwen2MoeConfig, MiniMaxConfig, GlmConfig, Dots1Config])
+@pytest.mark.parametrize("config_cls", [AfmoeConfig, SmolLM3Config, Qwen2MoeConfig, MiniMaxConfig, GlmConfig, Dots1Config])
 def test_load_overrides_precede_head_width_derivation(config_cls, tmp_path):
     checkpoint = {"hidden_size": 32, "num_attention_heads": 4, "head_dim": None}
     config, unused = config_cls.from_dict(checkpoint, hidden_size=64, return_unused_kwargs=True, unrelated=True)
