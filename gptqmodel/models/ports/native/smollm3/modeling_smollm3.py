@@ -13,14 +13,14 @@ from transformers.modeling_layers import (
     GenericForTokenClassification,
     GradientCheckpointingLayer,
 )
-from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
+from transformers.modeling_outputs import BaseModelOutputWithPast
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
-from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from ..auto import NativePreTrainedModel
+from ..causal_lm_forward import IndexedCausalLMForward
 from ..llama.modeling_llama import LlamaMLP as SmolLM3MLP
 from ..llama.modeling_llama import LlamaRMSNorm as SmolLM3RMSNorm
 from ..llama.modeling_llama import LlamaRotaryEmbedding as SmolLM3RotaryEmbedding
@@ -176,7 +176,7 @@ class SmolLM3Model(SmolLM3PreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden), cache=cache)
 
 
-class SmolLM3ForCausalLM(SmolLM3PreTrainedModel, GenerationMixin):
+class SmolLM3ForCausalLM(IndexedCausalLMForward, SmolLM3PreTrainedModel, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -188,50 +188,6 @@ class SmolLM3ForCausalLM(SmolLM3PreTrainedModel, GenerationMixin):
         self.vocab_size = config.vocab_size
         self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
         self.post_init()
-
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
-    @can_return_tuple
-    def forward(
-        self,
-        input_ids=None,
-        attention_mask=None,
-        position_ids=None,
-        cache=None,
-        inputs_embeds=None,
-        labels=None,
-        use_cache=None,
-        logits_to_keep=0,
-        **kwargs,
-    ):
-        output = self.model(
-            input_ids=input_ids,
-            inputs_embeds=inputs_embeds,
-            attention_mask=attention_mask,
-            cache=cache,
-            position_ids=position_ids,
-            use_cache=use_cache,
-            return_dict=True,
-            **kwargs,
-        )
-        selection = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
-        logits = self.lm_head(output.last_hidden_state[:, selection])
-        loss = (
-            None
-            if labels is None
-            else self.loss_function(
-                logits=logits,
-                labels=labels,
-                vocab_size=self.vocab_size,
-                **kwargs,
-            )
-        )
-        return CausalLMOutputWithPast(
-            loss=loss,
-            logits=logits,
-            cache=output.cache,
-            hidden_states=output.hidden_states,
-            attentions=output.attentions,
-        )
 
 
 class SmolLM3ForSequenceClassification(GenericForSequenceClassification, SmolLM3PreTrainedModel):
