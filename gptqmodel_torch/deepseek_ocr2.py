@@ -11,11 +11,10 @@ from torch import nn
 from .checkpoint import rename_checkpoint_keys
 from .deepseek import _DeepseekLayer, _fp32_router_keys, _RoutedMLP
 from .got_ocr2 import _PatchTower
-from .got_ocr2 import _vision_config as _sam_config
 from .llama import StandaloneQwen2, _Attention, _positive_int, _StandaloneDecoder, _UnpaddedCausalMask
 from .llava import _ImageTokenDecoder
 from .mixtral import normalize_expert_index
-from .ocr_config import _subconfig, deepseek_ocr2_text_config
+from .ocr_config import _subconfig, deepseek_ocr2_text_config, ocr_sam_config
 
 
 _LANGUAGE_LAYERS = "model.language_model.layers"
@@ -106,7 +105,7 @@ class _OcrVision(nn.Module):
 
     def __init__(self, config):
         super().__init__()
-        sam = _sam_config(config.get("sam_config"), "deepseek_ocr2_sam_vision_model", "DeepSeek-OCR2")
+        sam = ocr_sam_config(config.get("sam_config"), "deepseek_ocr2_sam_vision_model", "DeepSeek-OCR2")
         encoder = {
             "hidden_size": 896, "intermediate_size": 4864, "num_hidden_layers": 24,
             "num_attention_heads": 14, "num_key_value_heads": 2, "vocab_size": 1, "rope_theta": 1000000.0,

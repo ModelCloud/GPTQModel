@@ -8,8 +8,9 @@ from torch.nn import functional as F
 
 from .activations import ACT2FN
 from .attention import _ATTENTION_SCORE_ELEMENTS
-from .llama import StandaloneQwen2, _positive_float, _positive_int, _UnpaddedCausalMask
+from .llama import StandaloneQwen2, _positive_int, _UnpaddedCausalMask
 from .llava import _ImageTokenDecoder, _normalize_image_checkpoint_index
+from .ocr_config import ocr_sam_config
 
 
 class _GridAttention(nn.Module):
@@ -145,36 +146,6 @@ class _PatchProjector(nn.Module):
         return self.multimodal_projector(features.flatten(2).transpose(1, 2))
 
 
-def _vision_config(config, model_type="got_ocr2_vision", family="GOT-OCR2"):
-    if config is not None and not isinstance(config, dict):
-        raise ValueError(f"Expected a {family} vision configuration")
-    vision = {
-        "hidden_size": 768, "output_channels": 256, "num_hidden_layers": 12, "num_attention_heads": 12,
-        "num_channels": 3, "image_size": 1024, "patch_size": 16, "hidden_act": "gelu", "layer_norm_eps": 1e-6,
-        "qkv_bias": True, "use_abs_pos": True, "use_rel_pos": True, "window_size": 14,
-        "global_attn_indexes": (2, 5, 8, 11), "mlp_dim": 3072, **(config or {}),
-    }
-    if vision.get("model_type") not in (None, "", model_type):
-        raise ValueError(f"Expected a {family} vision configuration")
-    for field in (
-        "hidden_size", "output_channels", "num_hidden_layers", "num_attention_heads", "num_channels",
-        "image_size", "patch_size", "mlp_dim",
-    ):
-        _positive_int(vision[field], f"vision_config.{field}")
-    _positive_float(vision["layer_norm_eps"], "vision_config.layer_norm_eps")
-    if vision["image_size"] % vision["patch_size"] or vision["hidden_size"] % vision["num_attention_heads"]:
-        raise ValueError(f"{family} image and attention dimensions must divide into whole patches and heads")
-    if type(vision["window_size"]) is not int or vision["window_size"] < 0:
-        raise ValueError(f"{family} window_size must be a nonnegative integer")
-    indexes = vision["global_attn_indexes"]
-    if not isinstance(indexes, (list, tuple)) or any(type(index) is not int or index < 0 for index in indexes):
-        raise ValueError(f"{family} global_attn_indexes must contain nonnegative integers")
-    for field in ("qkv_bias", "use_abs_pos", "use_rel_pos"):
-        if type(vision[field]) is not bool:
-            raise ValueError(f"{family} {field} must be a boolean")
-    if vision["hidden_act"] not in ACT2FN:
-        raise ValueError(f"Unsupported {family} vision activation")
-    return vision
 
 
 class _GotOcr2Text(_UnpaddedCausalMask, StandaloneQwen2):
@@ -208,7 +179,7 @@ class StandaloneGotOcr2(_ImageTokenDecoder):
         vocab = _positive_int(text["vocab_size"], "text_config.vocab_size")
         if type(self.image_token_id) is not int or not 0 <= self.image_token_id < vocab:
             raise ValueError("GOT-OCR2 image token ID must be within the decoder vocabulary")
-        vision = _vision_config(config.get("vision_config"))
+        vision = ocr_sam_config(config.get("vision_config"))
         self.pixel_shape = (vision["num_channels"], vision["image_size"], vision["image_size"])
         # The original HF config reports 576. The tower and processor use
         # two stride-two projections on a 64-by-64 grid, yielding 256.
