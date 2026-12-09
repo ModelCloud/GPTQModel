@@ -23,11 +23,11 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import is_flash_attention_requested, maybe_autocast, merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
+from ..dbrx_ops import rotate_half
 from ..native.deepseek_v3.modeling_deepseek_v3 import (
     DeepseekV3MLP,
     DeepseekV3TopkRouter,
     eager_attention_forward,
-    rotate_half,
     yarn_apply_mscale,
 )
 from .configuration_xing4_0 import Xing4_0Config
