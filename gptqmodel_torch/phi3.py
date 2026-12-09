@@ -4,12 +4,10 @@
 
 from functools import partial
 
-import torch
-
 from .checkpoint import split_gate_up_index
 from .llama import _MLP, _Attention, _Layer, _rotary, _StandaloneDecoder, packed_linear
 from .llama_layers import FusedSwiGLU
-from .nn import apply_rotary_prefix, rotary_cos_sin
+from .nn import apply_rotary_prefix, longrope_tables
 from .phi_config import phi3_config
 
 
@@ -52,14 +50,9 @@ class StandalonePhi3(_StandaloneDecoder):
     def rotary_embeddings_for_step(self, position_ids, dtype, cache):
         if not self.dispatch_full_prefill:
             return _rotary(position_ids, self.rotary_width, self.rope, dtype)
-        device = position_ids.device
-        short, long = torch.tensor(self.longrope.factors, device=device, dtype=torch.float32)
-        last = self.last_rotary_position(position_ids, cache)
-        factors = torch.where(last >= self.longrope.original_length, long, short).unsqueeze(-2)
-        powers = torch.arange(0, self.rotary_width, 2, device=device, dtype=torch.float32) / self.rotary_width
-        inverse = (factors * self.rope["theta"] ** powers).reciprocal()
-        cos, sin = rotary_cos_sin(position_ids, inverse, dtype, self.longrope.scale)
-        return cos.unsqueeze(1), sin.unsqueeze(1)
+        return longrope_tables(position_ids, self.last_rotary_position(position_ids, cache), self.rotary_width,
+                               self.rope["theta"], self.longrope.factors, self.longrope.original_length,
+                               self.longrope.scale, dtype)
 
     def last_rotary_position(self, position_ids, cache):
         if getattr(cache, "is_paged_dispatch_cache", False):
