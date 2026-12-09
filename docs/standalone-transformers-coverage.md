@@ -778,16 +778,17 @@ GLM-OCR and dense GLM-4V share the packed GLM-4 text layers, three-axis position
 
 ```mermaid
 flowchart LR
-    A[Prepared patches and grids] --> B[Spatial vision attention and merger]
-    B --> C[Media placeholder embeddings]
+    A[Prepared patches and grids] --> B["_GlmVision projects and merges patches"]
+    B --> C["StandaloneGlm4V selects slots using modality IDs"]
     D[Prompt and modality IDs] --> C
-    C --> E[Packed GLM-4 with multimodal positions]
-    E --> F[Request-local paged decode]
+    C --> E["_GlmVisionText applies three-axis rotary positions"]
+    E --> F["ContinuousDispatch resumes request-local KV and rotary offsets"]
+    C --> G[Reject inconsistent slots or grids]
 ```
 
 The GLM-OCR checkpoint normalizes to 526 main tensors with 112 packable text projections. The standalone converter reads the two feed-forward operands from their fused source tensor and keeps the 16 draft-layer tensors for serialization. Ordinary generation uses the main layers. The canonical main name and shape inventory has SHA-256 `cc8b6e12e9a4dd960d487dd08d45f8fea3c78fe23cc0abe62b3f7d84bdc95f87`. [Pinned GLM-OCR checkpoint](https://huggingface.co/zai-org/GLM-OCR/tree/2e85a62840ccac27daa451df36c736c4636b8628)
 
-The three dense GLM-4V releases have the same 704 source tensor names and shapes across 12 safetensors shard headers. The standalone converter splits each fused language gate/up weight into separately packable operands, yielding 744 canonical tensors and 280 packable language projections. The canonical name and shape inventory has SHA-256 `b3f774e833bf65d45b7423f98ca4582c3134dc773c461e471628a410d2722609`. Vision weights stay dense. Standalone conversion uses weight-only packing. [GLM-4.1V-9B Base](https://huggingface.co/zai-org/GLM-4.1V-9B-Base/tree/5e8d1942554a9277eabcf9e83211bbf9c86136ee) · [GLM-4.1V-9B Thinking](https://huggingface.co/zai-org/GLM-4.1V-9B-Thinking/tree/3c1471e51dc811b589d4d12b1c1c7c1c941267c2) · [GLM-4.6V-Flash](https://huggingface.co/zai-org/GLM-4.6V-Flash/tree/411bb4d77144a3f03accbf4b780f5acb8b7cde4e) · [Transformers v5.26.0 behavioral oracle](https://github.com/huggingface/transformers/tree/v5.26.0/src/transformers/models/glm4v)
+The three dense GLM-4V releases have the same 704 source tensor names and shapes across 12 safetensors shard headers. The standalone converter splits each fused language gate/up weight into separately packable operands, yielding 744 canonical tensors and 280 packable language projections. The canonical name and shape inventory has SHA-256 `b3f774e833bf65d45b7423f98ca4582c3134dc773c461e471628a410d2722609`. Vision weights stay dense. The standalone path supports weight-only AWQ GEMM and GPTQ v2 conversion. [GLM-4.1V-9B Base](https://huggingface.co/zai-org/GLM-4.1V-9B-Base/tree/5e8d1942554a9277eabcf9e83211bbf9c86136ee) · [GLM-4.1V-9B Thinking](https://huggingface.co/zai-org/GLM-4.1V-9B-Thinking/tree/3c1471e51dc811b589d4d12b1c1c7c1c941267c2) · [GLM-4.6V-Flash](https://huggingface.co/zai-org/GLM-4.6V-Flash/tree/411bb4d77144a3f03accbf4b780f5acb8b7cde4e) · [Transformers v5.26.0 behavioral oracle](https://github.com/huggingface/transformers/tree/v5.26.0/src/transformers/models/glm4v)
 
 The Qwen4 dense, released MoE and Qwen4-Exp conditional generators use the same Qwen3.5 vision tower, image and video positions, and request-local media prefill. Both routed variants retain the original placeholder IDs for n-gram embeddings and reconstruct sharded PLE tables under `model.language_model.layers`. Conversion preserves the released `tokenizer-compat` assets when present. All three variants use the Qwen4 decoder's compressed attention and recurrent state across decoding steps.
 
