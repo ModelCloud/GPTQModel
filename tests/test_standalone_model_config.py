@@ -42,3 +42,21 @@ def test_telechat_legacy_policy_survives_materialized_default_theta():
     modern = telechat_config({**legacy, "rope_theta": 1e6})
     assert modern["telechat_rope_precision"] == "bfloat16"
     assert modern["telechat_rope_policy"] == "modern"
+
+
+def test_phimoe_legacy_longrope_round_trip():
+    from gptqmodel_torch.phi_config import phimoe_config
+
+    scaling = {
+        "type": "longrope", "original_max_position_embeddings": 8,
+        "short_mscale": 0.8, "long_mscale": 1.2, "short_factor": [1.0, 1.0], "long_factor": [2.0, 2.0],
+    }
+    legacy = {"architectures": ["PhiMoEForCausalLM"], "head_dim": 4, "rope_scaling": scaling}
+    settings, checkpoint, rotary = phimoe_config(legacy)
+    assert checkpoint["architectures"] == ["PhimoeForCausalLM"]
+    assert checkpoint["rope_parameters"]["rope_type"] == "longrope"
+    assert "rope_scaling" not in checkpoint
+    assert settings["rope_parameters"]["rope_type"] == "default"
+    assert rotary.short_factor == (1.0, 1.0)
+    assert phimoe_config(checkpoint) == (settings, checkpoint, rotary)
+    assert legacy["rope_scaling"]["type"] == "longrope"
