@@ -245,6 +245,34 @@ Each memory-enabled layer retains completed chunks in `mem_dtype`. During a cach
 
 The three releases share a 263-tensor name and shape inventory with SHA-256 `b53f67a90f78cd85bd4af52fd6339fb276cdbd5c162b6f3fa0a0ae22d6e9f610`. The Instruct and Base v1.1 releases publish PyTorch archives. Supply a local safetensors conversion with the same keys and shapes for those releases. [Base 3B](https://huggingface.co/syzymon/long_llama_3b/tree/1b9bdd9b8308ae0e9a11c666cbd3e4e87517b5a6) · [Instruct 3B](https://huggingface.co/syzymon/long_llama_3b_instruct/tree/8805cbd788e0c76fcd388569596e401d9590f6f5) · [Base 3B v1.1](https://huggingface.co/syzymon/long_llama_3b_v1_1/tree/b5d73c2a73a5f5e85c964cf1c969d04f81c75c04)
 
+## Decode Microsoft GIT with images or video
+
+The standalone `git` route converts causal GIT safetensors to 4-bit AWQ GEMM or GPTQ v2. It packs the six attention and feed-forward projections per decoder layer with groupwise weight-only rounding. The CLIP tower, visual projection, learned frame positions, embeddings, norms and output head stay in floating point.
+
+Supply token IDs and preprocessed `pixel_values` in `[batch, channels, height, width]` format for images or `[batch, frames, channels, height, width]` format for video. For continuous decoding, pass the pixels in `processor_inputs`. For direct cached decoding, pass pixels during prefill and use the returned cache for subsequent text tokens. A 2-D `attention_mask` covers the text sequence.
+
+| Entry point | Before | After |
+| --- | --- | --- |
+| GIT conversion and caption or answer decoding | Integrated GIT loader | Standalone conversion, append cache and continuous dispatch |
+| Text-only requests | Integrated decoder | Shared radix KV pages |
+| Image and video requests | Integrated decoder | Request-private paged KV with separate text positions |
+
+```mermaid
+flowchart LR
+    M[Pixels or video frames] --> V[CLIP vision and learned frame positions]
+    V --> P[Bidirectional visual prefix]
+    T[Prompt token IDs] --> S[Causal text suffix]
+    P --> K[Private paged KV with physical prefix length]
+    S --> K
+    K --> D[Decode using logical text positions]
+```
+
+The packed base checkpoint keeps 197 visual positions per image. The two six-frame releases cache 1,182 visual positions, with a text position table of length 1,024. Separating those offsets preserves the same text positions during prefill and continuation. Image and video requests with identical token IDs still have independent KV pages.
+
+The published image checkpoint has 307 tensors. Both video checkpoints have 313, including six learned temporal tensors published under the historical `git.img_temperal_embedding.*` keys. The sorted name, shape and dtype inventory SHA-256 is `c934a9211861a74df28fa505afb589b8a96b080a8b762d72cbd9c5bdea880e38` for the image and `26576d88d3366e086412aa633a9ca8c8d21ff953e2786f9cc0afe4b758a5e312` for each video release. [GIT Base](https://huggingface.co/microsoft/git-base/tree/1f7fe8444292beb4a259e3a5b6eba440cd5999d4) · [GIT Base VATEX](https://huggingface.co/microsoft/git-base-vatex/tree/623363cef8744c57438ce8d62b30bef1fbbec111) · [GIT Base MSRVTT QA](https://huggingface.co/microsoft/git-base-msrvtt-qa/tree/63507860e967eb797703eb473d51166db176c63d)
+
+The installed standalone wheel converted all three safetensors releases in both formats. On CPU and NVIDIA GB10, its FP32 prefill and cached logits matched eager logits from independently reconstructed packed weights within `2.62e-5` and `1.63e-5`, respectively. Greedy tokens matched in interleaved requests with the same text and distinct media. The GIT Base COCO archive matches the base image checkpoint's tensor inventory and requires a local safetensors import before conversion. [GIT Base COCO](https://huggingface.co/microsoft/git-base-coco/tree/a13141da42abd4a8cbf283601a8104265f537cee)
+
 ## Decode a Whisper segment
 
 Load a packed `WhisperForConditionalGeneration` checkpoint and pass one fixed-length log-Mel segment per request. The processor for that checkpoint determines the number of mel bins and frames. Supply the decoder prefix IDs, including the desired language, task and timestamp-control tokens. Continuous dispatch performs greedy decoding and accepts caller-provided EOS IDs.

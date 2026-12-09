@@ -25,6 +25,11 @@ def llava_vision_config(config):
         }
     if vision.get("model_type", "clip_vision_model") != "clip_vision_model":
         raise ValueError("Standalone LLaVA requires a CLIP vision tower")
+    return clip_vision_config(vision)
+
+
+def clip_vision_config(vision):
+    """Fill the shared CLIP tower defaults for an explicit vision configuration."""
     return {
         "hidden_size": 768,
         "intermediate_size": 3072,
