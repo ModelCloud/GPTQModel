@@ -53,7 +53,9 @@ def starcoder2_config(config):
     config.setdefault("tie_word_embeddings", True)
     config.setdefault("num_key_value_heads", 2)
     config["norm_epsilon"] = _positive_float(config.setdefault("norm_epsilon", 1e-5), "norm_epsilon")
-    config.setdefault("hidden_act", "gelu_pytorch_tanh")
+    act = config.setdefault("hidden_act", "gelu_pytorch_tanh")
+    if act not in ("gelu_pytorch_tanh", "gelu", "relu", "silu"):
+        raise ValueError(f"Unsupported Starcoder2 hidden_act {act!r}")
     return config
 
 
