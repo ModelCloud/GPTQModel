@@ -7,6 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from .attention import repeat_kv, split_heads
+from .hybrid_config import zamba_config
 from .hybrid_decoder import HybridDecoder
 from .llama import _MLP, _positive_int, _RMSNorm, packed_linear
 from .mamba import _convolve, selective_scan
@@ -18,19 +19,19 @@ class _Mixer(nn.Module):
         super().__init__()
         self.index = index
         size = cfg["hidden_size"]
-        inner = size * cfg.get("mamba_expand", 2)
-        self.heads = _positive_int(cfg.get("n_mamba_heads", 2), "n_mamba_heads")
+        inner = size * cfg["mamba_expand"]
+        self.heads = _positive_int(cfg["n_mamba_heads"], "n_mamba_heads")
         if inner % self.heads:
             raise ValueError("Zamba Mamba heads must divide the expanded width")
         dim = inner // self.heads
         self.rank = cfg["mamba_dt_rank"]
-        self.states = cfg.get("mamba_d_state", 16)
-        kernel = cfg.get("mamba_d_conv", 4)
-        bias = cfg.get("mamba_proj_bias", False)
+        self.states = cfg["mamba_d_state"]
+        kernel = cfg["mamba_d_conv"]
+        bias = cfg["mamba_proj_bias"]
         self.in_proj = packed_linear(cfg, size, inner * 2, group, bias)
         self.out_proj = packed_linear(cfg, inner, size, group, bias)
         self.conv1d = nn.Conv1d(
-            inner, inner, kernel, groups=inner, padding=kernel - 1, bias=cfg.get("mamba_conv_bias", True)
+            inner, inner, kernel, groups=inner, padding=kernel - 1, bias=cfg["mamba_conv_bias"]
         )
         self.x_proj_weight = nn.Parameter(torch.empty(self.heads, self.rank + 2 * self.states, dim))
         self.dt_proj_weight = nn.Parameter(torch.empty(self.heads, dim, self.rank))
@@ -155,43 +156,7 @@ class StandaloneZamba(_SharedMemoryDecoder):
         return _Hybrid(cfg, index, group, memory=memory)
 
     def __init__(self, config):
-        cfg = {
-            "rms_norm_eps": 1e-5,
-            "tie_word_embeddings": True,
-            "num_key_value_heads": 16,
-            "hidden_act": "gelu",
-            **config,
-        }
-        if (
-            cfg.get("num_mem_blocks", 1) != 1
-            or cfg.get("use_mem_rope")
-            or cfg.get("mlp_bias")
-            or cfg.get("attention_bias")
-        ):
-            raise ValueError("Zamba requires one shared bias-free non-rotary transformer block")
-        size = cfg["hidden_size"]
-        heads = _positive_int(cfg["num_attention_heads"], "num_attention_heads")
-        if cfg.get("attention_hidden_size") not in (None, 2 * size) or cfg.get("hidden_mamba_act", "silu") != "silu":
-            raise ValueError("Unsupported Zamba memory or Mamba activation configuration")
-        if cfg.get("sliding_window") is not None or cfg["hidden_act"] not in ("silu", "gelu"):
-            raise ValueError("Unsupported Zamba attention window or MLP activation")
-        cfg["attention_head_dim"] = cfg.get("attention_head_dim") or cfg.get("head_dim") or 2 * size // heads
-        cfg["head_dim"] = cfg["attention_head_dim"]
-        if cfg.get("mamba_dt_rank", "auto") == "auto":
-            cfg["mamba_dt_rank"] = (size + 15) // 16
-        layers = cfg["num_hidden_layers"]
-        schedule = cfg.pop("layer_types", None) or cfg.get("layers_block_type")
-        if schedule is None:
-            period = _positive_int(cfg.get("attn_layer_period", 6), "attn_layer_period")
-            offset = cfg.get("attn_layer_offset", 4)
-            schedule = [
-                "hybrid" if i == 2 or (i >= 3 and (i - 3) % period == offset) else "mamba" for i in range(layers)
-            ]
-        if len(schedule) != layers or set(schedule) - {"mamba", "linear_attention", "hybrid"}:
-            raise ValueError("Invalid Zamba layer schedule")
-        cfg["layers_block_type"] = schedule
-        cfg["memory_owners"] = tuple(i for i, t in enumerate(schedule) if t == "hybrid")[:1]
-        super().__init__(cfg)
+        super().__init__(zamba_config(config))
 
     def rotary_embeddings(self, position_ids, dtype):
         return None

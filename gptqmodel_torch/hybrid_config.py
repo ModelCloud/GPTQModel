@@ -212,3 +212,45 @@ def olmo_hybrid_config(config):
             or not 0 <= low < high or config.get("sliding_window") is not None or config.get("mlp_bias")):
         raise ValueError("Unsupported Olmo Hybrid recurrent or attention settings")
     return settings
+
+
+def zamba_config(config):
+    cfg = {
+        "mamba_expand": 2, "n_mamba_heads": 2, "mamba_d_state": 16, "mamba_d_conv": 4,
+        "mamba_proj_bias": False, "mamba_conv_bias": True,
+        "rms_norm_eps": 1e-5,
+        "tie_word_embeddings": True,
+        "num_key_value_heads": 16,
+        "hidden_act": "gelu",
+        **config,
+    }
+    if (
+        cfg.get("num_mem_blocks", 1) != 1
+        or cfg.get("use_mem_rope")
+        or cfg.get("mlp_bias")
+        or cfg.get("attention_bias")
+    ):
+        raise ValueError("Zamba requires one shared bias-free non-rotary transformer block")
+    size = cfg["hidden_size"]
+    heads = _positive_int(cfg["num_attention_heads"], "num_attention_heads")
+    if cfg.get("attention_hidden_size") not in (None, 2 * size) or cfg.get("hidden_mamba_act", "silu") != "silu":
+        raise ValueError("Unsupported Zamba memory or Mamba activation configuration")
+    if cfg.get("sliding_window") is not None or cfg["hidden_act"] not in ("silu", "gelu"):
+        raise ValueError("Unsupported Zamba attention window or MLP activation")
+    cfg["attention_head_dim"] = cfg.get("attention_head_dim") or cfg.get("head_dim") or 2 * size // heads
+    cfg["head_dim"] = cfg["attention_head_dim"]
+    if cfg.get("mamba_dt_rank", "auto") == "auto":
+        cfg["mamba_dt_rank"] = (size + 15) // 16
+    layers = cfg["num_hidden_layers"]
+    schedule = cfg.pop("layer_types", None) or cfg.get("layers_block_type")
+    if schedule is None:
+        period = _positive_int(cfg.get("attn_layer_period", 6), "attn_layer_period")
+        offset = cfg.get("attn_layer_offset", 4)
+        schedule = [
+            "hybrid" if i == 2 or (i >= 3 and (i - 3) % period == offset) else "mamba" for i in range(layers)
+        ]
+    if len(schedule) != layers or set(schedule) - {"mamba", "linear_attention", "hybrid"}:
+        raise ValueError("Invalid Zamba layer schedule")
+    cfg["layers_block_type"] = schedule
+    cfg["memory_owners"] = tuple(i for i, t in enumerate(schedule) if t == "hybrid")[:1]
+    return cfg
