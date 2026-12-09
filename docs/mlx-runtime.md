@@ -415,6 +415,47 @@ R4NX. `AUTO` keeps EXL3 on the Torch backend on Apple Silicon, so select
 `backend="mlx"` explicitly. See
 [EXL3 native decode](exl3-native-decode.md#apple-silicon-mlxmetal).
 
+### EXL3 regularization reductions
+
+EXL3's per-channel and per-input scales are blockwise RMS reductions over the
+FP32 weight, and the regularizer calls both on every projection. The Metal
+reduction used to run one thread per column (or one 32-thread threadgroup per
+row), which leaves most of the GPU idle on a 5120x12288 matrix: it moved about
+110 GB/s of a 1.2 TB/s memory system.
+
+Both axes now expose every 32-wide block to the GPU. `axis=0` launches one
+thread per `(column, 32-row block)` and a second launch adds the block totals
+in order; `axis=1` puts eight warps on one row, each reducing one 32-column
+block with the same 16/8/4/2/1 shuffle tree. The accumulation order is
+unchanged, so the scales are **bit-identical** to the previous kernels. The
+full-matrix `isfinite` scan that gated the call is gone as well: non-finite
+inputs propagate through the reduction into the output, and a single check on
+the small result keeps the same `ValueError`.
+
+| Projection (EXL3 matrix) | Axis | Before | After | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| 5120x12288 (`q_proj`) | 0 | 2.27 ms | **0.90 ms** | **2.51x** |
+| 5120x12288 (`q_proj`) | 1 | 2.28 ms | **0.90 ms** | **2.55x** |
+| 5120x10240 (`in_proj_qkv`) | 0 | 2.54 ms | **0.91 ms** | **2.78x** |
+| 5120x10240 (`in_proj_qkv`) | 1 | 1.93 ms | **0.80 ms** | **2.43x** |
+| 6144x5120 (`o_proj`) | 0 | 1.49 ms | **0.58 ms** | **2.56x** |
+| 6144x5120 (`o_proj`) | 1 | 1.34 ms | **0.56 ms** | **2.40x** |
+| 5120x17408 (`gate_proj`) | 0 | 3.08 ms | **1.21 ms** | **2.54x** |
+| 5120x17408 (`gate_proj`) | 1 | 3.15 ms | **1.18 ms** | **2.67x** |
+| 17408x5120 (`down_proj`) | 0 | 3.56 ms | **1.23 ms** | **2.90x** |
+| 17408x5120 (`down_proj`) | 1 | 3.18 ms | **1.17 ms** | **2.72x** |
+| 5120x1024 (`k_proj`) | 0 | 0.55 ms | **0.25 ms** | **2.19x** |
+| 5120x1024 (`k_proj`) | 1 | 0.48 ms | **0.25 ms** | **1.93x** |
+
+Measured on an M5 Ultra with MLX 0.32.5; the scales are bit-identical to the
+serial block order (a regression test pins them to two ULPs, the spread of
+Metal's approximate `sqrt`).
+
+On the whole regularizer (`exl3_regularize_transforms_mlx`, both reductions
+plus the output and input transforms) that is 1.36-1.54x per projection:
+`q_proj` 8.74 to 5.89 ms, `gate_proj` 11.88 to 7.91 ms and `down_proj` 12.18
+to 7.88 ms.
+
 ### TT block-float linear and embedding dispatch
 
 `MlxTTBlockfloatLinear` and `MlxTTBlockfloatEmbedding` read the Tenstorrent
