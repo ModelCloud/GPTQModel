@@ -523,17 +523,11 @@ def _as_namespace(config_like):
     return config_like
 
 
-def _parse_maybe_list(value: str | int, length: int) -> list[int]:
-    if isinstance(value, str) and "-" in value:
-        return [int(x) for x in value.split("-")]
-    return [int(value)] * length
-
-
 def _build_speech_embeddings(config) -> nn.ModuleList:
     audio_channels = config.audio_channels
     input_local_dim = config.input_local_dim
-    speech_empty_ids = _parse_maybe_list(config.speech_zeroemb_idx, audio_channels)
-    speech_vocab_sizes = _parse_maybe_list(config.speech_vocab_size, audio_channels)
+    speech_empty_ids = config.speech_zeroemb_idx
+    speech_vocab_sizes = config.speech_vocab_size
     return nn.ModuleList(
         [
             nn.Embedding(speech_vocab_sizes[i], input_local_dim, padding_idx=speech_empty_ids[i])
@@ -793,14 +787,14 @@ class MiMoVisionTransformer(nn.Module):
         hidden_size = config.hidden_size
         depth = config.depth
         num_heads = config.num_heads
-        num_kv_heads = getattr(config, "num_key_value_heads", num_heads)
-        head_dim = getattr(config, "qk_channels", 64)
-        spatial_merge_size = getattr(config, "spatial_merge_size", 2)
-        rms_norm_eps = getattr(config, "rms_norm_eps", 1e-6)
-        self.fullatt_block_indexes = getattr(config, "fullatt_block_indexes", [])
-        use_sink = getattr(config, "use_sink", False)
-        visual_token_window_size = getattr(config, "visual_token_window_size", -1)
-        self.vit_window_attn_types = getattr(config, "vit_window_attn_types", None) or [-1] * depth
+        num_kv_heads = config.num_key_value_heads
+        head_dim = config.qk_channels
+        spatial_merge_size = config.spatial_merge_size
+        rms_norm_eps = config.rms_norm_eps
+        self.fullatt_block_indexes = config.fullatt_block_indexes
+        use_sink = config.use_sink
+        visual_token_window_size = config.visual_token_window_size
+        self.vit_window_attn_types = config.vit_window_attn_types
 
         self.spatial_merge_size = spatial_merge_size
         self.spatial_merge_unit = spatial_merge_size * spatial_merge_size
@@ -808,7 +802,7 @@ class MiMoVisionTransformer(nn.Module):
         self.patch_embed = MiMoVisionPatchEmbed(
             patch_size=config.patch_size,
             temporal_patch_size=config.temporal_patch_size,
-            in_channels=getattr(config, "in_channels", None) or getattr(config, "in_chans", 3),
+            in_channels=config.in_channels,
             embed_dim=hidden_size,
         )
 
@@ -944,7 +938,7 @@ class MiMoAudioEncoder(nn.Module):
         self.group_size = config.group_size
         self.input_local_dim = config.input_local_dim
         self.out_hidden_size = config.out_hidden_size
-        self.input_full_attention = getattr(config, "input_full_attention", True)
+        self.input_full_attention = config.input_full_attention
 
         input_local_config = Qwen2Config(
             hidden_size=config.input_local_dim,
@@ -952,17 +946,17 @@ class MiMoAudioEncoder(nn.Module):
             num_attention_heads=config.input_local_attn_heads,
             num_key_value_heads=config.input_local_attn_heads,
             intermediate_size=config.input_local_intermediate_size,
-            attention_dropout=getattr(config, "input_local_hidden_dropout", 0.0),
-            rope_theta=getattr(config, "rope_theta", 640000.0),
-            partial_rotary_factor=getattr(config, "partial_rotary_factor", 1.0),
+            attention_dropout=config.input_local_hidden_dropout,
+            rope_theta=config.rope_theta,
+            partial_rotary_factor=config.partial_rotary_factor,
         )
         self.input_local_transformer = Qwen2Model(input_local_config)
 
-        if not getattr(config, "add_post_norm", True):
+        if not config.add_post_norm:
             self.input_local_transformer.norm = nn.Identity()
 
         proj_in = self.input_local_dim * self.group_size
-        projection_layers = getattr(config, "projection_layers", 2)
+        projection_layers = config.projection_layers
         if projection_layers == 1:
             self.projection = nn.Linear(proj_in, self.out_hidden_size, bias=False)
         elif projection_layers == 2:

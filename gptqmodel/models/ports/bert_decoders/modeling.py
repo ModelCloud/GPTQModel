@@ -37,12 +37,15 @@ class _AbsoluteEmbeddings(nn.Module):
     def __init__(self, config, width):
         super().__init__()
         self.word_embeddings = nn.Embedding(config.vocab_size, width, padding_idx=config.pad_token_id)
-        self.scale = width**0.5 if getattr(config, "rescale_embeddings", False) else 1.0
+        self.scale = width**0.5 if config.rescale_embeddings else 1.0
+        self.position_embeddings = None
+        self.token_type_embeddings = None
+        self.task_type_embeddings = None
         if config.model_type != "roformer":
             self.position_embeddings = nn.Embedding(config.max_position_embeddings, width)
         if config.model_type != "bert-generation":
             self.token_type_embeddings = nn.Embedding(config.type_vocab_size, width)
-        if getattr(config, "use_task_id", False):
+        if config.use_task_id:
             self.task_type_embeddings = nn.Embedding(config.task_type_vocab_size, width)
         self.LayerNorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.dropout = nn.Dropout(config.hidden_dropout_prob)
@@ -51,11 +54,10 @@ class _AbsoluteEmbeddings(nn.Module):
         hidden = self.word_embeddings(input_ids) if inputs_embeds is None else inputs_embeds
         if self.scale != 1.0:
             hidden = hidden * self.scale
-        for name, ids in (("token_type_embeddings", token_type_ids), ("task_type_embeddings", task_type_ids)):
-            bank = getattr(self, name, None)
+        for bank, ids in ((self.token_type_embeddings, token_type_ids), (self.task_type_embeddings, task_type_ids)):
             if bank is not None:
                 hidden = hidden + bank.weight[0] if ids is None else hidden + bank(ids)
-        if hasattr(self, "position_embeddings"):
+        if self.position_embeddings is not None:
             hidden = hidden + self.position_embeddings(position_ids)
         return self.dropout(self.LayerNorm(hidden))
 

@@ -63,6 +63,14 @@ def _to_plain_dict(value):
     raise TypeError(f"Unsupported config value type: {type(value)!r}")
 
 
+def _speech_channels(value, count):
+    if isinstance(value, (list, tuple)):
+        return [int(item) for item in value]
+    if isinstance(value, str) and "-" in value:
+        return [int(item) for item in value.split("-")]
+    return [int(value)] * count
+
+
 class MiMoV2Config(PretrainedConfig):
 
     model_type = "mimo_v2"
@@ -221,9 +229,29 @@ class MiMoV2Config(PretrainedConfig):
             raise ValueError("moe_layer_freq length must match num_hidden_layers")
         self.moe_layer_freq = moe_layer_freq
 
-        self.vision_config = _to_plain_dict(vision_config)
+        self.vision_config = vision = _to_plain_dict(vision_config)
+        if vision:
+            vision.setdefault("num_key_value_heads", vision["num_heads"])
+            vision.setdefault("qk_channels", 64)
+            vision.setdefault("spatial_merge_size", 2)
+            vision.setdefault("rms_norm_eps", 1e-6)
+            vision.setdefault("fullatt_block_indexes", [])
+            vision.setdefault("use_sink", False)
+            vision.setdefault("visual_token_window_size", -1)
+            vision["vit_window_attn_types"] = vision.get("vit_window_attn_types") or [-1] * vision["depth"]
+            vision["in_channels"] = vision.get("in_channels") or vision.get("in_chans", 3)
         self.audio_config = _to_plain_dict(audio_config)
+        if self.audio_config:
+            self.audio_config.setdefault("input_full_attention", True)
+            self.audio_config.setdefault("input_local_hidden_dropout", 0.0)
+            self.audio_config.setdefault("rope_theta", 640000.0)
+            self.audio_config.setdefault("partial_rotary_factor", 1.0)
+            self.audio_config.setdefault("add_post_norm", True)
+            self.audio_config.setdefault("projection_layers", 2)
         self.processor_config = _to_plain_dict(processor_config)
+        if self.audio_config:
+            for field in ("speech_zeroemb_idx", "speech_vocab_size"):
+                self.audio_config[field] = _speech_channels(self.audio_config[field], self.audio_config["audio_channels"])
         self.image_token_id = image_token_id
         self.video_token_id = video_token_id
         self.vision_start_token_id = vision_start_token_id

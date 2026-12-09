@@ -17,6 +17,7 @@ class Qwen2VLTextModel(MultimodalTextModel, Qwen2VLPreTrainedModel):
 
 
 class Qwen2VisionTransformerPretrainedModel(PackedVisionModel, Qwen2VLPreTrainedModel):
+    windowed = False
     config_class = Qwen2VLVisionConfig
 
 
