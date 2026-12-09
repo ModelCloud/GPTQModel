@@ -34,6 +34,8 @@ import torch.nn.functional as F
 from torch import nn
 from transformers.integrations import use_experts_implementation
 
+from gptqmodel_torch.inkling2_layers import Inkling2LoopSoftcap, Inkling2LoopSoftcappedSwiGLU
+
 from ....utils.nvfp4_triton import (
     dequant_mxfp8,
     dequant_nvfp4,
@@ -42,36 +44,6 @@ from ....utils.nvfp4_triton import (
     scaled_wxa16_available,
 )
 from ....utils.refusion import RefusionContractError, assert_refusable
-
-
-class Inkling2LoopSoftcap(nn.Module):
-    """``softcap * tanh(x / softcap)``: bounds a projection without changing its sign."""
-
-    def __init__(self, softcap: float):
-        super().__init__()
-        self.softcap = softcap
-
-    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        return torch.tanh(hidden_states / self.softcap) * self.softcap
-
-
-class Inkling2LoopSoftcappedSwiGLU(nn.Module):
-    """SwiGLU whose gate sigmoid sees the raw gate while both factors stay bounded."""
-
-    def __init__(self, gate_softcap: float, up_softcap: float):
-        super().__init__()
-        self.gate_softcap = Inkling2LoopSoftcap(gate_softcap)
-        self.up_softcap = Inkling2LoopSoftcap(up_softcap)
-
-    def forward(
-        self, gate: torch.Tensor, up: torch.Tensor, routing_weight: Optional[torch.Tensor] = None
-    ) -> torch.Tensor:
-        dtype = gate.dtype
-        gate, up = gate.float(), up.float()
-        activated = self.gate_softcap(gate) * torch.sigmoid(gate) * self.up_softcap(up)
-        if routing_weight is not None:
-            activated = activated * routing_weight.float()
-        return activated.to(dtype)
 
 
 def _expert_activation(config) -> Inkling2LoopSoftcappedSwiGLU:

@@ -773,6 +773,8 @@ _DECODERS = {
     "bloom": (".bloom", "StandaloneBloom"),
     "brumby": (".brumby", "StandaloneBrumby"),
     "hrm_text": (".hrm_text", "StandaloneHrmText"),
+    "inkling2_text": (".inkling2_text", "StandaloneInkling2Text"),
+    "inkling2_loop_text": (".inkling2_text", "StandaloneInkling2LoopText"),
     "diffllama": (".diffllama", "StandaloneDiffLlama"),
     "doge": (".doge", "StandaloneDoge"),
     "dots1": (".dots1", "StandaloneDots1"),
