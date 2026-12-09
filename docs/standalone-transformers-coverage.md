@@ -30,6 +30,29 @@ with torch.inference_mode():
     logits = model(input_ids=torch.tensor([[1, 2, 3]])).logits
 ```
 
+## Ricursive Ripple
+
+The `ricursive` route converts the BF16 Ripple-65B Preview and Base Preview checkpoint layouts to INT4 AWQ GEMM or GPTQ v2. Sequential GPTQ accepts unpadded token IDs and records the blended value projection input independently of query and key. Both BF16 releases contain 1,203 tensors, including 640 packable projections. Their canonical tensor name and shape SHA-256 is `42ea993abc96d415e59d0e3a7c50798541f952a7e9aaa34b45a980fbc9ba715e`. [Pinned Preview](https://huggingface.co/ricursiveAI/Ripple-65B-Preview/tree/d58dbcf43344e27494a40cec6727e180450f4a6b) · [Pinned Base Preview](https://huggingface.co/ricursiveAI/Ripple-65B-Base-Preview/tree/6187d1108a25fcc31681ec942ec3c581721b9fe1)
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| BF16 checkpoint conversion | Integrated quantizer | Weight-only AWQ GEMM and GPTQ v2, plus calibrated GPTQ |
+| Packed causal decoding | Integrated Ripple loader | CPU and CUDA append, continuous dispatch, and radix reuse |
+
+```mermaid
+flowchart LR
+    A[Scaled token embeddings] --> B[Decoder residual stream]
+    A --> C[ripple_value_input]
+    B --> C
+    C --> D[Value projection]
+    B --> E[Query, key, and gate projections]
+    D --> F[Full or sliding KV pages]
+    E --> F
+    F --> G[ContinuousDispatch]
+```
+
+Global layers omit rotary position transforms. Local layers rotate Q and K in FP32 with checkpoint-precision sine and cosine tables, then use the configured sliding window. The value projection blends each token's original scaled embedding with the layer input after normalization. Run checkpoint conversion against the BF16 release directory. The publisher's NVFP4 release uses a different packed format.
+
 ## Tokenize text from local checkpoint assets
 
 Build `tokenicer-serialized` from the Tokenicer source and install the resulting wheel in the standalone environment. Install the wheel with its `native` extra for binary SentencePiece models or tiktoken-compatible rank files. [Tokenicer standalone wheel instructions](https://github.com/ModelCloud/Tokenicer/blob/492421262c0a92166e4f236257aed5e17694a1e2/docs/tokenizer-engines.md#standalone-wheel)

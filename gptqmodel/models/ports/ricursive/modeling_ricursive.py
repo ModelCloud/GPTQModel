@@ -22,6 +22,10 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
+from gptqmodel_torch.llama_layers import clamped_glu
+from gptqmodel_torch.nn import rms_norm
+from gptqmodel_torch.ricursive import ripple_attention_gate, ripple_rotary, ripple_value_input
+
 from .configuration_ricursive import RicursiveConfig
 
 
@@ -37,11 +41,7 @@ class RicursiveRMSNorm(nn.Module):
         self.eps = eps
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        input_dtype = hidden_states.dtype
-        hidden_states = hidden_states.float()
-        variance = hidden_states.pow(2).mean(-1, keepdim=True)
-        hidden_states = hidden_states * torch.rsqrt(variance + self.eps)
-        return self.weight * hidden_states.to(input_dtype)
+        return self.weight * rms_norm(hidden_states, self.eps)
 
 
 class RicursiveRotaryEmbedding(nn.Module):
@@ -70,27 +70,14 @@ class RicursiveRotaryEmbedding(nn.Module):
         return cos.to(dtype=x.dtype), sin.to(dtype=x.dtype)
 
 
-def rotate_half(x: torch.Tensor) -> torch.Tensor:
-    x1 = x[..., : x.shape[-1] // 2]
-    x2 = x[..., x.shape[-1] // 2 :]
-    return torch.cat((-x2, x1), dim=-1)
-
-
 def apply_rotary_pos_emb(
     q: torch.Tensor,
     k: torch.Tensor,
     cos: torch.Tensor,
     sin: torch.Tensor,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
-    cos = cos.unsqueeze(1)  # (B, 1, T, dim)
-    sin = sin.unsqueeze(1)  # (B, 1, T, dim)
-    # OLMo-core applies RoPE in full precision (float32) for numerical stability
-    orig_dtype = q.dtype
-    q_float, k_float = q.float(), k.float()
-    cos_float, sin_float = cos.float(), sin.float()
-    q_embed = (q_float * cos_float) + (rotate_half(q_float) * sin_float)
-    k_embed = (k_float * cos_float) + (rotate_half(k_float) * sin_float)
-    return q_embed.to(orig_dtype), k_embed.to(orig_dtype)
+    cos, sin = cos.unsqueeze(1), sin.unsqueeze(1)
+    return ripple_rotary(q, cos, sin), ripple_rotary(k, cos, sin)
 
 
 def repeat_kv(hidden_states: torch.Tensor, n_rep: int) -> torch.Tensor:
@@ -153,10 +140,7 @@ class RicursiveAttention(nn.Module):
         if value_residual is not None:
             if not self.config.use_valres:
                 raise RuntimeError("value_residual was supplied but config.use_valres is false")
-            blend = torch.sigmoid(self.value_res_lambda[0]).to(dtype=hidden_states.dtype)
-            value_states = torch.lerp(
-                value_residual.to(dtype=hidden_states.dtype), hidden_states, blend
-            )
+            value_states = ripple_value_input(hidden_states, value_residual, self.value_res_lambda)
         v = self.v_proj(value_states)
 
         # Infer rank-local head counts from projections after tensor parallel sharding.
@@ -211,17 +195,13 @@ class RicursiveAttention(nn.Module):
                 attn_weights = F.softmax(scores, dim=-1).nan_to_num().to(q.dtype)
 
         # (B, n_heads, T, head_dim) -> (B, T, n_heads * head_dim)
-        attn_output = attn_output.transpose(1, 2).contiguous()
+        attn_output = attn_output.transpose(1, 2).contiguous().view(bsz, q_len, -1)
 
         # Gated attention: output * sigmoid(g_proj(input))
         if self.config.use_gated_attention:
-            gate = self.g_proj(hidden_states)
-            if self.config.gate_full_precision:
-                gate = gate.float()
-            gate = torch.sigmoid(gate).to(attn_output.dtype)
-            attn_output = attn_output.view(bsz, q_len, -1) * gate
-        else:
-            attn_output = attn_output.view(bsz, q_len, -1)
+            attn_output = ripple_attention_gate(
+                attn_output, self.g_proj(hidden_states), self.config.gate_full_precision,
+            )
 
         # Output projection
         attn_output = self.o_proj(attn_output)
@@ -242,8 +222,7 @@ class RicursiveMLP(nn.Module):
         gate = self.gate_proj(x)
         up = self.up_proj(x)
         if self.clamp_threshold:
-            gate = gate.clamp(min=None, max=self.clamp_threshold)
-            up = up.clamp(min=-self.clamp_threshold, max=self.clamp_threshold)
+            return self.down_proj(clamped_glu(gate, up, F.silu, self.clamp_threshold))
         return self.down_proj(F.silu(gate) * up)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
