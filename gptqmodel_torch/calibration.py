@@ -246,6 +246,17 @@ class _K2HorizonPlan(_RoutedGatedPlan):
         return (*phases, _CalibrationPhase((("self_attn.o_proj",),)), *super().replay_phases(layer)[2:])
 
 
+class _JetMoePlan(CalibrationPlan):
+    def replay_phases(self, layer):
+        phases = [_CalibrationPhase((("self_attention.kv_proj",),))]
+        for path in ("self_attention.experts", "mlp"):
+            pair = layer.get_submodule(path)
+            for name in ("input_linear", "output_linear"):
+                groups = tuple((f"{path}.{name}.{i}.linear",) for i in range(len(getattr(pair, name))))
+                phases.append(_CalibrationPhase(groups, expert=True))
+        return tuple(phases)
+
+
 class _MlaPlan(_RoutedGatedPlan):
     def attention_groups(self, layer):
         indexer = getattr(layer.self_attn, "indexer", None)
@@ -421,6 +432,7 @@ _CALIBRATION_PLANS.update({
     "persimmon": CalibrationPlan((("self_attn.query_key_value",), ("self_attn.dense",), *_FUSED_MLP)),
     "phi": CalibrationPlan(((*_GROUPS[0], "mlp.fc1"), ("self_attn.dense",), ("mlp.fc2",))),
     "internlm2": CalibrationPlan((("attention.wqkv",), ("attention.wo",), ("feed_forward.w1", "feed_forward.w3"), ("feed_forward.w2",))),
+    "jetmoe": _JetMoePlan(),
     "phi3": CalibrationPlan((("self_attn.qkv_proj",), *_GROUPS[1:])),
     "recurrent_gemma": _GriffinPlan(),
     "starcoder2": CalibrationPlan((*_GROUPS[:2], ("mlp.c_fc",), ("mlp.c_proj",))),

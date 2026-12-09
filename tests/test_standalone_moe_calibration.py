@@ -117,15 +117,15 @@ def _write_source(root, *, fused):
     return source
 
 
-def _column_groups(rows):
+def _column_groups(rows, group_size=_GROUP):
     energy = torch.cat([sample.flatten(0, -2) for sample in rows]).double().square().sum(dim=0)
     order = energy.argsort(descending=True, stable=True)
     result = torch.empty(order.numel(), dtype=torch.int32)
-    result[order] = torch.arange(order.numel(), dtype=torch.int32) // _GROUP
+    result[order] = torch.arange(order.numel(), dtype=torch.int32) // group_size
     return result
 
 
-def _capture_inputs(model, owners):
+def _capture_inputs(model, owners, samples=_SAMPLES):
     inputs = defaultdict(list)
 
     def capture(path):
@@ -133,7 +133,7 @@ def _capture_inputs(model, owners):
 
     hooks = [model.get_submodule(path).register_forward_pre_hook(capture(path)) for path in owners]
     try:
-        for sample in _SAMPLES:
+        for sample in samples:
             model(torch.tensor([sample]))
     finally:
         for hook in hooks:
