@@ -38,6 +38,12 @@ class JetMoeConfig(LlamaConfig):
     initializer_range: float = 0.01
     sliding_window = None
 
+    @classmethod
+    def from_dict(cls, config_dict, **kwargs):
+        from gptqmodel_torch.jetmoe import normalize_jetmoe_config
+
+        return super().from_dict(normalize_jetmoe_config(config_dict), **kwargs)
+
     def __post_init__(self, **kwargs):
         self.num_attention_heads = self.num_key_value_heads * self.num_experts_per_tok
         self.head_dim = self.kv_channels

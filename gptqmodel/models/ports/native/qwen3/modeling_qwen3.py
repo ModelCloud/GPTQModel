@@ -85,7 +85,8 @@ class Qwen3Attention(nn.Module):
         self.scaling = self.head_dim ** -0.5
         self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
         self.attention_dropout = config.attention_dropout
-        self.layer_type = config.layer_types[layer_idx]
+        layer_types = getattr(config, "layer_types", None)
+        self.layer_type = layer_types[layer_idx] if layer_types is not None else None
         self.sliding_window = config.sliding_window if self.layer_type == "sliding_attention" else None
         self.is_causal = True
         query_width = config.num_attention_heads * self.head_dim

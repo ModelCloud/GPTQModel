@@ -3,13 +3,12 @@
 import json
 from importlib import import_module
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 import torch
 
 from gptqmodel.models.dispatch import resolve_dispatch_model
-from gptqmodel_torch.dispatch import _BatchCache, _Page
+from gptqmodel_torch.dispatch import _BatchCache, _Page, _Request
 
 
 def build(family, layout):
@@ -76,7 +75,7 @@ def test_reordered_paged_tokens_match_dense_logits(family, layout):
     call = resolve_dispatch_model(model)
     assert not call.replay_prefix
     ids = torch.tensor([[1, 4, 7, 13, 2, 6], [1, 5, 3, 4, 9, 8]])
-    rows = [SimpleNamespace(position=0, pages=[], prompt_length=3) for _ in ids]
+    rows = [_Request(row.tolist(), 1, frozenset(), prompt_length=3) for row in ids]
     depth = model.config.get_text_config().num_hidden_layers
     for i in range(ids.shape[1]):
         order = [0, 1] if i % 2 == 0 else [1, 0]
@@ -90,7 +89,7 @@ def test_reordered_paged_tokens_match_dense_logits(family, layout):
         )
         reference = model(input_ids=ids[order, : i + 1], use_cache=False)
         torch.testing.assert_close(actual.logits[:, -1], reference.logits[:, -1], rtol=2e-4, atol=5e-6)
-    assert all(any(page.layers for page in req.pages) for req in rows)
+    assert all(req.sequence_state or any(page.layers for page in req.pages) for req in rows)
 
 
 @pytest.mark.parametrize("family", ["sensenova_loop", "agnes"])

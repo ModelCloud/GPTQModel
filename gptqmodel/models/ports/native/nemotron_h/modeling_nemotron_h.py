@@ -158,6 +158,7 @@ class NemotronHBlock(GradientCheckpointingLayer):
 
 class NemotronHPreTrainedModel(deepseek.DeepseekV3PreTrainedModel):
     _keep_in_fp32_modules_strict = ["e_score_correction_bias", "gate.weight"]
+    _keys_to_ignore_on_load_unexpected = [r"^mtp\."]
 
     config_class = NemotronHConfig
     _no_split_modules = ["NemotronHBlock"]
@@ -182,6 +183,7 @@ class NemotronHModel(NemotronHPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
+        self.has_cache_layers = any(kind in ("full_attention", "linear_attention") for kind in config.layer_types)
         self.embeddings = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(NemotronHBlock(config, i) for i in range(config.num_hidden_layers))
         self.norm_f = NemotronHRMSNorm(config.hidden_size, config.layer_norm_epsilon)

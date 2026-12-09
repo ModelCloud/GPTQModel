@@ -44,6 +44,29 @@ def _dense(tmp_path, tied=False):
     return source, weights
 
 
+def test_quantize_checkpoint_preserves_legacy_tokenizer_assets(tmp_path):
+    source, weights = _dense(tmp_path)
+    save_file(weights, source / "model.safetensors")
+    assets = {
+        "tokenizer.json": b'{"model": {"type": "BPE"}}\n',
+        "qwen.tiktoken": b"YQ== 0\n",
+        "spiece.model": b"\x00\x01\x80",
+        "sentencepiece.bpe.model": b"\x00\x02\x81",
+        "source.spm": b"\x00\x03\x82",
+        "target.spm": b"\x00\x04\x83",
+        "target_vocab.json": b'{"<unk>": 0, "a": 1}\n',
+    }
+    for name, contents in assets.items():
+        (source / name).write_bytes(contents)
+    (source / "tokenization_qwen.py").write_text("raise RuntimeError('unexpected checkpoint code')\n")
+
+    packed = checkpoint.quantize_checkpoint(source, tmp_path / "packed", group_size=16)
+
+    actual = {path.name: path.read_bytes() for path in packed.iterdir() if path.name in assets}
+    assert actual == assets
+    assert not (packed / "tokenization_qwen.py").exists()
+
+
 def test_sharded_checkpoint_must_match_index_names_and_paths(tmp_path):
     source = tmp_path / "source"
     source.mkdir()
@@ -223,3 +246,35 @@ def test_standalone_checkpoint_index_uses_the_model_weight_materialization_budge
     assert explicit.limits.max_materialized_bytes == 4096
     with pytest.raises(ValueError, match="max_materialized_bytes"):
         list(explicit.load(["embed.weight"], zero_copy=False))
+
+
+def test_standalone_checkpoint_streams_shards_beyond_the_reader_tensor_budget(tmp_path, monkeypatch):
+    from datashoal.safetensors import TensorLimits
+
+    from gptqmodel_torch import datashoal_limits
+
+    values = {f"layer.{i}.weight": torch.full((4,), i, dtype=torch.float32) for i in range(6)}
+    weight_map = {}
+    for start in range(0, 6, 2):
+        filename = f"model-{start}.safetensors"
+        shard = {name: values[name] for name in tuple(values)[start : start + 2]}
+        save_file(shard, tmp_path / filename)
+        weight_map.update(dict.fromkeys(shard, filename))
+    (tmp_path / "model.safetensors.index.json").write_text(json.dumps({"weight_map": weight_map}))
+    monkeypatch.setattr(datashoal_limits, "model_weight_limits", lambda: TensorLimits(max_tensors=2))
+
+    loaded = dict(checkpoint.checkpoint_tensors(tmp_path))
+    assert loaded.keys() == values.keys()
+    for name, value in values.items():
+        assert torch.equal(loaded[name], value)
+
+    files = [str(tmp_path / name) for name in dict.fromkeys(weight_map.values())]
+    index = checkpoint.CheckpointIndex(files, limits=TensorLimits())
+    selected = iter(tuple(values)[::-2])
+    limits = replace(index.limits, max_tensors=2)
+    loaded = {ref.name: value for ref, value in index.load(selected, limits=limits, zero_copy=False)}
+    assert tuple(loaded) == ("layer.5.weight", "layer.3.weight", "layer.1.weight")
+    for name, value in loaded.items():
+        assert torch.equal(value, values[name])
+    with pytest.raises(ValueError, match="Too many tensor references in one shard"):
+        list(index.load(["layer.0.weight"] * 3, limits=limits))

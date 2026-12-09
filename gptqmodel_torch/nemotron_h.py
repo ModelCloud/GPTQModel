@@ -17,6 +17,9 @@ from .mixtral import apply_experts, normalize_expert_index
 from .mla import deepseek_v3_topk
 
 
+_MOE_BLOCK_FIELDS = ("moe_intermediate_size", "num_experts_per_tok")
+
+
 def _mlp(config, group, width, intermediate, bias):
     return _TwoProjectionMLP(
         dict(
@@ -31,6 +34,9 @@ def _mlp(config, group, width, intermediate, bias):
 
 
 class _MoE(nn.Module):
+    preserve_expert_bias = False
+    wide_expert_sum = False
+
     def __init__(self, c, group):
         super().__init__()
         width = c["hidden_size"]
@@ -45,7 +51,9 @@ class _MoE(nn.Module):
         self.routing = (groups, keep, top_k, c["norm_topk_prob"], c["routed_scaling_factor"])
         self.gate = nn.Linear(width, count, bias=False)
         self.gate.register_buffer("e_score_correction_bias", torch.zeros(count))
-        self.experts = nn.ModuleList(_mlp(c, group, latent, c["moe_intermediate_size"], False) for _ in range(count))
+        self.experts = nn.ModuleList(
+            _mlp(c, group, latent, c["moe_intermediate_size"], bias and self.preserve_expert_bias) for _ in range(count)
+        )
         self.shared_experts = _mlp(c, group, width, c["moe_shared_expert_intermediate_size"], bias)
         self.fc1_latent_proj = self.fc2_latent_proj = nn.Identity()
         if c.get("moe_latent_size") is not None:
@@ -57,11 +65,16 @@ class _MoE(nn.Module):
         weights, indices = deepseek_v3_topk(
             F.linear(tokens.float(), self.gate.weight.float()), self.gate.e_score_correction_bias, *self.routing
         )
-        routed = apply_experts(self.fc1_latent_proj(tokens), self.experts, indices, weights)
+        latent = self.fc1_latent_proj(tokens)
+        accumulation_dtype = weights.dtype if self.wide_expert_sum else None
+        routed = apply_experts(latent, self.experts, indices, weights, accumulation_dtype=accumulation_dtype)
+        routed = routed.to(latent.dtype)
         return self.shared_experts(hidden) + self.fc2_latent_proj(routed).reshape_as(hidden)
 
 
 class _Block(nn.Module):
+    moe_class = _MoE
+
     def __init__(self, c, index, heads, kv_heads, head_dim, group):
         super().__init__()
         self.block_type = c["layers_block_type"][index]
@@ -83,7 +96,7 @@ class _Block(nn.Module):
         elif self.block_type == "full_attention":
             self.mixer = _Attention(c, index, heads, kv_heads, head_dim, group)
         elif self.block_type == "moe":
-            self.mixer = _MoE(c, group)
+            self.mixer = self.moe_class(c, group)
         else:
             self.mixer = _mlp(c, group, c["hidden_size"], c["intermediate_size"], c["mlp_bias"])
 
@@ -105,6 +118,7 @@ class StandaloneNemotronH(HybridDecoder):
     token_embedding_name = "embeddings"
     tied_embedding_key = "model.embeddings.weight"
     keep_in_fp32 = ("e_score_correction_bias",)
+    expert_widths_by_layer = None
 
     def __init__(self, config):
         cfg = {
@@ -197,4 +211,62 @@ class StandaloneNemotronH(HybridDecoder):
             "Nemotron-H",
             module="mixer",
             gated=False,
+            inner_by_layer=self.expert_widths_by_layer,
         )
+
+
+class _PuzzleMoE(_MoE):
+    preserve_expert_bias = True
+    wide_expert_sum = True
+
+
+class _PuzzleBlock(_Block):
+    moe_class = _PuzzleMoE
+
+    def __init__(self, config, index, heads, kv_heads, head_dim, group):
+        blocks = config.get("block_configs")
+        block = blocks[index] if blocks is not None else None
+        if block is not None and block["block_type"] == "moe":
+            config = dict(config, **{key: block[key] for key in _MOE_BLOCK_FIELDS if block.get(key) is not None})
+        super().__init__(config, index, heads, kv_heads, head_dim, group)
+
+
+class StandaloneNemotronHPuzzle(StandaloneNemotronH):
+    family = "nemotron_h_puzzle"
+    layer_class = _PuzzleBlock
+
+    def __init__(self, config):
+        blocks = config.get("block_configs")
+        draft = config.get("mtp_block_configs")
+        mtp = config.get("num_nextn_predict_layers", int(bool(draft)))
+        if type(mtp) is not int or mtp not in (0, 1):
+            raise ValueError("Nemotron-H Puzzle expects at most one draft predictor")
+        if draft and (not mtp or not isinstance(draft, list) or len(draft) != 2 or any(
+            not isinstance(block, dict) or block.get("block_type") != kind
+            for block, kind in zip(draft, ("attention", "moe"))
+        )):
+            raise ValueError("Nemotron-H Puzzle expects draft attention followed by MoE")
+        settings = dict(
+            config, num_nextn_predict_layers=0, use_bias=config.get("attention_bias", config.get("use_bias", False)),
+        )
+        if blocks is not None:
+            kinds = ("mamba", "attention", "moe")
+            if not isinstance(blocks, list) or not blocks or any(
+                not isinstance(block, dict) or block.get("block_type") not in kinds for block in blocks
+            ):
+                raise ValueError("Nemotron-H Puzzle requires an ordered list of Mamba, attention or MoE blocks")
+            for block in blocks:
+                allowed = {"block_type", *_MOE_BLOCK_FIELDS} if block["block_type"] == "moe" else {"block_type"}
+                if block.keys() - allowed:
+                    raise ValueError("Unsupported Nemotron-H Puzzle block options")
+                for field in _MOE_BLOCK_FIELDS:
+                    if block.get(field) is not None:
+                        _positive_int(block[field], field)
+            settings.pop("layer_types", None)
+            settings["layers_block_type"] = [block["block_type"] for block in blocks]
+            self.expert_widths_by_layer = {
+                index: block["moe_intermediate_size"] for index, block in enumerate(blocks)
+                if block.get("moe_intermediate_size") is not None
+            }
+        super().__init__(settings)
+        self.auxiliary_tensor_prefixes = ("mtp.",) if mtp else ()

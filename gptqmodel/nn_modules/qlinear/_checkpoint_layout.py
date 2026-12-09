@@ -397,9 +397,18 @@ def twla_tensor_rules(module_config) -> dict[str, TensorRule]:
 def cptc_tensor_rules(module_config) -> dict[str, TensorRule]:
     """Layout declared by the CPTC tail-biting block module."""
 
-    from ...quantization.cptc import CPTCSpec
+    from ...quantization.cptc import (
+        CPTC_CODEBOOK_BF16,
+        CPTC_CODEBOOK_E2M5,
+        CPTC_CODEBOOK_INSTREAM,
+        CPTCSpec,
+        validate_codebook_format,
+    )
 
     options = dict(module_config.get("options") or {})
+    codebook_format = options.get("codebook_format", CPTC_CODEBOOK_E2M5)
+    validate_codebook_format(codebook_format)
+    fitted = codebook_format == CPTC_CODEBOOK_BF16
     spec = CPTCSpec(
         int(module_config["bits"]),
         int(options.get("trellis_depth", 16)),
@@ -418,11 +427,13 @@ def cptc_tensor_rules(module_config) -> dict[str, TensorRule]:
         shape = (out_features, spec.blocks(in_features))
     rules = {
         "cptc_packed": TensorRule.fixed((*shape, spec.block_bytes), (torch.uint8,)),
-        "cptc_table": TensorRule.fixed((spec.table_size,), (torch.uint8,)),
+        "cptc_table": TensorRule.fixed((spec.table_size,), (torch.int16 if fitted else torch.uint8,)),
         "cptc_coeffs": TensorRule.fixed((2,), (torch.int32,)),
-        # IEEE FP32 scale bits survive loader/model dtype conversion.
-        "cptc_scale_bits": TensorRule.fixed(shape, (torch.int32,)),
     }
+    if codebook_format == CPTC_CODEBOOK_E2M5:
+        rules["cptc_scale_bits"] = TensorRule.fixed(shape, (torch.int32,))
+    elif codebook_format == CPTC_CODEBOOK_INSTREAM:
+        rules["cptc_scale_anchor_bits"] = TensorRule.fixed((), (torch.int32,))
     if yaqa:
         rules["cptc_input_signs"] = TensorRule.fixed((in_features,), (torch.int8,))
         rules["cptc_output_signs"] = TensorRule.fixed((out_features,), (torch.int8,))

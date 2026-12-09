@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Processor-generated media and paged decoding against production packed Qwen VL."""
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -13,13 +14,16 @@ import torch
 
 _QWEN4_ALIASES = {"qwen4_dense": "qwen4", "qwen4dense": "qwen4", "qwen4moe": "qwen4_moe"}
 _QWEN4_ROUTED = {"qwen4_moe", "qwen4_exp", "qwen4moe"}
+_GLM_TIMESTAMPED = {"glm4v", "glm4v_moe"}
+_GLM_VISION = {"glm_ocr"} | _GLM_TIMESTAMPED
 
 
 def _source(path, family):
     if family == "exaone4_5":
         return _exaone_source(path)
-    if family == "glm_ocr":
-        return _glm_ocr_source(path)
+    if family in _GLM_VISION:
+        _glm_vision_source(path, family)
+        return
 
     from tokenizers import Tokenizer, models, pre_tokenizers
     from transformers import (
@@ -329,31 +333,69 @@ def _exaone_source(path):
     _save_prompt_baselines(path, model, prompts)
 
 
-def _glm_ocr_source(path):
+def _glm_vision_reference_classes(family):
+    if family == "glm_ocr":
+        from gptqmodel.models.ports.native.glm_ocr.configuration_glm_ocr import GlmOcrConfig
+        from gptqmodel.models.ports.native.glm_ocr.modeling_glm_ocr import GlmOcrForConditionalGeneration
+
+        return GlmOcrConfig, GlmOcrForConditionalGeneration
+
+    if family == "glm4v_moe":
+        from transformers import Glm4vMoeConfig, Glm4vMoeForConditionalGeneration
+
+        return Glm4vMoeConfig, Glm4vMoeForConditionalGeneration
+
+    from transformers import Glm4vConfig, Glm4vForConditionalGeneration
+
+    return Glm4vConfig, Glm4vForConditionalGeneration
+
+
+def _glm_vision_source(path, family):
     from gptqmodel.models.ports.native.glm46v.image_processing_glm46v import Glm46VImageProcessor
     from gptqmodel.models.ports.native.glm46v.processing_glm46v import Glm46VProcessor
     from gptqmodel.models.ports.native.glm46v.video_processing_glm46v import Glm46VVideoProcessor
-    from gptqmodel.models.ports.native.glm_ocr.configuration_glm_ocr import GlmOcrConfig
-    from gptqmodel.models.ports.native.glm_ocr.modeling_glm_ocr import GlmOcrForConditionalGeneration
     from tests.test_exaone4_local_port import tiny_tokenizer
 
+    config_class, model_class = _glm_vision_reference_classes(family)
+    ocr = family == "glm_ocr"
+    moe = family == "glm4v_moe"
     torch.manual_seed(405)
-    config = GlmOcrConfig(
+    config = config_class(
         image_token_id=67,
         video_token_id=68,
         text_config={
             "hidden_size": 32, "intermediate_size": 64, "vocab_size": 128, "num_hidden_layers": 2,
-            "head_dim": 8, "num_attention_heads": 4, "num_key_value_heads": 2,
+            "num_attention_heads": 4 if ocr else 2, "num_key_value_heads": 2 if ocr else 1,
+            **({"head_dim": 8} if ocr else {"attention_bias": True}),
+            **({"head_dim": 16, "num_local_experts": 4, "num_experts_per_tok": 2, "first_k_dense_replace": 1,
+                "moe_intermediate_size": 32, "n_shared_experts": 1, "n_group": 1, "topk_group": 1} if moe else {}),
             "rope_parameters": {"mrope_section": [2, 1, 1], "rope_type": "default", "rope_theta": 10000.0,
-                                "partial_rotary_factor": 1.0},
+                                "partial_rotary_factor": 1.0 if ocr else 0.5},
         },
         vision_config={
             "hidden_size": 32, "out_hidden_size": 32, "intermediate_size": 64, "depth": 2,
             "num_heads": 4, "patch_size": 2, "spatial_merge_size": 2, "temporal_patch_size": 2,
+            **({} if ocr else {"image_size": 8}),
         },
     )
-    model = GlmOcrForConditionalGeneration._from_config(config, attn_implementation="eager").half().eval()
-    model.save_pretrained(path / "source", max_shard_size="64KB")
+    model = model_class._from_config(config, attn_implementation="eager").half().eval()
+    if moe:
+        model.set_experts_implementation("eager")
+        router = model.model.language_model.layers[1].mlp.gate.float()
+        with torch.no_grad():
+            router.e_score_correction_bias.copy_(torch.tensor([0.0, 0.35, -0.3, 0.05]))
+    model.save_pretrained(path / "source", max_shard_size="64KB", save_original_format=not moe)
+    if not ocr:
+        source_config = path / "source/config.json"
+        config_data = json.loads(source_config.read_text())
+        config_data["auto_map"] = {"AutoModelForImageTextToText": "ownership_sentinel.Missing"}
+        text = config_data["text_config"]
+        rope = text.pop("rope_parameters")
+        for key in ("partial_rotary_factor", "rope_theta"):
+            text[key] = rope.pop(key)
+        text["rope_scaling"] = rope
+        config_data["vision_config"]["model_type"] = family
+        source_config.write_text(json.dumps(config_data))
     processor = Glm46VProcessor(
         tokenizer=tiny_tokenizer(),
         image_processor=Glm46VImageProcessor(),
@@ -362,7 +404,7 @@ def _glm_ocr_source(path):
     processor.save_pretrained(path / "source")
 
     def prompt(image_grid, video_grid=None):
-        tokens, inputs = [1, 5], {}
+        tokens, types, inputs = [1, 5], [0, 0], {}
         for grid, token, grid_name, pixel_name in (
             (image_grid, 67, "image_grid_thw", "pixel_values"),
             (video_grid, 68, "video_grid_thw", "pixel_values_videos"),
@@ -370,15 +412,60 @@ def _glm_ocr_source(path):
             if grid is not None:
                 shape = torch.tensor([grid])
                 patches = shape.prod().item()
-                tokens.extend([token] * (patches // 4) + [6])
+                frames = grid[0] if token == 68 and not ocr else 1
+                count = patches // (4 * frames)
+                for _ in range(frames):
+                    tokens.extend([token if ocr else 67] * count + [6])
+                    types.extend([token - 66] * count + [0])
                 inputs.update({grid_name: shape, pixel_name: torch.randn(patches, 24)})
         ids = torch.tensor([tokens + [7]])
-        media = (ids == 67).int() + 2 * (ids == 68).int()
+        media = torch.tensor([types + [0]], dtype=torch.int32)
         return dict(input_ids=ids, mm_token_type_ids=media, attention_mask=torch.ones_like(ids), **inputs)
 
-    prompts = [prompt((1, 4, 8)), prompt((1, 2, 4), (2, 4, 4)), prompt((1, 4, 8))]
+    video_grid = (2, 4, 4) if ocr else (2, 2, 8)
+    prompts = [prompt((1, 4, 8)), prompt((1, 2, 4) if ocr else None, video_grid), prompt((1, 4, 8))]
     assert torch.equal(prompts[0]["input_ids"], prompts[2]["input_ids"])
-    _save_prompt_baselines(path, model, prompts)
+    if ocr:
+        _save_prompt_baselines(path, model, prompts)
+    else:
+        prompts.append(prompt((1, 2, 4), (2, 4, 4)))
+        _save_prompt_baselines(path, lambda **kwargs: _glm_video_reference_forward(model, **kwargs), prompts)
+
+
+def _glm_video_reference_forward(model, *, use_cache, **prompt):
+    if "image_grid_thw" not in prompt or "video_grid_thw" not in prompt:
+        return model(**prompt, use_cache=use_cache)
+
+    # HF GLM-4V treats either modality's placeholders as one token ID. For a
+    # mixed prompt, project each stream independently and feed the oracle text
+    # decoder the processor-selected embedding rows and three-axis positions.
+    ids, types = (prompt[key] for key in ("input_ids", "mm_token_type_ids"))
+    hidden = model.get_input_embeddings()(ids)
+    hidden[types == 1] = torch.cat(model.model.get_image_features(
+        prompt["pixel_values"], prompt["image_grid_thw"],
+    ).pooler_output)
+    hidden[types == 2] = torch.cat(model.model.get_video_features(
+        prompt["pixel_values_videos"], prompt["video_grid_thw"],
+    ).pooler_output)
+    positions, _ = model.model.get_rope_index(
+        ids, types, prompt["image_grid_thw"], prompt["video_grid_thw"], prompt["attention_mask"],
+    )
+    return model(inputs_embeds=hidden, position_ids=positions, attention_mask=prompt["attention_mask"], use_cache=use_cache)
+
+
+def _glm_video_reference_tokens(model, prompt):
+    if "image_grid_thw" not in prompt or "video_grid_thw" not in prompt:
+        return model.generate(**prompt, max_new_tokens=4, do_sample=False, eos_token_id=None)[:, -4:]
+    output = _glm_video_reference_forward(model, use_cache=True, **prompt)
+    _, delta = model.model.get_rope_index(
+        *(prompt[k] for k in ("input_ids", "mm_token_type_ids", "image_grid_thw", "video_grid_thw", "attention_mask")),
+    )
+    generated = []
+    for _ in range(4):
+        token = output.logits[:, -1].argmax(dim=-1, keepdim=True)
+        generated.append(token)
+        output = model(input_ids=token, position_ids=output.cache.get_seq_length() + delta, cache=output.cache, use_cache=True)
+    return torch.cat(generated, dim=1)
 
 
 def _save_prompt_baselines(path, model, prompts):
@@ -392,17 +479,13 @@ def _save_prompt_baselines(path, model, prompts):
         save_file({"logits": baseline[:, values["attention_mask"][0].bool()].float()}, path / f"dense{i}.safetensors")
 
 
-def _glm_ocr_awq_reference(path, device):
+def _glm_unpacked_state(path, device):
     from safetensors.torch import load_file
 
-    from gptqmodel.models.ports.native.glm_ocr.configuration_glm_ocr import GlmOcrConfig
-    from gptqmodel.models.ports.native.glm_ocr.modeling_glm_ocr import GlmOcrForConditionalGeneration
-
-    config = GlmOcrConfig.from_pretrained(path / "source")
-    quant = json.loads((path / "packed/config.json").read_text())["quantization_config"]
-    group_size = quant["group_size"]
-    state = load_file(path / "packed/model.safetensors", device=device)
-    shifts = torch.tensor([0, 16, 4, 20, 8, 24, 12, 28], device=device)
+    quant = json.loads((path / "config.json").read_text())["quantization_config"]
+    state = load_file(path / "model.safetensors", device=device)
+    awq = quant["quant_method"] == "awq"
+    shifts = torch.tensor([0, 16, 4, 20, 8, 24, 12, 28] if awq else list(range(0, 32, 4)), device=device)
 
     def unpack(words):
         return ((words[..., None] >> shifts) & 15).flatten(-2)
@@ -410,18 +493,49 @@ def _glm_ocr_awq_reference(path, device):
     for key in tuple(state):
         if key.endswith(".qweight"):
             name = key.removesuffix(".qweight")
-            scales = state.pop(name + ".scales").repeat_interleave(group_size, dim=0)
-            codes = unpack(state.pop(key))
-            offsets = unpack(state.pop(name + ".qzeros")).repeat_interleave(group_size, dim=0)
-            state[name + ".weight"] = ((codes - offsets) * scales).T.contiguous()
-    # The native module declares a fused dense projection and the standalone
-    # checkpoint stores separately packed operands for its two children.
-    for i in range(config.text_config.num_hidden_layers):
-        prefix = f"model.language_model.layers.{i}.mlp."
-        state[prefix + "gate_up_proj.weight"] = torch.cat([
-            state.pop(prefix + kind + ".weight") for kind in ("gate_proj", "up_proj")
-        ])
-    model = GlmOcrForConditionalGeneration._from_config(config, attn_implementation="eager").to(device, torch.float16)
+            weights = state.pop(key)
+            scales = state.pop(name + ".scales")
+            offsets = unpack(state.pop(name + ".qzeros"))
+            if awq:
+                groups = torch.arange(weights.size(0), device=device) // quant["group_size"]
+                codes = unpack(weights)
+            else:
+                groups = state.pop(name + ".g_idx").long()
+                codes = unpack(weights.T).T
+            state[name + ".weight"] = ((codes - offsets[groups]) * scales[groups]).T.contiguous()
+    return state
+
+
+def _glm_fuse_reference_experts(state, count):
+    for name in tuple(state):
+        if name.endswith(".mlp.experts.0.gate_proj.weight"):
+            prefix = name.removesuffix("0.gate_proj.weight")
+            state[prefix + "gate_up_proj"] = torch.stack([
+                torch.cat([state.pop(f"{prefix}{i}.{kind}_proj.weight") for kind in ("gate", "up")])
+                for i in range(count)
+            ])
+            state[prefix + "down_proj"] = torch.stack([state.pop(f"{prefix}{i}.down_proj.weight") for i in range(count)])
+
+
+def _glm_vision_packed_reference(path, device, family):
+    config_class, model_class = _glm_vision_reference_classes(family)
+    config = config_class.from_pretrained(path / "source")
+    state = _glm_unpacked_state(path / "packed", device)
+    if family == "glm4v_moe":
+        _glm_fuse_reference_experts(state, config.text_config.num_local_experts)
+    else:
+        # The native module declares a fused dense projection and the standalone
+        # checkpoint stores separately packed operands for its two children.
+        for i in range(config.text_config.num_hidden_layers):
+            prefix = f"model.language_model.layers.{i}.mlp."
+            state[prefix + "gate_up_proj.weight"] = torch.cat([
+                state.pop(prefix + kind + ".weight") for kind in ("gate_proj", "up_proj")
+            ])
+    model = model_class._from_config(config, attn_implementation="eager").to(device, torch.float16)
+    if family == "glm4v_moe":
+        model.set_experts_implementation("eager")
+        for layer in model.model.language_model.layers[config.text_config.first_k_dense_replace:]:
+            layer.mlp.gate.float()
     model.load_state_dict(state, strict=True)
     return model.eval()
 
@@ -450,8 +564,8 @@ def _worker(mode, root, device):
                 if family != "qwen4_exp":
                     assert (root / "packed/tokenizer-compat/tokenizer.json").is_file()
         model = load_checkpoint(root / "packed", dtype=torch.float16, device=device)
-    elif family == "glm_ocr":
-        model = _glm_ocr_awq_reference(root, device)
+    elif family in _GLM_VISION:
+        model = _glm_vision_packed_reference(root, device, family)
     else:
         from gptqmodel import BACKEND, GPTQModel
 
@@ -506,10 +620,14 @@ def _worker(mode, root, device):
             results[f"positions{i}"] = positions
             results[f"delta{i}"] = delta
         results[f"features{i}"] = features.float()
-        output = model(**prompt, use_cache=True)
+        glm_video_reference = mode == "reference" and family in _GLM_TIMESTAMPED
+        mixed_glm_reference = glm_video_reference and video and "image_grid_thw" in prompt
+        output = _glm_video_reference_forward(model, **prompt, use_cache=True) if glm_video_reference else model(**prompt, use_cache=True)
         mask = prompt["attention_mask"]
         results[f"prefill{i}"] = output.logits[:, mask[0].bool()].float()
         continuation_mask = {} if mask.all() else {"attention_mask": torch.nn.functional.pad(mask, (0, 1), value=1)}
+        if mixed_glm_reference:
+            continuation_mask["position_ids"] = output.cache.get_seq_length() + results[f"delta{i}"]
         results[f"decode{i}"] = model(
             input_ids=torch.tensor([[7]], device=device), cache=output.cache, use_cache=True, **continuation_mask,
         ).logits.float()
@@ -530,6 +648,8 @@ def _worker(mode, root, device):
             for rid, t, _ in engine.step():
                 events[rid].append(t)
         results["tokens"] = torch.tensor(list(events.values()))
+    elif family in _GLM_TIMESTAMPED:
+        results["tokens"] = torch.cat([_glm_video_reference_tokens(model, prompt) for prompt in prompts])
     else:
         results["tokens"] = torch.cat(
             [model.generate(**p, max_new_tokens=4, do_sample=False, eos_token_id=None)[:, -4:] for p in prompts]
@@ -539,7 +659,7 @@ def _worker(mode, root, device):
 
 @pytest.mark.parametrize(
     "family",
-    ["exaone4_5", "glm_ocr", "qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe", "qwen4", "qwen4_moe", "qwen4_exp",
+    ["exaone4_5", "glm_ocr", "glm4v", "glm4v_moe", "qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe", "qwen4", "qwen4_moe", "qwen4_exp",
      *_QWEN4_ALIASES],
 )
 @pytest.mark.parametrize(
@@ -549,6 +669,86 @@ def _worker(mode, root, device):
 def test_packed_vl_processor_and_interleaved_decode(tmp_path, family, device):
     _source(tmp_path, family)
     _compare_packed(tmp_path, device)
+
+
+@pytest.mark.parametrize("family, counts, digest", [
+    ("glm4v", (744, 280), "b3f774e833bf65d45b7423f98ca4582c3134dc773c461e471628a410d2722609"),
+    ("glm4v_moe", (18106, 17602), "6ba32f308ea29706106762d3740999855d3cb0c5c851a9689966f8eb31626f7e"),
+])
+def test_glm4v_released_projection_inventory(family, counts, digest):
+    from gptqmodel_torch.checkpoint import _source_shapes
+    from gptqmodel_torch.llama import decoder_class
+
+    config = {
+        "model_type": family,
+        "architectures": ["Glm4vMoeForConditionalGeneration" if family.endswith("_moe") else "Glm4vForConditionalGeneration"],
+        "image_token_id": 151363,
+        "video_token_id": 151364,
+        "text_config": {
+            "model_type": family + "_text",
+            "rope_parameters": {"rope_theta": 500000, "partial_rotary_factor": 0.5, "mrope_section": [8, 12, 12]},
+        },
+        "vision_config": {"model_type": family + "_vision"},
+        "quantization_config": {"quant_method": "awq", "bits": 4, "group_size": 64},
+    }
+    with torch.device("meta"):
+        model = decoder_class(config)(config)
+    shapes, projections = _source_shapes(model)
+    fingerprint = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    assert (len(shapes), len(projections)) == counts
+    assert fingerprint == digest
+
+
+@pytest.mark.parametrize("checkpoint_format", ("gemm", "gptq_v2"))
+@torch.inference_mode()
+def test_glm4v_moe_headless_checkpoint_and_cache(tmp_path, checkpoint_format):
+    from safetensors.torch import load_file, save_file
+    from transformers import Glm4vMoeTextConfig, Glm4vMoeTextModel
+
+    from gptqmodel_torch import load_checkpoint
+    from gptqmodel_torch.checkpoint import quantize_checkpoint
+
+    _glm_vision_source(tmp_path, "glm4v_moe")
+    source = tmp_path / "source"
+    headless = tmp_path / "headless"
+    packed = tmp_path / "headless-packed"
+    headless.mkdir()
+    config = json.loads((source / "config.json").read_text())["text_config"]
+    config.update(model_type="glm4v_moe_text", architectures=["Glm4vMoeTextModel"])
+    (headless / "config.json").write_text(json.dumps(config))
+    prefix = "model.language_model."
+    tensors = {
+        key.removeprefix(prefix): tensor
+        for shard in source.glob("model*.safetensors")
+        for key, tensor in load_file(shard).items()
+        if key.startswith(prefix)
+    }
+    assert "layers.1.mlp.experts.gate_up_proj" in tensors
+    save_file(tensors, headless / "model.safetensors")
+    quantize_checkpoint(headless, packed, group_size=16, checkpoint_format=checkpoint_format)
+    model = load_checkpoint(packed, dtype=torch.float16, device="cpu")
+    assert model.layers[1].mlp.gate.weight.dtype == torch.float32
+    torch.testing.assert_close(
+        model.layers[1].mlp.gate.e_score_correction_bias, tensors["layers.1.mlp.gate.e_score_correction_bias"],
+        atol=0, rtol=0,
+    )
+    assert "lm_head.weight" not in model.state_dict()
+    with pytest.raises(NotImplementedError, match="trained LM head"):
+        model.continuous_dispatch()
+    reference = Glm4vMoeTextModel._from_config(Glm4vMoeTextConfig.from_dict(config), attn_implementation="eager").half().eval()
+    reference.set_experts_implementation("eager")
+    reference.layers[1].mlp.gate.float()
+    state = _glm_unpacked_state(packed, "cpu")
+    _glm_fuse_reference_experts(state, reference.config.num_local_experts)
+    reference.load_state_dict(state, strict=True)
+    tokens = torch.tensor([[1, 11, 12, 6, 23, 5]])
+    positions = torch.tensor([[[0, 1, 2, 2, 4, 5]], [[0, 1, 2, 3, 4, 5]], [[0, 1, 3, 3, 4, 5]]])
+    expected = reference(tokens, position_ids=positions, use_cache=False).last_hidden_state
+    prefill = model(tokens[:, :4], position_ids=positions[..., :4], use_cache=True)
+    suffix = model(tokens[:, 4:], position_ids=positions[..., 4:], cache=prefill.cache, use_cache=True)
+    assert suffix.cache.get_seq_length() == tokens.size(1)
+    torch.testing.assert_close(torch.cat((prefill.last_hidden_state, suffix.last_hidden_state), dim=1), expected,
+                               atol=0.003, rtol=0.004)
 
 
 def test_qwen3_5_preserves_auxiliary_mtp(tmp_path):
@@ -590,7 +790,7 @@ def _compare_packed(tmp_path, device):
         assert not torch.allclose(got["prefill0"], got["prefill1"], atol=1e-3, rtol=1e-3)
         torch.testing.assert_close(got["tokens"][2], got["tokens"][4], atol=0, rtol=0)
         torch.testing.assert_close(got["decode2"], got["decode4"], atol=0.0015, rtol=0.004)
-    if family == "glm_ocr":
+    if family in _GLM_VISION:
         assert not torch.allclose(got["prefill0"], got["prefill2"], atol=1e-3, rtol=1e-3)
     for k in got:
         if family in _QWEN4_ROUTED and device == "cuda" and k.startswith("prefill"):
@@ -603,9 +803,12 @@ def _compare_packed(tmp_path, device):
         torch.testing.assert_close(
             got[k], want[k], atol=0 if k == "tokens" else 0.0015, rtol=0 if k == "tokens" else 0.004
         )
+    # The GLM-4V fixture's independent unpacked AWQ oracle has an RMSE of
+    # 0.0251 against its dense source. The tighter packed parity gate is above.
+    dense_rmse_limit = 0.027 if family == "glm4v" else 0.025
     for i in range(len(list(tmp_path.glob("dense*.safetensors")))):
         dense = load_file(tmp_path / f"dense{i}.safetensors")["logits"]
-        assert (got[f"prefill{i}"] - dense).square().mean().sqrt() < 0.025
+        assert (got[f"prefill{i}"] - dense).square().mean().sqrt() < dense_rmse_limit
 
 
 @pytest.fixture(scope="module", params=["exaone4_5", "qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe", "qwen4", "qwen4_moe", "qwen4_exp"])
@@ -656,6 +859,39 @@ def test_production_qwen3_vl_multimodal_decode(production_qwen3_vl, device, tmp_
     for entry in production_qwen3_vl.iterdir():
         (tmp_path / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
     _compare_packed(tmp_path, device)
+
+
+def test_qwen3_vl_moe_layer_partial_factories_are_unbound():
+    from torch import nn
+
+    from gptqmodel_torch.mixtral import SparseExpertMLP
+    from gptqmodel_torch.qwen3_vl import _MoeLayer, _MoeText
+
+    assert isinstance(_MoeLayer.__dict__["dense_mlp_class"], staticmethod)
+    assert isinstance(_MoeLayer.__dict__["sparse_mlp_class"], staticmethod)
+
+    config = {
+        "model_type": "qwen3_moe",
+        "vocab_size": 64,
+        "hidden_size": 32,
+        "intermediate_size": 64,
+        "moe_intermediate_size": 32,
+        "num_hidden_layers": 2,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 2,
+        "head_dim": 8,
+        "num_experts": 4,
+        "num_experts_per_tok": 2,
+        "decoder_sparse_step": 1,
+        "mlp_only_layers": [1],
+        "norm_topk_prob": True,
+        "rope_parameters": {"mrope_section": [1, 1, 2], "rope_theta": 10000.0},
+        "quantization_config": {"quant_method": "awq", "bits": 4, "group_size": 16, "version": "gemm"},
+    }
+    text = _MoeText(config)
+    assert isinstance(text.model.layers[0].mlp, SparseExpertMLP)
+    assert text.model.layers[0].mlp.stable_routing is False
+    assert isinstance(text.model.layers[1].mlp.gate_proj, nn.Linear)
 
 
 if __name__ == "__main__":

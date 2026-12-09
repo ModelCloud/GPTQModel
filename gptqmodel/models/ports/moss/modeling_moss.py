@@ -81,7 +81,7 @@ class MossAttention(nn.Module):
                 old = layer_past.layers[self.layer_idx]
                 key, value = torch.cat((old.keys, key), -2), torch.cat((old.values, value), -2)
         key_length = key.shape[-2]
-        causal = self.causal_mask[:, :, key_length - length:key_length, :key_length]
+        causal = self.causal_mask[:, :, key_length - length:key_length, :key_length].bool()
         scores = query.float() @ key.float().transpose(-1, -2) / math.sqrt(self.head_dim)
         scores = scores.masked_fill(~causal, torch.finfo(torch.float32).min)
         if attention_mask is not None:

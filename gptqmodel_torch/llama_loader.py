@@ -20,6 +20,7 @@ from .checkpoint import (
 from .checkpoint_inspection import read_config
 from .gptq import GPTQLinear
 from .llama import _AWQLinear, decoder_class
+from .mx import E8M0Linear
 
 
 _FLOAT_TYPES = (torch.float16, torch.bfloat16, torch.float32)
@@ -80,11 +81,12 @@ def load_checkpoint(directory, *, device, dtype, required_family=None):
         index = CheckpointIndexView({k: ref for k, ref in index.refs.items() if k not in auxiliary})
     if dtype is None:
         embedding = getattr(model, "tied_embedding_key", "model.embed_tokens.weight")
-        for key in tied or (embedding,):
+        activation_weight = getattr(model, "activation_dtype_key", embedding)
+        for key in tied or (activation_weight,):
             if key in index.refs:
                 dtype = index.refs[key].dtype
                 if dtype not in _FLOAT_TYPES:
-                    raise ValueError(f"{key}: expected a floating-point embedding tensor")
+                    raise ValueError(f"{key}: expected a floating-point tensor for selecting the activation dtype")
                 break
     # Older Unix Python keeps one descriptor per live mmap. Materialize CPU
     # weights there so resident models do not consume descriptors per tensor.
@@ -118,11 +120,18 @@ def load_checkpoint(directory, *, device, dtype, required_family=None):
                     raise ValueError("Tied embedding and language head contain different weights")
                 continue
             shared = tensor
-        keep_scale = isinstance(module, GPTQLinear) and name == "scales"
-        if keep_scale:
+        if name == "scales" and isinstance(module, (GPTQLinear, E8M0Linear)):
             module.set_scales(tensor, device=device)
             continue
         tensor_dtype = checkpoint_float_dtype(key, dtype, keep_in_fp32) if slot.is_floating_point() else None
+        if name == "bias":
+            # A bias can be read before the weight that marks a dense override.
+            packed_gptq = isinstance(module, GPTQLinear) and owner + ".weight" not in index.refs
+            preserve_model_bias = (
+                getattr(model, "preserve_packed_bias_dtype", False) and isinstance(module, (_AWQLinear, E8M0Linear))
+            )
+            if packed_gptq or preserve_model_bias:
+                tensor_dtype = tensor.dtype
         value = tensor.to(device=device, dtype=tensor_dtype)
         if isinstance(slot, nn.Parameter):
             value = nn.Parameter(value, requires_grad=False)
@@ -148,7 +157,7 @@ def load_checkpoint(directory, *, device, dtype, required_family=None):
                 missing.remove(key)
     if missing:
         raise ValueError(f"Missing checkpoint tensors: {', '.join(sorted(missing))}")
-    if not any(key.endswith(".qweight") for key in seen):
+    if not getattr(model, "has_native_packed_weights", False) and not any(key.endswith(".qweight") for key in seen):
         raise ValueError("Quantized checkpoint contains no packed projections")
     initialize = getattr(model, "initialize_runtime_buffers", None)
     if initialize is not None:

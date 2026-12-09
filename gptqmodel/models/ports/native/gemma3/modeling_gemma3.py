@@ -55,7 +55,11 @@ class Gemma3RotaryEmbedding(nn.Module):
         self.rope_type = {}
         self.max_seq_len_cached = self.original_max_seq_len = config.max_position_embeddings
         for kind in self.layer_types:
-            algorithm = config.rope_parameters[kind]["rope_type"]
+            params = config.rope_parameters.get(kind)
+            if params is None:
+                # Some configs (Ergo/Dory) declare no rotary for full-attention layers.
+                continue
+            algorithm = params["rope_type"]
             self.rope_type[kind] = algorithm
             initialize = ROPE_INIT_FUNCTIONS.get(algorithm, self.compute_default_rope_parameters)
             frequencies, scale = initialize(config, layer_type=kind)
@@ -65,7 +69,8 @@ class Gemma3RotaryEmbedding(nn.Module):
 
     @staticmethod
     def compute_default_rope_parameters(config, layer_type=None, **kwargs):
-        powers = torch.arange(0, config.head_dim, 2, device=kwargs.get("device")).float() / config.head_dim
+        head_dim = getattr(config, "head_dim", None) or config.hidden_size // config.num_attention_heads
+        powers = torch.arange(0, head_dim, 2, device=kwargs.get("device")).float() / head_dim
         return (config.rope_parameters[layer_type]["rope_theta"] ** powers).reciprocal(), 1.0
 
     @torch.no_grad()

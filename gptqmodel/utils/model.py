@@ -1004,6 +1004,12 @@ def create_quant_module(
         **tmp_init_kwargs,
     )
     new_layer.device = ori_layer_device
+    if format == FORMAT.VPTQ:
+        # Conv1D stores [in, out] in a dense checkpoint. Keep that layout
+        # available to the writer after replacing the source projection.
+        new_layer.dense_weight_transposed = isinstance(submodule, transformers.Conv1D) or getattr(
+            submodule, "dense_weight_transposed", False
+        )
     if isinstance(new_layer, TorchQuantEmbeddings):
         # An embedding returns hidden states, so it must emit the dtype the
         # model computes in, not the checkpoint dtype its scales keep (#5116).

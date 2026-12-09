@@ -3,6 +3,40 @@
 """Parameter-free tensor operations shared by production and standalone decoders."""
 
 import torch
+from torch.nn import functional as F
+
+
+CUDA_PROJECTION_TILE_ROWS = 8
+
+
+def linear_with_checkpoint_bias(x, weight, bias):
+    input_dtype = x.dtype
+    output_shape = (*x.shape[:-1], weight.shape[0])
+    dtype = torch.promote_types(input_dtype, weight.dtype)
+    if bias is not None:
+        dtype = torch.promote_types(dtype, bias.dtype)
+        # The 2-D linear uses addmm even for strided batches. A separate
+        # low-precision matmul can overflow before the bias is added.
+        x = x.reshape(-1, x.shape[-1])
+        bias = bias.to(dtype)
+    with torch.autocast(x.device.type, enabled=False):
+        output = F.linear(x.to(dtype), weight.to(dtype), bias)
+    return output.to(input_dtype).reshape(output_shape)
+
+
+def fixed_row_projection(x, project, rows):
+    """Keep CUDA low-precision GEMM geometry independent of the token batch."""
+    if not rows or x.device.type != "cuda" or x.dtype not in (torch.float16, torch.bfloat16) or not x.numel():
+        return project(x)
+    flat = x.reshape(-1, x.size(-1))
+    outputs = []
+    for block in flat.split(rows):
+        count = block.size(0)
+        if count < rows:
+            block = torch.nn.functional.pad(block, (0, 0, 0, rows - count))
+        outputs.append(project(block)[:count])
+    output = outputs[0] if len(outputs) == 1 else torch.cat(outputs, dim=0)
+    return output.reshape(*x.shape[:-1], output.size(-1))
 
 
 def softcap_logits(logits, cap):
@@ -16,9 +50,12 @@ def rms_norm(x, eps):
     return (values * inverse_rms).to(x.dtype)
 
 
-def rotary_cos_sin(position_ids, inv_freq, dtype, scaling=1.0, *, interleaved=False):
+def rotary_cos_sin(position_ids, inv_freq, dtype, scaling=1.0, *, interleaved=False, position_scale=None):
     """Build rotary tables for split-half or adjacent-pair channels."""
-    phase = position_ids.float().unsqueeze(-1) * inv_freq.float()
+    positions = position_ids.float().unsqueeze(-1)
+    if position_scale is not None:
+        positions = positions * position_scale
+    phase = positions * inv_freq.float()
     angles = phase.repeat_interleave(2, dim=-1) if interleaved else torch.cat((phase, phase), dim=-1)
     cos, sin = angles.cos(), angles.sin()
     if not isinstance(scaling, (int, float)) or scaling != 1.0:
@@ -42,10 +79,14 @@ def apply_rotary(x, cos, sin):
     return x * cos + rotate_half(x) * sin
 
 
-def apply_rotary_prefix(x, cos, sin):
-    """Apply split-half rotation to the channels covered by the rotary tables."""
+def apply_rotary_prefix(x, cos, sin, *, input_interleaved=False):
+    """Rotate the prefix, converting adjacent-pair inputs to split-half layout when needed."""
     width = cos.size(-1)
-    return torch.cat((apply_rotary(x[..., :width], cos, sin), x[..., width:]), dim=-1)
+    rotary = x[..., :width]
+    if input_interleaved:
+        rotary = rotary.unflatten(-1, (-1, 2)).transpose(-1, -2).flatten(-2)
+    rotary = apply_rotary(rotary, cos, sin)
+    return rotary if x.size(-1) == width else torch.cat((rotary, x[..., width:]), dim=-1)
 
 
 def select_multimodal_rotary(table, sections):

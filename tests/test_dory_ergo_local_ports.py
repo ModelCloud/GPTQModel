@@ -46,6 +46,19 @@ def models_for(c, backend, dtype=torch.float32):
     return original, candidate
 
 
+def test_layer_rotary_skips_null_rope_and_falls_back_to_head_dim():
+    from gptqmodel.models.ports.layer_rotary import LayerRotaryEmbedding
+
+    c = config("ergo")
+    assert c.rope_parameters["full_attention"] is None
+    assert not hasattr(c, "head_dim")
+    rotary = LayerRotaryEmbedding(c)
+    assert set(rotary.rope_type) == {"sliding_attention"}
+    expected_head_dim = c.hidden_size // c.num_attention_heads
+    assert rotary.sliding_attention_inv_freq.numel() == expected_head_dim // 2
+    rotary.reset_frequencies()
+
+
 @pytest.mark.parametrize("backend", ["eager", "sdpa"])
 @pytest.mark.parametrize("variant", ["per_loop", "last_loop", "ergo"])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
@@ -70,8 +83,8 @@ def test_cached_tokens_and_generation_match_upstream(backend, variant, dtype):
             torch.testing.assert_close(candidate.generate(ids, **kwargs), original.generate(ids, **kwargs))
 
 
-def save_release(path, family):
-    c = config(family)
+def save_release(path, family, **settings):
+    c = config(family, **settings)
     ref, _ = models_for(c, "eager")
     if family == "ergo":
         # Upstream can write Amazon's names and transposed matrices directly.

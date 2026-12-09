@@ -1,0 +1,333 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+# GPU=-1
+"""VPTQ checkpoints decode to the same dense weight the kernel reconstructs.
+
+VPTQ's indices only describe ``ceil(out_features / vector_len)`` rows, so the
+exact width is recorded in ``vptq_weight_shapes.json`` at save time. The dense
+decoder rebuilds a ``VPTQLinear`` from the stored codebooks/indices and reuses
+its ``dequantize`` path instead of duplicating the codebook lookup.
+"""
+
+import json
+
+import pytest
+import torch
+from safetensors.torch import load_file, save_file
+from test_llama_local_port import save_tokenizer
+from transformers import AutoConfig, AutoModelForCausalLM
+
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel.nn_modules.qlinear.vptq_cuda import VPTQCudaLinear
+from gptqmodel.nn_modules.qlinear.vptq_torch import VPTQLinear
+from gptqmodel.quantization import VPTQConfig
+from gptqmodel.utils.model_dequant import dequantize_model, detect_format
+
+
+CALIBRATION = [
+    {"input_ids": [1, 3, 5, 7, 9, 11, 13, 15], "attention_mask": [1] * 8}
+] * 4
+
+
+def _source(tmp_path, *, bias=False):
+    path = tmp_path / ("source_bias" if bias else "source")
+    config = AutoConfig.for_model(
+        "llama",
+        vocab_size=64,
+        hidden_size=64,
+        intermediate_size=128,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=4,
+        max_position_embeddings=64,
+        pad_token_id=0,
+        bos_token_id=1,
+        eos_token_id=2,
+        attention_bias=bias,
+    )
+    config._attn_implementation = "eager"
+    model = AutoModelForCausalLM.from_config(config).eval().half()
+    model.save_pretrained(path)
+    save_tokenizer(path)
+    return path
+
+
+def _quantize(source, **overrides):
+    kwargs = {
+        "bits": 2,
+        "group_size": 32,
+        "vector_lens": [-1, 8],
+        "num_centroids": [-1, 16],
+        "num_res_centroids": [-1, 4],
+        "device": "cpu",
+    }
+    kwargs.update(overrides)
+    config = VPTQConfig(**kwargs)
+    model = GPTQModel.load(
+        str(source), quantize_config=config, dtype=torch.float16, backend=BACKEND.TORCH
+    )
+    model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=2, min_length=1))
+    return model
+
+
+def _kernel_state(model):
+    weights = {}
+    biases = {}
+    for name, module in model.model.named_modules():
+        if isinstance(module, VPTQLinear):
+            weights[name + ".weight"] = module.dequantize(dtype=torch.float32).detach()
+            if module.bias is not None:
+                biases[name + ".bias"] = module.bias.detach().clone()
+    return weights, biases
+
+
+def _read_dense(path):
+    state = {}
+    for shard in sorted(path.glob("*.safetensors")):
+        state.update(load_file(str(shard)))
+    return state
+
+
+@pytest.mark.parametrize("sharded", [False, True], ids=["single", "sharded"])
+def test_vptq_dense_export_matches_the_kernel_weight(tmp_path, sharded):
+    model = _quantize(_source(tmp_path))
+    expected, _ = _kernel_state(model)
+
+    checkpoint = tmp_path / "checkpoint"
+    save_kwargs = {"max_shard_size": "2KB"} if sharded else {}
+    model.save_quantized(str(checkpoint), **save_kwargs)
+    sidecar = checkpoint / "vptq_weight_shapes.json"
+    assert sidecar.exists()
+    assert len(json.loads(sidecar.read_text())) == len(expected)
+    assert detect_format(checkpoint, json.loads((checkpoint / "config.json").read_text())) == "vptq"
+
+    dense = tmp_path / "dense"
+    dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu")
+    state = _read_dense(dense)
+
+    for name, weight in expected.items():
+        assert torch.equal(state[name], weight), name
+    assert "model.embed_tokens.weight" in state
+    assert "quantization_config" not in json.loads((dense / "config.json").read_text())
+
+
+def test_vptq_dense_export_requires_the_shape_sidecar(tmp_path):
+    model = _quantize(_source(tmp_path))
+    checkpoint = tmp_path / "checkpoint"
+    model.save_quantized(str(checkpoint))
+    (checkpoint / "vptq_weight_shapes.json").unlink()
+
+    with pytest.raises(ValueError, match="vptq_weight_shapes.json"):
+        dequantize_model(checkpoint, tmp_path / "dense", target_dtype=torch.float32, device="cpu")
+
+
+def test_vptq_dense_export_preserves_bias_and_loads_in_transformers(tmp_path):
+    model = _quantize(_source(tmp_path, bias=True))
+    expected, biases = _kernel_state(model)
+    assert biases
+
+    checkpoint = tmp_path / "checkpoint"
+    model.save_quantized(str(checkpoint), max_shard_size="2KB")
+    dense = tmp_path / "dense"
+    dequantize_model(checkpoint, dense, target_dtype=torch.float16, device="cpu")
+
+    state = _read_dense(dense)
+    for name, bias in biases.items():
+        assert torch.equal(state[name].to(torch.float16), bias), name
+
+    loaded = AutoModelForCausalLM.from_pretrained(str(dense), torch_dtype=torch.float16)
+    with torch.inference_mode():
+        logits = loaded(torch.tensor([[1, 3, 5, 7]])).logits
+    assert logits.shape == (1, 4, 64)
+    assert torch.isfinite(logits).all()
+
+
+def test_vptq_dense_export_resume_keeps_the_same_tensors(tmp_path):
+    model = _quantize(_source(tmp_path))
+    checkpoint = tmp_path / "checkpoint"
+    model.save_quantized(str(checkpoint))
+    dense = tmp_path / "dense"
+
+    dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu")
+    first = _read_dense(dense)
+    dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu", resume=True)
+    second = _read_dense(dense)
+
+    assert set(first) == set(second)
+    for name, tensor in first.items():
+        assert torch.equal(second[name], tensor), name
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"enable_norm": True, "enable_perm": True},
+        {
+            "vector_lens": [4, 8],
+            "num_centroids": [8, 16],
+            "npercent": 0.1,
+        },
+    ],
+    ids=["norm-perm", "outlier"],
+)
+def test_vptq_dense_export_covers_the_optional_codebook_buffers(
+    tmp_path, overrides
+):
+    model = _quantize(_source(tmp_path), **overrides)
+    expected, _ = _kernel_state(model)
+
+    checkpoint = tmp_path / "checkpoint"
+    model.save_quantized(str(checkpoint))
+    dense = tmp_path / "dense"
+    dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu")
+    state = _read_dense(dense)
+
+    for name, weight in expected.items():
+        assert torch.equal(state[name], weight), name
+
+
+
+@pytest.fixture
+def packed_vptq_checkpoint(tmp_path):
+    checkpoint = tmp_path / "packed"
+    checkpoint.mkdir()
+    quantization = {
+        "quant_method": "vptq",
+        "format": "vptq",
+        "bits": 1,
+        "vector_lens": [-1, 2],
+        "num_centroids": [-1, 4],
+    }
+    (checkpoint / "config.json").write_text(json.dumps({"quantization_config": quantization}))
+    (checkpoint / "vptq_weight_shapes.json").write_text(json.dumps({"proj": [3, 2]}))
+
+    packed = "model-00001-of-00002.safetensors"
+    auxiliary = "model-00002-of-00002.safetensors"
+    # Two vectors per column, stored as codes (0, 1) and (1, 0).
+    tensors = {
+        "proj.indices": torch.tensor([[[4], [1]]], dtype=torch.int32),
+    }
+    other = {
+        "proj.centroids.weight": torch.arange(1, 9, dtype=torch.float32).view(1, 8),
+        "proj.bias": torch.tensor([0.125, -0.25, 0.75]),
+        "dense.weight_scale": torch.tensor([1.5, 2.5]),
+    }
+    save_file(tensors, checkpoint / packed)
+    save_file(other, checkpoint / auxiliary)
+    index = {"weight_map": {**dict.fromkeys(tensors, packed), **dict.fromkeys(other, auxiliary)}}
+    (checkpoint / "model.safetensors.index.json").write_text(json.dumps(index))
+    return checkpoint
+
+
+def test_vptq_dense_export_keeps_bias_in_its_source_shard(packed_vptq_checkpoint, tmp_path):
+    dense = tmp_path / "dense"
+    dequantize_model(packed_vptq_checkpoint, dense, target_dtype=torch.float32, device="cpu")
+
+    shards = sorted(dense.glob("*.safetensors"))
+    shard_states = [load_file(shard) for shard in shards]
+    assert sum("proj.bias" in state for state in shard_states) == 1
+    state = _read_dense(dense)
+    torch.testing.assert_close(state["proj.bias"], torch.tensor([0.125, -0.25, 0.75]))
+    torch.testing.assert_close(state["proj.weight"], torch.tensor([[1., 3.], [2., 4.], [3., 1.]]))
+    torch.testing.assert_close(state["dense.weight_scale"], torch.tensor([1.5, 2.5]))
+    assert not (dense / "vptq_weight_shapes.json").exists()
+
+
+def test_vptq_dense_export_resume_checks_recorded_shape(packed_vptq_checkpoint, tmp_path):
+    dense = tmp_path / "dense"
+    dequantize_model(packed_vptq_checkpoint, dense, target_dtype=torch.float32, device="cpu")
+    assert _read_dense(dense)["proj.weight"].shape == (3, 2)
+
+    (packed_vptq_checkpoint / "vptq_weight_shapes.json").write_text(json.dumps({"proj": [4, 2]}))
+    dequantize_model(
+        packed_vptq_checkpoint, dense, target_dtype=torch.float32, device="cpu", resume=True
+    )
+    torch.testing.assert_close(
+        _read_dense(dense)["proj.weight"], torch.tensor([[1., 3.], [2., 4.], [3., 1.], [4., 2.]])
+    )
+
+
+def test_vptq_dense_export_rejects_truncated_indices(packed_vptq_checkpoint, tmp_path):
+    packed = packed_vptq_checkpoint / "model-00001-of-00002.safetensors"
+    save_file({"proj.indices": torch.tensor([[[4]]], dtype=torch.int32)}, packed)
+    with pytest.raises(RuntimeError, match=r"size mismatch for indices"):
+        dequantize_model(
+            packed_vptq_checkpoint, tmp_path / "dense", target_dtype=torch.float32, device="cpu"
+        )
+
+
+
+def test_vptq_save_records_native_modules_under_checkpoint_keys(tmp_path, monkeypatch):
+    model = _quantize(_source(tmp_path))
+    expected, _ = _kernel_state(model)
+    name = "model.layers.0.self_attn.q_proj"
+    portable = model.model.get_submodule(name)
+
+    # Only the storage layout is exercised here. The native forward is not called.
+    monkeypatch.setattr(VPTQCudaLinear, "cached_validate_once", lambda: (True, None))
+    native = VPTQCudaLinear(
+        bits=portable.bits,
+        in_features=portable.in_features,
+        out_features=portable.out_features,
+        group_size=portable.group_size,
+        vector_lens=portable.vector_lens,
+        num_centroids=portable.num_centroids_pair,
+        num_res_centroids=portable.num_res_centroids_pair,
+        dtype=portable.centroids.weight.dtype,
+    )
+    native.load_state_dict(portable.state_dict())
+    model.model.set_submodule(name, native)
+
+    def checkpoint_name(key):
+        return key.replace("model.layers.", "checkpoint.layers.", 1)
+
+    monkeypatch.setattr(model, "checkpoint_key_for_save", checkpoint_name, raising=False)
+    checkpoint = tmp_path / "checkpoint"
+    model.save_quantized(str(checkpoint))
+    shapes = json.loads((checkpoint / "vptq_weight_shapes.json").read_text())
+    assert shapes == {
+        checkpoint_name(key).removesuffix(".weight"): list(weight.shape)
+        for key, weight in expected.items()
+    }
+    dense = tmp_path / "dense"
+    dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu")
+    state = _read_dense(dense)
+    for key, weight in expected.items():
+        torch.testing.assert_close(state[checkpoint_name(key)], weight, rtol=0, atol=0)
+
+
+
+def test_vptq_dense_export_preserves_gpt2_conv1d_layout(tmp_path):
+    source = tmp_path / "gpt2"
+    config = AutoConfig.for_model(
+        "gpt2",
+        vocab_size=64,
+        n_positions=64,
+        n_embd=64,
+        n_layer=1,
+        n_head=4,
+        n_inner=128,
+        pad_token_id=0,
+        bos_token_id=1,
+        eos_token_id=2,
+    )
+    AutoModelForCausalLM.from_config(config).eval().half().save_pretrained(source)
+    save_tokenizer(source)
+    model = _quantize(source)
+    weights, _ = _kernel_state(model)
+
+    checkpoint = tmp_path / "checkpoint"
+    model.save_quantized(str(checkpoint))
+    reloaded = GPTQModel.load(str(checkpoint), backend=BACKEND.VPTQ_TORCH, device="cpu")
+    resaved = tmp_path / "resaved"
+    reloaded.save_quantized(str(resaved))
+
+    for packed in (checkpoint, resaved):
+        dense = tmp_path / f"dense-{packed.name}"
+        dequantize_model(packed, dense, target_dtype=torch.float32, device="cpu")
+        state = _read_dense(dense)
+        for name in ("transformer.h.0.attn.c_attn.weight", "transformer.h.0.attn.c_proj.weight"):
+            torch.testing.assert_close(state[name], weights[name].t(), rtol=0, atol=0)
+        dense_model = AutoModelForCausalLM.from_pretrained(dense)
+        with torch.inference_mode():
+            assert torch.isfinite(dense_model(torch.tensor([[1, 3, 5, 7]])).logits).all()

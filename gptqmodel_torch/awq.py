@@ -7,8 +7,11 @@
 """AWQ checkpoint packing and decoding using PyTorch tensors."""
 
 import math
+from functools import partial
 
 import torch
+
+from .nn import fixed_row_projection, linear_with_checkpoint_bias
 
 
 AWQ_ORDER = [0, 2, 4, 6, 1, 3, 5, 7]
@@ -349,7 +352,7 @@ def dequantize_gemm(qweight, qzeros, scales, bits, group_size, *, shifts=None, t
     return weight
 
 
-def awq_linear(x, qweight, qzeros, scales, *, bits, group_size, bias=None):
+def awq_linear(x, qweight, qzeros, scales, *, bits, group_size, bias=None, row_tile_size=0):
     """Apply one packed AWQ projection with the checkpoint's scale dtype."""
     if type(bits) is not int or not 2 <= bits <= 8:
         raise ValueError("bits must be an integer between 2 and 8")
@@ -378,11 +381,14 @@ def awq_linear(x, qweight, qzeros, scales, *, bits, group_size, bias=None):
         )
         if not needs_grad:
             flat = x.reshape(-1, rows)
-            if bias is None:
-                output = torch.mm(flat, weight, out_dtype=torch.float32)
-            elif torch.compiler.is_compiling():
-                output = torch.mm(flat, weight, out_dtype=torch.float32) + bias.float()
-            else:
-                output = torch.addmm(bias.float(), flat, weight, out_dtype=torch.float32)
+
+            def project(block):
+                if bias is None:
+                    return torch.mm(block, weight, out_dtype=torch.float32)
+                if torch.compiler.is_compiling():
+                    return torch.mm(block, weight, out_dtype=torch.float32) + bias.float()
+                return torch.addmm(bias.float(), block, weight, out_dtype=torch.float32)
+
+            output = fixed_row_projection(flat, project, row_tile_size)
             return output.to(x.dtype).reshape(*x.shape[:-1], columns)
-    return torch.nn.functional.linear(x, weight.T, bias)
+    return fixed_row_projection(x, partial(linear_with_checkpoint_bias, weight=weight.T, bias=bias), row_tile_size)

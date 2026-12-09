@@ -38,7 +38,7 @@ class StandaloneLfm3(_LfmDecoder):
     family = "lfm3"
     layer_class = _Lfm3Block
 
-    def __init__(self, config):
+    def __init__(self, config, *, omni_rotary=False):
         settings = {
             "num_key_value_heads": 4, "sliding_window": 256, "head_dim": 128,
             "conv_L_cache": 7, "conv_bias": False, "use_attention_gate": True,
@@ -74,6 +74,8 @@ class StandaloneLfm3(_LfmDecoder):
             raise ValueError("LFM3 requires rotary parameters by attention type")
         super().__init__({**settings, "layer_types": schedule, "rope_parameters": None})
         self.config["rope_parameters"] = rotary
+        # Omni keeps the full split-half layout for default partial RoPE and rounds its tables before rotation.
+        self.omni_rotary = omni_rotary
         self.rotary_by_kind = {}
         for kind in dict.fromkeys(schedule):
             if kind == "conv":
@@ -83,7 +85,8 @@ class StandaloneLfm3(_LfmDecoder):
                 raise ValueError(f"Invalid LFM3 rotary parameters for {kind}")
             theta = _positive_float(props.get("rope_theta"), "rope_theta")
             proportional = props.get("rope_type") == "proportional"
-            if proportional:
+            zero_tail = proportional or omni_rotary
+            if zero_tail:
                 factor = _positive_float(props.get("partial_rotary_factor", 1.0), "partial_rotary_factor")
                 if factor > 1:
                     raise ValueError("partial_rotary_factor must be at most one")
@@ -91,19 +94,20 @@ class StandaloneLfm3(_LfmDecoder):
             else:
                 width = _partial_rotary_width({"rope_parameters": props}, self.head_dim, 1.0)
             scale = _positive_float(props.get("factor", 1.0), "factor") if proportional else 1.0
-            self.rotary_by_kind[kind] = (theta, width, proportional, scale)
+            self.rotary_by_kind[kind] = (theta, width, zero_tail, scale)
 
     def rotary_embeddings(self, position_ids, dtype):
         rotations = {}
-        for kind, (theta, width, proportional, scale) in self.rotary_by_kind.items():
-            base_width = self.head_dim if proportional else width
+        for kind, (theta, width, zero_tail, scale) in self.rotary_by_kind.items():
+            base_width = self.head_dim if zero_tail else width
             exponent = torch.arange(0, base_width, 2, device=position_ids.device, dtype=torch.float32) / base_width
             inverse = (theta ** exponent).reciprocal()
-            if proportional:
+            if zero_tail:
                 inverse[width // 2:] = 0
                 inverse /= scale
-            cos, sin = rotary_cos_sin(position_ids, inverse, torch.float32)
-            rotations[kind] = (cos.unsqueeze(1), sin.unsqueeze(1))
+            table_dtype = dtype if self.omni_rotary else torch.float32
+            cos, sin = rotary_cos_sin(position_ids, inverse, table_dtype)
+            rotations[kind] = (cos.float().unsqueeze(1), sin.float().unsqueeze(1))
         return rotations
 
     @staticmethod

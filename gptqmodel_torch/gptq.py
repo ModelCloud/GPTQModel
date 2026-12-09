@@ -2,10 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """PyTorch projections and weight-only RTN export for standard INT4 GPTQ checkpoints."""
 
+from functools import partial
+
 import torch
 from torch import nn
 
 from .awq_quantize import _quantize_affine_groups
+from .nn import fixed_row_projection, linear_with_checkpoint_bias
 
 
 def validate_gptq_config(quant):
@@ -35,8 +38,34 @@ def _pack_last(codes):
     return (codes.to(torch.int32).unflatten(-1, (-1, 8)) << shifts).sum(-1, dtype=torch.int32)
 
 
+def _gptq_linear(x, weight, bias):
+    if (
+        x.device.type == "cuda"
+        and torch.version.hip is None
+        and x.dtype == weight.dtype
+        and x.dtype in (torch.float16, torch.bfloat16)
+        and not torch.is_autocast_enabled("cuda")
+        and (bias is None or bias.dtype != torch.float64)
+    ):
+        # CUDA can round split reductions in the output dtype. The FP32-output
+        # operators have no autograd formula, so use the shared fallback for gradients.
+        needs_grad = torch.is_grad_enabled() and (
+            x.requires_grad or weight.requires_grad or (bias is not None and bias.requires_grad)
+        )
+        if not needs_grad:
+            flat = x.reshape(-1, x.shape[-1])
+            if bias is None:
+                output = torch.mm(flat, weight.T, out_dtype=torch.float32)
+            elif torch.compiler.is_compiling():
+                output = torch.mm(flat, weight.T, out_dtype=torch.float32) + bias.float()
+            else:
+                output = torch.addmm(bias.float(), flat, weight.T, out_dtype=torch.float32)
+            return output.to(x.dtype).reshape(*x.shape[:-1], weight.shape[0])
+    return linear_with_checkpoint_bias(x, weight, bias)
+
+
 class GPTQLinear(nn.Module):
-    def __init__(self, in_features, out_features, group_size, bias, *, checkpoint_format="gptq"):
+    def __init__(self, in_features, out_features, group_size, bias, *, checkpoint_format="gptq", row_tile_size=0):
         super().__init__()
         if in_features % 8 or out_features % 8 or checkpoint_format not in ("gptq", "gptq_v2"):
             raise ValueError("Standard INT4 GPTQ requires input and output widths divisible by eight")
@@ -46,6 +75,7 @@ class GPTQLinear(nn.Module):
         self.out_features = out_features
         self.group_size = group_size
         self.checkpoint_format = checkpoint_format
+        self.row_tile_size = row_tile_size
         self.register_buffer("qweight", torch.empty(in_features // 8, out_features, dtype=torch.int32))
         self.register_buffer("qzeros", torch.empty(groups, out_features // 8, dtype=torch.int32))
         self.register_buffer("scales", torch.empty(groups, out_features))
@@ -96,13 +126,8 @@ class GPTQLinear(nn.Module):
             weight = (codes - zeros[groups].T).to(decode_dtype) * self.scales[:, start:end][groups].T
             weight = weight.to(operand_dtype)
             bias = self.bias[start:end] if self.bias is not None else None
-            if bias is not None:
-                bias = bias.to(operand_dtype)
-            if operand_dtype == x.dtype:
-                outputs.append(nn.functional.linear(x, weight, bias))
-            else:
-                with torch.autocast(x.device.type, enabled=False):
-                    outputs.append(nn.functional.linear(x.to(operand_dtype), weight, bias).to(x.dtype))
+            project = partial(_gptq_linear, weight=weight, bias=bias)
+            outputs.append(fixed_row_projection(x, project, self.row_tile_size))
         return outputs[0] if len(outputs) == 1 else torch.cat(outputs, dim=-1)
 
 

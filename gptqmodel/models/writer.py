@@ -90,6 +90,7 @@ from ..utils.model import (
     streaming_state_dict_to_shards,
 )
 from ..utils.model_dequant import (
+    VPTQ_WEIGHT_SHAPES_FILE,
     _correct_gptq_v1_qzeros,
     _correct_legacy_int3_qzeros,
     _revert_gptq_v1_qzeros_correction,
@@ -2836,6 +2837,7 @@ def ModelWriter(cls):
                 cptc_bits=str(quantize_config.bits),
                 cptc_depth=str(quantize_config.trellis_depth),
                 cptc_table_q=str(quantize_config.table_q),
+                cptc_codebook_format=quantize_config.codebook.format,
                 cptc_block_size=str(quantize_config.block_size),
             )
             if quantize_config.yaqa:
@@ -2895,6 +2897,26 @@ def ModelWriter(cls):
         legacy_group_size = getattr(self.quantize_config, "group_size", None)
         if legacy_bits is not None and legacy_group_size is not None:
             _remove_weight_files(save_dir, f"gptq_model-{legacy_bits}bit-{legacy_group_size}g")
+
+        if quant_method == METHOD.VPTQ:
+            from ..nn_modules.qlinear.vptq_torch import VPTQLinear
+
+            # Key the exact output dimensions by the packed names the decoder reads.
+            shapes = {}
+            for name, module in model_for_save.named_modules():
+                if isinstance(module, VPTQLinear):
+                    indices_key = f"{name}.indices"
+                    if callable(checkpoint_key_for_save):
+                        indices_key = checkpoint_key_for_save(indices_key)
+                    shape = [module.out_features, module.in_features]
+                    shapes[indices_key.removesuffix(".indices")] = (
+                        {"shape": shape, "transpose": True}
+                        if getattr(module, "dense_weight_transposed", False)
+                        else shape
+                    )
+            with _atomic_shard_path(join(save_dir, VPTQ_WEIGHT_SHAPES_FILE)) as temporary:
+                with open(temporary, "w", encoding="utf-8") as handle:
+                    handle.write(json.dumps(shapes, indent=2, sort_keys=True) + "\n")
 
         state_dict.clear()
 

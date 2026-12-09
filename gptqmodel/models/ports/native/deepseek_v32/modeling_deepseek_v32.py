@@ -8,7 +8,6 @@ from transformers.masking_utils import create_compression_mask
 from transformers.utils.output_capturing import OutputRecorder
 
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
-from ..deepseek_v3.modeling_deepseek_v3 import apply_rotary_pos_emb_interleave, yarn_apply_mscale
 from .configuration_deepseek_v32 import DeepseekV32Config
 
 
@@ -51,9 +50,9 @@ class DeepseekV32Indexer(nn.Module):
         k = k.masked_fill(~valid.unsqueeze(-1), 0).gather(1, order.unsqueeze(-1).expand_as(k))
         if cache is not None:
             k = cache.update_compressed_states(k, self.layer_idx, attention_mask, length)
-        dot = (q.float() @ k.float().transpose(1, 2).unsqueeze(1)).relu()
-        weights = self.weights_proj(hidden_states).transpose(1, 2).unsqueeze(-1)
-        scores = (dot * weights).sum(1)
+        dot = q.float() @ k.float().transpose(1, 2).unsqueeze(1)
+        weights = self.weights_proj(hidden_states.to(self.weights_proj.weight.dtype))
+        scores = self.combine_scores(dot, weights)
         ranks = attention_mask[:, 1:] - 1
         physical = torch.arange(ranks.shape[1], device=k.device)
         live = attention_mask.diff(dim=1) > 0
@@ -64,6 +63,19 @@ class DeepseekV32Indexer(nn.Module):
         index = index.masked_fill(values.isneginf(), -1)
         return nn.functional.pad(index.int(), (0, self.index_topk - index.shape[-1]), value=-1)
 
+    def combine_scores(self, dot, weights):
+        return (dot.relu() * weights.transpose(1, 2).unsqueeze(-1)).sum(1)
+
+
+def indexed_attention_mask(states, indices, capacity, implementation):
+    batch, length, _ = indices.shape
+    selected = states.new_zeros((batch, length, capacity + 1), dtype=torch.bool)
+    selected.scatter_(-1, indices.long().masked_fill(indices < 0, capacity), True)
+    allowed = selected[:, None, :, :capacity]
+    if implementation == "sdpa":
+        return allowed
+    return states.new_zeros(allowed.shape).masked_fill(~allowed, torch.finfo(states.dtype).min)
+
 
 class DeepseekV32Attention(mla.DeepseekV3Attention):
     norm_class = DeepseekV32RMSNorm
@@ -73,16 +85,8 @@ class DeepseekV32Attention(mla.DeepseekV3Attention):
         self.indexer = DeepseekV32Indexer(config, layer_idx)
 
     def indexed_mask(self, states, latent, rotary, mask, cache):
-        index = self.indexer(states, latent, rotary, mask, cache=cache)
-        batch, length, _ = index.shape
-        capacity = mask.shape[-1] - 1
-        selected = states.new_zeros((batch, length, capacity + 1), dtype=torch.bool)
-        selected.scatter_(-1, index.long().masked_fill(index < 0, capacity), True)
-        if self.config._attn_implementation == "sdpa":
-            return selected[:, None, :, :capacity]
-        return states.new_zeros((batch, 1, length, capacity)).masked_fill(
-            ~selected[:, None, :, :capacity], torch.finfo(states.dtype).min
-        )
+        indices = self.indexer(states, latent, rotary, mask, cache=cache)
+        return indexed_attention_mask(states, indices, mask.shape[-1] - 1, self.config._attn_implementation)
 
 
 class DeepseekV32TopkRouter(mla.DeepseekV3TopkRouter):

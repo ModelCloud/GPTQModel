@@ -132,8 +132,8 @@ class _Text(_DeepStackText, StandaloneQwen3):
 
 class _MoeLayer(_Qwen3MoeLayer):
     # The multimodal production plan packs routed experts and keeps dense-only MLPs floating.
-    dense_mlp_class = partial(_MLP, linear=nn.Linear)
-    sparse_mlp_class = partial(SparseExpertMLP, stable_routing=False)
+    dense_mlp_class = staticmethod(partial(_MLP, linear=nn.Linear))
+    sparse_mlp_class = staticmethod(partial(SparseExpertMLP, stable_routing=False))
 
 
 class _MoeText(_DeepStackText, StandaloneQwen3Moe):

@@ -12,6 +12,11 @@ def clamped_glu(gate, up, activation, limit):
     return activation(gate.clamp(max=limit)) * up.clamp(-limit, limit)
 
 
+def swiglu_oai(gate, up, alpha, limit):
+    gate = gate.clamp(max=limit)
+    return (gate * (alpha * gate).sigmoid()) * (up.clamp(-limit, limit) + 1)
+
+
 class LlamaRMSNorm(nn.Module):
     def __init__(self, hidden_size, eps=1e-6):
         super().__init__()
@@ -37,9 +42,13 @@ class GatedMLP(nn.Module):
         self.add_module(self.up_name, linear(hidden_size, intermediate_size, bias=bias))
         self.add_module(self.down_name, linear(intermediate_size, hidden_size, bias=bias if down_bias is None else down_bias))
 
-    def forward(self, x, activation):
+    def forward(self, x, activation, *, post_activation_limit=None):
         gate = activation(getattr(self, self.gate_name)(x))
-        return getattr(self, self.down_name)(gate * getattr(self, self.up_name)(x))
+        up = getattr(self, self.up_name)(x)
+        if post_activation_limit is not None:
+            gate = gate.clamp(max=post_activation_limit)
+            up = up.clamp(-post_activation_limit, post_activation_limit)
+        return getattr(self, self.down_name)(gate * up)
 
 
 class TwoProjectionMLP(nn.Module):

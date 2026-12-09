@@ -5358,7 +5358,18 @@ class BaseQModel(nn.Module):
             raise ValueError("Native continuous dispatch currently requires unquantized KV")
         devices = {tensor.device for tensor in (*model.parameters(), *model.buffers())}
         if len(devices) != 1 or next(iter(devices)).type not in {"cpu", "cuda"} or has_cpu_offload_hooks(model):
-            raise ValueError("Native token dispatch requires a single resident CPU or GPU model")
+            found = ", ".join(sorted(str(device) for device in devices)) or "no tensors"
+            if len(devices) != 1:
+                detail = f"found tensors on {found}"
+            elif has_cpu_offload_hooks(model):
+                detail = "the model uses CPU offload hooks"
+            else:
+                detail = f"found tensors on {found}"
+            raise ValueError(
+                "Native token dispatch requires a single resident CPU or GPU model; "
+                f"{detail}. Load with a concrete device such as `device=\"cuda:0\"`; "
+                "a bare `device=\"cuda\"` shards the model across every visible GPU."
+            )
         device = next(iter(devices))
         diffusion = supports_diffusion_dispatch(model)
         if model.config.model_type in MUSICGEN_MODEL_TYPES:

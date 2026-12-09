@@ -1115,6 +1115,10 @@ def test_marlin_state_dict_is_readable_for_peft():
     not torch.cuda.is_available(), reason="CUDA unavailable"))])
 @pytest.mark.parametrize("family", ["llama", "mistral", "granite"])
 def test_native_paged_dispatch_interleaved_quantized_model(tmp_path, device, family):
+    # A bare "cuda" selector expands to every visible GPU, which shards the
+    # model and is unsupported by continuous dispatch. Pin the current GPU so
+    # this exercises the supported single-resident case on multi-GPU hosts.
+    runtime_device = f"cuda:{torch.cuda.current_device()}" if device == "cuda" else device
     path = str(tmp_path / "paged")
     config, tiny = _tiny_llama()
     if family == "mistral":
@@ -1124,12 +1128,12 @@ def test_native_paged_dispatch_interleaved_quantized_model(tmp_path, device, fam
         config = GraniteConfig.from_dict({**config.to_dict(), "model_type": "granite"})
         tiny = GraniteForCausalLM(config).half()
     _build_gptq_v1_checkpoint(path, (config, tiny))
-    wrapper = _load(path, device=device)
+    wrapper = _load(path, device=runtime_device)
     dispatch = wrapper.continuous_dispatch(page_size=2, max_batch_size=2)
     prompts = {"a": [1, 7, 8, 3, 4], "b": [1, 7, 9], "c": [1, 7, 8, 3, 5]}
     expected = {}
     for name, prompt in prompts.items():
-        ids = torch.tensor([prompt], device=device)
+        ids = torch.tensor([prompt], device=runtime_device)
         for _ in range(3):
             with torch.no_grad():
                 token = wrapper.model(input_ids=ids, use_cache=False).logits[:, -1].argmax(-1)

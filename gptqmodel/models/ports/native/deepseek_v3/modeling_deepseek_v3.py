@@ -19,7 +19,7 @@ from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.mla import deepseek_v3_topk, expand_mla_key_value
 
-from ...dbrx_ops import apply_rotary_pos_emb, eager_attention_forward, repeat_kv, rotate_half
+from ...dbrx_ops import apply_rotary_pos_emb, eager_attention_forward
 from ..mistral import modeling_mistral as mistral
 from .configuration_deepseek_v3 import DeepseekV3Config
 
@@ -94,7 +94,7 @@ class DeepseekV3Attention(nn.Module):
             self.kv_b_proj(kv_nope), k_rot, self.num_heads, self.qk_nope_head_dim, self.v_head_dim
         )
 
-    def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
+    def _project_attention(self, hidden_states, position_embeddings, cache):
         batch, length, _ = hidden_states.shape
         latent_q = None
         if self.q_lora_rank is None:
@@ -113,9 +113,9 @@ class DeepseekV3Attention(nn.Module):
         if cache is not None:
             kv, kr = cache.update(kv, kr, self.layer_idx)
         key, value = self.expand_kv(kv, kr)
-        query = torch.cat((q, qr), -1)
-        if hasattr(self, "indexer"):
-            attention_mask = self.indexed_mask(hidden_states, latent_q, position_embeddings, attention_mask, cache)
+        return torch.cat((q, qr), -1), key, value, latent_q
+
+    def _attend(self, hidden_states, query, key, value, attention_mask, **kwargs):
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         result, weights = attend(
             self,
@@ -129,7 +129,13 @@ class DeepseekV3Attention(nn.Module):
         )
         if hasattr(self, "g_proj"):
             result = result * self.g_proj(hidden_states).sigmoid().unsqueeze(-1)
-        return self.o_proj(result.reshape(batch, length, -1)), weights
+        return self.o_proj(result.reshape(*hidden_states.shape[:2], -1)), weights
+
+    def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
+        query, key, value, latent_q = self._project_attention(hidden_states, position_embeddings, cache)
+        if hasattr(self, "indexer"):
+            attention_mask = self.indexed_mask(hidden_states, latent_q, position_embeddings, attention_mask, cache)
+        return self._attend(hidden_states, query, key, value, attention_mask, **kwargs)
 
 
 class DeepseekV3MLP(mistral.MistralMLP):
@@ -166,6 +172,8 @@ class DeepseekV3Experts(nn.Module):
 
 
 class DeepseekV3TopkRouter(nn.Module):
+    inactive_router_score = 0
+
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -180,6 +188,7 @@ class DeepseekV3TopkRouter(nn.Module):
         weights, indices = deepseek_v3_topk(
             logits, self.e_score_correction_bias, cfg.n_group, cfg.topk_group,
             cfg.num_experts_per_tok, cfg.norm_topk_prob, cfg.routed_scaling_factor,
+            inactive_score=self.inactive_router_score,
         )
         return logits, weights, indices
 
@@ -244,6 +253,11 @@ class DeepseekV3Model(DeepseekV3PreTrainedModel, mistral.MistralModel):
     rotary_class = DeepseekV3RotaryEmbedding
     norm_class = DeepseekV3RMSNorm
 
+    def _forward_layers(self, hidden_states, **layer_kwargs):
+        for layer in self.layers:
+            hidden_states = layer(hidden_states, **layer_kwargs)
+        return hidden_states
+
     @merge_with_config_defaults
     @capture_outputs
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
@@ -268,16 +282,10 @@ class DeepseekV3Model(DeepseekV3PreTrainedModel, mistral.MistralModel):
         make_mask = getattr(self, "prepare_attention_mask", create_causal_mask)
         mask = make_mask(self.config, x, attention_mask, cache, position_ids)
         rotary = self.rotary_emb(x, position_ids)
-        for layer in self.layers:
-            x = layer(
-                x,
-                attention_mask=mask,
-                cache=cache,
-                position_ids=position_ids,
-                position_embeddings=rotary,
-                use_cache=use_cache,
-                **kwargs,
-            )
+        x = self._forward_layers(
+            x, attention_mask=mask, cache=cache, position_ids=position_ids,
+            position_embeddings=rotary, use_cache=use_cache, **kwargs,
+        )
         return MoeModelOutputWithPast(last_hidden_state=self.norm(x), cache=cache)
 
 

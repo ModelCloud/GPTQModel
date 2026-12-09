@@ -763,6 +763,8 @@ Text generation futures return new token IDs. For manual scheduling use `model.c
 
 Autoregressive decoding currently requires a resident single-device CPU or GPU model with unquantized KV. The attention backend can gather pages into temporary tensors. State-space and hybrid models preserve their recurrent state across steps. Diffusion models emit committed tokens using their native refinement rules. BLT recomputes its prefix because new bytes can change earlier patch boundaries. Parakeet returns transcription tokens and durations. MusicGen returns aligned codebook frames. LocateAnything dispatch uses its greedy language head. Use the model’s native generation method for its multi-token localization algorithm.
 
+Load the model with a concrete device ordinal for this path, for example `device="cuda:0"`. A bare `device="cuda"` selects every visible GPU and shards the model, which continuous dispatch rejects.
+
 Enable the same worker for OpenAI-compatible chat requests with `model.serve(continuous_batching=True)`. This serving mode accepts single-choice greedy text requests with an EOS token or token limit.
 
 ### Standalone 4-bit conversion and inference

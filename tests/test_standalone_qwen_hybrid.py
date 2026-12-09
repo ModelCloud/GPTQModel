@@ -76,6 +76,59 @@ def test_qwen_hybrid_gate_and_kv_cache(packed, tmp_path, device):
 
 
 @torch.inference_mode()
+def test_qwen_hybrid_recurrent_history_is_bounded_after_radix_eviction(packed):
+    from gptqmodel_torch import load_checkpoint
+
+    model = load_checkpoint(packed)
+    prompts = {"seed": [1, 11, 9], "live": [1, 11, *range(12, 37)], "evictor": [2, 3, 4]}
+
+    def decode(capacity):
+        dispatcher = model.continuous_dispatch(page_size=2, max_prefix_pages=capacity)
+        logits = {}
+
+        def capture(*, cache, **kwargs):
+            result = model(cache=cache, **kwargs)
+            for row, request in enumerate(cache.requests):
+                key = tuple(request.tokens[:request.prompt_length]), request.position
+                logits[key] = result.logits[row, -1].clone()
+            return result
+
+        dispatcher.forward = capture
+        dispatcher.submit("seed", prompts["seed"], max_new_tokens=1)
+        for _ in prompts["seed"]:
+            dispatcher.step()
+        shared = next(iter(dispatcher._prefix.values()), None)
+        dispatcher.submit("live", prompts["live"], max_new_tokens=3)
+        assert dispatcher.step() == []
+        live = dispatcher._active["live"]
+        assert live.position == (3 if capacity else 1)
+        dispatcher.submit("evictor", prompts["evictor"], max_new_tokens=1)
+        events = []
+        for _ in range(33):
+            events.extend(dispatcher.step())
+        assert len(events) == 4 and not dispatcher._active
+        assert len(live.pages) > 10
+        # Earlier full-attention K/V pages stay resident, so dropping the
+        # recurrent history cannot rely on discarding the whole page.
+        assert all(page.layers for page in live.pages)
+        assert not any(key[0] in {"conv", "recurrent"} for page in live.pages for key in page.layers)
+        assert len(live.sequence_state) == 4
+        assert all(not page.sequence_state for page in live.pages)
+        if capacity:
+            assert shared is live.pages[0] and not shared.indexed and not shared.sequence_state
+            assert len(dispatcher._prefix) == capacity
+            assert len(next(iter(dispatcher._prefix.values())).sequence_state) == 4
+        return events, logits
+
+    expected, replayed = decode(0)
+    actual, reused = decode(1)
+    assert actual == expected
+    assert len(reused) + 2 == len(replayed)
+    for key, scores in reused.items():
+        torch.testing.assert_close(scores, replayed[key], rtol=0, atol=0)
+
+
+@torch.inference_mode()
 def test_qwen35_gated_delta_state_and_rotary_axes(tmp_path):
     from transformers import Qwen3_5ForCausalLM, Qwen3_5TextConfig
 

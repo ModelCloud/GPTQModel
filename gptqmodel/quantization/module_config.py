@@ -326,6 +326,7 @@ def module_constructor_config(
         options = {
             "trellis_depth": module.spec.trellis_depth,
             "table_q": module.spec.table_q,
+            "codebook_format": module.codebook_format,
             "block_size": module.spec.block_size,
             "yaqa": bool(module.yaqa),
             "yaqa_seed": int(module.yaqa_seed),

@@ -43,10 +43,14 @@ class _SiglipEncoder(nn.Module):
         tokens = tokens + self.embeddings.position_embedding.weight
         return self.encode_tokens(tokens)
 
-    def encode_tokens(self, tokens, attention_mask=None):
-        for layer in self.encoder.layers:
+    def encode_tokens(self, tokens, attention_mask=None, *, feature_layer=None):
+        layers = self.encoder.layers
+        if feature_layer is not None:
+            depth = range(len(layers) + 1)[feature_layer]
+            layers = layers[:depth]
+        for layer in layers:
             tokens = layer(tokens, attention_mask)
-        return self.post_layernorm(tokens)
+        return self.post_layernorm(tokens) if feature_layer is None else tokens
 
 
 class StandaloneDeepseekVL(_ImageTokenDecoder):

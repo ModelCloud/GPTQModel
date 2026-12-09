@@ -12,9 +12,10 @@ from .nn import apply_rotary, rotary_cos_sin
 
 
 class MiniCPMRotaryEmbedding(nn.Module):
-    def __init__(self, config):
+    def __init__(self, config, *, longrope_scale_positions=False):
         super().__init__()
         self.config = config
+        self.longrope_scale_positions = longrope_scale_positions
 
     @torch.no_grad()
     def forward(self, x, position_ids, seq_len=None):
@@ -44,9 +45,15 @@ class MiniCPMRotaryEmbedding(nn.Module):
             attention_factor = params["attention_factor"]
         with torch.autocast(device_type=x.device.type, enabled=False):
             inv_freq = 1.0 / (base ** (torch.arange(0, config.head_dim, 2, device=x.device).float() / config.head_dim))
+            position_scale = None
             if ext_factors is not None:
-                inv_freq = inv_freq / torch.tensor(ext_factors, device=x.device, dtype=torch.float32)
-            cos, sin = rotary_cos_sin(positions, inv_freq, x.dtype, attention_factor)
+                factors = torch.tensor(ext_factors, device=x.device, dtype=torch.float32)
+                if self.longrope_scale_positions:
+                    # MiniCPM3 scales positions before multiplying by inverse frequency.
+                    position_scale = factors.reciprocal()
+                else:
+                    inv_freq = inv_freq / factors
+            cos, sin = rotary_cos_sin(positions, inv_freq, x.dtype, attention_factor, position_scale=position_scale)
             return cos.unsqueeze(1), sin.unsqueeze(1)
 
 

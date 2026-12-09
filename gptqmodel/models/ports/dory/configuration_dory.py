@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 from transformers import PreTrainedConfig
 
+from gptqmodel_torch.dory import dory_layer_visits, dory_layout
+
 
 class DoryConfig(PreTrainedConfig):
     model_type = "dory"
@@ -20,16 +22,9 @@ class DoryConfig(PreTrainedConfig):
     ):
         if n_recurrent_layers is None:
             n_recurrent_layers = num_hidden_layers - n_input_layers - n_output_layers
-        if layer_types and "mlp" in layer_types:
-            # Released checkpoints count the attention and MLP halves individually.
-            counts = [num_hidden_layers, n_input_layers, n_recurrent_layers, n_output_layers]
-            if any(n % 2 for n in counts) or layer_types[1::2] != ["mlp"] * (num_hidden_layers // 2):
-                raise ValueError("Expected alternating attention and MLP halves")
-            num_hidden_layers, n_input_layers, n_recurrent_layers, n_output_layers = [n // 2 for n in counts]
-            layer_types = layer_types[::2]
-        if (min(n_input_layers, n_recurrent_layers, n_output_layers) < 0
-                or num_hidden_layers != n_input_layers + n_recurrent_layers + n_output_layers):
-            raise ValueError("Dory input, recurrent and output block counts must partition the decoder")
+        layer_types, num_hidden_layers, n_input_layers, n_recurrent_layers, n_output_layers = dory_layout(
+            layer_types, num_hidden_layers, n_input_layers, n_recurrent_layers, n_output_layers,
+        )
         if n_recurrent_loops < 1 or recurrent_kv_cache_mode not in ("last_loop", "per_loop"):
             raise ValueError("Invalid Dory loop count or cache mode")
         self.vocab_size = vocab_size
@@ -65,14 +60,7 @@ class DoryConfig(PreTrainedConfig):
 
     def layer_visits(self):
         """Yield the physical layer, its cache slot, and whether this visit commits K/V."""
-        start = self.n_input_layers
-        end = start + self.n_recurrent_layers
-        for i in range(start):
-            yield i, i, True
-        separate = self.recurrent_kv_cache_mode == "per_loop"
-        for turn in range(self.n_recurrent_loops):
-            for i in range(start, end):
-                yield i, i + (turn * self.n_recurrent_layers if separate else 0), separate or turn == self.n_recurrent_loops - 1
-        offset = self.n_recurrent_layers * (self.n_recurrent_loops - 1) if separate else 0
-        for i in range(end, self.num_hidden_layers):
-            yield i, i + offset, True
+        return dory_layer_visits(
+            self.n_input_layers, self.n_recurrent_layers, self.num_hidden_layers, self.n_recurrent_loops,
+            self.recurrent_kv_cache_mode == "per_loop",
+        )

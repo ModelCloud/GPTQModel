@@ -37,6 +37,10 @@ _AUXILIARY = (
     "processor_config.json",
     "tokenizer.json",
     "tokenizer.model",
+    "spiece.model",
+    "sentencepiece.bpe.model",
+    "source.spm",
+    "target.spm",
     "qwen.tiktoken",
     "emu3.tiktoken",
     "emu3_vision_tokens.txt",
@@ -46,6 +50,7 @@ _AUXILIARY = (
     "added_tokens.json",
     "chat_template.jinja",
     "vocab.json",
+    "target_vocab.json",
     "merges.txt",
 )
 
@@ -103,6 +108,37 @@ class TransposedCheckpointWeight:
         for lo in range(0, inputs, stride):
             hi = min(inputs, lo + stride)
             result[:, lo:hi].copy_(self.source.load(rows=(lo, hi))[:, start:stop].T)
+        return result
+
+
+@dataclass(frozen=True)
+class JoinedCheckpointRows:
+    """Assemble validated checkpoint parts into one contiguous tensor."""
+
+    name: str
+    parts: tuple
+    shape: tuple
+    dtype: torch.dtype
+
+    def load(self):
+        return self.assemble("cpu")
+
+    def assemble(self, device, dtype=None):
+        result = torch.empty(self.shape, dtype=dtype or self.dtype, device=device)
+        start = 0
+        for part in self.parts:
+            end = start + part.shape[0]
+            budget = min(part.limits.max_materialized_bytes, 16 << 20)
+            if part.wire.nbytes > budget:
+                row_bytes = part.wire.nbytes // part.shape[0]
+                stride = max(1, budget // row_bytes)
+                for lo in range(0, part.shape[0], stride):
+                    hi = min(lo + stride, part.shape[0])
+                    result[start + lo : start + hi].copy_(part.load(rows=(lo, hi)))
+            else:
+                result[start:end].copy_(part.load())
+            start = end
+        result[start:].zero_()
         return result
 
 
@@ -203,7 +239,9 @@ def _pack_projection(ref, group_size, checkpoint_format, *, row_bytes=None):
     # Eight output channels share a packed zero-point word. Keeping whole words
     # in every tile works for both AWQ GEMM and GPTQ.
     outputs = ref.shape[0]
-    row_bytes = row_bytes or ref.wire.nbytes // outputs
+    row_bytes = row_bytes or getattr(ref, "row_bytes", None) or max(
+        ref.wire.nbytes // outputs, ref.dtype.itemsize * ref.shape[1],
+    )
     step = max(8, (_TILE_BYTES // row_bytes // 8) * 8)
     if checkpoint_format == "gemm":
         pack = quantize_awq_weight
@@ -312,14 +350,22 @@ def quantize_llama_checkpoint(source, destination, *, group_size=128):
     )
 
 
+def quantize_minimax_m3_text_checkpoint(source, destination, *, group_size=128, checkpoint_format="gemm"):
+    """Extract and pack text weights from a local MiniMax M3 BF16 checkpoint."""
+    return _quantize_checkpoint(
+        source, destination, group_size=group_size, checkpoint_format=checkpoint_format,
+        required_family="minimax_m3_vl_text",
+    )
+
+
 def quantize_checkpoint(
     source, destination, *, group_size=128, checkpoint_format="gemm",
     calibration_data=None, damp_percent=0.01, desc_act=False,
 ):
-    """Convert local safetensors to 4-bit AWQ GEMM or GPTQ.
+    """Convert supported floating-point or block-FP8 safetensors to 4-bit AWQ GEMM or GPTQ.
 
     Supplying unpadded token ID sequences as calibration_data enables sequential
-    GPTQ for supported dense decoders. Otherwise conversion uses RTN.
+    GPTQ for supported decoders. Otherwise conversion uses RTN.
     """
     if type(desc_act) is not bool:
         raise ValueError("desc_act must be a boolean")
@@ -351,6 +397,11 @@ def _quantize_checkpoint(
     from .checkpoint_inspection import read_config
 
     config = read_config(source).config
+    composite_m3 = required_family == "minimax_m3_vl_text" and config["model_type"] == "minimax_m3_vl"
+    if composite_m3:
+        from .minimax_m3 import m3_release_text_config
+
+        config = m3_release_text_config(config)
     if config.get("model_type") == "deepseek_v41" and required_family is None:
         from .deepseek_v41.checkpoint import convert
 
@@ -359,6 +410,23 @@ def _quantize_checkpoint(
         from .bitnet_ops import normalize_online_source
 
         normalize_online_source(config)
+    fp8_block = None
+    source_quant = config.get("quantization_config")
+    if (
+        config.get("model_type") in (
+            "bailing_hybrid", "deepseek_v3", "glm_moe_dsa", "kimi_k2", "mimo_v2_flash", "minimax_m2",
+        )
+        and isinstance(source_quant, dict)
+        and source_quant.get("quant_method") == "fp8"
+    ):
+        from .fp8_checkpoint import block_fp8_shape
+
+        fp8_block = block_fp8_shape(config.pop("quantization_config"))
+    if (
+        config.get("model_type") in ("gpt_oss", "ergo") and required_family is None
+        and isinstance(source_quant, dict) and source_quant.get("quant_method") == "mxfp4"
+    ):
+        del config["quantization_config"]
     if config.get("quantization_config") is not None or any(
         _source_file(source, name).exists() for name in ("quantize_config.json", "quant_config.json")
     ):
@@ -406,7 +474,17 @@ def _quantize_checkpoint(
         raise ValueError("Calibration groups do not cover the checkpoint's packed projections")
     if index is None:
         index = _checkpoint_index(source)
+    if composite_m3:
+        from .minimax_m3 import m3_release_text_index
+
+        index = m3_release_text_index(index)
     index = _model_index(index, model)
+    if fp8_block is not None:
+        from .fp8_checkpoint import dequantize_block_fp8_index
+
+        index = dequantize_block_fp8_index(
+            index, projections, fp8_block, row_segments=getattr(model, "fp8_row_segments", None),
+        )
     keys = set(index.keys())
     tied_keys = checkpoint_tied_keys(model)
     auxiliary = auxiliary_checkpoint_keys(index, model)
@@ -442,6 +520,9 @@ def _quantize_checkpoint(
                 damp_percent=damp_percent, desc_act=desc_act,
             )
             tensors = chain(tensors, packed)
+        export_key = getattr(model, "checkpoint_export_key", None)
+        if export_key is not None:
+            tensors = ((export_key(name), tensor) for name, tensor in tensors)
         _write_shards(stage, tensors)
         (stage / "config.json").write_text(json.dumps(getattr(model, "packed_config", config), indent=2) + "\n", encoding="utf-8")
         (stage / "quantize_config.json").write_text(json.dumps(quant, indent=2) + "\n", encoding="utf-8")
@@ -455,7 +536,7 @@ def _quantize_checkpoint(
     return destination
 
 
-def split_checkpoint_rows(refs, source, targets, tail):
+def split_checkpoint_rows(refs, source, targets, tail, *, drop_row_axis=False):
     """Expose contiguous output-row partitions of a validated fused dense tensor."""
     ref = refs.pop(source, None)
     if ref is None:
@@ -463,13 +544,16 @@ def split_checkpoint_rows(refs, source, targets, tail):
     rows = sum(count for _, count in targets)
     if ref.shape != (rows, *tail):
         raise ValueError(f"Invalid fused projection shape for {source}: {ref.shape}")
+    if drop_row_axis and any(count != 1 for _, count in targets):
+        raise ValueError(f"Expected one matrix per row at {source}")
     row_bytes = ref.wire.nbytes // rows
     begin = ref.wire.begin
     for name, count in targets:
         if name in refs:
             raise ValueError(f"Conflicting projection layout for {source}")
         end = begin + count * row_bytes
-        refs[name] = replace(ref, wire=ref.wire._replace(shape=(count, *tail), begin=begin, end=end))
+        shape = tail if drop_row_axis else (count, *tail)
+        refs[name] = replace(ref, wire=ref.wire._replace(shape=shape, begin=begin, end=end))
         begin = end
 
 

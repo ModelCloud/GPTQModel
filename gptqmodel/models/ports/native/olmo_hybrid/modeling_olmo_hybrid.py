@@ -1,11 +1,12 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 """OLMo decoder alternating gated delta recurrence and post-normalized attention."""
-import torch
 from torch import nn
 from transformers.generation import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast
+
+from gptqmodel_torch.olmo_hybrid import OlmoGatedDeltaNet
 
 from .._qwen_delta import GatedDeltaNet, GatedRMSNorm
 from ..granitemoehybrid.modeling_granitemoehybrid import GraniteMoeHybridModel
@@ -38,45 +39,8 @@ class OlmoHybridAttentionDecoderLayer(olmo.Olmo2DecoderLayer):
     mlp_class = OlmoHybridMLP
 
 
-class OlmoHybridGatedDeltaNet(GatedDeltaNet):
-    def __init__(self, config, layer_idx):
-        nn.Module.__init__(self)
-        self.layer_idx = layer_idx
-        self.num_k_heads = config.linear_num_key_heads
-        self.num_v_heads = config.linear_num_value_heads
-        self.head_k_dim = config.linear_key_head_dim
-        self.head_v_dim = config.linear_value_head_dim
-        self.key_dim = self.num_k_heads * self.head_k_dim
-        self.value_dim = self.num_v_heads * self.head_v_dim
-        self.conv_dim = self.key_dim * 2 + self.value_dim
-        self.conv_kernel_size = config.linear_conv_kernel_dim
-        self.allow_neg_eigval = config.linear_allow_neg_eigval
-        self.A_log = nn.Parameter(torch.empty(self.num_v_heads).uniform_(config.linear_a_log_min, config.linear_a_log_max).log())
-        self.dt_bias = nn.Parameter(torch.ones(self.num_v_heads))
-        width = config.hidden_size
-        self.q_proj = nn.Linear(width, self.key_dim, bias=False)
-        self.k_proj = nn.Linear(width, self.key_dim, bias=False)
-        self.v_proj = nn.Linear(width, self.value_dim, bias=False)
-        self.a_proj = nn.Linear(width, self.num_v_heads, bias=False)
-        self.b_proj = nn.Linear(width, self.num_v_heads, bias=False)
-        self.g_proj = nn.Linear(width, self.value_dim, bias=False)
-        self.o_proj = nn.Linear(self.value_dim, width, bias=False)
-        self.conv1d = nn.Conv1d(self.conv_dim, self.conv_dim, self.conv_kernel_size, groups=self.conv_dim,
-                                padding=self.conv_kernel_size - 1, bias=False)
-        self.o_norm = OlmoHybridRMSNormGated(self.head_v_dim, 1e-5)
-
-    @property
-    def norm(self):
-        return self.o_norm
-
-    @property
-    def out_proj(self):
-        return self.o_proj
-
-    def _project(self, x):
-        qkv = torch.cat((self.q_proj(x), self.k_proj(x), self.v_proj(x)), dim=-1)
-        gate = self.g_proj(x).unflatten(-1, (self.num_v_heads, self.head_v_dim))
-        return qkv, gate, self.b_proj(x), self.a_proj(x)
+class OlmoHybridGatedDeltaNet(OlmoGatedDeltaNet, GatedDeltaNet):
+    gated_norm_class = OlmoHybridRMSNormGated
 
 
 class OlmoHybridLinearAttentionDecoderLayer(GradientCheckpointingLayer):

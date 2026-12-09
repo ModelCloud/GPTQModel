@@ -11,6 +11,7 @@ from transformers.utils import ModelOutput
 from transformers.utils.generic import can_return_tuple
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.xlnet_state import xlnet_generation_inputs
 
 from ..native.auto import NativePreTrainedModel
 
@@ -176,15 +177,7 @@ class XLNetLMHeadModel(NativePreTrainedModel, GenerationMixin):
         return self.lm_loss
 
     def prepare_inputs_for_generation(self, input_ids, mems=None, use_mems=None, **kwargs):
-        # The last two positions include the previous placeholder and new sample.
-        # Replay the boundary after removing it from the preceding hidden-state memory.
-        if mems:
-            input_ids = input_ids[:, -2:]
-            mems = tuple(memory[:-2] for memory in mems)
-        ids = nn.functional.pad(input_ids, (0, 1), value=0)
-        perm = ids.new_zeros(ids.shape[0], ids.shape[1], ids.shape[1], dtype=self.dtype)
-        perm[:, :, -1] = 1
-        return {"input_ids": ids, "perm_mask": perm, "target_mapping": perm[:, :1], "use_mems": use_mems, "mems": mems}
+        return xlnet_generation_inputs(input_ids, mems, self.dtype, use_mems)
 
     def _relative_positions(self, length, count, device, dtype, batch):
         steps = torch.arange(count, -1, -1, device=device, dtype=torch.float)

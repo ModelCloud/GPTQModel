@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""OpenAI GPT, GPT-Neo, GPTBigCode and CodeGen checkpoint layouts on the standalone GPT backbone."""
+"""OpenAI GPT, GPT-Neo, GPTBigCode, CodeGen and MOSS on the standalone GPT backbone."""
 
 import torch
 from torch import nn
@@ -31,6 +31,7 @@ def _attend(query, key, value, index, mask, cache, scale=None):
 
 class _SplitAttention(nn.Module):
     projection_bias = False
+    input_projection_names = ("q_proj", "k_proj", "v_proj")
     output_projection_name = "out_proj"
     scaled_attention = False
 
@@ -40,15 +41,15 @@ class _SplitAttention(nn.Module):
         width = config["hidden_size"]
         self.head_dim = width // config["n_head"]
         self.scale = self.head_dim**-0.5 if self.scaled_attention and config.get("scale_attn_weights", True) else 1.0
-        for name in ("q_proj", "k_proj", "v_proj"):
+        for name in self.input_projection_names:
             self.add_module(name, packed_linear(config, width, width, group, self.projection_bias))
         self.add_module(self.output_projection_name, packed_linear(config, width, width, group, True))
 
     def forward(self, hidden, mask, cache, *, custom_query=None):
         query_source = hidden if custom_query is None else custom_query
         query, key, value = (
-            projection(source).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
-            for projection, source in ((self.q_proj, query_source), (self.k_proj, hidden), (self.v_proj, hidden))
+            getattr(self, name)(source).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
+            for name, source in zip(self.input_projection_names, (query_source, hidden, hidden), strict=True)
         )
         mixed = _attend(query, key, value, self.index, mask, cache, self.scale)
         return getattr(self, self.output_projection_name)(mixed)
@@ -99,8 +100,31 @@ class _CodeGenAttention(nn.Module):
         shards = self.qkv_proj(x).unflatten(-1, (self.partitions, -1))
         parts = shards.chunk(3, dim=-1)
         q, v, k = (p.reshape(*x.shape[:2], -1, self.head_dim).transpose(1, 2) for p in parts)
-        q, k = (_rotate_prefix(p, *rotations).to(v.dtype) for p in (q, k))
-        return self.out_proj(_attend(q, k, v, self.index, mask, cache))
+        q, k = (_rotate_prefix(p, *rotations) for p in (q, k))
+        return self.out_proj(self.attend(q, k, v, mask, cache))
+
+    def attend(self, q, k, v, mask, cache):
+        return _attend(q.to(v.dtype), k.to(v.dtype), v, self.index, mask, cache)
+
+
+class _MossAttention(_CodeGenAttention):
+    def attend(self, q, k, v, mask, cache):
+        if cache is not None:
+            k, v = cache.update(k, v, self.index)
+            if mask is not None and mask.dtype != torch.bool and getattr(cache, "is_paged_dispatch_cache", False):
+                mask = mask == 0
+        keys = torch.arange(k.size(2), device=q.device)
+        causal = keys <= keys[-q.size(2):, None]
+        with torch.autocast(q.device.type, enabled=False):
+            scores = (q @ k.transpose(-1, -2)) / self.head_dim**0.5
+            minimum = torch.finfo(scores.dtype).min
+            scores.masked_fill_(~causal, minimum)
+            if mask is not None:
+                if mask.dtype == torch.bool:
+                    scores.masked_fill_(~mask, minimum)
+                else:
+                    scores = scores + mask
+            return (scores.softmax(-1).to(v.dtype) @ v).transpose(1, 2).flatten(2)
 
 
 def _activation(config):
@@ -130,15 +154,21 @@ class _SerialBlock(nn.Module):
 
 
 class _ParallelBlock(nn.Module):
+    attention_class = _CodeGenAttention
+
     def __init__(self, config, index, group):
         super().__init__()
-        self.attn = _CodeGenAttention(config, index, group)
+        self.attn = self.attention_class(config, index, group)
         self.ln_1 = nn.LayerNorm(config["hidden_size"], config["layer_norm_epsilon"])
         self.mlp = _ParallelMLP(config, group)
 
     def forward(self, x, rotations, mask, cache):
         normalized = self.ln_1(x)
         return self.attn(normalized, rotations, mask, cache) + self.mlp(normalized) + x
+
+
+class _MossBlock(_ParallelBlock):
+    attention_class = _MossAttention
 
 
 class _PanguAttention(_SplitAttention):
@@ -500,6 +530,54 @@ class StandaloneCodeGen(_ClassicGPT):
         if self.head_dim % 2 or self.head_dim > dim:
             raise ValueError("CodeGen rotary_dim must be even and fit the attention head")
         self.rope = {"type": "default", "theta": 10000.0}
+
+
+class StandaloneMoss(StandaloneCodeGen):
+    """MOSS Moon-003 with FP32 rotary keys and compute-dtype value pages."""
+
+    family = "moss"
+    architecture = "MossForCausalLM"
+    block_class = _MossBlock
+    defaults = {**StandaloneCodeGen.defaults, "n_embd": 6144, "n_head": 24, "n_layer": 34, "vocab_size": 107008}
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.auxiliary_tensor_keys = tuple(
+            f"transformer.h.{i}.attn.causal_mask" for i in range(len(self.layer_windows))
+        )
+
+    def configure(self, config):
+        for local, standard in (
+            ("n_embd", "hidden_size"), ("n_head", "num_attention_heads"),
+            ("n_layer", "num_hidden_layers"), ("n_positions", "max_position_embeddings"),
+        ):
+            if standard in config:
+                config[local] = config[standard]
+        if (
+            config.get("qkv_layout") not in (None, "qvk_4") or config.get("wbits", 32) != 32
+            or config.get("num_key_value_heads", config["n_head"]) != config["n_head"]
+        ):
+            raise ValueError("MOSS requires four-way QVK multi-head attention and GPT-QModel checkpoint quantization")
+        config["qkv_layout"] = "qvk_4"
+        super().configure(config)
+
+    def normalize_checkpoint_index(self, index):
+        for key in self.auxiliary_tensor_keys:
+            _validate_attention_metadata(index.refs.get(key), None, self.config["n_positions"], None, "MOSS")
+        return index
+
+    def rotary_embeddings_for_step(self, position_ids, dtype, cache):
+        if getattr(cache, "is_paged_dispatch_cache", False):
+            past = max(request.position for request in cache.requests)
+        else:
+            past = 0 if cache is None else cache.get_seq_length()
+        limit = self.config["n_positions"]
+        if past + position_ids.size(-1) > limit or (position_ids < 0).any() or (position_ids >= limit).any():
+            raise ValueError("MOSS context or position IDs exceed n_positions")
+        return self.rotary_embeddings(position_ids, dtype)
+
+    def padding_attention_mask(self, causal, padding, dtype):
+        return (1 - padding[:, None, None, :].to(dtype)) * torch.finfo(dtype).min
 
 
 class StandaloneOpenAIGPT(_ClassicGPT):

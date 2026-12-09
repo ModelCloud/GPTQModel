@@ -22,9 +22,7 @@ from ..native.deepseek_v3.modeling_deepseek_v3 import (
     DeepseekV3MLP,
     DeepseekV3Model,
     DeepseekV3MoE,
-    DeepseekV3PreTrainedModel,
     DeepseekV3RMSNorm,
-    DeepseekV3RotaryEmbedding,
     DeepseekV3TopkRouter,
 )
 from ..native.gemma2.modeling_gemma2 import (
@@ -376,7 +374,7 @@ class _AXK1Layer(GradientCheckpointingLayer):
         self.post_attention_layernorm = DeepseekV3RMSNorm(config.hidden_size, config.rms_norm_eps)
 
 
-class AXK1Model(DeepseekV3PreTrainedModel):
+class AXK1Model(DeepseekV3Model):
     _no_split_modules = ["_AXK1Layer"]
     _can_record_outputs = {
         "hidden_states": _AXK1Layer,
@@ -384,16 +382,7 @@ class AXK1Model(DeepseekV3PreTrainedModel):
         "router_logits": OutputRecorder(_AXK1Router, index=0),
     }
     config_class = AXK1Config
-    forward = DeepseekV3Model.forward
-
-    def __init__(self, config):
-        super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList(_AXK1Layer(config, i) for i in range(config.num_hidden_layers))
-        self.norm = DeepseekV3RMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.rotary_emb = DeepseekV3RotaryEmbedding(config)
-        self.gradient_checkpointing = False
-        self.post_init()
+    layer_class = _AXK1Layer
 
 
 class AXK1ForCausalLM(_Head):

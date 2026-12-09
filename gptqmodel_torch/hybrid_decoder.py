@@ -16,6 +16,8 @@ class _HybridCache(_AppendCache, _StateCache):
     def get_seq_length(self, layer_idx=None):
         return _AppendCache.get_seq_length(self, layer_idx)
 
+    def has_previous_state(self, layer_idx, state_idx=0):
+        return state_idx == 0 and layer_idx in self.recurrent
 
 class SequentialHybridLayer(torch.nn.Module):
     def forward(self, x, rotations, mask, recurrent_mask, cache):
@@ -28,6 +30,7 @@ class SequentialHybridLayer(torch.nn.Module):
 
 
 class HybridDecoder(_StandaloneDecoder):
+    cache_class = _HybridCache
     dispatch_model_masks = True
     final_norm_name = "final_layernorm"
     mask_single_recurrent_token = False
@@ -41,9 +44,10 @@ class HybridDecoder(_StandaloneDecoder):
         use_cache=False,
         *,
         inputs_embeds=None,
+        **layer_inputs,
     ):
         if use_cache and cache is None:
-            cache = _HybridCache(self.layer_windows)
+            cache = self.cache_class(self.layer_windows)
         return super().forward(
             input_ids,
             position_ids,
@@ -52,10 +56,14 @@ class HybridDecoder(_StandaloneDecoder):
             use_cache,
             inputs_embeds=inputs_embeds,
             padding=attention_mask,
+            **layer_inputs,
         )
 
     def layer_context(self, x, rotations):
         return rotations
+
+    def run_layer(self, layer, x, context, mask, recurrent_mask, cache):
+        return layer(x, context, mask, recurrent_mask, cache)
 
     def run_layers(self, x, input_ids, rotations, masks, cache, *, padding=None):
         recurrent_mask = None
@@ -65,8 +73,8 @@ class HybridDecoder(_StandaloneDecoder):
             recurrent_mask = padding[:, -x.size(1) :, None].to(x.dtype)
         start = cache.get_seq_length() if isinstance(cache, _HybridCache) else None
         context = self.layer_context(x, rotations)
-        for layer, window in zip(self.model.layers, self.layer_windows, strict=True):
-            x = layer(x, context, masks[window], recurrent_mask, cache)
+        for layer, window in zip(self.text_backbone.layers, self.layer_windows, strict=True):
+            x = self.run_layer(layer, x, context, masks[window], recurrent_mask, cache)
         if start is not None:
             # Sequential hybrids may have a recurrent layer at index zero, or no attention layers.
             cache.seen = start + x.size(1)

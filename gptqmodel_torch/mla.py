@@ -17,15 +17,25 @@ def rotate_complex_pairs(x, frequencies):
     return torch.view_as_real(pairs * frequencies).flatten(-2).to(x.dtype)
 
 
-def deepseek_v3_topk(logits, correction_bias, groups, keep, top_k, normalize, scale):
+def _expert_indices(scores, count, stable):
+    if stable:
+        return scores.argsort(dim=-1, descending=True, stable=True)[..., :count]
+    return scores.topk(count, dim=-1, sorted=False).indices
+
+
+def deepseek_v3_topk(
+    logits, correction_bias, groups, keep, top_k, normalize, scale, *, stable=False, inactive_score=0,
+    corrected_weights=False,
+):
     probabilities = logits.sigmoid()
-    grouped = (probabilities + correction_bias).reshape(-1, groups, logits.size(-1) // groups)
+    corrected = probabilities + correction_bias
+    grouped = corrected.reshape(-1, groups, logits.size(-1) // groups)
     ranking = grouped.topk(2, dim=-1).values.sum(-1)
-    retained = ranking.topk(keep, sorted=False).indices
+    retained = _expert_indices(ranking, keep, stable)
     active = torch.zeros_like(ranking, dtype=torch.bool).scatter_(1, retained, True)
-    candidates = grouped.masked_fill(~active.unsqueeze(-1), 0).reshape_as(logits)
-    indices = candidates.topk(top_k, sorted=False).indices
-    weights = probabilities.gather(1, indices)
+    candidates = grouped.masked_fill(~active.unsqueeze(-1), inactive_score).reshape_as(logits)
+    indices = _expert_indices(candidates, top_k, stable)
+    weights = (corrected if corrected_weights else probabilities).gather(1, indices)
     if normalize:
         weights = weights / (weights.sum(-1, keepdim=True) + 1e-20)
     return weights * scale, indices
@@ -43,3 +53,9 @@ def deepseek_v2_topk(logits, method, groups, keep, top_k, normalize, scale):
     if normalize and top_k > 1:
         weights = weights / (weights.sum(-1, keepdim=True) + 1e-20)
     return weights * scale, indices
+
+
+def glm_index_scores(dot, weights, head_dim):
+    scores = (dot * head_dim**-0.5).relu().transpose(1, 2)
+    weights = (weights.float() * weights.size(-1)**-0.5).unsqueeze(-2)
+    return (weights @ scores).squeeze(-2)
