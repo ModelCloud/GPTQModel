@@ -14,15 +14,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..decoder_geometry import InferredHeadDim
+
 
 @auto_docstring(checkpoint="zai-org/GLM-4.5")
 @strict
-class Glm4MoeConfig(PreTrainedConfig):
+class Glm4MoeConfig(InferredHeadDim, PreTrainedConfig):
     r"""
     n_group (`int`, *optional*, defaults to 1):
         Number of groups for routed experts.
@@ -85,6 +86,7 @@ class Glm4MoeConfig(PreTrainedConfig):
     intermediate_size: int = 10944
     num_hidden_layers: int = 46
     num_attention_heads: int = 96
+    head_dim: int | None = None
     num_key_value_heads: int = 8
     hidden_act: str = "silu"
     max_position_embeddings: int = 131072

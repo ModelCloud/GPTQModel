@@ -8,6 +8,7 @@ from gptqmodel.models.ports.native.apertus.configuration_apertus import ApertusC
 from gptqmodel.models.ports.native.cohere.configuration_cohere import CohereConfig
 from gptqmodel.models.ports.native.dots1.configuration_dots1 import Dots1Config
 from gptqmodel.models.ports.native.glm.configuration_glm import GlmConfig
+from gptqmodel.models.ports.native.glm4_moe.configuration_glm4_moe import Glm4MoeConfig
 from gptqmodel.models.ports.native.hy_v3.configuration_hy_v3 import HYV3Config
 from gptqmodel.models.ports.native.minimax.configuration_minimax import MiniMaxConfig
 from gptqmodel.models.ports.native.olmo.configuration_olmo import OlmoConfig
@@ -25,6 +26,7 @@ from gptqmodel.models.ports.native.starcoder2.configuration_starcoder2 import St
     ApertusConfig,
     CohereConfig,
     Dots1Config,
+    Glm4MoeConfig,
     GlmConfig,
     MiniMaxConfig,
     Olmo2Config,
