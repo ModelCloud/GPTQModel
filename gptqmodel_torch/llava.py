@@ -253,6 +253,10 @@ class _ImageTokenDecoder(nn.Module):
         return getattr(self.model, self.text_backbone_name).embed_tokens
 
     @property
+    def calibration_decoder(self):
+        return self._text_forward.__self__
+
+    @property
     def device(self):
         return self.get_input_embeddings().weight.device
 

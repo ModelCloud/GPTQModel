@@ -311,10 +311,6 @@ class StandaloneDots3Note(_ImageTokenDecoder):
             )
         return index
 
-    @property
-    def calibration_decoder(self):
-        return self._text_forward.__self__
-
     def get_image_features(self, pixel_values, image_grid_thw):
         return self.model.vision_tower(pixel_values, image_grid_thw)
 

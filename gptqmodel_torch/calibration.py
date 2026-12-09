@@ -1,10 +1,11 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Layerwise GPTQ calibration of standalone text decoders on CPU."""
+"""Layerwise GPTQ calibration of standalone decoders on CPU."""
 
 import math
 from collections import deque
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 
 import torch
 from torch import nn
@@ -81,9 +82,21 @@ def _quantize_projection(weight, factor, order, dead, group_size, checkpoint_for
     }
 
 
-def _hidden_batches(data, model, embedding):
+def _hidden_batches(data, decoder, embedding, *, media_model=None):
     batches = []
     for sample in data:
+        media, mask = {}, None
+        if isinstance(sample, Mapping):
+            if media_model is None:
+                raise ValueError("Calibration samples for this model must be token-ID sequences or matrices")
+            media = dict(sample)
+            sample = media.pop("input_ids", None)
+            if sample is None:
+                raise ValueError("Prepared calibration rows require input_ids")
+            mask = media.pop("attention_mask", None)
+            unknown = media.keys() - media_model.processor_options
+            if unknown:
+                raise ValueError(f"Unsupported calibration processor inputs {sorted(unknown)}")
         ids = torch.as_tensor(sample, device="cpu")
         if ids.ndim == 1:
             ids = ids.unsqueeze(0)
@@ -91,9 +104,21 @@ def _hidden_batches(data, model, embedding):
             raise ValueError("Calibration samples must be nonempty unpadded token-ID sequences or matrices")
         if ids.min() < 0 or ids.max() >= embedding.size(0):
             raise ValueError("Calibration token ID is outside model vocabulary")
+        if mask is not None:
+            mask = torch.as_tensor(mask, device=ids.device)
+            if mask.ndim == 1:
+                mask = mask.unsqueeze(0)
+            if mask.shape != ids.shape or not (mask == 1).all():
+                raise ValueError("Prepared calibration rows must be unpadded and attention_mask must match input_ids")
+        ids = ids.long()
+        hidden = None
+        if media:
+            media = {name: value.detach().cpu() if torch.is_tensor(value) else value for name, value in media.items()}
+            hidden = media_model.media_embeddings(ids, media.pop("pixel_values", None), **media)
+        if hidden is None:
+            hidden = decoder.embed(ids)
         pos = torch.arange(ids.size(1), device=ids.device)[None]
-        hidden = model.prepare_embeddings(model.embed(ids.long()))
-        batches.append(model.add_position_embeddings(hidden, pos))
+        batches.append(decoder.add_position_embeddings(decoder.prepare_embeddings(hidden), pos))
     if not batches:
         raise ValueError("At least one calibration sample is required")
     return batches
@@ -176,6 +201,7 @@ class CalibrationPlan:
     groups: tuple[tuple[str, ...], ...] = _GROUPS
     layers: str = "model.layers"
     extra_embeddings: tuple[str, ...] = ()
+    prepared_media: bool = False
 
     def layer_groups(self, layer):
         return self.groups
@@ -466,6 +492,10 @@ _CALIBRATION_PLANS["minimax"] = _MiniMax01Plan(shared_path="shared_mlp")
 _CALIBRATION_PLANS["mimo_v2"] = _RoutedGatedPlan((("self_attn.qkv_proj",), *_GROUPS[1:]))
 _CALIBRATION_PLANS["spark2_5"] = CalibrationPlan((("self_attn.q_k_v_proj",), ("self_attn.out_proj",), *_GROUPS[2:]))
 _CALIBRATION_PLANS.update(dict.fromkeys(("flint", "qwen2_moe"), _RoutedGatedPlan(shared_path="mlp.shared_expert")))
+_CALIBRATION_PLANS["llava_onevision1_5"] = replace(
+    _CALIBRATION_PLANS["qwen3"], layers="model.language_model.layers", extra_embeddings=("model.visual",),
+    prepared_media=True,
+)
 _CALIBRATION_PLANS.update(dict.fromkeys(("granitemoe", "granitemoeshared", "granitemoe_swa"), _GRANITE_ROUTED))
 _CALIBRATION_PLANS["longcat_flash"] = _LongcatPlan()
 _CALIBRATION_PLANS["dots3_note"] = _Dots3NotePlan(layers="model.language_model.layers", shared_path="mlp.shared_experts")
@@ -567,7 +597,7 @@ def _load_parameters(module, prefix, index, dtype, keep_in_fp32):
 def calibrated_decoder_tensors(
     model, index, calibration_data, plan, *, group_size, checkpoint_format, damp_percent, desc_act,
 ):
-    """Yield packed decoder weights after sequential GPTQ calibration on unpadded token batches."""
+    """Yield packed decoder weights after sequential GPTQ calibration on unpadded rows."""
     decoder = getattr(model, "calibration_decoder", model)
     embedding_key = getattr(model, "tied_embedding_key", "model.embed_tokens.weight")
     embed = index.refs.get(embedding_key) or index.refs[getattr(model, "tied_head_key", "lm_head.weight")]
@@ -579,7 +609,7 @@ def calibrated_decoder_tensors(
     embedding_module.weight = nn.Parameter(embedding, requires_grad=False)
     for path in plan.extra_embeddings:
         _load_parameters(model.get_submodule(path), path, index, replay_dtype, keep_in_fp32)
-    hidden = _hidden_batches(calibration_data, decoder, embedding)
+    hidden = _hidden_batches(calibration_data, decoder, embedding, media_model=model if plan.prepared_media else None)
     # Stateful layers carry each sample's inputs through sequential replay.
     replay_inputs = [plan.initial_layer_inputs(model, sample) for sample in hidden]
     embedding_module.weight = shell_weight
