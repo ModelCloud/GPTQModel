@@ -65,7 +65,7 @@ def test_minicpm_packed_decode(packed_checkpoint, device, tmp_path):
     compare_decoding(packed_checkpoint, tmp_path, device)
 
 
-@pytest.fixture(scope="module", params=[("convert", None), ("convert_gptq", 32), ("calibrate_gptq_v2", 32)])
+@pytest.fixture(scope="module", params=[("convert", None), ("convert_gptq", 32), ("calibrate_gptq_v2", 64)])
 def packed_minicpm3(request, tmp_path_factory):
     from transformers import MiniCPM3Config, MiniCPM3ForCausalLM
 

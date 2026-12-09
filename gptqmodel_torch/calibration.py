@@ -202,12 +202,13 @@ class CalibrationPlan:
 class _MiniCPM3Plan(CalibrationPlan):
     def layer_groups(self, layer):
         if hasattr(layer.self_attn, "q_proj"):
-            queries = ("self_attn.q_proj",), ()
+            query_input, query_expansion = "self_attn.q_proj", ()
         else:
-            queries = ("self_attn.q_a_proj",), ("self_attn.q_b_proj",)
+            query_input, query_expansion = "self_attn.q_a_proj", (("self_attn.q_b_proj",),)
         return (
-            (*queries[0], "self_attn.kv_a_proj_with_mqa"),
-            (*queries[1], "self_attn.kv_b_proj"),
+            (query_input, "self_attn.kv_a_proj_with_mqa"),
+            *query_expansion,
+            ("self_attn.kv_b_proj",),
             *_GROUPS[1:],
         )
 
