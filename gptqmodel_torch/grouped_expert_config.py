@@ -36,30 +36,43 @@ def solar_open_config(config):
 
 
 def sarvam_config(config):
-    if config.get("model_type") != "sarvam_moe" or config.get("architectures") not in (
-        None, [], ["Glm4MoeForCausalLM"], ["SarvamMoEForCausalLM"]
-    ):
-        raise ValueError("Expected a SarvamMoEForCausalLM checkpoint")
-    settings = {
+    return _fused_gqa_expert_config(config, "sarvam_moe", ("SarvamMoEForCausalLM",), {
         "vocab_size": 262144, "intermediate_size": 8192, "num_hidden_layers": 19,
         "num_attention_heads": 64, "num_key_value_heads": 4, "head_dim": 64,
-        "rope_theta": 8000000.0, "partial_rotary_factor": 1.0, "rms_norm_eps": 1e-6,
-        "num_experts_per_tok": 6, "routed_scaling_factor": 2.5, "moe_intermediate_size": 1024,
-        "use_qk_norm": True, "num_mtp_layers": 0, **config,
+        "rope_theta": 8000000.0, "moe_intermediate_size": 1024,
+    })
+
+
+def param2moe_config(config):
+    return _fused_gqa_expert_config(config, "param2moe", ("Param2MoEForCausalLM", "Param2MoeForCausalLM"), {
+        "vocab_size": 128000, "hidden_size": 2048, "intermediate_size": 9216, "num_hidden_layers": 21,
+        "num_attention_heads": 32, "num_key_value_heads": 8, "head_dim": 64, "rope_theta": 500000.0,
+        "max_position_embeddings": 32768, "tie_word_embeddings": True, "moe_intermediate_size": 2048,
+        "n_shared_experts": 2, "n_routed_experts": 64,
+    })
+
+
+def _fused_gqa_expert_config(config, family, architectures, defaults):
+    allowed = (None, [], ["Glm4MoeForCausalLM"], *([name] for name in architectures))
+    if config.get("model_type") != family or config.get("architectures") not in allowed:
+        raise ValueError(f"Expected a {family} checkpoint")
+    settings = {
+        "partial_rotary_factor": 1.0, "rms_norm_eps": 1e-6, "use_qk_norm": True, "num_mtp_layers": 0,
+        "num_experts_per_tok": 6, "routed_scaling_factor": 2.5, **defaults, **config,
         "model_type": "glm4_moe", "architectures": ["Glm4MoeForCausalLM"],
     }
     for alias, target in (("num_experts", "n_routed_experts"), ("num_shared_experts", "n_shared_experts"),
                           ("use_qkv_bias", "attention_bias")):
         if alias in config:
             if target in config and config[alias] != config[target]:
-                raise ValueError(f"Conflicting Sarvam MoE settings {alias} and {target}")
+                raise ValueError(f"Conflicting {family} settings {alias} and {target}")
             settings[target] = settings.pop(alias)
     shared_width = settings.get("n_shared_experts", 1) * settings["moe_intermediate_size"]
     if (settings.get("moe_shared_expert_intermediate_size", shared_width) != shared_width
             or settings.get("score_function", "sigmoid") != "sigmoid"
             or not settings.get("moe_router_enable_expert_bias", True)
             or not settings.get("use_rmsnorm", True) or settings.get("use_bias", False)):
-        raise ValueError("Unsupported Sarvam MoE expert, normalization or bias configuration")
+        raise ValueError(f"Unsupported {family} expert, normalization or bias configuration")
     return settings
 
 

@@ -505,7 +505,7 @@ _CALIBRATION_PLANS.update(dict.fromkeys(
     ("kolibri1", "kolibri1_1"), _KolibriPlan(shared_path="mlp.shared_experts"),
 ))
 _CALIBRATION_PLANS.update(dict.fromkeys(
-    ("cohere2_moe", "dots1", "glm4_moe", "hy_v3", "klear", "sarvam_moe", "solar_open"),
+    ("cohere2_moe", "dots1", "glm4_moe", "hy_v3", "klear", "param2moe", "sarvam_moe", "solar_open"),
     _RoutedGatedPlan(shared_path="mlp.shared_experts"),
 ))
 _CALIBRATION_PLANS.update(dict.fromkeys(

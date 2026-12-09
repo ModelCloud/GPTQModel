@@ -1791,6 +1791,25 @@ The 8B releases normalize to 3,123 tensor names and shapes with SHA-256 `ba2da18
 
 Numerical checks used two published layers per slice. The 8B slices retain all 16 experts. The 74B slice retains the published width, one sliding layer, one full layer, and four experts per layer. Both formats crossed the released 4,097-slot window on GB10.
 
+## Param2MoE text generation
+
+The `param2moe` route shares the GLM-4 MoE decoder and Sarvam's checkpoint normalization. The loader splits the original fused query, key, and value rows using the configured head counts. It maps the embedding, attention output and norms, and expert correction to their canonical names. Routed and shared MLP projections are packed, and the correction, router weights, and tied embedding remain floating point.
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Checkpoint conversion | Integrated GLM-4 MoE port | INT4 AWQ GEMM or GPTQ v2 weight-only conversion, or sequential GPTQ from unpadded token IDs |
+| Text generation | Integrated GLM-4 MoE port | Cached CPU and CUDA decoding, continuous dispatch, and radix prefix reuse |
+
+```mermaid
+flowchart LR
+    A[Param2 checkpoint] --> B[Normalize names and split fused QKV rows]
+    B --> C[Pack attention and MLP projections]
+    C --> D[GLM-4 MoE decoder]
+    D --> E[Paged KV and continuous dispatch]
+```
+
+The publisher specifies one dense layer, 20 sparse layers, 64 routed experts, and two shared experts. The public derived checkpoint inventories resolve to 4,113 tensor names and shapes with 3,987 packable projections. The official Safetensors index and shards require publisher access. [BharatGen release](https://huggingface.co/bharatgenai/Param2-17B-A2.4B-Thinking/tree/a49618234cc317129db8c77778973d3b2bb0d6d1) · [Derived Safetensors index](https://huggingface.co/neuralnets/Param2-17B-A2.4B-Thinking-4bit/tree/8fbb7dd68ad90124cd09867ad82c338c963542b6) · [F16 GGUF derivative](https://huggingface.co/arunmcops/Param2-17B-A2.4B-Thinking-GGUF/tree/2245b8460a7956d2153815b7495880a804c1ae5a)
+
 ## LLaVA-OneVision-1.5
 
 The `llava_onevision1_5` route reads the published RiceViT and Qwen3 tensor names and their canonical equivalents. Weight-only conversion packs the 252 text projections in each of the 4B and 8B Instruct releases. The vision encoder, merger, embeddings, and output head stay dense. [4B Instruct](https://huggingface.co/Deep-VLM/LLaVA-OneVision-1.5-4B-Instruct-hf/tree/a0e80894787a0f0eb801dd4dfd5ad2a15a09902b) · [8B Instruct](https://huggingface.co/Deep-VLM/LLaVA-OneVision-1.5-8B-Instruct-hf/tree/b506cb01dc6110ec5436f28f86eacb3d067e3d6d)
