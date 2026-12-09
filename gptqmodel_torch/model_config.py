@@ -272,6 +272,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         "glm4_moe": "Glm4Moe",
         "glm_moe_dsa": "GlmMoeDsa",
         "hy_v3": "HYV3",
+        "inkling_text": "Inkling",
         "hy_v4": "HYV4",
         "kolibri1": "Kolibri1",
         "kolibri1_1": "Kolibri1_1",
@@ -322,7 +323,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
     if family not in (
         "bitnet", "zamba", "zamba2", "starcoder2", "ministral3", "phimoe", "jais2", "nanochat", "arcee", "nemotron",
         "apertus", "apertus1p5_text", "minicpm", "minicpm3", "hunyuan_v1_dense", "hunyuan_v1_moe", "minimax_m3_vl_text",
-        "recurrent_gemma", "ergo", "spark2_5",
+        "recurrent_gemma", "ergo", "spark2_5", "inkling_text",
     ) and config.get("hidden_act", "silu") != "silu":
         raise ValueError(f"Standalone{title} requires SiLU")
     window = config.get("sliding_window", 4096 if family == "mistral" else None)
@@ -390,7 +391,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         and not mixed_schedule
         and family not in (
             "lfm2", "lfm2_moe", "lfm3", "minimax", "minimax_m3_vl_text", "solar_open2", "kimi_linear", "olmo_hybrid", "zaya",
-            "dots3_note_text", "kolibri1", "kolibri1_1", "lara_mini",
+            "dots3_note_text", "inkling_text", "kolibri1", "kolibri1_1", "lara_mini",
         )
         and config.get("layer_types") is not None
         and config["layer_types"]
@@ -404,7 +405,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         windows = _configured_sliding_windows(config, title, allow_unbounded=family == "brumby")
     elif family == "exaone_moe" and config.get("sliding_windows") is not None:
         windows = tuple(window or None for window in config["sliding_windows"])
-    elif family in ("lfm3", "zaya", "dots3_note_text", "kolibri1", "kolibri1_1", "lara_mini"):
+    elif family in ("lfm3", "zaya", "dots3_note_text", "inkling_text", "kolibri1", "kolibri1_1", "lara_mini"):
         windows = tuple(
             window if kind in ("sliding_attention", "hybrid_sliding") else None for kind in config["layer_types"]
         )

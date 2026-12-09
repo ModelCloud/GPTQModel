@@ -938,6 +938,8 @@ _DECODERS = {
     "omniasr": (".omniasr", "StandaloneOmniAsr"),
     "moss_transcribe_diarize": (".moss_transcribe_diarize", "StandaloneMossTranscribeDiarize"),
     "internvl": (".internvl", "StandaloneInternVL"),
+    "inkling_mm_model": (".inkling_media", "StandaloneInklingMedia"),
+    "inkling_text": (".inkling", "StandaloneInklingText"),
     "internvl_chat": (".internvl_chat", "StandaloneInternVLChat"),
     "qwen2_moe": (".qwen2_moe", "StandaloneQwen2Moe"),
     "qwen2_vl_text": (".qwen2_vl", "StandaloneQwenVLText"),

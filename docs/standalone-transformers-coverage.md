@@ -701,6 +701,32 @@ The report gives the published repository and revision when a pinned checkpoint 
 
 A selected class can still reject a given configuration, quantizer, feature or tensor layout. **End-to-end support** requires a numerical checkpoint test through `gptqmodel_torch.load_checkpoint` in the clean process. Exercise a real single-file or indexed fixture, compare dense or packed logits with the integrated port, then compare cached continuations and the public generation or task output. A tokenizer or media processor, where required, has its own input contract. The framework-free boundary for pretokenized or preprocessed inputs can be tested separately from text or media preprocessing.
 
+## Decode original Inkling with prepared pixels and audio codes
+
+The `inkling_text` and `inkling_mm_model` routes run the original Inkling family from local packed safetensors. Convert dense text projections, including routed experts, to 4-bit AWQ GEMM or GPTQ v2. Pass unpadded token-ID rows to calibrate GPTQ v2. The router, relative-logit tables, short convolutions, shared expert banks, and media encoders stay dense. The loader accepts both the publisher's alternating gate/up rows and GPT-QModel's canonical names. It accepts padded and unpadded language heads and trims visible logits according to `unpadded_vocab_size`. Publisher MTP tensors are preserved in the output checkpoint for their separate consumer. [Inkling](https://huggingface.co/thinkingmachines/Inkling/tree/828496eeae4c243ff1a22f7f28ff83694f2f7bc9) · [Inkling-Small](https://huggingface.co/thinkingmachines/Inkling-Small/tree/8cc5877b44d343f88b92086aa1fb72897950f06a)
+
+Supply `pixel_values` as floating point `[tiles, time, height, width, channels]` with complete published patches. Supply `audio_input_ids` as integer `[batch, frames, mel_bins]` and optionally an `audio_input_ids_mask` of shape `[batch, frames]`. The prompt reserves one image placeholder per folded patch and one audio placeholder per active frame. Continuous dispatch evaluates the full prepared prefix before appending generated tokens and keeps its media state private. Text requests can share radix pages with both KV and their four convolution histories per layer. The original runtime and the standalone wheel share the router, relative-logit projection, short convolution, and image folding.
+
+| Operation | Before | With standalone Inkling |
+| --- | --- | --- |
+| Source conversion | Integrated framework loading | Bounded reads split expert banks and alternating gate/up rows |
+| Prompt | Integrated model execution | Torch directly embeds text, pixels, and audio codes |
+| Continuation | Integrated cache | Request-owned sliding and full KV plus short convolution history |
+
+```mermaid
+flowchart LR
+    A[Dense safetensors] --> B[Canonical tensor views]
+    B --> C[Packed text and dense media tensors]
+    D[Token IDs and prepared media] --> E[Prompt embeddings]
+    C --> F[Hybrid attention and experts]
+    E --> F
+    F --> G[Paged KV and convolution history]
+    G --> F
+    F --> H[Text tokens]
+```
+
+Released layout verification uses header inventory fingerprints over names, dtypes, and shapes. Inkling has 1,552 physical tensors (`58fb8ac4e7b6d96d7796c030ea733cc3841e4de7f2b47c18b2e0ecfd49727259`). Inkling-Small has 1,048 (`ae2d4b250a1191697cc62f5d5a8fd6fe2f7095ce4b9c00ae9edffce12edd3fd3`). These routes cover the original family. Inkling 2 Mini and Small use distinct expert formats and block-residual execution.
+
 ## Decode MiniCPM-V 4.6 from prepared images and video
 
 The `minicpmv4_6` route converts the released safetensors layout to weight-only AWQ GEMM or GPTQ v2. GPTQ v2 also accepts calibration rows with prepared image and video patches. It packs the Qwen3.5 language projections and keeps the SigLIP vision tower, spatial mergers, tied embeddings, and recurrent state parameters in floating point. [Pinned MiniCPM-V 4.6 release](https://huggingface.co/openbmb/MiniCPM-V-4.6/tree/97328f3c2d70c4645b6a35594807eb6932068635)
