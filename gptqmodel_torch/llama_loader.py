@@ -123,9 +123,14 @@ def load_checkpoint(directory, *, device, dtype, required_family=None):
             module.set_scales(tensor, device=device)
             continue
         tensor_dtype = checkpoint_float_dtype(key, dtype, keep_in_fp32) if slot.is_floating_point() else None
-        if (name == "bias" and getattr(model, "preserve_packed_bias_dtype", False)
-                and isinstance(module, (_AWQLinear, GPTQLinear, E8M0Linear))):
-            tensor_dtype = tensor.dtype
+        if name == "bias":
+            # A bias can be read before the weight that marks a dense override.
+            packed_gptq = isinstance(module, GPTQLinear) and owner + ".weight" not in index.refs
+            preserve_model_bias = (
+                getattr(model, "preserve_packed_bias_dtype", False) and isinstance(module, (_AWQLinear, E8M0Linear))
+            )
+            if packed_gptq or preserve_model_bias:
+                tensor_dtype = tensor.dtype
         value = tensor.to(device=device, dtype=tensor_dtype)
         if isinstance(slot, nn.Parameter):
             value = nn.Parameter(value, requires_grad=False)

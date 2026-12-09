@@ -10,11 +10,18 @@ CUDA_PROJECTION_TILE_ROWS = 8
 
 
 def linear_with_checkpoint_bias(x, weight, bias):
-    if bias is None or bias.dtype == x.dtype:
-        return F.linear(x, weight, bias)
-    dtype = torch.float64 if x.dtype == torch.float64 else torch.float32
+    input_dtype = x.dtype
+    output_shape = (*x.shape[:-1], weight.shape[0])
+    dtype = torch.promote_types(input_dtype, weight.dtype)
+    if bias is not None:
+        dtype = torch.promote_types(dtype, bias.dtype)
+        # The 2-D linear uses addmm even for strided batches. A separate
+        # low-precision matmul can overflow before the bias is added.
+        x = x.reshape(-1, x.shape[-1])
+        bias = bias.to(dtype)
     with torch.autocast(x.device.type, enabled=False):
-        return F.linear(x.to(dtype), weight.to(dtype), bias.to(dtype)).to(x.dtype)
+        output = F.linear(x.to(dtype), weight.to(dtype), bias)
+    return output.to(input_dtype).reshape(output_shape)
 
 
 def fixed_row_projection(x, project, rows):
