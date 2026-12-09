@@ -9,6 +9,7 @@ from torch.nn import functional as F
 from .llama import _MLP
 from .mixtral import SparseExpertMLP, biased_sigmoid_route
 from .qwen3_moe import StandaloneQwen3Moe, _Qwen3MoeLayer
+from .qwen_config import klear_config
 
 
 class _KlearExperts(SparseExpertMLP):
@@ -41,7 +42,4 @@ class StandaloneKlear(StandaloneQwen3Moe):
     keep_in_fp32 = ("expert_bias",)
 
     def __init__(self, config):
-        shared = config.get("n_shared_experts", 1)
-        if type(shared) is not int or shared < 0:
-            raise ValueError("n_shared_experts must be a nonnegative integer")
-        super().__init__({"norm_topk_prob": True, **config, "n_shared_experts": shared})
+        super().__init__(klear_config(config))
