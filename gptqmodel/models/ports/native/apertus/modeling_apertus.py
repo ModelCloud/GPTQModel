@@ -8,10 +8,9 @@ from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
 from transformers.modeling_layers import GenericForTokenClassification, GradientCheckpointingLayer
-from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
+from transformers.modeling_outputs import BaseModelOutputWithPast
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
-from transformers.utils import can_return_tuple
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
@@ -24,6 +23,7 @@ from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotary_cos_sin
 
 from ..auto import NativePreTrainedModel
+from ..causal_lm_forward import SlicedCausalLMForward
 from .configuration_apertus import ApertusConfig
 
 
@@ -153,7 +153,7 @@ class ApertusModel(ApertusPreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=self.norm(states), cache=cache)
 
 
-class ApertusForCausalLM(ApertusPreTrainedModel, GenerationMixin):
+class ApertusForCausalLM(SlicedCausalLMForward, ApertusPreTrainedModel, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -165,17 +165,6 @@ class ApertusForCausalLM(ApertusPreTrainedModel, GenerationMixin):
         self.vocab_size = config.vocab_size
         self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
         self.post_init()
-
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
-    @can_return_tuple
-    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
-                labels=None, use_cache=None, logits_to_keep=0, **kwargs):
-        output = self.model(input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
-                            cache=cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs)
-        logits = self.lm_head(slice_logits_to_keep(output.last_hidden_state, logits_to_keep))
-        loss = None if labels is None else self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)
-        return CausalLMOutputWithPast(loss=loss, logits=logits, cache=output.cache, hidden_states=output.hidden_states,
-                                      attentions=output.attentions)
 
 
 class ApertusForTokenClassification(GenericForTokenClassification, ApertusPreTrainedModel):
