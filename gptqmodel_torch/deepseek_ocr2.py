@@ -3,7 +3,6 @@
 """Standalone DeepSeek-OCR2 decoding from normalized global and local views."""
 
 import re
-from itertools import accumulate
 
 import torch
 from torch import nn
@@ -213,9 +212,8 @@ class StandaloneDeepseekOcr2(_ImageTokenDecoder):
         counts = self._view_counts(pixel_values, pixel_values_local, num_local_patches)
         slots = input_ids == self.image_token_id
         tower = self.model.vision_tower
-        group_ends = set(accumulate(tower.global_tokens + tower.local_tokens * count + 1 for count in counts))
-        row_ends = slots.sum(-1).cumsum(0).tolist()
-        if row_ends[-1] != max(group_ends) or not (group_ends | {0}).issuperset(row_ends):
-            raise ValueError("Each DeepSeek-OCR2 text row must reserve a complete placeholder group per image")
+        sizes = (tower.global_tokens + tower.local_tokens * count + 1 for count in counts)
+        self.validate_media_groups(slots, sizes,
+                                   "Each DeepSeek-OCR2 text row must reserve a complete placeholder group per image")
         features = self._project_views(pixel_values, pixel_values_local, counts)
         return self.merge_features(self.get_input_embeddings()(input_ids), slots, torch.cat(features))

@@ -175,13 +175,12 @@ class _VisionMLP(nn.Module):
         super().__init__()
         self.gated = windowed
         self.act = _activation(config["hidden_act"])
+        inner = config["intermediate_size"]
         if windowed:
-            inner = config["intermediate_size"]
             self.gate_proj = nn.Linear(width, inner, bias=bias)
             self.up_proj = nn.Linear(width, inner, bias=bias)
             self.down_proj = nn.Linear(inner, width, bias=bias)
         else:
-            inner = int(config["mlp_ratio"] * width)
             self.fc1 = nn.Linear(width, inner, bias=bias)
             self.fc2 = nn.Linear(inner, width, bias=bias)
 
@@ -228,6 +227,8 @@ class _Vision(nn.Module):
         if windowed and self.window < 1:
             raise ValueError("Vision window must cover at least one merge block")
         self.full = config["fullatt_block_indexes"]
+        if not windowed:
+            config = {**config, "intermediate_size": int(config["mlp_ratio"] * width)}
         self.blocks = nn.ModuleList(
             _Block(config, width, windowed, kv_heads, split_qkv=split_qkv) for _ in range(config["depth"])
         )

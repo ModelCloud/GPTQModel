@@ -1791,6 +1791,26 @@ The 8B releases normalize to 3,123 tensor names and shapes with SHA-256 `ba2da18
 
 Numerical checks used two published layers per slice. The 8B slices retain all 16 experts. The 74B slice retains the published width, one sliding layer, one full layer, and four experts per layer. Both formats crossed the released 4,097-slot window on GB10.
 
+## LLaVA-OneVision-1.5
+
+The `llava_onevision1_5` route reads the published RiceViT and Qwen3 tensor names and their canonical equivalents. Weight-only conversion packs the 252 text projections in each of the 4B and 8B Instruct releases. The vision encoder, merger, embeddings, and output head stay dense. [4B Instruct](https://huggingface.co/Deep-VLM/LLaVA-OneVision-1.5-4B-Instruct-hf/tree/a0e80894787a0f0eb801dd4dfd5ad2a15a09902b) · [8B Instruct](https://huggingface.co/Deep-VLM/LLaVA-OneVision-1.5-8B-Instruct-hf/tree/b506cb01dc6110ec5436f28f86eacb3d067e3d6d)
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Released dense checkpoint conversion | Unsupported | INT4 AWQ GEMM or GPTQ v2 |
+| Image, video, and text generation | Integrated OneVision decoder | Cached decoding and continuous dispatch on CPU or CUDA |
+
+```mermaid
+flowchart LR
+    A[Prepared image and video patches] --> B[RiceViT with one class token per frame]
+    B --> C[Merge spatial patches and replace media placeholders]
+    C --> D[Packed Qwen3 decoder]
+    E[Text-only prompts] --> D
+    D --> F[Paged KV and continuous dispatch]
+```
+
+Pass `pixel_values` and `image_grid_thw` for images, or `pixel_values_videos` and `video_grid_thw` for video. Use one flattened floating-point row per patch and one `[frames, height, width]` grid row per item. The expanded prompt needs one media token per spatially merged patch group. The scheduler snapshots the prepared inputs and keeps media KV private to their request. Text-only requests can reuse radix prefix pages. Raw media preparation and prompt expansion are caller operations. Activation-calibrated quantization remains on the integrated path.
+
 ## Dots3 Note Preview
 
 The `dots3_note` route accepts the published BF16 and block-FP8 conditional checkpoints. The `dots3_note_text` route uses the same decoder with text-only checkpoint metadata and tensor names. Conversion supports INT4 AWQ GEMM and GPTQ v2. Sequential GPTQ accepts token-ID calibration rows for both routes. Conversion keeps the vision and audio towers dense and retains the index weight projections for FP32 runtime arithmetic. The original release stores the draft predictor after the causal decoder. Conversion selects the causal layers, and generation follows the main decoder.

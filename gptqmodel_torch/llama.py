@@ -869,6 +869,7 @@ _DECODERS = {
     "llama4": (".llama4", "StandaloneLlama4"),
     "llama4_text": (".llama4", "StandaloneLlama4Text"),
     "llava": (".llava", "StandaloneLlava"),
+    "llava_onevision1_5": (".llava_onevision15", "StandaloneLlavaOnevision15"),
     "mamba": (".mamba", "StandaloneMamba"),
     "mamba2": (".mamba2", "StandaloneMamba2"),
     "mimo": StandaloneMiMo,
