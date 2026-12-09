@@ -86,6 +86,30 @@ pass for the target path.
   Use the [serialization skill](../gptqmodel-checkpoint-serialization/SKILL.md)
   for container and index requirements.
 
+#### Native port checkpoint fixtures
+
+**Strict FP32 slots.** A backbone rewrite can preserve keys, shapes and FP32
+logits while losing the policy that protects a router bias or SSM transition
+on a half-precision load. Name the expected slot from the pinned reference
+and store an FP32 value such as `1 + 2**-12` there. It rounds to 1 in both
+FP16 and BF16. Load a fresh instance through `GPTQModel.load` for each
+supported half dtype. Assert the live slot is FP32 and equals the checkpoint
+exactly, and that an ordinary projection has the requested dtype. This catches
+both a narrow-then-widen copy and an overbroad FP32 exemption. For an affected
+offload path, check the value after first materialization and after save/reload.
+See the [Falcon-H1 load](../../../tests/test_awq_falcon_h1_parallel_branch_4741.py)
+and [router buffer round trip](../../../tests/test_offload_fp32_router_bias_5203.py).
+
+**Optional rotary embeddings.** Vary the configured RoPE parameters and the
+layers that consume them independently. For OLMo Hybrid, preserve the released
+null `rope_theta`, assert the rotary module is absent and compare an attention
+forward with the pinned reference at nonzero positions. For Dots3 Note, leave
+a sliding-attention entry in `rope_parameters` while only indexed layers run.
+Check that frequency buffers exist only for indexed attention. Activate both types
+with unequal rotary widths as the control and check each buffer has half its
+type's rotary width. See the [OLMo Hybrid parity test](../../../tests/test_native_port_parity.py)
+and [Dots3 Note layer-type fixtures](../../../tests/module_tree/test_dots3_note_fork_plan.py).
+
 ### Packed checkpoint validation
 
 When a base class validates checkpoints in `post_init()`, load the same valid

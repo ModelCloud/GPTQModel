@@ -71,6 +71,11 @@ and link any corresponding repository issues.
   existing checkpoints, model variants, and eager or compiled execution.
   Follow the [regression-test skill](../gptqmodel-regression-test-design/SKILL.md)
   for red/green evidence and a control case that preserves valid behavior.
+- When a port changes base classes, trace inherited FP32 declarations to a
+  concrete checkpoint parameter or buffer. Check that the test names that
+  slot independently. Iterating the rewritten class's declarations can make
+  every assertion disappear with the declaration. See the
+  [native port checkpoint fixtures](../gptqmodel-regression-test-design/SKILL.md#native-port-checkpoint-fixtures).
 - Review the whole function a fix touches, not only the diff lines. For a new
   validator, guard or launch check, confirm the following:
   - every launch's stream and graph-capture safety
