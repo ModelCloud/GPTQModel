@@ -65,6 +65,16 @@ class DeepseekV32Indexer(nn.Module):
         return nn.functional.pad(index.int(), (0, self.index_topk - index.shape[-1]), value=-1)
 
 
+def indexed_attention_mask(states, indices, capacity, implementation):
+    batch, length, _ = indices.shape
+    selected = states.new_zeros((batch, length, capacity + 1), dtype=torch.bool)
+    selected.scatter_(-1, indices.long().masked_fill(indices < 0, capacity), True)
+    allowed = selected[:, None, :, :capacity]
+    if implementation == "sdpa":
+        return allowed
+    return states.new_zeros(allowed.shape).masked_fill(~allowed, torch.finfo(states.dtype).min)
+
+
 class DeepseekV32Attention(mla.DeepseekV3Attention):
     norm_class = DeepseekV32RMSNorm
 
@@ -73,16 +83,8 @@ class DeepseekV32Attention(mla.DeepseekV3Attention):
         self.indexer = DeepseekV32Indexer(config, layer_idx)
 
     def indexed_mask(self, states, latent, rotary, mask, cache):
-        index = self.indexer(states, latent, rotary, mask, cache=cache)
-        batch, length, _ = index.shape
-        capacity = mask.shape[-1] - 1
-        selected = states.new_zeros((batch, length, capacity + 1), dtype=torch.bool)
-        selected.scatter_(-1, index.long().masked_fill(index < 0, capacity), True)
-        if self.config._attn_implementation == "sdpa":
-            return selected[:, None, :, :capacity]
-        return states.new_zeros((batch, 1, length, capacity)).masked_fill(
-            ~selected[:, None, :, :capacity], torch.finfo(states.dtype).min
-        )
+        indices = self.indexer(states, latent, rotary, mask, cache=cache)
+        return indexed_attention_mask(states, indices, mask.shape[-1] - 1, self.config._attn_implementation)
 
 
 class DeepseekV32TopkRouter(mla.DeepseekV3TopkRouter):
