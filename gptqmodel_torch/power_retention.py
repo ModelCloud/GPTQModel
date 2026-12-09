@@ -1,4 +1,6 @@
+# Copyright 2024 HuggingFace Inc. team.
 # Copyright 2025 Manifest AI
+# Copyright (c) 2025, NVIDIA CORPORATION. All rights reserved.
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 """Shared Torch reference for Brumby degree-2 retention and exponential attention."""
