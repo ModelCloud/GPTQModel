@@ -7,16 +7,16 @@ from types import SimpleNamespace
 
 import torch
 from torch import nn
+from torch.nn import functional as F
 
 from .activations import ACT2FN
-from .bart import _CrossAttention, _SelfCache
+from .bart import _SelfCache, _SourceLayer
 from .checkpoint import CheckpointIndexView, rename_checkpoint_prefixes
 from .checkpoint_inspection import checkpoint_config
 from .encoder_decoder import _CrossAttentionCache, _EncoderDecoderCache
 from .llama import _positive_int, packed_group_size, packed_linear
 from .musicgen_dispatch import MusicgenBatcher, MusicgenDispatch
 from .musicgen_inputs import MusicgenInputPreparation, musicgen_positions
-from .opt import _OPTLayer
 from .outputs import DecoderOutput
 
 
@@ -51,23 +51,19 @@ def musicgen_decoder_index(index):
     return rename_checkpoint_prefixes(subset, (("decoder.", ""),), "MusicGen")
 
 
-class _MusicgenLayer(_OPTLayer):
-    def __init__(self, config, index, group, cross_attention):
-        super().__init__(config, index, group, ACT2FN[config["activation_function"]], attention_bias=False)
-        if cross_attention:
-            width = config["hidden_size"]
-            self.encoder_attn = _CrossAttention(
-                width, config["num_attention_heads"], index, bias=False,
-                linear=partial(packed_linear, config, group_size=group),
-            )
-            self.encoder_attn_layer_norm = nn.LayerNorm(width)
+def _musicgen_attention(query, key, value, *, attn_mask, is_causal=False):
+    if attn_mask is not None:
+        attn_mask, uniform_rows = attn_mask
+        if uniform_rows is not None:
+            # Eager MusicGen averages the values on a fully padded row. Some
+            # fused kernels instead return zero for a row filled with finfo.min.
+            query = query.masked_fill(uniform_rows, 0)
+    return F.scaled_dot_product_attention(query, key, value, attn_mask=attn_mask, is_causal=is_causal)
 
-    def forward(self, x, mask, cache, *, condition=None, condition_mask=None):
-        x = self.attend(x, mask, getattr(cache, "self_attention_cache", cache))
-        if condition is not None:
-            cross_cache = getattr(cache, "cross_attention_cache", None)
-            x = x + self.encoder_attn(self.encoder_attn_layer_norm(x), condition, condition_mask, cross_cache)
-        return self.feed_forward(x)
+
+def _allow_empty_rows(allowed, available=True):
+    empty = ~allowed.any(dim=-1, keepdim=True)
+    return allowed | (empty & available), empty
 
 
 class StandaloneMusicgen(MusicgenInputPreparation, nn.Module):
@@ -96,7 +92,9 @@ class StandaloneMusicgen(MusicgenInputPreparation, nn.Module):
             raise ValueError("MusicGen requires a terminal padding index and separate codebook heads")
 
         group = packed_group_size(self.config)
-        layer_config = dict(self.config, enable_bias=False, do_layer_norm_before=True)
+        layer_config = dict(self.config, enable_bias=False, do_layer_norm_before=True, add_cross_attention=not self.melody)
+        activation = ACT2FN[options.activation_function]
+        cross_linear = partial(packed_linear, layer_config, group_size=group)
         self.model = nn.Module()
         decoder = self.model.decoder = nn.Module()
         decoder.embed_tokens = nn.ModuleList(nn.Embedding(vocab + 1, width) for _ in range(options.num_codebooks))
@@ -106,7 +104,11 @@ class StandaloneMusicgen(MusicgenInputPreparation, nn.Module):
             decoder.embed_positions = nn.Module()
             decoder.embed_positions.register_buffer("weights", torch.empty(position_shape, dtype=torch.float32))
         decoder.layers = nn.ModuleList(
-            _MusicgenLayer(layer_config, i, group, not self.melody) for i in range(options.num_hidden_layers)
+            _SourceLayer(
+                layer_config, i, group, activation, attention_bias=False, cross_linear=cross_linear,
+                attention=_musicgen_attention,
+            )
+            for i in range(options.num_hidden_layers)
         )
         decoder.layer_norm = nn.LayerNorm(width)
         self.lm_heads = nn.ModuleList(nn.Linear(width, vocab, bias=False) for _ in range(options.num_codebooks))
@@ -143,14 +145,15 @@ class StandaloneMusicgen(MusicgenInputPreparation, nn.Module):
     def _attention_masks(hidden, past, mask, condition_mask):
         end = past + hidden.size(1)
         slots = torch.arange(end, device=hidden.device)
-        allowed = slots <= slots[past:, None]
+        causal = (slots <= slots[past:, None])[None, None]
+        self_mask = causal, None
         if mask is not None:
             if mask.shape != (hidden.size(0), end):
                 raise ValueError("MusicGen attention_mask must cover the cached and current positions")
-            allowed = allowed & mask[:, None, None, :].bool()
-        floor = torch.finfo(hidden.dtype).min
-        self_mask = (~allowed).to(hidden.dtype) * floor
-        cross_mask = None if condition_mask is None else (~condition_mask[:, None, None, :].bool()).to(hidden.dtype) * floor
+            # A padding fallback can use only causal values. The first page
+            # must remain valid when a later prompt has a different suffix.
+            self_mask = _allow_empty_rows(causal & mask[:, None, None, :].bool(), causal)
+        cross_mask = None if condition_mask is None else _allow_empty_rows(condition_mask[:, None, None, :].bool())
         return self_mask, cross_mask
 
     def forward(
@@ -191,7 +194,7 @@ class StandaloneMusicgen(MusicgenInputPreparation, nn.Module):
             positional = musicgen_positions(hidden, past)
         hidden = hidden + positional
         for layer in decoder.layers:
-            hidden = layer(hidden, mask, cache, condition=condition, condition_mask=cross_mask)
+            hidden = layer(hidden, None, mask, cache, source=condition, source_mask=cross_mask)
         hidden = decoder.layer_norm(hidden)
         tail = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
         hidden = hidden[:, tail]

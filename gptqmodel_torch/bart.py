@@ -30,10 +30,14 @@ class _SelfCache(_AppendCache):
 
 
 class _CrossAttention(nn.Module):
-    def __init__(self, width, heads, index, *, key_bias=True, bias=True, source_width=None, linear=nn.Linear):
+    def __init__(
+        self, width, heads, index, *, key_bias=True, bias=True, source_width=None, linear=nn.Linear,
+        attention=F.scaled_dot_product_attention,
+    ):
         super().__init__()
         self.heads = heads
         self.index = index
+        self.attention = attention
         # Production BART retains encoder_attn in checkpoint precision.
         self.q_proj = linear(width, width, bias=bias)
         self.k_proj = linear(source_width or width, width, bias=key_bias and bias)
@@ -52,21 +56,28 @@ class _CrossAttention(nn.Module):
             if cache is not None:
                 k, v = cache.update(k, v, self.index)
                 cache.is_updated[self.index] = True
-        mixed = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
+        mixed = self.attention(q, k, v, attn_mask=mask)
         return self.out_proj(mixed.transpose(1, 2).reshape_as(x))
 
 
 class _SourceLayer(_OPTLayer):
     """OPT-style self-attention and FFN with an optional encoder-attention sublayer."""
 
-    def __init__(self, config, index, group, activation, *, key_bias=None):
-        attention_bias = config.get("use_bias", False) if config["model_type"] == "bigbird_pegasus" else True
-        super().__init__(config, index, group, activation, key_bias=key_bias, attention_bias=attention_bias)
+    def __init__(
+        self, config, index, group, activation, *, key_bias=None, attention_bias=None, cross_linear=nn.Linear,
+        attention=F.scaled_dot_product_attention,
+    ):
+        if attention_bias is None:
+            attention_bias = config.get("use_bias", False) if config["model_type"] == "bigbird_pegasus" else True
+        super().__init__(
+            config, index, group, activation, key_bias=key_bias, attention_bias=attention_bias, attention=attention,
+        )
         if config["add_cross_attention"]:
             width = config["hidden_size"]
             self.encoder_attn = _CrossAttention(
                 width, config["num_attention_heads"], index, key_bias=key_bias is not False,
-                bias=attention_bias, source_width=config.get("cross_attention_hidden_size"),
+                bias=attention_bias, source_width=config.get("cross_attention_hidden_size"), linear=cross_linear,
+                attention=attention,
             )
             self.encoder_attn_layer_norm = nn.LayerNorm(width)
 

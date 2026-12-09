@@ -68,6 +68,15 @@ def test_packed_musicgen_conditioning_and_dispatch(tmp_path, melody, fmt, channe
     have = model(**more, cache=actual.cache).logits
     torch.testing.assert_close(have, want, atol=3e-5, rtol=2e-4)
 
+    start = torch.full((8, 1), 32, device=device)
+    masked_start = {**args, "input_ids": start, "attention_mask": torch.zeros_like(start)}
+    torch.testing.assert_close(model(**masked_start).logits, reference(**masked_start).logits,
+                               atol=3e-5, rtol=2e-4)
+    if not melody:
+        masked_source = {**inputs, "encoder_attention_mask": torch.zeros_like(mask)}
+        torch.testing.assert_close(model(**masked_source).logits, reference(**masked_source).logits,
+                                   atol=3e-5, rtol=2e-4)
+
     second = {**args, "encoder_hidden_states": source.flip(1)}
     prompts = [prompt, prompt.flip(0), prompt[:, :1]]
     sources = [args, second, args]
@@ -94,13 +103,15 @@ def test_packed_musicgen_conditioning_and_dispatch(tmp_path, melody, fmt, channe
     assert len(warm._prefix) == 2
     assert warm.cancel("prime")
     forwards = []
+    revised = prefix.clone()
+    revised[0, -1] = 21
 
     def capture(_module, _args, kwargs):
         forwards.append((kwargs["cache"].get_seq_length(), kwargs["input_ids"].size(1)))
 
-    expected_warm = model.generate(prefix, max_new_tokens=8)
+    expected_warm = model.generate(revised, max_new_tokens=8)
     with model.register_forward_pre_hook(capture, with_kwargs=True):
-        reused = warm.submit("reuse", prefix, max_new_tokens=8)
+        reused = warm.submit("reuse", revised, max_new_tokens=8)
         for _ in range(8):
             warm.step()
         assert forwards[0] == (4, 2)
