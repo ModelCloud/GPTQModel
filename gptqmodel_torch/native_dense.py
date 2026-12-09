@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from .decoder_variants import _partial_rotary_width, _PartialRotaryAttention
+from .dense_decoder_config import seed_oss_config
 from .gptj import _rotate_prefix
 from .llama import _MLP, _Attention, _Layer, _positive_float, _rotary, _StandaloneDecoder
 from .model_config import rotary_parameters
@@ -45,21 +46,7 @@ class StandaloneSeedOss(_StandaloneDecoder):
     family = "seed_oss"
 
     def __init__(self, config):
-        if type(config.get("attention_out_bias", False)) is not bool:
-            raise ValueError("attention_out_bias must be boolean")
-        super().__init__(
-            {
-                "vocab_size": 155136,
-                "hidden_size": 4096,
-                "intermediate_size": 27648,
-                "num_hidden_layers": 64,
-                "num_attention_heads": 80,
-                "num_key_value_heads": 8,
-                "head_dim": 128,
-                "attention_bias": True,
-                **config,
-            }
-        )
+        super().__init__(seed_oss_config(config))
 
 
 class _PerHeadNorm(nn.Module):
