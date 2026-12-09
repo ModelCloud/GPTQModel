@@ -51,6 +51,8 @@ class Qwen3_5MoeTextConfig(PreTrainedConfig):
     """
 
     model_type = "qwen3_5_moe_text"
+    mlp_only_layers: tuple[int, ...] | list[int] = ()
+    decoder_sparse_step: int = 1
 
     base_model_tp_plan = {
         "layers.*.self_attn.q_proj": "colwise",

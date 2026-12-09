@@ -117,8 +117,8 @@ class HybridDecoderLayer(GradientCheckpointingLayer):
             self.linear_attn = self.delta_class(config, layer_idx)
         else:
             self.self_attn = self.attn_class(config, layer_idx)
-        sparse = (getattr(config, "num_experts", 0) > 0 and layer_idx not in getattr(config, "mlp_only_layers", ())
-                  and (layer_idx + 1) % getattr(config, "decoder_sparse_step", 1) == 0)
+        sparse = (config.num_experts > 0 and layer_idx not in config.mlp_only_layers
+                  and (layer_idx + 1) % config.decoder_sparse_step == 0)
         self.mlp = self.moe_class(config) if sparse else self.mlp_class(config)
         self.input_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
