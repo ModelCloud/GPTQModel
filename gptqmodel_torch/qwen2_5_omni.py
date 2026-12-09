@@ -6,7 +6,6 @@ import math
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 from torch.nn.utils.rnn import pad_sequence
 
 from .activations import ACT2FN
@@ -46,7 +45,7 @@ class _ChunkedAudioEncoder(nn.Module):
             raise ValueError("Audio chunks exceed the sinusoidal position table")
         self.conv1, self.conv2 = log_mel_convolutions(settings["num_mel_bins"], width)
         self.layers = nn.ModuleList(
-            _AudioLayer(settings, ACT2FN[settings["activation_function"]], clamp_fp16=False)
+            _AudioLayer(settings, ACT2FN[settings["activation_function"]], clamp_overflow_only=False)
             for _ in range(settings["encoder_layers"])
         )
         self.ln_post = nn.LayerNorm(width)
@@ -56,18 +55,22 @@ class _ChunkedAudioEncoder(nn.Module):
     def forward(self, recordings):
         sizes = [(frames.size(0) + 1) // 2 for frames in recordings]
         chunks = [chunk for frames in recordings for chunk in frames.split(2 * self.window)]
-        x = log_mel_frames(pad_sequence(chunks, batch_first=True).transpose(1, 2).to(self.conv1.weight),
-                           self.conv1, self.conv2)
+        chunk_lengths = [chunk.size(0) for chunk in chunks]
+        padded = pad_sequence(chunks, batch_first=True).transpose(1, 2)
+        x = log_mel_frames(padded.to(self.conv1.weight), self.conv1, self.conv2, frame_lengths=chunk_lengths)
         frame_index = torch.arange(x.size(1), device=x.device)
         half_width = x.size(-1) // 2
         inverse = (-math.log(10000.0) / (half_width - 1) * torch.arange(half_width, device=x.device)).exp()
         phase = frame_index[:, None] * inverse
         x = x + torch.cat((phase.sin(), phase.cos()), dim=-1).to(x)
-        valid = frame_index[None] < x.new_tensor([(chunk.size(0) + 1) // 2 for chunk in chunks], dtype=torch.long)[:, None]
+        encoded_lengths = x.new_tensor(chunk_lengths, dtype=torch.long).add(1).div(2, rounding_mode="floor")
+        valid = frame_index[None] < encoded_lengths[:, None]
         for layer in self.layers:
             x = layer(x, valid[:, None, None])
-        pooled = [F.avg_pool1d(rows.T, 2).T for rows in x[valid].split(sizes)]
-        return self.proj(self.ln_post(torch.cat(pooled)))
+        pairs = torch.cat([rows[:rows.size(0) // 2 * 2].reshape(-1, 2, x.size(-1))
+                           for rows in x[valid].split(sizes)])
+        pooled = (pairs[:, 0] + pairs[:, 1]) * 0.5
+        return self.proj(self.ln_post(pooled))
 
 
 _THINKER_CHECKPOINT = (

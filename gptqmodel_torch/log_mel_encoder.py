@@ -15,8 +15,14 @@ def log_mel_convolutions(mel_bins, width):
     return nn.Conv1d(mel_bins, width, 3, padding=1), nn.Conv1d(width, width, 3, stride=2, padding=1)
 
 
-def log_mel_frames(input_features, conv1, conv2):
-    return F.gelu(conv2(F.gelu(conv1(input_features)))).transpose(1, 2)
+def log_mel_frames(input_features, conv1, conv2, *, frame_lengths=None):
+    frames = F.gelu(conv1(input_features))
+    if frame_lengths is not None:
+        lengths = torch.as_tensor(frame_lengths, device=frames.device)
+        valid = torch.arange(frames.size(-1), device=frames.device) < lengths[:, None]
+        # Padding in the input still receives the learned conv1 bias.
+        frames = frames.masked_fill(~valid[:, None], 0)
+    return F.gelu(conv2(frames)).transpose(1, 2)
 
 
 def log_mel_embeddings(input_features, conv1, conv2, positions):
@@ -52,7 +58,7 @@ class _AudioAttention(nn.Module):
 
 
 class _AudioLayer(nn.Module):
-    def __init__(self, config, activation, *, clamp_fp16=True):
+    def __init__(self, config, activation, *, clamp_overflow_only=True):
         super().__init__()
         width = config["d_model"]
         inner = config["encoder_ffn_dim"]
@@ -62,12 +68,12 @@ class _AudioLayer(nn.Module):
         self.fc1 = nn.Linear(width, inner)
         self.fc2 = nn.Linear(inner, width)
         self.activation = activation
-        self.clamp_fp16 = clamp_fp16
+        self.clamp_overflow_only = clamp_overflow_only
 
     def forward(self, x, mask):
         x = x + self.self_attn(self.self_attn_layer_norm(x), mask)
         x = x + self.fc2(self.activation(self.fc1(self.final_layer_norm(x))))
-        if self.clamp_fp16 and x.dtype == torch.float16 and not torch.isfinite(x).all():
+        if x.dtype == torch.float16 and (not self.clamp_overflow_only or not torch.isfinite(x).all()):
             limit = torch.finfo(x.dtype).max - 1000
             x = x.clamp(-limit, limit)
         return x

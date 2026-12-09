@@ -64,8 +64,8 @@ def _inputs(device):
     video_grid = torch.tensor([[2, 2, 4]], device=device)
     image_grid = torch.tensor([[1, 2, 6]], device=device)
     ids = [8, _VISION_START, *([_IMAGE] * 3), _VISION_END, 11, _VISION_START, _AUDIO_START,
-           *([_VIDEO] * 4), *([_AUDIO] * 6), _AUDIO_END, _VISION_END, 19]
-    features = torch.randn(1, 8, 26, generator=rng)
+           *([_VIDEO] * 4), *([_AUDIO] * 7), _AUDIO_END, _VISION_END, 19]
+    features = torch.randn(1, 8, 28, generator=rng)
     return {
         "input_ids": torch.tensor([ids], device=device),
         "attention_mask": torch.ones(1, len(ids), dtype=torch.long, device=device),
@@ -75,7 +75,7 @@ def _inputs(device):
         "video_grid_thw": video_grid,
         "video_second_per_grid": torch.tensor([0.16], device=device),
         "input_features": features.to(device),
-        "feature_attention_mask": (torch.arange(26)[None] < 25).long().to(device),
+        "feature_attention_mask": (torch.arange(28)[None] < 27).long().to(device),
     }
 
 
@@ -122,6 +122,9 @@ def omni_source(tmp_path_factory):
     source.mkdir()
     config = _meta_config()
     model = _hf_thinker(config["thinker_config"])
+    with torch.no_grad():
+        bias = model.model.audio_tower.conv1.bias
+        bias.copy_(torch.linspace(-0.5, 0.75, bias.numel(), dtype=bias.dtype))
     weights = {_release_name(name): tensor.contiguous() for name, tensor in model.state_dict().items()}
     weights["talker.model.norm.weight"] = torch.arange(12, dtype=torch.float32)
     weights["token2wav.speech_stub"] = torch.arange(5, dtype=torch.bfloat16)
@@ -245,7 +248,30 @@ def test_qwen_omni_preserves_release_layout_and_paged_generation(omni_source, om
             "audio": audio, "image": image, "video": video, "positions": positions, "delta": delta,
             "prefill": prefix.logits, "cached": cached,
         }.items():
-            torch.testing.assert_close(output.torch(key), expected.cpu(), atol=2e-5, rtol=3e-5)
+            torch.testing.assert_close(output.torch(key), expected.cpu(), atol=2e-5, rtol=3e-5, msg=lambda msg: f"{key}: {msg}")
+
+
+@torch.inference_mode()
+def test_qwen_omni_integrated_audio_masks_partial_convolution_chunk(omni_source):
+    from gptqmodel.models.ports.native.qwen2_5_omni.thinker import (
+        Qwen2_5OmniAudioEncoder,
+        Qwen2_5OmniAudioEncoderConfig,
+    )
+    from gptqmodel_torch.checkpoint import checkpoint_tensors
+
+    config = json.loads((omni_source / "config.json").read_text())["thinker_config"]
+    reference = _hf_thinker(config)
+    native = Qwen2_5OmniAudioEncoder(Qwen2_5OmniAudioEncoderConfig(**config["audio_config"])).eval()
+    native.set_attn_implementation("sdpa")
+    prefix = "thinker.audio_tower."
+    weights = {key[len(prefix):]: value for key, value in checkpoint_tensors(omni_source) if key.startswith(prefix)}
+    native.load_state_dict(weights)
+    reference.model.audio_tower.load_state_dict(weights)
+    prompt = _inputs("cpu")
+    features, mask = prompt["input_features"], prompt["feature_attention_mask"]
+    actual = native(features.transpose(1, 2)[mask.bool()].T, feature_lens=mask.sum(-1)).pooler_output
+    expected = reference.get_audio_features(features, mask).pooler_output
+    torch.testing.assert_close(actual, expected, atol=2e-6, rtol=2e-5)
 
 
 @pytest.mark.parametrize(("args", "count", "digest"), [
