@@ -25,6 +25,7 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import SlicedCausalLMForward528
+from ..decoder_forward import PostNormDecoderForward
 from .configuration_olmo3 import Olmo3Config
 
 
@@ -120,7 +121,7 @@ class Olmo3RMSNorm(LlamaRMSNorm):
         return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
 
 
-class Olmo3DecoderLayer(GradientCheckpointingLayer):
+class Olmo3DecoderLayer(PostNormDecoderForward, GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
@@ -128,13 +129,6 @@ class Olmo3DecoderLayer(GradientCheckpointingLayer):
         self.mlp = Olmo3MLP(config)
         self.post_attention_layernorm = Olmo3RMSNorm(self.hidden_size, config.rms_norm_eps)
         self.post_feedforward_layernorm = Olmo3RMSNorm(self.hidden_size, config.rms_norm_eps)
-
-    def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=False,
-                position_embeddings=None, **kwargs):
-        update, _ = self.self_attn(hidden_states, position_embeddings=position_embeddings,
-                                   attention_mask=attention_mask, cache=cache, position_ids=position_ids, **kwargs)
-        hidden_states = hidden_states + self.post_attention_layernorm(update)
-        return hidden_states + self.post_feedforward_layernorm(self.mlp(hidden_states))
 
 
 class Olmo3PreTrainedModel(NativePreTrainedModel):
