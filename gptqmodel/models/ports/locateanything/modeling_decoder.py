@@ -19,6 +19,7 @@ from ...dispatch import is_dispatch_cache
 from ..native.qwen2.configuration_qwen2 import Qwen2Config
 from ..native.qwen2.modeling_qwen2 import Qwen2ForCausalLM, Qwen2Model, Qwen2PreTrainedModel
 from ..native.qwen3.modeling_qwen3 import Qwen3ForCausalLM
+from .configuration_locateanything import normalize_block_config
 from .mask_utils import (
     apply_cached_window,
     apply_uncached_windows,
@@ -93,6 +94,9 @@ class LocateAnythingGenerationMixin:
 
 class LocateAnythingQwen2Model(Qwen2Model):
     """Native Qwen2 layers under the block-diffusion visibility rules (SPEC 6.2 - 6.4)."""
+
+    def __init__(self, config):
+        super().__init__(normalize_block_config(config))
 
     def _sliding_window(self) -> int | None:
         layer_types = list(self.config.layer_types or [])

@@ -50,6 +50,16 @@ def test_save_reload_is_exact_and_safetensors_only(tmp_path, variant, dtype):
         assert torch.equal(value, states[1][key]), key
 
 
+def test_standalone_decoder_normalizes_plain_qwen_config():
+    from gptqmodel.models.ports.locateanything.modeling_decoder import LocateAnythingQwen2ForCausalLM
+
+    config = Qwen2Config(vocab_size=16, hidden_size=8, intermediate_size=16, num_hidden_layers=1,
+                         num_attention_heads=2, num_key_value_heads=1)
+    model = LocateAnythingQwen2ForCausalLM(config).eval()
+    assert _tokens(model, [1, 2]).shape == (1, 2, 16)
+    assert (config.block_size, config.causal_attn, config.text_mask_token_id) == (6, False, 151676)
+
+
 def test_config_types_and_validation():
     assert type(tiny_config().text_config) is Qwen2Config
     assert type(tiny_config("Qwen3ForCausalLM").text_config) is Qwen3Config
