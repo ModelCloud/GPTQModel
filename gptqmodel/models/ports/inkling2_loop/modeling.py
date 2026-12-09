@@ -958,7 +958,7 @@ class Inkling2LoopPreTrainedModel(PreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         config = getattr(module, "config", None)
-        std = getattr(config, "initializer_range", 0.02) or 0.02
+        std = config.initializer_range or 0.02
         if isinstance(module, Inkling2LoopRelativePositionBias):
             nn.init.normal_(module.proj, mean=0.0, std=std)
         elif isinstance(module, Inkling2LoopExperts):
