@@ -12,6 +12,8 @@ class StandaloneDecoderConfig(BartConfig):
 
     attribute_map = {"hidden_size": "d_model", "num_hidden_layers": "decoder_layers",
                      "num_attention_heads": "decoder_attention_heads"}
+    cross_attention_hidden_size: int | None = None
+    use_bias: bool = True
 
 
 class BigBirdPegasusConfig(StandaloneDecoderConfig):
@@ -104,4 +106,3 @@ class TrOCRConfig(StandaloneDecoderConfig):
     max_position_embeddings: int = 512
     use_learned_position_embeddings: bool = True
     layernorm_embedding: bool = True
-    cross_attention_hidden_size: int | None = None
