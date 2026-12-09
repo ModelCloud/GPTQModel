@@ -19,7 +19,6 @@ from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
 from ..decoder_geometry import InferredHeadDim
-
 from ..mlp_schedule import DensePrefixMLPConfig
 
 
@@ -75,6 +74,7 @@ class Glm4vMoeTextConfig(DensePrefixMLPConfig, InferredHeadDim, PreTrainedConfig
     }
     attribute_map = {
         "num_local_experts": "n_routed_experts",
+        "num_experts": "n_routed_experts",
     }
 
     mlp_layer_types: list[str] | None = None
