@@ -73,7 +73,7 @@ def _rope_config(config):
     if (
         config["model_type"] not in (
             "nemotron", "stablelm", "glm", "glm4", "glm4_moe", "bamba", "minimax_m2", "laguna", "bailing_moe",
-            "minimax_m3_vl_text", "solar_open2", "bailing_hybrid", "recurrent_gemma", "mimo_v2_flash",
+            "minimax_m3_vl_text", "solar_open2", "bailing_hybrid", "recurrent_gemma", "mimo_v2_flash", "zaya",
         )
         and scaling.get("partial_rotary_factor", config.get("partial_rotary_factor", 1.0)) != 1
     ):
@@ -305,7 +305,9 @@ def _validate(config, family, *, dense_projections=False):
     if (
         not is_qwen
         and not mixed_schedule
-        and family not in ("lfm2", "lfm2_moe", "lfm3", "minimax_m3_vl_text", "solar_open2", "kimi_linear", "olmo_hybrid")
+        and family not in (
+            "lfm2", "lfm2_moe", "lfm3", "minimax_m3_vl_text", "solar_open2", "kimi_linear", "olmo_hybrid", "zaya",
+        )
         and config.get("layer_types") is not None
         and config["layer_types"]
         != [uniform_attention] * config["num_hidden_layers"]
@@ -318,8 +320,10 @@ def _validate(config, family, *, dense_projections=False):
         windows = _qwen_windows(config)
     elif family == "exaone_moe" and config.get("sliding_windows") is not None:
         windows = tuple(window or None for window in config["sliding_windows"])
-    elif family == "lfm3":
-        windows = tuple(window if kind == "sliding_attention" else None for kind in config["layer_types"])
+    elif family in ("lfm3", "zaya"):
+        windows = tuple(
+            window if kind in ("sliding_attention", "hybrid_sliding") else None for kind in config["layer_types"]
+        )
     elif mixed_schedule:
         windows = _explicit_layer_windows(config["layer_types"], config["num_hidden_layers"], window, title)
     else:
@@ -376,7 +380,7 @@ def packed_linear(config, in_features, out_features, group_size, bias):
         return nn.Linear(in_features, out_features, bias=bias)
     quant = config["quantization_config"]
     row_tile_size = CUDA_PROJECTION_TILE_ROWS if config.get("model_type") in (
-        "dory", "k2_horizon", "laguna", "mimo_v2_flash", "minicpm3", "minicpm5_moe",
+        "dory", "k2_horizon", "laguna", "mimo_v2_flash", "minicpm3", "minicpm5_moe", "zaya",
     ) else 0
     if str(quant.get("quant_method") or quant.get("method")).lower() == "gptq":
         from .gptq import GPTQLinear
@@ -1004,6 +1008,7 @@ class StandaloneMiMo(StandaloneQwen2):
 
 
 _DECODERS = {
+    "zaya": (".zaya", "StandaloneZaya"),
     "flint": (".flint", "StandaloneFlint"),
     "k2_horizon": (".k2_horizon", "StandaloneK2Horizon"),
     "longllama": (".longllama", "StandaloneLongLlama"),
