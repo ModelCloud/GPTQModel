@@ -176,3 +176,39 @@ def nemotron_h_config(config):
         head_dim=cfg.get("head_dim", cfg.get("attention_head_dim", 128)),
         attention_bias=cfg.get("use_bias", False),
     )
+
+
+def olmo_hybrid_config(config):
+    settings = {
+        "rms_norm_eps": 1e-6, "linear_allow_neg_eigval": True, "linear_conv_kernel_dim": 4,
+        "linear_a_log_min": 0.0, "linear_a_log_max": 16.0, **config,
+    }
+    width = _positive_int(settings.get("hidden_size"), "hidden_size")
+    heads = _positive_int(settings.get("num_attention_heads"), "num_attention_heads")
+    count = _positive_int(settings.get("num_hidden_layers"), "num_hidden_layers")
+    kinds = settings.get("layer_types")
+    if kinds is None:
+        kinds = ["full_attention" if i % 4 == 3 else "linear_attention" for i in range(count)]
+        if "full_attention" not in kinds:
+            kinds[-1] = "full_attention"
+    if not isinstance(kinds, list) or len(kinds) != count or set(kinds) != {"full_attention", "linear_attention"}:
+        raise ValueError("Olmo Hybrid requires full and linear attention in layer_types")
+    settings["layer_types"] = kinds
+    defaults = {"linear_num_key_heads": heads, "linear_num_value_heads": heads}
+    for name, value in defaults.items():
+        if settings.get(name) is None:
+            settings[name] = value
+        _positive_int(settings[name], name)
+    key_heads, value_heads = settings["linear_num_key_heads"], settings["linear_num_value_heads"]
+    if settings.get("linear_key_head_dim") is None:
+        settings["linear_key_head_dim"] = 3 * width // (4 * key_heads)
+    if settings.get("linear_value_head_dim") is None:
+        settings["linear_value_head_dim"] = 2 * settings["linear_key_head_dim"]
+    for name in ("linear_key_head_dim", "linear_value_head_dim", "linear_conv_kernel_dim"):
+        _positive_int(settings[name], name)
+    low, high = settings["linear_a_log_min"], settings["linear_a_log_max"]
+    if (value_heads % key_heads or type(settings["linear_allow_neg_eigval"]) is not bool
+            or any(type(bound) not in (int, float) or not math.isfinite(bound) for bound in (low, high))
+            or not 0 <= low < high or config.get("sliding_window") is not None or config.get("mlp_bias")):
+        raise ValueError("Unsupported Olmo Hybrid recurrent or attention settings")
+    return settings
