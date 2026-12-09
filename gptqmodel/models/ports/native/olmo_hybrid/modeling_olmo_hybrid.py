@@ -13,6 +13,7 @@ from ..granitemoehybrid.modeling_granitemoehybrid import GraniteMoeHybridModel
 from ..olmo2 import modeling_olmo2 as olmo
 from .configuration_olmo_hybrid import OlmoHybridConfig
 
+
 class OlmoHybridRotaryEmbedding(olmo.Olmo2RotaryEmbedding):
     pass
 
@@ -77,7 +78,7 @@ class OlmoHybridModel(OlmoHybridPreTrainedModel):
         # ``rotary_emb`` unset for them.
         self.rotary_emb = (
             OlmoHybridRotaryEmbedding(config)
-            if getattr(config, "rope_parameters", None) is not None
+            if config.rope_parameters is not None
             and config.rope_parameters.get("rope_theta") is not None
             else None
         )

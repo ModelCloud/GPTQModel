@@ -16,7 +16,6 @@
 """AFMoE model configuration"""
 
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
@@ -112,6 +111,8 @@ class AfmoeConfig(PreTrainedConfig):
     attention_bias: bool = False
 
     def __post_init__(self, **kwargs):
+        if self.head_dim is None:
+            self.head_dim = self.hidden_size // self.num_attention_heads
         if self.layer_types is None:
             self.layer_types = [
                 "sliding_attention" if bool((i + 1) % self.global_attn_every_n_layers) else "full_attention"
