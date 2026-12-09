@@ -5,7 +5,9 @@
 import math
 from collections import deque
 from collections.abc import Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
+from functools import cache
 
 import torch
 from torch import nn
@@ -82,19 +84,19 @@ def _quantize_projection(weight, factor, order, dead, group_size, checkpoint_for
     }
 
 
-def _hidden_batches(data, decoder, embedding, *, media_model=None):
+def _hidden_batches(data, decoder, embedding, *, media_options=None, encode_media=None):
     batches = []
     for sample in data:
         media, mask = {}, None
         if isinstance(sample, Mapping):
-            if media_model is None:
+            if media_options is None:
                 raise ValueError("Calibration samples for this model must be token-ID sequences or matrices")
             media = dict(sample)
             sample = media.pop("input_ids", None)
             if sample is None:
                 raise ValueError("Prepared calibration rows require input_ids")
             mask = media.pop("attention_mask", None)
-            unknown = media.keys() - media_model.processor_options
+            unknown = media.keys() - media_options
             if unknown:
                 raise ValueError(f"Unsupported calibration processor inputs {sorted(unknown)}")
         ids = torch.as_tensor(sample, device="cpu")
@@ -113,8 +115,7 @@ def _hidden_batches(data, decoder, embedding, *, media_model=None):
         ids = ids.long()
         hidden = None
         if media:
-            media = {name: value.detach().cpu() if torch.is_tensor(value) else value for name, value in media.items()}
-            hidden = media_model.media_embeddings(ids, media.pop("pixel_values", None), **media)
+            hidden = encode_media(ids, media)
         if hidden is None:
             hidden = decoder.embed(ids)
         pos = torch.arange(ids.size(1), device=ids.device)[None]
@@ -519,7 +520,10 @@ _CALIBRATION_PLANS.update(dict.fromkeys(("granitemoe", "granitemoeshared", "gran
 _CALIBRATION_PLANS["longcat_flash"] = _LongcatPlan()
 _CALIBRATION_PLANS["dots3_note"] = _Dots3NotePlan(layers="model.language_model.layers", shared_path="mlp.shared_experts")
 _CALIBRATION_PLANS["dots3_note_text"] = _Dots3NotePlan(shared_path="mlp.shared_experts")
-_CALIBRATION_PLANS["deepseek_vl_v2"] = _MlaPlan(layers="language.model.layers", shared_path="mlp.shared_experts")
+_CALIBRATION_PLANS["deepseek_vl_v2"] = _MlaPlan(
+    layers="language.model.layers", shared_path="mlp.shared_experts",
+    extra_embeddings=("vision", "projector", "image_newline", "view_seperator"), prepared_media=True,
+)
 _CALIBRATION_PLANS["reformer"] = _ReformerPlan(
     layers="reformer.encoder.layers", extra_embeddings=("reformer.embeddings.position_embeddings",),
 )
@@ -601,18 +605,21 @@ def calibration_plan(model_type):
     return _CALIBRATION_PLANS.get(model_type.lower()) if isinstance(model_type, str) else None
 
 
+def _read_parameter(slot, key, index, dtype, keep_in_fp32):
+    tensor = index.refs[key].load()
+    if tensor.is_floating_point():
+        tensor = tensor.to(checkpoint_float_dtype(key, dtype, keep_in_fp32))
+    if not torch.isfinite(tensor).all():
+        raise ValueError(f"Non-finite dense checkpoint tensor: {key}")
+    return nn.Parameter(tensor, requires_grad=False) if isinstance(slot, nn.Parameter) else tensor
+
+
 def _load_parameters(module, prefix, index, dtype, keep_in_fp32):
     for name, slot in module.state_dict(keep_vars=True).items():
         key = f"{prefix}.{name}"
-        tensor = index.refs[key].load()
-        if tensor.is_floating_point():
-            tensor = tensor.to(checkpoint_float_dtype(key, dtype, keep_in_fp32))
-        if not torch.isfinite(tensor).all():
-            raise ValueError(f"Non-finite dense checkpoint tensor: {prefix}.{name}")
         path, _, leaf = name.rpartition(".")
         target = module.get_submodule(path)
-        value = nn.Parameter(tensor, requires_grad=False) if isinstance(slot, nn.Parameter) else tensor
-        setattr(target, leaf, value)
+        setattr(target, leaf, _read_parameter(slot, key, index, dtype, keep_in_fp32))
 
 
 @torch.no_grad()
@@ -627,16 +634,36 @@ def calibrated_decoder_tensors(
     replay_dtype = embedding.dtype
     keep_in_fp32 = frozenset(getattr(model, "keep_in_fp32", ()))
     embedding_module = model.get_submodule(embedding_key.removesuffix(".weight"))
-    shell_weight = embedding_module.weight
-    embedding_module.weight = nn.Parameter(embedding, requires_grad=False)
-    for path in plan.extra_embeddings:
-        _load_parameters(model.get_submodule(path), path, index, replay_dtype, keep_in_fp32)
-    hidden = _hidden_batches(calibration_data, decoder, embedding, media_model=model if plan.prepared_media else None)
-    # Stateful layers carry each sample's inputs through sequential replay.
-    replay_inputs = [plan.initial_layer_inputs(model, sample) for sample in hidden]
-    embedding_module.weight = shell_weight
-    for path in plan.extra_embeddings:
-        model.get_submodule(path).to_empty(device="meta")
+    with ExitStack() as restore:
+        restore.callback(setattr, embedding_module, "weight", embedding_module.weight)
+        embedding_module.weight = nn.Parameter(embedding, requires_grad=False)
+
+        @cache
+        def load_extra_embeddings():
+            for key in plan.extra_embeddings:
+                prefix, _, name = key.rpartition(".")
+                owner = model.get_submodule(prefix)
+                slot = getattr(owner, name)
+                if isinstance(slot, nn.Module):
+                    restore.callback(slot.to_empty, device="meta")
+                    _load_parameters(slot, key, index, replay_dtype, keep_in_fp32)
+                else:
+                    restore.callback(setattr, owner, name, slot)
+                    setattr(owner, name, _read_parameter(slot, key, index, replay_dtype, keep_in_fp32))
+
+        def encode_media(ids, media):
+            load_extra_embeddings()
+            media = {name: value.detach().cpu() if torch.is_tensor(value) else value for name, value in media.items()}
+            return model.media_embeddings(ids, media.pop("pixel_values", None), **media)
+
+        if not plan.prepared_media:
+            load_extra_embeddings()
+        hidden = _hidden_batches(
+            calibration_data, decoder, embedding,
+            media_options=model.processor_options if plan.prepared_media else None, encode_media=encode_media,
+        )
+        # Stateful layers carry each sample's inputs through sequential replay.
+        replay_inputs = [plan.initial_layer_inputs(model, sample) for sample in hidden]
     del embedding
     layers = model.get_submodule(plan.layers)
     windows = decoder.layer_windows[::getattr(decoder, "layer_repetitions", 1)]
