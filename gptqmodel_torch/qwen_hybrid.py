@@ -20,6 +20,11 @@ from .qwen_delta import GatedDeltaNet, OffsetRMSNorm
 from .recurrent import RecurrentDecoder, _RecurrentCache
 
 
+def _causal_mask(length, past, device):
+    slots = torch.arange(past + length, device=device)
+    return slots <= slots[past:, None]
+
+
 class _HybridCache(_RecurrentCache):
     def __init__(self):
         super().__init__()
@@ -75,6 +80,8 @@ class _Attention(nn.Module):
             k, v = cache.update(k, v, self.index)
         k, v = repeat_kv(k, self.repeats), repeat_kv(v, self.repeats)
         scores = (q @ k.transpose(-1, -2)) * self.dim**-0.5
+        if mask is None:
+            mask = _causal_mask(x.size(1), 0, x.device)
         if mask.dtype == torch.bool:
             scores = scores.masked_fill(~mask, torch.finfo(scores.dtype).min)
         else:
@@ -141,7 +148,7 @@ class _QwenHybridDecoder(RecurrentDecoder):
     def get_blocks(self):
         return self.model.layers
 
-    def _rotary(self, positions, dtype):
+    def rotary_embeddings(self, positions, dtype):
         exponent = torch.arange(0, self.rotary_dim, 2, device=positions.device, dtype=torch.float32) / self.rotary_dim
         frequency = 1 / self.theta**exponent
         cos, sin = rotary_cos_sin(positions, frequency, dtype)
@@ -165,6 +172,7 @@ class StandaloneQwenHybrid(_QwenHybridDecoder):
         self.model = nn.Module()
         self.model.embed_tokens = nn.Embedding(config["vocab_size"], config["hidden_size"])
         self.model.layers = nn.ModuleList(_Layer(config, i, group) for i in range(config["num_hidden_layers"]))
+        self.layer_windows = (None,) * len(self.model.layers)
         self.model.norm = OffsetRMSNorm(config["hidden_size"], config["rms_norm_eps"])
         self.lm_head = nn.Linear(config["hidden_size"], config["vocab_size"], bias=False)
         if config["tie_word_embeddings"]:
@@ -215,17 +223,16 @@ class StandaloneQwenHybrid(_QwenHybridDecoder):
         past = cache.get_seq_length() if cache is not None else 0
         batch, length = x.shape[:2]
         end = past + length
-        queries = torch.arange(past, end, device=x.device)
         if position_ids is None:
-            position_ids = queries[None, :]
+            position_ids = torch.arange(past, end, device=x.device)[None, :]
         if position_ids.ndim == 3 and self.config["model_type"] != "qwen3_next" and position_ids.size(0) in (3, 4):
             position_ids = position_ids[-3:]
         elif position_ids.ndim != 2:
             raise ValueError("Expected text positions or three Qwen3.5 spatial axes")
         if position_ids.shape[-1] != length or position_ids.shape[-2] not in (1, batch):
             raise ValueError("Position IDs must match the current tokens")
-        rotary = self._rotary(position_ids, x.dtype)
-        mask = torch.arange(end, device=x.device) <= queries[:, None]
+        rotary = self.rotary_embeddings(position_ids, x.dtype)
+        mask = _causal_mask(length, past, x.device)
         recurrent_mask = None
         if attention_mask is not None:
             if attention_mask.shape != (batch, end):

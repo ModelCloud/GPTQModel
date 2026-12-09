@@ -139,7 +139,7 @@ class StandaloneQwen4(_QwenHybridDecoder):
             raise ValueError("Expected text positions or three Qwen4 spatial axes")
         if position_ids.size(-1) != length or position_ids.size(-2) not in (1, batch):
             raise ValueError("Qwen4 positions must match the current tokens")
-        phases = self._rotary(position_ids, x.dtype)
+        phases = self.rotary_embeddings(position_ids, x.dtype)
         valid = (
             torch.ones((batch, end), dtype=torch.bool, device=x.device)
             if attention_mask is None

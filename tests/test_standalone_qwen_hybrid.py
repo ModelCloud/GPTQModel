@@ -75,6 +75,12 @@ def test_qwen_hybrid_gate_and_kv_cache(packed, tmp_path, device):
     compare_decoding(packed, tmp_path, device)
 
 
+def test_qwen_hybrid_calibrated_gptq(packed, tmp_path):
+    quantized = tmp_path / "calibrated"
+    _worker("calibrate_gptq_v2", packed.parent / "source", "cpu", quantized)
+    compare_decoding(quantized, tmp_path, "cpu")
+
+
 @torch.inference_mode()
 def test_qwen_hybrid_recurrent_history_is_bounded_after_radix_eviction(packed):
     from gptqmodel_torch import load_checkpoint
