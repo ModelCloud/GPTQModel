@@ -22,6 +22,7 @@ from gptqmodel_torch.llama_layers import LlamaRMSNorm
 
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import SlicedCausalLMForward528
+from ..decoder_forward import PreNormDecoderForward
 from .configuration_ernie4_5 import Ernie4_5Config
 
 
@@ -104,7 +105,7 @@ class Ernie4_5RMSNorm(LlamaRMSNorm):
         return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
 
 
-class Ernie4_5DecoderLayer(GradientCheckpointingLayer):
+class Ernie4_5DecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
@@ -112,13 +113,6 @@ class Ernie4_5DecoderLayer(GradientCheckpointingLayer):
         self.mlp = Ernie4_5MLP(config)
         self.input_layernorm = Ernie4_5RMSNorm(self.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = Ernie4_5RMSNorm(self.hidden_size, config.rms_norm_eps)
-
-    def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=False,
-                position_embeddings=None, **kwargs):
-        update, _ = self.self_attn(self.input_layernorm(hidden_states), position_embeddings=position_embeddings,
-                                   attention_mask=attention_mask, cache=cache, position_ids=position_ids, **kwargs)
-        hidden_states = hidden_states + update
-        return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
 
 
 class Ernie4_5PreTrainedModel(NativePreTrainedModel):

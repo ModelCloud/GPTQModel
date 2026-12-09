@@ -29,6 +29,7 @@ from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ..auto import NativePreTrainedModel
+from ..decoder_forward import PreNormDecoderForward
 from .configuration_qwen2 import Qwen2Config
 
 
@@ -111,7 +112,7 @@ class Qwen2RMSNorm(LlamaRMSNorm):
         return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
 
 
-class Qwen2DecoderLayer(GradientCheckpointingLayer):
+class Qwen2DecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
@@ -119,13 +120,6 @@ class Qwen2DecoderLayer(GradientCheckpointingLayer):
         self.mlp = Qwen2MLP(config)
         self.input_layernorm = Qwen2RMSNorm(self.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = Qwen2RMSNorm(self.hidden_size, config.rms_norm_eps)
-
-    def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=False,
-                position_embeddings=None, **kwargs):
-        update, _ = self.self_attn(self.input_layernorm(hidden_states), position_embeddings=position_embeddings,
-                                   attention_mask=attention_mask, cache=cache, position_ids=position_ids, **kwargs)
-        hidden_states = hidden_states + update
-        return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
 
 
 class Qwen2PreTrainedModel(NativePreTrainedModel):

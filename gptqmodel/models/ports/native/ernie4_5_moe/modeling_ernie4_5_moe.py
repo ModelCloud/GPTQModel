@@ -23,6 +23,7 @@ from gptqmodel_torch.router_loss import load_balancing_loss_func as load_balanci
 
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import RoutedCausalLMForward
+from ..decoder_forward import PreNormDecoderForward
 from ..ernie4_5.modeling_ernie4_5 import apply_rotary_pos_emb, eager_attention_forward
 from ..expert_forward import GatedExpertsForward
 from .configuration_ernie4_5_moe import Ernie4_5_MoeConfig
@@ -136,7 +137,7 @@ class Ernie4_5_MoeSparseMoeBlock(nn.Module):
         return output.reshape_as(hidden_states)
 
 
-class Ernie4_5_MoeDecoderLayer(GradientCheckpointingLayer):
+class Ernie4_5_MoeDecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
@@ -146,13 +147,6 @@ class Ernie4_5_MoeDecoderLayer(GradientCheckpointingLayer):
         self.mlp = Ernie4_5_MoeSparseMoeBlock(config) if use_experts else Ernie4_5_MoeMLP(config)
         self.input_layernorm = Ernie4_5_MoeRMSNorm(self.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = Ernie4_5_MoeRMSNorm(self.hidden_size, config.rms_norm_eps)
-
-    def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=False,
-                position_embeddings=None, **kwargs):
-        update, _ = self.self_attn(self.input_layernorm(hidden_states), position_embeddings=position_embeddings,
-                                   attention_mask=attention_mask, cache=cache, position_ids=position_ids, **kwargs)
-        hidden_states = hidden_states + update
-        return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
 
 
 class Ernie4_5_MoePreTrainedModel(NativePreTrainedModel):

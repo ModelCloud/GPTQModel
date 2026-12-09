@@ -31,6 +31,7 @@ from gptqmodel_torch.router_loss import load_balancing_loss_func as load_balanci
 
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import RoutedCausalLMForward
+from ..decoder_forward import PreNormDecoderForward
 from ..expert_forward import GatedExpertsForward
 from .configuration_qwen2_moe import Qwen2MoeConfig
 
@@ -162,7 +163,7 @@ class Qwen2MoeSparseMoeBlock(nn.Module):
         return result.reshape_as(hidden_states)
 
 
-class Qwen2MoeDecoderLayer(GradientCheckpointingLayer):
+class Qwen2MoeDecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
@@ -172,13 +173,6 @@ class Qwen2MoeDecoderLayer(GradientCheckpointingLayer):
         self.mlp = Qwen2MoeSparseMoeBlock(config) if sparse else Qwen2MoeMLP(config)
         self.input_layernorm = Qwen2MoeRMSNorm(self.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = Qwen2MoeRMSNorm(self.hidden_size, config.rms_norm_eps)
-
-    def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=False,
-                position_embeddings=None, **kwargs):
-        update, _ = self.self_attn(self.input_layernorm(hidden_states), position_embeddings=position_embeddings,
-                                   attention_mask=attention_mask, cache=cache, position_ids=position_ids, **kwargs)
-        hidden_states = hidden_states + update
-        return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
 
 
 class Qwen2MoePreTrainedModel(NativePreTrainedModel):
