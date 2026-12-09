@@ -18,6 +18,7 @@ from gptqmodel.quantization import FORMAT, METHOD, QuantizeConfig
 from gptqmodel.quantization.cptc import (
     CPTC_CODEBOOK_BF16,
     CPTC_CODEBOOK_E2M5,
+    CPTC_CODEBOOK_INSTREAM,
     CPTCSpec,
     _resolve_storage_device,
     decode_e2m5,
@@ -32,6 +33,7 @@ from gptqmodel.quantization.cptc import (
     viterbi_encode,
 )
 from gptqmodel.quantization.cptc_hessian import HessianSketch
+from gptqmodel.quantization.cptc_parity import encode_parity, packed_scale_codes
 from gptqmodel.quantization.cptc_yaqa import _wavefront_tiles, block_feedback
 from gptqmodel.utils import arch, cptc
 from gptqmodel.utils.backend import BACKEND
@@ -575,14 +577,16 @@ def test_config_format_resolution_and_architecture(monkeypatch):
     assert cptc.native_supported(torch.device("cuda:1"))
 
 
-@pytest.mark.parametrize(("pack_on_gpu", "yaqa", "legacy"), (
-    pytest.param(False, False, False, id="direct-cpu-encode"),
-    pytest.param(True, False, False, id="direct-native-encode"),
-    pytest.param(False, True, False, id="yaqa-cpu-encode"),
-    pytest.param(True, True, False, id="yaqa-native-encode"),
-    pytest.param(False, False, True, id="legacy-implicit-codebook"),
+@pytest.mark.parametrize(("pack_on_gpu", "yaqa", "codebook"), (
+    pytest.param(False, False, None, id="direct-cpu-encode"),
+    pytest.param(True, False, None, id="direct-native-encode"),
+    pytest.param(False, True, None, id="yaqa-cpu-encode"),
+    pytest.param(True, True, None, id="yaqa-native-encode"),
+    pytest.param(False, False, CPTC_CODEBOOK_E2M5, id="legacy-implicit-codebook"),
+    pytest.param(False, False, CPTC_CODEBOOK_INSTREAM, id="instream-direct"),
+    pytest.param(True, True, CPTC_CODEBOOK_INSTREAM, id="instream-yaqa-native"),
 ))
-def test_gptqmodel_cptc_save_reload_and_resave(tmp_path, pack_on_gpu, yaqa, legacy, request, monkeypatch):
+def test_gptqmodel_cptc_save_reload_and_resave(tmp_path, pack_on_gpu, yaqa, codebook, request, monkeypatch):
     dense, quantized = tmp_path / "dense", tmp_path / "quantized"
     config = LlamaConfig(vocab_size=32, hidden_size=128, intermediate_size=128, num_hidden_layers=1,
                          num_attention_heads=4, num_key_value_heads=2, max_position_embeddings=32,
@@ -595,10 +599,13 @@ def test_gptqmodel_cptc_save_reload_and_resave(tmp_path, pack_on_gpu, yaqa, lega
     tokenizer = Tokenizer(models.WordLevel({"[UNK]": 0, "x": 1}, unk_token="[UNK]"))
     PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token="[UNK]").save_pretrained(dense)
     pack_device = request.getfixturevalue("cptc_gpu")[0] if pack_on_gpu else torch.device("cpu")
-    qcfg = CPTCConfig(bits=4, trellis_depth=8, yaqa=yaqa, offload_to_disk=False, device=pack_device,
+    instream = codebook == CPTC_CODEBOOK_INSTREAM
+    legacy = codebook == CPTC_CODEBOOK_E2M5
+    depth = 16 if instream and pack_on_gpu else 8
+    qcfg = CPTCConfig(bits=4, trellis_depth=depth, yaqa=yaqa, offload_to_disk=False, device=pack_device,
                       compute_device_filter=lambda devices: [d for d in devices if d == pack_device],
                       dynamic={"+:.*q_proj$": {"bits": 3}},
-                      **({"codebook": CodebookConfig(format=CPTC_CODEBOOK_E2M5)} if legacy else {}))
+                      **({"codebook": CodebookConfig(format=codebook)} if codebook else {}))
     model = GPTQModel.load(str(dense), quantize_config=qcfg, dtype=torch.float32)
     encoder_calls = []
 
@@ -614,14 +621,19 @@ def test_gptqmodel_cptc_save_reload_and_resave(tmp_path, pack_on_gpu, yaqa, lega
         assert not encoder_calls
     model.quantize(calibration)
     expected_native = pack_on_gpu or (pack_device.type == "cpu" and cptc.cpu_ops() is not None)
-    assert encoder_calls and set(encoder_calls) == {(pack_device, expected_native)}
+    if not instream:
+        assert encoder_calls and set(encoder_calls) == {(pack_device, expected_native)}
     model.save(str(quantized))
 
     checkpoint = quantized / "model.safetensors"
     payload = load_file(checkpoint)
-    expected_format = CPTC_CODEBOOK_E2M5 if legacy else CPTC_CODEBOOK_BF16
-    assert payload[f"{name}.cptc_table"].dtype == (torch.uint8 if legacy else torch.int16)
+    expected_format = codebook or CPTC_CODEBOOK_BF16
+    assert payload[f"{name}.cptc_table"].dtype == (torch.int16 if codebook is None else torch.uint8)
     assert (f"{name}.cptc_scale_bits" in payload) == legacy
+    assert (f"{name}.cptc_scale_anchor_bits" in payload) == instream
+    if instream:
+        assert payload[f"{name}.cptc_scale_anchor_bits"].shape == ()
+        assert payload[f"{name}.cptc_packed"].numel() * 8 == 128 * 128 * 3
     with safe_open(checkpoint, framework="pt") as handle:
         metadata = handle.metadata()
     assert metadata["cptc_codebook_format"] == expected_format
@@ -664,13 +676,57 @@ def test_gptqmodel_cptc_save_reload_and_resave(tmp_path, pack_on_gpu, yaqa, lega
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
     assert {key: metadata[key] for key in ("format", "quant_method", "cptc_depth", "cptc_block_size")} == {
-        "format": "pt", "quant_method": "cptc", "cptc_depth": "8", "cptc_block_size": "128",
+        "format": "pt", "quant_method": "cptc", "cptc_depth": str(depth), "cptc_block_size": "128",
     }
-    deleted = "cptc_input_signs" if yaqa else "cptc_packed"
+    deleted = "cptc_scale_anchor_bits" if instream else ("cptc_input_signs" if yaqa else "cptc_packed")
     payload.pop(f"{name}.{deleted}")
     save_file(payload, checkpoint, metadata={"format": "pt"})
     with pytest.raises(ValueError, match=f"Missing required.*{deleted}"):
         GPTQModel.load(str(quantized), **load_options)
+
+
+@pytest.mark.parametrize(("bits", "block_size", "depth", "accelerated"), (
+    (1, 128, 9, False), (3, 128, 8, False), (4, 256, 8, False), (3, 256, 16, True), (4, 128, 16, True),
+))
+def test_instream_scale_trellis_roundtrip_and_decode(bits, block_size, depth, accelerated, request):
+    device, ops = request.getfixturevalue("cptc_gpu") if accelerated else (torch.device("cpu"), None)
+    spec = CPTCSpec(bits, depth, block_size=block_size)
+    rng = torch.Generator(device=device).manual_seed(894)
+    targets = torch.randn((1, block_size), generator=rng, device=device)
+    values = torch.linspace(-4, 4, 1 << depth, device=device)
+    if accelerated:
+        values = values.half()
+    codes = torch.tensor([[95, 173, 0, 128][:block_size // 64]], dtype=torch.uint8, device=device)
+    paths = encode_parity(targets, values, spec, ops, codes)
+    packed = pack_states(paths, spec)
+    torch.testing.assert_close(paths.long(), unpack_states(packed, spec).long(), rtol=0, atol=0)
+    stream = packed[0].cpu().tolist()
+    parity = [sum(byte.bit_count() for byte in stream[i:i + bits]) % 2 for i in range(0, len(stream), bits)]
+    observed = [sum(parity[i + j] << j for j in range(8)) for i in range(0, len(parity), 8)]
+    assert observed == codes[0].tolist()
+    assert torch.equal(packed_scale_codes(packed, bits), codes)
+    if accelerated:
+        exact = ops.encode_parity(targets, values, bits, codes, True)
+        torch.testing.assert_close(exact.long(), unpack_states(pack_states(exact, spec), spec).long())
+        assert torch.equal(packed_scale_codes(pack_states(exact, spec), bits), codes)
+
+    layer = CPTCLinear(
+        bits, block_size - 11, 1, block_size=block_size, trellis_depth=depth, codebook_format=CPTC_CODEBOOK_INSTREAM,
+    ).to(device)
+    layer.cptc_packed.copy_(packed.reshape_as(layer.cptc_packed))
+    layer.cptc_table.copy_(gaussian_table(spec, device))
+    layer.cptc_coeffs.copy_(torch.tensor(spec.coefficients(), device=device))
+    layer.cptc_scale_anchor_bits.view(torch.float32).fill_(0.25)
+    layer.post_init()
+    ref = _decode_oracle(
+        layer.cptc_packed, layer.cptc_table, layer.cptc_coeffs, torch.ones((1, 1), device=device),
+        spec, layer.in_features,
+    )
+    weight_scales = torch.tensor([0 if code == 0 else 0.25 * 2 ** ((code - 128) / 32) for code in observed])
+    expected = ref * weight_scales.repeat_interleave(64)[:layer.in_features]
+    torch.testing.assert_close(layer.dequantize_weight().cpu(), expected.float(), atol=3e-7, rtol=2e-7)
+    if accelerated:
+        torch.testing.assert_close(layer._decode_rows(0, 1, device, None), layer.dequantize_weight(), atol=0, rtol=0)
 
 
 @pytest.mark.parametrize("rows", (4, 17))

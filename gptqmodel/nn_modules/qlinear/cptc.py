@@ -11,12 +11,14 @@ from ...quantization import FORMAT, METHOD
 from ...quantization.cptc import (
     CPTC_CODEBOOK_BF16,
     CPTC_CODEBOOK_E2M5,
+    CPTC_CODEBOOK_INSTREAM,
     CPTCSpec,
     decode_codebook,
     decode_weight,
     quantize_weight,
     validate_codebook_format,
 )
+from ...quantization.cptc_parity import decode_scale_codes, packed_scale_codes
 from ...quantization.cptc_yaqa import (
     TILE_COLUMNS,
     hadamard,
@@ -124,6 +126,8 @@ class CPTCLinear(WeightOnlyQuantLinear):
         }
         if self.codebook_format == CPTC_CODEBOOK_E2M5:
             layout["cptc_scale_bits"] = (shape, torch.int32)
+        elif self.codebook_format == CPTC_CODEBOOK_INSTREAM:
+            layout["cptc_scale_anchor_bits"] = ((), torch.int32)
         if self.yaqa:
             layout[self.YAQA_BUFFERS[0]] = ((self.in_features,), torch.int8)
             layout[self.YAQA_BUFFERS[1]] = ((self.out_features,), torch.int8)
@@ -150,6 +154,10 @@ class CPTCLinear(WeightOnlyQuantLinear):
                     f"{type(self).__name__} `{self.name}`: buffer `cptc_scale_bits` must contain "
                     f"finite non-negative scales (first invalid at {index})."
                 )
+        elif self.codebook_format == CPTC_CODEBOOK_INSTREAM:
+            anchor = self.cptc_scale_anchor_bits.view(torch.float32)
+            if not bool(torch.isfinite(anchor) & (anchor > 0) & (anchor <= torch.finfo(torch.float32).max / 128)):
+                raise ValueError(f"CPTCLinear `{self.name}` requires a positive, finite in-stream scale anchor in range")
         table = decode_codebook(self.cptc_table)
         if not bool(torch.isfinite(table).all()):
             index = int((~torch.isfinite(table)).nonzero()[0].item())
@@ -232,9 +240,13 @@ class CPTCLinear(WeightOnlyQuantLinear):
         packed = self.cptc_packed[tiles].to(device)
         table = self.cptc_table.to(device)
         coefficients = self.cptc_coeffs.to(device)
-        scales = self._scale_values(tiles)
-        if scales is not None:
-            scales = scales.to(device)
+        if self.codebook_format == CPTC_CODEBOOK_INSTREAM:
+            anchor = self.cptc_scale_anchor_bits.to(device).view(torch.float32)
+            scales = decode_scale_codes(packed_scale_codes(packed, self.bits), anchor)
+        else:
+            scales = self._scale_values(tiles)
+            if scales is not None:
+                scales = scales.to(device)
         if ops is not None:
             return ops.decode(
                 packed, table, coefficients, scales, self.bits, self.spec.trellis_depth,
@@ -276,6 +288,7 @@ class CPTCLinear(WeightOnlyQuantLinear):
         bias = None if self.yaqa else self.bias
         ops = native_ops(x.device)
         if (ops is not None and self.cptc_packed.device == x.device and rows <= 16
+                and self.codebook_format != CPTC_CODEBOOK_INSTREAM
                 and x.dtype in (torch.float16, torch.bfloat16)
                 and (x.dtype == torch.bfloat16 or self._fp16_table_exact)
                 and not (torch.is_grad_enabled() and x.requires_grad)):

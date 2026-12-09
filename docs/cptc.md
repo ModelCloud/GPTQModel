@@ -53,6 +53,44 @@ Import `CodebookConfig` from `gptqmodel` and set
 FP32 block scales for a new quantization. Older checkpoints without a
 codebook marker load with the E2M5 layout.
 
+### In-stream scales
+
+Set `codebook=CodebookConfig(format="instream_log8")` to keep the E2M5
+codebook and encode one 8-bit scale per 64 weights using trellis parity.
+Each consecutive group of eight emitted symbols carries one bit of the
+scale byte, least-significant bit first. The stream retains its configured
+bits per weight. A single FP32 RMS-derived anchor per projection sets the
+units for the scale bytes. Code zero means zero scale. Codes 1 through 255
+decode to `anchor * 2**((code - 128) / 32)`.
+
+Appendix A.4 specifies the parity construction. GPT-QModel uses the
+logarithmic scale representation above and fits the codes to the
+64-weight groups during packing. CUDA and HIP use the single-parity
+heuristic for 3- and 4-bit, depth-16 encoding and retry with both parities
+when a path fails validation. The portable encoder keeps both parities.
+Native CUDA and HIP inference decodes weight tiles before multiplication
+for this format. [CPTC paper, Appendix A.4](https://arxiv.org/pdf/2611.22019#page=21)
+
+| Stage | FP32 block scales | In-stream scales |
+| --- | --- | --- |
+| Pack | `_encode_block_batch` normalizes each block and runs Viterbi. | `encode_scaled_parity` normalizes each 64-weight group and runs parity-constrained Viterbi. |
+| Save | Store FP32 scale bits for each block. | Store parity in the existing stream and one FP32 anchor per projection. |
+| Decode | Read each scale from its tensor. | `packed_scale_codes` recovers the scale bytes and `decode_scale_codes` converts them to FP32. |
+
+```mermaid
+flowchart TD
+    A["encode_scaled_parity chooses 8-bit scale codes"] --> B["encode_parity runs Viterbi with parity constraints"]
+    B --> C{"Closed path and matching scale bytes?"}
+    C -->|Yes| D["pack_states writes the trellis"]
+    C -->|Heuristic path failed| E["Retry with both parities"]
+    E -->|Valid| D
+    E -->|Invalid| F["Raise RuntimeError"]
+    D --> G["packed_scale_codes recovers the scale bytes"]
+    G --> H["decode_scale_codes applies the projection anchor"]
+    classDef error fill:#ffdddd,color:#411,stroke:#a22
+    class F error
+```
+
 ## YAQA calibration
 
 The calibrated path uses Sketch B and two-sided adaptive rounding from Yet
@@ -162,6 +200,7 @@ silently clamping the scale below the codebook range.
 | `cptc_table` | `2**table_q` entries. The default stores BF16 bit patterns in `int16`. E2M5 stores codes in `uint8`. Upper indices use a mirrored lookup and sign flip. |
 | `cptc_coeffs` | `int32`, two 16-bit multiplication constants |
 | `cptc_scale_bits` | E2M5 only. `int32` IEEE FP32 scale bits, `[out_features, blocks]`. |
+| `cptc_scale_anchor_bits` | In-stream only. One scalar FP32 anchor stored as its `int32` bit pattern. |
 | `bias` | Optional stored bias in its original dtype |
 
 With YAQA calibration, `cptc_packed` and `cptc_scale_bits` are indexed by

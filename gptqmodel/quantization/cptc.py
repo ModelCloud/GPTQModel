@@ -30,11 +30,12 @@ _SCRATCH_BYTES = 128 << 20
 _TABLE_STORAGE_SCALE = 2.0
 CPTC_CODEBOOK_BF16 = "fitted_bf16"
 CPTC_CODEBOOK_E2M5 = "e2m5"
+CPTC_CODEBOOK_INSTREAM = "instream_log8"
 
 
 def validate_codebook_format(codebook_format: str) -> None:
-    if codebook_format not in (CPTC_CODEBOOK_BF16, CPTC_CODEBOOK_E2M5):
-        raise ValueError("CPTC codebook format must be 'fitted_bf16' or 'e2m5'")
+    if codebook_format not in (CPTC_CODEBOOK_BF16, CPTC_CODEBOOK_E2M5, CPTC_CODEBOOK_INSTREAM):
+        raise ValueError("CPTC codebook format must be 'fitted_bf16', 'e2m5', or 'instream_log8'")
 
 # Positive finite E2M5 levels, in units of 1/32. The subnormal and first
 # normal ranges have the same spacing. The following ranges double it.
@@ -177,7 +178,12 @@ def decode_weight(packed, table, coeffs, scales, spec: CPTCSpec, in_features: in
     indices = state_indices(states, coeffs, spec.shift)
     values = _lookup(indices, decode_codebook(table))
     if scales is not None:
+        if scales.ndim == packed.ndim:
+            from .cptc_parity import SCALE_GROUP
+
+            values = values.unflatten(-1, (-1, SCALE_GROUP))
         values = values * scales.float().unsqueeze(-1)
+        values = values.reshape(states.shape)
     return values.flatten(-2)[..., :in_features].contiguous()
 
 
@@ -329,6 +335,13 @@ def _projection_rms(weight):
         return peak
     energy = sum((rows.float() / peak).square().sum() for rows in weight.split(128))
     return (energy / weight.numel()).sqrt() * peak
+
+
+def projection_scale_anchor(weight, loading, device):
+    anchor = _projection_rms(weight).to(device) / loading
+    if not bool(torch.isfinite(anchor) & (anchor <= torch.finfo(torch.float32).max / 128)):
+        raise ValueError("CPTC in-stream scale anchor exceeds the supported FP32 range")
+    return torch.where(anchor > 0, anchor, 1.0)
 
 
 def _sample_projection_blocks(weight, spec, tile_rows, seed):
@@ -497,6 +510,7 @@ def quantize_weight(
     """
     from ..utils.cptc import encoder_ops
     from ..utils.torch import as_torch_device
+    from .cptc_parity import SCALE_GROUP, encode_scaled_parity
 
     if weight.ndim != 2 or not weight.is_floating_point() or min(weight.shape) < 1:
         raise ValueError("CPTC requires a nonempty floating-point weight matrix")
@@ -510,6 +524,7 @@ def quantize_weight(
     )
     validate_codebook_format(codebook_format)
     fitted = codebook_format == CPTC_CODEBOOK_BF16
+    instream = codebook_format == CPTC_CODEBOOK_INSTREAM
     out_features, in_features = weight.shape
     blocks_per_row = spec.blocks(in_features)
     coeffs = torch.tensor(spec.coefficients(), dtype=torch.int32, device=storage_device)
@@ -530,13 +545,20 @@ def quantize_weight(
             raise ValueError("CPTC requires a finite E2M5 table with 2**table_q entries")
         decoded = _lookup(indices, decode_e2m5(table))
         limits = _codebook_limits(decoded)
+        if instream:
+            loading = decoded.square().mean().sqrt() * 0.9
+            anchor = projection_scale_anchor(weight, loading, device)
         if native is not None and device.type != "cpu" and spec.trellis_depth == 16:
             decoded = decoded.half()
-        scales = torch.empty((out_features, blocks_per_row), dtype=torch.float32, device=storage_device)
+        scales = (anchor.to(storage_device) if instream else
+                  torch.empty((out_features, blocks_per_row), dtype=torch.float32, device=storage_device))
     packed = torch.empty((out_features, blocks_per_row, spec.block_bytes), dtype=torch.uint8, device=storage_device)
     batch_size = _encode_batch_size(spec)
     padding = blocks_per_row * spec.block_size - in_features
-    if not fitted:
+    if instream:
+        starts = torch.arange(0, blocks_per_row * spec.block_size, SCALE_GROUP, device=device)
+        counts = (in_features - starts).clamp(1, SCALE_GROUP).view(blocks_per_row, -1)
+    elif not fitted:
         counts = torch.full((blocks_per_row,), spec.block_size, device=device, dtype=torch.float32)
         counts[-1] -= padding
     invalid = torch.zeros((), device=device, dtype=torch.bool)
@@ -548,6 +570,11 @@ def quantize_weight(
         if fitted:
             invalid |= ~torch.isfinite(blocks).all()
             path = encode_absolute_blocks(blocks, decoded, spec, native, units)
+        elif instream:
+            path, _, finite = encode_scaled_parity(
+                blocks, counts.repeat(end - start, 1), loading, limits, decoded, spec, native, anchor,
+            )
+            invalid |= ~finite
         else:
             scale, path, finite = _encode_block_batch(
                 blocks, counts.repeat(end - start), _TABLE_STORAGE_SCALE, limits, decoded, spec, native,

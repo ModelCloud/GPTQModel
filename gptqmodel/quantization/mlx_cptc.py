@@ -50,8 +50,21 @@ inline float cptc_lookup(Table table, uint index) {
     return cptc_e2m5(uint(table[index]));
 }
 
+template <uint BITS, typename Packed>
+inline float cptc_instream_scale(Packed packed, ulong offset, float anchor) {
+    uint code = 0u;
+    for (uint bit = 0u; bit < 8u; ++bit) {
+        uint parity = 0u;
+        for (uint byte = 0u; byte < BITS; ++byte) {
+            parity ^= uint(packed[offset + bit * BITS + byte]);
+        }
+        code |= (popcount(parity) & 1u) << bit;
+    }
+    return code == 0u ? 0.0f : anchor * exp2((float(code) - 128.0f) / 32.0f);
+}
+
 template <uint BLOCK, uint BITS, uint BLOCK_BYTES, uint STATE_MASK,
-          uint SHIFT, uint TABLE_SIZE, bool ABSOLUTE_TABLE,
+          uint SHIFT, uint TABLE_SIZE, bool ABSOLUTE_TABLE, bool INSTREAM_SCALES,
           typename Packed, typename Table, typename Coeffs>
 inline void cptc_decode_block(
     Packed packed,
@@ -63,7 +76,11 @@ inline void cptc_decode_block(
 ) {
     const uint coeff0 = uint(coeffs[0]);
     const uint coeff1 = uint(coeffs[1]);
+    float value_scale = scale;
     for (uint position = 0u; position < BLOCK; ++position) {
+        if (INSTREAM_SCALES && position % 64u == 0u) {
+            value_scale = cptc_instream_scale<BITS>(packed, block_base + position * BITS / 8u, scale);
+        }
         const uint bit = position * BITS;
         const uint byte = bit >> 3;
         const uint shift = bit & 7u;
@@ -82,7 +99,7 @@ inline void cptc_decode_block(
         } else {
             value = cptc_lookup<ABSOLUTE_TABLE>(table, index);
         }
-        point[position] = value * scale;
+        point[position] = value * value_scale;
     }
 }
 
@@ -90,7 +107,7 @@ inline void cptc_decode_block(
 // 128- or 256-value block never has to live in registers. Materializing
 // ``float point[BLOCK]`` spills a thread's whole budget to local memory.
 template <uint BLOCK, uint BITS, uint BLOCK_BYTES, uint STATE_MASK,
-          uint SHIFT, uint TABLE_SIZE, bool ABSOLUTE_TABLE,
+          uint SHIFT, uint TABLE_SIZE, bool ABSOLUTE_TABLE, bool INSTREAM_SCALES,
           typename Packed, typename Table, typename Coeffs, typename X>
 inline void cptc_decode_dot(
     Packed packed,
@@ -106,7 +123,11 @@ inline void cptc_decode_dot(
 ) {
     const uint coeff0 = uint(coeffs[0]);
     const uint coeff1 = uint(coeffs[1]);
+    float value_scale = scale;
     for (uint position = 0u; position < BLOCK; ++position) {
+        if (INSTREAM_SCALES && position % 64u == 0u) {
+            value_scale = cptc_instream_scale<BITS>(packed, block_base + position * BITS / 8u, scale);
+        }
         const uint bit = position * BITS;
         const uint byte = bit >> 3;
         const uint shift = bit & 7u;
@@ -127,7 +148,7 @@ inline void cptc_decode_dot(
         }
         const uint col = k_base + position;
         if (col < K) {
-            value *= scale;
+            value *= value_scale;
             for (uint m = 0u; m < M; ++m) {
                 acc[m] = metal::fma(value, x[ulong(m) * K + col], acc[m]);
             }
@@ -154,9 +175,9 @@ def _gemv_kernel():
             float acc[M] = {};
             for (uint block = lane; block < NB; block += 4u) {
                 ulong block_base = (ulong(row) * NB + block) * BLOCK_BYTES;
-                float scale = ABSOLUTE_TABLE ? 1.0f : float(scales[row * NB + block]);
+                float scale = ABSOLUTE_TABLE ? 1.0f : float(scales[INSTREAM_SCALES ? 0u : row * NB + block]);
                 cptc_decode_dot<BLOCK, BITS, BLOCK_BYTES, STATE_MASK,
-                                SHIFT, TABLE_SIZE, ABSOLUTE_TABLE>(
+                                SHIFT, TABLE_SIZE, ABSOLUTE_TABLE, INSTREAM_SCALES>(
                     packed, table, coeffs, block_base, scale,
                     block * BLOCK, K, x, M, acc);
             }
@@ -192,9 +213,9 @@ def _decode_kernel():
             uint block = index % NB;
             float point[BLOCK];
             ulong block_base = ulong(index) * BLOCK_BYTES;
-            float scale = ABSOLUTE_TABLE ? 1.0f : float(scales[row * NB + block]);
+            float scale = ABSOLUTE_TABLE ? 1.0f : float(scales[INSTREAM_SCALES ? 0u : row * NB + block]);
             cptc_decode_block<BLOCK, BITS, BLOCK_BYTES, STATE_MASK,
-                              SHIFT, TABLE_SIZE, ABSOLUTE_TABLE>(
+                              SHIFT, TABLE_SIZE, ABSOLUTE_TABLE, INSTREAM_SCALES>(
                 packed, table, coeffs, block_base, scale, point);
             for (uint i = 0u; i < BLOCK; ++i) {
                 ulong col = ulong(block) * BLOCK + i;
@@ -228,6 +249,7 @@ def cptc_gemv_mlx(x, packed, table, coeffs, scales, *, bits, trellis_depth,
             ("STATE_MASK", (1 << int(trellis_depth)) - 1),
             ("TABLE_SIZE", 1 << int(table_q)),
             ("ABSOLUTE_TABLE", scales is None),
+            ("INSTREAM_SCALES", scales is not None and scales.ndim == 0),
             ("HAS_BIAS", bias is not None),
         ],
         grid=(
@@ -258,6 +280,7 @@ def cptc_decode_mlx(packed, table, coeffs, scales, *, bits, trellis_depth,
             ("STATE_MASK", (1 << int(trellis_depth)) - 1),
             ("TABLE_SIZE", 1 << int(table_q)),
             ("ABSOLUTE_TABLE", scales is None),
+            ("INSTREAM_SCALES", scales is not None and scales.ndim == 0),
             ("TOTAL", int(out_features * nblocks)),
         ],
         grid=(out_features * nblocks, 1, 1),

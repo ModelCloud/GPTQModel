@@ -136,7 +136,7 @@ class MlxCPTCLinear(nn.Module):
                 self.packed[start:end],
                 self.table,
                 self.coefficients,
-                self.scales[start:end] if self.scales is not None else None,
+                self.scales[start:end] if self.scales is not None and self.scales.ndim != 0 else self.scales,
                 bits=self.bits,
                 trellis_depth=self.trellis_depth,
                 table_q=self.table_q,

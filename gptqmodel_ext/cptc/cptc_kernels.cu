@@ -36,6 +36,7 @@ struct Geometry {
   int tile_shift;
   int group_width;
   bool table_bf16;
+  int scales_per_block;
 };
 
 void check_tensor(const at::Tensor& value, const at::Tensor& anchor,
@@ -46,7 +47,7 @@ void check_tensor(const at::Tensor& value, const at::Tensor& anchor,
 
 Geometry geometry(const at::Tensor& packed, const at::Tensor& table, const at::Tensor& coeffs,
                   const std::optional<at::Tensor>& scales, int64_t bits, int64_t depth, int64_t shift, int64_t k,
-                  int64_t tile_rows) {
+                  int64_t tile_rows, bool allow_subblock_scales = false) {
   check_tensor(packed, packed, at::kByte, "packed bytes");
   const bool table_bf16 = table.scalar_type() == at::kShort;
   check_tensor(table, packed, table_bf16 ? at::kShort : at::kByte, "codebook");
@@ -57,13 +58,16 @@ Geometry geometry(const at::Tensor& packed, const at::Tensor& table, const at::T
               "CPTC: invalid bit width or depth");
   TORCH_CHECK(packed.dim() == 3 && packed.size(0) > 0 && packed.size(1) > 0 &&
               packed.size(0) <= std::numeric_limits<int>::max() / 2 &&
-              (!scales || (scales->dim() == 2 && scales->size(0) == packed.size(0) &&
-                            scales->size(1) == packed.size(1))),
+              (!scales || ((scales->dim() == 2 || (allow_subblock_scales && scales->dim() == 3)) &&
+                            scales->size(0) == packed.size(0) && scales->size(1) == packed.size(1))),
               "CPTC: invalid packed bytes or scales shape");
   const int64_t block_bytes = packed.size(2);
   TORCH_CHECK(block_bytes == 128 * bits / 8 || block_bytes == 256 * bits / 8,
               "CPTC: encoded block size must be 128 or 256 values");
   const int64_t block_size = block_bytes * 8 / bits;
+  const bool subblock_scales = scales && scales->dim() == 3;
+  TORCH_CHECK(!subblock_scales || scales->size(2) == block_size / 64,
+              "CPTC: expected one in-stream scale per 64 values");
   TORCH_CHECK(tile_rows == 1 || (tile_rows == block_size / 16 && k % 16 == 0),
               "CPTC: invalid packed tile geometry");
   const int64_t group_width = block_size / tile_rows;
@@ -78,7 +82,8 @@ Geometry geometry(const at::Tensor& packed, const at::Tensor& table, const at::T
               "CPTC: invalid coefficient or table geometry");
   return {int(bits), (1 << depth) - 1, int(shift), int(block_size), int(block_bytes),
           int(packed.size(1)), int(packed.size(0) * tile_rows), int(half_table),
-          tile_rows == 16 ? 4 : tile_rows == 8 ? 3 : 0, int(group_width), table_bf16};
+          tile_rows == 16 ? 4 : tile_rows == 8 ? 3 : 0, int(group_width), table_bf16,
+          subblock_scales ? int(block_size / 64) : 1};
 }
 
 __device__ __forceinline__ int64_t group_index(const Geometry& g, int row, int group) {
@@ -139,7 +144,8 @@ __global__ void decode_kernel(float* output, const uint8_t* packed, const void* 
     const int64_t group = group_index(g, row, col / g.group_width);
     const int pos = tile_offset(g, row) + col % g.group_width;
     const int index = cptc_index(packed + group * g.block_bytes, pos, g, a0, a1);
-    output[i] = lookup[index] * group_scale(scales, group);
+    const int64_t scale_index = g.scales_per_block == 1 ? group : group * g.scales_per_block + pos / 64;
+    output[i] = lookup[index] * group_scale(scales, scale_index);
   }
 }
 
@@ -363,10 +369,11 @@ __device__ __forceinline__ void select_min(float other, int other_index, float& 
 
 constexpr int kCachedEncodeThreads = 512;
 
-template <int Bits, bool Cached>
+template <int Bits, bool Cached, bool Parity = false, bool Exact = false>
 __global__ __launch_bounds__(Cached ? kCachedEncodeThreads : kThreads)
 void encode_kernel(const float* input, const void* decoded, int32_t* path,
-                   uint8_t* back, float* global_cost, int prefixes, int length) {
+                   uint8_t* back, float* global_cost, int prefixes, int length,
+                   const uint8_t* metadata) {
   // A subgroup evaluates one prefix's incoming branches, then reduces to
   // the minimum cost and its lowest-index predecessor. K=6 uses two values
   // per lane. No warp communication crosses a subgroup boundary.
@@ -379,12 +386,16 @@ void encode_kernel(const float* input, const void* decoded, int32_t* path,
   constexpr int cols = cached_prefixes / choices;
   const int lane = threadIdx.x % lanes;
   const int team = threadIdx.x / lanes;
+  constexpr int kValuesPerParityBit = 8;
   const int mask = prefixes - 1;
   input += int64_t(blockIdx.x) * length;
   path += int64_t(blockIdx.x) * length;
-  back += int64_t(blockIdx.x) * length * prefixes;
+  const int back_stride = prefixes * (Exact ? 2 : 1);
+  back += int64_t(blockIdx.x) * length * back_stride;
+  if constexpr (Parity) metadata += int64_t(blockIdx.x) * (length / kValuesPerParityBit / 8);
   extern __shared__ float local_cost[];
-  const int cost_stride = Cached ? cached_prefixes + choices : prefixes;
+  const int cost_pitch = Cached ? cached_prefixes + choices : prefixes;
+  const int cost_stride = cost_pitch * (Exact ? 2 : 1);
   float* costs = global_cost ? global_cost + int64_t(blockIdx.x) * 2 * cost_stride : local_cost;
   __shared__ int overlap;
   __shared__ float end_cost[threads];
@@ -413,6 +424,14 @@ void encode_kernel(const float* input, const void* decoded, int32_t* path,
     const int pinned = pass ? overlap : -1;
     for (int t = 0; t < length; ++t) {
       const float target = input[t ^ first];
+      int commit = -1;
+      if constexpr (Parity) {
+        const int position = t ^ first;
+        if ((position + 1) % kValuesPerParityBit == 0) {
+          const int bit = position / kValuesPerParityBit;
+          commit = (metadata[bit / 8] >> (bit % 8)) & 1;
+        }
+      }
       const float* prev = costs + ((t + 1) & 1) * cost_stride;
       float* curr = costs + (t & 1) * cost_stride;
       if constexpr (Cached) {
@@ -421,22 +440,79 @@ void encode_kernel(const float* input, const void* decoded, int32_t* path,
           const int p = threadIdx.x + j * threads;
           const int previous_col = p & (cols - 1);
           float best = INFINITY;
+          float other_best = INFINITY;
           int selected = 0;
+          int other_selected = 0;
+          uint32_t selected_parity = 0;
           #pragma unroll
           for (int u = 0; u < choices; ++u) {
             const uint32_t code = values[j][u / 2] >> (16 * (u & 1));
             const float diff = target - __half2float(__ushort_as_half(uint16_t(code)));
             const float error = diff * diff;
-            float score = error;
-            if (t != 0) score += prev[u * (cols + 1) + previous_col];
-            else if (pass && pinned != (((p << Bits) | u) & mask)) score = INFINITY;
-            if (score < best) {
-              best = score;
-              selected = u;
+            if constexpr (Exact) {
+              const int parity = __popc(u) & 1;
+              const int read = u * (cols + 1) + previous_col;
+              float even = INFINITY;
+              float odd = INFINITY;
+              if (t == 0) {
+                if (!pass || pinned == (((p << Bits) | u) & mask)) {
+                  if (parity) odd = error;
+                  else even = error;
+                }
+              } else {
+                even = error + prev[read + parity * cost_pitch];
+                odd = error + prev[read + (1 - parity) * cost_pitch];
+              }
+              if (even < best) {
+                best = even;
+                selected = u;
+              }
+              if (odd < other_best) {
+                other_best = odd;
+                other_selected = u;
+              }
+            } else {
+              float score = error;
+              uint32_t parity = 0;
+              if constexpr (Parity) parity = __popc(u) & 1;
+              if (t != 0) {
+                const float previous = prev[u * (cols + 1) + previous_col];
+                if constexpr (Parity) {
+                  // The previous group's final state already cleared its sign.
+                  // Keep one parity along with each surviving nonnegative cost.
+                  parity ^= __float_as_uint(previous) >> 31;
+                  score += fabsf(previous);
+                } else {
+                  score += previous;
+                }
+              } else if (pass && pinned != (((p << Bits) | u) & mask)) {
+                score = INFINITY;
+              }
+              if constexpr (Parity) {
+                if (commit >= 0 && parity != uint32_t(commit)) score = INFINITY;
+              }
+              if (score < best) {
+                best = score;
+                selected = u;
+                selected_parity = parity;
+              }
             }
           }
+          if constexpr (Exact) {
+            if (commit >= 0) {
+              if (commit == 1) {
+                best = other_best;
+                selected = other_selected;
+              }
+              other_best = INFINITY;
+            }
+            curr[cost_pitch + cost_index(p)] = other_best;
+            if (t >= first) back[int64_t(t) * back_stride + prefixes + p] = other_selected;
+          } else if constexpr (Parity) {
+            if (commit < 0) best = __uint_as_float(__float_as_uint(best) | (selected_parity << 31));
+          }
           curr[cost_index(p)] = best;
-          if (t >= first) back[int64_t(t) * prefixes + p] = selected;
+          if (t >= first) back[int64_t(t) * back_stride + p] = selected;
         }
       } else {
         // Round the team count up so the CUDA shuffles have a full warp mask.
@@ -489,9 +565,19 @@ void encode_kernel(const float* input, const void* decoded, int32_t* path,
     if (threadIdx.x == 0) {
       int prefix = pass == 0 ? end_index[0] : pinned;
       int state = 0;
+      int parity = 0;
       for (int t = length - 1; t >= first; --t) {
-        state = (prefix << Bits) | back[int64_t(t) * prefixes + prefix];
+        const int selection = back[int64_t(t) * back_stride + parity * prefixes + prefix];
+        state = (prefix << Bits) | selection;
         prefix = state & mask;
+        if constexpr (Exact) {
+          const int position = t ^ first;
+          if ((position + 1) % kValuesPerParityBit == 0) {
+            const int bit = position / kValuesPerParityBit;
+            parity = (metadata[bit / 8] >> (bit % 8)) & 1;
+          }
+          parity ^= __popc(selection) & 1;
+        }
         if (pass) path[t] = state;
       }
       if (pass == 0) overlap = prefix;
@@ -505,7 +591,7 @@ void encode_kernel(const float* input, const void* decoded, int32_t* path,
 at::Tensor cptc_decode(const at::Tensor& packed, const at::Tensor& table, const at::Tensor& coeffs,
                        const std::optional<at::Tensor>& scales, int64_t bits, int64_t depth, int64_t shift, int64_t k,
                        int64_t tile_rows) {
-  const auto g = geometry(packed, table, coeffs, scales, bits, depth, shift, k, tile_rows);
+  const auto g = geometry(packed, table, coeffs, scales, bits, depth, shift, k, tile_rows, true);
   const c10::cuda::CUDAGuard guard(packed.device());
   auto output = at::empty({g.n, k}, packed.options().dtype(at::kFloat));
   const auto ctas = std::min<int64_t>((output.numel() + kThreads - 1) / kThreads, 65535);
@@ -540,7 +626,8 @@ at::Tensor cptc_mma(const at::Tensor& input, const at::Tensor& packed, const at:
   return splits == 1 ? output.squeeze(0) : output.sum(0);
 }
 
-at::Tensor cptc_encode(const at::Tensor& blocks, const at::Tensor& decoded, int64_t bits) {
+static at::Tensor encode(const at::Tensor& blocks, const at::Tensor& decoded, int64_t bits,
+                         const at::Tensor& metadata, bool exact = false) {
   check_tensor(blocks, blocks, at::kFloat, "Viterbi input");
   const bool cached = decoded.scalar_type() == at::kHalf && decoded.numel() == 65536;
   check_tensor(decoded, blocks, cached ? at::kHalf : at::kFloat, "decoded states");
@@ -551,12 +638,18 @@ at::Tensor cptc_encode(const at::Tensor& blocks, const at::Tensor& decoded, int6
   const c10::cuda::CUDAGuard guard(blocks.device());
   const int prefixes = decoded.numel() >> bits;
   const int length = blocks.size(1);
-  auto back = at::empty({blocks.size(0), length, prefixes}, blocks.options().dtype(at::kByte));
+  if (metadata.defined()) {
+    check_tensor(metadata, blocks, at::kByte, "scale parity metadata");
+    TORCH_CHECK(cached && (bits == 3 || bits == 4) && metadata.dim() == 2 &&
+                metadata.size(0) == blocks.size(0) && metadata.size(1) == length / 64,
+                "CPTC: invalid in-stream scale metadata shape");
+  }
+  auto back = at::empty({blocks.size(0), length, prefixes * (exact ? 2 : 1)}, blocks.options().dtype(at::kByte));
   auto path = at::empty(blocks.sizes(), blocks.options().dtype(at::kInt));
-  const int cost_stride = cached ? prefixes + (1 << bits) : prefixes;
+  const int cost_stride = (cached ? prefixes + (1 << bits) : prefixes) * (exact ? 2 : 1);
   int shared_bytes = 2 * cost_stride * sizeof(float);
   at::Tensor global;
-  if (prefixes > 4096) {
+  if (prefixes > 4096 || exact) {
     global = at::empty({blocks.size(0), 2 * cost_stride}, blocks.options());
     shared_bytes = 0;
   }
@@ -565,12 +658,26 @@ at::Tensor cptc_encode(const at::Tensor& blocks, const at::Tensor& decoded, int6
                             encode_kernel<4, false>, encode_kernel<5, false>, encode_kernel<6, false>};
   const Kernel cached_kernels[] = {encode_kernel<1, true>, encode_kernel<2, true>, encode_kernel<3, true>,
                                    encode_kernel<4, true>, encode_kernel<5, true>, encode_kernel<6, true>};
-  const Kernel kernel = (cached ? cached_kernels : kernels)[bits - 1];
+  const Kernel kernel = exact
+      ? (bits == 3 ? encode_kernel<3, true, true, true> : encode_kernel<4, true, true, true>)
+      : metadata.defined()
+          ? (bits == 3 ? encode_kernel<3, true, true> : encode_kernel<4, true, true>)
+          : (cached ? cached_kernels : kernels)[bits - 1];
   const auto codebook = cached ? decoded.view({prefixes, -1, 2}).transpose(0, 1).contiguous() : decoded;
   kernel<<<blocks.size(0), cached ? kCachedEncodeThreads : kThreads, shared_bytes, at::cuda::getCurrentCUDAStream()>>>(
       blocks.data_ptr<float>(), codebook.const_data_ptr(), path.data_ptr<int32_t>(),
       back.data_ptr<uint8_t>(), global.defined() ? global.data_ptr<float>() : nullptr,
-      prefixes, length);
+      prefixes, length, metadata.defined() ? metadata.data_ptr<uint8_t>() : nullptr);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
   return path;
+}
+
+at::Tensor cptc_encode(const at::Tensor& blocks, const at::Tensor& decoded, int64_t bits) {
+  return encode(blocks, decoded, bits, at::Tensor());
+}
+
+at::Tensor cptc_encode_parity(const at::Tensor& blocks, const at::Tensor& decoded, int64_t bits,
+                             const at::Tensor& metadata, bool exact) {
+  TORCH_CHECK(metadata.defined(), "CPTC: in-stream encoding requires scale parity metadata");
+  return encode(blocks, decoded, bits, metadata, exact);
 }

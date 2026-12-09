@@ -1470,7 +1470,8 @@ class CPTCMlxQuantLinear(_MlxDenseContract, CPTCLinear):
         """Return packed trellis bytes, table, coefficients and optional scales."""
         if not cls.source_compatible(module):
             raise ValueError(f"CPTC layer {module.name} cannot be transferred to MLX")
-        scales = module._scale_values()
+        anchor = getattr(module, "cptc_scale_anchor_bits", None)
+        scales = module._scale_values() if anchor is None else anchor.view(torch.float32)
         return {
             "packed": module.cptc_packed.detach().to("cpu").numpy(),
             "table": module.cptc_table.detach().to("cpu").numpy(),

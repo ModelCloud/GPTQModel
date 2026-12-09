@@ -16,6 +16,7 @@ from ..utils.torch import as_torch_device, tf32_high_precision_guard
 from .cptc import (
     CPTC_CODEBOOK_BF16,
     CPTC_CODEBOOK_E2M5,
+    CPTC_CODEBOOK_INSTREAM,
     _codebook_limits,
     _encode_block_batch,
     _indices,
@@ -27,8 +28,10 @@ from .cptc import (
     fit_projection_codebook,
     gaussian_table,
     pack_states,
+    projection_scale_anchor,
     validate_codebook_format,
 )
+from .cptc_parity import SCALE_GROUP, encode_scaled_parity
 from .rotation.hadamard_utils import hadamard_supported, is_pow2, matmul_hadU
 
 
@@ -155,17 +158,28 @@ def quantize_calibrated_weight(
             table_loading = decoded.square().mean().sqrt() * loading
             if native is not None and device.type != "cpu" and spec.trellis_depth == 16:
                 decoded = decoded.half()
-            scales = torch.empty(shape, dtype=torch.float32, device=device)
+            if codebook_format == CPTC_CODEBOOK_INSTREAM:
+                scales = projection_scale_anchor(rotated, table_loading, device)
 
-            def encode(target, rows, cols):
-                blocks = target.flatten(1)
-                scale, paths, finite = _encode_block_batch(
-                    blocks, spec.block_size, table_loading, limits, decoded, spec, native
-                )
-                valid.logical_and_(finite)
-                packed[rows, cols] = pack_states(paths, spec)
-                scales[rows, cols] = scale
-                return (decoded[paths.long()].float() * scale[:, None]).reshape_as(target)
+                def encode(target, rows, cols):
+                    paths, reconstructed, finite = encode_scaled_parity(
+                        target.flatten(1), SCALE_GROUP, table_loading, limits, decoded, spec, native, scales,
+                    )
+                    valid.logical_and_(finite)
+                    packed[rows, cols] = pack_states(paths, spec)
+                    return reconstructed.reshape_as(target)
+            else:
+                scales = torch.empty(shape, dtype=torch.float32, device=device)
+
+                def encode(target, rows, cols):
+                    blocks = target.flatten(1)
+                    scale, paths, finite = _encode_block_batch(
+                        blocks, spec.block_size, table_loading, limits, decoded, spec, native
+                    )
+                    valid.logical_and_(finite)
+                    packed[rows, cols] = pack_states(paths, spec)
+                    scales[rows, cols] = scale
+                    return (decoded[paths.long()].float() * scale[:, None]).reshape_as(target)
 
         input_feedback = block_feedback(sketch.input, input_signs, TILE_COLUMNS, damping)
         output_feedback = block_feedback(sketch.output, output_signs, tile_rows, damping)
