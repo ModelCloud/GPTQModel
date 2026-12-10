@@ -103,7 +103,7 @@ class QwenVLImageProcessor:
         expected = 0
         if images:
             patches, grids = zip(*(self._patches(image) for image in images), strict=True)
-            result["pixel_values"] = torch.cat(patches)
+            result["pixel_values"] = patches[0] if len(patches) == 1 else torch.cat(patches)
             result["image_grid_thw"] = torch.tensor(grids, dtype=torch.long)
             sizes = [math.prod(grid) // self.merge**2 for grid in grids]
             expected = sum(sizes)
