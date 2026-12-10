@@ -808,6 +808,7 @@ _DECODERS = {
     "hy_v4": (".hy_v4", "StandaloneHYV4"),
     "hy_v4_vl": (".hy_v4_vl", "StandaloneHYV4VL"),
     "openvla": (".openvla", "StandaloneOpenVLA"),
+    "mage_vl": (".mage_vl", "StandaloneMageVL"),
     "cwm": (".llama_variants", "StandaloneCwm"),
     "dory": (".dory", "StandaloneDory"),
     "ouro": (".ouro", "StandaloneOuro"),

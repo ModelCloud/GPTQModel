@@ -635,6 +635,9 @@ _CALIBRATION_PLANS = dict.fromkeys((
 ), _GATED)
 _CALIBRATION_PLANS.update(dict.fromkeys(("qwen2_vl_text", "qwen2_5_vl_text"), CalibrationPlan(layers="layers")))
 _CALIBRATION_PLANS["molmo3"] = replace(_GATED, layers="model.language_model.layers")
+_CALIBRATION_PLANS["mage_vl"] = replace(
+    _GATED, layers="model.language_model.layers", extra_embeddings=("model.visual",), prepared_media=True,
+)
 _CALIBRATION_PLANS.update(dict.fromkeys(("deci", "nemotron-nas"), _DeciPlan()))
 _CALIBRATION_PLANS.update(dict.fromkeys(("lfm2", "lfm3"), _LfmPlan()))
 _CALIBRATION_PLANS.update(dict.fromkeys(("apertus", "apertus1p5_text", "arcee", "jais2", "nemotron"), _TWO_PROJECTION))

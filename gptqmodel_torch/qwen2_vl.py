@@ -97,7 +97,7 @@ class StandaloneQwenVLText(_Text):
         raise NotImplementedError("Headless Qwen2-VL returns features. Token generation requires a trained LM head.")
 
 
-def _vision_grid(grid, merge, device, *, patch_count=None):
+def _vision_grid_sizes(grid, merge, *, patch_count=None):
     if grid is None or grid.ndim != 2 or grid.size(1) != 3 or not grid.size(0):
         raise ValueError("Vision grid must have shape [media, 3]")
     sizes = grid.tolist()
@@ -105,7 +105,11 @@ def _vision_grid(grid, merge, device, *, patch_count=None):
         raise ValueError("Vision grids must contain complete spatial merge blocks")
     if patch_count is not None and sum(t * h * w for t, h, w in sizes) != patch_count:
         raise ValueError("Vision grid volume must match the number of patches")
-    for t, h, w in sizes:
+    return sizes
+
+
+def _vision_grid(grid, merge, device, *, patch_count=None):
+    for t, h, w in _vision_grid_sizes(grid, merge, patch_count=patch_count):
         yield t, h, w, _patch_coordinates(h, w, merge, device)
 
 
