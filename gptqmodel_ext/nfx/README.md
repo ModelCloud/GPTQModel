@@ -2,13 +2,13 @@
 
 The input to each backend is the same packed weight tensor, a table of escaped groups and an integer exponent base. Decode restores the original FP32 or FP64 bit patterns, including signed zero and NaN payloads. The inference kernels can accumulate in a different order from dense Torch.
 
-| Format | Weight round trip | Main stream per 8 values | Extra storage per escaped group |
+| Format | Weight round trip | Dense bits per weight | Packed bits per weight (main stream) |
 |---|---|---:|---:|
-| NF12 | BF16 → BF16, bit-exact | 12 bytes | 16 bytes |
-| NF28 | FP32 → FP32, bit-exact | 28 bytes | 32 bytes |
-| NF57 | FP64 → FP64, bit-exact | 57 bytes | 64 bytes |
+| NF12 | BF16 → BF16, bit-exact | 16 | 12 |
+| NF28 | FP32 → FP32, bit-exact | 32 | 28 |
+| NF57 | FP64 → FP64, bit-exact | 64 | 57 |
 
-The nominal bits per weight exclude escapes, the exponent base and container overhead. NF12 has its own kernels under `gptqmodel_ext/nf12*`.
+The packed rates are nominal. Each escaped group adds eight original values to the escape table. The payload rate including escapes is `8 × (packed bytes + escape-table bytes) / number of weights`. The exponent base and container metadata are counted separately. NF12 has its own kernels under `gptqmodel_ext/nf12*`.
 
 ## Running a projection
 
@@ -49,11 +49,15 @@ The Metal projection modes take FP64 inputs and return FP64 outputs. They use CP
 
 ## Byte layout for NF28 and NF57
 
+An eight-weight group occupies 28 bytes in the NF28 main stream or 57 bytes in the NF57 main stream. Each escaped group adds 32 bytes for NF28 or 64 bytes for NF57 to the side table.
+
 Each group stores eight five-bit sign/exponent fields in five bytes, followed by eight complete mantissas. A field is `(sign << 4) | (exponent - 2 * exp_base)`. Fields are emitted most-significant bit first. Stream bit `b` occupies bit `b % 8` of byte `b // 8`. Five zero metadata bytes signal an escape. Bytes 5 through 8 then contain the little-endian uint32 index of a row of eight original bit patterns.
 
 ## Measuring throughput
 
 Run the benchmark from the checkout with a matching PyTorch build. It measures the public layer forward against `torch.nn.functional.linear` with identical inputs and bias, after packing and JIT compilation. Each table reports TFLOPS, speedup over dense, logical bytes per forward, µs per forward, logical GB/s and error against CPU FP64. The optional decimal check compares both CPU FP64 and the measured paths against selected 90-digit dot products. Logical GB/s counts the resident weight representation, input, bias and output once. Cache reuse, transient decode buffers and secondary reads affect physical bus traffic.
+
+`scripts/bench_nfx_escape.py` compares nominal and escape-inclusive bits per weight. `scripts/bench_nfx_mlx.py` measures logical GB/s using the actual packed and escape tensors. The historical Apple bandwidth tables in PR #7639 used dense or FP32-limb sizes in their estimates.
 
 ```sh
 PYTHONPATH=. python scripts/bench_nfx_native.py cuda --format nf28 --rows 1 16 32 64 128 256 512 1024 1 --native-baseline --interleave --reuse-layer --samples 15 --iters 16
@@ -447,6 +451,6 @@ python scripts/bench_nfx_mlx_memory.py --shape 512 4096 4096
 ## Credits and prior work
 
 - **NF28 and NF57.** [@Qubitium](https://github.com/Qubitium) ([X](https://x.com/qubitum)) contributed the GPT-QModel FP32 and FP64 formats and inference kernels. The formats preserve every mantissa bit and pack a sign and four-bit exponent offset per weight, with a raw escape for an eight-weight group. This attribution covers the named formats and implementation in this repository. [Introducing PR](https://github.com/ModelCloud/GPTQModel/pull/7639)
-- **NF12 lineage.** Liberman, Fang, Zhang, Dao and Fu (Together AI) introduced NyoomFloat12 for BF16. AlpinDale and the dphnAI NF12 contributors developed the tiled implementation used by GPT-QModel’s NF12 backend. Its group packing and escape mechanism informed NF28 and NF57. [NyoomFloat12](https://www.alphaxiv.org/abs/2610.nyoomfloat12.pdf) · [dphnAI NF12 format specification](https://github.com/dphnAI/nf12/blob/main/docs/SPEC.md) · [Contributors](https://github.com/dphnAI/nf12/graphs/contributors)
+- **NF12 lineage.** Liberman, Fang, Zhang, Dao and Fu (Together AI) introduced NyoomFloat12 for BF16. AlpinDale and the dphnAI NF12 contributors developed the tiled implementation used by GPT-QModel’s NF12 backend. Its group packing and escape mechanism informed NF28 and NF57. [NyoomFloat12 paper](https://www.alphaxiv.org/abs/2610.nyoomfloat12.pdf) · [dphnAI NF12 format specification](https://github.com/dphnAI/nf12/blob/main/docs/SPEC.md) · [Contributors](https://github.com/dphnAI/nf12/graphs/contributors)
 - **Earlier lossless compression.** ALP evaluated lossless compression of FP32 model weights, including a result of 28.1 bits per value. A similar average size can arise from a different encoding. [ALP, SIGMOD 2024](https://ir.cwi.nl/pub/33334/33334.pdf)
-- **FP64 arithmetic on lower-precision hardware.** Pratyai Mazumder, Alexandru Calotoiu and Torsten Hoefler studied Ozaki-II modular matrix products on low-precision units. Their work informed the investigation of NF57 acceleration. The RDNA4 fast path uses signed integer digits, CUDA uses cuBLAS fixed-point emulation on eligible shapes, and the Metal implementation uses FP32 limbs and compensated summation. The paper’s 83× result was measured on B300 using its own kernels. [FP64 Is All You Want, INT8 Is All You Need, FP4/6/8 Is All You Have](https://arxiv.org/abs/2609.37693)
+- **FP64 arithmetic on lower-precision hardware.** Katsuhisa Ozaki, Yuki Uchino and Toshiyuki Imamura introduced the integer modular method used by the Ada NF57 residue kernel. Pratyai Mazumder, Alexandru Calotoiu and Torsten Hoefler studied related implementations on Blackwell. Their reported 83× speedup used their own B300 kernels. GPT-QModel also uses signed integer digits on RDNA4 and selected CUDA shapes, cuBLAS fixed-point emulation on Ada, and compensated FP32 limbs on Metal. [Ozaki Scheme II paper](https://arxiv.org/abs/2504.08009) · [FP64 Is All You Want, INT8 Is All You Need, FP4/6/8 Is All You Have](https://arxiv.org/abs/2609.37693)

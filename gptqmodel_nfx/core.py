@@ -300,6 +300,6 @@ def decode_matrix(
 
 
 def storage_bytes(packed: torch.Tensor, escapes: torch.Tensor, spec: NFXSpec) -> int:
-    """Total bytes held by a packed matrix, excluding the one-byte base."""
+    """Count the main stream and escapes in bytes, excluding metadata."""
 
-    return packed.numel() + escapes.numel() * (spec.total_bits // 8) + 1
+    return packed.numel() + escapes.numel() * (spec.total_bits // 8)

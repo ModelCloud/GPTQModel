@@ -146,20 +146,20 @@ def test_storage_bytes_accounting():
     w = torch.randn(n, k, dtype=torch.float32) * 1000.0
     packed, escapes, _ = nf28.encode(w)
     total = nf28.storage_bytes(packed, escapes)
-    expected = packed.numel() + escapes.numel() * 4 + 1
+    expected = packed.nbytes + escapes.nbytes
     assert total == expected
     assert packed.numel() == n * (k // 8) * nf28.GROUP_BYTES
 
 
-def test_bytes_per_value_random_normal():
+def test_bits_per_weight_random_normal():
     torch.manual_seed(6)
     n, k = 256, 512
     w = torch.randn(n, k, dtype=torch.float32) * 0.02
     packed, escapes, _ = nf28.encode(w)
     total = nf28.storage_bytes(packed, escapes)
-    bpv = total / (n * k)
+    bits_per_weight = 8 * total / (n * k)
     groups = n * k // 8
     escape_rate = escapes.shape[0] / groups
-    print(f"nf28 bytes/value={bpv:.4f} escape_rate={escape_rate:.6f}")
-    assert bpv <= 4.0
-    assert abs(bpv - 3.5) < 0.01
+    print(f"nf28 payload bits/weight={bits_per_weight:.4f} escape_rate={escape_rate:.6f}")
+    assert bits_per_weight <= 32
+    assert abs(bits_per_weight - 28) < 0.08

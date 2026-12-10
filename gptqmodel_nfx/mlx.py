@@ -253,8 +253,8 @@ def _nf57_decode_kernel():
 
 # Two-limb variant: x = x0 + x1, w = w0 + w1 with 24-bit limbs.  The three
 # products x0*w0, x1*w0, x0*w1 capture ~48 bits; the dropped x1*w1 term is
-# ~2^-48, i.e. fp64-level for inference.  Half the arithmetic of the 3-limb
-# path and 8 bytes/value instead of 12.
+# ~2^-48. Uses three limb products and keeps two FP32 limbs per operand
+# element instead of three.
 _NF57_GEMV_TG2_SOURCE = r"""
 uint tg0 = threadgroup_position_in_grid.x;
 uint tg_stride = threadgroups_per_grid.x;

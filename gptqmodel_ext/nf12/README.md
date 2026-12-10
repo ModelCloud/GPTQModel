@@ -15,6 +15,7 @@ the format specification below.
 NF12 (NyoomFloat12) was created by **Together AI** and introduced in
 *"NyoomFloat12: Accelerating LLM Inference via Lossless 12-bit Weight
 Compression"* by Liberman, Fang, Zhang, Dao, and Fu (Together AI, 2026).
+[NyoomFloat12 paper](https://www.alphaxiv.org/abs/2610.nyoomfloat12.pdf)
 
 The reference implementation and all CUDA kernels in this directory were
 written by **AlpinDale** (Alpin) at [dphnAI/nf12](https://github.com/dphnAI/nf12).
@@ -37,10 +38,10 @@ If you use NF12, please cite both the paper and the upstream implementation:
 
 ## Format (NF12 tiled layout)
 
-NF12 is a lossless, fixed-length encoding of BF16 matrices. Every matrix
-chooses one 8-bit biased exponent base `B` (0..120); a value is stored in a
-12-byte group of 8 BF16 values when its exponent falls inside
-`[2B, 2B + 15]`. Values outside that window live in a shared `int16 [E, 8]`
+NF12 packs BF16 weights from 16 to 12 bits per weight in the main stream.
+Every matrix chooses one 8-bit biased exponent base `B` (0..120). Each group
+of eight weights occupies 12 bytes in the main stream and encodes exponents
+in `[2B, 2B + 15]`. Groups that cannot use that window live in a shared `int16 [E, 8]`
 escape table. `decode(encode(W))` is bit-identical to `W` for every BF16
 input, including `-0`, subnormals, Inf, and NaN payloads.
 
