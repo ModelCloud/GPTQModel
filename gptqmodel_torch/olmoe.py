@@ -50,11 +50,11 @@ class StandaloneOlmoe(_StandaloneDecoder):
     def __init__(self, config):
         config = dict(config)
         count = _positive_int(
-            config.setdefault("num_local_experts", config.get("num_experts", self.default_experts)), "num_experts"
+            config.setdefault("local_experts", config.get("experts", self.default_experts)), "experts"
         )
-        if count != config.get("num_experts", count):
+        if count != config.get("experts", count):
             raise ValueError(f"Conflicting {self.family} expert counts")
-        if _positive_int(config.setdefault("num_experts_per_tok", self.default_top_k), "num_experts_per_tok") > count:
+        if _positive_int(config.setdefault("experts_per_token", self.default_top_k), "experts_per_token") > count:
             raise ValueError("num_experts_per_tok exceeds num_experts")
         if type(config.setdefault("norm_topk_prob", False)) is not bool:
             raise ValueError("norm_topk_prob must be a boolean")
@@ -69,7 +69,7 @@ class StandaloneOlmoe(_StandaloneDecoder):
     def normalize_checkpoint_index(self, index):
         return normalize_expert_index(
             index,
-            self.config["num_local_experts"],
+            self.config["local_experts"],
             self.config["hidden_size"],
             self.config["intermediate_size"],
             self.family,

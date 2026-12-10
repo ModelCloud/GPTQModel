@@ -41,7 +41,7 @@ class _Layer(nn.Module):
         self.mlp_hyper_connection = Qwen4ExpTextGatedResidual(options)
         if config["model_type"] in _MOE_ARCHITECTURES:
             expert = dict(
-                config, intermediate_size=options.moe_intermediate_size, num_local_experts=options.num_experts
+                config, intermediate_size=options.moe_intermediate_size, local_experts=options.experts
             )
             self.mlp = _SharedExpertMLP(
                 expert, group, renormalize=config["norm_topk_prob"], stable_routing=False
@@ -99,7 +99,7 @@ class StandaloneQwen4(_QwenHybridDecoder):
             return index
         index = normalize_expert_index(
             index,
-            self.config["num_experts"],
+            self.config["experts"],
             self.config["hidden_size"],
             self.config["moe_intermediate_size"],
             self.config["model_type"],

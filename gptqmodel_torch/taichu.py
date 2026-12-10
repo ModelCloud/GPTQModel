@@ -44,7 +44,7 @@ class _RadioVision(nn.Module):
         super().__init__()
         width = _positive_int(options.get("hidden_size", 1280), "C-RADIO hidden_size")
         depth = _positive_int(options.get("layers_hidden", 32), "C-RADIO num_hidden_layers")
-        heads = _positive_int(options.get("num_attention_heads", 16), "C-RADIO num_attention_heads")
+        heads = _positive_int(options.get("attention_heads", 16), "C-RADIO num_attention_heads")
         patch = _positive_int(options.get("patch_size", 16), "C-RADIO patch_size")
         args = options.get("args") or {}
         maximum = _positive_int(args.get("cpe_max_size") or options.get("max_resolution", 2048), "C-RADIO maximum size")
@@ -77,7 +77,7 @@ class _RadioVision(nn.Module):
         patcher.cls_token = nn.Module()
         patcher.cls_token.token = nn.Parameter(torch.empty(summaries + (registers or 0), width))
         config = {"hidden_size": width, "intermediate_size": int(width * options.get("mlp_ratio", 4)),
-                  "num_attention_heads": heads, "hidden_act": "gelu"}
+                  "attention_heads": heads, "hidden_act": "gelu"}
         vit.blocks = nn.ModuleList(_RadioBlock(config) for _ in range(depth))
 
     def forward(self, pixels):

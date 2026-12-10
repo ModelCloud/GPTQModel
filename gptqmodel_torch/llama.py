@@ -535,7 +535,7 @@ class _StandaloneDecoder(nn.Module, metaclass=StandaloneConfigBoundary):
                     not isinstance(mask, torch.Tensor)
                     or mask.ndim != 4
                     or mask.size(0) not in (1, x.size(0))
-                    or mask.size(1) not in (1, self.config["num_attention_heads"])
+                    or mask.size(1) not in (1, self.config["attention_heads"])
                     or mask.shape[-2:] != (length, keys)
                 ):
                     raise ValueError(f"Expected a complete 4-D {kind} mask for the supplied queries")
@@ -707,7 +707,7 @@ class StandaloneMiMo(StandaloneQwen2):
     family = "mimo"
 
     def __init__(self, config):
-        count = config.get("num_nextn_predict_layers", 0)
+        count = config.get("nextn_predict_layers", 0)
         if type(count) is not int or count < 0:
             raise ValueError("num_nextn_predict_layers must be a nonnegative integer")
         if config.get("use_mrope"):

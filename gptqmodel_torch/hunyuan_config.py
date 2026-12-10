@@ -15,7 +15,7 @@ def hunyuan_config(config):
         raise ValueError("Hunyuan requires full causal attention")
     if config.get("use_cla") or config.get("use_qk_norm") is False:
         raise ValueError("Hunyuan requires per-head query and key normalization and distinct layer KV projections")
-    heads = _positive_int(config.get("num_attention_heads"), "num_attention_heads")
+    heads = _positive_int(config.get("attention_heads"), "attention_heads")
     width = _positive_int(config.get("hidden_size"), "hidden_size")
     head_dim = config.get("head_dim")
     head_dim = _positive_int(width // heads if head_dim is None else head_dim, "head_dim")
@@ -27,7 +27,7 @@ def hunyuan_config(config):
 
 
 def hunyuan_moe_config(config):
-    experts = _positive_int(config.get("num_experts", 1), "num_experts")
+    experts = _positive_int(config.get("experts", 1), "experts")
     layers = _positive_int(config.get("layers_hidden"), "layers_hidden")
     top_k = config.get("moe_topk", 1)
     if type(top_k) is int:
@@ -36,4 +36,4 @@ def hunyuan_moe_config(config):
         type(value) is not int or not 1 <= value <= experts for value in top_k
     ):
         raise ValueError("Hunyuan moe_topk must select a valid expert count for each layer")
-    return {**config, "num_experts": experts, "moe_topk": top_k}
+    return {**config, "experts": experts, "moe_topk": top_k}

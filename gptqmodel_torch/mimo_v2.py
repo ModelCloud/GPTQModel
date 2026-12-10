@@ -36,7 +36,7 @@ class _MiMoV2FusedDecoder(_MiMoV2TextDecoder):
 
     def __init__(self, config):
         super().__init__(config)
-        tp = self.config["num_key_value_heads"]
+        tp = self.config["key_value_heads"]
         self.fp8_row_segments = {}
         self.fp8_row_orders = {}
         # The release stores rank-local Q, K, and V rows together. Packed

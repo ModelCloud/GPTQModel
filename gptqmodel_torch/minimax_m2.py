@@ -16,7 +16,7 @@ class _MiniMaxAttention(_PartialRotaryAttention, _ProjectedNormAttention):
 class _MiniMaxExperts(SparseExpertMLP):
     def __init__(self, config, group):
         super().__init__(config, group)
-        self.register_buffer("e_score_correction_bias", torch.zeros(config["num_local_experts"]))
+        self.register_buffer("e_score_correction_bias", torch.zeros(config["local_experts"]))
 
     def route(self, logits):
         return biased_sigmoid_route(logits, self.e_score_correction_bias, self.top_k)
@@ -37,8 +37,8 @@ class StandaloneMiniMaxM2(StandaloneMixtral):
 
     def __init__(self, config):
         settings = {
-            "head_dim": 128, "num_attention_heads": 48, "num_key_value_heads": 8, "num_local_experts": 256,
-            "num_experts_per_tok": 8, "rope_theta": 5e6, "rms_norm_eps": 1e-6, **config,
+            "head_dim": 128, "attention_heads": 48, "key_value_heads": 8, "local_experts": 256,
+            "experts_per_token": 8, "rope_theta": 5e6, "rms_norm_eps": 1e-6, **config,
         }
         schedule = settings.get("attn_type_list")
         if schedule is not None and (

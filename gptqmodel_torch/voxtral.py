@@ -20,13 +20,13 @@ class StandaloneVoxtral(_AudioTokenDecoder):
             raise ValueError("Expected VoxtralForConditionalGeneration")
         self.config = config.copy()
         audio = {
-            "hidden_size": 1280, "intermediate_size": 5120, "num_attention_heads": 20, "layers_hidden": 32,
-            "num_mel_bins": 128, "max_source_positions": 1500, "activation_function": "gelu",
+            "hidden_size": 1280, "intermediate_size": 5120, "attention_heads": 20, "layers_hidden": 32,
+            "mel_bins": 128, "max_source_positions": 1500, "activation_function": "gelu",
             "model_type": "voxtral_encoder", **(config.get("audio_config") or {}),
         }
         text = {
-            "model_type": "llama", "hidden_size": 3072, "intermediate_size": 8192, "num_attention_heads": 32,
-            "num_key_value_heads": 8, "layers_hidden": 30, "head_dim": 128, "vocab": 131072,
+            "model_type": "llama", "hidden_size": 3072, "intermediate_size": 8192, "attention_heads": 32,
+            "key_value_heads": 8, "layers_hidden": 30, "head_dim": 128, "vocab": 131072,
             "rms_norm_eps": 1e-5, "rope_theta": 100000000.0, **(config.get("text_config") or {}),
             "quantization_config": config.get("quantization_config"), "tie_word_embeddings": self.tied_weights,
         }
@@ -35,10 +35,10 @@ class StandaloneVoxtral(_AudioTokenDecoder):
         dimensions = {
             "d_model": _positive_int(audio.get("d_model", audio["hidden_size"]), "audio hidden_size"),
             "encoder_ffn_dim": _positive_int(audio.get("encoder_ffn_dim", audio["intermediate_size"]), "audio intermediate_size"),
-            "encoder_attention_heads": _positive_int(audio.get("encoder_attention_heads", audio["num_attention_heads"]), "audio heads"),
+            "encoder_attention_heads": _positive_int(audio.get("encoder_attention_heads", audio["attention_heads"]), "audio heads"),
             "layers_hidden": _positive_int(audio["layers_hidden"], "audio layers"),
         }
-        _positive_int(audio["num_mel_bins"], "audio num_mel_bins")
+        _positive_int(audio["mel_bins"], "audio num_mel_bins")
         frames = _positive_int(audio["max_source_positions"], "audio max_source_positions")
         width, feature_width = dimensions["d_model"], dimensions["encoder_ffn_dim"]
         if feature_width % width or frames % (feature_width // width):

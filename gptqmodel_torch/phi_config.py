@@ -19,7 +19,7 @@ def _rotary_head_dim(config):
     head_dim = config.get("head_dim")
     if head_dim is None:
         head_dim = _positive_int(config.get("hidden_size"), "hidden_size") // _positive_int(
-            config.get("num_attention_heads"), "num_attention_heads"
+            config.get("attention_heads"), "attention_heads"
         )
     return _positive_int(head_dim, "head_dim")
 
@@ -32,7 +32,7 @@ def phi3_config(config, *, multimodal=False):
     kinds = ("default", "longrope", "su", "yarn") if multimodal else ("default", "longrope", "su")
     if kind not in kinds or rotary.get("type", kind) != kind:
         raise ValueError(f"Unsupported Phi-3 rotary type {kind!r}")
-    if any(config.get(key) for key in ("attention_bias", "mlp_bias", "vision_config", "num_local_experts")):
+    if any(config.get(key) for key in ("attention_bias", "mlp_bias", "vision_config", "local_experts")):
         raise ValueError("StandalonePhi3 requires bias-free dense text decoder projections")
     fraction = _positive_float(
         rotary.get("partial_rotary_factor", config.get("partial_rotary_factor", 1)), "partial_rotary_factor",
@@ -74,15 +74,15 @@ def phi3_config(config, *, multimodal=False):
 
 
 _SPARSEMIXER_DEFAULTS = {
-    "num_local_experts": 16, "num_experts_per_tok": 2, "num_key_value_heads": 8,
+    "local_experts": 16, "experts_per_token": 2, "key_value_heads": 8,
     "rms_norm_eps": 1e-5, "rope_theta": 1000000.0, "router_jitter_noise": 0.01,
     "hidden_act": "silu", "lm_head_bias": False,
 }
 
 
 def _validate_sparsemixer(config):
-    experts = _positive_int(config["num_local_experts"], "num_local_experts")
-    top_k = _positive_int(config["num_experts_per_tok"], "num_experts_per_tok")
+    experts = _positive_int(config["local_experts"], "local_experts")
+    top_k = _positive_int(config["experts_per_token"], "experts_per_token")
     if top_k > experts:
         raise ValueError("num_experts_per_tok exceeds num_local_experts")
     jitter = config["router_jitter_noise"]
@@ -104,7 +104,7 @@ def phimoe_config(config):
         "hidden_size": 4096,
         "intermediate_size": 6400,
         "layers_hidden": 32,
-        "num_attention_heads": 32,
+        "attention_heads": 32,
         "vocab": 32064,
         **_SPARSEMIXER_DEFAULTS,
         **config,

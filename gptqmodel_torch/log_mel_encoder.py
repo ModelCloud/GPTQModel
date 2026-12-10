@@ -116,7 +116,7 @@ class LogMelEncoder(nn.Module):
     def __init__(self, config):
         super().__init__()
         width = config["d_model"]
-        self.conv1, self.conv2 = log_mel_convolutions(config["num_mel_bins"], width)
+        self.conv1, self.conv2 = log_mel_convolutions(config["mel_bins"], width)
         self.embed_positions = nn.Embedding(config["max_source_positions"], width)
         self.layers = nn.ModuleList(
             _AudioLayer(config, self.activation_factory(config["activation_function"]))

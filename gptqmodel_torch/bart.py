@@ -75,7 +75,7 @@ class _SourceLayer(_OPTLayer):
         if config["add_cross_attention"]:
             width = config["hidden_size"]
             self.encoder_attn = _CrossAttention(
-                width, config["num_attention_heads"], index, key_bias=key_bias is not False,
+                width, config["attention_heads"], index, key_bias=key_bias is not False,
                 bias=attention_bias, source_width=config.get("cross_attention_hidden_size"), linear=cross_linear,
                 attention=attention,
             )
@@ -274,7 +274,7 @@ class StandaloneBart(_SourceDecoder):
             raise ValueError(f"Unsupported BART activation_function {activation!r}")
         group = packed_group_size(config)
         config.update(
-            hidden_size=width, num_attention_heads=heads, ffn_dim=config["decoder_ffn_dim"], enable_bias=True,
+            hidden_size=width, attention_heads=heads, ffn_dim=config["decoder_ffn_dim"], enable_bias=True,
             layer_norm_elementwise_affine=True, add_cross_attention=True, do_layer_norm_before=self.pre_norm,
         )
         self.config = config

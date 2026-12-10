@@ -98,9 +98,9 @@ class StandaloneQwen(_StandaloneDecoder):
         if any(config.get(k) for k in ("visual", "audio", "use_cache_kernel", "use_cache_quantization")):
             raise ValueError("Expected original Qwen text with floating-point KV cache")
         width = _positive_int(config.get("hidden_size"), "hidden_size")
-        heads = _positive_int(config.get("num_attention_heads"), "num_attention_heads")
+        heads = _positive_int(config.get("attention_heads"), "attention_heads")
         head_dim = _positive_int(config.setdefault("kv_channels", 128), "kv_channels")
-        if heads * head_dim != width or config.get("num_key_value_heads", heads) != heads:
+        if heads * head_dim != width or config.get("key_value_heads", heads) != heads:
             raise ValueError("Qwen requires equal-width fused Q, K and V heads")
         if _positive_int(config.get("intermediate_size"), "intermediate_size") % 2:
             raise ValueError("Original Qwen uses half of intermediate_size for each MLP branch")

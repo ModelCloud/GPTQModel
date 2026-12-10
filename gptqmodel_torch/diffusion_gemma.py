@@ -42,7 +42,7 @@ _DEFAULTS = {
 class _Router(nn.Module):
     def __init__(self, config):
         super().__init__()
-        width, experts = config["hidden_size"], config["num_experts"]
+        width, experts = config["hidden_size"], config["experts"]
         self.norm = GemmaScaledRMSNorm(width, config["rms_norm_eps"], False)
         self.proj = nn.Linear(width, experts, bias=False)
         self.scale = nn.Parameter(torch.ones(width))
@@ -67,10 +67,10 @@ class _Layer(nn.Module):
         self.pre_feedforward_layernorm = GemmaScaledRMSNorm(width, eps)
         self.post_feedforward_layernorm = GemmaScaledRMSNorm(width, eps)
         self.register_buffer("layer_scalar", torch.ones(1))
-        if config["num_experts"]:
+        if config["experts"]:
             self.router = _Router(config)
             expert = {**config, "intermediate_size": config["moe_intermediate_size"]}
-            self.experts = nn.ModuleList(_GemmaMLP(expert, group) for _ in range(config["num_experts"]))
+            self.experts = nn.ModuleList(_GemmaMLP(expert, group) for _ in range(config["experts"]))
             self.pre_feedforward_layernorm_2 = GemmaScaledRMSNorm(width, eps)
             self.post_feedforward_layernorm_1 = GemmaScaledRMSNorm(width, eps)
             self.post_feedforward_layernorm_2 = GemmaScaledRMSNorm(width, eps)
@@ -157,7 +157,7 @@ class StandaloneDiffusionGemma(_StandaloneDecoder):
         if (
             text.get("tie_word_embeddings", True) is not True
             or config.get("tie_word_embeddings", True) is not True
-            or text.get("num_kv_shared_layers", 0)
+            or text.get("kv_shared_layers", 0)
             or text.get("use_bidirectional_attention") not in (None, "vision")
         ):
             raise ValueError("DiffusionGemma requires tied text weights and causal text encoding")
@@ -169,9 +169,9 @@ class StandaloneDiffusionGemma(_StandaloneDecoder):
         settings = self.text_config
         self.canvas_length = _positive_int(config.get("canvas_length", 256), "canvas_length")
         self.max_positions = _positive_int(settings.get("max_position_embeddings", 131072), "max_position_embeddings")
-        settings.setdefault("num_experts", None)
-        if settings["num_experts"] is not None:
-            experts = _positive_int(settings["num_experts"], "num_experts")
+        settings.setdefault("experts", None)
+        if settings["experts"] is not None:
+            experts = _positive_int(settings["experts"], "experts")
             if _positive_int(settings.get("top_k_experts"), "top_k_experts") > experts:
                 raise ValueError("top_k_experts must not exceed num_experts")
             _positive_int(settings.get("moe_intermediate_size"), "moe_intermediate_size")
@@ -219,7 +219,7 @@ class StandaloneDiffusionGemma(_StandaloneDecoder):
     def normalize_checkpoint_index(self, index):
         cfg = self.text_config
         return normalize_expert_index(
-            index, cfg["num_experts"], cfg["hidden_size"], cfg.get("moe_intermediate_size"),
+            index, cfg["experts"], cfg["hidden_size"], cfg.get("moe_intermediate_size"),
             "DiffusionGemma", module="", layers=f"{_DECODER}.layers",
         )
 

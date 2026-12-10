@@ -144,7 +144,7 @@ class StandaloneGraniteDocling(_ImageTokenDecoder):
         vision_width = _positive_int(vision.get("hidden_size"), "vision_config.hidden_size")
         self.model = nn.Module()
         self.model.vision_model = _SiglipEncoder({
-            "num_channels": 3, "hidden_act": "gelu_pytorch_tanh", "layer_norm_eps": 1e-6,
+            "channels": 3, "hidden_act": "gelu_pytorch_tanh", "layer_norm_eps": 1e-6,
             **vision, "vision_use_head": False,
         })
         self.model.vision_model.connector = _DoclingConnector(vision_width, width, grid, scale, len(indexes), fine)

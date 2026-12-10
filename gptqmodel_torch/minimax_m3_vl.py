@@ -23,7 +23,7 @@ def _vision_config(config):
     if not isinstance(config, dict):
         raise ValueError("MiniMax M3 VL requires a vision configuration")
     options = {
-        "patch_size": 14, "num_channels": 3, "hidden_size": 1280, "num_attention_heads": 16,
+        "patch_size": 14, "channels": 3, "hidden_size": 1280, "attention_heads": 16,
         "layers_hidden": 32, "intermediate_size": 5120, "hidden_act": "gelu", "layer_norm_eps": 1e-5,
         **config,
     }
@@ -35,12 +35,11 @@ def _vision_config(config):
         if compression.get(key, value) != value:
             raise ValueError(f"Conflicting MiniMax M3 VL {key}")
     for key in (
-        "patch_size", "temporal_patch_size", "spatial_merge_size", "num_channels", "hidden_size",
-        "num_attention_heads", "layers_hidden", "intermediate_size",
+        "patch_size", "temporal_patch_size", "spatial_merge_size", "channels", "hidden_size",
+        "attention_heads", "layers_hidden", "intermediate_size",
     ):
         _positive_int(options[key], f"vision_config.{key}")
     _positive_float(options["layer_norm_eps"], "vision_config.layer_norm_eps")
-    options["num_heads"] = options["num_attention_heads"]
     rope = options.get("rope_parameters") or {}
     if (
         not isinstance(rope, dict) or rope.get("rope_type", "axial") != "axial"
@@ -56,7 +55,7 @@ def _vision_config(config):
 class _VisionTower(nn.Module):
     def __init__(self, config):
         super().__init__()
-        width, heads = config["hidden_size"], config["num_heads"]
+        width, heads = config["hidden_size"], config["attention_heads"]
         self.merge = config["spatial_merge_size"]
         self.pairs_per_axis = width // heads // 6
         if width % heads or self.pairs_per_axis < 1:
@@ -64,7 +63,7 @@ class _VisionTower(nn.Module):
         self.theta = config["rope_theta"]
         patch = config["patch_size"]
         kernel = (config["temporal_patch_size"], patch, patch)
-        self.patch_embed = nn.Conv3d(config["num_channels"], width, kernel, stride=kernel, bias=False)
+        self.patch_embed = nn.Conv3d(config["channels"], width, kernel, stride=kernel, bias=False)
         eps = config["layer_norm_eps"]
         self.pre_layrnorm = nn.LayerNorm(width, eps=eps)
         self.layers = nn.ModuleList(

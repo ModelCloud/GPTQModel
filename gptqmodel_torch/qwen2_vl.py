@@ -223,7 +223,7 @@ class _Block(nn.Module):
         self.norm1 = norm(width, eps=norm_eps)
         self.norm2 = norm(width, eps=norm_eps)
         self.attn = _Attention(
-            width, config["num_heads"], kv_heads, qk_norm_eps=norm_eps if qk_norm else None,
+            width, config["attention_heads"], kv_heads, qk_norm_eps=norm_eps if qk_norm else None,
             bias=attention_bias, split_qkv=split_qkv, rotary_fp32=rotary_fp32,
         )
         self.mlp = _VisionMLP(config, width, gated, bias=mlp_bias, post_activation_limit=post_activation_limit)
@@ -253,8 +253,8 @@ class _Vision(nn.Module):
         kernel = (config["temporal_patch_size"], patch, patch)
         self.patch_embed = nn.Module()
         self.patch_embed.proj = nn.Conv3d(config["in_channels"], width, kernel, stride=kernel, bias=False)
-        self.head_dim = width // config["num_heads"]
-        if width % config["num_heads"] or self.head_dim % 4:
+        self.head_dim = width // config["attention_heads"]
+        if width % config["attention_heads"] or self.head_dim % 4:
             raise ValueError("Vision rotary attention requires head width divisible by four")
         self.theta = config["rope_parameters"]["rope_theta"]
         self.window = config["window_size"] // (patch * self.merge) if windowed else None
@@ -448,6 +448,22 @@ class StandaloneQwen2VL(_ImageTokenDecoder):
                 if levels:
                     deepstack[modality] = (mask, levels)
         return x, deepstack
+
+    def calibration_media(
+        self, input_ids, *, pixel_values=None, image_grid_thw=None, pixel_values_videos=None, video_grid_thw=None,
+        mm_token_type_ids=None, second_per_grid_ts=None,
+    ):
+        image = pixel_values, image_grid_thw
+        video = pixel_values_videos, video_grid_thw
+        if any((pixels is None) != (grid is None) for pixels, grid in (image, video)):
+            raise ValueError(f"{self.family} calibration requires pixels and grid metadata together for each modality")
+        positions = None
+        if image_grid_thw is not None or video_grid_thw is not None:
+            positions, _ = self._positions(
+                input_ids, mm_token_type_ids, None, image_grid_thw, video_grid_thw, second_per_grid_ts,
+            )
+        hidden, _ = self._visual_embeddings(input_ids, mm_token_type_ids, image, video)
+        return hidden, positions
 
     def forward(
         self,

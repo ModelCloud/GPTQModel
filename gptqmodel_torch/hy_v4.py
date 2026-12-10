@@ -224,7 +224,7 @@ class StandaloneHYV4(StandaloneDeepseekV32):
         qk_width = settings["qk_nope_head_dim"] + settings.get("qk_rope_head_dim", 64)
         if settings.get("qk_head_dim", qk_width) != qk_width:
             raise ValueError("HY-V4 qk_head_dim disagrees with the plain and rotary channel widths")
-        draft_layers = settings.get("num_nextn_predict_layers", 0)
+        draft_layers = settings.get("nextn_predict_layers", 0)
         if type(draft_layers) is not int or draft_layers < 0:
             raise ValueError("HY-V4 num_nextn_predict_layers must be nonnegative")
         super().__init__(settings)

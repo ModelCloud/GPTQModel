@@ -132,13 +132,13 @@ def normalize_qwen4_text_config(config):
         raise ValueError("Expected a Qwen4 text causal LM")
     if routed:
         for key in (
-            "num_experts",
-            "num_experts_per_tok",
+            "experts",
+            "experts_per_token",
             "moe_intermediate_size",
             "shared_expert_intermediate_size",
         ):
             _positive_int(config.get(key), key)
-        if config["num_experts_per_tok"] > config["num_experts"]:
+        if config["experts_per_token"] > config["experts"]:
             raise ValueError("num_experts_per_tok exceeds num_experts")
         if not config.get("indexer_n_heads"):
             raise ValueError("Qwen4 routed text requires indexed attention")
@@ -155,7 +155,7 @@ def normalize_qwen4_text_config(config):
                 _positive_int(value, f"ple.{name}")
             if ple.ngram_size < 2 or ple.embed_dim % ((ple.ngram_size - 1) * ple.heads_per_ngram):
                 raise ValueError("Invalid Qwen4 PLE embedding dimensions")
-    elif config.get("num_experts") or config["ple"].layer_ids:
+    elif config.get("experts") or config["ple"].layer_ids:
         raise ValueError("Qwen4 dense text requires a dense feed-forward network without PLE")
     config.setdefault("hidden_act", "silu")
     if config["hidden_act"] != "silu" or config.get("output_gate_type") not in (None, "sigmoid", "silu"):
@@ -176,8 +176,8 @@ def normalize_qwen4_text_config(config):
         "vocab",
         "hidden_size",
         "layers_hidden",
-        "num_attention_heads",
-        "num_key_value_heads",
+        "attention_heads",
+        "key_value_heads",
     ):
         _positive_int(config.get(name), name)
     if not routed:
@@ -185,7 +185,7 @@ def normalize_qwen4_text_config(config):
     _positive_float(config.setdefault("rms_norm_eps", 1e-6), "rms_norm_eps")
     if (
         config.get("indexer_kv_heads", 1) != 1
-        or config["num_attention_heads"] % config["num_key_value_heads"]
+        or config["attention_heads"] % config["key_value_heads"]
         or config["linear_num_value_heads"] % config["linear_num_key_heads"]
     ):
         raise ValueError("Invalid Qwen4 attention head counts")

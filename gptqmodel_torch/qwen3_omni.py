@@ -22,7 +22,7 @@ class _SpatialAudioEncoder(nn.Module):
     def __init__(self, config, text_width):
         super().__init__()
         width, channels = config["d_model"], config["downsample_hidden_size"]
-        self.num_mel_bins = config["num_mel_bins"]
+        self.num_mel_bins = config["mel_bins"]
         self.window = config["n_window"]
         self.attention_frames = config["n_window_infer"]
         self.conv_chunksize = config["conv_chunksize"]
@@ -86,6 +86,6 @@ class StandaloneQwen3OmniMoe(_OmniThinker):
     def normalize_checkpoint_index(self, index):
         config = self.calibration_decoder.config
         return normalize_expert_index(
-            super().normalize_checkpoint_index(index), config["num_local_experts"], config["hidden_size"],
+            super().normalize_checkpoint_index(index), config["local_experts"], config["hidden_size"],
             config["moe_intermediate_size"], self.family, layers="model.language_model.layers",
         )

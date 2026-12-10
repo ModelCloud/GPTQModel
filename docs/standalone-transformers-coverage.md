@@ -336,6 +336,20 @@ Pass normalized `pixel_values` with shape `[images, 3, 1024, 1024]` and optional
 
 The decoder attends to the entire prompt and the most recent 128 generated positions. Text radix reuse is limited to complete prompt pages because generated KV depends on where the prompt ends. Media pages are request-private. Generated pages remain resident for the lifetime of the request, and the reference window mask controls which positions each query can see.
 
+## Prepare Qwen-VL images in the standalone runtime
+
+`QwenVLImageProcessor` reads checkpoint image settings and uses Tokenicer to expand image markers in one rendered prompt. It accepts Pillow images or uint8 RGB tensors in CHW format. Use one `<|image_pad|>` marker and preserve the checkpoint's vision delimiters for each image, in prompt order.
+
+```python
+from gptqmodel_torch.qwen_image import QwenVLImageProcessor
+
+prepare = QwenVLImageProcessor.from_checkpoint(checkpoint_directory)
+inputs = prepare(rendered_prompt, images=images)
+result = model(**{name: value.to(model.device) for name, value in inputs.items()})
+```
+
+For continuous dispatch, pass the token IDs to `submit` and pass the patches, grid, and modality IDs in `processor_inputs`. The same prepared rows work with GPTQ calibration on families that expose a standalone media calibration plan. The processor supports Qwen2-VL, Qwen2.5-VL, Qwen3-VL, and Qwen3.5 image layouts, including the original Qwen2-VL releases with separate BPE and special-token assets. [Qwen2-VL processor](https://huggingface.co/Qwen/Qwen2-VL-2B-Instruct/blob/1860c46f12b7449d0f5b426a7474ab715342bc65/preprocessor_config.json) · [Qwen3.5 processor](https://huggingface.co/Qwen/Qwen3.5-0.8B/blob/2fc06364715b967f1860aea9cf38778875588b17/preprocessor_config.json)
+
 ## Decode from InternVL image tiles and video frames
 
 The `internvl` route accepts prepared image tiles and video frames in one `pixel_values` tensor with shape `[tiles, 3, height, width]`. For the published InternVL3.5-HF 1B, 2B, and 4B checkpoints, each 448 × 448 tile corresponds to 256 occurrences of image token ID `151671` in the prompt. Flatten image tiles and video frames into the order of their placeholder groups. Continuous dispatch encodes the pixels once and retains the conditioned KV pages for that request.
@@ -2288,16 +2302,16 @@ The `qwen3_next`, `qwen3_5_text`, and `qwen3_5_moe_text` routes support sequenti
 
 The full `qwen3_5` and `qwen3_5_moe` generators reuse the Qwen3-VL patch tower and spatial merger, without DeepStack layers. The same request-local media positions feed the hybrid text decoder’s gated delta and full-attention layers. MoE checkpoints use the shared fused expert index reader under `model.language_model.layers`. Conversion preserves indexed `mtp.*` draft tensors for both families. Ordinary decoding reads only the main model. The Qwen3.5 tests in `tests/test_standalone_qwen2_vl.py` compare image, video and mixed-media features, cached logits, and interleaved generation.
 
-Both Qwen3.5 conditional-generation routes support sequential GPTQ. Pass unpadded token-ID sequences or prepared processor rows through `calibration_data` in `quantize_checkpoint`. Prepared rows include `input_ids`, matching `mm_token_type_ids`, and the patch and grid tensors for each modality present. An optional `attention_mask` must match the IDs and contain all ones. The vision tower materializes on the first media row and returns to meta before language-layer replay. The saved checkpoint preserves the vision weights in their source dtype.
+The `qwen2_vl`, `qwen2_5_vl`, `qwen3_5`, and `qwen3_5_moe` conditional generators support sequential GPTQ. Pass unpadded token IDs or prepared processor rows as `calibration_data` to `quantize_checkpoint`. Prepared rows contain `input_ids`, matching `mm_token_type_ids`, and `pixel_values` with `image_grid_thw`, `pixel_values_videos` with `video_grid_thw`, or both pairs. Include `second_per_grid_ts` for Qwen2.5-VL video timing when supplied by the processor. An optional `attention_mask` must match the IDs and contain all ones. The vision tower materializes on the first media row and returns to meta before language-layer replay. The saved checkpoint preserves the vision weights in their source dtype.
 
 | Calibration input | Previous standalone conversion | Current standalone conversion |
 | --- | --- | --- |
-| Qwen3.5 conditional checkpoint, token IDs | Weight-only packing | Sequential GPTQ with sequential positions |
-| Qwen3.5 conditional checkpoint, prepared image or video | Weight-only packing | Sequential GPTQ with multimodal rotary positions |
+| Conditional checkpoint, token IDs | Weight-only packing | Sequential GPTQ with sequential positions |
+| Conditional checkpoint, prepared image or video | Weight-only packing | Sequential GPTQ with the model's three-axis rotary positions |
 
 ```mermaid
 flowchart LR
-    A[Prepared patches and grids] --> B["StandaloneQwen35VL.calibration_media"]
+    A[Prepared patches and grids] --> B["StandaloneQwen2VL.calibration_media"]
     B --> C[Visual embeddings and three-axis positions]
     D[Token IDs] --> E[Text embeddings and sequential positions]
     C --> F[Release vision weights]

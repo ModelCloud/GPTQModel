@@ -6,6 +6,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from .dimensions import StandaloneConfigBoundary
 from .model_config import _positive_int
 
 
@@ -60,16 +61,16 @@ class _ResidualLSTM(nn.Module):
 
 
 def wav_encoder_layers(config):
-    width = config["num_filters"]
+    width = config["filters"]
     layers = [_FramedConv(config, config["audio_channels"], width, config["kernel_size"])]
     for ratio in reversed(config["upsampling_ratios"]):
         layers.extend(
-            _SeanetResidual(config, width, config["dilation_growth_rate"]**i) for i in range(config["num_residual_layers"])
+            _SeanetResidual(config, width, config["dilation_growth_rate"]**i) for i in range(config["residual_layers"])
         )
         layers.extend((nn.ELU(), _FramedConv(config, width, width * 2, 2 * ratio, stride=ratio)))
         width *= 2
     layers.extend((
-        _ResidualLSTM(width, config["num_lstm_layers"]), nn.ELU(),
+        _ResidualLSTM(width, config["lstm_layers"]), nn.ELU(),
         _FramedConv(config, width, config["hidden_size"], config["last_kernel_size"]),
     ))
     return nn.Sequential(*layers)
@@ -93,23 +94,23 @@ class _WavCodebook(nn.Module):
         return wav_code_indices(x.transpose(1, 2), self.embed)
 
 
-class WavTokenizerEncoder(nn.Module):
+class WavTokenizerEncoder(nn.Module, metaclass=StandaloneConfigBoundary):
     def __init__(self, config):
         super().__init__()
         config = {
-            "audio_channels": 1, "num_filters": 32, "upsampling_ratios": (6, 5, 5, 4),
-            "num_residual_layers": 1, "dilation_growth_rate": 2, "compress": 2, "use_conv_shortcut": True,
+            "audio_channels": 1, "filters": 32, "upsampling_ratios": (6, 5, 5, 4),
+            "residual_layers": 1, "dilation_growth_rate": 2, "compress": 2, "use_conv_shortcut": True,
             "use_causal_conv": False, "pad_mode": "reflect", "norm_type": "weight_norm", "kernel_size": 7,
-            "last_kernel_size": 7, "residual_kernel_size": 3, "num_lstm_layers": 2, "hidden_size": 512,
+            "last_kernel_size": 7, "residual_kernel_size": 3, "lstm_layers": 2, "hidden_size": 512,
             "codebook_size": 4096, **config,
         }
         for name in (
-            "num_filters", "dilation_growth_rate", "compress", "kernel_size", "last_kernel_size",
-            "residual_kernel_size", "num_lstm_layers", "hidden_size", "codebook_size",
+            "filters", "dilation_growth_rate", "compress", "kernel_size", "last_kernel_size",
+            "residual_kernel_size", "lstm_layers", "hidden_size", "codebook_size",
         ):
             _positive_int(config[name], f"audio_config.{name}")
         ratios = config["upsampling_ratios"]
-        residuals = config["num_residual_layers"]
+        residuals = config["residual_layers"]
         if (
             config.get("model_type") not in (None, "wavtokenizer", "wavtokenizer_encoder")
             or config["audio_channels"] != 1 or config.get("codebook_dim", config["hidden_size"]) != config["hidden_size"]

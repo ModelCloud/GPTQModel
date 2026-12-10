@@ -19,7 +19,7 @@ _GLM_TIMESTAMPED = {"glm4v", "glm4v_moe"}
 _GLM_VISION = {"glm_ocr"} | _GLM_TIMESTAMPED
 
 
-def _source(path, family, *, rope_theta=10000.0):
+def _source(path, family, *, rope_theta=10000.0, include_mixed=False):
     if family == "exaone4_5":
         _exaone_source(path)
         return
@@ -190,6 +190,13 @@ def _source(path, family, *, rope_theta=10000.0):
         vision_end_token_id=6,
     )
     model = model_cls(config).half().eval()
+    if include_mixed and family in {"qwen2_vl", "qwen2_5_vl"}:
+        # Keep attention from being nearly uniform in the first tiny layer so
+        # its saved activation order distinguishes media and text positions.
+        with torch.no_grad():
+            attention = model.model.language_model.layers[0].self_attn
+            attention.q_proj.weight.mul_(6)
+            attention.k_proj.weight.mul_(6)
     if family.endswith("_moe") or family in _QWEN4_ROUTED:
         with torch.no_grad():
             model.model.language_model.layers[0].mlp.gate.weight.zero_()
@@ -280,7 +287,7 @@ def _source(path, family, *, rope_theta=10000.0):
             return_tensors="pt",
         )
     )
-    if third:
+    if third or include_mixed:
         # Two distinct images produce identical occupied positions and text IDs.
         alternate = torch.randint(0, 256, (3, 8, 16), dtype=torch.uint8)
         prompts.append(
@@ -547,16 +554,20 @@ def _glm_vision_packed_reference(path, device, family):
     return model.eval()
 
 
-def _qwen35_calibration_rows(root):
+def _qwen_vl_calibration_rows(root):
     from safetensors.torch import load_file
 
     return [{"input_ids": torch.tensor([[1, 7, 8, 9]])},
             *(load_file(root / f"prompt{i}.safetensors") for i in (0, 2, 4))]
 
 
-def _qwen35_attention_group_order(model, rows, *, flatten_positions=False):
+def _qwen_vl_calibration_projection(family):
+    return "1.self_attn.o_proj" if family.startswith("qwen3_5") else "0.mlp.down_proj"
+
+
+def _qwen_vl_group_order(model, rows, path, *, flatten_positions=False):
     observed = []
-    projection = model.model.language_model.layers[1].self_attn.o_proj
+    projection = model.model.language_model.layers.get_submodule(path)
     with projection.register_forward_pre_hook(lambda module, args: observed.append(args[0].flatten(0, 1))):
         for row in rows:
             positions = {"position_ids": torch.arange(row["input_ids"].size(1))[None]} if flatten_positions else {}
@@ -588,7 +599,7 @@ def _worker(mode, root, device):
             options = {}
             if calibrate:
                 fmt = "gptq_v2"
-                rows = _qwen35_calibration_rows(root)
+                rows = _qwen_vl_calibration_rows(root)
                 invalid = dict(rows[1])
                 invalid.pop("image_grid_thw")
                 with pytest.raises(ValueError, match="pixels and grid metadata together"):
@@ -618,11 +629,12 @@ def _worker(mode, root, device):
             attn_implementation="eager",
         ).model.eval()
         if calibrate and device == "cpu":
-            rows = _qwen35_calibration_rows(root)
-            expected = _qwen35_attention_group_order(model, rows)
-            flat = _qwen35_attention_group_order(model, rows, flatten_positions=True)
+            rows = _qwen_vl_calibration_rows(root)
+            path = _qwen_vl_calibration_projection(family)
+            expected = _qwen_vl_group_order(model, rows, path)
+            flat = _qwen_vl_group_order(model, rows, path, flatten_positions=True)
             assert not expected.equal(flat)
-            group_map = load_file(root / "packed/model.safetensors")["model.language_model.layers.1.self_attn.o_proj.g_idx"]
+            group_map = load_file(root / "packed/model.safetensors")[f"model.language_model.layers.{path}.g_idx"]
             assert group_map.equal(expected)
     prompts = [load_file(path, device=device) for path in sorted(root.glob("prompt*.safetensors"))]
     results = {}
@@ -719,25 +731,30 @@ def test_packed_vl_processor_and_interleaved_decode(tmp_path, family, device):
     _compare_packed(tmp_path, device)
 
 
-@pytest.mark.parametrize("family", ["qwen3_5", "qwen3_5_moe"])
+@pytest.mark.parametrize("family", ["qwen2_vl", "qwen2_5_vl", "qwen3_5", "qwen3_5_moe"])
 @pytest.mark.parametrize(
     "device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))]
 )
-def test_calibrated_qwen35_media_and_interleaved_decode(tmp_path, family, device):
+def test_calibrated_qwen_vl_media_and_interleaved_decode(tmp_path, family, device):
     from safetensors.torch import load_file
 
-    _source(tmp_path, family, rope_theta=16.0)
+    _source(tmp_path, family, rope_theta=16.0, include_mixed=True)
     _compare_packed(tmp_path, device, calibrate=True)
-    source = {
-        name: value for file in (tmp_path / "source").glob("model*.safetensors")
-        for name, value in load_file(file).items() if name.startswith("model.visual.")
-    }
+    source = {}
+    for file in (tmp_path / "source").glob("model*.safetensors"):
+        for name, value in load_file(file).items():
+            if name.startswith("visual."):
+                # Published Qwen2-VL puts the vision tower at the checkpoint root.
+                name = f"model.{name}"
+            if name.startswith("model.visual."):
+                source[name] = value
     packed = load_file(tmp_path / "packed/model.safetensors")
     assert source and source.keys() == {name for name in packed if name.startswith("model.visual.")}
     for name, value in source.items():
         assert packed[name].dtype == value.dtype
         assert packed[name].equal(value)
-    group_map = packed["model.language_model.layers.1.self_attn.o_proj.g_idx"]
+    path = _qwen_vl_calibration_projection(family)
+    group_map = packed[f"model.language_model.layers.{path}.g_idx"]
     assert not group_map.equal(torch.arange(group_map.numel(), dtype=group_map.dtype) // 16)
 
 

@@ -61,7 +61,7 @@ class StandaloneLfm2Vl(_ImageTokenDecoder):
         text = dict(config["text_config"])
         vision = {
             "layer_norm_eps": 1e-6,
-            "num_channels": 3,
+            "channels": 3,
             "hidden_act": "gelu_pytorch_tanh",
             "vision_use_head": True,
             **config["vision_config"],

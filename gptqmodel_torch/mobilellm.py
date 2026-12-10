@@ -24,7 +24,7 @@ class StandaloneMobileLLM(_ScaledRotaryDecoder):
 
     def __init__(self, config):
         super().__init__(mobilellm_config(config))
-        if self.head_dim * self.config["num_attention_heads"] != self.config["hidden_size"]:
+        if self.head_dim * self.config["attention_heads"] != self.config["hidden_size"]:
             raise ValueError("MobileLLM head dimensions must cover hidden_size")
         if self.rope["type"] not in ("default", "linear", "dynamic"):
             raise ValueError("Unsupported MobileLLM rotary scaling")

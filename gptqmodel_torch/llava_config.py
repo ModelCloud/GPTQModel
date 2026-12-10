@@ -20,7 +20,7 @@ def llava_vision_config(config):
             "intermediate_size": 4096,
             "patch_size": 14,
             "image_size": 336,
-            "num_attention_heads": 16,
+            "attention_heads": 16,
             "layers_hidden": 24,
         }
     if vision.get("model_type", "clip_vision_model") != "clip_vision_model":
@@ -34,8 +34,8 @@ def clip_vision_config(vision):
         "hidden_size": 768,
         "intermediate_size": 3072,
         "layers_hidden": 12,
-        "num_attention_heads": 12,
-        "num_channels": 3,
+        "attention_heads": 12,
+        "channels": 3,
         "image_size": 224,
         "patch_size": 32,
         "hidden_act": "quick_gelu",

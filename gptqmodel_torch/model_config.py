@@ -23,7 +23,7 @@ def telechat_config(config):
         str(config.get("dtype", config.get("torch_dtype", "float16"))).removeprefix("torch.")
         if policy == "modern" else "float16"
     )
-    heads = config.get("n_head", config.get("num_attention_heads"))
+    heads = config.get("attention_heads")
     cfg = {
         "layer_norm_epsilon": 1e-5,
         "training_seqlen": 8192,
@@ -33,17 +33,17 @@ def telechat_config(config):
         "embed_layernorm": False,
         **config,
         "layers_hidden": config.get("layers_hidden"),
-        "num_attention_heads": heads,
-        "num_key_value_heads": config.get("num_key_value_heads") or heads,
+        "attention_heads": heads,
+        "key_value_heads": config.get("key_value_heads") or heads,
         "hidden_size": config.get("n_embed", config.get("hidden_size")),
         "telechat_rope_policy": policy,
         "telechat_rope_precision": precision,
     }
     _positive_int(cfg["layers_hidden"], "n_layer")
-    heads = _positive_int(cfg["num_attention_heads"], "n_head")
+    heads = _positive_int(cfg["attention_heads"], "n_head")
     width = _positive_int(cfg["hidden_size"], "hidden_size")
     _positive_int(cfg.get("vocab"), "vocab")
-    kv_heads = _positive_int(cfg["num_key_value_heads"], "num_key_value_heads")
+    kv_heads = _positive_int(cfg["key_value_heads"], "key_value_heads")
     head_dim = width // heads
     if heads % kv_heads or width % heads or head_dim <= 2 or head_dim % 2:
         raise ValueError("Invalid TeleChat grouped attention geometry")
@@ -53,8 +53,7 @@ def telechat_config(config):
     _positive_float(cfg["layer_norm_epsilon"], "layer_norm_epsilon")
     if cfg["telechat_rope_policy"] not in ("modern", "legacy"):
         raise ValueError("Invalid TeleChat rotary policy")
-    for alias in ("n_head", "n_embed"):
-        cfg.pop(alias, None)
+    cfg.pop("n_embed", None)
     cfg["head_dim"] = head_dim
     return cfg
 
@@ -168,7 +167,7 @@ def _rope_config(config):
             raise ValueError("LongRoPE requires at least two original positions")
         if scale is None:
             scale = math.sqrt(1 + math.log(max(1, factor)) / math.log(original))
-        width = attention_head_dim(config.get("head_dim"), config["hidden_size"], config["num_attention_heads"])
+        width = attention_head_dim(config.get("head_dim"), config["hidden_size"], config["attention_heads"])
         rope.update(original=original, attention_factor=_positive_float(scale, "attention_factor"),
                     factors=tuple(frequency_factors(scaling, name, width) for name in ("short_factor", "long_factor")))
     if kind == "yarn":
@@ -348,7 +347,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
     if not uses_qwen_windows and window is not None:
         _positive_int(window, "sliding_window")
     if family in ("mimo", "qwen2", "qwen3") and any(
-        config.get(key) for key in ("mlp_bias", "num_experts", "num_local_experts", "vision_config")
+        config.get(key) for key in ("mlp_bias", "experts", "local_experts", "vision_config")
     ):
         raise ValueError(f"Standalone{title} requires the dense text decoder")
     if family in ("mistral", "ministral3") and any(
@@ -357,8 +356,8 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
             "attention_bias",
             "mlp_bias",
             "use_qkv_bias",
-            "num_local_experts",
-            "num_experts",
+            "local_experts",
+            "experts",
             "interleaved_sliding_window",
         )
     ):
@@ -384,15 +383,15 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         raise ValueError(f"Unsupported {title} decoder configuration")
     if config.get("pretraining_tp", 1) != 1:
         raise ValueError(f"Standalone{title} requires pretraining_tp=1")
-    for name in ("hidden_size", "intermediate_size", "layers_hidden", "num_attention_heads", "vocab"):
+    for name in ("hidden_size", "intermediate_size", "layers_hidden", "attention_heads", "vocab"):
         _positive_int(config.get(name), name)
     for name in ("attention_bias", "mlp_bias", "tie_word_embeddings"):
         if name in config and type(config[name]) is not bool:
             raise ValueError(f"{name} must be a boolean")
-    hidden, heads = config["hidden_size"], config["num_attention_heads"]
+    hidden, heads = config["hidden_size"], config["attention_heads"]
     default_kv = {"mimo": 32, "mistral": 8, "qwen2": 32, "qwen3": 32}.get(family, heads)
-    configured_kv = config.get("num_key_value_heads", default_kv)
-    kv_heads = _positive_int(heads if configured_kv is None else configured_kv, "num_key_value_heads")
+    configured_kv = config.get("key_value_heads", default_kv)
+    kv_heads = _positive_int(heads if configured_kv is None else configured_kv, "key_value_heads")
     if heads % kv_heads:
         raise ValueError("num_attention_heads must be divisible by num_key_value_heads")
     head_dim = config.get("head_dim", 128 if family == "qwen3" else None)
@@ -478,15 +477,15 @@ def packed_group_size(config):
 
 
 def xverse_config(config):
-    count = config.get("num_experts", 0)
+    count = config.get("experts", 0)
     if type(count) is not int or count < 0:
         raise ValueError("num_experts must be a nonnegative integer")
     top_k = config.get("moe_top_k", 6)
     if count and _positive_int(top_k, "moe_top_k") > count:
         raise ValueError("moe_top_k exceeds num_experts")
-    shared = config.get("num_shared_experts")
+    shared = config.get("shared_experts")
     if shared is not None:
-        _positive_int(shared, "num_shared_experts")
+        _positive_int(shared, "shared_experts")
         if not count:
             raise ValueError("Shared XVERSE experts require routed experts")
     if config.get("sliding_window") is not None or config.get("mlp_bias"):
@@ -525,7 +524,7 @@ def xverse_config(config):
         raise ValueError("xverse_rope_persistent must be a boolean")
     packed = {**config, "xverse_rope_persistent": persistent}
     settings = {
-        **packed, "num_shared_experts": shared, "num_local_experts": count, "num_experts_per_tok": top_k,
+        **packed, "shared_experts": shared, "local_experts": count, "experts_per_token": top_k,
         "rope_parameters": {"rope_type": "default", "rope_theta": theta},
     }
     if count and config.get("architectures") == ["XverseMoeForCausalLM"]:

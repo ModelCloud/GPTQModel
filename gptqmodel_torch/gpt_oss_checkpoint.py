@@ -67,7 +67,7 @@ def _normalize_bank(refs, bank, count, inputs, outputs, *, native, interleaved):
 def normalize_expert_banks(index, config, *, native):
     refs = dict(index.refs)
     width, inner = config["hidden_size"], config["intermediate_size"]
-    count = config["num_local_experts"]
+    count = config["local_experts"]
     for layer in range(config["layers_hidden"]):
         prefix = f"model.layers.{layer}.mlp.experts."
         _normalize_bank(refs, prefix + "gate_up_proj", count, width, 2 * inner, native=native, interleaved=True)

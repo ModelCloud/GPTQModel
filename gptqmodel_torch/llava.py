@@ -46,7 +46,7 @@ class _VisionEmbeddings(nn.Module):
         self.patch = _pair(config["patch_size"])
         self.grid = tuple(size // step for size, step in zip(self.size, self.patch))
         self.class_embedding = nn.Parameter(torch.empty(width))
-        self.patch_embedding = nn.Conv2d(config["num_channels"], width, self.patch, stride=self.patch, bias=False)
+        self.patch_embedding = nn.Conv2d(config["channels"], width, self.patch, stride=self.patch, bias=False)
         self.position_embedding = nn.Embedding(1 + self.grid[0] * self.grid[1], width)
 
     def forward(self, pixels, interpolate):
@@ -73,7 +73,7 @@ class _VisionAttention(nn.Module):
     def __init__(self, config, *, qkv_bias=True, fused_qkv=False, out_bias=True):
         super().__init__()
         width = config["hidden_size"]
-        self.heads = config["num_attention_heads"]
+        self.heads = config["attention_heads"]
         if width % self.heads:
             raise ValueError("CLIP hidden_size must be divisible by num_attention_heads")
         self.qkv = nn.Linear(width, 3 * width, bias=qkv_bias) if fused_qkv else None
@@ -392,7 +392,7 @@ class StandaloneLlava(_ImageTokenDecoder):
             "vocab": 32000,
             "hidden_size": 4096,
             "intermediate_size": 11008,
-            "num_attention_heads": 32,
+            "attention_heads": 32,
             "layers_hidden": 32,
             **text_config,
         }

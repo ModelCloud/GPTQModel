@@ -61,7 +61,7 @@ class _DepthDecoder(nn.Module):
         if depth["model_type"] != "lfm3":
             raise ValueError("LFM3-Omni requires an LFM3 depth decoder")
         width = depth["hidden_size"]
-        self.codebooks = config["num_codebooks"]
+        self.codebooks = config["codebooks"]
         self.depth_linear = nn.Linear(config["text_config"]["hidden_size"], self.codebooks * width)
         self.mask_embedding = nn.Parameter(torch.empty(width))
         self.model = dense_lfm_backbone(depth, bidirectional=True, omni_rotary=True)
@@ -112,10 +112,10 @@ class StandaloneLfm3Omni(StandaloneLfm3Vl):
 
     def __init__(self, config):
         config = {
-            **_SPECIAL_TOKENS, "num_codebooks": 12, "codebook_size": 2017, "audio_eos_code": 2016,
+            **_SPECIAL_TOKENS, "codebooks": 12, "codebook_size": 2017, "audio_eos_code": 2016,
             "interleaved_n_text": 6, "interleaved_n_audio": 12, **config,
         }
-        books = _positive_int(config["num_codebooks"], "num_codebooks")
+        books = _positive_int(config["codebooks"], "codebooks")
         codes = _positive_int(config["codebook_size"], "codebook_size")
         for key in ("interleaved_n_text", "interleaved_n_audio"):
             _positive_int(config[key], key)
@@ -168,7 +168,7 @@ class StandaloneLfm3Omni(StandaloneLfm3Vl):
         return self.model.audio_projector(features), cache
 
     def get_audio_out_embeds(self, codes):
-        books, size = self.config["num_codebooks"], self.config["codebook_size"]
+        books, size = self.config["codebooks"], self.config["codebook_size"]
         if codes.ndim != 2 or codes.size(-1) != books or codes.dtype not in (torch.int32, torch.int64):
             raise ValueError("audio_out_codes must have shape [frames, codebooks] and integer dtype")
         if ((codes < 0) | (codes >= size)).any():
@@ -207,7 +207,7 @@ class StandaloneLfm3Omni(StandaloneLfm3Vl):
         """Generate one frame per hidden state using masked codebook prediction."""
         single = hidden_state.ndim == 1
         hidden = hidden_state.unsqueeze(0) if single else hidden_state
-        books = self.config["num_codebooks"]
+        books = self.config["codebooks"]
         if hidden.ndim != 2 or hidden.shape[-1] != self.config["text_config"]["hidden_size"]:
             raise ValueError("Expected one language hidden state per speech frame")
         if not math.isfinite(temperature) or temperature < 0 or not math.isfinite(repetition_penalty) or repetition_penalty <= 0:

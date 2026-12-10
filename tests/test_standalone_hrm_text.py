@@ -125,7 +125,7 @@ def test_hrm_text_packed_logits_cache_dispatch_and_prefix(tmp_path, kind, device
     reference.load_state_dict(unpack_weights(tensors, kind, 16, torch.float32), strict=True)
     reference.to(device)
     model = load_checkpoint(packed, device=device, dtype=torch.float32)
-    assert model.config["num_layers_per_stack"] == 2 and len(model.layer_windows) == 12
+    assert model.config["layers_per_stack"] == 2 and len(model.layer_windows) == 12
 
     ids = torch.tensor([[1, 7, 9, 3, 18], [0, 6, 20, 14, 2]], device=device)
     token_types = torch.tensor([[1, 1, 1, 0, 0], [0, 1, 1, 0, 0]], device=device)

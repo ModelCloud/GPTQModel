@@ -19,14 +19,14 @@ from .qwen2_vl import _vision_grid, _vision_rotary
 
 def _vision_config(config, text_width):
     settings = {
-        "hidden_size": 1536, "intermediate_size": 4224, "moe_intermediate_size": 2112, "num_attention_heads": 24,
-        "layers_hidden": 42, "num_channels": 3, "patch_size": 14, "spatial_merge_size": 2,
-        "rms_norm_eps": 1e-5, "adapter_out_dim": 5120, "num_local_experts": 64,
+        "hidden_size": 1536, "intermediate_size": 4224, "moe_intermediate_size": 2112, "attention_heads": 24,
+        "layers_hidden": 42, "channels": 3, "patch_size": 14, "spatial_merge_size": 2,
+        "rms_norm_eps": 1e-5, "adapter_out_dim": 5120, "local_experts": 64,
         **config,
     }
     settings["hidden_size"] = config.get("embed_dim", settings["hidden_size"])
-    heads = config.get("num_heads", settings["num_attention_heads"])
-    settings["num_attention_heads"] = _positive_int(heads, "vision num_attention_heads")
+    heads = config.get("attention_heads", settings["attention_heads"])
+    settings["attention_heads"] = _positive_int(heads, "vision num_attention_heads")
     width = _positive_int(settings["hidden_size"], "vision hidden_size")
     count = _positive_int(settings["layers_hidden"], "vision num_hidden_layers")
     merge = _positive_int(settings["spatial_merge_size"], "vision spatial_merge_size")
@@ -50,14 +50,14 @@ def _vision_config(config, text_width):
         else:
             overrides = settings.get("per_layer_config") or {}
             pyramid = [
-                overrides.get(i, overrides.get(str(i), {})).get("num_local_experts", settings["num_local_experts"])
+                overrides.get(i, overrides.get(str(i), {})).get("local_experts", settings["local_experts"])
                 if mode == "sparse" else -1 for i, mode in enumerate(modes)
             ]
     if len(pyramid) != count or any(type(value) is not int or (value != -1 and value < 1) for value in pyramid):
         raise ValueError("Dots 3 Note vision requires an expert count for each block")
     settings["pyramid_num_routed"] = tuple(pyramid)
     settings["topk"] = _positive_int(
-        settings.get("num_experts_per_tok") or settings.get("capacity_factor", 2), "vision num_experts_per_tok",
+        settings.get("experts_per_token") or settings.get("capacity_factor", 2), "vision num_experts_per_tok",
     )
     settings["router_scale"] = _positive_float(
         settings.get("router_scaling_factor") or settings.get("router_scale", 1.0), "vision router_scaling_factor",
@@ -102,7 +102,7 @@ class _Dots3VisionBlock(_VisionBlock):
         nn.Module.__init__(self)
         width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.norm1, self.norm2 = _RMSNorm(width, eps), _RMSNorm(width, eps)
-        self.attn = _Dots3VisionAttention(width, config["num_attention_heads"], qk_norm_eps=eps, bias=config["attention_bias"])
+        self.attn = _Dots3VisionAttention(width, config["attention_heads"], qk_norm_eps=eps, bias=config["attention_bias"])
         self.mlp = _MLP(config, None) if experts < 0 else _Dots3VisionMoE(config, experts)
 
 
@@ -112,10 +112,10 @@ class _Dots3VisionTower(nn.Module):
         config = _vision_config(config, text_width)
         width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.merge = config["spatial_merge_size"]
-        self.head_dim = width // config["num_attention_heads"]
+        self.head_dim = width // config["attention_heads"]
         self.theta = _positive_float((config.get("rope_parameters") or {}).get("rope_theta", 10000.0), "vision rope_theta")
         self.patch_embed = nn.Module()
-        self.patch_embed.proj = nn.Conv2d(config["num_channels"], width, config["patch_size"], stride=config["patch_size"])
+        self.patch_embed.proj = nn.Conv2d(config["channels"], width, config["patch_size"], stride=config["patch_size"])
         self.patch_embed.norm = _RMSNorm(width, eps)
         self.blocks = nn.ModuleList(_Dots3VisionBlock(config, n) for n in config["pyramid_num_routed"])
         self.norm = _RMSNorm(width, eps)
@@ -147,19 +147,19 @@ class _Dots3VisionTower(nn.Module):
 
 def _audio_config(config, text_width):
     settings = {
-        "hidden_size": 1280, "intermediate_size": 5120, "layers_hidden": 32, "num_attention_heads": 20,
+        "hidden_size": 1280, "intermediate_size": 5120, "layers_hidden": 32, "attention_heads": 20,
         "feature_size": 128, "downsample_hidden_size": 480, "hop_length": 160, "attention_bias": True,
         "adapter_out_dim": 5120, **config,
     }
     legacy = settings.get("whisper_config") or {}
     for old, key in (
         ("d_model", "hidden_size"), ("encoder_ffn_dim", "intermediate_size"), ("encoder_layers", "layers_hidden"),
-        ("encoder_attention_heads", "num_attention_heads"), ("num_mel_bins", "feature_size"),
+        ("encoder_attention_heads", "attention_heads"), ("mel_bins", "feature_size"),
     ):
         settings[key] = _positive_int(legacy.get(old, settings[key]), "audio " + key)
     width = settings["hidden_size"]
     if (
-        width % settings["num_attention_heads"]
+        width % settings["attention_heads"]
         or settings.get("adapter_input_size", settings.get("whisper_adapter_in_dim", width)) != width
         or settings.get("whisper_adapter_out_dim", settings["adapter_out_dim"]) != text_width
         or any(settings.get(key, True) is not True for key in ("use_conv2d_stem", "use_rope", "use_rms_norm"))
@@ -173,7 +173,7 @@ def _audio_config(config, text_width):
 class _Dots3AudioAttention(nn.Module):
     def __init__(self, config):
         super().__init__()
-        width, heads, bias = config["hidden_size"], config["num_attention_heads"], config["attention_bias"]
+        width, heads, bias = config["hidden_size"], config["attention_heads"], config["attention_bias"]
         self.head_dim = width // heads
         self.q_proj = nn.Linear(width, width, bias=bias)
         self.k_proj = nn.Linear(width, width, bias=False)
@@ -219,7 +219,7 @@ class _Dots3AudioTower(nn.Module):
         self.adapter.fc2 = nn.Linear(text_width, text_width)
         rotary = config.get("rope_parameters") or {}
         self.rope = {"type": "default", "theta": _positive_float(rotary.get("rope_theta", 10000.0), "audio rope_theta")}
-        head_dim = width // config["num_attention_heads"]
+        head_dim = width // config["attention_heads"]
         self.rotary_width = int(head_dim * rotary.get("partial_rotary_factor", 0.5))
         if not 0 < self.rotary_width <= head_dim or self.rotary_width % 2:
             raise ValueError("Dots 3 Note audio rotary width must contain complete pairs")

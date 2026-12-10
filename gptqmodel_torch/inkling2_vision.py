@@ -61,7 +61,7 @@ class Inkling2LoopVisionRotary(nn.Module):
 class Inkling2LoopVisionAttention(nn.Module):
     def __init__(self, config: Any):
         super().__init__()
-        self.num_heads = config.num_attention_heads
+        self.num_heads = config.attention_heads
         self.head_dim = config.head_dim
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
@@ -195,7 +195,7 @@ class Inkling2LoopVisionEmbeddings(nn.Module):
         self.merge_size = config.spatial_merge_size
         self.grid_size = config.posemb_grid_size
         self.patch_embedding = nn.Linear(
-            config.num_channels * config.patch_size**2, config.hidden_size, bias=False
+            config.channels * config.patch_size**2, config.hidden_size, bias=False
         )
         self.position_embedding = nn.Embedding(config.posemb_grid_size**2, config.hidden_size)
         self.class_embedding = nn.Parameter(torch.zeros(config.hidden_size))

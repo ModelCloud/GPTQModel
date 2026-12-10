@@ -40,7 +40,7 @@ class _XverseExperts(SparseExpertMLP):
     def __init__(self, config, group):
         super().__init__(config, group, renormalize=False, stable_routing=False)
         self.shared_experts = None
-        shared = config["num_shared_experts"]
+        shared = config["shared_experts"]
         if shared is not None:
             self.shared_experts = _MLP({**config, "intermediate_size": shared * config["intermediate_size"]}, group)
 
@@ -80,11 +80,11 @@ class StandaloneXverse(_StandaloneDecoder):
 
     def __init__(self, config):
         self.packed_config, settings, self.original_length, self.dispatch_full_prefill, self.rope_factor = xverse_config(config)
-        count = settings["num_local_experts"]
+        count = settings["local_experts"]
         self.layer_class = _XverseMoeLayer if count else _XverseLayer
         self.norm_class = self.layer_class.norm_class
         super().__init__(settings)
-        if self.head_dim * settings["num_attention_heads"] != settings["hidden_size"]:
+        if self.head_dim * settings["attention_heads"] != settings["hidden_size"]:
             raise ValueError("XVERSE head dimensions must cover hidden_size")
         if self.dispatch_full_prefill and self.head_dim <= 2:
             raise ValueError("XVERSE 256K requires a head dimension greater than two")
