@@ -11,7 +11,7 @@ from transformers.utils.generic import is_flash_attention_requested, merge_with_
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.log_mel_encoder import log_mel_frames, spatial_audio_attention_lengths
+from gptqmodel_torch.log_mel_encoder import chunk_log_mel_frames, log_mel_frames, spatial_audio_attention_lengths
 
 from .qwen2.modeling_qwen2 import Qwen2PreTrainedModel, eager_attention_forward
 from .whisper.modeling_whisper import sinusoids
@@ -151,9 +151,7 @@ class OmniAudioEncoder(Qwen2PreTrainedModel):
         frame_lengths = feature_lens.tolist()
         chunk_frames = self.audio_window.chunk_frames
         recordings = input_features.transpose(0, 1).split(frame_lengths)
-        chunks = [chunk for segment in recordings for chunk in segment.split(chunk_frames)]
-        padded = nn.utils.rnn.pad_sequence(chunks, batch_first=True).transpose(1, 2)
-        chunk_lengths = [chunk.size(0) for chunk in chunks]
+        padded, chunk_lengths = chunk_log_mel_frames(recordings, chunk_frames)
         hidden = self._encode_chunks(padded, chunk_lengths)
         stride = 8 if self.spatial_conv else 2
         lengths = [(length + stride - 1) // stride for length in chunk_lengths]

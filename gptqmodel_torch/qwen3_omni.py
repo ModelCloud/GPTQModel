@@ -8,9 +8,15 @@ from torch.nn import functional as F
 from torch.nn.utils.rnn import pad_sequence
 
 from .activations import ACT2FN
-from .log_mel_encoder import _AudioLayer, audio_sinusoids, spatial_audio_attention_lengths, spatial_audio_token_count
+from .log_mel_encoder import (
+    _AudioLayer,
+    audio_sinusoids,
+    chunk_log_mel_frames,
+    spatial_audio_attention_lengths,
+    spatial_audio_token_count,
+)
 from .mixtral import normalize_expert_index
-from .qwen2_5_omni import _audio_chunks, _OmniThinker
+from .qwen2_5_omni import _OmniThinker
 from .qwen3_vl import Qwen3VisionTower, _MoeText
 from .qwen3_vl_ops import Qwen3OmniMoeVisionPatchMerger
 from .qwen_config import qwen3_omni_config
@@ -43,7 +49,7 @@ class _SpatialAudioEncoder(nn.Module):
         return [spatial_audio_token_count(length, self.audio_window.chunk_frames) for length in lengths]
 
     def forward(self, recordings):
-        padded, lengths = _audio_chunks(recordings, self.audio_window.chunk_frames)
+        padded, lengths = chunk_log_mel_frames(recordings, self.audio_window.chunk_frames)
         encoded = []
         for x in padded[:, None].to(self.conv2d1.weight).split(self.conv_chunksize):
             x = F.gelu(self.conv2d1(x))
