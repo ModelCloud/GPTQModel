@@ -367,8 +367,8 @@ class Gemma4UnifiedMultimodalEmbedder(nn.Module):
 class Gemma4UnifiedVisionEmbedder(nn.Module):
     def __init__(self, vision, text):
         super().__init__()
-        width = vision.mm_embed_dim
-        self.pos_embedding = nn.Parameter(torch.empty(vision.mm_posemb_size, 2, width))
+        width = vision.patch_embedding.embedding_dim
+        self.pos_embedding = nn.Parameter(torch.empty(vision.patch_embedding.positions, 2, width))
         patch_size = 3 * (vision.patch_size * vision.pooling_kernel_size) ** 2
         self.patch_ln1 = nn.LayerNorm(patch_size)
         self.patch_dense = nn.Linear(patch_size, width)

@@ -25,12 +25,12 @@ class _Projection(nn.Module):
 class _Vision(nn.Module):
     def __init__(self, cfg, text_width):
         super().__init__()
-        width = cfg.get("mm_embed_dim", 3840)
+        width = cfg["patch_embedding"].embedding_dim
         patch = 3 * (cfg.get("patch_size", 16) * cfg.get("pooling_kernel_size", 3)) ** 2
         self.patch_ln1 = nn.LayerNorm(patch)
         self.patch_dense = nn.Linear(patch, width)
         self.patch_ln2 = nn.LayerNorm(width)
-        self.pos_embedding = nn.Parameter(torch.empty(cfg.get("mm_posemb_size", 1120), 2, width))
+        self.pos_embedding = nn.Parameter(torch.empty(cfg["patch_embedding"].positions, 2, width))
         self.pos_norm = nn.LayerNorm(width)
         self.multimodal_embedder = _Projection(width, text_width, cfg.get("rms_norm_eps", 1e-6))
 

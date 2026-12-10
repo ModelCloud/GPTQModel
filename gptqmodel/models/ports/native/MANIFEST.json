@@ -448,7 +448,7 @@
   "status": "verbatim"
  },
  "gemma4_unified/configuration_gemma4_unified.py": {
-  "sha256": "99a1d3d5a5b786771ce4751d01e08309099ecd27904ebf2a6a6df6ba19545330",
+  "sha256": "93bb9680cc81ebd790564a6d650842103669f5528fa767f7e68231f7a4292f2c",
   "status": "patched"
  },
  "gemma4_unified/feature_extraction_gemma4_unified.py": {
