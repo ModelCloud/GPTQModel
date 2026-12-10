@@ -154,21 +154,28 @@ class NfxDeviceLinear(NativeLinear):
         mod = self.load_kernel()
         if x.dtype != self.dtype:
             raise TypeError(f"expected {self.dtype} activations, got {x.dtype}")
-        if x.ndim != 2 or x.shape[1] != self.in_features or x.device != self.packed.device:
-            raise ValueError("expected [M, K] activations on the packed weight device")
+        if x.ndim < 1 or x.shape[-1] != self.in_features or x.device != self.packed.device:
+            raise ValueError("expected activations with final dimension K on the packed weight device")
+        shape = (*x.shape[:-1], self.out_features)
+        x = x.reshape(-1, self.in_features)
         full_precision = self.dtype == torch.float64 or (
             torch.get_float32_matmul_precision() == "highest"
             and not torch.is_autocast_enabled(x.device.type)
         )
         if self.fast and x.shape[0] >= self.fast_min_rows and full_precision:
-            return torch.nn.functional.linear(x, self.decode(), self.bias)
+            return torch.nn.functional.linear(x, self.decode(), self.bias).reshape(shape)
         x = x.contiguous()
+        if x.data_ptr() % 16:
+            # An offset view can be contiguous yet unaligned for vector loads.
+            x = x.clone()
         bias = self.bias
         if bias is None:
             bias = torch.zeros(self.out_features, dtype=self.dtype, device=x.device)
         if self.dtype == torch.float32:
-            return mod.linear28(x, self.packed, self.escapes, self.exp_base, bias, self.mtile)
-        return mod.linear57(x, self.packed, self.escapes, self.exp_base, bias, self.mtile, *self._linear57_options)
+            out = mod.linear28(x, self.packed, self.escapes, self.exp_base, bias, self.mtile)
+        else:
+            out = mod.linear57(x, self.packed, self.escapes, self.exp_base, bias, self.mtile, *self._linear57_options)
+        return out.reshape(shape)
 
 
 __all__ = ["NfxDeviceLinear", "available"]

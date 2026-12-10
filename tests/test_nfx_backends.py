@@ -56,3 +56,11 @@ def test_large_batch_preserves_dtype_with_autocast(layer_type, device):
         result = layer(x)
     assert result.dtype == torch.float32
     torch.testing.assert_close(result.cpu(), x.cpu() @ weight.T, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("layer_type,device", BACKENDS)
+def test_batched_offset_activations(layer_type, device):
+    weight = torch.randn(11, 16)
+    layer = layer_type.from_weight(weight.to(device))
+    x = torch.randn(97, device=device)[1:].view(2, 3, 16)
+    torch.testing.assert_close(layer(x).cpu(), x.cpu() @ weight.T, rtol=1e-5, atol=1e-5)
