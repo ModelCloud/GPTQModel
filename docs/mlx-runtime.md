@@ -992,3 +992,20 @@ built and before the converted `config.json` is written:
 A `rope_parameters` mapping without `rope_theta` logs a warning instead of
 silently accepting mlx-lm's 10000 default. `qwen3` configs are left untouched
 because their `ModelArgs` read the nested form directly.
+
+## Reference-only quantization modules
+
+Two modules under `gptqmodel/quantization/` implement an MLX algorithm but are
+**not imported by the quantization pipeline**. They are kept as reference
+implementations and exercised only by their own tests and benchmarks, so their
+presence must not be read as "this method is MLX-accelerated on Apple silicon".
+
+| Module | State | Why it is not wired |
+| --- | --- | --- |
+| `mlx_gptaq.py` | reference only | Superseded by the row-parallel Metal block update used by `gptaq.py` (`_mlx_gptaq_block_supported`). The whole-weight MLX pass runs the inter-group propagation in MLX while the production path keeps it in Torch, so the two disagree by up to ~3.7e-7 once the propagation spans groups. |
+| `mlx_exl3_pipeline.py` | reference only | `gptqmodel/looper/exllamav3_processor.py` rejects non-CUDA targets (`EXL3 quantization requires CUDA/HIP execution.`). The module matches a Torch reimplementation, not the CUDA trellis, so enabling it would make an EXL3 checkpoint depend on the host that produced it. |
+
+Wiring either one is a checkpoint-reproducibility decision, not a dispatch
+change: a quantized EXL3 or GPTAQ checkpoint must decode identically regardless
+of the host that quantized it. Until that is settled, the CUDA/Torch paths
+remain the only production encoders.

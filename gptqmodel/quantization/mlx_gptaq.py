@@ -3,8 +3,10 @@
 
 """Reference MLX GPTAQ weight correction and group quantization.
 
-On Apple Silicon, eligible production GPTAQ layers use the row-parallel Metal
-block update with Torch propagation.
+Not imported by the quantization pipeline. On Apple Silicon, eligible
+production GPTAQ layers use the row-parallel Metal block update with Torch
+propagation; this whole-weight pass keeps the inter-group propagation in MLX
+and is not bit-identical to it. See ``docs/mlx-runtime.md``.
 """
 
 from functools import lru_cache

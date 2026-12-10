@@ -1,9 +1,11 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-"""Standalone MLX EXL3 encoder used by direct tests and benchmarks.
+"""Reference MLX EXL3 encoder used by direct tests and benchmarks.
 
-EXL3 quantization through GPTQModel.quantize() requires CUDA or HIP.
+Not imported by the quantization pipeline: EXL3 quantization through
+``GPTQModel.quantize()`` requires CUDA or HIP. See ``docs/mlx-runtime.md`` for
+the checkpoint-reproducibility reason it is not wired for Apple silicon.
 """
 
 import math
