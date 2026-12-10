@@ -4,13 +4,12 @@
 
 import torch
 from torch import nn
-from torch.nn.utils.rnn import pad_sequence
 
 from .activations import ACT2FN
 from .checkpoint import rename_checkpoint_prefixes
 from .llama import _positive_float
 from .llava import _ImageTokenDecoder
-from .log_mel_encoder import _AudioLayer, audio_sinusoids, log_mel_convolutions, log_mel_frames
+from .log_mel_encoder import _AudioLayer, audio_sinusoids, chunk_log_mel_frames, log_mel_convolutions, log_mel_frames
 from .qwen2_vl import (
     _cached_media_delta,
     _merged_coordinates,
@@ -21,11 +20,6 @@ from .qwen2_vl import (
 )
 from .qwen3_vl_ops import merge_deepstack
 from .qwen_config import qwen25_omni_config
-
-
-def _audio_chunks(recordings, chunk_frames):
-    chunks = [chunk for frames in recordings for chunk in frames.split(chunk_frames)]
-    return pad_sequence(chunks, batch_first=True).transpose(1, 2), [chunk.size(0) for chunk in chunks]
 
 
 class _ChunkedAudioEncoder(nn.Module):
@@ -47,7 +41,7 @@ class _ChunkedAudioEncoder(nn.Module):
 
     def forward(self, recordings):
         sizes = [(frames.size(0) + 1) // 2 for frames in recordings]
-        padded, chunk_lengths = _audio_chunks(recordings, self.audio_window.chunk_frames)
+        padded, chunk_lengths = chunk_log_mel_frames(recordings, self.audio_window.chunk_frames)
         x = log_mel_frames(padded.to(self.conv1.weight), self.conv1, self.conv2, frame_lengths=chunk_lengths)
         frame_index = torch.arange(x.size(1), device=x.device)
         x = x + audio_sinusoids(x.size(1), x.size(-1), x.device).to(x)
