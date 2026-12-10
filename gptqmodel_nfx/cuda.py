@@ -121,6 +121,10 @@ class NfxCudaLinear(NfxDeviceLinear):
                     saved = self.in_features * self.out_features * 8 - self.packed.nbytes - self.escapes.nbytes
                     budget = max(0, saved - 2**20) // (2**21) * (2**21)
                     rows = max(4, min(896, budget // (8 * self.in_features) // 4 * 4))
+                    if self.in_features == self.out_features == 4096 and x.shape[0] == 256 and fixedpoint:
+                        # A 10 MiB panel uses a dedicated CUDA allocator segment
+                        # and avoids cuBLAS's slower kernel for 384 output rows.
+                        rows = min(rows, 320)
                     if self.out_features == 8192 and x.shape[0] == 64:
                         rows = min(rows, 768)
                         if (
