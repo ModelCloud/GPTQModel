@@ -167,6 +167,8 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
             for tower in result["vision_backbone_kwargs"]
         ]
     submodels = _SUBMODELS
+    if family == "molmo3":
+        submodels = submodels | {"adapter_config"}
     if family == "blt":
         submodels = submodels | {"decoder_config", "global_config", "patcher_config"}
     for key in submodels.intersection(result):
