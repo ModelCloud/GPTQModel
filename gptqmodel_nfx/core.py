@@ -90,9 +90,14 @@ def _pack_fixed(values: torch.Tensor, width: int) -> torch.Tensor:
     The count and width must make a byte-aligned group; callers guarantee it.
     """
 
+    np = None
     if values.device.type == "cpu":
-        import numpy as np
+        try:
+            import numpy as np
+        except ImportError:
+            pass
 
+    if np is not None:
         # The wire takes each field MSB first, then places successive bits LSB
         # first in each byte. NumPy's byte packing avoids an int64 per bit.
         nbytes = next(size for size in (1, 2, 4, 8) if width <= size * 8)
@@ -185,7 +190,7 @@ def encode_matrix(
     spec: NFXSpec,
     exp_base: int | None = None,
     *,
-    chunk_groups: int = 1 << 18,
+    chunk_groups: int = 8192,
 ) -> tuple[torch.Tensor, torch.Tensor, int]:
     """Encode a ``[N, K]`` matrix to ``(packed, escapes, exp_base)``.
 
