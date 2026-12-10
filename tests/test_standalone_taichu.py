@@ -96,3 +96,17 @@ def test_taichu_packed_layout_and_media_dispatch(tmp_path, mode, ps, device):
         for label, token, _ in dispatch.step():
             got[label].append(token)
     assert list(got.values()) == reference_tokens
+
+    if mode == "gptq_v2":
+        padded = torch.nn.functional.pad(ids, (3, 0))
+        keep = torch.nn.functional.pad(torch.ones_like(ids), (3, 0))
+        options = {**media, "mm_token_type_ids": torch.nn.functional.pad(media["mm_token_type_ids"], (3, 0))}
+        token = torch.tensor([[8]], device=device)
+        with eager_torch_ssm_kernels():
+            target = ref(padded, **options, attention_mask=keep, use_cache=True)
+            result = run(padded, **options, attention_mask=keep, use_cache=True)
+            for width in (1, 2):
+                continued = torch.nn.functional.pad(keep, (0, width), value=1)
+                target = ref(token, attention_mask=continued, cache=target.past_key_values, use_cache=True)
+                result = run(token, attention_mask=continued, cache=result.cache, use_cache=True)
+                torch.testing.assert_close(result.logits, target.logits, atol=5e-5, rtol=3e-4)

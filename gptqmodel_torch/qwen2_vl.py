@@ -451,9 +451,12 @@ class StandaloneQwen2VL(_ImageTokenDecoder):
                 position_ids, delta = self._positions(
                     input_ids, mm_token_type_ids, attention_mask, image_grid_thw, video_grid_thw, second_per_grid_ts
                 )
-            elif (delta := _cached_media_delta(cache)) is not None:
+                if delta is not None and attention_mask is not None:
+                    # Translate the logical rotary delta to the physical cache offset once.
+                    delta = delta - (~attention_mask.bool()).sum(-1, keepdim=True)
+            elif (cached_delta := _cached_media_delta(cache)) is not None:
                 start = cache.get_seq_length()
-                position_ids = start + torch.arange(input_ids.size(1), device=x.device) + delta
+                position_ids = start + torch.arange(input_ids.size(1), device=x.device) + cached_delta
         layer_inputs = {**self._token_inputs(input_ids), **decoder_inputs}
         if deepstack:
             active, levels = merge_deepstack(x, deepstack)
