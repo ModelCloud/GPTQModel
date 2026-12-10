@@ -4,6 +4,8 @@
 
 import torch
 
+from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
+from gptqmodel_torch.attention import expanded_eager_attention as eager_attention_forward
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
@@ -27,3 +29,6 @@ def load_balancing_loss_func(gate_logits, num_experts=None, top_k=2, attention_m
 
     denominator = tokens if valid is None else valid.sum() * len(gate_logits)
     return (counts / denominator * (mass / denominator)).sum() * num_experts
+
+
+__all__ = ["apply_rotary_pos_emb", "eager_attention_forward", "load_balancing_loss_func", "repeat_kv", "rotate_half"]
