@@ -19,7 +19,10 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from gptqmodel_torch.hunyuan_patch_grid import PatchGridConfig
+
 from ...configuration import ModelingConfig
+from ...configuration_group import GroupedConfigMixin
 from ..decoder_geometry import InferredHeadDim
 
 
@@ -30,7 +33,7 @@ from ..decoder_geometry import InferredHeadDim
     checkpoint="tencent/HunyuanOCR",
 )
 @strict
-class HunYuanVLVisionConfig(ModelingConfig):
+class HunYuanVLVisionConfig(GroupedConfigMixin, ModelingConfig):
     r"""
     interpolate_mode (`str`, *optional*, defaults to `"bilinear"`):
         Interpolation mode used when resizing learned patch positional embeddings to match the current image grid.
@@ -57,6 +60,8 @@ class HunYuanVLVisionConfig(ModelingConfig):
     1152
     ```"""
 
+    config_groups = {"patch_grid": PatchGridConfig}
+    PatchGridConfig = PatchGridConfig
     model_type = "hunyuan_vl_vision"
     base_config_key = "vision_config"
     attribute_map = {"attention_heads": "num_attention_heads", "layer_norm_eps": "rms_norm_eps"}

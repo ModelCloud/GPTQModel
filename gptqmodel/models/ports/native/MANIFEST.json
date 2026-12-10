@@ -760,7 +760,7 @@
   "status": "verbatim"
  },
  "hunyuan_vl/configuration_hunyuan_vl.py": {
-  "sha256": "e802340abf98096d96fc65ece6ab4d8b43440ec80c20112ab143fe4fd1453aa1",
+  "sha256": "21c7dddaae36e73f9eefea50429936fd33688ce2184c726c6060a3b9be33e041",
   "status": "patched"
  },
  "hunyuan_vl/image_processing_hunyuan_vl.py": {

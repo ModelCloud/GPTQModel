@@ -12,6 +12,7 @@ from .gemma3n_altup_config import AltUpConfig
 from .gemma3n_conformer_config import ConformerAttentionConfig, SubsamplingConvConfig
 from .gemma4_window_config import AudioWindowConfig
 from .gemma_ple_config import GemmaPleConfig
+from .hunyuan_patch_grid import PatchGridConfig
 from .hybrid_mamba_config import JambaMixerConfig, ZambaMixerConfig
 from .inkling2_loop_config import InklingLoopConfig, SinglePassConfig
 from .inkling_sliding import Inkling2LoopSlidingAttentionConfig, Inkling2SlidingAttentionConfig, SlidingAttentionConfig
@@ -154,6 +155,10 @@ def _model_counts(result, family, section, parent, source, checkpoint):
 def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, section_name=None, parent=None):
     result = config.copy()
     family = family or config.get("model_type")
+    if family in {"hunyuan_vl_vision", "hy_v4_vl_vision"} or (
+        section_name == "vision_config" and parent in {"hunyuan_vl", "hy_v4_vl"}
+    ):
+        PatchGridConfig.translate(result, "patch_grid", checkpoint=checkpoint, source=source)
     if family == "raon1_mini":
         from .raon1_mini_config import RaonDeltaAttentionConfig
 

@@ -315,7 +315,7 @@ class _PatchEmbedding(HunYuanVLVisionPatchEmbed):
 
     def interpolate_pos_encoding(self, embeddings, height, width):
         # The released encoder samples the learned position grid with a 0.1-patch resize offset.
-        edge = self.config.max_image_size // self.config.patch_size
+        edge = self.config.patch_grid.patches_per_edge
         table = self.position_embedding.weight[1:].reshape(edge, edge, -1).permute(2, 0, 1)[None]
         table = F.interpolate(
             table.float(),
@@ -331,7 +331,7 @@ class _PatchMerger(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.before_rms = DeepseekV32RMSNorm(config.hidden_size, config.rms_norm_eps)
-        merge = config.spatial_merge_size
+        merge = config.patch_grid.merge_edge
         self.proj_conv = nn.Conv2d(config.hidden_size, config.hidden_size * merge**2, merge, merge)
         self.proj_out = nn.Conv2d(config.hidden_size * merge**2, config.out_hidden_size, 1)
         self.image_newline = nn.Parameter(torch.zeros(config.out_hidden_size))
@@ -354,7 +354,7 @@ class HYV4VLVisionModel(TypedPreTrainedModel):
         self.post_init()
 
     def forward(self, pixel_values, grid_thw, **kwargs):
-        patches = pixel_values.reshape(-1, self.embeddings.patch_embedding.in_channels * self.config.patch_size**2)
+        patches = pixel_values.reshape(-1, self.embeddings.patch_embedding.in_channels * self.config.patch_grid.patch_edge**2)
         frames = [(h, w) for t, h, w in grid_thw.tolist() for _ in range(t)]
         lengths = [h * w for h, w in frames]
         inputs = patches.split(lengths)
@@ -384,7 +384,7 @@ class HYV4VLModel(TypedPreTrainedModel):
 
     def get_image_features(self, pixel_values, image_grid_thw, **kwargs):
         encoded = self.vision_tower(pixel_values, image_grid_thw, **kwargs)
-        merge = self.config.vision_config.spatial_merge_size
+        merge = self.config.vision_config.patch_grid.merge_edge
         counts = [(t * (h // merge) * (w // merge + 1)) for t, h, w in image_grid_thw.tolist()]
         encoded.pooler_output = encoded.pooler_output.squeeze(0).split(counts)
         return encoded
@@ -403,7 +403,7 @@ class HYV4VLModel(TypedPreTrainedModel):
         b, t = input_ids.shape
         positions = input_ids.new_ones(3, b, t)
         deltas = input_ids.new_zeros(b, 1)
-        merge = self.config.vision_config.spatial_merge_size
+        merge = self.config.vision_config.patch_grid.merge_edge
         for batch in range(b):
             chunks = []
             offset = 0
