@@ -304,3 +304,65 @@ class Lfm3OmniConfig(PreTrainedConfig):
 
 
 __all__ = ["Lfm3OmniConfig", "Lfm3OmniEncoderConfig"]
+
+
+# `GenerationConfig` fields the text/speech mode machine does not implement, with their inert values
+_UNSUPPORTED_GENERATION_FIELDS = {
+    "min_length": 0,
+    "min_new_tokens": None,
+    "max_time": None,
+    "stop_strings": None,
+    "early_stopping": False,
+    "penalty_alpha": None,
+    "dola_layers": None,
+    "use_cache": True,
+    "cache_implementation": None,
+    "cache_config": None,
+    "prefill_chunk_size": None,
+    "typical_p": 1.0,
+    "epsilon_cutoff": 0.0,
+    "eta_cutoff": 0.0,
+    "diversity_penalty": 0.0,
+    "length_penalty": 1.0,
+    "no_repeat_ngram_size": 0,
+    "bad_words_ids": None,
+    "force_words_ids": None,
+    "renormalize_logits": False,
+    "remove_invalid_values": False,
+    "top_h": None,
+    "encoder_repetition_penalty": 1.0,
+    "use_mtp": None,
+    "constraints": None,
+    "forced_bos_token_id": None,
+    "forced_eos_token_id": None,
+    "exponential_decay_length_penalty": None,
+    "suppress_tokens": None,
+    "begin_suppress_tokens": None,
+    "sequence_bias": None,
+    "token_healing": False,
+    "guidance_scale": None,
+    "watermarking_config": None,
+    "output_attentions": False,
+    "output_hidden_states": False,
+    "output_scores": False,
+    "output_logits": None,
+    "encoder_no_repeat_ngram_size": 0,
+    "prompt_lookup_num_tokens": None,
+    "assistant_early_exit": None,
+    "compile_config": None,
+}
+
+
+def normalize_speech_generation(config, model_name, **overrides):
+    """Resolve the speech settings on the generation call's private config copy."""
+    unsupported = sorted(
+        key for key, inert in _UNSUPPORTED_GENERATION_FIELDS.items()
+        if getattr(config, key, inert) not in (inert, None)
+    )
+    if unsupported:
+        raise ValueError(f"{model_name}.generate does not implement {unsupported}; see its docstring for the supported fields")
+    defaults = {"audio_repetition_window": 64, "text_repetition_window": 32}
+    for key, value in overrides.items():
+        if value is None:
+            value = getattr(config, key, None)
+        setattr(config, key, defaults.get(key) if value is None else value)
