@@ -365,3 +365,10 @@ def test_qwen4_ple_config_preserves_checkpoint_geometry():
     text["ple"].layer_ids.append(2)
     assert checkpoint_dimensions(runtime, source=source)["text_config"]["ple_layer_ids"] == [3, 1, 2]
     assert source["text_config"]["ple_layer_ids"] == [3, 1]
+
+    implicit = {"model_type": "qwen4_moe_text", "hidden_size": 64, "ple_embed_dim": None}
+    grouped = model_dimensions(implicit)
+    assert grouped["ple"].embed_dim == 64
+    assert checkpoint_dimensions(grouped, source=implicit) == implicit
+    with pytest.raises(ValueError, match="Conflicting"):
+        model_dimensions({**implicit, "ple": {"embed_dim": 16}})
