@@ -88,6 +88,16 @@ def checkpoint_dimensions(config, *, source=None):
     return _dimensions(config, True, source)
 
 
+def dispatch_vocab(config):
+    """Read a normalized standalone mapping or the external generation framework ABI."""
+    return config["vocab"] if isinstance(config, dict) else config.vocab_size
+
+
+def dispatch_layers_hidden(config):
+    """Read a normalized standalone mapping or the external generation framework ABI."""
+    return config["layers_hidden"] if isinstance(config, dict) else config.num_hidden_layers
+
+
 class StandaloneConfigBoundary(type):
     """Normalize direct construction of a standalone model before its family initializer."""
 
