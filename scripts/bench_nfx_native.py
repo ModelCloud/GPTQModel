@@ -7,7 +7,7 @@ Examples (from the checkout):
     PYTHONPATH=. python scripts/bench_nfx_native.py hip --k 8192 --n 8192 --rows 1 --variants
     PYTHONPATH=. python scripts/bench_nfx_native.py cpu --threads 4 --cpu-list 0 1 2 3
 
-Effective GB/s counts one read of each input (including packed weights and
+Logical GB/s counts one read of each input (including packed weights and
 escapes) and one output write. Cached reads and transient decode buffers can
 make this differ from DRAM bandwidth. Packing, JIT and accuracy checks are untimed.
 """
@@ -104,8 +104,9 @@ def benchmark(args, device, dtype):
             native = make_layer(fp32_mode="native")
             compensated = make_layer(fp32_mode="compensated")
     print(f"\n### NF{28 if dtype == torch.float32 else 57} ({len(escapes)} escape groups)\n")
-    print("| M | K | N | Path | TFLOPS | Effective GB/s | Speedup | Max abs vs CPU FP64 | Relative L2 vs CPU FP64 |")
-    print("|---:|---:|---:|---|---:|---:|---:|---:|---:|")
+    print("| M | K | N | Path | TFLOPS | Logical bytes/forward | µs/forward | Logical GB/s | Speedup |"
+          " Max abs vs CPU FP64 | Relative L2 vs CPU FP64 |")
+    print("|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|")
     decimal_rows = []
     for m in args.rows:
         xc = inputs[:m]
@@ -128,7 +129,7 @@ def benchmark(args, device, dtype):
             def decode_linear(x=x):
                 return F.linear(x, layer.decode(), b)
 
-            paths.append(("decode + GEMM", decode_linear, packed_bytes))
+            paths.append(("decode + GEMM", decode_linear, default_bytes))
             if dd is not None:
                 paths.append(("double-double", partial(dd, x), packed_bytes))
             if native is not None:
@@ -145,7 +146,7 @@ def benchmark(args, device, dtype):
             traffic = weight_bytes + x.nbytes + b.nbytes + m * n * x.element_size()
             error = result - reference
             print(f"| {m} | {k} | {n} | {name} | {2 * m * k * n / seconds / 1e12:.4f} |"
-                  f" {traffic / seconds / 1e9:.1f} | {dense_time / seconds:.3f}× |"
+                  f" {traffic} | {seconds * 1e6:.3f} | {traffic / seconds / 1e9:.1f} | {dense_time / seconds:.3f}× |"
                   f" {error.abs().max().item():.2e} | {error.norm().item() / reference.norm().item():.2e} |", flush=True)
             if args.decimal_samples:
                 decimal_rows.append((m, name, len(exact), ((result[indices] - exact).norm() / exact.norm()).item()))

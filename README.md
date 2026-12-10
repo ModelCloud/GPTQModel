@@ -35,6 +35,8 @@
 
 **7.15.0** · Unreleased
 
+- **NF28 and NF57** store FP32 and FP64 weights losslessly and support packed linear inference on CPU, CUDA, ROCm and MLX/Metal. The main payload uses 28 or 57 bits per weight, plus escapes. [Formats and kernels](gptqmodel_ext/nfx/README.md)
+
 - **LLVQ** adds native 2-bit Leech-lattice shape–gain checkpoints, attention-sink exclusion during calibration, and accelerated CUDA encoding and inference. On NVIDIA GB10, balanced quantization of Llama 3.2 1B fell from 42m07s to 9m30s with identical checkpoint tensors. [LLVQ](docs/llvq.md) · [Benchmark](https://github.com/ModelCloud/GPTQModel/pull/6869)
 - **Standalone PyTorch** runs checkpoint conversion, packed inference, calibrated GPTQ, and continuous decoding for **249 model types** without installing Transformers, adding A.X-K2, Klear, ZAYA1, LongCat Flash, MiMo V2 / V2.5 / V2.5-Pro, HY-V4, Beam, ChatGLM3, GIT, MOSS, OmniASR, GLM-ASR, Voxtral, CPM-Ant, OLMo Hybrid, GLM-4V, RecurrentGemma, JetMoE, XLNet, Zamba2, and Nemotron-H Puzzle. [Coverage matrix](docs/standalone-transformers-coverage.md)
 - **Checkpoints** convert released block-FP8 DeepSeek V3, Kimi K2, LongCat Flash and A.X-K2 sources, plus per-channel FP8 Beam, to 4-bit without materializing the FP8 weights — including LongCat's unindexed companion scales and MiMo V2's rank-interleaved fused QKV rows. [FP8 block-scale decode](docs/fp8-block-scale-decode.md)
@@ -726,7 +728,8 @@ details are available in the [citation reference](https://github.com/ModelCloud/
 | [CPTC](docs/cptc.md) | Muhammed Fatih Balın | [Paper](https://arxiv.org/abs/2611.22019) |
 | [FITQ](docs/fitq.md) | Morrowmake | [Specification](https://github.com/Morrowmake/fitq) |
 | [YAQA (CPTC calibration)](docs/cptc.md#yaqa-calibration) | Albert Tseng, Zhaofeng Sun, and Christopher De Sa | [Paper](https://arxiv.org/abs/2505.22988) · [Code](https://github.com/Cornell-RelaxML/yaqa-quantization) |
-| [NF12 / NyoomFloat12](https://github.com/ModelCloud/GPTQModel/wiki/NF12) | Liberman et al., Together AI | [Research and codec](https://github.com/dphnAI/nf12) |
+| [NF28 / NF57](gptqmodel_ext/nfx/README.md) | Qubitium (ModelCloud), FP32 and FP64 formats and GPT-QModel inference kernels | [Design and prior work](gptqmodel_ext/nfx/README.md#credits-and-prior-work) |
+| [NF12 / NyoomFloat12](https://github.com/ModelCloud/GPTQModel/wiki/NF12) | Liberman, Fang, Zhang, Dao and Fu (Together AI) for NyoomFloat12; AlpinDale and dphnAI contributors for the tiled codec | [Upstream implementation](https://github.com/dphnAI/nf12) |
 | [EoRA](https://github.com/ModelCloud/GPTQModel/wiki/EoRA) | Shih-Yang Liu et al., NVIDIA | [Paper](https://arxiv.org/abs/2410.21271) |
 | [GSQ](https://github.com/ModelCloud/GPTQModel/wiki/GSQ) | Alireza Dadgarnia et al., IST-DASLab | [Paper](https://arxiv.org/abs/2604.18556) · [Code](https://github.com/IST-DASLab/GSQ) |
 | [RCO](https://github.com/ModelCloud/GPTQModel/wiki/GSQ#non-uniform-bit-allocation-rco) | Michael Helcig and Dan Alistarh, IST-DASLab | [Paper](https://arxiv.org/abs/2605.00649) · [Code](https://github.com/IST-DASLab/RCO) |
