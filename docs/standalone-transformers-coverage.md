@@ -17,6 +17,14 @@ python -m venv .venv-standalone
 
 Use a dedicated environment because the full GPT-QModel distribution ships the same Python package. The standalone distribution depends on PyTorch and DataShoal. DataShoal pulls in LogBar. Install a PyTorch build appropriate for the target hardware before installing the wheel if needed.
 
+From the GPT-QModel development environment, check a built wheel against the current model registry.
+
+```sh
+python scripts/audit_standalone_models.py --require-all --wheel dist/gptqmodel_torch-*.whl
+```
+
+The audit resolves each registry key from the wheel in two fresh processes, in forward and reverse order. Both processes block imports of GPT-QModel, Transformers, tiktoken and SentencePiece. The report also counts activation-calibrated GPTQ plans. Checkpoint conversion and inference parity are covered by the model-specific tests and release checks below.
+
 For DeepSeek V4.1 checkpoints with Engram vocabulary tables, install the wheel with its `engram` extra. This adds Tokenizers for reading the local vocabulary. The V4.1 runtime uses BF16 activations and accepts the original block-32 mixed FP8 and FP4 checkpoint or its standalone INT4 GPTQ v2 conversion. Conversion keeps the Engram tables, media tower, and draft head in their source layouts.
 
 For a local packed checkpoint from a supported architecture, pass token IDs directly to the loaded model.

@@ -228,14 +228,20 @@ def task(key, path, kind):
 
 class _RefuseFramework(MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
-        if fullname.split(".", 1)[0] in {"transformers", "gptqmodel"}:
+        if fullname.split(".", 1)[0] in {"transformers", "gptqmodel", "tiktoken", "sentencepiece"}:
             raise ModuleNotFoundError(f"Standalone boundary imports {fullname}")
         return None
 
 
-def probe():
+def probe(wheel=None):
     """Evaluate the selector independently of the integration package and its import cache."""
     sys.meta_path.insert(0, _RefuseFramework())
+    if wheel is not None:
+        sys.path.insert(0, str(wheel))
+        import gptqmodel_torch
+
+        if Path(gptqmodel_torch.__file__).parent.parent != wheel:
+            raise RuntimeError(f"The standalone runtime was not loaded from {wheel}")
     from gptqmodel_torch.calibration import calibration_plan
     from gptqmodel_torch.llama import decoder_class, supported_model_types
 
@@ -282,18 +288,25 @@ def architecture_evidence(module):
     return sorted(key for key, symbols in _STATE_METHODS.items() if symbols & names)
 
 
-def inventory():
+def _run_probe(keys, wheel):
+    command = [sys.executable, __file__, "--probe"]
+    if wheel is not None:
+        command.extend(("--wheel", str(wheel)))
+    completed = subprocess.run(command, input=json.dumps(keys), text=True, stdout=subprocess.PIPE, check=True)
+    return json.loads(completed.stdout)
+
+
+def inventory(*, wheel=None, check_order=False):
     from gptqmodel.models.auto import MODEL_MAP
     from gptqmodel.models.ports.native import auto
 
-    completed = subprocess.run(
-        [sys.executable, __file__, "--probe"],
-        input=json.dumps(sorted(MODEL_MAP)),
-        text=True,
-        stdout=subprocess.PIPE,
-        check=True,
-    )
-    standalone_models = json.loads(completed.stdout)
+    keys = sorted(MODEL_MAP)
+    standalone_models = _run_probe(keys, wheel)
+    if check_order:
+        reversed_models = _run_probe(keys[::-1], wheel)
+        changed = [key for key in keys if standalone_models[key] != reversed_models[key]]
+        if changed:
+            raise RuntimeError(f"Standalone registry results changed with import order: {', '.join(changed)}")
     rows = {}
     for key, definition in sorted(MODEL_MAP.items()):
         loader = definition.loader
@@ -348,16 +361,20 @@ def inventory():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", type=Path, help="write full machine-readable evidence to this path")
+    parser.add_argument("--wheel", type=Path, help="probe a built standalone wheel in both registry orders")
     parser.add_argument(
-        "--require-all", action="store_true", help="exit 1 after reporting missing or unimportable registry entries"
+        "--require-all", action="store_true", help="require every registry entry to resolve in both registry orders"
     )
     parser.add_argument("--probe", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    wheel = args.wheel.resolve() if args.wheel is not None else None
+    if wheel is not None and not wheel.is_file():
+        parser.error(f"wheel does not exist: {wheel}")
     if args.probe:
-        probe()
+        probe(wheel)
         return
     with redirect_stdout(sys.stderr):
-        rows = inventory()
+        rows = inventory(wheel=wheel, check_order=args.require_all or wheel is not None)
     if args.json:
         args.json.write_text(json.dumps(rows, indent=2, sort_keys=True) + "\n")
     standalone = [k for k, v in rows.items() if v["standalone_decoder"]]
