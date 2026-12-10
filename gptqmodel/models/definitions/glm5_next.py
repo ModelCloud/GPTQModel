@@ -49,7 +49,7 @@ class _Glm5NextSharedHead(nn.Module):
         )
 
         self.norm = Glm5NextTextRMSNorm(
-            config.hidden,
+            config.hidden_size,
             eps=config.rms_norm_eps,
         )
 
@@ -81,20 +81,20 @@ class Glm5NextMTPDecoderLayer(nn.Module):
         self.config.indexer_types = list(config.indexer_types) + ["full"]
 
         self.enorm = Glm5NextTextRMSNorm(
-            config.hidden,
+            config.hidden_size,
             eps=config.rms_norm_eps,
         )
         self.hnorm = Glm5NextTextRMSNorm(
-            config.hidden,
+            config.hidden_size,
             eps=config.rms_norm_eps,
         )
         self.eh_proj = nn.Linear(
-            config.hidden * 2,
-            config.hidden,
+            config.hidden_size * 2,
+            config.hidden_size,
             bias=False,
         )
         self.input_layernorm = Glm5NextTextRMSNorm(
-            config.hidden,
+            config.hidden_size,
             eps=config.rms_norm_eps,
         )
         self.self_attn = Glm5NextTextAttention(
@@ -102,7 +102,7 @@ class Glm5NextMTPDecoderLayer(nn.Module):
             GLM5_NEXT_MTP_LAYER,
         )
         self.post_attention_layernorm = Glm5NextTextRMSNorm(
-            config.hidden,
+            config.hidden_size,
             eps=config.rms_norm_eps,
         )
         self.mlp = Glm5NextTextMoE(self.config)
