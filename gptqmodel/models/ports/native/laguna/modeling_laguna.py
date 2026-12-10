@@ -10,6 +10,7 @@ from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import MoeCausalLMOutputWithPast, MoeModelOutputWithPast
 from transformers.utils.output_capturing import OutputRecorder
 
+from ..dense_mlp import ActivatedGatedMLP
 from ..lfm2.modeling_lfm2 import Lfm2Attention, Lfm2RMSNorm, Lfm2RotaryEmbedding
 from ..lfm2_moe.modeling_lfm2_moe import (
     Lfm2MoeExperts,
@@ -21,16 +22,9 @@ from ..lfm2_moe.modeling_lfm2_moe import (
 from .configuration_laguna import LagunaConfig
 
 
-class LagunaMLP(nn.Module):
+class LagunaMLP(ActivatedGatedMLP):
     def __init__(self, c, width):
-        super().__init__()
-        self.gate_proj = nn.Linear(c.hidden_size, width, bias=False)
-        self.up_proj = nn.Linear(c.hidden_size, width, bias=False)
-        self.down_proj = nn.Linear(width, c.hidden_size, bias=False)
-        self.act_fn = ACT2FN[c.hidden_act]
-
-    def forward(self, x):
-        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
+        super().__init__(c.hidden_size, width, c.hidden_act, bias=False)
 
 
 class LagunaTopKRouter(Lfm2MoeTopKRouter):
