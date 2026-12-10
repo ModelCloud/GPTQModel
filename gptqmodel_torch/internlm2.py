@@ -86,10 +86,10 @@ class StandaloneInternLM(_StandaloneDecoder):
         self.dispatch_full_prefill = self.dynamic_rotary = rotary["type"] == "dynamic"
         self.original_length = _positive_int(config.get("max_position_embeddings", 2048), "max_position_embeddings")
         super().__init__({**config, "attention_bias": bias, "rotary": {**rotary, "base": self.rotary_base}})
-        heads = config["num_attention_heads"]
+        heads = config["attention_heads"]
         if self.head_dim < 4 or self.head_dim * heads != config["hidden_size"]:
             raise ValueError("InternLM requires an even head dimension of at least four that divides hidden_size")
-        if config.get("num_key_value_heads") not in (None, heads):
+        if config.get("key_value_heads") not in (None, heads):
             raise ValueError("InternLM requires one key/value head per attention head")
 
     def forward(self, input_ids=None, position_ids=None, attention_mask=None, cache=None, use_cache=False, **inputs):
@@ -177,7 +177,7 @@ class StandaloneInternLM2(_ScaledRotaryDecoder):
     def __init__(self, config):
         config = internlm2_config(config)
         super().__init__(config)
-        if self.head_dim * config["num_attention_heads"] != config["hidden_size"]:
+        if self.head_dim * config["attention_heads"] != config["hidden_size"]:
             raise ValueError("InternLM2 head dimensions must cover hidden_size")
         if self.rope["type"] not in ("linear", "dynamic", "default"):
             raise ValueError("Unsupported InternLM2 rotary scaling")

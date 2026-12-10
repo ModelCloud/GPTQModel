@@ -1,0 +1,57 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Translate a feature's flat checkpoint fields at the model config boundary."""
+
+from collections.abc import Mapping
+from typing import ClassVar
+
+
+class FlatConfigGroup:
+    """A dataclass whose checkpoint fields have independent, published names."""
+
+    wire_fields: ClassVar[dict[str, str]]
+
+    @classmethod
+    def from_config(cls, config, group_name):
+        """Read either spelling, allowing duplicate declarations only when they agree."""
+        nested = config.get(group_name, {})
+        if isinstance(nested, cls):
+            for wire, member in cls.wire_fields.items():
+                if wire in config and config[wire] != getattr(nested, member):
+                    raise ValueError(f"Conflicting {wire} and {group_name}.{member}")
+            return nested
+        if not isinstance(nested, Mapping):
+            raise TypeError(f"{group_name} must be a mapping or {cls.__name__}")
+        members = dict(nested)
+        for wire, member in cls.wire_fields.items():
+            if wire in config:
+                if member in members and members[member] != config[wire]:
+                    raise ValueError(f"Conflicting {wire} and {group_name}.{member}")
+                members[member] = config[wire]
+        return cls(**members)
+
+    def to_checkpoint(self):
+        return {wire: getattr(self, member) for wire, member in self.wire_fields.items()}
+
+    @classmethod
+    def translate(cls, config, group_name, *, checkpoint, source=None):
+        """Translate a group in a private config copy, preserving omitted checkpoint defaults."""
+        if checkpoint:
+            if group_name not in config:
+                return
+            values = cls.from_config(config, group_name).to_checkpoint()
+            del config[group_name]
+            if source is not None:
+                original = cls.from_config(source, group_name).to_checkpoint()
+                nested = source.get(group_name, {})
+                if isinstance(nested, Mapping):
+                    values = {
+                        wire: value for wire, value in values.items()
+                        if wire in source or cls.wire_fields[wire] in nested or value != original[wire]
+                    }
+            config.update(values)
+        else:
+            group = cls.from_config(config, group_name)
+            for wire in cls.wire_fields:
+                config.pop(wire, None)
+            config[group_name] = group

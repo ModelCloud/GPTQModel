@@ -66,7 +66,7 @@ class Ovis2_5QModel(BaseQModel):
         rotary_pos_emb_cls = type(self.model.visual_tokenizer.vit.vision_model.encoder.rotary_pos_emb)
         config = self.model.config.vit_config
         assert "VisionRotaryEmbedding" in rotary_pos_emb_cls.__name__
-        rotary_pos_emb = rotary_pos_emb_cls(config.hidden_size // config.num_attention_heads // 2).to(as_torch_device(self.quantize_config.device))
+        rotary_pos_emb = rotary_pos_emb_cls(config.hidden_size // config.attention_heads // 2).to(as_torch_device(self.quantize_config.device))
         self.model.visual_tokenizer.vit.vision_model.encoder.rotary_pos_emb = rotary_pos_emb
 
     def pre_quantize_generate_hook_end(self):

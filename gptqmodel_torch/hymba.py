@@ -160,7 +160,7 @@ class _HymbaExperts(SparseExpertMLP):
 
     def __init__(self, config, group):
         self.expert_class = _MLP if config.get("mlp_hidden_act", "silu") == "silu" else _ReluSquaredExpert
-        if config["num_local_experts"] == 1:
+        if config["local_experts"] == 1:
             nn.Module.__init__(self)
             self.router = None
             self.experts = nn.ModuleList([self.expert_class(config, group)])
@@ -199,16 +199,16 @@ class StandaloneHymba(_StandaloneDecoder):
     def __init__(self, config):
         config = {
             "hidden_size": 4096, "vocab": 65536, "intermediate_size": 14336, "layers_hidden": 32,
-            "num_attention_heads": 32, "num_key_value_heads": 8, "mamba_d_state": 16, "mamba_d_conv": 4,
+            "attention_heads": 32, "key_value_heads": 8, "mamba_d_state": 16, "mamba_d_conv": 4,
             "rms_norm_eps": 1e-6, "mamba_dt_rank": "auto", "mamba_expand": 2, "mamba_conv_bias": True,
-            "num_experts": 16, "num_experts_per_tok": 2, "max_position_embeddings": 262144,
+            "experts": 16, "experts_per_token": 2, "max_position_embeddings": 262144,
             **config,
         }
         hidden = _positive_int(config["hidden_size"], "hidden_size")
-        heads = _positive_int(config["num_attention_heads"], "num_attention_heads")
+        heads = _positive_int(config["attention_heads"], "attention_heads")
         depth = _positive_int(config["layers_hidden"], "layers_hidden")
         width = int(_positive_float(config["mamba_expand"], "mamba_expand") * hidden)
-        config["num_key_value_heads"] = config["num_key_value_heads"] or heads
+        config["key_value_heads"] = config["key_value_heads"] or heads
         if width < heads or hidden % heads or width % heads:
             raise ValueError("Hymba attention heads must divide both hidden and Mamba widths")
         if (
@@ -218,7 +218,7 @@ class StandaloneHymba(_StandaloneDecoder):
             or config.get("v_head_dim", -1) not in (-1, width // heads)
         ):
             raise ValueError("Hymba fused projection geometry must match its hidden and Mamba widths")
-        if config.get("layer_type", ["h"] * depth) != ["h"] * depth or config.get("num_mamba", 1) != 1:
+        if config.get("layer_type", ["h"] * depth) != ["h"] * depth or config.get("mamba", 1) != 1:
             raise ValueError("Hymba requires one parallel attention/SSM head in each layer")
         conv_dims = {str(i): width for i in range(depth)}
         if config.get("conv_dim") is not None and any(conv_dims.get(str(i)) != w for i, w in config["conv_dim"].items()):
@@ -231,8 +231,8 @@ class StandaloneHymba(_StandaloneDecoder):
             config["mamba_dt_rank"] = math.ceil(hidden / 16)
         for name in ("mamba_d_state", "mamba_d_conv", "mamba_dt_rank"):
             _positive_int(config[name], name)
-        experts = _positive_int(config["num_experts"], "num_experts")
-        top_k = 1 if experts == 1 else _positive_int(config["num_experts_per_tok"], "num_experts_per_tok")
+        experts = _positive_int(config["experts"], "experts")
+        top_k = 1 if experts == 1 else _positive_int(config["experts_per_token"], "experts_per_token")
         if top_k > experts:
             raise ValueError("num_experts_per_tok exceeds num_experts")
         global_layers = config.get("global_attn_idx") or ()
@@ -252,15 +252,15 @@ class StandaloneHymba(_StandaloneDecoder):
             "attention_windows": attention_windows,
             "kv_sources": sources,
             "hymba_has_mlp": bool(ffn),
-            "num_local_experts": experts,
-            "num_experts_per_tok": top_k,
+            "local_experts": experts,
+            "experts_per_token": top_k,
             "mlp_bias": False,
         })
         self.config["sliding_window"] = sliding
         self.config["intermediate_size"] = ffn
         self.keep_in_fp32 = tuple(f"model.layers.{i}.mamba.A_log.0" for i in range(depth))
         self.memory_layout = _MemoryLayout(
-            _nonnegative(config.get("num_memory_tokens", 0), "num_memory_tokens"),
+            _nonnegative(config.get("memory_tokens", 0), "memory_tokens"),
             _nonnegative(config.get("memory_tokens_interspersed_every", 0), "memory_tokens_interspersed_every"),
         )
         if self.memory_layout.count:

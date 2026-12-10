@@ -46,8 +46,8 @@ class _MolmoVisionLayer(_VisionLayer):
 class MolmoVision(nn.Module):
     def __init__(self, config, feature_layers):
         super().__init__()
-        self.patch_width = config["num_channels"] * config["patch_size"] ** 2
-        self.patch_count = config["num_position_embeddings"]
+        self.patch_width = config["channels"] * config["patch_size"] ** 2
+        self.patch_count = config["position_embeddings"]
         width = config["hidden_size"]
         depth = config["layers_hidden"]
         self.patch_embedding = nn.Linear(self.patch_width, width)
@@ -98,8 +98,8 @@ class _PoolingProjector(nn.Module):
 class MolmoMediaProjector(nn.Module):
     def __init__(self, config, patch_width, text_width):
         super().__init__()
-        heads, head_dim = config["num_attention_heads"], config["head_dim"]
-        self.num_pooling_positions = config["num_pooling_positions"]
+        heads, head_dim = config["attention_heads"], config["head_dim"]
+        self.num_pooling_positions = config["pooling_positions"]
         self.positional_embeddings = nn.Module()
         self.positional_embeddings.bias = nn.Parameter(torch.empty(self.num_pooling_positions, patch_width))
         self.image_pooling_2d = _PoolingAttention(patch_width, heads, head_dim, config["attention_bias"])
@@ -118,10 +118,10 @@ class MolmoMediaProjector(nn.Module):
 def vision_settings(options):
     config = {
         "model_type": "molmo3_vision", "hidden_size": 1152, "intermediate_size": 4304, "layers_hidden": 25,
-        "num_attention_heads": 16, "hidden_act": "gelu_pytorch_tanh", "image_size": [378, 378],
-        "num_channels": 3, "patch_size": 14, "layer_norm_eps": 1e-6, "attention_bias": True, **options,
+        "attention_heads": 16, "hidden_act": "gelu_pytorch_tanh", "image_size": [378, 378],
+        "channels": 3, "patch_size": 14, "layer_norm_eps": 1e-6, "attention_bias": True, **options,
     }
-    for name in ("hidden_size", "intermediate_size", "layers_hidden", "num_attention_heads", "num_channels", "patch_size"):
+    for name in ("hidden_size", "intermediate_size", "layers_hidden", "attention_heads", "channels", "patch_size"):
         _positive_int(config[name], "vision_config." + name)
     _positive_float(config["layer_norm_eps"], "vision_config.layer_norm_eps")
     size = config["image_size"]
@@ -129,14 +129,14 @@ def vision_settings(options):
     if not isinstance(size, (list, tuple)) or len(size) != 2 or any(type(n) is not int or n < patch or n % patch for n in size):
         raise ValueError("Molmo3 vision crops must contain a whole number of patches on each axis")
     positions = size[0] // patch * (size[1] // patch)
-    if config.get("num_position_embeddings") is None:
-        config["num_position_embeddings"] = positions
-    width, heads = config["hidden_size"], config["num_attention_heads"]
+    if config.get("position_embeddings") is None:
+        config["position_embeddings"] = positions
+    width, heads = config["hidden_size"], config["attention_heads"]
     if (
         config["model_type"] != "molmo3_vision" or width % heads
         or config.get("head_dim", width // heads) != width // heads
-        or config.get("num_key_value_heads", heads) != heads or config["attention_bias"] is not True
-        or config["num_position_embeddings"] != positions or config["hidden_act"] not in ACT2FN
+        or config.get("key_value_heads", heads) != heads or config["attention_bias"] is not True
+        or config["position_embeddings"] != positions or config["hidden_act"] not in ACT2FN
     ):
         raise ValueError("Unsupported Molmo3 vision tower configuration")
     return config
@@ -145,15 +145,15 @@ def vision_settings(options):
 def projector_settings(options, text_width):
     config = {
         "model_type": "molmo3_adapter", "text_hidden_size": text_width, "intermediate_size": 9728,
-        "num_attention_heads": 16, "head_dim": 72, "hidden_act": "silu", "num_pooling_positions": 9,
+        "attention_heads": 16, "head_dim": 72, "hidden_act": "silu", "pooling_positions": 9,
         "attention_bias": True, "mlp_bias": False, "vision_feature_layer": [24, 18], **options,
     }
-    for name in ("intermediate_size", "num_attention_heads", "head_dim", "num_pooling_positions"):
+    for name in ("intermediate_size", "attention_heads", "head_dim", "pooling_positions"):
         _positive_int(config[name], "adapter_config." + name)
-    heads = config["num_attention_heads"]
+    heads = config["attention_heads"]
     if (
         config["model_type"] != "molmo3_adapter" or config["text_hidden_size"] != text_width
-        or config.get("num_key_value_heads", heads) != heads or config["hidden_act"] not in ACT2FN
+        or config.get("key_value_heads", heads) != heads or config["hidden_act"] not in ACT2FN
         or any(type(config[name]) is not bool for name in ("attention_bias", "mlp_bias"))
     ):
         raise ValueError("Unsupported Molmo3 media adapter configuration")

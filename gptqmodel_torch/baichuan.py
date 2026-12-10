@@ -77,7 +77,7 @@ class StandaloneBaichuan(_StandaloneDecoder):
             keep = document_mask(x, x.size(1), offset, None, False)
         else:
             keep = mask if mask.dtype == torch.bool else mask == 0
-        heads = self.config["num_attention_heads"] if self.config["position_embedding_type"] == "alibi" else None
+        heads = self.config["attention_heads"] if self.config["position_embedding_type"] == "alibi" else None
         bias = attention_bias(x, keep, heads)
         return super().run_layers(x, input_ids, positions, {None: bias}, cache)
 

@@ -34,10 +34,10 @@ class _ChunkedAudioEncoder(nn.Module):
     def __init__(self, config, text_width):
         super().__init__()
         width = config["d_model"]
-        self.num_mel_bins = config["num_mel_bins"]
+        self.num_mel_bins = config["mel_bins"]
         self.window = config["n_window"]
         self.max_positions = config["max_source_positions"]
-        self.conv1, self.conv2 = log_mel_convolutions(config["num_mel_bins"], width)
+        self.conv1, self.conv2 = log_mel_convolutions(config["mel_bins"], width)
         self.layers = nn.ModuleList(
             _AudioLayer(config, ACT2FN[config["activation_function"]], clamp_overflow_only=False)
             for _ in range(config["layers_hidden"])

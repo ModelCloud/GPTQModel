@@ -29,7 +29,7 @@ class _SparseMLP(nn.Module):
         super().__init__()
         self.router = Llama4Router(config)
         self.experts = nn.ModuleList(
-            Llama4TextMLP(config, config.intermediate_size, linear=linear) for _ in range(config.num_local_experts)
+            Llama4TextMLP(config, config.intermediate_size, linear=linear) for _ in range(config.local_experts)
         )
         self.shared_expert = Llama4TextMLP(config, config.intermediate_size, linear=linear)
 
@@ -113,7 +113,7 @@ class _Llama4Layer(nn.Module):
 
 def expert_index(index, config, prefix=""):
     return normalize_expert_index(
-        index, config["num_local_experts"], config["hidden_size"], config["intermediate_size"], "Llama 4",
+        index, config["local_experts"], config["hidden_size"], config["intermediate_size"], "Llama 4",
         module="feed_forward", layers=prefix + "model.layers", transposed=True,
     )
 
@@ -130,14 +130,14 @@ class StandaloneLlama4Text(_StandaloneDecoder):
             "intermediate_size_mlp": 16384,
             "layers_hidden": 48,
             "vocab": 202048,
-            "num_attention_heads": 40,
-            "num_key_value_heads": 8,
+            "attention_heads": 40,
+            "key_value_heads": 8,
             "head_dim": 128,
             "rms_norm_eps": 1e-5,
             "hidden_act": "silu",
             "use_qk_norm": True,
-            "num_local_experts": 16,
-            "num_experts_per_tok": 1,
+            "local_experts": 16,
+            "experts_per_token": 1,
             "rope_theta": 500000.0,
             "attn_temperature_tuning": True,
             "floor_scale": 8192,
@@ -148,8 +148,8 @@ class StandaloneLlama4Text(_StandaloneDecoder):
         count = _positive_int(cfg["layers_hidden"], "layers_hidden")
         _positive_int(cfg["floor_scale"], "floor_scale")
         _positive_int(cfg["intermediate_size_mlp"], "intermediate_size_mlp")
-        if _positive_int(cfg["num_experts_per_tok"], "num_experts_per_tok") > _positive_int(
-            cfg["num_local_experts"], "num_local_experts"
+        if _positive_int(cfg["experts_per_token"], "experts_per_token") > _positive_int(
+            cfg["local_experts"], "local_experts"
         ):
             raise ValueError("Invalid Llama 4 expert selection count")
         if not math.isfinite(cfg["attn_scale"]):
@@ -202,7 +202,7 @@ class _VisionTower(nn.Module):
 
     def forward(self, pixels):
         cfg = self.config
-        if pixels.ndim < 4 or tuple(pixels.shape[-3:]) != (cfg.num_channels, cfg.image_size, cfg.image_size):
+        if pixels.ndim < 4 or tuple(pixels.shape[-3:]) != (cfg.channels, cfg.image_size, cfg.image_size):
             raise ValueError("Expected one or more Llama 4 tiles matching the configured channels and image size")
         patches = self.patch_embedding(pixels.reshape(-1, *pixels.shape[-3:]).to(self.class_embedding))
         cls = self.class_embedding.expand(patches.size(0), 1, -1)
@@ -239,8 +239,8 @@ class StandaloneLlama4(_ImageTokenDecoder):
         vision = {
             "hidden_size": 768,
             "layers_hidden": 34,
-            "num_attention_heads": 16,
-            "num_channels": 3,
+            "attention_heads": 16,
+            "channels": 3,
             "intermediate_size": 5632,
             "vision_output_dim": 7680,
             "image_size": 448,
@@ -258,7 +258,7 @@ class StandaloneLlama4(_ImageTokenDecoder):
         if vision["vision_output_dim"] != vision["projector_output_dim"]:
             raise ValueError("Llama 4 vision_output_dim must equal the vision adapter output width")
         cfg = SimpleNamespace(**vision)
-        if cfg.image_size % cfg.patch_size or cfg.hidden_size % (4 * cfg.num_attention_heads):
+        if cfg.image_size % cfg.patch_size or cfg.hidden_size % (4 * cfg.attention_heads):
             raise ValueError("Invalid Llama 4 patch grid or axial rotary head size")
         group = round(1 / cfg.pixel_shuffle_ratio)
         if (

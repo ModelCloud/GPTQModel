@@ -47,8 +47,8 @@ def gemma3n_text_config(config):
         "hidden_size": 2048,
         "intermediate_size": 16384,
         "layers_hidden": 35,
-        "num_attention_heads": 8,
-        "num_key_value_heads": 2,
+        "attention_heads": 8,
+        "key_value_heads": 2,
         "head_dim": 256,
         "hidden_activation": "gelu_pytorch_tanh",
         "rms_norm_eps": 1e-6,
@@ -59,7 +59,7 @@ def gemma3n_text_config(config):
         "altup_active_idx": 0,
         "altup_correct_scale": True,
         "altup_coef_clip": 120.0,
-        "num_kv_shared_layers": 15,
+        "kv_shared_layers": 15,
         "laurel_rank": 64,
         "final_logit_softcapping": 30.0,
         **config,
@@ -102,9 +102,9 @@ def gemma_decoder_config(config, family):
         raise ValueError(f"Unsupported {title} causal decoder configuration")
     _positive_int(config.get("hidden_size"), "hidden_size")
     layers = _positive_int(config.get("layers_hidden"), "layers_hidden")
-    heads = _positive_int(config.get("num_attention_heads"), "num_attention_heads")
+    heads = _positive_int(config.get("attention_heads"), "attention_heads")
     kv = _positive_int(
-        config.get("num_key_value_heads", 16 if family == "gemma" else 4), "num_key_value_heads"
+        config.get("key_value_heads", 16 if family == "gemma" else 4), "key_value_heads"
     )
     head_dim = _positive_int(config.get("head_dim", 256), "head_dim")
     _positive_int(config.get("vocab"), "vocab")
@@ -113,7 +113,7 @@ def gemma_decoder_config(config, family):
     if heads % kv or head_dim % 2:
         raise ValueError("Invalid Gemma query/KV head configuration")
     config["head_dim"] = head_dim
-    config["num_key_value_heads"] = kv
+    config["key_value_heads"] = kv
     config.setdefault("tie_word_embeddings", True)
     if family != "gemma":
         config.setdefault("query_pre_attn_scalar", 256)
@@ -176,8 +176,8 @@ def gemma4_decoder_config(config, family, architecture, *, final_full_attention,
         "hidden_size": 2304,
         "intermediate_size": 9216,
         "layers_hidden": 30,
-        "num_attention_heads": 8,
-        "num_key_value_heads": 4,
+        "attention_heads": 8,
+        "key_value_heads": 4,
         "head_dim": 256,
         "rms_norm_eps": 1e-6,
         "tie_word_embeddings": True,
@@ -194,7 +194,7 @@ def gemma4_decoder_config(config, family, architecture, *, final_full_attention,
     if final_full_attention:
         schedule[-1] = "full_attention"
     window = cfg.get("sliding_window", 1024 if family == "gemma4_unified_text" else 512)
-    count = cfg.setdefault("num_kv_shared_layers", 0)
+    count = cfg.setdefault("kv_shared_layers", 0)
     first = n - count
     if not 0 <= count < n or set(schedule[first:]) - set(schedule[:first]):
         raise ValueError("Each shared Gemma 4 attention type requires a preceding KV producer")
@@ -221,7 +221,7 @@ def gemma4_decoder_config(config, family, architecture, *, final_full_attention,
 
 def gemma4_layer_configs(cfg):
     schedule = cfg["layer_types"]
-    count = cfg["num_kv_shared_layers"]
+    count = cfg["kv_shared_layers"]
     first = len(schedule) - count
     layers = []
     rotary_widths = {}
@@ -229,23 +229,23 @@ def gemma4_layer_configs(cfg):
     producer_heads = {}
     overrides = cfg.get("per_layer_config")
     for index, kind in enumerate(schedule):
-        layer = {key: cfg[key] for key in ("head_dim", "num_attention_heads", "num_key_value_heads", "intermediate_size")}
+        layer = {key: cfg[key] for key in ("head_dim", "attention_heads", "key_value_heads", "intermediate_size")}
         if overrides is None and kind == "full_attention":
             layer["head_dim"] = cfg.get("global_head_dim", 512)
-            if cfg["attention_k_eq_v"] and cfg.get("num_global_key_value_heads") is not None:
-                layer["num_key_value_heads"] = cfg["num_global_key_value_heads"]
+            if cfg["attention_k_eq_v"] and cfg.get("global_key_value_heads") is not None:
+                layer["key_value_heads"] = cfg["global_key_value_heads"]
         elif overrides is not None:
             layer.update(overrides.get(str(index), overrides.get(index, {})))
         dim = layer["head_dim"]
-        if layer["num_attention_heads"] % layer["num_key_value_heads"] or dim % 2:
+        if layer["attention_heads"] % layer["key_value_heads"] or dim % 2:
             raise ValueError("Gemma 4 requires divisible query/KV heads and an even rotary width")
         if rotary_widths.setdefault(kind, dim) != dim:
             raise ValueError("Gemma 4 layers of one attention type must share rotary width")
         shared = index >= first
         source = owners.get(kind) == index
         if source:
-            producer_heads[kind] = layer["num_key_value_heads"]
-        if shared and producer_heads[kind] != layer["num_key_value_heads"]:
+            producer_heads[kind] = layer["key_value_heads"]
+        if shared and producer_heads[kind] != layer["key_value_heads"]:
             raise ValueError("Shared Gemma 4 KV heads must match their producer")
         layers.append((kind, layer, shared, source))
     return layers, rotary_widths

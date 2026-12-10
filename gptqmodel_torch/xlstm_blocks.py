@@ -36,7 +36,7 @@ class MatrixMemory(nn.Module):
     def __init__(self, config, linear=nn.Linear):
         super().__init__()
         d = config.embedding_dim
-        self.heads = config.num_heads
+        self.heads = config.heads
         self.qk = int(d * config.qk_dim_factor)
         self.values = int(d * config.v_dim_factor)
         self.limit = config.gate_soft_cap

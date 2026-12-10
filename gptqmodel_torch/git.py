@@ -67,22 +67,22 @@ class StandaloneGit(_StandaloneDecoder):
         self.config = config = dict(config)
         for name in (
             "vocab", "hidden_size", "intermediate_size", "layers_hidden",
-            "num_attention_heads", "max_position_embeddings",
+            "attention_heads", "max_position_embeddings",
         ):
             _positive_int(config.get(name), name)
-        for name in ("hidden_size", "intermediate_size", "layers_hidden", "num_attention_heads", "num_channels"):
+        for name in ("hidden_size", "intermediate_size", "layers_hidden", "attention_heads", "channels"):
             _positive_int(vision[name], f"vision_config.{name}")
         _positive_float(vision["layer_norm_eps"], "vision_config.layer_norm_eps")
         eps = _positive_float(config.setdefault("layer_norm_eps", 1e-12), "layer_norm_eps")
         width = config["hidden_size"]
-        if width % config["num_attention_heads"]:
+        if width % config["attention_heads"]:
             raise ValueError("hidden_size must be divisible by num_attention_heads")
         act = config.get("hidden_act", "gelu")
         if act not in ("gelu", "gelu_new", "gelu_pytorch_tanh", "relu", "silu", "quick_gelu"):
             raise ValueError(f"Unsupported GIT activation {act!r}")
-        frame_count = config.get("num_image_with_embedding")
+        frame_count = config.get("image_with_embedding")
         if frame_count is not None:
-            _positive_int(frame_count, "num_image_with_embedding")
+            _positive_int(frame_count, "image_with_embedding")
         group = packed_group_size(config) if config.get("quantization_config") is not None else None
         self.layer_windows = (None,) * config["layers_hidden"]
 
@@ -186,7 +186,7 @@ class StandaloneGit(_StandaloneDecoder):
         elif mask.ndim != 4:
             raise ValueError("GIT attention_mask must be a 2-D padding mask or 4-D attention mask")
         elif not paged:
-            shape = (x.size(0), self.config["num_attention_heads"], x.size(1), physical_past + x.size(1))
+            shape = (x.size(0), self.config["attention_heads"], x.size(1), physical_past + x.size(1))
             if (
                 any(size not in (1, expected) for size, expected in zip(mask.shape, shape))
                 or mask.device != x.device

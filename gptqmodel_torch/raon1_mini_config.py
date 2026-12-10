@@ -61,8 +61,8 @@ def raon_layout(config):
         raise ValueError("Raon requires SiTU and NoPE attention")
     layout = RaonLayout(
         **{name: config.get(name, default) for name, default in fields.items()},
-        attention_heads=config["num_attention_heads"], experts=config.get("num_experts", 128),
-        experts_per_token=config.get("num_experts_per_token", 6), shared_experts=config.get("num_shared_experts", 1),
+        attention_heads=config["attention_heads"], experts=config.get("experts", 128),
+        experts_per_token=config.get("experts_per_token", 6), shared_experts=config.get("shared_experts", 1),
     )
     if layout.raon_mhc_streams is None:
         layout.raon_mhc_streams = fields["raon_mhc_streams"]

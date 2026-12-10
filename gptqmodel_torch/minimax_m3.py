@@ -41,7 +41,7 @@ class _Experts(SparseExpertMLP):
 
     def __init__(self, config, group):
         super().__init__(config, group)
-        self.gate.register_buffer("e_score_correction_bias", self.gate.weight.new_zeros(config["num_local_experts"]))
+        self.gate.register_buffer("e_score_correction_bias", self.gate.weight.new_zeros(config["local_experts"]))
         self.shared_experts = _MLPWithSwiGLU({**config, "intermediate_size": config["shared_intermediate_size"]}, group)
         self.scaling = config["routed_scaling_factor"]
 
@@ -90,7 +90,7 @@ class StandaloneMiniMaxM3Text(_StandaloneDecoder):
     def normalize_checkpoint_index(self, index):
         config = self.config
         index = normalize_expert_index(
-            index, config["num_local_experts"], config["hidden_size"], config["intermediate_size"], "MiniMax M3",
+            index, config["local_experts"], config["hidden_size"], config["intermediate_size"], "MiniMax M3",
         )
 
         def rename(key):

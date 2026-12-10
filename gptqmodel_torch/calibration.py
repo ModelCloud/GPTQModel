@@ -293,7 +293,7 @@ class _MusicgenPlan(CalibrationPlan):
 
     def prepare_batches(self, data, model, decoder, embedding, encode_media):
         hidden, layer_inputs = [], []
-        books = model.codebook_config.num_codebooks
+        books = model.codebook_config.codebooks
         vocab = model.codebook_config.vocab
         for sample in data:
             options = dict(sample) if isinstance(sample, Mapping) else {"input_ids": sample}
@@ -946,6 +946,10 @@ def calibration_plan(model_type, *, config=None):
                 extra_embeddings=("backbone.model.visual",),
             )
         return replace(_QWEN_HYBRID, layers="backbone.model.layers")
+    if family == "kimi_k3":
+        from .kimi_k3_calibration import KIMI_K3_CALIBRATION
+
+        return KIMI_K3_CALIBRATION
     if family == "sensenova_loop":
         from .sensenova_loop_calibration import SENSENOVA_LOOP_PLAN
 

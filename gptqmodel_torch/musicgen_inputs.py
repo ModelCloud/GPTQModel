@@ -21,7 +21,7 @@ class MusicgenInputPreparation:
         return self.config
 
     def build_delay_pattern_mask(self, input_ids, pad_token_id, max_length):
-        books, channels = self.codebook_config.num_codebooks, self.codebook_config.audio_channels
+        books, channels = self.codebook_config.codebooks, self.codebook_config.audio_channels
         rows, length = input_ids.shape
         if rows % books or books % channels:
             raise ValueError("Codebook rows must form complete audio samples and channel pairs.")

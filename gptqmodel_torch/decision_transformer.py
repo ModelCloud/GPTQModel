@@ -35,7 +35,7 @@ class StandaloneDecisionTransformer(nn.Module, metaclass=StandaloneConfigBoundar
         self.config = {
             "hidden_size": 128, "state_dim": 17, "act_dim": 4, "max_ep_len": 4096,
             "action_tanh": True, "vocab": 1, "n_positions": 1024, "layers_hidden": 3,
-            "n_head": 1, "activation_function": "relu", **config,
+            "attention_heads": 1, "activation_function": "relu", **config,
         }
         settings = self.config
         for field in ("hidden_size", "state_dim", "act_dim", "max_ep_len"):

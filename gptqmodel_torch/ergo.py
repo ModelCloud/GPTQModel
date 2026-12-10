@@ -65,8 +65,8 @@ class _ErgoMLP(TwoProjectionMLP):
 class _ErgoRouter(nn.Module):
     def __init__(self, config):
         super().__init__()
-        count = config["num_experts"]
-        self.top_k = config["num_experts_per_tok"]
+        count = config["experts"]
+        self.top_k = config["experts_per_token"]
         self.scale = config["moe_routed_scaling_factor"]
         self.linear = ErgoFP32Linear(config["hidden_size"], count, bias=False, dtype=torch.float32)
         self.register_buffer("e_score_correction_bias", torch.empty(count, dtype=torch.float32))
@@ -84,7 +84,7 @@ class _ErgoMoE(nn.Module):
         self.experts = nn.ModuleList(
             _ErgoMLP(config, group, intermediate=config["moe_intermediate_size"], normalized=True,
                      native=is_native_ergo(config))
-            for _ in range(config["num_experts"])
+            for _ in range(config["experts"])
         )
         self.shared_experts = _ErgoMLP(config, group, intermediate=config["shared_intermediate_size"], normalized=True)
 
@@ -123,17 +123,17 @@ class StandaloneErgo(_StandaloneDecoder):
 
     def __init__(self, config):
         options = {
-            "vocab": 262144, "hidden_size": 8192, "num_attention_heads": 64, "num_key_value_heads": 8,
-            "layers_hidden": 64, "num_dense_blocks": 1, "first_dense_intermediate_size": 32768,
-            "moe_intermediate_size": 4096, "shared_intermediate_size": 8192, "num_experts": 256,
-            "num_experts_per_tok": 8, "moe_routed_scaling_factor": 8**0.5, "rms_norm_eps": 1e-12,
+            "vocab": 262144, "hidden_size": 8192, "attention_heads": 64, "key_value_heads": 8,
+            "layers_hidden": 64, "dense_blocks": 1, "first_dense_intermediate_size": 32768,
+            "moe_intermediate_size": 4096, "shared_intermediate_size": 8192, "experts": 256,
+            "experts_per_token": 8, "moe_routed_scaling_factor": 8**0.5, "rms_norm_eps": 1e-12,
             "rope_theta": 1000000., "hidden_act": "relu2", "tie_word_embeddings": False, **config,
         }
         depth = _positive_int(options["layers_hidden"], "layers_hidden")
-        count = _positive_int(options["num_experts"], "num_experts")
-        top_k = _positive_int(options["num_experts_per_tok"], "num_experts_per_tok")
+        count = _positive_int(options["experts"], "experts")
+        top_k = _positive_int(options["experts_per_token"], "experts_per_token")
         stride = _positive_int(options.get("global_attention_every_n_layers", 4), "global_attention_every_n_layers")
-        dense = options["num_dense_blocks"]
+        dense = options["dense_blocks"]
         if type(dense) is not int or not 0 <= dense <= depth:
             raise ValueError("Ergo num_dense_blocks must fit the decoder depth")
         if options.get("mlp_layer_types") is None:

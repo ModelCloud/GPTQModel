@@ -61,11 +61,11 @@ class _PatchTower(nn.Module):
     def __init__(self, size, options, defaults, *, registers):
         super().__init__()
         width, depth, inner = defaults
-        if not isinstance(options, dict) or options.keys() - {"embed_dim", "depth", "num_heads", "mlp_ratio"}:
+        if not isinstance(options, dict) or options.keys() - {"embed_dim", "depth", "attention_heads", "mlp_ratio"}:
             raise ValueError("OpenVLA vision overrides must describe its existing patch architecture")
         width = self.width = _positive_int(options.get("embed_dim", width), "vision embed_dim")
         depth = _positive_int(options.get("depth", depth), "vision depth")
-        heads = _positive_int(options.get("num_heads", 16), "vision num_heads")
+        heads = _positive_int(options.get("attention_heads", 16), "vision num_heads")
         if depth < 2 or width % heads:
             raise ValueError("OpenVLA requires at least two vision blocks and evenly sized heads")
         if "mlp_ratio" in options:
@@ -78,7 +78,7 @@ class _PatchTower(nn.Module):
         if registers:
             self.cls_token = nn.Parameter(torch.empty(1, 1, width))
             self.reg_token = nn.Parameter(torch.empty(1, 4, width))
-        config = {"hidden_size": width, "num_attention_heads": heads, "intermediate_size": inner, "hidden_act": "gelu"}
+        config = {"hidden_size": width, "attention_heads": heads, "intermediate_size": inner, "hidden_act": "gelu"}
         self.blocks = nn.ModuleList(_PatchBlock(config, registers) for _ in range(depth))
         # The full tower remains checkpoint-owned. The projector consumes the penultimate block.
         self.norm = nn.LayerNorm(width, eps=1e-6)
@@ -160,7 +160,7 @@ class StandaloneOpenVLA(nn.Module, metaclass=StandaloneConfigBoundary):
         self.config = dict(config)
         text = {
             "hidden_size": 4096, "intermediate_size": 11008, "layers_hidden": 32,
-            "num_attention_heads": 32, "vocab": 32064, "max_position_embeddings": 2048, "rms_norm_eps": 1e-6,
+            "attention_heads": 32, "vocab": 32064, "max_position_embeddings": 2048, "rms_norm_eps": 1e-6,
             **text,
             "model_type": "llama", "quantization_config": config.get("quantization_config"),
         }

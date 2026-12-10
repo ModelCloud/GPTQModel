@@ -116,25 +116,25 @@ class _RoutedValueAttention(_HorizonAttention):
 class _HorizonMoE(nn.Module):
     def __init__(self, config, group):
         super().__init__()
-        count = config["num_experts"]
+        count = config["experts"]
         self.config = config
         self.gate = nn.Linear(config["hidden_size"], count, bias=config["moe_gate_bias"])
         expert_config = dict(config, intermediate_size=config["moe_intermediate_size"])
         self.experts = nn.ModuleList(_MLP(expert_config, group) for _ in range(count))
-        shared_width = config["moe_intermediate_size"] * config["num_shared_experts"]
+        shared_width = config["moe_intermediate_size"] * config["shared_experts"]
         self.shared_experts = _MLP(dict(config, intermediate_size=shared_width), group) if shared_width else None
 
     def forward(self, hidden):
         config = self.config
         tokens = hidden.flatten(0, 1)
-        weights, selected = _route(tokens, self.gate, config, config["num_experts_per_tok"], normalize=config["norm_topk_prob"])
+        weights, selected = _route(tokens, self.gate, config, config["experts_per_token"], normalize=config["norm_topk_prob"])
         routed = apply_experts(tokens, self.experts, selected, weights).reshape_as(hidden)
         return routed if self.shared_experts is None else routed + self.shared_experts(hidden)
 
 
 class _HorizonLayer(_Layer):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
-        sparse = config["num_experts"] and index not in config["mlp_only_layers"] and (index + 1) % config["decoder_sparse_step"] == 0
+        sparse = config["experts"] and index not in config["mlp_only_layers"] and (index + 1) % config["decoder_sparse_step"] == 0
         attention = _RoutedValueAttention if sparse and config["mova_num_experts"] else _HorizonAttention
         self.norm_class = partial(_GroupedRMSNorm, groups=config["layernorm_num_groups"])
         super().__init__(config, index, heads, kv_heads, head_dim, group,
@@ -149,7 +149,7 @@ class StandaloneK2Horizon(_StandaloneDecoder):
         settings = {
             "head_dim": 128, "attention_gate_func": None, "layernorm_num_groups": 1, "query_key_norm": True,
             "decoder_sparse_step": 1, "moe_gate_bias": False, "moe_intermediate_size": 768, "mova_num_experts": 0,
-            "mova_num_experts_per_tok": 0, "num_experts": 128, "num_experts_per_tok": 8, "num_shared_experts": 0,
+            "mova_num_experts_per_tok": 0, "experts": 128, "experts_per_token": 8, "shared_experts": 0,
             "router_score_func": "softmax", "router_scaling_factor": 1.0, "norm_topk_prob": False,
             "tie_word_embeddings": False, "use_sliding_window": False, **config,
         }
@@ -168,14 +168,14 @@ class StandaloneK2Horizon(_StandaloneDecoder):
             raise ValueError("K2-Horizon dense layers must be layer indices")
         settings["mlp_only_layers"] = dense or []
         _positive_int(settings["decoder_sparse_step"], "decoder_sparse_step")
-        for experts, top_k in (("num_experts", "num_experts_per_tok"), ("mova_num_experts", "mova_num_experts_per_tok")):
+        for experts, top_k in (("experts", "experts_per_token"), ("mova_num_experts", "mova_num_experts_per_tok")):
             count, top = settings[experts], settings[top_k]
             if type(count) is not int or count < 0 or (count and (type(top) is not int or not 0 < top <= count)):
                 raise ValueError(f"K2-Horizon requires a valid {experts} and {top_k}")
-        shared = settings["num_shared_experts"]
+        shared = settings["shared_experts"]
         if type(shared) is not int or shared < 0 or settings.get("mlp_bias"):
             raise ValueError("K2-Horizon requires valid shared expert counts and bias-free MLP projections")
-        if settings["num_experts"]:
+        if settings["experts"]:
             _positive_int(settings["moe_intermediate_size"], "moe_intermediate_size")
         if settings["attention_gate_func"] not in (None, "silu", "softplus") or settings["router_score_func"] not in ("softmax", "sigmoid"):
             raise ValueError("Unsupported K2-Horizon attention gate or routing score")
@@ -203,7 +203,7 @@ class StandaloneK2Horizon(_StandaloneDecoder):
         return fixed_row_projection(hidden, self.lm_head, CUDA_PROJECTION_TILE_ROWS)
 
     def normalize_checkpoint_index(self, index):
-        if not self.config["num_experts"]:
+        if not self.config["experts"]:
             return index
-        return normalize_expert_index(index, self.config["num_experts"], self.config["hidden_size"],
+        return normalize_expert_index(index, self.config["experts"], self.config["hidden_size"],
                                       self.config["moe_intermediate_size"], "K2-Horizon")

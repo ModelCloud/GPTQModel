@@ -79,14 +79,14 @@ class StandaloneXlm(_StandaloneDecoder):
         ):
             raise ValueError("Standalone XLM requires XLMWithLMHeadModel with causal=true")
         config = {
-            "vocab": 30145, "emb_dim": 2048, "layers_hidden": 12, "n_heads": 16,
+            "vocab": 30145, "emb_dim": 2048, "layers_hidden": 12, "attention_heads": 16,
             "n_langs": 1, "max_position_embeddings": 512, "layer_norm_eps": 1e-12,
             "gelu_activation": True, "use_lang_emb": True, "asm": False, "pad_token_id": 2,
             "mask_token_id": 0, "lang_id": 0, **config,
         }
-        for key in ("vocab", "emb_dim", "layers_hidden", "n_heads", "n_langs", "max_position_embeddings"):
+        for key in ("vocab", "emb_dim", "layers_hidden", "attention_heads", "n_langs", "max_position_embeddings"):
             _positive_int(config[key], key)
-        width, heads = config["emb_dim"], config["n_heads"]
+        width, heads = config["emb_dim"], config["attention_heads"]
         if width % heads:
             raise ValueError("XLM emb_dim must be divisible by n_heads")
         epsilon = _positive_float(config["layer_norm_eps"], "layer_norm_eps")
@@ -109,7 +109,7 @@ class StandaloneXlm(_StandaloneDecoder):
         if config["use_lang_emb"] and config["n_langs"] > 1:
             transformer.lang_embeddings = nn.Embedding(config["n_langs"], width)
         transformer.layer_norm_emb = nn.LayerNorm(width, eps=epsilon)
-        config_for_layers = dict(config, hidden_size=width, n_head=heads, n_inner=4 * width, scale_attn_weights=True)
+        config_for_layers = dict(config, hidden_size=width, attention_heads=heads, n_inner=4 * width, scale_attn_weights=True)
         activation = F.gelu if config["gelu_activation"] else F.relu
         transformer.layers = nn.ModuleList(_Layer(config_for_layers, i, group, activation) for i in range(config["layers_hidden"]))
         if self.adaptive:

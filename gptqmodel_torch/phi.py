@@ -77,7 +77,7 @@ class StandalonePhi(_StandaloneDecoder):
         "hidden_size": 2048,
         "intermediate_size": 8192,
         "layers_hidden": 24,
-        "num_attention_heads": 32,
+        "attention_heads": 32,
         "vocab": 51200,
         "hidden_act": "gelu_new",
     }
@@ -86,8 +86,8 @@ class StandalonePhi(_StandaloneDecoder):
         nn.Module.__init__(self)
         config, self.head_dim, self.rope = phi_config(config, self.family, self.architecture, self.defaults, ACT2FN)
         self.config = config
-        width, heads = config["hidden_size"], config["num_attention_heads"]
-        kv_heads, head_dim = config["num_key_value_heads"], config["head_dim"]
+        width, heads = config["hidden_size"], config["attention_heads"]
+        kv_heads, head_dim = config["key_value_heads"], config["head_dim"]
         self.layer_windows = (None,) * config["layers_hidden"]
         self.window = None
         self.mixed_windows = False
@@ -134,7 +134,7 @@ class StandalonePersimmon(StandalonePhi):
         "hidden_size": 4096,
         "intermediate_size": 16384,
         "layers_hidden": 36,
-        "num_attention_heads": 64,
+        "attention_heads": 64,
         "vocab": 262144,
         "hidden_act": "relu2",
         "qk_layernorm": True,

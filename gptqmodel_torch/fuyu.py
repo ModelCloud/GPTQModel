@@ -29,7 +29,7 @@ class StandaloneFuyu(_ImageTokenDecoder):
         self.image_token_id = config.get("image_token_id", 71011)
         self.tied_weights = decoder.config.get("tie_word_embeddings", False)
         self.model.vision_embed_tokens = nn.Linear(
-            config.get("num_channels", 3) * config.get("patch_size", 30) ** 2, decoder.config["hidden_size"]
+            config.get("channels", 3) * config.get("patch_size", 30) ** 2, decoder.config["hidden_size"]
         )
         self.eval()
 

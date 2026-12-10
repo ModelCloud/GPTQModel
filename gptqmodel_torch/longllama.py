@@ -252,8 +252,8 @@ class StandaloneLongLlama(_StandaloneDecoder):
             or any(type(n) is not int or n < 1 for n in grouping)
         ):
             raise ValueError("LongLLaMA attention grouping must contain two positive integers")
-        heads = config.get("num_attention_heads")
-        if config.get("num_key_value_heads", heads) != heads:
+        heads = config.get("attention_heads")
+        if config.get("key_value_heads", heads) != heads:
             raise ValueError("LongLLaMA uses one key/value head per query head")
         if config.get("attention_bias") or config.get("mlp_bias") or config.get("sliding_window") is not None:
             raise ValueError("Unsupported LongLLaMA projection or local attention settings")

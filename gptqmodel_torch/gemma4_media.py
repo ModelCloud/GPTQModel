@@ -88,7 +88,7 @@ class Gemma4AudioAttention(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.layer_idx = layer_idx
-        self.heads = config.num_attention_heads
+        self.heads = config.attention_heads
         size = config.hidden_size
         self.head_dim = size // self.heads
         self.chunk = config.attention_chunk_size
@@ -262,11 +262,11 @@ class Gemma4VisionAttention(nn.Module):
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
         self.is_causal = False
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.attention_dropout = config.attention_dropout
         size = config.hidden_size
-        query = config.num_attention_heads * config.head_dim
-        kv = config.num_key_value_heads * config.head_dim
+        query = config.attention_heads * config.head_dim
+        kv = config.key_value_heads * config.head_dim
         self.q_proj = Gemma4ClippableLinear(config, size, query)
         self.k_proj = Gemma4ClippableLinear(config, size, kv)
         self.v_proj = Gemma4ClippableLinear(config, size, kv)
@@ -363,9 +363,11 @@ class Gemma4VisionPooler(nn.Module):
         cell = pos // size
         ids = cell[..., 0] + (width // size) * cell[..., 1]
         num_cells = x.shape[1] // (size * size)
-        weights = F.one_hot(ids, num_classes=num_cells).to(x.dtype) / (size * size)
-        pooled = weights.transpose(1, 2) @ x.masked_fill(padding.unsqueeze(-1), 0)
-        return pooled * self.root_hidden_size, weights.ne(0).any(1)
+        weights = F.one_hot(ids, num_classes=num_cells).float() / (size * size)
+        pooled = weights.transpose(1, 2) @ x.masked_fill(padding.unsqueeze(-1), 0).float()
+        # Round the pooled average once, then widen before scaling beyond the FP16 range.
+        scaled = pooled.to(x.dtype).float() * self.root_hidden_size
+        return scaled, weights.ne(0).any(1)
 
 
 class VisionTowerLayers:
@@ -384,5 +386,5 @@ class VisionTowerLayers:
         pooled, valid = self.pooler(x, pixel_position_ids, padding)
         result = pooled[valid]
         if self.config.standardize:
-            result = (result - self.std_bias) * self.std_scale
-        return result
+            result = (result - self.std_bias.float()) * self.std_scale.float()
+        return result.to(features.dtype)

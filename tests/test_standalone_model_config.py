@@ -20,7 +20,8 @@ def test_lfm2_legacy_config_reconstructs_same_layers_and_logits():
 
     first = DenseLfm2(legacy)
     assert first.config["layers_hidden"] == 2 and first.config["vocab"] == 32
-    assert {"num_hidden_layers", "vocab_size"}.isdisjoint(first.config)
+    assert {"num_hidden_layers", "vocab_size", "num_attention_heads", "num_key_value_heads"}.isdisjoint(first.config)
+    assert first.config["attention_heads"] == 2 and first.config["key_value_heads"] == 1
     second = DenseLfm2(first.config)
     assert "intermediate_size" not in legacy
     assert first.config == second.config
@@ -134,7 +135,7 @@ def test_exaone45_normalizes_nested_checkpoint_without_mutation():
     normalized = exaone45_config(checkpoint)
     assert normalized["text_config"]["model_type"] == "exaone4"
     assert normalized["text_config"]["tie_word_embeddings"] is False
-    assert normalized["vision_config"]["num_key_value_heads"] == 8
+    assert normalized["vision_config"]["key_value_heads"] == 8
     assert normalized["vision_config"]["rope_parameters"]["rope_theta"] == 8192
     assert exaone45_config(normalized) == normalized
     assert text["tie_word_embeddings"] is True
@@ -273,4 +274,31 @@ def test_multimodal_stack_depths_keep_their_published_schema():
     normalized = model_dimensions(source)
     thinker = normalized["thinker_config"]
     assert [thinker[k]["layers_hidden"] for k in ("text_config", "audio_config", "vision_config")] == [3, 4, 5]
+    assert checkpoint_dimensions(normalized) == source
+
+
+@pytest.mark.parametrize(("family", "head_key"), [("qwen2", "num_attention_heads"), ("gpt2", "n_head"), ("dbrx", "n_heads")])
+def test_attention_geometry_accepts_either_schema_and_preserves_opaque_fields(family, head_key):
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+
+    metadata = {"num_attention_heads": "vendor metadata", "num_experts": [3, 2, 1]}
+    wire = {"model_type": family, head_key: 8, "num_key_value_heads": 2, "quantization_config": metadata}
+    runtime = {"model_type": family, "attention_heads": 8, "key_value_heads": 2, "quantization_config": metadata}
+    assert model_dimensions(wire) == model_dimensions(runtime) == runtime
+    assert checkpoint_dimensions(runtime, source=wire) == wire
+    assert checkpoint_dimensions(runtime) == wire
+    with pytest.raises(ValueError, match="Conflicting"):
+        model_dimensions({**wire, "attention_heads": 4})
+
+
+def test_nested_head_schemas_preserve_effective_and_configured_counts():
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+
+    source = {"model_type": "qwen2_vl", "vision_config": {"num_heads": 4},
+              "text_config": {"model_type": "falcon", "num_attention_heads": 8,
+                              "num_kv_heads": 8, "num_key_value_heads": 1}}
+    normalized = model_dimensions(source)
+    assert normalized["text_config"] == {"model_type": "falcon", "attention_heads": 8,
+                                          "configured_key_value_heads": 8, "key_value_heads": 1}
+    assert normalized["vision_config"] == {"attention_heads": 4}
     assert checkpoint_dimensions(normalized) == source

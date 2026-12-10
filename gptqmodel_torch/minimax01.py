@@ -103,7 +103,7 @@ class StandaloneMiniMax01(HybridDecoder, StandaloneMixtral):
     def __init__(self, config):
         settings = {"block_size": 256, "postnorm": True, "shared_intermediate_size": 0, **config}
         layers = _positive_int(settings.get("layers_hidden"), "layers_hidden")
-        heads = _positive_int(settings.get("num_attention_heads"), "num_attention_heads")
+        heads = _positive_int(settings.get("attention_heads"), "attention_heads")
         width = _positive_int(settings.get("hidden_size"), "hidden_size")
         head_dim = attention_head_dim(settings.get("head_dim"), width, heads)
         _positive_int(settings["block_size"], "block_size")

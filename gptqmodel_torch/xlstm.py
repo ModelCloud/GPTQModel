@@ -29,7 +29,7 @@ class StandaloneXLSTM(RecurrentDecoder):
         width = _positive_int(config.get("hidden_size", 4096) if width is None else width, "embedding_dim")
         vocab = _positive_int(config.get("vocab", 50304), "vocab")
         count = _positive_int(config.get("layers_hidden", 32), "layers_hidden")
-        heads = _positive_int(config.get("num_heads", 8), "num_heads")
+        heads = _positive_int(config.get("heads", 8), "heads")
         attrs = {
             key: config.get(key, default)
             for key, default in {
@@ -58,7 +58,7 @@ class StandaloneXLSTM(RecurrentDecoder):
         if mode not in {"single", "fused"} or any(dim < heads or dim % heads for dim in dims):
             raise ValueError("xLSTM requires a single/fused projection layout with integral per-head widths")
         sizes = SimpleNamespace(
-            **attrs, embedding_dim=width, num_heads=heads, ffn_round_up_to_multiple_of=multiple, weight_mode=mode
+            **attrs, embedding_dim=width, heads=heads, ffn_round_up_to_multiple_of=multiple, weight_mode=mode
         )
         group = packed_group_size(config)
 

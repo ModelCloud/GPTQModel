@@ -68,7 +68,7 @@ class Llama4VisionAttention(nn.Module):
         super().__init__()
         self.config = config
         self.embed_dim = config.hidden_size
-        self.num_heads = config.num_attention_heads
+        self.num_heads = config.attention_heads
         self.head_dim = self.embed_dim // self.num_heads
         self.num_key_value_groups = 1
         self.attention_dropout = config.attention_dropout
@@ -127,7 +127,7 @@ class Llama4UnfoldConvolution(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.unfold = nn.Unfold(config.patch_size, stride=config.patch_size)
-        self.linear = nn.Linear(config.num_channels * config.patch_size**2, config.hidden_size, bias=False)
+        self.linear = nn.Linear(config.channels * config.patch_size**2, config.hidden_size, bias=False)
 
     def forward(self, hidden_states):
         return self.linear(self.unfold(hidden_states).transpose(1, 2))
@@ -141,7 +141,7 @@ class Llama4VisionRotaryEmbedding(nn.Module):
 
     @staticmethod
     def _compute_freqs_ci(config):
-        width = config.hidden_size // config.num_attention_heads
+        width = config.hidden_size // config.attention_heads
         side = config.image_size // config.patch_size
         exponent = torch.arange(0, width, 4, dtype=torch.float32) / width
         inv = (config.rope_parameters["rope_theta"] ** exponent).reciprocal()

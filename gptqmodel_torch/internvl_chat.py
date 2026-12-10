@@ -30,7 +30,7 @@ class _ChatPatchEmbeddings(nn.Module):
         self.grid = tuple(size // patch for size, patch in zip(config["image_size"], patches, strict=True))
         self.class_embedding = nn.Parameter(torch.empty(1, 1, width))
         self.position_embedding = nn.Parameter(torch.empty(1, math.prod(self.grid) + 1, width))
-        self.patch_embedding = nn.Conv2d(config["num_channels"], width, patches, stride=patches)
+        self.patch_embedding = nn.Conv2d(config["channels"], width, patches, stride=patches)
 
     def forward(self, pixels):
         return _patch_tokens(pixels, self.patch_embedding, self.class_embedding, self.position_embedding, self.grid)

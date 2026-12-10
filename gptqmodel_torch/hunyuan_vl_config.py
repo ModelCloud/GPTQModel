@@ -13,12 +13,12 @@ def hunyuan_ocr_text_config(config):
         raise ValueError("Expected a HunyuanOCR text configuration")
     text = {
         "hidden_size": 1024, "intermediate_size": 3584, "layers_hidden": 24,
-        "num_attention_heads": 16, "num_key_value_heads": 8,
+        "attention_heads": 16, "key_value_heads": 8,
         "rms_norm_eps": 1e-5, "hidden_act": "silu", "use_qk_norm": True, **source,
         "model_type": "hunyuan_v1_dense", "architectures": None,
         "quantization_config": config.get("quantization_config"),
     }
-    if source.get("num_experts", 1) != 1 or source.get("is_encoder_decoder", False):
+    if source.get("experts", 1) != 1 or source.get("is_encoder_decoder", False):
         raise ValueError("HunyuanOCR requires a dense causal language model")
     for alias, key, default in (("attention_head_dim", "head_dim", 128), ("org_vocab_size", "vocab", 120818)):
         if alias in source and key in source and source[alias] != source[key]:
@@ -50,7 +50,7 @@ def hunyuan_ocr_vision_config(config, text_width):
         raise ValueError("Expected a HunyuanOCR vision configuration")
     vision = {
         "hidden_size": 1152, "intermediate_size": 4304, "layers_hidden": 27,
-        "num_attention_heads": 16, "num_channels": 3, "patch_size": 16, "max_image_size": 2048,
+        "attention_heads": 16, "channels": 3, "patch_size": 16, "max_image_size": 2048,
         "max_vit_seq_len": 65536, "spatial_merge_size": 2, "interpolate_mode": "bilinear", "hidden_act": "gelu",
         "layer_norm_eps": config.get("rms_norm_eps", 1e-5), **config,
     }
@@ -61,7 +61,7 @@ def hunyuan_ocr_vision_config(config, text_width):
 
 def validate_patch_vision_config(vision, text_width, family):
     for key in (
-        "hidden_size", "intermediate_size", "layers_hidden", "num_attention_heads", "num_channels",
+        "hidden_size", "intermediate_size", "layers_hidden", "attention_heads", "channels",
         "patch_size", "max_image_size", "spatial_merge_size",
     ):
         _positive_int(vision[key], f"vision_config.{key}")
@@ -69,13 +69,13 @@ def validate_patch_vision_config(vision, text_width, family):
     _positive_int(vision["max_vit_seq_len"], "vision_config.max_vit_seq_len")
     _positive_float(vision["layer_norm_eps"], "vision_config.layer_norm_eps")
     if (
-        vision["max_image_size"] % vision["patch_size"] or vision["hidden_size"] % vision["num_attention_heads"]
+        vision["max_image_size"] % vision["patch_size"] or vision["hidden_size"] % vision["attention_heads"]
         or vision.get("temporal_patch_size", 1) != 1
         or vision.get("add_patchemb_bias", True) is not True
         or vision["interpolate_mode"] not in ("bilinear", "bicubic")
         or vision.get("text_hidden_size", text_width) != text_width
         or vision.get("out_hidden_size", text_width) != text_width
-        or vision.get("num_key_value_heads", vision["num_attention_heads"]) != vision["num_attention_heads"]
+        or vision.get("key_value_heads", vision["attention_heads"]) != vision["attention_heads"]
     ):
         raise ValueError(f"Unsupported {family} vision geometry")
     return vision

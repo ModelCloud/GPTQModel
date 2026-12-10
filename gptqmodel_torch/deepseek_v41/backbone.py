@@ -48,7 +48,7 @@ class V41DraftLayer(V41DecoderLayer):
         if stage == 0:
             self.main_proj = V41PackedLinear(width * len(config.dspark_target_layer_ids), width)
             self.main_norm = V41RMSNorm(width, config.rms_norm_eps, dtype)
-        if stage == config.num_nextn_predict_layers - 1:
+        if stage == config.nextn_predict_layers - 1:
             self.norm = V41RMSNorm(width, config.rms_norm_eps, dtype)
             rank, vocab_size = config.dspark_markov_rank, config.vocab
             self.markov_head = nn.ModuleDict({
@@ -62,7 +62,7 @@ class V41DraftLayer(V41DecoderLayer):
 
 def _draft_config(text):
     targets = text.dspark_target_layer_ids
-    depth = text.num_nextn_predict_layers
+    depth = text.nextn_predict_layers
     if (
         depth < 0 or not targets or len(set(targets)) != len(targets)
         or any(not 0 <= target < text.layers_hidden for target in targets)
@@ -72,8 +72,8 @@ def _draft_config(text):
         raise ValueError("Invalid DeepSeek V4.1 dSpark configuration")
     config = copy(text)
     config.n_routed_experts = text.dspark_n_routed_experts or text.n_routed_experts
-    config.num_experts_per_tok = text.dspark_num_experts_per_tok or text.num_experts_per_tok
-    if not 0 < config.num_experts_per_tok <= config.n_routed_experts:
+    config.experts_per_token = text.dspark_num_experts_per_tok or text.experts_per_token
+    if not 0 < config.experts_per_token <= config.n_routed_experts:
         raise ValueError("Invalid DeepSeek V4.1 dSpark expert counts")
     return config
 
@@ -85,7 +85,7 @@ class V41Backbone:
             raise ValueError("DeepSeek V4.1 Flash requires text_config")
         dtype = dtype or config.dtype or torch.bfloat16
         if (
-            text.num_key_value_heads != 1
+            text.key_value_heads != 1
             or text.sliding_window <= 0
             or not 0 < text.qk_rope_head_dim <= min(text.head_dim, text.index_head_dim)
             or text.qk_rope_head_dim % 2
@@ -101,10 +101,10 @@ class V41Backbone:
         )
         self.engram_hash = None
         self.mtp = nn.ModuleList()
-        if text.num_nextn_predict_layers:
+        if text.nextn_predict_layers:
             draft = _draft_config(text)
             self.mtp.extend(
-                V41DraftLayer(draft, dtype, stage, vision=vision) for stage in range(text.num_nextn_predict_layers)
+                V41DraftLayer(draft, dtype, stage, vision=vision) for stage in range(text.nextn_predict_layers)
             )
         self.norm = V41RMSNorm(text.hidden_size, text.rms_norm_eps, dtype)
         self.head = nn.Linear(text.hidden_size, text.vocab, bias=False, dtype=torch.float32)

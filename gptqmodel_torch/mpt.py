@@ -53,7 +53,7 @@ class StandaloneMpt(_StandaloneDecoder):
             raise ValueError("Expected an MPT causal language model checkpoint")
         config = {
             "d_model": 2048,
-            "n_heads": 16,
+            "attention_heads": 16,
             "layers_hidden": 24,
             "vocab": 50368,
             "max_seq_len": 2048,
@@ -73,7 +73,7 @@ class StandaloneMpt(_StandaloneDecoder):
         }
         if (
             attention.get("attn_type", "multihead_attention") != "multihead_attention"
-            or attention.get("kv_n_heads", config["n_heads"]) != config["n_heads"]
+            or attention.get("kv_n_heads", config["attention_heads"]) != config["attention_heads"]
             or attention.get("rope")
             or attention.get("qk_gn")
             or attention.get("sliding_window_size", -1) not in (None, -1)
@@ -87,10 +87,10 @@ class StandaloneMpt(_StandaloneDecoder):
             or config.get("logit_scale") not in (None, 1)
         ):
             raise ValueError("Standalone MPT requires a bias-free causal multihead ALiBi decoder with a 4x FFN")
-        for name in ("d_model", "n_heads", "layers_hidden", "max_seq_len", "vocab"):
+        for name in ("d_model", "attention_heads", "layers_hidden", "max_seq_len", "vocab"):
             _positive_int(config[name], name)
         width = config["d_model"]
-        if width % config["n_heads"]:
+        if width % config["attention_heads"]:
             raise ValueError("MPT d_model must be divisible by n_heads")
         if type(config["tie_word_embeddings"]) is not bool:
             raise ValueError("tie_word_embeddings must be boolean")
@@ -106,7 +106,7 @@ class StandaloneMpt(_StandaloneDecoder):
         self.bias_max = attention["alibi_bias_max"]
         self.config = config
         settings = SimpleNamespace(
-            d_model=width, n_heads=config["n_heads"], layer_norm_epsilon=eps, attn_config=SimpleNamespace(**attention)
+            d_model=width, attention_heads=config["attention_heads"], layer_norm_epsilon=eps, attn_config=SimpleNamespace(**attention)
         )
         linear = partial(packed_linear, config, group_size=packed_group_size(config))
         self.transformer = _Transformer()
@@ -141,5 +141,5 @@ class StandaloneMpt(_StandaloneDecoder):
             raise ValueError("MPT sequence exceeds max_seq_len")
         # ALiBi depends on physical keys, including padding, independently of rotary-style position IDs.
         return build_mpt_alibi_tensor(
-            self.config["n_heads"], length, self.bias_max, position_ids.device, row_lengths=row_lengths
+            self.config["attention_heads"], length, self.bias_max, position_ids.device, row_lengths=row_lengths
         )

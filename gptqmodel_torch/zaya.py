@@ -119,7 +119,7 @@ class _RouterMLP(nn.Module):
 class _Router(nn.Module):
     def __init__(self, config, index):
         super().__init__()
-        width, choices = config["router_hidden_size"], config["num_experts"] + 1
+        width, choices = config["router_hidden_size"], config["experts"] + 1
         self.down_proj = FixedRowLinear(config["hidden_size"], width)
         self.router_mlp = _RouterMLP(config, width, choices)
         self.register_buffer("balancing_biases", torch.zeros(choices))
@@ -139,7 +139,7 @@ class _ZayaExperts(nn.Module):
     def __init__(self, config, index, group):
         super().__init__()
         self.gate = _Router(config, index)
-        self.experts = nn.ModuleList(_MLP(config, group) for _ in range(config["num_experts"]))
+        self.experts = nn.ModuleList(_MLP(config, group) for _ in range(config["experts"]))
 
     def forward(self, hidden, previous):
         weights, choices, state = self.gate(hidden, previous)
@@ -198,10 +198,10 @@ class StandaloneZaya(HybridDecoder):
             config = normalize_zaya_legacy_config(config)
         settings = {
             "vocab": 262272, "hidden_size": 2048, "layers_hidden": 40,
-            "num_attention_heads": 8, "num_key_value_heads": 2, "head_dim": 128,
+            "attention_heads": 8, "key_value_heads": 2, "head_dim": 128,
             "rms_norm_eps": 1e-5, "tie_word_embeddings": True, "router_hidden_size": 256,
-            "cca_time0": 2, "cca_time1": 2, "moe_intermediate_size": 2048, "num_experts": 16,
-            "num_experts_per_tok": 1, "partial_rotary_factor": 0.5, "residual_in_fp32": True, **config,
+            "cca_time0": 2, "cca_time1": 2, "moe_intermediate_size": 2048, "experts": 16,
+            "experts_per_token": 1, "partial_rotary_factor": 0.5, "residual_in_fp32": True, **config,
         }
         depth = _positive_int(settings["layers_hidden"], "layers_hidden")
         kinds = settings.get("layer_types")
@@ -211,9 +211,9 @@ class StandaloneZaya(HybridDecoder):
             raise ValueError("ZAYA1 layer_types must declare hybrid or hybrid_sliding for every layer")
         if "hybrid_sliding" in kinds:
             _positive_int(settings.get("sliding_window"), "sliding_window")
-        for name in ("cca_time0", "cca_time1", "num_experts", "router_hidden_size", "moe_intermediate_size"):
+        for name in ("cca_time0", "cca_time1", "experts", "router_hidden_size", "moe_intermediate_size"):
             _positive_int(settings[name], name)
-        if type(settings["num_experts_per_tok"]) is not int or settings["num_experts_per_tok"] != 1 or settings.get("mlp_bias"):
+        if type(settings["experts_per_token"]) is not int or settings["experts_per_token"] != 1 or settings.get("mlp_bias"):
             raise ValueError("ZAYA1 uses a single expert decision and bias-free expert projections")
         for name in ("residual_in_fp32", "lm_head_bias"):
             if type(settings.get(name, False)) is not bool:
@@ -266,5 +266,5 @@ class StandaloneZaya(HybridDecoder):
         if self.legacy_layout:
             return normalize_zaya_legacy_index(index, config)
         return normalize_expert_index(
-            index, config["num_experts"], config["hidden_size"], config["moe_intermediate_size"], "ZAYA1",
+            index, config["experts"], config["hidden_size"], config["moe_intermediate_size"], "ZAYA1",
         )

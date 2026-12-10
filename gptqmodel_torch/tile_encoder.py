@@ -31,7 +31,7 @@ class FusedPatchEncoder(nn.Module):
         self.patch_embed.proj = nn.Conv2d(3, width, patch, stride=patch)
         self.pos_embed = nn.Parameter(torch.empty(1, self.patch_side**2, width))
         block = {
-            "hidden_size": width, "num_attention_heads": config["heads"],
+            "hidden_size": width, "attention_heads": config["heads"],
             "intermediate_size": int(width * config["mlp_ratio"]),
             "layer_norm_eps": 1e-6, "hidden_act": hidden_act,
         }

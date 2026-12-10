@@ -28,13 +28,13 @@ def qwen_hybrid_config(config, architectures):
     if config.get("hidden_act", "silu") != "silu" or config.get("mlp_bias"):
         raise ValueError("Qwen hybrid requires a bias-free SiLU feed-forward network")
     _positive_float(config.setdefault("rms_norm_eps", 1e-6), "rms_norm_eps")
-    for name in ("vocab", "hidden_size", "num_attention_heads", "num_key_value_heads"):
+    for name in ("vocab", "hidden_size", "attention_heads", "key_value_heads"):
         _positive_int(config.get(name), name)
     for name, default in QWEN_HEAD_DEFAULTS.items():
         _positive_int(config.setdefault(name, default), name)
     if (
         config["linear_num_value_heads"] % config["linear_num_key_heads"]
-        or config["num_attention_heads"] % config["num_key_value_heads"]
+        or config["attention_heads"] % config["key_value_heads"]
     ):
         raise ValueError("Qwen hybrid requires integral grouped query and delta head ratios")
     count = _positive_int(config["layers_hidden"], "layers_hidden")
@@ -45,18 +45,18 @@ def qwen_hybrid_config(config, architectures):
         ]
     if len(config["layer_types"]) != count or set(config["layer_types"]) - {"full_attention", "linear_attention"}:
         raise ValueError("Expected a full/linear attention type for every Qwen hybrid layer")
-    config.setdefault("num_experts", {"qwen3_next": 512, "qwen3_5_text": 0, "qwen3_5_moe_text": 256}[family])
-    if type(config["num_experts"]) is not int or config["num_experts"] < 0:
+    config.setdefault("experts", {"qwen3_next": 512, "qwen3_5_text": 0, "qwen3_5_moe_text": 256}[family])
+    if type(config["experts"]) is not int or config["experts"] < 0:
         raise ValueError("num_experts must be a nonnegative integer")
-    if family == "qwen3_5_text" and config["num_experts"]:
+    if family == "qwen3_5_text" and config["experts"]:
         raise ValueError("Expected a dense Qwen3.5 text config")
-    if config["num_experts"]:
+    if config["experts"]:
         config.setdefault("moe_intermediate_size", 512)
         config.setdefault("shared_expert_intermediate_size", 512)
         k = _positive_int(
-            config.setdefault("num_experts_per_tok", 10 if family == "qwen3_next" else 8), "num_experts_per_tok"
+            config.setdefault("experts_per_token", 10 if family == "qwen3_next" else 8), "experts_per_token"
         )
-        if k > config["num_experts"]:
+        if k > config["experts"]:
             raise ValueError("num_experts_per_tok exceeds num_experts")
     if type(config["norm_topk_prob"]) is not bool:
         raise ValueError("norm_topk_prob must be a boolean")
@@ -92,7 +92,7 @@ _QWEN_AUDIO_DEFAULTS = {
     "encoder_ffn_dim": 5120,
     "encoder_attention_heads": 20,
     "layers_hidden": 32,
-    "num_mel_bins": 128,
+    "mel_bins": 128,
     "max_source_positions": 1500,
     "activation_function": "gelu",
 }
@@ -112,8 +112,8 @@ def qwen2_audio_config(config):
         "hidden_size": 4096,
         "intermediate_size": 22016,
         "layers_hidden": 32,
-        "num_attention_heads": 32,
-        "num_key_value_heads": 32,
+        "attention_heads": 32,
+        "key_value_heads": 32,
         "vocab": 151936,
         **(config.get("text_config") or {}),
     }
@@ -136,7 +136,7 @@ _WINDOWED_VISION_DEFAULTS = {
     "hidden_size": 3584,
     "out_hidden_size": 3584,
     "intermediate_size": 3420,
-    "num_heads": 16,
+    "attention_heads": 16,
     "layers_hidden": 32,
     "patch_size": 14,
     "temporal_patch_size": 2,
@@ -157,8 +157,8 @@ def qwen_vision_config(config, **defaults):
 def qwen3_vision_config(config, **defaults):
     return {
         "layers_hidden": 27, "hidden_size": 1152, "hidden_act": "gelu_pytorch_tanh", "intermediate_size": 4304,
-        "num_heads": 16, "in_channels": 3, "patch_size": 16, "spatial_merge_size": 2, "temporal_patch_size": 2,
-        "out_hidden_size": 3584, "num_position_embeddings": 2304, "deepstack_visual_indexes": [8, 16, 24],
+        "attention_heads": 16, "in_channels": 3, "patch_size": 16, "spatial_merge_size": 2, "temporal_patch_size": 2,
+        "out_hidden_size": 3584, "position_embeddings": 2304, "deepstack_visual_indexes": [8, 16, 24],
         **defaults, **config,
     }
 
@@ -168,8 +168,8 @@ def qwen2_vl_text_config(config, family):
         "hidden_size": 8192,
         "intermediate_size": 29568,
         "layers_hidden": 80,
-        "num_attention_heads": 64,
-        "num_key_value_heads": 8,
+        "attention_heads": 64,
+        "key_value_heads": 8,
         "rms_norm_eps": 1e-5,
         "vocab": 152064,
     }
@@ -287,8 +287,8 @@ def qwen3_omni_config(config):
     if thinker.get("model_type") not in (None, "qwen3_omni_moe_thinker"):
         raise ValueError("Expected a Qwen3-Omni thinker configuration")
     text = {
-        "hidden_size": 2048, "intermediate_size": 768, "layers_hidden": 48, "num_attention_heads": 32,
-        "num_key_value_heads": 4, "vocab": 152064, "head_dim": 128, "norm_topk_prob": True,
+        "hidden_size": 2048, "intermediate_size": 768, "layers_hidden": 48, "attention_heads": 32,
+        "key_value_heads": 4, "vocab": 152064, "head_dim": 128, "norm_topk_prob": True,
         **thinker["text_config"],
     }
     if text.get("model_type") not in (None, "qwen3_omni_moe_text"):
@@ -312,7 +312,7 @@ def qwen3_omni_config(config):
         raise ValueError("Qwen3-Omni vision output must match the thinker width")
     if audio["output_dim"] != width or audio.get("model_type") not in (None, "qwen3_omni_moe_audio_encoder"):
         raise ValueError("Qwen3-Omni audio output must match the thinker width")
-    for key in ("d_model", "num_mel_bins", "n_window", "n_window_infer", "conv_chunksize", "max_source_positions",
+    for key in ("d_model", "mel_bins", "n_window", "n_window_infer", "conv_chunksize", "max_source_positions",
                 "downsample_hidden_size", "layers_hidden", "encoder_attention_heads", "encoder_ffn_dim"):
         _positive_int(audio[key], f"audio {key}")
     if (audio["d_model"] < 4 or audio["d_model"] % 2 or audio["n_window_infer"] < 2 * audio["n_window"]
@@ -324,10 +324,10 @@ def qwen3_omni_config(config):
 
 def qwen2_moe_config(config):
     config = config.copy()
-    config.setdefault("num_experts", 60)
-    config.setdefault("num_experts_per_tok", 4)
+    config.setdefault("experts", 60)
+    config.setdefault("experts_per_token", 4)
     config.setdefault("moe_intermediate_size", 1408)
-    config.setdefault("num_key_value_heads", 16)
+    config.setdefault("key_value_heads", 16)
     _positive_int(config.setdefault("shared_expert_intermediate_size", 5632), "shared_expert_intermediate_size")
     if config.get("layer_types") is None:
         limit = config.get("max_window_layers", 28)
@@ -344,10 +344,10 @@ def qwen2_moe_config(config):
 
 def qwen3_moe_config(config):
     config = dict(config)
-    count = config.setdefault("num_local_experts", config.get("num_experts", 128))
-    if type(count) is not int or count < 0 or config.get("num_experts", count) != count:
+    count = config.setdefault("local_experts", config.get("experts", 128))
+    if type(count) is not int or count < 0 or config.get("experts", count) != count:
         raise ValueError("Qwen3MoE expert count must be a consistent nonnegative integer")
-    top_k = _positive_int(config.setdefault("num_experts_per_tok", 8), "num_experts_per_tok")
+    top_k = _positive_int(config.setdefault("experts_per_token", 8), "experts_per_token")
     if count and top_k > count:
         raise ValueError("num_experts_per_tok exceeds num_local_experts")
     _positive_int(config.setdefault("decoder_sparse_step", 1), "decoder_sparse_step")
@@ -367,7 +367,7 @@ def qwen3_moe_config(config):
     if type(sliding) is not bool:
         raise ValueError("use_sliding_window must be a boolean")
     config["sliding_window"] = config.get("sliding_window", 4096) if sliding else None
-    config.setdefault("num_key_value_heads", 4)
+    config.setdefault("key_value_heads", 4)
     config.setdefault("rms_norm_eps", 1e-6)
     return config
 
@@ -385,7 +385,7 @@ def mellum_config(config):
     ):
         raise ValueError("Mellum mlp_layer_types must declare dense or sparse for each layer")
     config["mlp_only_layers"] = [index for index, kind in enumerate(mlp_types) if kind == "dense"]
-    config.setdefault("num_experts", config.get("num_local_experts", 64))
+    config.setdefault("experts", config.get("local_experts", 64))
     config.setdefault("moe_intermediate_size", 896)
     config.setdefault("head_dim", 128)
     config.setdefault("norm_topk_prob", True)

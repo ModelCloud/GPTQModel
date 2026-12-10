@@ -14,7 +14,7 @@ class _Attention(nn.Module):
         super().__init__()
         width = config["hidden_size"]
         self.index = index
-        self.head_dim = width // config["n_head"]
+        self.head_dim = width // config["attention_heads"]
         self.scale = self.head_dim**-0.5 if config.get("scale_attn_weights", True) else 1.0
         if config.get("scale_attn_by_inverse_layer_idx", False):
             self.scale /= index + 1
@@ -97,12 +97,12 @@ class StandaloneGPT2(_StandaloneDecoder):
         if config.get("add_cross_attention") or config.get("is_encoder_decoder"):
             raise ValueError("Standalone GPT-2 requires a decoder-only checkpoint without cross-attention")
         config = dict(config)
-        for name in ("layers_hidden", "n_head", "n_embd", "n_positions", "vocab"):
+        for name in ("layers_hidden", "attention_heads", "n_embd", "n_positions", "vocab"):
             _positive_int(config.get(name), name)
         if config.get("n_inner") is not None:
             _positive_int(config["n_inner"], "n_inner")
         width = config["hidden_size"] = config["n_embd"]
-        if width % config["n_head"]:
+        if width % config["attention_heads"]:
             raise ValueError("n_embd must be divisible by n_head")
         config.setdefault("tie_word_embeddings", True)
         for name in (

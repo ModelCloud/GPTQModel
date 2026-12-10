@@ -15,7 +15,7 @@ class _OPTAttention(nn.Module):
         super().__init__()
         width = config["hidden_size"]
         self.index = index
-        self.heads = config["num_attention_heads"]
+        self.heads = config["attention_heads"]
         self.head_dim = width // self.heads
         self.attention = attention
         if attention_bias is None:
@@ -82,7 +82,7 @@ class StandaloneOPT(_StandaloneDecoder):
             "vocab",
             "hidden_size",
             "ffn_dim",
-            "num_attention_heads",
+            "attention_heads",
             "layers_hidden",
             "max_position_embeddings",
         ):
@@ -90,7 +90,7 @@ class StandaloneOPT(_StandaloneDecoder):
         width = config["hidden_size"]
         embed = config.get("word_embed_proj_dim", width)
         _positive_int(embed, "word_embed_proj_dim")
-        if width % config["num_attention_heads"]:
+        if width % config["attention_heads"]:
             raise ValueError("hidden_size must be divisible by num_attention_heads")
         activations = {
             "relu": F.relu,

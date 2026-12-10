@@ -19,7 +19,7 @@ class _VisionAttention(nn.Module):
     def __init__(self, config, dtype):
         super().__init__()
         width = config.hidden_size
-        self.heads = config.num_attention_heads
+        self.heads = config.attention_heads
         self.wqkv = nn.Linear(width, 3 * width, dtype=dtype)
         self.wo = nn.Linear(width, width, dtype=dtype)
 
@@ -58,7 +58,7 @@ class _VisionBlock(nn.Module):
 class V41VisionTower(nn.Module):
     def __init__(self, config, dtype):
         super().__init__()
-        self.rope_width = config.hidden_size // config.num_attention_heads // 2
+        self.rope_width = config.hidden_size // config.attention_heads // 2
         if self.rope_width % 2:
             raise ValueError("DeepSeek V4.1 vision head width must be divisible by four")
         self.theta = config.rope_theta

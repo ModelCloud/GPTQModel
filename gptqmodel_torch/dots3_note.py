@@ -19,10 +19,10 @@ from .model_config import mla_config
 
 
 _TEXT_DEFAULTS = {
-    "num_attention_heads": 128, "q_lora_rank": 1024, "kv_lora_rank": 512, "qk_nope_head_dim": 128,
+    "attention_heads": 128, "q_lora_rank": 1024, "kv_lora_rank": 512, "qk_nope_head_dim": 128,
     "qk_rope_head_dim": 64, "v_head_dim": 128,
 }
-_SLIDING_DEFAULTS = {**_TEXT_DEFAULTS, "num_attention_heads": 64, "kv_lora_rank": 1024, "qk_nope_head_dim": 192}
+_SLIDING_DEFAULTS = {**_TEXT_DEFAULTS, "attention_heads": 64, "kv_lora_rank": 1024, "qk_nope_head_dim": 192}
 _LAYOUTS = ("indexed_attention", "full_attention", "sliding_attention")
 
 
@@ -84,7 +84,7 @@ class _Dots3TextAttention(_IndexedAttention):
         self.kind = kind = config["layer_types"][index]
         layout, _ = config["attention_layouts"][kind]
         settings = {**config, **layout, "projection_norm_eps": config["rms_norm_eps"]}
-        width, heads, rank = settings["hidden_size"], layout["num_attention_heads"], layout["q_lora_rank"]
+        width, heads, rank = settings["hidden_size"], layout["attention_heads"], layout["q_lora_rank"]
         self.indexed_attention = kind == "indexed_attention"
         super().__init__(
             settings, index, heads, heads, layout["qk_rope_head_dim"], group, full_indexer=self.indexed_attention,
@@ -136,7 +136,7 @@ class StandaloneDots3NoteText(_GroupedExpertDecoder):
     def __init__(self, config):
         settings = {
             "rms_norm_eps": 1e-5, "first_k_dense_replace": 1, "n_routed_experts": 256,
-            "n_shared_experts": 1, "num_experts_per_tok": 8, "moe_intermediate_size": 1536,
+            "n_shared_experts": 1, "experts_per_token": 8, "moe_intermediate_size": 1536,
             "shared_experts_intermediate_size": config.get("moe_shared_expert_intermediate_size", 1536),
             "index_n_heads": 64, "index_head_dim": 128, "index_topk": 2048,
             "n_group": 1, "topk_group": 1, "routed_scaling_factor": 1.0, "norm_topk_prob": True,
@@ -181,7 +181,7 @@ class StandaloneDots3NoteText(_GroupedExpertDecoder):
             window = _positive_int(settings.get("sliding_window_size", 512), "sliding_window")
         settings.update(
             sliding_window=window, head_dim=settings.get("qk_rope_head_dim", 64),
-            num_attention_heads=settings.get("num_attention_heads", 128), rope_parameters={}, rope_scaling=None,
+            attention_heads=settings.get("attention_heads", 128), rope_parameters={}, rope_scaling=None,
         )
         super().__init__(settings)
         self.keep_in_fp32 = _fp32_indexed_router_keys(self)

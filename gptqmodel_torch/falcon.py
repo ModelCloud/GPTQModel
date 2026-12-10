@@ -35,12 +35,12 @@ class _Attention(nn.Module):
         super().__init__()
         width = config["hidden_size"]
         self.index = index
-        self.kv_heads = config["kv_heads"]
-        self.head_dim = width // config["num_attention_heads"]
-        self.group_size = config["num_attention_heads"] // self.kv_heads
+        self.kv_heads = config["key_value_heads"]
+        self.head_dim = width // config["attention_heads"]
+        self.group_size = config["attention_heads"] // self.kv_heads
         self.alibi = config["alibi"]
         self.query_key_value = packed_linear(
-            config, width, (config["num_attention_heads"] + 2 * self.kv_heads) * self.head_dim, group, config["bias"]
+            config, width, (config["attention_heads"] + 2 * self.kv_heads) * self.head_dim, group, config["bias"]
         )
         self.dense = packed_linear(config, width, width, group, config["bias"])
 
@@ -109,7 +109,7 @@ class StandaloneFalcon(_StandaloneDecoder):
         nn.Module.__init__(self)
         cfg = self.config = falcon_config(config)
         width, vocab = cfg["hidden_size"], cfg["vocab"]
-        self.head_dim = width // cfg["num_attention_heads"]
+        self.head_dim = width // cfg["attention_heads"]
         if not cfg["alibi"]:
             if self.head_dim % 2:
                 raise ValueError("Falcon rotary head dimension must be even")
@@ -132,5 +132,5 @@ class StandaloneFalcon(_StandaloneDecoder):
 
     def rotary_embeddings(self, position_ids, dtype):
         if self.config["alibi"]:
-            return alibi_slopes(self.config["num_attention_heads"], position_ids.device)
+            return alibi_slopes(self.config["attention_heads"], position_ids.device)
         return super().rotary_embeddings(position_ids, dtype)

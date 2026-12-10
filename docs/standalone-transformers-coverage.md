@@ -336,6 +336,20 @@ Pass normalized `pixel_values` with shape `[images, 3, 1024, 1024]` and optional
 
 The decoder attends to the entire prompt and the most recent 128 generated positions. Text radix reuse is limited to complete prompt pages because generated KV depends on where the prompt ends. Media pages are request-private. Generated pages remain resident for the lifetime of the request, and the reference window mask controls which positions each query can see.
 
+## Prepare Qwen-VL images in the standalone runtime
+
+`QwenVLImageProcessor` reads checkpoint image settings and uses Tokenicer to expand image markers in one rendered prompt. It accepts Pillow images or uint8 RGB tensors in CHW format. Use one `<|image_pad|>` marker and preserve the checkpoint's vision delimiters for each image, in prompt order.
+
+```python
+from gptqmodel_torch.qwen_image import QwenVLImageProcessor
+
+prepare = QwenVLImageProcessor.from_checkpoint(checkpoint_directory)
+inputs = prepare(rendered_prompt, images=images)
+result = model(**{name: value.to(model.device) for name, value in inputs.items()})
+```
+
+For continuous dispatch, pass the token IDs to `submit` and pass the patches, grid, and modality IDs in `processor_inputs`. The same prepared rows work with GPTQ calibration on families that expose a standalone media calibration plan. The processor supports Qwen2-VL, Qwen2.5-VL, Qwen3-VL, and Qwen3.5 image layouts, including the original Qwen2-VL releases with separate BPE and special-token assets. [Qwen2-VL processor](https://huggingface.co/Qwen/Qwen2-VL-2B-Instruct/blob/1860c46f12b7449d0f5b426a7474ab715342bc65/preprocessor_config.json) · [Qwen3.5 processor](https://huggingface.co/Qwen/Qwen3.5-0.8B/blob/2fc06364715b967f1860aea9cf38778875588b17/preprocessor_config.json)
+
 ## Decode from InternVL image tiles and video frames
 
 The `internvl` route accepts prepared image tiles and video frames in one `pixel_values` tensor with shape `[tiles, 3, height, width]`. For the published InternVL3.5-HF 1B, 2B, and 4B checkpoints, each 448 × 448 tile corresponds to 256 occurrences of image token ID `151671` in the prompt. Flatten image tiles and video frames into the order of their placeholder groups. Continuous dispatch encodes the pixels once and retains the conditioned KV pages for that request.
@@ -2235,7 +2249,7 @@ Packed verification covers reduced models and bounded subsets of released weight
 
 K3 combines KDA, gated NoPE MLA, SiTU latent experts, and block attention residuals. Each forward builds the residual bank across decoder layers. The generation cache retains the KDA memory and convolution history and paged latent MLA keys and values. Continuous dispatch supports interleaved text and radix reuse. At released dimensions, the 69 recurrent layers hold 414 MiB of FP32 memory matrices per request, before convolution history and attention pages. `max_prefix_pages` limits retained pages, and `max_prefix_state_bytes` limits retained recurrent snapshots.
 
-`quantize_checkpoint` can convert the released source to weight-only AWQ GEMM or GPTQ. It decodes the source experts by bounded row tiles and preserves tokenizer, processor and vision checkpoint data on export. Activation-calibrated conversion and the vendor's MXFP8 activation path have separate numerical requirements. The 96 released shard headers contain 497,220 tensors and 247,296 MXFP4 projections. [Pinned Kimi K3 release](https://huggingface.co/moonshotai/Kimi-K3/tree/f831ab66814297da540d832a5235f8e904f29d06)
+`quantize_checkpoint` can convert the released source to weight-only AWQ GEMM or GPTQ. It decodes the source experts by bounded row tiles and preserves tokenizer, processor and vision checkpoint data on export. For activation-calibrated GPTQ, supply token sequences or prepared media samples as `calibration_data`. Replay processes each sample's attention residual blocks in layer order and collects statistics only for unpadded positions. It reads published expert weights on demand and quantizes the latent input, routed experts and latent output in dependency order. The vendor's MXFP8 activation path has separate numerical requirements. The 96 released shard headers contain 497,220 tensors and 247,296 MXFP4 projections. [Pinned Kimi K3 release](https://huggingface.co/moonshotai/Kimi-K3/tree/f831ab66814297da540d832a5235f8e904f29d06)
 
 The released MoonViT-V2 tower and projector accept prepared `pixel_values` shaped as `[patches, channels, height, width]` and `grid_thws` with one time, height and width triple per image or video. Each media placeholder expands to the projected spatial features after temporal pooling. Direct cached decoding accepts either the original or expanded attention mask, followed by the new tokens. Pass the same prepared values as `processor_inputs` to continuous dispatch. Media requests keep private pages, and text requests still use the shared radix cache.
 

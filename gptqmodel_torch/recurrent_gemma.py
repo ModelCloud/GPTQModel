@@ -70,7 +70,7 @@ class _GriffinRecurrent(nn.Module):
         self.linear_y = packed_linear(config, hidden, width, group, True)
         self.linear_out = packed_linear(config, width, hidden, group, True)
         self.conv_1d = nn.Conv1d(width, width, size, groups=width, padding=size - 1)
-        self.rg_lru = _RealGatedLRU(width, config["num_attention_heads"])
+        self.rg_lru = _RealGatedLRU(width, config["attention_heads"])
 
     def segmented_convolution(self, signal, span, valid, cache):
         kernel = self.conv_1d.kernel_size[0]
@@ -155,7 +155,7 @@ class StandaloneRecurrentGemma(HybridDecoder):
         if type(settings["embeddings_scale_by_sqrt_dim"]) is not bool:
             raise ValueError("embeddings_scale_by_sqrt_dim must be a boolean")
         width = _positive_int(settings.get("hidden_size"), "hidden_size")
-        heads = _positive_int(settings.get("num_attention_heads"), "num_attention_heads")
+        heads = _positive_int(settings.get("attention_heads"), "attention_heads")
         settings["lru_width"] = width if settings.get("lru_width") is None else settings["lru_width"]
         if _positive_int(settings["lru_width"], "lru_width") % heads:
             raise ValueError("lru_width must be divisible by num_attention_heads")

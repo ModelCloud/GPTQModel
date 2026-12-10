@@ -26,7 +26,7 @@ class _ExpertProjection(nn.Module):
 class _ExpertBank(nn.ModuleList):
     def __init__(self, config, group, inputs, outputs):
         super().__init__(
-            _ExpertProjection(config, group, inputs, outputs) for _ in range(config["num_local_experts"])
+            _ExpertProjection(config, group, inputs, outputs) for _ in range(config["local_experts"])
         )
         self.inputs = inputs
         self.outputs = outputs
@@ -42,8 +42,8 @@ class _ExpertBank(nn.ModuleList):
 class _Router(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.layer = nn.Linear(config["hidden_size"], config["num_local_experts"], bias=False)
-        self.top_k = config["num_experts_per_tok"]
+        self.layer = nn.Linear(config["hidden_size"], config["local_experts"], bias=False)
+        self.top_k = config["experts_per_token"]
 
     def forward(self, tokens):
         logits = self.layer(tokens).float()

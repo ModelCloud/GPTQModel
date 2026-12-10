@@ -129,7 +129,7 @@ class _K3Text(_KDADecoder):
             native_mxfp4=native, kimi_release_layout=True,
             kda_use_full_proj=linear.get("use_full_rank_gate", False), kda_use_full_forget_proj=False,
             kda_gate_lower_bound=linear.get("gate_lower_bound"), kda_safe_gate=True,
-            norm_topk_prob=config.get("moe_renormalize", True) and config["num_experts_per_token"] > 1,
+            norm_topk_prob=config.get("moe_renormalize", True) and config["experts_per_token"] > 1,
         )
         super().__init__(kimi_linear_config(settings))
         _add_residual_attention(self.model, "output_attn_res", settings)
@@ -199,6 +199,10 @@ class StandaloneKimiK3(nn.Module, metaclass=StandaloneConfigBoundary):
     from_dense_index = from_packed_index
 
     @property
+    def calibration_decoder(self):
+        return self.language_model
+
+    @property
     def device(self):
         return self.language_model.device
 
@@ -212,7 +216,7 @@ class StandaloneKimiK3(nn.Module, metaclass=StandaloneConfigBoundary):
 
     def normalize_checkpoint_index(self, index):
         config = self.language_model.config
-        return normalize_k3_index(index, self.has_native_packed_weights, config["linear_attn_config"]["num_heads"],
+        return normalize_k3_index(index, self.has_native_packed_weights, config["linear_attn_config"]["attention_heads"],
                                   config["routed_expert_hidden_size"], config["moe_intermediate_size"])
 
     def prepare_media_inputs(self, input_ids, attention_mask, *, pixel_values=None, grid_thws=None):

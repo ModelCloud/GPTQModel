@@ -15,7 +15,7 @@ from .minicpmv import StandaloneMiniCPMV, prompt_media_indices
 
 _AUDIO_DEFAULTS = {
     "d_model": 1024, "encoder_ffn_dim": 4096, "encoder_attention_heads": 16, "layers_hidden": 24,
-    "max_source_positions": 1500, "num_mel_bins": 80, "activation_function": "gelu",
+    "max_source_positions": 1500, "mel_bins": 80, "activation_function": "gelu",
 }
 
 
@@ -81,7 +81,7 @@ class StandaloneMiniCPMO(StandaloneMiniCPMV):
             if audio.get("model_type", "whisper") != "whisper":
                 raise ValueError("MiniCPM-o requires a Whisper acoustic encoder")
             for name in ("d_model", "encoder_ffn_dim", "encoder_attention_heads", "layers_hidden",
-                         "max_source_positions", "num_mel_bins"):
+                         "max_source_positions", "mel_bins"):
                 _positive_int(audio[name], f"audio {name}")
             chunk = config.get("audio_chunk_length", 1.0)
             if type(chunk) not in (float, int) or not math.isfinite(chunk) or 0 < chunk < 0.02:

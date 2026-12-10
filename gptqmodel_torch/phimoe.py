@@ -86,7 +86,7 @@ class StandalonePhimoe(_StandaloneDecoder):
     def normalize_checkpoint_index(self, index):
         return normalize_expert_index(
             index,
-            self.config["num_local_experts"],
+            self.config["local_experts"],
             self.config["hidden_size"],
             self.config["intermediate_size"],
             "Phimoe",

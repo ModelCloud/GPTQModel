@@ -46,7 +46,7 @@ class _Attention(nn.Module):
     def __init__(self, config, group, index, cross):
         super().__init__()
         width = config["hidden_size"]
-        self.heads = config["num_attention_heads"]
+        self.heads = config["attention_heads"]
         self.index = index
         self.cross = cross
         self.rotary_value = config.get("rotary_value", False)
@@ -206,14 +206,14 @@ class StandaloneBert(_StandaloneDecoder):
             "hidden_size",
             "intermediate_size",
             "layers_hidden",
-            "num_attention_heads",
+            "attention_heads",
             "max_position_embeddings",
         ):
             _positive_int(config.get(name), name)
         width = config["hidden_size"]
         if family == "xmod":
             validate_xmod_config(config, width)
-        if width % config["num_attention_heads"]:
+        if width % config["attention_heads"]:
             raise ValueError("hidden_size must be divisible by num_attention_heads")
         eps = _positive_float(config.setdefault("layer_norm_eps", 1e-5 if family == "xlm-roberta-xl" else 1e-12), "layer_norm_eps")
         act = config.get("hidden_act", "gelu_new" if family == "big_bird" else "gelu")
@@ -262,7 +262,7 @@ class StandaloneBert(_StandaloneDecoder):
         elif embedding_width != width:
             backbone.embeddings_project = nn.Linear(embedding_width, width)
         if roformer:
-            head_dim = width // config["num_attention_heads"]
+            head_dim = width // config["attention_heads"]
             if head_dim % 2:
                 raise ValueError("RoFormer requires even attention head dimensions")
             backbone.encoder.embed_positions = nn.Embedding(config["max_position_embeddings"], head_dim, _freeze=True)

@@ -34,8 +34,8 @@ _VISUAL_TABLE = "model.multi_modal_projector.visual_embeddings_table.weight"
 _BOUNDARIES = ("image_start_token_id", "image_end_token_id", "video_start_token_id", "video_end_token_id")
 _MODALITIES = ("image", "video")
 _VISION_DEFAULTS = {
-    "hidden_size": 1152, "intermediate_size": 4304, "layers_hidden": 27, "num_attention_heads": 16,
-    "patch_size": 16, "image_size": 512, "window_size": 112, "num_channels": 3, "num_patches": -1,
+    "hidden_size": 1152, "intermediate_size": 4304, "layers_hidden": 27, "attention_heads": 16,
+    "patch_size": 16, "image_size": 512, "window_size": 112, "channels": 3, "patches": -1,
     "hidden_stride": 2, "hidden_act": "gelu_pytorch_tanh", "layer_norm_eps": 1e-6,
     "preserve_original_pe": True, "use_rope": True, "temporal_patch_size": 1,
 }
@@ -60,10 +60,10 @@ class _NaViTEmbeddings(nn.Module):
         super().__init__()
         width = config["hidden_size"]
         patch = _positive_int(config["patch_size"], "vision patch_size")
-        channels = _positive_int(config["num_channels"], "vision num_channels")
+        channels = _positive_int(config["channels"], "vision num_channels")
         self.patch = patch
         self.channels = channels
-        count = config["num_patches"]
+        count = config["patches"]
         self.patch_embedding = (
             nn.Linear(channels * patch**2, width) if count > 0 else nn.Conv2d(channels, width, patch, stride=patch)
         )
@@ -96,7 +96,7 @@ class _NaViT(nn.Module):
     def __init__(self, config, post_norm):
         super().__init__()
         width = _positive_int(config["hidden_size"], "vision hidden_size")
-        heads = _positive_int(config["num_attention_heads"], "vision num_attention_heads")
+        heads = _positive_int(config["attention_heads"], "vision num_attention_heads")
         count = _positive_int(config["layers_hidden"], "vision num_hidden_layers")
         self.head_dim = width // heads
         self.merge = _positive_int(config["hidden_stride"], "vision hidden_stride")
@@ -214,7 +214,7 @@ class StandaloneOvisNaViT(_ImageTokenDecoder):
                 if len(types) != vision["layers_hidden"] or set(types) - {"full_attention", "window_attention"}:
                     raise ValueError("Ovis vision requires a full or window attention type per layer")
                 vision["fullatt_block_indexes"] = [i for i, kind in enumerate(types) if kind == "full_attention"]
-            if vision.get("num_visual_indicator_tokens", 4) != 4:
+            if vision.get("visual_indicator_tokens", 4) != 4:
                 raise ValueError("Ovis requires four visual indicator rows")
         vocabulary = _positive_int(vision.get("vocab", config.get("visual_vocab_size", 65536)), "visual vocab_size")
         if vocabulary <= len(OVIS2_INDICATOR_IDS):
@@ -255,7 +255,7 @@ class StandaloneOvisNaViT(_ImageTokenDecoder):
             refs["vte.weight"] = TransposedCheckpointWeight("vte.weight", refs.pop(_VISUAL_TABLE))
             index = CheckpointIndexView(refs)
         text = self.llm.config
-        experts = text.get("num_local_experts", text.get("num_experts", 0))
+        experts = text.get("local_experts", text.get("experts", 0))
         if experts:
             index = normalize_expert_index(
                 index, experts, text["hidden_size"], text["moe_intermediate_size"],

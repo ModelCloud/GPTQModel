@@ -46,7 +46,7 @@ class _PixtralVision(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.patch_conv = nn.Conv2d(
-            config.num_channels, config.hidden_size, config.patch_size, stride=config.patch_size, bias=False
+            config.channels, config.hidden_size, config.patch_size, stride=config.patch_size, bias=False
         )
         self.ln_pre = LlamaRMSNorm(config.hidden_size, 1e-5)
         self.rotary_emb = PixtralVisionRotaryEmbedding(config)
@@ -83,9 +83,9 @@ def _build_pixtral(config, text):
     vision = dict(config["vision_config"])
     if vision.get("model_type", "pixtral") != "pixtral":
         raise ValueError("Expected a Pixtral vision configuration")
-    vision.setdefault("num_channels", 3)
+    vision.setdefault("channels", 3)
     vision.setdefault("hidden_act", "gelu")
-    vision["head_dim"] = vision["hidden_size"] // vision["num_attention_heads"]
+    vision["head_dim"] = vision["hidden_size"] // vision["attention_heads"]
     vision.setdefault("rope_parameters", {"rope_theta": vision.get("rope_theta", 10000.0)})
     args = SimpleNamespace(
         vision_config=SimpleNamespace(**vision),

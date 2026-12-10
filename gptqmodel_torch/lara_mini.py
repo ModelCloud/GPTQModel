@@ -76,7 +76,7 @@ class StandaloneLaraMini(HybridDecoder):
         )
         config = self.config
         index = normalize_expert_index(
-            index, config["num_experts"], config["hidden_size"], config["moe_intermediate_size"], "Lara Mini",
+            index, config["experts"], config["hidden_size"], config["moe_intermediate_size"], "Lara Mini",
         )
         refs = dict(index.refs)
         for layer, block in enumerate(self.model.layers):

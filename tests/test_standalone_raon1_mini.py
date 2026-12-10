@@ -94,7 +94,7 @@ def test_released_mxfp8_inventory(final, count, checksum):
 
 @pytest.mark.parametrize("fmt", ["gemm", "gptq_v2", "calibrated"])
 def test_mxfp8_conversion_matches_dense_and_keeps_steering(tmp_path, fmt):
-    _fixture(tmp_path)
+    source_config = _fixture(tmp_path)
     for source in ("dense", "mxfp8"):
         calibrated = fmt == "calibrated"
         quantize_checkpoint(
@@ -102,6 +102,9 @@ def test_mxfp8_conversion_matches_dense_and_keeps_steering(tmp_path, fmt):
             checkpoint_format="gptq_v2" if calibrated else fmt,
             calibration_data=[torch.tensor([[1, 3, 5, 7, 9], [2, 3, 1, 7, 8]])] if calibrated else None,
         )
+        packed = json.loads((tmp_path / f"packed-{source}" / "config.json").read_text())
+        for name in ("num_attention_heads", "num_experts", "num_experts_per_token"):
+            assert packed[name] == source_config[name]
     dense = load_file(tmp_path / "packed-dense" / "model.safetensors")
     mxfp8 = load_file(tmp_path / "packed-mxfp8" / "model.safetensors")
     assert dense.keys() == mxfp8.keys()

@@ -27,7 +27,7 @@ class _FlintAttention(_GptOssAttention):
 class _FlintMoE(SparseExpertMLP):
     def __init__(self, config, group):
         super().__init__(
-            dict(config, num_local_experts=config["num_experts"], intermediate_size=config["moe_intermediate_size"]),
+            dict(config, local_experts=config["experts"], intermediate_size=config["moe_intermediate_size"]),
             group, renormalize=config["norm_topk_prob"],
         )
         width = config["shared_expert_intermediate_size"]
@@ -69,5 +69,5 @@ class StandaloneFlint(_StandaloneDecoder):
         )
         config = self.config
         return normalize_expert_index(
-            index, config["num_experts"], config["hidden_size"], config["moe_intermediate_size"], "Flint",
+            index, config["experts"], config["hidden_size"], config["moe_intermediate_size"], "Flint",
         )

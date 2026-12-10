@@ -33,7 +33,7 @@ class MiniCPMOWaveformProcessor:
         if not isinstance(audio, dict):
             raise ValueError("Expected a MiniCPM-o audio_processor configuration object")
         model_audio = config.get("audio_config") or {}
-        bins = model_audio.get("num_mel_bins", 80)
+        bins = model_audio.get("mel_bins", 80)
         if audio.get("feature_size", bins) != bins:
             raise ValueError("MiniCPM-o processor and encoder Mel widths must match")
         return cls({"feature_size": bins} | audio)

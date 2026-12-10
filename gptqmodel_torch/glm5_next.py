@@ -30,8 +30,8 @@ _LINEAR_DEFAULTS = {
 }
 _TEXT_DEFAULTS = {
     "model_type": "glm5_next_text", "vocab": 154880, "hidden_size": 4096, "intermediate_size": 12288,
-    "layers_hidden": 45, "num_attention_heads": 64, "num_key_value_heads": 64, "n_routed_experts": 288,
-    "n_shared_experts": 1, "num_experts_per_tok": 8, "n_group": 1, "topk_group": 1,
+    "layers_hidden": 45, "attention_heads": 64, "key_value_heads": 64, "n_routed_experts": 288,
+    "n_shared_experts": 1, "experts_per_token": 8, "n_group": 1, "topk_group": 1,
     "norm_topk_prob": True, "routed_scaling_factor": 2.5, "moe_intermediate_size": 2048,
     "first_k_dense_replace": 3, "rms_norm_eps": 1e-5, "q_lora_rank": 1536, "kv_lora_rank": 512,
     "qk_rope_head_dim": 0, "qk_nope_head_dim": 256, "v_head_dim": 256, "attention_bias": False,
@@ -42,7 +42,7 @@ _TEXT_DEFAULTS = {
 }
 _VISION_DEFAULTS = {
     "layers_hidden": 24, "hidden_size": 1024, "hidden_act": "silu", "attention_bias": True,
-    "num_heads": 16, "patch_size": 14, "in_channels": 3, "temporal_patch_size": 2,
+    "attention_heads": 16, "patch_size": 14, "in_channels": 3, "temporal_patch_size": 2,
     "spatial_merge_size": 2, "rms_norm_eps": 1e-5, "intermediate_size": 4096,
     "projection_intermediate_size": 10240, "swiglu_limit": 10.0,
 }
@@ -64,7 +64,7 @@ def _text_config(options, packed):
         first = settings["layer_types"].index("indexed_attention")
         if settings["indexer_types"][first] != "full":
             raise ValueError("GLM-5 Next needs a full indexer on the first sparse layer")
-    aliases = ("num_heads", "head_dim", "short_conv_kernel_size", "gate_lower_bound")
+    aliases = ("attention_heads", "head_dim", "short_conv_kernel_size", "gate_lower_bound")
     linear = settings.get("linear_attn_config") or {}
     for field, alias in zip(_LINEAR_DEFAULTS, aliases, strict=True):
         settings[field] = linear.get(alias, settings[field])
@@ -80,7 +80,7 @@ def _text_config(options, packed):
     limit = _positive_int(settings["index_topk"], "GLM-5 Next index_topk")
     if (
         settings["model_type"] != "glm5_next_text" or settings["qk_rope_head_dim"] != 0 or limit % group
-        or settings["num_attention_heads"] != settings["num_key_value_heads"]
+        or settings["attention_heads"] != settings["key_value_heads"]
         or not settings.get("mla_use_nope", True) or not settings.get("index_kpool_compress", True)
     ):
         raise ValueError("GLM-5 Next requires grouped KPool with equal NoPE MLA query and key/value heads")
@@ -225,7 +225,7 @@ class StandaloneGlm5Next(_ImageTokenDecoder):
                                        post_activation_limit=vision["swiglu_limit"])
         self.image_token_id = config.get("image_token_id", 154854)
         self.video_token_id = config.get("video_token_id", 154855)
-        count = settings.get("num_nextn_predict_layers", 0)
+        count = settings.get("nextn_predict_layers", 0)
         if type(count) is not int or count not in (0, 1):
             raise ValueError("GLM-5 Next supports an optional single archival MTP layer")
         depth = settings["layers_hidden"]

@@ -76,7 +76,7 @@ class StandaloneInklingMedia(_ImageTokenDecoder):
         if vision.get("vision_encoder_type", "hmlp") != "hmlp":
             raise ValueError("Standalone Inkling requires the published hierarchical image encoder")
         channels, time, patch, depth = (_positive_int(value, name) for name, value in (
-            ("num_channels", vision.get("num_channels", vision.get("n_channels", 3))),
+            ("channels", vision.get("channels", vision.get("n_channels", 3))),
             ("temporal_patch_size", vision.get("temporal_patch_size", 2)),
             ("patch_size", vision.get("patch_size", 40)),
             ("layers_hidden", vision.get("layers_hidden", 4)),

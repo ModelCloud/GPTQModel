@@ -44,7 +44,7 @@ class _LongcatMoE(nn.Module):
         super().__init__()
         count = config["n_routed_experts"]
         self.router = _LongcatRouter(
-            config["hidden_size"], count + config["zero_expert_num"], config["num_experts_per_tok"],
+            config["hidden_size"], count + config["zero_expert_num"], config["experts_per_token"],
             config["routed_scaling_factor"], config["router_bias"],
         )
         expert_config = {**config, "intermediate_size": config["moe_intermediate_size"]}

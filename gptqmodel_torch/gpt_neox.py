@@ -19,7 +19,7 @@ class _Attention(nn.Module):
     def __init__(self, config, index, group):
         super().__init__()
         width = config["hidden_size"]
-        self.head_width = width // config["num_attention_heads"]
+        self.head_width = width // config["attention_heads"]
         self.index = index
         self.dense_bias = None
         if config["model_type"] == "gpt_neox_japanese" and index == config["layers_hidden"] - 1:

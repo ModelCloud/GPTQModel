@@ -111,18 +111,10 @@ def _worker(source, target, mode, device):
     SafeTensors.save(target / "media_trace.safetensors", traces)
 
 
-@pytest.mark.parametrize("mode", ["native", "gemm", "gptq_v2"])
-@pytest.mark.parametrize("device", ["cpu", pytest.param(
-    "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"),
-)])
-@torch.inference_mode()
-def test_kimi_k3_moonvit_v2_prepared_media(tmp_path, mode, device):
-    from datashoal import SafeTensors
-
+def _tiny_media_source():
     from gptqmodel.models.ports.kimi_k3.configuration_kimi_k3 import KimiK3Config, KimiK3VisionConfig
     from gptqmodel.models.ports.kimi_k3.modeling_kimi_k3 import KimiK3ForConditionalGeneration
 
-    torch.manual_seed(418)
     text_model, config, source, reference = _tiny_source()
     vision = KimiK3VisionConfig(
         patch_size=2, init_pos_emb_height=2, init_pos_emb_width=2, init_pos_emb_time=4,
@@ -133,6 +125,19 @@ def test_kimi_k3_moonvit_v2_prepared_media(tmp_path, mode, device):
     combined = KimiK3Config(text_model.config, vision, media_placeholder_token_id=_MARKER, pad_token_id=_PAD)
     model = KimiK3ForConditionalGeneration(combined).eval()
     source.update({name: value for name, value in model.state_dict().items() if not name.startswith("language_model.")})
+    return model, config, source, reference
+
+
+@pytest.mark.parametrize("mode", ["native", "gemm", "gptq_v2"])
+@pytest.mark.parametrize("device", ["cpu", pytest.param(
+    "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"),
+)])
+@torch.inference_mode()
+def test_kimi_k3_moonvit_v2_prepared_media(tmp_path, mode, device):
+    from datashoal import SafeTensors
+
+    torch.manual_seed(418)
+    model, config, source, reference = _tiny_media_source()
     source_dir, packed_dir = tmp_path / "source", tmp_path / "packed"
     source_dir.mkdir()
     (source_dir / "config.json").write_text(json.dumps(config))
