@@ -8,7 +8,7 @@ from safetensors.torch import save_file
 
 from gptqmodel_torch import load_checkpoint
 from gptqmodel_torch.checkpoint import quantize_checkpoint
-from tests.test_standalone_checkpoint_io import _dense
+from tests.test_standalone_checkpoint_io import _dense, legacy_attention_names
 
 
 @pytest.mark.parametrize("window", [1, 3, 8])
@@ -16,6 +16,7 @@ from tests.test_standalone_checkpoint_io import _dense
 def test_window_cache_tracks_absolute_positions_and_releases_prompt_storage(tmp_path, window):
     torch.manual_seed(665)
     directory, weights = _dense(tmp_path)
+    weights = legacy_attention_names(weights)
     config_path = directory / "config.json"
     config = json.loads(config_path.read_text())
     config.update(model_type="mistral", sliding_window=window)
