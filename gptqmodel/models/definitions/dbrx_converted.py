@@ -28,7 +28,7 @@ class DbrxConvertedQModel(BaseQModel):
         {
             "norm_attn_norm": {
                 "norm_1": ("norm_1:!",),
-                "attn": ("q:0", "k:0", "v:0", "out:"),
+                "attn": ("q:0", "k:0", "v:0", "out:1"),
                 "norm_2": ("norm_2:!",),
             },
             "ffn:moe": {

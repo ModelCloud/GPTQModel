@@ -25,6 +25,24 @@ def expected_layer_keys(experts):
     return keys
 
 
+_RUNTIME_LEAVES = {
+    "attn.q_proj": "attn.q",
+    "attn.k_proj": "attn.k",
+    "attn.v_proj": "attn.v",
+    "attn.out_proj": "attn.out",
+    "transformer.wte": "transformer.token_embedding",
+    "transformer.norm_f": "transformer.final_layernorm",
+}
+
+
+def runtime_key(name):
+    """Map a released DBRX checkpoint key to the canonical runtime key."""
+    for published, canonical in _RUNTIME_LEAVES.items():
+        if published in name:
+            return name.replace(published, canonical)
+    return name
+
+
 @pytest.mark.parametrize("variant", ["base", "instruct"])
 def test_documented_checkpoint_layout_has_exact_native_weight_ownership(variant):
     config = DbrxConfig(
@@ -38,12 +56,12 @@ def test_documented_checkpoint_layout_has_exact_native_weight_ownership(variant)
     keys = {f"transformer.blocks.{index}.{key}" for index in range(40) for key in expected_layer_keys(16)}
     keys.update({"lm_head.weight", "transformer.norm_f.weight", "transformer.wte.weight"})
     assert len(keys) == 2203  # Both authoritative safetensors indexes have exactly these keys.
-    assert set(model.state_dict()) == keys
+    assert set(model.state_dict()) == {runtime_key(key) for key in keys}
     assert hashlib.sha256("\n".join(sorted(keys)).encode()).hexdigest() == (
         "6cbda8bf37a5d87aa14c21e72ec5f5a2889e11f9a7267828b7d848ef53036b51"
     )
-    assert model.transformer.blocks[0].norm_attn_norm.attn.q_proj.weight.shape == (6144, 6144)
-    assert model.transformer.blocks[0].norm_attn_norm.attn.k_proj.weight.shape == (1024, 6144)
+    assert model.transformer.blocks[0].norm_attn_norm.attn.q.weight.shape == (6144, 6144)
+    assert model.transformer.blocks[0].norm_attn_norm.attn.k.weight.shape == (1024, 6144)
     assert model.transformer.blocks[0].ffn.experts.mlp[15].w2.weight.shape == (6144, 10752)
 
 
@@ -68,6 +86,7 @@ def test_real_plan_covers_every_state_dict_owner_and_looper_family(experts, top_
     module_looper = ModuleLooper.__new__(ModuleLooper)
     weight_looper = WeightOnlyLooper.__new__(WeightOnlyLooper)
     module_looper.gptq_model = weight_looper.gptq_model = wrapped
+    expected = {runtime_key(key) for key in expected}
     for layer in model.transformer.blocks:
         assert set(layer.state_dict()) == expected
         for key in layer.state_dict():
@@ -112,14 +131,14 @@ def test_awq_scale_folds_preserve_attention_and_routed_expert_output(kv_heads, c
 
     experts = [f"ffn.experts.mlp.{i}" for i in range(3)]
     expected = [
-        ("norm_attn_norm.norm_1", [f"norm_attn_norm.attn.{name}_proj" for name in "qkv"], []),
-        ("norm_attn_norm.attn.v_proj", ["norm_attn_norm.attn.out_proj"], []),
+        ("norm_attn_norm.norm_1", [f"norm_attn_norm.attn.{name}" for name in "qkv"], []),
+        ("norm_attn_norm.attn.v", ["norm_attn_norm.attn.out"], []),
         ("norm_attn_norm.norm_2", [f"{e}.{w}" for e in experts for w in ("w1", "v1")], ["ffn.router.layer"]),
     ] + [(f"{e}.v1", [f"{e}.w2"], []) for e in experts]
     if clip_qkv is not None or kv_heads != 4:
-        # `clip_qkv` clamps v_proj's output, so its row scale cannot be undone
-        # by out_proj (the fold changed the output by up to 20%); GQA also
-        # narrows v below out_proj's input.
+        # `clip_qkv` clamps v's output, so its row scale cannot be undone by
+        # out (the fold changed the output by up to 20%); GQA also narrows v
+        # below out's input.
         expected.pop(1)
     for block in model.transformer.blocks:
         checked = assert_awq_folds_neutral(DbrxConvertedQModel, model, block, forward, tree=tree)

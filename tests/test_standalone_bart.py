@@ -137,7 +137,7 @@ def _conditioned(mode, path, device, output):
             def count(_module, _inputs, _output, index=i):
                 calls[index] += 1
 
-            layer.encoder_attn.k_proj.register_forward_hook(count)
+            layer.encoder_attn.k.register_forward_hook(count)
         observed = []
         model.register_forward_hook(lambda module, inputs, result: observed.append(result.logits[:, -1].float().cpu()))
         scheduler = model.continuous_dispatch(page_size=2)
@@ -205,7 +205,7 @@ def test_decoder_against_external_oracle(packed_bart):
             weights = layer(torch.eye(layer.in_features)).T
             if layer.bias is not None:
                 weights = weights - layer.bias[:, None]
-            oracle.get_submodule(name).weight.copy_(weights)
+            oracle.get_submodule(_oracle_module_path(oracle, name)).weight.copy_(weights)
     ids = torch.tensor([[1, 7, 4], [1, 8, 0]])
     mask = torch.tensor([[1, 1, 1], [1, 1, 0]])
     width = model.config.get("cross_attention_hidden_size") or 64
@@ -215,6 +215,20 @@ def test_decoder_against_external_oracle(packed_bart):
         args = dict(input_ids=ids, attention_mask=mask, **conditioning)
         logits = oracle(**args, use_cache=False).logits
         torch.testing.assert_close(model(**args).logits, logits, atol=2e-5, rtol=2e-5)
+
+
+def _oracle_module_path(oracle, name):
+    """Resolve a canonical runtime module path to the oracle's published spelling."""
+    from gptqmodel_torch.attention_keys import attention_checkpoint_key_candidates
+    from gptqmodel_torch.checkpoint_keys import checkpoint_leaf_candidates
+
+    for candidate in (name, *attention_checkpoint_key_candidates(name), *checkpoint_leaf_candidates(name)):
+        try:
+            oracle.get_submodule(candidate)
+        except AttributeError:
+            continue
+        return candidate
+    raise AttributeError(f"oracle has no module for canonical path {name!r}")
 
 
 def test_native_marian_decoder_vocabulary(tmp_path):

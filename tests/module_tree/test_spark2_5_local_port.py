@@ -24,6 +24,16 @@ from tests.test_spark2_5_local_port import tiny_config, tiny_model
 # (290 tensors; the tied output head is not serialized).
 CHECKPOINT_SHAPES_SHA256 = "27ce703dd46fc370956fe6f965ac05884377bf413ae1cd6ef509475ec8fcdb1a"
 
+# Released checkpoint spellings. Runtime modules use the canonical vocabulary;
+# only the pinned safetensors headers keep the published names.
+_RELEASED_LEAVES = {
+    ".self_attn.qkv.": ".self_attn.q_k_v_proj.",
+    ".self_attn.out.": ".self_attn.out_proj.",
+    ".mlp.gate.": ".mlp.gate_proj.",
+    ".mlp.up.": ".mlp.up_proj.",
+    ".mlp.down.": ".mlp.down_proj.",
+}
+
 
 def test_all_released_checkpoint_keys_and_shapes_match_exact_meta_model():
     config = Spark2_5Config.from_pretrained(DATA / "spark2_5/fixtures")
@@ -35,7 +45,11 @@ def test_all_released_checkpoint_keys_and_shapes_match_exact_meta_model():
     assert lm_head_shape == actual["model.embedding.weight"]
     assert len(actual) == 290
     assert sum(".self_attn.qkv." in name for name in actual) == config.layers_hidden
-    released = [(name.replace(".self_attn.qkv.", ".self_attn.q_k_v_proj."), shape) for name, shape in actual.items()]
+    released = []
+    for name, shape in actual.items():
+        for canonical, published in _RELEASED_LEAVES.items():
+            name = name.replace(canonical, published)
+        released.append((name, shape))
     canonical = json.dumps(sorted(released), separators=(",", ":"))
     assert hashlib.sha256(canonical.encode()).hexdigest() == CHECKPOINT_SHAPES_SHA256
     assert model.lm_head.weight is model.model.embedding.weight
@@ -58,7 +72,7 @@ def test_real_weight_owners_resolve_to_exact_module_plan(bias, gate, kv_heads, d
     declared = {
         name for group in wrapper.simple_layer_modules(config, SimpleNamespace(dynamic=None)) for name in group
     }
-    expected = {"self_attn.qkv", "self_attn.out_proj", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"}
+    expected = {"self_attn.qkv", "self_attn.out", "mlp.gate", "mlp.up", "mlp.down"}
     assert declared == expected
     for layer in model.model.layers:
         owners = expected | {"input_layernorm", "post_attention_layernorm"} | ({"self_attn.g_proj"} if gate else set())
@@ -93,8 +107,8 @@ def test_awq_scale_folds_preserve_sliding_and_full_layer_outputs(gate, bias, kv_
         groups = {source: (targets, consumers) for source, targets, consumers in checked}
         # The unquantized head gate reads the same normed input and is compensated.
         assert groups["input_layernorm"] == (["self_attn.qkv"], ["self_attn.g_proj"] if gate else [])
-        assert groups["post_attention_layernorm"] == (["mlp.gate_proj", "mlp.up_proj"], [])
-        assert groups["mlp.up_proj"] == (["mlp.down_proj"], [])
-        # out_proj reads the attention output; no layer producer can absorb its scale.
-        assert set(groups) == {"input_layernorm", "post_attention_layernorm", "mlp.up_proj"}
-        assert all("self_attn.out_proj" not in targets for targets, _ in groups.values())
+        assert groups["post_attention_layernorm"] == (["mlp.gate", "mlp.up"], [])
+        assert groups["mlp.up"] == (["mlp.down"], [])
+        # `out` reads the attention output; no layer producer can absorb its scale.
+        assert set(groups) == {"input_layernorm", "post_attention_layernorm", "mlp.up"}
+        assert all("self_attn.out" not in targets for targets, _ in groups.values())
