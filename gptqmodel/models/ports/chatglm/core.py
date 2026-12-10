@@ -15,7 +15,7 @@ from transformers.cache_utils import Cache
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.utils import logging
 
-from gptqmodel_torch.nn import rotate_pairs as rotate_pairs
+from gptqmodel_torch.nn import rotate_pairs
 
 from .configuration_chatglm import ChatGLMConfig
 
@@ -123,13 +123,12 @@ class RotaryEmbedding(nn.Module):
 
 def apply_rotary_pos_emb(x: torch.Tensor, rope_cache: torch.Tensor) -> torch.Tensor:
     # x: [sq, b, np, hn]
-    sq, np = x.size(0), x.size(2)
+    sq = x.size(0)
     rot_dim = rope_cache.shape[-2] * 2
     x, x_pass = x[..., :rot_dim], x[..., rot_dim:]
     # truncate to support variable sizes
     rope_cache = rope_cache[:sq]
-    xshaped = x.reshape(sq, -1, np, rot_dim // 2, 2)
-    rope_cache = rope_cache.view(sq, -1, 1, xshaped.size(3), 2)
+    rope_cache = rope_cache.view(sq, -1, 1, rot_dim // 2, 2)
     rotated = rotate_pairs(x, rope_cache[..., 1], rope_cache[..., 0])
     return torch.cat((rotated, x_pass), dim=-1)
 
