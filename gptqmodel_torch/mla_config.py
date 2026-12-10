@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Projection geometry shared by standalone latent attention layers."""
+"""Projection geometry shared by latent attention layers."""
 
 from dataclasses import dataclass
 
@@ -29,3 +29,11 @@ class LatentProjectionConfig(FlatConfigGroup):
         "kv_lora_rank": "key_value_rank",
         "q_lora_rank": "query_rank",
     }
+
+
+def typed_projection(config):
+    """Read a DeepSeek projection or adapt another architecture using its attention block."""
+    if "latent_projection" in vars(config):
+        return config.latent_projection
+    return LatentProjectionConfig(config.qk_rope_head_dim, config.qk_nope_head_dim, config.v_head_dim,
+                                 config.kv_lora_rank, config.q_lora_rank)

@@ -184,7 +184,7 @@
   "status": "verbatim"
  },
  "deepseek_v2/configuration_deepseek_v2.py": {
-  "sha256": "cb8630a7372395914480607f18bc0f23d5d952b6fe888a5ddc7a1cfa15cf1242",
+  "sha256": "f069c61b1a49681d5d541246d644a56577f827cc05eef3b506f709eda341414d",
   "status": "patched"
  },
  "deepseek_v3/__init__.py": {
@@ -192,7 +192,7 @@
   "status": "verbatim"
  },
  "deepseek_v3/configuration_deepseek_v3.py": {
-  "sha256": "26a359ec1a7022641be3af2855d5d736cdff36cc058d11f619734ae5864805db",
+  "sha256": "8018a3deb399d9cbc39946f934c87b160878e1edf1bc1a3adde8e687afe3dc4b",
   "status": "patched"
  },
  "deepseek_v32/__init__.py": {
@@ -200,7 +200,7 @@
   "status": "verbatim"
  },
  "deepseek_v32/configuration_deepseek_v32.py": {
-  "sha256": "c85425f1c99c37741f0509cc83f90c520e72b5eb8dd7817c72c5f5df0e1ec26c",
+  "sha256": "f16312665b8b28974a1d12b031ab5b65c63d6823ce1a235470aa77a23b54d41c",
   "status": "patched"
  },
  "deepseek_v4/__init__.py": {

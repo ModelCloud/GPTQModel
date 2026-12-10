@@ -1,6 +1,6 @@
 --- a/deepseek_v2/configuration_deepseek_v2.py
 +++ b/deepseek_v2/configuration_deepseek_v2.py
-@@ -16,14 +16,19 @@
+@@ -16,14 +16,21 @@
  
  from huggingface_hub.dataclasses import strict
  
@@ -9,6 +9,8 @@
  from transformers.utils import auto_docstring
 +
 +from gptqmodel_torch.expert_selection import V2ExpertSelectionConfig
++
++from gptqmodel_torch.mla_config import LatentProjectionConfig
 +
 +from ...configuration import ModelingConfig
 +from ...configuration_group import GroupedConfigMixin
@@ -22,16 +24,17 @@
      r"""
      first_k_dense_replace (`int`, *optional*, defaults to 0):
          Number of dense layers in the shallow layers before switching to MoE layers.
-@@ -44,6 +49,8 @@
+@@ -44,6 +51,9 @@
      ```
      """
  
-+    config_groups = {"expert_selection": V2ExpertSelectionConfig}
++    LatentProjectionConfig = LatentProjectionConfig
++    config_groups = {"latent_projection": LatentProjectionConfig, "expert_selection": V2ExpertSelectionConfig}
 +    ExpertSelectionConfig = V2ExpertSelectionConfig
      model_type = "deepseek_v2"
  
      base_model_tp_plan = {
-@@ -65,6 +72,7 @@
+@@ -65,6 +75,7 @@
          "norm": (["hidden_states"], ["hidden_states"]),
      }
  

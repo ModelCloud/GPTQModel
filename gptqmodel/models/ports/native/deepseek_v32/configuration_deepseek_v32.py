@@ -17,13 +17,16 @@ from huggingface_hub.dataclasses import strict
 
 from transformers.utils import auto_docstring
 
+from gptqmodel_torch.mla_config import LatentProjectionConfig
+
 from ...configuration import ModelingConfig
+from ...configuration_group import GroupedConfigMixin
 from ..mlp_schedule import DensePrefixMLPConfig
 
 
 @auto_docstring(checkpoint="deepseek-ai/DeepSeek-V3.2-Exp")
 @strict
-class DeepseekV32Config(DensePrefixMLPConfig, ModelingConfig):
+class DeepseekV32Config(GroupedConfigMixin, DensePrefixMLPConfig, ModelingConfig):
     r"""
     n_group (`int`, *optional*, defaults to 1):
         Number of groups for routed experts.
@@ -51,6 +54,8 @@ class DeepseekV32Config(DensePrefixMLPConfig, ModelingConfig):
     >>> configuration = model.config
     ```"""
 
+    LatentProjectionConfig = LatentProjectionConfig
+    config_groups = {"latent_projection": LatentProjectionConfig}
     model_type = "deepseek_v32"
 
     base_model_tp_plan = {
