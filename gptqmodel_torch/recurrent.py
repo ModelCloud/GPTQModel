@@ -72,7 +72,7 @@ class RecurrentDecoder(nn.Module):
             device=self.device,
             dtype=self.dtype,
             vocab_size=self.get_input_embeddings().num_embeddings,
-            layer_count=len(self.get_blocks()),
+            layer_count=len(self.layer_windows) if hasattr(self, "layer_windows") else len(self.get_blocks()),
             model_masks=True,
             page_size=page_size,
             max_batch_size=max_batch_size,

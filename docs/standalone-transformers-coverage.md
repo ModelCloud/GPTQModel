@@ -1356,6 +1356,32 @@ Image and video patches have shape `[patches, channels, height, width]`. Supply 
 
 The release contains 208,550 raw tensors across 64 shards, including 69,120 packed expert projections and 335 floating vision and projector tensors. Expert storage averages 4.500 bits per weight in the publisher format and 4.637 in GPTQ v2, including scales and layout metadata. The installed-wheel check uses one routed text layer, two released experts, one vision block, and the complete projector at their original widths. Raw media preprocessing and Kimi K3 checkpoint formats are outside this route. [Pinned Kimi K2.5 release](https://huggingface.co/moonshotai/Kimi-K2.5/tree/94b44e57fb4797fde1c1872bed70aef3c93a07f6)
 
+## SenseNova Loop text and vision generation
+
+The `sensenova_loop` route uses the native Qwen3.5 vision tower and hybrid decoder for prepared images and videos. The final release and Preview use 32 physical decoder layers. Layers 4 through 27 run twice, giving 56 visits with 14 KV slots for full attention and 42 recurrent slots for gated-delta attention. mHC routes the residual streams in FP32. Text-only dispatch reuses radix pages and their recurrent snapshots. Prepared media requests retain their own cache and rotary positions.
+
+| Operation | Before | Current |
+| --- | --- | --- |
+| Convert BF16 final or Preview | Integrated SenseNova Loop port | Standalone weight-only AWQ GEMM or GPTQ conversion, with prepared-media GPTQ calibration across both visits |
+| Load the publisher's AWQ checkpoint | Publisher-specific runtime | Standalone AWQ GEMM projections and output head, plus row-major INT4 lookup for requested input rows |
+| Dispatch text and prepared images or video | Integrated hybrid cache | Native paged KV and recurrent state per execution visit |
+
+```mermaid
+flowchart LR
+    A[Checkpoint] --> B["fixed_visit_plan"]
+    B --> C["StandaloneSenseNovaLoop"]
+    B --> D[Reject an invalid loop or mHC interval]
+    E[Prepared pixels, grids, and token types] --> F[Qwen3.5 visual prefill]
+    F --> C
+    C --> G["_LoopText.run_visits"]
+    G --> H[Request KV and recurrent slots by visit]
+    B --> I["_LayerwiseCalibration.repeated"]
+    I --> J[Fit each physical layer once from all its visits]
+    J --> K[Replay the packed loop before calibrating the suffix]
+```
+
+Supply `pixel_values`, `image_grid_thw`, `pixel_values_videos`, `video_grid_thw`, and `mm_token_type_ids` as appropriate. Pass the same tensors as `processor_inputs` for continuous dispatch. The converter passes through the embedded `mtp.*` entries and dormant adaptive loop-gate data. Generation uses the configured fixed count. The route covers prepared media and unquantized KV. Raw-media preprocessing, speculative MTP generation, and the publisher's GGUF export remain outside this path. [Final release](https://huggingface.co/sensenova/SenseNova-Loop-9B/tree/ca05fa026b14e19a897afaa0c38d07809e84aabb) · [Preview](https://huggingface.co/sensenova/SenseNova-Loop-9B-Preview/tree/89d7970926e215f8da61726700cd026ccffbb6cb) · [AWQ release](https://huggingface.co/sensenova/SenseNova-Loop-9B-AWQ/tree/0ccc4290c3b6bd724183598d860ce8c795a9d412) · [LightLLM embedding reference](https://github.com/ModelTC/LightLLM/blob/a5216fb1e1ca1a50fc97595d9a1eccdb9bdf1896/lightllm/models/sensenova_loop/triton_kernel/awq.py)
+
 ## MiniMax M2 text generation
 
 The standalone `minimax_m2` route performs weight-only RTN conversion from local BF16 or released block-scaled FP8 safetensors. Pass `checkpoint_format="gemm"` for AWQ or `checkpoint_format="gptq_v2"` for GPTQ v2. The converter reads the FP8 codes and their FP32 inverse scales in bounded row tiles. It multiplies each tile in FP32, rounds to BF16, and packs the result into INT4. Use `load_checkpoint` for the resulting CPU or CUDA checkpoint and pass token IDs to the model or its continuous dispatcher.

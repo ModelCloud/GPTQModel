@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Normalize standalone Qwen text and multimodal checkpoint configurations."""
 
-from .model_config import _positive_float, _positive_int, rotary_parameters
+from .model_config import _positive_float, _positive_int, _rope_config, rotary_parameters
 
 
 QWEN_HEAD_DEFAULTS = {
@@ -67,14 +67,11 @@ def qwen_hybrid_config(config, architectures):
         raise ValueError("mlp_only_layers must contain valid layer indices")
     _positive_int(config["decoder_sparse_step"], "decoder_sparse_step")
     rope = rotary_parameters(config)
-    if rope.get("rope_type", rope.get("type", "default")) != "default":
-        raise ValueError("Qwen hybrid supports default partial rotary embeddings")
     rotary_dim = int(
         config["head_dim"] * rope.get("partial_rotary_factor", config.get("partial_rotary_factor", 0.25))
     )
     if not 0 < rotary_dim <= config["head_dim"] or rotary_dim % 2:
         raise ValueError("Expected a positive even partial rotary width")
-    theta = _positive_float(rope.get("rope_theta", config.get("rope_theta", 10000)), "rope_theta")
     sections = rope.get("mrope_section", [24, 20, 20])
     if (
         not isinstance(sections, (list, tuple))
@@ -82,7 +79,11 @@ def qwen_hybrid_config(config, architectures):
         or any(type(n) is not int or n < 0 for n in sections)
     ):
         raise ValueError("mrope_section must contain three nonnegative integer widths")
-    return config, rotary_dim, sections, theta
+    scaling = {key: value for key, value in rope.items() if key not in {
+        "mrope_section", "mrope_interleaved", "partial_rotary_factor",
+    }}
+    rotary = _rope_config({**config, "rope_parameters": scaling, "partial_rotary_factor": 1.0})
+    return config, rotary_dim, sections, rotary
 
 
 _QWEN_AUDIO_DEFAULTS = {

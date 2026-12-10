@@ -872,6 +872,10 @@ def calibration_plan(model_type, *, config=None):
                 extra_embeddings=("backbone.model.visual",),
             )
         return replace(_QWEN_HYBRID, layers="backbone.model.layers")
+    if family == "sensenova_loop":
+        from .sensenova_loop_calibration import SENSENOVA_LOOP_PLAN
+
+        return SENSENOVA_LOOP_PLAN
     return _CALIBRATION_PLANS.get(family)
 
 
@@ -1065,3 +1069,25 @@ class _LayerwiseCalibration:
             self.layers[index] = nn.Identity()
             for _, module in extra:
                 module.to_empty(device="meta")
+
+    def repeated(self, start, stop, traverse, replay_layer):
+        """Capture each visit on the dense core, pack physical layers once, then replay the packed core."""
+        phases = {index: self.prepare_layer(index, lazy=True) for index in range(start, stop)}
+        records = {index: [] for index in phases}
+
+        def capture(index, hidden, *context):
+            records[index].append((hidden, context))
+
+        traverse(capture)
+        for index, layer_phases in phases.items():
+            layer = self.layers[index]
+            visits = records.pop(index)
+
+            def run(hidden, visit):
+                return replay_layer(layer, hidden, *visits[visit][1])
+
+            yield from self.fit(index, layer_phases, [hidden for hidden, _ in visits], run)
+            visits.clear()
+        traverse()
+        for index in phases:
+            self.layers[index] = nn.Identity()

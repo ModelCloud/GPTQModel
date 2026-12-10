@@ -811,6 +811,7 @@ _DECODERS = {
     "deepseek_v4": (".deepseek_v4", "StandaloneDeepseekV4"),
     "sarvam_moe": (".glm4_moe", "StandaloneSarvamMoE"),
     "param2moe": (".glm4_moe", "StandaloneParam2Moe"),
+    "sensenova_loop": (".sensenova_loop", "StandaloneSenseNovaLoop"),
     "solar_open": (".glm4_moe", "StandaloneSolarOpen"),
     "sarvam_mla": (".deepseek", "StandaloneSarvamMLA"),
     "kimi_k2": (".deepseek", "StandaloneKimiK2"),
