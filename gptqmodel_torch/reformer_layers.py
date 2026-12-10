@@ -67,7 +67,7 @@ class PositionEmbedding(nn.Module):
 class ReformerEmbeddings(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.word_embeddings = nn.Embedding(config.vocab_size, config.hidden_size)
+        self.word_embeddings = nn.Embedding(config.vocab, config.hidden_size)
         self.position_embeddings = PositionEmbedding(config)
         self.dropout = nn.Dropout(config.hidden_dropout_prob)
 

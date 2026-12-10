@@ -162,7 +162,7 @@ class _XmodLayer(_Layer):
 class _LMHead(nn.Module):
     def __init__(self, config, transform, activation, embedding_width):
         super().__init__()
-        width, vocab = config["hidden_size"], config["vocab_size"]
+        width, vocab = config["hidden_size"], config["vocab"]
         if config["model_type"] in _ROBERTA_HEADS:
             self.dense = nn.Linear(width, width)
             self.layer_norm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
@@ -202,10 +202,10 @@ class StandaloneBert(_StandaloneDecoder):
         config = config.copy()
         self.family = family
         for name in (
-            "vocab_size",
+            "vocab",
             "hidden_size",
             "intermediate_size",
-            "num_hidden_layers",
+            "layers_hidden",
             "num_attention_heads",
             "max_position_embeddings",
         ):
@@ -246,7 +246,7 @@ class StandaloneBert(_StandaloneDecoder):
         emb = backbone.embeddings = CharacterEmbeddings() if family == "roc_bert" else nn.Module()
         if family == "roc_bert":
             emb.configure_character_features(config)
-        emb.word_embeddings = nn.Embedding(config["vocab_size"], embedding_width, padding_idx=self.pad_id)
+        emb.word_embeddings = nn.Embedding(config["vocab"], embedding_width, padding_idx=self.pad_id)
         if not roformer:
             emb.position_embeddings = nn.Embedding(
                 config["max_position_embeddings"], embedding_width, padding_idx=self.pad_id if self.relative_to_pad else None
@@ -268,7 +268,7 @@ class StandaloneBert(_StandaloneDecoder):
             backbone.encoder.embed_positions = nn.Embedding(config["max_position_embeddings"], head_dim, _freeze=True)
         backbone.encoder.layer = nn.ModuleList(
             (_XmodLayer if family == "xmod" else _Layer)(config, i, group, activation)
-            for i in range(config["num_hidden_layers"])
+            for i in range(config["layers_hidden"])
         )
         self.final_norm = {
             "roberta-prelayernorm": "LayerNorm", "megatron-bert": "encoder.ln", "xlm-roberta-xl": "encoder.LayerNorm",
@@ -283,13 +283,13 @@ class StandaloneBert(_StandaloneDecoder):
         if family == "electra":
             self.head_path = "generator_lm_head"
             self.generator_predictions = BertPredictionTransform(width, embedding_width, eps, ACT2FN["gelu"])
-            self.generator_lm_head = nn.Linear(embedding_width, config["vocab_size"])
+            self.generator_lm_head = nn.Linear(embedding_width, config["vocab"])
             self.tied_head_key = "generator_lm_head.weight"
         else:
             self.head_path = "lm_head" if generation or self.relative_to_pad else "cls.predictions"
             if family == "rembert":
                 output_width = _positive_int(config.get("output_embedding_size", 1664), "output_embedding_size")
-                head = RemBertPredictionHead(width, output_width, eps, activation, config["vocab_size"])
+                head = RemBertPredictionHead(width, output_width, eps, activation, config["vocab"])
             else:
                 head = _LMHead(config, not generation, activation, embedding_width)
             if self.head_path == "lm_head":
@@ -440,7 +440,7 @@ class StandaloneBert(_StandaloneDecoder):
             max_batch_size=max_batch_size,
             max_prefix_pages=max_prefix_pages,
             layer_count=len(self.layer_windows),
-            vocab_size=self.config["vocab_size"],
+            vocab_size=self.config["vocab"],
             conditional={"roc_bert": CharacterAdapter, "xmod": LanguageAdapter}.get(self.family, _SourceAdapter)(self),
             model_masks=self.relative_to_pad,
             full_prefill=self.relative_to_pad,

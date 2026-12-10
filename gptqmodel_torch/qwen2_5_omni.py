@@ -40,7 +40,7 @@ class _ChunkedAudioEncoder(nn.Module):
         self.conv1, self.conv2 = log_mel_convolutions(config["num_mel_bins"], width)
         self.layers = nn.ModuleList(
             _AudioLayer(config, ACT2FN[config["activation_function"]], clamp_overflow_only=False)
-            for _ in range(config["encoder_layers"])
+            for _ in range(config["layers_hidden"])
         )
         self.ln_post = nn.LayerNorm(width)
         self.proj = nn.Linear(width, text_width)

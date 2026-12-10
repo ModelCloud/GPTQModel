@@ -94,12 +94,12 @@ class StandaloneXLNet(_StandaloneDecoder):
         ):
             raise ValueError("Standalone XLNet requires XLNetLMHeadModel with attn_type='uni'")
         config = {
-            "d_model": 1024, "n_head": 16, "n_layer": 24, "d_inner": 4096, "vocab_size": 32000,
+            "d_model": 1024, "n_head": 16, "layers_hidden": 24, "d_inner": 4096, "vocab": 32000,
             "layer_norm_eps": 1e-12, "tie_word_embeddings": True, "ff_activation": "gelu",
             "mem_len": 512, "reuse_len": None, "use_mems_eval": True, "same_length": False,
             "bi_data": False, "clamp_len": -1, **config,
         }
-        for name in ("d_model", "n_head", "n_layer", "d_inner", "vocab_size"):
+        for name in ("d_model", "n_head", "layers_hidden", "d_inner", "vocab"):
             _positive_int(config[name], name)
         width, heads = config["d_model"], config["n_head"]
         if width % 2 or (config.get("d_head") is None and width % heads):
@@ -115,14 +115,14 @@ class StandaloneXLNet(_StandaloneDecoder):
             config["clamp_len"] = -1
         group = packed_group_size(config)
         self.config = config
-        self.layer_windows = (None,) * config["n_layer"]
+        self.layer_windows = (None,) * config["layers_hidden"]
         self.transformer = transformer = nn.Module()
-        transformer.word_embedding = nn.Embedding(config["vocab_size"], width)
+        transformer.word_embedding = nn.Embedding(config["vocab"], width)
         transformer.mask_emb = nn.Parameter(torch.empty((1, 1, width)))
         inner = dict(config, hidden_size=width, n_inner=config["d_inner"])
         activation = ACT2FN[config["ff_activation"]]
-        transformer.layer = nn.ModuleList(_Layer(inner, group, activation) for _ in range(config["n_layer"]))
-        self.lm_loss = nn.Linear(width, config["vocab_size"])
+        transformer.layer = nn.ModuleList(_Layer(inner, group, activation) for _ in range(config["layers_hidden"]))
+        self.lm_loss = nn.Linear(width, config["vocab"])
         self.tie_weights()
         self.eval()
 
@@ -258,6 +258,6 @@ class StandaloneXLNet(_StandaloneDecoder):
         return ContinuousDispatch(
             self._segment_step if segmented else self._paged_step, device=self.device, dtype=self.dtype,
             model_masks=True, full_prefill=segmented, layer_count=len(self.transformer.layer),
-            vocab_size=self.config["vocab_size"], page_size=page_size, max_batch_size=max_batch_size,
+            vocab_size=self.config["vocab"], page_size=page_size, max_batch_size=max_batch_size,
             max_prefix_pages=max_prefix_pages,
         )

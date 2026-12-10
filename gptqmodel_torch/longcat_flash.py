@@ -92,11 +92,11 @@ class _LongcatLayer(nn.Module):
 class StandaloneLongcatFlash(_GroupedExpertDecoder):
     family = "longcat_flash"
     layer_class = _LongcatLayer
-    layer_repetitions = 2
+    layers_per_block = 2
+    layer_repetitions = layers_per_block
 
     def __init__(self, config):
         super().__init__(longcat_flash_config(config))
-        self.layer_windows *= self.layer_repetitions
         self.keep_in_fp32 = {"e_score_correction_bias"} | {
             f"model.layers.{i}.mlp.router.classifier.{name}"
             for i in range(len(self.model.layers)) for name in ("weight", "bias")

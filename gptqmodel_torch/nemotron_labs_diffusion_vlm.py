@@ -22,7 +22,7 @@ class StandaloneNemotronLabsDiffusionVLM(StandaloneNemotronLabsDiffusion):
             raise ValueError("Nemotron-Labs Diffusion VLM requires a Pixtral vision configuration")
         super().__init__(config)
         self.image_token_id = config.get("image_token_id", 19)
-        if type(self.image_token_id) is not int or not 0 <= self.image_token_id < self.config["vocab_size"]:
+        if type(self.image_token_id) is not int or not 0 <= self.image_token_id < self.config["vocab"]:
             raise ValueError("Nemotron-Labs Diffusion VLM requires a valid image_token_id")
         self.feature_layer = config.get("vision_feature_layer", -1)
         self.model.vision_tower, self.model.multi_modal_projector = _build_pixtral(self.config, self.config)

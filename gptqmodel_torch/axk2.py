@@ -80,7 +80,7 @@ class StandaloneAXK2(StandaloneDeepseekV32):
         super().__init__(axk2_config(config))
         self.keep_in_fp32 = _fp32_indexed_router_keys(self)
         self.unpacked_fp8_projections = {
-            f"model.layers.{i}.self_attn.indexer.{path}.weight" for i in range(self.config["num_hidden_layers"]) for path in ("wq_b", "wk")
+            f"model.layers.{i}.self_attn.indexer.{path}.weight" for i in range(self.config["layers_hidden"]) for path in ("wq_b", "wk")
         }
 
     def normalize_checkpoint_index(self, index):

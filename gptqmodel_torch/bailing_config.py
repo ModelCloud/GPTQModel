@@ -35,7 +35,7 @@ def _validate_routing(config):
 
 
 def _profile(config):
-    fields = ("hidden_size", "num_hidden_layers", "num_attention_heads", "layer_group_size",
+    fields = ("hidden_size", "layers_hidden", "num_attention_heads", "layer_group_size",
               "first_k_dense_replace", "moe_intermediate_size", "q_lora_rank")
     released = {
         (2560, 42, 32, 6, 2, 768, None): "3.0",
@@ -74,7 +74,7 @@ def bailing_v3_config(config):
         "gated_attention_proj_granularity_type": "head_wise", "num_nextn_predict_layers": 0,
         "rope_interleave": True, **config, "architectures": None, "legacy_gqa": False, "kda_use_full_proj": True,
     }
-    count = _positive_int(settings.get("num_hidden_layers"), "num_hidden_layers")
+    count = _positive_int(settings.get("layers_hidden"), "layers_hidden")
     heads = _positive_int(settings.get("num_attention_heads"), "num_attention_heads")
     period = _positive_int(settings["layer_group_size"], "layer_group_size")
     for key in ("kv_lora_rank", "qk_nope_head_dim", "qk_rope_head_dim", "v_head_dim", "short_conv_kernel_size"):

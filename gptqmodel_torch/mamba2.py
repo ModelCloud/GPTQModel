@@ -116,9 +116,9 @@ class StandaloneMamba2(StandaloneMamba):
     architecture = "Mamba2ForCausalLM"
     mixer = _Mixer
     defaults = {
-        "vocab_size": 32768,
+        "vocab": 32768,
         "hidden_size": 4096,
-        "num_hidden_layers": 64,
+        "layers_hidden": 64,
         "state_size": 128,
         "num_heads": 128,
         "head_dim": 64,

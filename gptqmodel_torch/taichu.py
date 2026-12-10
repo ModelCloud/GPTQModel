@@ -43,7 +43,7 @@ class _RadioVision(nn.Module):
     def __init__(self, options, image_size):
         super().__init__()
         width = _positive_int(options.get("hidden_size", 1280), "C-RADIO hidden_size")
-        depth = _positive_int(options.get("num_hidden_layers", 32), "C-RADIO num_hidden_layers")
+        depth = _positive_int(options.get("layers_hidden", 32), "C-RADIO num_hidden_layers")
         heads = _positive_int(options.get("num_attention_heads", 16), "C-RADIO num_attention_heads")
         patch = _positive_int(options.get("patch_size", 16), "C-RADIO patch_size")
         args = options.get("args") or {}
@@ -132,7 +132,7 @@ class StandaloneTaichu(StandaloneQwen2VL):
             raise ValueError("ZDTaichu requires a Qwen3.5 text decoder")
         self.tied_weights = text.get("tie_word_embeddings", False)
         self.image_token_id, self.video_token_id = config.get("img_context_token_id"), config.get("video_context_token_id")
-        if any(type(token) is not int or not 0 <= token < text["vocab_size"] for token in (self.image_token_id, self.video_token_id)):
+        if any(type(token) is not int or not 0 <= token < text["vocab"] for token in (self.image_token_id, self.video_token_id)):
             raise ValueError("ZDTaichu image and video marker IDs must be in the text vocabulary")
         vision = config.get("vision_config") or {}
         tile = _positive_int(config.get("force_image_size", 512), "force_image_size")

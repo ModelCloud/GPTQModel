@@ -110,7 +110,7 @@ class StandaloneDream(_ScaledRotaryDecoder):
             raise ValueError("Dream eps must lie between zero and one")
         if settings.alg not in ("origin", "maskgit_plus", "topk_margin", "entropy"):
             raise ValueError(f"Unknown Dream alg: {settings.alg}")
-        if type(settings.mask_token_id) is not int or not 0 <= settings.mask_token_id < self.config["vocab_size"]:
+        if type(settings.mask_token_id) is not int or not 0 <= settings.mask_token_id < self.config["vocab"]:
             raise ValueError("Dream requires a mask_token_id in the vocabulary")
         for name in ("temperature", "alg_temp"):
             value = getattr(settings, name)

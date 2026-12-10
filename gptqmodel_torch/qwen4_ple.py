@@ -52,7 +52,7 @@ class TorchNGramEmbedding(nn.Module):
         self.heads_per_ngram = config.heads_per_ngram
         self.ngram_heads = self.context_len * self.heads_per_ngram
         self.ple_layer_index = ple_layer_index
-        self.unigram_vocab_size = config.vocab_size
+        self.unigram_vocab_size = config.vocab
         self.ngram_vocab_size_base = config.ngram_vocab_size_base
         self.seed = config.seed
         self.eos_token_id = config.eos_token_id

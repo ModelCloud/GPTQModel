@@ -43,14 +43,14 @@ class V41DraftLayer(V41DecoderLayer):
     attention_class = V41DraftAttention
 
     def __init__(self, config, dtype, stage, *, vision):
-        super().__init__(config, dtype, config.num_hidden_layers + stage, (0, None, None), vision=vision)
+        super().__init__(config, dtype, config.layers_hidden + stage, (0, None, None), vision=vision)
         width = config.hidden_size
         if stage == 0:
             self.main_proj = V41PackedLinear(width * len(config.dspark_target_layer_ids), width)
             self.main_norm = V41RMSNorm(width, config.rms_norm_eps, dtype)
         if stage == config.num_nextn_predict_layers - 1:
             self.norm = V41RMSNorm(width, config.rms_norm_eps, dtype)
-            rank, vocab_size = config.dspark_markov_rank, config.vocab_size
+            rank, vocab_size = config.dspark_markov_rank, config.vocab
             self.markov_head = nn.ModuleDict({
                 "embed": nn.Embedding(vocab_size, rank, dtype=dtype),
                 "head": nn.Linear(rank, vocab_size, bias=False, dtype=torch.float32),
@@ -65,9 +65,9 @@ def _draft_config(text):
     depth = text.num_nextn_predict_layers
     if (
         depth < 0 or not targets or len(set(targets)) != len(targets)
-        or any(not 0 <= target < text.num_hidden_layers for target in targets)
-        or text.dspark_block_size < 1 or not 0 <= text.dspark_noise_token_id < text.vocab_size
-        or text.dspark_markov_rank < 1 or any(text.compress_ratios[text.num_hidden_layers:text.num_hidden_layers + depth])
+        or any(not 0 <= target < text.layers_hidden for target in targets)
+        or text.dspark_block_size < 1 or not 0 <= text.dspark_noise_token_id < text.vocab
+        or text.dspark_markov_rank < 1 or any(text.compress_ratios[text.layers_hidden:text.layers_hidden + depth])
     ):
         raise ValueError("Invalid DeepSeek V4.1 dSpark configuration")
     config = copy(text)
@@ -93,8 +93,8 @@ class V41Backbone:
             raise ValueError("Invalid DeepSeek V4.1 attention geometry")
         schedule = attention_schedule(text)
         tables = engram_layers(text)
-        vision = config.vision_config is not None and config.vision_config.num_hidden_layers > 0
-        self.embed = nn.Embedding(text.vocab_size, text.hidden_size, dtype=dtype)
+        vision = config.vision_config is not None and config.vision_config.layers_hidden > 0
+        self.embed = nn.Embedding(text.vocab, text.hidden_size, dtype=dtype)
         self.layers = nn.ModuleList(
             V41DecoderLayer(text, dtype, index, entry, vision=vision, engram_rows=tables.get(index))
             for index, entry in enumerate(schedule)
@@ -107,7 +107,7 @@ class V41Backbone:
                 V41DraftLayer(draft, dtype, stage, vision=vision) for stage in range(text.num_nextn_predict_layers)
             )
         self.norm = V41RMSNorm(text.hidden_size, text.rms_norm_eps, dtype)
-        self.head = nn.Linear(text.hidden_size, text.vocab_size, bias=False, dtype=torch.float32)
+        self.head = nn.Linear(text.hidden_size, text.vocab, bias=False, dtype=torch.float32)
         self.vision = V41VisionTower(config.vision_config, dtype) if vision else None
         if vision:
             self.aligner = V41Aligner(config.vision_config, text.hidden_size, dtype)

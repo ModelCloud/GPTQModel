@@ -6,8 +6,8 @@ from .model_config import _positive_int, rotary_parameters
 
 
 _GLM4_MOE_DEFAULTS = {
-    "vocab_size": 151552, "hidden_size": 4096, "intermediate_size": 10944,
-    "num_hidden_layers": 46, "num_attention_heads": 96, "num_key_value_heads": 8,
+    "vocab": 151552, "hidden_size": 4096, "intermediate_size": 10944,
+    "layers_hidden": 46, "num_attention_heads": 96, "num_key_value_heads": 8,
     "rms_norm_eps": 1e-5, "moe_intermediate_size": 1408, "num_experts_per_tok": 8,
     "n_routed_experts": 128, "n_shared_experts": 1, "routed_scaling_factor": 1.0,
     "n_group": 1, "topk_group": 1, "first_k_dense_replace": 1, "norm_topk_prob": True,
@@ -15,7 +15,7 @@ _GLM4_MOE_DEFAULTS = {
 
 
 _VISION_DEFAULTS = {
-    "depth": 24, "num_heads": 12, "hidden_size": 1536, "out_hidden_size": 4096,
+    "layers_hidden": 24, "num_heads": 12, "hidden_size": 1536, "out_hidden_size": 4096,
     "intermediate_size": 13696, "patch_size": 14, "temporal_patch_size": 2, "spatial_merge_size": 2,
     "in_channels": 3, "hidden_act": "silu", "rms_norm_eps": 1e-5, "image_size": 336,
 }
@@ -53,8 +53,8 @@ def glm_vision_config(config, family, architecture):
         else:
             image, video = 151343, 151344
             text = {
-                "hidden_size": 4096, "intermediate_size": 13696, "num_hidden_layers": 40,
-                "num_attention_heads": 32, "num_key_value_heads": 2, "rms_norm_eps": 1e-5, "vocab_size": 151552,
+                "hidden_size": 4096, "intermediate_size": 13696, "layers_hidden": 40,
+                "num_attention_heads": 32, "num_key_value_heads": 2, "rms_norm_eps": 1e-5, "vocab": 151552,
                 **text,
             }
         width = _positive_int(text["hidden_size"], "hidden_size")

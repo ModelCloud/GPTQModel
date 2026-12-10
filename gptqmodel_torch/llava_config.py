@@ -21,7 +21,7 @@ def llava_vision_config(config):
             "patch_size": 14,
             "image_size": 336,
             "num_attention_heads": 16,
-            "num_hidden_layers": 24,
+            "layers_hidden": 24,
         }
     if vision.get("model_type", "clip_vision_model") != "clip_vision_model":
         raise ValueError("Standalone LLaVA requires a CLIP vision tower")
@@ -33,7 +33,7 @@ def clip_vision_config(vision):
     return {
         "hidden_size": 768,
         "intermediate_size": 3072,
-        "num_hidden_layers": 12,
+        "layers_hidden": 12,
         "num_attention_heads": 12,
         "num_channels": 3,
         "image_size": 224,

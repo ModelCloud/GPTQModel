@@ -27,11 +27,11 @@ _DTYPES = (torch.float16, torch.bfloat16, torch.float32)
 def _lfm_config(width, window):
     attention = "full_attention" if window is None else "sliding_attention"
     return {
-        "model_type": "lfm3", "hidden_size": width, "intermediate_size": 2304, "num_hidden_layers": 8,
+        "model_type": "lfm3", "hidden_size": width, "intermediate_size": 2304, "layers_hidden": 8,
         "num_attention_heads": 8, "num_key_value_heads": 2, "head_dim": 64,
         "layer_types": [attention if index in (2, 4, 6) else "conv" for index in range(8)],
         "rope_parameters": {attention: {"rope_type": "default", "rope_theta": 1e6}},
-        "vocab_size": 1, "max_position_embeddings": 131072, "sliding_window": window,
+        "vocab": 1, "max_position_embeddings": 131072, "sliding_window": window,
     }
 
 

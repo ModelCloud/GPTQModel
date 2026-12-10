@@ -12,6 +12,7 @@ from threading import Condition, Lock
 
 import torch
 
+from .dimensions import dispatch_layers_hidden, dispatch_vocab
 from .dispatch import _BatchCache, _Page, _PrefixPageIndex
 from .encoder_decoder import _CrossAttentionCache, _CrossLayer, _EncoderDecoderCache
 from .speech_dispatch import SpeechBatcher
@@ -65,9 +66,11 @@ class MusicgenDispatch:
         self, model, *, max_batch_size=8, page_size=16, max_prefix_pages=256,
         generation_kwargs=None, forward_context=nullcontext,
     ):
-        self.config = getattr(model, "codebook_config", model.config)
+        self.config = model.codebook_config if isinstance(model.config, dict) else model.config
         if self.config.model_type not in MUSICGEN_MODEL_TYPES or model.training:
             raise ValueError("MusicgenDispatch requires an evaluation-mode MusicGen decoder")
+        self.vocab = dispatch_vocab(model.config)
+        self.layers_hidden = dispatch_layers_hidden(model.config)
         self.model = model
         self.device = model.device
         self.stream = torch.cuda.current_stream(self.device) if self.device.type == "cuda" else None
@@ -110,7 +113,7 @@ class MusicgenDispatch:
         if (
             ids.dtype not in (torch.int32, torch.int64)
             or (ids < 0).any()
-            or (ids > self.config.vocab_size).any()
+            or (ids > self.vocab).any()
         ):
             raise ValueError("Codebook IDs must be valid integer embedding indices")
         ids = ids.detach().clone()
@@ -220,7 +223,7 @@ class MusicgenDispatch:
         for layer in first.cross:
             cross.update(*(torch.cat([req.cross[layer][slot] for req in requests]) for slot in (0, 1)), layer)
             cross.is_updated[layer] = True
-        cache = _EncoderDecoderCache(_BatchCache(rows, self.page_size, self.config.num_hidden_layers), cross)
+        cache = _EncoderDecoderCache(_BatchCache(rows, self.page_size, self.layers_hidden), cross)
         prepared = [
             self.model.prepare_inputs_for_generation(
                 req.ids,

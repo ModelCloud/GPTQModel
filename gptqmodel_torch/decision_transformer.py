@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from .dimensions import StandaloneConfigBoundary
 from .checkpoint import CheckpointIndexView
 from .gpt2 import _normalize_conv1d_checkpoint, StandaloneGPT2
 from .model_config import _positive_int
@@ -24,7 +25,7 @@ class _TrajectoryEncoder(StandaloneGPT2):
     backbone_only = True
 
 
-class StandaloneDecisionTransformer(nn.Module):
+class StandaloneDecisionTransformer(nn.Module, metaclass=StandaloneConfigBoundary):
     calibration_embedding_key = "embed_timestep.weight"
 
     def __init__(self, config):
@@ -33,7 +34,7 @@ class StandaloneDecisionTransformer(nn.Module):
             raise ValueError("Expected a DecisionTransformerModel checkpoint")
         self.config = {
             "hidden_size": 128, "state_dim": 17, "act_dim": 4, "max_ep_len": 4096,
-            "action_tanh": True, "vocab_size": 1, "n_positions": 1024, "n_layer": 3,
+            "action_tanh": True, "vocab": 1, "n_positions": 1024, "layers_hidden": 3,
             "n_head": 1, "activation_function": "relu", **config,
         }
         settings = self.config

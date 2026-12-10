@@ -37,7 +37,7 @@ class _OneVisionTower(nn.Module):
         self.cls_embeddings.class_embedding = nn.Parameter(torch.empty(width))
         self.cls_embeddings.class_pos_emb = nn.Parameter(torch.empty(1, self.head_dim // 2))
         self.pre_layernorm = nn.LayerNorm(width, eps=eps)
-        self.blocks = nn.ModuleList(_Block(config, width, False, norm_eps=eps) for _ in range(config["depth"]))
+        self.blocks = nn.ModuleList(_Block(config, width, False, norm_eps=eps) for _ in range(config["layers_hidden"]))
         self.merger = Qwen3VLVisionPatchMerger(SimpleNamespace(**config))
         self.merger.norm.eps = eps
 
@@ -91,11 +91,11 @@ def _released_name(name):
 
 def _vision_settings(vision, text_width):
     options = {
-        "depth": 24, "hidden_size": 1024, "intermediate_size": 4096, "num_heads": 16, "in_channels": 3,
+        "layers_hidden": 24, "hidden_size": 1024, "intermediate_size": 4096, "num_heads": 16, "in_channels": 3,
         "patch_size": 14, "spatial_merge_size": 2, "hidden_act": "gelu", "layer_norm_eps": 1e-5,
         "out_hidden_size": text_width, **vision,
     }
-    for key in ("depth", "hidden_size", "intermediate_size", "num_heads", "in_channels", "patch_size", "spatial_merge_size"):
+    for key in ("layers_hidden", "hidden_size", "intermediate_size", "num_heads", "in_channels", "patch_size", "spatial_merge_size"):
         _positive_int(options[key], f"vision_config.{key}")
     _positive_float(options["layer_norm_eps"], "vision_config.layer_norm_eps")
     if options.get("embed_dim", options["hidden_size"]) != options["hidden_size"]:
@@ -107,7 +107,7 @@ def _vision_settings(vision, text_width):
 
 def _media_token_ids(config):
     ids = config.get("image_token_id", 151655), config.get("video_token_id", 151656)
-    vocab_size = _positive_int(config["text_config"].get("vocab_size"), "text_config.vocab_size")
+    vocab_size = _positive_int(config["text_config"].get("vocab"), "text_config.vocab_size")
     if any(type(token) is not int or not 0 <= token < vocab_size for token in ids) or ids[0] == ids[1]:
         raise ValueError("OneVision requires distinct image and video IDs in the text vocabulary")
     return ids

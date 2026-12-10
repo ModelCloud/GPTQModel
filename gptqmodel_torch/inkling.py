@@ -28,7 +28,7 @@ def inkling_text_config(config):
     if config.get("model_type") != "inkling_text":
         raise ValueError("Expected model_type='inkling_text'")
     cfg = {
-        "hidden_size": 6144, "num_hidden_layers": 66, "vocab_size": 201024,
+        "hidden_size": 6144, "layers_hidden": 66, "vocab": 201024,
         "num_attention_heads": 64, "num_key_value_heads": 8, "head_dim": 128,
         "swa_num_attention_heads": 64, "swa_num_key_value_heads": 16, "swa_head_dim": 128,
         "d_rel": 16, "rel_extent": 1024, "log_scaling_n_floor": None, "log_scaling_alpha": 0.1,
@@ -42,7 +42,7 @@ def inkling_text_config(config):
     if config.get("dense_intermediate_size") is not None:
         cfg["moe_intermediate_size"] = cfg["intermediate_size"]
         cfg["intermediate_size"] = config["dense_intermediate_size"]
-    count = _positive_int(cfg["num_hidden_layers"], "num_hidden_layers")
+    count = _positive_int(cfg["layers_hidden"], "layers_hidden")
     local = config.get("local_layer_ids")
     if local is not None and (not isinstance(local, (list, tuple)) or any(type(i) is not int or not 0 <= i < count for i in local)):
         raise ValueError("Invalid Inkling local_layer_ids")
@@ -73,7 +73,7 @@ def inkling_text_config(config):
     _positive_float(cfg["route_scale"], "route_scale")
     _positive_float(cfg["logits_mup_width_multiplier"], "logits_mup_width_multiplier")
     limit = cfg.get("unpadded_vocab_size")
-    if limit is not None and (type(limit) is not int or not 0 < limit <= cfg["vocab_size"]):
+    if limit is not None and (type(limit) is not int or not 0 < limit <= cfg["vocab"]):
         raise ValueError("Invalid Inkling unpadded_vocab_size")
     return cfg
 
@@ -186,7 +186,7 @@ class _InklingLayer(_Layer):
 
 class _NormedEmbedding(nn.Embedding):
     def __init__(self, config):
-        super().__init__(config["vocab_size"], config["hidden_size"], padding_idx=config.get("pad_token_id"))
+        super().__init__(config["vocab"], config["hidden_size"], padding_idx=config.get("pad_token_id"))
         self.embed_norm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
 
     def forward(self, ids):
@@ -203,7 +203,7 @@ class StandaloneInklingText(HybridDecoder):
     def __init__(self, config, *, head_width=None):
         super().__init__(inkling_text_config(config))
         config = self.config
-        self.visible_vocab = config.get("unpadded_vocab_size") or config["vocab_size"]
+        self.visible_vocab = config.get("unpadded_vocab_size") or config["vocab"]
         self.model.embed_tokens = _NormedEmbedding(config)
         self.lm_head = nn.Linear(config["hidden_size"], head_width or self.visible_vocab, bias=False)
         self.tie_weights()

@@ -101,15 +101,13 @@ class StandaloneChatGLM(_StandaloneDecoder):
             raise ValueError("Original ChatGLM1 checkpoints use a separate two-axis decoder")
         if config.get("vision_config") is not None or config.get("pre_seq_len") is not None or config.get("quantization_bit"):
             raise ValueError("Standalone ChatGLM requires text-only causal weights without prefix tuning or legacy quantization")
-        layers = _positive_int(config.get("num_layers", config.get("num_hidden_layers", 28)), "num_layers")
-        if config.get("num_hidden_layers", layers) != layers:
-            raise ValueError("Conflicting ChatGLM layer counts")
+        layers = _positive_int(config.get("layers_hidden", 28), "layers_hidden")
         config = {
-            "padded_vocab_size": 65024, "hidden_size": 4096, "ffn_hidden_size": 13696, "kv_channels": 128,
+            "vocab": 65024, "hidden_size": 4096, "ffn_hidden_size": 13696, "kv_channels": 128,
             "num_attention_heads": 32, "seq_length": 2048, "layernorm_epsilon": 1e-5,
             **config,
         }
-        for name in ("padded_vocab_size", "hidden_size", "ffn_hidden_size", "num_attention_heads", "seq_length"):
+        for name in ("vocab", "hidden_size", "ffn_hidden_size", "num_attention_heads", "seq_length"):
             _positive_int(config[name], name)
         width, heads = config["hidden_size"], config["num_attention_heads"]
         head_dim = config["kv_channels"]
@@ -124,7 +122,7 @@ class StandaloneChatGLM(_StandaloneDecoder):
         ratio = config.get("rope_ratio")
         ratio = 1.0 if ratio is None else _positive_float(ratio, "rope_ratio")
         self.rope = {"type": "default", "theta": _positive_float(10000 * ratio, "rotary base")}
-        self.config = {**config, "vocab_size": config["padded_vocab_size"]}
+        self.config = config
         self.layer_windows = (None,) * layers
         self.window = None
         self.mixed_windows = False
@@ -133,13 +131,13 @@ class StandaloneChatGLM(_StandaloneDecoder):
         eps = _positive_float(config["layernorm_epsilon"], "layernorm_epsilon")
         self.transformer = nn.Module()
         self.transformer.embedding = nn.Module()
-        self.transformer.embedding.word_embeddings = nn.Embedding(self.config["vocab_size"], width)
+        self.transformer.embedding.word_embeddings = nn.Embedding(self.config["vocab"], width)
         self.transformer.encoder = nn.Module()
         self.transformer.encoder.layers = nn.ModuleList(
             _ChatGLMLayer(config, i, heads, kv_heads, self.head_dim, group, norm) for i in range(layers)
         )
         self.transformer.encoder.final_layernorm = norm(width, eps=eps) if config.get("post_layer_norm", True) else nn.Identity()
-        self.transformer.output_layer = nn.Linear(width, self.config["vocab_size"], bias=False)
+        self.transformer.output_layer = nn.Linear(width, self.config["vocab"], bias=False)
         self.tie_weights()
         self.eval()
 

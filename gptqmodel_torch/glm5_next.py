@@ -29,8 +29,8 @@ _LINEAR_DEFAULTS = {
     "linear_num_heads": 64, "linear_head_dim": 128, "linear_conv_kernel_dim": 4, "linear_lower_bound": -5.0,
 }
 _TEXT_DEFAULTS = {
-    "model_type": "glm5_next_text", "vocab_size": 154880, "hidden_size": 4096, "intermediate_size": 12288,
-    "num_hidden_layers": 45, "num_attention_heads": 64, "num_key_value_heads": 64, "n_routed_experts": 288,
+    "model_type": "glm5_next_text", "vocab": 154880, "hidden_size": 4096, "intermediate_size": 12288,
+    "layers_hidden": 45, "num_attention_heads": 64, "num_key_value_heads": 64, "n_routed_experts": 288,
     "n_shared_experts": 1, "num_experts_per_tok": 8, "n_group": 1, "topk_group": 1,
     "norm_topk_prob": True, "routed_scaling_factor": 2.5, "moe_intermediate_size": 2048,
     "first_k_dense_replace": 3, "rms_norm_eps": 1e-5, "q_lora_rank": 1536, "kv_lora_rank": 512,
@@ -41,7 +41,7 @@ _TEXT_DEFAULTS = {
     **_LINEAR_DEFAULTS,
 }
 _VISION_DEFAULTS = {
-    "depth": 24, "hidden_size": 1024, "hidden_act": "silu", "attention_bias": True,
+    "layers_hidden": 24, "hidden_size": 1024, "hidden_act": "silu", "attention_bias": True,
     "num_heads": 16, "patch_size": 14, "in_channels": 3, "temporal_patch_size": 2,
     "spatial_merge_size": 2, "rms_norm_eps": 1e-5, "intermediate_size": 4096,
     "projection_intermediate_size": 10240, "swiglu_limit": 10.0,
@@ -50,7 +50,7 @@ _VISION_DEFAULTS = {
 
 def _text_config(options, packed):
     settings = _TEXT_DEFAULTS | options | {"quantization_config": packed}
-    layers = _positive_int(settings["num_hidden_layers"], "GLM-5 Next num_hidden_layers")
+    layers = _positive_int(settings["layers_hidden"], "GLM-5 Next num_hidden_layers")
     kinds = {"indexed_attention": "indexed_attention", "full_attention": "indexed_attention",
              "deepseek_sparse_attention": "indexed_attention", "linear_attention": "linear_attention"}
     schedule = settings.get("layer_types")
@@ -228,7 +228,7 @@ class StandaloneGlm5Next(_ImageTokenDecoder):
         count = settings.get("num_nextn_predict_layers", 0)
         if type(count) is not int or count not in (0, 1):
             raise ValueError("GLM-5 Next supports an optional single archival MTP layer")
-        depth = settings["num_hidden_layers"]
+        depth = settings["layers_hidden"]
         self.auxiliary_tensor_prefixes = (f"{_LAYERS}.{depth}.",) if count else ()
         self.keep_in_fp32 = _fp32_router_keys(self, layers=_LAYERS) | {"dt_bias", "A_log"}
         dense_fp8 = set()

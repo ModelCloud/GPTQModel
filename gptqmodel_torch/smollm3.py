@@ -23,10 +23,10 @@ class StandaloneSmolLM3(StandaloneLlama):
         ):
             raise ValueError("Expected a SmolLM3ForCausalLM checkpoint")
         settings = {
-            "vocab_size": 128256,
+            "vocab": 128256,
             "hidden_size": 2048,
             "intermediate_size": 11008,
-            "num_hidden_layers": 36,
+            "layers_hidden": 36,
             "num_attention_heads": 16,
             "num_key_value_heads": 4,
             "rope_theta": 2_000_000,
@@ -34,7 +34,7 @@ class StandaloneSmolLM3(StandaloneLlama):
             "tie_word_embeddings": True,
         }
         settings.update(config)
-        count = _positive_int(settings["num_hidden_layers"], "num_hidden_layers")
+        count = _positive_int(settings["layers_hidden"], "layers_hidden")
         use_rope = settings.get("no_rope_layers")
         if use_rope is None:
             interval = _positive_int(settings.get("no_rope_layer_interval", 4), "no_rope_layer_interval")

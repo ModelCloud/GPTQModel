@@ -236,7 +236,7 @@ class StandaloneLongLlama(_StandaloneDecoder):
         context = _positive_int(config.get("max_position_embeddings", 2048), "max_position_embeddings")
         self.context_window = context
         self.last_context = self._last_context(config.get("last_context_length", 1024))
-        layers = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+        layers = _positive_int(config.get("layers_hidden"), "layers_hidden")
         memory_layers = config.get("mem_layers")
         if memory_layers is None:
             memory_layers = []

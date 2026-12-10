@@ -10,6 +10,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .dimensions import StandaloneConfigBoundary
 from .attention import repeat_kv, split_heads
 from .awq import awq_linear
 from .dispatch import DEFAULT_PREFIX_STATE_BYTES, ContinuousBatcher, ContinuousDispatch
@@ -381,7 +382,7 @@ def _window_mask(attention_mask, cache, offset, length, window, x, layer_idx, *,
     return attention_mask.masked_fill(~allowed, float("-inf"))
 
 
-class _StandaloneDecoder(nn.Module):
+class _StandaloneDecoder(nn.Module, metaclass=StandaloneConfigBoundary):
     extra_input_tokens = 0
     family: str
     dispatch_model_masks = False
@@ -396,6 +397,7 @@ class _StandaloneDecoder(nn.Module):
     backbone_only = False
     dense_projections = False
     accepts_input_ids = True
+    layers_per_block = 1
 
     def __init__(self, config: dict, *, layer_builder=None):
         super().__init__()
@@ -408,18 +410,18 @@ class _StandaloneDecoder(nn.Module):
         backbone = self if self.backbone_only else nn.Module()
         width = config["hidden_size"]
         if self.accepts_input_ids:
-            backbone.add_module(self.token_embedding_name, nn.Embedding(config["vocab_size"] + self.extra_input_tokens, width))
+            backbone.add_module(self.token_embedding_name, nn.Embedding(config["vocab"] + self.extra_input_tokens, width))
         if layer_builder is None:
             backbone.layers = nn.ModuleList(
                 self.layer_class(config, i, heads, kv_heads, self.head_dim, group)
-                for i in range(config["num_hidden_layers"])
+                for i in range(config["layers_hidden"] // self.layers_per_block)
             )
             backbone.add_module(self.final_norm_name, self.norm_class(width, config.get("rms_norm_eps", 1e-6)))
         else:
             layer_builder(backbone, config, heads, kv_heads, self.head_dim, group)
         if not self.backbone_only:
             self.add_module("model", backbone)
-            self.add_module(self.lm_projection_name, nn.Linear(width, config["vocab_size"], bias=False))
+            self.add_module(self.lm_projection_name, nn.Linear(width, config["vocab"], bias=False))
             self.tie_weights()
         self.eval()
 
@@ -591,7 +593,7 @@ class _StandaloneDecoder(nn.Module):
         return {
             "device": self.device,
             "dtype": self.dtype,
-            "vocab_size": self.config["vocab_size"] + self.extra_input_tokens,
+            "vocab_size": self.config["vocab"] + self.extra_input_tokens,
             "layer_count": len(self.layer_windows),
             "page_size": page_size,
             "max_batch_size": max_batch_size,

@@ -264,7 +264,7 @@ class _Vision(nn.Module):
         if not windowed:
             config = {**config, "intermediate_size": int(config["mlp_ratio"] * width)}
         self.blocks = nn.ModuleList(
-            _Block(config, width, windowed, kv_heads, split_qkv=split_qkv) for _ in range(config["depth"])
+            _Block(config, width, windowed, kv_heads, split_qkv=split_qkv) for _ in range(config["layers_hidden"])
         )
         norm = (_RMSNorm if windowed else nn.LayerNorm)(width, eps=1e-6)
         out = config["out_hidden_size"] if windowed else config["hidden_size"]

@@ -70,6 +70,6 @@ class StandalonePhi3(_StandaloneDecoder):
 def fused_gate_up_layers(config, index, prefix="model.layers"):
     # A packed gate/up operand may share AWQ words or a GPTQ group map.
     return [
-        i for i in range(config["num_hidden_layers"])
+        i for i in range(config["layers_hidden"])
         if f"{prefix}.{i}.mlp.gate_up_proj.qweight" in index.refs
     ]

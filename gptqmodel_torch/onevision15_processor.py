@@ -7,6 +7,7 @@ import math
 import torch
 
 from . import load_tokenizer
+from .dimensions import model_dimensions
 from .checkpoint_metadata import checkpoint_config, source_file
 from .clip_image import _RESAMPLE_MODES, _normalize_rgb, _resize_rgb, _rgb_normalization, _rgb_tensor
 from .llava_onevision15 import _media_token_ids, _vision_settings
@@ -72,7 +73,7 @@ class OneVision15Processor:
 
     @classmethod
     def from_checkpoint(cls, directory):
-        config = checkpoint_config(directory)
+        config = model_dimensions(checkpoint_config(directory))
         text, vision = config.get("text_config"), config.get("vision_config")
         if config.get("model_type") != "llava_onevision1_5" or not isinstance(text, dict) or not isinstance(vision, dict):
             raise ValueError("Expected a OneVision checkpoint with text and vision settings")

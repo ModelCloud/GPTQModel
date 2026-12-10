@@ -87,7 +87,7 @@ class _VisionTower(nn.Module):
     def __init__(self, config, text_width):
         super().__init__()
         width = _positive_int(config["hidden_size"], "vision hidden_size")
-        depth = _positive_int(config["depth"], "vision depth")
+        depth = _positive_int(config["layers_hidden"], "vision depth")
         modes = config.get("vit_window_attn_types")
         if not isinstance(modes, list) or len(modes) != depth or any(type(mode) is not int or mode not in (-1, 0, 1) for mode in modes):
             raise ValueError("MiMo vision requires one full, row, or column attention mode per block")
@@ -239,7 +239,7 @@ class StandaloneMiMoV2Media(_MiMoV2FusedDecoder):
             marker = primary.get(key)
             if marker is None:
                 marker = fallback.get(key)
-            if type(marker) is not int or not 0 <= marker < self.config["vocab_size"]:
+            if type(marker) is not int or not 0 <= marker < self.config["vocab"]:
                 raise ValueError(f"MiMo {key} must be within the text vocabulary")
             markers[kind] = marker
         if len(set(markers.values())) != len(markers):

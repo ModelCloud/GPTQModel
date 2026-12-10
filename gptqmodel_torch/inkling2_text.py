@@ -42,8 +42,8 @@ class _Architecture(SimpleNamespace):
 
 def _settings(source, *, looped):
     config = {
-        "hidden_size": 2304 if looped else 4608, "vocab_size": 201024,
-        "num_hidden_layers": 24 if looped else 48, "num_attention_heads": 24 if looped else 48,
+        "hidden_size": 2304 if looped else 4608, "vocab": 201024,
+        "layers_hidden": 24 if looped else 48, "num_attention_heads": 24 if looped else 48,
         "num_key_value_heads": 8, "head_dim": 128, "sliding_window_size": 1024,
         "d_rel": 16, "rel_extent": 1024, "log_scaling_n_floor": 8192 if looped else 128000,
         "log_scaling_alpha": 0.1, "rms_norm_eps": 1e-6, "eos_token_id": 200006,
@@ -57,11 +57,11 @@ def _settings(source, *, looped):
         **source,
     }
     width = _positive_int(config["hidden_size"], "hidden_size")
-    depth = _positive_int(config["num_hidden_layers"], "num_hidden_layers")
+    depth = _positive_int(config["layers_hidden"], "layers_hidden")
     block = _positive_int(config["n_layers_per_attn_res_block"], "n_layers_per_attn_res_block")
     context = _positive_int(config["sliding_window_size"], "sliding_window_size")
     config["sliding_window"] = context
-    vocab = _positive_int(config["vocab_size"], "vocab_size")
+    vocab = _positive_int(config["vocab"], "vocab")
     visible = _positive_int(config.setdefault("unpadded_vocab_size", min(vocab, 200058)), "unpadded_vocab_size")
     head_size = config.get("lm_head_size")
     config["lm_head_size"] = visible if head_size is None else _positive_int(head_size, "lm_head_size")
@@ -193,10 +193,10 @@ class StandaloneInkling2Text(HybridDecoder):
     def _build_layers(self, backbone, config, heads, kv_heads, head_dim, group):
         self.arch = arch = _Architecture(**config)
         backbone.embed_tokens = Inkling2LoopNormedEmbedding(
-            arch.vocab_size, arch.hidden_size, config.get("pad_token_id"), arch.rms_norm_eps,
+            arch.vocab, arch.hidden_size, config.get("pad_token_id"), arch.rms_norm_eps,
         )
         backbone.layers = nn.ModuleList(
-            Inkling2DecoderLayer(arch, index, _Experts(config, group)) for index in range(arch.num_hidden_layers)
+            Inkling2DecoderLayer(arch, index, _Experts(config, group)) for index in range(arch.layers_hidden)
         )
         if group is not None:
             for layer in backbone.layers:

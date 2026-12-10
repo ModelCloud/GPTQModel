@@ -7,7 +7,7 @@ from .model_config import _positive_float, _positive_int
 
 
 def _layer_schedule(config, key, legacy, types, default):
-    count = config["num_hidden_layers"]
+    count = config["layers_hidden"]
     choices = config.get(key)
     if choices is None:
         pattern = config.get(legacy)
@@ -40,7 +40,7 @@ def mimo_v2_config(config):
         "attention_value_scale": 0.707, "add_swa_attention_sink_bias": True, "add_full_attention_sink_bias": False,
         "tie_word_embeddings": False, **config,
     }
-    layers = _positive_int(settings["num_hidden_layers"], "num_hidden_layers")
+    layers = _positive_int(settings["layers_hidden"], "layers_hidden")
     attention_types = ("full_attention", "sliding_attention")
     settings["layer_types"] = _layer_schedule(
         settings, "layer_types", "hybrid_layer_pattern", attention_types,

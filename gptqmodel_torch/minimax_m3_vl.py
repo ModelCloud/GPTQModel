@@ -24,7 +24,7 @@ def _vision_config(config):
         raise ValueError("MiniMax M3 VL requires a vision configuration")
     options = {
         "patch_size": 14, "num_channels": 3, "hidden_size": 1280, "num_attention_heads": 16,
-        "num_hidden_layers": 32, "intermediate_size": 5120, "hidden_act": "gelu", "layer_norm_eps": 1e-5,
+        "layers_hidden": 32, "intermediate_size": 5120, "hidden_act": "gelu", "layer_norm_eps": 1e-5,
         **config,
     }
     compression = options.get("img_token_compression_config") or {}
@@ -36,7 +36,7 @@ def _vision_config(config):
             raise ValueError(f"Conflicting MiniMax M3 VL {key}")
     for key in (
         "patch_size", "temporal_patch_size", "spatial_merge_size", "num_channels", "hidden_size",
-        "num_attention_heads", "num_hidden_layers", "intermediate_size",
+        "num_attention_heads", "layers_hidden", "intermediate_size",
     ):
         _positive_int(options[key], f"vision_config.{key}")
     _positive_float(options["layer_norm_eps"], "vision_config.layer_norm_eps")
@@ -69,7 +69,7 @@ class _VisionTower(nn.Module):
         self.pre_layrnorm = nn.LayerNorm(width, eps=eps)
         self.layers = nn.ModuleList(
             _Block(config, width, False, norm_eps=eps, split_qkv=True, rotary_fp32=False)
-            for _ in range(config["num_hidden_layers"])
+            for _ in range(config["layers_hidden"])
         )
 
     def forward(self, pixels, grid):
@@ -147,7 +147,7 @@ class StandaloneMiniMaxM3VL(_ImageTokenDecoder):
         self.video_token_id = config.get("video_token_index", config.get("video_token_id", 200026))
         if (
             self.image_token_id == self.video_token_id
-            or any(type(i) is not int or not 0 <= i < text["vocab_size"] for i in (self.image_token_id, self.video_token_id))
+            or any(type(i) is not int or not 0 <= i < text["vocab"] for i in (self.image_token_id, self.video_token_id))
         ):
             raise ValueError("MiniMax M3 VL requires distinct media token IDs inside the vocabulary")
         self.tied_weights = config.get("tie_word_embeddings", False) or text.get("tie_word_embeddings", False)

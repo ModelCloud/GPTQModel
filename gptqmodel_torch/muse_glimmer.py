@@ -64,7 +64,7 @@ class _MuseText(_StandaloneDecoder):
         config = {"rms_norm_eps": 1e-5, "post_norm_eps": 1e-8, "qk_scale_factor": 3.87,
                   "output_multiplier": 0.19611613513818404, "final_logit_softcapping": 20.0,
                   "sliding_window": 2048, "hidden_activation": "silu", **config}
-        count = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+        count = _positive_int(config.get("layers_hidden"), "layers_hidden")
         rope = config.get("rope_parameters") or {}
         if rope.get("rope_type", "default") != "default":
             raise ValueError("Muse Glimmer requires unscaled rotary frequencies")
@@ -133,7 +133,7 @@ class _MusePatches(nn.Module):
 class _MuseVision(nn.Module):
     def __init__(self, config):
         super().__init__()
-        count = _positive_int(config.get("num_hidden_layers"), "vision num_hidden_layers")
+        count = _positive_int(config.get("layers_hidden"), "vision num_hidden_layers")
         config = {"hidden_act": "gelu", "layer_norm_eps": 1e-5, **config}
         width = _positive_int(config["hidden_size"], "vision hidden_size")
         heads = _positive_int(config["num_attention_heads"], "vision num_attention_heads")
@@ -213,7 +213,7 @@ class StandaloneMuseGlimmer(_ImageTokenDecoder):
         self.image_token_id = config.get("image_token_id", 200092)
         self.video_token_id = config.get("video_token_id", 200091)
         tokens = (self.image_token_id, self.video_token_id)
-        if tokens[0] == tokens[1] or any(type(i) is not int or not 0 <= i < text["vocab_size"] for i in tokens):
+        if tokens[0] == tokens[1] or any(type(i) is not int or not 0 <= i < text["vocab"] for i in tokens):
             raise ValueError("Muse Glimmer requires distinct media token IDs in the text vocabulary")
         self.model = nn.Module()
         vision = self.model.vision_tower = _MuseVision(config["vision_config"])

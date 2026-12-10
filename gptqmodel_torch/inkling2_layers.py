@@ -855,7 +855,7 @@ def run_inkling2_core(backbone, config, hidden, blocks, run):
         previous_blocks = blocks[..., baseline_count + 1:, :]
         previous_hidden = hidden
         hidden, blocks = baseline_hidden, baseline_blocks
-        cache_offset = config.num_hidden_layers + (pass_index - 1) * len(core) - start
+        cache_offset = config.layers_hidden + (pass_index - 1) * len(core) - start
         for index, layer in enumerate(core):
             messages = backbone.message_input(previous_blocks, previous_hidden, index)
             hidden, blocks = run(layer, hidden, blocks, messages, cache_offset)

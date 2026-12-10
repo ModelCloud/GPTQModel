@@ -191,7 +191,7 @@ class StandaloneDiffusionGemma(_StandaloneDecoder):
             scalar.register_buffer("layer_scalar", torch.ones(1))
         self.model.encoder.language_model.layers = scalars
         decoder = self.model.decoder
-        decoder.embed_tokens = _GemmaEmbedding(settings["vocab_size"], width)
+        decoder.embed_tokens = _GemmaEmbedding(settings["vocab"], width)
         decoder.layers = nn.ModuleList(
             _Layer(packed, dimensions, i, kind, group) for i, (kind, dimensions, _, _) in enumerate(layers)
         )
@@ -202,7 +202,7 @@ class StandaloneDiffusionGemma(_StandaloneDecoder):
         )
         conditioning_group = None if config.get("keep_self_conditioning_dense") else group
         decoder.self_conditioning = _SelfConditioning(packed, conditioning_group, intermediate)
-        self.lm_head = nn.Linear(width, settings["vocab_size"], bias=False)
+        self.lm_head = nn.Linear(width, settings["vocab"], bias=False)
         vision = config.get("vision_config")
         if vision is not None:
             tower = self.model.encoder.vision_tower = _VisionTower(vision)
@@ -308,7 +308,7 @@ class StandaloneDiffusionGemma(_StandaloneDecoder):
         media = {k: options.pop(k) for k in _MEDIA_INPUTS if k in options}
         generation_config = options.pop("generation_config", None)
         settings = self._sampling_options({**options, "max_new_tokens": budget}, generation_config)
-        width, vocab = self.canvas_length, self.text_config["vocab_size"]
+        width, vocab = self.canvas_length, self.text_config["vocab"]
         length, device = ids.size(1), ids.device
         rounded = ((budget + width - 1) // width) * width
         if not ids.numel() or length + rounded > self.max_positions:

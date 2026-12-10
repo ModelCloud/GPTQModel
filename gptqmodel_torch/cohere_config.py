@@ -12,7 +12,7 @@ def periodic_attention_layers(count, period):
 def cohere2_config(config):
     config = dict(config)
     config.setdefault("sliding_window", 4096)
-    count = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+    count = _positive_int(config.get("layers_hidden"), "layers_hidden")
     kinds = config.get("layer_types")
     if kinds is None:
         pattern = _positive_int(config.get("sliding_window_pattern", 4), "sliding_window_pattern")
@@ -23,7 +23,7 @@ def cohere2_config(config):
 
 def cohere2_moe_config(config):
     config = dict(config)
-    count = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+    count = _positive_int(config.get("layers_hidden"), "layers_hidden")
     prefix = config.get("first_k_dense_replace", 0)
     if type(prefix) is not int or not 0 <= prefix <= count:
         raise ValueError("first_k_dense_replace must be a valid layer count")

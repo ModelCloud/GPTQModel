@@ -110,12 +110,12 @@ class StandaloneExaone(_StandaloneDecoder):
         self.window = None
         self.mixed_windows = False
         self.transformer = _Transformer()
-        self.transformer.wte = nn.Embedding(settings["vocab_size"], width)
+        self.transformer.wte = nn.Embedding(settings["vocab"], width)
         self.transformer.h = nn.ModuleList(
-            _ReleasedBlock(settings, i, heads, kv, self.head_dim, group) for i in range(settings["num_hidden_layers"])
+            _ReleasedBlock(settings, i, heads, kv, self.head_dim, group) for i in range(settings["layers_hidden"])
         )
         self.transformer.ln_f = _RMSNorm(width, settings["rms_norm_eps"])
-        self.lm_head = nn.Linear(width, settings["vocab_size"], bias=False)
+        self.lm_head = nn.Linear(width, settings["vocab"], bias=False)
         self.tie_weights()
         self.eval()
 

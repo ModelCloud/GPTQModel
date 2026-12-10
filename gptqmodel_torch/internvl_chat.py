@@ -60,7 +60,7 @@ class _ChatVision(nn.Module):
         super().__init__()
         self.embeddings = _ChatPatchEmbeddings(config)
         self.encoder = nn.Module()
-        self.encoder.layers = nn.ModuleList(_ChatVisionLayer(config) for _ in range(config["num_hidden_layers"]))
+        self.encoder.layers = nn.ModuleList(_ChatVisionLayer(config) for _ in range(config["layers_hidden"]))
 
     def forward(self, pixels, index):
         return _select_vision_patches(self.embeddings, self.encoder.layers, pixels, index)
@@ -111,10 +111,10 @@ class StandaloneInternVLChat(_ImageTokenDecoder):
             raise ValueError("InternVL ps_version must be v1 or v2")
         self.image_token_id = config.get("img_context_token_id")
         if self.image_token_id is not None:
-            self._validate_image_token(self.image_token_id, text["vocab_size"])
+            self._validate_image_token(self.image_token_id, text["vocab"])
 
         if text["model_type"] == "phi3":
-            layers = range(text["num_hidden_layers"]) if phi3_fused_layers is None else phi3_fused_layers
+            layers = range(text["layers_hidden"]) if phi3_fused_layers is None else phi3_fused_layers
             self.language_model = StandalonePhi3(text, fused_layers=layers)
         else:
             self.language_model = decoder_class(text)(text)

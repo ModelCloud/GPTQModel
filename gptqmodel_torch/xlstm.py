@@ -27,9 +27,8 @@ class StandaloneXLSTM(RecurrentDecoder):
         self.config = config.copy()
         width = config.get("embedding_dim")
         width = _positive_int(config.get("hidden_size", 4096) if width is None else width, "embedding_dim")
-        vocab = _positive_int(config.get("vocab_size", 50304), "vocab_size")
-        blocks = config.get("num_blocks")
-        count = _positive_int(config.get("num_hidden_layers", 32) if blocks is None else blocks, "num_blocks")
+        vocab = _positive_int(config.get("vocab", 50304), "vocab")
+        count = _positive_int(config.get("layers_hidden", 32), "layers_hidden")
         heads = _positive_int(config.get("num_heads", 8), "num_heads")
         attrs = {
             key: config.get(key, default)
