@@ -137,11 +137,16 @@ class GroupedConfigMixin:
         ModelingConfig.per_layer_config.fset(self, overrides)
 
     @classmethod
+    def checkpoint_options(cls, options):
+        """Expand supplied group members for checkpoint preset and loader overrides."""
+        return _expand_groups(options.copy(), cls.config_groups)
+
+    @classmethod
     def from_dict(cls, config_dict, **kwargs):
         # A grouped loader override must run before schedules are derived and validated.
-        overrides = _expand_groups(kwargs.copy(), cls.config_groups)
+        overrides = cls.checkpoint_options(kwargs)
         fields = {wire for group in cls.config_groups.values() for wire in group.wire_fields}
-        options = _expand_groups(config_dict.copy(), cls.config_groups)
+        options = cls.checkpoint_options(config_dict)
         options.update({wire: overrides.pop(wire) for wire in fields & overrides.keys()})
         return super().from_dict(options, **overrides)
 

@@ -18,6 +18,7 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from gptqmodel_torch.deltanet_config import DeltaNetConfig
 from gptqmodel_torch.qwen4_ple_config import Qwen4PLEConfig
 
 from ...configuration import ModelingConfig
@@ -79,7 +80,8 @@ class Qwen4ExpTextConfig(GroupedConfigMixin, ModelingConfig):
 
     engram_bits: int | None = None
     PleConfig = Qwen4PLEConfig
-    config_groups = {"ple": PleConfig}
+    DeltaNetConfig = DeltaNetConfig
+    config_groups = {"ple": PleConfig, "delta_net": DeltaNetConfig}
 
     model_type = "qwen4_exp_text"
     base_model_tp_plan = {

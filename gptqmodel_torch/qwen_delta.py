@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Torch implementation of the chunked gated delta rule and stateful decoding."""
 
+from copy import copy
+
 import torch
 from torch import nn
 
@@ -129,19 +131,13 @@ def apply_mask_to_padding_states(hidden_states, attention_mask):
 class GatedDeltaNet(nn.Module):
     gated_norm_class = GatedRMSNorm
     combined_projections = False
+    allow_neg_eigval = False
 
     def __init__(self, config, layer_idx, *, projection_factory=None):
         super().__init__()
         self.layer_idx = layer_idx
+        self.delta_net = copy(config.delta_net)
         self.hidden_size = config.hidden_size
-        self.num_k_heads = config.linear_num_key_heads
-        self.num_v_heads = config.linear_num_value_heads
-        self.head_k_dim = config.linear_key_head_dim
-        self.head_v_dim = config.linear_value_head_dim
-        self.key_dim = self.num_k_heads * self.head_k_dim
-        self.value_dim = self.num_v_heads * self.head_v_dim
-        self.conv_dim = 2 * self.key_dim + self.value_dim
-        self.conv_kernel_size = config.linear_conv_kernel_dim
 
         def linear(name, inputs, outputs):
             if projection_factory is None:
@@ -151,30 +147,32 @@ class GatedDeltaNet(nn.Module):
         self._init_layers(config, linear)
 
     def _new_convolution(self):
+        geometry = self.delta_net
         return nn.Conv1d(
-            self.conv_dim,
-            self.conv_dim,
-            self.conv_kernel_size,
-            padding=self.conv_kernel_size - 1,
-            groups=self.conv_dim,
+            geometry.conv_dim,
+            geometry.conv_dim,
+            geometry.conv_kernel_dim,
+            padding=geometry.conv_kernel_dim - 1,
+            groups=geometry.conv_dim,
             bias=False,
         )
 
     def _init_layers(self, config, linear):
+        geometry = self.delta_net
         self.conv1d = self._new_convolution()
-        self.dt_bias = nn.Parameter(torch.ones(self.num_v_heads))
+        self.dt_bias = nn.Parameter(torch.ones(geometry.value_heads))
         self.A_log = nn.Parameter(self.sample_log_decay(self.dt_bias))
 
         if self.combined_projections:
-            self.in_proj_qkvz = linear("in_proj_qkvz", self.hidden_size, self.conv_dim + self.value_dim)
-            self.in_proj_ba = linear("in_proj_ba", self.hidden_size, self.num_v_heads * 2)
-        self.norm = self.gated_norm_class(self.head_v_dim, config.rms_norm_eps)
-        self.out_proj = linear("out_proj", self.value_dim, self.hidden_size)
+            self.in_proj_qkvz = linear("in_proj_qkvz", self.hidden_size, geometry.conv_dim + geometry.value_dim)
+            self.in_proj_ba = linear("in_proj_ba", self.hidden_size, geometry.value_heads * 2)
+        self.norm = self.gated_norm_class(geometry.value_head_dim, config.rms_norm_eps)
+        self.out_proj = linear("out_proj", geometry.value_dim, self.hidden_size)
         if not self.combined_projections:
-            self.in_proj_qkv = linear("in_proj_qkv", self.hidden_size, self.conv_dim)
-            self.in_proj_z = linear("in_proj_z", self.hidden_size, self.value_dim)
-            self.in_proj_b = linear("in_proj_b", self.hidden_size, self.num_v_heads)
-            self.in_proj_a = linear("in_proj_a", self.hidden_size, self.num_v_heads)
+            self.in_proj_qkv = linear("in_proj_qkv", self.hidden_size, geometry.conv_dim)
+            self.in_proj_z = linear("in_proj_z", self.hidden_size, geometry.value_dim)
+            self.in_proj_b = linear("in_proj_b", self.hidden_size, geometry.value_heads)
+            self.in_proj_a = linear("in_proj_a", self.hidden_size, geometry.value_heads)
 
     @staticmethod
     def sample_log_decay(reference):
@@ -184,25 +182,26 @@ class GatedDeltaNet(nn.Module):
         return rates.to(reference.dtype)
 
     def _project(self, x):
+        geometry = self.delta_net
         shape = x.shape[:2]
         if self.combined_projections:
-            group = self.num_v_heads // self.num_k_heads
-            v_size = self.head_v_dim * group
+            group = geometry.head_groups
+            v_size = geometry.value_head_dim * group
             q, k, v, z = (
                 self.in_proj_qkvz(x)
-                .view(*shape, self.num_k_heads, -1)
-                .split([self.head_k_dim, self.head_k_dim, v_size, v_size], dim=-1)
+                .view(*shape, geometry.key_heads, -1)
+                .split([geometry.key_head_dim, geometry.key_head_dim, v_size, v_size], dim=-1)
             )
-            b, a = self.in_proj_ba(x).reshape(*shape, self.num_k_heads, -1).chunk(2, dim=-1)
+            b, a = self.in_proj_ba(x).reshape(*shape, geometry.key_heads, -1).chunk(2, dim=-1)
             return (
                 torch.cat([item.flatten(-2) for item in (q, k, v)], dim=-1),
-                z.reshape(*shape, self.num_v_heads, -1),
+                z.reshape(*shape, geometry.value_heads, -1),
                 b.flatten(-2),
                 a.flatten(-2),
             )
         return (
             self.in_proj_qkv(x),
-            self.in_proj_z(x).view(*shape, self.num_v_heads, -1),
+            self.in_proj_z(x).view(*shape, geometry.value_heads, -1),
             self.in_proj_b(x),
             self.in_proj_a(x),
         )
@@ -215,6 +214,7 @@ class GatedDeltaNet(nn.Module):
         return q, k, True
 
     def forward(self, hidden_states, cache=None, attention_mask=None, *, cache_index=None, **kwargs):
+        geometry = self.delta_net
         if cache is None:
             cache = kwargs.pop("cache_params", None)
         index = self.layer_idx if cache_index is None else cache_index
@@ -226,29 +226,29 @@ class GatedDeltaNet(nn.Module):
         state = cache.get_recurrent_state(index) if history and not quant else None
         conv_input = mixed.transpose(1, 2)
         if cache is not None:
-            conv_input = cache.update_conv_state(conv_input, index, conv_kernel_size=self.conv_kernel_size)
+            conv_input = cache.update_conv_state(conv_input, index, conv_kernel_size=geometry.conv_kernel_dim)
         if history and length == 1:
-            conv = nn.functional.conv1d(conv_input, self.conv1d.weight, groups=self.conv_dim)
+            conv = nn.functional.conv1d(conv_input, self.conv1d.weight, groups=geometry.conv_dim)
             conv = nn.functional.silu(conv[..., -length:])
         else:
             conv = nn.functional.silu(self.conv1d(conv_input)[..., : conv_input.size(-1)])[..., -length:]
-        q, k, v = conv.transpose(1, 2).split([self.key_dim, self.key_dim, self.value_dim], -1)
-        q, k = [t.reshape(batch, length, self.num_k_heads, self.head_k_dim) for t in (q, k)]
-        v = v.reshape(batch, length, self.num_v_heads, self.head_v_dim)
-        repeat = self.num_v_heads // self.num_k_heads
+        q, k, v = conv.transpose(1, 2).split(geometry.qkv_dims, -1)
+        q, k = [t.reshape(batch, length, geometry.key_heads, geometry.key_head_dim) for t in (q, k)]
+        v = v.reshape(batch, length, geometry.value_heads, geometry.value_head_dim)
+        repeat = geometry.head_groups
         if repeat != 1:
             q, k = q.repeat_interleave(repeat, dim=2), k.repeat_interleave(repeat, dim=2)
         beta = beta_logits.sigmoid()
-        if getattr(self, "allow_neg_eigval", False):
+        if self.allow_neg_eigval:
             beta = beta * 2
         g = -self.A_log.float().exp() * nn.functional.softplus(gate_logits.float() + self.dt_bias.float())
         packed = None
         if quant:
             packed = cache.layers[index].leapquant_state(
-                batch, self.num_v_heads, self.head_k_dim, self.head_v_dim, gate_dim=1, device=x.device
+                batch, geometry.value_heads, geometry.key_head_dim, geometry.value_head_dim, gate_dim=1, device=x.device
             )
         if packed is not None and history:
-            normal_q = l2norm(q.float()) * self.head_k_dim**-0.5
+            normal_q = l2norm(q.float()) * geometry.key_head_dim**-0.5
             values = packed.prefill(normal_q, l2norm(k.float()), v, g.exp(), beta).to(q.dtype)
         else:
             kernel = torch_recurrent_gated_delta_rule if history and length == 1 else torch_chunk_gated_delta_rule
@@ -266,5 +266,5 @@ class GatedDeltaNet(nn.Module):
             if cache is not None:
                 cache.update_recurrent_state(next_state, index)
         return self.out_proj(
-            self.norm(values.reshape(-1, self.head_v_dim), z.reshape(-1, self.head_v_dim)).reshape(batch, length, -1)
+            self.norm(values.reshape(-1, geometry.value_head_dim), z.reshape(-1, geometry.value_head_dim)).reshape(batch, length, -1)
         )

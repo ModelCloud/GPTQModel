@@ -18,13 +18,16 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from gptqmodel_torch.deltanet_config import DeltaNetConfig
+
 from ...configuration import ModelingConfig
+from ...configuration_group import GroupedConfigMixin
 from ..configuration_vision_geometry import AxialVisionConfig
 
 
 @auto_docstring(checkpoint="Qwen/Qwen3.5-35B-A3B")
 @strict
-class Qwen3_5MoeTextConfig(ModelingConfig):
+class Qwen3_5MoeTextConfig(GroupedConfigMixin, ModelingConfig):
     r"""
     linear_conv_kernel_dim (`int`, *optional*, defaults to 4):
         Kernel size of the convolution used in linear attention layers.
@@ -52,6 +55,9 @@ class Qwen3_5MoeTextConfig(ModelingConfig):
     >>> configuration = model.config
     ```
     """
+
+    DeltaNetConfig = DeltaNetConfig
+    config_groups = {"delta_net": DeltaNetConfig}
 
     model_type = "qwen3_5_moe_text"
     mlp_only_layers: tuple[int, ...] | list[int] = ()

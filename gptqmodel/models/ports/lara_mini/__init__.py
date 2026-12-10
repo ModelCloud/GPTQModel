@@ -17,7 +17,10 @@ from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
+from gptqmodel_torch.deltanet_config import LaraDeltaNetConfig
+
 from ..configuration import ModelingConfig
+from ..configuration_group import GroupedConfigMixin
 from ..native.llama.modeling_llama import LlamaRotaryEmbedding
 from ..native.qwen3.modeling_qwen3 import Qwen3Attention, Qwen3RMSNorm, eager_attention_forward
 from ..native.qwen3_5_moe.modeling_qwen3_5_moe import Qwen3_5MoeGatedDeltaNet
@@ -31,7 +34,10 @@ from ..native.qwen3_moe.modeling_qwen3_moe import (
 )
 
 
-class LaraMiniConfig(ModelingConfig):
+class LaraMiniConfig(GroupedConfigMixin, ModelingConfig):
+    DeltaNetConfig = LaraDeltaNetConfig
+    config_groups = {"delta_net": DeltaNetConfig}
+
     model_type = "lara_mini"
     vocab_size: int = 151936
     hidden_size: int = 1024

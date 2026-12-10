@@ -5,10 +5,10 @@
 
 from typing import Any
 
+from .deltanet_config import DeltaNetConfig
 from .dimensions import checkpoint_dimensions
 from .model_config import _positive_float, _positive_int
 from .qwen4_ple_config import QWEN4_TEXT_TYPES, checkpoint_qwen4_ple
-from .qwen_config import QWEN_HEAD_DEFAULTS
 
 
 # ``Qwen/Qwen4-35B-A3B-1118 config.json`` -> ``text_config``.
@@ -77,6 +77,7 @@ def is_qwen4_35b_config(config: Any) -> bool:
     text = _text_config_of(config)
     if isinstance(text, dict):
         text = checkpoint_qwen4_ple(checkpoint_dimensions(text))
+        DeltaNetConfig.translate(text, "delta_net", checkpoint=True)
     checks = {
         **QWEN4_35B_TEXT_CONFIG,
         **QWEN4_35B_INDEXER_CONFIG,
@@ -162,7 +163,7 @@ def normalize_qwen4_text_config(config):
         raise ValueError("Unsupported Qwen4 activation")
     config["output_gate_type"] = config.get("output_gate_type") or config["hidden_act"]
     defaults = {
-        **QWEN_HEAD_DEFAULTS,
+        "head_dim": 256,
         "indexer_n_heads": 16,
         "indexer_head_dim": 256,
         "indexer_budget": 2048,
@@ -186,7 +187,6 @@ def normalize_qwen4_text_config(config):
     if (
         config.get("indexer_kv_heads", 1) != 1
         or config["attention_heads"] % config["key_value_heads"]
-        or config["linear_num_value_heads"] % config["linear_num_key_heads"]
     ):
         raise ValueError("Invalid Qwen4 attention head counts")
     if config["hc_count"] < 2:

@@ -6,16 +6,6 @@ from .dimensions import model_dimensions
 from .model_config import _positive_float, _positive_int, _rope_config, rotary_parameters
 
 
-QWEN_HEAD_DEFAULTS = {
-    "head_dim": 256,
-    "linear_key_head_dim": 128,
-    "linear_value_head_dim": 128,
-    "linear_num_key_heads": 16,
-    "linear_num_value_heads": 32,
-    "linear_conv_kernel_dim": 4,
-}
-
-
 def qwen_hybrid_config(config, architectures):
     config = {"attention_bias": False, "norm_topk_prob": True, "decoder_sparse_step": 1, "tie_word_embeddings": False, **config}
     family = config.get("model_type")
@@ -30,13 +20,9 @@ def qwen_hybrid_config(config, architectures):
     _positive_float(config.setdefault("rms_norm_eps", 1e-6), "rms_norm_eps")
     for name in ("vocab", "hidden_size", "attention_heads", "key_value_heads"):
         _positive_int(config.get(name), name)
-    for name, default in QWEN_HEAD_DEFAULTS.items():
-        _positive_int(config.setdefault(name, default), name)
-    if (
-        config["linear_num_value_heads"] % config["linear_num_key_heads"]
-        or config["attention_heads"] % config["key_value_heads"]
-    ):
-        raise ValueError("Qwen hybrid requires integral grouped query and delta head ratios")
+    _positive_int(config.setdefault("head_dim", 256), "head_dim")
+    if config["attention_heads"] % config["key_value_heads"]:
+        raise ValueError("Qwen hybrid requires an integral grouped query head ratio")
     count = _positive_int(config["layers_hidden"], "layers_hidden")
     if config.get("layer_types") is None:
         interval = _positive_int(config.get("full_attention_interval", 4), "full_attention_interval")

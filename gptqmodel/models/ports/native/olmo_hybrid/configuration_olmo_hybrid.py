@@ -19,13 +19,16 @@ from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 from transformers.utils.type_validators import interval
 
+from gptqmodel_torch.deltanet_config import OlmoDeltaNetConfig
+
 from ...configuration import ModelingConfig
+from ...configuration_group import GroupedConfigMixin
 from ..decoder_geometry import InferredHeadDim
 
 
 @auto_docstring(checkpoint="allenai/Olmo-Hybrid-7B")
 @strict
-class OlmoHybridConfig(InferredHeadDim, ModelingConfig):
+class OlmoHybridConfig(GroupedConfigMixin, InferredHeadDim, ModelingConfig):
     r"""
     linear_num_key_heads (`int`, *optional*):
         Number of key heads for the linear attention layers. Defaults to `num_attention_heads`.
@@ -66,6 +69,9 @@ class OlmoHybridConfig(InferredHeadDim, ModelingConfig):
     >>> configuration = model.config
     ```
     """
+
+    DeltaNetConfig = OlmoDeltaNetConfig
+    config_groups = {"delta_net": DeltaNetConfig}
 
     model_type = "olmo_hybrid"
     base_model_tp_plan = {
@@ -126,14 +132,6 @@ class OlmoHybridConfig(InferredHeadDim, ModelingConfig):
             if "full_attention" not in self.layer_types:
                 self.layer_types[-1] = "full_attention"
 
-        if self.linear_num_key_heads is None:
-            self.linear_num_key_heads = self.num_attention_heads
-        if self.linear_num_value_heads is None:
-            self.linear_num_value_heads = self.num_attention_heads
-        if self.linear_key_head_dim is None:
-            self.linear_key_head_dim = int(0.75 * self.hidden_size / self.linear_num_key_heads)
-        if self.linear_value_head_dim is None:
-            self.linear_value_head_dim = 2 * self.linear_key_head_dim
         if self.num_key_value_heads is None:
             self.num_key_value_heads = self.num_attention_heads
 
