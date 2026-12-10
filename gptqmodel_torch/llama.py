@@ -950,6 +950,7 @@ _DECODERS = {
     "moss_transcribe_diarize": (".moss_transcribe_diarize", "StandaloneMossTranscribeDiarize"),
     "internvl": (".internvl", "StandaloneInternVL"),
     "interns1": (".internvl", "StandaloneInternS1"),
+    "intern_s2_preview": (".qwen3_vl", "StandaloneInternS2Preview"),
     "inkling_mm_model": (".inkling_media", "StandaloneInklingMedia"),
     "inkling_text": (".inkling", "StandaloneInklingText"),
     "internvl_chat": (".internvl_chat", "StandaloneInternVLChat"),

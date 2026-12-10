@@ -315,7 +315,17 @@ Pass normalized image tiles and sampled video frames in one `pixel_values` tenso
 
 Sequential GPTQ accepts unpadded token ID sequences and mappings containing `input_ids` and prepared `pixel_values`. A supplied `attention_mask` must contain all ones. The calibration path captures projected media before replaying the dense and routed layers. Raw media preprocessing remains separate.
 
-Intern-S1-Pro and Intern-S2 Preview are separate architectures. The Preview checkpoints contain a time-series encoder, hybrid text decoder and draft prediction head, and the 397B release also contains a time-series forecaster. Those checkpoints require a separate standalone route. [Intern-S1-Pro](https://huggingface.co/internlm/Intern-S1-Pro/tree/054ef1ef4bb7eaf0543502954e34dfb082f4fad9) · [Intern-S2 Preview](https://huggingface.co/internlm/Intern-S2-Preview/tree/4f57cab513689b089019fce4ad24e26520df183c) · [Intern-S2 Preview 397B](https://huggingface.co/internlm/Intern-S2-Preview-397B/tree/f4ed28782e23ad9fb4e4895b9069dcd889f5e2a1)
+Intern-S1-Pro uses the separate `interns1_pro` checkpoint format. [Intern-S1-Pro](https://huggingface.co/internlm/Intern-S1-Pro/tree/054ef1ef4bb7eaf0543502954e34dfb082f4fad9)
+
+## Intern-S2 Preview 35B and 397B
+
+The `intern_s2_preview` route runs text and prepared image and video generation through the shared Qwen3.5-MoE decoder and vision tower. Weight-only AWQ GEMM and GPTQ v2 support the two BF16 releases. The 35B checkpoint uses fused expert banks and the 397B checkpoint stores separate projections. Their normalized causal inventories contain 31,666 and 93,411 tensors, with 30,970 and 92,535 packed projections respectively. [Intern-S2 Preview](https://huggingface.co/internlm/Intern-S2-Preview/tree/4f57cab513689b089019fce4ad24e26520df183c) · [Intern-S2 Preview 397B](https://huggingface.co/internlm/Intern-S2-Preview-397B/tree/f4ed28782e23ad9fb4e4895b9069dcd889f5e2a1)
+
+Pass `input_ids`, optional `attention_mask`, and paired `pixel_values` and `image_grid_thw` or `pixel_values_videos` and `video_grid_thw`. The decoder identifies image and video slots from the token IDs. For video, keep the publisher's prompt layout. Each temporal patch has a text timestamp, a vision-start token, its spatially merged video tokens, and a vision-end token. The timestamp is the midpoint of the first and last sampled frame in the patch and uses one decimal place. For example, frame indices `[1, 7, 10]` at 5 FPS produce `<0.8 seconds>` and `<2.0 seconds>` with temporal patch size 2 and the last frame repeated. Each timestamped video patch starts its own temporal rotary coordinate.
+
+Pass the same prepared media fields to `processor_inputs` for continuous dispatch. Media coordinates and recurrent state stay with the request. Text-only requests can share radix pages. Sequential GPTQ accepts unpadded token ID rows and mappings containing the same prepared input fields.
+
+Conversion preserves `model.time_series.*`, `mtp.*`, and `time_series_forecaster.*` at their original names and dtypes. Time-series inputs, the 397B numeric forecasting head, and MTP speculative decoding remain outside the causal text and visual route.
 
 ## Decode original InternVL chat checkpoints
 

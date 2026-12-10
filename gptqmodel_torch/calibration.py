@@ -571,7 +571,7 @@ _CALIBRATION_PLANS.update({
     )
     for model_type, plan in (("ovis2_5", _GATED), ("ovis2_6_moe", _ROUTED_GATED), ("ovis2_6_next", _QWEN_HYBRID))
 })
-_CALIBRATION_PLANS.update(dict.fromkeys(("qwen3_5", "qwen3_5_moe"), _Qwen35MediaPlan(
+_CALIBRATION_PLANS.update(dict.fromkeys(("qwen3_5", "qwen3_5_moe", "intern_s2_preview"), _Qwen35MediaPlan(
     shared_path="mlp.shared_expert", layers="model.language_model.layers",
     extra_embeddings=("model.visual",), prepared_media=True,
 )))
