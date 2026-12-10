@@ -8,6 +8,7 @@ from .deepseek_v41.dspark_config import DSparkConfig
 from .deepseek_v41.engram_config import EngramConfig
 from .deltanet_config import AgnesDeltaNetConfig, DeltaNetConfig, LaraDeltaNetConfig, OlmoDeltaNetConfig
 from .gemma3n_altup_config import AltUpConfig
+from .gemma3n_conformer_config import ConformerAttentionConfig
 from .gemma_ple_config import GemmaPleConfig
 from .inkling_sliding import Inkling2LoopSlidingAttentionConfig, Inkling2SlidingAttentionConfig, SlidingAttentionConfig
 from .inkling_vocabulary import INKLING_TEXT_TYPES, INKLING_VOCABULARIES
@@ -60,6 +61,7 @@ _LAYER_FIELD = {
     **dict.fromkeys(("chatglm", "exaone", "gpt_neo", "gpt_pangu", "xglm"), "num_layers"),
 }
 _AUDIO_ENCODERS = {
+    "gemma3n": "gemma3n_audio",
     "minicpmo": "minicpmo_audio",
     "moss_transcribe_diarize": "moss_transcribe_diarize_audio",
     "qwen2_audio": "qwen2_audio_encoder",
@@ -213,6 +215,8 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
         _move(result, "vocab_size", "vocab")
     if family in ("gemma3n_text", "gemma4_text"):
         GemmaPleConfig.translate(result, "ple", checkpoint=checkpoint, source=source)
+    if family == "gemma3n_audio":
+        ConformerAttentionConfig.translate(result, "conformer_attention", checkpoint=checkpoint, source=source)
     if family == "gemma3n_text":
         AltUpConfig.translate(result, "altup", checkpoint=checkpoint, source=source)
     if family == "nanbeige":
