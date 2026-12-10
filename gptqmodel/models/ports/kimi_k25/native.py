@@ -63,7 +63,7 @@ class Kimi_K25ForConditionalGeneration(NativeKimiForConditionalGeneration):
         Kimi_K25PreTrainedModel.__init__(self, config)
         self.model = Kimi_K25Model(config)
         text_config = self.model.language_model.config
-        self.lm_head = nn.Linear(text_config.hidden_size, text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(text_config.hidden_size, text_config.vocab, bias=False)
         self.post_init()
 
     def save_pretrained(self, *args, save_original_format=False, **kwargs):

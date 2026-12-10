@@ -17,14 +17,15 @@
 
 from huggingface_hub.dataclasses import strict
 
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
+
+from ...configuration import ModelingConfig
 
 
 @auto_docstring(checkpoint="baidu/ERNIE-4.5-21B-A3B-PT")
 @strict
-class Ernie4_5_MoeConfig(PreTrainedConfig):
+class Ernie4_5_MoeConfig(ModelingConfig):
     r"""
     use_bias (`bool`, *optional*, defaults to `False`):
         Whether to use a bias in any of the projections including mlp and attention for example.

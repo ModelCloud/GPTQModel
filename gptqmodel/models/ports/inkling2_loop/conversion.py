@@ -193,7 +193,7 @@ class _ExpertRowOrder(ConversionOps):
 
 def dense_expert_conversions(text_config):
     mapping = []
-    for index in range(text_config.num_hidden_layers):
+    for index in range(text_config.layers_hidden):
         if text_config.experts_format(index) is not None:
             continue
         prefix = f"layers.{index}.mlp.experts."

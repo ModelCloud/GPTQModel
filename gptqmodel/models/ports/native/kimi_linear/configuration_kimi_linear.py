@@ -17,13 +17,14 @@
 
 from huggingface_hub.dataclasses import strict
 
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
+
+from ...configuration import ModelingConfig
 
 
 @auto_docstring(checkpoint="moonshotai/Kimi-Linear-48B-A3B-Instruct")
 @strict
-class KimiLinearConfig(PreTrainedConfig):
+class KimiLinearConfig(ModelingConfig):
     r"""
     n_group (`int`, *optional*, defaults to 8):
         Number of groups for routed experts.

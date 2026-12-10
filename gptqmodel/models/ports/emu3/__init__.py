@@ -53,9 +53,9 @@ class Emu3TextModel(LlamaModel):
     def __init__(self, config):
         LlamaPreTrainedModel.__init__(self, config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, self.padding_idx)
-        self.layers = nn.ModuleList(Emu3DecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.vocab_size = config.vocab
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
+        self.layers = nn.ModuleList(Emu3DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = LlamaRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.rotary_emb = LlamaRotaryEmbedding(config=config)
         self.gradient_checkpointing = False
@@ -69,6 +69,6 @@ class Emu3ForCausalLM(LlamaForCausalLM):
     def __init__(self, config):
         LlamaPreTrainedModel.__init__(self, config)
         self.model = Emu3TextModel(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()

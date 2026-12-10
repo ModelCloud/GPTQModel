@@ -177,7 +177,7 @@ class Kimi_K25VisionModel(Kimi_K25PreTrainedModel):
         self.merge_kernel_size = config.merge_kernel_size
         self.patch_embed = Kimi_K25VisionPatchEmbed(config)
         self.rotary_emb = Kimi_K25VisionRotaryEmbedding(config)
-        self.layers = nn.ModuleList(Kimi_K25VisionEncoderLayer(config) for _ in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(Kimi_K25VisionEncoderLayer(config) for _ in range(config.layers_hidden))
         self.final_layernorm = nn.LayerNorm(config.hidden_size)
         self.gradient_checkpointing = False
         self.post_init()
@@ -333,7 +333,7 @@ class Kimi_K25ForConditionalGeneration(Kimi_K25PreTrainedModel, GenerationMixin)
     def __init__(self, config):
         super().__init__(config)
         self.model = Kimi_K25Model(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 
     def get_image_features(self, pixel_values, image_grid_thw=None, **kwargs):
@@ -379,7 +379,7 @@ class Kimi_K25ForConditionalGeneration(Kimi_K25PreTrainedModel, GenerationMixin)
             None
             if labels is None
             else self.loss_function(
-                logits=logits, labels=labels, vocab_size=self.config.text_config.vocab_size, **kwargs
+                logits=logits, labels=labels, vocab_size=self.config.text_config.vocab, **kwargs
             )
         )
         return Kimi_K25CausalLMOutputWithPast(

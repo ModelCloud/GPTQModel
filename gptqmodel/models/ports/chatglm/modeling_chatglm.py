@@ -11,7 +11,7 @@ layers read and write a ``DynamicCache`` in Transformers' batch/head/sequence ax
 
 import torch
 from torch import nn
-from transformers import GenerationMixin, PreTrainedModel
+from transformers import GenerationMixin
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 from transformers.utils import can_return_tuple
@@ -19,11 +19,12 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
+from ..model_entry import TypedPreTrainedModel
 from . import core, core_glm4
 from .configuration_chatglm import ChatGLMConfig
 
 
-class ChatGLMPreTrainedModel(PreTrainedModel):
+class ChatGLMPreTrainedModel(TypedPreTrainedModel):
     config_class = ChatGLMConfig
     base_model_prefix = "transformer"
     _no_split_modules = ["GLMBlock"]
@@ -51,7 +52,7 @@ class Embedding(nn.Module):
     def __init__(self, config, device=None):
         super().__init__()
         self.word_embeddings = nn.Embedding(
-            config.padded_vocab_size, config.hidden_size, device=device, dtype=config.dtype
+            config.vocab, config.hidden_size, device=device, dtype=config.dtype
         )
         self.batch_first = config.rope_ratio is not None
         self.fp32_residual_connection = config.fp32_residual_connection
@@ -72,7 +73,7 @@ class ChatGLMModel(ChatGLMPreTrainedModel):
         self.batch_first = config.rope_ratio is not None
         implementation = core_glm4 if self.batch_first else core
         self.embedding = Embedding(config, device=device)
-        self.num_layers = config.num_layers
+        self.num_layers = config.layers_hidden
         self.seq_length = config.seq_length
         rope_kwargs = {"rope_ratio": config.rope_ratio} if self.batch_first else {}
         self.rotary_pos_emb = implementation.RotaryEmbedding(
@@ -82,7 +83,7 @@ class ChatGLMModel(ChatGLMPreTrainedModel):
         self.encoder = implementation.GLMTransformer(config, device=device)
         self.gradient_checkpointing = False
         self.output_layer = nn.Linear(
-            config.hidden_size, config.padded_vocab_size, bias=False, device=device, dtype=config.dtype
+            config.hidden_size, config.vocab, bias=False, device=device, dtype=config.dtype
         )
         self.pre_seq_len = config.pre_seq_len
         if self.pre_seq_len is not None:

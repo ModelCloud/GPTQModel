@@ -7,15 +7,15 @@ from torch import nn
 from torch.nn import functional as F
 from transformers.generation import GenerationMixin
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutput, CausalLMOutputWithPast
-from transformers.modeling_utils import PreTrainedModel
 from transformers.utils import can_return_tuple, torch_compilable_check
 
+from ..model_entry import TypedPreTrainedModel
 from ..native.llama.modeling_llama import LlamaModel
 from .audio import OmniASRAudioModel
 from .configuration import OmniASRConfig, OmniASRCTCConfig
 
 
-class OmniASRCTCModel(PreTrainedModel):
+class OmniASRCTCModel(TypedPreTrainedModel):
     config_class = OmniASRCTCConfig
     main_input_name = "input_values"
     _supports_sdpa = True
@@ -29,7 +29,7 @@ class OmniASRCTCModel(PreTrainedModel):
         return self.audio_tower(input_values, padding_mask=padding_mask, **kwargs)
 
 
-class OmniASRForCTC(PreTrainedModel):
+class OmniASRForCTC(TypedPreTrainedModel):
     config_class = OmniASRCTCConfig
     main_input_name = "input_values"
     _supports_sdpa = True
@@ -37,7 +37,7 @@ class OmniASRForCTC(PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.model = OmniASRCTCModel(config)
-        self.ctc_head = nn.Linear(config.audio_config.hidden_size, config.vocab_size)
+        self.ctc_head = nn.Linear(config.audio_config.hidden_size, config.vocab)
         self.post_init()
 
     @can_return_tuple
@@ -61,7 +61,7 @@ class SpeechDecoderOutput(BaseModelOutputWithPast):
     audio_features: torch.Tensor | None = None
 
 
-class OmniASRModel(PreTrainedModel):
+class OmniASRModel(TypedPreTrainedModel):
     config_class = OmniASRConfig
     _supports_sdpa = True
 
@@ -107,7 +107,7 @@ class OmniASRModel(PreTrainedModel):
         return SpeechDecoderOutput(**decoded, audio_features=audio.last_hidden_state if audio is not None else None)
 
 
-class OmniASRForConditionalGeneration(PreTrainedModel, GenerationMixin):
+class OmniASRForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
     config_class = OmniASRConfig
     _supports_sdpa = True
     _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
@@ -115,7 +115,7 @@ class OmniASRForConditionalGeneration(PreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = OmniASRModel(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 
     def get_input_embeddings(self):
@@ -136,7 +136,7 @@ class OmniASRForConditionalGeneration(PreTrainedModel, GenerationMixin):
                              cache=cache, use_cache=use_cache, return_dict=True, **kwargs)
         selection = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
         logits = self.lm_head(decoded.last_hidden_state[:, selection, :])
-        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.text_config.vocab_size,
+        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.text_config.vocab,
                                   **kwargs) if labels is not None else None
         return CausalLMOutputWithPast(loss=loss, logits=logits, cache=decoded.cache,
                                       hidden_states=decoded.hidden_states, attentions=decoded.attentions)

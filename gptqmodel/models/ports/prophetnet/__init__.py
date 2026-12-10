@@ -5,17 +5,18 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
-from transformers import GenerationMixin, PreTrainedConfig
+from transformers import GenerationMixin
 from transformers.cache_utils import Cache, DynamicCache, EncoderDecoderCache
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.utils import ModelOutput, can_return_tuple
 
 from gptqmodel_torch.prophetnet_layers import ProphetNetDecoder, ProphetNetLayer, decode_streams
 
+from ..configuration import ModelingConfig
 from ..native.auto import NativePreTrainedModel
 
 
-class ProphetNetConfig(PreTrainedConfig):
+class ProphetNetConfig(ModelingConfig):
     model_type = "prophetnet"
     attribute_map = {"num_attention_heads": "num_decoder_attention_heads", "num_hidden_layers": "num_decoder_layers"}
     vocab_size: int = 30522
@@ -74,12 +75,12 @@ class ProphetNetForCausalLM(NativePreTrainedModel, GenerationMixin):
         config.is_decoder = True
         super().__init__(config)
         self.prophetnet = nn.Module()
-        self.prophetnet.word_embeddings = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
+        self.prophetnet.word_embeddings = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         tokens = self.prophetnet.word_embeddings if config.tie_word_embeddings else nn.Embedding(
-            config.vocab_size, config.hidden_size, config.pad_token_id
+            config.vocab, config.hidden_size, config.pad_token_id
         )
         self.prophetnet.decoder = ProphetNetDecoder(config, tokens, ProphetNetDecoderLayer)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     def get_input_embeddings(self):

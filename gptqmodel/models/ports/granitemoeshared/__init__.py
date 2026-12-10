@@ -39,8 +39,8 @@ class GraniteMoeSharedForCausalLM(GraniteMoeForCausalLM):
     def __init__(self, config):
         GraniteMoePreTrainedModel.__init__(self, config)
         self.model = GraniteMoeSharedModel(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
-        self.vocab_size = config.vocab_size
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
+        self.vocab_size = config.vocab
         self.router_aux_loss_coef = config.router_aux_loss_coef
         self.num_experts = config.num_local_experts
         self.num_experts_per_tok = config.num_experts_per_tok

@@ -21,7 +21,7 @@ from transformers import initialization as init
 from transformers.cache_utils import Cache
 from transformers.generation import GenerationMixin
 from transformers.modeling_outputs import BaseModelOutputWithPast, BaseModelOutputWithPooling, CausalLMOutputWithPast
-from transformers.modeling_utils import PreTrainedModel, slice_logits_to_keep
+from transformers.modeling_utils import slice_logits_to_keep
 from transformers.processing_utils import Unpack
 from transformers.utils import (
     ModelOutput,
@@ -34,6 +34,7 @@ from transformers.utils.deprecation import deprecate_kwarg
 
 from gptqmodel_torch.apertus_image import ApertusImageTokenizer, image_codes
 
+from ..model_entry import TypedPreTrainedModel
 from ..native.apertus.modeling_apertus import ApertusModel, ApertusPreTrainedModel
 from .configuration_apertus1p5 import Apertus1p5Config, Apertus1p5TextConfig, Apertus1p5VisionTokenizerConfig
 from .modeling_wavtokenizer import WavTokenizerEncoderModel
@@ -93,7 +94,7 @@ class Apertus1p5AudioTokenizerModelOutput(BaseModelOutputWithPooling):
 
 
 @auto_docstring
-class Apertus1p5VisionTokenizerPreTrainedModel(PreTrainedModel):
+class Apertus1p5VisionTokenizerPreTrainedModel(TypedPreTrainedModel):
     config: Apertus1p5VisionTokenizerConfig
     base_model_prefix = "vision_tokenizer"
     input_modalities = ("image",)
@@ -140,7 +141,7 @@ class Apertus1p5VisionTokenizerModel(Apertus1p5VisionTokenizerPreTrainedModel):
 
 
 @auto_docstring
-class Apertus1p5PreTrainedModel(PreTrainedModel):
+class Apertus1p5PreTrainedModel(TypedPreTrainedModel):
     config: Apertus1p5Config
     base_model_prefix = "model"
     input_modalities = ("image", "audio", "text")
@@ -184,10 +185,10 @@ class Apertus1p5TextForCausalLM(Apertus1p5TextPreTrainedModel, GenerationMixin):
         config.validate_output_vocab_size()
         super().__init__(config)
         self.model = Apertus1p5TextModel(config)
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
         # the LM head may be pruned to the text-only prefix of the vocabulary; input embeddings keep the
         # full vocabulary, and retained output ids equal their token ids
-        self.lm_head = nn.Linear(config.hidden_size, config.output_vocab_size or config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.output_vocab_size or config.vocab, bias=False)
 
         # Initialize weights and apply final processing
         self.post_init()
@@ -215,7 +216,7 @@ class Apertus1p5TextForCausalLM(Apertus1p5TextPreTrainedModel, GenerationMixin):
         Returns:
             [`~modeling_outputs.CausalLMOutputWithPast`] or `tuple(torch.Tensor)`:
                 Logits use the physical LM-head width (`config.output_vocab_size` when set, otherwise
-                `config.vocab_size`), with or without `labels`.
+                `config.vocab`), with or without `labels`.
         """
         outputs: BaseModelOutputWithPast = self.model(
             input_ids=input_ids,
@@ -512,7 +513,7 @@ class Apertus1p5ForConditionalGeneration(Apertus1p5PreTrainedModel, GenerationMi
         # the LM head may be pruned to the text-only prefix of the vocabulary (see Apertus1p5TextConfig)
         text_config = config.text_config
         self.lm_head = nn.Linear(
-            text_config.hidden_size, text_config.output_vocab_size or text_config.vocab_size, bias=False
+            text_config.hidden_size, text_config.output_vocab_size or text_config.vocab, bias=False
         )
 
         self.post_init()

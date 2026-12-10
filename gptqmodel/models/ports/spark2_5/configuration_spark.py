@@ -16,10 +16,10 @@
 
 from copy import deepcopy
 
-from transformers import PreTrainedConfig
+from ..configuration import ModelingConfig
 
 
-class Spark2_5Config(PreTrainedConfig):
+class Spark2_5Config(ModelingConfig):
     model_type = "spark2_5"
     keys_to_ignore_at_inference = ["cache"]
 

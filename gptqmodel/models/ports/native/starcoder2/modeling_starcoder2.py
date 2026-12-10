@@ -150,10 +150,10 @@ class Starcoder2PreTrainedModel(NativePreTrainedModel):
 class Starcoder2Model(Starcoder2PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
         self.padding_idx = config.pad_token_id
         self.embed_tokens = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
-        self.layers = nn.ModuleList(Starcoder2DecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(Starcoder2DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = nn.LayerNorm(config.hidden_size, eps=config.norm_epsilon)
         self.rotary_emb = Starcoder2RotaryEmbedding(config)
         self.embedding_dropout = config.embedding_dropout
@@ -208,8 +208,8 @@ class Starcoder2ForCausalLM(SlicedCausalLMForward, Starcoder2PreTrainedModel, Ge
     def __init__(self, config):
         super().__init__(config)
         self.model = Starcoder2Model(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
 

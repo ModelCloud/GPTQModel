@@ -45,7 +45,7 @@ class SiglipVisionTransformer(nn.Module):
         self.encoder = nn.Module()
         # Native Idefics2/SigLIP layer: identical keys and attention-interface dispatch.
         self.encoder.layers = nn.ModuleList([Idefics2EncoderLayer(config)
-                                            for _ in range(config.num_hidden_layers - int(drop_last))])
+                                            for _ in range(config.layers_hidden - int(drop_last))])
         self.post_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
 
     def forward(self, pixel_values, patch_attention_mask=None, tgt_sizes=None):

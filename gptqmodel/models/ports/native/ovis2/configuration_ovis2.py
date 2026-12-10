@@ -19,13 +19,14 @@ from huggingface_hub.dataclasses import strict
 
 from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
 from transformers.utils import auto_docstring
+from ...configuration import ModelingConfig
 from ..auto import AutoConfig
 from ..auto import SubConfigSpec  # package-local registry
 
 
 @auto_docstring(checkpoint="thisisiron/Ovis2-1B-hf")
 @strict
-class Ovis2VisionConfig(PreTrainedConfig):
+class Ovis2VisionConfig(ModelingConfig):
     r"""
     hidden_stride (`int`, *optional*, defaults to 1):
         The stride of the hidden layer in the Vision Transformer.
@@ -59,7 +60,7 @@ class Ovis2VisionConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="thisisiron/Ovis2-1B-hf")
 @strict
-class Ovis2Config(PreTrainedConfig):
+class Ovis2Config(ModelingConfig):
     r"""
     visual_indicator_token_ids (`List[int]`, *optional*, defaults to `[151666, 151667, 151668, 151669, 151670]`):
         The visual indicator token ids to encode the image prompt.

@@ -41,7 +41,7 @@ class IQuestCoderConfig(LlamaConfig):
 
 class _GroupedMoEConfig(Glm4MoeConfig):
     attribute_map = {
-        **Glm4MoeConfig.attribute_map,
+        **Glm4MoeConfig._checkpoint_aliases,
         "num_experts": "n_routed_experts",
         "num_shared_experts": "n_shared_experts",
         "use_qkv_bias": "attention_bias",
@@ -91,7 +91,7 @@ class SarvamMoEConfig(_GroupedMoEConfig):
 class SarvamMLAConfig(DeepseekV3Config):
     model_type = "sarvam_mla"
     attribute_map = {
-        **DeepseekV3Config.attribute_map,
+        **DeepseekV3Config._checkpoint_aliases,
         "num_experts": "n_routed_experts",
         "num_shared_experts": "n_shared_experts",
     }

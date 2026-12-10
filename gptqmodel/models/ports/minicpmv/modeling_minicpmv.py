@@ -11,10 +11,10 @@ from copy import deepcopy
 
 import torch
 from torch import nn
-from transformers import PreTrainedModel
 from transformers.generation import GenerationMixin
 
 from ....utils.dependency import require_timm_version
+from ..model_entry import TypedPreTrainedModel
 from ..native.llama.modeling_llama import LlamaForCausalLM
 from ..native.qwen2.modeling_qwen2 import Qwen2ForCausalLM
 from ..native.qwen3.modeling_qwen3 import Qwen3ForCausalLM
@@ -24,7 +24,7 @@ from .resampler import Resampler
 from .vision import SiglipVisionTransformer
 
 
-class MiniCPMV(PreTrainedModel, GenerationMixin):
+class MiniCPMV(TypedPreTrainedModel, GenerationMixin):
     config_class = MiniCPMVConfig
     base_model_prefix = ""
     main_input_name = "input_ids"

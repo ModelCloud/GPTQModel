@@ -29,6 +29,7 @@ from gptqmodel_torch.beam import (
 )
 from gptqmodel_torch.nn import softcap_logits
 
+from ..model_entry import TypedPreTrainedModel
 from ..native.lfm3.modeling_lfm3 import Lfm3RotaryEmbedding
 from ..native.llama.modeling_llama import apply_rotary_pos_emb, eager_attention_forward
 from .configuration import BeamConfig
@@ -168,7 +169,7 @@ class BeamLayer(GradientCheckpointingLayer):
         return self.add_contribution(x, update, count + 1)
 
 
-class BeamPreTrainedModel(PreTrainedModel):
+class BeamPreTrainedModel(TypedPreTrainedModel):
     config_class = BeamConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -219,8 +220,8 @@ class BeamPreTrainedModel(PreTrainedModel):
 class BeamModel(BeamPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList(BeamLayer(config, i) for i in range(config.num_hidden_layers))
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList(BeamLayer(config, i) for i in range(config.layers_hidden))
         self.norm = BeamRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.rotary_emb = Lfm3RotaryEmbedding(config)
         self.post_init()
@@ -284,7 +285,7 @@ class BeamForCausalLM(BeamPreTrainedModel, GenerationMixin):
             raise ValueError(f"Beam causal loading requires a BeamForCausalLM checkpoint. This checkpoint declares {declared}.")
         super().__init__(config)
         self.model = BeamModel(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     @can_return_tuple
@@ -295,7 +296,7 @@ class BeamForCausalLM(BeamPreTrainedModel, GenerationMixin):
         rows = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
         logits = self.lm_head(out.last_hidden_state[:, rows]).float()
         logits = softcap_logits(logits, self.config.final_logit_softcapping or None)
-        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size,
+        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab,
                                   **kwargs) if labels is not None else None
         return MoeCausalLMOutputWithPast(loss=loss, logits=logits, cache=out.cache, hidden_states=out.hidden_states,
                                          attentions=out.attentions, router_logits=out.router_logits)

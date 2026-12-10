@@ -18,6 +18,7 @@ from transformers.modeling_outputs import (
 )
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 
+from ..model_entry import TypedPreTrainedModel
 from ..native.deepseek_v3.modeling_deepseek_v3 import apply_rotary_pos_emb_interleave
 from ..native.deepseek_v32.modeling_deepseek_v32 import (
     DeepseekV32Attention,
@@ -258,8 +259,8 @@ class HYV4VLTextModel(DeepseekV32PreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList(_DecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList(_DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = DeepseekV32RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = self.rotary_embedding_class(config)
         self.hc_head = _HyperHead(config)
@@ -342,13 +343,13 @@ class _PatchMerger(nn.Module):
         return torch.cat([x, newline], 2).flatten(1, 2)
 
 
-class HYV4VLVisionModel(PreTrainedModel):
+class HYV4VLVisionModel(TypedPreTrainedModel):
     config_class = HYV4VLVisionConfig
 
     def __init__(self, config):
         super().__init__(config)
         self.embeddings = _PatchEmbedding(config)
-        self.layers = nn.ModuleList(HunYuanVLVisionBlock(config) for _ in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(HunYuanVLVisionBlock(config) for _ in range(config.layers_hidden))
         self.patch_merger = _PatchMerger(config)
         self.post_init()
 
@@ -368,7 +369,7 @@ class HYV4VLVisionModel(PreTrainedModel):
         return BaseModelOutputWithPooling(last_hidden_state=torch.cat(encoded, 1), pooler_output=torch.cat(merged, 1))
 
 
-class HYV4VLModel(PreTrainedModel):
+class HYV4VLModel(TypedPreTrainedModel):
     config_class = HYV4VLConfig
     input_modalities = ("text", "image", "video")
 
@@ -505,7 +506,7 @@ def language_head_output(model, outputs, labels, logits_to_keep, kwargs):
     return MoeCausalLMOutputWithPast(loss=loss, logits=logits, cache=outputs.cache)
 
 
-class HYV4VLForConditionalGeneration(PreTrainedModel, GenerationMixin):
+class HYV4VLForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
     _keep_in_fp32_modules_strict = [*HYV4VLTextModel._keep_in_fp32_modules_strict, "lm_head"]
     config_class = HYV4VLConfig
     input_modalities = ("text", "image", "video")
@@ -513,7 +514,7 @@ class HYV4VLForConditionalGeneration(PreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = HYV4VLModel(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 
     @staticmethod

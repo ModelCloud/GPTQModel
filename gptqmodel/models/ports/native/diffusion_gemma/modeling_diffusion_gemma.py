@@ -151,13 +151,13 @@ class DiffusionGemmaDecoderTextLayer(DiffusionGemmaEncoderTextLayer):
 
 def _make_text_stack(module, config, layer_class):
     module.embed_tokens = Gemma3TextScaledWordEmbedding(
-        config.vocab_size, config.hidden_size, config.pad_token_id, math.sqrt(config.hidden_size)
+        config.vocab, config.hidden_size, config.pad_token_id, math.sqrt(config.hidden_size)
     )
-    module.layers = nn.ModuleList(layer_class(config, i) for i in range(config.num_hidden_layers))
+    module.layers = nn.ModuleList(layer_class(config, i) for i in range(config.layers_hidden))
     module.norm = Gemma3nRMSNorm(config.hidden_size, config.rms_norm_eps)
     module.rotary_emb = Gemma4UnifiedTextRotaryEmbedding(config)
     module.padding_idx = config.pad_token_id
-    module.vocab_size = config.vocab_size
+    module.vocab_size = config.vocab
 
 
 def _run_stack(module, config, x, position_ids, masks, cache, kwargs):
@@ -424,7 +424,7 @@ class DiffusionGemmaModel(DiffusionGemmaPreTrainedModel):
             batch = input_ids.shape[0] if input_ids is not None else cache.layers[0].keys.shape[0]
             decoder_input_ids = torch.randint(
                 0,
-                self.config.text_config.vocab_size,
+                self.config.text_config.vocab,
                 (batch, self.config.canvas_length),
                 device=cache.layers[0].keys.device,
             )
@@ -454,7 +454,7 @@ class DiffusionGemmaForBlockDiffusion(DiffusionGemmaPreTrainedModel, DiffusionGe
     def __init__(self, config):
         super().__init__(config)
         self.model = DiffusionGemmaModel(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.final_logit_softcapping = config.text_config.final_logit_softcapping
         self.post_init()
 

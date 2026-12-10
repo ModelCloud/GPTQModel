@@ -95,7 +95,7 @@ class _Backbone(NativePreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.layers = nn.ModuleList(_BltBlock(config, i) for i in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(_BltBlock(config, i) for i in range(config.layers_hidden))
         self.rotary_emb = LlamaRotaryEmbedding(config)
 
 
@@ -138,9 +138,9 @@ class BltPatcher(_Backbone):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size)
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size)
         self.norm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     patch_lengths_from_entropies = staticmethod(patch_lengths_from_entropies)
@@ -177,11 +177,11 @@ class BltLocalEncoder(_Backbone):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size)
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size)
         self.patch_embedding_projection = nn.Linear(
             config.hidden_size, config.cross_attn_k * config.hidden_size, bias=False
         )
-        count = config.num_hidden_layers if config.cross_attn_all_layers else 1
+        count = config.layers_hidden if config.cross_attn_all_layers else 1
         self.cross_attn_layers = nn.ModuleList(_CrossAttention(config) for _ in range(count))
         self.post_init()
 
@@ -230,7 +230,7 @@ class BltLocalDecoder(_Backbone):
         self.patch_embedding_projection = nn.Linear(
             config.hidden_size_global, config.cross_attn_k * config.hidden_size, bias=False
         )
-        count = config.num_hidden_layers if config.cross_attn_all_layers else 1
+        count = config.layers_hidden if config.cross_attn_all_layers else 1
         self.cross_attn_layers = nn.ModuleList(_CrossAttention(config) for _ in range(count))
         self.post_init()
 
@@ -356,6 +356,6 @@ class BltForCausalLM(NativePreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = BltModel(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.decoder_config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.decoder_config.hidden_size, config.vocab, bias=False)
         self.post_init()

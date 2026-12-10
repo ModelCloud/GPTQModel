@@ -14,12 +14,13 @@
 """K2Horizon model configuration"""
 
 from huggingface_hub.dataclasses import strict
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
+
+from ..configuration import ModelingConfig
 
 
 @strict
-class K2HorizonConfig(PreTrainedConfig):
+class K2HorizonConfig(ModelingConfig):
     r"""
     decoder_sparse_step (`int`, *optional*, defaults to 1):
         The frequency of the MoE layer.

@@ -157,10 +157,10 @@ class PhiPreTrainedModel(NativePreTrainedModel):
 class PhiModel(PhiPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
         self.padding_idx = config.pad_token_id
         self.embed_tokens = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
-        self.layers = nn.ModuleList(PhiDecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(PhiDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.rotary_emb = PhiRotaryEmbedding(config)
         self.embed_dropout = nn.Dropout(config.embd_pdrop)
         self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
@@ -214,8 +214,8 @@ class PhiForCausalLM(SlicedCausalLMForward, PhiPreTrainedModel, GenerationMixin)
     def __init__(self, config):
         super().__init__(config)
         self.model = PhiModel(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=True)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=True)
         self.post_init()
 
 

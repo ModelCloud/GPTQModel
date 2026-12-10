@@ -19,6 +19,7 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
 from ..configuration_omni_geometry import OmniSpatialConfig, OmniThinkerSpatialConfig
 from ..configuration_vision_geometry import AxialVisionConfig
 from ..decoder_geometry import DecoderGeometryOverrides, InferredHeadDim
@@ -26,7 +27,7 @@ from ..decoder_geometry import DecoderGeometryOverrides, InferredHeadDim
 
 @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
 @strict
-class Qwen3OmniMoeAudioEncoderConfig(PreTrainedConfig):
+class Qwen3OmniMoeAudioEncoderConfig(ModelingConfig):
     r"""
     max_source_positions (`int`, *optional*, defaults to 1500):
         Maximum sequence length for the inputs
@@ -73,7 +74,7 @@ class Qwen3OmniMoeAudioEncoderConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
 @strict
-class Qwen3OmniMoeVisionEncoderConfig(AxialVisionConfig, PreTrainedConfig):
+class Qwen3OmniMoeVisionEncoderConfig(AxialVisionConfig, ModelingConfig):
     r"""
     out_hidden_size (`int`, *optional*, defaults to 3584):
         The output hidden size of the vision model.
@@ -106,7 +107,7 @@ class Qwen3OmniMoeVisionEncoderConfig(AxialVisionConfig, PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
 @strict
-class Qwen3OmniMoeTextConfig(DecoderGeometryOverrides, PreTrainedConfig):
+class Qwen3OmniMoeTextConfig(DecoderGeometryOverrides, ModelingConfig):
     r"""
     decoder_sparse_step (`int`, *optional*, defaults to 1):
         The frequency of the MoE layer.
@@ -190,7 +191,7 @@ class Qwen3OmniMoeTextConfig(DecoderGeometryOverrides, PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
 @strict
-class Qwen3OmniMoeThinkerConfig(OmniThinkerSpatialConfig, PreTrainedConfig):
+class Qwen3OmniMoeThinkerConfig(OmniThinkerSpatialConfig, ModelingConfig):
     r"""
     position_id_per_seconds (`int`, *optional*, defaults to 25):
         The increment of position id per second.
@@ -239,7 +240,7 @@ class Qwen3OmniMoeThinkerConfig(OmniThinkerSpatialConfig, PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
 @strict
-class Qwen3OmniMoeTalkerCodePredictorConfig(PreTrainedConfig):
+class Qwen3OmniMoeTalkerCodePredictorConfig(ModelingConfig):
     r"""
     num_code_groups (`int`, *optional*, defaults to 32):
         Number of codebook groups used in the predicted acoustic token sequence, corresponding to multi-codebook VQ representation.
@@ -305,7 +306,7 @@ class Qwen3OmniMoeTalkerCodePredictorConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
 @strict
-class Qwen3OmniMoeTalkerTextConfig(InferredHeadDim, PreTrainedConfig):
+class Qwen3OmniMoeTalkerTextConfig(InferredHeadDim, ModelingConfig):
     r"""
     decoder_sparse_step (`int`, *optional*, defaults to 1):
         The frequency of the MoE layer.
@@ -394,7 +395,7 @@ class Qwen3OmniMoeTalkerTextConfig(InferredHeadDim, PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
 @strict
-class Qwen3OmniMoeTalkerConfig(PreTrainedConfig):
+class Qwen3OmniMoeTalkerConfig(ModelingConfig):
     r"""
     code_predictor_config (`dict`, *optional*):
         A dictionary of configuration parameters used to initialize a [`Qwen3OmniMoeTalkerCodePredictorConfig`].
@@ -473,7 +474,7 @@ class Qwen3OmniMoeTalkerConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
 @strict
-class Qwen3OmniMoeCode2WavConfig(InferredHeadDim, PreTrainedConfig):
+class Qwen3OmniMoeCode2WavConfig(InferredHeadDim, ModelingConfig):
     r"""
     num_quantizers (`int`, *optional*, defaults to 16):
         Number of residual vector quantizers used in the vocoder for fine-grained audio reconstruction.
@@ -530,7 +531,7 @@ class Qwen3OmniMoeCode2WavConfig(InferredHeadDim, PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
 @strict
-class Qwen3OmniMoeConfig(OmniSpatialConfig, PreTrainedConfig):
+class Qwen3OmniMoeConfig(OmniSpatialConfig, ModelingConfig):
     r"""
     thinker_config (`dict`, *optional*):
         Configuration of the underlying thinker sub-model.

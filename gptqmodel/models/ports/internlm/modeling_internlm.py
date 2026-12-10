@@ -9,7 +9,6 @@ does not implement that computation.
 
 import torch
 from torch import nn
-from transformers import PreTrainedModel
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
@@ -19,6 +18,7 @@ from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 
 from ...dispatch import is_dispatch_cache
+from ..model_entry import TypedPreTrainedModel
 from ..native.qwen2.modeling_qwen2 import Qwen2MLP as InternLMMLP
 from .configuration_internlm import InternLMConfig
 
@@ -197,7 +197,7 @@ class InternLMDecoderLayer(GradientCheckpointingLayer):
         return hidden_states, weights
 
 
-class InternLMPreTrainedModel(PreTrainedModel):
+class InternLMPreTrainedModel(TypedPreTrainedModel):
     config_class = InternLMConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -216,8 +216,8 @@ class InternLMPreTrainedModel(PreTrainedModel):
 class InternLMModel(InternLMPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList([InternLMDecoderLayer(config, i) for i in range(config.num_hidden_layers)])
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList([InternLMDecoderLayer(config, i) for i in range(config.layers_hidden)])
         self.norm = InternLMRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.gradient_checkpointing = False
         self.post_init()
@@ -297,7 +297,7 @@ class InternLMForCausalLM(InternLMPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = InternLMModel(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     @can_return_tuple
@@ -313,6 +313,6 @@ class InternLMForCausalLM(InternLMPreTrainedModel, GenerationMixin):
         logits = self.lm_head(outputs.last_hidden_state[:, selection, :]).float()
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size, **kwargs)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
         return CausalLMOutputWithPast(loss=loss, logits=logits, past_key_values=outputs.past_key_values,
                                      hidden_states=outputs.hidden_states, attentions=outputs.attentions)

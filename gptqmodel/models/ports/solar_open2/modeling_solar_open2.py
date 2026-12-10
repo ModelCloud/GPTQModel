@@ -22,13 +22,14 @@ from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_recurrent_attention_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast, MoeModelOutputWithPast
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel, slice_logits_to_keep
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
+from ..model_entry import TypedPreTrainedModel
 from ..native.glm4_moe.modeling_glm4_moe import apply_rotary_pos_emb  # partial-rotary aware
 from ..native.kimi_linear.modeling_kimi_linear import (
     KimiLinearRMSNormGated,
@@ -467,7 +468,7 @@ class SolarOpen2DecoderLayer(GradientCheckpointingLayer):
         return hidden_states
 
 
-class SolarOpen2PreTrainedModel(PreTrainedModel):
+class SolarOpen2PreTrainedModel(TypedPreTrainedModel):
     config_class = SolarOpen2Config
     config: SolarOpen2Config
     base_model_prefix = "model"
@@ -551,11 +552,11 @@ class SolarOpen2Model(SolarOpen2PreTrainedModel):
         if config.hc_rate > 0:
             raise NotImplementedError("Hyper-Connections (hc_rate > 0) are not supported by this implementation.")
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
 
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, self.padding_idx)
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
-            [SolarOpen2DecoderLayer(config, layer_idx) for layer_idx in range(config.num_hidden_layers)]
+            [SolarOpen2DecoderLayer(config, layer_idx) for layer_idx in range(config.layers_hidden)]
         )
         self.norm = SolarOpen2RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.rotary_emb = SolarOpen2RotaryEmbedding(config=config)
@@ -608,7 +609,7 @@ class SolarOpen2Model(SolarOpen2PreTrainedModel):
         hidden_states = inputs_embeds
         position_embeddings = self.rotary_emb(hidden_states, position_ids)
 
-        for i, decoder_layer in enumerate(self.layers[: self.config.num_hidden_layers]):
+        for i, decoder_layer in enumerate(self.layers[: self.config.layers_hidden]):
             hidden_states = decoder_layer(
                 hidden_states,
                 position_embeddings=position_embeddings,
@@ -640,8 +641,8 @@ class SolarOpen2ForCausalLM(SolarOpen2PreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = SolarOpen2Model(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
 
         # Initialize weights and apply final processing
         self.post_init()
@@ -675,7 +676,7 @@ class SolarOpen2ForCausalLM(SolarOpen2PreTrainedModel, GenerationMixin):
 
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size, **kwargs)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
 
         return CausalLMOutputWithPast(
             loss=loss,

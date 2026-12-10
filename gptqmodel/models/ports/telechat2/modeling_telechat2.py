@@ -10,7 +10,7 @@ from typing import Any
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import GenerationMixin, PreTrainedModel
+from transformers import GenerationMixin
 from transformers.cache_utils import DynamicCache
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
@@ -25,6 +25,7 @@ from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.telechat import telechat_rotary
 
 from ...dispatch import is_dispatch_cache
+from ..model_entry import TypedPreTrainedModel
 from .configuration_telechat2 import Telechat2Config
 
 
@@ -125,7 +126,7 @@ class TelechatBlock(GradientCheckpointingLayer):
         return self.mlp(normalized, residual)
 
 
-class TelechatPreTrainedModel(PreTrainedModel):
+class TelechatPreTrainedModel(TypedPreTrainedModel):
     config_class = Telechat2Config
     base_model_prefix = "transformer"
     supports_gradient_checkpointing = True
@@ -146,10 +147,10 @@ class TelechatPreTrainedModel(PreTrainedModel):
 class TelechatModel(TelechatPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.word_embeddings = nn.Embedding(config.vocab_size, config.hidden_size)
+        self.word_embeddings = nn.Embedding(config.vocab, config.hidden_size)
         if config.embed_layernorm:
             self.word_embeddings_layernorm = MixedFusedRMSNorm(config.hidden_size, config.layer_norm_epsilon)
-        self.h = nn.ModuleList([TelechatBlock(config, index) for index in range(config.n_layer)])
+        self.h = nn.ModuleList([TelechatBlock(config, index) for index in range(config.layers_hidden)])
         self.ln_f = MixedFusedRMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.gradient_checkpointing = False
         self.post_init()
@@ -208,7 +209,7 @@ class Telechat2ForCausalLM(TelechatPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.transformer = TelechatModel(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     def get_input_embeddings(self):
@@ -233,7 +234,7 @@ class Telechat2ForCausalLM(TelechatPreTrainedModel, GenerationMixin):
         logits = self.lm_head(slice_logits_to_keep(output.last_hidden_state, logits_to_keep))
         loss = None
         if labels is not None:
-            loss = F.cross_entropy(logits[:, :-1].reshape(-1, self.config.vocab_size).float(),
+            loss = F.cross_entropy(logits[:, :-1].reshape(-1, self.config.vocab).float(),
                                    labels[:, 1:].reshape(-1).to(logits.device))
         return CausalLMOutputWithPast(loss=loss, logits=logits, past_key_values=output.past_key_values,
                                       hidden_states=output.hidden_states, attentions=output.attentions)

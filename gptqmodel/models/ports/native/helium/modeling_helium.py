@@ -119,9 +119,9 @@ class HeliumModel(CausalMaskDecoderForward, HeliumPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
         self.embed_tokens = nn.Embedding(self.vocab_size, config.hidden_size, padding_idx=self.padding_idx)
-        self.layers = nn.ModuleList(HeliumDecoderLayer(config, index) for index in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(HeliumDecoderLayer(config, index) for index in range(config.layers_hidden))
         self.norm = HeliumRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = HeliumRotaryEmbedding(config)
         self.gradient_checkpointing = False
@@ -137,7 +137,7 @@ class HeliumForCausalLM(SlicedCausalLMForward, HeliumPreTrainedModel, Generation
     def __init__(self, config):
         super().__init__(config)
         self.model = HeliumModel(config)
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
         self.post_init()
 

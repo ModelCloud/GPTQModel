@@ -7,10 +7,10 @@
 from copy import deepcopy
 from typing import Any
 
-from transformers import PreTrainedConfig
+from ..configuration import ModelingConfig
 
 
-class NemotronLabsDiffusionConfig(PreTrainedConfig):
+class NemotronLabsDiffusionConfig(ModelingConfig):
     model_type = "nemotron_labs_diffusion"
     keys_to_ignore_at_inference = ["cache"]
     ignore_keys_at_rope_validation = {"llama_4_scaling_beta"}

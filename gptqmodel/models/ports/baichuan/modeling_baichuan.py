@@ -13,7 +13,7 @@ mutable position caches, or first-forward weight normalization are used.
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import GenerationMixin, PreTrainedModel
+from transformers import GenerationMixin
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 from transformers.utils.deprecation import deprecate_kwarg
@@ -29,6 +29,7 @@ from gptqmodel_torch.baichuan_layers import (
 )
 
 from ...dispatch import is_dispatch_cache
+from ..model_entry import TypedPreTrainedModel
 from .configuration_baichuan import BaichuanConfig
 
 
@@ -65,7 +66,7 @@ class DecoderLayer(nn.Module):
         return hidden_states, weights
 
 
-class BaichuanPreTrainedModel(PreTrainedModel):
+class BaichuanPreTrainedModel(TypedPreTrainedModel):
     config_class = BaichuanConfig
     base_model_prefix = "model"
     _no_split_modules = ["DecoderLayer"]
@@ -82,8 +83,8 @@ class BaichuanPreTrainedModel(PreTrainedModel):
 class BaichuanModel(BaichuanPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList([DecoderLayer(config, i) for i in range(config.num_hidden_layers)])
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList([DecoderLayer(config, i) for i in range(config.layers_hidden)])
         self.norm = RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_init()
 
@@ -143,7 +144,7 @@ class BaichuanForCausalLM(BaichuanPreTrainedModel, GenerationMixin):
         super().__init__(config)
         self.model = BaichuanModel(config)
         head = NormHead if config.normalize_lm_head else nn.Linear
-        self.lm_head = head(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = head(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
@@ -163,7 +164,7 @@ class BaichuanForCausalLM(BaichuanPreTrainedModel, GenerationMixin):
         logits = self.lm_head(hidden)
         loss = None
         if labels is not None:
-            shifted = logits[:, :-1].contiguous().view(-1, self.config.vocab_size)
+            shifted = logits[:, :-1].contiguous().view(-1, self.config.vocab)
             loss = F.cross_entropy(shifted, labels[:, 1:].contiguous().view(-1).to(logits.device))
             loss = loss + self.config.z_loss_weight * shifted.max(-1).values.square().mean()
         output = CausalLMOutputWithPast(loss=loss, logits=logits, past_key_values=outputs.past_key_values,

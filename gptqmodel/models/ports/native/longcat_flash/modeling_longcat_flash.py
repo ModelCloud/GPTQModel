@@ -133,7 +133,7 @@ class LongcatFlashPreTrainedModel(mla.DeepseekV3PreTrainedModel):
     config_class = LongcatFlashConfig
     _no_split_modules = ["LongcatFlashDecoderLayer"]
     _can_record_outputs = {
-        "hidden_states": OutputRecorder(LongcatFlashDecoderLayer, index=0, num_hidden_layers_key="num_layers"),
+        "hidden_states": OutputRecorder(LongcatFlashDecoderLayer, index=0, num_hidden_layers_key="layers_paired"),
         "attentions": LongcatFlashMLA,
         "router_logits": OutputRecorder(LongcatFlashTopkRouter, index=0),
     }
@@ -147,9 +147,9 @@ class LongcatFlashModel(LongcatFlashPreTrainedModel, mla.DeepseekV3Model):
     def __init__(self, config):
         LongcatFlashPreTrainedModel.__init__(self, config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList(LongcatFlashDecoderLayer(config, idx) for idx in range(config.num_layers))
+        self.vocab_size = config.vocab
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList(LongcatFlashDecoderLayer(config, idx) for idx in range(config.layers_paired))
         self.norm = self.norm_class(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = self.rotary_class(config)
         self.gradient_checkpointing = False

@@ -14,7 +14,6 @@ from torch.nn import functional as F
 from transformers import initialization as init
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithNoAttention
-from transformers.modeling_utils import PreTrainedModel
 from transformers.utils import can_return_tuple
 
 from gptqmodel_torch.activations import ACT2FN
@@ -23,6 +22,7 @@ from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half  # noqa: F401
 from gptqmodel_torch.visual_tokens import OVIS2_INDICATOR_IDS as INDICATOR_IDS
 from gptqmodel_torch.visual_tokens import OVIS2_VISUAL_ATOM_ID as VISUAL_ATOM_ID  # noqa: F401
 
+from ..model_entry import TypedPreTrainedModel
 from ..native.siglip.image_processing_pil_siglip import SiglipImageProcessorPil
 from .configuration_ovis2_5 import Siglip2NavitConfig
 
@@ -373,7 +373,7 @@ class PackedVisionEncoder:
 
 class Siglip2Encoder(PackedVisionEncoder, nn.Module):
     """
-    Transformer encoder consisting of `config.num_hidden_layers` self attention layers. Each layer is a
+    Transformer encoder consisting of `config.layers_hidden` self attention layers. Each layer is a
     [`Siglip2EncoderLayer`].
 
     Args:
@@ -383,7 +383,7 @@ class Siglip2Encoder(PackedVisionEncoder, nn.Module):
     def __init__(self, config: Siglip2NavitConfig):
         super().__init__()
         self.config = config
-        self.layers = nn.ModuleList([Siglip2EncoderLayer(config) for _ in range(config.num_hidden_layers)])
+        self.layers = nn.ModuleList([Siglip2EncoderLayer(config) for _ in range(config.layers_hidden)])
 
         self.rotary_pos_emb = VisionRotaryEmbedding(config.hidden_size // config.num_attention_heads // 2)
         self.patch_size = config.patch_size
@@ -419,7 +419,7 @@ class Siglip2VisionTransformer(nn.Module):
             hidden_states=(encoder_state,),
         )
 
-class Siglip2PreTrainedModel(PreTrainedModel):
+class Siglip2PreTrainedModel(TypedPreTrainedModel):
     config_class = Siglip2NavitConfig
     base_model_prefix = "siglip2_navit"
     supports_gradient_checkpointing = True

@@ -22,7 +22,7 @@ from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import MoeCausalLMOutputWithPast, MoeModelOutputWithPast
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
@@ -35,6 +35,7 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 from gptqmodel_torch.router_loss import masked_load_balancing_loss as load_balancing_loss_func
 
 from ...dispatch import is_dispatch_cache
+from ..model_entry import TypedPreTrainedModel
 from .configuration_grinmoe import GRINMoEConfig
 
 
@@ -351,7 +352,7 @@ class GRINMoEDecoderLayer(GradientCheckpointingLayer):
         return residual + hidden_states
 
 
-class GRINMoEPreTrainedModel(PreTrainedModel):
+class GRINMoEPreTrainedModel(TypedPreTrainedModel):
     config_class = GRINMoEConfig
     base_model_prefix = "model"
     _no_split_modules = ["GRINMoEDecoderLayer"]
@@ -373,8 +374,8 @@ class GRINMoEPreTrainedModel(PreTrainedModel):
 class GRINMoEModel(GRINMoEPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList([GRINMoEDecoderLayer(config, i) for i in range(config.num_hidden_layers)])
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList([GRINMoEDecoderLayer(config, i) for i in range(config.layers_hidden)])
         self.norm = nn.LayerNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.gradient_checkpointing = False
         self.post_init()
@@ -444,8 +445,8 @@ class GRINMoEForCausalLM(GRINMoEPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = GRINMoEModel(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=config.lm_head_bias)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=config.lm_head_bias)
         self.post_init()
 
     def get_input_embeddings(self):

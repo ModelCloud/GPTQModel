@@ -159,9 +159,9 @@ class MistralModel(MistralPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
         self.embed_tokens = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
-        self.layers = nn.ModuleList(self.layer_class(config, idx) for idx in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(self.layer_class(config, idx) for idx in range(config.layers_hidden))
         self.norm = self.norm_class(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = self.rotary_class(config)
         self.gradient_checkpointing = False
@@ -200,8 +200,8 @@ class MistralForCausalLM(MistralPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = self.decoder_class(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     @can_return_tuple

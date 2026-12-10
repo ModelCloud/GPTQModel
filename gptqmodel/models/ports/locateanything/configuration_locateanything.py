@@ -9,6 +9,7 @@ from transformers.configuration_utils import PreTrainedConfig
 
 from gptqmodel_torch.locateanything_sampling import build_token_ids
 
+from ..configuration import ModelingConfig
 from ..native.qwen2.configuration_qwen2 import Qwen2Config
 from ..native.qwen3.configuration_qwen3 import Qwen3Config
 
@@ -46,7 +47,7 @@ def _as_dict(value) -> dict:
     return dict(value)
 
 
-class MoonViTConfig(PreTrainedConfig):
+class MoonViTConfig(ModelingConfig):
     model_type = "moonvit"
 
     def __init__(
@@ -72,7 +73,7 @@ class MoonViTConfig(PreTrainedConfig):
         self.merge_kernel_size = list(merge_kernel_size)
 
 
-class LocateAnythingConfig(PreTrainedConfig):
+class LocateAnythingConfig(ModelingConfig):
     model_type = "locateanything"
     sub_configs = {"vision_config": MoonViTConfig, "text_config": Qwen2Config}
 

@@ -114,14 +114,14 @@ class OPTDecoder(OPTPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         width, embed = config.hidden_size, config.word_embed_proj_dim
-        self.embed_tokens = nn.Embedding(config.vocab_size, embed, config.pad_token_id)
+        self.embed_tokens = nn.Embedding(config.vocab, embed, config.pad_token_id)
         self.embed_positions = OPTLearnedPositionalEmbedding(config.max_position_embeddings, width)
         self.project_out = nn.Linear(width, embed, bias=False) if embed != width else None
         self.project_in = nn.Linear(embed, width, bias=False) if embed != width else None
         self.final_layer_norm = None
         if config.do_layer_norm_before and not config._remove_final_layer_norm:
             self.final_layer_norm = nn.LayerNorm(width, elementwise_affine=config.layer_norm_elementwise_affine)
-        self.layers = nn.ModuleList(OPTDecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(OPTDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.gradient_checkpointing = False
         self.post_init()
 
@@ -213,7 +213,7 @@ class OPTForCausalLM(OPTPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = OPTModel(config)
-        self.lm_head = nn.Linear(config.word_embed_proj_dim, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.word_embed_proj_dim, config.vocab, bias=False)
         self.post_init()
 
     @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
@@ -232,7 +232,7 @@ class OPTForCausalLM(OPTPreTrainedModel, GenerationMixin):
     ):
         out = self.model(input_ids, attention_mask, cache, inputs_embeds, use_cache, position_ids, **kwargs)
         logits = self.lm_head(slice_logits_to_keep(out.last_hidden_state, logits_to_keep))
-        loss = self.loss_function(logits, labels, self.config.vocab_size, **kwargs) if labels is not None else None
+        loss = self.loss_function(logits, labels, self.config.vocab, **kwargs) if labels is not None else None
         return CausalLMOutputWithPast(
             loss=loss, logits=logits, cache=out.cache, hidden_states=out.hidden_states, attentions=out.attentions
         )

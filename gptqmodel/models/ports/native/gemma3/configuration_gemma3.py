@@ -20,13 +20,14 @@ from huggingface_hub.dataclasses import strict
 
 from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
 from transformers.utils import auto_docstring
+from ...configuration import ModelingConfig
 from ..auto import AutoConfig
 from ..auto import SubConfigSpec  # package-local registry
 
 
 @auto_docstring(checkpoint="google/gemma-3-4b-it")
 @strict
-class Gemma3TextConfig(PreTrainedConfig):
+class Gemma3TextConfig(ModelingConfig):
     r"""
     query_pre_attn_scalar (`float`, *optional*, defaults to 256):
         scaling factor used on the attention scores
@@ -158,7 +159,7 @@ class Gemma3TextConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="google/gemma-3-4b-it")
 @strict
-class Gemma3Config(PreTrainedConfig):
+class Gemma3Config(ModelingConfig):
     r"""
     mm_tokens_per_image (`int`, *optional*, defaults to 256):
         The number of tokens per image embedding.

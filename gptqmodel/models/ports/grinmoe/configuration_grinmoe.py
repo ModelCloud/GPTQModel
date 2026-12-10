@@ -14,10 +14,10 @@
 # limitations under the License.
 """ PyTorch GRINMoE model"""
 
-from transformers.configuration_utils import PretrainedConfig
+from ..configuration import ModelingConfig
 
 
-class GRINMoEConfig(PretrainedConfig):
+class GRINMoEConfig(ModelingConfig):
     model_type = "grinmoe"
     keys_to_ignore_at_inference = ["cache"]
 

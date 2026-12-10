@@ -19,10 +19,10 @@
 # limitations under the License.
 """LongLLaMA model configuration"""
 
-from transformers.configuration_utils import PretrainedConfig
+from ..configuration import ModelingConfig
 
 
-class LongLlamaConfig(PretrainedConfig):
+class LongLlamaConfig(ModelingConfig):
     model_type = "longllama"
     keys_to_ignore_at_inference = ["cache"]
 

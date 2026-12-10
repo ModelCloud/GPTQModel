@@ -136,7 +136,7 @@ class Exaone4_5_VisionModel(PackedVisionModel, Exaone4_5_PreTrainedModel):
             config.patch_size, config.temporal_patch_size, config.in_channels, config.hidden_size
         )
         self.rotary_emb = Exaone4_5_VisionRotaryEmbedding(config)
-        self.blocks = nn.ModuleList(Exaone4_5_VisionBlock(config) for _ in range(config.depth))
+        self.blocks = nn.ModuleList(Exaone4_5_VisionBlock(config) for _ in range(config.layers_hidden))
         self.merger = Exaone4_5_PatchMerger(config.out_hidden_size, config.hidden_size, config.spatial_merge_size)
         self.post_init()
 

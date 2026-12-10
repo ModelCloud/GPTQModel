@@ -7,6 +7,7 @@ from copy import deepcopy
 
 from transformers.configuration_utils import PretrainedConfig
 
+from ..configuration import ModelingConfig
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.phi3.configuration_phi3 import Phi3Config
 from ..native.qwen2.configuration_qwen2 import Qwen2Config
@@ -33,7 +34,7 @@ def decoder_config_class(architecture):
     return classes[architecture]
 
 
-class InternVLChatConfig(PretrainedConfig):
+class InternVLChatConfig(ModelingConfig):
     model_type = "internvl_chat"
     is_composition = True
     sub_configs = {"vision_config": InternVisionConfig, "llm_config": PretrainedConfig}

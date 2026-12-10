@@ -19,6 +19,8 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..configuration import ModelingConfig
+
 
 LAYER_GLOBAL = "agnes_global_attention"
 LAYER_DELTA = "agnes_delta_attention"
@@ -27,7 +29,7 @@ LAYER_TYPES = (LAYER_GLOBAL, LAYER_DELTA)
 
 @auto_docstring
 @strict
-class AgnesTextConfig(PreTrainedConfig):
+class AgnesTextConfig(ModelingConfig):
     r"""
     linear_num_key_heads (`int`, *optional*, defaults to 16):
         Number of key heads in the delta-rule (recurrent) attention layers.
@@ -138,7 +140,7 @@ class AgnesTextConfig(PreTrainedConfig):
 
 @auto_docstring
 @strict
-class AgnesVisionConfig(PreTrainedConfig):
+class AgnesVisionConfig(ModelingConfig):
     r"""
     out_hidden_size (`int`, *optional*, defaults to 3584):
         Width of the merged visual tokens handed to the language model.
@@ -166,7 +168,7 @@ class AgnesVisionConfig(PreTrainedConfig):
 
 @auto_docstring
 @strict
-class AgnesConfig(PreTrainedConfig):
+class AgnesConfig(ModelingConfig):
     r"""
     Example:
 

@@ -17,9 +17,9 @@
 import os
 from typing import Union
 
-from transformers import PretrainedConfig
 from transformers.utils import logging
 
+from ..configuration import ModelingConfig
 from ..native.qwen2.configuration_qwen2 import Qwen2Config
 from ..native.qwen3.configuration_qwen3 import Qwen3Config
 from ..native.whisper.configuration_whisper import WhisperConfig
@@ -29,7 +29,7 @@ from .modeling_navit_siglip import SiglipVisionConfig
 logger = logging.get_logger(__name__)
 
 
-class MiniCPMVSliceConfig(PretrainedConfig):
+class MiniCPMVSliceConfig(ModelingConfig):
     model_type = "minicpmv"
 
     def __init__(
@@ -45,7 +45,7 @@ class MiniCPMVSliceConfig(PretrainedConfig):
         self.scale_resolution = scale_resolution
 
     @classmethod
-    def from_pretrained(cls, pretrained_model_name_or_path: Union[str, os.PathLike], **kwargs) -> "PretrainedConfig":
+    def from_pretrained(cls, pretrained_model_name_or_path: Union[str, os.PathLike], **kwargs) -> "ModelingConfig":
         config_dict, kwargs = cls.get_config_dict(pretrained_model_name_or_path, **kwargs)
 
         if config_dict.get("model_type") == "minicpmv":
@@ -60,7 +60,7 @@ class MiniCPMVSliceConfig(PretrainedConfig):
         return cls.from_dict(config_dict, **kwargs)
 
 
-class MiniCPMTTSConfig(PretrainedConfig):
+class MiniCPMTTSConfig(ModelingConfig):
     model_type = "minicpmtts"
 
     def __init__(

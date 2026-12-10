@@ -27,7 +27,7 @@ from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel, slice_logits_to_keep
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
@@ -40,6 +40,7 @@ from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
+from ..model_entry import TypedPreTrainedModel
 from .configuration_internlm2 import InternLM2Config
 
 
@@ -171,7 +172,7 @@ class InternLM2DecoderLayer(GradientCheckpointingLayer):
         return hidden_states + self.feed_forward(self.ffn_norm(hidden_states))
 
 
-class InternLM2PreTrainedModel(PreTrainedModel):
+class InternLM2PreTrainedModel(TypedPreTrainedModel):
     config_class = InternLM2Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -195,8 +196,8 @@ class InternLM2PreTrainedModel(PreTrainedModel):
 class InternLM2Model(InternLM2PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.tok_embeddings = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList([InternLM2DecoderLayer(config, i) for i in range(config.num_hidden_layers)])
+        self.tok_embeddings = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList([InternLM2DecoderLayer(config, i) for i in range(config.layers_hidden)])
         self.norm = InternLM2RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = InternLM2RotaryEmbedding(config)
         self.gradient_checkpointing = False
@@ -246,7 +247,7 @@ class InternLM2ForCausalLM(InternLM2PreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = InternLM2Model(config)
-        self.output = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.output = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     def get_input_embeddings(self):
@@ -285,7 +286,7 @@ class InternLM2ForCausalLM(InternLM2PreTrainedModel, GenerationMixin):
         logits = logits.float()
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size, **kwargs)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
         return CausalLMOutputWithPast(
             loss=loss, logits=logits, past_key_values=outputs.past_key_values,
             hidden_states=outputs.hidden_states, attentions=outputs.attentions,

@@ -16,13 +16,14 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..configuration import ModelingConfig
 from ..native.decoder_geometry import InferredHeadDim
 from .configuration_wavtokenizer import WavTokenizerEncoderConfig
 
 
 @auto_docstring(checkpoint="swiss-ai/Apertus-v1.5-8B")
 @strict
-class Apertus1p5VisionTokenizerConfig(PreTrainedConfig):
+class Apertus1p5VisionTokenizerConfig(ModelingConfig):
     r"""
     codebook_size (`int`, *optional*, defaults to 131072):
         Number of entries in the IBQ codebook.
@@ -82,7 +83,7 @@ class Apertus1p5VisionTokenizerConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="swiss-ai/Apertus-v1.5-8B")
 @strict
-class Apertus1p5TextConfig(InferredHeadDim, PreTrainedConfig):
+class Apertus1p5TextConfig(InferredHeadDim, ModelingConfig):
     r"""
     head_dim (`int`, *optional*):
         Width of each attention head. Defaults to `hidden_size // num_attention_heads`.
@@ -191,7 +192,7 @@ class Apertus1p5TextConfig(InferredHeadDim, PreTrainedConfig):
 
 @auto_docstring(checkpoint="swiss-ai/Apertus-v1.5-8B")
 @strict
-class Apertus1p5Config(PreTrainedConfig):
+class Apertus1p5Config(ModelingConfig):
     r"""
     text_config (`Union[dict, Apertus1p5TextConfig]`, *optional*):
         Configuration of the Apertus 1.5 language backbone. The extended vocabulary (text + visual + audio tokens)

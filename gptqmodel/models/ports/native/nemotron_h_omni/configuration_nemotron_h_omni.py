@@ -17,6 +17,7 @@ from huggingface_hub.dataclasses import strict
 
 from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
 from transformers.utils import auto_docstring, logging
+from ...configuration import ModelingConfig
 from ..auto import AutoConfig
 from ..auto import SubConfigSpec  # package-local registry
 
@@ -28,7 +29,7 @@ logger = logging.get_logger(__name__)
 
 @auto_docstring(checkpoint="nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning-BF16")
 @strict
-class NemotronH_Omni_Reasoning_V3_Config(PreTrainedConfig):
+class NemotronH_Omni_Reasoning_V3_Config(ModelingConfig):
     r"""
     vision_config (`dict` or `RadioConfig`, *optional*):
         Configuration for the RADIO vision encoder. Defaults to a default [`RadioConfig`].

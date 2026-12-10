@@ -4,11 +4,12 @@
 from huggingface_hub.dataclasses import strict
 from transformers.configuration_utils import PreTrainedConfig, classproperty
 
+from ..configuration import ModelingConfig
 from ..native.auto import CONFIG_MAPPING, AutoConfig
 
 
 @strict
-class MageVLVisionConfig(PreTrainedConfig):
+class MageVLVisionConfig(ModelingConfig):
     model_type = "mage_vl_vision"
     base_config_key = "vision_config"
 
@@ -36,7 +37,7 @@ class MageVLVisionConfig(PreTrainedConfig):
 
 
 @strict
-class MageVLConfig(PreTrainedConfig):
+class MageVLConfig(ModelingConfig):
     r"""
     This is the configuration class to store the configuration of a [`MageVLModel`]. It is used to instantiate a
     MageVLModel model according to the specified arguments, defining the model architecture. Instantiating a configuration

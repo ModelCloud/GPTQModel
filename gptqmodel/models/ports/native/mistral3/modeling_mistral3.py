@@ -116,7 +116,7 @@ class Mistral3ForConditionalGeneration(Mistral3PreTrainedModel, GenerationMixin)
     def __init__(self, config):
         super().__init__(config)
         self.model = Mistral3Model(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 
     def get_output_embeddings(self):
@@ -134,7 +134,7 @@ class Mistral3ForConditionalGeneration(Mistral3PreTrainedModel, GenerationMixin)
                             image_sizes=image_sizes, mm_encoder_outputs=mm_encoder_outputs, **kwargs)
         logits = self.lm_head(slice_logits_to_keep(output.last_hidden_state, logits_to_keep))
         loss = None if labels is None else self.loss_function(logits=logits, labels=labels,
-                                                             vocab_size=self.config.text_config.vocab_size, **kwargs)
+                                                             vocab_size=self.config.text_config.vocab, **kwargs)
         return Mistral3CausalLMOutputWithPast(loss=loss, logits=logits, cache=output.cache,
                                               hidden_states=output.hidden_states, attentions=output.attentions,
                                               router_logits=output.router_logits, image_outputs=output.image_outputs)

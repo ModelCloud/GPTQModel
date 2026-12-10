@@ -134,8 +134,8 @@ class Qwen4TextModel(Qwen4ExpPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList(self.layer_class(config, i) for i in range(config.num_hidden_layers))
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList(self.layer_class(config, i) for i in range(config.layers_hidden))
         self.rotary_emb = Qwen4ExpTextRotaryEmbedding(config)
         self.hyper_connection_mixer = Qwen4ExpTextGatedResidual(config, use_combine=False)
         self.gradient_checkpointing = False
@@ -262,7 +262,7 @@ class Qwen4Head(Qwen4ExpPreTrainedModel):
         Qwen4ExpPreTrainedModel.__init__(self, config)
         self.model = self.model_class._from_config(config)
         text = config.get_text_config()
-        self.lm_head = nn.Linear(text.hidden_size, text.vocab_size, bias=False)
+        self.lm_head = nn.Linear(text.hidden_size, text.vocab, bias=False)
         self.post_init()
 
     @can_return_tuple
@@ -278,7 +278,7 @@ class Qwen4Head(Qwen4ExpPreTrainedModel):
             output_router_logits=output_router_logits, **kwargs,
         )
         logits = self.lm_head(slice_logits_to_keep(result.last_hidden_state, logits_to_keep))
-        loss = None if labels is None else self.loss_function(logits, labels, text.vocab_size)
+        loss = None if labels is None else self.loss_function(logits, labels, text.vocab)
         aux_loss = None
         if output_router_logits and result.router_logits:
             aux_loss = load_balancing_loss_func(result.router_logits, text.num_experts, text.num_experts_per_tok, attention_mask)

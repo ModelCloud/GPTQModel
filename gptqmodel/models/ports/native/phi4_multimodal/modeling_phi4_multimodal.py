@@ -300,8 +300,8 @@ class Phi4MultimodalForCausalLM(Phi3ForCausalLM, Phi4MultimodalPreTrainedModel):
     def __init__(self, config):
         Phi4MultimodalPreTrainedModel.__init__(self, config)
         self.model = Phi4MultimodalModel(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     @deprecate_kwarg("past_key_values", "5.40", new_name="cache")

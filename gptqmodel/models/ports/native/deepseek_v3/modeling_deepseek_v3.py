@@ -317,7 +317,7 @@ class DeepseekV3ForCausalLM(DeepseekV3PreTrainedModel, mistral.MistralForCausalL
         loss = (
             None
             if labels is None
-            else self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size, **kwargs)
+            else self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
         )
         return MoeCausalLMOutputWithPast(
             logits=logits,

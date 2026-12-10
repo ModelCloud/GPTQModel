@@ -17,16 +17,17 @@
 
 from huggingface_hub.dataclasses import strict
 
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
 from gptqmodel_torch.hunyuan_layers import hunyuan_rope_parameters
 
+from ...configuration import ModelingConfig
+
 
 @auto_docstring(checkpoint="tencent/Hunyuan-A13B-Instruct")
 @strict
-class HunYuanMoEV1Config(PreTrainedConfig):
+class HunYuanMoEV1Config(ModelingConfig):
     r"""
     eod_token_id (int, *optional*, defaults to 3):
         Token ID representing the end-of-document marker. Used to indicate the termination of a text sequence.

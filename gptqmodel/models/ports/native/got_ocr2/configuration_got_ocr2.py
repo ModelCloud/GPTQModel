@@ -19,13 +19,14 @@ from huggingface_hub.dataclasses import strict
 
 from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
 from transformers.utils import auto_docstring
+from ...configuration import ModelingConfig
 from ..auto import AutoConfig
 from ..auto import SubConfigSpec  # package-local registry
 
 
 @auto_docstring(checkpoint="facebook/sam-vit-huge")
 @strict
-class GotOcr2VisionConfig(PreTrainedConfig):
+class GotOcr2VisionConfig(ModelingConfig):
     r"""
     output_channels (`int`, *optional*, defaults to 256):
         Dimensionality of the output channels in the Patch Encoder.
@@ -65,7 +66,7 @@ class GotOcr2VisionConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="facebook/sam-vit-huge")
 @strict
-class GotOcr2Config(PreTrainedConfig):
+class GotOcr2Config(ModelingConfig):
     r"""
     Example:
 

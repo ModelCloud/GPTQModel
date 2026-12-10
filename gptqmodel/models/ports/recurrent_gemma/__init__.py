@@ -160,8 +160,8 @@ class RecurrentGemmaModel(LlamaPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList(GriffinLayer(config, i) for i in range(config.num_hidden_layers))
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList(GriffinLayer(config, i) for i in range(config.layers_hidden))
         self.final_norm = GemmaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_init()
 
@@ -199,7 +199,7 @@ class RecurrentGemmaForCausalLM(LlamaPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = RecurrentGemmaModel(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
@@ -210,5 +210,5 @@ class RecurrentGemmaForCausalLM(LlamaPreTrainedModel, GenerationMixin):
         logits = self.lm_head(output.last_hidden_state[:, indices])
         cap = self.config.logits_soft_cap
         logits = cap * (logits / cap).tanh() if cap else logits
-        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size) if labels is not None else None
+        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab) if labels is not None else None
         return CausalLMOutputWithPast(logits=logits, loss=loss, cache=output.cache, hidden_states=output.hidden_states)

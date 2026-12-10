@@ -103,7 +103,7 @@ class PhimoeForCausalLM(PhimoePreTrainedModel, mixtral.MixtralForCausalLM):
     def __init__(self, config):
         super().__init__(config)
         if config.lm_head_bias:
-            self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=True)
+            self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=True)
             self.post_init()
 
 

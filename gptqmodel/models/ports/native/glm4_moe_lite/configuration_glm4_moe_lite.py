@@ -17,14 +17,15 @@
 
 from huggingface_hub.dataclasses import strict
 
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
+
+from ...configuration import ModelingConfig
 
 
 @auto_docstring(checkpoint="zai-org/GLM-4.5")
 @strict
-class Glm4MoeLiteConfig(PreTrainedConfig):
+class Glm4MoeLiteConfig(ModelingConfig):
     r"""
     n_group (`int`, *optional*, defaults to 1):
         Number of groups for routed experts.

@@ -17,9 +17,10 @@
 
 from huggingface_hub.dataclasses import strict
 
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.image_utils import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
 from transformers.utils import auto_docstring
+
+from ...configuration import ModelingConfig
 
 
 __all__ = ["RadioConfig"]
@@ -27,7 +28,7 @@ __all__ = ["RadioConfig"]
 
 @auto_docstring(checkpoint="nvidia/C-RADIOv4-H")
 @strict
-class RadioConfig(PreTrainedConfig):
+class RadioConfig(ModelingConfig):
     r"""
     mlp_ratio (`float`, *optional*, defaults to 4.0):
         Ratio of the hidden size of the MLP relative to `hidden_size`.

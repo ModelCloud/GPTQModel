@@ -16,15 +16,15 @@
 
 from huggingface_hub.dataclasses import strict
 
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
 from ..mlp_schedule import DensePrefixMLPConfig
 
 
 @auto_docstring(checkpoint="zai-org/GLM-5")
 @strict
-class GlmMoeDsaConfig(DensePrefixMLPConfig, PreTrainedConfig):
+class GlmMoeDsaConfig(DensePrefixMLPConfig, ModelingConfig):
     r"""
     n_group (`int`, *optional*, defaults to 1):
         Number of groups for routed experts.

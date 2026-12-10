@@ -5,10 +5,10 @@
 
 import copy
 
-from transformers import PreTrainedConfig
+from ..configuration import ModelingConfig
 
 
-class DeciLMConfig(PreTrainedConfig):
+class DeciLMConfig(ModelingConfig):
     model_type = "deci"
     keys_to_ignore_at_inference = ["cache"]
 

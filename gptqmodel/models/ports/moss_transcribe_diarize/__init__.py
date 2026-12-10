@@ -5,13 +5,13 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import PretrainedConfig
 from transformers.generation import GenerationMixin
 from transformers.modeling_outputs import BaseModelOutputWithPast, BaseModelOutputWithPooling, CausalLMOutputWithPast
 from transformers.utils import can_return_tuple
 
 from gptqmodel_torch.activations import ACT2FN
 
+from ..configuration import ModelingConfig
 from ..native.auto import NativePreTrainedModel
 from ..native.qwen3.configuration_qwen3 import Qwen3Config
 from ..native.qwen3.modeling_qwen3 import Qwen3Model
@@ -21,14 +21,14 @@ from ..native.whisper.modeling_whisper import WhisperEncoder
 
 class MossTranscribeDiarizeAudioConfig(WhisperConfig):
     model_type = "moss_transcribe_diarize_audio"
-    attribute_map = {**WhisperConfig.attribute_map, "intermediate_size": "encoder_ffn_dim", "initializer_range": "init_std"}
+    attribute_map = {**WhisperConfig._checkpoint_aliases, "intermediate_size": "encoder_ffn_dim", "initializer_range": "init_std"}
     d_model: int = 1024
     encoder_layers: int = 24
     encoder_attention_heads: int = 16
     encoder_ffn_dim: int = 4096
 
 
-class MossTranscribeDiarizeConfig(PretrainedConfig):
+class MossTranscribeDiarizeConfig(ModelingConfig):
     model_type = "moss_transcribe_diarize"
     sub_configs = {"audio_config": MossTranscribeDiarizeAudioConfig, "text_config": Qwen3Config}
 
@@ -155,7 +155,7 @@ class MossTranscribeDiarizeForConditionalGeneration(_MossPreTrainedModel, Genera
     def __init__(self, config):
         super().__init__(config)
         self.model = MossTranscribeDiarizeModel(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 
     def get_audio_features(self, *args, **kwargs):
@@ -178,7 +178,7 @@ class MossTranscribeDiarizeForConditionalGeneration(_MossPreTrainedModel, Genera
         indices = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
         logits = self.lm_head(outputs.last_hidden_state[:, indices])
         loss = None if labels is None else self.loss_function(
-            logits=logits, labels=labels, vocab_size=self.config.text_config.vocab_size, **kwargs)
+            logits=logits, labels=labels, vocab_size=self.config.text_config.vocab, **kwargs)
         return MossTranscribeDiarizeLMOutput(loss=loss, logits=logits, cache=outputs.cache,
                                              hidden_states=outputs.hidden_states, attentions=outputs.attentions,
                                              audio_hidden_states=outputs.audio_hidden_states)

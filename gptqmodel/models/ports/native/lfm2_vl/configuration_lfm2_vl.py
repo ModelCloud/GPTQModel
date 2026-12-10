@@ -19,13 +19,14 @@ from huggingface_hub.dataclasses import strict
 
 from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
 from transformers.utils import auto_docstring
+from ...configuration import ModelingConfig
 from ..auto import AutoConfig
 from ..auto import SubConfigSpec  # package-local registry
 
 
 @auto_docstring(checkpoint="LiquidAI/LFM2-VL-1.6B")
 @strict
-class Lfm2VlConfig(PreTrainedConfig):
+class Lfm2VlConfig(ModelingConfig):
     r"""
     projector_use_layernorm (`bool`, *optional*, defaults to `True`):
         Whether to use layernorm in the multimodal projector.

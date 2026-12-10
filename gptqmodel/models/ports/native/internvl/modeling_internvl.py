@@ -142,7 +142,7 @@ class InternVLVisionLayer(GradientCheckpointingLayer):
 class InternVLVisionEncoder(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.layer = nn.ModuleList(InternVLVisionLayer(config) for _ in range(config.num_hidden_layers))
+        self.layer = nn.ModuleList(InternVLVisionLayer(config) for _ in range(config.layers_hidden))
 
     def forward(self, hidden_states):
         for layer in self.layer:

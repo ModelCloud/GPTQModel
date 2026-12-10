@@ -1,11 +1,11 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-from transformers.configuration_utils import PreTrainedConfig
 
+from ..configuration import ModelingConfig
 from ..native.llama.configuration_llama import LlamaConfig
 
 
-class OmniASRAudioConfig(PreTrainedConfig):
+class OmniASRAudioConfig(ModelingConfig):
     model_type = "omniasr_audio"
     base_config_key = "audio_config"
 
@@ -28,7 +28,7 @@ class OmniASRAudioConfig(PreTrainedConfig):
     hidden_act: str = "gelu"
 
 
-class OmniASRCTCConfig(PreTrainedConfig):
+class OmniASRCTCConfig(ModelingConfig):
     model_type = "omniasr_ctc"
     sub_configs_defaults = {"audio_config": OmniASRAudioConfig}
     audio_config: dict | OmniASRAudioConfig | None = None
@@ -40,7 +40,7 @@ class OmniASRCTCConfig(PreTrainedConfig):
     initializer_range: float = 0.02
 
 
-class OmniASRConfig(PreTrainedConfig):
+class OmniASRConfig(ModelingConfig):
     model_type = "omniasr"
     sub_configs_defaults = {"audio_config": OmniASRAudioConfig, "text_config": LlamaConfig}
     audio_config: dict | OmniASRAudioConfig | None = None

@@ -4,10 +4,10 @@
 
 import math
 
-from transformers import PreTrainedConfig
+from ..configuration import ModelingConfig
 
 
-class HymbaConfig(PreTrainedConfig):
+class HymbaConfig(ModelingConfig):
     model_type = "hymba"
     keys_to_ignore_at_inference = ["cache"]
 

@@ -13,7 +13,6 @@ from collections.abc import Callable
 
 import torch
 from torch import nn
-from transformers import PreTrainedModel
 from transformers import initialization as init
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
@@ -38,6 +37,7 @@ from gptqmodel_torch.minicpm_layers import (
 )
 
 from ...dispatch import is_dispatch_cache
+from ..model_entry import TypedPreTrainedModel
 from .configuration_minicpm import MiniCPMConfig
 
 
@@ -95,7 +95,7 @@ class MiniCPMDecoderLayer(GradientCheckpointingLayer):
         self.mlp = MiniCPMMoE(config) if config.num_experts else MiniCPMMLP(config)
         self.input_layernorm = MiniCPMRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = MiniCPMRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.residual_scale = config.scale_depth / math.sqrt(config.num_hidden_layers)
+        self.residual_scale = config.scale_depth / math.sqrt(config.layers_hidden)
 
     def forward(self, hidden_states, attention_mask=None, position_ids=None, past_key_values=None,
                 use_cache=False, position_embeddings=None, **kwargs):
@@ -107,7 +107,7 @@ class MiniCPMDecoderLayer(GradientCheckpointingLayer):
         return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states)) * self.residual_scale
 
 
-class MiniCPMPreTrainedModel(PreTrainedModel):
+class MiniCPMPreTrainedModel(TypedPreTrainedModel):
     config_class = MiniCPMConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -135,8 +135,8 @@ class MiniCPMPreTrainedModel(PreTrainedModel):
 class MiniCPMModel(MiniCPMPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList([MiniCPMDecoderLayer(config, i) for i in range(config.num_hidden_layers)])
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList([MiniCPMDecoderLayer(config, i) for i in range(config.layers_hidden)])
         self.norm = MiniCPMRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = MiniCPMRotaryEmbedding(config)
         self.gradient_checkpointing = False
@@ -198,8 +198,8 @@ class MiniCPMForCausalLM(MiniCPMPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = MiniCPMModel(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     def get_input_embeddings(self):

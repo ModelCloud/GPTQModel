@@ -17,6 +17,7 @@ from huggingface_hub.dataclasses import strict
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
 
+from ..configuration import ModelingConfig
 from ..native.lfm2.configuration_lfm2 import Lfm2Config
 from .configuration_lfm3 import Lfm3Config
 from .configuration_lfm3_vl import Lfm3VlVisionConfig
@@ -51,7 +52,7 @@ def _subconfig_dict(values: dict, default_model_type: str) -> dict:
 
 @auto_docstring(checkpoint="LiquidAI/LFM3-Omni-2B-Preview")
 @strict
-class Lfm3OmniEncoderConfig(PreTrainedConfig):
+class Lfm3OmniEncoderConfig(ModelingConfig):
     r"""
     text_config (`Lfm2Config` or `dict`, *optional*):
         The configuration of the LFM2 model run over the downsampled spectrogram. Defaults to the 17-layer,
@@ -103,7 +104,7 @@ class Lfm3OmniEncoderConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="LiquidAI/LFM3-Omni-2B-Preview")
 @strict
-class Lfm3OmniConfig(PreTrainedConfig):
+class Lfm3OmniConfig(ModelingConfig):
     r"""
     This is the configuration class to store the configuration of a [`Lfm3OmniForConditionalGeneration`].
 

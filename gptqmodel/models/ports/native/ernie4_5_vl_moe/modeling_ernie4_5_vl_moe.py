@@ -81,7 +81,7 @@ class Ernie4_5_VLMoeVisionTransformerPretrainedModel(Ernie4_5_VLMoePreTrainedMod
         super().__init__(config)
         self.patch_embed = Ernie4_5_VLMoePatchEmbed(config)
         self.rotary_emb = vision.AxialRotaryEmbedding(config)
-        self.blocks = nn.ModuleList(Ernie4_5_VLMoeVisionBlock(config) for _ in range(config.depth))
+        self.blocks = nn.ModuleList(Ernie4_5_VLMoeVisionBlock(config) for _ in range(config.layers_hidden))
         self.ln = nn.LayerNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.spatial_merge_size = config.spatial_merge_size
         self.post_init()

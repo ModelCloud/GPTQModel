@@ -15,14 +15,15 @@
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
 
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
+
+from ...configuration import ModelingConfig
 
 
 @auto_docstring(checkpoint="RecursiveSI/flint")
 @strict
-class FlintConfig(PreTrainedConfig):
+class FlintConfig(ModelingConfig):
     r"""
     shared_expert_intermediate_size (`int`, *optional*, defaults to 1024):
         Intermediate size of the ungated shared expert that every sparse layer adds to its routed experts.

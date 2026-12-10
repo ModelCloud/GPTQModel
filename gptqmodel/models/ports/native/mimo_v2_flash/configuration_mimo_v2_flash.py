@@ -17,14 +17,15 @@
 
 from huggingface_hub.dataclasses import strict
 
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
+
+from ...configuration import ModelingConfig
 
 
 @auto_docstring(checkpoint="XiaomiMiMo/MiMo-V2-Flash")
 @strict
-class MiMoV2FlashConfig(PreTrainedConfig):
+class MiMoV2FlashConfig(ModelingConfig):
     r"""
     n_group (`int`, *optional*, defaults to 1):
         Number of expert groups for group-based top-k routing.
