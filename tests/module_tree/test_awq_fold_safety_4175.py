@@ -49,9 +49,10 @@ class _LanguageModelContainer(nn.Module):
 
 
 def _tiny_qwen35_text(*, hidden_size=32, layer_types=("linear_attention", "full_attention")):
-    import transformers
+    from gptqmodel.models.ports.native.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
+    from gptqmodel.models.ports.native.qwen3_5.modeling_qwen3_5 import Qwen3_5TextModel
 
-    config = transformers.Qwen3_5TextConfig(
+    config = Qwen3_5TextConfig(
         vocab_size=64,
         hidden_size=hidden_size,
         intermediate_size=64,
@@ -70,7 +71,7 @@ def _tiny_qwen35_text(*, hidden_size=32, layer_types=("linear_attention", "full_
     )
     config._attn_implementation = "eager"
     torch.manual_seed(7)
-    return transformers.Qwen3_5TextModel(config).eval()
+    return Qwen3_5TextModel(config).eval()
 
 
 def test_minicpmv_4_6_linear_attn_tags_preserve_layer_output():
@@ -120,18 +121,18 @@ def test_minicpm_attention_and_mlp_folds_preserve_layer_output(model_type):
         checked.extend(_assert_neutral(definition, model, layer, forward))
 
     flat = {(source, tuple(targets)) for source, targets, _consumers in checked}
-    assert ("input_layernorm", ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj")) in flat
-    assert ("post_attention_layernorm", ("mlp.gate_proj", "mlp.up_proj")) in flat
-    assert ("mlp.up_proj", ("mlp.down_proj",)) in flat
+    assert ("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v")) in flat
+    assert ("post_attention_layernorm", ("mlp.gate", "mlp.up")) in flat
+    assert ("mlp.up", ("mlp.down",)) in flat
 
     blocks = [
         [entry.split(":", 1)[0] for entry in block]
         for block in definition.simple_layer_modules(config, SimpleNamespace(dynamic=None))
     ]
-    assert ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"] in blocks
-    assert ["self_attn.o_proj"] in blocks
-    assert ["mlp.gate_proj", "mlp.up_proj"] in blocks
-    assert ["mlp.down_proj"] in blocks
+    assert ["self_attn.q", "self_attn.k", "self_attn.v"] in blocks
+    assert ["self_attn.out"] in blocks
+    assert ["mlp.gate", "mlp.up"] in blocks
+    assert ["mlp.down"] in blocks
 
 
 def _tiny_diffusion_gemma_model():
@@ -209,8 +210,8 @@ def test_diffusion_gemma_router_and_value_folds_are_neutral():
         checked.extend(_assert_neutral(definition, model, layer, forward))
 
     assert checked
-    # The scale-free `v_norm` sits between `v_proj` and `o_proj`.
-    assert "self_attn.v_proj" not in {source for source, _targets, _consumers in checked}
+    # The scale-free `v_norm` sits between `v` and `out`.
+    assert "self_attn.v" not in {source for source, _targets, _consumers in checked}
     # The router applies its own scale-free norm to the raw residual; it never
     # receives `pre_feedforward_layernorm_2`'s scale.
     for source, _targets, consumers in checked:
@@ -277,18 +278,18 @@ def test_diffusion_gemma_full_attention_o_proj_is_not_folded_into_the_input_norm
         }
 
     full_layer = text_model.layers[text_config.layer_types.index("full_attention")]
-    # The trigger: no `v_proj`, and only data flow (not width) separates
-    # `o_proj` from the input norm.
-    assert getattr(full_layer.self_attn, "v_proj", None) is None
-    assert full_layer.self_attn.o_proj.in_features == full_layer.input_layernorm.weight.numel()
-    assert groups["full_attention"]["input_layernorm"] == ["self_attn.q_proj", "self_attn.k_proj"]
+    # The trigger: no `v`, and only data flow (not width) separates
+    # `out` from the input norm.
+    assert getattr(full_layer.self_attn, "v", None) is None
+    assert full_layer.self_attn.out.in_features == full_layer.input_layernorm.weight.numel()
+    assert groups["full_attention"]["input_layernorm"] == ["self_attn.q", "self_attn.k"]
     assert groups["sliding_attention"]["input_layernorm"] == [
-        "self_attn.q_proj",
-        "self_attn.k_proj",
-        "self_attn.v_proj",
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
     ]
     for layer_type, plan in groups.items():
-        assert all("self_attn.o_proj" not in targets for targets in plan.values()), layer_type
+        assert all("self_attn.out" not in targets for targets in plan.values()), layer_type
 
 
 def test_ricursive_folds_preserve_layer_output():
@@ -312,10 +313,46 @@ def test_ricursive_folds_preserve_layer_output():
 
 
 def test_qwen4_exp_shared_expert_folds_are_neutral():
-    from test_qwen4_exp_support import _tiny_qwen4_exp_text_model
+    from gptqmodel.models.ports.native.qwen4_exp.configuration_qwen4_exp import Qwen4ExpTextConfig
+    from gptqmodel.models.ports.native.qwen4_exp.modeling_qwen4_exp import Qwen4ExpForCausalLM
 
-    model = _tiny_qwen4_exp_text_model()
+    config = Qwen4ExpTextConfig(
+        vocab_size=64,
+        hidden_size=16,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=4,
+        moe_intermediate_size=8,
+        shared_expert_intermediate_size=8,
+        num_experts=3,
+        num_experts_per_tok=2,
+        max_position_embeddings=32,
+        layer_types=["linear_attention", "qwen_sparse_attention"],
+        linear_num_key_heads=2,
+        linear_num_value_heads=4,
+        linear_key_head_dim=4,
+        linear_value_head_dim=4,
+        linear_conv_kernel_dim=2,
+        hc_count=2,
+        hc_lowrank=4,
+        ple_layer_ids=[],
+        bos_token_id=1,
+        eos_token_id=2,
+        pad_token_id=0,
+        indexer_n_heads=2,
+        indexer_kv_heads=1,
+        indexer_head_dim=4,
+        indexer_budget=8,
+        indexer_compress_ratio=2,
+    )
+    config._attn_implementation = "eager"
+    torch.manual_seed(7)
+    model = Qwen4ExpForCausalLM(config).eval()
     definition = MODEL_MAP["qwen4_exp_text"]
+    from gptqmodel.models.loader import _convert_model_with_defuser
+
+    _convert_model_with_defuser(definition, model, cleanup_original=False)
     ids = torch.randint(2, 60, (1, 8))
 
     def forward():
@@ -330,8 +367,8 @@ def test_qwen4_exp_shared_expert_folds_are_neutral():
     assert checked
     sources = {source for source, _targets, _consumers in checked}
     # The hyper-connection mix sits between the attention output and the MLP.
-    assert "self_attn.o_proj" not in sources
-    assert "linear_attn.out_proj" not in sources
+    assert "self_attn.out" not in sources
+    assert "linear_attn.out" not in sources
     assert "linear_attn.in_proj_a" not in sources
 
 
@@ -349,9 +386,11 @@ def test_qwen4_exp_shared_expert_folds_are_neutral():
 
 
 def _tiny_granitemoehybrid_attention():
-    import transformers
+    from gptqmodel.models.ports.native.granitemoehybrid.configuration_granitemoehybrid import (
+        GraniteMoeHybridConfig,
+    )
 
-    config = transformers.GraniteMoeHybridConfig(
+    config = GraniteMoeHybridConfig(
         vocab_size=64,
         hidden_size=32,
         intermediate_size=64,
@@ -376,7 +415,7 @@ def _tiny_granitemoehybrid_attention():
     )
     config._attn_implementation = "eager"
     torch.manual_seed(7)
-    return transformers.GraniteMoeHybridForCausalLM(config).eval()
+    return MODEL_MAP["granitemoehybrid"].loader.from_config(config).eval()
 
 
 def test_granitemoehybrid_attention_norm_still_folds():
@@ -394,15 +433,15 @@ def test_granitemoehybrid_attention_norm_still_folds():
     norm_groups = [
         targets for source, targets, _consumers in checked if source == "input_layernorm"
     ]
-    assert ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"] in norm_groups, (
+    assert ["self_attn.q", "self_attn.k", "self_attn.v"] in norm_groups, (
         "the attention input norm did not fold after the absent `mamba` sibling branch"
     )
 
 
 def _tiny_lfm2_attention():
-    import transformers
+    from gptqmodel.models.ports.native.lfm2.configuration_lfm2 import Lfm2Config
 
-    config = transformers.Lfm2Config(
+    config = Lfm2Config(
         vocab_size=64,
         hidden_size=32,
         intermediate_size=64,
@@ -417,7 +456,7 @@ def _tiny_lfm2_attention():
     )
     config._attn_implementation = "eager"
     torch.manual_seed(7)
-    return transformers.Lfm2ForCausalLM(config).eval()
+    return MODEL_MAP["lfm2"].loader.from_config(config).eval()
 
 
 def test_lfm2_attention_norm_still_folds():
@@ -435,15 +474,15 @@ def test_lfm2_attention_norm_still_folds():
     norm_groups = [
         targets for source, targets, _consumers in checked if source == "operator_norm"
     ]
-    assert ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"] in norm_groups, (
+    assert ["self_attn.q", "self_attn.k", "self_attn.v"] in norm_groups, (
         "the attention input norm did not fold after the absent `conv` sibling branch"
     )
 
 
 def _tiny_nemotron_h_mixers():
-    import transformers
+    from gptqmodel.models.ports.native.nemotron_h.configuration_nemotron_h import NemotronHConfig
 
-    config = transformers.NemotronHConfig(
+    config = NemotronHConfig(
         vocab_size=64,
         hidden_size=32,
         intermediate_size=32,
@@ -470,7 +509,7 @@ def _tiny_nemotron_h_mixers():
     )
     config._attn_implementation = "eager"
     torch.manual_seed(7)
-    return transformers.NemotronHForCausalLM(config).eval()
+    return MODEL_MAP["nemotron_h"].loader.from_config(config).eval()
 
 
 def test_generic_planner_keeps_nemotron_h_mixer_norm_folds():
@@ -497,11 +536,11 @@ def test_generic_planner_keeps_nemotron_h_mixer_norm_folds():
     )
     # Dense MLP (`-`) layer: `NemotronHMLP` has no `gate_proj`, and `out_proj`
     # belongs to the other mixers.
-    assert ["mixer.up_proj"] in norm_groups, (
+    assert ["mixer.up"] in norm_groups, (
         "the MLP mixer norm group was dropped after the absent `mixer.in_proj` siblings"
     )
     # Attention (`*`) layer keeps the group it already had.
-    assert ["mixer.q_proj", "mixer.k_proj", "mixer.v_proj"] in norm_groups
+    assert ["mixer.q", "mixer.k", "mixer.v"] in norm_groups
 
 
 # ---------------------------------------------------------------------------
@@ -519,13 +558,13 @@ def _bailing_attention_inputs(layout):
         # Ling 2.5 alternates lightning attention (layer 0, qkv + sigmoid
         # gate) with MLA (layer 1, low-rank q/kv inputs).
         return [
-            ["attention.query_key_value", "attention.g_proj"],
+            ["attention.qkv", "attention.g_proj"],
             ["attention.q_a_proj", "attention.kv_a_proj_with_mqa"],
         ]
     if layout == "mla":
         return [["attention.q_a_proj", "attention.kv_a_proj_with_mqa"]] * 2
     # `dense` and `legacy_gqa` both use `DenseAttention`.
-    return [["attention.query_key_value"]] * 2
+    return [["attention.qkv"]] * 2
 
 
 @pytest.mark.parametrize("layout", ["dense", "mla", "hybrid", "legacy_gqa"])
@@ -561,24 +600,24 @@ def test_bailing_moe_awq_folds_are_neutral_on_production_config(layout):
         )
 
     # `first_k_dense_replace=1`: layer 0 is the dense prefix, layer 1 is MoE.
-    assert ("post_attention_layernorm", ("mlp.gate_proj", "mlp.up_proj"), ()) in emitted[0]
-    assert ("mlp.up_proj", ("mlp.down_proj",), ()) in emitted[0]
+    assert ("post_attention_layernorm", ("mlp.gate", "mlp.up"), ()) in emitted[0]
+    assert ("mlp.up", ("mlp.down",), ()) in emitted[0]
 
     # The MoE block folds the norm into the shared expert and every routed
     # expert, and compensates the unquantized router that reads the same norm.
-    moe_targets = ("mlp.shared_experts.gate_proj", "mlp.shared_experts.up_proj") + tuple(
+    moe_targets = ("mlp.shared_experts.gate", "mlp.shared_experts.up") + tuple(
         f"mlp.experts.{expert}.{suffix}"
         for expert in range(4)
-        for suffix in ("gate_proj", "up_proj")
+        for suffix in ("gate", "up")
     )
-    assert ("post_attention_layernorm", moe_targets, ("mlp.gate",)) in emitted[1], (
+    assert ("post_attention_layernorm", moe_targets, ("mlp.router",)) in emitted[1], (
         f"{layout}: MoE norm group did not cover shared and routed experts; "
         f"got {sorted(emitted[1])}"
     )
-    assert ("mlp.shared_experts.up_proj", ("mlp.shared_experts.down_proj",), ()) in emitted[1]
+    assert ("mlp.shared_experts.up", ("mlp.shared_experts.down",), ()) in emitted[1]
     for expert in range(4):
         assert (
-            f"mlp.experts.{expert}.up_proj",
-            (f"mlp.experts.{expert}.down_proj",),
+            f"mlp.experts.{expert}.up",
+            (f"mlp.experts.{expert}.down",),
             (),
         ) in emitted[1]
