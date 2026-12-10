@@ -1,6 +1,42 @@
 --- a/cohere_compass/configuration_cohere_compass.py
 +++ b/cohere_compass/configuration_cohere_compass.py
-@@ -127,7 +127,13 @@
+@@ -14,15 +14,16 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ from huggingface_hub.dataclasses import strict
+-
+ from transformers.configuration_utils import PreTrainedConfig
+ from transformers.modeling_rope_utils import RopeParameters
+ from transformers.utils import auto_docstring
+ 
++from ...configuration import ModelingConfig
++
+ 
+ @auto_docstring(checkpoint="CohereLabs/North-Micro-Vision-Instruct")
+ @strict
+-class CohereCompassVisionConfig(PreTrainedConfig):
++class CohereCompassVisionConfig(ModelingConfig):
+     r"""
+     out_hidden_size (`int`, *optional*, defaults to 3584):
+         The output hidden size of the vision model.
+@@ -55,7 +56,7 @@
+ 
+ @auto_docstring(checkpoint="CohereLabs/North-Micro-Vision-Instruct")
+ @strict
+-class CohereCompassTextConfig(PreTrainedConfig):
++class CohereCompassTextConfig(ModelingConfig):
+     r"""
+     logit_scale (`float`, *optional*):
+         Scale applied to language-model logits.
+@@ -98,6 +99,7 @@
+ 
+     rope_parameters: dict[str, RopeParameters | dict | float | str | int | None] | None = None
+     attention_bias: bool = False
++    use_qk_norm: bool | None = False
+     attention_dropout: float | int = 0.0
+     sliding_window: int | None = 4096
+     layer_types: list[str] | None = None
+@@ -127,7 +129,13 @@
  
      def convert_rope_params_to_dict(self, **kwargs):
          # allow per layer rope with optional NoPE layers
@@ -15,3 +51,12 @@
          # workaround until the hub config is fixed, dangling entries were saved that fire on validation
          # ref: https://huggingface.co/CohereLabs/North-Micro-Vision-Instruct/discussions/3
          if self.layer_types is not None and not set(self.rope_parameters.keys()).isdisjoint(self.layer_types):
+@@ -139,7 +147,7 @@
+ 
+ @auto_docstring(checkpoint="CohereLabs/North-Micro-Vision-Instruct")
+ @strict
+-class CohereCompassConfig(PreTrainedConfig):
++class CohereCompassConfig(ModelingConfig):
+     r"""
+     Example:
+ 

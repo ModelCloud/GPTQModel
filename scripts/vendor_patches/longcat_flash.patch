@@ -1,0 +1,49 @@
+--- a/longcat_flash/configuration_longcat_flash.py
++++ b/longcat_flash/configuration_longcat_flash.py
+@@ -17,15 +17,15 @@
+ """LongCat Flash model configuration"""
+ 
+ from huggingface_hub.dataclasses import strict
+-
+-from transformers.configuration_utils import PreTrainedConfig
+ from transformers.modeling_rope_utils import RopeParameters
+ from transformers.utils import auto_docstring
++
++from ...configuration import ModelingConfig
+ 
+ 
+ @auto_docstring(checkpoint="meituan-longcat/LongCat-Flash-Chat")
+ @strict
+-class LongcatFlashConfig(PreTrainedConfig):
++class LongcatFlashConfig(ModelingConfig):
+     r"""
+     num_layers (`int`, *optional*, defaults to 28):
+         Number of decoder layers. Each holds two attention sublayers, so
+@@ -83,6 +83,8 @@
+         "norm": (["hidden_states"], ["hidden_states"]),
+     }
+ 
++    mlp_bias: bool | None = False
++    rope_interleave: bool | None = True
+     vocab_size: int = 131072
+     hidden_size: int = 6144
+     num_layers: int = 28
+@@ -99,6 +101,7 @@
+     tie_word_embeddings: bool = False
+     rope_parameters: RopeParameters | dict | None = None
+     attention_bias: bool = False
++    router_bias: bool = False
+     attention_dropout: float | int = 0.0
+     ffn_hidden_size: int = 12288
+     q_lora_rank: int = 1536
+@@ -114,6 +117,10 @@
+     zero_expert_num: int = 256
+     expert_ffn_hidden_size: int = 2048
+     routed_scaling_factor: float = 6.0
++
++    @property
++    def layers_paired(self):
++        return self.num_layers
+ 
+     @property
+     def num_hidden_layers(self) -> int:

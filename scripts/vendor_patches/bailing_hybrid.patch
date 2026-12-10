@@ -1,0 +1,32 @@
+--- a/bailing_hybrid/configuration_bailing_hybrid.py
++++ b/bailing_hybrid/configuration_bailing_hybrid.py
+@@ -17,14 +17,15 @@
+ 
+ from huggingface_hub.dataclasses import strict
+ 
+-from transformers.configuration_utils import PreTrainedConfig
+ from transformers.modeling_rope_utils import RopeParameters
+ from transformers.utils import auto_docstring
++
++from ...configuration import ModelingConfig
+ 
+ 
+ @auto_docstring(checkpoint="inclusionAI/Ling-3.0-Flash")
+ @strict
+-class BailingHybridConfig(PreTrainedConfig):
++class BailingHybridConfig(ModelingConfig):
+     r"""
+     q_lora_rank (`int`, *optional*, defaults to `None`):
+         Low-rank dimension of the query projection in MLA layers. When unset, queries use a single projection.
+@@ -85,8 +86,11 @@
+         "num_mtp_layers": "num_nextn_predict_layers",
+         "swiglu_limits": "expert_swiglu_limit_list",
+         "swiglu_limits_shared": "share_expert_swiglu_limit_list",
++        "n_routed_experts": "num_experts",
+     }
+ 
++    mlp_bias: bool | None = False
++    rope_interleave: bool | None = True
+     vocab_size: int = 157184
+     hidden_size: int = 2560
+     intermediate_size: int = 6144

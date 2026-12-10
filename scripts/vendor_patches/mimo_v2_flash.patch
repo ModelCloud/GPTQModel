@@ -1,0 +1,28 @@
+--- a/mimo_v2_flash/configuration_mimo_v2_flash.py
++++ b/mimo_v2_flash/configuration_mimo_v2_flash.py
+@@ -17,14 +17,15 @@
+ 
+ from huggingface_hub.dataclasses import strict
+ 
+-from transformers.configuration_utils import PreTrainedConfig
+ from transformers.modeling_rope_utils import RopeParameters
+ from transformers.utils import auto_docstring
++
++from ...configuration import ModelingConfig
+ 
+ 
+ @auto_docstring(checkpoint="XiaomiMiMo/MiMo-V2-Flash")
+ @strict
+-class MiMoV2FlashConfig(PreTrainedConfig):
++class MiMoV2FlashConfig(ModelingConfig):
+     r"""
+     n_group (`int`, *optional*, defaults to 1):
+         Number of expert groups for group-based top-k routing.
+@@ -67,6 +68,7 @@
+     attribute_map = {"num_local_experts": "n_routed_experts"}
+ 
+     # Overrides from Glm4MoeConfig
++    mlp_bias: bool | None = False
+     vocab_size: int = 152576
+     hidden_size: int = 4096
+     intermediate_size: int = 16384

@@ -1,0 +1,65 @@
+--- a/glm5_next/configuration_glm5_next.py
++++ b/glm5_next/configuration_glm5_next.py
+@@ -15,14 +15,16 @@
+ # limitations under the License.
+ 
+ from huggingface_hub.dataclasses import strict
+-
+ from transformers.configuration_utils import PreTrainedConfig
+ from transformers.utils import auto_docstring
+ 
++from ...configuration import ModelingConfig
++from ..configuration_vision_geometry import AxialVisionConfig
++
+ 
+ @auto_docstring(checkpoint="zai-org/GLM-5.3-Flash")
+ @strict
+-class Glm5NextTextConfig(PreTrainedConfig):
++class Glm5NextTextConfig(ModelingConfig):
+     r"""
+     n_group (`int`, *optional*, defaults to 1):
+         Number of routed expert groups.
+@@ -89,6 +91,7 @@
+ 
+     attribute_map = {"num_local_experts": "n_routed_experts"}
+ 
++    mlp_bias: bool | None = False
+     vocab_size: int = 154880
+     hidden_size: int = 4096
+     intermediate_size: int = 12288
+@@ -148,10 +151,14 @@
+         if self.num_key_value_heads is None:
+             self.num_key_value_heads = self.num_attention_heads
+ 
++        dense_prefix = kwargs.pop("first_k_dense_replace", 3)
+         if self.mlp_layer_types is None:
+-            self.mlp_layer_types = ["dense"] * min(3, self.num_hidden_layers) + ["sparse"] * (
+-                self.num_hidden_layers - 3
+-            )
++            self.mlp_layer_types = ["dense" if index < dense_prefix else "sparse" for index in range(self.num_hidden_layers)]
++
++        if len(self.mlp_layer_types) != self.num_hidden_layers or any(
++            kind not in {"dense", "sparse"} for kind in self.mlp_layer_types
++        ):
++            raise ValueError("GLM-5.3 MLP layer schedule is invalid")
+ 
+         if self.layer_types is None:
+             kda_layers = [idx for idx in range(self.num_hidden_layers) if idx % 4 != 3]
+@@ -224,7 +231,7 @@
+ 
+ @auto_docstring(checkpoint="zai-org/GLM-5.3-Flash")
+ @strict
+-class Glm5NextVisionConfig(PreTrainedConfig):
++class Glm5NextVisionConfig(AxialVisionConfig, ModelingConfig):
+     r"""
+     out_hidden_size (`int`, *optional*, defaults to 1536):
+         The output hidden size of the vision model.
+@@ -261,7 +268,7 @@
+ 
+ @auto_docstring(checkpoint="zai-org/GLM-5.3-Flash")
+ @strict
+-class Glm5NextConfig(PreTrainedConfig):
++class Glm5NextConfig(ModelingConfig):
+     r"""
+     image_token_id (`int`, *optional*, defaults to 154854):
+         The image token index to encode the image prompt.

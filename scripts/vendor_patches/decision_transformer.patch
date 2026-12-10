@@ -1,0 +1,19 @@
+--- a/decision_transformer/configuration_decision_transformer.py
++++ b/decision_transformer/configuration_decision_transformer.py
+@@ -17,13 +17,14 @@
+ 
+ from huggingface_hub.dataclasses import strict
+ 
+-from transformers.configuration_utils import PreTrainedConfig
+ from transformers.utils import auto_docstring
++
++from ...configuration import ModelingConfig
+ 
+ 
+ @auto_docstring(checkpoint="")
+ @strict
+-class DecisionTransformerConfig(PreTrainedConfig):
++class DecisionTransformerConfig(ModelingConfig):
+     r"""
+     state_dim (`int`, *optional*, defaults to 17):
+         The state size for the RL environment

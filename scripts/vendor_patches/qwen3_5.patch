@@ -1,0 +1,66 @@
+--- a/qwen3_5/configuration_qwen3_5.py
++++ b/qwen3_5/configuration_qwen3_5.py
+@@ -14,15 +14,21 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ from huggingface_hub.dataclasses import strict
+-
+ from transformers.configuration_utils import PreTrainedConfig
+ from transformers.modeling_rope_utils import RopeParameters
+ from transformers.utils import auto_docstring
+ 
++from gptqmodel_torch.deltanet_config import DeltaNetConfig
++
++from ...configuration import ModelingConfig
++from ...configuration_group import GroupedConfigMixin
++from ..classification_config import DefaultClassifierDropoutConfig
++from ..configuration_vision_geometry import AxialVisionConfig
++
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen3.5-27B")
+ @strict
+-class Qwen3_5TextConfig(PreTrainedConfig):
++class Qwen3_5TextConfig(GroupedConfigMixin, DefaultClassifierDropoutConfig):
+     r"""
+     linear_conv_kernel_dim (`int`, *optional*, defaults to 4):
+         Kernel size of the convolution used in linear attention layers.
+@@ -49,7 +55,13 @@
+     ```
+     """
+ 
++    DeltaNetConfig = DeltaNetConfig
++    config_groups = {"delta_net": DeltaNetConfig}
++
+     model_type = "qwen3_5_text"
++    mlp_only_layers: tuple[int, ...] | list[int] = ()
++    decoder_sparse_step: int = 1
++    num_experts: int = 0
+ 
+     base_model_tp_plan = {
+         "layers.*.self_attn.q_proj": "colwise",
+@@ -116,7 +128,7 @@
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen3.5-27B")
+ @strict
+-class Qwen3_5VisionConfig(PreTrainedConfig):
++class Qwen3_5VisionConfig(AxialVisionConfig, ModelingConfig):
+     r"""
+     out_hidden_size (`int`, *optional*, defaults to 3584):
+         The output hidden size of the vision model.
+@@ -130,6 +142,7 @@
+     attribute_map = {"num_attention_heads": "num_heads", "num_hidden_layers": "depth"}
+ 
+     depth: int = 27
++    deepstack_visual_indexes: list[int] | tuple[int, ...] = ()
+     hidden_size: int = 1152
+     hidden_act: str = "gelu_pytorch_tanh"
+     intermediate_size: int = 4304
+@@ -146,7 +159,7 @@
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen3.5-27B")
+ @strict
+-class Qwen3_5Config(PreTrainedConfig):
++class Qwen3_5Config(ModelingConfig):
+     r"""
+     Example:
+ 

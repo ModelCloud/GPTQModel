@@ -1,0 +1,39 @@
+--- a/deepseek_v32/configuration_deepseek_v32.py
++++ b/deepseek_v32/configuration_deepseek_v32.py
+@@ -15,13 +15,15 @@
+ # limitations under the License.
+ from huggingface_hub.dataclasses import strict
+ 
+-from transformers.configuration_utils import PreTrainedConfig
+ from transformers.utils import auto_docstring
++
++from ...configuration import ModelingConfig
++from ..mlp_schedule import DensePrefixMLPConfig
+ 
+ 
+ @auto_docstring(checkpoint="deepseek-ai/DeepSeek-V3.2-Exp")
+ @strict
+-class DeepseekV32Config(PreTrainedConfig):
++class DeepseekV32Config(DensePrefixMLPConfig, ModelingConfig):
+     r"""
+     n_group (`int`, *optional*, defaults to 1):
+         Number of groups for routed experts.
+@@ -76,6 +78,7 @@
+ 
+     attribute_map = {"num_local_experts": "n_routed_experts"}
+ 
++    rope_interleave: bool | None = True
+     vocab_size: int = 129280
+     hidden_size: int = 7168
+     intermediate_size: int = 18432
+@@ -122,10 +125,6 @@
+         # RoPE applies only to the rope slice, so point `head_dim` at it: the inherited (Llama) rotary
+         # embedding reads `config.head_dim` and then computes the right frequencies with no override needed.
+         self.head_dim = self.qk_rope_head_dim
+-        # MLP layer types: the first `first_k_dense_replace` layers are dense, the rest are MoE.
+-        if self.mlp_layer_types is None:
+-            n_dense = min(self.first_k_dense_replace, self.num_hidden_layers)
+-            self.mlp_layer_types = ["dense"] * n_dense + ["sparse"] * (self.num_hidden_layers - n_dense)
+         # Every layer is DSA — drives cache-class dispatch.
+         if self.layer_types is None:
+             self.layer_types = ["indexed_attention"] * self.num_hidden_layers

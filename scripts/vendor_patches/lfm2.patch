@@ -1,0 +1,50 @@
+--- a/lfm2/configuration_lfm2.py
++++ b/lfm2/configuration_lfm2.py
+@@ -16,15 +16,16 @@
+ 
+ 
+ from huggingface_hub.dataclasses import strict
+-
+-from transformers.configuration_utils import PreTrainedConfig
+ from transformers.modeling_rope_utils import RopeParameters
+ from transformers.utils import auto_docstring
++
++from ...configuration import ModelingConfig
++from ..liquid_config import LiquidDecoderConfig
+ 
+ 
+ @auto_docstring(checkpoint="LiquidAI/LFM2-1.2B")
+ @strict
+-class Lfm2Config(PreTrainedConfig):
++class Lfm2Config(LiquidDecoderConfig, ModelingConfig):
+     r"""
+     conv_bias (`bool`, *optional*, defaults to `False`):
+         Whether to use bias in the conv layers.
+@@ -62,6 +63,13 @@
+     intermediate_size: int = 12288
+     num_hidden_layers: int = 32
+     num_attention_heads: int = 32
++    head_dim: int | None = None
++    num_attention_heads_per_layer: list[int] | None = None
++    sliding_window: int | None = None
++    attention_bias: bool = False
++    gating: bool | str = False
++    use_sandwich_norm: bool = False
++    attention_dropout: float | int = 0.0
+     num_key_value_heads: int = 8
+     max_position_embeddings: int = 128_000
+     initializer_range: float = 0.02
+@@ -80,6 +88,13 @@
+     full_attn_idxs: list[int] | None = None
+     layer_types: list[str] | None = None
+ 
++    @classmethod
++    def from_dict(cls, config_dict, **kwargs):
++        if "intermediate_size" in kwargs and "block_ff_dim" in config_dict:
++            config_dict = dict(config_dict)
++            del config_dict["block_ff_dim"]
++        return super().from_dict(config_dict, **kwargs)
++
+     def __post_init__(self, **kwargs):
+         if self.layer_types is None:
+             self.full_attn_idxs = (

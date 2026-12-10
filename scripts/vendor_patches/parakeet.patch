@@ -1,0 +1,67 @@
+--- a/parakeet/configuration_parakeet.py
++++ b/parakeet/configuration_parakeet.py
+@@ -15,14 +15,15 @@
+ # limitations under the License.
+ 
+ from huggingface_hub.dataclasses import strict
+-
+ from transformers.configuration_utils import PreTrainedConfig
+ from transformers.utils import auto_docstring
+ 
++from ...configuration import ModelingConfig
++
+ 
+ @auto_docstring(checkpoint="nvidia/parakeet-ctc-1.1b")
+ @strict
+-class ParakeetEncoderConfig(PreTrainedConfig):
++class ParakeetEncoderConfig(ModelingConfig):
+     r"""
+     convolution_bias (`bool`, *optional*, defaults to `True`):
+         Whether to use bias in convolutions of the conformer's convolution module.
+@@ -61,6 +62,7 @@
+     model_type = "parakeet_encoder"
+ 
+     hidden_size: int = 1024
++    projection_hidden_size: int = 4096
+     num_hidden_layers: int = 24
+     num_attention_heads: int = 8
+     intermediate_size: int = 4096
+@@ -89,7 +91,7 @@
+ 
+ @auto_docstring(checkpoint="nvidia/parakeet-ctc-1.1b")
+ @strict
+-class ParakeetCTCConfig(PreTrainedConfig):
++class ParakeetCTCConfig(ModelingConfig):
+     r"""
+     ctc_loss_reduction (`str`, *optional*, defaults to `"mean"`):
+         Specifies the reduction to apply to the output of `torch.nn.CTCLoss`. Only relevant when training an
+@@ -132,7 +134,7 @@
+ 
+ @auto_docstring(checkpoint="nvidia/parakeet-rnnt-0.6b")
+ @strict
+-class ParakeetRNNTConfig(PreTrainedConfig):
++class ParakeetRNNTConfig(ModelingConfig):
+     r"""
+     decoder_hidden_size (`int`, *optional*, defaults to 640):
+         Hidden size of the LSTM prediction network and joint network.
+@@ -161,6 +163,7 @@
+     """
+ 
+     model_type = "parakeet_rnnt"
++    durations: list[int] | tuple[int, ...] = ()
+     sub_configs_defaults = {"encoder_config": ParakeetEncoderConfig}
+ 
+     vocab_size: int = 8193
+--- a/parakeet/generation_parakeet.py
++++ b/parakeet/generation_parakeet.py
+@@ -289,8 +289,8 @@
+ 
+         # Advance encoder frame pointer by the predicted duration
+         logits = outputs.logits[:, -1, :]
+-        tokens = logits[:, : self.config.vocab_size].argmax(dim=-1)
+-        durations = logits[:, self.config.vocab_size :].argmax(dim=-1)
++        tokens = logits[:, : self.config.vocab].argmax(dim=-1)
++        durations = logits[:, self.config.vocab :].argmax(dim=-1)
+ 
+         # Only force forward progress (duration >= 1) for blank predictions;
+         blank_mask = tokens == self.config.blank_token_id

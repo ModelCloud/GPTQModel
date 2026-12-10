@@ -1,0 +1,79 @@
+--- a/deepseek_ocr2/configuration_deepseek_ocr2.py
++++ b/deepseek_ocr2/configuration_deepseek_ocr2.py
+@@ -15,15 +15,19 @@
+ # limitations under the License.
+ 
+ from huggingface_hub.dataclasses import strict
+-
+ from transformers.configuration_utils import PreTrainedConfig
+ from transformers.modeling_rope_utils import RopeParameters
+ from transformers.utils import auto_docstring
+ 
+-
+-@auto_docstring(checkpoint="deepseek-community/DeepSeek-OCR-2")
+-@strict
+-class DeepseekOcr2SamVisionConfig(PreTrainedConfig):
++from ...configuration import ModelingConfig
++from ..decoder_geometry import InferredHeadDim
++
++from ..mlp_schedule import DensePrefixMLPConfig
++
++
++@auto_docstring(checkpoint="deepseek-community/DeepSeek-OCR-2")
++@strict
++class DeepseekOcr2SamVisionConfig(ModelingConfig):
+     r"""
+     output_channels (`int`, *optional*, defaults to 256):
+         The number of output channels in the SAM neck.
+@@ -71,7 +75,7 @@
+ 
+ @auto_docstring(checkpoint="deepseek-community/DeepSeek-OCR-2")
+ @strict
+-class DeepseekOcr2VisionEncoderConfig(PreTrainedConfig):
++class DeepseekOcr2VisionEncoderConfig(InferredHeadDim, ModelingConfig):
+     r"""
+     Example:
+ 
+@@ -105,6 +109,7 @@
+     intermediate_size: int = 22016
+     num_hidden_layers: int = 32
+     num_attention_heads: int = 32
++    head_dim: int | None = None
+     num_key_value_heads: int | None = 32
+     hidden_act: str = "silu"
+     max_position_embeddings: int = 32768
+@@ -142,7 +147,7 @@
+ 
+ @auto_docstring(checkpoint="deepseek-community/DeepSeek-OCR-2")
+ @strict
+-class DeepseekOcr2VisionConfig(PreTrainedConfig):
++class DeepseekOcr2VisionConfig(ModelingConfig):
+     r"""
+     sam_config (`dict` or `DeepseekOcr2SamVisionConfig`, *optional*):
+         Configuration for the SAM vision encoder. Defaults to `DeepseekOcr2SamVisionConfig()`.
+@@ -162,7 +167,7 @@
+ 
+ @auto_docstring(checkpoint="deepseek-community/DeepSeek-OCR-2")
+ @strict
+-class DeepseekOcr2TextConfig(PreTrainedConfig):
++class DeepseekOcr2TextConfig(DensePrefixMLPConfig, ModelingConfig):
+     r"""
+     n_group (`int`, *optional*):
+         Number of groups for grouped top-k expert routing.
+@@ -193,6 +198,7 @@
+         "norm": (["hidden_states"], ["hidden_states"]),
+     }
+ 
++    first_k_dense_replace: int = 1
+     vocab_size: int = 102400
+     hidden_size: int = 4096
+     intermediate_size: int = 11008
+@@ -252,7 +258,7 @@
+ 
+ @auto_docstring(checkpoint="deepseek-community/DeepSeek-OCR-2")
+ @strict
+-class DeepseekOcr2Config(PreTrainedConfig):
++class DeepseekOcr2Config(ModelingConfig):
+     r"""
+     vision_config (`dict` or `DeepseekOcr2VisionConfig`, *optional*):
+         Configuration for the vision encoders. Defaults to `DeepseekOcr2VisionConfig()`.

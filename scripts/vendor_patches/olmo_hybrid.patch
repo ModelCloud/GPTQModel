@@ -1,0 +1,59 @@
+--- a/olmo_hybrid/configuration_olmo_hybrid.py
++++ b/olmo_hybrid/configuration_olmo_hybrid.py
+@@ -15,16 +15,20 @@
+ # limitations under the License.
+ 
+ from huggingface_hub.dataclasses import strict
+-
+-from transformers.configuration_utils import PreTrainedConfig
+ from transformers.modeling_rope_utils import RopeParameters
+ from transformers.utils import auto_docstring
+ from transformers.utils.type_validators import interval
+ 
++from gptqmodel_torch.deltanet_config import OlmoDeltaNetConfig
++
++from ...configuration import ModelingConfig
++from ...configuration_group import GroupedConfigMixin
++from ..decoder_geometry import InferredHeadDim
++
+ 
+ @auto_docstring(checkpoint="allenai/Olmo-Hybrid-7B")
+ @strict
+-class OlmoHybridConfig(PreTrainedConfig):
++class OlmoHybridConfig(GroupedConfigMixin, InferredHeadDim, ModelingConfig):
+     r"""
+     linear_num_key_heads (`int`, *optional*):
+         Number of key heads for the linear attention layers. Defaults to `num_attention_heads`.
+@@ -66,6 +70,9 @@
+     ```
+     """
+ 
++    DeltaNetConfig = OlmoDeltaNetConfig
++    config_groups = {"delta_net": DeltaNetConfig}
++
+     model_type = "olmo_hybrid"
+     base_model_tp_plan = {
+         "layers.*.self_attn.q_proj": "colwise_gather_output",  # we need to replicate here due to the added norm on q and k
+@@ -87,6 +94,7 @@
+     intermediate_size: int = 11008
+     num_hidden_layers: int = 32
+     num_attention_heads: int = 30
++    head_dim: int | None = None
+     num_key_value_heads: int | None = None
+     hidden_act: str = "silu"
+     max_position_embeddings: int = 65536
+@@ -124,14 +132,6 @@
+             if "full_attention" not in self.layer_types:
+                 self.layer_types[-1] = "full_attention"
+ 
+-        if self.linear_num_key_heads is None:
+-            self.linear_num_key_heads = self.num_attention_heads
+-        if self.linear_num_value_heads is None:
+-            self.linear_num_value_heads = self.num_attention_heads
+-        if self.linear_key_head_dim is None:
+-            self.linear_key_head_dim = int(0.75 * self.hidden_size / self.linear_num_key_heads)
+-        if self.linear_value_head_dim is None:
+-            self.linear_value_head_dim = 2 * self.linear_key_head_dim
+         if self.num_key_value_heads is None:
+             self.num_key_value_heads = self.num_attention_heads
+ 

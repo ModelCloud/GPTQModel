@@ -1,0 +1,19 @@
+--- a/bart/configuration_bart.py
++++ b/bart/configuration_bart.py
+@@ -17,13 +17,14 @@
+ 
+ from huggingface_hub.dataclasses import strict
+ 
+-from transformers.configuration_utils import PreTrainedConfig
+ from transformers.utils import auto_docstring
++
++from ...configuration import ModelingConfig
+ 
+ 
+ @auto_docstring(checkpoint="facebook/bart-large")
+ @strict
+-class BartConfig(PreTrainedConfig):
++class BartConfig(ModelingConfig):
+     r"""
+     Example:
+ 

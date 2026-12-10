@@ -1,0 +1,49 @@
+--- a/qwen3_vl/configuration_qwen3_vl.py
++++ b/qwen3_vl/configuration_qwen3_vl.py
+@@ -14,15 +14,17 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ from huggingface_hub.dataclasses import strict
+-
+ from transformers.configuration_utils import PreTrainedConfig
+ from transformers.modeling_rope_utils import RopeParameters
+ from transformers.utils import auto_docstring
+ 
++from ...configuration import ModelingConfig
++from ..configuration_vision_geometry import AxialVisionConfig
++
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen3-VL-4B-Instruct")
+ @strict
+-class Qwen3VLVisionConfig(PreTrainedConfig):
++class Qwen3VLVisionConfig(AxialVisionConfig, ModelingConfig):
+     r"""
+     out_hidden_size (`int`, *optional*, defaults to 3584):
+         The output hidden size of the vision model.
+@@ -55,7 +57,7 @@
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen3-VL-4B-Instruct")
+ @strict
+-class Qwen3VLTextConfig(PreTrainedConfig):
++class Qwen3VLTextConfig(ModelingConfig):
+     r"""
+     Example:
+ 
+@@ -84,6 +86,8 @@
+     num_hidden_layers: int = 32
+     num_attention_heads: int = 32
+     num_key_value_heads: int | None = 32
++    attribute_map = {"attention_head_dim": "head_dim"}
++
+     head_dim: int = 128
+     hidden_act: str = "silu"
+     max_position_embeddings: int = 128000
+@@ -104,7 +108,7 @@
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen3-VL-4B-Instruct")
+ @strict
+-class Qwen3VLConfig(PreTrainedConfig):
++class Qwen3VLConfig(ModelingConfig):
+     r"""
+     Example:
+ 

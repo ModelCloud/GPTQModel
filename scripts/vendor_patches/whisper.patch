@@ -1,0 +1,85 @@
+--- a/whisper/configuration_whisper.py
++++ b/whisper/configuration_whisper.py
+@@ -17,8 +17,9 @@
+ 
+ from huggingface_hub.dataclasses import strict
+ 
+-from transformers.configuration_utils import PreTrainedConfig
+ from transformers.utils import auto_docstring
++
++from ...configuration import ModelingConfig
+ 
+ 
+ # fmt: off
+@@ -49,7 +50,7 @@
+ 
+ @auto_docstring(checkpoint="openai/whisper-tiny")
+ @strict
+-class WhisperConfig(PreTrainedConfig):
++class WhisperConfig(ModelingConfig):
+     r"""
+     max_source_positions (`int`, *optional*, defaults to 1500):
+         The maximum sequence length of log-mel filter-bank features that this model might ever be used with.
+--- a/whisper/feature_extraction_whisper.py
++++ b/whisper/feature_extraction_whisper.py
+@@ -139,35 +139,11 @@
+         Compute the log-mel spectrogram of the audio using PyTorch's GPU-accelerated STFT implementation with batching,
+         yielding results similar to cpu computing with 1e-5 tolerance.
+         """
+-        waveform = torch.from_numpy(waveform).to(device, torch.float32)
+-        window = torch.hann_window(self.n_fft, device=device)
+-
+-        # Note: it would be better to dither the chunked waveform,
+-        # so overlapping signal does not get the same dithering.
+-        # But, chunking is happening inside pytorch, so it is here.
+-        if self.dither != 0.0:
+-            waveform += self.dither * torch.randn(waveform.shape, dtype=waveform.dtype, device=waveform.device)
+-
+-        stft = torch.stft(waveform, self.n_fft, self.hop_length, window=window, return_complex=True)
+-        # `stft[..., :-1]` is a non-contiguous view; on some CPU backends the
+-        # downstream `mel_filters.T @ magnitudes` matmul hits a slow strided
+-        # path (observed ~8x slower). Forcing contiguity here is cheap and
+-        # keeps the matmul on the fast path.
+-        magnitudes = (stft[..., :-1].abs() ** 2).contiguous()
+-
+-        mel_filters = torch.from_numpy(self.mel_filters).to(device, torch.float32)
+-        mel_spec = mel_filters.T @ magnitudes
+-
+-        log_spec = torch.clamp(mel_spec, min=1e-10).log10()
+-        if waveform.dim() == 2:
+-            max_val = log_spec.max(dim=2, keepdim=True)[0].max(dim=1, keepdim=True)[0]
+-            log_spec = torch.maximum(log_spec, max_val - 8.0)
+-        else:
+-            log_spec = torch.maximum(log_spec, log_spec.max() - 8.0)
+-        log_spec = (log_spec + 4.0) / 4.0
+-        if device != "cpu":
+-            log_spec = log_spec.detach().cpu()
+-        return log_spec.numpy()
++        from gptqmodel_torch.whisper_audio import whisper_log_mel
++
++        samples = torch.from_numpy(waveform).to(device, torch.float32)
++        filters = torch.from_numpy(self.mel_filters)
++        return whisper_log_mel(samples, filters, self.n_fft, self.hop_length, self.dither).detach().cpu().numpy()
+ 
+     @staticmethod
+     # Copied from gptqmodel.models.ports.native.wav2vec2.feature_extraction_wav2vec2.Wav2Vec2FeatureExtractor.zero_mean_unit_var_norm
+--- a/whisper/generation_whisper.py
++++ b/whisper/generation_whisper.py
+@@ -1096,7 +1096,7 @@
+                     i,
+                     logits_processor,
+                     generation_config,
+-                    self.config.vocab_size,
++                    self.config.vocab,
+                     temperature,
+                 )
+ 
+@@ -1430,7 +1430,7 @@
+             # BC for models missing the `no_timestamps_token_id` in the generation config when generating short-form
+             # with no timestamps. We set the timestamp begin token larger than the vocab size, such that the
+             # timestamp condition is never met in the decoding loop
+-            timestamp_begin = self.config.vocab_size + 1
++            timestamp_begin = self.config.vocab + 1
+ 
+         return timestamp_begin
+ 
