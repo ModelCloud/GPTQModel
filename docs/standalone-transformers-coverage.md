@@ -374,6 +374,14 @@ Pass the native processor's flat `pixel_values`, `image_grid_thw`, and per-patch
 
 GPTQ calibration accepts unpadded token IDs and mappings with those prepared media tensors. Conversion copies the processor and tokenizer assets and the optional `streammind_gate.safetensors` file. Raw media preparation, neural-codec processing, and StreamMind gate execution are outside this standalone route.
 
+## Decode Muse Glimmer text, images and video
+
+The `muse_glimmer` route packs 416 language projections in AWQ GEMM or GPTQ v2 and keeps the vision tower and adapter in floating point. The two published BF16 shards contain 1,436 tensors. The name and shape map has SHA-256 `f1e91a76b9a02f0865ae7722a4b4227e3899075b65192aa8739b8dda16d91363`. [Pinned Muse Glimmer release](https://huggingface.co/meta-models/Muse-Glimmer-30B/tree/1297fd7dfeac4598948a5d15886968435c81c2b7)
+
+Pass flattened raster-order `pixel_values` and `image_grid_thw` for images, or `pixel_values_videos` and `video_grid_thw` for video. Use one `[frames, height, width]` patch grid per item and expand each item to `frames * height * width / 4` image or video placeholders. Continuous dispatch accepts the same prepared fields in `processor_inputs`. Media requests keep their KV private, and text requests can reuse radix pages for both sliding and full attention.
+
+For activation-calibrated GPTQ, pass unpadded token IDs or mappings containing those prepared inputs as `calibration_data`. Raw media preprocessing and DFlash speculative decoding require a separate route.
+
 ## Decode original InternVL chat checkpoints
 
 Use the `internvl_chat` route for the OpenGVLab `InternVLChatModel` checkpoint layout.

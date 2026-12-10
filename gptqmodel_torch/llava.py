@@ -149,14 +149,17 @@ class _ClipVision(nn.Module):
 
 
 class _Projector(nn.Module):
+    input_projection = "linear_1"
+    output_projection = "linear_2"
+
     def __init__(self, in_features, width, bias, activation, *, out_features=None):
         super().__init__()
-        self.linear_1 = nn.Linear(in_features, width, bias=bias)
-        self.linear_2 = nn.Linear(width, width if out_features is None else out_features, bias=bias)
+        self.add_module(self.input_projection, nn.Linear(in_features, width, bias=bias))
+        self.add_module(self.output_projection, nn.Linear(width, width if out_features is None else out_features, bias=bias))
         self.activate = _activation(activation)
 
     def forward(self, x):
-        return self.linear_2(self.activate(self.linear_1(x)))
+        return getattr(self, self.output_projection)(self.activate(getattr(self, self.input_projection)(x)))
 
 
 @dataclass

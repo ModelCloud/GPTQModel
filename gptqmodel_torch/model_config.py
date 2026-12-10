@@ -288,6 +288,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         "mimo": "MiMo",
         "mimo_v2": "MiMoV2",
         "mimo_v2_flash": "MiMoV2Flash",
+        "muse_glimmer_text": "MuseGlimmerText",
         "qwen2_moe": "Qwen2Moe",
         "qwen3_moe": "Qwen3Moe",
         "klear": "KlearMoe",
@@ -316,7 +317,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
     mixed_schedule = family in ("afmoe", "exaone_moe", "ergo") or family in (
         "cohere2", "cohere2_moe", "cohere_compass_text", "cwm", "granite_swa", "granitemoe_swa", "mellum",
         "dots1", "laguna", "gpt_oss", "dory", "flint", "mimo_v2", "mimo_v2_flash", "beam", "hy_v3", "ricursive",
-        "spark2_5", "ouro", "olmo3", "inkling2_text", "inkling2_loop_text",
+        "spark2_5", "ouro", "olmo3", "inkling2_text", "inkling2_loop_text", "muse_glimmer_text",
     )
     uses_qwen_windows = family in ("brumby", "mimo", "qwen2", "qwen2_moe", "qwen3")
     if not isinstance(config, dict) or config.get("model_type") != family:
@@ -369,7 +370,10 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
             )
         )
         or config.get("attention_logit_softcapping")
-        or (family not in ("beam", "nanochat", "inkling2_text", "inkling2_loop_text") and config.get("final_logit_softcapping"))
+        or (
+            family not in ("beam", "nanochat", "inkling2_text", "inkling2_loop_text", "muse_glimmer_text")
+            and config.get("final_logit_softcapping")
+        )
     ):
         raise ValueError(f"Unsupported {title} decoder configuration")
     if config.get("pretraining_tp", 1) != 1:

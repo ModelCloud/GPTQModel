@@ -679,6 +679,10 @@ _CALIBRATION_PLANS["molmo3"] = replace(_GATED, layers="model.language_model.laye
 _CALIBRATION_PLANS["mage_vl"] = replace(
     _GATED, layers="model.language_model.layers", extra_embeddings=("model.visual",), prepared_media=True,
 )
+_CALIBRATION_PLANS["muse_glimmer"] = CalibrationPlan(
+    ((*_GROUPS[0], "self_attn.gate_proj"), *_GROUPS[1:]), layers="model.language_model.layers",
+    extra_embeddings=("model.vision_tower", "model.vision_adapter", "model.vision_projection"), prepared_media=True,
+)
 _CALIBRATION_PLANS.update(dict.fromkeys(("deci", "nemotron-nas"), _DeciPlan()))
 _CALIBRATION_PLANS.update(dict.fromkeys(("lfm2", "lfm3"), _LfmPlan()))
 _CALIBRATION_PLANS.update(dict.fromkeys(("apertus", "apertus1p5_text", "arcee", "jais2", "nemotron"), _TWO_PROJECTION))
