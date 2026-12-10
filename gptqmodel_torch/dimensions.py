@@ -9,6 +9,7 @@ from .deltanet_config import AgnesDeltaNetConfig, DeltaNetConfig, LaraDeltaNetCo
 from .gemma3n_altup_config import AltUpConfig
 from .gemma_ple_config import GemmaPleConfig
 from .nanbeige_ngram_config import NgramEmbeddingConfig
+from .qwen4_indexer_config import MoeQwen4IndexerConfig, Qwen4IndexerConfig, RoutedQwen4IndexerConfig
 from .qwen4_ple_config import QWEN4_TEXT_FAMILIES, QWEN4_TEXT_TYPES, checkpoint_qwen4_ple, normalize_qwen4_ple
 from .reformer_config import AxialPositionConfig
 
@@ -133,6 +134,15 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
     family = family or config.get("model_type")
     if family in QWEN4_TEXT_FAMILIES or family in QWEN4_TEXT_TYPES and "text_config" not in config:
         result = checkpoint_qwen4_ple(config, source=source) if checkpoint else normalize_qwen4_ple(config)
+        text_family = QWEN4_TEXT_TYPES.get(family, family)
+        indexer_type = Qwen4IndexerConfig
+        if text_family in {"qwen4_moe_text", "qwen4_exp_text"}:
+            indexer_type = RoutedQwen4IndexerConfig
+            if text_family == "qwen4_moe_text" and parent in QWEN4_TEXT_TYPES:
+                indexer_type = MoeQwen4IndexerConfig
+        if isinstance(result.get("indexer"), Qwen4IndexerConfig):
+            indexer_type = type(result["indexer"])
+        indexer_type.translate(result, "indexer", checkpoint=checkpoint, source=source)
     delta_family = QWEN4_TEXT_TYPES.get(family, family) if "text_config" not in result else family
     if delta_family in _DELTA_NET_FAMILIES:
         _DELTA_NET_FAMILIES[delta_family].translate(result, "delta_net", checkpoint=checkpoint, source=source)
@@ -210,12 +220,18 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
         if isinstance(result[key], dict):
             section = source.get(key) if source is not None else None
             child_family = child_layer_field = None
+            child_parent = family
             if key == "text_config" and family == "deepseek_v41":
                 child_family = "deepseek_v41_text"
             elif key == "text_config" and family in ("gemma3n", "gemma4", "agnes", "qwen3_5", "qwen3_5_moe"):
                 child_family = result[key].get("model_type", family + "_text")
             elif key == "text_config" and family in QWEN4_TEXT_TYPES:
                 child_family = QWEN4_TEXT_TYPES[family]
+                if child_family == "qwen4_moe_text" and (
+                    config.get("language_model_only") is True or config.get("architectures") == ["Qwen4MoeForCausalLM"]
+                ):
+                    # Text-only exports skip the multimodal preset that supplies four index heads.
+                    child_parent = None
             elif key == "llm_config" and family == "zdtaichu5_0":
                 child_family = result[key].get("model_type", "qwen3_5_text")
             elif key == "audio_config":
@@ -231,7 +247,7 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
             elif key == "thinker_config":
                 child_family = result[key].get("model_type", family)
             result[key] = _dimensions(
-                result[key], checkpoint, section if isinstance(section, dict) else None, child_family, child_layer_field, key, family,
+                result[key], checkpoint, section if isinstance(section, dict) else None, child_family, child_layer_field, key, child_parent,
             )
     return result
 

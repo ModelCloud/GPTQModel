@@ -83,10 +83,11 @@ class Qwen4Indexer(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.layer_idx = layer_idx
-        self.head_dim = config.indexer_head_dim
-        self.group_size = config.indexer_compress_ratio
-        self.group_budget = config.indexer_budget // self.group_size
-        self.index_qk_proj = nn.Linear(config.hidden_size, (config.indexer_n_heads + 1) * self.head_dim, bias=False)
+        indexer = config.indexer
+        self.head_dim = indexer.head_dim
+        self.group_size = indexer.compress_ratio
+        self.group_budget = indexer.group_budget
+        self.index_qk_proj = nn.Linear(config.hidden_size, (indexer.heads + 1) * self.head_dim, bias=False)
         self.q_layernorm = Qwen4ExpTextRMSNorm(self.head_dim, eps=config.rms_norm_eps)
         self.k_layernorm = Qwen4ExpTextRMSNorm(self.head_dim, eps=config.rms_norm_eps)
 

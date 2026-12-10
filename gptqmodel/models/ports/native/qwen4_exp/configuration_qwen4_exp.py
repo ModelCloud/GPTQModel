@@ -19,6 +19,7 @@ from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
 from gptqmodel_torch.deltanet_config import DeltaNetConfig
+from gptqmodel_torch.qwen4_indexer_config import Qwen4IndexerConfig
 from gptqmodel_torch.qwen4_ple_config import Qwen4PLEConfig
 
 from ...configuration import ModelingConfig
@@ -81,7 +82,8 @@ class Qwen4ExpTextConfig(GroupedConfigMixin, ModelingConfig):
     engram_bits: int | None = None
     PleConfig = Qwen4PLEConfig
     DeltaNetConfig = DeltaNetConfig
-    config_groups = {"ple": PleConfig, "delta_net": DeltaNetConfig}
+    IndexerConfig = Qwen4IndexerConfig
+    config_groups = {"ple": PleConfig, "delta_net": DeltaNetConfig, "indexer": IndexerConfig}
 
     model_type = "qwen4_exp_text"
     base_model_tp_plan = {
@@ -207,30 +209,15 @@ class Qwen4ExpTextConfig(GroupedConfigMixin, ModelingConfig):
             )
         if self.moe_intermediate_size <= 0 or self.shared_expert_intermediate_size <= 0:
             raise ValueError("moe_intermediate_size and shared_expert_intermediate_size must be > 0.")
-        qsa_fields = (
-            "indexer_n_heads",
-            "indexer_kv_heads",
-            "indexer_head_dim",
-            "indexer_budget",
-            "indexer_compress_ratio",
-        )
-        qsa_values = {name: getattr(self, name) for name in qsa_fields}
-        if any(value is not None for value in qsa_values.values()):
-            missing = [name for name, value in qsa_values.items() if value is None]
-            if missing:
-                raise ValueError(f"QSA config is missing required fields: {missing}.")
-            if any(value <= 0 for value in qsa_values.values()):
-                raise ValueError(f"QSA config values must be positive: {qsa_values}.")
-            if self.indexer_kv_heads != 1:
-                raise ValueError("Qwen4-Exp QSA requires indexer_kv_heads=1.")
-            if self.indexer_budget % self.indexer_compress_ratio != 0:
-                raise ValueError("indexer_budget must be divisible by indexer_compress_ratio.")
+        indexer = self.IndexerConfig.from_config(vars(self), "indexer")
+        if any(value is not None for value in vars(indexer).values()):
+            indexer.validate()
             partial_rotary_factor = (self.rope_parameters or {}).get("partial_rotary_factor", 1.0)
             rotary_dim = int(self.head_dim * partial_rotary_factor)
-            if rotary_dim > self.indexer_head_dim:
+            if rotary_dim > indexer.head_dim:
                 raise ValueError(
                     f"Qwen4-Exp attention RoPE dimensions must fit the QSA index head: rotary_dim={rotary_dim}, "
-                    f"indexer_head_dim={self.indexer_head_dim}."
+                    f"indexer_head_dim={indexer.head_dim}."
                 )
 
         if self.ple_layer_ids:

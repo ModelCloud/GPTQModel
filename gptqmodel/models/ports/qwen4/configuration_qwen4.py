@@ -4,6 +4,7 @@
 from transformers import PreTrainedConfig
 
 from gptqmodel_torch.deltanet_config import DeltaNetConfig
+from gptqmodel_torch.qwen4_indexer_config import Qwen4IndexerConfig
 from gptqmodel_torch.qwen4_ple_config import Qwen4PLEConfig
 
 from ..configuration import ModelingConfig
@@ -14,7 +15,8 @@ from ..native.qwen4_exp.configuration_qwen4_exp import Qwen4ExpVisionConfig
 class Qwen4TextConfig(GroupedConfigMixin, ModelingConfig):
     PleConfig = Qwen4PLEConfig
     DeltaNetConfig = DeltaNetConfig
-    config_groups = {"ple": PleConfig, "delta_net": DeltaNetConfig}
+    IndexerConfig = Qwen4IndexerConfig
+    config_groups = {"ple": PleConfig, "delta_net": DeltaNetConfig, "indexer": IndexerConfig}
 
     model_type = "qwen4_text"
     engram_bits: int | None = None

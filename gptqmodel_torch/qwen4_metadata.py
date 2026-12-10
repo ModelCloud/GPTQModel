@@ -8,6 +8,7 @@ from typing import Any
 from .deltanet_config import DeltaNetConfig
 from .dimensions import checkpoint_dimensions
 from .model_config import _positive_float, _positive_int
+from .qwen4_indexer_config import Qwen4IndexerConfig
 from .qwen4_ple_config import QWEN4_TEXT_TYPES, checkpoint_qwen4_ple
 
 
@@ -77,6 +78,7 @@ def is_qwen4_35b_config(config: Any) -> bool:
     text = _text_config_of(config)
     if isinstance(text, dict):
         text = checkpoint_qwen4_ple(checkpoint_dimensions(text))
+        Qwen4IndexerConfig.translate(text, "indexer", checkpoint=True)
         DeltaNetConfig.translate(text, "delta_net", checkpoint=True)
     checks = {
         **QWEN4_35B_TEXT_CONFIG,
@@ -131,6 +133,7 @@ def normalize_qwen4_text_config(config):
         [architecture],
     ):
         raise ValueError("Expected a Qwen4 text causal LM")
+    indexer = config["indexer"]
     if routed:
         for key in (
             "experts",
@@ -141,7 +144,7 @@ def normalize_qwen4_text_config(config):
             _positive_int(config.get(key), key)
         if config["experts_per_token"] > config["experts"]:
             raise ValueError("num_experts_per_tok exceeds num_experts")
-        if not config.get("indexer_n_heads"):
+        if not indexer.heads:
             raise ValueError("Qwen4 routed text requires indexed attention")
         if config["ple"].engram_bits is not None:
             raise ValueError("Expected floating-point Qwen4 PLE embeddings")
@@ -162,17 +165,9 @@ def normalize_qwen4_text_config(config):
     if config["hidden_act"] != "silu" or config.get("output_gate_type") not in (None, "sigmoid", "silu"):
         raise ValueError("Unsupported Qwen4 activation")
     config["output_gate_type"] = config.get("output_gate_type") or config["hidden_act"]
-    defaults = {
-        "head_dim": 256,
-        "indexer_n_heads": 16,
-        "indexer_head_dim": 256,
-        "indexer_budget": 2048,
-        "indexer_compress_ratio": 4,
-        "hc_count": 4,
-        "hc_lowrank": 320,
-    }
-    for name, default in defaults.items():
+    for name, default in (("head_dim", 256), ("hc_count", 4), ("hc_lowrank", 320)):
         _positive_int(config.setdefault(name, default), name)
+    indexer.validate()
     for name in (
         "vocab",
         "hidden_size",
@@ -184,15 +179,10 @@ def normalize_qwen4_text_config(config):
     if not routed:
         _positive_int(config.get("intermediate_size"), "intermediate_size")
     _positive_float(config.setdefault("rms_norm_eps", 1e-6), "rms_norm_eps")
-    if (
-        config.get("indexer_kv_heads", 1) != 1
-        or config["attention_heads"] % config["key_value_heads"]
-    ):
+    if config["attention_heads"] % config["key_value_heads"]:
         raise ValueError("Invalid Qwen4 attention head counts")
     if config["hc_count"] < 2:
         raise ValueError("Qwen4 requires at least two residual streams")
-    if config["indexer_budget"] % config["indexer_compress_ratio"]:
-        raise ValueError("Qwen4 indexer budget must contain whole compression groups")
     count = config["layers_hidden"]
     if config.get("layer_types") is None:
         interval = _positive_int(config.get("full_attention_interval", 4), "full_attention_interval")
@@ -211,7 +201,7 @@ def normalize_qwen4_text_config(config):
     rotary_dim = int(
         config["head_dim"] * rope.get("partial_rotary_factor", config.get("partial_rotary_factor", 0.25))
     )
-    if rotary_dim % 2 or not 0 < rotary_dim <= min(config["head_dim"], config["indexer_head_dim"]):
+    if rotary_dim % 2 or not 0 < rotary_dim <= min(config["head_dim"], indexer.head_dim):
         raise ValueError("Invalid Qwen4 indexed rotary dimension")
     sections = rope.get("mrope_section", [24, 20, 20])
     theta = _positive_float(rope.get("rope_theta", config.get("rope_theta", 10000)), "rope_theta")
