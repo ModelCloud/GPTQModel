@@ -3,6 +3,7 @@
 """Normalize MiMo V2 checkpoint schedules, dimensions, and rotary parameters."""
 
 from .deepseek_config import _validate_groups
+from .mimo_projection import MiMoProjectionConfig
 from .model_config import _positive_float, _positive_int
 
 
@@ -22,16 +23,6 @@ def _layer_schedule(config, key, legacy, types, default):
     return choices
 
 
-def _attention_dimensions(config, prefix):
-    heads, kv_heads, head_dim, value_dim = (
-        _positive_int(config.get(prefix + name, config[name]), prefix + name)
-        for name in ("attention_heads", "key_value_heads", "head_dim", "v_head_dim")
-    )
-    if heads % kv_heads or head_dim % 2:
-        raise ValueError("MiMo V2 requires whole query groups and even Q/K head widths")
-    return heads, kv_heads, head_dim, value_dim
-
-
 def mimo_v2_config(config):
     settings = {
         "attention_heads": 64, "key_value_heads": 4, "head_dim": 192, "v_head_dim": 128,
@@ -49,11 +40,10 @@ def mimo_v2_config(config):
     settings["mlp_layer_types"] = _layer_schedule(
         settings, "mlp_layer_types", "moe_layer_freq", ("dense", "sparse"), ["dense", *(["sparse"] * (layers - 1))],
     )
-    dimensions = {
-        kind: _attention_dimensions(settings, "swa_" if kind == "sliding_attention" else "")
-        for kind in dict.fromkeys(settings["layer_types"])
-    }
-    settings["attention_dimensions"] = dimensions
+    if "full_attention" in settings["layer_types"]:
+        settings["full_attention"] = MiMoProjectionConfig.full_attention(settings)
+    for kind in set(settings["layer_types"]):
+        settings[kind].validate()
     window = settings.get("sliding_window_size")
     # The release counts visible previous tokens. The runtime includes the query.
     settings["sliding_window"] = settings.get("sliding_window", 129) if window is None else _positive_int(window, "sliding_window_size") + 1

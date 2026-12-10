@@ -14,6 +14,7 @@ from .gemma_ple_config import GemmaPleConfig
 from .inkling2_loop_config import InklingLoopConfig, SinglePassConfig
 from .inkling_sliding import Inkling2LoopSlidingAttentionConfig, Inkling2SlidingAttentionConfig, SlidingAttentionConfig
 from .inkling_vocabulary import INKLING_TEXT_TYPES, INKLING_VOCABULARIES
+from .mimo_projection import MiMoProjectionConfig
 from .mla_config import LATENT_PROJECTION_FAMILIES, LatentProjectionConfig
 from .nanbeige_ngram_config import NgramEmbeddingConfig
 from .qwen4_indexer_config import MoeQwen4IndexerConfig, Qwen4IndexerConfig, RoutedQwen4IndexerConfig
@@ -21,7 +22,9 @@ from .qwen4_ple_config import QWEN4_TEXT_FAMILIES, QWEN4_TEXT_TYPES, checkpoint_
 from .reformer_config import REFORMER_CONFIG_GROUPS
 
 
-_INKLING_SLIDING = {
+_SLIDING_ATTENTION = {
+    "mimo_v2": MiMoProjectionConfig,
+    "mimo_v2_flash": MiMoProjectionConfig,
     "inkling_text": SlidingAttentionConfig,
     "inkling2_text": Inkling2SlidingAttentionConfig,
     "inkling2_loop_text": Inkling2LoopSlidingAttentionConfig,
@@ -176,12 +179,13 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
             source = source.copy()
             _move(source, "vocab", "vocab_size")
         INKLING_VOCABULARIES[family].translate(result, "vocabulary", checkpoint=checkpoint, source=source)
+    if family in _SLIDING_ATTENTION:
         for wire, name in (("swa_num_attention_heads", "swa_attention_heads"), ("swa_num_key_value_heads", "swa_key_value_heads")):
             _move(result, name, wire)
             if source is not None and name in source:
                 source = source.copy()
                 _move(source, name, wire)
-        _INKLING_SLIDING[family].translate(result, "sliding_attention", checkpoint=checkpoint, source=source)
+        _SLIDING_ATTENTION[family].translate(result, "sliding_attention", checkpoint=checkpoint, source=source)
     if family in {"deepseek_v2", "deepseek_v3", "kimi_k2"}:
         selection = PackedV2ExpertSelectionConfig if family == "deepseek_v2" else ExpertSelectionConfig
         _move(result, "experts_per_token", "num_experts_per_tok")

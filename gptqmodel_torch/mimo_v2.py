@@ -43,8 +43,8 @@ class _MiMoV2FusedDecoder(_MiMoV2TextDecoder):
         # checkpoints use one canonical Q/K/V split after the fused projection.
         for index, layer in enumerate(self.model.layers):
             sizes = layer.self_attn.qkv_sizes
-            heads, kv_heads, _, _ = self.config["attention_dimensions"][layer.self_attn.kind]
-            if heads % tp or kv_heads % tp:
+            geometry = self.config[layer.self_attn.kind]
+            if geometry.attention_heads % tp or geometry.key_value_heads % tp:
                 raise ValueError("MiMo V2 Q and KV heads must divide the release tensor-parallel layout")
             widths = tuple(size // tp for size in sizes)
             rank_rows = sum(widths)
