@@ -14,7 +14,7 @@ from .deepseek_vl import _MaskedSiglipEncoder
 from .llama import _AppendCache
 from .llava import _ImageTokenDecoder, _ModalPrefill, _ModalRequest
 from .model_config import _positive_float, _positive_int, rotary_parameters
-from .phi3 import StandalonePhi3
+from .phi3 import _Phi3Backbone
 from .phi4_audio import Phi4AudioEmbedding, audio_config
 
 
@@ -198,7 +198,7 @@ class _Phi4Prefill(_ModalPrefill):
         return self.model.canonical_input_ids(torch.tensor(tokens)).tolist()
 
 
-class StandalonePhi4Media(StandalonePhi3):
+class StandalonePhi4Media(_Phi3Backbone):
     multimodal_rotary = True
     cache_class = _Phi4Cache
     processor_options = frozenset({

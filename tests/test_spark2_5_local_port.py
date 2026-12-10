@@ -26,7 +26,7 @@ def test_real_shared_mlp_inputs_and_excluded_head_gate():
     seen = {}
     handles = []
     for index, layer in enumerate(model.model.layers):
-        for name in ["mlp.gate_proj", "mlp.up_proj", "self_attn.q_k_v_proj", "self_attn.g_proj"]:
+        for name in ["mlp.gate_proj", "mlp.up_proj", "self_attn.qkv", "self_attn.g_proj"]:
             key = (index, name)
 
             def capture(module, args, key=key):
@@ -38,7 +38,7 @@ def test_real_shared_mlp_inputs_and_excluded_head_gate():
             model(torch.tensor([[3, 4, 5]]), use_cache=False)
         for index in range(2):
             assert seen[index, "mlp.gate_proj"] is seen[index, "mlp.up_proj"]
-            assert seen[index, "self_attn.q_k_v_proj"] is seen[index, "self_attn.g_proj"]
+            assert seen[index, "self_attn.qkv"] is seen[index, "self_attn.g_proj"]
     finally:
         for handle in handles:
             handle.remove()
@@ -109,7 +109,7 @@ def source_oracle(weights, config, tokens, *, padding=None, offset=0):
     for index, layer_type in enumerate(config.layer_types):
         prefix = f"model.layers.{index}."
         x = norm(hidden, prefix + "input_layernorm.weight")
-        packed = linear(x, prefix + "self_attn.q_k_v_proj")
+        packed = linear(x, prefix + "self_attn.qkv")
         q, k, v = packed.split([heads * dim, kv_heads * dim, kv_heads * dim], -1)
         q = q.reshape(batch, length, heads, dim).transpose(1, 2)
         k = k.reshape(batch, length, kv_heads, dim).transpose(1, 2)
@@ -404,7 +404,7 @@ def test_real_public_awq_scaled_all_linears_and_two_exact_reloads(tmp_path, gate
     expected = {
         f"model.layers.{i}.{name}"
         for i in range(2)
-        for name in ["self_attn.q_k_v_proj", "self_attn.out_proj", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"]
+        for name in ["self_attn.qkv", "self_attn.out_proj", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"]
     }
     assert linears == expected
     # No placeholder dense .weight is installed on packed linears by a hook.
@@ -465,7 +465,7 @@ def test_released_fp32_residual_stream_and_low_precision_projections(dtype):
     projections = []
     for layer in model.model.layers:
         handles.append(
-            layer.self_attn.q_k_v_proj.register_forward_pre_hook(
+            layer.self_attn.qkv.register_forward_pre_hook(
                 lambda module, args: projections.append(args[0].dtype)
             )
         )

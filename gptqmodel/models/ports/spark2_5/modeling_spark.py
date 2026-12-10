@@ -36,6 +36,7 @@ from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
+from gptqmodel_torch.attention_keys import FUSED_PROJECTION_ALIASES
 from gptqmodel_torch.nn import rms_norm_with_float32_gain
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 
@@ -169,7 +170,7 @@ class Spark2_5Attention(nn.Module):
         self.kv_dim = self.num_key_value_heads * self.head_dim
 
         qkv_out_dim = self.q_dim + 2 * self.kv_dim
-        self.q_k_v_proj = nn.Linear(self.hidden_size, qkv_out_dim, bias=config.attention_bias)
+        self.qkv = nn.Linear(self.hidden_size, qkv_out_dim, bias=config.attention_bias)
         self.g_proj = (
             nn.Linear(self.hidden_size, self.num_heads, bias=config.attention_bias)
             if self.headwise_attn_output_gate
@@ -189,7 +190,7 @@ class Spark2_5Attention(nn.Module):
         input_shape = hidden_states.shape[:-1]
         bsz, seq_len = input_shape
 
-        qkv = self.q_k_v_proj(hidden_states)
+        qkv = self.qkv(hidden_states)
         q = qkv[..., : self.q_dim]
         k = qkv[..., self.q_dim : self.q_dim + self.kv_dim]
         v = qkv[..., self.q_dim + self.kv_dim :]
@@ -270,7 +271,7 @@ class Spark2_5DecoderLayer(GradientCheckpointingLayer):
         residual = hidden_states
         hidden_states = self.input_layernorm(hidden_states)
         hidden_states = hidden_states.to(
-            projection_input_dtype(self.self_attn.q_k_v_proj, self.input_layernorm.weight.dtype)
+            projection_input_dtype(self.self_attn.qkv, self.input_layernorm.weight.dtype)
         )
 
         hidden_states, _ = self.self_attn(
@@ -304,6 +305,16 @@ class Spark2_5PreTrainedModel(TypedPreTrainedModel):
     _skip_keys_device_placement = ["cache"]  # noqa: RUF012
     _supports_attention_backend = True
     _can_record_outputs = {"hidden_states": Spark2_5DecoderLayer, "attentions": Spark2_5Attention}  # noqa: RUF012
+
+    @classmethod
+    def from_pretrained(cls, pretrained_model_name_or_path, *args, key_mapping=None, **kwargs):
+        projection_keys = {
+            rf"\.self_attn\.{name}\.": f".self_attn.{projection}."
+            for name, projection in FUSED_PROJECTION_ALIASES.items()
+        }
+        return super().from_pretrained(
+            pretrained_model_name_or_path, *args, key_mapping={**projection_keys, **(key_mapping or {})}, **kwargs,
+        )
 
     def _init_weights(self, module):
         if isinstance(module, Spark2_5RMSNorm):

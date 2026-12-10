@@ -742,11 +742,12 @@ _CALIBRATION_PLANS = dict.fromkeys((
     "diffllama", "doge", "dream", "emu3", "emu3_text_model", "glm", "glm4",
     "cohere", "cohere2", "cohere_compass_text", "cwm", "gemma", "gemma2", "gemma3_text", "granite", "granite_swa", "helium",
     "ernie4_5", "exaone4", "exaone4_5_text", "minicpm",
-    "hunyuan_v1_dense", "hyperclovax", "instella", "internlm", "internlm3", "iquestcoder", "llama",
+    "hunyuan_v1_dense", "hyperclovax", "instella", "internlm", "internlm3", "iquestcoder",
     "marin", "mimo", "ministral", "ministral3", "mistral", "mobilellm", "olmo",
     "olmo2", "olmo3", "qwen2", "qwen3", "seed_oss", "smollm3", "stablelm", "stablelm_epoch", "vaultgemma", "xverse", "yi",
     "brumby",
 ), _GATED)
+_CALIBRATION_PLANS["llama"] = replace(_GATED, groups=(("self_attn.q", "self_attn.k", "self_attn.v"), *_GROUPS[1:]))
 _CALIBRATION_PLANS.update(dict.fromkeys(("qwen2_vl_text", "qwen2_5_vl_text"), CalibrationPlan(layers="layers")))
 _CALIBRATION_PLANS["molmo3"] = replace(_GATED, layers="model.language_model.layers")
 _CALIBRATION_PLANS["mage_vl"] = replace(
@@ -805,7 +806,7 @@ _CALIBRATION_PLANS.update(dict.fromkeys(
 ))
 _CALIBRATION_PLANS["mimo_v2"] = _RoutedGatedPlan((("self_attn.qkv_proj",), *_GROUPS[1:]))
 _CALIBRATION_PLANS["raon1_mini"] = _RaonPlan(routed_path="moe", shared_path="moe.shared_experts")
-_CALIBRATION_PLANS["spark2_5"] = CalibrationPlan((("self_attn.q_k_v_proj",), ("self_attn.out_proj",), *_GROUPS[2:]))
+_CALIBRATION_PLANS["spark2_5"] = CalibrationPlan((("self_attn.qkv",), ("self_attn.out_proj",), *_GROUPS[2:]))
 _CALIBRATION_PLANS.update(dict.fromkeys(("flint", "qwen2_moe"), _RoutedGatedPlan(shared_path="mlp.shared_expert")))
 _QWEN_HYBRID = _QwenHybridPlan(shared_path="mlp.shared_expert")
 _CALIBRATION_PLANS.update(dict.fromkeys(("qwen3_next", "qwen3_5_text", "qwen3_5_moe_text"), _QWEN_HYBRID))
@@ -934,7 +935,7 @@ _CALIBRATION_PLANS.update({
     "phi": CalibrationPlan(((*_GROUPS[0], "mlp.fc1"), ("self_attn.dense",), ("mlp.fc2",))),
     "internlm2": CalibrationPlan((("attention.wqkv",), ("attention.wo",), ("feed_forward.w1", "feed_forward.w3"), ("feed_forward.w2",))),
     "jetmoe": _JetMoePlan(),
-    "phi3": CalibrationPlan((("self_attn.qkv_proj",), *_GROUPS[1:])),
+    "phi3": CalibrationPlan((("self_attn.qkv",), *_GROUPS[1:])),
     "recurrent_gemma": _GriffinPlan(),
     "ricursive": _RicursivePlan(),
     "starcoder2": CalibrationPlan((*_GROUPS[:2], ("mlp.c_fc",), ("mlp.c_proj",))),

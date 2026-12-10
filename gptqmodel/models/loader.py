@@ -255,12 +255,20 @@ def _checkpoint_key_converter(cls, model, *, to_runtime: bool):
     if callable(explicit):
         return explicit
 
+    # Standalone exports use canonical slots. Typed ports still migrating
+    # can load them using their registered layout.
+    family = getattr(getattr(model, "config", None), "model_type", None) if to_runtime else None
+    standalone_slots = {
+        "llama": {"q": "q_proj", "k": "k_proj", "v": "v_proj"},
+        "phi3": {"qkv": "qkv_proj"},
+    }.get(family)
+
     try:
         mapping = cls.resolve_hf_conversion_map_reversed(target_model=model)
     except Exception:
         log.debug("Loader: could not infer an HF checkpoint conversion map", exc_info=True)
         return None
-    if mapping is None:
+    if mapping is None and standalone_slots is None:
         return None
 
     # Runtime names only exist for the load direction. The save direction is
@@ -269,6 +277,14 @@ def _checkpoint_key_converter(cls, model, *, to_runtime: bool):
     runtime_names = _runtime_checkpoint_names(model) if to_runtime else frozenset()
 
     def rename_once(name: str) -> str:
+        if standalone_slots is not None:
+            from gptqmodel_torch.attention_keys import rename_attention_projection
+
+            candidate = rename_attention_projection(name, standalone_slots)
+            if candidate in runtime_names:
+                return candidate
+        if mapping is None:
+            return name
         return CheckpointTranslator.convert_hf_checkpoint_key(name, mapping, to_runtime=to_runtime)
 
     def convert(name: str) -> str:

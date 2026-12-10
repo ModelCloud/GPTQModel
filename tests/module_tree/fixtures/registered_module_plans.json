@@ -4000,7 +4000,7 @@
       "layers": ["model.layers"],
       "blocks": [
         ["input_layernorm:!"],
-        ["self_attn.q_k_v_proj", "self_attn.g_proj:!"],
+        ["self_attn.qkv", "self_attn.g_proj:!"],
         ["self_attn.out_proj"],
         ["post_attention_layernorm:!"],
         ["mlp.gate_proj", "mlp.up_proj"],

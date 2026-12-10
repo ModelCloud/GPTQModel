@@ -39,7 +39,7 @@ def test_spark2_5_module_tree_matches_decoder_boundaries():
     assert Spark2_5QModel.pre_lm_head_norm_module == "model.norm"
     assert Spark2_5QModel.rotary_embedding is None
     assert layer_modules == [
-        ["self_attn.q_k_v_proj"],
+        ["self_attn.qkv"],
         ["self_attn.out_proj"],
         ["mlp.gate_proj", "mlp.up_proj"],
         ["mlp.down_proj"],

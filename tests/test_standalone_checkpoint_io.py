@@ -137,7 +137,7 @@ with torch.inference_mode():
 def test_bad_dense_source_leaves_no_published_checkpoint(tmp_path, monkeypatch, fault):
     monkeypatch.setattr(checkpoint, "_SHARD_BYTES", 128)
     source, weights = _dense(tmp_path, tied=fault == "tied")
-    key = "model.layers.0.self_attn.v_proj.weight"
+    key = "model.layers.0.self_attn.v.weight"
     if fault == "missing":
         weights.pop(key)
     elif fault == "extra":
@@ -172,7 +172,7 @@ def test_tiled_projection_and_sharded_output_match_single_pack(tmp_path, monkeyp
     torch.testing.assert_close(output["model.embed_tokens.weight"], weights["lm_head.weight"], atol=0, rtol=0)
     assert "lm_head.weight" not in output
     for name, value in weights.items():
-        if ".layers." not in name or "proj" not in name:
+        if ".layers." not in name or (name.split(".")[-2] not in {"q", "k", "v"} and "proj" not in name):
             continue
         for suffix, tensor in quantize_awq_weight(value, group_size=16).items():
             torch.testing.assert_close(output[name.removesuffix("weight") + suffix], tensor, atol=0, rtol=0)

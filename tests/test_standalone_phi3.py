@@ -49,13 +49,13 @@ def test_phi3_packed_projection_logits_and_generation(tmp_path, fmt, window, dev
                 fused = reference.get_submodule(owner + ".gate_up_proj").weight
                 weight = fused.chunk(2, dim=0)[int(leaf == "up_proj")]
             else:
-                weight = reference.get_submodule(name).weight
+                weight = reference.get_submodule(owner + ".qkv_proj" if leaf == "qkv" else name).weight
             weight.copy_(projection(torch.eye(projection.in_features, device=device)).T)
             names.add(name)
     assert names == {
         f"model.layers.{i}.{name}"
         for i in range(2)
-        for name in ("self_attn.qkv_proj", "self_attn.o_proj", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj")
+        for name in ("self_attn.qkv", "self_attn.o_proj", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj")
     }
     ids = torch.tensor([[0, 0, 1, 2, 3, 4, 5, 6], [2, 3, 4, 5, 6, 7, 8, 9]], device=device)
     padding = ids.ne(0)

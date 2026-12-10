@@ -10,6 +10,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .attention_keys import SPLIT_PROJECTION_ALIASES
 from .attention import repeat_kv, split_heads
 from .awq import awq_linear
 from .dimensions import StandaloneConfigBoundary, embedding_rows
@@ -124,6 +125,8 @@ def _rotary(position_ids, head_dim, rope, dtype, *, interleaved=False):
 
 class _Attention(nn.Module):
     query_projection_name = "q_proj"
+    key_projection_name = "k_proj"
+    value_projection_name = "v_proj"
     query_projection_multiplier = 1
     fused_qkv = False
     fused_projection_name = "qkv_proj"
@@ -152,9 +155,9 @@ class _Attention(nn.Module):
         else:
             self.add_module(self.query_projection_name, packed_linear(config, width, query_width, group, bias))
             if owns_kv:
-                self.k_proj = packed_linear(config, width, key_width, group, bias)
+                self.add_module(self.key_projection_name, packed_linear(config, width, key_width, group, bias))
                 if self.dense_values:
-                    self.v_proj = packed_linear(config, width, value_width, group, bias)
+                    self.add_module(self.value_projection_name, packed_linear(config, width, value_width, group, bias))
         out_bias = config.get("attention_out_bias", False) if config["model_type"] in ("seed_oss", "recurrent_gemma") else (
             bias and not qwen2 and config["model_type"] not in (
                 "helium", "stablelm", "glm", "glm4", "glm4_moe", "solar_open2", "mimo_v2", "mimo_v2_flash",
@@ -174,27 +177,10 @@ class _Attention(nn.Module):
         self.add_module(self.q_norm_name, _RMSNorm(head_dim, eps))
         self.add_module(self.k_norm_name, _RMSNorm(head_dim, eps))
 
-    # Resolve the registered checkpoint slots so in-place packing can replace them.
-    @property
-    def q(self):
-        return self._modules[self.query_projection_name]
-
-    @property
-    def k(self):
-        return self.k_proj
-
-    @property
-    def v(self):
-        return self.v_proj
-
-    @property
-    def qkv(self):
-        return self._modules[self.fused_projection_name]
-
     def project_qkv(self, hidden):
         if self.fused_qkv:
-            return self.qkv(hidden).split(self.qkv_sizes, dim=-1)
-        return self.q(hidden), self.k(hidden), self.v(hidden)
+            return self._modules[self.fused_projection_name](hidden).split(self.qkv_sizes, dim=-1)
+        return self._modules[self.query_projection_name](hidden), self.k_proj(hidden), self.v_proj(hidden)
 
     def position_qk(self, q, k, rotations):
         if rotations is None:
@@ -250,6 +236,18 @@ class _Attention(nn.Module):
         return F.scaled_dot_product_attention(
             q, k, v, attn_mask=mask, is_causal=self.is_causal and mask is None and q.shape[2] > 1, scale=self.scale
         )
+
+
+class _CanonicalAttention(_Attention):
+    query_projection_name = "q"
+    key_projection_name = "k"
+    value_projection_name = "v"
+    fused_projection_name = "qkv"
+
+    def project_qkv(self, hidden):
+        if self.fused_qkv:
+            return self.qkv(hidden).split(self.qkv_sizes, dim=-1)
+        return self.q(hidden), self.k(hidden), self.v(hidden)
 
 
 class _ProjectedNormAttention(_Attention):
@@ -692,10 +690,19 @@ class _ScaledRotaryDecoder(_StandaloneDecoder):
         return cos.unsqueeze(1), sin.unsqueeze(1)
 
 
-class StandaloneLlama(_ScaledRotaryDecoder):
-    """Llama causal decoder accepting ordinary AWQ GEMM checkpoint tensor names."""
+class _LlamaLayer(_Layer):
+    attention_class = _CanonicalAttention
 
+
+class _LlamaBackbone(_ScaledRotaryDecoder):
     family = "llama"
+
+
+class StandaloneLlama(_LlamaBackbone):
+    """Llama causal decoder with canonical attention projection modules."""
+
+    layer_class = _LlamaLayer
+    checkpoint_attention_aliases = SPLIT_PROJECTION_ALIASES
 
 
 class StandaloneMistral(_StandaloneDecoder):

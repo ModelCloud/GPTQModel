@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """SmolLM3 with per-layer rotary and attention-window schedules."""
 
-from .llama import StandaloneLlama, _Layer, _positive_int
+from .llama import _LlamaBackbone, _Layer, _positive_int
 
 
 class _SmolLayer(_Layer):
@@ -14,7 +14,7 @@ class _SmolLayer(_Layer):
         return super().forward(x, rotations if self.use_rope else None, mask, cache)
 
 
-class StandaloneSmolLM3(StandaloneLlama):
+class StandaloneSmolLM3(_LlamaBackbone):
     layer_class = _SmolLayer
 
     def __init__(self, config):

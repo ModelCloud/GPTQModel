@@ -47,7 +47,30 @@ def test_shared_weight_can_be_stored_under_either_name(tied_checkpoint, omit):
     model = load_llama_checkpoint(folder, dtype=torch.bfloat16)
     assert model.lm_head.weight is model.model.embed_tokens.weight
     assert model.lm_head.weight.dtype == torch.bfloat16
-    assert model.model.layers[0].self_attn.q_proj.qweight.dtype == torch.int32
+    assert model.model.layers[0].self_attn.q.qweight.dtype == torch.int32
+
+
+@pytest.mark.parametrize("query_name", ["q_proj", "proj_q"])
+def test_legacy_attention_tensor_names_load_into_registered_slots(tied_checkpoint, query_name):
+    folder, tensors = tied_checkpoint
+    prefix = "model.layers.0.self_attn."
+    names = {"q": query_name, "k": "k_proj", "v": "proj_v"}
+    legacy = {}
+    for name, tensor in tensors.items():
+        if name.startswith(prefix):
+            slot, field = name.removeprefix(prefix).split(".", 1)
+            name = f"{prefix}{names.get(slot, slot)}.{field}"
+        legacy[name] = tensor
+    path = folder / "model.safetensors"
+    save_file(legacy, path)
+    model = load_llama_checkpoint(folder)
+    assert set(model.state_dict()) == set(tensors)
+    assert model.get_submodule(prefix + "q") is model.model.layers[0].self_attn.q
+
+    legacy[prefix + "q.qweight"] = tensors[prefix + "q.qweight"].clone()
+    save_file(legacy, path)
+    with pytest.raises(ValueError, match="Conflicting attention projection checkpoint keys"):
+        load_llama_checkpoint(folder)
 
 
 @pytest.mark.parametrize(("change", "message"), [
@@ -57,7 +80,7 @@ def test_shared_weight_can_be_stored_under_either_name(tied_checkpoint, omit):
 ])
 def test_invalid_checkpoint_is_rejected(tied_checkpoint, change, message):
     folder, tensors = tied_checkpoint
-    key = "model.layers.0.self_attn.q_proj.qweight"
+    key = "model.layers.0.self_attn.q.qweight"
     if change == "missing":
         del tensors[key]
     elif change == "extra":

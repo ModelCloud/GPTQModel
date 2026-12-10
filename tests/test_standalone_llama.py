@@ -198,13 +198,16 @@ def _run(mode, checkpoint, device, destination):
         model = wrapped.model.eval()
         from safetensors import safe_open
 
+        from gptqmodel.models.loader import _checkpoint_key_converter
+
+        to_runtime = _checkpoint_key_converter(type(wrapped), model, to_runtime=True)
         packed_names = set()
         for shard in checkpoint.glob("*.safetensors"):
             with safe_open(shard, framework="pt") as tensors:
                 for name in tensors.keys():
                     if name.endswith(".qweight"):
-                        if family == "lfm2_moe":
-                            name = wrapped.checkpoint_key_for_load(name)
+                        if to_runtime is not None:
+                            name = to_runtime(name)
                         packed_names.add(name.removesuffix(".qweight"))
         assert packed_names
         assert {name for name, module in model.named_modules() if isinstance(module, BaseQuantLinear)} == packed_names

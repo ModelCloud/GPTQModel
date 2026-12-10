@@ -14,7 +14,7 @@ from .activations import ACT2FN
 from .checkpoint import _weight_map_digest
 from .deepseek_vl import _SiglipEncoder
 from .gemma import StandaloneGemma2
-from .llama import StandaloneLlama, StandaloneQwen2, _positive_int
+from .llama import _LlamaBackbone, StandaloneQwen2, _positive_int
 from .llama_layers import GatedMLP, LlamaRMSNorm
 from .llava import _ClipVision, _ImageTokenDecoder, _ModalPrefill, _ModalRequest, _VisionAttention
 from .llava_config import clip_vision_config
@@ -22,7 +22,7 @@ from .vision_patches import merge_square_patches
 from .visual_tokens import OVIS_IMAGE_ATOM_ID, OVIS_IMAGE_INDICATOR_IDS, OVIS_IMAGE_TOKEN_ID
 
 
-_DECODERS = {"llama": StandaloneLlama, "qwen2": StandaloneQwen2, "gemma2": StandaloneGemma2}
+_DECODERS = {"llama": _LlamaBackbone, "qwen2": StandaloneQwen2, "gemma2": StandaloneGemma2}
 _GEMMA15_RELEASE_SHARD_MAP = "26b54ac1be5b93385ccd2ac90680c15f966567ee36b21a8912c18bdae9266ed0"
 _LEGACY_TABLES = ("llm.model.embed_tokens.weight", "llm.lm_head.weight")
 

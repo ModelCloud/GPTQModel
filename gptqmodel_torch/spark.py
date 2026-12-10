@@ -6,14 +6,14 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .llama import _MLP, _Attention, _Layer, _rotary, _StandaloneDecoder
+from .attention_keys import FUSED_PROJECTION_ALIASES
+from .llama import _MLP, _CanonicalAttention, _Layer, _rotary, _StandaloneDecoder
 from .model_config import _partial_rotary_width, _positive_int
 from .nn import apply_rotary_prefix
 
 
-class _SparkAttention(_Attention):
+class _SparkAttention(_CanonicalAttention):
     fused_qkv = True
-    fused_projection_name = "q_k_v_proj"
     output_projection_name = "out_proj"
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
@@ -54,6 +54,7 @@ class _SparkLayer(_Layer):
 class StandaloneSpark(_StandaloneDecoder):
     family = "spark2_5"
     layer_class = _SparkLayer
+    checkpoint_attention_aliases = FUSED_PROJECTION_ALIASES
     token_embedding_name = "embedding"
     tied_embedding_key = "model.embedding.weight"
 

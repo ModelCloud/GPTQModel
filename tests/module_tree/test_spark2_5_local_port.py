@@ -34,7 +34,9 @@ def test_all_released_checkpoint_keys_and_shapes_match_exact_meta_model():
     lm_head_shape = actual.pop("lm_head.weight")
     assert lm_head_shape == actual["model.embedding.weight"]
     assert len(actual) == 290
-    canonical = json.dumps(sorted(actual.items()), separators=(",", ":"))
+    assert sum(".self_attn.qkv." in name for name in actual) == config.layers_hidden
+    released = [(name.replace(".self_attn.qkv.", ".self_attn.q_k_v_proj."), shape) for name, shape in actual.items()]
+    canonical = json.dumps(sorted(released), separators=(",", ":"))
     assert hashlib.sha256(canonical.encode()).hexdigest() == CHECKPOINT_SHAPES_SHA256
     assert model.lm_head.weight is model.model.embedding.weight
 
@@ -56,7 +58,7 @@ def test_real_weight_owners_resolve_to_exact_module_plan(bias, gate, kv_heads, d
     declared = {
         name for group in wrapper.simple_layer_modules(config, SimpleNamespace(dynamic=None)) for name in group
     }
-    expected = {"self_attn.q_k_v_proj", "self_attn.out_proj", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"}
+    expected = {"self_attn.qkv", "self_attn.out_proj", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"}
     assert declared == expected
     for layer in model.model.layers:
         owners = expected | {"input_layernorm", "post_attention_layernorm"} | ({"self_attn.g_proj"} if gate else set())
@@ -90,7 +92,7 @@ def test_awq_scale_folds_preserve_sliding_and_full_layer_outputs(gate, bias, kv_
         checked = assert_awq_folds_neutral(Spark2_5QModel, model, layer, forward)
         groups = {source: (targets, consumers) for source, targets, consumers in checked}
         # The unquantized head gate reads the same normed input and is compensated.
-        assert groups["input_layernorm"] == (["self_attn.q_k_v_proj"], ["self_attn.g_proj"] if gate else [])
+        assert groups["input_layernorm"] == (["self_attn.qkv"], ["self_attn.g_proj"] if gate else [])
         assert groups["post_attention_layernorm"] == (["mlp.gate_proj", "mlp.up_proj"], [])
         assert groups["mlp.up_proj"] == (["mlp.down_proj"], [])
         # out_proj reads the attention output; no layer producer can absorb its scale.
