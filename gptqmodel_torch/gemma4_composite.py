@@ -28,7 +28,7 @@ class _VisionTower(VisionTowerLayers, nn.Module):
                 "hidden_activation": "gelu_pytorch_tanh",
                 "rms_norm_eps": 1e-6,
                 "attention_dropout": 0.0,
-                "patches": VisionPatchConfig(),
+                "patches": VisionPatchConfig.from_config(cfg, "patches"),
                 "use_clipped_linears": False,
                 "standardize": False,
                 **cfg,
