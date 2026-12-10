@@ -74,7 +74,9 @@ and link any corresponding repository issues.
 - When a port changes base classes, trace inherited FP32 declarations to a
   concrete checkpoint parameter or buffer. Check that the test names that
   slot independently. Iterating the rewritten class's declarations can make
-  every assertion disappear with the declaration. See the
+  every assertion disappear with the declaration. For initializer changes,
+  check which slots still need initialization after a partial load and which
+  already hold checkpoint values. See the
   [native port checkpoint fixtures](../gptqmodel-regression-test-design/SKILL.md#native-port-checkpoint-fixtures).
 - Review the whole function a fix touches, not only the diff lines. For a new
   validator, guard or launch check, confirm the following:
@@ -92,6 +94,9 @@ and link any corresponding repository issues.
   dispatch predicate bounds the operand its kernel reads. Look for a
   [same-row batch comparison](../gptqmodel-regression-test-design/SKILL.md#when-batch-size-changes-where-a-weight-rounds)
   that distinguishes an unsafe narrow path from a valid fast path.
+- When a packer repairs an affine scale, compare the codes the fitter admits
+  with those used to justify the repair. Check a [reachable and an excluded
+  endpoint](../gptqmodel-regression-test-design/SKILL.md#asymmetric-gptq-scale-storage).
 - Treat an unstable `sort`/`argsort` or a raw `topk` on a quantization path as a
   bug, not a style issue: ties then pick different columns or survivors on CPU
   and CUDA. See the
@@ -120,4 +125,3 @@ linked follow-up:
 4. Do not update the guidance for a one-off typo, for a defect that an existing
    rule already covers, or for a dependency-owned bug. Instead, route that bug
    upstream.
-

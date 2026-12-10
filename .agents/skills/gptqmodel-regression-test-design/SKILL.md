@@ -100,6 +100,18 @@ offload path, check the value after first materialization and after save/reload.
 See the [Falcon-H1 load](../../../tests/test_awq_falcon_h1_parallel_branch_4741.py)
 and [router buffer round trip](../../../tests/test_offload_fp32_router_bias_5203.py).
 
+**Checkpoint-aware initialization.** Load two tiny local checkpoints through
+the port's normal pretrained loader. In one, give the target slot a sentinel
+distinct from its initializer (e.g. a constant audio position table). In the
+other, omit that key. Assert the sentinel survives exactly and the missing
+slot receives its reference initializer. For Nemotron-H, check `A_log`
+against the log of the one-based head indices. For a random time step, check
+the configured range after `softplus(dt_bias)`. If a parent initializes
+multiple slots, omit one and keep a sentinel in a sibling on the same load.
+A round trip using only constructor defaults can pass even if the initializer
+overwrites every saved value. See the [Whisper position table](../../../tests/test_minicpm_o_local_port.py)
+and [Nemotron-H mixer parameters](../../../tests/test_nemotron_h_local_port.py).
+
 **Optional rotary embeddings.** Vary the configured RoPE parameters and the
 layers that consume them independently. For OLMo Hybrid, preserve the released
 null `rope_theta`, assert the rotary module is absent and compare an attention
@@ -261,6 +273,25 @@ calibration objectives and candidate ranking, use the
   actual dispatch, retained storage, output shape and dtype. For folding or
   fusion, compare with the unfused reference before and after storage rounding
   and verify rollback on rejection.
+
+#### Asymmetric GPTQ scale storage
+
+Pair two INT4 grids with zero point 0 that round to the same FP16 scale, 4368.
+The fitted FP32 scale determines code recovery. The stored scale determines
+the value those codes decode to.
+
+| Supplied FP32 scale | Largest admissible code for FP16 replay | Expected stored scale |
+| --- | --- | --- |
+| `65504 / 15` rounded to FP32 | 15 | 4364, since `15 * 4368` overflows FP16 |
+| `4366.93359375` | 14 | 4368, since the fitter already excluded code 15 |
+
+Through each affected packer, assert the exact stored scale and unpacked codes,
+then decode a selected row. Include an input near a code threshold: 6549 on
+the supplied first grid selects code 1, while using 4364 to recover it selects
+code 2. Mirror the sign with zero point 15. For bounded grids, also exercise
+an interior code whose product overflows after the scale cast. Derive the
+expected codes independently of the production bound helper. See the
+[asymmetric scale storage fixtures](../../../tests/test_gptq_asym_scale_storage_overflow.py).
 
 #### When batch size changes where a weight rounds
 
