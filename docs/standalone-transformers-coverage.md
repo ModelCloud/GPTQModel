@@ -1967,6 +1967,20 @@ The `llava_qwen2` route supports FastVLM and CLIP-based visual towers with a Qwe
 
 Nemotron-H text uses separate recurrent, attention, dense MLP, and expert blocks in the order specified by the checkpoint. Requests retain Mamba2 state and KV pages only for the layers that use them. The 8B dense-text and sparse Nano checkpoint schemas were checked. The standalone route serves the causal language model without auxiliary MTP blocks.
 
+On NVIDIA CUDA with BF16 activations, Nemotron-H evaluates each text request at its original prefill and decode shapes. Earlier dispatch used token-at-a-time prefill, which could change a near-tied greedy choice because packed GEMM and depthwise convolution select kernels by input shape. Continuous dispatch interleaves requests, while each forward in this mode handles a single request. The bounded cache shares completed text prompts with identical token IDs, including the next-token logits, recurrent state and committed KV pages. A request receives its own writable tail. Partial text prefixes and prepared-media requests each run their own prefill in this mode.
+
+```mermaid
+flowchart LR
+    A["ContinuousDispatch.submit()"] --> B{"Complete text prompt cached"}
+    B -->|Yes| C["_ExactPrefillIndex.restore()"]
+    B -->|Miss or media| D["Prefill one complete prompt"]
+    D -->|Cacheable text| E["_ExactPrefillIndex.publish()"]
+    D -->|Private media| F["Keep request-local state"]
+    C --> G["Decode one token for this request"]
+    E --> G
+    F --> G
+```
+
 Nemotron-H Puzzle uses the same request-local Mamba2 state and paged attention. Each MoE block sets its own expert width and routing count. Standalone AWQ and GPTQ v2 conversion accepts the published BF16 layout and preserves the separate MTP weights. The standalone scheduler runs ordinary decoding over the main decoder. [Pinned Nemotron-H Puzzle release](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-3-Puzzle-75B-A9B-BF16/tree/8fe5546888e9bd03fdbf52d808adebdfca901b52)
 
 | Route | Before | After |

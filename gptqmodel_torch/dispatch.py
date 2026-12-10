@@ -16,6 +16,10 @@ from .compressed_cache import CompressedCacheMixin
 DEFAULT_PREFIX_STATE_BYTES = 1 << 30
 
 
+def _state_storage_bytes(snapshot):
+    return sum(tensor.untyped_storage().nbytes() for tensor in snapshot.values())
+
+
 class _Page:
     def __init__(self):
         self.layers = {}
@@ -79,7 +83,7 @@ class _PrefixPageIndex(OrderedDict):
 
     def publish(self, parent, tokens, page, *, sequence_state=None, window_payloads=None):
         snapshot = page.sequence_state if sequence_state is None else sequence_state
-        size = sum(tensor.untyped_storage().nbytes() for tensor in snapshot.values()) if snapshot else 0
+        size = _state_storage_bytes(snapshot)
         if not self._reserve(parent, size):
             return False
         if sequence_state is not None:
@@ -115,39 +119,57 @@ def _clone_prompt_tail(pages, windows, length, page_size):
     return pages, windows
 
 
-class _ExactPrefillIndex:
-    """Bound exact prefill snapshots by their number of physical pages."""
+@dataclass
+class _ExactPrefillSnapshot:
+    page_count: int
+    state_bytes: int
+    length: int
+    layouts: tuple
+    seed_logits: torch.Tensor | None
 
-    def __init__(self, limit):
+
+class _ExactPrefillIndex:
+    """Bound exact prefill snapshots by physical pages and recurrent state bytes."""
+
+    def __init__(self, limit, state_limit=DEFAULT_PREFIX_STATE_BYTES):
         self.limit = limit
+        self.state_limit = state_limit
         self.page_count = 0
+        self.state_bytes = 0
         self.entries = OrderedDict()
 
-    def restore(self, key, cache):
+    def restore(self, key, cache, *, advance=True):
         match = self.entries.get(key)
         if match is None:
             return False, None
         self.entries.move_to_end(key)
-        _, length, layouts, seed_logits = match
-        for row, (pages, windows) in zip(cache.requests, layouts, strict=True):
-            row.position = length
-            row.pages, row.window_pages = _clone_prompt_tail(pages, windows, length, cache.page_size)
-        return True, seed_logits
+        for row, (pages, windows, state) in zip(cache.requests, match.layouts, strict=True):
+            if advance:
+                row.position = match.length
+            row.pages, row.window_pages = _clone_prompt_tail(pages, windows, match.length, cache.page_size)
+            row.sequence_state = state.copy()
+        return True, match.seed_logits
 
-    def publish(self, key, cache, seed_logits=None):
+    def publish(self, key, cache, seed_logits=None, *, length=None):
         count = sum(len(row.pages) for row in cache.requests)
-        if count > self.limit or key in self.entries:
+        state_bytes = sum(_state_storage_bytes(row.sequence_state) for row in cache.requests)
+        if seed_logits is not None:
+            state_bytes += seed_logits.numel() * seed_logits.element_size()
+        if count > self.limit or state_bytes > self.state_limit or key in self.entries:
             return
-        while self.page_count + count > self.limit:
-            _, (removed, _, _, _) = self.entries.popitem(last=False)
-            self.page_count -= removed
-        length = cache.get_seq_length()
+        while self.page_count + count > self.limit or self.state_bytes + state_bytes > self.state_limit:
+            _, removed = self.entries.popitem(last=False)
+            self.page_count -= removed.page_count
+            self.state_bytes -= removed.state_bytes
+        length = cache.get_seq_length() if length is None else length
         layouts = tuple(
-            _clone_prompt_tail(row.pages, row.window_pages, length, cache.page_size) for row in cache.requests
+            (*_clone_prompt_tail(row.pages, row.window_pages, length, cache.page_size), row.sequence_state.copy())
+            for row in cache.requests
         )
-        state = seed_logits.clone() if seed_logits is not None else None
-        self.entries[key] = count, length, layouts, state
+        seed = seed_logits.clone() if seed_logits is not None else None
+        self.entries[key] = _ExactPrefillSnapshot(count, state_bytes, length, layouts, seed)
         self.page_count += count
+        self.state_bytes += state_bytes
 
 
 def _trim_window_pages(req, windows, page_size):
@@ -436,6 +458,7 @@ class ContinuousDispatch:
         replay_prefix=False,
         independent_prefix_replay=False,
         full_prefill=False,
+        exact_text_prefill=False,
         prompt_only_prefix=False,
         page_size=16,
         max_batch_size=8,
@@ -466,7 +489,7 @@ class ContinuousDispatch:
         self.requires_source = requires_source
         self.replay_prefix = replay_prefix
         self.independent_prefix_replay = independent_prefix_replay
-        self.full_prefill = full_prefill
+        self.full_prefill = full_prefill or exact_text_prefill
         self.prompt_only_prefix = prompt_only_prefix
         self.layer_count = layer_count
         self.model_masks = model_masks
@@ -481,6 +504,9 @@ class ContinuousDispatch:
         self.max_prefix_pages = max_prefix_pages
         self.max_prefix_position = max_prefix_position
         self._prefix = _PrefixPageIndex(max_prefix_pages, max_prefix_state_bytes)
+        self._exact_prefix = (
+            _ExactPrefillIndex(max_prefix_pages, max_prefix_state_bytes) if exact_text_prefill else None
+        )
         self._waiting = deque()
         self._active = {}
         self._pending_events = []
@@ -582,11 +608,17 @@ class ContinuousDispatch:
             ids = torch.tensor([r.tokens[: r.position + length] for r in requests], device=device)
             logits = self.forward(input_ids=ids, attention_mask=torch.ones_like(ids), cache=None).logits
             return self._text_choices(logits[:, -1])
+        cache = _BatchCache(requests, self.page_size, self.layer_count, self.sliding_window, self.layer_windows)
+        exact_key = None
+        if self._exact_prefix is not None and requests[0].context is None and positions[0] == 0:
+            exact_key = tuple(requests[0].tokens)
+            restored, seed = self._exact_prefix.restore(exact_key, cache, advance=False)
+            if restored:
+                return self._text_choices(seed)
         for req in requests:
             total = req.position + length
             pages = (total + self.page_size - 1) // self.page_size - req.first_page
             req.pages.extend(_Page() for _ in range(pages - len(req.pages)))
-        cache = _BatchCache(requests, self.page_size, self.layer_count, self.sliding_window, self.layer_windows)
         if self.model_masks or requests[0].context is not None:
             mask = ids.new_ones(len(requests), positions[0] + length)
             if requests[0].context is not None:
@@ -612,7 +644,10 @@ class ContinuousDispatch:
             logits = self.forward(
                 input_ids=ids, position_ids=pos, attention_mask=mask, cache=cache, use_cache=True
             ).logits
-        return self._text_choices(logits[:, -1])
+        logits = logits[:, -1]
+        if exact_key is not None and (self.max_prefix_position is None or length <= self.max_prefix_position):
+            self._exact_prefix.publish(exact_key, cache, logits, length=length)
+        return self._text_choices(logits)
 
     def _text_choices(self, logits):
         return logits.argmax(-1).tolist()
@@ -629,9 +664,9 @@ class ContinuousDispatch:
     def _advance(self):
         groups = defaultdict(list)
         for ident, req in self._active.items():
-            # A conditioned prompt is evaluated in full so the model can replace
-            # all image/audio placeholders and establish its positional state.
-            if req.context is not None or self.independent_prefix_replay:
+            # Conditioned prompts prefill their media together. Exact text prefill and
+            # continuation keep the same singleton projection shape across requests.
+            if req.context is not None or self.independent_prefix_replay or self._exact_prefix is not None:
                 group = ("private", ident)
             else:
                 group = (
