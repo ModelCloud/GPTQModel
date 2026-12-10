@@ -55,6 +55,11 @@ class DeepSeekV41FlashConfig(PreTrainedConfig):
     gptqmodel_v41_projections: dict | None = None
     gptqmodel_v41_source_quantization: dict | None = None
 
+    @property
+    def checkpoint_quantization(self):
+        """Expose an empty mapping for checkpoints without quantization metadata."""
+        return getattr(self, "quantization_config", {})
+
     def __post_init__(self, **kwargs):
         if isinstance(self.text_config, dict):
             self.text_config = DeepSeekV41TextConfig(**self.text_config)
