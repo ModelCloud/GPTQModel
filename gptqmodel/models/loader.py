@@ -1556,7 +1556,8 @@ def _maybe_print_module_tree(model) -> None:
 # Defuser 0.0.34 registers the routed decoder families for expert conversion. It includes the
 # Afmoe/Flint/GraniteMoeSWA fused-expert conversion, the GLM-4.x router tuple
 # fix and the device-scoped accelerator cache flush from 0.0.32 (#5105).
-DEFUSER_MIN_VERSION = "0.0.34"
+# 0.0.35 makes the Transformers installation dependency optional.
+DEFUSER_MIN_VERSION = "0.0.35"
 _defuser_version_warning_emitted = False
 
 

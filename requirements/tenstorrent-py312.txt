@@ -16,7 +16,7 @@
 
 click==8.3.1
 datashoal==0.1.5
-defuser==0.0.34
+defuser==0.0.35
 device-smi==0.5.7
 dill==0.4.1
 jax==0.7.1
@@ -32,7 +32,7 @@ pyluwen==0.10.0
 pypcre==0.6.6
 PyYAML==6.0.3
 threadpoolctl==3.8.0
-tokenicer==0.0.28
+tokenicer==0.0.30
 torch==2.11.0+cpu
 torchao==0.18.0
 torch-xla==2.9.0+gited8a445
