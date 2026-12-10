@@ -327,10 +327,19 @@ def test_synthetic_qwen4_35b_a3b_quantizes_and_round_trips(tmp_path: Path):
     assert torch.isfinite(output.float()).all()
 
 
-def test_custom_attention_interval_survives_config_roundtrip(tmp_path):
-    config = qwen4_35b_a3b_text_config(num_hidden_layers=6, full_attention_interval=3)
+@pytest.mark.parametrize("dimensions", [{"layers_hidden": 6, "vocab": 128}, {"num_hidden_layers": 6, "vocab_size": 128}])
+def test_custom_attention_interval_survives_config_roundtrip(tmp_path, dimensions):
+    config = qwen4_35b_a3b_text_config(
+        **dimensions, hidden_size=64, moe_intermediate_size=16, shared_expert_intermediate_size=24,
+        full_attention_interval=3, eos_token_id=2,
+    )
     config.save_pretrained(tmp_path)
     restored = Qwen4ExpTextConfig.from_pretrained(tmp_path)
+    wire = json.loads((tmp_path / "config.json").read_text())
+    assert (wire["num_hidden_layers"], wire["vocab_size"]) == (6, 128)
+    assert "layers_hidden" not in wire and "vocab" not in wire
+    assert (restored.layers_hidden, restored.vocab, restored.hidden_size) == (6, 128, 64)
+    assert (restored.moe_intermediate_size, restored.shared_expert_intermediate_size) == (16, 24)
     assert restored.layer_types == ["linear_attention", "linear_attention", "indexed_attention"] * 2
 
 

@@ -34,28 +34,30 @@ def qwen4_35b_text_config(**overrides: Any):
     budget, expert routing) at a smaller width.
     """
 
+    from gptqmodel_torch.dimensions import model_dimensions
+
     from ..ports.native.qwen4_exp.configuration_qwen4_exp import Qwen4ExpTextConfig
 
-    kwargs = dict(QWEN4_35B_TEXT_CONFIG)
+    kwargs = model_dimensions(QWEN4_35B_TEXT_CONFIG)
     kwargs.update(QWEN4_35B_INDEXER_CONFIG)
     kwargs["rope_parameters"] = {
         "partial_rotary_factor": QWEN4_35B_PARTIAL_ROTARY_FACTOR,
         "rope_type": "default",
     }
-    kwargs["vocab_size"] = QWEN4_35B_VOCAB_SIZE
+    kwargs["vocab"] = QWEN4_35B_VOCAB_SIZE
     kwargs["max_position_embeddings"] = QWEN4_35B_MAX_POSITION_EMBEDDINGS
     kwargs["eos_token_id"] = QWEN4_35B_EOS_TOKEN_ID
     kwargs["bos_token_id"] = 1
     kwargs["pad_token_id"] = 0
-    kwargs.update(overrides)
+    kwargs.update(model_dimensions(overrides))
     interval = int(kwargs.pop("full_attention_interval", QWEN4_35B_FULL_ATTENTION_INTERVAL))
     if "layer_types" not in overrides:
-        num_hidden_layers = int(kwargs["num_hidden_layers"])
+        layers_hidden = int(kwargs["layers_hidden"])
         if interval < 1:
             raise ValueError(f"full_attention_interval must be positive, got {interval}")
-        if num_hidden_layers % interval:
+        if layers_hidden % interval:
             raise ValueError(
-                f"num_hidden_layers ({num_hidden_layers}) must be divisible by full_attention_interval ({interval})"
+                f"layers_hidden ({layers_hidden}) must be divisible by full_attention_interval ({interval})"
             )
         kwargs["full_attention_interval"] = interval
     return Qwen4ExpTextConfig(**kwargs)
