@@ -19,7 +19,7 @@ def _ouro_config(config):
     }
     if any(config.get(name) for name in ("attention_bias", "mlp_bias")):
         raise ValueError("Ouro requires bias-free decoder projections")
-    depth = _positive_int(settings.get("num_hidden_layers"), "num_hidden_layers")
+    depth = _positive_int(settings.get("layers_hidden"), "layers_hidden")
     _positive_int(settings["total_ut_steps"], "total_ut_steps")
     if settings.get("use_sliding_window"):
         settings.setdefault("sliding_window", 4096)

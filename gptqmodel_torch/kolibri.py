@@ -109,14 +109,14 @@ def _layer_indices(values, count, name):
 
 def _kolibri_settings(config, indexed):
     defaults = {
-        "hidden_size": 2560, "vocab_size": 128000, "num_hidden_layers": 50, "num_attention_heads": 48,
+        "hidden_size": 2560, "vocab": 128000, "layers_hidden": 50, "num_attention_heads": 48,
         "num_key_value_heads": 4, "head_dim": 128, "rms_norm_eps": 1e-6, "rope_theta": 10000., "sliding_window": 513,
         "moe_intermediate_size": 512, "shared_expert_intermediate_size": 512, "mlp_only_intermediate_size": 3584,
         "num_experts_per_tok": 6, "index_num_heads": 12, "index_topk": 2048, "index_pool_size": 16384,
         "index_compression": 16, "index_num_sink_tokens": 8, "index_num_local_tokens": 128,
     }
     options = defaults | config
-    depth = _positive_int(options["num_hidden_layers"], "num_hidden_layers")
+    depth = _positive_int(options["layers_hidden"], "layers_hidden")
     count = options.get("num_local_experts", options.get("num_experts", 384))
     options["num_local_experts"] = _positive_int(count, "num_experts")
     if _positive_int(options["num_experts_per_tok"], "num_experts_per_tok") > count:

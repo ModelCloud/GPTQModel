@@ -3,7 +3,7 @@
 
 def attention_schedule(config):
     """Resolve the source layers before constructing any checkpoint tensors."""
-    depth = config.num_hidden_layers
+    depth = config.layers_hidden
     ratios = tuple(config.compress_ratios[:depth])
     kv_sources = set(config.kv_source_layer_ids)
     index_sources = set(config.index_source_layer_ids)

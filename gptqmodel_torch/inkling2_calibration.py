@@ -30,7 +30,7 @@ def _run_layer(layer, hidden, blocks, messages, positions, window, mask=None):
 
 class _Inkling2Plan(_RoutedGatedPlan):
     def layer_windows(self, decoder):
-        return decoder.layer_windows[:decoder.arch.num_hidden_layers]
+        return decoder.layer_windows[:decoder.arch.layers_hidden]
 
     def layer_positions(self, decoder, position_ids, hidden):
         return position_ids

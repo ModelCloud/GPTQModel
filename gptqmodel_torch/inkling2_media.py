@@ -16,7 +16,7 @@ from .model_config import _positive_float, _positive_int
 
 def _vision_settings(source, text_width):
     config = {
-        "hidden_size": 1024, "num_hidden_layers": 23, "num_attention_heads": 16,
+        "hidden_size": 1024, "layers_hidden": 23, "num_attention_heads": 16,
         "num_channels": 3, "posemb_grid_size": 32, "hidden_act": "gelu",
         "layer_norm_eps": 1e-5, "attention_dropout": 0.0, "mlp_ratio": 4.0,
         "layer_scale_init_value": 0.1, "projection_hidden_dim": 4096,
@@ -33,7 +33,7 @@ def _vision_settings(source, text_width):
     if config.get("intermediate_size") is None:
         config["intermediate_size"] = int(width * _positive_float(config["mlp_ratio"], "vision.mlp_ratio"))
     for name in (
-        "num_channels", "patch_size", "spatial_merge_size", "posemb_grid_size", "num_hidden_layers",
+        "num_channels", "patch_size", "spatial_merge_size", "posemb_grid_size", "layers_hidden",
         "intermediate_size", "projection_hidden_dim",
     ):
         _positive_int(config[name], "vision." + name)
@@ -72,7 +72,7 @@ class StandaloneInkling2(_ImageTokenDecoder):
         builder = self.text_class if index is None else lambda payload: self.text_class.from_dense_index(payload, index)
         decoder = self._attach_decoder(text, builder)
         self.image_token_id = config.get("image_token_id", 200054)
-        if type(self.image_token_id) is not int or not 0 <= self.image_token_id < decoder.arch.vocab_size:
+        if type(self.image_token_id) is not int or not 0 <= self.image_token_id < decoder.arch.vocab:
             raise ValueError("Inkling 2 image_token_id must lie in the checkpoint vocabulary")
         self.model.vision_tower = Inkling2VisionCore(
             _vision_settings(config.get("vision_config") or {}, decoder.arch.hidden_size)

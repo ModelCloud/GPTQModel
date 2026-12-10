@@ -106,8 +106,8 @@ class _OcrVision(nn.Module):
         super().__init__()
         sam = ocr_sam_config(config.get("sam_config"), "deepseek_ocr2_sam_vision_model", "DeepSeek-OCR2")
         encoder = {
-            "hidden_size": 896, "intermediate_size": 4864, "num_hidden_layers": 24,
-            "num_attention_heads": 14, "num_key_value_heads": 2, "vocab_size": 1, "rope_theta": 1000000.0,
+            "hidden_size": 896, "intermediate_size": 4864, "layers_hidden": 24,
+            "num_attention_heads": 14, "num_key_value_heads": 2, "vocab": 1, "rope_theta": 1000000.0,
             **_subconfig(config.get("encoder_config"), "deepseek_ocr2_encoder"), "model_type": "qwen2",
         }
         channels = sam.get("downsample_channels", (512, 896))
@@ -150,7 +150,7 @@ class StandaloneDeepseekOcr2(_ImageTokenDecoder):
         self.config = dict(config)
         text = deepseek_ocr2_text_config(config, legacy)
         self.image_token_id = config.get("image_token_id", 128815)
-        if type(self.image_token_id) is not int or not 0 <= self.image_token_id < text["vocab_size"]:
+        if type(self.image_token_id) is not int or not 0 <= self.image_token_id < text["vocab"]:
             raise ValueError("DeepSeek-OCR2 image token ID must be within the decoder vocabulary")
         vision = {} if legacy else _subconfig(config.get("vision_config"), "deepseek_ocr2_vision")
         self.model = nn.Module()

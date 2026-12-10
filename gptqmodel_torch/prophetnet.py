@@ -42,7 +42,7 @@ class StandaloneProphetNet(_SourceDecoder):
             "hidden_size": 1024,
             "num_decoder_layers": 12,
             "num_decoder_attention_heads": 16,
-            "vocab_size": 30522,
+            "vocab": 30522,
             "decoder_ffn_dim": 4096,
             "max_position_embeddings": 512,
             "ngram": 2,
@@ -69,7 +69,7 @@ class StandaloneProphetNet(_SourceDecoder):
             "num_decoder_attention_heads",
             "decoder_ffn_dim",
             "max_position_embeddings",
-            "vocab_size",
+            "vocab",
             "ngram",
             "num_buckets",
         ):
@@ -84,12 +84,12 @@ class StandaloneProphetNet(_SourceDecoder):
         self.tied_weights = cfg.tie_word_embeddings
         self.layer_windows = (None,) * cfg.num_decoder_layers
         self.prophetnet = nn.Module()
-        self.prophetnet.word_embeddings = nn.Embedding(cfg.vocab_size, cfg.hidden_size, cfg.pad_token_id)
+        self.prophetnet.word_embeddings = nn.Embedding(cfg.vocab, cfg.hidden_size, cfg.pad_token_id)
         linear = partial(packed_linear, self.config, group_size=packed_group_size(self.config), bias=True)
         # Canonical tied checkpoints serialize only the outer embedding table.
-        tokens = None if self.tied_weights else nn.Embedding(cfg.vocab_size, cfg.hidden_size, cfg.pad_token_id)
+        tokens = None if self.tied_weights else nn.Embedding(cfg.vocab, cfg.hidden_size, cfg.pad_token_id)
         self.prophetnet.decoder = ProphetNetDecoder(cfg, tokens, partial(ProphetNetLayer, linear=linear))
-        self.lm_head = nn.Linear(cfg.hidden_size, cfg.vocab_size, bias=False)
+        self.lm_head = nn.Linear(cfg.hidden_size, cfg.vocab, bias=False)
         self.tie_weights()
         self.eval()
 

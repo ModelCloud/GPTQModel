@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .dimensions import StandaloneConfigBoundary
 from .checkpoint import CheckpointIndexView
 from .jev_metadata import BACKBONES, JEV_ARCHITECTURE, QUESTION_TYPES, decision_settings
 from .qwen3_vl import StandaloneQwen35VL
@@ -31,7 +32,7 @@ class _DecisionVL(StandaloneQwen35VL):
     text_class = _DecisionText
 
 
-class StandaloneJev(nn.Module):
+class StandaloneJev(nn.Module, metaclass=StandaloneConfigBoundary):
     def __init__(self, config):
         super().__init__()
         if config.get("architectures") not in (None, [], [JEV_ARCHITECTURE]):

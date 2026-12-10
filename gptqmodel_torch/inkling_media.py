@@ -68,7 +68,7 @@ class StandaloneInklingMedia(_ImageTokenDecoder):
         self.image_token_id = config.get("image_token_id", 200054)
         self.audio_token_id = config.get("audio_token_id", 200053)
         media_ids = (self.image_token_id, self.audio_token_id)
-        if len(set(media_ids)) != 2 or any(type(token) is not int or not 0 <= token < text.get("vocab_size", 201024) for token in media_ids):
+        if len(set(media_ids)) != 2 or any(type(token) is not int or not 0 <= token < text.get("vocab", 201024) for token in media_ids):
             raise ValueError("Inkling requires distinct image and audio placeholders within the token vocabulary")
         self.model = nn.Module()
         width = text.get("hidden_size", 6144)
@@ -79,7 +79,7 @@ class StandaloneInklingMedia(_ImageTokenDecoder):
             ("num_channels", vision.get("num_channels", vision.get("n_channels", 3))),
             ("temporal_patch_size", vision.get("temporal_patch_size", 2)),
             ("patch_size", vision.get("patch_size", 40)),
-            ("n_layers", vision.get("n_layers", vision.get("num_hidden_layers", 4))),
+            ("layers_hidden", vision.get("layers_hidden", 4)),
         ))
         self.model.vision_tower = InklingVisionEncoder(width, channels, time, patch, depth, vision.get("rms_norm_eps", 1e-6))
         self.model.audio_tower = _AudioEncoder(config.get("audio_config") or {}, width)

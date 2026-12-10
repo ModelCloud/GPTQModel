@@ -10,6 +10,7 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils._pytree import tree_leaves, tree_map
 
+from .dimensions import StandaloneConfigBoundary
 from .checkpoint import rename_checkpoint_prefixes
 from .dispatch import ContinuousBatcher
 from .llama import StandaloneLlama
@@ -129,7 +130,7 @@ class _ClipVision(nn.Module):
         self.embeddings = _VisionEmbeddings(config)
         self.pre_layrnorm = nn.LayerNorm(config["hidden_size"], eps=config["layer_norm_eps"])
         self.encoder = nn.Module()
-        self.encoder.layers = nn.ModuleList(_VisionLayer(config) for _ in range(config["num_hidden_layers"]))
+        self.encoder.layers = nn.ModuleList(_VisionLayer(config) for _ in range(config["layers_hidden"]))
         self.post_layernorm = nn.LayerNorm(config["hidden_size"], eps=config["layer_norm_eps"])
 
     def forward(self, pixels, indices, interpolate):
@@ -256,7 +257,7 @@ class _ExpandedPromptPrefill(_ModalPrefill):
         ).logits[:, -1]
 
 
-class _ImageTokenDecoder(nn.Module):
+class _ImageTokenDecoder(nn.Module, metaclass=StandaloneConfigBoundary):
     text_backbone_name = "language_model"
     vision_options = frozenset()
     prefill_class = _ModalPrefill
@@ -388,11 +389,11 @@ class StandaloneLlava(_ImageTokenDecoder):
             raise ValueError("Standalone LLaVA requires a Llama text decoder")
         text = {
             "model_type": "llama",
-            "vocab_size": 32000,
+            "vocab": 32000,
             "hidden_size": 4096,
             "intermediate_size": 11008,
             "num_attention_heads": 32,
-            "num_hidden_layers": 32,
+            "layers_hidden": 32,
             **text_config,
         }
         self.tied_weights = bool(config.get("tie_word_embeddings") or text.get("tie_word_embeddings"))

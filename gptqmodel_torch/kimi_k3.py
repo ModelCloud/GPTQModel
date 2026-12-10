@@ -5,6 +5,7 @@
 import torch
 from torch import nn
 
+from .dimensions import StandaloneConfigBoundary
 from .deepseek import _RoutedMLP
 from .hybrid_config import kimi_linear_config
 from .kda import KimiDeltaAttention, _KDADecoder, _KDALayer
@@ -151,7 +152,7 @@ class _K3Text(_KDADecoder):
         return _attend_residuals(x, blocks, self.model.output_attn_res_norm, self.model.output_attn_res_proj)
 
 
-class StandaloneKimiK3(nn.Module):
+class StandaloneKimiK3(nn.Module, metaclass=StandaloneConfigBoundary):
     family = "kimi_k3"
     tied_embedding_key = "language_model.model.embed_tokens.weight"
     tied_head_key = "language_model.lm_head.weight"
@@ -181,9 +182,9 @@ class StandaloneKimiK3(nn.Module):
             validate_moonvit_v2(vision, text["hidden_size"])
             self.image_token_id = config["media_placeholder_token_id"]
             self.pad_token_id = config.get("pad_token_id", text.get("pad_token_id"))
-            if type(self.image_token_id) is not int or not 0 <= self.image_token_id < text["vocab_size"]:
+            if type(self.image_token_id) is not int or not 0 <= self.image_token_id < text["vocab"]:
                 raise ValueError("MoonViT-V2 requires a valid media placeholder token ID")
-            if type(self.pad_token_id) is not int or not 0 <= self.pad_token_id < text["vocab_size"]:
+            if type(self.pad_token_id) is not int or not 0 <= self.pad_token_id < text["vocab"]:
                 raise ValueError("MoonViT-V2 requires a valid padding token ID")
             self.vision_tower = MoonViTV2(vision)
             self.mm_projector = K3Projector(vision, text["hidden_size"])

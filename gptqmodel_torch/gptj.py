@@ -106,8 +106,8 @@ class StandaloneGPTJ(_StandaloneDecoder):
             raise ValueError("tie_word_embeddings must be a boolean")
         width = _positive_int(config.get("n_embd", 4096), "n_embd")
         heads = _positive_int(config.get("n_head", 16), "n_head")
-        count = _positive_int(config.get("n_layer", 28), "n_layer")
-        vocab = _positive_int(config.get("vocab_size", 50400), "vocab_size")
+        count = _positive_int(config.get("layers_hidden", 28), "layers_hidden")
+        vocab = _positive_int(config.get("vocab", 50400), "vocab")
         if width % heads:
             raise ValueError("n_embd must be divisible by n_head")
         self.head_dim = _positive_int(config.get("rotary_dim", 64), "rotary_dim")
@@ -115,7 +115,7 @@ class StandaloneGPTJ(_StandaloneDecoder):
             raise ValueError("rotary_dim must be even and fit inside each GPT-J head")
         eps = _positive_float(config.get("layer_norm_epsilon", 1e-5), "layer_norm_epsilon")
         group = packed_group_size(config)
-        self.config = dict(config, n_embd=width, n_head=heads, hidden_size=width, vocab_size=vocab)
+        self.config = dict(config, n_embd=width, n_head=heads, hidden_size=width, vocab=vocab)
         self.rope = {"theta": 10000.0, "type": "default"}
         self.layer_windows = (None,) * count
         self.window = None

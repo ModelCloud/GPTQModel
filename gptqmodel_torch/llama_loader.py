@@ -9,6 +9,7 @@ from pathlib import Path
 import torch
 from torch import nn
 
+from .dimensions import model_dimensions
 from .checkpoint import (
     CheckpointIndexView,
     _checkpoint_index,
@@ -60,7 +61,7 @@ def load_checkpoint(directory, *, device, dtype, required_family=None):
     if dtype is not None and dtype not in _FLOAT_TYPES:
         raise ValueError("dtype must be float16, bfloat16, or float32")
 
-    config = read_config(directory).config
+    config = model_dimensions(read_config(directory).config)
     cls = decoder_class(config, required_family=required_family)
     index = _checkpoint_index(directory, model_type=config["model_type"])
     if config["model_type"] == "deepseek_v41":

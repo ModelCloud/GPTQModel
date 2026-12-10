@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 import torch
 from torch import nn
 
+from ..dimensions import checkpoint_dimensions
 from .. import checkpoint
 from ..gptq import GPTQLinear
 from ..mx import decode_weight
@@ -215,7 +216,7 @@ def convert(config, source, destination, group_size, checkpoint_format, calibrat
             quantization_config=quant,
             gptqmodel_v41_projections=dict.fromkeys(paths, spec),
         )
-        (stage / "config.json").write_text(json.dumps(config, indent=2) + "\n")
+        (stage / "config.json").write_text(json.dumps(checkpoint_dimensions(config), indent=2) + "\n")
         (stage / "quantize_config.json").write_text(json.dumps(quant, indent=2) + "\n")
         for name in checkpoint._AUXILIARY:
             path = checkpoint._source_file(source, name)

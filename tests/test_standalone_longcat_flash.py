@@ -21,6 +21,7 @@ _TINY = {
     "num_layers": 2, "num_attention_heads": 4, "num_key_value_heads": 4,
     "q_lora_rank": 32, "kv_lora_rank": 32, "qk_nope_head_dim": 16, "qk_rope_head_dim": 8, "v_head_dim": 16, "head_dim": 8,
     "n_routed_experts": 4, "zero_expert_num": 2, "moe_topk": 2, "routed_scaling_factor": 2.0,
+    "router_bias": False, "mla_scale_q_lora": True, "mla_scale_kv_lora": True,
     "bos_token_id": 1, "eos_token_id": 2, "pad_token_id": 0,
 }
 

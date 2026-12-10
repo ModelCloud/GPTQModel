@@ -197,13 +197,13 @@ class StandaloneZaya(HybridDecoder):
         if legacy:
             config = normalize_zaya_legacy_config(config)
         settings = {
-            "vocab_size": 262272, "hidden_size": 2048, "num_hidden_layers": 40,
+            "vocab": 262272, "hidden_size": 2048, "layers_hidden": 40,
             "num_attention_heads": 8, "num_key_value_heads": 2, "head_dim": 128,
             "rms_norm_eps": 1e-5, "tie_word_embeddings": True, "router_hidden_size": 256,
             "cca_time0": 2, "cca_time1": 2, "moe_intermediate_size": 2048, "num_experts": 16,
             "num_experts_per_tok": 1, "partial_rotary_factor": 0.5, "residual_in_fp32": True, **config,
         }
-        depth = _positive_int(settings["num_hidden_layers"], "num_hidden_layers")
+        depth = _positive_int(settings["layers_hidden"], "layers_hidden")
         kinds = settings.get("layer_types")
         if kinds is None:
             kinds = ["hybrid"] * depth
@@ -235,7 +235,7 @@ class StandaloneZaya(HybridDecoder):
         self.model.input_hidden_states_scale = nn.Parameter(torch.ones(width))
         self.model.input_hidden_states_bias = nn.Parameter(torch.zeros(width))
         if settings.get("lm_head_bias", False):
-            self.lm_head.bias = nn.Parameter(torch.zeros(settings["vocab_size"]))
+            self.lm_head.bias = nn.Parameter(torch.zeros(settings["vocab"]))
 
     def prepare_embeddings(self, hidden):
         return (hidden + self.model.input_hidden_states_bias) * self.model.input_hidden_states_scale

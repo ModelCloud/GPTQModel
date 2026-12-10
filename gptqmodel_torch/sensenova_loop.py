@@ -64,7 +64,7 @@ class _LoopText(StandaloneQwenHybrid):
         if quant.get("embedding") is not None:
             if quant.get("quant_method") != "awq" or not quant.get("lm_head") or self.config["tie_word_embeddings"]:
                 raise ValueError("SenseNova AWQ requires separately exported embedding and LM head tensors")
-            width, vocab = self.config["hidden_size"], self.config["vocab_size"]
+            width, vocab = self.config["hidden_size"], self.config["vocab"]
             self.model.embed_tokens = _AWQEmbedding(width, vocab, quant["embedding"])
             self.lm_head = packed_linear(self.config, width, vocab, packed_group_size(self.config), False)
 
@@ -101,7 +101,7 @@ class StandaloneSenseNovaLoop(StandaloneQwen35VL):
     def _attach_decoder(self, text, decoder_class=None):
         mhc = self.config.get("mhc")
         loop = self.config.get("loop_settings")
-        plan = fixed_visit_plan(loop, mhc, text["num_hidden_layers"], text.get("layer_types") or ())
+        plan = fixed_visit_plan(loop, mhc, text["layers_hidden"], text.get("layer_types") or ())
         decoder = super()._attach_decoder(text, partial(_LoopText, loop=loop, plan=plan, mhc=mhc))
         self.keep_in_fp32 = {
             f"model.language_model.{name}" for name, _ in decoder.model.named_parameters() if ".mhc_" in name

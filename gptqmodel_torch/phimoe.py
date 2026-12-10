@@ -55,7 +55,7 @@ class StandalonePhimoe(_StandaloneDecoder):
         super().__init__(settings)
         self.config = checkpoint
         if self.config["lm_head_bias"]:
-            self.lm_head.bias = nn.Parameter(self.lm_head.weight.new_zeros(self.config["vocab_size"]))
+            self.lm_head.bias = nn.Parameter(self.lm_head.weight.new_zeros(self.config["vocab"]))
 
     def rotary_embeddings(self, position_ids, dtype):
         return self.rotary_embeddings_for_step(position_ids, dtype, None)
@@ -113,7 +113,7 @@ class StandaloneGrinMoe(_StandaloneDecoder):
         super().__init__(settings)
         self.config = config
         if self.config["lm_head_bias"]:
-            self.lm_head.bias = nn.Parameter(self.lm_head.weight.new_zeros(self.config["vocab_size"]))
+            self.lm_head.bias = nn.Parameter(self.lm_head.weight.new_zeros(self.config["vocab"]))
 
     def project_logits(self, hidden):
         return super().project_logits(hidden).float()

@@ -69,7 +69,7 @@ class _WhisperDecoder(_SourceDecoder):
         if config.get("model_type") != self.family or whisper_decoder_class(config) is not type(self):
             raise ValueError(f"Invalid Whisper checkpoint for {type(self).__name__}")
         cfg = {
-            "vocab_size": 51865,
+            "vocab": 51865,
             "num_mel_bins": 80,
             "d_model": 384,
             "encoder_layers": 4,
@@ -84,7 +84,7 @@ class _WhisperDecoder(_SourceDecoder):
             **config,
         }
         dimensions = (
-            "vocab_size",
+            "vocab",
             "d_model",
             "decoder_layers",
             "decoder_attention_heads",
@@ -116,9 +116,9 @@ class _WhisperDecoder(_SourceDecoder):
         self.tied_weights = cfg.get("tie_word_embeddings", True)
         self.model = nn.Module()
         if self.requires_source:
-            self.model.encoder = _WhisperEncoder(cfg)
+            self.model.encoder = _WhisperEncoder({**cfg, "layers_hidden": cfg["encoder_layers"]})
         decoder = self.model.decoder = nn.Module()
-        decoder.embed_tokens = nn.Embedding(cfg["vocab_size"], width)
+        decoder.embed_tokens = nn.Embedding(cfg["vocab"], width)
         decoder.embed_positions = nn.Embedding(cfg["max_target_positions"], width)
         group = packed_group_size(cfg)
         decoder.layers = nn.ModuleList(
@@ -127,7 +127,7 @@ class _WhisperDecoder(_SourceDecoder):
         )
         decoder.layer_norm = nn.LayerNorm(width)
         self.layer_windows = (None,) * len(decoder.layers)
-        self.proj_out = nn.Linear(width, cfg["vocab_size"], bias=False)
+        self.proj_out = nn.Linear(width, cfg["vocab"], bias=False)
         self.tie_weights()
         self.eval()
 

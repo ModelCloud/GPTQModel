@@ -19,7 +19,7 @@ class _VisionTower(VisionTowerLayers, nn.Module):
             **{
                 "hidden_size": 768,
                 "intermediate_size": 3072,
-                "num_hidden_layers": 16,
+                "layers_hidden": 16,
                 "num_attention_heads": 12,
                 "num_key_value_heads": 12,
                 "head_dim": 64,
@@ -67,7 +67,7 @@ class _AudioTower(AudioTowerLayers, nn.Module):
         self.config = SimpleNamespace(
             **{
                 "hidden_size": 1024,
-                "num_hidden_layers": 12,
+                "layers_hidden": 12,
                 "num_attention_heads": 8,
                 "hidden_act": "silu",
                 "subsampling_conv_channels": (128, 32),

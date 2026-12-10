@@ -87,7 +87,7 @@ class StandaloneTelechat(_StandaloneDecoder):
     def __init__(self, config):
         nn.Module.__init__(self)
         cfg = self.config = telechat_config(config)
-        layers, width, vocab = cfg["num_hidden_layers"], cfg["hidden_size"], cfg["vocab_size"]
+        layers, width, vocab = cfg["layers_hidden"], cfg["hidden_size"], cfg["vocab"]
         self.head_dim = cfg["head_dim"]
         eps = cfg["layer_norm_epsilon"]
         self.bf16_rotary = cfg["telechat_rope_precision"] == "bfloat16"

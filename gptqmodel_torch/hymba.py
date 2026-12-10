@@ -198,7 +198,7 @@ class StandaloneHymba(_StandaloneDecoder):
 
     def __init__(self, config):
         config = {
-            "hidden_size": 4096, "vocab_size": 65536, "intermediate_size": 14336, "num_hidden_layers": 32,
+            "hidden_size": 4096, "vocab": 65536, "intermediate_size": 14336, "layers_hidden": 32,
             "num_attention_heads": 32, "num_key_value_heads": 8, "mamba_d_state": 16, "mamba_d_conv": 4,
             "rms_norm_eps": 1e-6, "mamba_dt_rank": "auto", "mamba_expand": 2, "mamba_conv_bias": True,
             "num_experts": 16, "num_experts_per_tok": 2, "max_position_embeddings": 262144,
@@ -206,7 +206,7 @@ class StandaloneHymba(_StandaloneDecoder):
         }
         hidden = _positive_int(config["hidden_size"], "hidden_size")
         heads = _positive_int(config["num_attention_heads"], "num_attention_heads")
-        depth = _positive_int(config["num_hidden_layers"], "num_hidden_layers")
+        depth = _positive_int(config["layers_hidden"], "layers_hidden")
         width = int(_positive_float(config["mamba_expand"], "mamba_expand") * hidden)
         config["num_key_value_heads"] = config["num_key_value_heads"] or heads
         if width < heads or hidden % heads or width % heads:

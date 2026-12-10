@@ -93,8 +93,8 @@ class StandaloneJais2(_StandaloneDecoder):
 
     def __init__(self, config):
         super().__init__({
-            "hidden_size": 3328, "num_attention_heads": 26, "num_hidden_layers": 32,
-            "intermediate_size": 26624, "vocab_size": 150272, "hidden_act": "relu2",
+            "hidden_size": 3328, "num_attention_heads": 26, "layers_hidden": 32,
+            "intermediate_size": 26624, "vocab": 150272, "hidden_act": "relu2",
             "mlp_bias": True, "attention_bias": True, **config,
             "rms_norm_eps": config.get("layer_norm_eps", 1e-5),
         })
@@ -166,8 +166,8 @@ class StandaloneArcee(_StandaloneDecoder):
             {
                 "hidden_size": 2560,
                 "intermediate_size": 18432,
-                "num_hidden_layers": 32,
-                "vocab_size": 32000,
+                "layers_hidden": 32,
+                "vocab": 32000,
                 "num_attention_heads": 32,
                 "rms_norm_eps": 1e-5,
                 **config,
@@ -184,8 +184,8 @@ class StandaloneNemotron(_StandaloneDecoder):
             {
                 "hidden_size": 6144,
                 "intermediate_size": 24576,
-                "num_hidden_layers": 32,
-                "vocab_size": 256000,
+                "layers_hidden": 32,
+                "vocab": 256000,
                 "num_attention_heads": 48,
                 **config,
             }
@@ -246,8 +246,8 @@ class StandaloneVaultGemma(StandaloneGemma2):
             {
                 "hidden_size": 2304,
                 "intermediate_size": 9216,
-                "num_hidden_layers": 26,
-                "vocab_size": 256000,
+                "layers_hidden": 26,
+                "vocab": 256000,
                 "num_attention_heads": 8,
                 **config,
             }

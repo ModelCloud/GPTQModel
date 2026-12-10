@@ -99,7 +99,7 @@ class _PatchTower(nn.Module):
     def __init__(self, config):
         super().__init__()
         width = config["hidden_size"]
-        depth = config["num_hidden_layers"]
+        depth = config["layers_hidden"]
         channels = config["output_channels"]
         side = config["image_size"] // config["patch_size"]
         self.patch_embed = nn.Module()
@@ -165,8 +165,8 @@ class StandaloneGotOcr2(_ImageTokenDecoder):
         if text_config is not None and not isinstance(text_config, dict):
             raise ValueError("Expected a GOT-OCR2 text configuration")
         text = {
-            "model_type": "qwen2", "hidden_size": 1024, "intermediate_size": 2816, "num_hidden_layers": 24,
-            "num_attention_heads": 16, "num_key_value_heads": 16, "vocab_size": 151860, "rope_theta": 1000000.0,
+            "model_type": "qwen2", "hidden_size": 1024, "intermediate_size": 2816, "layers_hidden": 24,
+            "num_attention_heads": 16, "num_key_value_heads": 16, "vocab": 151860, "rope_theta": 1000000.0,
             **(text_config or {}),
         }
         if text["model_type"] != "qwen2":
@@ -176,7 +176,7 @@ class StandaloneGotOcr2(_ImageTokenDecoder):
         text["tie_word_embeddings"] = self.tied_weights
         text["quantization_config"] = config.get("quantization_config")
         self.image_token_id = config.get("image_token_id", config.get("image_token_index", 151859))
-        vocab = _positive_int(text["vocab_size"], "text_config.vocab_size")
+        vocab = _positive_int(text["vocab"], "text_config.vocab_size")
         if type(self.image_token_id) is not int or not 0 <= self.image_token_id < vocab:
             raise ValueError("GOT-OCR2 image token ID must be within the decoder vocabulary")
         vision = ocr_sam_config(config.get("vision_config"))

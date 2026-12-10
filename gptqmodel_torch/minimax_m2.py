@@ -42,7 +42,7 @@ class StandaloneMiniMaxM2(StandaloneMixtral):
         }
         schedule = settings.get("attn_type_list")
         if schedule is not None and (
-            not isinstance(schedule, list) or len(schedule) != settings.get("num_hidden_layers")
+            not isinstance(schedule, list) or len(schedule) != settings.get("layers_hidden")
             or any(type(kind) is not int or kind != 1 for kind in schedule)
         ):
             raise ValueError("MiniMax M2 requires full attention on every text layer")

@@ -114,7 +114,7 @@ class _InternVLVision(nn.Module):
         super().__init__()
         self.embeddings = _PatchEmbeddings(config)
         self.encoder = nn.Module()
-        self.encoder.layer = nn.ModuleList(_VisionLayer(config) for _ in range(config["num_hidden_layers"]))
+        self.encoder.layer = nn.ModuleList(_VisionLayer(config) for _ in range(config["layers_hidden"]))
         self.normalize_final = normalize_final
         if not config["use_mean_pooling"]:
             self.layernorm = nn.LayerNorm(config["hidden_size"], eps=config["layer_norm_eps"])
@@ -138,13 +138,13 @@ class _InternVLProjector(_Projector):
 def _internvl_vision_config(vision_config):
     vision = {
         "image_size": 448, "patch_size": 14, "num_channels": 3, "hidden_size": 1024, "intermediate_size": 4096,
-        "num_attention_heads": 16, "num_hidden_layers": 24, "attention_bias": True, "hidden_act": "gelu",
+        "num_attention_heads": 16, "layers_hidden": 24, "attention_bias": True, "hidden_act": "gelu",
         "layer_norm_eps": 1e-6, "norm_type": "layer_norm", "use_absolute_position_embeddings": True,
         "use_mean_pooling": True, "use_qk_norm": False, **vision_config,
     }
     if vision["norm_type"] not in ("layer_norm", "rms_norm"):
         raise ValueError("Unsupported InternVL vision norm_type")
-    for key in ("hidden_size", "intermediate_size", "num_attention_heads", "num_hidden_layers", "num_channels"):
+    for key in ("hidden_size", "intermediate_size", "num_attention_heads", "layers_hidden", "num_channels"):
         _positive_int(vision[key], f"vision {key}")
     for key in ("image_size", "patch_size"):
         pair = vision[key] = _pair(vision[key])
@@ -197,7 +197,7 @@ class StandaloneInternVL(_ImageTokenDecoder):
         self.spatial_merge, expected_tokens = _internvl_merge_size(vision, ratio)
         if config.get("image_seq_length", expected_tokens) != expected_tokens:
             raise ValueError("InternVL image_seq_length must match the configured tile and patch geometry")
-        vocab = _positive_int(text.get("vocab_size"), "text vocab_size")
+        vocab = _positive_int(text.get("vocab"), "text vocab_size")
         self.image_token_id = config.get("image_token_id", 151667)
         if type(self.image_token_id) is not int or not 0 <= self.image_token_id < vocab:
             raise ValueError("InternVL image_token_id must identify a token in the text vocabulary")

@@ -207,7 +207,7 @@ class Gemma3nMultimodalEmbedder(nn.Module):
     def __init__(self, multimodal_config, text_config):
         super().__init__()
         self.vocab_offset = multimodal_config.vocab_offset
-        self.vocab_size = multimodal_config.vocab_size
+        self.vocab_size = multimodal_config.vocab
         size = multimodal_config.hidden_size
         eps = multimodal_config.rms_norm_eps
         self.embedding = nn.Embedding(self.vocab_size, size)

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Checkpoint normalization for Gemma decoders."""
 
+from .dimensions import model_dimensions
 from .model_config import _positive_float, _positive_int
 
 
@@ -33,7 +34,7 @@ def gemma3_text_config(config):
     config.setdefault("final_logit_softcapping", None)
     if config.get("layer_types") is None:
         pattern = _positive_int(config.get("sliding_window_pattern", 6), "sliding_window_pattern")
-        layers = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+        layers = _positive_int(config.get("layers_hidden"), "layers_hidden")
         config["layer_types"] = [
             "full_attention" if (i + 1) % pattern == 0 else "sliding_attention" for i in range(layers)
         ]
@@ -42,10 +43,10 @@ def gemma3_text_config(config):
 
 def gemma3n_text_config(config):
     cfg = {
-        "vocab_size": 262400,
+        "vocab": 262400,
         "hidden_size": 2048,
         "intermediate_size": 16384,
-        "num_hidden_layers": 35,
+        "layers_hidden": 35,
         "num_attention_heads": 8,
         "num_key_value_heads": 2,
         "head_dim": 256,
@@ -63,7 +64,7 @@ def gemma3n_text_config(config):
         "final_logit_softcapping": 30.0,
         **config,
     }
-    n = cfg["num_hidden_layers"]
+    n = cfg["layers_hidden"]
     if not cfg.get("layer_types"):
         cfg["layer_types"] = ["full_attention" if (i + 1) % 5 == 0 else "sliding_attention" for i in range(n)]
     mid = cfg["intermediate_size"]
@@ -100,13 +101,13 @@ def gemma_decoder_config(config, family):
     ):
         raise ValueError(f"Unsupported {title} causal decoder configuration")
     _positive_int(config.get("hidden_size"), "hidden_size")
-    layers = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+    layers = _positive_int(config.get("layers_hidden"), "layers_hidden")
     heads = _positive_int(config.get("num_attention_heads"), "num_attention_heads")
     kv = _positive_int(
         config.get("num_key_value_heads", 16 if family == "gemma" else 4), "num_key_value_heads"
     )
     head_dim = _positive_int(config.get("head_dim", 256), "head_dim")
-    _positive_int(config.get("vocab_size"), "vocab_size")
+    _positive_int(config.get("vocab"), "vocab")
     _positive_int(config.get("intermediate_size"), "intermediate_size")
     config["rms_norm_eps"] = _positive_float(config.get("rms_norm_eps", 1e-6), "rms_norm_eps")
     if heads % kv or head_dim % 2:
@@ -159,6 +160,7 @@ def gemma_mlp_activation(config):
 
 
 def gemma4_decoder_config(config, family, architecture, *, final_full_attention, uses_per_layer_inputs):
+    config = model_dimensions(config)
     if config.get("model_type") != family or config.get("architectures") not in (
         None,
         [],
@@ -170,10 +172,10 @@ def gemma4_decoder_config(config, family, architecture, *, final_full_attention,
     cfg = {
         "attention_bias": False, "attention_k_eq_v": False, "use_double_wide_mlp": False,
         "final_logit_softcapping": None,
-        "vocab_size": 262144,
+        "vocab": 262144,
         "hidden_size": 2304,
         "intermediate_size": 9216,
-        "num_hidden_layers": 30,
+        "layers_hidden": 30,
         "num_attention_heads": 8,
         "num_key_value_heads": 4,
         "head_dim": 256,
@@ -183,7 +185,7 @@ def gemma4_decoder_config(config, family, architecture, *, final_full_attention,
     }
     if family != "gemma3n_text":
         cfg["hidden_activation"] = gemma_mlp_activation(cfg)
-    n = cfg["num_hidden_layers"]
+    n = cfg["layers_hidden"]
     schedule = list(
         cfg.get("layer_types") or ["full_attention" if (i + 1) % 6 == 0 else "sliding_attention" for i in range(n)]
     )

@@ -37,7 +37,7 @@ def _pair_value(values, count, active, inactive, name):
 def normalize_zaya_legacy_config(config):
     paired_types = config.get("zaya_layers")
     if paired_types is None:
-        count = _positive_int(config["num_hidden_layers"], "num_hidden_layers")
+        count = _positive_int(config["layers_hidden"], "layers_hidden")
         ffn, experts = config["ffn_hidden_size"], config["num_experts"]
         query_heads, kv_heads = config["num_attention_heads"], config["num_key_value_heads"]
     else:
@@ -70,7 +70,7 @@ def normalize_zaya_legacy_config(config):
     }
     return {
         **config,
-        "num_hidden_layers": count // 2,
+        "layers_hidden": count // 2,
         "layer_types": ["hybrid_sliding" if window else "hybrid" for window in local[::2]],
         # The original windows include a query's key at exactly this distance.
         "sliding_window": next(iter(windows)) + 1 if windows else None,
@@ -130,7 +130,7 @@ def _legacy_key(name, depth):
 
 
 def normalize_zaya_legacy_index(index, config):
-    depth, count = config["num_hidden_layers"], config["num_experts"]
+    depth, count = config["layers_hidden"], config["num_experts"]
     width, inner = config["hidden_size"], config["moe_intermediate_size"]
     legacy = rename_checkpoint_keys(index, lambda key: _legacy_key(key, depth), "ZAYA1 legacy")
     refs = dict(legacy.refs)

@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import pytest
 import torch
 
 from gptqmodel_torch.lfm2 import StandaloneLfm2
@@ -18,6 +19,8 @@ def test_lfm2_legacy_config_reconstructs_same_layers_and_logits():
         dense_projections = True
 
     first = DenseLfm2(legacy)
+    assert first.config["layers_hidden"] == 2 and first.config["vocab"] == 32
+    assert {"num_hidden_layers", "vocab_size"}.isdisjoint(first.config)
     second = DenseLfm2(first.config)
     assert "intermediate_size" not in legacy
     assert first.config == second.config
@@ -216,3 +219,58 @@ def test_gemma4_schedule_and_rotary_defaults_round_trip_without_mutation():
     assert gemma4_decoder_config(cfg, "gemma4_text", "Gemma4ForCausalLM", **options) == cfg
     assert source["layer_types"] == ["sliding_attention"] * 2
     assert "partial_rotary_factor" not in source["rope_parameters"]["full_attention"]
+
+def test_checkpoint_dimensions_keep_family_geometry_and_opaque_metadata():
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+
+    metadata = {"hidden_size": 4, "vocab_size": [1, 2], "num_hidden_layers": {"custom": True}}
+    source = {
+        "model_type": "lfm3_omni",
+        "text_config": {"model_type": "chatglm", "num_layers": 3, "vocab_size": 95, "padded_vocab_size": 96},
+        "audio_encoder_config": {"text_config": {"num_hidden_layers": 2, "vocab_size": 4}},
+        "quantization_config": metadata,
+    }
+    normalized = model_dimensions(source)
+    assert normalized["text_config"] == {"model_type": "chatglm", "layers_hidden": 3, "vocab": 96}
+    assert normalized["audio_encoder_config"]["text_config"] == {"layers_hidden": 2, "vocab": 4}
+    assert normalized["quantization_config"] is metadata
+    assert model_dimensions(normalized) == normalized
+    assert checkpoint_dimensions(normalized, source=source) == source
+    with pytest.raises(ValueError, match="Conflicting"):
+        model_dimensions({"num_hidden_layers": 4, "layers_hidden": 2})
+
+
+def test_longcat_checkpoint_counts_pairs_and_model_config_counts_layers():
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+
+    source = {"model_type": "longcat_flash", "num_layers": 3}
+    normalized = {"model_type": "longcat_flash", "layers_hidden": 6}
+    assert model_dimensions(source) == normalized
+    assert checkpoint_dimensions(normalized) == source
+    with pytest.raises(ValueError, match="paired"):
+        checkpoint_dimensions({**normalized, "layers_hidden": 3})
+
+
+def test_xlstm_explicit_block_count_overrides_the_checkpoint_default():
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+
+    source = {"model_type": "xlstm", "num_hidden_layers": 32, "num_blocks": 3}
+    normalized = {"model_type": "xlstm", "layers_hidden": 3}
+    assert model_dimensions(source) == normalized
+    assert checkpoint_dimensions(normalized, source=source) == source
+
+def test_multimodal_stack_depths_keep_their_published_schema():
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+
+    source = {
+        "model_type": "qwen2_5_omni",
+        "thinker_config": {
+            "text_config": {"num_hidden_layers": 3},
+            "audio_config": {"encoder_layers": 4},
+            "vision_config": {"depth": 5, "spatial_merge_size": 2},
+        },
+    }
+    normalized = model_dimensions(source)
+    thinker = normalized["thinker_config"]
+    assert [thinker[k]["layers_hidden"] for k in ("text_config", "audio_config", "vision_config")] == [3, 4, 5]
+    assert checkpoint_dimensions(normalized) == source

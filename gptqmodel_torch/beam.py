@@ -125,10 +125,10 @@ class StandaloneBeam(_GroupedExpertDecoder):
         # Defaults match the native configuration. The two layer schedules may
         # independently select global attention and routed feed-forward blocks.
         settings = {
-            "vocab_size": 151936,
+            "vocab": 151936,
             "hidden_size": 5120,
             "intermediate_size": 20480,
-            "num_hidden_layers": 52,
+            "layers_hidden": 52,
             "num_attention_heads": 48,
             "num_key_value_heads": 8,
             "head_dim": 128,
@@ -144,7 +144,7 @@ class StandaloneBeam(_GroupedExpertDecoder):
             "final_logit_softcapping": 30.0,
             **config,
         }
-        count = _positive_int(settings["num_hidden_layers"], "num_hidden_layers")
+        count = _positive_int(settings["layers_hidden"], "layers_hidden")
         types = settings.get("layer_types")
         if types is None:
             types = ["full_attention" if (i + 1) % 6 == 0 or i == count - 1 else "sliding_attention" for i in range(count)]

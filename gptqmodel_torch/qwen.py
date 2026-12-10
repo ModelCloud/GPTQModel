@@ -115,8 +115,8 @@ class StandaloneQwen(_StandaloneDecoder):
         if self.seq_length < 2:
             raise ValueError("seq_length must exceed one")
         group = packed_group_size(config)
-        layers = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
-        vocab = _positive_int(config.get("vocab_size"), "vocab_size")
+        layers = _positive_int(config.get("layers_hidden"), "layers_hidden")
+        vocab = _positive_int(config.get("vocab"), "vocab")
         self.config = config
         self.transformer = nn.Module()
         self.transformer.wte = nn.Embedding(vocab, width)

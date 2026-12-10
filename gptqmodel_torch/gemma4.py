@@ -130,13 +130,13 @@ class StandaloneGemma4Text(_StandaloneDecoder):
         eps = cfg["rms_norm_eps"]
         group = packed_group_size(cfg)
         self.model = nn.Module()
-        self.model.embed_tokens = _GemmaEmbedding(cfg["vocab_size"], width)
+        self.model.embed_tokens = _GemmaEmbedding(cfg["vocab"], width)
         self.ple_width = cfg["hidden_size_per_layer_input"]
         if self.ple_width:
             self.model.embed_tokens_per_layer = nn.Embedding(
-                cfg["vocab_size_per_layer_input"], cfg["num_hidden_layers"] * self.ple_width
+                cfg["vocab_size_per_layer_input"], cfg["layers_hidden"] * self.ple_width
             )
-            self.model.per_layer_model_projection = nn.Linear(width, cfg["num_hidden_layers"] * self.ple_width, bias=False)
+            self.model.per_layer_model_projection = nn.Linear(width, cfg["layers_hidden"] * self.ple_width, bias=False)
             self.model.per_layer_projection_norm = _Norm(self.ple_width, eps)
         self.model.layers = nn.ModuleList(
             self.block_class(cfg, {**cfg, **layer}, index, kind, shared, source, group, self.ple_width)
@@ -144,7 +144,7 @@ class StandaloneGemma4Text(_StandaloneDecoder):
         )
         self.rotary = cfg["rope_parameters"]
         self.model.norm = _Norm(width, eps)
-        self.lm_head = nn.Linear(width, cfg["vocab_size"], bias=False)
+        self.lm_head = nn.Linear(width, cfg["vocab"], bias=False)
         self.tie_weights()
         self.eval()
 

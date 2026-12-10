@@ -67,7 +67,7 @@ class StandaloneLaguna(_StandaloneDecoder):
             "norm_topk_prob": True, "rms_norm_eps": 1e-6, "tie_word_embeddings": False,
             "moe_routed_scaling_factor": 1.0, "moe_router_logit_softcapping": 0.0, **config,
         }
-        layers = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+        layers = _positive_int(config.get("layers_hidden"), "layers_hidden")
         if config.get("layer_types") is None:
             config["layer_types"] = ["full_attention"] * layers
         mlp = config.get("mlp_layer_types")

@@ -41,7 +41,7 @@ class MoonViTV2(nn.Module):
     def __init__(self, config):
         super().__init__()
         width = _positive_int(config["vt_hidden_size"], "vt_hidden_size")
-        depth = _positive_int(config["vt_num_hidden_layers"], "vt_num_hidden_layers")
+        depth = _positive_int(config["layers_hidden"], "vision_config.layers_hidden")
         heads = _positive_int(config["vt_num_attention_heads"], "vt_num_attention_heads")
         query_width = _positive_int(config["qkv_hidden_size"], "qkv_hidden_size")
         if query_width % (4 * heads) or width % 2:

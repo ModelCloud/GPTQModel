@@ -142,7 +142,7 @@ class StandaloneGemma(_StandaloneDecoder):
     def __init__(self, config):
         nn.Module.__init__(self)
         config, self.layer_windows = gemma_decoder_config(config, self.family)
-        width, layers = config["hidden_size"], config["num_hidden_layers"]
+        width, layers = config["hidden_size"], config["layers_hidden"]
         heads, kv = config["num_attention_heads"], config["num_key_value_heads"]
         self.head_dim = config["head_dim"]
         eps = config["rms_norm_eps"]
@@ -152,12 +152,12 @@ class StandaloneGemma(_StandaloneDecoder):
         self.window = None if self.mixed_windows else self.layer_windows[0]
         group = packed_group_size(config)
         self.model = nn.Module()
-        self.model.embed_tokens = _GemmaEmbedding(config["vocab_size"], width)
+        self.model.embed_tokens = _GemmaEmbedding(config["vocab"], width)
         self.model.layers = nn.ModuleList(
             self.layer_class(config, i, heads, kv, self.head_dim, group) for i in range(layers)
         )
         self.model.norm = _GemmaNorm(width, eps)
-        self.lm_head = nn.Linear(width, config["vocab_size"], bias=False)
+        self.lm_head = nn.Linear(width, config["vocab"], bias=False)
         self.tie_weights()
         self.eval()
 

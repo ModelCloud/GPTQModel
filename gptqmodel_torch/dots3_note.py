@@ -142,7 +142,7 @@ class StandaloneDots3NoteText(_GroupedExpertDecoder):
             "n_group": 1, "topk_group": 1, "routed_scaling_factor": 1.0, "norm_topk_prob": True,
             **config,
         }
-        count = _positive_int(settings.get("num_hidden_layers"), "num_hidden_layers")
+        count = _positive_int(settings.get("layers_hidden"), "layers_hidden")
         _validate_groups(settings)
         for key in ("shared_experts_intermediate_size", "n_shared_experts", "index_n_heads", "index_head_dim", "index_topk"):
             _positive_int(settings[key], key)
@@ -211,7 +211,7 @@ class StandaloneDots3NoteText(_GroupedExpertDecoder):
             index, lambda name: name.replace("model.language_model.", "model.", 1) if name.startswith("model.language_model.") else name,
             self.family,
         )
-        return super().normalize_checkpoint_index(_causal_index(index, self.config["num_hidden_layers"], with_media=False))
+        return super().normalize_checkpoint_index(_causal_index(index, self.config["layers_hidden"], with_media=False))
 
 
 def _composite_key(name):
@@ -271,7 +271,7 @@ class StandaloneDots3Note(_ImageTokenDecoder):
         self.config = config.copy()
         text = dots3_note_text_config(config)
         width = _positive_int(text.get("hidden_size"), "text hidden_size")
-        vocab = _positive_int(text.get("vocab_size"), "text vocab_size")
+        vocab = _positive_int(text.get("vocab"), "text vocab_size")
         self.tied_weights = text.get("tie_word_embeddings", False)
         self.media_tokens = {
             kind: config.get(f"{kind}_token_id", default)
@@ -292,7 +292,7 @@ class StandaloneDots3Note(_ImageTokenDecoder):
 
     def normalize_checkpoint_index(self, index):
         text = self.text_config
-        index = _causal_index(index, text["num_hidden_layers"], with_media=True)
+        index = _causal_index(index, text["layers_hidden"], with_media=True)
         index = rename_checkpoint_keys(index, _composite_key, self.family)
         index = normalize_expert_index(
             index, text["n_routed_experts"], text["hidden_size"], text["moe_intermediate_size"], self.family,

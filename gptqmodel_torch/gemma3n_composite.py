@@ -87,7 +87,7 @@ class StandaloneGemma3n(_ImageTokenDecoder):
                 "architecture": "mobilenetv5_300m_enc",
                 "hidden_size": 2048,
                 "vocab_offset": 262144,
-                "vocab_size": 128,
+                "vocab": 128,
                 "rms_norm_eps": 1e-6,
                 **config.get("vision_config", {}),
             }
@@ -96,7 +96,7 @@ class StandaloneGemma3n(_ImageTokenDecoder):
             **{
                 "hidden_size": 1536,
                 "vocab_offset": 262272,
-                "vocab_size": 128,
+                "vocab": 128,
                 "rms_norm_eps": 1e-6,
                 "input_feat_size": 128,
                 "gradient_clipping": 1e10,

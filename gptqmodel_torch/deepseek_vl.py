@@ -25,7 +25,7 @@ class _SiglipEncoder(nn.Module):
         else:
             self.embeddings = embeddings
         self.encoder = nn.Module()
-        self.encoder.layers = nn.ModuleList(_VisionLayer(config) for _ in range(config["num_hidden_layers"]))
+        self.encoder.layers = nn.ModuleList(_VisionLayer(config) for _ in range(config["layers_hidden"]))
         self.post_layernorm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
         # DeepSeek-VL projects all normalized patches. The optional SigLIP
         # contrastive pooling head still belongs to the dense checkpoint.
@@ -84,7 +84,7 @@ class StandaloneDeepseekVL(_ImageTokenDecoder):
         vision = {
             "hidden_size": 768,
             "intermediate_size": 3072,
-            "num_hidden_layers": 12,
+            "layers_hidden": 12,
             "num_attention_heads": 12,
             "image_size": 224,
             "patch_size": 16,
@@ -96,10 +96,10 @@ class StandaloneDeepseekVL(_ImageTokenDecoder):
         vision.update(config.get("vision_config") or {})
         text = {
             "model_type": "llama",
-            "vocab_size": 32000,
+            "vocab": 32000,
             "hidden_size": 4096,
             "intermediate_size": 11008,
-            "num_hidden_layers": 32,
+            "layers_hidden": 32,
             "num_attention_heads": 32,
         }
         text.update(config.get("text_config") or {})

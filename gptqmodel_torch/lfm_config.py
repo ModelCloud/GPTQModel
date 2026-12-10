@@ -10,7 +10,7 @@ def lfm_tied_embeddings(config):
 
 
 def lfm2_config(config):
-    count = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+    count = _positive_int(config.get("layers_hidden"), "layers_hidden")
     schedule = config.get("layer_types")
     if schedule is None:
         indices = config.get("full_attn_idxs")
@@ -64,7 +64,7 @@ def lfm3_config(config):
         "use_sandwich_norm": True, "tie_word_embeddings": True, **config,
         "rms_norm_eps": config.get("norm_eps", config.get("rms_norm_eps", 1e-5)),
     }
-    count = _positive_int(settings.get("num_hidden_layers"), "num_hidden_layers")
+    count = _positive_int(settings.get("layers_hidden"), "layers_hidden")
     schedule = settings.get("layer_types")
     if schedule is None:
         schedule = ["conv"] * count
@@ -108,7 +108,7 @@ def lfm2_moe_config(config):
     }
     count = _positive_int(config["num_experts"], "num_experts")
     top_k = _positive_int(config["num_experts_per_tok"], "num_experts_per_tok")
-    layers = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+    layers = _positive_int(config.get("layers_hidden"), "layers_hidden")
     dense_layers = config["num_dense_layers"]
     if top_k > count or type(dense_layers) is not int or not 0 <= dense_layers <= layers:
         raise ValueError("Invalid LFM2 expert count or dense layer prefix")

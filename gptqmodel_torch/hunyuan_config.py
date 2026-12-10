@@ -28,7 +28,7 @@ def hunyuan_config(config):
 
 def hunyuan_moe_config(config):
     experts = _positive_int(config.get("num_experts", 1), "num_experts")
-    layers = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+    layers = _positive_int(config.get("layers_hidden"), "layers_hidden")
     top_k = config.get("moe_topk", 1)
     if type(top_k) is int:
         top_k = [top_k] * layers

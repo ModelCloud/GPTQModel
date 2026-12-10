@@ -27,11 +27,11 @@ _GEMMA15_RELEASE_SHARD_MAP = "26b54ac1be5b93385ccd2ac90680c15f966567ee36b21a8912
 _LEGACY_TABLES = ("llm.model.embed_tokens.weight", "llm.lm_head.weight")
 
 _AIM_DEFAULTS = {
-    "hidden_size": 1024, "intermediate_size": 2816, "num_hidden_layers": 24, "num_attention_heads": 8,
+    "hidden_size": 1024, "intermediate_size": 2816, "layers_hidden": 24, "num_attention_heads": 8,
     "num_channels": 3, "image_size": 224, "patch_size": 14, "rms_norm_eps": 1e-5, "hidden_act": "silu",
 }
 _SIGLIP_DEFAULTS = {
-    "hidden_size": 768, "intermediate_size": 3072, "num_hidden_layers": 12, "num_attention_heads": 12,
+    "hidden_size": 768, "intermediate_size": 3072, "layers_hidden": 12, "num_attention_heads": 12,
     "num_channels": 3, "image_size": 224, "patch_size": 16, "layer_norm_eps": 1e-6,
     "hidden_act": "gelu_pytorch_tanh", "vision_use_head": True,
 }
@@ -78,7 +78,7 @@ class _AIMEncoder(nn.Module):
         count = (config["image_size"] // patch)**2
         projection = nn.Conv2d(config["num_channels"], width, patch, stride=patch)
         norm = LlamaRMSNorm(width, config["rms_norm_eps"])
-        layers = nn.ModuleList(_AIMBlock(config, community) for _ in range(config["num_hidden_layers"]))
+        layers = nn.ModuleList(_AIMBlock(config, community) for _ in range(config["layers_hidden"]))
         final = LlamaRMSNorm(width, config["rms_norm_eps"])
         self.community = community
         if community:
@@ -143,7 +143,7 @@ class _OvisVisualVocabulary(nn.Module):
         self.mode = options.get("tokenize_function", "softmax")
         self.temperature = options.get("tau", 1.0)
         self.community = community
-        self.vocab_size = _positive_int(options.get("vocab_size", 16384), "Ovis visual vocab_size")
+        self.vocab_size = _positive_int(options.get("vocab", 16384), "Ovis visual vocab_size")
         if community:
             self.indicators = options.get("num_visual_indicator_tokens", len(OVIS_IMAGE_INDICATOR_IDS))
         else:
@@ -303,7 +303,7 @@ class StandaloneLegacyOvis(_ImageTokenDecoder):
             if depths:
                 if len(depths) != 1:
                     raise ValueError("Ovis visual depths require one encoder depth")
-                vision["num_hidden_layers"] = _positive_int(depths[0], "Ovis vision depth")
+                vision["layers_hidden"] = _positive_int(depths[0], "Ovis vision depth")
             text = dict(config["llm_config"])
         text_type = text.get("model_type", "qwen2" if version == "2" else "llama")
         if version not in ("1.0", "1.5", "1.6", "2") or text_type not in _DECODERS or (version == "2" and text_type != "qwen2"):

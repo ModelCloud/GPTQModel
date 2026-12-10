@@ -182,7 +182,7 @@ class _PanguBlock(_SerialBlock):
 
     def __init__(self, config, index, group):
         super().__init__(config, index, group)
-        self.top_query = index == config["n_layer"] - 1
+        self.top_query = index == config["layers_hidden"] - 1
 
 
 class _PostNormBlock(nn.Module):
@@ -277,7 +277,7 @@ class _ClassicGPT(StandaloneGPTJ):
         self.configure(config)
         width = _positive_int(config["n_embd"], "n_embd")
         heads = _positive_int(config["n_head"], "n_head")
-        count = _positive_int(config["n_layer"], "n_layer")
+        count = _positive_int(config["layers_hidden"], "layers_hidden")
         if width % heads:
             raise ValueError("hidden width must be divisible by the attention head count")
         for name in ("tie_word_embeddings", "multi_query", "scale_attn_weights"):
@@ -286,7 +286,7 @@ class _ClassicGPT(StandaloneGPTJ):
         config["hidden_size"] = width
         if config.get("n_inner") is not None:
             _positive_int(config["n_inner"], "n_inner")
-        vocab = _positive_int(config["vocab_size"], "vocab_size")
+        vocab = _positive_int(config["vocab"], "vocab")
         context = _positive_int(config["n_positions"], "n_positions")
         eps = _positive_float(config["layer_norm_epsilon"], "layer_norm_epsilon")
         self.layer_windows = self.windows(config, count)
@@ -334,9 +334,9 @@ class StandaloneGPTBigCode(_ClassicGPT):
     defaults = {
         "n_embd": 768,
         "n_head": 12,
-        "n_layer": 12,
+        "layers_hidden": 12,
         "n_positions": 1024,
-        "vocab_size": 50257,
+        "vocab": 50257,
         "activation_function": "gelu_pytorch_tanh",
         "tie_word_embeddings": True,
         "layer_norm_epsilon": 1e-5,
@@ -349,9 +349,9 @@ class StandaloneGPTNeo(_ClassicGPT):
     defaults = {
         "hidden_size": 2048,
         "num_heads": 16,
-        "num_layers": 24,
+        "layers_hidden": 24,
         "max_position_embeddings": 2048,
-        "vocab_size": 50257,
+        "vocab": 50257,
         "activation_function": "gelu_new",
         "tie_word_embeddings": True,
         "layer_norm_epsilon": 1e-5,
@@ -361,7 +361,6 @@ class StandaloneGPTNeo(_ClassicGPT):
         config.update(
             n_embd=config["hidden_size"],
             n_head=config["num_heads"],
-            n_layer=config["num_layers"],
             n_positions=config["max_position_embeddings"],
             n_inner=config.get("intermediate_size"),
         )
@@ -426,8 +425,8 @@ class StandalonePangu(_ClassicGPT):
     final_norm_name = "output_norm"
     auxiliary_files = ("vocab.model",)
     defaults = {
-        "vocab_size": 40000, "max_position_embeddings": 1024, "hidden_size": 2560, "num_heads": 32,
-        "num_layers": 32, "activation_function": "gelu", "layer_norm_epsilon": 1e-5,
+        "vocab": 40000, "max_position_embeddings": 1024, "hidden_size": 2560, "num_heads": 32,
+        "layers_hidden": 32, "activation_function": "gelu", "layer_norm_epsilon": 1e-5,
         "tie_word_embeddings": True, "scale_attn_weights": True,
     }
 
@@ -445,7 +444,6 @@ class StandalonePangu(_ClassicGPT):
         config.update(
             n_embd=config["hidden_size"],
             n_head=config.get("num_attention_heads", config["num_heads"]),
-            n_layer=config.get("num_hidden_layers", config["num_layers"]),
             n_positions=config["max_position_embeddings"],
             n_inner=config.get("intermediate_size"),
         )
@@ -498,9 +496,9 @@ class StandaloneCodeGen(_ClassicGPT):
     defaults = {
         "n_embd": 4096,
         "n_head": 16,
-        "n_layer": 28,
+        "layers_hidden": 28,
         "n_positions": 2048,
-        "vocab_size": 50400,
+        "vocab": 50400,
         "activation_function": "gelu_new",
         "tie_word_embeddings": False,
         "layer_norm_epsilon": 1e-5,
@@ -538,7 +536,7 @@ class StandaloneMoss(StandaloneCodeGen):
     family = "moss"
     architecture = "MossForCausalLM"
     block_class = _MossBlock
-    defaults = {**StandaloneCodeGen.defaults, "n_embd": 6144, "n_head": 24, "n_layer": 34, "vocab_size": 107008}
+    defaults = {**StandaloneCodeGen.defaults, "n_embd": 6144, "n_head": 24, "layers_hidden": 34, "vocab": 107008}
 
     def __init__(self, config):
         super().__init__(config)
@@ -549,7 +547,7 @@ class StandaloneMoss(StandaloneCodeGen):
     def configure(self, config):
         for local, standard in (
             ("n_embd", "hidden_size"), ("n_head", "num_attention_heads"),
-            ("n_layer", "num_hidden_layers"), ("n_positions", "max_position_embeddings"),
+            ("n_positions", "max_position_embeddings"),
         ):
             if standard in config:
                 config[local] = config[standard]
@@ -592,9 +590,9 @@ class StandaloneOpenAIGPT(_ClassicGPT):
     defaults = {
         "n_embd": 768,
         "n_head": 12,
-        "n_layer": 12,
+        "layers_hidden": 12,
         "n_positions": 512,
-        "vocab_size": 40478,
+        "vocab": 40478,
         "afn": "gelu",
         "tie_word_embeddings": True,
         "layer_norm_epsilon": 1e-5,
@@ -616,8 +614,8 @@ class StandaloneCTRL(_ClassicGPT):
     tied_embedding_key = "transformer.w.weight"
     learned_positions = False
     defaults = {
-        "vocab_size": 246534, "n_positions": 256, "n_embd": 1280, "n_head": 16,
-        "n_layer": 48, "dff": 8192, "layer_norm_epsilon": 1e-6, "tie_word_embeddings": True,
+        "vocab": 246534, "n_positions": 256, "n_embd": 1280, "n_head": 16,
+        "layers_hidden": 48, "dff": 8192, "layer_norm_epsilon": 1e-6, "tie_word_embeddings": True,
     }
 
     def configure(self, config):

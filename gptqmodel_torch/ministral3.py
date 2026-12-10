@@ -36,10 +36,10 @@ class StandaloneMinistral3(_StandaloneDecoder):
 
     def __init__(self, config):
         settings = {
-            "vocab_size": 131072,
+            "vocab": 131072,
             "hidden_size": 4096,
             "intermediate_size": 14336,
-            "num_hidden_layers": 34,
+            "layers_hidden": 34,
             "num_attention_heads": 32,
             "num_key_value_heads": 8,
             "head_dim": 128,

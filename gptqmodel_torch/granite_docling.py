@@ -118,7 +118,7 @@ class StandaloneGraniteDocling(_ImageTokenDecoder):
             "quantization_config": config.get("quantization_config"),
         }
         width = _positive_int(text.get("hidden_size"), "text_config.hidden_size")
-        vocabulary = _positive_int(text.get("vocab_size"), "text_config.vocab_size")
+        vocabulary = _positive_int(text.get("vocab"), "text_config.vocab_size")
         if type(self.image_token_id) is not int or not 0 <= self.image_token_id < vocabulary:
             raise ValueError("image_token_id must be in the decoder vocabulary")
         if vision.get("out_hidden_size", width) != width or width % 4:
@@ -131,8 +131,8 @@ class StandaloneGraniteDocling(_ImageTokenDecoder):
         if image_size % patch_size or not grid or grid % scale or (fine and scale % 2):
             raise ValueError("The chosen routes must divide the prepared tile patch grid")
         indexes = vision.get("deepstack_visual_indexes", [3, 7, 10])
-        vision_depth = _positive_int(vision.get("num_hidden_layers"), "vision_config.num_hidden_layers")
-        text_depth = _positive_int(text.get("num_hidden_layers"), "text_config.num_hidden_layers")
+        vision_depth = _positive_int(vision.get("layers_hidden"), "vision_config.num_hidden_layers")
+        text_depth = _positive_int(text.get("layers_hidden"), "text_config.num_hidden_layers")
         if (
             not isinstance(indexes, (tuple, list))
             or len(indexes) > text_depth

@@ -4,6 +4,7 @@
 
 import math
 
+from .dimensions import model_dimensions
 from .model_config import _positive_int, mla_config
 
 
@@ -55,12 +56,12 @@ def jamba_config(config):
 def bamba_config(config):
     config = {"rms_norm_eps": 1e-5, "num_key_value_heads": 8, **config}
     indices = config.get("attn_layer_indices") or []
-    if any(type(i) is not int or i < 0 or i >= config["num_hidden_layers"] for i in indices) or len(
+    if any(type(i) is not int or i < 0 or i >= config["layers_hidden"] for i in indices) or len(
         set(indices)
     ) != len(indices):
         raise ValueError("Invalid Bamba attention layer indices")
     schedule = [
-        "full_attention" if i in indices else "linear_attention" for i in range(config["num_hidden_layers"])
+        "full_attention" if i in indices else "linear_attention" for i in range(config["layers_hidden"])
     ]
     if (
         config.pop("layer_types", schedule) != schedule
@@ -79,7 +80,7 @@ def granite_moe_hybrid_config(config):
         "shared_intermediate_size": 1024,
         **config,
     }
-    count = _positive_int(c.get("num_hidden_layers"), "num_hidden_layers")
+    count = _positive_int(c.get("layers_hidden"), "layers_hidden")
     schedule = c.pop("layer_types", None)
     if schedule is None:
         schedule = c.get("layers_block_type")
@@ -108,7 +109,7 @@ def granite_moe_hybrid_config(config):
 
 def nemotron_h_config(config):
     cfg = {
-        "vocab_size": 131072,
+        "vocab": 131072,
         "hidden_size": 4096,
         "num_attention_heads": 32,
         "num_key_value_heads": 8,
@@ -170,7 +171,7 @@ def nemotron_h_config(config):
         )
     return dict(
         cfg,
-        num_hidden_layers=len(schedule),
+        layers_hidden=len(schedule),
         layers_block_type=schedule,
         rms_norm_eps=cfg["layer_norm_epsilon"],
         head_dim=cfg.get("head_dim", cfg.get("attention_head_dim", 128)),
@@ -185,7 +186,7 @@ def olmo_hybrid_config(config):
     }
     width = _positive_int(settings.get("hidden_size"), "hidden_size")
     heads = _positive_int(settings.get("num_attention_heads"), "num_attention_heads")
-    count = _positive_int(settings.get("num_hidden_layers"), "num_hidden_layers")
+    count = _positive_int(settings.get("layers_hidden"), "layers_hidden")
     kinds = settings.get("layer_types")
     if kinds is None:
         kinds = ["full_attention" if i % 4 == 3 else "linear_attention" for i in range(count)]
@@ -241,7 +242,7 @@ def zamba_config(config):
     cfg["head_dim"] = cfg["attention_head_dim"]
     if cfg.get("mamba_dt_rank", "auto") == "auto":
         cfg["mamba_dt_rank"] = (size + 15) // 16
-    layers = cfg["num_hidden_layers"]
+    layers = cfg["layers_hidden"]
     schedule = cfg.pop("layer_types", None) or cfg.get("layers_block_type")
     if schedule is None:
         period = _positive_int(cfg.get("attn_layer_period", 6), "attn_layer_period")
@@ -257,13 +258,14 @@ def zamba_config(config):
 
 
 def zamba2_config(config):
+    config = model_dimensions(config)
     cfg = {
         "rms_norm_eps": 1e-5, "tie_word_embeddings": True, "hidden_act": "gelu", "adapter_rank": 128,
         "use_shared_attention_adapter": False, "use_mem_rope": False, "num_mem_blocks": 1, **config,
     }
     width = _positive_int(cfg.get("hidden_size"), "hidden_size")
     heads = _positive_int(cfg.get("num_attention_heads", 32), "num_attention_heads")
-    count = _positive_int(cfg.get("num_hidden_layers"), "num_hidden_layers")
+    count = _positive_int(cfg.get("layers_hidden"), "layers_hidden")
     memories = _positive_int(cfg["num_mem_blocks"], "num_mem_blocks")
     _positive_int(cfg["adapter_rank"], "adapter_rank")
     if (
@@ -345,7 +347,7 @@ def kimi_linear_config(config):
         _positive_int(settings["q_lora_rank"], "q_lora_rank")
     # The release's generic head_dim is unrelated to either attention layout.
     settings["head_dim"] = settings["qk_rope_head_dim"]
-    count = _positive_int(settings.get("num_hidden_layers"), "num_hidden_layers")
+    count = _positive_int(settings.get("layers_hidden"), "layers_hidden")
     linear = {
         "short_conv_kernel_size": settings.get("linear_conv_kernel_dim", 4),
         "head_dim": settings.get("linear_head_dim", 128),
@@ -410,7 +412,7 @@ def solar_open2_config(config):
         linear["num_kv_heads"] = linear["num_heads"]
     settings["linear_attn_config"] = linear
     if settings.get("layer_types") is None:
-        count = _positive_int(settings.get("num_hidden_layers"), "num_hidden_layers")
+        count = _positive_int(settings.get("layers_hidden"), "layers_hidden")
         full = settings.get("gqa_layers")
         if full is None:
             interval = _positive_int(settings.get("gqa_interval", 4), "gqa_interval")
@@ -426,7 +428,7 @@ _LARA_LAYER_PATTERN = ("linear_attention", "sliding_attention", "linear_attentio
 
 def lara_mini_config(config):
     settings = {
-        "vocab_size": 151936, "hidden_size": 1024, "num_hidden_layers": 34, "num_attention_heads": 16,
+        "vocab": 151936, "hidden_size": 1024, "layers_hidden": 34, "num_attention_heads": 16,
         "num_key_value_heads": 4, "head_dim": 128, "rms_norm_eps": 1e-6, "tie_word_embeddings": True,
         "sliding_window": 512, "linear_conv_kernel_dim": 4, "linear_key_head_dim": 128,
         "linear_value_head_dim": 128, "linear_num_key_heads": 8, "linear_num_value_heads": 16,
@@ -434,7 +436,7 @@ def lara_mini_config(config):
         "num_experts_per_tok": 4, "norm_topk_prob": True,
         **config,
     }
-    count = _positive_int(settings["num_hidden_layers"], "num_hidden_layers")
+    count = _positive_int(settings["layers_hidden"], "layers_hidden")
     kinds = settings.get("layer_types")
     if kinds is None:
         kinds = [_LARA_LAYER_PATTERN[i % len(_LARA_LAYER_PATTERN)] for i in range(count)]

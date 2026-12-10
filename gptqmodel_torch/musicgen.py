@@ -9,6 +9,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .dimensions import StandaloneConfigBoundary
 from .activations import ACT2FN
 from .bart import _SelfCache, _SourceLayer
 from .checkpoint import CheckpointIndexView, rename_checkpoint_prefixes
@@ -66,7 +67,7 @@ def _allow_empty_rows(allowed, available=True):
     return allowed | (empty & available), empty
 
 
-class StandaloneMusicgen(MusicgenInputPreparation, nn.Module):
+class StandaloneMusicgen(MusicgenInputPreparation, nn.Module, metaclass=StandaloneConfigBoundary):
     activation_dtype_key = "model.decoder.embed_tokens.0.weight"
     calibration_embedding_key = activation_dtype_key
     keep_in_fp32 = frozenset({_POSITION_KEY})
@@ -82,11 +83,11 @@ class StandaloneMusicgen(MusicgenInputPreparation, nn.Module):
         self.config = dict(config)
         self.config.setdefault("audio_channels", 1)
         self.config.setdefault("activation_function", "gelu")
-        for key in ("num_codebooks", "audio_channels", "num_hidden_layers", "num_attention_heads", "ffn_dim",
-                    "hidden_size", "vocab_size"):
+        for key in ("num_codebooks", "audio_channels", "layers_hidden", "num_attention_heads", "ffn_dim",
+                    "hidden_size", "vocab"):
             _positive_int(self.config.get(key), key)
         options = self._codebook_config = SimpleNamespace(**self.config)
-        width, vocab = options.hidden_size, options.vocab_size
+        width, vocab = options.hidden_size, options.vocab
         if width < 4 or width % options.num_attention_heads or options.num_codebooks % options.audio_channels:
             raise ValueError("Invalid MusicGen attention or audio channel geometry")
         if options.pad_token_id != vocab or self.config.get("tie_word_embeddings", False):
@@ -109,11 +110,11 @@ class StandaloneMusicgen(MusicgenInputPreparation, nn.Module):
                 layer_config, i, group, activation, attention_bias=False, cross_linear=cross_linear,
                 attention=_musicgen_attention,
             )
-            for i in range(options.num_hidden_layers)
+            for i in range(options.layers_hidden)
         )
         decoder.layer_norm = nn.LayerNorm(width)
         self.lm_heads = nn.ModuleList(nn.Linear(width, vocab, bias=False) for _ in range(options.num_codebooks))
-        self.layer_windows = (None,) * options.num_hidden_layers
+        self.layer_windows = (None,) * options.layers_hidden
         self.generation_config = SimpleNamespace(**{key: self.config.get(key) for key in _GENERATION_FIELDS})
         self.eval()
 

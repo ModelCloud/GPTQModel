@@ -31,7 +31,7 @@ class StandaloneCohereCompassText(StandaloneCohere2):
     def __init__(self, config):
         config = dict(config)
         if config.get("layer_types") is None:
-            count = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+            count = _positive_int(config.get("layers_hidden"), "layers_hidden")
             config["layer_types"] = ["full_attention"] * count
         if config.get("logit_scale") is None:
             config["logit_scale"] = 1.0

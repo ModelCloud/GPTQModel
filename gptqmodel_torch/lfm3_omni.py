@@ -129,7 +129,7 @@ class StandaloneLfm3Omni(StandaloneLfm3Vl):
             raise ValueError("maskgit_schedule must contain positive counts that sum to num_codebooks")
         if type(config["audio_eos_code"]) is not int or not 0 <= config["audio_eos_code"] < codes:
             raise ValueError("audio_eos_code is outside the speech codebook")
-        vocab = config["text_config"]["vocab_size"]
+        vocab = config["text_config"]["vocab"]
         ids = [config[name] for name in _SPECIAL_TOKENS]
         if any(type(token) is not int or not 0 <= token < vocab for token in ids) or len(set(ids)) != len(ids):
             raise ValueError("LFM3-Omni requires distinct special token IDs within its text vocabulary")

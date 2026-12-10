@@ -28,10 +28,10 @@ class StandaloneHelium(_StandaloneDecoder):
     def __init__(self, config):
         super().__init__(
             {
-                "vocab_size": 48000,
+                "vocab": 48000,
                 "hidden_size": 2560,
                 "intermediate_size": 7040,
-                "num_hidden_layers": 24,
+                "layers_hidden": 24,
                 "num_attention_heads": 20,
                 "num_key_value_heads": 20,
                 "head_dim": 128,
@@ -100,10 +100,10 @@ class StandaloneStableLm(_StandaloneDecoder):
         eps = _positive_float(config.get("layer_norm_eps", 1e-5), "layer_norm_eps")
         super().__init__(
             {
-                "vocab_size": 50304,
+                "vocab": 50304,
                 "hidden_size": 2560,
                 "intermediate_size": 6912,
-                "num_hidden_layers": 32,
+                "layers_hidden": 32,
                 "num_attention_heads": 32,
                 "num_key_value_heads": 32,
                 **config,

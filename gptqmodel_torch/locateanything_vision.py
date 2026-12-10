@@ -131,7 +131,7 @@ class MoonViTEncoder(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.head_dim = config.hidden_size // config.num_attention_heads
-        self.blocks = nn.ModuleList([MoonViTBlock(config) for _ in range(config.num_hidden_layers)])
+        self.blocks = nn.ModuleList([MoonViTBlock(config) for _ in range(config.layers_hidden)])
         self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-5)
 
     def forward(self, hidden_states: torch.Tensor, grid_hws: torch.Tensor) -> torch.Tensor:

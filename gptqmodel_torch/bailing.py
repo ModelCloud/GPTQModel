@@ -124,7 +124,7 @@ class StandaloneBailingMoe(_StandaloneDecoder):
         dense = settings["first_k_dense_replace"]
         if type(dense) is not int or dense < 0:
             raise ValueError("first_k_dense_replace must be a nonnegative integer")
-        if settings["num_experts"] is not None and dense < _positive_int(settings.get("num_hidden_layers"), "num_hidden_layers"):
+        if settings["num_experts"] is not None and dense < _positive_int(settings.get("layers_hidden"), "layers_hidden"):
             _validate_routing(settings)
         super().__init__(settings)
         if self.rope["type"] != "default":
@@ -151,6 +151,6 @@ class StandaloneBailingMoe(_StandaloneDecoder):
 
     def normalize_checkpoint_index(self, index):
         config = self.config
-        if config["num_experts"] is None or config["first_k_dense_replace"] >= config["num_hidden_layers"]:
+        if config["num_experts"] is None or config["first_k_dense_replace"] >= config["layers_hidden"]:
             return index
         return normalize_expert_index(index, config["num_experts"], config["hidden_size"], config["moe_intermediate_size"], "Bailing")

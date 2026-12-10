@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Checkpoint normalization for grouped-query expert decoders."""
 
+from .dimensions import model_dimensions
 from .deepseek_config import _validate_groups, expert_layer_config
 from .model_config import _partial_rotary_width, _positive_float, _positive_int, attention_head_dim, rotary_parameters
 
@@ -19,8 +20,8 @@ def grouped_expert_config(settings, rotary_fraction):
 
 def solar_open_config(config):
     settings = {
-        "vocab_size": 196608, "hidden_size": 4096, "intermediate_size": 10240,
-        "num_hidden_layers": 48, "num_attention_heads": 64, "num_key_value_heads": 8, "head_dim": 128,
+        "vocab": 196608, "hidden_size": 4096, "intermediate_size": 10240,
+        "layers_hidden": 48, "num_attention_heads": 64, "num_key_value_heads": 8, "head_dim": 128,
         "rms_norm_eps": 1e-5, "rope_theta": 1e6, "moe_intermediate_size": 1280,
         "num_experts_per_tok": 8, "n_routed_experts": 128, "n_shared_experts": 1,
         "routed_scaling_factor": 1.0, "norm_topk_prob": True, "n_group": 1, "topk_group": 1,
@@ -37,7 +38,7 @@ def solar_open_config(config):
 
 def sarvam_config(config):
     return _fused_gqa_expert_config(config, "sarvam_moe", ("SarvamMoEForCausalLM",), {
-        "vocab_size": 262144, "intermediate_size": 8192, "num_hidden_layers": 19,
+        "vocab": 262144, "intermediate_size": 8192, "layers_hidden": 19,
         "num_attention_heads": 64, "num_key_value_heads": 4, "head_dim": 64,
         "rope_theta": 8000000.0, "moe_intermediate_size": 1024,
     })
@@ -45,7 +46,7 @@ def sarvam_config(config):
 
 def param2moe_config(config):
     return _fused_gqa_expert_config(config, "param2moe", ("Param2MoEForCausalLM", "Param2MoeForCausalLM"), {
-        "vocab_size": 128000, "hidden_size": 2048, "intermediate_size": 9216, "num_hidden_layers": 21,
+        "vocab": 128000, "hidden_size": 2048, "intermediate_size": 9216, "layers_hidden": 21,
         "num_attention_heads": 32, "num_key_value_heads": 8, "head_dim": 64, "rope_theta": 500000.0,
         "max_position_embeddings": 32768, "tie_word_embeddings": True, "moe_intermediate_size": 2048,
         "n_shared_experts": 2, "n_routed_experts": 64,
@@ -85,9 +86,10 @@ def _validate_schedule(settings, count, family):
 
 
 def hy_v3_config(config):
+    config = model_dimensions(config)
     settings = {
-        "vocab_size": 120832, "hidden_size": 4096, "intermediate_size": 13312,
-        "num_hidden_layers": 80, "num_attention_heads": 64, "num_key_value_heads": 8, "head_dim": 128,
+        "vocab": 120832, "hidden_size": 4096, "intermediate_size": 13312,
+        "layers_hidden": 80, "num_attention_heads": 64, "num_key_value_heads": 8, "head_dim": 128,
         "enable_moe_fp32_combine": False, "enable_lm_head_fp32": False,
         "max_position_embeddings": 131072, "rms_norm_eps": 1e-5, "rope_theta": 11158840.0,
         "moe_intermediate_size": 1536, "num_experts_per_tok": 8, "first_k_dense_replace": 1,
@@ -98,7 +100,7 @@ def hy_v3_config(config):
         "routed_scaling_factor": config.get("router_scaling_factor", config.get("routed_scaling_factor", 2.826)),
         "n_group": 1, "topk_group": 1,
     }
-    count = _positive_int(settings["num_hidden_layers"], "num_hidden_layers")
+    count = _positive_int(settings["layers_hidden"], "layers_hidden")
     _positive_int(settings["n_routed_experts"], "num_experts")
     _positive_int(settings["moe_intermediate_size"], "moe_intermediate_size")
     _positive_float(settings["routed_scaling_factor"], "router_scaling_factor")
@@ -126,8 +128,8 @@ def hy_v3_config(config):
 
 def minicpm5_moe_config(config):
     settings = {
-        "vocab_size": 130560, "hidden_size": 2048, "intermediate_size": 8192,
-        "num_hidden_layers": 28, "num_attention_heads": 32, "num_key_value_heads": 2, "head_dim": 128,
+        "vocab": 130560, "hidden_size": 2048, "intermediate_size": 8192,
+        "layers_hidden": 28, "num_attention_heads": 32, "num_key_value_heads": 2, "head_dim": 128,
         "max_position_embeddings": 524288, "rope_theta": 5e6, "rms_norm_eps": 1e-6,
         "moe_intermediate_size": 512, "num_experts_per_tok": 16, "n_routed_experts": 160,
         "n_shared_experts": 1, "n_group": 1, "topk_group": 1, "norm_topk_prob": True,
@@ -137,7 +139,7 @@ def minicpm5_moe_config(config):
     architectures = config.get("architectures")
     if architectures == ["MiniCPM5MoeForCausalLM"]:
         settings["architectures"] = ["MiniCPM5MoEForCausalLM"]
-    count = _positive_int(settings["num_hidden_layers"], "num_hidden_layers")
+    count = _positive_int(settings["layers_hidden"], "layers_hidden")
     if settings.get("use_gated_attention", True) is not True or settings.get("sliding_window") is not None:
         raise ValueError("MiniCPM5 MoE requires output-gated full causal attention")
     _validate_schedule(settings, count, "MiniCPM5 MoE")
@@ -171,7 +173,7 @@ def afmoe_config(config):
         "global_attn_every_n_layers": 4, "sliding_window": 1024, "mup_enabled": False,
         "score_func": "sigmoid", "route_norm": True, "route_scale": 1.0, **config,
     }
-    layers = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+    layers = _positive_int(config.get("layers_hidden"), "layers_hidden")
     if config.get("layer_types") is None:
         period = _positive_int(config["global_attn_every_n_layers"], "global_attn_every_n_layers")
         config["layer_types"] = [
@@ -214,11 +216,12 @@ def aria_text_config(config):
 
 def normalize_jetmoe_config(config):
     """Resolve the original base and chat spellings before applying model defaults."""
+    config = model_dimensions(config)
     normalized = dict(config)
     for field, aliases in (
         ("hidden_size", ("n_embd",)),
         ("intermediate_size", ("ffn_hidden_size",)),
-        ("num_hidden_layers", ("num_layers", "n_layer")),
+        ("layers_hidden", ("num_layers", "n_layer")),
         ("num_key_value_heads", ("n_head",)),
         ("num_local_experts", ("moe_num_experts",)),
         ("num_experts_per_tok", ("moe_top_k",)),
@@ -236,7 +239,7 @@ def normalize_jetmoe_config(config):
 
 def jetmoe_config(config):
     options = {
-        "hidden_size": 2048, "intermediate_size": 5632, "num_hidden_layers": 12, "num_key_value_heads": 16,
+        "hidden_size": 2048, "intermediate_size": 5632, "layers_hidden": 12, "num_key_value_heads": 16,
         "kv_channels": 128, "num_local_experts": 8, "num_experts_per_tok": 2, "max_position_embeddings": 4096,
         "tie_word_embeddings": True, **normalize_jetmoe_config(config),
     }
@@ -278,7 +281,7 @@ def m3_release_text_config(config):
 
 
 def _minimax_m3_layer_types(config, name, legacy, labels, default):
-    count = config["num_hidden_layers"]
+    count = config["layers_hidden"]
     types = config.get(name)
     if legacy is not None:
         if not isinstance(legacy, list) or any(type(value) is not int or value not in (0, 1) for value in legacy):

@@ -51,7 +51,7 @@ def init_vision(self, config, encoder):
     self.post_tile_positional_embedding = MllamaPrecomputedAspectRatioEmbedding(config)
     self.layernorm_pre = nn.LayerNorm(d, eps=config.norm_eps)
     self.layernorm_post = nn.LayerNorm(d, eps=config.norm_eps)
-    self.transformer = encoder(config, config.num_hidden_layers)
+    self.transformer = encoder(config, config.layers_hidden)
     self.global_transformer = encoder(config, config.num_global_layers, True)
 
 

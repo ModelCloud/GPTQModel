@@ -73,7 +73,7 @@ class _UnlimitedVisionEncoder(nn.Module):
         self.embeddings.position_embedding = nn.Embedding(1 + self.side**2, width)
         self.pre_layrnorm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
         self.encoder = nn.Module()
-        self.encoder.layers = nn.ModuleList(_VisionLayer(config) for _ in range(config["num_hidden_layers"]))
+        self.encoder.layers = nn.ModuleList(_VisionLayer(config) for _ in range(config["layers_hidden"]))
 
     def forward(self, patches):
         batch, width, height, columns = patches.shape
@@ -106,7 +106,7 @@ class StandaloneUnlimitedOcr(_ImageTokenDecoder):
         self.config = dict(config)
         text = unlimited_ocr_text_config(config)
         self.image_token_id = config.get("image_token_id", 128815)
-        if type(self.image_token_id) is not int or not 0 <= self.image_token_id < text["vocab_size"]:
+        if type(self.image_token_id) is not int or not 0 <= self.image_token_id < text["vocab"]:
             raise ValueError("Unlimited-OCR image token ID must be within the decoder vocabulary")
         sam, clip = unlimited_ocr_vision_configs(config.get("vision_config"))
         channels = sam.get("downsample_channels", (512, 1024))

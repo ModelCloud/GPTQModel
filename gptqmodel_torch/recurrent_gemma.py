@@ -167,7 +167,7 @@ class StandaloneRecurrentGemma(HybridDecoder):
             raise ValueError("attention_window_size and sliding_window must match")
         settings["sliding_window"] = window
         if settings.get("layer_types") is not None:
-            count = _positive_int(settings.get("num_hidden_layers"), "num_hidden_layers")
+            count = _positive_int(settings.get("layers_hidden"), "layers_hidden")
             kinds = {"recurrent": "linear_attention", "attention": "sliding_attention"}
             if list(settings.pop("layer_types")) != [kinds[schedule[i % len(schedule)]] for i in range(count)]:
                 raise ValueError("layer_types must match the RecurrentGemma block schedule")
