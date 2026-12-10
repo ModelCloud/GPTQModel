@@ -20,14 +20,16 @@ def _images():
 @pytest.mark.parametrize("family,patch,mean", [
     ("qwen2_vl", 2, [0.48145466, 0.4578275, 0.40821073]),
     ("qwen3_5", 4, [0.5, 0.5, 0.5]),
+    ("sensenova_loop", 16, [0.5, 0.5, 0.5]),
 ])
 def test_qwen_raw_image_processor_matches_reference(tmp_path, family, patch, mean):
     from gptqmodel.models.ports.native.qwen2_vl.image_processing_qwen2_vl import Qwen2VLImageProcessor
     from gptqmodel_torch.qwen_image import QwenVLImageProcessor
 
     vision = {"patch_size": patch, "spatial_merge_size": 2, "temporal_patch_size": 2}
+    area = max(8, patch * 2)**2
     processor = {"patch_size": patch, "merge_size": 2, "temporal_patch_size": 2, "image_mean": mean,
-                 "size": {"shortest_edge": 64, "longest_edge": 256}}
+                 "size": {"shortest_edge": area, "longest_edge": area * 4}}
     tok = _tiny_tokenizer("")
     tok.save_pretrained(tmp_path)
     if family == "qwen2_vl":
