@@ -7,7 +7,30 @@ import sys
 
 import pytest
 
-from gptqmodel_torch.tokenization import util
+from gptqmodel_torch.tokenization import serialized, util
+
+
+def _run_without_transformers(body):
+    script = (
+        "import importlib.abc\n"
+        "import sys\n"
+        "\n"
+        "class BlockTransformers(importlib.abc.MetaPathFinder):\n"
+        "    def find_spec(self, fullname, path=None, target=None):\n"
+        "        if fullname == 'transformers' or fullname.startswith('transformers.'):\n"
+        "            raise AssertionError(f'Transformers import attempted: {fullname}')\n"
+        "        return None\n"
+        "\n"
+        "sys.meta_path.insert(0, BlockTransformers())\n"
+        f"{body}\n"
+    )
+    return subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=util.__file__.rsplit("/gptqmodel_torch/", 1)[0],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
 
 
 def test_tokenizer_metadata_resolves_local_subfolder(tmp_path):
@@ -85,27 +108,29 @@ def test_tokenizer_file_rejects_escaping_local_symlink(tmp_path):
 
 
 def test_tokenizer_file_resolution_imports_without_transformers():
-    script = """
-import importlib.abc
-import sys
-
-class BlockTransformers(importlib.abc.MetaPathFinder):
-    def find_spec(self, fullname, path=None, target=None):
-        if fullname == "transformers" or fullname.startswith("transformers."):
-            raise AssertionError(f"Transformers import attempted: {fullname}")
-        return None
-
-sys.meta_path.insert(0, BlockTransformers())
-from gptqmodel_torch.tokenization import util
-assert callable(util._tokenizer_file)
-"""
-
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=util.__file__.rsplit("/gptqmodel_torch/", 1)[0],
-        check=False,
-        capture_output=True,
-        text=True,
+    result = _run_without_transformers(
+        "from gptqmodel_torch.tokenization import util\n"
+        "assert callable(util._tokenizer_file)"
     )
+    assert result.returncode == 0, result.stderr
 
+
+def test_fast_tokenizer_file_uses_compatible_version():
+    assert serialized._fast_tokenizer_file([
+        "tokenizer.json",
+        "tokenizer.5.25.json",
+        "tokenizer.5.27.json",
+        "not-a-tokenizer.json",
+    ]) == "tokenizer.5.25.json"
+
+
+def test_fast_tokenizer_file_defaults_to_full_graph():
+    assert serialized._fast_tokenizer_file(["tokenizer.5.27.json"]) == "tokenizer.json"
+
+
+def test_serialized_tokenizer_resolution_imports_without_transformers():
+    result = _run_without_transformers(
+        "from gptqmodel_torch.tokenization import serialized\n"
+        "assert serialized._fast_tokenizer_file(['tokenizer.5.25.json']) == 'tokenizer.5.25.json'"
+    )
     assert result.returncode == 0, result.stderr

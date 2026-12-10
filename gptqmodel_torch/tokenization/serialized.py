@@ -4,14 +4,34 @@
 import hashlib
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 
 from huggingface_hub.constants import HF_HUB_CACHE
-from transformers.tokenization_utils_base import get_fast_tokenizer_file
+from packaging.version import Version
 
 from .local_asset import normalize_legacy_metaspace
 from .util import _tokenizer_file, _tokenizer_metadata
+
+
+_FAST_TOKENIZER_FILE = re.compile(r"tokenizer\.(.*)\.json")
+_TOKENIZER_COMPATIBILITY_VERSION = Version("5.26.0")
+
+
+def _fast_tokenizer_file(files):
+    versions = {}
+    for filename in files:
+        match = _FAST_TOKENIZER_FILE.search(filename)
+        if match is not None:
+            versions[match.group(1)] = filename
+
+    selected = "tokenizer.json"
+    for version in sorted(versions):
+        if Version(version) > _TOKENIZER_COMPATIBILITY_VERSION:
+            break
+        selected = versions[version]
+    return selected
 
 
 def serialized_tokenizer_file(path, **kwargs):
@@ -22,7 +42,7 @@ def serialized_tokenizer_file(path, **kwargs):
     if os.path.isfile(path):
         return os.fspath(path) if os.fspath(path).endswith(".json") else None
     metadata = _tokenizer_metadata(path, "tokenizer_config.json", **kwargs)
-    filename = get_fast_tokenizer_file(metadata["fast_tokenizer_files"]) if "fast_tokenizer_files" in metadata else "tokenizer.json"
+    filename = _fast_tokenizer_file(metadata["fast_tokenizer_files"]) if "fast_tokenizer_files" in metadata else "tokenizer.json"
     return _tokenizer_file(path, filename, **kwargs)
 
 
