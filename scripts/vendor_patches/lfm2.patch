@@ -20,6 +20,15 @@
      r"""
      conv_bias (`bool`, *optional*, defaults to `False`):
          Whether to use bias in the conv layers.
+@@ -54,7 +55,7 @@
+     """
+ 
+     model_type = "lfm2"
+-    base_model_tp_plan = {"embed_tokens": "embedding_rowwise"}
++    base_model_tp_plan = {"token_embedding": "embedding_rowwise"}
+     default_theta = 1000000.0
+ 
+     vocab_size: int = 65536
 @@ -62,6 +63,13 @@
      intermediate_size: int = 12288
      num_hidden_layers: int = 32

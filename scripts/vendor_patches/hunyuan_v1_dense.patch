@@ -20,6 +20,15 @@
      r"""
      eod_token_id (int, *optional*, defaults to 3):
          Token ID representing the end-of-document marker. Used to indicate the termination of a text sequence.
+@@ -33,7 +36,7 @@
+     """
+ 
+     model_type = "hunyuan_v1_dense"
+-    base_model_tp_plan = {"embed_tokens": "embedding_rowwise"}
++    base_model_tp_plan = {"token_embedding": "embedding_rowwise"}
+ 
+     vocab_size: int = 290943
+     hidden_size: int = 4096
 @@ -60,6 +63,10 @@
      def __post_init__(self, **kwargs):
          if self.num_key_value_heads is None:

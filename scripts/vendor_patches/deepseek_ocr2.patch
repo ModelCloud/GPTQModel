@@ -37,6 +37,31 @@
      r"""
      Example:
  
+@@ -86,16 +93,16 @@
+ 
+     # Default tensor parallel plan for base model `DeepseekOcr2VisionEncoder`
+     base_model_tp_plan = {
+-        "layers.*.self_attn.q_proj": "colwise",
+-        "layers.*.self_attn.k_proj": "colwise",
+-        "layers.*.self_attn.v_proj": "colwise",
+-        "layers.*.self_attn.o_proj": "rowwise",
+-        "layers.*.mlp.gate_proj": "colwise",
+-        "layers.*.mlp.up_proj": "colwise",
+-        "layers.*.mlp.down_proj": "rowwise",
++        "layers.*.self_attn.q": "colwise",
++        "layers.*.self_attn.k": "colwise",
++        "layers.*.self_attn.v": "colwise",
++        "layers.*.self_attn.out": "rowwise",
++        "layers.*.mlp.gate": "colwise",
++        "layers.*.mlp.up": "colwise",
++        "layers.*.mlp.down": "rowwise",
+     }
+     base_model_pp_plan = {
+-        "embed_tokens": (["input_ids"], ["inputs_embeds"]),
++        "token_embedding": (["input_ids"], ["inputs_embeds"]),
+         "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
+         "norm": (["hidden_states"], ["hidden_states"]),
+     }
 @@ -105,6 +112,7 @@
      intermediate_size: int = 22016
      num_hidden_layers: int = 32
@@ -63,7 +88,7 @@
      r"""
      n_group (`int`, *optional*):
          Number of groups for grouped top-k expert routing.
-@@ -172,6 +180,7 @@
+@@ -172,27 +180,29 @@
          MLP type (`"dense"` or `"sparse"`) for each decoder layer, e.g. `["dense", "sparse", "sparse", ...]`.
      """
  
@@ -71,7 +96,32 @@
      model_type = "deepseek_ocr2_text"
  
      # Override DeepseekV2's MLA TP plan with standard MHA projections
-@@ -193,6 +202,7 @@
+     base_model_tp_plan = {
+-        "layers.*.self_attn.q_proj": "colwise",
+-        "layers.*.self_attn.k_proj": "colwise",
+-        "layers.*.self_attn.v_proj": "colwise",
+-        "layers.*.self_attn.o_proj": "rowwise",
+-        "layers.*.mlp.shared_experts.gate_proj": "colwise",
+-        "layers.*.mlp.shared_experts.up_proj": "colwise",
+-        "layers.*.mlp.shared_experts.down_proj": "rowwise",
+-        "layers.*.mlp.gate_proj": "colwise",
+-        "layers.*.mlp.up_proj": "colwise",
+-        "layers.*.mlp.down_proj": "rowwise",
++        "layers.*.self_attn.q": "colwise",
++        "layers.*.self_attn.k": "colwise",
++        "layers.*.self_attn.v": "colwise",
++        "layers.*.self_attn.out": "rowwise",
++        "layers.*.mlp.shared_experts.gate": "colwise",
++        "layers.*.mlp.shared_experts.up": "colwise",
++        "layers.*.mlp.shared_experts.down": "rowwise",
++        "layers.*.mlp.gate": "colwise",
++        "layers.*.mlp.up": "colwise",
++        "layers.*.mlp.down": "rowwise",
+     }
+     base_model_pp_plan = {
+-        "embed_tokens": (["input_ids"], ["inputs_embeds"]),
++        "token_embedding": (["input_ids"], ["inputs_embeds"]),
+         "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
          "norm": (["hidden_states"], ["hidden_states"]),
      }
  
@@ -79,6 +129,15 @@
      vocab_size: int = 102400
      hidden_size: int = 4096
      intermediate_size: int = 11008
+@@ -216,7 +226,7 @@
+     head_dim: int | None = None
+     base_model_ep_plan = {
+         "layers.*.mlp.experts.gate_up_proj": "grouped_gemm",
+-        "layers.*.mlp.experts.down_proj": "grouped_gemm",
++        "layers.*.mlp.experts.down": "grouped_gemm",
+         "layers.*.mlp.experts": "ep_dispatch_experts",
+     }
+     attribute_map = {
 @@ -252,7 +262,7 @@
  
  @auto_docstring(checkpoint="deepseek-community/DeepSeek-OCR-2")

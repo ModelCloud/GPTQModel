@@ -34,6 +34,24 @@
          significantly.
      projectors_bias (`bool`, *optional*, defaults to `False`):
          Flag indicating whether or not to use bias in the input and output projections (["in_proj", "out_proj"]) of the attention block
+@@ -40,7 +43,7 @@
+         The multiplier for the embedding layer. This is used to scale the output of the embedding layer.
+     mlp_multipliers (`list[float]`, *optional*):
+         The multipliers for the MLP layers. This is used to scale the output of the MLP layers. The first value is
+-        the multiplier of gate layer, the second value is the multiplier of the down_proj layer.
++        the multiplier of gate layer, the second value is the multiplier of the down layer.
+     key_multiplier (`float`, *optional*):
+         The multiplier for the key layer. This is used to scale the output of the key layer.
+     attention_out_multiplier (`float`, *optional*):
+@@ -56,7 +59,7 @@
+     """
+ 
+     model_type = "falcon_h1"
+-    base_model_tp_plan = {"embed_tokens": "embedding_rowwise"}
++    base_model_tp_plan = {"token_embedding": "embedding_rowwise"}
+     attribute_map = {"layer_types": "layers_block_type"}
+ 
+     vocab_size: int = 128000
 @@ -65,12 +68,13 @@
      intermediate_size: int = 14336
      num_hidden_layers: int = 32
