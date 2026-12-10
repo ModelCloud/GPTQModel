@@ -557,6 +557,11 @@ class _Qwen35MediaPlan(_QwenHybridPlan):
         return hidden, positions, {}
 
 
+class _MiniCPMOPlan(CalibrationPlan):
+    def embedding_modules(self, model):
+        return tuple(name for name in self.extra_embeddings if getattr(model, name, None) is not None)
+
+
 class _QwenOmniPlan(_RoutedGatedPlan):
     def prepare_media(self, model, ids, media):
         hidden, positions, _, layer_inputs = model._prepare_media(ids, None, **media)
@@ -744,6 +749,10 @@ _CALIBRATION_PLANS["llava_onevision1_5"] = replace(
 )
 _CALIBRATION_PLANS["minicpmv"] = replace(
     _GATED, layers="llm.model.layers", extra_embeddings=("vpm", "resampler"), prepared_media=True,
+)
+_CALIBRATION_PLANS["minicpmo"] = _MiniCPMOPlan(
+    layers="llm.model.layers", extra_embeddings=("vpm", "resampler", "apm", "audio_projection_layer"),
+    prepared_media=True,
 )
 _CALIBRATION_PLANS.update(dict.fromkeys(("granitemoe", "granitemoeshared", "granitemoe_swa"), _GRANITE_ROUTED))
 _CALIBRATION_PLANS["longcat_flash"] = _LongcatPlan()

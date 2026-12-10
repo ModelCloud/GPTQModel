@@ -929,6 +929,30 @@ Continuous dispatch uses the shared paged Qwen3.5 attention and recurrent caches
 
 The physical checkpoint inventory matched all 779 released tensor names and shapes, with 150 packable text projections. The numerical comparison used exact released widths and weights, two language layers, three vision layers, and a reduced vocabulary. Independently unpacked CPU references matched both merger modes bit for bit at the visual feature boundary and within `4.3e-5` at the logits.
 
+## Decode MiniCPM-o 2.6 and 4.5 from prepared media
+
+The standalone `minicpmo` route converts the dense releases to AWQ GEMM or GPTQ and runs checkpoint-backed Qwen text generation on CPU and CUDA. GPTQ calibration accepts prepared media. The published MiniCPM-o 2.6 GPTQ and int4 layouts use legacy GPTQ v1 with group sizes 128 and -1, respectively. [Pinned MiniCPM-o 2.6](https://huggingface.co/openbmb/MiniCPM-o-2_6/tree/cf0b69a6118cd3b2c90bb37f3f4366e2fba802ab) · [Pinned MiniCPM-o 4.5](https://huggingface.co/openbmb/MiniCPM-o-4_5/tree/fb09628e98b1f55d8d5b863e0eccfcdd11bff499) · [Pinned 2.6 GPTQ](https://huggingface.co/openbmb/MiniCPM-o-2_6-GPTQ/tree/ba795d708ba49abccab280c398adb9b81384608c) · [Pinned 2.6 int4](https://huggingface.co/openbmb/MiniCPM-o-2_6-int4/tree/0dac4ba024fef378b225a964d15a5a62d3394c47)
+
+Pass normalized image tiles or sampled video frames to `prepare_tiles`. It returns `pixel_values` and `tgt_sizes`. Supply `image_bound` with one list of half-open prompt spans per row. For audio, pass padded log-Mel `audio_features` with shape `[recordings, mel_bins, frames]`, original frame counts grouped by prompt in `audio_feature_lens`, and the token spans in `audio_bounds`. Use these inputs for direct decoding, GPTQ calibration, or `continuous_dispatch`. Text requests can reuse radix prefixes, while media requests use private prompt pages. Raw media preparation, speech output, and live duplex streaming use the integrated route. Conversion preserves the speech tensors at their source precision.
+
+| Operation | Previous standalone path | MiniCPM-o standalone path |
+| --- | --- | --- |
+| Image and sampled video to text | Integrated MiniCPM-o | Shared MiniCPM-V vision tower and resampler with a packed Qwen decoder |
+| Audio to text | Integrated MiniCPM-o | Whisper encoder layers with variable lengths, chunk attention, and version-specific pooling |
+| Calibration and continuous dispatch | Integrated MiniCPM-o | Shared media embedding path for projection replay and paged generation |
+
+```mermaid
+flowchart LR
+    P[Prepared image tiles and video frames] --> V[SigLIP and resampler]
+    A[Prepared log-Mel audio and frame lengths] --> W[Whisper encoder and audio pooling]
+    V --> S[Replace embeddings at prompt spans]
+    W --> S
+    S --> G[Packed Qwen generation and paged KV]
+    S --> Q[Layerwise GPTQ calibration]
+```
+
+The dense releases have 1,160 and 1,220 text and media tensors, with 196 and 252 packable language projections. Their name-and-shape SHA-256 fingerprints are `b08a3f7eed2b165ef26223aa3bfaaf5e9c2249f20de2ff21e1ac8c8a9d4e7588` and `6f98c076478ad098efda6e51c6f2ae19e00f6cacb7648c47909bd5c0921f71a4`. The two published packed checkpoints each have 1,748 text and media tensors at the expected shapes.
+
 ## Decode legacy MiniCPM-V from prepared media
 
 The standalone `minicpmv` route accepts the original MiniCPM-V and versions 2, 2.5, 2.6, 4.0, and 4.5. It preserves the released `llm`, `vpm`, and `resampler` tensor names. Weight-only AWQ GEMM and GPTQ conversion pack the seven language projections in each layer. Activation-calibrated GPTQ also accepts prepared media rows, so the image or video embeddings participate in language projection calibration. [Pinned MiniCPM-V release](https://huggingface.co/openbmb/MiniCPM-V/tree/7cf70e2964c456f423666e2c183bcd4c87f4fd4b) · [Pinned MiniCPM-V 2 release](https://huggingface.co/openbmb/MiniCPM-V-2/tree/b9a02dbfcc87e471b13f8d1c6963747db31427db) · [Pinned MiniCPM-V 4 release](https://huggingface.co/openbmb/MiniCPM-V-4/tree/c0d840f2874630f618bb5e6b23c697de4d76f055)

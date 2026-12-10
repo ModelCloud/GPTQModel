@@ -72,7 +72,23 @@ class _StripEncoder(_SiglipEncoder):
         return self.encode_tokens(tokens, mask.flatten(1)[:, None, None, :])
 
 
+def prompt_media_indices(bounds, length, modality):
+    indices = []
+    for start, end in bounds:
+        start, end = int(start), int(end)
+        if not 0 <= start < end <= length:
+            raise ValueError(f"{modality} bounds must lie inside the text prompt")
+        indices.extend(range(start, end))
+    if len(indices) != len(set(indices)):
+        raise ValueError(f"{modality} bounds must select distinct positions")
+    return indices
+
+
 class StandaloneMiniCPMV(_ImageTokenDecoder):
+    family = "minicpmv"
+    checkpoint_architecture = "MiniCPMV"
+    decoder_classes = _DECODERS
+    version_error = "Standalone MiniCPM-V requires version 1.0, 2.0, 2.5, 2.6, 4.0, or 4.5"
     vision_options = frozenset({"tgt_sizes", "image_bound", "temporal_ids"})
     tied_embedding_key = "llm.model.embed_tokens.weight"
     tied_head_key = "llm.lm_head.weight"
@@ -80,23 +96,29 @@ class StandaloneMiniCPMV(_ImageTokenDecoder):
 
     def __init__(self, config):
         super().__init__()
-        if config.get("model_type") != "minicpmv" or config.get("architectures") not in (None, [], ["MiniCPMV"]):
-            raise ValueError("Expected MiniCPMV")
+        if config.get("model_type") != self.family or config.get("architectures") not in (
+            None, [], [self.checkpoint_architecture],
+        ):
+            raise ValueError(f"Expected {self.checkpoint_architecture}")
         version = _minicpmv_version(config)
-        if version not in _DECODERS:
-            raise ValueError("Standalone MiniCPM-V requires version 1.0, 2.0, 2.5, 2.6, 4.0, or 4.5")
+        if version not in self.decoder_classes:
+            raise ValueError(self.version_error)
         self.config = config
         self.version = version
         self.query_num = _positive_int(config.get("query_num", 64), "query_num")
         self.vision_batch_size = _positive_int(config.get("vision_batch_size", 16), "vision_batch_size")
         self.batch_vision_input = config.get("batch_vision_input", True)
-        decoder = _DECODERS[version]
+        decoder = self.decoder_classes[version]
         text = {key: value for key, value in config.items() if key not in ("architectures", "vision_config")}
         text["model_type"] = decoder.family
         self.llm = decoder(text)
         self._text_forward = self.llm.forward
         self._text_dispatch = self.llm.continuous_dispatch
-        if version < 2.5:
+        self._build_vision(config, text["hidden_size"])
+        self.eval()
+
+    def _build_vision(self, config, text_width):
+        if self.version < 2.5:
             vision = _original_vision(config)
             self.vpm = FusedPatchEncoder(vision, resize_positions=True, hidden_act="gelu")
             vision_width = vision["width"]
@@ -108,10 +130,9 @@ class StandaloneMiniCPMV(_ImageTokenDecoder):
             self.vpm = _StripEncoder(vision)
             vision_width = vision["hidden_size"]
         self.resampler = Resampler(SimpleNamespace(
-            hidden_size=text["hidden_size"], query_num=self.query_num, version=version,
+            hidden_size=text_width, query_num=self.query_num, version=self.version,
             batch_3d_resampler=config.get("batch_3d_resampler", True),
         ), vision_width)
-        self.eval()
 
     def get_input_embeddings(self):
         return self.llm.token_embedding
@@ -214,13 +235,8 @@ class StandaloneMiniCPMV(_ImageTokenDecoder):
         )):
             if not len(pixels) and not len(bounds):
                 continue
-            indices = []
-            for start, end in bounds:
-                start, end = int(start), int(end)
-                if not 0 <= start < end <= input_ids.size(1):
-                    raise ValueError("Image bounds must lie inside the text prompt")
-                indices.extend(range(start, end))
-            if len(indices) != len(set(indices)) or not len(pixels):
+            indices = prompt_media_indices(bounds, input_ids.size(1), "Image")
+            if not len(pixels):
                 raise ValueError("Image bounds must select exactly one position for every resampled query")
             features = self._encode_original_tiles(pixels) if original else self._encode_tiles(pixels, sizes, time)
             features = features.flatten(0, 1)
