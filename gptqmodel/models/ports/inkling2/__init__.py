@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Inkling 2 Small uses a single traversal of the block-attention-residual decoder."""
 
+from gptqmodel_torch.inkling2_loop_config import SinglePassConfig
 from gptqmodel_torch.inkling_sliding import Inkling2SlidingAttentionConfig
 
 from ..inkling2_loop.configuration import Inkling2LoopConfig, Inkling2LoopTextConfig, Inkling2LoopVisionConfig
@@ -20,8 +21,8 @@ class Inkling2VisionConfig(Inkling2LoopVisionConfig):
 
 class Inkling2TextConfig(Inkling2LoopTextConfig):
     SlidingAttentionConfig = Inkling2SlidingAttentionConfig
-    config_groups = {**Inkling2LoopTextConfig.config_groups, "sliding_attention": SlidingAttentionConfig}
-
+    LoopConfig = SinglePassConfig
+    config_groups = {**Inkling2LoopTextConfig.config_groups, "sliding_attention": SlidingAttentionConfig, "loop": LoopConfig}
     model_type = "inkling2_text"
     hidden_size: int = 4608
     num_hidden_layers: int = 48

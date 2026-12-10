@@ -85,14 +85,14 @@ def _replay_core(replay, visit=None):
 class _Inkling2LoopPlan(_Inkling2Plan):
     def is_sequential(self, model):
         decoder = getattr(model, "calibration_decoder", model)
-        return decoder.arch.loop_num_passes == 1
+        return decoder.arch.loop.passes == 1
 
     def calibrate(self, replay):
         decoder = replay.decoder
-        if decoder.arch.loop_num_passes == 1:
+        if decoder.arch.loop.passes == 1:
             yield from super().calibrate(replay)
             return
-        start, end = decoder.arch.loop_layer_index_start, decoder.arch.loop_layer_index_end
+        start, end = decoder.arch.loop.start, decoder.arch.loop.end
         yield from replay.sequential(0, start)
         message_input = decoder.text_backbone.message_input
         replay.load(message_input, self.layers.removesuffix(".layers") + ".message_input")

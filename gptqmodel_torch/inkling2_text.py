@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Inkling 2 text decoding with separate attention and convolution state per traversal."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import torch
@@ -39,7 +40,7 @@ class _Architecture(SimpleNamespace):
         return self.layer_types[index] == "sliding_attention"
 
     def is_loop_layer(self, index):
-        return self.loop_layer_index_start <= index < self.loop_layer_index_end
+        return self.loop.contains(index)
 
 
 def _settings(source, *, looped):
@@ -54,8 +55,7 @@ def _settings(source, *, looped):
         "experts_per_token": 8, "route_scale": 8.0, "scoring_func": "sigmoid",
         "attention_dropout": 0.0, "mlp_gate_softcap": 4.0, "mlp_up_softcap": 25.0,
         "final_logit_softcapping": 30.0, "tie_word_embeddings": False,
-        "loop_layer_index_start": 6 if looped else 0, "loop_layer_index_end": 18 if looped else 0,
-        "loop_num_passes": 3 if looped else 1, "loop_gate_rank": 64, "fused_message_queries": True,
+        "loop_gate_rank": 64, "fused_message_queries": True,
         **source,
     }
     width = _positive_int(config["hidden_size"], "hidden_size")
@@ -101,22 +101,21 @@ def _settings(source, *, looped):
     if loop is not None:
         if not looped or not isinstance(loop, dict) or loop.get("is_varloop"):
             raise ValueError("Unsupported Inkling 2 loop configuration")
-        for field, key in (("layer_index_start", "core_start"), ("layer_index_end", "core_end"),
-                           ("num_passes", "passes"), ("gate_rank", "gate_rank")):
-            config["loop_" + field] = loop.get(key, config["loop_" + field])
+        interval = config["loop"]
+        config["loop"] = replace(
+            interval, start=loop.get("core_start", interval.start), end=loop.get("core_end", interval.end),
+            passes=loop.get("passes", interval.passes),
+        )
+        config["loop_gate_rank"] = loop.get("gate_rank", config["loop_gate_rank"])
         if "fused_message_queries" not in source:
             config["fused_message_queries"] = False
     if type(config["fused_message_queries"]) is not bool:
         raise ValueError("fused_message_queries must be a boolean")
-    start, end, passes = (config[key] for key in ("loop_layer_index_start", "loop_layer_index_end", "loop_num_passes"))
-    if looped:
-        if (
-            type(start) is not int or type(end) is not int or not 0 < start < end <= depth
-            or start % block or end % block
-        ):
-            raise ValueError("Inkling 2 loop core must align with complete residual blocks")
-        _positive_int(passes, "loop_num_passes")
-    elif (start, end, passes) != (0, 0, 1):
+    interval = config["loop"]
+    interval.validate(depth, block)
+    if looped and interval.length == 0:
+        raise ValueError("Inkling 2 loop core must align with complete residual blocks")
+    if not looped and (interval.start, interval.end, interval.passes) != (0, 0, 1):
         raise ValueError("Inkling 2 Small has a single, non-looped traversal")
     return config
 
@@ -172,7 +171,7 @@ class StandaloneInkling2Text(InklingDecoder):
         config = _settings(config, looped=self.looped)
         self.dense_projections = config.get("quantization_config") is None
         super().__init__(config, layer_builder=self._build_layers)
-        start, end, passes = self.arch.loop_layer_index_start, self.arch.loop_layer_index_end, self.arch.loop_num_passes
+        start, end, passes = self.arch.loop.start, self.arch.loop.end, self.arch.loop.passes
         self.layer_windows += self.layer_windows[start:end] * (passes - 1)
         self.logit_softcap = Inkling2LoopSoftcap(self.arch.final_logit_softcapping)
         self.keep_in_fp32 = {
