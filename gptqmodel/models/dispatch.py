@@ -114,7 +114,7 @@ class DispatchModel:
             from gptqmodel_torch.xlnet_state import xlnet_recurrent_step
 
             return xlnet_recurrent_step(
-                self.forward, self.model.prepare_inputs_for_generation, cache, input_ids, self.model.config.n_layer,
+                self.forward, self.model.prepare_inputs_for_generation, cache, input_ids, len(self.model.transformer.layer),
             )
         if self.family == "chatglm" and self.model.config.pre_seq_len:
             cache = _LearnedPrefixCache(cache, self.model.config.pre_seq_len, separate_prefix=True)
@@ -131,7 +131,7 @@ class DispatchModel:
         elif self.family == "xlstm":
             states = {}
             if cache.get_seq_length():
-                for i in range(self.model.config.num_blocks):
+                for i in range(len(self.model.backbone.blocks)):
                     states[i] = tuple(cache.get_recurrent_state(i, j) for j in range(3))
             kwargs[self.cache_keyword] = SimpleNamespace(rnn_state=states, seqlen_offset=cache.get_seq_length())
         else:
