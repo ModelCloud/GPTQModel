@@ -931,6 +931,7 @@ _DECODERS = {
     "modernbert-decoder": (".modernbert_decoder", "StandaloneModernBertDecoder"),
     "nemotron": (".decoder_variants", "StandaloneNemotron"),
     "nemotron_labs_diffusion": (".nemotron_labs_diffusion", "StandaloneNemotronLabsDiffusion"),
+    "nemotron_labs_diffusion_vlm": (".nemotron_labs_diffusion_vlm", "StandaloneNemotronLabsDiffusionVLM"),
     "olmo": (".olmo", "StandaloneOlmo"),
     "olmo2": (".olmo2", "StandaloneOlmo2"),
     "olmo3": (".olmo", "StandaloneOlmo3"),

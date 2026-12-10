@@ -24,6 +24,9 @@ from .dispatch import (
 )
 
 
+_NEMOTRON_DIFFUSION = {"nemotron_labs_diffusion", "nemotron_labs_diffusion_vlm"}
+
+
 def _config_value(config, name, default=None):
     return config.get(name, default) if isinstance(config, dict) else getattr(config, name, default)
 
@@ -32,7 +35,7 @@ def supports_diffusion_dispatch(model):
     family = _config_value(getattr(model, "config", None), "model_type", "").lower()
     if family == "diffusion_gemma":
         return callable(getattr(model, "_generate_canvases", None)) or callable(getattr(model, "_denoising_step", None))
-    if family == "nemotron_labs_diffusion":
+    if family in _NEMOTRON_DIFFUSION:
         return callable(getattr(model, "_generate_blocks", None))
     if family == "dream":
         return callable(getattr(model, "diffusion_generate", None))
@@ -361,7 +364,7 @@ class DiffusionDispatch:
         # Bidirectional Nemotron prefill depends on the entire prompt. Gemma's
         # reduced-precision CUDA projections depend on the batch and suffix shape.
         exact_prefill = (
-            self.family == "nemotron_labs_diffusion" and isinstance(model.config, dict)
+            self.family in _NEMOTRON_DIFFUSION and isinstance(model.config, dict)
         ) or (
             self.family == "diffusion_gemma" and self.device.type == "cuda"
             and callable(getattr(model, "_generate_canvases", None))
@@ -391,7 +394,7 @@ class DiffusionDispatch:
         tokens = tuple(map(index, input_ids))
         budget = index(max_new_tokens)
         eos = frozenset(map(index, eos_token_ids))
-        if self.family == "nemotron_labs_diffusion" and not eos:
+        if self.family in _NEMOTRON_DIFFUSION and not eos:
             configured = self.options.get("eos_token_id", _config_value(self.model.config, "eos_token_id"))
             if configured is not None:
                 eos = frozenset([configured] if isinstance(configured, int) else configured)
@@ -455,7 +458,7 @@ class DiffusionDispatch:
             arguments = (self.model, ids, first.budget, first.eos, options, self.page_size)
             if self.family == "diffusion_gemma":
                 steps = _gemma_canvases(*arguments, self._prefix)
-            elif self.family == "nemotron_labs_diffusion":
+            elif self.family in _NEMOTRON_DIFFUSION:
                 steps = _nemotron_blocks(*arguments, self._prefix, prompts)
             else:
                 steps = _native_refinement(*arguments, self._prefix)
@@ -478,7 +481,10 @@ class DiffusionDispatch:
                             continue
                         for i, token in enumerate(values):
                             row.produced += 1
-                            final_native_token = self.family not in {"diffusion_gemma", "nemotron_labs_diffusion"} and i == len(values) - 1
+                            final_native_token = (
+                                self.family != "diffusion_gemma" and self.family not in _NEMOTRON_DIFFUSION
+                                and i == len(values) - 1
+                            )
                             done = row.produced == row.budget or token in row.eos or final_native_token
                             events.append((row.ident, token, done))
                             if done:
