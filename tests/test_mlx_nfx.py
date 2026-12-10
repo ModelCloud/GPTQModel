@@ -24,7 +24,7 @@ def _bits(t: torch.Tensor) -> np.ndarray:
 
 @requires_metal
 def test_nf28_mlx_decode_is_bit_exact():
-    from nfx.mlx import MlxNF28Linear
+    from gptqmodel_nfx.mlx import MlxNF28Linear
 
     torch.manual_seed(0)
     weight = torch.randn(16, 64, dtype=torch.float32)
@@ -35,7 +35,7 @@ def test_nf28_mlx_decode_is_bit_exact():
 
 @requires_metal
 def test_nf28_mlx_linear_is_fp32_accurate():
-    from nfx.mlx import MlxNF28Linear
+    from gptqmodel_nfx.mlx import MlxNF28Linear
 
     torch.manual_seed(1)
     weight = torch.randn(32, 64, dtype=torch.float32)
@@ -50,7 +50,7 @@ def test_nf28_mlx_linear_is_fp32_accurate():
 
 @requires_metal
 def test_nf28_mlx_handles_escapes():
-    from nfx.mlx import MlxNF28Linear
+    from gptqmodel_nfx.mlx import MlxNF28Linear
 
     weight = torch.ones(2, 16, dtype=torch.float32)
     weight[0, 0] = 2.0**-100
@@ -61,7 +61,7 @@ def test_nf28_mlx_handles_escapes():
 
 @requires_metal
 def test_nf28_mlx_gemv_option_matches_default():
-    from nfx.mlx import MlxNF28Linear
+    from gptqmodel_nfx.mlx import MlxNF28Linear
 
     torch.manual_seed(7)
     weight = torch.randn(16, 64, dtype=torch.float32)
@@ -76,7 +76,7 @@ def test_nf28_mlx_gemv_option_matches_default():
 
 @requires_metal
 def test_nf57_mlx_decode_is_bit_exact():
-    from nfx.mlx import MlxNF57Linear
+    from gptqmodel_nfx.mlx import MlxNF57Linear
 
     torch.manual_seed(2)
     weight = torch.randn(16, 64, dtype=torch.float64)
@@ -87,7 +87,7 @@ def test_nf57_mlx_decode_is_bit_exact():
 
 @requires_metal
 def test_nf57_mlx_emulated_linear_matches_fp64():
-    from nfx.mlx import MlxNF57Linear
+    from gptqmodel_nfx.mlx import MlxNF57Linear
 
     torch.manual_seed(3)
     weight = torch.randn(32, 64, dtype=torch.float64)
@@ -102,7 +102,7 @@ def test_nf57_mlx_emulated_linear_matches_fp64():
 
 @requires_metal
 def test_nf57_mlx_cpu_fp64_path_matches_torch():
-    from nfx.mlx import MlxNF57Linear
+    from gptqmodel_nfx.mlx import MlxNF57Linear
 
     torch.manual_seed(4)
     weight = torch.randn(16, 32, dtype=torch.float64)
@@ -116,7 +116,7 @@ def test_nf57_mlx_cpu_fp64_path_matches_torch():
 
 @requires_metal
 def test_nf57_mlx_three_limb_mode_is_accurate():
-    from nfx.mlx import MlxNF57Linear
+    from gptqmodel_nfx.mlx import MlxNF57Linear
 
     torch.manual_seed(8)
     weight = torch.randn(16, 32, dtype=torch.float64)
@@ -130,7 +130,7 @@ def test_nf57_mlx_three_limb_mode_is_accurate():
 
 @requires_metal
 def test_nf57_mlx_handles_escapes():
-    from nfx.mlx import MlxNF57Linear
+    from gptqmodel_nfx.mlx import MlxNF57Linear
 
     weight = torch.zeros(2, 16, dtype=torch.float64) + 1.0
     weight[0, 0] = torch.finfo(torch.float64).tiny

@@ -593,7 +593,7 @@ class MlxNF28Linear(nn.Module):
 
     @classmethod
     def from_torch(cls, weight, bias=None) -> "MlxNF28Linear":
-        from nfx import nf28
+        from gptqmodel_nfx import nf28
 
         packed, escapes, exp_base = nf28.encode(weight.detach().cpu())
         return cls(
@@ -794,7 +794,7 @@ class MlxNF57Linear(nn.Module):
 
     @classmethod
     def from_torch(cls, weight, bias=None) -> "MlxNF57Linear":
-        from nfx import nf57
+        from gptqmodel_nfx import nf57
 
         packed, escapes, exp_base = nf57.encode(weight.detach().cpu())
         return cls(

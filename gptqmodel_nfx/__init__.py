@@ -25,8 +25,8 @@ from __future__ import annotations
 
 import torch
 
-from nfx import nf28, nf57
-from nfx.core import NFXSpec
+from gptqmodel_nfx import nf28, nf57
+from gptqmodel_nfx.core import NFXSpec
 
 
 NF28: NFXSpec = nf28.SPEC

@@ -17,12 +17,12 @@ from __future__ import annotations
 
 import torch
 
-from nfx.core import (
+from gptqmodel_nfx.core import (
     NFXSpec,
     decode_matrix,
     encode_matrix,
 )
-from nfx.core import storage_bytes as _storage_bytes
+from gptqmodel_nfx.core import storage_bytes as _storage_bytes
 
 
 NAME = "nf57"

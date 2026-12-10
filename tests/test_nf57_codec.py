@@ -7,7 +7,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from nfx import nf57
+from gptqmodel_nfx import nf57
 
 
 DTYPE = torch.float64

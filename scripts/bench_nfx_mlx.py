@@ -27,7 +27,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from nfx.mlx import MlxNF28Linear, MlxNF57Linear  # noqa: E402
+from gptqmodel_nfx.mlx import MlxNF28Linear, MlxNF57Linear  # noqa: E402
 
 
 DEFAULT_SHAPES = (

@@ -7,7 +7,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-import nfx
+import gptqmodel_nfx as nfx
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64], ids=["nf28", "nf57"])

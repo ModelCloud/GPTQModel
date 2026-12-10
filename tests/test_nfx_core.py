@@ -12,7 +12,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from nfx.core import (
+from gptqmodel_nfx.core import (
     GROUP,
     NFXSpec,
     choose_exp_base,

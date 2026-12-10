@@ -15,7 +15,7 @@ width is ``1 + delta_bits + mantissa_bits``; with the NF12 default
 byte aligned per eight-value group (28 and 57 bytes), so a packed matrix is a
 plain ``uint8`` tensor and the escape table is a plain integer tensor.
 
-The functions here are dtype agnostic; :mod:`nfx.nf28` and :mod:`nfx.nf57`
+The functions here are dtype agnostic; :mod:`gptqmodel_nfx.nf28` and :mod:`gptqmodel_nfx.nf57`
 bind the concrete FP32/FP64 specs.
 """
 

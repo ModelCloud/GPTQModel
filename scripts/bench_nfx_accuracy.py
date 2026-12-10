@@ -24,7 +24,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from nfx.mlx import MlxNF28Linear, MlxNF57Linear  # noqa: E402
+from gptqmodel_nfx.mlx import MlxNF28Linear, MlxNF57Linear  # noqa: E402
 
 
 def reference(x: np.ndarray, w: np.ndarray, b: np.ndarray) -> list[list[mp.mpf]]:

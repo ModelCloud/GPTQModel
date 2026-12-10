@@ -7,7 +7,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from nfx import nf28
+from gptqmodel_nfx import nf28
 
 
 def bits(t: torch.Tensor) -> torch.Tensor:
