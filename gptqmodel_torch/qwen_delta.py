@@ -214,18 +214,19 @@ class GatedDeltaNet(nn.Module):
     def _prepare_delta_inputs(q, k):
         return q, k, True
 
-    def forward(self, hidden_states, cache=None, attention_mask=None, **kwargs):
+    def forward(self, hidden_states, cache=None, attention_mask=None, *, cache_index=None, **kwargs):
         if cache is None:
             cache = kwargs.pop("cache_params", None)
+        index = self.layer_idx if cache_index is None else cache_index
         batch, length = hidden_states.shape[:2]
         quant = self._quantized_history(cache, attention_mask, kwargs)
         x = apply_mask_to_padding_states(hidden_states, attention_mask)
         mixed, z, beta_logits, gate_logits = self._project(x)
-        history = cache is not None and cache.has_previous_state(self.layer_idx, state_idx=0)
-        state = cache.get_recurrent_state(self.layer_idx) if history and not quant else None
+        history = cache is not None and cache.has_previous_state(index, state_idx=0)
+        state = cache.get_recurrent_state(index) if history and not quant else None
         conv_input = mixed.transpose(1, 2)
         if cache is not None:
-            conv_input = cache.update_conv_state(conv_input, self.layer_idx, conv_kernel_size=self.conv_kernel_size)
+            conv_input = cache.update_conv_state(conv_input, index, conv_kernel_size=self.conv_kernel_size)
         if history and length == 1:
             conv = nn.functional.conv1d(conv_input, self.conv1d.weight, groups=self.conv_dim)
             conv = nn.functional.silu(conv[..., -length:])
@@ -243,7 +244,7 @@ class GatedDeltaNet(nn.Module):
         g = -self.A_log.float().exp() * nn.functional.softplus(gate_logits.float() + self.dt_bias.float())
         packed = None
         if quant:
-            packed = cache.layers[self.layer_idx].leapquant_state(
+            packed = cache.layers[index].leapquant_state(
                 batch, self.num_v_heads, self.head_k_dim, self.head_v_dim, gate_dim=1, device=x.device
             )
         if packed is not None and history:
@@ -263,7 +264,7 @@ class GatedDeltaNet(nn.Module):
                 output_final_state=cache is not None,
             )
             if cache is not None:
-                cache.update_recurrent_state(next_state, self.layer_idx)
+                cache.update_recurrent_state(next_state, index)
         return self.out_proj(
             self.norm(values.reshape(-1, self.head_v_dim), z.reshape(-1, self.head_v_dim)).reshape(batch, length, -1)
         )

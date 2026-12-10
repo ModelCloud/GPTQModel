@@ -111,6 +111,24 @@ def _projection_shape(name, parts, method, group_size, desc_act):
     return width * channels
 
 
+def _sensenova_embedding_shape(name, parts, config, quant):
+    import torch
+
+    from .sensenova_loop_ops import awq_embedding_layout
+
+    text = config["text_config"]
+    width, vocab = text["hidden_size"], text["vocab_size"]
+    _, layout = awq_embedding_layout(quant["embedding"], width, vocab)
+    if parts.keys() != layout.keys():
+        raise ValueError(f"{name}: expected exactly qweight, qzeros, and scales")
+    for key, shape in layout.items():
+        ref = parts[key]
+        dtypes = {torch.float16, torch.float32, torch.bfloat16} if key == "scales" else {torch.int32}
+        if tuple(ref.shape) != shape or ref.dtype not in dtypes:
+            raise ValueError(f"{name}.{key}: incompatible row-major AWQ embedding header")
+    return width * vocab
+
+
 def inspect_checkpoint(directory):
     """Check safetensors index, packed companion tensors, shapes and dtypes for any registered family."""
     from .checkpoint import _checkpoint_index
@@ -140,7 +158,11 @@ def inspect_checkpoint(directory):
     for name, parts in projections.items():
         if f"{name}.weight" in refs:
             raise ValueError(f"{name}: both packed and dense weights are present")
-        count += _projection_shape(name, parts, method, group_size, quant.get("desc_act"))
+        if (selected.model_type == "sensenova_loop" and name in ("model.language_model.embed_tokens", "model.embed_tokens")
+                and method == "awq" and quant.get("embedding") is not None):
+            count += _sensenova_embedding_shape(name, parts, selected.config, quant)
+        else:
+            count += _projection_shape(name, parts, method, group_size, quant.get("desc_act"))
     return CheckpointLayout(
         selected.model_type,
         selected.config_class,

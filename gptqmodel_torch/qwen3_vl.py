@@ -156,6 +156,8 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
     family = "qwen3_vl"
     family_aliases = ()
     text_type_aliases = ()
+    vision_type_aliases = ()
+    architecture_aliases = ()
     architecture = "Qwen3VLForConditionalGeneration"
     text_class = _Text
     text_type = "qwen3"
@@ -169,10 +171,9 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
 
     def __init__(self, config):
         nn.Module.__init__(self)
+        architectures = ([name] for name in (self.architecture, *self.architecture_aliases))
         if config.get("model_type") not in (self.family, *self.family_aliases) or config.get("architectures") not in (
-            None,
-            [],
-            [self.architecture],
+            None, [], *architectures,
         ):
             raise ValueError(f"Expected {self.architecture}")
         self.config = dict(config)
@@ -190,7 +191,9 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
         }
         vision = dict(config.get("vision_config") or {})
         text_types = (None, self.family + "_text", *self.text_type_aliases)
-        vision_types = (None, self.family + "_vision", self.family if self.vision_uses_family_type else None)
+        vision_types = (None, self.family + "_vision", *self.vision_type_aliases)
+        if self.vision_uses_family_type:
+            vision_types += (self.family,)
         if text.get("model_type") not in text_types or vision.get("model_type") not in vision_types:
             raise ValueError("Unexpected Qwen3-VL text or vision architecture")
         text.pop("architectures", None)
