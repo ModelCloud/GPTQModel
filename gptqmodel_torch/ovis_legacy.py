@@ -250,8 +250,8 @@ class _LegacyOvisPrefill(_ModalPrefill):
         ids, mask = model.expand_crops(ids, mask, pixels)
         context.expanded_ids = ids
         cap = model.max_length
-        context.inputs.update(input_ids=ids[:, :cap], attention_mask=mask[:, :cap])
-        return ids[0, :cap].tolist()
+        context.inputs.update(input_ids=ids[:, -cap:], attention_mask=mask[:, -cap:])
+        return ids[0, -cap:].tolist()
 
     def decode_step(self, input_ids, cache, context, values):
         if context.expanded_ids is None:
@@ -259,7 +259,7 @@ class _LegacyOvisPrefill(_ModalPrefill):
         ids = context.expanded_ids
         context.expanded_ids = None
         pixels = self.model.pixel_groups(values.get("pixel_values"), len(ids))
-        features = self.model.embed_media(ids, pixels)[:, :self.model.max_length]
+        features = self.model.embed_media(ids, pixels)[:, -self.model.max_length:]
         mask = context.attention_mask
         return self.model._text_forward(
             inputs_embeds=features, position_ids=self.position_ids(mask, input_ids.size(1)),

@@ -275,6 +275,17 @@ def _worker(source, packed, output, variant, fmt, device):
     dispatch._admit()
     assert dispatch._active["repeat"].position > 0
     assert [token for _ in range(8) for _, token, _ in dispatch.step()] == direct["text"]
+    if isinstance(image_pixels, list):
+        ids, mask = model.expand_crops(image_ids.to(device), None, image_pixels)
+        embeddings = model.embed_media(ids, image_pixels)
+        # Keep the completed suffix of an oversized media prompt, as the original generator does.
+        model.max_length = 3
+        short = model.continuous_dispatch(page_size=4)
+        short.submit("short", image_ids[0].tolist(), max_new_tokens=1, processor_inputs={"pixel_values": image_pixels})
+        short._admit()
+        assert short._active["short"].tokens == ids[0, -3:].tolist()
+        expected = model._text_forward(inputs_embeds=embeddings[:, -3:], attention_mask=mask[:, -3:])
+        assert short.step() == [("short", expected.logits[:, -1].argmax(-1).item(), True)]
     SafeTensors.save(output, outputs)
 
 
