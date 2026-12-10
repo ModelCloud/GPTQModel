@@ -20,9 +20,13 @@ import types
 from typing import List, Optional, Union
 
 from tokenizers import AddedToken
-from transformers.utils.hub import cached_file
 
 from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
+from gptqmodel_torch.checkpoint_paths import (
+    assert_source_read_allowed,
+    resolve_checkpoint_path,
+    resolve_checkpoint_subfolder,
+)
 
 
 def candidate_ids(token_list: List[Union[str, int]], vocab: dict) -> List[Optional[int]]:
@@ -126,12 +130,43 @@ def _tokenizer_file(path, filename, **kwargs):
     if not isinstance(path, (str, os.PathLike)):
         return None
     path = os.fspath(path)
-    if os.path.isabs(path) and not os.path.isdir(path):
+    if os.path.isdir(path):
+        root = resolve_checkpoint_subfolder(path, kwargs.get("subfolder"))
+        resolved = resolve_checkpoint_path(
+            root,
+            filename,
+            kind="tokenizer file",
+            follow_symlinks=False,
+        )
+        if not os.path.isfile(resolved):
+            return None
+        assert_source_read_allowed(root, resolved, kind="tokenizer file")
+        return resolved
+    if os.path.exists(path):
         return None
-    selection = {key: kwargs[key] for key in (
-        "revision", "subfolder", "cache_dir", "token", "local_files_only", "force_download", "proxies", "repo_type",
-    ) if key in kwargs}
-    return cached_file(path, filename, _raise_exceptions_for_missing_entries=False, **selection)
+
+    from huggingface_hub import hf_hub_download
+    from huggingface_hub.errors import HFValidationError
+
+    selection = {
+        key: kwargs[key]
+        for key in (
+            "revision",
+            "subfolder",
+            "cache_dir",
+            "token",
+            "local_files_only",
+            "force_download",
+            "repo_type",
+        )
+        if key in kwargs
+    }
+    if selection.get("subfolder") is not None:
+        selection["subfolder"] = resolve_checkpoint_subfolder("", selection["subfolder"])
+    try:
+        return hf_hub_download(path, filename, **selection)
+    except (OSError, HFValidationError):
+        return None
 
 
 def _tokenizer_metadata(path, filename, **kwargs) -> dict:
