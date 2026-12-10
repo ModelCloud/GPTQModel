@@ -20,6 +20,33 @@ _PIPELINE_OVERRIDES = frozenset({
 })
 
 
+def _generate_merges(vocab, vocab_scores=None, skip_tokens=None):
+    skip_tokens = set(skip_tokens) if skip_tokens is not None else set()
+    reverse = vocab_scores is not None
+    vocab_scores = dict(vocab_scores) if reverse else vocab
+
+    merges = []
+    for merge, piece_score in vocab_scores.items():
+        if merge in skip_tokens:
+            continue
+        candidates = []
+        for index in range(1, len(merge)):
+            left = merge[:index]
+            right = merge[index:]
+            if left in skip_tokens or right in skip_tokens:
+                continue
+            if left in vocab and right in vocab:
+                candidates.append((left, right, piece_score))
+        candidates.sort(key=lambda candidate: (vocab[candidate[0]], vocab[candidate[1]]))
+        merges.extend(candidates)
+
+    merges.sort(
+        key=lambda candidate: (candidate[2], len(candidate[0]), len(candidate[1])),
+        reverse=reverse,
+    )
+    return [(left, right) for left, right, _score in merges]
+
+
 def _sentencepiece_pipeline(metadata):
     if metadata.get("model", {}).get("type") != "BPE":
         return False
@@ -85,13 +112,9 @@ def normalize_sentencepiece(
     vocab = {piece.piece: i for i, piece in enumerate(proto.pieces)}
     if model["vocab"] != vocab:
         return
-    try:
-        from transformers.tokenization_utils_base import generate_merges
-    except ImportError:
-        from transformers.convert_slow_tokenizer import generate_merges
 
     # Source fast conversion ranks merges by SentencePiece scores, not vocabulary IDs.
-    model["merges"] = generate_merges(vocab, [(piece.piece, piece.score) for piece in proto.pieces])
+    model["merges"] = _generate_merges(vocab, [(piece.piece, piece.score) for piece in proto.pieces])
     converted = BPE(**{key: value for key, value in model.items() if value is not None})
     converted_normalizer = normalizers.Sequence([normalizers.Prepend("▁"), normalizers.Replace(" ", "▁")])
     backend.model = converted
