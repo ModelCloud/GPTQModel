@@ -183,6 +183,7 @@ class Gemma4UnifiedTextModelOutputWithPast(BaseModelOutputWithPast):
 
 
 class Gemma4UnifiedTextModel(Gemma4UnifiedPreTrainedModel):
+    hidden_size_per_layer_input = 0
     config_class = Gemma4UnifiedTextConfig
     input_modalities = ("text",)
     output_class = Gemma4UnifiedTextModelOutputWithPast
@@ -219,7 +220,7 @@ class Gemma4UnifiedTextModel(Gemma4UnifiedPreTrainedModel):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
         states = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
         per_layer_inputs = None
-        if getattr(self, "hidden_size_per_layer_input", 0):
+        if self.hidden_size_per_layer_input:
             per_layer_inputs = kwargs.pop("per_layer_inputs", None)
             if per_layer_inputs is None:
                 per_layer_inputs = self.get_per_layer_inputs(input_ids, inputs_embeds=states)
@@ -465,7 +466,7 @@ class Gemma4UnifiedModel(Gemma4UnifiedPreTrainedModel):
             ids = input_ids.masked_fill(image_mask | video_mask | audio_mask, 0)
             inputs_embeds = self.get_input_embeddings()(ids)
             if (
-                getattr(self.language_model, "hidden_size_per_layer_input", 0)
+                self.language_model.hidden_size_per_layer_input
                 and kwargs.get("per_layer_inputs") is None
             ):
                 kwargs["per_layer_inputs"] = self.language_model.get_per_layer_inputs(ids, inputs_embeds=inputs_embeds)

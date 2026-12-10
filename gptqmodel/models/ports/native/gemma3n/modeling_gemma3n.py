@@ -183,8 +183,8 @@ class Gemma3nTextDecoderLayer(GradientCheckpointingLayer):
         self.act_fn = ACT2FN[config.hidden_activation]
         self.altup = Gemma3nTextAltUp(config)
         self.laurel = Gemma3nTextLaurelBlock(config)
-        self.per_layer_input_gate = nn.Linear(size, config.hidden_size_per_layer_input, bias=False)
-        self.per_layer_projection = nn.Linear(config.hidden_size_per_layer_input, size, bias=False)
+        self.per_layer_input_gate = nn.Linear(size, config.ple.embed_dim, bias=False)
+        self.per_layer_projection = nn.Linear(config.ple.embed_dim, size, bias=False)
         self.post_per_layer_input_norm = Gemma3nRMSNorm(size, config.rms_norm_eps)
 
     @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
@@ -240,7 +240,7 @@ class Gemma3nTextModel(Gemma3nPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         size = self.hidden_size = config.hidden_size
-        small = self.hidden_size_per_layer_input = config.hidden_size_per_layer_input
+        small = self.hidden_size_per_layer_input = config.ple.embed_dim
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
         self.embed_tokens = Gemma3TextScaledWordEmbedding(config.vocab, size, self.padding_idx, math.sqrt(size))
@@ -249,7 +249,7 @@ class Gemma3nTextModel(Gemma3nPreTrainedModel):
         self.rotary_emb = Gemma3RotaryEmbedding(config)
         width = config.layers_hidden * small
         self.embed_tokens_per_layer = Gemma3TextScaledWordEmbedding(
-            config.vocab_size_per_layer_input, width, self.padding_idx, math.sqrt(small)
+            config.ple.vocab, width, self.padding_idx, math.sqrt(small)
         )
         self.per_layer_model_projection = nn.Linear(size, width, bias=False)
         self.per_layer_projection_norm = Gemma3nRMSNorm(small, config.rms_norm_eps)
@@ -265,7 +265,7 @@ class Gemma3nTextModel(Gemma3nPreTrainedModel):
         self.post_init()
 
     def get_per_layer_inputs(self, input_ids):
-        valid = (input_ids >= 0) & (input_ids < self.config.vocab_size_per_layer_input)
+        valid = (input_ids >= 0) & (input_ids < self.config.ple.vocab)
         tokens = torch.where(valid, input_ids, 0)
         return self.embed_tokens_per_layer(tokens).unflatten(-1, (-1, self.hidden_size_per_layer_input))
 
@@ -372,7 +372,7 @@ class Gemma3nModel(MediaInputs, Gemma3nPreTrainedModel):
         self.embed_vision = Gemma3nMultimodalEmbedder(config.vision_config, config.text_config)
         self.embed_audio = Gemma3nMultimodalEmbedder(config.audio_config, config.text_config)
         self.vocab_size = config.text_config.vocab
-        self.vocab_size_per_layer_input = config.text_config.vocab_size_per_layer_input
+        self.vocab_size_per_layer_input = config.text_config.ple.vocab
         self.post_init()
 
     def get_per_layer_input_embeddings(self):

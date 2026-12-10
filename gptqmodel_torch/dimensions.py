@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Translate checkpoint geometry at standalone decoder boundaries."""
 
+from .gemma_ple_config import GemmaPleConfig
+
+
 # These fields describe model geometry. Quantizer, tokenizer and generation
 # metadata use separate schemas and do not pass through this translation.
 _MODEL_COUNTS = {
@@ -153,6 +156,8 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
             result.pop("vocab_size", None)
         _move(result, vocab_field, "vocab")
         _move(result, "vocab_size", "vocab")
+    if family in ("gemma3n_text", "gemma4_text"):
+        GemmaPleConfig.translate(result, "ple", checkpoint=checkpoint, source=source)
     _model_counts(result, family, section_name, parent, source, checkpoint)
     if isinstance(result.get("per_layer_config"), dict):
         declarations = {}
@@ -175,7 +180,9 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
         if isinstance(result[key], dict):
             section = source.get(key) if source is not None else None
             child_family = child_layer_field = None
-            if key == "audio_config":
+            if key == "text_config" and family in ("gemma3n", "gemma4"):
+                child_family = result[key].get("model_type", family + "_text")
+            elif key == "audio_config":
                 child_family = _AUDIO_ENCODERS.get(family)
             elif key == "vision_config" and family in _DEPTH_VISION:
                 child_layer_field = "depth"
