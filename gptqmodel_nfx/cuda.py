@@ -10,6 +10,8 @@ fails clearly on a ROCm build instead of silently running the HIP kernels.
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 import torch
 
 from . import _ext
@@ -71,15 +73,86 @@ def decode_bits(
     return _module().decode57_bits(packed, escapes, exp_base, n, k, threads)
 
 
+@lru_cache(maxsize=32)
+def _panel_stream(caller: torch.cuda.Stream) -> torch.cuda.Stream:
+    # Concurrent callers (including graph capture) need independent work streams.
+    return torch.cuda.Stream(device=caller.device)
+
+
 class NfxCudaLinear(NfxDeviceLinear):
     """NF28/NF57 linear layer on an NVIDIA GPU.
 
     ``fast=True`` decodes the weight to a dense tensor and runs cuBLAS when the
     batch is at least ``fast_min_rows`` rows; otherwise it uses the fused tiled
     GEMV.  The dense copy is per-call and never cached.
+    With ``fp64_mode="auto"``, CUDA 13.4+ can use dynamic fixed-point cuBLAS
+    for Ada NF57 prefill at K=N=4096 and M>=256. Select ``"native"`` for
+    native FP64 or ``"fixedpoint"`` to allow emulation on other shapes.
+    Floating-point reduction order can differ.
     """
 
     load_kernel = staticmethod(_module)
+
+    def __init__(self, *args, fp64_mode: str = "auto", **kwargs):
+        super().__init__(*args, **kwargs)
+        if fp64_mode not in ("auto", "native", "fixedpoint"):
+            raise ValueError("fp64_mode must be 'auto', 'native' or 'fixedpoint'")
+        self.fp64_mode = fp64_mode
+
+    def _prefill(self, x: torch.Tensor) -> torch.Tensor:
+        if self.dtype == torch.float64 and (
+            self.fp64_mode == "fixedpoint"
+            or (
+                self.fp64_mode == "auto"
+                and self.in_features == self.out_features == 4096
+                and x.shape[0] >= 256
+                and torch.cuda.get_device_capability(x.device) == (8, 9)
+            )
+        ):
+            from ._cuda_fixedpoint import linear
+
+            with torch.cuda.device(x.device):
+                return linear(x, self.decode(), self.bias)
+        # Panel sizes measured on Ada at the 4096-wide prefill shapes.
+        if (
+            self.dtype != torch.float32
+            or self.in_features != 4096
+            or self.out_features != 4096
+            or x.shape[0] not in (64, 256)
+            or torch.cuda.get_device_capability(x.device) != (8, 9)
+            or (torch.is_grad_enabled() and (x.requires_grad or (self.bias is not None and self.bias.requires_grad)))
+        ):
+            return super()._prefill(x)
+
+        if self.bias is None:
+            rows = 2048 if x.shape[0] == 64 else 1024
+            decode = self.load_kernel().decode28
+            outputs = []
+            for panel in self.packed.split(rows):
+                weight = decode(panel, self.escapes, self.exp_base, rows, self.in_features)
+                outputs.append(torch.nn.functional.linear(x, weight))
+                del weight
+            return torch.cat(outputs, dim=1)
+
+        rows = 1024 if x.shape[0] == 64 else 512
+        current = torch.cuda.current_stream(x.device)
+        side = _panel_stream(current)
+        decode = self.load_kernel().decode28
+        outputs = []
+        side.wait_stream(current)
+        try:
+            for i, (packed, bias) in enumerate(zip(self.packed.split(rows), self.bias.split(rows))):
+                with torch.cuda.stream(side if i % 2 == 0 else current):
+                    weight = decode(packed, self.escapes, self.exp_base, rows, self.in_features)
+                    outputs.append(torch.nn.functional.linear(x, weight, bias))
+                    del weight
+        finally:
+            current.wait_stream(side)
+        try:
+            return torch.cat(outputs, dim=1)
+        finally:
+            # The side stream owns half the allocations read by cat.
+            side.wait_stream(current)
 
 
 __all__ = [

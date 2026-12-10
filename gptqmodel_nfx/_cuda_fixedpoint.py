@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""CUDA 13.4+ cuBLAS dynamic fixed-point FP64 inference."""
+
+from functools import lru_cache
+
+import torch
+
+from ._ext import source_root
+
+
+@lru_cache(maxsize=1)
+def _module():
+    from torch.utils.cpp_extension import load
+
+    return load(
+        name="gptqmodel_nfx_cublas",
+        sources=[str(source_root() / "nfx_cublas.cu")],
+        extra_ldflags=["-lcublas"],
+        verbose=False,
+    )
+
+
+def linear(x, weight, bias):
+    # Dynamic emulation can evaluate the exponent range at runtime. Keep CUDA
+    # graph capture on the existing native implementation.
+    if (
+        torch.version.cuda
+        and tuple(map(int, torch.version.cuda.split(".")[:2])) >= (13, 4)
+        and not torch.cuda.is_current_stream_capturing()
+        and not (torch.is_grad_enabled() and (x.requires_grad or (bias is not None and bias.requires_grad)))
+    ):
+        result = _module().fixedpoint_mm(x.contiguous(), weight)
+        if result is not None:
+            return result if bias is None else result.add_(bias)
+    return torch.nn.functional.linear(x, weight, bias)

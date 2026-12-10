@@ -150,6 +150,9 @@ class NfxDeviceLinear(NativeLinear):
         )
         return bits.view(torch.float64)
 
+    def _prefill(self, x: torch.Tensor) -> torch.Tensor:
+        return torch.nn.functional.linear(x, self.decode(), self.bias)
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         mod = self.load_kernel()
         if x.dtype != self.dtype:
@@ -163,7 +166,7 @@ class NfxDeviceLinear(NativeLinear):
             and not torch.is_autocast_enabled(x.device.type)
         )
         if self.fast and x.shape[0] >= self.fast_min_rows and full_precision:
-            return torch.nn.functional.linear(x, self.decode(), self.bias).reshape(shape)
+            return self._prefill(x).reshape(shape)
         x = x.contiguous()
         if x.data_ptr() % 16:
             # An offset view can be contiguous yet unaligned for vector loads.

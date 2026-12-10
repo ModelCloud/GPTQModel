@@ -79,6 +79,7 @@ def benchmark(args, device, dtype):
     layer = make_layer()
     fused = make_layer(fast=False) if args.variants and args.backend != "cpu" else None
     dd = make_layer(fp64_mode="dd") if args.variants and args.backend == "hip" and dtype == torch.float64 else None
+    native = make_layer(fp64_mode="native") if args.variants and args.backend == "cuda" and dtype == torch.float64 else None
     print(f"\n### NF{28 if dtype == torch.float32 else 57} ({len(escapes)} escape groups)\n")
     print("| M | K | N | Path | TFLOPS | Effective GB/s | Speedup | Max abs vs CPU FP64 | Relative L2 vs CPU FP64 |")
     print("|---:|---:|---:|---|---:|---:|---:|---:|---:|")
@@ -99,6 +100,8 @@ def benchmark(args, device, dtype):
             paths.append(("decode + GEMM", decode_linear, packed_bytes))
             if dd is not None:
                 paths.append(("double-double", partial(dd, x), packed_bytes))
+            if native is not None:
+                paths.append(("native FP64", partial(native, x), packed_bytes))
         if args.decimal_samples:
             indices, exact = sampled_reference(xc, w, bias, args.decimal_samples)
             decimal_rows.append((m, "CPU FP64", len(exact), ((reference[indices] - exact).norm() / exact.norm()).item()))
