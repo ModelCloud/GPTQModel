@@ -58,7 +58,7 @@ class _VisionTower(VisionTowerLayers, nn.Module):
             or pixel_values.shape[-1] != self.patch_embedder.input_proj.in_features
         ):
             raise ValueError("Gemma 4 media requires matching image patches and two-axis positions")
-        return self.encode_vision(pixel_values.to(self.patch_embedder.input_proj.weight.dtype), image_position_ids)
+        return self.encode_vision(pixel_values, image_position_ids)
 
 
 class _AudioTower(AudioTowerLayers, nn.Module):

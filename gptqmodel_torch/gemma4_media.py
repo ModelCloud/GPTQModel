@@ -222,7 +222,8 @@ class Gemma4VisionPatchEmbedder(nn.Module):
         self.input_proj = nn.Linear(3 * config.patch_size**2, config.hidden_size, bias=False)
 
     def forward(self, pixel_values, position_ids, padding):
-        content = self.input_proj((pixel_values - 0.5) * 2)
+        centered = (pixel_values - 0.5) * 2
+        content = self.input_proj(centered.to(self.input_proj.weight.dtype))
         x, y = position_ids.clamp_min(0).unbind(-1)
         positions = F.embedding(x, self.position_embedding_table[0]) + F.embedding(y, self.position_embedding_table[1])
         return content + positions.masked_fill(padding.unsqueeze(-1), 0)
