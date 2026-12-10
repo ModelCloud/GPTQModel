@@ -44,6 +44,7 @@ def test_gfx12_split_k_guards_and_applies_bias_once():
     if torch.cuda.get_device_properties(torch.cuda.current_device()).gcnArchName.split(":")[0] not in ("gfx1200", "gfx1201"):
         pytest.skip("requires RDNA4")
     pytest.importorskip("triton")
+    from gptqmodel_nfx._nf28_splitk import _partial, _row_flags
     from gptqmodel_nfx._nf28_triton import try_linear
 
     weight = torch.ones((64, 256), device="cuda")
@@ -60,6 +61,18 @@ def test_gfx12_split_k_guards_and_applies_bias_once():
     y = try_linear(x, planes, bias)
     expected = torch.nn.functional.linear(x, weight, bias)
     torch.testing.assert_close(y, expected, rtol=1e-6, atol=1e-6, equal_nan=True)
+    # Exercise single-partition bias and the packed activation layout on a partial M tile.
+    x[-1] = torch.linspace(0.1, 1.2, 256, device=x.device)
+    flags = torch.empty(65, dtype=torch.int32, device=x.device)
+    limbs = torch.empty_like(x, dtype=torch.uint32)
+    _row_flags[(65,)](x, flags, 256, 256, limbs)
+    direct = torch.empty_like(y)
+    _partial[(2, 1, 1)](
+        x, planes.high, planes.mid, planes.tail, planes.outliers, flags, direct,
+        65, 64, 256, planes.exp_base, planes.tag, 64, 64, 32, 1, planes.weight_scale,
+        Limbs=limbs, DirectBias=bias, num_warps=4, num_stages=1,
+    )
+    torch.testing.assert_close(direct, torch.nn.functional.linear(x, weight, bias), rtol=1e-6, atol=2e-5, equal_nan=True)
     weight[0, 0] = 2.0 ** 60
     weight[1, 0] = float("inf")
     weight[2, 0] = float("nan")

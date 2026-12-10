@@ -92,15 +92,16 @@ def linear(x, planes, bias):
     n = planes.high.shape[1]
     bm, bn = (128, 32) if m >= 128 else (64, 64)
     splits = (4, 2, 1) if m >= 128 else (8, 4, 2, 1)
-    if not torch.version.hip and k == 4096 and n in (4096, 8192) and m <= 128:
+    profiled = k in (4096, 8192) and n in (4096, 8192)
+    if not torch.version.hip and profiled and m <= 128:
         bm = min(64, max(16, triton.next_power_of_2(m)))
         bn = 64
         splits = (8,)
-    elif not torch.version.hip and k == 4096 and n in (4096, 8192) and m == 256:
+    elif not torch.version.hip and profiled and m == 256:
         bm, bn, splits = 128, 64, (2,)
     elif torch.version.hip and n == k == 4096 and m <= 16:
         bm, bn, splits = 32, 64, (16,)
-    presplit = bool(torch.version.hip and n == k == 4096 and m >= 256)
+    presplit = bool(torch.version.hip and profiled and m >= 256)
     bk, warps = 32, 4
     launch_options = {}
     if presplit:
@@ -109,7 +110,7 @@ def linear(x, planes, bias):
         if hasattr(HIPOptions, "wgp_cu_mode"):
             launch_options["wgp_cu_mode"] = "cu"
         bm, bn, bk, warps = 128, 64, 64, 8
-        splits = (1,) if m >= 1024 else (2,)
+        splits = (1,) if m >= 512 else (2,)
     split = next(s for s in splits if k % (bk * s) == 0)
     with torch.cuda.device(x.device):
         x = x.contiguous()
