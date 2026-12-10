@@ -10,6 +10,7 @@ from .deltanet_config import AgnesDeltaNetConfig, DeltaNetConfig, LaraDeltaNetCo
 from .expert_selection import ExpertSelectionConfig, PackedV2ExpertSelectionConfig
 from .gemma3n_altup_config import AltUpConfig
 from .gemma3n_conformer_config import ConformerAttentionConfig
+from .gemma4_window_config import AudioWindowConfig
 from .gemma_ple_config import GemmaPleConfig
 from .inkling2_loop_config import InklingLoopConfig, SinglePassConfig
 from .inkling_sliding import Inkling2LoopSlidingAttentionConfig, Inkling2SlidingAttentionConfig, SlidingAttentionConfig
@@ -64,6 +65,7 @@ _LAYER_FIELD = {
 }
 _AUDIO_ENCODERS = {
     "gemma3n": "gemma3n_audio",
+    "gemma4": "gemma4_audio",
     "minicpmo": "minicpmo_audio",
     "moss_transcribe_diarize": "moss_transcribe_diarize_audio",
     "qwen2_audio": "qwen2_audio_encoder",
@@ -231,6 +233,8 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
         _move(result, "vocab_size", "vocab")
     if family in ("gemma3n_text", "gemma4_text"):
         GemmaPleConfig.translate(result, "ple", checkpoint=checkpoint, source=source)
+    if family == "gemma4_audio":
+        AudioWindowConfig.translate(result, "attention_window", checkpoint=checkpoint, source=source)
     if family == "gemma3n_audio":
         ConformerAttentionConfig.translate(result, "conformer_attention", checkpoint=checkpoint, source=source)
     if family == "gemma3n_text":
