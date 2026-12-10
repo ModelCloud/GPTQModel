@@ -162,6 +162,11 @@ signed zero when its packed bits matter), and scale or zero-point selection ties
 when the format has them. Exercise casts used by supported input dtypes. Random
 inputs are supplemental; they cannot replace boundary cases.
 
+For asymmetric GPTQ packing, check code recovery against the supplied grid
+and decoded values against the stored scale. Use the [paired FP16 scale
+fixtures](../gptqmodel-regression-test-design/SKILL.md#asymmetric-gptq-scale-storage)
+to catch both a missed overflow and a scale lowered for an unreachable code.
+
 Compare complete packed bytes or codes with the independent Torch oracle.
 Reproduce any *specified* format precision and tie rule exactly: a packer with
 defined bytes cannot claim a rounding exception. For iterative quantizers that
