@@ -51,10 +51,11 @@ def test_layer_rotary_skips_null_rope_and_falls_back_to_head_dim():
 
     c = config("ergo")
     assert c.rope_parameters["full_attention"] is None
-    assert not hasattr(c, "head_dim")
+    expected_head_dim = c.hidden_size // c.num_attention_heads
+    # ErgoConfig normalizes the field the shared gemma3 rotary embedding reads.
+    assert c.head_dim == expected_head_dim
     rotary = LayerRotaryEmbedding(c)
     assert set(rotary.rope_type) == {"sliding_attention"}
-    expected_head_dim = c.hidden_size // c.num_attention_heads
     assert rotary.sliding_attention_inv_freq.numel() == expected_head_dim // 2
     rotary.reset_frequencies()
 
