@@ -14,10 +14,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring, logging
+
+from ..configuration_vision_geometry import AxialVisionConfig
 
 
 logger = logging.get_logger(__name__)
@@ -25,7 +26,7 @@ logger = logging.get_logger(__name__)
 
 @auto_docstring(checkpoint="baidu/ERNIE-4.5-VL-28B-A3B-PT")
 @strict
-class Ernie4_5_VLMoeVisionConfig(PreTrainedConfig):
+class Ernie4_5_VLMoeVisionConfig(AxialVisionConfig, PreTrainedConfig):
     r"""
     temporal_merge_size (`int`, *optional*, defaults to 2):
         The size used for merge along the temporal dimension.

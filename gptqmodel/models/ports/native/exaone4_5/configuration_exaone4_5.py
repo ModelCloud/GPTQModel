@@ -15,16 +15,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
 from transformers.utils import auto_docstring
-from ..auto import AutoConfig
-from ..auto import SubConfigSpec  # package-local registry
+
+from ..auto import (
+    AutoConfig,
+    SubConfigSpec,  # package-local registry
+)
+from ..configuration_vision_geometry import AxialVisionConfig
 
 
 @auto_docstring(checkpoint="LGAI-EXAONE/EXAONE-4.5-33B")
 @strict
-class Exaone4_5_VisionConfig(PreTrainedConfig):
+class Exaone4_5_VisionConfig(AxialVisionConfig, PreTrainedConfig):
     r"""
     window_size (`int`, *optional*, defaults to 11):
         Size of windows.
