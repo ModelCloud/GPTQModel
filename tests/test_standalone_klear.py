@@ -16,7 +16,7 @@ def test_klear_correction_ranks_but_does_not_reweight(normalize):
     from gptqmodel_torch.klear import _KlearExperts
 
     config = {
-        "hidden_size": 4, "intermediate_size": 4, "num_local_experts": 4, "num_experts_per_tok": 2,
+        "hidden_size": 4, "intermediate_size": 4, "local_experts": 4, "experts_per_token": 2,
         "n_shared_experts": 1,
     }
     moe = _KlearExperts(config, None, renormalize=normalize).to(dtype=torch.bfloat16)

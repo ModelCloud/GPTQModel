@@ -153,7 +153,7 @@ def test_minimax_m2_packed_prefill_and_dispatch(packed, tmp_path, device):
 def test_minimax_m2_correction_changes_only_stable_selection(device):
     from gptqmodel_torch.minimax_m2 import _MiniMaxExperts
 
-    config = {"hidden_size": 16, "intermediate_size": 16, "num_local_experts": 4, "num_experts_per_tok": 2}
+    config = {"hidden_size": 16, "intermediate_size": 16, "local_experts": 4, "experts_per_token": 2}
     module = _MiniMaxExperts(config, None).to(device)
     module.e_score_correction_bias.copy_(torch.tensor([0.0, 0.0, 0.0, 0.4], device=device))
     weights, ids = module.route(torch.tensor([[0.0, 0.0, 0.0, -1.0]], dtype=torch.bfloat16, device=device))

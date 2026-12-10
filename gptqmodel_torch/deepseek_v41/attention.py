@@ -187,9 +187,9 @@ class V41Indexer(nn.Module):
         self.heads = config.index_n_heads
         self.head_dim = config.index_head_dim
         self.topk = config.index_topk
-        self.block_size = max(1, config.candidate_block_size)
-        self.topk_blocks = config.candidate_topk_blocks
-        source = config.candidate_source_layer_id
+        self.block_size = max(1, config.candidate_selection.block_size)
+        self.topk_blocks = config.candidate_selection.topk_blocks
+        source = config.candidate_selection.source_layer_id
         self.produces_candidates = layer_id == source
         self.uses_candidates = source is not None and layer_id > source
 

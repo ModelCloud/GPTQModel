@@ -157,6 +157,7 @@ class StandaloneGemma4Text(_StandaloneDecoder):
     block_class = _Layer
     final_full_attention = True
     uses_per_layer_inputs = True
+    has_language_head = True
 
     def __init__(self, config):
         nn.Module.__init__(self)
@@ -189,8 +190,9 @@ class StandaloneGemma4Text(_StandaloneDecoder):
         )
         self.rotary = cfg["rope_parameters"]
         self.model.norm = _Norm(width, eps)
-        self.lm_head = nn.Linear(width, cfg["vocab"], bias=False)
-        self.tie_weights()
+        self.lm_head = nn.Linear(width, cfg["vocab"], bias=False) if self.has_language_head else nn.Identity()
+        if self.has_language_head:
+            self.tie_weights()
         self.eval()
 
     def normalize_checkpoint_index(self, index, *, layers="model.layers"):

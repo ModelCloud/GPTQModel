@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Translate checkpoint geometry at standalone decoder boundaries."""
 
+from .deepseek_v41.candidate_config import CandidateSelectionConfig
 from .deepseek_v41.engram_config import EngramConfig
 from .deltanet_config import AgnesDeltaNetConfig, DeltaNetConfig, LaraDeltaNetConfig, OlmoDeltaNetConfig
 from .gemma3n_altup_config import AltUpConfig
@@ -177,6 +178,7 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
     if family == "gemma3n_text":
         AltUpConfig.translate(result, "altup", checkpoint=checkpoint, source=source)
     if family == "deepseek_v41_text":
+        CandidateSelectionConfig.translate(result, "candidate_selection", checkpoint=checkpoint, source=source)
         EngramConfig.translate(result, "engram", checkpoint=checkpoint, source=source)
     _model_counts(result, family, section_name, parent, source, checkpoint)
     if isinstance(result.get("per_layer_config"), dict):

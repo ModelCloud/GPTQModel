@@ -159,10 +159,11 @@ def test_released_jetmoe_graph(chat):
 @torch.inference_mode()
 def test_jetmoe_router_agrees_across_runtimes_on_equal_logits(device):
     from gptqmodel.models.ports.jetmoe import JetMoeConfig, JetMoeRouter
+    from gptqmodel_torch.dimensions import model_dimensions
     from gptqmodel_torch.jetmoe import _Router
 
     options = {"hidden_size": 32, "num_local_experts": 4, "num_experts_per_tok": 2}
-    standalone = _Router(options).to(device=device, dtype=torch.bfloat16)
+    standalone = _Router(model_dimensions(options)).to(device=device, dtype=torch.bfloat16)
     integrated = JetMoeRouter(JetMoeConfig(**options)).to(device=device, dtype=torch.bfloat16)
     standalone.layer.weight.zero_()
     integrated.layer.weight.zero_()

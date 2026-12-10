@@ -17,6 +17,14 @@ python -m venv .venv-standalone
 
 Use a dedicated environment because the full GPT-QModel distribution ships the same Python package. The standalone distribution depends on PyTorch and DataShoal. DataShoal pulls in LogBar. Install a PyTorch build appropriate for the target hardware before installing the wheel if needed.
 
+From the GPT-QModel development environment, check a built wheel against the current model registry.
+
+```sh
+python scripts/audit_standalone_models.py --require-all --wheel dist/gptqmodel_torch-*.whl
+```
+
+The audit resolves each registry key from the wheel in two fresh processes, in forward and reverse order. Both processes block imports of GPT-QModel, Transformers, tiktoken and SentencePiece. The report also counts activation-calibrated GPTQ plans. Checkpoint conversion and inference parity are covered by the model-specific tests and release checks below.
+
 For DeepSeek V4.1 checkpoints with Engram vocabulary tables, install the wheel with its `engram` extra. This adds Tokenizers for reading the local vocabulary. The V4.1 runtime uses BF16 activations and accepts the original block-32 mixed FP8 and FP4 checkpoint or its standalone INT4 GPTQ v2 conversion. Conversion keeps the Engram tables, media tower, and draft head in their source layouts.
 
 For a local packed checkpoint from a supported architecture, pass token IDs directly to the loaded model.
@@ -377,7 +385,7 @@ inputs = prepare(rendered_prompt, images=images)
 result = model(**{name: value.to(model.device) for name, value in inputs.items()})
 ```
 
-For continuous dispatch, pass the token IDs to `submit` and pass the patches, grid, and modality IDs in `processor_inputs`. The same prepared rows work with GPTQ calibration on families that expose a standalone media calibration plan. The processor supports Qwen2-VL, Qwen2.5-VL, Qwen3-VL, and Qwen3.5 image layouts, including the original Qwen2-VL releases with separate BPE and special-token assets. [Qwen2-VL processor](https://huggingface.co/Qwen/Qwen2-VL-2B-Instruct/blob/1860c46f12b7449d0f5b426a7474ab715342bc65/preprocessor_config.json) · [Qwen3.5 processor](https://huggingface.co/Qwen/Qwen3.5-0.8B/blob/2fc06364715b967f1860aea9cf38778875588b17/preprocessor_config.json)
+For continuous dispatch, pass the token IDs to `submit` and pass the patches, grid, and modality IDs in `processor_inputs`. The same prepared rows work with GPTQ calibration on families that expose a standalone media calibration plan. The processor supports Qwen2-VL, Qwen2.5-VL, Qwen3-VL, Qwen3.5 and SenseNova Loop, including the original Qwen2-VL releases with separate BPE and special-token assets. [Qwen2-VL processor](https://huggingface.co/Qwen/Qwen2-VL-2B-Instruct/blob/1860c46f12b7449d0f5b426a7474ab715342bc65/preprocessor_config.json) · [Qwen3.5 processor](https://huggingface.co/Qwen/Qwen3.5-0.8B/blob/2fc06364715b967f1860aea9cf38778875588b17/preprocessor_config.json) · [SenseNova Loop processor](https://huggingface.co/sensenova/SenseNova-Loop-9B/blob/ca05fa026b14e19a897afaa0c38d07809e84aabb/processor_config.json)
 
 ## Decode from InternVL image tiles and video frames
 
@@ -524,7 +532,7 @@ flowchart LR
 
 ## Gemma 4 26B-A4B MoE
 
-The `gemma4` route converts the published Gemma 4 26B-A4B checkpoint to INT4 AWQ GEMM or GPTQ. Use group size 64 with the full release. The dense and expert feed-forward widths are 2,112 and 704, respectively. Sequential GPTQ accepts unpadded token-ID rows. The converter preserves the floating-point router gains, branch norms, token embeddings, and vision tower. It packs the expert gate, up, and down projections from bounded views of the fused release tensors. Router softmax and renormalization use FP32 for both Gemma 4 and DiffusionGemma. The converter rejects Gemma 4 checkpoints with decision-sidecar metadata until their option-scoring head is supported.
+The `gemma4` route converts the published Gemma 4 26B-A4B checkpoint to INT4 AWQ GEMM or GPTQ. Use group size 64 with the full release. The dense and expert feed-forward widths are 2,112 and 704, respectively. Sequential GPTQ accepts unpadded token-ID rows. The converter preserves the floating-point router gains, branch norms, token embeddings, and vision tower. It packs the expert gate, up, and down projections from bounded views of the fused release tensors. Router softmax and renormalization use FP32 for both Gemma 4 and DiffusionGemma. Gemma 4 checkpoints with decision-sidecar metadata use the `jev` option-scoring route described below.
 
 The packed model accepts text and prepared image and video inputs in direct inference and continuous dispatch. Local attention retains a sliding window and gives each visual block bidirectional attention. Global attention uses the released shared key/value projection. Text requests can reuse completed prompt pages in the radix cache. Prepared media uses request-local pages.
 
@@ -998,19 +1006,19 @@ For an exact registry-key gate, add `--require-all`. The command writes the enti
 
 The report gives the published repository and revision when a pinned checkpoint uses a different model type. Marin-32B Base declares `qwen3`. The standalone loader and calibrated GPTQ accept both the published `qwen3` type and the integrated registry's `marin` alias with the same Qwen3 layout. [Pinned Marin-32B Base config](https://huggingface.co/marin-community/marin-32b-base/blob/f19b346615212ff9a6d92c10861a9cdb100cbf97/config.json)
 
-## JEV and D3 option scoring
+## JEV, GEV and D3 option scoring
 
-The `jev` route converts the text JEV-9B release and the multimodal D3 release to INT4 AWQ GEMM or GPTQ. Sequential GPTQ accepts unpadded token IDs and takes prepared image and video inputs for D3. The JEV-9B converter folds the published adapter into selected decoder weights before packing. Both decision heads stay in FP32, along with JEV-9B's decay and gated normalization parameters. The scorer exposes the decision head and omits the vocabulary projection.
+The `jev` route converts JEV-9B, GEV-26B-Decide and D3 to INT4 AWQ GEMM or GPTQ. Sequential GPTQ accepts unpadded token IDs and takes prepared image and video inputs for D3. The JEV-9B and GEV converters fold the published adapters into selected decoder weights before packing. The decision heads stay in FP32, along with JEV-9B's decay and gated normalization parameters. The scorer exposes the decision head and omits the vocabulary projection.
 
 Call the loaded model with `input_ids`, `marks`, `num_options`, and `question_type_ids`. Each mark is the one-based position of the token whose hidden state the head reads. Question types 0, 1, and 2 correspond to `noul`, `choice`, and `score`. Provide equally shaped mark, count, and type tensors. The output returns flat `logits` and `probabilities` in row and question order. Split either tensor by the flattened option counts. The model applies each question's temperature once when computing its probabilities.
 
-D3 accepts `pixel_values` with `image_grid_thw`, `pixel_values_videos` with `video_grid_thw`, and matching `mm_token_type_ids`. It evaluates global attention over the complete unmasked input while its recurrent layers remain causal. Prompts and pixels must already be prepared. This scorer evaluates each batch in one forward pass. Generation and its continuous dispatcher apply to autoregressive decoders. The Gemma-backed GEV release and integrated `JevConfig` exports still use the integrated path.
+D3 accepts `pixel_values` with `image_grid_thw`, `pixel_values_videos` with `video_grid_thw`, and matching `mm_token_type_ids`. It evaluates global attention over the complete unmasked input while its recurrent layers remain causal. Prompts and pixels must already be prepared. This scorer evaluates each batch in one forward pass. Generation and its continuous dispatcher apply to autoregressive decoders. GEV uses the native Gemma 4 MoE backbone with the same option API. Use group size 64 with its published tensor widths. For image or video scoring, pass the Gemma 4 patch and position tensors described in [Gemma 4 media inputs](#gemma-4-media-inputs). The scorer covers the released System 1 option head. Adaptive thinking and integrated `JevConfig` exports use the integrated path.
 
 | Operation | Integrated path | Standalone path |
 | --- | --- | --- |
 | Resolve published assets | `JevConfig` reads the legacy judge or readout sidecar | `read_config` validates and records the option ranges, temperatures, and attention mode |
 | Convert checkpoint | `JevQModel` loads the backbone and separate decision head | `quantize_checkpoint` merges linear LoRA when declared, packs decoder projections, and retains the FP32 head |
-| Score the complete input | `JevForDecision` gathers hidden states from the integrated backbone | `StandaloneJev` reuses the native Qwen3.5 backbone and returns option logits and calibrated probabilities |
+| Score the complete input | `JevForDecision` gathers hidden states from the integrated backbone | `StandaloneJev` reuses the native Qwen3.5 or Gemma 4 backbone and returns option logits and calibrated probabilities |
 
 ```mermaid
 flowchart LR
@@ -1022,7 +1030,7 @@ flowchart LR
     F --> G[load_checkpoint]
     G --> H[StandaloneJev]
     I[Prepared tokens, marks, options and media] --> H
-    H --> J[Native Qwen3.5 hidden states]
+    H --> J[Native decoder hidden states]
     J --> K[FP32 readout and per-question softmax]
 ```
 
@@ -1035,6 +1043,8 @@ The `decision_transformer` route packs the GPT-2 trajectory encoder in AWQ GEMM 
 For a publisher PyTorch archive, use `torch.load(path, weights_only=True, map_location="cpu")` and save the returned tensor mapping to `model.safetensors` with DataShoal alongside the original `config.json`. Pass that folder to `quantize_checkpoint`.
 
 Inference takes batched `states`, `actions`, `returns_to_go`, `timesteps`, and an optional binary `attention_mask`. Read `state_preds`, `action_preds`, and `return_preds` on the result. Sequential GPTQ accepts mappings with the same input fields as `calibration_data` and collects statistics on valid timesteps. This trajectory prediction API requires no tokenizer.
+
+GEV publishes 1,013 BF16 backbone and vision tensors, 410 FP32 adapter factors covering 205 dense projections, and two FP32 decision-head tensors. Its decoder packs 11,725 projections after exposing the fused expert bank rows. The backbone shares the released Gemma 4 26B-A4B weight-header digest. [Pinned GEV release](https://huggingface.co/autotrust/GEV-26B-Decide/tree/eea849038e792cd09aa731d59d586f0eaf2c18f6)
 
 ## OpenVLA-7B action prediction
 
@@ -1493,7 +1503,7 @@ flowchart LR
     J --> K[Replay the packed loop before calibrating the suffix]
 ```
 
-Supply `pixel_values`, `image_grid_thw`, `pixel_values_videos`, `video_grid_thw`, and `mm_token_type_ids` as appropriate. Pass the same tensors as `processor_inputs` for continuous dispatch. The converter passes through the embedded `mtp.*` entries and dormant adaptive loop-gate data. Generation uses the configured fixed count. The route covers prepared media and unquantized KV. Raw-media preprocessing, speculative MTP generation, and the publisher's GGUF export remain outside this path. [Final release](https://huggingface.co/sensenova/SenseNova-Loop-9B/tree/ca05fa026b14e19a897afaa0c38d07809e84aabb) · [Preview](https://huggingface.co/sensenova/SenseNova-Loop-9B-Preview/tree/89d7970926e215f8da61726700cd026ccffbb6cb) · [AWQ release](https://huggingface.co/sensenova/SenseNova-Loop-9B-AWQ/tree/0ccc4290c3b6bd724183598d860ce8c795a9d412) · [LightLLM embedding reference](https://github.com/ModelTC/LightLLM/blob/a5216fb1e1ca1a50fc97595d9a1eccdb9bdf1896/lightllm/models/sensenova_loop/triton_kernel/awq.py)
+Supply `pixel_values`, `image_grid_thw`, `pixel_values_videos`, `video_grid_thw`, and `mm_token_type_ids` as appropriate. Use `QwenVLImageProcessor` for RGB stills and `QwenVLVideoProcessor` for decoded frames. Pass the prepared tensors as `processor_inputs` for continuous dispatch. The converter passes through the embedded `mtp.*` entries and dormant adaptive loop-gate data. Generation uses the configured fixed count and unquantized KV. [Final release](https://huggingface.co/sensenova/SenseNova-Loop-9B/tree/ca05fa026b14e19a897afaa0c38d07809e84aabb) · [Preview](https://huggingface.co/sensenova/SenseNova-Loop-9B-Preview/tree/89d7970926e215f8da61726700cd026ccffbb6cb) · [AWQ release](https://huggingface.co/sensenova/SenseNova-Loop-9B-AWQ/tree/0ccc4290c3b6bd724183598d860ce8c795a9d412) · [LightLLM embedding reference](https://github.com/ModelTC/LightLLM/blob/a5216fb1e1ca1a50fc97595d9a1eccdb9bdf1896/lightllm/models/sensenova_loop/triton_kernel/awq.py)
 
 ## MiniMax M2 text generation
 
@@ -1713,6 +1723,8 @@ Each physical layer shares its weights across recurrent steps and owns distinct 
 Keep the installed Transformers implementation as the development oracle for the integrated surface. Move shared inference code into ordinary modules under `gptqmodel_torch`. Existing integrated ports can import those modules and keep their Transformers-facing config, pretrained-model, processor and output wrappers. The standalone loader imports the shared modules directly. This direction avoids importing `gptqmodel` during standalone startup and avoids installing a substitute package named `transformers`.
 
 The native ports and standalone GPT decoders share a package-owned PyTorch activation registry. The CTRL route uses the classic GPT checkpoint backbone, sinusoidal positions, and the original control tokens. The DBRX ports share rotary and router operations, and Qwen2-VL and Qwen2.5-VL share multimodal rotary channel selection. The standalone Qwen vision paths accept processor-produced image patches or video frames and grids. Each paged request retains its own rotary offset for subsequent text tokens.
+
+For DBRX, pass unpadded token-ID samples to `quantize_checkpoint` with `checkpoint_format="gptq_v2"` and `calibration_data`. The fused `dbrx` and split `dbrx_converted` inputs use the same projection groups. Calibration records shared QKV and per-expert gated inputs, then fits the attention output and expert down projections on the updated activations. Both inputs emit the split checkpoint layout for packed loading and continuous decoding. [DBRX Instruct converted release](https://huggingface.co/ModelCloud/dbrx-instruct-converted-v2/tree/8ae889542f05605a028d09286cf9d1f99c50f0eb)
 
 PanGu-α uses the classic GPT backbone and learned position embeddings. Its final block applies `ln_f` before attention and uses a separate `wqe` query for each request position. Calibrated GPTQ replays that same block and measures query and key/value inputs separately. Conversion preserves the released causal-mask buffers for the integrated loader. The standalone dispatcher builds its active causal masks from request state. The published 2.6B release provides a legacy PyTorch file. The standalone loader and converter require safetensors.
 
@@ -2937,7 +2949,7 @@ The 62 pinned shard headers contain 76,108 physical entries. The target runs wit
 
 ## Prepare Qwen video frames without Transformers
 
-`QwenVLVideoProcessor` reads the local processor assets for Qwen2.5-VL, Qwen3-VL, Qwen3.5 and SenseNova Loop. It takes decoded uint8 RGB tensors with shape `[frames, channels, height, width]`. Provide the original frame rate for timing and supply one clip per video marker in an already rendered prompt. The processor produces `input_ids`, `attention_mask`, `mm_token_type_ids`, `pixel_values_videos` and `video_grid_thw` for the existing decoder and continuous dispatcher.
+`QwenVLVideoProcessor` reads the local processor assets for Qwen2-VL, Qwen2.5-VL, Qwen3-VL, Qwen3.5 and SenseNova Loop. It takes decoded uint8 RGB tensors with shape `[frames, channels, height, width]`. Provide the original frame rate for timing and supply one clip per video marker in an already rendered prompt. The processor produces `input_ids`, `attention_mask`, `mm_token_type_ids`, `pixel_values_videos` and `video_grid_thw` for the existing decoder and continuous dispatcher.
 
 ```python
 from gptqmodel_torch import load_checkpoint
@@ -2954,7 +2966,7 @@ dispatch.submit("video", prepared["input_ids"][0].tolist(), max_new_tokens=32,
 | Operation | Before | Current |
 | --- | --- | --- |
 | Sample, resize and pack decoded clips | Transformers video processor | Native frame sampling, Torch resize, and temporal patch packing |
-| Format Qwen2.5-VL timing | Transformers multimodal processor | One video token span and `second_per_grid_ts` from effective sampled FPS |
+| Format Qwen2-VL and Qwen2.5-VL timing | Transformers multimodal processor | One video token span per clip, with `second_per_grid_ts` for Qwen2.5-VL |
 | Format Qwen3-VL, Qwen3.5 and SenseNova timing | Transformers multimodal processor | Timestamped video groups encoded by Tokenicer |
 | Submit prepared video | Native dispatch with caller-supplied patches | Native dispatch with the same prepared tensor contract |
 
@@ -2964,10 +2976,10 @@ flowchart LR
     C[Local processor config and rendered prompt] --> B
     B --> D[Family-specific frame sampling and resize]
     D --> E[Shared spatial and temporal patch packing]
-    D --> F[Video span and effective FPS or timestamps]
+    D --> F[Contiguous video span or timestamped groups]
     F --> G[Tokenicer prompt IDs]
     E --> H[Prepared media dispatch]
     G --> H
 ```
 
-Qwen2.5 defaults to the supplied frames. Qwen3-VL, Qwen3.5 and SenseNova sample at 2 FPS by default and timestamp each temporal patch group. For Qwen2.5 sampling, pass `do_sample_frames=True` with `fps` or `num_frames`. To retain every supplied frame in a timestamped model, pass `do_sample_frames=False`. Video container decoding and variable-rate timestamps are outside this frame-tensor API. [Qwen2.5-VL](https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct/tree/cc594898137f460bfe9f0759e9844b3ce807cfb5) · [Qwen3-VL](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct/tree/0c351dd01ed87e9c1b53cbc748cba10e6187ff3b) · [Qwen3.5](https://huggingface.co/Qwen/Qwen3.5-9B/tree/c202236235762e1c871ad0ccb60c8ee5ba337b9a) · [SenseNova Loop](https://huggingface.co/sensenova/SenseNova-Loop-9B/tree/ca05fa026b14e19a897afaa0c38d07809e84aabb)
+Qwen2-VL and Qwen2.5-VL default to the supplied frames. To sample frames for those models, pass `do_sample_frames=True` with `fps` or `num_frames`. Qwen2-VL uses temporal grid indices for position IDs. Qwen2.5-VL uses `second_per_grid_ts` from the effective sampled FPS. Qwen3-VL, Qwen3.5 and SenseNova sample at 2 FPS by default and timestamp each temporal patch group. To retain every supplied frame in a timestamped model, pass `do_sample_frames=False`. Video container decoding and variable-rate timestamps are outside this frame-tensor API. [Qwen2-VL](https://huggingface.co/Qwen/Qwen2-VL-2B-Instruct/tree/1860c46f12b7449d0f5b426a7474ab715342bc65) · [Qwen2.5-VL](https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct/tree/cc594898137f460bfe9f0759e9844b3ce807cfb5) · [Qwen3-VL](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct/tree/0c351dd01ed87e9c1b53cbc748cba10e6187ff3b) · [Qwen3.5](https://huggingface.co/Qwen/Qwen3.5-9B/tree/c202236235762e1c871ad0ccb60c8ee5ba337b9a) · [SenseNova Loop](https://huggingface.co/sensenova/SenseNova-Loop-9B/tree/ca05fa026b14e19a897afaa0c38d07809e84aabb)

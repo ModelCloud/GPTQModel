@@ -51,6 +51,21 @@ def _source(directory):
     return weights
 
 
+def _fuse_expert_weights(weights, expert_count):
+    for name in tuple(weights):
+        if ".experts." not in name:
+            continue
+        path = name.split(".experts.")[0] + ".experts."
+        if path + "gate_up_proj" in weights:
+            continue
+        experts = [
+            [weights.pop(f"{path}{i}.{part}.weight") for part in ("gate_proj", "up_proj", "down_proj")]
+            for i in range(expert_count)
+        ]
+        weights[path + "gate_up_proj"] = torch.stack([torch.cat((gate, up)) for gate, up, _ in experts])
+        weights[path + "down_proj"] = torch.stack([down for _, _, down in experts])
+
+
 def _reference(directory, fmt, group_size, dtype, device="cpu"):
     from transformers import Gemma4Config, Gemma4ForConditionalGeneration
 
@@ -62,18 +77,7 @@ def _reference(directory, fmt, group_size, dtype, device="cpu"):
     # An independent code-unpacking path yields ordinary floating-point linear weights.
     weights = unpack_weights(dict(checkpoint_tensors(directory)), fmt, group_size, dtype)
     reference = Gemma4ForConditionalGeneration(config).eval()
-    for name in tuple(weights):
-        if ".experts." not in name:
-            continue
-        path = name.split(".experts.")[0] + ".experts."
-        if path + "gate_up_proj" in weights:
-            continue
-        experts = [
-            [weights.pop(f"{path}{i}.{part}.weight") for part in ("gate_proj", "up_proj", "down_proj")]
-            for i in range(config.text_config.num_experts)
-        ]
-        weights[path + "gate_up_proj"] = torch.stack([torch.cat((gate, up)) for gate, up, _ in experts])
-        weights[path + "down_proj"] = torch.stack([down for _, _, down in experts])
+    _fuse_expert_weights(weights, config.text_config.num_experts)
     weights["lm_head.weight"] = weights["model.language_model.embed_tokens.weight"]
     # Match the loader's parameter dtype without narrowing computed rotary buffers.
     weights = {key: value.to(dtype) if value.is_floating_point() else value for key, value in weights.items()}
@@ -215,7 +219,7 @@ def test_gemma4_decision_checkpoint_cannot_drop_its_adapter(tmp_path):
         json.dumps({"weights_mode": "dual", "adapter_subfolder": "adapter"}), encoding="utf-8",
     )
     destination = tmp_path / "packed"
-    with pytest.raises(ValueError, match="Gemma 4 decision checkpoints require a supported option scorer"):
+    with pytest.raises(ValueError, match="Missing JEV decision slot metadata"):
         quantize_checkpoint(tmp_path, destination, group_size=64)
     assert not destination.exists()
 

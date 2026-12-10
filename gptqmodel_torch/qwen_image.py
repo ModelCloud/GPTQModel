@@ -13,7 +13,7 @@ from .model_config import _positive_int
 from .vision_patches import aligned_image_size, frame_patch_rows
 
 
-_MODELS = {"qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe"}
+_MODELS = {"qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe", "sensenova_loop"}
 _IMAGE_MARKER = "<|image_pad|>"
 
 
@@ -41,7 +41,7 @@ class QwenVLImageProcessor:
     def from_checkpoint(cls, directory):
         model = checkpoint_config(directory)
         if model.get("model_type") not in _MODELS or not isinstance(model.get("vision_config"), dict):
-            raise ValueError("Expected a Qwen2-VL, Qwen2.5-VL, Qwen3-VL or Qwen3.5 vision-language checkpoint")
+            raise ValueError("Expected a supported Qwen-VL or SenseNova Loop vision-language checkpoint")
         config = checkpoint_config(directory, "processor_config.json", optional=True) or {}
         image = config.get("image_processor")
         if image is None:

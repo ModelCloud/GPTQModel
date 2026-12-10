@@ -7,7 +7,8 @@ def attention_schedule(config):
     ratios = tuple(config.compress_ratios[:depth])
     kv_sources = set(config.kv_source_layer_ids)
     index_sources = set(config.index_source_layer_ids)
-    candidate_source = config.candidate_source_layer_id
+    selection = config.candidate_selection
+    candidate_source = selection.source_layer_id
     if (
         len(ratios) != depth
         or any(ratio < 0 for ratio in ratios)
@@ -15,7 +16,7 @@ def attention_schedule(config):
     ):
         raise ValueError("Invalid DeepSeek V4.1 attention schedule")
     if candidate_source is not None and (
-        candidate_source not in kv_sources or config.candidate_block_size < 1 or config.candidate_topk_blocks < 1
+        candidate_source not in kv_sources or selection.block_size < 1 or selection.topk_blocks < 1
     ):
         raise ValueError("Invalid DeepSeek V4.1 candidate index configuration")
 
