@@ -13,6 +13,8 @@ from gptqmodel.models.ports.prophetnet import ProphetNetConfig, ProphetNetForCau
 def test_content_and_future_streams(cross, ngram):
     spec = {"vocab_size": 64, "hidden_size": 32, "num_decoder_layers": 2, "num_decoder_attention_heads": 4,
             "decoder_ffn_dim": 64, "num_encoder_attention_heads": 4, "tie_word_embeddings": ngram != 1, "ngram": ngram, "add_cross_attention": cross}
+    if ngram == 3:
+        spec.update(num_buckets=5, relative_max_distance=4)
     torch.manual_seed(401)
     ref = Oracle(OracleConfig(**spec)).eval()
     model = ProphetNetForCausalLM(ProphetNetConfig(**spec)).eval()
@@ -33,3 +35,20 @@ def test_content_and_future_streams(cross, ngram):
         a = ref(ids[:, :1], cache=a.cache, use_cache=True, **extra)
         b = model(ids[:, :1], cache=b.cache, use_cache=True, **extra)
         torch.testing.assert_close(b.logits, a.logits)
+
+
+def test_relative_position_config_round_trip():
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+    from gptqmodel_torch.prophetnet_config import RelativePositionConfig
+
+    group = RelativePositionConfig(buckets=15, max_distance=96)
+    wire = {"model_type": "prophetnet", "num_buckets": 15, "relative_max_distance": 96}
+    runtime = {"model_type": "prophetnet", "relative_position": group}
+    assert model_dimensions(wire) == runtime
+    assert model_dimensions({**runtime, "buckets": 15}) == runtime
+    assert checkpoint_dimensions(runtime, source=wire) == wire
+    typed = ProphetNetConfig(relative_position=group)
+    assert typed.relative_position == group
+    assert {key: typed.to_dict()[key] for key in wire} == wire
+    typed.num_buckets = 21
+    assert typed.relative_position.buckets == 21
