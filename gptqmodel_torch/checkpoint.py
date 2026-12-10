@@ -573,6 +573,7 @@ def _quantize_checkpoint(
     fp8_block = None
     fp8_channel = False
     fp8_static_tensor = False
+    raon_mxfp8 = False
     source_quant = config.get("quantization_config")
     if (
         config.get("model_type") in (
@@ -591,6 +592,14 @@ def _quantize_checkpoint(
             # The released FP8 recipe omits fmt; the header reader still checks E4M3FN tensors.
             source_quant = {"fmt": "e4m3", **source_quant}
         fp8_block = block_fp8_shape(source_quant)
+    elif (
+        config["model_type"] == "raon1_mini" and isinstance(source_quant, dict)
+        and source_quant.get("quant_method") == "mxfp8"
+    ):
+        from .raon1_mini_config import validate_mxfp8_source
+
+        validate_mxfp8_source(config.pop("quantization_config"))
+        raon_mxfp8 = True
     elif (
         config["model_type"] in ("beam", "apertus1p5") and isinstance(source_quant, dict)
         and source_quant.get("quant_method") == "compressed-tensors"
@@ -704,6 +713,10 @@ def _quantize_checkpoint(
         from .fp8_checkpoint import dequantize_static_tensor_fp8_index
 
         index = dequantize_static_tensor_fp8_index(index, projections)
+    elif raon_mxfp8:
+        from .fp8_checkpoint import dequantize_mxfp8_index
+
+        index = dequantize_mxfp8_index(index, {name for name in projections if ".moe.experts." in name})
     keys = set(index.keys())
     tied_keys = checkpoint_tied_keys(model)
     auxiliary = auxiliary_checkpoint_keys(index, model)

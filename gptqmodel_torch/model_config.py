@@ -305,6 +305,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         "solar_open2": "SolarOpen2",
         "kimi_linear": "KimiLinear",
         "recurrent_gemma": "RecurrentGemma",
+        "raon1_mini": "Raon1Mini",
         "cohere_compass_text": "CohereCompass",
         "granite_swa": "GraniteSWA",
         "granitemoe": "GraniteMoe",
@@ -336,7 +337,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         "bitnet", "zamba", "zamba2", "starcoder2", "ministral3", "nemotron_labs_diffusion", "nemotron_labs_diffusion_vlm",
         "phimoe", "jais2", "nanochat", "arcee", "nemotron",
         "apertus", "apertus1p5_text", "minicpm", "minicpm3", "hunyuan_v1_dense", "hunyuan_v1_moe", "minimax_m3_vl_text",
-        "recurrent_gemma", "ergo", "spark2_5", "inkling_text",
+        "recurrent_gemma", "ergo", "spark2_5", "inkling_text", "raon1_mini",
     ) and config.get("hidden_act", "silu") != "silu":
         raise ValueError(f"Standalone{title} requires SiLU")
     window = config.get("sliding_window", 4096 if family == "mistral" else None)

@@ -10,7 +10,7 @@ import torch
 from .checkpoint import CheckpointIndexView, InterleavedCheckpointRows, rename_checkpoint_keys, split_checkpoint_rows
 from .inkling2_checkpoint_names import release_key
 from .mixtral import normalize_expert_index
-from .mx import decode_e2m1_rows
+from .mx import decode_e2m1_rows, decode_mxfp8_rows
 
 
 @dataclass(frozen=True)
@@ -37,9 +37,7 @@ class _ScaledExpertRows:
         weight = self.weights.load(rows=rows)
         scales = self.scales.load(rows=rows)
         if self.amax is None:
-            factors = scales.view(torch.float8_e8m0fnu).float().unsqueeze(-1)
-            dense = weight.float().unflatten(-1, (-1, 32)) * factors
-            return dense.flatten(-2).to(self.dtype)
+            return decode_mxfp8_rows(weight, scales, self.dtype)
         amax = self.amax.load()[self.expert]
         denominator = self.denominator.load().reshape(())
         if not torch.isfinite(amax) or amax < 0 or not torch.isfinite(denominator) or denominator <= 0:

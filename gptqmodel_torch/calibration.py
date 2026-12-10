@@ -485,6 +485,27 @@ class _MlaPlan(_RoutedGatedPlan):
         return (*_mla_projection_groups(layer.self_attn, "self_attn"), self.groups[1])
 
 
+class _RaonPlan(_RoutedGatedPlan):
+    def attention_groups(self, layer):
+        if layer.is_rda:
+            groups = (
+                ("q_proj", "k_proj", "v_proj", "g_proj", "b_proj", "rda_w_proj", "f_a_proj"),
+                ("f_b_proj",),
+            )
+        else:
+            first = ("q_a_proj", "kv_a_proj_with_mqa")
+            groups = ((*first, "g_proj") if layer.self_attn.use_output_gate else first, ("q_b_proj",), ("kv_b_proj",))
+        return tuple(tuple(f"self_attn.{name}" for name in group) for group in (*groups, ("o_proj",)))
+
+    def replay_phases(self, layer):
+        if layer.is_moe:
+            return super().replay_phases(layer)
+        return CalibrationPlan.replay_phases(self, layer)
+
+    def replay(self, model, layer, hidden, positions, mask):
+        return model.run_layer(layer, hidden, model.default_effort_alpha, mask, None, None)
+
+
 class _Dots3NotePlan(_MlaPlan):
     def attention_groups(self, layer):
         first, *following = super().attention_groups(layer)
@@ -761,6 +782,7 @@ _CALIBRATION_PLANS.update(dict.fromkeys(
     ("musicgen_decoder", "musicgen_melody_decoder"), _MusicgenPlan(layers="model.decoder.layers"),
 ))
 _CALIBRATION_PLANS["mimo_v2"] = _RoutedGatedPlan((("self_attn.qkv_proj",), *_GROUPS[1:]))
+_CALIBRATION_PLANS["raon1_mini"] = _RaonPlan(routed_path="moe", shared_path="moe.shared_experts")
 _CALIBRATION_PLANS["spark2_5"] = CalibrationPlan((("self_attn.q_k_v_proj",), ("self_attn.out_proj",), *_GROUPS[2:]))
 _CALIBRATION_PLANS.update(dict.fromkeys(("flint", "qwen2_moe"), _RoutedGatedPlan(shared_path="mlp.shared_expert")))
 _QWEN_HYBRID = _QwenHybridPlan(shared_path="mlp.shared_expert")

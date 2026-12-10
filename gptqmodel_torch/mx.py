@@ -34,6 +34,12 @@ def decode_e8m0_e2m1(blocks, exponents, dtype):
     return decode_e2m1_rows(blocks.flatten(-2), exponents.view(torch.float8_e8m0fnu), dtype)
 
 
+def decode_mxfp8_rows(weight, scale, dtype):
+    """Convert E4M3 rows and their one-by-32 E8M0 factors to the requested dtype."""
+    factors = scale.view(torch.float8_e8m0fnu).float().unsqueeze(-1)
+    return (weight.float().unflatten(-1, (-1, 32)) * factors).flatten(-2).to(dtype)
+
+
 @dataclass(frozen=True)
 class MxFp4Weight:
     """Read a dense row tile from a packed matrix and its E8M0 scales."""

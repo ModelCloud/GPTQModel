@@ -68,14 +68,14 @@ class HybridDecoder(_StandaloneDecoder):
     def finish_layers(self, x, context):
         return x
 
-    def run_layers(self, x, input_ids, rotations, masks, cache, *, padding=None):
+    def run_layers(self, x, input_ids, rotations, masks, cache, *, padding=None, **layer_options):
         recurrent_mask = None
         if isinstance(padding, dict):
             padding = padding.get("linear_attention")
         if isinstance(padding, torch.Tensor) and padding.ndim == 2 and (x.size(1) > 1 or self.mask_single_recurrent_token):
             recurrent_mask = padding[:, -x.size(1) :, None].to(x.dtype)
         start = cache.get_seq_length() if isinstance(cache, _HybridCache) else None
-        context = self.layer_context(x, rotations)
+        context = self.layer_context(x, rotations, **layer_options)
         for layer, window in zip(self.text_backbone.layers, self.layer_windows, strict=True):
             x = self.run_layer(layer, x, context, masks[window], recurrent_mask, cache)
         if start is not None:
