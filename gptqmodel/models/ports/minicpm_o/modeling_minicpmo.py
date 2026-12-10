@@ -4102,17 +4102,10 @@ class MiniCPMTTS(TypedPreTrainedModel):
         self.attention_type = config.attention_type
         self.recomputed_chunks = config.recomputed_chunks
 
-        # Two different window size concepts:
-        # 1. chunk_window_size: number of chunks for sliding_recompute mode (default 2)
-        # 2. token_window_size: number of tokens for sliding_window mode (default 300)
-        self.chunk_window_size = config.window_size  # chunk-level window for sliding_recompute
-        self.token_window_size = (
-            config.streaming_sliding_window_audio_window_size
-        )  # token-level window for sliding_window
-
-        # Legacy aliases (for backward compatibility with existing code)
-        self.window_size = self.chunk_window_size  # used in generate_streaming for sliding_recompute
-        self.sliding_window_size = self.token_window_size  # used in TTSStreamingGenerator for sliding_window
+        self.chunk_window_size = config.window_size
+        self.token_window_size = config.streaming_audio_window.frames
+        self.window_size = self.chunk_window_size
+        self.sliding_window_size = self.token_window_size
 
         if self.attention_type == "sliding_recompute" and self.chunk_window_size <= self.recomputed_chunks:
             raise ValueError(
