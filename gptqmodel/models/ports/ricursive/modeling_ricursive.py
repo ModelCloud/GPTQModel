@@ -21,13 +21,12 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
+from gptqmodel.models.ports.model_entry import TypedPreTrainedModel
+from gptqmodel.models.ports.ricursive.configuration_ricursive import RicursiveConfig
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 from gptqmodel_torch.llama_layers import clamped_glu
 from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.ricursive import ripple_attention_gate, ripple_rotary, ripple_value_input
-
-from ..model_entry import TypedPreTrainedModel
-from .configuration_ricursive import RicursiveConfig
 
 
 def _new_default_cache(config: RicursiveConfig) -> DynamicCache:

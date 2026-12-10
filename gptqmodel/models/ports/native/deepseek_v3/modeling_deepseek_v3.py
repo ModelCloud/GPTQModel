@@ -164,6 +164,11 @@ class DeepseekV3Experts(nn.Module):
         self.down = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
         self.act_fn = ACT2FN[config.hidden_act]
 
+    @property
+    def down_proj(self):
+        """Transformers experts-interface ABI: its grouped path reads ``down_proj``."""
+        return self.down
+
     def forward(self, hidden_states, top_k_index, top_k_weights):
         combined = torch.zeros_like(hidden_states)
         for expert in range(self.num_experts):

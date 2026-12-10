@@ -153,6 +153,11 @@ class Dots3NoteExperts(mla.DeepseekV3Experts):
         self.down = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
         self.act_fn = ACT2FN[config.hidden_act]
 
+    @property
+    def down_proj(self):
+        """Transformers experts-interface ABI: its grouped path reads ``down_proj``."""
+        return self.down
+
 
 class Dots3NoteTextTopkRouter(mla.DeepseekV3TopkRouter):
     def __init__(self, config):

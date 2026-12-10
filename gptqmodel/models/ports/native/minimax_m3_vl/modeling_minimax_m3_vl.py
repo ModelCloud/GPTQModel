@@ -79,6 +79,11 @@ class MiniMaxM3VLExperts(nn.Module):
     def _apply_gate(self, x):
         return swiglu(x, self.swiglu_alpha, self.swiglu_limit)
 
+    @property
+    def down_proj(self):
+        """Transformers experts-interface ABI: its grouped path reads ``down_proj``."""
+        return self.down
+
     def forward(self, hidden_states, top_k_index, top_k_weights):
         routed = torch.zeros_like(hidden_states)
         for i in range(self.num_experts):

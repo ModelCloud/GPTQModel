@@ -44,6 +44,19 @@ KNOWN_PROJECTION_PATTERNS = {
     "gate": {"is_input_proj": True, "output_multiplier": 1},  # hidden -> intermediate (gate)
     "up": {"is_input_proj": True, "output_multiplier": 1},  # hidden -> intermediate (up)
     "down": {"is_input_proj": False, "output_multiplier": 1},  # intermediate -> hidden
+    # Legacy checkpoint spellings, canonicalized when the container is built.
+    "gate_proj": {"is_input_proj": True, "output_multiplier": 1},
+    "up_proj": {"is_input_proj": True, "output_multiplier": 1},
+    "down_proj": {"is_input_proj": False, "output_multiplier": 1},
+}
+
+# Defused expert containers expose the canonical projection names
+# (MODELING_VOCABULARY.md) regardless of the checkpoint spelling. The weight
+# loader maps the legacy keys back to these names.
+_CANONICAL_EXPERT_PROJECTION = {
+    "gate_proj": "gate",
+    "up_proj": "up",
+    "down_proj": "down",
 }
 
 
@@ -490,7 +503,7 @@ def _unfuse_experts_weights_inplace(
     if is_transposed is None:
         # Infer from shape: typically hidden_dim < intermediate_dim
         if (
-            first_proj_name in {"up", "down"}
+            _CANONICAL_EXPERT_PROJECTION.get(first_proj_name, first_proj_name) in {"up", "down"}
             and "gate_up_proj" not in detected_projections
             and "gate" not in detected_projections
         ):
@@ -564,7 +577,7 @@ def _unfuse_experts_weights_inplace(
     for expert_idx in range(num_experts):
         container = _ExpertContainer()
         for proj_name, linears in proj_linears.items():
-            setattr(container, proj_name, linears[expert_idx])
+            setattr(container, _CANONICAL_EXPERT_PROJECTION.get(proj_name, proj_name), linears[expert_idx])
         module.add_module(str(expert_idx), container)
 
     # Ensure num_experts is set

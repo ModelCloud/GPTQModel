@@ -107,6 +107,11 @@ class DeepseekV4Experts(nn.Module):
         gate, up = gate_up.chunk(2, dim=-1)
         return self.act_fn(gate.clamp(max=self.limit)) * up.clamp(-self.limit, self.limit)
 
+    @property
+    def down_proj(self):
+        """Transformers experts-interface ABI: its grouped path reads ``down_proj``."""
+        return self.down
+
     def forward(self, hidden_states, top_k_index, top_k_weights):
         result = torch.zeros_like(hidden_states)
         for i in range(self.num_experts):

@@ -44,6 +44,11 @@ class GptOssExperts(nn.Module):
         up = gate_up[..., 1::2].clamp(-self.limit, self.limit)
         return (gate * (self.alpha * gate).sigmoid()) * (up + 1)
 
+    @property
+    def down_proj(self):
+        """Transformers experts-interface ABI: its grouped path reads ``down_proj``."""
+        return self.down
+
     def forward(self, hidden_states, router_indices=None, routing_weights=None):
         tokens = hidden_states.reshape(-1, self.hidden_size)
         output = torch.zeros_like(tokens)

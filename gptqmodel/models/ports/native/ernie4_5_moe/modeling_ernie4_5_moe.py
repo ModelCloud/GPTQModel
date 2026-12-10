@@ -83,6 +83,11 @@ class Ernie4_5_MoeExperts(GatedExpertsForward, nn.Module):
         self.down = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
         self.act_fn = ACT2FN[config.hidden_act]
 
+    @property
+    def down_proj(self):
+        """Transformers experts-interface ABI: its grouped path reads ``down_proj``."""
+        return self.down
+
 
 class Ernie4_5_MoeSparseMoeBlock(nn.Module):
     def __init__(self, config):
