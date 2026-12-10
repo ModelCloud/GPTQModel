@@ -18,6 +18,7 @@ from .mla_config import LATENT_PROJECTION_FAMILIES, LatentProjectionConfig
 from .nanbeige_ngram_config import NgramEmbeddingConfig
 from .qwen4_indexer_config import MoeQwen4IndexerConfig, Qwen4IndexerConfig, RoutedQwen4IndexerConfig
 from .qwen4_ple_config import QWEN4_TEXT_FAMILIES, QWEN4_TEXT_TYPES, checkpoint_qwen4_ple, normalize_qwen4_ple
+from .qwen_vision_window import VisionWindowConfig
 from .reformer_config import REFORMER_CONFIG_GROUPS
 
 
@@ -236,6 +237,11 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
         SubsamplingConvConfig.translate(result, "subsampling_conv", checkpoint=checkpoint, source=source)
     if family == "gemma3n_text":
         AltUpConfig.translate(result, "altup", checkpoint=checkpoint, source=source)
+    if family in ("qwen2_5_vl_vision", "qwen2_5_omni_vision_encoder", "exaone4_5_vision") or (
+        section_name == "vision_config" and parent in ("qwen2_5_vl", "qwen2_5_omni", "qwen2_5_omni_thinker", "exaone4_5")
+    ):
+        if "attention_window" in result or VisionWindowConfig.wire_fields.keys() & result.keys():
+            VisionWindowConfig.translate(result, "attention_window", checkpoint=checkpoint, source=source)
     if family == "nanbeige":
         NgramEmbeddingConfig.translate(result, "ngram_embedding", checkpoint=checkpoint, source=source)
     if family == "reformer":

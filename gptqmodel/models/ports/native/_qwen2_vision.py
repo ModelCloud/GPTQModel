@@ -172,7 +172,7 @@ class PackedVisionModel(Qwen2PreTrainedModel):
         lengths, maximum = get_vision_attention_seqlens(grid_thw, self.config, kwargs=kwargs)
         if self.windowed:
             order, windows = get_vision_window_index(
-                grid_thw, self.spatial_merge_size, self.config.window_size, self.config.patch_size, kwargs=kwargs
+                grid_thw, self.spatial_merge_size, self.config.attention_window.pixels, self.config.patch_size, kwargs=kwargs
             )
             group = self.spatial_merge_size**2
 
@@ -182,7 +182,7 @@ class PackedVisionModel(Qwen2PreTrainedModel):
             x = permute(x)
             rotary = tuple(permute(part) for part in rotary)
         for index, block in enumerate(self.blocks):
-            window = self.windowed and index not in self.config.fullatt_block_indexes
+            window = self.windowed and index not in self.config.attention_window.full_attention_layers
             x = block(
                 x,
                 cu_seqlens=windows if window else lengths,
