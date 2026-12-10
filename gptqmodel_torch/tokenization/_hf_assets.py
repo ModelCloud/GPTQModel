@@ -7,23 +7,13 @@ from functools import lru_cache
 from pathlib import Path
 
 from tokenizers import AddedToken
-from transformers.convert_slow_tokenizer import (
-    SLOW_TO_FAST_CONVERTERS,
-    SentencePieceExtractor,
-    SpmConverter,
-    TikTokenConverter,
-)
-from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
 from .engines.sentencepiece_model_pb2 import ModelProto
 
 
-class _SentencePieceAsset(SentencePieceExtractor):
-    def __init__(self, filename):
-        self.proto = ModelProto.FromString(Path(filename).read_bytes())
-
-
 def _configure_sentencepiece_backend(extractor, options):
+    from transformers.convert_slow_tokenizer import SpmConverter
+
     vocab = options.pop("vocab", None)
     options.pop("merges", None)
     added = options.get("added_tokens_decoder") or {}
@@ -54,7 +44,10 @@ def _configure_sentencepiece_backend(extractor, options):
 
 
 def _sentencepiece(cls, filename, options):
-    extractor = _SentencePieceAsset(filename)
+    from transformers.convert_slow_tokenizer import SLOW_TO_FAST_CONVERTERS, SentencePieceExtractor
+
+    extractor = SentencePieceExtractor.__new__(SentencePieceExtractor)
+    extractor.proto = ModelProto.FromString(Path(filename).read_bytes())
     options = extractor.extract(cls.model, **options)
     converter = SLOW_TO_FAST_CONVERTERS.get(cls.__name__)
     try:
@@ -70,6 +63,8 @@ def _sentencepiece(cls, filename, options):
 
 
 def _rank_file(cls, filename, options):
+    from transformers.convert_slow_tokenizer import TikTokenConverter
+
     from .engines.tiktoken import load_tiktoken_bpe
 
     ranks = load_tiktoken_bpe(filename)
@@ -93,6 +88,8 @@ def _rank_file(cls, filename, options):
 
 @lru_cache(maxsize=128)
 def _native_provider(provider):
+    from transformers.tokenization_utils_tokenizers import TokenizersBackend
+
     if not issubclass(provider, TokenizersBackend):
         return provider
 
