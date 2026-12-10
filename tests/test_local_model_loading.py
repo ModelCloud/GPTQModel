@@ -365,6 +365,31 @@ def test_typed_config_construction_uses_package_reader(tmp_path, monkeypatch, so
     assert load_model_config(source).hidden_size == 16
 
 
+def test_typed_config_from_dict_does_not_use_framework_constructor(monkeypatch):
+    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+
+    def reject_framework_constructor(*_args, **_kwargs):
+        raise AssertionError("typed config construction must use the package constructor")
+
+    monkeypatch.setattr(PreTrainedConfig, "from_dict", classmethod(reject_framework_constructor))
+    config, unused = LlamaConfig.from_dict(
+        {
+            "model_type": "llama",
+            "hidden_size": 16,
+            "num_attention_heads": 2,
+            "num_key_value_heads": 1,
+            "intermediate_size": 32,
+        },
+        hidden_size=64,
+        return_unused_kwargs=True,
+        unrelated_argument=17,
+    )
+
+    assert config.hidden_size == 64
+    assert config.num_key_value_heads == 1
+    assert unused == {"unrelated_argument": 17}
+
+
 @pytest.mark.parametrize("source_kind", ["directory", "file"])
 def test_package_config_reader_decodes_special_floats(tmp_path, source_kind):
     from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
