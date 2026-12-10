@@ -325,6 +325,7 @@ def test_large_canonical_ple_table_loads_by_rows(tmp_path, device):
     from datashoal.torch_ranges import CheckpointIndex
 
     from gptqmodel_torch.qwen4_ple import normalize_ple_index
+    from gptqmodel_torch.qwen4_ple_config import Qwen4PLEConfig
 
     prefix = "model.language_model"
     key = prefix + ".layers.0.ple.ple_embedding.ngram_embedding.weight"
@@ -333,9 +334,42 @@ def test_large_canonical_ple_table_loads_by_rows(tmp_path, device):
     SafeTensors.save(file, {key: table})
     index = CheckpointIndex([str(file)], limits=replace(TensorLimits(), max_materialized_bytes=96))
     shell = SimpleNamespace(get_submodule=lambda name: SimpleNamespace(weight=torch.empty_like(table, device="meta")))
-    index = normalize_ple_index(index, [1], shell, backbone=prefix, split_parts=2)
+    index = normalize_ple_index(index, Qwen4PLEConfig(layer_ids=[1], split_parts=2), shell, backbone=prefix)
     [(ref, result)] = index.load(
         granularity="tensor", zero_copy=False, assembly_device=device, assembly_dtype=torch.bfloat16
     )
     assert ref.name == key and result.device.type == device
     torch.testing.assert_close(result.cpu(), table.bfloat16(), atol=0, rtol=0)
+
+
+def test_qwen4_ple_config_preserves_checkpoint_geometry():
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+    from gptqmodel_torch.qwen4_ple_config import Qwen4PLEConfig
+
+    source = {
+        "model_type": "qwen4_moe",
+        "text_config": {
+            "hidden_size": 16, "ple_layer_ids": [3, 1], "ngram_size": 4,
+            "ple_embed_dim": 12, "seed": 97, "split_ngram_parts": 2,
+        },
+        "vision_config": {"seed": 11},
+    }
+    runtime = model_dimensions(source)
+    text = runtime["text_config"]
+    assert text == {
+        "hidden_size": 16,
+        "ple": Qwen4PLEConfig(layer_ids=[3, 1], ngram_size=4, embed_dim=12, seed=97, split_parts=2),
+    }
+    assert runtime["vision_config"] == source["vision_config"]
+    assert model_dimensions(runtime) == runtime
+    assert checkpoint_dimensions(runtime, source=source) == source
+    text["ple"].layer_ids.append(2)
+    assert checkpoint_dimensions(runtime, source=source)["text_config"]["ple_layer_ids"] == [3, 1, 2]
+    assert source["text_config"]["ple_layer_ids"] == [3, 1]
+
+    implicit = {"model_type": "qwen4_moe_text", "hidden_size": 64, "ple_embed_dim": None}
+    grouped = model_dimensions(implicit)
+    assert grouped["ple"].embed_dim == 64
+    assert checkpoint_dimensions(grouped, source=implicit) == implicit
+    with pytest.raises(ValueError, match="Conflicting"):
+        model_dimensions({**implicit, "ple": {"embed_dim": 16}})

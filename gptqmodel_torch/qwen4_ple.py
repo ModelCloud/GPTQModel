@@ -47,21 +47,21 @@ class TorchNGramEmbedding(nn.Module):
     def __init__(self, config, embedding_dim, layer_idx, ple_layer_index=0):
         super().__init__()
         self.layer_idx = layer_idx
-        self.ngram_size = config.ngram_size
+        self.ngram_size = config.ple.ngram_size
         self.context_len = self.ngram_size - 1
-        self.heads_per_ngram = config.heads_per_ngram
+        self.heads_per_ngram = config.ple.heads_per_ngram
         self.ngram_heads = self.context_len * self.heads_per_ngram
         self.ple_layer_index = ple_layer_index
         self.unigram_vocab_size = config.vocab
-        self.ngram_vocab_size_base = config.ngram_vocab_size_base
-        self.seed = config.seed
+        self.ngram_vocab_size_base = config.ple.vocab_base
+        self.seed = config.ple.seed
         self.eos_token_id = config.eos_token_id
         if isinstance(self.eos_token_id, list):
             self.eos_token_id = self.eos_token_id[0]
         sizes = _prime_vocabularies(self.ngram_vocab_size_base, (ple_layer_index + 1) * self.ngram_heads)
         self.head_vocab_sizes = sizes[-self.ngram_heads :]
         self.head_offsets = [sum(self.head_vocab_sizes[:i]) for i in range(self.ngram_heads)]
-        divisor = config.make_ngram_vocab_size_divisible_by
+        divisor = config.ple.vocab_multiple
         self.total_vocab_size = math.ceil(sum(self.head_vocab_sizes) / divisor) * divisor
         maximum = torch.iinfo(torch.int64).max // self.unigram_vocab_size // 2
         values = torch.tensor(
@@ -116,16 +116,16 @@ class TorchPLELayer(nn.Module):
         self.layer_idx = layer_idx
         self.hc_count, self.hidden_size = config.hc_count, config.hidden_size
         size = config.hidden_size * config.hc_count
-        self.ple_embedding = self.embedding_class(config, config.ple_embed_dim, layer_idx, ple_layer_index)
-        self.key_proj = nn.Linear(config.ple_embed_dim, size, bias=False)
-        self.value_proj = nn.Linear(config.ple_embed_dim, config.hidden_size, bias=False)
+        self.ple_embedding = self.embedding_class(config, config.ple.embed_dim, layer_idx, ple_layer_index)
+        self.key_proj = nn.Linear(config.ple.embed_dim, size, bias=False)
+        self.value_proj = nn.Linear(config.ple.embed_dim, config.hidden_size, bias=False)
         self.norm_key = Qwen4ExpTextRMSNorm(size, config.hidden_size, config.rms_norm_eps)
         self.norm_query = Qwen4ExpTextRMSNorm(size, config.hidden_size, config.rms_norm_eps)
         self.norm_conv = Qwen4ExpTextRMSNorm(size, config.hidden_size, config.rms_norm_eps)
         self.conv1d = nn.Conv1d(
-            size, size, config.ple_conv_kernel_size, dilation=config.ngram_size, groups=size, bias=False
+            size, size, config.ple.conv_kernel_size, dilation=config.ple.ngram_size, groups=size, bias=False
         )
-        self.short_conv_state_len = (config.ple_conv_kernel_size - 1) * config.ngram_size
+        self.short_conv_state_len = (config.ple.conv_kernel_size - 1) * config.ple.ngram_size
 
     def forward(self, hidden_states, input_ids, cache=None, conv_mask=None, **kwargs):
         embeddings = self.ple_embedding(input_ids, cache, **kwargs)
@@ -153,7 +153,8 @@ class TorchPLELayer(nn.Module):
         return branch + nn.functional.silu(self.conv1d(conv)).transpose(1, 2)
 
 
-def normalize_ple_index(index, layer_ids, model, *, backbone="model", split_parts):
+def normalize_ple_index(index, ple, model, *, backbone="model"):
+    layer_ids = ple.layer_ids
     if not layer_ids:
         return index
     refs = dict(index.refs)
@@ -187,7 +188,7 @@ def normalize_ple_index(index, layer_ids, model, *, backbone="model", split_part
         if shards:
             if name in refs or sorted(shards) != list(range(len(shards))):
                 raise ValueError(f"Conflicting or nonconsecutive Qwen4 PLE shards for {name}")
-            if len(shards) != split_parts:
+            if len(shards) != ple.split_parts:
                 raise ValueError(f"Incomplete Qwen4 PLE shards for {name}")
             parts = tuple(shards[i] for i in range(len(shards)))
         elif name in refs and (

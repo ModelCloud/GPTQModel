@@ -48,7 +48,7 @@ class _Layer(nn.Module):
             )
         else:
             self.mlp = _MLP(config, group)
-        ple = config["ple_layer_ids"]
+        ple = config["ple"].layer_ids
         self.ple = TorchPLELayer(options, index, ple.index(index + 1)) if index + 1 in ple else None
         self.linear = options.layer_types[index] == "linear_attention"
         if self.linear:
@@ -105,9 +105,7 @@ class StandaloneQwen4(_QwenHybridDecoder):
             self.config["model_type"],
         )
 
-        return normalize_ple_index(
-            index, self.config["ple_layer_ids"], self, split_parts=self.config.get("split_ngram_parts")
-        )
+        return normalize_ple_index(index, self.config["ple"], self)
 
     def forward(
         self,
@@ -149,7 +147,7 @@ class StandaloneQwen4(_QwenHybridDecoder):
         if valid.shape != (batch, end):
             raise ValueError("Qwen4 attention mask must cover the cached prefix and query")
         recurrent_mask = attention_mask if not seen else None
-        if self.config.get("ple_layer_ids"):
+        if self.config["ple"].layer_ids:
             ple_input_ids = input_ids if ple_input_ids is None else ple_input_ids
             if ple_input_ids is None:
                 ple_input_ids = recover_embedding_ids(self.get_input_embeddings(), x)
