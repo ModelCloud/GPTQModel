@@ -38,14 +38,7 @@ GLM5_NEXT_ROUTED_EXPERT_PATTERN = (
 
 def _expert_layer_count(config) -> int:
     """Count target sparse blocks plus the checkpoint-only MTP block."""
-    layer_types = getattr(config, "mlp_layer_types", None)
-    if layer_types is not None:
-        if len(layer_types) != int(config.num_hidden_layers) or any(
-            kind not in {"dense", "sparse"} for kind in layer_types
-        ):
-            raise ValueError("GLM-5.3 MLP layer schedule is invalid")
-        return sum(kind == "sparse" for kind in layer_types) + 1
-    return int(config.num_hidden_layers) - int(config.first_k_dense_replace) + 1
+    return config.mlp_layer_types.count("sparse") + 1
 
 
 class _Glm5NextSharedHead(nn.Module):
