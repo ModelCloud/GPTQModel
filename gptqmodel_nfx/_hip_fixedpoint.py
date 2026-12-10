@@ -1,17 +1,37 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""RDNA4 NF57 inference for 4096-by-4096 weights.
+"""RDNA4 NF57 inference for square 4096 and 8192 weights.
 
 Eligible magnitudes are exact 84-bit unsigned integers times 2**-80.
-The 128-column panel uses 6 MiB for weight digits, 4 MiB for decoded weights
-and 18 MiB for int32 products. Blocks of up to 256 activation rows use at most 12 MiB for their digits.
-The measured Torch allocator peak beyond output was 116.001 MiB on R9700,
-including ROCm library temporaries. All allocations are scoped to the call.
+A 128-column panel uses 18 MiB for int32 products. At K=8192 the activation
+and weight digits occupy 24 and 12 MiB respectively. The transient 8 MiB
+decoded panel is released before the zero-workspace hipBLASLt product.
 """
+
+from functools import lru_cache
 
 import torch
 import triton
 import triton.language as tl
+
+
+@lru_cache(maxsize=1)
+def _panel_mm():
+    from torch.utils.cpp_extension import load
+
+    from ._ext import hip_source_root
+    from .hip import source_root
+
+    # Keep the hipBLASLt development library optional for ordinary HIP
+    # inference. Its absence selects the same bounded native FP64 fallback.
+    name = "gptqmodel_nfx_hip_int8"
+    source = source_root() / "nfx_hip_int8.cu"
+    try:
+        staged = hip_source_root(name, source)
+        module = load(name=name, sources=[str(staged / source.name)], extra_ldflags=["-lhipblaslt"])
+    except (OSError, RuntimeError, ImportError):
+        return None
+    return module.nf57_int8_panel
 
 
 @triton.jit
@@ -45,7 +65,7 @@ def _combine(products, output, panel_start, rows: tl.constexpr, width: tl.conste
     high = tl.full((128,), 0, tl.int64)
     carry = tl.full((128,), 0, tl.int32)
     for diagonal in tl.static_range(23):
-        # Even the longest diagonal is <= 12 * 4096 * 127**2 < 2**30.
+        # The longest diagonal plus carry is <= 12 * 8192 * 127**2 * 128/127 < 2**31.
         subtotal = carry
         for i in tl.static_range(max(0, diagonal - 11), min(11, diagonal) + 1):
             offset = ((i * rows + row) * 12 + diagonal - i) * width + col
@@ -77,7 +97,7 @@ def _combine(products, output, panel_start, rows: tl.constexpr, width: tl.conste
     tl.store(output + row * total + panel_start + col, value)
 
 
-def _accumulate(layer, x, output, invalid, width, decode):
+def _accumulate(layer, x, output, invalid, width, decode, panel_mm):
     rows, k = x.shape
     n = layer.out_features
     a = torch.empty((12 * rows, k), dtype=torch.int8, device=x.device)
@@ -88,28 +108,29 @@ def _accumulate(layer, x, output, invalid, width, decode):
         panel = decode(packed, layer.escapes, layer.exp_base, width, k).view(torch.float64)
         _split[(width * k // 256,)](panel, b, invalid, width * k)
         del panel
-        products = torch._int_mm(a, b.T)
+        products = panel_mm(a, b)
+        if products is None:
+            return False
         _combine[(rows * width // 128,)](products, output, start, rows, width, n)
         del products
+    return True
 
 
 def linear(layer, x):
     rows, k = x.shape
     n = layer.out_features
     width = 128
+    panel_mm = _panel_mm()
+    if panel_mm is None:
+        return None
     decode = layer.load_kernel().decode57_bits
     invalid = torch.zeros(1, dtype=torch.int32, device=x.device)
     output = x.new_empty(rows, n)
     for inputs, part in zip(x.split(256), output.split(256)):
-        _accumulate(layer, inputs, part, invalid, width, decode)
+        if not _accumulate(layer, inputs, part, invalid, width, decode, panel_mm):
+            return None
     if invalid.item():
-        # Recompute all columns in native FP64 using the same panel bound.
-        for start in range(0, n, width):
-            packed = layer.packed[start:start + width]
-            panel = decode(packed, layer.escapes, layer.exp_base, width, k).view(torch.float64)
-            bias = None if layer.bias is None else layer.bias[start:start + width]
-            output[:, start:start + width] = torch.nn.functional.linear(x, panel, bias)
-            del panel
-    elif layer.bias is not None:
+        return None
+    if layer.bias is not None:
         output.add_(layer.bias)
     return output

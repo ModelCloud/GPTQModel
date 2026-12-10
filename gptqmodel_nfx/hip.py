@@ -13,7 +13,7 @@ portable CUDA/HIP module:
 NF57 supports native double (``fp64_mode="native"``) and the
 two-limb / three-product double-double emulation from ``gptqmodel_nfx.mlx``
 (``fp64_mode="dd"``). On gfx1201, auto uses guarded exact INT8 digit products
-for 256 or 1024 activation rows and 4096-by-4096 NF57 weights.
+for 256, 512 or 1024 rows at 4096 squared and 512 rows at 8192 squared.
 """
 
 from __future__ import annotations
@@ -165,13 +165,17 @@ class NfxHipLinear(NfxDeviceLinear):
         if (
             self.fp64_mode == "auto"
             and self.dtype == torch.float64
-            and x.shape[0] in (256, 1024)
-            and x.shape[1] == 4096
-            and self.out_features == 4096
+            and (
+                (x.shape[0] in (256, 512, 1024) and x.shape[1] == self.out_features == 4096)
+                or (x.shape == (512, 8192) and self.out_features == 8192)
+            )
             and x.is_contiguous()
             and not x.is_neg()
             and not (torch.is_grad_enabled() and needs_grad)
             and not torch.compiler.is_compiling()
+            and not torch._C._are_functorch_transforms_active()
+            and torch.autograd.forward_ad.unpack_dual(x).tangent is None
+            and (self.bias is None or torch.autograd.forward_ad.unpack_dual(self.bias).tangent is None)
             and not torch.are_deterministic_algorithms_enabled()
             and torch.cuda.get_device_properties(x.device).gcnArchName.split(":")[0] == "gfx1201"
             and importlib.util.find_spec("triton") is not None
@@ -180,7 +184,19 @@ class NfxHipLinear(NfxDeviceLinear):
                 if not torch.cuda.is_current_stream_capturing():
                     from ._hip_fixedpoint import linear
 
-                    return linear(self, x)
+                    result = linear(self, x)
+                    if result is not None:
+                        return result
+        if self.dtype == torch.float64:
+            from ._fp64_panels import packed_linear
+
+            # Power-of-two panels keep 8192-wide ROCm FP64 GEMMs occupied.
+            # At N=4096, 384 rows limit a K=4096 decoded panel to 12 MiB.
+            panel_rows = 384 if self.out_features <= 4096 else 512
+            return packed_linear(
+                x, self.packed, self.escapes, self.exp_base, self.bias,
+                self.load_kernel().decode57_bits, panel_rows=panel_rows,
+            )
         return super()._prefill(x)
 
 
