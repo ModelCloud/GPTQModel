@@ -119,21 +119,27 @@ def linear(x, planes, bias):
     split = next(s for s in splits if k % (bk * s) == 0)
     with torch.cuda.device(x.device):
         x = x.contiguous()
-        flags = torch.empty(m, dtype=torch.int32, device=x.device)
+        # Reuse a 16 MiB activation workspace across the two halves of wide
+        # Ada prefill. Both launches write directly into the final output.
+        batch = 512 if ada_wide else m
+        flags = x.new_empty(batch, dtype=torch.int32)
         y = x.new_empty(m, n)
-        partials = y if split == 1 else x.new_empty(split, m, n)
-        limbs = torch.empty_like(x, dtype=torch.uint32) if presplit else None
-        _row_flags[(m,)](x, flags, k, 1024, limbs)
-        m_tiles, n_tiles = triton.cdiv(m, bm), n // bn
+        partials = None if split == 1 else x.new_empty(split, m, n)
+        limbs = x.new_empty((batch, k), dtype=torch.uint32) if presplit else None
+        m_tiles, n_tiles = triton.cdiv(batch, bm), n // bn
         grid = (m_tiles, n_tiles, split) if presplit else (n_tiles, m_tiles, split)
         bias = bias.contiguous() if bias is not None else None
-        _partial[grid](
-            x, planes.high, planes.mid, planes.tail, planes.outliers, flags, partials,
-            m, n, k, planes.exp_base, planes.tag, bm, bn, bk, split,
-            WEIGHT_SCALE=planes.weight_scale, Limbs=limbs, DirectBias=bias if split == 1 else None,
-            num_warps=warps, num_stages=1, enable_fp_fusion=False, **launch_options,
-        )
-        if split == 1:
+        for start in range(0, m, batch):
+            inputs = x[start:start + batch] if ada_wide else x
+            destination = partials if partials is not None else y[start:start + batch]
+            _row_flags[(batch,)](inputs, flags, k, 1024, limbs)
+            _partial[grid](
+                inputs, planes.high, planes.mid, planes.tail, planes.outliers, flags, destination,
+                batch, n, k, planes.exp_base, planes.tag, bm, bn, bk, split,
+                WEIGHT_SCALE=planes.weight_scale, Limbs=limbs, DirectBias=bias if split == 1 else None,
+                num_warps=warps, num_stages=1, enable_fp_fusion=False, **launch_options,
+            )
+        if partials is None:
             return y
         _finish[(triton.cdiv(y.numel(), 256),)](
             partials, bias if bias is not None else y, y,
