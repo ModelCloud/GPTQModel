@@ -58,6 +58,7 @@ _AUXILIARY = (
     "special_tokens_map.json",
     "added_tokens.json",
     "chat_template.jinja",
+    "chat_template.json",
     "vocab.json",
     "target_vocab.json",
     "merges.txt",

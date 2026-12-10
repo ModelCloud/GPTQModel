@@ -708,6 +708,7 @@ _DECODERS = {
     "lara_mini": (".lara_mini", "StandaloneLaraMini"),
     "k2_horizon": (".k2_horizon", "StandaloneK2Horizon"),
     "longcat_flash": (".longcat_flash", "StandaloneLongcatFlash"),
+    "locateanything": (".locateanything", "StandaloneLocateAnything"),
     "longllama": (".longllama", "StandaloneLongLlama"),
     "aria": (".aria", "StandaloneAria"),
     "aria_text": (".aria", "StandaloneAriaText"),
