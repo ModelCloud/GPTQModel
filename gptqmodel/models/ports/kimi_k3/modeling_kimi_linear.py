@@ -400,9 +400,10 @@ class KimiDeltaAttention(nn.Module):
         self.mode = "chunk"
 
         self.hidden_size = config.hidden_size
-        self.conv_size = config.linear_attn_config["short_conv_kernel_size"]
-        self.head_dim = config.linear_attn_config["head_dim"]
-        self.num_heads = config.linear_attention_heads
+        linear = config.linear_attn_config
+        self.conv_size = linear.conv_kernel
+        self.head_dim = linear.head_dim
+        self.num_heads = linear.attention_heads
         self.head_k_dim = self.head_dim
         self.num_k_heads = self.num_heads
 
@@ -442,8 +443,8 @@ class KimiDeltaAttention(nn.Module):
 
         self.b_proj = nn.Linear(self.hidden_size, self.num_heads, bias=False)
 
-        self.use_full_rank_gate = config.linear_attn_config.get("use_full_rank_gate", False)
-        self.gate_lower_bound = config.linear_attn_config.get("gate_lower_bound", None)
+        self.use_full_rank_gate = linear.full_gate
+        self.gate_lower_bound = linear.gate_lower_bound
         if self.use_full_rank_gate:
             self.g_proj = nn.Linear(self.hidden_size, projection_size, bias=False)
         else:

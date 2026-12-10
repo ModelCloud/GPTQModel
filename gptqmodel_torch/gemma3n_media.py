@@ -108,12 +108,13 @@ class Gemma3nAudioRelativePositionEmbedding(nn.Module):
 class Gemma3nAudioAttention(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.heads = config.conf_num_attention_heads
+        attention = config.conformer_attention
+        self.heads = attention.heads
         self.head_dim = config.hidden_size // self.heads
-        self.chunk = config.conf_attention_chunk_size
-        self.left = config.conf_attention_context_left - 1
-        self.right = config.conf_attention_context_right
-        self.cap = config.conf_attention_logit_cap
+        self.chunk = attention.chunk_size
+        self.left = attention.context_left - 1
+        self.right = attention.context_right
+        self.cap = attention.logit_cap
         self.per_dim_scale = nn.Parameter(torch.zeros(self.head_dim))
         self.relative_position_embedding = Gemma3nAudioRelativePositionEmbedding(config)
         for name in ("q_proj", "k_proj", "v_proj"):

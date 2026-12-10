@@ -229,3 +229,19 @@ def test_reformer_axial_config_round_trip(tmp_path):
     assert ReformerConfig.from_pretrained(tmp_path).axial_position == config.axial_position
     with pytest.raises(ValueError, match="every axis"):
         ReformerConfig(axial_position={**nested, "widths": [32]})
+
+
+def test_reformer_chunk_groups_preserve_defaults_and_wire_keys(tmp_path):
+    from gptqmodel.models.ports.reformer import ReformerConfig
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+
+    source = {"model_type": "reformer", "lsh_num_chunks_before": 2, "local_attn_chunk_length": 16}
+    standalone = model_dimensions(source)
+    typed = ReformerConfig(local_chunks={"length": 16}, lsh_chunks={"before": 2})
+    assert typed.local_chunks.dropout == 0.05 and standalone["local_chunks"].dropout == 0.0
+    assert typed.lsh_chunks == standalone["lsh_chunks"]
+    assert checkpoint_dimensions(standalone, source=source) == source
+    typed.save_pretrained(tmp_path)
+    restored = ReformerConfig.from_pretrained(tmp_path)
+    assert restored.local_chunks == typed.local_chunks
+    assert restored.lsh_chunks == typed.lsh_chunks

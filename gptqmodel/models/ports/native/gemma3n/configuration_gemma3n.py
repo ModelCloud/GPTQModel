@@ -22,6 +22,7 @@ from transformers.utils import auto_docstring
 
 from gptqmodel.utils.dependency import require_timm_version
 from gptqmodel_torch.gemma3n_altup_config import AltUpConfig
+from gptqmodel_torch.gemma3n_conformer_config import ConformerAttentionConfig
 from gptqmodel_torch.gemma_ple_config import GemmaPleConfig
 
 from ...configuration import ModelingConfig
@@ -233,7 +234,7 @@ class Gemma3nTextConfig(GroupedConfigMixin, ModelingConfig):
 
 @auto_docstring(checkpoint="google/gemma-3n-E4B")
 @strict
-class Gemma3nAudioConfig(ModelingConfig):
+class Gemma3nAudioConfig(GroupedConfigMixin, ModelingConfig):
     r"""
     vocab_offset (`int`, *optional*, defaults to 262272):
         Offset between the tokenizer vocab index for the token ids embedded by `Gemma3nMultimodalEmbedder` and the
@@ -302,6 +303,8 @@ class Gemma3nAudioConfig(ModelingConfig):
     ```
     """
 
+    ConformerAttentionConfig = ConformerAttentionConfig
+    config_groups = {"conformer_attention": ConformerAttentionConfig}
     model_type = "gemma3n_audio"
 
     vocab_size: int = 128

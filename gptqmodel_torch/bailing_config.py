@@ -4,6 +4,7 @@
 
 import math
 
+from .kda_config import set_kda_options
 from .model_config import _positive_int, mla_config
 
 
@@ -98,13 +99,13 @@ def bailing_v3_config(config):
         raise ValueError("Bailing v3 KDA requires a finite negative safe gate bound")
     settings.update(
         kda_gate_lower_bound=bound,
-        linear_attn_config={
-            "attention_heads": heads, "key_value_heads": heads, "head_dim": _positive_int(settings["head_dim"], "head_dim"),
-            "short_conv_kernel_size": settings["short_conv_kernel_size"],
-        },
         routed_limits=_limits(settings, "expert_swiglu_limit_list", count, profile),
         shared_limits=_limits(settings, "share_expert_swiglu_limit_list", count, profile),
     )
+    set_kda_options(settings, {
+        "attention_heads": heads, "key_value_heads": heads, "head_dim": _positive_int(settings["head_dim"], "head_dim"),
+        "short_conv_kernel_size": settings["short_conv_kernel_size"],
+    })
     layer_types = settings.pop("layer_types", None)
     recurrent = recurrent_schedule(period, count)
     if layer_types is not None and layer_types != ["linear_attention" if flag else "full_attention" for flag in recurrent]:

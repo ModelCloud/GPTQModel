@@ -9,15 +9,23 @@ from .deepseek_v41.dspark_config import DSparkConfig
 from .deepseek_v41.engram_config import EngramConfig
 from .deltanet_config import AgnesDeltaNetConfig, DeltaNetConfig, LaraDeltaNetConfig, OlmoDeltaNetConfig
 from .gemma3n_altup_config import AltUpConfig
+from .gemma3n_conformer_config import ConformerAttentionConfig
 from .gemma_ple_config import GemmaPleConfig
+from .inkling2_loop_config import InklingLoopConfig, SinglePassConfig
+from .inkling_sliding import Inkling2LoopSlidingAttentionConfig, Inkling2SlidingAttentionConfig, SlidingAttentionConfig
 from .inkling_vocabulary import INKLING_TEXT_TYPES, INKLING_VOCABULARIES
 from .mla_config import LATENT_PROJECTION_FAMILIES, LatentProjectionConfig
 from .nanbeige_ngram_config import NgramEmbeddingConfig
 from .qwen4_indexer_config import MoeQwen4IndexerConfig, Qwen4IndexerConfig, RoutedQwen4IndexerConfig
 from .qwen4_ple_config import QWEN4_TEXT_FAMILIES, QWEN4_TEXT_TYPES, checkpoint_qwen4_ple, normalize_qwen4_ple
-from .reformer_config import AxialPositionConfig
+from .reformer_config import REFORMER_CONFIG_GROUPS
 
 
+_INKLING_SLIDING = {
+    "inkling_text": SlidingAttentionConfig,
+    "inkling2_text": Inkling2SlidingAttentionConfig,
+    "inkling2_loop_text": Inkling2LoopSlidingAttentionConfig,
+}
 _DELTA_NET_FAMILIES = {
     **dict.fromkeys(("qwen3_next", "qwen3_5_text", "qwen3_5_moe_text", *QWEN4_TEXT_FAMILIES), DeltaNetConfig),
     "agnes_text": AgnesDeltaNetConfig,
@@ -55,6 +63,7 @@ _LAYER_FIELD = {
     **dict.fromkeys(("chatglm", "exaone", "gpt_neo", "gpt_pangu", "xglm"), "num_layers"),
 }
 _AUDIO_ENCODERS = {
+    "gemma3n": "gemma3n_audio",
     "minicpmo": "minicpmo_audio",
     "moss_transcribe_diarize": "moss_transcribe_diarize_audio",
     "qwen2_audio": "qwen2_audio_encoder",
@@ -154,12 +163,21 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
     delta_family = QWEN4_TEXT_TYPES.get(family, family) if "text_config" not in result else family
     if delta_family in _DELTA_NET_FAMILIES:
         _DELTA_NET_FAMILIES[delta_family].translate(result, "delta_net", checkpoint=checkpoint, source=source)
+    if family in ("inkling2_text", "inkling2_loop_text"):
+        loop_type = InklingLoopConfig if family == "inkling2_loop_text" else SinglePassConfig
+        loop_type.translate(result, "loop", checkpoint=checkpoint, source=source)
     if family in INKLING_VOCABULARIES:
         _move(result, "vocab", "vocab_size")
         if source is not None and "vocab" in source:
             source = source.copy()
             _move(source, "vocab", "vocab_size")
         INKLING_VOCABULARIES[family].translate(result, "vocabulary", checkpoint=checkpoint, source=source)
+        for wire, name in (("swa_num_attention_heads", "swa_attention_heads"), ("swa_num_key_value_heads", "swa_key_value_heads")):
+            _move(result, name, wire)
+            if source is not None and name in source:
+                source = source.copy()
+                _move(source, name, wire)
+        _INKLING_SLIDING[family].translate(result, "sliding_attention", checkpoint=checkpoint, source=source)
     if family in {"deepseek_v2", "deepseek_v3", "kimi_k2"}:
         selection = PackedV2ExpertSelectionConfig if family == "deepseek_v2" else ExpertSelectionConfig
         _move(result, "experts_per_token", "num_experts_per_tok")
@@ -209,12 +227,15 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
         _move(result, "vocab_size", "vocab")
     if family in ("gemma3n_text", "gemma4_text"):
         GemmaPleConfig.translate(result, "ple", checkpoint=checkpoint, source=source)
+    if family == "gemma3n_audio":
+        ConformerAttentionConfig.translate(result, "conformer_attention", checkpoint=checkpoint, source=source)
     if family == "gemma3n_text":
         AltUpConfig.translate(result, "altup", checkpoint=checkpoint, source=source)
     if family == "nanbeige":
         NgramEmbeddingConfig.translate(result, "ngram_embedding", checkpoint=checkpoint, source=source)
     if family == "reformer":
-        AxialPositionConfig.translate(result, "axial_position", checkpoint=checkpoint, source=source)
+        for name, group in REFORMER_CONFIG_GROUPS.items():
+            group.translate(result, name, checkpoint=checkpoint, source=source)
     if family == "deepseek_v41_text":
         CandidateSelectionConfig.translate(result, "candidate_selection", checkpoint=checkpoint, source=source)
         DSparkConfig.translate(result, "dspark", checkpoint=checkpoint, source=source)

@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from .gemma3n import StandaloneGemma3nText
+from .gemma3n_conformer_config import ConformerAttentionConfig
 from .gemma3n_media import (
     AudioTower,
     Gemma3nAudioAttention,
@@ -100,11 +101,7 @@ class StandaloneGemma3n(_ImageTokenDecoder):
                 "rms_norm_eps": 1e-6,
                 "input_feat_size": 128,
                 "gradient_clipping": 1e10,
-                "conf_attention_chunk_size": 12,
-                "conf_attention_context_left": 13,
-                "conf_attention_context_right": 0,
-                "conf_attention_logit_cap": 50.0,
-                "conf_num_attention_heads": 8,
+                "conformer_attention": ConformerAttentionConfig(),
                 "conf_num_hidden_layers": 12,
                 "conf_conv_kernel_size": 5,
                 "conf_reduction_factor": 4,

@@ -90,20 +90,18 @@ class ChunkAttention(nn.Module):
         else:
             self.query = linear(config.hidden_size, size, bias=False)
             self.key = linear(config.hidden_size, size, bias=False)
-        self.chunk = getattr(config, kind + "_attn_chunk_length")
-        self.before = getattr(config, kind + "_num_chunks_before")
-        self.after = getattr(config, kind + "_num_chunks_after")
-        self.dropout = getattr(config, kind + "_attention_probs_dropout_prob")
+        self.chunks = config.lsh_chunks if kind == "lsh" else config.local_chunks
 
     def project(self, projection, x):
         return projection(x).unflatten(-1, (self.heads, self.width)).transpose(1, 2)
 
     def buckets(self, q, mask, rounds, generator, cache=None, layer_idx=0, previous=None):
+        length = self.chunks.length
         count = self.config.buckets if cache is None else cache.factors.get(layer_idx, self.config.buckets)
         if count is None:
-            bits = max(1, (2 * q.shape[2] // self.chunk).bit_length() - 1)
+            bits = max(1, (2 * q.shape[2] // length).bit_length() - 1)
             count = 2**bits
-            threshold = max(2 * self.chunk, math.sqrt(2 * self.config.max_position_embeddings / self.chunk))
+            threshold = max(2 * length, math.sqrt(2 * self.config.max_position_embeddings / length))
             if count > threshold:
                 count = [2 ** (bits // 2), 2 ** (bits - bits // 2)]
             if cache is not None:
@@ -135,10 +133,11 @@ class ChunkAttention(nn.Module):
                 positions.unsqueeze(-1) == keys.unsqueeze(-2), SELF_MASK_VALUES["self_mask_value_" + precision],
             )
         normalizer = scores.logsumexp(-1)
-        weights = F.dropout((scores - normalizer.unsqueeze(-1)).exp(), self.dropout, self.training)
+        weights = F.dropout((scores - normalizer.unsqueeze(-1)).exp(), self.chunks.dropout, self.training)
         return weights @ v, normalizer
 
     def forward(self, x, mask, num_hashes=None, cache=None, layer_idx=0, valid_length=None, hash_seed=None):
+        chunk_length = self.chunks.length
         if cache is not None:
             merged = cache.append_states(layer_idx, x[:, :valid_length])
             if cache.length:
@@ -156,7 +155,7 @@ class ChunkAttention(nn.Module):
             q, k, v = (F.pad(tensor, (0, 0, 0, padding)) for tensor in (q, k, v))
         b, h, t, d = q.shape
         index = torch.arange(t, device=q.device).expand(b, h, t)
-        if t <= self.chunk:
+        if t <= chunk_length:
             out, _ = self.attend(q, k, v, index, index, mask[:, None])
         else:
             rounds = (num_hashes or self.config.hashes) if self.kind == "lsh" else 1
@@ -169,14 +168,14 @@ class ChunkAttention(nn.Module):
             else:
                 order = index.unsqueeze(2)
             # Sort independently per batch, head and hashing round.
-            groups = t // self.chunk
+            groups = t // chunk_length
             permutation = order.flatten(2)
             def permute(tensor):
                 return tensor.gather(2, permutation.unsqueeze(-1).expand(-1, -1, -1, d)).reshape(
-                    b, h, rounds * groups, self.chunk, d)
+                    b, h, rounds * groups, chunk_length, d)
             def neighbors(tensor):
-                return torch.cat([tensor.roll(-offset, dims=2) for offset in range(-self.before, self.after + 1)], dim=3)
-            pos = permutation.reshape(b, h, rounds * groups, self.chunk)
+                return torch.cat([tensor.roll(-offset, dims=2) for offset in range(-self.chunks.before, self.chunks.after + 1)], dim=3)
+            pos = permutation.reshape(b, h, rounds * groups, chunk_length)
             valid = mask[:, None, :].expand(-1, h, -1).gather(2, permutation).reshape_as(pos)
             out, score = self.attend(permute(q), neighbors(permute(k)), neighbors(permute(v)), pos,
                                      neighbors(pos), neighbors(valid))
@@ -196,13 +195,14 @@ class ChunkAttention(nn.Module):
         return torch.Generator(device=q.device).manual_seed(seed) if seed is not None else None
 
     def cached_step(self, current, all_states, mask, num_hashes, cache, layer_idx):
+        length = self.chunks.length
         b, t, _ = all_states.shape
         if current.shape[1] != 1:
             raise ValueError("Cached Reformer attention expects one new token per step")
         q = self.project(self.query_key if self.kind == "lsh" else self.query, current)
         last = torch.full((b, self.heads, 1), t - 1, device=q.device, dtype=torch.long)
         if self.kind == "local":
-            start = max(0, (t - 1) // self.chunk - self.before) * self.chunk
+            start = max(0, (t - 1) // length - self.chunks.before) * length
             states = all_states[:, start:]
             k = self.project(self.key, states) / math.sqrt(self.width)
             v = self.project(self.value, states)
@@ -217,7 +217,7 @@ class ChunkAttention(nn.Module):
             rounds = num_hashes or self.config.hashes
             if old is None:
                 result, _ = self.attend(q, normalized, v, last, positions, mask[:, None])
-                if t >= self.chunk:
+                if t >= length:
                     cache.buckets_cache[layer_idx] = self.buckets(k, mask, rounds, self.rotation_generator(k, cache, layer_idx), cache, layer_idx)
             else:
                 codes = self.buckets(
@@ -227,8 +227,8 @@ class ChunkAttention(nn.Module):
                 cache.buckets_cache[layer_idx] = codes
                 order = codes.argsort(dim=-1, stable=True)
                 slot = (order == t - 1).long().argmax(-1, keepdim=True)
-                offsets = torch.arange(-self.before * self.chunk, (self.after + 1) * self.chunk, device=q.device)
-                selected = order.gather(-1, (slot.div(self.chunk, rounding_mode="floor") * self.chunk + offsets) % t)
+                offsets = torch.arange(-self.chunks.before * length, (self.chunks.after + 1) * length, device=q.device)
+                selected = order.gather(-1, (slot.div(length, rounding_mode="floor") * length + offsets) % t)
                 def gather(tensor):
                     return tensor.unsqueeze(2).expand(-1, -1, rounds, -1, -1).gather(
                         3, selected.unsqueeze(-1).expand(-1, -1, -1, -1, self.width))
@@ -291,7 +291,7 @@ class ReformerBackbone:
         self.encoder = nn.Module()
         self.encoder.layers = nn.ModuleList(ReformerLayer(config, kind, linear) for kind in config.attn_layers)
         self.encoder.layer_norm = nn.LayerNorm(2 * config.hidden_size, eps=config.layer_norm_eps)
-        chunks = [getattr(config, kind + "_attn_chunk_length") for kind in config.attn_layers]
+        chunks = [layer.attention.self_attention.chunks.length for layer in self.encoder.layers]
         self.multiple = math.lcm(*chunks)
         self.min_chunk = min(chunks)
 

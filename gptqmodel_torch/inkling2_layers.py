@@ -466,9 +466,9 @@ class _Inkling2LoopAttention(nn.Module):
         self.layer_idx = layer_idx
         self.is_sliding = config.is_sliding_layer(layer_idx)
         if self.is_sliding:
-            self.head_dim = config.swa_head_dim
-            self.num_heads = config.swa_attention_heads
-            self.num_key_value_heads = config.swa_key_value_heads
+            self.head_dim = config.sliding_attention.head_dim
+            self.num_heads = config.sliding_attention.attention_heads
+            self.num_key_value_heads = config.sliding_attention.key_value_heads
             self.sliding_window = config.sliding_window_size
             self.rel_extent = config.sliding_window_size
         else:
@@ -650,7 +650,7 @@ class Inkling2LoopMessageAttentionResidual(nn.Module):
         # `..._queries` and (key, value) in `..._kv_queries`. Keeping the
         # parameters flat makes the checkpoint load 1:1; the forward interleaves
         # them back into the four message slots.
-        num_loop_layers = config.loop_layer_index_end - config.loop_layer_index_start
+        num_loop_layers = config.loop.length
         shape = (2 * num_loop_layers, config.hidden_size)
         if config.fused_message_queries:
             self.query = nn.Parameter(torch.zeros(num_loop_layers, 4, config.hidden_size, dtype=torch.float32))
@@ -842,7 +842,7 @@ def inkling2_advance_bank(layer, hidden, blocks):
 
 
 def run_inkling2_core(backbone, config, hidden, blocks, run):
-    start, end = config.loop_layer_index_start, config.loop_layer_index_end
+    start, end = config.loop.start, config.loop.end
     core = backbone.layers[start:end]
     baseline_hidden, baseline_blocks = hidden, blocks
     baseline_count = blocks.size(-2)
@@ -850,7 +850,7 @@ def run_inkling2_core(backbone, config, hidden, blocks, run):
     for layer in core:
         hidden, blocks = run(layer, hidden, blocks)
 
-    for pass_index in range(1, config.loop_num_passes):
+    for pass_index in range(1, config.loop.passes):
         # Skip the first boundary, whose input is shared across passes.
         previous_blocks = blocks[..., baseline_count + 1:, :]
         previous_hidden = hidden
@@ -864,10 +864,10 @@ def run_inkling2_core(backbone, config, hidden, blocks, run):
 
 def run_inkling2_layers(backbone, config, inputs_embeds, run):
     hidden, blocks = inputs_embeds, inkling2_empty_bank(inputs_embeds)
-    for layer in backbone.layers[:config.loop_layer_index_start]:
+    for layer in backbone.layers[:config.loop.start]:
         hidden, blocks = run(layer, hidden, blocks)
     hidden, blocks = run_inkling2_core(backbone, config, hidden, blocks, run)
-    for layer in backbone.layers[config.loop_layer_index_end:]:
+    for layer in backbone.layers[config.loop.end:]:
         hidden, blocks = run(layer, hidden, blocks)
     hidden = backbone.final_input(blocks, hidden)[0]
     return backbone.norm(hidden).to(inputs_embeds.dtype)

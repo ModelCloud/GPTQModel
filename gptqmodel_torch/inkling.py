@@ -33,7 +33,6 @@ def inkling_text_config(config):
     cfg = {
         "hidden_size": 6144, "layers_hidden": 66,
         "attention_heads": 64, "key_value_heads": 8, "head_dim": 128,
-        "swa_attention_heads": 64, "swa_key_value_heads": 16, "swa_head_dim": 128,
         "d_rel": 16, "rel_extent": 1024, "log_scaling_n_floor": None, "log_scaling_alpha": 0.1,
         "intermediate_size": 24576, "moe_intermediate_size": 3072, "hidden_act": "silu",
         "n_routed_experts": 256, "n_shared_experts": 2, "experts_per_token": 6, "shared_expert_sink": True,
@@ -60,11 +59,9 @@ def inkling_text_config(config):
     cfg["mlp_layer_types"] = _layer_schedule(
         cfg, "mlp_layer_types", count, ["dense"] * dense + ["sparse"] * (count - dense), ("dense", "sparse"),
     )
-    for field in ("swa_attention_heads", "swa_key_value_heads", "swa_head_dim", "d_rel", "rel_extent",
+    for field in ("d_rel", "rel_extent",
                   "n_routed_experts", "experts_per_token", "moe_intermediate_size"):
         _positive_int(cfg[field], field)
-    if cfg["swa_attention_heads"] % cfg["swa_key_value_heads"]:
-        raise ValueError("Inkling sliding attention heads must be divisible by its KV head count")
     if type(cfg["n_shared_experts"]) is not int or cfg["n_shared_experts"] < 0 or cfg["experts_per_token"] > cfg["n_routed_experts"]:
         raise ValueError("Invalid Inkling expert counts")
     if cfg["hidden_act"] not in ("silu", "gelu", "gelu_pytorch_tanh") or any(
@@ -87,7 +84,8 @@ class _InklingAttention(_Attention):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         sliding = config["layer_types"][index] == "hybrid_sliding"
         if sliding:
-            heads, kv_heads, head_dim = (config[f"swa_{name}"] for name in ("attention_heads", "key_value_heads", "head_dim"))
+            geometry = config["sliding_attention"]
+            heads, kv_heads, head_dim = geometry.attention_heads, geometry.key_value_heads, geometry.head_dim
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.per_head_qk_norm = True
         self._init_qk_norms(head_dim, config["rms_norm_eps"])

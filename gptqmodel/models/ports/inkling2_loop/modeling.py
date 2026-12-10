@@ -215,7 +215,7 @@ class Inkling2LoopTextModel(Inkling2LoopPreTrainedModel):
         self.norm = Inkling2LoopRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.gradient_checkpointing = False
         self.final_input = Inkling2LoopBlockAttentionResidual(config)
-        if config.loop_layer_index_end > config.loop_layer_index_start:
+        if config.loop.end > config.loop.start:
             self.message_input = Inkling2LoopMessageAttentionResidual(config)
         self.post_init()
 
@@ -261,9 +261,9 @@ class Inkling2LoopTextModel(Inkling2LoopPreTrainedModel):
             "sliding_attention": get_relative_distance(inputs_embeds, cache, True),
         }
 
-        loop_start = self.config.loop_layer_index_start
-        loop_end = self.config.loop_layer_index_end
-        num_passes = self.config.loop_num_passes
+        loop_start = self.config.loop.start
+        loop_end = self.config.loop.end
+        num_passes = self.config.loop.passes
 
         if cache is not None and len(cache.layers) == self.config.layers_hidden:
             # every extra pass over the loop core needs its own cache layers

@@ -834,3 +834,31 @@ def test_streaming_cache_edits_read_dynamic_cache_layers_not_tuple_indexing():
     for index, key in enumerate(keys):
         torch.testing.assert_close(joined.layers[index].keys, key, atol=0, rtol=0)
         torch.testing.assert_close(joined.layers[index].values, -key, atol=0, rtol=0)
+
+
+def test_streaming_audio_window_controls_live_cache_and_round_trips():
+    from gptqmodel.models.ports.minicpm_o.configuration_minicpmo import MiniCPMTTSConfig
+    from gptqmodel.models.ports.minicpm_o.modeling_minicpmo import MiniCPMTTS
+    from gptqmodel.models.ports.minicpm_o.utils import TTSStreamingGenerator
+
+    values = tiny_config(tts=True).tts_config.to_dict()
+    values.update(audio_bos_token_id=5, text_eos_token_id=6)
+    fields = {
+        "streaming_sliding_window_audio_window_size": 3,
+        "streaming_sliding_window_audio_frame_rate": 25,
+        "streaming_sliding_window_audio_init_text_length": 7,
+    }
+    flat = MiniCPMTTSConfig.from_dict(values | fields)
+    group = {"frames": 3, "frame_rate": 25, "initial_text_tokens": 7}
+    cfg = MiniCPMTTSConfig.from_dict(values, streaming_audio_window=group)
+    assert cfg.streaming_audio_window == flat.streaming_audio_window
+    saved = cfg.to_dict()
+    assert "streaming_audio_window" not in saved
+    assert {key: saved[key] for key in fields} == fields
+    model = MiniCPMTTS(cfg, audio_tokenizer=None).eval()
+    generator = TTSStreamingGenerator(model, temperature=1.0, eos_token=1)
+    with torch.no_grad():
+        generator.past_key_values = model.model(inputs_embeds=torch.zeros(1, 6, 16), use_cache=True).past_key_values
+    generator._truncate_kv_cache_sliding_window()
+    assert generator.past_key_values.get_seq_length() == 3
+    assert generator.chunk_window_size == 2

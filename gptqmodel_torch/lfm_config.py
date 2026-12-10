@@ -5,6 +5,12 @@
 from .model_config import _positive_float, _positive_int
 
 
+def adjusted_ffn_width(width, multiplier, multiple):
+    """Apply Liquid's two-thirds reduction before scaling and rounding up."""
+    scaled = int((2 * width // 3) * multiplier)
+    return (scaled + multiple - 1) // multiple * multiple
+
+
 def lfm_tied_embeddings(config):
     return config.get("tie_embedding", config.get("tie_word_embeddings", True))
 
@@ -38,7 +44,7 @@ def lfm2_config(config):
     if adjust:
         multiple = _positive_int(config.get("block_multiple_of", 256), "block_multiple_of")
         factor = _positive_float(config.get("block_ffn_dim_multiplier", 1.0), "block_ffn_dim_multiplier")
-        width = (int((2 * width // 3) * factor) + multiple - 1) // multiple * multiple
+        width = adjusted_ffn_width(width, factor, multiple)
     normalized = {
         "rope_theta": 1e6,
         "use_sandwich_norm": False,

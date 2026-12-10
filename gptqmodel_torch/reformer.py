@@ -28,25 +28,16 @@ def _settings(config):
         "vocab": 320, "hidden_size": 256, "feed_forward_size": 512, "attention_head_size": 64,
         "attention_heads": 12, "attn_layers": ("local", "lsh") * 3,
         "hidden_act": "relu", "hidden_dropout_prob": 0.0, "layer_norm_eps": 1e-12,
-        "local_attention_probs_dropout_prob": 0.0, "lsh_attention_probs_dropout_prob": 0.0,
-        "local_attn_chunk_length": 64, "lsh_attn_chunk_length": 64,
-        "local_num_chunks_before": 1, "local_num_chunks_after": 0,
-        "lsh_num_chunks_before": 1, "lsh_num_chunks_after": 0,
         "hash_seed": None, "buckets": None, "hashes": 1, "max_position_embeddings": 4096,
         "use_cache": True, "pad_token_id": 0, **config,
     }
     for name in ("vocab", "hidden_size", "feed_forward_size", "attention_head_size", "attention_heads",
-                 "local_attn_chunk_length", "lsh_attn_chunk_length", "hashes", "max_position_embeddings"):
+                 "hashes", "max_position_embeddings"):
         _positive_int(settings[name], name)
     _positive_float(settings["layer_norm_eps"], "layer_norm_eps")
     kinds = settings["attn_layers"]
     if not isinstance(kinds, (tuple, list)) or not kinds or any(kind not in ("local", "lsh") for kind in kinds):
         raise ValueError("Reformer attn_layers must list local or lsh attention")
-    for kind in ("local", "lsh"):
-        for side in ("before", "after"):
-            name = f"{kind}_num_chunks_{side}"
-            if type(settings[name]) is not int or settings[name] < 0:
-                raise ValueError(f"{name} must be a nonnegative integer")
     buckets = settings["buckets"]
     factors = buckets if isinstance(buckets, (tuple, list)) else [buckets]
     if buckets is not None and (not factors or any(type(x) is not int or x < 2 or x % 2 for x in factors)):
