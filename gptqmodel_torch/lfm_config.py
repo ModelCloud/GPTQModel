@@ -63,6 +63,13 @@ def lfm2_config(config):
     return normalized
 
 
+def lfm3_layer_types(layers_hidden):
+    return [
+        "full_attention" if i % 4 == 2 else "sliding_attention" if i > 0 and i % 4 == 0 else "conv"
+        for i in range(layers_hidden)
+    ]
+
+
 def lfm3_config(config):
     settings = {
         "key_value_heads": 4, "sliding_window": 256, "head_dim": 128,
@@ -73,9 +80,7 @@ def lfm3_config(config):
     count = _positive_int(settings.get("layers_hidden"), "layers_hidden")
     schedule = settings.get("layer_types")
     if schedule is None:
-        schedule = ["conv"] * count
-        schedule[2::4] = ["full_attention"] * len(schedule[2::4])
-        schedule[4::4] = ["sliding_attention"] * len(schedule[4::4])
+        schedule = lfm3_layer_types(count)
     if not isinstance(schedule, list) or len(schedule) != count or any(
         kind not in ("conv", "full_attention", "sliding_attention") for kind in schedule
     ):

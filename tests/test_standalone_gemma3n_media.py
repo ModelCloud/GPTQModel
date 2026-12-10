@@ -178,3 +178,18 @@ def test_conformer_attention_config_preserves_flat_audio_checkpoints(tmp_path):
         assert checkpoint_dimensions(runtime, source=source)["audio_config"] == wire
     empty = {"model_type": "gemma3n", "audio_config": {}}
     assert checkpoint_dimensions(model_dimensions(empty), source=empty) == empty
+
+
+def test_subsampling_projection_checkpoint_round_trip(tmp_path):
+    from gptqmodel.models.ports.native.gemma3n.configuration_gemma3n import Gemma3nAudioConfig
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+
+    group = Gemma3nAudioConfig.SubsamplingConvConfig(channels=[4, 2], kernels=[[3, 3], [2, 3]], strides=[[2, 1], [1, 2]])
+    typed = Gemma3nAudioConfig(subsampling_conv=group)
+    typed.save_pretrained(tmp_path)
+    assert Gemma3nAudioConfig.from_pretrained(tmp_path).subsampling_conv == group
+    for audio in (group.to_checkpoint(), {"subsampling_conv": group}):
+        source = {"model_type": "gemma3n", "audio_config": audio}
+        normalized = model_dimensions(source)
+        assert normalized["audio_config"]["subsampling_conv"] == group
+        assert checkpoint_dimensions(normalized, source=source)["audio_config"] == group.to_checkpoint()

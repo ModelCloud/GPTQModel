@@ -28,23 +28,16 @@ def _settings(config):
         "vocab": 320, "hidden_size": 256, "feed_forward_size": 512, "attention_head_size": 64,
         "attention_heads": 12, "attn_layers": ("local", "lsh") * 3,
         "hidden_act": "relu", "hidden_dropout_prob": 0.0, "layer_norm_eps": 1e-12,
-        "hash_seed": None, "buckets": None, "hashes": 1, "max_position_embeddings": 4096,
+        "max_position_embeddings": 4096,
         "use_cache": True, "pad_token_id": 0, **config,
     }
     for name in ("vocab", "hidden_size", "feed_forward_size", "attention_head_size", "attention_heads",
-                 "hashes", "max_position_embeddings"):
+                 "max_position_embeddings"):
         _positive_int(settings[name], name)
     _positive_float(settings["layer_norm_eps"], "layer_norm_eps")
     kinds = settings["attn_layers"]
     if not isinstance(kinds, (tuple, list)) or not kinds or any(kind not in ("local", "lsh") for kind in kinds):
         raise ValueError("Reformer attn_layers must list local or lsh attention")
-    buckets = settings["buckets"]
-    factors = buckets if isinstance(buckets, (tuple, list)) else [buckets]
-    if buckets is not None and (not factors or any(type(x) is not int or x < 2 or x % 2 for x in factors)):
-        raise ValueError("Reformer num_buckets requires positive even factors")
-    seed = settings["hash_seed"]
-    if seed is not None and (type(seed) is not int or not -(1 << 63) <= seed < 1 << 64):
-        raise ValueError("Invalid Reformer hash_seed")
     if settings["hidden_act"] not in ACT2FN:
         raise ValueError("Unknown Reformer feed-forward activation")
     settings["axial_position"].validate_coverage(settings["max_position_embeddings"], settings["hidden_size"])
@@ -152,17 +145,16 @@ class StandaloneReformer(nn.Module, metaclass=StandaloneConfigBoundary):
             raise ValueError("Reformer input exceeds its maximum position")
         if attention_mask is not None and attention_mask.shape not in ((batch, length), (batch, seen + length)):
             raise ValueError("Reformer attention_mask must cover the new tokens or the full sequence")
-        if num_hashes is not None:
-            _positive_int(num_hashes, "hashes")
-        if seen and cache.num_hashes != (num_hashes or self._settings.hashes):
+        rounds = self._settings.lsh_hash.rounds if num_hashes is None else _positive_int(num_hashes, "hashes")
+        if seen and cache.num_hashes != rounds:
             raise ValueError("Cannot change num_hashes while continuing a Reformer cache")
         if cache is None and use_cache:
             cache = ReformerCache()
         hidden, cache = self.reformer.encode(
-            self._settings, input_ids, attention_mask, position_ids, inputs_embeds, cache, use_cache, num_hashes,
+            self._settings, input_ids, attention_mask, position_ids, inputs_embeds, cache, use_cache, rounds,
         )
         if cache is not None:
-            cache.num_hashes = num_hashes or self._settings.hashes
+            cache.num_hashes = rounds
         return DecoderOutput(self.lm_head.decoder(hidden), cache)
 
     def continuous_dispatch(self, **kwargs):
