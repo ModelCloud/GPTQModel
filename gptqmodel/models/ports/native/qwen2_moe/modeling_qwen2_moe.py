@@ -81,7 +81,7 @@ class Qwen2MoeExperts(GatedExpertsForward, nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.num_experts = config.num_experts
+        self.num_experts = config.experts
         self.hidden_dim = config.hidden_size
         self.intermediate_dim = config.moe_intermediate_size
         self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, 2 * self.intermediate_dim, self.hidden_dim))
@@ -92,8 +92,8 @@ class Qwen2MoeExperts(GatedExpertsForward, nn.Module):
 class Qwen2MoeTopKRouter(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.top_k = config.num_experts_per_tok
-        self.num_experts = config.num_experts
+        self.top_k = config.experts_per_token
+        self.num_experts = config.experts
         self.norm_topk_prob = config.norm_topk_prob
         self.hidden_dim = config.hidden_size
         self.weight = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim))
@@ -129,7 +129,7 @@ class Qwen2MoeDecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
         super().__init__()
         self.hidden_size = config.hidden_size
         self.self_attn = Qwen2MoeAttention(config, layer_idx)
-        sparse = (layer_idx not in config.mlp_only_layers and config.num_experts > 0
+        sparse = (layer_idx not in config.mlp_only_layers and config.experts > 0
                   and (layer_idx + 1) % config.decoder_sparse_step == 0)
         self.mlp = Qwen2MoeSparseMoeBlock(config) if sparse else Qwen2MoeMLP(config)
         self.input_layernorm = Qwen2MoeRMSNorm(self.hidden_size, config.rms_norm_eps)
@@ -202,8 +202,8 @@ class Qwen2MoeForCausalLM(RoutedCausalLMForward, Qwen2MoePreTrainedModel, Genera
     def __init__(self, config):
         super().__init__(config)
         self.router_aux_loss_coef = config.router_aux_loss_coef
-        self.num_experts = config.num_experts
-        self.num_experts_per_tok = config.num_experts_per_tok
+        self.num_experts = config.experts
+        self.num_experts_per_tok = config.experts_per_token
         self.model = Qwen2MoeModel(config)
         self.vocab_size = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
@@ -213,19 +213,19 @@ class Qwen2MoeForCausalLM(RoutedCausalLMForward, Qwen2MoePreTrainedModel, Genera
 class Qwen2MoeForSequenceClassification(GenericForSequenceClassification, Qwen2MoePreTrainedModel):
     def __init__(self, config):
         Qwen2MoePreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.model = Qwen2MoeModel(config)
-        self.score = nn.Linear(config.hidden_size, config.num_labels, bias=False)
+        self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
 class Qwen2MoeForTokenClassification(GenericForTokenClassification, Qwen2MoePreTrainedModel):
     def __init__(self, config):
         Qwen2MoePreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.model = Qwen2MoeModel(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
-        self.score = nn.Linear(config.hidden_size, config.num_labels)
+        self.score = nn.Linear(config.hidden_size, config.labels)
         self.post_init()
 
 

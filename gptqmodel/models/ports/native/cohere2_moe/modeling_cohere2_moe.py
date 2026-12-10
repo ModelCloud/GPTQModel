@@ -53,7 +53,7 @@ class Cohere2MoeExperts(nn.Module):
         super().__init__()
         self.hidden_dim = config.hidden_size
         self.intermediate_dim = config.intermediate_size
-        self.num_experts = config.num_experts
+        self.num_experts = config.experts
         self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, 2 * self.intermediate_dim, self.hidden_dim))
         self.down_proj = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
         self.act_fn = ACT2FN[config.hidden_act]
@@ -72,9 +72,9 @@ class Cohere2MoeExperts(nn.Module):
 class Cohere2MoeTopKRouter(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.weight = nn.Parameter(torch.empty(config.num_experts, config.hidden_size))
-        self.top_k = config.num_experts_per_tok
-        self.num_experts = config.num_experts
+        self.weight = nn.Parameter(torch.empty(config.experts, config.hidden_size))
+        self.top_k = config.experts_per_token
+        self.num_experts = config.experts
         self.expert_selection_fn = config.expert_selection_fn
         self.norm_topk_prob = config.norm_topk_prob
 
@@ -95,7 +95,7 @@ class Cohere2MoeTopKRouter(nn.Module):
 class Cohere2MoeSparseMoeBlock(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.num_shared_experts = config.num_shared_experts
+        self.num_shared_experts = config.shared_experts
         self.shared_expert_combination_strategy = config.shared_expert_combination_strategy
         self.gate = Cohere2MoeTopKRouter(config)
         self.experts = Cohere2MoeExperts(config)

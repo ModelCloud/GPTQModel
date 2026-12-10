@@ -338,7 +338,7 @@ class NanbeigeHyperConnectionModule(nn.Module):
         self.enable_h_res_identity = config.enable_h_res_identity
         self.mhc_identity_nohresparam = config.mhc_identity_nohresparam
         self.num_residual_streams = (
-            config.num_residual_streams if num_residual_streams is None else num_residual_streams
+            config.residual_streams if num_residual_streams is None else num_residual_streams
         )
         self.hidden_size = config.hidden_size
         self.sinkhorn_iterations = config.mhc_sinkhorn_iterations
@@ -805,9 +805,9 @@ class NanbeigeAttention(nn.Module):
             )
         self.attention_dropout = config.attention_dropout
         self.hidden_size = config.hidden_size
-        self.num_heads = config.num_attention_heads
+        self.num_heads = config.attention_heads
         self.head_dim = config.head_dim
-        self.num_key_value_heads = config.num_key_value_heads
+        self.num_key_value_heads = config.key_value_heads
         self.num_key_value_groups = self.num_heads // self.num_key_value_heads
         self.max_position_embeddings = config.max_position_embeddings
         self.rope_theta = config.rope_theta
@@ -1013,7 +1013,7 @@ class NanbeigeDecoderLayer(GradientCheckpointingLayer):
         return middle_start <= self.layer_idx < middle_end
 
     def _get_layer_num_residual_streams(self) -> int:
-        num_residual_streams = self.config.num_residual_streams
+        num_residual_streams = self.config.residual_streams
         double_stream_position = self.config.mhc_double_stream_position_for_loop
         if double_stream_position is None:
             return num_residual_streams
@@ -1178,7 +1178,7 @@ class NanbeigeModel(NanbeigePreTrainedModel):
         loop_weights = self.config.loop_loss_weights
         if loop_weights is not None and len(loop_weights) > 0:
             return len(loop_weights) + 1
-        return self.config.num_loops
+        return self.config.loops
 
     def _get_layer_order(self) -> List[int]:
         if self.config.enable_double_loop_split:
@@ -1198,7 +1198,7 @@ class NanbeigeModel(NanbeigePreTrainedModel):
         layer = self.layers[layer_idx]
         if hasattr(layer, "get_num_residual_streams"):
             return layer.get_num_residual_streams()
-        return self.config.num_residual_streams
+        return self.config.residual_streams
 
     def _convert_hyper_connection_streams(self, hidden_states: torch.Tensor, target_layer_idx: int) -> torch.Tensor:
         return NanbeigeHyperConnectionModule.convert_stream_count(

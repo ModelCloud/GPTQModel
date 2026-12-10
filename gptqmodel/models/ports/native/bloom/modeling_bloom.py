@@ -61,7 +61,7 @@ class BloomAttention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_heads = config.n_head
+        self.num_heads = config.attention_heads
         self.head_dim = config.hidden_size // self.num_heads
         self.query_key_value = nn.Linear(config.hidden_size, config.hidden_size * 3)
         self.dense = nn.Linear(config.hidden_size, config.hidden_size)
@@ -166,7 +166,7 @@ class BloomModel(BloomPreTrainedModel):
         padding = (
             attention_mask if attention_mask is not None else hidden.new_ones(hidden.size(0), hidden.size(1) + offset)
         )
-        alibi = build_alibi_tensor(padding, self.config.n_head, hidden.dtype)
+        alibi = build_alibi_tensor(padding, self.config.attention_heads, hidden.dtype)
         for layer in self.h:
             hidden = layer(hidden, attention_mask=mask, layer_past=cache, alibi=alibi, **kwargs)
         return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=self.ln_f(hidden), cache=cache)
@@ -191,9 +191,9 @@ class BloomForSequenceClassification(GenericForSequenceClassification, BloomPreT
 
     def __init__(self, config):
         BloomPreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.transformer = BloomModel(config)
-        self.score = nn.Linear(config.hidden_size, config.num_labels, bias=False)
+        self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
@@ -202,10 +202,10 @@ class BloomForTokenClassification(GenericForTokenClassification, BloomPreTrained
 
     def __init__(self, config):
         BloomPreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.transformer = BloomModel(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
-        self.classifier = nn.Linear(config.hidden_size, config.num_labels)
+        self.classifier = nn.Linear(config.hidden_size, config.labels)
         self.post_init()
 
     @property
@@ -218,7 +218,7 @@ class BloomForQuestionAnswering(GenericForQuestionAnswering, BloomPreTrainedMode
 
     def __init__(self, config):
         BloomPreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.transformer = BloomModel(config)
         self.qa_outputs = nn.Linear(config.hidden_size, 2)
         self.post_init()

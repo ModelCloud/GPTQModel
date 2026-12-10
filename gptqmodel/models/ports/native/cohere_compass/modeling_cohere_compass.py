@@ -248,7 +248,7 @@ class CohereCompassVisionRotaryEmbedding(nn.Module):
 
     @staticmethod
     def compute_axial_rope_parameters(config, **kwargs):
-        width = config.hidden_size // config.num_heads // 2
+        width = config.hidden_size // config.attention_heads // 2
         return (
             config.rope_parameters["rope_theta"] ** (torch.arange(0, width, 2, dtype=torch.float32) / width)
         ).reciprocal(), 1.0
@@ -276,7 +276,7 @@ class CohereCompassVisionAttention(nn.Module):
         super().__init__()
         self.config = config
         self.dim = config.hidden_size
-        self.num_heads = config.num_heads
+        self.num_heads = config.attention_heads
         self.head_dim = self.dim // self.num_heads
         self.scaling = self.head_dim**-0.5
         self.num_key_value_groups = 1
@@ -341,11 +341,11 @@ class CohereCompassVisionModel(CohereCompassPreTrainedModel):
         self.spatial_merge_size = config.spatial_merge_size
         self.spatial_merge_unit = self.spatial_merge_size**2
         self.patch_size = config.patch_size
-        self.num_grid_per_side = isqrt(config.num_position_embeddings)
+        self.num_grid_per_side = isqrt(config.position_embeddings)
         self.interpolation_mode = "bilinear"
         self.interpolation_align_corners = True
         self.patch_embed = CohereCompassVisionPatchEmbed(config)
-        self.pos_embed = nn.Embedding(config.num_position_embeddings, config.hidden_size)
+        self.pos_embed = nn.Embedding(config.position_embeddings, config.hidden_size)
         self.rotary_emb = CohereCompassVisionRotaryEmbedding(config)
         self.blocks = nn.ModuleList(CohereCompassVisionBlock(config) for _ in range(config.layers_hidden))
         self.merger = CohereCompassVisionPatchMerger(config)
@@ -641,7 +641,7 @@ class CohereCompassTextForSequenceClassification(CohereCompassPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.model = CohereCompassTextModel(config)
-        self.score = nn.Linear(config.hidden_size, config.num_labels, bias=False)
+        self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
         self.post_init()
 
     @can_return_tuple

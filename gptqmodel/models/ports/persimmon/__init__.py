@@ -36,7 +36,7 @@ class PersimmonAttention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = index
-        self.head_dim = config.hidden_size // config.num_attention_heads
+        self.head_dim = config.hidden_size // config.attention_heads
         self.num_key_value_groups = 1
         self.is_causal = True
         self.query_key_value = nn.Linear(config.hidden_size, 3 * config.hidden_size)

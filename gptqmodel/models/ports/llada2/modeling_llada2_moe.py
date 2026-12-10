@@ -124,8 +124,8 @@ class LLaDA2MoeGate(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.top_k = config.num_experts_per_tok
-        self.num_experts = config.num_experts
+        self.top_k = config.experts_per_token
+        self.num_experts = config.experts
         self.block_size = config.block_size
         self.expert_capacity = config.expert_capacity
         self.n_group = config.n_group
@@ -191,19 +191,19 @@ class LLaDA2MoeSparseMoeBlock(nn.Module):
     def __init__(self, config: LLaDA2MoeConfig):
         super().__init__()
         self.config = config
-        self.num_experts_per_tok = config.num_experts_per_tok
+        self.num_experts_per_tok = config.experts_per_token
         self._setup_experts()
         self.gate = LLaDA2MoeGate(config)
-        if config.num_shared_experts is not None:
+        if config.shared_experts is not None:
             self.shared_experts = LLaDA2MoeMLP(
-                config=config, intermediate_size=config.moe_intermediate_size * config.num_shared_experts
+                config=config, intermediate_size=config.moe_intermediate_size * config.shared_experts
             )
 
     def _setup_experts(self):
         self.experts = nn.ModuleList(
             [
                 LLaDA2MoeMLP(config=self.config, intermediate_size=self.config.moe_intermediate_size)
-                for _ in range(self.config.num_experts)
+                for _ in range(self.config.experts)
             ]
         )
 
@@ -222,7 +222,7 @@ class LLaDA2MoeSparseMoeBlock(nn.Module):
             y = y.to(hidden_states.dtype).view(bsz, seq_len, h)
         else:
             y = self.moe_infer(hidden_states, topk_idx, topk_weight).view(bsz, seq_len, h)
-        if self.config.num_shared_experts is not None:
+        if self.config.shared_experts is not None:
             y = y + self.shared_experts(identity)
         return (y, (router_logits.view(bsz, seq_len, -1), topk_idx.view(bsz, seq_len, -1)))
 
@@ -266,9 +266,9 @@ class LLaDA2MoeAttention(nn.Module):
         self.layer_idx = layer_idx
         self.attention_dropout = config.attention_dropout
         self.hidden_size = config.hidden_size
-        self.num_heads = config.num_attention_heads
+        self.num_heads = config.attention_heads
         self.head_dim = config.head_dim
-        self.num_key_value_heads = config.num_key_value_heads
+        self.num_key_value_heads = config.key_value_heads
         self.num_key_value_groups = self.num_heads // self.num_key_value_heads
         self.scaling = self.head_dim ** (-0.5)
         # Diffusion decoding: visibility comes entirely from the prepared (block) mask.
@@ -331,7 +331,7 @@ class LLaDA2MoeDecoderLayer(GradientCheckpointingLayer):
         self.attention = LLaDA2MoeAttention(config=config, layer_idx=layer_idx)
         self.mlp = (
             LLaDA2MoeSparseMoeBlock(config)
-            if config.num_experts is not None and layer_idx >= config.first_k_dense_replace
+            if config.experts is not None and layer_idx >= config.first_k_dense_replace
             else LLaDA2MoeMLP(config=config, intermediate_size=config.intermediate_size)
         )
         self.input_layernorm = LLaDA2MoeRMSNorm(config.hidden_size, eps=config.rms_norm_eps)

@@ -175,7 +175,7 @@ class WhisperEncoder(WhisperPreTrainedModel):
         self.dropout = config.dropout
         self.layerdrop = config.encoder_layerdrop
         self.max_source_positions = config.max_source_positions
-        self.conv1 = nn.Conv1d(config.num_mel_bins, config.d_model, 3, padding=1)
+        self.conv1 = nn.Conv1d(config.mel_bins, config.d_model, 3, padding=1)
         self.conv2 = nn.Conv1d(config.d_model, config.d_model, 3, stride=2, padding=1)
         self.embed_positions = nn.Embedding(config.max_source_positions, config.d_model)
         self.embed_positions.requires_grad_(False)
@@ -388,7 +388,7 @@ class WhisperForAudioClassification(WhisperPreTrainedModel):
             count = config.layers_hidden + 1
             self.layer_weights = nn.Parameter(torch.full((count,), 1 / count))
         self.projector = nn.Linear(config.d_model, config.classifier_proj_size)
-        self.classifier = nn.Linear(config.classifier_proj_size, config.num_labels)
+        self.classifier = nn.Linear(config.classifier_proj_size, config.labels)
         self.post_init()
 
     def freeze_encoder(self):

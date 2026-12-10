@@ -146,7 +146,7 @@ class Dots3NoteExperts(mla.DeepseekV3Experts):
     def __init__(self, config):
         nn.Module.__init__(self)
         self.config = config
-        self.num_experts = config.num_local_experts
+        self.num_experts = config.local_experts
         self.hidden_dim = config.hidden_size
         self.intermediate_dim = config.moe_intermediate_size
         self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, 2 * self.intermediate_dim, self.hidden_dim))
@@ -159,7 +159,7 @@ class Dots3NoteTextTopkRouter(mla.DeepseekV3TopkRouter):
         super().__init__(config)
         self.num_group = config.n_group
         self.topk_group = config.topk_group
-        self.top_k = config.num_experts_per_tok
+        self.top_k = config.experts_per_token
 
 
 class Dots3NoteTextMoE(mla.DeepseekV3MoE):
@@ -401,7 +401,7 @@ class Dots3NoteAudioModel(Dots3NoteAudioPreTrainedModel):
 class Dots3NoteVisionPatchEmbed(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.proj = nn.Conv2d(config.num_channels, config.hidden_size, config.patch_size, config.patch_size)
+        self.proj = nn.Conv2d(config.channels, config.hidden_size, config.patch_size, config.patch_size)
         self.norm = Dots3NoteRMSNorm(config.hidden_size, config.rms_norm_eps)
 
     def forward(self, pixel_values):
@@ -420,7 +420,7 @@ class Dots3NoteVisionRotaryEmbedding(nn.Module):
 
     @staticmethod
     def compute_axial_rope_parameters(config, **kwargs):
-        width = config.hidden_size // config.num_attention_heads // 2
+        width = config.hidden_size // config.attention_heads // 2
         freq = 1.0 / (config.rope_parameters["rope_theta"] ** (torch.arange(0, width, 2).float() / width))
         return freq, 1.0
 
@@ -434,7 +434,7 @@ class Dots3NoteVisionAttention(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.num_heads = config.num_attention_heads
+        self.num_heads = config.attention_heads
         self.head_dim = config.hidden_size // self.num_heads
         self.qkv = nn.Linear(config.hidden_size, 3 * config.hidden_size, bias=config.attention_bias)
         self.proj = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
@@ -469,8 +469,8 @@ class Dots3NoteVisionMLP(mla.DeepseekV3MLP):
 class Dots3NoteVisionTopKRouter(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.weight = nn.Parameter(torch.zeros(config.num_local_experts, config.hidden_size))
-        self.top_k = config.num_experts_per_tok
+        self.weight = nn.Parameter(torch.zeros(config.local_experts, config.hidden_size))
+        self.top_k = config.experts_per_token
         self.router_scaling_factor = config.router_scaling_factor
 
     def forward(self, hidden_states, e_score_correction_bias):
@@ -486,7 +486,7 @@ class Dots3NoteVisionMoE(nn.Module):
         super().__init__()
         self.experts = Dots3NoteExperts(config)
         self.gate = Dots3NoteVisionTopKRouter(config)
-        self.register_buffer("e_score_correction_bias", torch.zeros(config.num_local_experts))
+        self.register_buffer("e_score_correction_bias", torch.zeros(config.local_experts))
 
     def forward(self, hidden_states):
         _, weights, indices = self.gate(hidden_states, self.e_score_correction_bias)

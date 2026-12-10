@@ -46,11 +46,11 @@ class PhimoeExperts(mixtral.MixtralExperts):
 
 class PhimoeTopKRouter(nn.Linear):
     def __init__(self, config):
-        super().__init__(config.hidden_size, config.num_local_experts, bias=False)
+        super().__init__(config.hidden_size, config.local_experts, bias=False)
         self.router_jitter_noise = config.router_jitter_noise
         self.input_jitter_noise = config.input_jitter_noise
-        self.top_k = config.num_experts_per_tok
-        self.num_experts = config.num_local_experts
+        self.top_k = config.experts_per_token
+        self.num_experts = config.local_experts
 
     def forward(self, hidden_states):
         logits = super().forward(hidden_states)

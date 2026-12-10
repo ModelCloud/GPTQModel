@@ -17,8 +17,8 @@ from .configuration_mixtral import MixtralConfig
 class MixtralTopKRouter(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.top_k = config.num_experts_per_tok
-        self.weight = nn.Parameter(torch.empty(config.num_local_experts, config.hidden_size))
+        self.top_k = config.experts_per_token
+        self.weight = nn.Parameter(torch.empty(config.local_experts, config.hidden_size))
 
     def forward(self, hidden_states):
         logits = nn.functional.linear(hidden_states.reshape(-1, self.weight.shape[1]), self.weight)
@@ -32,7 +32,7 @@ class MixtralTopKRouter(nn.Module):
 class MixtralExperts(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.num_experts = config.num_local_experts
+        self.num_experts = config.local_experts
         self.hidden_dim = config.hidden_size
         self.intermediate_dim = config.intermediate_size
         self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, 2 * self.intermediate_dim, self.hidden_dim))
@@ -150,8 +150,8 @@ class MixtralForCausalLM(MixtralPreTrainedModel, mistral.MistralForCausalLM):
                                                              vocab_size=self.vocab_size, **kwargs)
         aux_loss = None
         if output_router_logits:
-            aux_loss = load_balancing_loss_func(out.router_logits, self.config.num_local_experts,
-                                                self.config.num_experts_per_tok, attention_mask)
+            aux_loss = load_balancing_loss_func(out.router_logits, self.config.local_experts,
+                                                self.config.experts_per_token, attention_mask)
             if loss is not None:
                 loss = loss + self.config.router_aux_loss_coef * aux_loss.to(loss.device)
         return MoeCausalLMOutputWithPast(loss=loss, aux_loss=aux_loss, logits=logits, cache=out.cache,

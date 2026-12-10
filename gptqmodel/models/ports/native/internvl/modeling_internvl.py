@@ -42,7 +42,7 @@ class InternVLVisionPatchEmbeddings(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.projection = nn.Conv2d(
-            config.num_channels, config.hidden_size, config.patch_size, stride=config.patch_size
+            config.channels, config.hidden_size, config.patch_size, stride=config.patch_size
         )
 
     def forward(self, pixel_values):
@@ -88,7 +88,7 @@ class InternVLVisionAttention(nn.Module):
         super().__init__()
         self.config = config
         d = config.hidden_size
-        self.head_dim = d // config.num_attention_heads
+        self.head_dim = d // config.attention_heads
         self.is_causal = False
         self.num_key_value_groups = 1
         self.q_proj = nn.Linear(d, d, bias=config.attention_bias)

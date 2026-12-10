@@ -158,9 +158,9 @@ class Spark2_5Attention(nn.Module):
         self.layer_idx = layer_idx
         self.attention_dropout = config.attention_dropout
         self.hidden_size = config.hidden_size
-        self.num_heads = config.num_attention_heads
+        self.num_heads = config.attention_heads
         self.head_dim = config.head_dim
-        self.num_key_value_heads = config.num_key_value_heads
+        self.num_key_value_heads = config.key_value_heads
         self.num_key_value_groups = self.num_heads // self.num_key_value_heads
         self.scaling = 1.0 / math.sqrt(self.head_dim)
         self.headwise_attn_output_gate = config.headwise_attn_output_gate

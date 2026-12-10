@@ -58,13 +58,13 @@ class Phi3Attention(nn.Module):
         self.layer_idx = layer_idx
         width = config.hidden_size
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
-        q_width = self.head_dim * config.num_attention_heads
-        kv_width = self.head_dim * config.num_key_value_heads
-        self.num_key_value_heads = config.num_key_value_heads
+        q_width = self.head_dim * config.attention_heads
+        kv_width = self.head_dim * config.key_value_heads
+        self.num_key_value_heads = config.key_value_heads
         self.o_proj = nn.Linear(q_width, width, bias=False)
         self.qkv_proj = nn.Linear(width, q_width + 2 * kv_width, bias=False)
 
@@ -72,7 +72,7 @@ class Phi3Attention(nn.Module):
         batch, length = hidden_states.shape[:2]
         qkv = self.qkv_proj(hidden_states).reshape(batch, length, -1, self.head_dim).transpose(1, 2)
         query, key, value = qkv.split(
-            [self.config.num_attention_heads, self.num_key_value_heads, self.num_key_value_heads], dim=1
+            [self.config.attention_heads, self.num_key_value_heads, self.num_key_value_heads], dim=1
         )
         query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
         if cache is not None:
@@ -247,19 +247,19 @@ class Phi3ForCausalLM(SlicedCausalLMForward, Phi3PreTrainedModel, GenerationMixi
 class Phi3ForSequenceClassification(GenericForSequenceClassification, Phi3PreTrainedModel):
     def __init__(self, config):
         Phi3PreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.model = Phi3Model(config)
-        self.score = nn.Linear(config.hidden_size, config.num_labels, bias=False)
+        self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
 class Phi3ForTokenClassification(GenericForTokenClassification, Phi3PreTrainedModel):
     def __init__(self, config):
         Phi3PreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.model = Phi3Model(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
-        self.score = nn.Linear(config.hidden_size, config.num_labels)
+        self.score = nn.Linear(config.hidden_size, config.labels)
         self.post_init()
 
 

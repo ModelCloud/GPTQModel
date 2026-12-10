@@ -104,17 +104,17 @@ class BrumbyAttention(nn.Module):
         self.head_dim = config.head_dim
         self.scaling = self.head_dim**-0.5
         self.q_proj = nn.Linear(
-            config.hidden_size, config.num_attention_heads * self.head_dim, bias=config.attention_bias
+            config.hidden_size, config.attention_heads * self.head_dim, bias=config.attention_bias
         )
         self.k_proj = nn.Linear(
-            config.hidden_size, config.num_key_value_heads * self.head_dim, bias=config.attention_bias
+            config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias
         )
         self.v_proj = nn.Linear(
-            config.hidden_size, config.num_key_value_heads * self.head_dim, bias=config.attention_bias
+            config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias
         )
-        self.g_proj = nn.Linear(config.hidden_size, config.num_key_value_heads, bias=config.attention_bias)
+        self.g_proj = nn.Linear(config.hidden_size, config.key_value_heads, bias=config.attention_bias)
         self.o_proj = nn.Linear(
-            config.num_attention_heads * self.head_dim, config.hidden_size, bias=config.attention_bias
+            config.attention_heads * self.head_dim, config.hidden_size, bias=config.attention_bias
         )
         self.q_norm = BrumbyRMSNorm(self.head_dim, config.rms_norm_eps)
         self.k_norm = BrumbyRMSNorm(self.head_dim, config.rms_norm_eps)

@@ -8,7 +8,7 @@ from ..native.roberta.modeling_roberta import RobertaSelfAttention, eager_attent
 
 
 def sinusoidal_positions(config):
-    width = config.hidden_size // config.num_attention_heads
+    width = config.hidden_size // config.attention_heads
     inverse = 10000.0 ** (-torch.arange(0, width, 2, dtype=torch.float) / width)
     angles = torch.outer(torch.arange(config.max_position_embeddings, dtype=torch.float), inverse)
     result = nn.Embedding.from_pretrained(

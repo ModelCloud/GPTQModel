@@ -121,7 +121,7 @@ class _IndexedAttention(nn.Module):
     def __init__(self, config, idx):
         super().__init__()
         self.layer_idx = idx
-        self.num_heads = config.num_attention_heads
+        self.num_heads = config.attention_heads
         self.qk_nope_head_dim = config.qk_nope_head_dim
         self.qk_rope_head_dim = config.qk_rope_head_dim
         self.kv_lora_rank = config.kv_lora_rank

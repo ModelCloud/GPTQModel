@@ -6,6 +6,7 @@ from .configuration_deepseek import DeepseekV2Config
 
 
 class VisionEncoderConfig(ModelingConfig):
+    attribute_map = {"num_hidden_layers": "layers", "num_attention_heads": "heads"}
     model_type: str = "vision"
 
     model_name: str = "siglip_large_patch16_384"

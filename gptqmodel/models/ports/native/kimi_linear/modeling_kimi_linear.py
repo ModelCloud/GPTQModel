@@ -55,7 +55,7 @@ class KimiLinearAttention(DeepseekV3Attention):
     def __init__(self, config, layer_idx):
         nn.Module.__init__(self)
         self.config, self.layer_idx = config, layer_idx
-        self.num_heads = config.num_attention_heads
+        self.num_heads = config.attention_heads
         self.num_key_value_groups = 1
         self.qk_nope_head_dim = config.qk_nope_head_dim
         self.qk_rope_head_dim = config.qk_rope_head_dim
@@ -170,7 +170,7 @@ class KimiLinearTopkRouter(DeepseekV3TopkRouter):
         cfg = self.config
         logits = F.linear(hidden_states.reshape(-1, cfg.hidden_size).float(), self.weight.float())
         scores = logits.sigmoid()
-        grouped = (scores + self.e_score_correction_bias).reshape(logits.size(0), cfg.num_expert_group, -1)
+        grouped = (scores + self.e_score_correction_bias).reshape(logits.size(0), cfg.expert_group, -1)
         rank = grouped.topk(2, -1).values.sum(-1)
         keep = torch.zeros_like(rank, dtype=torch.bool).scatter_(
             1, rank.topk(cfg.topk_group, sorted=False).indices, True
@@ -178,7 +178,7 @@ class KimiLinearTopkRouter(DeepseekV3TopkRouter):
         ids = (
             grouped.masked_fill(~keep.unsqueeze(-1), 0)
             .reshape_as(scores)
-            .topk(cfg.num_experts_per_token, sorted=False)
+            .topk(cfg.experts_per_token, sorted=False)
             .indices
         )
         weights = scores.gather(-1, ids)
@@ -192,7 +192,7 @@ class KimiLinearMoE(nn.Module):
         super().__init__()
         self.experts = DeepseekV3Experts(config)
         self.gate = KimiLinearTopkRouter(config)
-        self.shared_experts = DeepseekV3MLP(config, config.moe_intermediate_size * config.num_shared_experts)
+        self.shared_experts = DeepseekV3MLP(config, config.moe_intermediate_size * config.shared_experts)
 
     def forward(self, state):
         _, weights, indices = self.gate(state)

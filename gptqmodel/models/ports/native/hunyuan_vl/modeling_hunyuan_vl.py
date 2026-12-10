@@ -86,7 +86,7 @@ class HunYuanVLVisionPatchEmbed(nn.Module):
         super().__init__()
         self.config = config
         p = config.patch_size
-        self.patch_embedding = nn.Conv2d(config.num_channels, config.hidden_size, p, stride=p)
+        self.patch_embedding = nn.Conv2d(config.channels, config.hidden_size, p, stride=p)
         self.position_embedding = nn.Embedding(config.max_vit_seq_len + 1, config.hidden_size)
 
     def forward(self, pixel_values, grid_thw):
@@ -105,14 +105,14 @@ class HunYuanVLVisionAttention(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.head_dim = config.hidden_size // config.num_attention_heads
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
+        self.head_dim = config.hidden_size // config.attention_heads
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = False
         width = config.hidden_size
         self.q_proj = nn.Linear(width, width)
-        self.k_proj = nn.Linear(width, self.head_dim * config.num_key_value_heads)
-        self.v_proj = nn.Linear(width, self.head_dim * config.num_key_value_heads)
+        self.k_proj = nn.Linear(width, self.head_dim * config.key_value_heads)
+        self.v_proj = nn.Linear(width, self.head_dim * config.key_value_heads)
         self.o_proj = nn.Linear(width, width)
 
     def forward(self, hidden_states, cu_seqlens, **kwargs):

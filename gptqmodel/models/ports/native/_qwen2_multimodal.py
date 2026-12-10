@@ -430,8 +430,8 @@ class ConditionalGeneration(Qwen2PreTrainedModel, GenerationMixin):
             text_config = self.config.text_config
             auxiliary_loss = self.router_auxiliary_loss(
                 output.router_logits,
-                text_config.num_experts,
-                text_config.num_experts_per_tok,
+                text_config.experts,
+                text_config.experts_per_token,
                 attention_mask,
             )
             if loss is not None:

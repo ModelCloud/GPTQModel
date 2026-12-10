@@ -116,8 +116,8 @@ class DeepseekVLV2ForCausalLM(DeepseekVLV2PreTrainedModel, GenerationMixin):
             img_size=vision_config.image_size,
             patch_size=vision_config.patch_size,
             embed_dim=vision_config.width,
-            depth=vision_config.layers,
-            num_heads=vision_config.heads,
+            depth=vision_config.layers_hidden,
+            num_heads=vision_config.attention_heads,
             mlp_ratio=vision_config.mlp_ratio,
             class_token=vision_config.class_token,
             global_pool=vision_config.global_pool,
@@ -125,7 +125,7 @@ class DeepseekVLV2ForCausalLM(DeepseekVLV2PreTrainedModel, GenerationMixin):
             weight_init=vision_config.weight_init,
             num_classes=0,
             deterministic=vision_config.deterministic,
-            num_recomputing_layers=vision_config.num_recomputing_layers,
+            num_recomputing_layers=vision_config.recomputing_layers,
         )
 
         # ----------- vl projector ------------

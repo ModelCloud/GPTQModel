@@ -43,7 +43,7 @@ class HunYuanMoEV1Experts(GatedExpertsForward, nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.num_experts = config.num_experts
+        self.num_experts = config.experts
         self.hidden_dim = config.hidden_size
         self.intermediate_dim = config.intermediate_size
         self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, 2 * self.intermediate_dim, self.hidden_dim))
@@ -54,7 +54,7 @@ class HunYuanMoEV1Experts(GatedExpertsForward, nn.Module):
 class HunYuanMoEV1Gate(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.wg = nn.Linear(config.hidden_size, config.num_experts, bias=False, dtype=torch.float32)
+        self.wg = nn.Linear(config.hidden_size, config.experts, bias=False, dtype=torch.float32)
         self.top_k = config.moe_topk[layer_idx] if isinstance(config.moe_topk, list) else config.moe_topk
 
     def forward(self, x):
@@ -220,7 +220,7 @@ class HunYuanMoEV1ForCausalLM(HunYuanMoEV1PreTrainedModel, GenerationMixin):
 class HunYuanMoEV1ForSequenceClassification(GenericForSequenceClassification, HunYuanMoEV1PreTrainedModel):
     def __init__(self, config):
         HunYuanMoEV1PreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.model = HunYuanMoEV1Model(config)
         self.score = nn.Linear(config.hidden_size, self.num_labels, bias=False)
         self.post_init()

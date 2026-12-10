@@ -25,7 +25,7 @@ class VisionEmbeddings(nn.Module):
         self.embed_dim = config.hidden_size
         self.patch_size = config.patch_size
         self.num_patches_per_side = config.image_size // config.patch_size
-        self.patch_embedding = nn.Conv2d(config.num_channels, config.hidden_size,
+        self.patch_embedding = nn.Conv2d(config.channels, config.hidden_size,
                                          config.patch_size, stride=config.patch_size)
         self.position_embedding = nn.Embedding(self.num_patches_per_side ** 2, config.hidden_size)
 

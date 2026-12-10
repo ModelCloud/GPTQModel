@@ -41,7 +41,7 @@ class FuyuModel(LlamaPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.language_model = PersimmonModel(config.text_config)
-        self.vision_embed_tokens = nn.Linear(config.num_channels * config.patch_size**2,
+        self.vision_embed_tokens = nn.Linear(config.channels * config.patch_size**2,
                                              config.text_config.hidden_size)
         self.post_init()
 

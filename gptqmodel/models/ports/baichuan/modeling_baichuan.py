@@ -117,7 +117,7 @@ class BaichuanModel(BaichuanPreTrainedModel):
         # attention input can be corrected and retried with the same Cache.
         alibi = self.config.position_embedding_type == "alibi"
         allowed = document_mask(hidden_states, length, past, attention_mask, alibi)
-        mask = attention_bias(hidden_states, allowed, self.config.num_attention_heads if alibi else None,
+        mask = attention_bias(hidden_states, allowed, self.config.attention_heads if alibi else None,
                               relative_positions=positions if self.training else None)
         active_cache = (cache if cache is not None else DynamicCache(config=self.config)) if use_cache else None
         all_hidden, all_attn = (() if output_hidden_states else None), (() if output_attentions else None)

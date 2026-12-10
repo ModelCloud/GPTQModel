@@ -45,7 +45,7 @@ class MiniMaxM2TopKRouter(MixtralTopKRouter):
 class MiniMaxM2SparseMoeBlock(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.register_buffer("e_score_correction_bias", torch.zeros(config.num_local_experts))
+        self.register_buffer("e_score_correction_bias", torch.zeros(config.local_experts))
         self.gate = MiniMaxM2TopKRouter(config)
         self.experts = MixtralExperts(config)
         self.jitter_noise = config.router_jitter_noise
@@ -66,11 +66,11 @@ class MiniMaxM2Attention(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
-        q_width = config.num_attention_heads * self.head_dim
-        kv_width = config.num_key_value_heads * self.head_dim
+        q_width = config.attention_heads * self.head_dim
+        kv_width = config.key_value_heads * self.head_dim
         self.q_proj = nn.Linear(config.hidden_size, q_width, bias=False)
         self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=False)
         self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=False)

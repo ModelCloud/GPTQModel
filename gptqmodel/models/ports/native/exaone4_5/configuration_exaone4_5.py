@@ -64,6 +64,7 @@ class Exaone4_5_VisionConfig(AxialVisionConfig, ModelingConfig):
 @strict
 class Exaone4_5_Config(ModelingConfig):
     model_type = "exaone4_5"
+    _subconfig_type_aliases = {"text_config": {"exaone4_5_text": "exaone4"}}
     sub_configs_defaults = {
         "vision_config": Exaone4_5_VisionConfig,
         "text_config": SubConfigSpec(config_class=AutoConfig, model_type="exaone4"),
@@ -75,12 +76,6 @@ class Exaone4_5_Config(ModelingConfig):
     video_token_id: int = 68
     tie_word_embeddings: bool = False
 
-    def __post_init__(self, **kwargs):
-        # BC: EXAONE 4.5 first released with the text model type as `exaone4_5_text`, now changed to `exaone4`
-        if isinstance(self.text_config, dict) and self.text_config["model_type"] == "exaone4_5_text":
-            self.text_config["model_type"] = "exaone4"
-
-        super().__post_init__(**kwargs)
 
 
 __all__ = ["Exaone4_5_Config", "Exaone4_5_VisionConfig"]

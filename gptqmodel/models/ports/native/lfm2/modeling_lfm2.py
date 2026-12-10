@@ -85,10 +85,10 @@ class Lfm2Attention(nn.Module):
         self.layer_idx = index
         self.head_dim = c.head_dim
         h = c.hidden_size
-        heads = c.num_attention_heads_per_layer[index]
+        heads = c.attention_heads_per_layer[index]
         q = heads * self.head_dim
-        kv = c.num_key_value_heads * self.head_dim
-        self.num_key_value_groups = heads // c.num_key_value_heads
+        kv = c.key_value_heads * self.head_dim
+        self.num_key_value_groups = heads // c.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
         self.sliding_window = (
