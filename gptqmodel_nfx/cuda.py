@@ -10,6 +10,7 @@ fails clearly on a ROCm build instead of silently running the HIP kernels.
 
 from __future__ import annotations
 
+import importlib.util
 from functools import lru_cache
 
 import torch
@@ -87,7 +88,8 @@ class NfxCudaLinear(NfxDeviceLinear):
     GEMV.  The dense copy is per-call and never cached.
     With ``fp64_mode="auto"``, CUDA 13.4+ can use dynamic fixed-point cuBLAS
     for Ada NF57 prefill with K and N in {4096, 8192} at M>=256 or M=64 with bias.
-    Large NF57 projections decode output rows in panels. Select ``"native"`` for
+    At M=64, K=N=8192, auto can use exact signed INT8 digit products on
+    Ada for finite, eligible inputs. Large NF57 projections decode output rows in panels. Select ``"native"`` for
     native FP64 or ``"fixedpoint"`` to allow emulation on other shapes.
     Floating-point reduction order can differ.
     """
@@ -121,6 +123,26 @@ class NfxCudaLinear(NfxDeviceLinear):
                     rows = max(4, min(896, budget // (8 * self.in_features) // 4 * 4))
                     if self.out_features == 8192 and x.shape[0] == 64:
                         rows = min(rows, 768)
+                        if (
+                            self.fp64_mode == "auto" and self.in_features == 8192 and saved >= 52 * 2**20
+                            and torch.cuda.get_device_capability(x.device) == (8, 9)
+                            and not torch.cuda.is_current_stream_capturing()
+                            and not torch._C._are_functorch_transforms_active()
+                            and torch.autograd.forward_ad.unpack_dual(x).tangent is None
+                            and (self.bias is None or torch.autograd.forward_ad.unpack_dual(self.bias).tangent is None)
+                            and not (torch.is_grad_enabled() and (
+                                x.requires_grad or (self.bias is not None and self.bias.requires_grad)
+                            ))
+                            and importlib.util.find_spec("triton") is not None
+                        ):
+                            from ._cuda_fixedpoint import digit_linear
+
+                            result = digit_linear(self, x)
+                            if result is not None:
+                                return result
+                            # The rejected digit plan already reserved a 16 MiB
+                            # decoded panel. Reuse that segment on the fallback.
+                            rows = min(rows, 256)
                     return packed_linear(
                         x, self.packed, self.escapes, self.exp_base, self.bias,
                         self.load_kernel().decode57_bits, linear if fixedpoint else None,

@@ -4,6 +4,7 @@
 #include <ATen/cuda/CUDAContext.h>
 #include <c10/cuda/CUDAGuard.h>
 #include <cublas_v2.h>
+#include <cublasLt.h>
 #include <limits>
 #include <optional>
 
@@ -50,7 +51,38 @@ static std::optional<torch::Tensor> fixedpoint_mm(torch::Tensor x, torch::Tensor
 #endif
 }
 
+// Tensor-core products of signed base-128 digit planes, with zero workspace.
+static std::optional<torch::Tensor> digit_mm(torch::Tensor x, torch::Tensor weight) {
+  TORCH_CHECK(x.is_cuda() && x.device() == weight.device() && x.scalar_type() == at::kChar &&
+              weight.scalar_type() == at::kChar && x.is_contiguous() && weight.is_contiguous() &&
+              !x.is_neg() && !weight.is_neg() && x.dim() == 2 && weight.dim() == 2 &&
+              x.size(0) == 12 * 64 && weight.size(0) == 12 * 256 &&
+              x.size(1) == 8192 && weight.size(1) == 8192, "invalid NF57 digit matrices");
+  const c10::cuda::CUDAGuard guard(x.device());
+  const auto m = x.size(0), n = weight.size(0), k = x.size(1);
+  cublasLtMatmulDescOpaque_t desc;
+  cublasLtMatrixLayoutOpaque_t lhs, rhs, dst;
+  const auto transpose = CUBLAS_OP_T;
+  TORCH_CHECK(cublasLtMatmulDescInit(&desc, CUBLAS_COMPUTE_32I, CUDA_R_32I) == CUBLAS_STATUS_SUCCESS &&
+              cublasLtMatmulDescSetAttribute(&desc, CUBLASLT_MATMUL_DESC_TRANSA, &transpose,
+                                             sizeof(transpose)) == CUBLAS_STATUS_SUCCESS &&
+              cublasLtMatrixLayoutInit(&lhs, CUDA_R_8I, k, m, k) == CUBLAS_STATUS_SUCCESS &&
+              cublasLtMatrixLayoutInit(&rhs, CUDA_R_8I, k, n, k) == CUBLAS_STATUS_SUCCESS &&
+              cublasLtMatrixLayoutInit(&dst, CUDA_R_32I, n, m, n) == CUBLAS_STATUS_SUCCESS,
+              "could not initialize NF57 cuBLASLt integer GEMM");
+  const int32_t one = 1, zero = 0;
+  auto out = torch::empty({m, n}, x.options().dtype(torch::kInt32));
+  auto status = cublasLtMatmul(at::cuda::getCurrentCUDABlasLtHandle(), &desc, &one,
+                               weight.data_ptr(), &rhs, x.data_ptr(), &lhs, &zero,
+                               out.data_ptr(), &dst, out.data_ptr(), &dst, nullptr,
+                               nullptr, 0, c10::cuda::getCurrentCUDAStream().stream());
+  if (status == CUBLAS_STATUS_NOT_SUPPORTED || status == CUBLAS_STATUS_ARCH_MISMATCH) return {};
+  TORCH_CHECK(status == CUBLAS_STATUS_SUCCESS, "NF57 integer GEMM failed: ", cublasGetStatusString(status));
+  return out;
+}
+
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+  m.def("digit_mm", &digit_mm, "Zero-workspace NF57 integer GEMM");
   m.def("fixedpoint_mm", &fixedpoint_mm, "Dynamic fixed-point FP64 GEMM",
         py::arg("x"), py::arg("weight"), py::arg("out") = py::none());
 }

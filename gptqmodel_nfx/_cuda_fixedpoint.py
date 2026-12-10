@@ -16,7 +16,7 @@ def _module():
     return load(
         name="gptqmodel_nfx_cublas",
         sources=[str(source_root() / "nfx_cublas.cu")],
-        extra_ldflags=["-lcublas"],
+        extra_ldflags=["-lcublas", "-lcublasLt"],
         verbose=False,
     )
 
@@ -38,3 +38,17 @@ def linear(x, weight, bias, *, out=None, fixedpoint=True):
         return torch.nn.functional.linear(x, weight, bias)
     torch.mm(x, weight.T, out=out)
     return out if bias is None else out.add_(bias)
+
+
+def digit_linear(layer, x):
+    """Try exact 84-bit operand digits for the Ada M64, K=N=8192 projection."""
+    from ._nf57_digits import accumulate
+
+    invalid = x.new_zeros(1, dtype=torch.int32)
+    output = x.new_empty((64, 8192))
+    if not accumulate(layer, x.resolve_neg().contiguous(), output, invalid, 256,
+                      layer.load_kernel().decode57_bits, _module().digit_mm):
+        return None
+    if invalid.item():
+        return None
+    return output if layer.bias is None else output.add_(layer.bias)

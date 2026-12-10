@@ -161,3 +161,50 @@ def test_fixedpoint_strided_destination_preserves_neighbours():
         _module().fixedpoint_mm(torch._neg_view(x), w)
     torch.testing.assert_close(linear(torch._neg_view(x), w, None), -(x @ w.T))
     torch.testing.assert_close(linear(x, torch._neg_view(w), None), -(x @ w.T))
+
+
+def test_wide_digit_projection_and_range_fallback(monkeypatch):
+    from gptqmodel_nfx import _cuda_fixedpoint
+
+    if torch.cuda.get_device_capability() != (8, 9):
+        pytest.skip("wide exact digit dispatch requires Ada")
+    pytest.importorskip("triton")
+    rng = torch.Generator().manual_seed(7639)
+    w = torch.randn(8192, 8192, dtype=torch.float64, generator=rng)
+    w[0].zero_()
+    w[0, 0] = 1
+    layer = NfxCudaLinear.from_weight(w, device="cuda")
+    dense = w.cuda()
+    x = torch.randn(64, 8192, dtype=w.dtype, generator=rng).cuda()
+    digit_linear = _cuda_fixedpoint.digit_linear
+    accepted = []
+
+    def track(module, value):
+        result = digit_linear(module, value)
+        accepted.append(result is not None)
+        return result
+
+    monkeypatch.setattr(_cuda_fixedpoint, "digit_linear", track)
+    with torch.inference_mode():
+        y = layer(x)
+        if accepted != [True]:
+            pytest.skip("this cuBLASLt build has no zero-workspace integer plan")
+        torch.testing.assert_close(y, x @ dense.T, atol=7e-12, rtol=1e-12)
+        x[0, 0] = 2.0**-650
+        x[1, 0] = float("inf")
+        y = layer(x)
+        assert accepted == [True, False]
+        assert y[0, 0].item() == 2.0**-650
+        torch.testing.assert_close(y, x @ dense.T, atol=7e-12, rtol=1e-12, equal_nan=True)
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            layer(x)
+        torch.cuda.current_stream().wait_stream(stream)
+        calls_before_capture = len(accepted)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            captured = layer(x)
+        graph.replay()
+        assert len(accepted) == calls_before_capture
+        assert captured[0, 0].item() == 2.0**-650
