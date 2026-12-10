@@ -88,6 +88,17 @@ def test_exact_digits_and_native_fallback(monkeypatch, rows):
 
 @pytest.mark.parametrize("size", [4096, 8192])
 def test_m512_guarded_and_optional_blas_fallback(monkeypatch, size):
+    _check_guarded_and_optional_blas_fallback(monkeypatch, 512, size, size)
+
+
+@pytest.mark.parametrize(("m", "k", "n"), [
+    (64, 8192, 8192), (128, 8192, 4096), (256, 4096, 8192), (1024, 8192, 4096),
+])
+def test_wide_guarded_prefill(monkeypatch, m, k, n):
+    _check_guarded_and_optional_blas_fallback(monkeypatch, m, k, n)
+
+
+def _check_guarded_and_optional_blas_fallback(monkeypatch, m, k, n):
     pytest.importorskip("triton")
     from gptqmodel_nfx import _hip_fixedpoint
     from gptqmodel_nfx.device import pack_native_weight
@@ -97,16 +108,16 @@ def test_m512_guarded_and_optional_blas_fallback(monkeypatch, size):
     # Repeating a small set of rows preserves the escape table indices while
     # exercising the real 4096/8192 matrix shapes and the final output panel.
     rng = torch.Generator().manual_seed(103)
-    rows = torch.randn(16, size, dtype=torch.float64, generator=rng)
+    rows = torch.randn(16, k, dtype=torch.float64, generator=rng)
     rows[0].fill_(float.fromhex("0x1.fffffffffffffp+3"))
     rows[1].zero_()
     rows[1, :4] = torch.tensor([15.0, float.fromhex("0x1.0000000000001p-28"), -15.0, -2.0**-28],
                                dtype=torch.float64)
     packed, escapes, base = pack_native_weight(rows, "cuda")
-    bias = torch.zeros(size, dtype=rows.dtype, device="cuda")
+    bias = torch.zeros(n, dtype=rows.dtype, device="cuda")
     bias[2::16] = 3
-    layer = NfxHipLinear(packed.repeat(size // 16, 1), escapes, base, size, size, rows.dtype, bias)
-    x = torch.ones(512, size, dtype=rows.dtype, device="cuda")
+    layer = NfxHipLinear(packed.repeat(n // 16, 1), escapes, base, k, n, rows.dtype, bias)
+    x = torch.ones(m, k, dtype=rows.dtype, device="cuda")
     x[0].fill_(float.fromhex("0x1.fffffffffffffp+3"))
     x[1].zero_()
     x[1, -1] = -1
@@ -114,14 +125,14 @@ def test_m512_guarded_and_optional_blas_fallback(monkeypatch, size):
     x[2, :4] = 1
     independent = torch.nn.functional.linear(x, rows.cuda(), bias[:16])
     actual = layer(x)
-    assert torch.equal(actual[1], (-rows[:, -1].cuda() + bias[:16]).repeat(size // 16))
+    assert torch.equal(actual[1], (-rows[:, -1].cuda() + bias[:16]).repeat(n // 16))
     assert actual[2, 1].item() == 2.0**-80
-    expected_high = float.fromhex("0x1.fffffffffffffp+3")**2 * size
+    expected_high = float.fromhex("0x1.fffffffffffffp+3")**2 * k
     assert actual[0, 0].item() == expected_high
     torch.testing.assert_close(actual[:, -16:], independent, rtol=1e-13, atol=1e-11)
 
     # Missing library/algorithm and out-of-range values use native FP64
-    # panels, even when only the last input row is exceptional.
+    # arithmetic, even when only the last input row is exceptional.
     native_row = torch.nn.functional.linear(x[2:3], rows.cuda(), bias[:16])[0]
     x[-1, 1] = float("inf")
     actual = layer(x)

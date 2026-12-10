@@ -13,7 +13,7 @@ portable CUDA/HIP module:
 NF57 supports native double (``fp64_mode="native"``) and the
 two-limb / three-product double-double emulation from ``gptqmodel_nfx.mlx``
 (``fp64_mode="dd"``). On gfx1201, auto uses guarded exact INT8 digit products
-for 64, 256, 512 or 1024 rows at 4096 squared and 512 rows at 8192 squared.
+for measured batch sizes with projection widths of 4096 or 8192.
 """
 
 from __future__ import annotations
@@ -35,6 +35,14 @@ _loader = _ExtensionLoader()
 # "auto" uses native double.  See scripts/bench_nfx_hip.py.
 _DEFAULT_FP64_MODE = "native"
 _MODES = {"auto": 0, "native": 1, "dd": 2}
+
+# Measured gfx1201 prefill sizes keyed by (input width, output width).
+_DIGIT_ROWS = {
+    (4096, 4096): (64, 128, 256, 512, 1024),
+    (8192, 4096): (64, 128, 256, 512, 1024),
+    (4096, 8192): (64, 128, 256),
+    (8192, 8192): (64, 128, 256, 512),
+}
 
 # RDNA defaults to wave32; wave64 needs the explicit compiler switch.  The
 # kernel's NFX_WAVE macro must match the wavefront the compiler emits.
@@ -164,10 +172,7 @@ class NfxHipLinear(NfxDeviceLinear):
         needs_grad = x.requires_grad or (self.bias is not None and self.bias.requires_grad)
         if (
             self.dtype == torch.float64
-            and (
-                (x.shape[0] in (64, 256, 512, 1024) and x.shape[1] == self.out_features == 4096)
-                or (x.shape == (512, 8192) and self.out_features == 8192)
-            )
+            and x.shape[0] in _DIGIT_ROWS.get((x.shape[1], self.out_features), ())
             and not (torch.is_grad_enabled() and needs_grad)
             and not torch.compiler.is_compiling()
             and not torch._C._are_functorch_transforms_active()
@@ -185,7 +190,7 @@ class NfxHipLinear(NfxDeviceLinear):
                     result = linear(self, x)
                     if result is not None:
                         return result
-                if x.shape[0] == 64:
+                if x.shape[0] in (64, 128):
                     # The packed native kernel keeps all K reductions on the
                     # device without decoding an underoccupied FP64 GEMM panel.
                     if x.data_ptr() % 16:
