@@ -41,3 +41,29 @@ def test_partial_nested_config_exports_only_declared_members():
     AltUpConfig.translate(options, "altup", checkpoint=False)
     AltUpConfig.translate(options, "altup", checkpoint=True, source=source)
     assert options == {"altup_active_idx": 0}
+
+
+def test_gemma3n_altup_runtime_and_checkpoint_round_trip(tmp_path):
+    import json
+
+    from gptqmodel.models.ports.native.gemma3n.configuration_gemma3n import Gemma3nTextConfig
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+
+    feature = Gemma3nTextConfig.AltUpConfig(inputs=3, active_index=1, coefficient_clip=0.5, correct_scale=False)
+    old = Gemma3nTextConfig(**feature.to_checkpoint())
+    modern = Gemma3nTextConfig(altup=feature)
+    assert old.to_dict() == modern.to_dict()
+    assert modern.altup == feature
+    assert feature.wire_fields.keys().isdisjoint(vars(modern))
+    modern.altup_active_idx = 2
+    assert modern.altup.active_index == 2
+    modern.save_pretrained(tmp_path)
+    data = json.loads((tmp_path / "config.json").read_text())
+    assert "altup" not in data and data["altup_active_idx"] == 2
+    assert Gemma3nTextConfig.from_pretrained(tmp_path).altup == modern.altup
+
+    partial = {"model_type": "gemma3n_text", "altup_active_idx": 1}
+    normalized = model_dimensions(partial)
+    assert normalized["altup"] == AltUpConfig(active_index=1)
+    assert normalized.keys().isdisjoint(feature.wire_fields)
+    assert checkpoint_dimensions(normalized, source=partial) == partial
