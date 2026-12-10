@@ -95,14 +95,14 @@ class VisionAttention(nn.Module):
         super().__init__()
         self.config = config
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.is_causal = False
-        self.q_proj = nn.Linear(input_width, config.num_attention_heads * self.head_dim, bias=config.attention_bias)
-        kv_width = config.num_key_value_heads * self.head_dim
+        self.q_proj = nn.Linear(input_width, config.attention_heads * self.head_dim, bias=config.attention_bias)
+        kv_width = config.key_value_heads * self.head_dim
         self.k_proj = nn.Linear(input_width, kv_width, bias=config.attention_bias)
         self.v_proj = nn.Linear(input_width, kv_width, bias=config.attention_bias)
         self.o_proj = (
-            nn.Linear(config.num_attention_heads * self.head_dim, config.hidden_size, bias=config.attention_bias)
+            nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=config.attention_bias)
             if output_projection else nn.Identity()
         )
 
@@ -139,8 +139,8 @@ class Molmo3VisionModel(Molmo3PreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.positional_embedding = nn.Parameter(torch.zeros(config.num_position_embeddings, config.hidden_size))
-        self.patch_embedding = nn.Linear(config.patch_size**2 * config.num_channels, config.hidden_size)
+        self.positional_embedding = nn.Parameter(torch.zeros(config.position_embeddings, config.hidden_size))
+        self.patch_embedding = nn.Linear(config.patch_size**2 * config.channels, config.hidden_size)
         self.layers = nn.ModuleList(MolmoVisionBlock(config) for _ in range(config.layers_hidden))
         self.post_init()
 
@@ -157,7 +157,7 @@ class Molmo3VisionModel(Molmo3PreTrainedModel):
 class VisionProjection(nn.Module):
     def __init__(self, config):
         super().__init__()
-        width = config.num_attention_heads * config.head_dim
+        width = config.attention_heads * config.head_dim
         self.gate_proj = nn.Linear(width, config.intermediate_size, bias=config.mlp_bias)
         self.up_proj = nn.Linear(width, config.intermediate_size, bias=config.mlp_bias)
         self.down_proj = nn.Linear(config.intermediate_size, config.text_hidden_size, bias=config.mlp_bias)
@@ -181,7 +181,7 @@ class MolmoAdapter(nn.Module):
         super().__init__()
         self.config = config
         self.image_pooling_2d = VisionAttention(config, feature_width, output_projection=False)
-        self.positional_embeddings = PoolingPositions(config.num_pooling_positions, feature_width)
+        self.positional_embeddings = PoolingPositions(config.pooling_positions, feature_width)
         self.image_projector = VisionProjection(config)
 
     def forward(self, features, tile_groups):

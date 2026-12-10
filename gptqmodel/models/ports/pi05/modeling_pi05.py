@@ -241,7 +241,7 @@ class PI05ForConditionalGeneration(PI05PreTrainedModel):
         num_steps=None,
         **kwargs,
     ):
-        steps = self.config.num_inference_steps if num_steps is None else num_steps
+        steps = self.config.inference_steps if num_steps is None else num_steps
         if steps < 1:
             raise ValueError("num_steps must be positive")
         if noise is None:

@@ -92,7 +92,7 @@ def adapters(count, in_size, out_size, rank):
 class Zamba2Attention(zamba.ZambaAttention):
     def __init__(self, config, block_id=0):
         super().__init__(config)
-        self.layer_dic = {idx: n for n, idx in enumerate(config.hybrid_layer_ids[block_id :: config.num_mem_blocks])}
+        self.layer_dic = {idx: n for n, idx in enumerate(config.hybrid_layer_ids[block_id :: config.mem_blocks])}
         if config.use_shared_attention_adapter:
             for name in ("q", "k", "v"):
                 proj = getattr(self, f"{name}_proj")
@@ -133,7 +133,7 @@ class Zamba2Attention(zamba.ZambaAttention):
 class Zamba2MLP(nn.Module):
     def __init__(self, config, num_fwd_mem_blocks=None, block_id=0):
         super().__init__()
-        self.layer_dic = {idx: n for n, idx in enumerate(config.hybrid_layer_ids[block_id :: config.num_mem_blocks])}
+        self.layer_dic = {idx: n for n, idx in enumerate(config.hybrid_layer_ids[block_id :: config.mem_blocks])}
         self.gate_up_proj = nn.Linear(config.hidden_size, 2 * config.intermediate_size, bias=False)
         self.down_proj = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
         self.act_fn = ACT2FN[config.hidden_act]
@@ -175,7 +175,7 @@ class Zamba2HybridLayer(GradientCheckpointingLayer):
         super().__init__()
         self.linear = nn.Linear(config.hidden_size, config.hidden_size, bias=False)
         self.mamba_decoder = Zamba2MambaDecoderLayer(config, layer_idx)
-        block_id = config.hybrid_layer_ids.index(layer_idx) % config.num_mem_blocks
+        block_id = config.hybrid_layer_ids.index(layer_idx) % config.mem_blocks
         self.shared_transformer = Zamba2AttentionDecoderLayer(config, block_id)
 
     def forward(

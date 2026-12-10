@@ -568,7 +568,7 @@ class ConditionalChatTTS(TypedPreTrainedModel):
 
         self.use_speaker_embedding = config.use_speaker_embedding
         self.use_llm_hidden_state = config.use_llm_hidden_state
-        self.num_spk_embs = config.num_spk_embs
+        self.num_spk_embs = config.spk_embs
         self.spk_emb_token_id = config.spk_emb_token_id
 
         self.use_text = config.use_text
@@ -577,9 +577,9 @@ class ConditionalChatTTS(TypedPreTrainedModel):
         self.streaming_audio_chunk_size = config.streaming_audio_chunk_size
         self.streaming_text_reserved_len = config.streaming_text_reserved_len
         self.audio_bos_token_id = config.audio_bos_token_id
-        self.num_mel_bins = config.num_mel_bins
-        self.num_vq = config.num_vq
-        self.num_audio_tokens = config.num_audio_tokens
+        self.num_mel_bins = config.mel_bins
+        self.num_vq = config.vq
+        self.num_audio_tokens = config.audio_tokens
 
         self.top_p = config.top_p
         self.top_k = config.top_k
@@ -590,16 +590,16 @@ class ConditionalChatTTS(TypedPreTrainedModel):
         else:
             self.projector = nn.Linear(config.llm_dim, config.hidden_size, bias=False)
         self.emb_code = nn.ModuleList(
-            [nn.Embedding(config.num_audio_tokens, config.hidden_size) for _ in range(config.num_vq)]
+            [nn.Embedding(config.audio_tokens, config.hidden_size) for _ in range(config.vq)]
         )
-        self.emb_text = nn.Embedding(config.num_text_tokens, config.hidden_size)
+        self.emb_text = nn.Embedding(config.text_tokens, config.hidden_size)
         self.head_code = nn.ModuleList(
             [
                 weight_norm(
-                    nn.Linear(config.hidden_size, config.num_audio_tokens, bias=False),
+                    nn.Linear(config.hidden_size, config.audio_tokens, bias=False),
                     name="weight",
                 )
-                for _ in range(config.num_vq)
+                for _ in range(config.vq)
             ]
         )
         dvae = DVAE()
@@ -608,12 +608,12 @@ class ConditionalChatTTS(TypedPreTrainedModel):
         model_config = LlamaConfig(
             hidden_size=config.hidden_size,
             intermediate_size=config.intermediate_size,
-            num_attention_heads=config.num_attention_heads,
+            num_attention_heads=config.attention_heads,
             layers_hidden=config.layers_hidden,
             max_position_embeddings=config.max_position_embeddings,
             attn_implementation=config.attn_implementation,
-            num_key_value_heads=config.num_attention_heads,
-            head_dim=config.hidden_size // config.num_attention_heads,
+            num_key_value_heads=config.attention_heads,
+            head_dim=config.hidden_size // config.attention_heads,
         )
 
         model = LlamaModel(model_config)

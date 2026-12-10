@@ -502,9 +502,9 @@ class AgnesVisionModel(AgnesPreTrainedModel):
         self.patch_size = config.patch_size
         self.spatial_merge_unit = self.spatial_merge_size * self.spatial_merge_size
         self.patch_embed = AgnesVisionPatchEmbed(config=config)
-        self.pos_embed = nn.Embedding(config.num_position_embeddings, config.hidden_size)
-        self.num_grid_per_side = int(config.num_position_embeddings**0.5)
-        self.rotary_pos_emb = AgnesVisionRotary((config.hidden_size // config.num_heads) // 2)
+        self.pos_embed = nn.Embedding(config.position_embeddings, config.hidden_size)
+        self.num_grid_per_side = int(config.position_embeddings**0.5)
+        self.rotary_pos_emb = AgnesVisionRotary((config.hidden_size // config.attention_heads) // 2)
         self.blocks = nn.ModuleList([AgnesVisionBlock(config) for _ in range(config.layers_hidden)])
         self.merger = AgnesVisionMerger(config=config, use_postshuffle_norm=False)
         self.gradient_checkpointing = False

@@ -57,12 +57,12 @@ class PhiAttention(nn.Module):
         self.layer_idx = layer_idx
         width = config.hidden_size
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
-        q_width = self.head_dim * config.num_attention_heads
-        kv_width = self.head_dim * config.num_key_value_heads
+        q_width = self.head_dim * config.attention_heads
+        kv_width = self.head_dim * config.key_value_heads
         self.rotary_ndims = int(self.head_dim * config.rope_parameters.get("partial_rotary_factor", 1.0))
         self.qk_layernorm = config.qk_layernorm
         self.q_proj = nn.Linear(width, q_width, bias=True)
@@ -222,19 +222,19 @@ class PhiForCausalLM(SlicedCausalLMForward, PhiPreTrainedModel, GenerationMixin)
 class PhiForSequenceClassification(GenericForSequenceClassification, PhiPreTrainedModel):
     def __init__(self, config):
         PhiPreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.model = PhiModel(config)
-        self.score = nn.Linear(config.hidden_size, config.num_labels, bias=False)
+        self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
 class PhiForTokenClassification(GenericForTokenClassification, PhiPreTrainedModel):
     def __init__(self, config):
         PhiPreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.model = PhiModel(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
-        self.score = nn.Linear(config.hidden_size, config.num_labels)
+        self.score = nn.Linear(config.hidden_size, config.labels)
         self.post_init()
 
 

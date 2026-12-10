@@ -55,13 +55,13 @@ class KlearSparseMoeBlock(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.num_experts, self.top_k, self.norm_topk_prob = (
-            config.num_experts, config.num_experts_per_tok, config.norm_topk_prob
+            config.experts, config.experts_per_token, config.norm_topk_prob
         )
-        self.gate = nn.Linear(config.hidden_size, config.num_experts, bias=False)
-        self.experts = nn.ModuleList([KlearMLP(config, config.moe_intermediate_size) for _ in range(config.num_experts)])
+        self.gate = nn.Linear(config.hidden_size, config.experts, bias=False)
+        self.experts = nn.ModuleList([KlearMLP(config, config.moe_intermediate_size) for _ in range(config.experts)])
         self.shared_experts = KlearMLP(config, config.moe_intermediate_size * config.n_shared_experts)
         self.coefficient = nn.Linear(config.hidden_size, 2)
-        self.register_buffer("expert_bias", torch.zeros(config.num_experts, dtype=torch.float32))
+        self.register_buffer("expert_bias", torch.zeros(config.experts, dtype=torch.float32))
 
     def forward(self, hidden_states):
         residual = hidden_states
@@ -90,7 +90,7 @@ class KlearDecoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.hidden_size = config.hidden_size
         self.self_attn = KlearAttention(config, layer_idx)
-        sparse = config.num_experts > 0 and (layer_idx + 1) % config.decoder_sparse_step == 0
+        sparse = config.experts > 0 and (layer_idx + 1) % config.decoder_sparse_step == 0
         self.mlp = KlearSparseMoeBlock(config) if sparse and layer_idx not in config.mlp_only_layers else KlearMLP(config)
         self.input_layernorm = KlearRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = KlearRMSNorm(config.hidden_size, config.rms_norm_eps)

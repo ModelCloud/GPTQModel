@@ -53,8 +53,8 @@ class Subsampling(nn.Module):
 class ConvPositions(nn.Module):
     def __init__(self, c):
         super().__init__()
-        self.conv = nn.Conv1d(c.hidden_size, c.hidden_size, c.num_conv_pos_embeddings,
-                              padding=c.num_conv_pos_embeddings // 2, groups=c.num_conv_pos_embedding_groups)
+        self.conv = nn.Conv1d(c.hidden_size, c.hidden_size, c.conv_pos_embeddings,
+                              padding=c.conv_pos_embeddings // 2, groups=c.conv_pos_embedding_groups)
         self.activation = ACT2FN[c.hidden_act]
 
     def forward(self, x):
@@ -84,7 +84,7 @@ class AudioAttention(nn.Module):
     def forward(self, x, attention_mask, **kwargs):
         b, t, width = x.shape
         def split(proj):
-            return proj(x).view(b, t, self.config.num_attention_heads, -1).transpose(1, 2)
+            return proj(x).view(b, t, self.config.attention_heads, -1).transpose(1, 2)
 
         q, k, v = split(self.q_proj), split(self.k_proj), split(self.v_proj)
         fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention)

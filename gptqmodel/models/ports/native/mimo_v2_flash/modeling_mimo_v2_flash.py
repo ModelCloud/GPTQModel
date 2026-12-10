@@ -91,8 +91,8 @@ class MiMoV2FlashAttention(nn.Module):
         self.layer_idx = layer_idx
         self.layer_type = config.layer_types[layer_idx]
         sliding = self.layer_type == "sliding_attention"
-        heads = config.num_attention_heads
-        kv = heads if sliding else config.num_key_value_heads
+        heads = config.attention_heads
+        kv = heads if sliding else config.key_value_heads
         self.num_key_value_groups = heads // kv
         self.sliding_window = config.sliding_window if sliding else None
         self.is_causal = True

@@ -75,12 +75,12 @@ class Exaone4_5_Config(ModelingConfig):
     video_token_id: int = 68
     tie_word_embeddings: bool = False
 
-    def __post_init__(self, **kwargs):
-        # BC: EXAONE 4.5 first released with the text model type as `exaone4_5_text`, now changed to `exaone4`
-        if isinstance(self.text_config, dict) and self.text_config["model_type"] == "exaone4_5_text":
-            self.text_config["model_type"] = "exaone4"
-
-        super().__post_init__(**kwargs)
+    @classmethod
+    def _normalize_subconfigs(cls, options):
+        text = options.get("text_config")
+        if isinstance(text, dict) and text.get("model_type") == "exaone4_5_text":
+            options["text_config"] = {**text, "model_type": "exaone4"}
+        super()._normalize_subconfigs(options)
 
 
 __all__ = ["Exaone4_5_Config", "Exaone4_5_VisionConfig"]

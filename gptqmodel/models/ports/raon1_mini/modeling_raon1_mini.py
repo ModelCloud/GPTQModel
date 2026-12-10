@@ -340,7 +340,7 @@ class Raon1MiniMLA(nn.Module):
     def __init__(self, config: Raon1MiniConfig) -> None:
         super().__init__()
         hidden = config.hidden_size
-        self.num_heads = config.num_attention_heads
+        self.num_heads = config.attention_heads
         self.qk_nope = config.qk_nope_head_dim
         self.qk_pe = config.qk_rope_head_dim
         self.v_dim = config.v_head_dim
@@ -517,9 +517,9 @@ class Raon1MiniRouter(nn.Module):
 
     def __init__(self, config: Raon1MiniConfig) -> None:
         super().__init__()
-        self.weight = nn.Parameter(torch.zeros(config.num_experts, config.hidden_size))
-        self.e_score_correction_bias = nn.Parameter(torch.zeros(config.num_experts, dtype=torch.float32))
-        self.top_k = config.num_experts_per_token
+        self.weight = nn.Parameter(torch.zeros(config.experts, config.hidden_size))
+        self.e_score_correction_bias = nn.Parameter(torch.zeros(config.experts, dtype=torch.float32))
+        self.top_k = config.experts_per_token
         self.renormalize = config.moe_renormalize
         self.scaling = config.routed_scaling_factor
         if config.moe_router_activation_func != "sigmoid":
@@ -550,15 +550,15 @@ class Raon1MiniMoE(nn.Module):
 
     def __init__(self, config: Raon1MiniConfig) -> None:
         super().__init__()
-        self.num_experts = config.num_experts
-        self.top_k = config.num_experts_per_token
+        self.num_experts = config.experts
+        self.top_k = config.experts_per_token
         self.intermediate_size = config.moe_intermediate_size
         self.gate_beta = config.activation_situ_beta
         self.value_beta = config.activation_situ_linear_beta
         self.gate = Raon1MiniRouter(config)
-        self.experts = nn.ModuleList([Raon1MiniExpert(config) for _ in range(config.num_experts)])
-        shared_size = config.moe_intermediate_size * config.num_shared_experts
-        self.shared_experts = Raon1MiniMLP(config, shared_size) if config.num_shared_experts else None
+        self.experts = nn.ModuleList([Raon1MiniExpert(config) for _ in range(config.experts)])
+        shared_size = config.moe_intermediate_size * config.shared_experts
+        self.shared_experts = Raon1MiniMLP(config, shared_size) if config.shared_experts else None
 
     def forward(self, hidden: torch.Tensor) -> torch.Tensor:
         batch, seq, dim = hidden.shape

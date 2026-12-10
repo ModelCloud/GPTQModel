@@ -32,7 +32,7 @@ class GPTNeoSelfAttention(nn.Module):
         self.is_causal = True
         self.layer_id = layer_id
         self.embed_dim = config.hidden_size
-        self.num_heads = config.num_heads
+        self.num_heads = config.attention_heads
         self.head_dim = self.embed_dim // self.num_heads
         self.attn_dropout = nn.Dropout(config.attention_dropout)
         self.resid_dropout = nn.Dropout(config.resid_dropout)
@@ -267,9 +267,9 @@ class GPTNeoForSequenceClassification(GenericForSequenceClassification, GPTNeoPr
 
     def __init__(self, config):
         GPTNeoPreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.transformer = GPTNeoModel(config)
-        self.score = nn.Linear(config.hidden_size, config.num_labels, bias=False)
+        self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
@@ -278,7 +278,7 @@ class GPTNeoForQuestionAnswering(GenericForQuestionAnswering, GPTNeoPreTrainedMo
 
     def __init__(self, config):
         GPTNeoPreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.transformer = GPTNeoModel(config)
         self.qa_outputs = nn.Linear(config.hidden_size, 2)
         self.post_init()
@@ -295,10 +295,10 @@ class GPTNeoForTokenClassification(GenericForTokenClassification, GPTNeoPreTrain
 
     def __init__(self, config):
         GPTNeoPreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.transformer = GPTNeoModel(config)
         self.dropout = nn.Dropout(config.classifier_dropout or 0.0)
-        self.classifier = nn.Linear(config.hidden_size, config.num_labels)
+        self.classifier = nn.Linear(config.hidden_size, config.labels)
         self.post_init()
 
     @property

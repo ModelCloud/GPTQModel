@@ -46,7 +46,7 @@ class Qwen3OmniMoeTalkerCodePredictorModel(Qwen3Model, Qwen3OmniMoePreTrainedMod
         super().__init__(config)
         del self.embed_tokens
         self.codec_embedding = nn.ModuleList(
-            nn.Embedding(config.vocab, config.hidden_size) for _ in range(config.num_code_groups - 1)
+            nn.Embedding(config.vocab, config.hidden_size) for _ in range(config.code_groups - 1)
         )
         self.post_init()
 
@@ -66,7 +66,7 @@ class Qwen3OmniMoeTalkerCodePredictorModelForConditionalGeneration(Qwen3OmniMoeP
         super().__init__(config)
         self.model = Qwen3OmniMoeTalkerCodePredictorModel(config)
         self.lm_head = nn.ModuleList(
-            nn.Linear(config.hidden_size, config.vocab, bias=False) for _ in range(config.num_code_groups - 1)
+            nn.Linear(config.hidden_size, config.vocab, bias=False) for _ in range(config.code_groups - 1)
         )
         self.post_init()
 
@@ -216,7 +216,7 @@ class Qwen3OmniMoeTalkerForConditionalGeneration(Qwen3OmniMoeThinkerTextPreTrain
         aux = None
         if output.router_logits is not None:
             aux = load_balancing_loss_func(
-                output.router_logits, text.num_experts, text.num_experts_per_tok, attention_mask
+                output.router_logits, text.experts, text.experts_per_token, attention_mask
             )
             if loss is not None:
                 loss = loss + text.router_aux_loss_coef * aux.to(loss.device)
@@ -261,7 +261,7 @@ class Qwen3OmniMoeTalkerForConditionalGeneration(Qwen3OmniMoeThinkerTextPreTrain
             seed = torch.cat((previous[0][-1][:, -1:], head), dim=1)
             codes = self.code_predictor.generate(
                 inputs_embeds=seed,
-                max_new_tokens=self.config.num_code_groups - 1,
+                max_new_tokens=self.config.code_groups - 1,
                 do_sample=sample_code_groups,
                 **({"top_k": 50, "top_p": 0.8} if sample_code_groups else {}),
                 output_hidden_states=True,

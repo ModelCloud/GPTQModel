@@ -11,7 +11,7 @@ from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeMLP, Qwen3MoeModel
 
 class InternS1Experts(nn.ModuleList):
     def __init__(self, config):
-        super().__init__(Qwen3MoeMLP(config, config.moe_intermediate_size) for _ in range(config.num_experts))
+        super().__init__(Qwen3MoeMLP(config, config.moe_intermediate_size) for _ in range(config.experts))
 
     def forward(self, hidden_states, top_k_index, top_k_weights):
         output = torch.zeros_like(hidden_states)

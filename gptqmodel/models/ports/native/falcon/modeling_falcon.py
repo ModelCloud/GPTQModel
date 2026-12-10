@@ -63,11 +63,11 @@ class FalconAttention(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.is_causal = True
-        self.num_heads = config.num_attention_heads
+        self.num_heads = config.attention_heads
         self.head_dim = config.hidden_size // self.num_heads
         self.scaling = self.head_dim**-0.5
         self.num_kv_heads = (
-            config.num_kv_heads if config.new_decoder_architecture else (1 if config.multi_query else self.num_heads)
+            config.configured_key_value_heads if config.new_decoder_architecture else (1 if config.multi_query else self.num_heads)
         )
         self.query_key_value = FalconLinear(
             config.hidden_size, (self.num_heads + 2 * self.num_kv_heads) * self.head_dim, bias=config.bias
@@ -134,9 +134,9 @@ class FalconDecoderLayer(GradientCheckpointingLayer):
         def norm():
             return nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
 
-        if config.new_decoder_architecture and config.num_ln_in_parallel_attn is None:
-            config.num_ln_in_parallel_attn = 2
-        if config.new_decoder_architecture and config.num_ln_in_parallel_attn == 2:
+        if config.new_decoder_architecture and config.ln_in_parallel_attn is None:
+            config.ln_in_parallel_attn = 2
+        if config.new_decoder_architecture and config.ln_in_parallel_attn == 2:
             self.ln_attn = norm()
             self.ln_mlp = norm()
         else:
@@ -231,9 +231,9 @@ class FalconModel(FalconPreTrainedModel):
                 if attention_mask is not None
                 else hidden.new_ones(hidden.size(0), hidden.size(1) + offset)
             )
-            bias = build_alibi_tensor(padding, self.config.num_attention_heads, hidden.dtype)
+            bias = build_alibi_tensor(padding, self.config.attention_heads, hidden.dtype)
             mask = (
-                bias.reshape(hidden.size(0), self.config.num_attention_heads, 1, -1) * self.h[0].self_attention.scaling
+                bias.reshape(hidden.size(0), self.config.attention_heads, 1, -1) * self.h[0].self_attention.scaling
                 + mask
             )
         for layer in self.h:
@@ -260,9 +260,9 @@ class FalconForSequenceClassification(GenericForSequenceClassification, FalconPr
 
     def __init__(self, config):
         FalconPreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.transformer = FalconModel(config)
-        self.score = nn.Linear(config.hidden_size, config.num_labels, bias=False)
+        self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
@@ -271,10 +271,10 @@ class FalconForTokenClassification(GenericForTokenClassification, FalconPreTrain
 
     def __init__(self, config):
         FalconPreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.transformer = FalconModel(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
-        self.classifier = nn.Linear(config.hidden_size, config.num_labels)
+        self.classifier = nn.Linear(config.hidden_size, config.labels)
         self.post_init()
 
     @property
@@ -287,7 +287,7 @@ class FalconForQuestionAnswering(GenericForQuestionAnswering, FalconPreTrainedMo
 
     def __init__(self, config):
         FalconPreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.transformer = FalconModel(config)
         self.qa_outputs = nn.Linear(config.hidden_size, 2)
         self.post_init()

@@ -238,7 +238,7 @@ class Lfm3OmniDepthDecoder(nn.Module):
         super().__init__()
         self.config = config
         depth_config = config.depth_config
-        self.num_codebooks = config.num_codebooks
+        self.num_codebooks = config.codebooks
         self.hidden_size = depth_config.hidden_size
         self.depth_linear = nn.Linear(config.text_config.hidden_size, self.num_codebooks * self.hidden_size)
         self.mask_embedding = nn.Parameter(torch.empty(self.hidden_size))
@@ -383,7 +383,7 @@ class Lfm3OmniDownsampler(nn.Module):
         self.lin_mid = nn.Conv2d(channels, channels, kernel_size=1)
         self.conv_end = nn.Conv2d(channels, channels, groups=channels, **conv)
         self.lin_end = nn.Conv2d(channels, channels, kernel_size=1)
-        self.lin_out = nn.Conv1d(config.num_mel_bins * channels // 8, config.hidden_size, kernel_size=1)
+        self.lin_out = nn.Conv1d(config.mel_bins * channels // 8, config.hidden_size, kernel_size=1)
         self.act = nn.SiLU()
 
     def forward(self, input_features: torch.Tensor, feature_lengths: torch.Tensor | None = None) -> torch.Tensor:
@@ -453,7 +453,7 @@ class Lfm3OmniEncoder(nn.Module):
         if cache.finished:
             raise ValueError("This stream is finalized; start with a new cache")
         features = input_features.to(self.downsample.conv_in.weight.dtype)
-        if features.ndim != 3 or features.shape[1] != self.config.num_mel_bins:
+        if features.ndim != 3 or features.shape[1] != self.config.mel_bins:
             raise ValueError("Expected features of shape (batch_size, num_mel_bins, num_frames)")
         if cache.features is not None:
             features = torch.cat((cache.features, features), dim=-1)
@@ -517,7 +517,7 @@ class Lfm3OmniModel(Lfm3OmniPreTrainedModel):
         self.audio_encoder = Lfm3OmniEncoder(config.audio_encoder_config)
         self.audio_projector = Lfm3OmniProjector(config)
         self.codebook_embedding = nn.Embedding(
-            config.num_codebooks * config.codebook_size, config.text_config.hidden_size
+            config.codebooks * config.codebook_size, config.text_config.hidden_size
         )
         self.depth_decoder = Lfm3OmniDepthDecoder(config)
         self.vision_tower = Lfm3VlVisionModel(config.vision_config)
@@ -545,7 +545,7 @@ class Lfm3OmniModel(Lfm3OmniPreTrainedModel):
             in order, one per eight spectrogram frames.
         """
         # the streaming paths refuse these shapes too; offline, a few missing mel bins would encode silently
-        num_mel_bins = self.config.audio_encoder_config.num_mel_bins
+        num_mel_bins = self.config.audio_encoder_config.mel_bins
         if input_features.ndim != 3 or input_features.shape[1] != num_mel_bins:
             raise ValueError(
                 f"Expected input_features of shape (num_clips, {num_mel_bins}, num_frames), got "
@@ -581,7 +581,7 @@ class Lfm3OmniModel(Lfm3OmniPreTrainedModel):
         Returns:
             `torch.FloatTensor` of shape `(num_frames, hidden_size)`: the sum of the codebook embeddings of each frame.
         """
-        num_codebooks, codebook_size = self.config.num_codebooks, self.config.codebook_size
+        num_codebooks, codebook_size = self.config.codebooks, self.config.codebook_size
         if audio_out_codes.ndim != 2 or audio_out_codes.shape[-1] != num_codebooks:
             raise ValueError(
                 f"Expected audio_out_codes of shape (num_frames, {num_codebooks}), got {tuple(audio_out_codes.shape)}"
@@ -921,9 +921,9 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniPreTrainedModel, GenerationMixin)
         # under `device_map` sharding the last hidden states sit on the last layer's device, not the inputs'
         input_ids, audio_labels = input_ids.to(hidden_states.device), audio_labels.to(hidden_states.device)
         placeholders = input_ids == config.audio_out_token_id
-        if audio_labels.shape != (int(placeholders.sum()), config.num_codebooks):
+        if audio_labels.shape != (int(placeholders.sum()), config.codebooks):
             raise ValueError(
-                f"Expected audio_labels of shape (num_frames, {config.num_codebooks}), one row per "
+                f"Expected audio_labels of shape (num_frames, {config.codebooks}), one row per "
                 f"`audio_out_token_id` placeholder, got {tuple(audio_labels.shape)}"
             )
         # rows of -100 are ignored; any other code indexes the codebook embeddings and the loss
@@ -1038,7 +1038,7 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniPreTrainedModel, GenerationMixin)
         batch_size = hidden_state.shape[0]
         if history is None:
             history = [None] * batch_size
-        num_codebooks = self.config.num_codebooks
+        num_codebooks = self.config.codebooks
         codes = hidden_state.new_zeros((batch_size, num_codebooks), dtype=torch.long)
         revealed = torch.zeros_like(codes, dtype=torch.bool)
         order = torch.stack([torch.randperm(num_codebooks, device=hidden_state.device) for _ in range(batch_size)])
@@ -1087,7 +1087,7 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniPreTrainedModel, GenerationMixin)
         """
         if self.training:
             raise ValueError("Streaming audio prefill requires eval mode")
-        if input_features.ndim != 3 or input_features.shape[1] != self.config.audio_encoder_config.num_mel_bins:
+        if input_features.ndim != 3 or input_features.shape[1] != self.config.audio_encoder_config.mel_bins:
             raise ValueError("Expected features of shape (batch_size, num_mel_bins, num_frames)")
         batch_size = input_features.shape[0]
         past_length = past_key_values.get_seq_length() if past_key_values is not None else 0
@@ -1186,7 +1186,7 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniPreTrainedModel, GenerationMixin)
         """
         if self.training:
             raise ValueError("Live transcription requires eval mode")
-        num_mel_bins = self.config.audio_encoder_config.num_mel_bins
+        num_mel_bins = self.config.audio_encoder_config.mel_bins
         if input_features.ndim != 3 or input_features.shape[0] != 1 or input_features.shape[1] != num_mel_bins:
             raise ValueError(
                 f"Live transcription takes one stream: features of shape (1, {num_mel_bins}, num_frames), got "
@@ -1740,7 +1740,7 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniPreTrainedModel, GenerationMixin)
                 break
             hidden, cache = outputs.last_hidden_state[:, -1], outputs.past_key_values
         generated = input_ids.new_full((batch_size, max(map(len, text_out))), pad_token_id)
-        audio_codes = input_ids.new_full((batch_size, config.num_codebooks, max(map(len, frames))), -1)
+        audio_codes = input_ids.new_full((batch_size, config.codebooks, max(map(len, frames))), -1)
         for row in range(batch_size):
             generated[row, : len(text_out[row])] = input_ids.new_tensor(text_out[row])
             if frames[row]:

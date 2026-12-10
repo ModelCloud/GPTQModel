@@ -152,8 +152,8 @@ class Qwen3_5TextForSequenceClassification(GenericForSequenceClassification, Qwe
     def __init__(self, config):
         Qwen3_5PreTrainedModel.__init__(self, config)
         self.model = Qwen3_5TextModel(config)
-        self.num_labels = config.num_labels
-        self.score = nn.Linear(config.hidden_size, config.num_labels, bias=False)
+        self.num_labels = config.labels
+        self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
@@ -163,8 +163,8 @@ class Qwen3_5ForSequenceClassification(GenericForSequenceClassification, Qwen3_5
     def __init__(self, config):
         Qwen3_5PreTrainedModel.__init__(self, config)
         self.model = Qwen3_5Model(config)
-        self.num_labels = config.num_labels
-        self.score = nn.Linear(config.text_config.hidden_size, config.num_labels, bias=False)
+        self.num_labels = config.labels
+        self.score = nn.Linear(config.text_config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
@@ -174,9 +174,9 @@ class Qwen3_5ForTokenClassification(GenericForTokenClassification, Qwen3_5PreTra
     def __init__(self, config):
         Qwen3_5PreTrainedModel.__init__(self, config)
         self.model = Qwen3_5TextModel(config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.dropout = nn.Dropout(config.classifier_dropout)
-        self.score = nn.Linear(config.hidden_size, config.num_labels, bias=True)
+        self.score = nn.Linear(config.hidden_size, config.labels, bias=True)
         self.post_init()
 
 

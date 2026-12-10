@@ -626,7 +626,7 @@ class MoonViT3dPretrainedModel(TypedPreTrainedModel):
             hidden_dim=config.hidden_size,
             num_layers=config.layers_hidden,
             block_cfg={
-                "num_heads": config.num_attention_heads,
+                "num_heads": config.attention_heads,
                 "hidden_dim": config.hidden_size,
                 "qkv_hidden_size": config.qkv_hidden_size,
                 "mlp_dim": config.intermediate_size,

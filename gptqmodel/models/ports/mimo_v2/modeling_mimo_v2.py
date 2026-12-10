@@ -128,7 +128,7 @@ class MiMoV2MoEGate(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.top_k = config.num_experts_per_tok
+        self.top_k = config.experts_per_token
         self.n_routed_experts = config.n_routed_experts
         self.routed_scaling_factor = config.routed_scaling_factor if config.routed_scaling_factor is not None else 1.0
         self.scoring_func = config.scoring_func
@@ -238,8 +238,8 @@ class MiMoV2Attention(nn.Module):
         else:
             self.head_dim = config.head_dim
             self.v_head_dim = config.v_head_dim
-            self.num_attention_heads = config.num_attention_heads
-            self.num_key_value_heads = config.num_key_value_heads
+            self.num_attention_heads = config.attention_heads
+            self.num_key_value_heads = config.key_value_heads
 
         self.rope_dim = int(self.head_dim * config.partial_rotary_factor)
         if self.rope_dim % 2 != 0:
@@ -745,8 +745,8 @@ class MiMoVisionTransformer(nn.Module):
         self.config = config
         hidden_size = config["hidden_size"]
         depth = config.layers_hidden
-        num_heads = config["num_heads"]
-        num_kv_heads = config["num_key_value_heads"]
+        num_heads = config.attention_heads
+        num_kv_heads = config.key_value_heads
         head_dim = config["qk_channels"]
         spatial_merge_size = config["spatial_merge_size"]
         rms_norm_eps = config["rms_norm_eps"]
@@ -902,8 +902,8 @@ class MiMoAudioEncoder(nn.Module):
         input_local_config = Qwen2Config(
             hidden_size=config.input_local_dim,
             layers_hidden=config.input_local_layers,
-            num_attention_heads=config.input_local_attn_heads,
-            num_key_value_heads=config.input_local_attn_heads,
+            attention_heads=config.input_local_attn_heads,
+            key_value_heads=config.input_local_attn_heads,
             intermediate_size=config.input_local_intermediate_size,
             attention_dropout=config.input_local_hidden_dropout,
             rope_theta=config.rope_theta,

@@ -375,7 +375,7 @@ class BartForSequenceClassification(BartPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.model = BartModel(config)
-        self.classification_head = BartClassificationHead(config.d_model, config.d_model, config.num_labels, config.classifier_dropout)
+        self.classification_head = BartClassificationHead(config.d_model, config.d_model, config.labels, config.classifier_dropout)
         self.post_init()
 
     @can_return_tuple

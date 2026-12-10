@@ -158,7 +158,7 @@ class K2HorizonAttention(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.scaling = self.head_dim ** -0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
@@ -166,33 +166,33 @@ class K2HorizonAttention(nn.Module):
         self.rope_head_dim = self.head_dim if config.rope_head_dim is None else config.rope_head_dim
 
         self.q_proj = nn.Linear(
-            config.hidden_size, config.num_attention_heads * self.head_dim, bias=config.attention_bias
+            config.hidden_size, config.attention_heads * self.head_dim, bias=config.attention_bias
         )
         self.k_proj = nn.Linear(
-            config.hidden_size, config.num_key_value_heads * self.head_dim, bias=config.attention_bias
+            config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias
         )
         self.v_proj = nn.Linear(
-            config.hidden_size, config.num_key_value_heads * self.head_dim, bias=config.attention_bias
+            config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias
         )
         self.o_proj = nn.Linear(
-            config.num_attention_heads * self.head_dim, config.hidden_size, bias=config.attention_bias
+            config.attention_heads * self.head_dim, config.hidden_size, bias=config.attention_bias
         )
 
         self.gate_func = config.attention_gate_func
         if self.gate_func is not None:
             self.gate_proj = nn.Linear(
                 config.hidden_size,
-                config.num_attention_heads * self.head_dim,
+                config.attention_heads * self.head_dim,
                 bias=False)
 
         if config.query_key_norm:
             self.q_norm = K2HorizonRMSNorm(
-                hidden_size=config.num_attention_heads * self.head_dim,
-                n_groups=config.num_attention_heads,
+                hidden_size=config.attention_heads * self.head_dim,
+                n_groups=config.attention_heads,
                 eps=config.rms_norm_eps)
             self.k_norm = K2HorizonRMSNorm(
-                hidden_size=config.num_key_value_heads * self.head_dim,
-                n_groups=config.num_key_value_heads,
+                hidden_size=config.key_value_heads * self.head_dim,
+                n_groups=config.key_value_heads,
                 eps=config.rms_norm_eps)
 
         self.sliding_window = config.sliding_window
@@ -308,7 +308,7 @@ class K2HorizonMoVAAttention(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
@@ -321,13 +321,13 @@ class K2HorizonMoVAAttention(nn.Module):
         self.rope_head_dim = self.head_dim if config.rope_head_dim is None else config.rope_head_dim
 
         self.q_proj = nn.Linear(
-            config.hidden_size, config.num_attention_heads * self.head_dim, bias=config.attention_bias
+            config.hidden_size, config.attention_heads * self.head_dim, bias=config.attention_bias
         )
         self.k_proj = nn.Linear(
-            config.hidden_size, config.num_key_value_heads * self.head_dim, bias=config.attention_bias
+            config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias
         )
         self.o_proj = nn.Linear(
-            config.num_attention_heads * self.head_dim, config.hidden_size, bias=config.attention_bias
+            config.attention_heads * self.head_dim, config.hidden_size, bias=config.attention_bias
         )
         self.v_router = nn.Linear(
             config.hidden_size,
@@ -336,7 +336,7 @@ class K2HorizonMoVAAttention(nn.Module):
         self.v_experts = nn.ModuleList([
             nn.Linear(
                 config.hidden_size,
-                config.num_key_value_heads * self.head_dim,
+                config.key_value_heads * self.head_dim,
                 bias=False
             ) for _ in range(config.mova_num_experts)
         ])
@@ -344,18 +344,18 @@ class K2HorizonMoVAAttention(nn.Module):
         if self.gate_func is not None:
             self.gate_proj = nn.Linear(
                 config.hidden_size,
-                config.num_attention_heads * self.head_dim,
+                config.attention_heads * self.head_dim,
                 bias=False)
 
         if config.query_key_norm:
             self.q_norm = K2HorizonRMSNorm(
-                hidden_size=config.num_attention_heads * self.head_dim,
-                n_groups=config.num_attention_heads,
+                hidden_size=config.attention_heads * self.head_dim,
+                n_groups=config.attention_heads,
                 eps=config.rms_norm_eps,
             )
             self.k_norm = K2HorizonRMSNorm(
-                hidden_size=config.num_key_value_heads * self.head_dim,
-                n_groups=config.num_key_value_heads,
+                hidden_size=config.key_value_heads * self.head_dim,
+                n_groups=config.key_value_heads,
                 eps=config.rms_norm_eps,
             )
 
@@ -478,23 +478,23 @@ class K2HorizonMLP(nn.Module):
 class K2HorizonSparseMoeBlock(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.num_experts = config.num_experts
-        self.top_k = config.num_experts_per_tok
+        self.num_experts = config.experts
+        self.top_k = config.experts_per_token
         self.norm_topk_prob = config.norm_topk_prob
-        self.num_shared_experts = config.num_shared_experts
+        self.num_shared_experts = config.shared_experts
         self.router_score_func = config.router_score_func
         self.router_scaling_factor = config.router_scaling_factor
 
         # gating
-        self.gate = nn.Linear(config.hidden_size, config.num_experts, bias=config.moe_gate_bias)
+        self.gate = nn.Linear(config.hidden_size, config.experts, bias=config.moe_gate_bias)
         self.experts = nn.ModuleList(
             [K2HorizonMLP(config, intermediate_size=config.moe_intermediate_size) for _ in range(self.num_experts)]
         )
 
-        if config.num_shared_experts > 0:
+        if config.shared_experts > 0:
             self.shared_experts = K2HorizonMLP(
                 config=config,
-                intermediate_size=config.moe_intermediate_size * config.num_shared_experts)
+                intermediate_size=config.moe_intermediate_size * config.shared_experts)
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         """ """
@@ -584,7 +584,7 @@ class K2HorizonDecoderLayer(GradientCheckpointingLayer):
         self.hidden_size = config.hidden_size
 
         is_sparse_layer = (layer_idx not in config.mlp_only_layers) and (
-                config.num_experts > 0 and (layer_idx + 1) % config.decoder_sparse_step == 0)
+                config.experts > 0 and (layer_idx + 1) % config.decoder_sparse_step == 0)
 
         if is_sparse_layer and config.mova_num_experts > 0:
             self.self_attn = K2HorizonMoVAAttention(config=config, layer_idx=layer_idx)
@@ -707,7 +707,7 @@ class K2HorizonRotaryEmbedding(nn.Module):
         dim = (
             config.rope_head_dim
             if config.rope_head_dim is not None
-            else config.head_dim or config.hidden_size // config.num_attention_heads
+            else config.head_dim or config.hidden_size // config.attention_heads
         )
 
         attention_factor = 1.0  # Unused in this type of RoPE
@@ -861,8 +861,8 @@ class K2HorizonForCausalLM(K2HorizonPreTrainedModel, GenerationMixin):
         self.vocab_size = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.router_aux_loss_coef = config.router_aux_loss_coef
-        self.num_experts = config.num_experts
-        self.num_experts_per_tok = config.num_experts_per_tok
+        self.num_experts = config.experts
+        self.num_experts_per_tok = config.experts_per_token
 
         # Initialize weights and apply final processing
         self.post_init()

@@ -12,6 +12,7 @@ __all__ = ["DeepSeekV41FlashConfig", "DeepSeekV41TextConfig", "DeepSeekV41Vision
 
 class DeepSeekV41TextConfig(ModelingConfig):
     model_type = "deepseek_v41_text"
+    attribute_map = {"num_experts_per_tok": "num_experts_per_tok"}
     max_position_embeddings: int = 1048576
     rope_theta: float = 10000.0
     rope_parameters: dict | None = None

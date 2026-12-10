@@ -148,7 +148,7 @@ class DeepseekV4Attention(ops.V4AttentionForward, nn.Module):
         self.layer_idx = layer_idx
         self.layer_type = config.layer_types[layer_idx]
         self.rope_layer_type = "main" if self.layer_type == "sliding_attention" else "compress"
-        self.num_heads = config.num_attention_heads
+        self.num_heads = config.attention_heads
         self.head_dim = config.head_dim
         self.scaling = self.head_dim**-0.5
         self.sinks = nn.Parameter(torch.zeros(self.num_heads))
@@ -335,7 +335,7 @@ class DeepseekV4ForCausalLM(DeepseekV4PreTrainedModel, GenerationMixin):
         aux = None
         if output_router_logits:
             aux = load_balancing_loss_func(
-                result.router_logits, self.config.n_routed_experts, self.config.num_experts_per_tok, attention_mask
+                result.router_logits, self.config.n_routed_experts, self.config.experts_per_token, attention_mask
             )
             if loss is not None:
                 loss = loss + aux * self.config.router_aux_loss_coef

@@ -53,7 +53,7 @@ class Glm5NextVisionRotaryEmbedding(vision.AxialRotaryEmbedding):
 class Glm5NextTextTopkRouter(core.DeepseekV3TopkRouter):
     def __init__(self, config):
         super().__init__(config)
-        self.top_k = config.num_experts_per_tok
+        self.top_k = config.experts_per_token
         self.num_group = config.n_group
         self.topk_group = config.topk_group
 
@@ -418,7 +418,7 @@ class Glm5NextTextAttention(nn.Module):
         self.layer_idx, self.config = layer_idx, config
         self.num_key_value_groups = 1
         self.is_causal = False
-        d, h = config.qk_head_dim, config.num_attention_heads
+        d, h = config.qk_head_dim, config.attention_heads
         self.q_a_proj = nn.Linear(config.hidden_size, config.q_lora_rank, bias=config.attention_bias)
         self.q_a_layernorm = Glm5NextTextRMSNorm(config.q_lora_rank, config.rms_norm_eps)
         self.q_b_proj = nn.Linear(config.q_lora_rank, d * h, bias=False)
@@ -435,13 +435,13 @@ class Glm5NextTextAttention(nn.Module):
             raise ValueError("Shared DSA layers require top-k indices from a previous full indexer layer.")
         cfg = self.config
         latent = self.q_a_layernorm(self.q_a_proj(hidden_states))
-        q = self.q_b_proj(latent).unflatten(-1, (cfg.num_attention_heads, cfg.qk_head_dim)).transpose(1, 2)
+        q = self.q_b_proj(latent).unflatten(-1, (cfg.attention_heads, cfg.qk_head_dim)).transpose(1, 2)
         kv = self.kv_a_layernorm(self.kv_a_proj_with_mqa(hidden_states)).unsqueeze(1)
         if cache is not None:
             kv, _ = cache.update(kv, kv[..., :0], self.layer_idx)
         k, v = (
             self.kv_b_proj(kv.squeeze(1))
-            .unflatten(-1, (cfg.num_attention_heads, -1))
+            .unflatten(-1, (cfg.attention_heads, -1))
             .transpose(1, 2)
             .split([cfg.qk_head_dim, cfg.v_head_dim], -1)
         )
@@ -643,7 +643,7 @@ class Glm5NextForConditionalGeneration(LeapQuantGenerationMixin, Glm5NextPreTrai
         aux_loss = None
         if output_router_logits:
             aux_loss = load_balancing_loss_func(
-                output.router_logits, config.n_routed_experts, config.num_experts_per_tok, attention_mask
+                output.router_logits, config.n_routed_experts, config.experts_per_token, attention_mask
             )
             if loss is not None:
                 loss = loss + config.router_aux_loss_coef * aux_loss

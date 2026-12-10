@@ -71,7 +71,7 @@ def _eager_flint_attention(module, query, key, value, attention_mask, scaling, d
 class FlintAttention(LlamaAttention):
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
-        self.sinks = nn.Parameter(torch.empty(config.num_attention_heads))
+        self.sinks = nn.Parameter(torch.empty(config.attention_heads))
         self.q_norm = FlintRMSNorm(self.head_dim, config.rms_norm_eps)
         self.k_norm = FlintRMSNorm(self.head_dim, config.rms_norm_eps)
         self.sliding_window = config.sliding_window if config.layer_types[layer_idx] == "sliding_attention" else None
@@ -108,7 +108,7 @@ class FlintDecoderLayer(mixtral.MixtralDecoderLayer):
         self.self_attn = FlintAttention(config, layer_idx)
         sparse = (
             layer_idx not in config.mlp_only_layers
-            and config.num_experts
+            and config.experts
             and (layer_idx + 1) % config.decoder_sparse_step == 0
         )
         self.mlp = FlintSparseMoeBlock(config) if sparse else FlintMLP(config)
@@ -186,7 +186,7 @@ class FlintForCausalLM(FlintPreTrainedModel, mixtral.MixtralForCausalLM):
         )
         aux = (
             load_balancing_loss_func(
-                out.router_logits, self.config.num_experts, self.config.num_experts_per_tok, attention_mask
+                out.router_logits, self.config.experts, self.config.experts_per_token, attention_mask
             )
             if output_router_logits
             else None

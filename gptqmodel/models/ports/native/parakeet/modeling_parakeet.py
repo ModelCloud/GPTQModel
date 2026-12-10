@@ -61,7 +61,7 @@ class ParakeetEncoderSubsamplingConv2D(nn.Module):
                     nn.ReLU(),
                 ]
             )
-        bins = config.num_mel_bins
+        bins = config.mel_bins
         for _ in range(depth):
             bins = (bins + 2 * (kernel // 2) - kernel) // stride + 1
         self.linear = nn.Linear(bins * channels, config.hidden_size)
@@ -118,7 +118,7 @@ class ParakeetEncoderAttention(nn.Module):
         super().__init__()
         self.config = config
         self.is_causal = False
-        heads = config.num_attention_heads
+        heads = config.attention_heads
         width = config.hidden_size
         self.head_dim = width // heads
         self.bias_u = nn.Parameter(torch.empty(heads, self.head_dim))
@@ -333,7 +333,7 @@ class ParakeetRNNTDecoder(nn.Module):
         self.config = config
         width = config.decoder_hidden_size
         self.embedding = nn.Embedding(config.vocab, width)
-        self.lstm = nn.LSTM(width, width, config.num_decoder_layers, batch_first=True)
+        self.lstm = nn.LSTM(width, width, config.decoder_layers, batch_first=True)
         self.decoder_projector = nn.Linear(width, width)
 
     def forward(self, input_ids, cache=None):

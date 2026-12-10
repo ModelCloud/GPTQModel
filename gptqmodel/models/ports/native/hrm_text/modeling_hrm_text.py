@@ -48,7 +48,7 @@ class HrmTextAttention(nn.Module):
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
-        width = config.num_attention_heads * self.head_dim
+        width = config.attention_heads * self.head_dim
         self.q_proj = nn.Linear(config.hidden_size, width, bias=config.attention_bias)
         self.k_proj = nn.Linear(config.hidden_size, width, bias=config.attention_bias)
         self.v_proj = nn.Linear(config.hidden_size, width, bias=config.attention_bias)
@@ -90,7 +90,7 @@ class HrmTextDecoderLayer(decoder.MistralDecoderLayer):
 class HrmTextStack(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.layers = nn.ModuleList(HrmTextDecoderLayer(config, i) for i in range(config.num_layers_per_stack))
+        self.layers = nn.ModuleList(HrmTextDecoderLayer(config, i) for i in range(config.layers_per_stack))
         self.final_norm = HrmTextRMSNorm(config.rms_norm_eps)
 
     def forward(
@@ -178,11 +178,11 @@ class HrmTextModel(HrmTextPreTrainedModel):
                         cycle_offset=offset,
                         **kwargs,
                     )
-                offset += self.config.num_layers_per_stack
+                offset += self.config.layers_per_stack
             high = self.H_module(
                 high + low, attention_mask=mask, cache=cache, position_embeddings=rotary, cycle_offset=offset, **kwargs
             )
-            offset += self.config.num_layers_per_stack
+            offset += self.config.layers_per_stack
         return BaseModelOutputWithPast(last_hidden_state=high, cache=cache)
 
 

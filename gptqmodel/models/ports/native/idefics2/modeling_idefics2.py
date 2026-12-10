@@ -40,7 +40,7 @@ class Idefics2VisionEmbeddings(nn.Module):
         self.patch_size = config.patch_size
         self.side = config.image_size // self.patch_size
         self.patch_embedding = nn.Conv2d(
-            config.num_channels, config.hidden_size, self.patch_size, stride=self.patch_size
+            config.channels, config.hidden_size, self.patch_size, stride=self.patch_size
         )
         self.position_embedding = nn.Embedding(self.side**2, config.hidden_size)
 
@@ -125,10 +125,10 @@ class Idefics2PerceiverAttention(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.resampler_head_dim
-        self.num_key_value_groups = config.resampler_n_heads // config.num_key_value_heads
+        self.num_key_value_groups = config.resampler_n_heads // config.key_value_heads
         self.is_causal = False
         qwidth = self.head_dim * config.resampler_n_heads
-        kvwidth = self.head_dim * config.num_key_value_heads
+        kvwidth = self.head_dim * config.key_value_heads
         self.q_proj = nn.Linear(config.hidden_size, qwidth, bias=False)
         self.k_proj = nn.Linear(config.hidden_size, kvwidth, bias=False)
         self.v_proj = nn.Linear(config.hidden_size, kvwidth, bias=False)

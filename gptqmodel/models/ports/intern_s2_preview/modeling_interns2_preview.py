@@ -204,7 +204,7 @@ class InternS2PreviewTimeSeriesEncoder(TypedPreTrainedModel):
         self.layerdrop = config.encoder_layerdrop
 
         self.embed_dim = config.d_model
-        self.num_mel_bins = config.num_mel_bins
+        self.num_mel_bins = config.mel_bins
         # self.padding_idx = config.pad_token_id
         self.max_source_positions = config.max_source_positions
         self.embed_scale = math.sqrt(self.embed_dim) if config.scale_embedding else 1.0
@@ -1100,8 +1100,8 @@ class InternS2PreviewForConditionalGeneration(InternS2PreviewPreTrainedModel, Ge
         if kwargs.get("output_router_logits", False):
             aux_loss = load_balancing_loss_func(
                 outputs.router_logits,
-                self.config.text_config.num_experts,
-                self.config.text_config.num_experts_per_tok,
+                self.config.text_config.experts,
+                self.config.text_config.experts_per_token,
                 attention_mask,
             )
             if labels is not None:

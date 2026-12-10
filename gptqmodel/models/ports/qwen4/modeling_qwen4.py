@@ -44,10 +44,10 @@ class Qwen4IndexedAttention(nn.Module):
         super().__init__()
         self.config, self.layer_idx = config, layer_idx
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.is_causal = True
-        q_width = config.num_attention_heads * self.head_dim
-        kv_width = config.num_key_value_heads * self.head_dim
+        q_width = config.attention_heads * self.head_dim
+        kv_width = config.key_value_heads * self.head_dim
         self.q_proj = nn.Linear(config.hidden_size, 2 * q_width, bias=config.attention_bias)
         self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
@@ -90,7 +90,7 @@ class Qwen4DecoderLayer(GradientCheckpointingLayer):
             self.self_attn = self.attention_class(config, layer_idx)
         else:
             self.linear_attn = Qwen4ExpTextGatedDeltaNet(config, layer_idx)
-        if config.num_experts > 0:
+        if config.experts > 0:
             self.mlp = Qwen4ExpTextSparseMoeBlock(config)
         else:
             self.mlp = Qwen4ExpTextMLP(config, intermediate_size=config.intermediate_size)
@@ -281,7 +281,7 @@ class Qwen4Head(Qwen4ExpPreTrainedModel):
         loss = None if labels is None else self.loss_function(logits, labels, text.vocab)
         aux_loss = None
         if output_router_logits and result.router_logits:
-            aux_loss = load_balancing_loss_func(result.router_logits, text.num_experts, text.num_experts_per_tok, attention_mask)
+            aux_loss = load_balancing_loss_func(result.router_logits, text.experts, text.experts_per_token, attention_mask)
             if loss is not None:
                 loss = loss + text.router_aux_loss_coef * aux_loss.to(loss.device)
         return self.generation_output_class(

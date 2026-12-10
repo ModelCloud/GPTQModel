@@ -99,7 +99,7 @@ class InternS1VisionAttention(nn.Module):
         super().__init__()
         self.config = config
         self.embed_dim = config.hidden_size
-        self.num_heads = config.num_attention_heads
+        self.num_heads = config.attention_heads
         self.head_dim = self.embed_dim // self.num_heads
         if self.head_dim * self.num_heads != self.embed_dim:
             raise ValueError(
@@ -211,7 +211,7 @@ class InternS1VisionPatchEmbeddings(nn.Module):
     def __init__(self, config):
         super().__init__()
         image_size, patch_size = config.image_size, config.patch_size
-        num_channels, hidden_size = config.num_channels, config.hidden_size
+        num_channels, hidden_size = config.channels, config.hidden_size
 
         num_patches = (image_size[1] // patch_size[1]) * (image_size[0] // patch_size[0])
         patch_shape = (image_size[0] // patch_size[0], image_size[1] // patch_size[1])
@@ -939,8 +939,8 @@ class InternS1ForConditionalGeneration(InternS1PreTrainedModel, GenerationMixin)
         if self.is_moe_model and output_router_logits and labels is not None:
             aux_loss = load_balancing_loss_func(
                 outputs.router_logits,
-                self.config.text_config.num_experts,
-                self.config.text_config.num_experts_per_tok,
+                self.config.text_config.experts,
+                self.config.text_config.experts_per_token,
                 attention_mask,
             )
             loss += self.config.text_config.router_aux_loss_coef * aux_loss.to(loss.device)

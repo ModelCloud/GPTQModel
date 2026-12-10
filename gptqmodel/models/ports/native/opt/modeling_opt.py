@@ -40,7 +40,7 @@ class OPTAttention(nn.Module):
         self.layer_idx = layer_idx
         self.is_causal = True
         width = config.hidden_size
-        self.num_heads = config.num_attention_heads
+        self.num_heads = config.attention_heads
         self.head_dim = width // self.num_heads
         for name in ("k_proj", "v_proj", "q_proj", "out_proj"):
             setattr(self, name, nn.Linear(width, width, bias=config.enable_bias))
@@ -241,9 +241,9 @@ class OPTForCausalLM(OPTPreTrainedModel, GenerationMixin):
 class OPTForSequenceClassification(GenericForSequenceClassification, OPTPreTrainedModel):
     def __init__(self, config):
         OPTPreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.model = OPTModel(config)
-        self.score = nn.Linear(config.word_embed_proj_dim, config.num_labels, bias=False)
+        self.score = nn.Linear(config.word_embed_proj_dim, config.labels, bias=False)
         self.post_init()
 
 

@@ -19,7 +19,7 @@ from copy import deepcopy
 
 from transformers.utils import logging
 
-from ..configuration import ModelingConfig
+from ..configuration import ModelingConfig, checkpoint_fields
 
 
 logger = logging.get_logger(__name__)
@@ -78,6 +78,14 @@ class MiMoVisionConfig(dict):
     @property
     def layers_hidden(self):
         return self["depth"]
+
+    @property
+    def attention_heads(self):
+        return self["num_heads"]
+
+    @property
+    def key_value_heads(self):
+        return self["num_key_value_heads"]
 
 
 class MiMoV2Config(ModelingConfig):
@@ -238,13 +246,10 @@ class MiMoV2Config(ModelingConfig):
             raise ValueError("moe_layer_freq length must match num_hidden_layers")
         self.moe_layer_freq = moe_layer_freq
 
-        self.vision_config = vision = MiMoVisionConfig(_to_plain_dict(vision_config))
+        self.vision_config = vision = MiMoVisionConfig(checkpoint_fields(
+            _to_plain_dict(vision_config), layers_hidden="depth", attention_heads="num_heads", key_value_heads="num_key_value_heads",
+        ))
         if vision:
-            if "layers_hidden" in vision:
-                count = vision.pop("layers_hidden")
-                if "depth" in vision and vision["depth"] != count:
-                    raise ValueError("Conflicting MiMo vision depth and layers_hidden")
-                vision["depth"] = count
             vision.setdefault("num_key_value_heads", vision["num_heads"])
             vision.setdefault("qk_channels", 64)
             vision.setdefault("spatial_merge_size", 2)

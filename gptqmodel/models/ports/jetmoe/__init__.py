@@ -78,8 +78,8 @@ class JetMoeExpertLinear(nn.Module):
 class JetMoeRouter(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.layer = nn.Linear(config.hidden_size, config.num_local_experts, bias=False)
-        self.top_k = config.num_experts_per_tok
+        self.layer = nn.Linear(config.hidden_size, config.local_experts, bias=False)
+        self.top_k = config.experts_per_token
 
     def forward(self, x):
         logits = self.layer(x).float()
@@ -91,8 +91,8 @@ class JetMoeExpertPair(nn.Module):
     def __init__(self, config, input_width, output_width):
         super().__init__()
         self.router = JetMoeRouter(config)
-        self.input_linear = JetMoeExpertLinear(config.num_local_experts, config.hidden_size, input_width)
-        self.output_linear = JetMoeExpertLinear(config.num_local_experts, output_width, config.hidden_size)
+        self.input_linear = JetMoeExpertLinear(config.local_experts, config.hidden_size, input_width)
+        self.output_linear = JetMoeExpertLinear(config.local_experts, output_width, config.hidden_size)
         self.bias = nn.Parameter(torch.zeros(config.hidden_size))
 
     def combine(self, features, indices, weights):
@@ -117,7 +117,7 @@ class JetMoeAttention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = idx
-        self.width = config.num_key_value_heads * config.kv_channels
+        self.width = config.key_value_heads * config.kv_channels
         self.head_dim = config.kv_channels
         self.experts = JetMoeExpertPair(config, self.width, self.width)
         self.kv_proj = nn.Linear(config.hidden_size, 2 * self.width, bias=False)
@@ -134,7 +134,7 @@ class JetMoeAttention(nn.Module):
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        repeats = self.config.num_experts_per_tok
+        repeats = self.config.experts_per_token
         k, v = k.repeat(1, repeats, 1, 1), v.repeat(1, repeats, 1, 1)
         interface = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         features, attn = interface(self, q, k, v, attention_mask, scaling=self.scaling,
@@ -194,6 +194,6 @@ class JetMoeForCausalLM(Qwen3MoeForCausalLM):
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.vocab_size = config.vocab
         self.router_aux_loss_coef = config.aux_loss_coef
-        self.num_experts = config.num_local_experts
-        self.num_experts_per_tok = config.num_experts_per_tok
+        self.num_experts = config.local_experts
+        self.num_experts_per_tok = config.experts_per_token
         self.post_init()
