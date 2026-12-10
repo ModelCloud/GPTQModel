@@ -100,8 +100,10 @@ def _combine(products, output, panel_start, rows: tl.constexpr, width: tl.conste
 def _accumulate(layer, x, output, invalid, width, decode, panel_mm):
     rows, k = x.shape
     n = layer.out_features
-    a = torch.empty((12 * rows, k), dtype=torch.int8, device=x.device)
-    b = a.new_empty(12 * width, k)
+    # A single allocation for both digit matrices leaves the decoded panel
+    # free to release its allocator segment for the larger integer product.
+    digits = torch.empty((12 * (rows + width), k), dtype=torch.int8, device=x.device)
+    a, b = digits.split((12 * rows, 12 * width), dim=0)
     _split[(rows * k // 256,)](x, a, invalid, rows * k)
     for start in range(0, n, width):
         packed = layer.packed[start:start + width]
