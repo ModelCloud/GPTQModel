@@ -8,6 +8,8 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from gptqmodel_torch.nn import rms_norm
+
 
 def _log1p_exp_neg(x):
     """`log1p(exp(-x))` evaluated only on (0, 1] so every element is geometry-invariant.
@@ -73,9 +75,8 @@ class FusedRMSNormGated(nn.Module):
         self.eps = eps
 
     def forward(self, x, gate):
-        y = x.float()
-        y = y * torch.rsqrt(y.square().mean(-1, keepdim=True) + self.eps)
-        return (y * self.weight.float() * gate.float().sigmoid()).to(x.dtype)
+        normalized = rms_norm(x.float(), self.eps) * self.weight.float()
+        return (normalized * gate.float().sigmoid()).to(x.dtype)
 
 
 def kda_forward(q, k, v, g, beta, A_log, dt_bias, initial_state=None, lower_bound=None, cu_seqlens=None):
