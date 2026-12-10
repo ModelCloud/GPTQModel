@@ -213,12 +213,11 @@ def test_prewarm_target_follows_the_filtered_pool(monkeypatch):
 def test_defuser_conversion_on_a_cpu_model_claims_no_accelerator(monkeypatch):
     """Converting a CPU/meta model must not synchronize any CUDA device (#5105).
 
-    Defuser >= 0.0.32 scopes its cache flush to the devices the model occupies,
-    so GPT-QModel calls it unmodified instead of swapping ``clear_memory``.
+    The conversion scopes its cache flush to devices occupied by the model.
     """
 
-    defuser_moe = pytest.importorskip("defuser.modeling.moe_experts_interface")
     from gptqmodel.models.loader import _convert_model_with_defuser
+    from gptqmodel_torch.defusing.modeling import moe_experts_interface as defuser_moe
 
     synced = []
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)

@@ -1,6 +1,6 @@
 # Expose dots3 note routed experts individually
 
-Register Dots3 Note with separate per-expert checkpoint names, auxiliary tensor passthrough, and grouped-router recovery. The vendored port stacks routed experts into 3-D `Dots3NoteExperts` parameters; the definition sets `defuser_generic_experts = True`, so the loader's Defuser conversion splits them into `mlp.experts.<id>.{gate,up,down}_proj` linears. The definition does not replace or patch port classes.
+Register Dots3 Note with separate per-expert checkpoint names, auxiliary tensor passthrough, and grouped-router recovery. The vendored port stacks routed experts into 3-D `Dots3NoteExperts` parameters; the definition sets `defuser_generic_experts = True`, so the loader's in-tree defusing path splits them into `mlp.experts.<id>.{gate,up,down}_proj` linears. The definition does not replace or patch port classes.
 
 This page describes the shipped API and conditional calls carried from the working fork. It is a structural call map, with no invented execution ordering between public entry points. Solid edges name calls present in the source; dashed edges expose class entry points. Rejected states and propagated failures are marked separately.
 

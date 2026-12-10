@@ -9,7 +9,7 @@ The Qwen4 dense and MoE models use an independent implementation verified
 against [Transformers main at `c7dbc44`](https://github.com/huggingface/transformers/commit/c7dbc44b01662fbf53f9e39bd0ab1902f3e4a20c).
 GPT-QModel runs them on the Transformers 5.25 framework ABI. The published
 Qwen4 tokenizer is available in the checkpoint's `tokenizer-compat` directory.
-The local loader reads that serialized bundle, and Tokenicer handles normalization.
+The local loader reads that serialized bundle through the shared tokenizer implementation.
 The multimodal processor uses the bundle's chat template when the checkpoint
 does not provide a processor template.
 

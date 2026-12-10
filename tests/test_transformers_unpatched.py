@@ -70,6 +70,13 @@ _SCRIPT = textwrap.dedent(
     import json
     import sys
 
+    class _BlockExternalDefuser:
+        def find_spec(self, fullname, path=None, target=None):
+            if fullname.partition(".")[0] == "defuser":
+                raise ModuleNotFoundError("External Defuser is unavailable to this test", name=fullname)
+
+    sys.meta_path.insert(0, _BlockExternalDefuser())
+
     import safetensors.torch as safetensors_torch
     import torch
     import torch.nn.init as torch_init
@@ -86,6 +93,7 @@ _SCRIPT = textwrap.dedent(
     from transformers import PreTrainedModel, PreTrainedConfig, initialization, modeling_utils
     from transformers.generation import GenerationMixin
     from transformers.integrations import hub_kernels
+    from transformers.integrations.moe import ALL_EXPERTS_FUNCTIONS
     from transformers.quantizers.quantizer_awq import AwqQuantizer
     from transformers.quantizers.quantizer_gptq import GptqHfQuantizer
 
@@ -104,6 +112,8 @@ _SCRIPT = textwrap.dedent(
         "modeling_utils": modeling_utils,
         "initialization": initialization,
         "hub_kernels": hub_kernels,
+        "experts.global_mapping": ALL_EXPERTS_FUNCTIONS._global_mapping,
+        "experts.local_mapping": ALL_EXPERTS_FUNCTIONS._local_mapping,
         "quant_auto": quant_auto,
         "quant_auto.AUTO_QUANTIZER_MAPPING": quant_auto.AUTO_QUANTIZER_MAPPING,
         "quant_auto.AUTO_QUANTIZATION_CONFIG_MAPPING": quant_auto.AUTO_QUANTIZATION_CONFIG_MAPPING,
@@ -116,9 +126,6 @@ _SCRIPT = textwrap.dedent(
         "torch.nn.init": torch_init,
         "safetensors.torch": safetensors_torch,
     }
-    import pkgutil
-
-    import defuser
     import huggingface_hub
     import huggingface_hub.file_download as hf_file_download
     import huggingface_hub.hf_api as hf_api
@@ -159,9 +166,6 @@ _SCRIPT = textwrap.dedent(
         "torch.nn.Linear": torch_linear.Linear,
         "torch.nn.Embedding": torch_nn.Embedding,
     })
-    WATCHED["defuser"] = defuser
-    for _info in pkgutil.walk_packages(defuser.__path__, "defuser."):
-        WATCHED[_info.name] = importlib.import_module(_info.name)
     if hasattr(torch._C, "_CudaDeviceProperties"):
         WATCHED["torch._C._CudaDeviceProperties"] = torch._C._CudaDeviceProperties
     try:

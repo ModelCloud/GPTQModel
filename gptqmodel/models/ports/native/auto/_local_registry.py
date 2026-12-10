@@ -301,7 +301,7 @@ VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
 }) | {key: vendored.VIDEO_PROCESSOR["qwen3_vl"] for key in ("qwen4", "qwen4_moe")}
 TOKENIZER = vendored.TOKENIZER | _entries({
     "ergo": "ergo.ErgoTokenizer",
-}) | {"Emu3": ("tokenicer.emu3", "Emu3Tokenizer")}
+}) | {"Emu3": ("gptqmodel_torch.tokenization.emu3", "Emu3Tokenizer")}
 IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "aria": "aria.processing.AriaImageProcessor",
     "git": "native.clip.image_processing_clip.CLIPImageProcessor",

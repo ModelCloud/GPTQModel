@@ -15,7 +15,15 @@ dynamic = ["version", "dependencies"]
 description = "Production ready LLM model compression/quantization toolkit with hw accelerated inference support for both cpu/gpu via HF, vLLM, and SGLang."
 readme = "README.md"
 requires-python = ">=3.11"
-license = "Apache-2.0"
+license = "Apache-2.0 AND MIT"
+license-files = [
+    "LICENSE",
+    "licenses/*",
+    "gptqmodel_torch/tokenization/LICENSE*",
+    "gptqmodel_torch/tokenization/NOTICE",
+    "gptqmodel_torch/defusing/LICENSE*",
+    "gptqmodel_torch/defusing/NOTICE",
+]
 authors = [
     { name = "ModelCloud", email = "qubitium@modelcloud.ai" },
 ]
@@ -74,6 +82,8 @@ minicpm-o = [
 pangu-alpha = [
     "jieba>=0.42.1",
 ]
+moses = ["sacremoses>=0.2"]
+roformer = ["rjieba"]
 test = [
     "pillow>=13.0.0",
     "requests>=2.34.2",
@@ -120,7 +130,7 @@ hf = [
     "optimum>=2.3.0",
 ]
 eval = [
-    "Evalution>=0.0.21",
+    "Evalution>=0.0.22",
 ]
 triton = [
     "triton>=3.8.0; python_version < \"3.15\"",

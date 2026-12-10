@@ -1548,7 +1548,7 @@
   "status": "verbatim"
  },
  "siglip/tokenization_siglip.py": {
-  "sha256": "2a12a2bc7442d58bfbfac90eedbf2c262104595f10518484841e73d249d8d416",
+  "sha256": "eed85bb52c1b7c907bbd5bd180e81b0f77f8916e28dff09ca1141874232c01f9",
   "status": "patched"
  },
  "siglip2/__init__.py": {

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Small local vocabulary for model tests that supply token IDs directly."""
 
-from tokenicer.engines.sentencepiece_model_pb2 import CONTROL, NORMAL, UNKNOWN, ModelProto
+from gptqmodel_torch.tokenization.engines.sentencepiece_model_pb2 import CONTROL, NORMAL, UNKNOWN, ModelProto
 
 
 def write_test_piece_model(path):

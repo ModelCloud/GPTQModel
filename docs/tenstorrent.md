@@ -934,8 +934,8 @@ compatible base GPT-QModel dependencies plus the TT tools. After installing
 that complete set, the script installs the local GPT-QModel checkout with
 `--no-deps` so pip does not re-resolve and replace the validated Torch ABI.
 
-The manifest pins Transformers 5.26.0 and Tokenicer 0.0.26 so that isolated installs retain package-owned model dispatch
-and the tokenizer trust policy. Dependency compatibility is checked by
+The manifest pins Transformers 5.26.0 and includes the dependencies used by the
+in-tree tokenizer implementation. Dependency compatibility is checked by
 `tests/test_require_pkgs.py`; this update has not been requalified on TT hardware.
 
 ```bash

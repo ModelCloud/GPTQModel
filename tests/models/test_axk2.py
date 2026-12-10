@@ -11,7 +11,6 @@ import pytest
 import torch
 
 
-pytest.importorskip("defuser")
 pytest.importorskip("transformers.models.axk2")
 
 from transformers import AutoModelForCausalLM  # noqa: E402
@@ -122,7 +121,7 @@ def test_defuser_unfuses_axk2_experts():
         model = AutoModelForCausalLM.from_config(cfg, dtype=torch.float32, trust_remote_code=False)
 
     # Defuser registration is performed when AXK2QModel is imported.
-    import defuser
+    from gptqmodel_torch import defusing as defuser
 
     converted = defuser.convert_model(model, cleanup_original=False)
     assert converted is True
@@ -141,7 +140,7 @@ def test_quantizable_modules_match_tree():
     with torch.device("meta"):
         model = AutoModelForCausalLM.from_config(cfg, dtype=torch.float32, trust_remote_code=False)
 
-    import defuser
+    from gptqmodel_torch import defusing as defuser
 
     defuser.convert_model(model, cleanup_original=False)
     qcfg = QuantizeConfig(bits=4, group_size=128)

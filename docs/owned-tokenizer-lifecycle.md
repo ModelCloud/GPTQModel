@@ -3,18 +3,19 @@
 
 # Definition-owned tokenizer construction and normalization
 
-GPT-QModel selects the definition's tokenizer class before normalizing its
-instance. `LocalModelLoader.load_tokenizer` delegates legacy special-token
-metadata preparation to `Tokenicer.prepare_load_kwargs`, then calls only the
+GPT-QModel owns tokenizer normalization in `gptqmodel_torch.tokenization`.
+The integrated loader selects the definition's tokenizer class before
+normalizing its instance. `LocalModelLoader.load_tokenizer` prepares legacy
+special-token metadata through `Tokenicer.prepare_load_kwargs`, then calls the
 package-owned class. Checkpoint `auto_map`, `trust_remote_code` and
 `code_revision` cannot replace that class. Native tokenizer paths without an
 owned class retain the selected model config and disable checkpoint Python
 when the model has a local loader.
 
 Preloading reads tokenizer JSON as data and preserves asset-selection kwargs
-and explicit caller overrides. Reusable repairs belong in Tokenicer;
-source vocabularies, BOS/EOS behavior and source-specific serialization belong
-in their packaged tokenizer classes.
+and explicit caller overrides. The shared tokenizer implementation owns
+reusable normalization. Packaged tokenizer classes own source vocabularies,
+BOS/EOS behavior, and source-specific serialization.
 
 `LocalModelLoader.tokenicer_options` declares immutable normalization defaults
 as option pairs. `load_hf_tokenizer` merges them with `setdefault`: an explicit
@@ -23,7 +24,7 @@ caller value, including `False` or `None`, wins. These options reach
 not enter an owned tokenizer constructor. Options cannot replace the selected
 config or checkpoint-code permission. Historical SentencePiece conversion is
 an explicit provider profile, never inferred here from a model name or asset
-hash. Tokenicer owns the conversion and its native-provider eligibility gate.
+hash. The in-tree tokenizer owns the conversion and its native-provider eligibility gate.
 
 ```mermaid
 flowchart TD
@@ -49,13 +50,15 @@ flowchart TD
 
 | Before | After | Code evidence |
 | --- | --- | --- |
-| Owned constructors received legacy dictionary-valued special tokens directly | Prepare metadata through the upstream API before construction | `models/local.py:72-80` |
+| Owned constructors received legacy dictionary-valued special tokens directly | Prepare metadata through the shared tokenizer API before construction | `models/local.py:72-80` |
 | Internal loaders returned a normalized native tokenizer, and the constructor normalized it again | Internal calls request the wrapper; the constructor retains it | `utils/hf.py:2802-2845`, `models/loader.py` calls with `return_tokenicer=True`, `models/base.py:1054-1056` |
 | A generic processor fixture inherited a release-specific tokenizer binding | Explicitly declare the fixture's generic tokenizer; retain separate real-release source tests | `tests/test_local_processor_loading.py`, `tests/test_internlm_tokenizers_local_port.py` |
 
-GPT-QModel requires `tokenicer>=0.0.27` to read original decoder vocabularies and the Emu3 visual token set. Tokenicer supplies the SentencePiece and tiktoken engines and reads SentencePiece model files without the Python protobuf package. For original XLM or BioGPT vocabularies, install `tokenicer[moses]` for the Moses text processing used by those checkpoints.
+The installation includes tokenizer support for original decoder vocabularies and the Emu3 visual token set. The in-tree readers handle binary SentencePiece model files and tiktoken-format rank files. Install `gptqmodel[moses]` for the Moses processing used by original XLM and BioGPT vocabularies, or `gptqmodel[roformer]` for RoFormer segmentation.
 
-Version 0.0.21 added
+## Upstream provenance
+
+Tokenicer 0.0.21 added
 `register_transformers_equivalent` ([Tokenicer PR #68](https://github.com/ModelCloud/Tokenicer/pull/68)):
 `load_hf_tokenizer` declares each vendored `gptqmodel.models.ports.native` tokenizer
 class an exact copy of the Transformers class of the same name, so Tokenicer's
@@ -71,20 +74,21 @@ was downloaded, SHA-256 verified and installed directly for release validation:
 Published 0.0.18 lacks this API. Earlier source-candidate measurements below
 remain identified by their tested revision.
 
-The release includes the Baichuan precedence repair described below and
-an explicit `normalize_sentencepiece` profile, defaulting to `False` upstream.
+The shared tokenizer implementation includes the Baichuan precedence repair
+described below and an explicit `normalize_sentencepiece` profile that
+defaults to `False`.
 InternVL declares `True` for its historical native Llama/Phi variants; the
-Tokenicer provider/class gate preserves InternLM2, Qwen and unrelated native
+provider and class gate preserves InternLM2, Qwen and unrelated native
 tokenizers. Caller overrides remain authoritative. Revision, subfolder and
-other selected asset options reach Tokenicer for paths and constructed instances.
+other selected asset options reach the tokenizer for paths and constructed instances.
 An arbitrary remote JSON-only instance created outside this selection context
 cannot reveal its original revision: supply that revision explicitly instead
 of assuming the repository's default branch.
 
-## Validation
+## Historical validation
 
 An earlier combined suite passed **296 tests, no skips** in 24.34 seconds
-(15 warnings). The current consumer/config/InternLM/norm-teacher and guard
+(15 warnings). The consumer/config/InternLM/norm-teacher and guard
 batch passes **288 tests, one optional PEFT skip** in 31.90 seconds. The
 profile-forwarding and tokenizer-consumer batch passes **48 tests, no skips**
 in 3.62 seconds. These batches overlap and are not additive.

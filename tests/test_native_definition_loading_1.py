@@ -237,7 +237,7 @@ def test_definition_loader_builds_vendored_classes(model_type, tmp_path):
     # A GPT-QModel load earlier in the session may have let Defuser swap native
     # Transformers MoE blocks for per-expert ones (the vendored classes are never
     # patched); that oracle only differs by summation order.
-    defused_oracle = any(type(m).__module__.startswith("defuser.") for m in oracle.modules())
+    defused_oracle = any(type(m).__module__.startswith("gptqmodel_torch.defusing.") for m in oracle.modules())
     for want, got in zip(expected, actual):
         if defused_oracle:
             torch.testing.assert_close(got, want, rtol=1e-5, atol=1e-6)

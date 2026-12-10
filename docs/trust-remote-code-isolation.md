@@ -74,7 +74,7 @@ implementation passes the complete loader, processor, tokenizer, Tokenicer
 profile, trust-isolation, layout and Qwen-Drive support batch: **141 passed,
 zero skipped, 15 warnings, 4.97s**, on Python 3.14.6t (`PYTHON_GIL=0`),
 Transformers 5.23.0, Torch 2.15.0+cpu and released Tokenicer 0.0.19.
-With the current Tokenicer 0.0.20 floor, the shared loader, path, processor,
+With Tokenicer 0.0.20 in that validation environment, the shared loader, path, processor,
 tokenizer, trust-isolation, config, module-plan, fusion and AWQ-fold batch
 passed **715 tests**. It skipped 460 NVIDIA Marlin cases and one optional
 PEFT test on the CPU environment.
@@ -100,9 +100,9 @@ flowchart TD
 For a package-owned model, tokenizers never receive remote trust, including
 definitions that use an ordinary native tokenizer rather than declaring a
 custom package tokenizer. For other models, both explicit trust and the safety
-bypass are required. This policy does not change Tokenicer normalization.
+bypass are required. The in-tree tokenizer normalizes the selected tokenizer.
 Tokenizer construction also receives the policy-selected config as Transformers'
-`config` argument, separately from Tokenicer's `model_config` normalization
+`config` argument, alongside `model_config`, the shared tokenizer's normalization
 argument. This prevents AutoTokenizer from importing checkpoint `AutoConfig`
 while initializing a tokenizer for a local or native model, even when tokenizer
 trust and the bypass are both enabled.
@@ -131,7 +131,7 @@ flowchart TD
 Definitions can also declare `LocalModelLoader.processor_class`. For models
 requiring a processor, `BaseQModel.__init__` selects that packaged class
 directly and passes the already-selected model config and the underlying
-Tokenicer-normalized tokenizer. Checkpoint processor `auto_map`, API trust and
+normalized tokenizer. Checkpoint processor `auto_map`, API trust and
 the bypass cannot replace it. Class paths are validated by the same
 `gptqmodel.` package restriction. The packaged processor must construct its
 packaged image/video components directly rather than rediscovering checkpoint
@@ -259,7 +259,7 @@ selection contract:
 | Missing legacy `model_type` | Only `payload.get("model_type")` could select package code (`9ebb28f07:gptqmodel/utils/hf.py:1030,1060`) | Explicit opt-in architecture metadata in the package; unique complete match or clear conflict error |
 | Re-save | Loaded config directly through AutoConfig (`gptqmodel/models/writer.py:2587`) | Uses the same local/native/security policy |
 | Remote pre-load hooks | Could import checkpoint modules on a native load (`gptqmodel/models/loader.py:917-933`) | Declared remote hooks require resolved trust and the bypass |
-| Tokenizer config discovery | AutoTokenizer could reload checkpoint `AutoConfig` despite a policy-selected local config | `load_hf_tokenizer` supplies the selected config through the existing Tokenicer API |
+| Tokenizer config discovery | AutoTokenizer could reload checkpoint `AutoConfig` despite a policy-selected local config | `load_hf_tokenizer` supplies the selected config through the in-tree tokenizer API |
 | Processor selection | Always entered `AutoProcessor.from_pretrained` (`464cfb05f:gptqmodel/models/base.py:1071`) | Optional definition-owned processor class receives selected config/tokenizer directly |
 | Processor asset selection | Lost subfolder/revision/cache options at wrapper construction (`8f472e139:gptqmodel/models/base.py:1080-1090`) | All four dense/quantized wrapper construction paths pass filtered HF selection kwargs to the automatic processor loader |
 | `auto_map` import at load | `prepare_remote_model_init_compat()` called `get_class_from_dynamic_module()` with no trust argument (`gptqmodel/utils/hf.py:1900-1923`) | Returns before the import unless `trust_remote_code=True` (`gptqmodel/utils/hf.py:1902`) |

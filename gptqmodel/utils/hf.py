@@ -755,7 +755,8 @@ def is_transformers_native_config_type(model_type: Optional[str]) -> bool:
 
 def load_tokenizer(tokenizer_or_path, *, model_config: Any = None, **kwargs):
     warnings.warn(
-        "gptqmodel.utils.hf.load_tokenizer() is deprecated; use Tokenicer.load(..., model_config=...) instead.",
+        "gptqmodel.utils.hf.load_tokenizer() is deprecated. "
+        "Use gptqmodel_torch.tokenization.Tokenicer.load(..., model_config=...).",
         DeprecationWarning,
         stacklevel=2,
     )
@@ -793,7 +794,7 @@ def _register_vendored_tokenizer(tokenizer) -> None:
     instead of handing Tokenicer a ``transformers.models`` class.
     """
 
-    from .._tokenicer_import import register_transformers_equivalent
+    from gptqmodel_torch.tokenization import register_transformers_equivalent
 
     tokenizer_class = type(tokenizer)
     if (getattr(tokenizer_class, "__module__", "") or "").startswith(_VENDORED_TOKENIZER_PREFIX):
@@ -813,8 +814,8 @@ def _load_package_tokenizer(path, model_config, *, prefer_serialized_tokenizer=T
     token ids do not change; Tokenicer then normalizes the instance.
     """
 
-    from tokenicer import Tokenicer
-    from tokenicer.ernie_vl import load_ernie_vl
+    from gptqmodel_torch.tokenization import Tokenicer
+    from gptqmodel_torch.tokenization.ernie_vl import load_ernie_vl
 
     from ..models.ports.native.auto import NativeTokenizer
 
@@ -834,15 +835,16 @@ def _load_package_tokenizer(path, model_config, *, prefer_serialized_tokenizer=T
     else:
         regex_fix = True
     load_kwargs.setdefault("fix_mistral_regex", regex_fix)
-    from tokenicer.legacy import load_legacy_tokenizer
     from transformers.tokenization_utils_tokenizers import TokenizersBackend
+
+    from gptqmodel_torch.tokenization.legacy import load_legacy_tokenizer
 
     provider = NativeTokenizer.tokenizer_class(path, model_type=getattr(config, "model_type", None), config=config, **load_kwargs)
     if provider is TokenizersBackend:
         legacy = load_legacy_tokenizer(path, model_config=config, **load_kwargs)
         if legacy is not None:
             return legacy
-    tokenizer = provider.from_pretrained(path, **load_kwargs)
+    tokenizer = Tokenicer.load_provider(provider, path, **load_kwargs)
     _register_vendored_tokenizer(tokenizer)
     return Tokenicer._resolve_serialized_tokenizer(
         path, tokenizer, load_kwargs, prefer_serialized_tokenizer=prefer_serialized_tokenizer
@@ -887,7 +889,7 @@ def _resolve_text_model_config(model_config: Any) -> Any:
     if model_config is None:
         return None
     try:
-        from tokenicer import Tokenicer
+        from gptqmodel_torch.tokenization import Tokenicer
 
         return Tokenicer._resolve_text_model_config(model_config)
     except Exception:
@@ -1147,8 +1149,9 @@ def load_explicit_tokenizer(
     into the config (#6361).
     """
 
-    from tokenicer import Tokenicer
     from transformers import PreTrainedTokenizerBase
+
+    from gptqmodel_torch.tokenization import Tokenicer
 
     if isinstance(tokenizer, Tokenicer):
         tokenizer = tokenizer.tokenizer
@@ -1191,7 +1194,7 @@ def load_hf_tokenizer(
         return_tokenicer: bool = False,
         **kwargs,
 ):
-    from tokenicer import Tokenicer
+    from gptqmodel_torch.tokenization import Tokenicer
 
     from ..models.local import local_model_loader
 

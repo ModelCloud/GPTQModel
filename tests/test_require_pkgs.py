@@ -91,15 +91,10 @@ def test_phi4_ci_deps_cover_required_packages():
 
 
 @pytest.mark.parametrize(
-    "package", ["datashoal", "defuser", "transformers", "tokenicer", "logbar", "pypcre"]
+    "package", ["datashoal", "transformers", "logbar", "pypcre"]
 )
 def test_tenstorrent_manifest_satisfies_project_runtime_requirements(package):
-    """TT's model and tokenizer dependencies must satisfy requirements.txt.
-
-    Older releases leave the Granite MoE SWA routed experts packed, so
-    ``tests/module_tree/test_granite_swa_model_tree.py`` cannot expose the
-    quantizable expert projections.
-    """
+    """TT's pinned dependencies must satisfy requirements.txt."""
 
     repo = Path(__file__).resolve().parents[1]
     project = (repo / "requirements.txt").read_text(encoding="utf-8")

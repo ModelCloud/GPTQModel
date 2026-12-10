@@ -140,7 +140,7 @@ def _qwen2_bias(bias, layer_index, projection_index):
 
 
 def _block_model_dependencies():
-    forbidden = {"transformers", "gptqmodel"}
+    forbidden = {"gptqmodel", "sentencepiece", "tiktoken", "tokenicer", "tokenicer_serialized", "transformers"}
     assert forbidden.isdisjoint(name.partition(".")[0] for name in sys.modules)
 
     class BlockModelDependencies:

@@ -32,7 +32,7 @@ class JetMoeQModel(BaseQModel):
 
     @staticmethod
     def after_defuser_conversion(model):
-        from defuser.modeling.runtime_defusion import patch_parallel_experts
+        from gptqmodel_torch.defusing.modeling.runtime_defusion import patch_parallel_experts
 
         from ..ports.jetmoe import JetMoeExpertLinear
 

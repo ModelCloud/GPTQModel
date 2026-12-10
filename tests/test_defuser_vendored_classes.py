@@ -1,15 +1,13 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Vendored Transformers 5.23 classes get exactly Defuser's native treatment.
+"""Compare defused vendored classes with the Transformers oracle.
 
 Defuser keys its runtime patches, expert specs and construction-time block
 replacements by ``transformers.models.*`` class path. GPT-QModel builds every
 supported model from ``gptqmodel.models.ports.native.*`` copies, so the loader
-presents those classes to Defuser under the Transformers path. After
-conversion the vendored model must have the same module tree, parameter names
-and numerically equivalent logits as the Transformers class converted by Defuser, and every module
-must be back on its vendored class. The oracle may import
-``transformers.models`` (tests only).
+presents those classes to Defuser under the Transformers path. The oracle
+checks module trees, parameter layouts, forward bindings and logits, including
+the specific fused/weightless layout differences in GLM-OCR and GLM5-Next.
 """
 
 import importlib
@@ -18,12 +16,12 @@ import json
 from contextlib import contextmanager
 from pathlib import Path
 
-import defuser
 import pytest
 import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
 
 from gptqmodel.models.loader import _convert_model_with_defuser
+from gptqmodel_torch import defusing as defuser
 
 
 @pytest.fixture(autouse=True)
@@ -102,8 +100,55 @@ def _assert_native_logits(actual, reference, family):
     # slot order, while Defuser's post-construction oracle uses token order.
     # CPU matmul rounding can depend on row order. Serialization still has
     # its own exact parity checks with the same routed loop on both sides.
+    if family == "glm_ocr":
+        # The oracle runs separate gate and up GEMMs; the vendored MLP keeps one GEMM.
+        torch.testing.assert_close(actual, reference, rtol=0, atol=torch.finfo(actual.dtype).eps / 4)
+        assert torch.equal(actual.argmax(-1), reference.argmax(-1))
+        return
     rtol, atol = (1e-6, 1e-7) if family in {"qwen2_moe", "qwen3_moe"} else (0, 0)
     torch.testing.assert_close(actual, reference, rtol=rtol, atol=atol)
+
+
+def _assert_defused_layout(native, vendored, family):
+    native_modules = dict(native.named_modules())
+    vendored_modules = dict(vendored.named_modules())
+    native_only, vendored_only, native_only_forwards = set(), set(), set()
+    if family == "glm_ocr":
+        state = native.state_dict()
+        for index in range(len(native.model.language_model.layers)):
+            name = f"model.language_model.layers.{index}.mlp"
+            gate, up, fused = (f"{name}.{projection}" for projection in ("gate_proj", "up_proj", "gate_up_proj"))
+            native_only.update((gate, up))
+            vendored_only.add(fused)
+            native_only_forwards.add(name)
+            assert all(isinstance(module, torch.nn.Linear) for module in (
+                native_modules[gate], native_modules[up], vendored_modules[fused],
+            ))
+            state[f"{fused}.weight"] = torch.cat((state.pop(f"{gate}.weight"), state.pop(f"{up}.weight")), dim=0)
+        torch.testing.assert_close(vendored.state_dict(), state, rtol=0, atol=0)
+    elif family == "glm5_next":
+        native_only = {
+            f"model.language_model.layers.{index}.{connection}.input_norm"
+            for index in range(len(native.model.language_model.layers))
+            for connection in ("attn_hc", "ffn_hc")
+        }
+        activation = "model.language_model.layers.1.mlp.experts.act_fn"
+        vendored_only = {activation}
+        assert isinstance(vendored_modules[activation], torch.nn.SiLU)
+        for name in native_only:
+            norm = native_modules[name]
+            assert type(norm).__name__ == "Glm5NextTextUnweightedRMSNorm"
+            assert not norm.state_dict()
+        torch.testing.assert_close(vendored.state_dict(), native.state_dict(), rtol=0, atol=0)
+
+    assert native_modules.keys() - vendored_modules.keys() == native_only
+    assert vendored_modules.keys() - native_modules.keys() == vendored_only
+    assert [name for name in native_modules if name not in native_only] == [
+        name for name in vendored_modules if name not in vendored_only
+    ]
+    if family != "glm_ocr":
+        assert [name for name, _ in vendored.named_parameters()] == [name for name, _ in native.named_parameters()]
+    return native_only_forwards
 
 
 @pytest.mark.parametrize("family", [*FAMILIES, "glm4v"])
@@ -158,26 +203,22 @@ def test_vendored_classes_are_defused_like_transformers(family):
     vendored = _build(family, "gptqmodel.models.ports.native")
     vendored.load_state_dict(native.state_dict(), strict=True)
     vendored_classes = {name: type(module) for name, module in vendored.named_modules()}
+    vocab = native.config.get_text_config().vocab_size
+    ids = torch.randint(1, min(vocab, 64), (2, 7), generator=torch.Generator().manual_seed(0))
+    if family == "glm_ocr":
+        with _serial_matmul(), torch.no_grad():
+            fused_logits = vendored(input_ids=ids).logits
 
     assert defuser.convert_model(native, cleanup_original=True)
     assert _convert_model_with_defuser(_Definition, vendored, cleanup_original=True)
 
-    assert [name for name, _ in vendored.named_modules()] == [name for name, _ in native.named_modules()]
-    assert [name for name, _ in vendored.named_parameters()] == [name for name, _ in native.named_parameters()]
+    native_only_forwards = _assert_defused_layout(native, vendored, family)
     assert not any(name.endswith("gate_up_proj") for name, _ in vendored.named_parameters())
-    # Runtime forward overrides (split MLPs, ``linear_loop`` experts) land on the same modules.
+    # Compare instance forwards after accounting for the oracle's split MLPs.
     native_forwards = {name for name, module in native.named_modules() if "forward" in vars(module)}
-    # Experts Defuser unfused behind ``@use_experts_implementation`` dispatch
-    # ``linear_loop`` through Transformers' experts registry on the native
-    # model; the vendored model carries that forward on the instance instead.
-    registry_experts = {
-        name for name, module in native.named_modules()
-        if "forward" not in vars(module) and "0" in module._modules
-        and hasattr(type(module).forward, "__wrapped__")
-        and getattr(getattr(module, "config", None), "_experts_implementation", None) == "linear_loop"
-    }
+    assert native_only_forwards <= native_forwards
     assert {name for name, module in vendored.named_modules() if "forward" in vars(module)} == (
-        native_forwards | registry_experts
+        native_forwards - native_only_forwards
     )
     for name, module in vendored.named_modules():
         assert not type(module).__module__.startswith("transformers.models."), name
@@ -193,17 +234,18 @@ def test_vendored_classes_are_defused_like_transformers(family):
 
     if family in FORWARD_UNAVAILABLE:
         return
-    vocab = native.config.get_text_config().vocab_size
-    ids = torch.randint(1, min(vocab, 64), (2, 7), generator=torch.Generator().manual_seed(0))
     with _serial_matmul(), torch.no_grad():
-        _assert_native_logits(vendored(input_ids=ids).logits, native(input_ids=ids).logits, family)
+        actual = vendored(input_ids=ids).logits
+        if family == "glm_ocr":
+            torch.testing.assert_close(actual, fused_logits, rtol=0, atol=0)
+        _assert_native_logits(actual, native(input_ids=ids).logits, family)
 
 
 def test_glm4v_construction_time_replacement_matches_defuser_block():
     """``Glm4vTextMLP`` is only replaced at construction by Defuser; the vendored
     class is split to ``LinearGlm4vTextMLP``'s parameters and forward."""
 
-    from defuser.modeling.glm4v import LinearGlm4vTextMLP
+    from gptqmodel_torch.defusing.modeling.glm4v import LinearGlm4vTextMLP
 
     vendored = _build("glm4v", "gptqmodel.models.ports.native")
     mlp = vendored.model.language_model.layers[0].mlp

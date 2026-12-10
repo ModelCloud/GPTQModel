@@ -22,7 +22,8 @@ from datashoal.hf_compat import Dataset as HFDataset
 from datashoal.hf_compat import IterableDataset as HFIterableDataset
 from datashoal.templates import Template
 
-from .._tokenicer_import import render_chat
+from gptqmodel_torch.tokenization import render_chat
+
 from .attn_mask import normalize_seq_mask
 from .data import collate_data
 from .logger import setup_logger

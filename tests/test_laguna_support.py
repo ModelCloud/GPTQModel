@@ -49,7 +49,7 @@ def test_laguna_module_tree_expands_dense_attention_and_sparse_moe_paths():
 def test_laguna_consumes_defuser_for_fused_expert_conversion():
     modeling_laguna = pytest.importorskip("transformers.models.laguna.modeling_laguna")
 
-    from defuser.model_registry import MODEL_CONFIG
+    from gptqmodel_torch.defusing.model_registry import MODEL_CONFIG
 
     assert "laguna" in MODEL_CONFIG
 
@@ -75,7 +75,7 @@ def test_laguna_consumes_defuser_for_fused_expert_conversion():
     experts = model.model.layers[1].mlp.experts
     assert hasattr(experts, "gate_up_proj")
 
-    from defuser import convert_model
+    from gptqmodel_torch.defusing import convert_model
 
     assert convert_model(model, cleanup_original=False) is True
     experts = model.model.layers[1].mlp.experts

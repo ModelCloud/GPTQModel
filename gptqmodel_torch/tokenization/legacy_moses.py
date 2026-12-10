@@ -1,0 +1,153 @@
+# Adapted for GPT-QModel from Tokenicer 0.0.30.
+# Copyright 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Moses word tokenization and end-of-word BPE for the released XLM and BioGPT assets."""
+
+import json
+import unicodedata
+from functools import lru_cache
+from pathlib import Path
+
+from transformers.tokenization_python import PythonBackend
+
+from .legacy_bpe import EndOfWordBPE, copy_assets
+
+
+@lru_cache(maxsize=64)
+def _moses(language):
+    try:
+        from sacremoses import MosesDetokenizer, MosesPunctNormalizer, MosesTokenizer
+    except ImportError as error:
+        raise ImportError("BioGPT and XLM tokenization require 'sacremoses'.") from error
+    return (
+        MosesPunctNormalizer(lang=language, pre_replace_unicode_punct=True, post_remove_control_chars=True),
+        MosesTokenizer(lang=language),
+        MosesDetokenizer(lang=language),
+    )
+
+
+_ROMANIAN = str.maketrans("ȘșŞşȚțŢţĂăÎîÂâ", "SsSsTtTtAaIiAa")
+
+
+class _MosesBPE(PythonBackend):
+    vocab_files_names = {"vocab_file": "vocab.json", "merges_file": "merges.txt"}
+    model_input_names = ["input_ids", "attention_mask"]
+
+    def __init__(self, vocab_file, merges_file, **kwargs):
+        self.files = {"vocab.json": vocab_file, "merges.txt": merges_file}
+        self.encoder = json.loads(Path(vocab_file).read_text(encoding="utf-8"))
+        self.decoder = {value: word for word, value in self.encoder.items()}
+        self._bpe = EndOfWordBPE(merges_file)
+        super().__init__(**kwargs)
+
+    def _pieces(self, words):
+        result = []
+        for word in words:
+            split = self._bpe.split(word)
+            if split:
+                result.extend(split[:-1])
+                result.append(split[-1] + "</w>")
+        return result
+
+    @property
+    def vocab_size(self):
+        return len(self.encoder)
+
+    def get_vocab(self):
+        return self.encoder | self.added_tokens_encoder
+
+    def _convert_token_to_id(self, token):
+        return self.encoder.get(token, self.encoder[self.unk_token])
+
+    def _convert_id_to_token(self, index):
+        return self.decoder.get(index, self.unk_token)
+
+    def convert_tokens_to_string(self, tokens):
+        return "".join(tokens).replace("</w>", " ").strip()
+
+    def get_special_tokens_mask(self, token_ids_0, token_ids_1=None, already_has_special_tokens=False):
+        if already_has_special_tokens:
+            return super().get_special_tokens_mask(token_ids_0, token_ids_1, already_has_special_tokens=True)
+        # Mark wrapper positions separately from special-token IDs present in the inputs.
+        tagged = self.build_inputs_with_special_tokens(
+            [-1] * len(token_ids_0), [-1] * len(token_ids_1) if token_ids_1 is not None else None
+        )
+        return [int(value != -1) for value in tagged]
+
+    def save_vocabulary(self, save_directory, filename_prefix=None):
+        return copy_assets(self.files, save_directory, filename_prefix)
+
+
+class BioGptTokenizer(_MosesBPE):
+    def __init__(self, vocab_file, merges_file, unk_token="<unk>", bos_token="<s>", eos_token="</s>",
+                 sep_token="</s>", pad_token="<pad>", **kwargs):
+        super().__init__(vocab_file, merges_file, unk_token=unk_token, bos_token=bos_token, eos_token=eos_token,
+                         sep_token=sep_token, pad_token=pad_token, **kwargs)
+
+    def _tokenize(self, text, bypass_tokenizer=False, **kwargs):
+        words = text.split() if bypass_tokenizer else _moses("en")[1].tokenize(text, aggressive_dash_splits=True)
+        return self._pieces(words)
+
+    def convert_tokens_to_string(self, tokens):
+        words = super().convert_tokens_to_string(tokens).split()
+        return _moses("en")[2].detokenize(words)
+
+    def build_inputs_with_special_tokens(self, token_ids_0, token_ids_1=None):
+        sequence = [self.sep_token_id, *token_ids_0]
+        return sequence if token_ids_1 is None else [*sequence, self.sep_token_id, *token_ids_1]
+
+    def create_token_type_ids_from_sequences(self, token_ids_0, token_ids_1=None):
+        return [0] * (len(token_ids_0) + 1) + ([1] * (len(token_ids_1) + 1) if token_ids_1 is not None else [])
+
+
+class XLMTokenizer(_MosesBPE):
+    def __init__(self, vocab_file, merges_file, unk_token="<unk>", bos_token="<s>", sep_token="</s>",
+                 pad_token="<pad>", cls_token="</s>", mask_token="<special1>", lang2id=None, id2lang=None,
+                 do_lowercase_and_remove_accent=True, extra_special_tokens=None, **kwargs):
+        additional = kwargs.pop("additional_special_tokens", None)
+        if extra_special_tokens is None:
+            extra_special_tokens = additional if additional is not None else [f"<special{i}>" for i in range(10)]
+        self.lang2id = lang2id
+        self.id2lang = id2lang
+        self.do_lowercase_and_remove_accent = do_lowercase_and_remove_accent
+        self.ja_word_tokenizer = None
+        super().__init__(vocab_file, merges_file, unk_token=unk_token, bos_token=bos_token, sep_token=sep_token,
+                         pad_token=pad_token, cls_token=cls_token, mask_token=mask_token, lang2id=lang2id,
+                         id2lang=id2lang, do_lowercase_and_remove_accent=do_lowercase_and_remove_accent,
+                         extra_special_tokens=extra_special_tokens, **kwargs)
+
+    def _tokenize(self, text, lang="en", bypass_tokenizer=False, **kwargs):
+        if bypass_tokenizer:
+            return self._pieces(text.split())
+        normalizer, tokenizer, _ = _moses(lang)
+        if lang == "zh":
+            import rjieba
+
+            words = normalizer.normalize(" ".join(rjieba.cut(text))).split()
+        else:
+            text = normalizer.normalize(text)
+            if lang == "th":
+                from pythainlp.tokenize import word_tokenize
+
+                words = word_tokenize(text)
+            elif lang == "ja":
+                if self.ja_word_tokenizer is None:
+                    import Mykytea
+
+                    self.ja_word_tokenizer = Mykytea.Mykytea(f"-model {Path.home()}/local/share/kytea/model.bin")
+                words = self.ja_word_tokenizer.getWS(text)
+            else:
+                if lang == "ro":
+                    text = text.translate(_ROMANIAN)
+                words = tokenizer.tokenize(text, escape=False)
+        if self.do_lowercase_and_remove_accent:
+            normalized = unicodedata.normalize("NFD", " ".join(words).lower())
+            words = "".join(char for char in normalized if unicodedata.category(char) != "Mn").split()
+        return self._pieces(words)
+
+    def build_inputs_with_special_tokens(self, token_ids_0, token_ids_1=None):
+        sequence = [self.bos_token_id, *token_ids_0, self.sep_token_id]
+        return sequence if token_ids_1 is None else [*sequence, *token_ids_1, self.sep_token_id]
+
+    def create_token_type_ids_from_sequences(self, token_ids_0, token_ids_1=None):
+        return [0] * (len(token_ids_0) + 2) + ([1] * (len(token_ids_1) + 1) if token_ids_1 is not None else [])

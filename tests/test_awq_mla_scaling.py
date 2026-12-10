@@ -18,7 +18,6 @@ the wrong width.
 
 from pathlib import Path
 
-import defuser
 import pytest
 import torch
 from tokenizers import Tokenizer
@@ -34,6 +33,7 @@ from gptqmodel.models.definitions.deepseek_v2 import DeepSeekV2QModel
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization import METHOD
 from gptqmodel.quantization.awq.utils.module import get_op_name
+from gptqmodel_torch import defusing as defuser
 
 
 _TEXTS = [

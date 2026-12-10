@@ -78,9 +78,8 @@ def _assert_tokenizer_contract(tokenizer, release):
 @pytest.mark.parametrize('trust', [None, False, True])
 @pytest.mark.parametrize('bypass', [False, True])
 def test_chatglm_released_tokenizer_public_load(tmp_path, monkeypatch, release, trust, bypass):
-    from tokenicer import Tokenicer
-
     from gptqmodel import GPTQModel
+    from gptqmodel_torch.tokenization import Tokenicer
     contract = TOKENIZER_CONTRACTS[release]
     model = _model(rope_ratio=500 if release == 'glm4' else None,
                    padded_vocab_size=151552 if release == 'glm4' else 65024,
@@ -108,9 +107,8 @@ def test_chatglm_released_tokenizer_public_load(tmp_path, monkeypatch, release, 
 
 @pytest.mark.parametrize('release', ['glm2', 'glm3', 'glm4'])
 def test_chatglm_released_tokenizer_roundtrip_retry(tmp_path, monkeypatch, release):
-    from tokenicer import Tokenicer
-
     from gptqmodel import GPTQModel
+    from gptqmodel_torch.tokenization import Tokenicer
 
     contract = TOKENIZER_CONTRACTS[release]
     source = tmp_path / 'source'
@@ -179,11 +177,10 @@ def test_chatglm_released_literal_special_tokens(tmp_path):
 @pytest.mark.cpu
 @pytest.mark.parametrize('release', ['glm2', 'glm3', 'glm4'])
 def test_chatglm_released_tokenizer_awq_roundtrips(tmp_path, monkeypatch, release):
-    from tokenicer import Tokenicer
-
     from gptqmodel import BACKEND, GPTQModel
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
+    from gptqmodel_torch.tokenization import Tokenicer
 
     contract = TOKENIZER_CONTRACTS[release]
     model = _model(rope_ratio=500 if release == 'glm4' else None,

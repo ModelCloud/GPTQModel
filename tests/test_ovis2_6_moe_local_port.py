@@ -5,7 +5,6 @@ import copy
 import json
 from pathlib import Path
 
-import defuser
 import pytest
 import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
@@ -18,6 +17,7 @@ from gptqmodel import CalibrationConfig
 from gptqmodel.models.definitions.ovis2_6_moe import Ovis2_6_MoeQModel, Ovis2_6_NextQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.ovis2_6_moe.configuration_ovis2_6 import Ovis2_6_Moe_Config, Ovis2_6_Next_Config
+from gptqmodel_torch import defusing as defuser
 from tests.port_assets import read_port_asset
 
 

@@ -22,7 +22,8 @@ from concurrent.futures import as_completed
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 import torch
-from defuser.modeling.replace_modules import materialize_model
+
+from gptqmodel_torch.defusing.modeling.replace_modules import materialize_model
 
 from .. import DEBUG_ON, DEVICE_THREAD_POOL
 from ..looper.named_module import NamedModule

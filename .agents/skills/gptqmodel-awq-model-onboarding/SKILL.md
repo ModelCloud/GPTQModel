@@ -21,7 +21,7 @@ use the evidence matrix below, not architecture names or generation quality.
 ## 1. Establish the native execution relationships
 
 Read the actual modeling implementation for each supported layout/config
-variant, including Defuser conversions and forward helpers. Record the source
+variant, including package-owned expert defusing and forward helpers. Record the source
 version/revision and forward locations in the PR. Use real tiny CPU models for
 execution tests; meta models only establish structural coverage. A tree-generated
 fake model or mocked forward cannot qualify a real architecture.

@@ -172,18 +172,18 @@ def test_out_of_range_dependency_is_a_warning(monkeypatch):
     assert "5.24.0" in row.detail and ">=5.25.1" in row.detail
 
 
-def test_tokenicer_version_comes_from_metadata_without_importing_it(monkeypatch):
+def test_dependency_version_comes_from_metadata_without_importing_it(monkeypatch):
     real_version = doctor.importlib_metadata.version
 
     def version(distribution):
-        return "0.0.26" if distribution == "tokenicer" else real_version(distribution)
+        return "1.2.3" if distribution == "triton" else real_version(distribution)
 
     monkeypatch.setattr(doctor.importlib_metadata, "version", version)
 
-    row = next(check for check in doctor._dependency_checks() if check.name == "tokenicer")
+    row = next(check for check in doctor._dependency_checks() if check.name == "triton")
 
     assert row.status == doctor.OK
-    assert row.detail == "0.0.26"
+    assert row.detail == "1.2.3"
 
 
 def test_extension_check_reports_the_torch_jit_cache(monkeypatch, tmp_path):

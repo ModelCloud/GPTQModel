@@ -9,7 +9,6 @@ import warnings
 import pytest
 import torch
 from PIL import Image
-from tokenicer import Tokenicer
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
@@ -19,6 +18,7 @@ from transformers import PreTrainedTokenizerFast
 from gptqmodel.models.definitions import base_qwen2_5_omni, base_qwen2_vl
 from gptqmodel.utils.hf import load_hf_tokenizer, load_tokenizer
 from gptqmodel.weight_loader import translate as translate_module
+from gptqmodel_torch.tokenization import Tokenicer
 
 
 def test_qwen2_vl_image_only_process_vision_info_returns_image_list():

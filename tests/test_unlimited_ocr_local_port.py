@@ -43,7 +43,7 @@ def legacy_key(name):
 
 
 def source_state(model):
-    from defuser.modeling.update_module import update_module
+    from gptqmodel_torch.defusing.modeling.update_module import update_module
 
     update_module(model, cleanup_original=False)
     output = legacy_state(model.state_dict())
@@ -206,7 +206,7 @@ def test_native_legacy_config_does_not_mutate_caller():
 @pytest.mark.parametrize("suffix", ["", ".qweight", ".qzeros", ".scales", ".g_idx", ".bias"])
 def test_main_gptq_checkpoint_names_map_to_native_modules(suffix):
     """GPTQ checkpoints quantized on main used model.layers.*; loading maps them onto native modules."""
-    from defuser.modeling.update_module import update_module
+    from gptqmodel_torch.defusing.modeling.update_module import update_module
 
     with torch.device("meta"):
         model = UnlimitedOcrForConditionalGeneration(tiny_config(layout="mixed"))
@@ -226,9 +226,8 @@ def test_main_gptq_checkpoint_names_map_to_native_modules(suffix):
 @pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.parametrize("trust,bypass", [(False, None), (True, "1")])
 def test_actual_public_hostile_load_image_cache_and_two_saves(tmp_path, monkeypatch, legacy, trust, bypass):
-    from tokenicer import Tokenicer
-
     from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel_torch.tokenization import Tokenicer
 
     original_load = Tokenicer.load
     normalizations = []
@@ -254,7 +253,7 @@ def test_actual_public_hostile_load_image_cache_and_two_saves(tmp_path, monkeypa
     from gptqmodel.models.ports.native.unlimited_ocr.processing_unlimited_ocr import UnlimitedOcrProcessor
     assert type(loaded.model) is UnlimitedOcrForConditionalGeneration
     assert type(loaded.processor) is UnlimitedOcrProcessor
-    from defuser.modeling.update_module import update_module
+    from gptqmodel_torch.defusing.modeling.update_module import update_module
     update_module(source, cleanup_original=False)
     update_module(loaded.model, cleanup_original=False)
     for name, value in source.state_dict().items():
@@ -318,7 +317,7 @@ def test_gqa_eager_explicit_rejection_and_sdpa_retry(tmp_path):
 
 def independent_decoder(model, ids, positions):
     """Source float64 equations; no native norm/RoPE/attention/router helpers."""
-    from defuser.modeling.update_module import update_module
+    from gptqmodel_torch.defusing.modeling.update_module import update_module
     update_module(model, cleanup_original=False)
     state = {key: value.detach().double() for key, value in model.state_dict().items()}
     config = model.config.text_config
@@ -397,7 +396,6 @@ def test_independent_source_decoder_oracle(kv_heads, implementation, bias, layou
 @pytest.mark.parametrize("layout", ["dense", "mixed", "sparse"])
 @pytest.mark.parametrize("offload", [False, True])
 def test_public_image_awq_scale_search_pack_infer_two_reloads(tmp_path, monkeypatch, layout, offload):
-    from defuser.modeling.update_module import update_module
     from PIL import Image
 
     from gptqmodel import BACKEND, GPTQModel
@@ -405,6 +403,7 @@ def test_public_image_awq_scale_search_pack_infer_two_reloads(tmp_path, monkeypa
     from gptqmodel.looper.loop_processor import CalibrationConfig
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
+    from gptqmodel_torch.defusing.modeling.update_module import update_module
 
     source = source_fixture(tmp_path / "source", legacy=True, layout=layout, released_vocab=True)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
@@ -566,7 +565,7 @@ def test_public_corrupt_source_repair_and_retry(tmp_path):
     path.write_bytes(original)
     loaded = GPTQModel.load(str(tmp_path), device="cpu", backend=BACKEND.TORCH, dtype=torch.float32,
                             attn_implementation="eager")
-    from defuser.modeling.update_module import update_module
+    from gptqmodel_torch.defusing.modeling.update_module import update_module
     update_module(source, cleanup_original=False)
     update_module(loaded.model, cleanup_original=False)
     for key, expected in source.state_dict().items():

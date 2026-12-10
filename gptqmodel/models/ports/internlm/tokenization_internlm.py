@@ -29,7 +29,7 @@ class InternLMTokenizer(PreTrainedTokenizer):
         add_eos_token=False, decode_with_prefix_space=False,
         clean_up_tokenization_spaces=False, **kwargs,
     ):
-        from gptqmodel._tokenicer_import import SentencePieceProcessor
+        from gptqmodel_torch.tokenization import SentencePieceProcessor
 
         if vocab_file is None:
             raise ValueError(f"{type(self).__name__} requires tokenizer.model")

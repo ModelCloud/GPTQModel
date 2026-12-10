@@ -30,7 +30,7 @@ from transformers.tokenization_python import PreTrainedTokenizer
 from transformers.tokenization_utils_base import AddedToken, TextInput
 from transformers.utils import logging
 
-from gptqmodel._tokenicer_import import SentencePieceProcessor
+from gptqmodel_torch.tokenization import SentencePieceProcessor
 
 
 logger = logging.get_logger(__name__)

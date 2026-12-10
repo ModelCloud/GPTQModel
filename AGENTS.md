@@ -99,7 +99,7 @@ changed instructions or examples.
   `rope_scaling`, `return_dict` tuple plumbing or version checks). GPT-QModel
   never patches, monkeypatches or registers into Transformers, the HF
   ecosystem (optimum, OpenVINO, safetensors, huggingface_hub) or any other
-  library (Accelerate, Defuser, torch, Triton), and never assigns onto a model
+  library (Accelerate, torch, Triton), and never assigns onto a model
   class at load time, not even temporarily or scoped. The exceptions are
   the pass-through model-global-state construction guard around
   Transformers' construction entry points, and the Accelerate isolation
@@ -110,7 +110,8 @@ changed instructions or examples.
   [scope contract](docs/weight-loader.md#accelerate-scope). Declare any
   additional rebinding in `PATCHED_BINDINGS`. Behavior GPT-QModel needs
   lives in package-owned code (`gptqmodel.weight_loader`,
-  `gptqmodel.utils.triton_jit.jit`) or on its own model instances; GPT-QModel
+  `gptqmodel.utils.triton_jit.jit`, `gptqmodel_torch.tokenization`,
+  `gptqmodel_torch.defusing`) or on its own model instances; GPT-QModel
   checkpoints load through `GPTQModel.load`.
 - **Upstream confirmed ModelCloud dependency bugs immediately.** Use the
   [dependency ownership and submission guide](.agents/skills/gptqmodel-agent-workflow/SKILL.md#contribute-fixes-and-features-upstream)
@@ -161,7 +162,7 @@ for the procedure.
 | Model types, aliases, definitions, module plans or fusion eligibility: `module_tree` accounts for every checkpoint-owned weight; new models need module-plan tests | [gptqmodel-model-plan-tests](.agents/skills/gptqmodel-model-plan-tests/SKILL.md) |
 | New models, definitions or AWQ grouping/search/replay/folding: state an explicit AWQ policy | [gptqmodel-awq-model-onboarding](.agents/skills/gptqmodel-awq-model-onboarding/SKILL.md) |
 | Writers, converters, exports or uploads: all published tensor payloads are safetensors unless the user explicitly requests otherwise. Pickle is legacy, read-only | [gptqmodel-checkpoint-serialization](.agents/skills/gptqmodel-checkpoint-serialization/SKILL.md) |
-| Tokenizers, templates, prompts or unexpectedly low scores: reusable normalization belongs upstream in [Tokenicer](https://github.com/ModelCloud/Tokenicer), not in GPT-QModel loaders | [gptqmodel-tokenizer-normalization](.agents/skills/gptqmodel-tokenizer-normalization/SKILL.md) |
+| Tokenizers, templates, prompts or unexpectedly low scores: reusable normalization belongs in `gptqmodel_torch.tokenization` | [gptqmodel-tokenizer-normalization](.agents/skills/gptqmodel-tokenizer-normalization/SKILL.md) |
 | CheckpointSource lazy loading or first-layer materialization | [gptqmodel-lazy-load-smoke-testing](.agents/skills/gptqmodel-lazy-load-smoke-testing/SKILL.md) |
 | Tenstorrent block-float CPU kernel performance (`bf8_b`, `bf4_b`, `bf2_b`) | [ttbfp-perf](.agents/skills/ttbfp-perf/SKILL.md) |
 | Control flow, selection order or tensor lifecycle changes: document old and new flows before the PR | [gptqmodel-logic-flow-diagrams](.agents/skills/gptqmodel-logic-flow-diagrams/SKILL.md) |

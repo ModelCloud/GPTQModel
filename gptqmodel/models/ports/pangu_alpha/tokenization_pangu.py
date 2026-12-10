@@ -20,7 +20,7 @@ class GPTPanguTokenizer(PreTrainedTokenizer):
                 "The PanGu-α tokenizer requires jieba. Install it with pip install 'gptqmodel[pangu-alpha]'."
             ) from exc
 
-        from gptqmodel._tokenicer_import import SentencePieceProcessor
+        from gptqmodel_torch.tokenization import SentencePieceProcessor
 
         if vocab_file is None:
             raise RuntimeError("PanGu-α tokenizer requires vocab.model")

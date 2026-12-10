@@ -15,7 +15,6 @@ from types import SimpleNamespace
 import pytest
 import torch
 import transformers
-from defuser import convert_model
 from eager_ssm_kernels import eager_torch_ssm_kernels as _eager_torch_mamba_kernels
 
 from gptqmodel.models.auto import MODEL_MAP
@@ -26,6 +25,7 @@ from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 from gptqmodel.models.ports.spark2_5.configuration_spark import Spark2_5Config
 from gptqmodel.models.ports.spark2_5.modeling_spark import Spark2_5ForCausalLM
 from gptqmodel.models.shared_input import build_shared_input_plan, probe_shared_inputs
+from gptqmodel_torch.defusing import convert_model
 
 
 QC = SimpleNamespace(dynamic=None)

@@ -175,7 +175,7 @@ def test_jamba_definition_contract_and_module_tree():
 def test_jamba_moe_hooks_replay_every_routed_expert():
     """The declared MoE hooks must forward every routed expert during calibration."""
 
-    from defuser import convert_model
+    from gptqmodel_torch.defusing import convert_model
 
     config = _tiny_jamba_config()
     model = JambaForCausalLM(config).eval()

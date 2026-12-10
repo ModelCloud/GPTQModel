@@ -3,7 +3,6 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from defuser.model_registry import MODEL_CONFIG
 from torch import nn
 
 from gptqmodel.models import auto
@@ -13,6 +12,7 @@ from gptqmodel.models.moe_lifecycle import GateUpDownMoELifecycleHooks
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 from gptqmodel.utils.model import find_modules
 from gptqmodel.weight_loader.source import CheckpointSource
+from gptqmodel_torch.defusing.model_registry import MODEL_CONFIG
 
 
 def _vendored_glm5_next():

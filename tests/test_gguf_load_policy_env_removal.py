@@ -288,7 +288,6 @@ def test_public_load_uses_the_kernel_policy_to_choose_the_gguf_parser(tmp_path, 
     monkeypatch.setattr(loader, "auto_dtype", lambda *_a, **_k: torch.bfloat16)
     monkeypatch.setattr(loader, "load_hf_tokenizer", lambda *_a, **_k: object())
     monkeypatch.setattr(loader, "print_module_tree", lambda *_a, **_k: None)
-    monkeypatch.setattr(loader.defuser, "replace_fused_blocks", lambda *_a, **_k: None)
     monkeypatch.setattr(loader, "load_model_config", lambda *_a, **_k: _Config())
     monkeypatch.setattr(
         DummyQModel,

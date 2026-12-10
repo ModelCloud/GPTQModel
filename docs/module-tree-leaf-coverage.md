@@ -9,6 +9,8 @@ left those weights in the checkpoint dtype.
 This page describes the fail-closed leaf-coverage contract added in
 `tests/module_tree/test_registry_leaf_coverage.py` and the per-model
 `after_defuser_conversion` hook used for remote-code Phi-3 checkpoints.
+The conversion examples below document the historical Defuser integration.
+Current model loads use `gptqmodel_torch.defusing` through the integrated loader.
 
 ## Old flow: declared specs only
 

@@ -11,7 +11,7 @@ from transformers import PreTrainedTokenizer
 from transformers.tokenization_utils_base import BatchEncoding, EncodedInput
 from transformers.utils import PaddingStrategy, logging
 
-from gptqmodel._tokenicer_import import SentencePieceProcessor
+from gptqmodel_torch.tokenization import SentencePieceProcessor
 
 
 logger = logging.get_logger(__name__)

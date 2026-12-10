@@ -104,10 +104,9 @@ flowchart TD
 | `subfolder` on `load` / `from_pretrained` / `from_quantized` | Validated and forwarded to model-type detection, the loader, and the tokenizer |
 | `revision` with a nested checkpoint | Detection, weights, and tokenizer all target that revision |
 
-Tokenizer construction still belongs to Tokenicer (`load_hf_tokenizer` delegates
-to `Tokenicer.load`), but the loader now passes the subfolder and revision
-through. Tokenicer forwards unknown keyword arguments to Transformers, so no
-Tokenicer change is required.
+`load_hf_tokenizer` gives the selected subfolder and revision to the in-tree
+tokenizer implementation. Its Transformers compatibility path forwards the
+selected artifact options to the tokenizer constructor.
 
 ## Validation
 

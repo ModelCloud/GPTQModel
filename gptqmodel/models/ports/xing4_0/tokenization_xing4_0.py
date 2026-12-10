@@ -40,7 +40,7 @@ class Xing4_0Tokenizer(PreTrainedTokenizer):
             clean_up_tokenization_spaces=False,
             **kwargs,
     ):
-        from gptqmodel._tokenicer_import import SentencePieceProcessor
+        from gptqmodel_torch.tokenization import SentencePieceProcessor
 
         if vocab_file is None:
             raise ValueError("Xing4_0Tokenizer requires tokenizer.model")
@@ -75,7 +75,7 @@ class Xing4_0Tokenizer(PreTrainedTokenizer):
         return state
 
     def __setstate__(self, d):
-        from gptqmodel._tokenicer_import import SentencePieceProcessor
+        from gptqmodel_torch.tokenization import SentencePieceProcessor
 
         self.__dict__ = d
         self.sp_model = SentencePieceProcessor(**self.sp_model_kwargs)

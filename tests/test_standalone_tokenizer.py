@@ -1,12 +1,9 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-import sys
-from types import SimpleNamespace
-
 import pytest
 
-from gptqmodel_torch import load_tokenizer
+from gptqmodel_torch import load_tokenizer, tokenization
 
 
 @pytest.mark.parametrize("filename, asset_format, factory, options", [
@@ -26,18 +23,11 @@ def test_explicit_tokenizer_asset_uses_matching_factory(tmp_path, monkeypatch, f
         assert kwargs == options
         return loaded
 
-    monkeypatch.setitem(sys.modules, "tokenicer_serialized", SimpleNamespace(**{factory: load}))
+    monkeypatch.setattr(tokenization, factory, load)
     keywords = {} if asset_format is None else {"asset_format": asset_format}
     assert load_tokenizer(asset, **keywords, **options) is loaded
 
 
-def test_tokenizer_wheel_is_optional_and_checks_factory(monkeypatch):
-    monkeypatch.setitem(sys.modules, "tokenicer_serialized", None)
+def test_unknown_tokenizer_asset_format_is_rejected():
     with pytest.raises(ValueError, match="Unsupported tokenizer asset format"):
         load_tokenizer("tokenizer.model", asset_format="unknown")
-    with pytest.raises(ImportError, match="Build and install the tokenicer-serialized wheel"):
-        load_tokenizer("tokenizer.json")
-
-    monkeypatch.setitem(sys.modules, "tokenicer_serialized", SimpleNamespace())
-    with pytest.raises(ImportError, match="with the sentencepiece asset loader"):
-        load_tokenizer("spiece.model", asset_format="sentencepiece")

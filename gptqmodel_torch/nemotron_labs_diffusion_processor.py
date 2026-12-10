@@ -32,7 +32,7 @@ class NemotronLabsDiffusionVLMProcessor:
         asset = source_file(directory, "chat_template.jinja")
         template = None
         if asset.is_file():
-            from tokenicer_serialized import load_chat_template
+            from .tokenization import load_chat_template
 
             template = load_chat_template(asset)
         return cls(

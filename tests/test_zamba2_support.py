@@ -147,7 +147,7 @@ def test_zamba2_tied_shared_blocks_retie_split_gate_up_after_meta():
     shell cannot re-tie the shared blocks after materialization.
     """
 
-    from defuser.modeling.runtime_defusion import patch_split_gate_up_mlp
+    from gptqmodel_torch.defusing.modeling.runtime_defusion import patch_split_gate_up_mlp
 
     model = Zamba2ForCausalLM(_tiny_zamba2_shared_config()).eval()
     # The construction-time cache is deliberately left stale, matching the

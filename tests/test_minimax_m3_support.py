@@ -92,8 +92,8 @@ def test_minimax_m3_multimodal_base_modules_include_non_language_children():
 
 @pytest.mark.skipif(not MODEL_PATH.exists(), reason="MiniMax-M3 model not found")
 def test_minimax_m3_defuser_splits_native_packed_experts():
-    from defuser import convert_model
-    from defuser.model_registry import MODEL_CONFIG
+    from gptqmodel_torch.defusing import convert_model
+    from gptqmodel_torch.defusing.model_registry import MODEL_CONFIG
 
     config = _tiny_minimax_m3_config()
     model = AutoModelForImageTextToText.from_config(config, trust_remote_code=False)

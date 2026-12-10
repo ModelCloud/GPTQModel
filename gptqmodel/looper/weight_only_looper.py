@@ -21,7 +21,8 @@ from concurrent.futures import as_completed
 from typing import Dict, List, Optional, Tuple
 
 import torch
-from defuser.modeling.replace_modules import materialize_model
+
+from gptqmodel_torch.defusing.modeling.replace_modules import materialize_model
 
 from .. import DEVICE_THREAD_POOL
 from ..looper.inflight_layer import InflightLayerTracker

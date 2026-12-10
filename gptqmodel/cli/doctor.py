@@ -26,7 +26,7 @@ FAIL = "FAIL"
 INFO = "INFO"
 
 #: Dependencies the package cannot run without.
-_REQUIRED = ("transformers", "tokenicer", "numpy", "safetensors")
+_REQUIRED = ("transformers", "numpy", "safetensors")
 #: Backends that are optional by design; absence is information, not a problem.
 _OPTIONAL = ("triton", "bitsandbytes", "bitblas", "torchao", "accelerate", "humming")
 _ENV_FLAGS = (
@@ -55,9 +55,8 @@ def _normalized(name: str) -> str:
 def _installed_version(distribution: str) -> Optional[str]:
     """Installed version from metadata, without importing the module.
 
-    ``tokenicer`` (and some optional backends) set no ``__version__``, and
-    importing a backend only to read a version can initialize it. Metadata is
-    the only source; an importable module without metadata reports "unknown"
+    Reading metadata avoids initializing optional backends for version checks.
+    An importable module without metadata reports "unknown"
     through :func:`_module_installed`.
     """
 

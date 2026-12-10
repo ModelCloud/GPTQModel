@@ -4,12 +4,14 @@ threadpoolctl>=3.8.0
 packaging>=26.3
 device-smi>=0.5.7
 pypcre>=0.6.6
-# 0.0.29 sets Hugging Face cache variables when resolving lazy exports.
-# gptqmodel/_tokenicer_import.py restores them (#6359, #7013).
-tokenicer>=0.0.29
 logbar>=0.4.16
+tqdm>=4.60
+# The tokenizer compiles its native kernels on first use.
+Cython>=3.3.2,<4
+setuptools>=84.2.1,<85
+Jinja2>=3.1.6
+tokenizers>=0.23.1,<0.24
 ninja>=1.13.2
 # Pin DataShoal because its ABI can change between releases.
 datashoal==0.1.5
 torchao>=0.18.0
-defuser>=0.0.34

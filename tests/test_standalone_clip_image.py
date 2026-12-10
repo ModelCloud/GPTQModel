@@ -181,10 +181,10 @@ def test_rendered_llava_prompt(tmp_path, strategy):
 
 @pytest.mark.skipif(not os.environ.get("LLAVA_15_ASSETS"), reason="requires local released LLaVA 1.5 processor assets")
 def test_released_llava_15_prompt(tmp_path):
-    from tokenicer import Tokenicer
     from transformers import AutoTokenizer, LlavaProcessor
 
     from gptqmodel_torch.llava_prompt import LlavaPromptProcessor
+    from gptqmodel_torch.tokenization import Tokenicer
 
     directory = os.environ["LLAVA_15_ASSETS"]
     reference = LlavaProcessor.from_pretrained(directory, local_files_only=True)

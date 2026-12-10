@@ -10,7 +10,6 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from defuser.modeling.moe_experts_interface import linear_loop_experts_forward
 from torch import nn
 
 from gptqmodel.looper.gptq_processor import GPTQProcessor
@@ -22,6 +21,7 @@ from gptqmodel.nn_modules.hooked_linear import StopForward
 from gptqmodel.quantization.config import CalibrationConfig, HessianConfig, QuantizeConfig
 from gptqmodel.quantization.gptq import GPTQ
 from gptqmodel.utils.moe_affinity import MoEAffinityCapture
+from gptqmodel_torch.defusing.modeling.moe_experts_interface import linear_loop_experts_forward
 
 
 pytestmark = [pytest.mark.cpu]

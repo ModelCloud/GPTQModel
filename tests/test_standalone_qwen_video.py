@@ -130,7 +130,6 @@ def test_timestamped_resize_uses_padded_clip_area_before_rounding():
 
 @pytest.mark.parametrize("family", _FAMILIES)
 def test_video_raw_frames_reach_packed_dispatch(tmp_path, family):
-    pytest.importorskip("tokenicer_serialized")
     from tests.test_standalone_qwen2_vl import _source
 
     source = tmp_path / "source"

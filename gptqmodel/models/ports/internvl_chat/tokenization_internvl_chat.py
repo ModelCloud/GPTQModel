@@ -6,6 +6,8 @@ import json
 
 from transformers.utils.hub import cached_file
 
+from gptqmodel_torch.tokenization import Tokenicer
+
 from .configuration_internvl_chat import InternVLChatConfig
 
 
@@ -83,4 +85,4 @@ class InternVLTokenizerFactory:
             from ..native.qwen2.tokenization_qwen2 import Qwen2Tokenizer
 
             tokenizer_class = Qwen2Tokenizer
-        return tokenizer_class.from_pretrained(path, trust_remote_code=False, **kwargs)
+        return Tokenicer.load_provider(tokenizer_class, path, trust_remote_code=False, **kwargs)
