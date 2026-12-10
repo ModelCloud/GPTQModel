@@ -84,16 +84,6 @@ def check_shape(spec: NFXSpec, n: int, k: int) -> None:
         raise ValueError(f"{spec.name} needs a positive 2-D matrix with K % {GROUP} == 0, got N={n}, K={k}")
 
 
-def _from_bits(spec: NFXSpec, bits: torch.Tensor) -> torch.Tensor:
-    if spec.total_bits == 32:
-        return bits.to(torch.int32).view(torch.float32)
-    return bits.to(torch.int64).view(torch.float64)
-
-
-def _ungroup_view(groups: torch.Tensor, n: int, k: int) -> torch.Tensor:
-    return groups.reshape(n, k)
-
-
 def _pack_fixed(values: torch.Tensor, width: int) -> torch.Tensor:
     """Pack ``[..., count]`` integers of ``width`` bits each into ``uint8``.
 
@@ -110,17 +100,22 @@ def _pack_fixed(values: torch.Tensor, width: int) -> torch.Tensor:
     return packed.to(torch.uint8)
 
 
-def _unpack_fixed(packed: torch.Tensor, width: int) -> torch.Tensor:
-    """Inverse of :func:`_pack_fixed`; returns ``[..., 8]`` int64 values."""
-
-    shape = packed.shape[:-1]
-    count = GROUP
-    bytes_ = packed.to(torch.int64).unsqueeze(-1)
-    shifts = torch.arange(8, device=packed.device, dtype=torch.int64)
-    bits = ((bytes_ >> shifts) & 1).reshape(*shape, count * width)
-    bits = bits.reshape(*shape, count, width)
-    weights = torch.arange(width - 1, -1, -1, device=packed.device, dtype=torch.int64)
-    return ((bits << weights) & ((1 << width) - 1)).sum(-1)
+def _unpack_fixed(packed: torch.Tensor, width: int, dtype: torch.dtype) -> torch.Tensor:
+    """Read eight MSB-first fields from the stream's LSB-first bytes."""
+    # Reverse bits within each byte. Assemble at most seven bytes per field,
+    # without expanding each individual mantissa bit into a separate tensor element.
+    rev = ((packed >> 1) & 0x55) | ((packed & 0x55) << 1)
+    rev = ((rev >> 2) & 0x33) | ((rev & 0x33) << 2)
+    rev = (rev >> 4) | (rev << 4)
+    offsets = torch.arange(GROUP, device=packed.device) * width
+    first, skip = offsets // 8, offsets % 8
+    # A group has eight fields, hence exactly 'width' bytes. For a field
+    # ending at the last byte, the shift below discards any clamped padding.
+    nbytes = (width + max(i * width % 8 for i in range(GROUP)) + 7) // 8
+    value = rev[..., first].to(dtype)
+    for j in range(1, nbytes):
+        value.bitwise_left_shift_(8).bitwise_or_(rev[..., (first + j).clamp_max(width - 1)])
+    return value.bitwise_right_shift_((8 * nbytes - width - skip).to(dtype)).bitwise_and_((1 << width) - 1)
 
 
 def _exponent_range(groups: torch.Tensor, spec: NFXSpec) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -229,7 +224,7 @@ def decode_matrix(
     n: int | None = None,
     k: int | None = None,
     *,
-    chunk_groups: int = 1 << 18,
+    chunk_groups: int = 8192,
 ) -> torch.Tensor:
     """Decode ``packed``/``escapes`` back to the exact ``[N, K]`` matrix."""
 
@@ -245,33 +240,30 @@ def decode_matrix(
     if escapes.dim() != 2 or escapes.shape[1] != GROUP:
         raise TypeError(f"escapes must be [E, {GROUP}], got {tuple(escapes.shape)}")
 
+    if chunk_groups < 1:
+        raise ValueError("chunk_groups must be positive")
     meta_bytes = GROUP * (1 + spec.delta_bits) // 8
     rows = packed.reshape(-1, spec.group_bytes)
-    meta = torch.empty((rows.shape[0], GROUP), dtype=torch.int64, device=packed.device)
-    mantissa = torch.empty((rows.shape[0], GROUP), dtype=torch.int64, device=packed.device)
-    for chunk in _chunks(rows.shape[0], chunk_groups):
-        meta[chunk] = _unpack_fixed(rows[chunk, :meta_bytes], 1 + spec.delta_bits)
-        mantissa[chunk] = _unpack_fixed(rows[chunk, meta_bytes:], spec.mantissa_bits)
-
-    sign = meta >> spec.delta_bits
-    offset = meta & spec.delta_mask
-    exponent = offset + 2 * exp_base
-    bits = (sign << (spec.total_bits - 1)) | (exponent << spec.mantissa_bits) | mantissa
-
-    escaped = (meta == 0).all(-1)
-    if bool(escaped.any()):
-        idx = (
-            rows[:, meta_bytes + 0].to(torch.int64)
-            | (rows[:, meta_bytes + 1].to(torch.int64) << 8)
-            | (rows[:, meta_bytes + 2].to(torch.int64) << 16)
-            | (rows[:, meta_bytes + 3].to(torch.int64) << 24)
-        )
-        escaped_idx = idx[escaped]
-        if int(escaped_idx.max()) >= escapes.shape[0]:
-            raise ValueError("escape index out of range")
-        bits[escaped] = escapes.to(device=bits.device, dtype=bits.dtype)[escaped_idx]
-
-    return _ungroup_view(_from_bits(spec, bits), n, k).contiguous()
+    table = escapes.to(device=packed.device, dtype=spec.int_dtype)
+    result = torch.empty((len(rows), GROUP), dtype=spec.int_dtype, device=packed.device)
+    for chunk in _chunks(len(rows), chunk_groups):
+        group = rows[chunk]
+        header = group[:, :meta_bytes]
+        meta = _unpack_fixed(header, 1 + spec.delta_bits, spec.int_dtype)
+        bits = _unpack_fixed(group[:, meta_bytes:], spec.mantissa_bits, spec.int_dtype)
+        bits.bitwise_or_(((meta & spec.delta_mask) + 2 * exp_base) << spec.mantissa_bits)
+        bits.bitwise_or_((meta >> spec.delta_bits) << (spec.total_bits - 1))
+        escaped = (header == 0).all(-1)
+        if bool(escaped.any()):
+            index_bytes = group[escaped][:, meta_bytes:meta_bytes + 4]
+            indices = index_bytes[:, 3].long()
+            for byte in (2, 1, 0):
+                indices.bitwise_left_shift_(8).bitwise_or_(index_bytes[:, byte])
+            if int(indices.max()) >= len(table):
+                raise ValueError("escape index out of range")
+            bits[escaped] = table[indices]
+        result[chunk] = bits
+    return result.view(spec.dtype).reshape(n, k)
 
 
 def storage_bytes(packed: torch.Tensor, escapes: torch.Tensor, spec: NFXSpec) -> int:
