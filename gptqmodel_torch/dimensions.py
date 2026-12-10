@@ -66,7 +66,10 @@ def _dimensions(config, checkpoint, source=None):
             result.pop("vocab_size", None)
         _move(result, vocab_field, "vocab")
         _move(result, "vocab_size", "vocab")
-    for key in _SUBMODELS.intersection(result):
+    submodels = _SUBMODELS
+    if family == "blt":
+        submodels = submodels | {"decoder_config", "global_config", "patcher_config"}
+    for key in submodels.intersection(result):
         if isinstance(result[key], dict):
             section = source.get(key) if source is not None else None
             result[key] = _dimensions(result[key], checkpoint, section if isinstance(section, dict) else None)
