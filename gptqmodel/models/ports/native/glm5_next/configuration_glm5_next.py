@@ -15,7 +15,6 @@
 # limitations under the License.
 
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
 
@@ -235,6 +234,7 @@ class Glm5NextVisionConfig(PreTrainedConfig):
         Clamp limit applied to the vision SwiGLU gate/up projections.
     """
 
+    tokens_per_second = None
     model_type = "glm5_next_vision"
     base_config_key = "vision_config"
     default_rope_type = "axial"

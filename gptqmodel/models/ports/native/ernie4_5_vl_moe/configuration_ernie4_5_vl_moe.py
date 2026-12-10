@@ -14,7 +14,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring, logging
@@ -31,6 +30,7 @@ class Ernie4_5_VLMoeVisionConfig(PreTrainedConfig):
         The size used for merge along the temporal dimension.
     """
 
+    tokens_per_second = None
     model_type = "ernie4_5_vl_moe_vision"
     base_config_key = "vision_config"
     default_rope_type = "axial"

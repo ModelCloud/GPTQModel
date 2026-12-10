@@ -210,7 +210,7 @@ class CompositeModel(Qwen2PreTrainedModel):
                     coords = torch.arange(base, base + end - cursor, device=types.device).expand(3, -1)
                 else:
                     interval = 1
-                    if kind == 2 and hasattr(self.config.vision_config, "tokens_per_second"):
+                    if kind == 2 and self.config.vision_config.tokens_per_second is not None:
                         interval = next(intervals, 1.0) * self.config.vision_config.tokens_per_second
                     coords = self.get_vision_position_ids(
                         base,

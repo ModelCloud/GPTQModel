@@ -15,11 +15,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
 from transformers.utils import auto_docstring
-from ..auto import AutoConfig
-from ..auto import SubConfigSpec  # package-local registry
+
+from ..auto import (
+    AutoConfig,
+    SubConfigSpec,  # package-local registry
+)
 
 
 @auto_docstring(checkpoint="LGAI-EXAONE/EXAONE-4.5-33B")
@@ -34,6 +36,7 @@ class Exaone4_5_VisionConfig(PreTrainedConfig):
         Indices of layers with full attention
     """
 
+    tokens_per_second = None
     model_type = "exaone4_5_vision"
     base_config_key = "vision_config"
     default_rope_type = "axial"
