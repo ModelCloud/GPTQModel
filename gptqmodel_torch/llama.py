@@ -646,7 +646,7 @@ class _ScaledRotaryDecoder(_StandaloneDecoder):
             if self.head_dim <= 2:
                 raise ValueError("Dynamic NTK requires a head dimension greater than two")
         if self.rope["type"] == "longrope":
-            self.dispatch_full_prefill = self.rope["factors"][0] != self.rope["factors"][1]
+            self.dispatch_full_prefill = self.rope["longrope"].factors[0] != self.rope["longrope"].factors[1]
 
     def rotary_embeddings(self, position_ids, dtype):
         return self.rotary_embeddings_for_step(position_ids, dtype, None)
@@ -655,8 +655,7 @@ class _ScaledRotaryDecoder(_StandaloneDecoder):
         if self.rope["type"] == "longrope":
             last = (position_ids.amax(dim=-1, keepdim=True) if getattr(cache, "is_paged_dispatch_cache", False)
                     else position_ids.max())
-            return longrope_tables(position_ids, last, self.head_dim, self.rope["theta"], self.rope["factors"],
-                                   self.rope["original"], self.rope["attention_factor"], dtype)
+            return longrope_tables(position_ids, last, self.head_dim, self.rope["longrope"], dtype)
         if self.rope["type"] != "dynamic":
             return super().rotary_embeddings(position_ids, dtype)
         if getattr(cache, "is_paged_dispatch_cache", False):

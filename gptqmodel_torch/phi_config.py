@@ -5,14 +5,7 @@
 import math
 from dataclasses import dataclass
 
-from .model_config import _positive_float, _positive_int, frequency_factors, rotary_parameters
-
-
-@dataclass(frozen=True)
-class Phi3LongRoPE:
-    original_length: int
-    scale: float
-    factors: tuple
+from .model_config import LongRoPEConfig, _positive_float, _positive_int, frequency_factors, rotary_parameters
 
 
 def _rotary_head_dim(config):
@@ -66,11 +59,11 @@ def phi3_config(config, *, multimodal=False):
     if scale is None:
         stretch = math.log(max(1, factor))
         scale = 1 + 0.1 * stretch if kind == "yarn" else math.sqrt(1 + stretch / math.log(original_length))
-    scale = _positive_float(scale, "attention_factor")
-    factors = tuple(frequency_factors(rotary, name, rotary_width) for name in ("short_factor", "long_factor"))
-    config["rope_parameters"] = {"rope_theta": rotary.get("rope_theta", config.get("rope_theta", 10000.0))}
+    theta = _positive_float(rotary.get("rope_theta", config.get("rope_theta", 10000.0)), "rope_theta")
+    longrope = LongRoPEConfig.from_parameters(rotary, rotary_width, theta, original_length, scale)
+    config["rope_parameters"] = {"rope_theta": theta}
     config["partial_rotary_factor"] = 1
-    return config, Phi3LongRoPE(original_length, scale, factors), rotary_width
+    return config, longrope, rotary_width
 
 
 _SPARSEMIXER_DEFAULTS = {
