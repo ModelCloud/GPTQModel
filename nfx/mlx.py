@@ -330,6 +330,120 @@ def _nf57_gemv_tg2_kernel():
     )
 
 
+# Tiled exact GEMV: one threadgroup handles MB output rows for a single n, so
+# each weight element is read once and reused across MB rows.  MB independent
+# double-double accumulators per thread also break the dd_add dependency chain,
+# which is what makes the untiled kernel compute-bound at larger M.
+# Minimum batch that still has weight reuse to exploit; below this the
+# one-output-per-threadgroup kernel wins.
+_NF57_TILE_M = 8
+# Larger tiles reuse each weight load across more rows, but waste work when M
+# is below the tile height.  Measured crossover on M5 Ultra: 16 rows.
+_NF57_TILE_BIG = 16
+
+
+def _nf57_tiled_source(mb: int) -> str:
+    """Tiled exact GEMV source for a tile height of ``mb`` output rows."""
+
+    return f"""
+uint tg = threadgroup_position_in_grid.x;
+uint tid = thread_position_in_threadgroup.x;
+uint tgs = threads_per_threadgroup.x;
+uint M = (uint)dims[0];
+uint N = (uint)dims[1];
+uint K = (uint)dims[2];
+
+threadgroup float sh[{mb} * 256];
+threadgroup float sl[{mb} * 256];
+
+uint n = tg % N;
+uint m0 = (tg / N) * {mb}u;
+bool full = (m0 + {mb}u) <= M;
+
+float ah[{mb}];
+float al[{mb}];
+for (uint j = 0; j < {mb}; ++j) {{
+  ah[j] = 0.0f;
+  al[j] = 0.0f;
+}}
+
+for (uint k = tid; k < K; k += tgs) {{
+  uint wo = n * K + k;
+  float wb0 = w0[wo];
+  float wb1 = w1[wo];
+  if (full) {{
+    #pragma unroll
+    for (uint j = 0; j < {mb}; ++j) {{
+      uint xo = (m0 + j) * K + k;
+      float a0 = x0[xo];
+      float a1 = x1[xo];
+      float p0 = a0 * wb0; float e0 = fma(a0, wb0, -p0);
+      float p1 = a1 * wb0; float e1 = fma(a1, wb0, -p1);
+      float p2 = a0 * wb1; float e2 = fma(a0, wb1, -p2);
+      nfx_dd_add(ah[j], al[j], p0, e0);
+      al[j] += (p1 + e1) + (p2 + e2);
+    }}
+  }} else {{
+    for (uint j = 0; j < {mb}; ++j) {{
+      uint m = m0 + j;
+      if (m < M) {{
+        uint xo = m * K + k;
+        float a0 = x0[xo];
+        float a1 = x1[xo];
+        float p0 = a0 * wb0; float e0 = fma(a0, wb0, -p0);
+        float p1 = a1 * wb0; float e1 = fma(a1, wb0, -p1);
+        float p2 = a0 * wb1; float e2 = fma(a0, wb1, -p2);
+        nfx_dd_add(ah[j], al[j], p0, e0);
+        al[j] += (p1 + e1) + (p2 + e2);
+      }}
+    }}
+  }}
+}}
+
+for (uint j = 0; j < {mb}; ++j) {{
+  sh[j * 256 + tid] = ah[j];
+  sl[j * 256 + tid] = al[j];
+}}
+threadgroup_barrier(mem_flags::mem_threadgroup);
+for (uint s = tgs >> 1; s > 0; s >>= 1) {{
+  if (tid < s) {{
+    for (uint j = 0; j < {mb}; ++j) {{
+      uint a = j * 256 + tid;
+      uint b = j * 256 + tid + s;
+      nfx_dd_add_tg(sh[a], sl[a], sh[b], sl[b]);
+    }}
+  }}
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+}}
+if (tid == 0) {{
+  for (uint j = 0; j < {mb}; ++j) {{
+    uint m = m0 + j;
+    if (m < M) {{
+      float hi = sh[j * 256];
+      float lo = sl[j * 256];
+      nfx_dd_add(hi, lo, bias0[n], 0.0f);
+      nfx_dd_add(hi, lo, bias1[n], 0.0f);
+      uint idx = m * N + n;
+      out_hi[idx] = hi;
+      out_lo[idx] = lo;
+    }}
+  }}
+}}
+"""
+
+
+@lru_cache(maxsize=4)
+def _nf57_gemv_tiled_kernel(mb: int):
+    return mx.fast.metal_kernel(
+        name=f"gptqmodel_nf57_gemv_fp64_emulated_tiled{mb}",
+        input_names=["x0", "x1", "w0", "w1", "bias0", "bias1", "dims"],
+        output_names=["out_hi", "out_lo"],
+        header=_HEADER,
+        source=_nf57_tiled_source(mb),
+        compile_options={"math_mode": "safe"},
+    )
+
+
 @lru_cache(maxsize=1)
 def _nf28_gemv_tg_kernel():
     return mx.fast.metal_kernel(
@@ -601,14 +715,28 @@ class MlxNF57Linear(nn.Module):
             b0, b1, b2 = _split3(bias)
             kernel = _nf57_gemv_tg_kernel()
             inputs = [x0, x1, x2, w0, w1, w2, b0, b1, b2]
+            dims = [rows, self.out_features, self.in_features, total]
         else:
             x0, x1 = _split2(x64)
             w0, w1 = self._weight_limbs2()
             b0, b1 = _split2(bias)
-            kernel = _nf57_gemv_tg2_kernel()
             inputs = [x0, x1, w0, w1, b0, b1]
+            if rows < _NF57_TILE_M:
+                # Below one tile there is no weight reuse to exploit, so the
+                # one-output-per-threadgroup kernel is faster.
+                kernel = _nf57_gemv_tg2_kernel()
+                dims = [rows, self.out_features, self.in_features, total]
+            else:
+                mb = _NF57_TILE_BIG if rows >= _NF57_TILE_BIG else _NF57_TILE_M
+                kernel = _nf57_gemv_tiled_kernel(mb)
+                ntiles = (rows + mb - 1) // mb
+                total = ntiles * self.out_features
+                if total > (2**31 - 1) // _THREADS:
+                    raise ValueError("NF57 tiled GEMV exceeds Metal's grid limit; split the batch")
+                groups = total
+                dims = [rows, self.out_features, self.in_features]
         out_hi, out_lo = kernel(
-            inputs=[*inputs, mx.array([rows, self.out_features, self.in_features, total], dtype=mx.int32)],
+            inputs=[*inputs, mx.array(dims, dtype=mx.int32)],
             output_shapes=[(rows, self.out_features), (rows, self.out_features)],
             output_dtypes=[mx.float32, mx.float32],
             grid=(groups * _THREADS, 1, 1),
