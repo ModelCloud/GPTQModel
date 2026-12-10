@@ -16,6 +16,7 @@ from .inkling2_layers import (
     Inkling2LoopNormedEmbedding,
     Inkling2LoopRMSNorm,
     Inkling2LoopSoftcap,
+    inkling2_advance_bank,
     inkling2_swiglu,
     run_inkling2_layers,
 )
@@ -159,12 +160,17 @@ class _Inkling2Cache(_HybridCache):
         return super().update_conv_state(signal, (layer_idx, state_idx), conv_kernel_size=conv_kernel_size)
 
 
-def _relative_distance(hidden, offset, window):
+def inkling2_step_mask(hidden, offset, window, mask):
     length = hidden.size(1)
     first = 0 if window is None else max(0, offset - window + 1)
     queries = torch.arange(offset, offset + length, device=hidden.device)
     keys = torch.arange(first, offset + length, device=hidden.device)
-    return queries[:, None] - keys[None, :]
+    distance = queries[:, None] - keys[None, :]
+    if mask is None and length > 1:
+        mask = distance >= 0
+    if mask is not None and mask.dtype == torch.bool:
+        mask = torch.zeros_like(mask, dtype=hidden.dtype).masked_fill_(~mask, torch.finfo(hidden.dtype).min)
+    return mask, distance
 
 
 class StandaloneInkling2Text(HybridDecoder):
@@ -234,27 +240,18 @@ class StandaloneInkling2Text(HybridDecoder):
 
     def run_layers(self, x, input_ids, rotations, masks, cache, *, padding=None):
         position_ids, offset = rotations
-        distances = {window: _relative_distance(x, offset, window) for window in masks}
+        attention = {window: inkling2_step_mask(x, offset, window, mask) for window, mask in masks.items()}
         conv_mask = padding.get("linear_attention") if isinstance(padding, dict) else padding
         conv_mask = conv_mask[:, -x.size(1):] if isinstance(conv_mask, torch.Tensor) and conv_mask.ndim == 2 else None
-        minimum = torch.finfo(x.dtype).min
-        additive = {}
-        for window, mask in masks.items():
-            if mask is None and x.size(1) > 1:
-                mask = distances[window] >= 0
-            if mask is not None and mask.dtype == torch.bool:
-                mask = torch.zeros_like(mask, dtype=x.dtype).masked_fill_(~mask, minimum)
-            additive[window] = mask
 
         def run(layer, hidden, blocks, messages=None, cache_offset=0):
             window = self.layer_windows[layer.layer_idx + cache_offset]
+            mask, distance = attention[window]
             next_hidden = layer(
-                hidden, blocks, messages, attention_mask=additive[window], relative_distance=distances[window],
+                hidden, blocks, messages, attention_mask=mask, relative_distance=distance,
                 conv_mask=conv_mask, cache=cache, cache_offset=cache_offset, position_ids=position_ids,
             )
-            if layer.is_block_boundary:
-                blocks = torch.cat((blocks, hidden.unsqueeze(-2)), dim=-2)
-            return next_hidden, blocks
+            return next_hidden, inkling2_advance_bank(layer, hidden, blocks)
 
         return run_inkling2_layers(self.model, self.arch, x, run)
 

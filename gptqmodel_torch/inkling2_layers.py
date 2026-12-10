@@ -831,43 +831,43 @@ class Inkling2LoopNormedEmbedding(nn.Embedding):
         return self.embed_norm(super().forward(input_ids))
 
 
+def inkling2_empty_bank(hidden):
+    return hidden.new_zeros(*hidden.shape[:-1], 0, hidden.shape[-1])
+
+
+def inkling2_advance_bank(layer, hidden, blocks):
+    if layer.is_block_boundary:
+        return torch.cat((blocks, hidden.unsqueeze(-2)), dim=-2)
+    return blocks
+
+
+def run_inkling2_core(backbone, config, hidden, blocks, run):
+    start, end = config.loop_layer_index_start, config.loop_layer_index_end
+    core = backbone.layers[start:end]
+    baseline_hidden, baseline_blocks = hidden, blocks
+    baseline_count = blocks.size(-2)
+
+    for layer in core:
+        hidden, blocks = run(layer, hidden, blocks)
+
+    for pass_index in range(1, config.loop_num_passes):
+        # Skip the first boundary, whose input is shared across passes.
+        previous_blocks = blocks[..., baseline_count + 1:, :]
+        previous_hidden = hidden
+        hidden, blocks = baseline_hidden, baseline_blocks
+        cache_offset = config.num_hidden_layers + (pass_index - 1) * len(core) - start
+        for index, layer in enumerate(core):
+            messages = backbone.message_input(previous_blocks, previous_hidden, index)
+            hidden, blocks = run(layer, hidden, blocks, messages, cache_offset)
+    return hidden, blocks
+
+
 def run_inkling2_layers(backbone, config, inputs_embeds, run):
-    loop_start, loop_end = config.loop_layer_index_start, config.loop_layer_index_end
-    num_loop_layers = loop_end - loop_start
-    num_passes = config.loop_num_passes
-    hidden_states = inputs_embeds
-    block_states = inputs_embeds.new_zeros(
-        *inputs_embeds.shape[:-1], 0, inputs_embeds.shape[-1]
-    )
-
-    for layer in backbone.layers[:loop_start]:
-        hidden_states, block_states = run(layer, hidden_states, block_states)
-
-    pre_loop_hidden_states, pre_loop_block_states = hidden_states, block_states
-    num_pre_loop_blocks = pre_loop_block_states.shape[-2]
-
-    for layer in backbone.layers[loop_start:loop_end]:
-        hidden_states, block_states = run(layer, hidden_states, block_states)
-
-    for loop_idx in range(1, num_passes):
-        # +1 to skip the block the first loop pass appended
-        previous_block_states = block_states[..., num_pre_loop_blocks + 1:, :]
-        previous_hidden_states = hidden_states
-        hidden_states, block_states = pre_loop_hidden_states, pre_loop_block_states
-        cache_offset = (
-            config.num_hidden_layers + (loop_idx - 1) * num_loop_layers - loop_start
-        )
-        for loop_layer_idx, layer in enumerate(backbone.layers[loop_start:loop_end]):
-            messages = backbone.message_input(
-                previous_block_states, previous_hidden_states, loop_layer_idx
-            )
-            hidden_states, block_states = run(
-                layer, hidden_states, block_states, messages, cache_offset
-            )
-
-    for layer in backbone.layers[loop_end:]:
-        hidden_states, block_states = run(layer, hidden_states, block_states)
-
-    hidden_states = backbone.final_input(block_states, hidden_states)[0]
-    hidden_states = backbone.norm(hidden_states).to(inputs_embeds.dtype)
-    return hidden_states
+    hidden, blocks = inputs_embeds, inkling2_empty_bank(inputs_embeds)
+    for layer in backbone.layers[:config.loop_layer_index_start]:
+        hidden, blocks = run(layer, hidden, blocks)
+    hidden, blocks = run_inkling2_core(backbone, config, hidden, blocks, run)
+    for layer in backbone.layers[config.loop_layer_index_end:]:
+        hidden, blocks = run(layer, hidden, blocks)
+    hidden = backbone.final_input(blocks, hidden)[0]
+    return backbone.norm(hidden).to(inputs_embeds.dtype)

@@ -207,6 +207,22 @@ class CalibrationPlan:
     extra_embeddings: tuple[str, ...] = ()
     prepared_media: bool = False
     media_sentinels: tuple[int, ...] = ()
+    input_embeddings: tuple[str, ...] = ()
+
+    def is_sequential(self, model):
+        return True
+
+    def layer_windows(self, decoder):
+        return decoder.layer_windows[::getattr(decoder, "layer_repetitions", 1)]
+
+    def layer_positions(self, decoder, position_ids, hidden):
+        return decoder.rotary_embeddings(position_ids, hidden.dtype)
+
+    def uses_checkpoint_projection(self, ref):
+        return False
+
+    def calibrate(self, replay):
+        return replay.sequential(0, len(replay.layers))
 
     def layer_groups(self, layer):
         return self.groups
@@ -749,7 +765,14 @@ _CALIBRATION_PLANS.update({
 
 
 def calibration_plan(model_type):
-    return _CALIBRATION_PLANS.get(model_type.lower()) if isinstance(model_type, str) else None
+    if not isinstance(model_type, str):
+        return None
+    family = model_type.lower()
+    if family in ("inkling2", "inkling2_loop", "inkling2_text", "inkling2_loop_text"):
+        from .inkling2_calibration import inkling2_calibration_plan
+
+        return inkling2_calibration_plan(family)
+    return _CALIBRATION_PLANS.get(family)
 
 
 def _read_parameter(slot, key, index, dtype, keep_in_fp32):
@@ -787,9 +810,11 @@ def calibrated_decoder_tensors(
         restore.callback(setattr, embedding_module, "weight", embedding_module.weight)
         embedding_module.weight = nn.Parameter(embedding, requires_grad=False)
 
+        additional_embeddings = tuple(plan.embedding_modules(model))
+
         @cache
-        def load_extra_embeddings():
-            for key in plan.embedding_modules(model):
+        def load_embeddings(names):
+            for key in names:
                 prefix, _, name = key.rpartition(".")
                 owner = model.get_submodule(prefix)
                 slot = getattr(owner, name)
@@ -801,55 +826,107 @@ def calibrated_decoder_tensors(
                     setattr(owner, name, _read_parameter(slot, key, index, replay_dtype, keep_in_fp32))
 
         def encode_media(ids, media):
-            load_extra_embeddings()
+            load_embeddings(additional_embeddings)
             media = {name: value.detach().cpu() if torch.is_tensor(value) else value for name, value in media.items()}
             return plan.prepare_media(model, ids, media)
 
+        load_embeddings(plan.input_embeddings)
         if not plan.prepared_media:
-            load_extra_embeddings()
+            load_embeddings(additional_embeddings)
         hidden, positions, replay_inputs = plan.prepare_batches(calibration_data, model, decoder, embedding, encode_media)
     del embedding
-    layers = model.get_submodule(plan.layers)
-    windows = decoder.layer_windows[::getattr(decoder, "layer_repetitions", 1)]
-    for layer_idx, (layer, window) in enumerate(zip(layers, windows, strict=True)):
-        prefix = f"{plan.layers}.{layer_idx}"
-        # All unprocessed projections are original dense weights. Processed
-        # projections replay through the same packed kernel used on reload.
-        phases = plan.replay_phases(layer)
-        for path in (path for phase in phases for group in phase.groups for path in group):
-            packed = layer.get_submodule(path)
-            with torch.device("meta"):
-                dense = nn.Linear(packed.in_features, packed.out_features, bias=packed.bias is not None)
-            layer.set_submodule(path, dense)
-        _load_parameters(layer, prefix, index, replay_dtype, keep_in_fp32)
-        inputs = tuple((path, model.get_submodule(path)) for path in plan.layer_inputs(layer))
-        for path, module in inputs:
-            _load_parameters(module, path, index, replay_dtype, keep_in_fp32)
+    replay = _LayerwiseCalibration(
+        model, decoder, index, plan, hidden, positions, replay_inputs, replay_dtype, keep_in_fp32,
+        group_size, checkpoint_format, damp_percent, desc_act,
+    )
+    yield from plan.calibrate(replay)
 
-        def run(x, sample, *, advance=False):
-            length = x.size(1)
-            positions_for_sample = positions[sample]
-            rotations = decoder.rotary_embeddings(positions_for_sample, x.dtype) if positions_for_sample is not None else None
-            mask = None if window is None else _window_mask(None, None, 0, length, window, x, layer_idx)
-            replay = plan.advance if advance else plan.replay
-            return replay(model, layer, x, rotations, mask, **replay_inputs[sample])
 
+class _CheckpointLinear(nn.Module):
+    """Load a source projection only for its current replay operation."""
+
+    def __init__(self, projection, ref):
+        super().__init__()
+        self.in_features = projection.in_features
+        self.out_features = projection.out_features
+        self.ref = ref
+        self.bias = nn.Parameter(torch.empty(self.out_features, device="meta")) if projection.bias is not None else None
+
+    def read_weight(self, dtype=None):
+        weight = self.ref.load().to(dtype=dtype)
+        if not torch.isfinite(weight).all():
+            raise ValueError(f"Non-finite dense checkpoint tensor: {self.ref.name}")
+        return weight
+
+    def forward(self, activations):
+        return torch.nn.functional.linear(activations, self.read_weight(activations.dtype), self.bias)
+
+
+class _LayerwiseCalibration:
+    def __init__(
+        self, model, decoder, index, plan, hidden, positions, inputs, dtype, keep_in_fp32,
+        group_size, checkpoint_format, damp_percent, desc_act,
+    ):
+        self.model, self.decoder = model, decoder
+        self.index, self.plan = index, plan
+        self.hidden, self.positions, self.inputs = hidden, positions, inputs
+        self.dtype, self.keep_in_fp32 = dtype, keep_in_fp32
+        self.group_size, self.checkpoint_format = group_size, checkpoint_format
+        self.damp_percent, self.desc_act = damp_percent, desc_act
+        self.layers = model.get_submodule(plan.layers)
+        self.windows = plan.layer_windows(decoder)
+        if len(self.layers) != len(self.windows):
+            raise ValueError("Calibration windows must match the physical decoder layers")
+
+    def load(self, module, prefix):
+        _load_parameters(module, prefix, self.index, self.dtype, self.keep_in_fp32)
+
+    def prepare_layer(self, index, *, lazy=False):
+        layer = self.layers[index]
+        prefix = f"{self.plan.layers}.{index}"
+        phases = self.plan.replay_phases(layer)
         for phase in phases:
-            for group, fit in _phase_fits(layer, phase, hidden, run, damp_percent, desc_act):
+            for group in phase.groups:
+                for path in group:
+                    projection = layer.get_submodule(path)
+                    ref = self.index.refs[f"{prefix}.{path}.weight"]
+                    if lazy or self.plan.uses_checkpoint_projection(ref):
+                        source = _CheckpointLinear(projection, ref)
+                    else:
+                        source = nn.Linear(
+                            projection.in_features, projection.out_features,
+                            bias=projection.bias is not None, device="meta",
+                        )
+                    layer.set_submodule(path, source)
+        self.load(layer, prefix)
+        return phases
+
+    def fit(self, index, phases, hidden, run):
+        layer = self.layers[index]
+        prefix = f"{self.plan.layers}.{index}"
+        for phase in phases:
+            for group, fit in _phase_fits(layer, phase, hidden, run, self.damp_percent, self.desc_act):
                 for path in group:
                     dense = layer.get_submodule(path)
-                    ref = index.refs[f"{prefix}.{path}.weight"]
+                    ref = self.index.refs[f"{prefix}.{path}.weight"]
                     # Replay in the embedding dtype and store scales in the source weight dtype.
-                    source_weight = dense.weight if ref.dtype == replay_dtype else ref.load()
-                    if fit is None:
-                        # Integrated GPTQ uses RTN for an expert with no routed rows.
-                        values = quantize_gptq_weight(source_weight, group_size=group_size, checkpoint_format=checkpoint_format)
+                    if isinstance(dense, _CheckpointLinear):
+                        source_weight = dense.read_weight()
                     else:
-                        values = _quantize_projection(source_weight, *fit, group_size, checkpoint_format)
+                        source_weight = dense.weight if ref.dtype == self.dtype else ref.load()
+                    if fit is None:
+                        # An expert with no routed rows has no Hessian.
+                        values = quantize_gptq_weight(
+                            source_weight, group_size=self.group_size, checkpoint_format=self.checkpoint_format,
+                        )
+                    else:
+                        values = _quantize_projection(source_weight, *fit, self.group_size, self.checkpoint_format)
                     del source_weight
                     with torch.device("meta"):
-                        packed = GPTQLinear(dense.in_features, dense.out_features, group_size,
-                                            dense.bias is not None, checkpoint_format=checkpoint_format)
+                        packed = GPTQLinear(
+                            dense.in_features, dense.out_features, self.group_size, dense.bias is not None,
+                            checkpoint_format=self.checkpoint_format,
+                        )
                     for name, value in values.items():
                         yield f"{prefix}.{path}.{name}", value
                         if name == "scales":
@@ -860,9 +937,31 @@ def calibrated_decoder_tensors(
                     layer.set_submodule(path, packed)
                     del values, packed, dense
                 del fit
-        for i, x in enumerate(hidden):
-            hidden[i] = run(x, i, advance=True)
-        # Release this block before materializing the next one.
-        layers[layer_idx] = nn.Identity()
-        for _, module in inputs:
-            module.to_empty(device="meta")
+
+    def step(self, index, hidden, sample, *, advance=False):
+        layer, window = self.layers[index], self.windows[index]
+        position_ids = self.positions[sample]
+        positions = self.plan.layer_positions(self.decoder, position_ids, hidden) if position_ids is not None else None
+        mask = None if window is None else _window_mask(
+            None, None, 0, hidden.size(1), window, hidden, index,
+        )
+        replay = self.plan.advance if advance else self.plan.replay
+        return replay(self.model, layer, hidden, positions, mask, **self.inputs[sample])
+
+    def sequential(self, start, stop):
+        for index in range(start, stop):
+            layer = self.layers[index]
+            phases = self.prepare_layer(index)
+            extra = tuple((path, self.model.get_submodule(path)) for path in self.plan.layer_inputs(layer))
+            for path, module in extra:
+                self.load(module, path)
+
+            def run(hidden, sample, *, advance=False):
+                return self.step(index, hidden, sample, advance=advance)
+
+            yield from self.fit(index, phases, self.hidden, run)
+            for sample, hidden in enumerate(self.hidden):
+                self.hidden[sample] = run(hidden, sample, advance=True)
+            self.layers[index] = nn.Identity()
+            for _, module in extra:
+                module.to_empty(device="meta")
