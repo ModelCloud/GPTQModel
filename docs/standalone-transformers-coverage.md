@@ -30,6 +30,26 @@ with torch.inference_mode():
     logits = model(input_ids=torch.tensor([[1, 2, 3]])).logits
 ```
 
+## DiffusionGemma
+
+The standalone `diffusion_gemma` route converts the tied BF16 DiffusionGemma checkpoint to weight-only INT4 AWQ GEMM or GPTQ v2. Use group size 64 with the published 26B-A4B checkpoint. Its 704-wide expert projections do not align to group size 128. Conversion keeps the tied token embedding, routers and vision tower in floating point. The released index contains 1,047 physical tensors and expands to 11,728 packable projections after splitting the expert banks. [Pinned DiffusionGemma release](https://huggingface.co/google/diffusiongemma-26B-A4B-it/tree/cd40195554d3cfcb56f34b9adfb66efc790ed5b6)
+
+Pass token IDs to `model.generate(input_ids, max_new_tokens=256)`. It returns the prompt and completed canvases, rounding the requested budget up to a whole canvas as the publisher's sampler does. Supply prepared `pixel_values`, `image_position_ids` and `mm_token_type_ids` for image prompts. The converter copies the tokenizer and generation assets. Read the released `tokenizer.json` with standalone `load_tokenizer` after installing the compiled Tokenicer asset loader.
+
+Continuous dispatch uses `model.continuous_dispatch()`. Submit token IDs and a budget, plus per-request `processor_inputs` for an image prompt. The scheduler advances one encoder or denoiser pass per live cohort on each step and caps emitted tokens at the requested budget. The full-attention encoder KV grows in page-sized increments and sliding layers retain a bounded tail. Each canvas reads the committed cache and builds its own temporary keys until finalization.
+
+```mermaid
+flowchart LR
+    A[Text prompt or prepared image prompt] --> B[Encode committed tokens]
+    B --> C[Encoder KV]
+    C --> D[Refine draft canvas]
+    D -->|More denoising passes| D
+    D -->|Final canvas| E[Emit accepted tokens]
+    E -->|More tokens requested| B
+```
+
+This route still needs standalone raw-image preprocessing, activation-calibrated packing and cross-request radix reuse. The expanded release shapes and a reduced checkpoint with the original projection widths were verified separately.
+
 ## Dream v0
 
 The `dream` route recognizes the published `Dream` checkpoint type and `DreamModel` architecture. Convert the Instruct or Base 7B BF16 checkpoint to INT4 AWQ GEMM or GPTQ v2. Sequential GPTQ also takes unpadded token-ID rows, which can include the model's mask token to calibrate denoising activations. Both release indexes contain 339 tensors and 196 packable projections. Their canonical name and shape SHA-256 is `0dc452da980466275cacb3cbd86f64cc6bf2dd61fda70fa8a42ab50f678b7928`. [Instruct checkpoint](https://huggingface.co/Dream-org/Dream-v0-Instruct-7B/tree/05334cb9faaf763692dcf9d8737c642be2b2a6ae) · [Base checkpoint](https://huggingface.co/Dream-org/Dream-v0-Base-7B/tree/6572adb5535263e4d1a337b56942ba48b6dee2a9)
@@ -286,6 +306,16 @@ flowchart LR
     C --> D[Packed Qwen decoder]
     D --> E[Request-local paged KV and continuous decoding]
 ```
+
+## Intern-S1 Mini and Intern-S1
+
+The `interns1` route uses the same tiled vision path shown above with a dense Qwen3 decoder for Mini and a Qwen3 MoE decoder for Intern-S1. Both checkpoints support weight-only AWQ GEMM and GPTQ v2 plus sequential GPTQ. Conversion packs the language projections and preserves the source floating-point tensors for the router, vision tower, projector, embeddings and output head. The published Mini and MoE safetensors contain 841 and 37,630 tensors, with 252 and 36,472 packed projections respectively. [Intern-S1 Mini](https://huggingface.co/internlm/Intern-S1-mini/tree/0f25c8f60f4190a18dd6620c94bdccedbebc208d) · [Intern-S1](https://huggingface.co/internlm/Intern-S1/tree/4ecad381e28293c4825793f113327cc016cdcbda)
+
+Pass normalized image tiles and sampled video frames in one `pixel_values` tensor of shape `[tiles, 3, 448, 448]`, in prompt order. Each tile replaces 256 occurrences of token `152957` in the published model prompts. Pass the same fields to `processor_inputs` for continuous dispatch. The dispatcher encodes the prepared tiles once per request and stores their conditioned KV in private pages. Text-only requests can share radix prefixes.
+
+Sequential GPTQ accepts unpadded token ID sequences and mappings containing `input_ids` and prepared `pixel_values`. A supplied `attention_mask` must contain all ones. The calibration path captures projected media before replaying the dense and routed layers. Raw media preprocessing remains separate.
+
+Intern-S1-Pro and Intern-S2 Preview are separate architectures. The Preview checkpoints contain a time-series encoder, hybrid text decoder and draft prediction head, and the 397B release also contains a time-series forecaster. Those checkpoints require a separate standalone route. [Intern-S1-Pro](https://huggingface.co/internlm/Intern-S1-Pro/tree/054ef1ef4bb7eaf0543502954e34dfb082f4fad9) · [Intern-S2 Preview](https://huggingface.co/internlm/Intern-S2-Preview/tree/4f57cab513689b089019fce4ad24e26520df183c) · [Intern-S2 Preview 397B](https://huggingface.co/internlm/Intern-S2-Preview-397B/tree/f4ed28782e23ad9fb4e4895b9069dcd889f5e2a1)
 
 ## Decode original InternVL chat checkpoints
 
@@ -2119,6 +2149,44 @@ flowchart LR
 
 The publisher specifies one dense layer, 20 sparse layers, 64 routed experts, and two shared experts. The public derived checkpoint inventories resolve to 4,113 tensor names and shapes with 3,987 packable projections. The official Safetensors index and shards require publisher access. [BharatGen release](https://huggingface.co/bharatgenai/Param2-17B-A2.4B-Thinking/tree/a49618234cc317129db8c77778973d3b2bb0d6d1) · [Derived Safetensors index](https://huggingface.co/neuralnets/Param2-17B-A2.4B-Thinking-4bit/tree/8fbb7dd68ad90124cd09867ad82c338c963542b6) · [F16 GGUF derivative](https://huggingface.co/arunmcops/Param2-17B-A2.4B-Thinking-GGUF/tree/2245b8460a7956d2153815b7495880a804c1ae5a)
 
+## Ovis 2.5 and 2.6 prepared images and video
+
+Convert the publisher's `ovis2_5`, `ovis2_6_moe`, and `ovis2_6_next` BF16 safetensors using `quantize_checkpoint`. Ovis2.5 also accepts the community configuration and its Transformers-style physical key layout. The converter packs the Qwen3, Qwen3 MoE, or Qwen3 Next language projections and retains the vision tower, soft visual vocabulary, embeddings, and routers in floating point.
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Floating-point safetensors conversion | Integrated Ovis quantizer | Weight-only INT4 AWQ GEMM and GPTQ v2, plus layerwise GPTQ with token IDs and prepared media |
+| Post-quantization generation | Integrated Ovis loader | Text, images, video, and mixed media on CPU and CUDA with continuous token dispatch |
+
+| Pinned release | Physical tensors | Packable language projections | Name and shape SHA-256 |
+| --- | ---: | ---: | --- |
+| [Ovis2.5 2B](https://huggingface.co/ATH-MaaS/Ovis2.5-2B/tree/393c932b2a03e28eb9aaa503e3c4ab3ad384d958) and [community 2B](https://huggingface.co/ovis-community/Ovis2.5-2B/tree/da59606320c7e77f3c167c4ac6436f9f3d4f75c4) | 751 | 196 | `1989ed38a2aa11885516d29312f4a248883fa77a7f7ec3cedcbe9f4038b44ba3` |
+| [Ovis2.5 9B](https://huggingface.co/ATH-MaaS/Ovis2.5-9B/tree/d73b2283ae2a930b7762f8d7b8b8a3f0f3b5c3bd) | 840 | 252 | `88280e5593c7d619b9cb4f46a04cc613f4fbb689d0ac868c395ec2bc6bf803c8` |
+| [Ovis2.6 30B](https://huggingface.co/ATH-MaaS/Ovis2.6-30B-A3B/tree/44beb8e150b28c7ca537a1673582c64f57d342e3) | 19,308 | 18,624 | `f8b7f51cd00271be8eefbf22723a8ad4f1f23d629139b96bd7758d1ed1daddbf` |
+| [Ovis2.6 80B](https://huggingface.co/ATH-MaaS/Ovis2.6-80B-A3B/tree/96dd72344e17f098ba7cbe108e6872d12ba7cbfb) | 74,832 | 73,992 | `f02b75a7e605566ba31f1e46c6cbc9d594bdf1e7d974c3a669cbca3209edd2c2` |
+
+The 30B release index omits two final vision normalization tensors stored in its last shard. Conversion accepts those tensors for the exact published weight map after checking their shapes, dtype, and shard. Both 2.6 releases contain NaNs in those unused normalization tensors. The converter preserves their stored bytes. The visual vocabulary uses the unnormalized vision features.
+
+```mermaid
+flowchart LR
+    A[Local safetensors and config] --> B[quantize_checkpoint]
+    B --> C[Packed language weights and floating-point media tower]
+    A --> Z[Reject inconsistent shard inventory]
+    D[Token IDs and optional patches and grids] --> E[StandaloneOvisNaViT.media_embeddings]
+    D --> F[Reject unmatched media slots]
+    E --> G[NaViT vision tower and soft visual vocabulary]
+    G --> H[Qwen language decoder]
+    E -->|Text only| H
+    C --> H
+    H --> I[ContinuousDispatch paged decoding]
+    I --> J[Reuse complete text prefix pages through the radix index]
+    I --> K[Keep media request pages private]
+    classDef error fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class Z,F error
+```
+
+Supply flattened patches in spatial-merge order and one `[frames, height, width]` grid per image or video. For the publisher schema, pass `pixel_values` and `grid_thws`. Each visual grid occupies `frames * height * width / hidden_stride**2` occurrences of `-300` in the prompt. Surround image slots with `-301` and `-302` and video slots with `-303` and `-304`. For the community schema, use its configured positive token IDs, `pixel_values` with `image_grid_thw`, and `pixel_values_videos` with `video_grid_thw`. Submit the same prepared tensors as `processor_inputs` to `model.continuous_dispatch()` or include them with `input_ids` in each unpadded calibration sample. Ovis1 and Ovis2, raw-media preprocessing, and activation-based AWQ scaling remain on the integrated path.
+
 ## LLaVA-OneVision-1.5
 
 The `llava_onevision1_5` route reads the published RiceViT and Qwen3 tensor names and their canonical equivalents. Weight-only conversion packs the 252 text projections in each of the 4B and 8B Instruct releases. The vision encoder, merger, embeddings, and output head stay dense. [4B Instruct](https://huggingface.co/Deep-VLM/LLaVA-OneVision-1.5-4B-Instruct-hf/tree/a0e80894787a0f0eb801dd4dfd5ad2a15a09902b) · [8B Instruct](https://huggingface.co/Deep-VLM/LLaVA-OneVision-1.5-8B-Instruct-hf/tree/b506cb01dc6110ec5436f28f86eacb3d067e3d6d)
@@ -2268,3 +2336,11 @@ flowchart LR
 ```
 
 The standalone and integrated ports share the degree-2 accumulation and exponential attention operators. Chunked retention reuses radix prefixes before the first compression boundary. Later prefixes would retain a separate degree-2 summary across all layers, so the dispatcher keeps those summaries request-local. Exponential attention and unchunked retention use the shared paged cache and retain radix reuse over their full prompts.
+
+## Generate MusicGen codebooks from prepared conditioning
+
+The `musicgen_decoder` and `musicgen_melody_decoder` routes convert decoder safetensors to weight-only INT4 AWQ GEMM or GPTQ v2. `quantize_musicgen_decoder_checkpoint` also reads the decoder subtree of a published MusicGen checkpoint directly. It retains the checkpoint's position table and dense codebook embeddings and output heads. [Pinned MusicGen Small release](https://huggingface.co/facebook/musicgen-small/tree/4c8334b02c6ec4e8664a91979669a501ec497792) · [Pinned MusicGen Melody release](https://huggingface.co/facebook/musicgen-melody/tree/68d653a95788ec0d2b0abccab22c0b3a200c2d90)
+
+`load_checkpoint` accepts codebook IDs or embeddings for direct scoring. `continuous_dispatch` and `continuous_batcher` accept codebook IDs with shape `[num_codebooks, prompt_length]` and optional `encoder_hidden_states` and `encoder_attention_mask`. Greedy generation returns `[1, num_codebooks, frames]`. Classifier-free guidance uses prepared conditional and unconditional states in that order.
+
+The scheduler uses paged KV for both decoders and reuses complete unconditioned prompt pages when their delayed codebook columns and padding match. Media and guidance requests keep their KV private. Encoder preparation and waveform decoding are separate from these decoder routes.

@@ -14,11 +14,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from pathlib import Path
 from typing import Any, Literal
 
 from huggingface_hub.dataclasses import strict
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring, logging
+
+from gptqmodel_torch.diffusion_gemma_config import self_conditioning_width
 
 from ..auto import (
     AutoConfig,
@@ -165,6 +168,8 @@ class DiffusionGemmaConfig(PreTrainedConfig):
     canvas_length (`int`, *optional*, defaults to 256):
         The size of the canvas or, in other words, the block length in block diffusion. Used to initialize an empty
         canvas.
+    self_conditioning_intermediate_size (`int`, *optional*):
+        Inner width of the self-conditioning MLP. Defaults to the text intermediate size.
 
     Example:
 
@@ -207,6 +212,25 @@ class DiffusionGemmaConfig(PreTrainedConfig):
     # Important: this model also ties the text encoder with the decoder. Setting this to `False` undoes all ties.
     tie_word_embeddings: bool = True
     canvas_length: int | None = 256
+    self_conditioning_intermediate_size: int | None = None
+
+    @classmethod
+    def from_pretrained(cls, pretrained_model_name_or_path, **kwargs):
+        result = super().from_pretrained(pretrained_model_name_or_path, **kwargs)
+        config = result[0] if isinstance(result, tuple) else result
+        if config.self_conditioning_intermediate_size is None and Path(pretrained_model_name_or_path).is_dir():
+            from gptqmodel.utils.hf import resolve_checkpoint_subfolder
+            from gptqmodel_torch.checkpoint import _checkpoint_index
+            from gptqmodel_torch.checkpoint_metadata import source_file
+
+            directory = resolve_checkpoint_subfolder(pretrained_model_name_or_path, kwargs.get("subfolder"))
+            if any(source_file(directory, name).is_file() for name in ("model.safetensors", "model.safetensors.index.json")):
+                # Older GPT-QModel exports used a square self-conditioning MLP.
+                index = _checkpoint_index(directory, model_type=cls.model_type)
+                config.self_conditioning_intermediate_size = self_conditioning_width(
+                    None, config.text_config.to_dict()["intermediate_size"], index,
+                )
+        return result
 
 
 __all__ = ["DiffusionGemmaTextConfig", "DiffusionGemmaConfig"]

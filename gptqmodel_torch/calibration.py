@@ -16,6 +16,7 @@ from .awq_quantize import _awq_affine_qparams, _awq_bound_affine_codes
 from .checkpoint import checkpoint_float_dtype
 from .gptq import GPTQLinear, _pack_last, quantize_gptq_weight
 from .llama import _window_mask
+from .visual_tokens import OVIS2_PROMPT_SENTINELS
 
 
 def _inverse_factor(hessian, damp_percent, desc_act):
@@ -105,7 +106,10 @@ def _hidden_batches(data, decoder, embedding, plan, *, media_options=None, encod
             ids = ids.unsqueeze(0)
         if ids.ndim != 2 or not ids.numel() or ids.dtype not in (torch.int32, torch.int64):
             raise ValueError("Calibration samples must be nonempty unpadded token-ID sequences or matrices")
-        if ids.min() < 0 or ids.max() >= embedding.size(0):
+        negative = ids[ids < 0]
+        if ids.max() >= embedding.size(0) or (negative.numel() and (
+            not media or not plan.media_sentinels or not torch.isin(negative, ids.new_tensor(plan.media_sentinels)).all()
+        )):
             raise ValueError("Calibration token ID is outside model vocabulary")
         if mask is not None:
             mask = torch.as_tensor(mask, device=ids.device)
@@ -202,6 +206,7 @@ class CalibrationPlan:
     layers: str = "model.layers"
     extra_embeddings: tuple[str, ...] = ()
     prepared_media: bool = False
+    media_sentinels: tuple[int, ...] = ()
 
     def layer_groups(self, layer):
         return self.groups
@@ -538,6 +543,10 @@ _CALIBRATION_PLANS["apertus1p5"] = replace(
     extra_embeddings=("model.vision_tokenizer", "model.audio_tokenizer"), prepared_media=True,
 )
 _CALIBRATION_PLANS.update(dict.fromkeys(("mimo_v2_flash", "mixtral", "olmoe", "phimoe", "qwen3_moe"), _ROUTED_GATED))
+_CALIBRATION_PLANS["interns1"] = replace(
+    _ROUTED_GATED, layers="model.language_model.layers",
+    extra_embeddings=("model.vision_tower", "model.multi_modal_projector"), prepared_media=True,
+)
 _CALIBRATION_PLANS["minimax"] = _MiniMax01Plan(shared_path="shared_mlp")
 _CALIBRATION_PLANS["llada2_moe"] = _RoutedGatedPlan(
     (("attention.query_key_value",), ("attention.dense",), *_GROUPS[2:]), shared_path="mlp.shared_experts",
@@ -554,6 +563,14 @@ _CALIBRATION_PLANS["spark2_5"] = CalibrationPlan((("self_attn.q_k_v_proj",), ("s
 _CALIBRATION_PLANS.update(dict.fromkeys(("flint", "qwen2_moe"), _RoutedGatedPlan(shared_path="mlp.shared_expert")))
 _QWEN_HYBRID = _QwenHybridPlan(shared_path="mlp.shared_expert")
 _CALIBRATION_PLANS.update(dict.fromkeys(("qwen3_next", "qwen3_5_text", "qwen3_5_moe_text"), _QWEN_HYBRID))
+_CALIBRATION_PLANS.update({
+    model_type: replace(
+        plan, layers="llm.model.layers", prepared_media=True, media_sentinels=OVIS2_PROMPT_SENTINELS,
+        extra_embeddings=("visual_tokenizer.vit.vision_model.embeddings",
+                          "visual_tokenizer.vit.vision_model.encoder", "visual_tokenizer.head", "vte"),
+    )
+    for model_type, plan in (("ovis2_5", _GATED), ("ovis2_6_moe", _ROUTED_GATED), ("ovis2_6_next", _QWEN_HYBRID))
+})
 _CALIBRATION_PLANS.update(dict.fromkeys(("qwen3_5", "qwen3_5_moe"), _Qwen35MediaPlan(
     shared_path="mlp.shared_expert", layers="model.language_model.layers",
     extra_embeddings=("model.visual",), prepared_media=True,

@@ -127,8 +127,9 @@ def normalize_expert_index(
         refs[name] = ref
 
     up_name = "gate_up_proj" if gated else "up_proj"
+    bank_path = f"{module}.experts" if module else "experts"
     bank_pattern = re.compile(
-        rf"(?P<prefix>{re.escape(layers)}\.(?P<layer>\d+)\.{re.escape(module)}\.experts)"
+        rf"(?P<prefix>{re.escape(layers)}\.(?P<layer>\d+)\.{re.escape(bank_path)})"
         rf"\.(?P<projection>{up_name}|down_proj)"
     )
     for source, ref in index.refs.items():

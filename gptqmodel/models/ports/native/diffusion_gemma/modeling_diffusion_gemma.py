@@ -7,7 +7,6 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
-from gptqmodel_torch.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.masking_utils import create_bidirectional_mask, create_causal_mask, create_sliding_window_causal_mask
 from transformers.modeling_outputs import BaseModelOutput, BaseModelOutputWithPast, CausalLMOutputWithPast
@@ -15,6 +14,9 @@ from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils import can_return_tuple
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.diffusion_gemma_config import self_conditioning_width
 
 from ..gemma3.modeling_gemma3 import Gemma3TextScaledWordEmbedding, eager_attention_forward, rotate_half
 from ..gemma3n.modeling_gemma3n import Gemma3nRMSNorm
@@ -279,13 +281,17 @@ class DiffusionGemmaEncoderModel(DiffusionGemmaPreTrainedModel):
 class DiffusionGemmaSelfConditioning(nn.Module):
     def __init__(self, config):
         super().__init__()
-        size = config.hidden_size
-        self.pre_norm = Gemma3nRMSNorm(size, config.rms_norm_eps)
-        self.post_norm = Gemma3nRMSNorm(size, config.rms_norm_eps, False)
-        self.gate_proj = nn.Linear(size, size, bias=False)
-        self.up_proj = nn.Linear(size, size, bias=False)
-        self.down_proj = nn.Linear(size, size, bias=False)
-        self.act_fn = ACT2FN[config.hidden_activation]
+        text = config.text_config
+        size = text.hidden_size
+        inner = self_conditioning_width(
+            getattr(config, "self_conditioning_intermediate_size", None), text.to_dict()["intermediate_size"],
+        )
+        self.pre_norm = Gemma3nRMSNorm(size, text.rms_norm_eps)
+        self.post_norm = Gemma3nRMSNorm(size, text.rms_norm_eps, False)
+        self.gate_proj = nn.Linear(size, inner, bias=False)
+        self.up_proj = nn.Linear(size, inner, bias=False)
+        self.down_proj = nn.Linear(inner, size, bias=False)
+        self.act_fn = ACT2FN[text.hidden_activation]
 
     def forward(self, inputs_embeds, self_conditioning_signal):
         x = self.pre_norm(self_conditioning_signal)
@@ -299,7 +305,7 @@ class DiffusionGemmaDecoderModel(DiffusionGemmaPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         _make_text_stack(self, config.text_config, DiffusionGemmaDecoderTextLayer)
-        self.self_conditioning = DiffusionGemmaSelfConditioning(config.text_config)
+        self.self_conditioning = DiffusionGemmaSelfConditioning(config)
         self.post_init()
 
     @staticmethod

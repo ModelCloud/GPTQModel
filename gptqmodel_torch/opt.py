@@ -11,12 +11,13 @@ from .outputs import DecoderOutput
 
 
 class _OPTAttention(nn.Module):
-    def __init__(self, config, index, group, *, key_bias=None, attention_bias=None):
+    def __init__(self, config, index, group, *, key_bias=None, attention_bias=None, attention=F.scaled_dot_product_attention):
         super().__init__()
         width = config["hidden_size"]
         self.index = index
         self.heads = config["num_attention_heads"]
         self.head_dim = width // self.heads
+        self.attention = attention
         if attention_bias is None:
             attention_bias = config.get("enable_bias", True)
         for name in ("q_proj", "k_proj", "v_proj", "out_proj"):
@@ -30,17 +31,22 @@ class _OPTAttention(nn.Module):
         query, key, value = heads(self.q_proj), heads(self.k_proj), heads(self.v_proj)
         if cache is not None:
             key, value = cache.update(key, value, self.index)
-        output = F.scaled_dot_product_attention(query, key, value, attn_mask=mask, is_causal=mask is None and x.size(1) > 1)
+        output = self.attention(query, key, value, attn_mask=mask, is_causal=mask is None and x.size(1) > 1)
         return self.out_proj(output.transpose(1, 2).reshape_as(x))
 
 
 class _OPTLayer(nn.Module):
-    def __init__(self, config, index, group, activation, *, key_bias=None, attention_bias=None):
+    def __init__(
+        self, config, index, group, activation, *, key_bias=None, attention_bias=None,
+        attention=F.scaled_dot_product_attention,
+    ):
         super().__init__()
         width, inner = config["hidden_size"], config["ffn_dim"]
         self.before = config.get("do_layer_norm_before", True)
         self.activation = activation
-        self.self_attn = _OPTAttention(config, index, group, key_bias=key_bias, attention_bias=attention_bias)
+        self.self_attn = _OPTAttention(
+            config, index, group, key_bias=key_bias, attention_bias=attention_bias, attention=attention,
+        )
         self.fc1 = packed_linear(config, width, inner, group, config.get("enable_bias", True))
         self.fc2 = packed_linear(config, inner, width, group, config.get("enable_bias", True))
         affine = config.get("layer_norm_elementwise_affine", True)

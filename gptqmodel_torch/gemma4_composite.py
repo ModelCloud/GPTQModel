@@ -39,9 +39,26 @@ class _VisionTower(VisionTowerLayers, nn.Module):
             "rope_theta": 100.0,
             **(cfg.get("rope_parameters") or {}),
         }
-        if rope.get("rope_type") != "axial" or self.config.head_dim % 4:
+        # Earlier Gemma 4 assets used "default" for the same two-axis rotary calculation.
+        if rope["rope_type"] == "default":
+            rope["rope_type"] = "axial"
+        if rope["rope_type"] != "axial" or self.config.head_dim % 4:
             raise ValueError("Gemma 4 vision requires axial rotary embeddings with head_dim divisible by four")
         self.build_vision(self.config)
+
+    def initialize_runtime_buffers(self, device):
+        rotary = self.encoder.rotary_emb
+        rotary.inv_freq = rotary.frequencies(device)
+        rotary.original_inv_freq = rotary.inv_freq.clone()
+
+    def features(self, pixel_values, image_position_ids):
+        if (
+            image_position_ids is None or pixel_values.ndim != 3
+            or image_position_ids.shape != (*pixel_values.shape[:2], 2)
+            or pixel_values.shape[-1] != self.patch_embedder.input_proj.in_features
+        ):
+            raise ValueError("Gemma 4 media requires matching image patches and two-axis positions")
+        return self.encode_vision(pixel_values.to(self.patch_embedder.input_proj.weight.dtype), image_position_ids)
 
 
 class _AudioTower(AudioTowerLayers, nn.Module):
@@ -112,27 +129,16 @@ class StandaloneGemma4(StandaloneGemma4Unified):
 
     def initialize_runtime_buffers(self, device):
         if hasattr(self.model, "vision_tower"):
-            rotary = self.model.vision_tower.encoder.rotary_emb
-            rotary.inv_freq = rotary.frequencies(device)
-            rotary.original_inv_freq = rotary.inv_freq.clone()
+            self.model.vision_tower.initialize_runtime_buffers(device)
         if hasattr(self.model, "audio_tower"):
             pos = self.model.audio_tower.rel_pos_enc
             pos.inv_timescales = pos.timescales(device)
 
     def get_image_features(self, pixel_values, image_position_ids):
-        if (
-            image_position_ids is None
-            or pixel_values.ndim != 3
-            or image_position_ids.shape != (*pixel_values.shape[:2], 2)
-        ):
-            raise ValueError("Gemma 4 patch tensors require matching two-axis image positions")
         tower = getattr(self.model, "vision_tower", None)
-        if tower is None or pixel_values.shape[-1] != tower.patch_embedder.input_proj.in_features:
-            raise ValueError("Image and video require patches matching the configured Gemma 4 vision tower")
-        features = tower.encode_vision(
-            pixel_values.to(tower.patch_embedder.input_proj.weight.dtype), image_position_ids
-        )
-        return self.model.embed_vision(features)
+        if tower is None:
+            raise ValueError("Image and video require a configured Gemma 4 vision tower")
+        return self.model.embed_vision(tower.features(pixel_values, image_position_ids))
 
     def get_audio_features(self, input_features, input_features_mask=None):
         tower = getattr(self.model, "audio_tower", None)

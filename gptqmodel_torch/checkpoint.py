@@ -33,6 +33,10 @@ _EMBEDDING = "model.embed_tokens.weight"
 _HEAD = "lm_head.weight"
 _MINIMAX_TEXT01_RELEASE_SHARD_MAP_SHA256 = "f13e308a51eb1e484d1fade699ec816a594a8d6bcbada173aca8526028231157"
 _MINIMAX_TEXT01_RELEASE_EMBEDDING_SHAPE = (200064, 6144)
+_OVIS26_MOE_RELEASE_SHARD_MAP_SHA256 = "3720b58265b47feca93559639771645f29f36dee4e4ab1d9bd0bb59ae589fddb"
+_OVIS26_FINAL_VISION_NORM = frozenset(
+    "visual_tokenizer.vit.vision_model.post_layernorm." + name for name in ("weight", "bias")
+)
 _BRUMBY_RELEASE_VOCAB_SHAPE = (151936, 5120)
 _AUXILIARY = (
     "generation_config.json",
@@ -78,6 +82,14 @@ def _release_weight_budget(index, model_type):
     return index
 
 
+def _ovis26_archive_norm(name, shape, dtype):
+    return name in _OVIS26_FINAL_VISION_NORM and shape == (1152,) and dtype == torch.bfloat16
+
+
+def _weight_map_digest(weight_map):
+    return hashlib.sha256(json.dumps(weight_map, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 def _checkpoint_index(directory, *, unindexed_fp8_scales=False, model_type=None):
     directory = Path(directory)
     index_file = _source_file(directory, "model.safetensors.index.json")
@@ -106,14 +118,22 @@ def _checkpoint_index(directory, *, unindexed_fp8_scales=False, model_type=None)
                 and weight.dtype == torch.float8_e4m3fn and scale.dtype == torch.float32
             ):
                 unexpected.remove(name)
+    if (
+        model_type == "ovis2_6_moe" and unexpected == _OVIS26_FINAL_VISION_NORM
+        and _weight_map_digest(weight_map) == _OVIS26_MOE_RELEASE_SHARD_MAP_SHA256
+        and all(Path(index.refs[name].path).name == "model-00013-of-00013.safetensors"
+                and _ovis26_archive_norm(name, index.refs[name].shape, index.refs[name].dtype)
+                for name in unexpected)
+    ):
+        # The pinned Ovis2.6 MoE index omits these two shard-local tensors.
+        unexpected.clear()
     if unexpected or weight_map.keys() - keys:
         raise ValueError("Safetensors shard contents do not match the index weight_map")
     if any(
         ref.name not in members[ref.path] for ref in index.refs.values() if ref.name in weight_map
     ):
         # MiniMax-Text-01-hf@f7ce0136 lists the right keys and archives, but pairs them incorrectly.
-        fingerprint = hashlib.sha256(json.dumps(weight_map, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-        if model_type != "minimax" or fingerprint != _MINIMAX_TEXT01_RELEASE_SHARD_MAP_SHA256:
+        if model_type != "minimax" or _weight_map_digest(weight_map) != _MINIMAX_TEXT01_RELEASE_SHARD_MAP_SHA256:
             raise ValueError("Safetensors shard contents do not match the index weight_map")
     return _release_weight_budget(index, model_type)
 
@@ -446,6 +466,13 @@ def quantize_moshi_temporal_checkpoint(
     )
 
 
+def quantize_musicgen_decoder_checkpoint(source, destination, *, group_size=128, checkpoint_format="gemm"):
+    """Extract and pack the codebook decoder from a MusicGen or MusicGen Melody checkpoint."""
+    return _quantize_checkpoint(
+        source, destination, group_size=group_size, checkpoint_format=checkpoint_format, required_family="musicgen",
+    )
+
+
 def quantize_checkpoint(
     source, destination, *, group_size=128, checkpoint_format="gemm",
     calibration_data=None, damp_percent=0.01, desc_act=False,
@@ -485,7 +512,14 @@ def _quantize_checkpoint(
         raise ValueError("group_size must be one of -1, 16, 32, 64 or 128 for the standalone quantizer")
     from .checkpoint_inspection import read_config
 
-    config = read_config(source).config
+    composite_musicgen = False
+    if required_family == "musicgen":
+        from .musicgen import musicgen_decoder_config
+
+        config, composite_musicgen = musicgen_decoder_config(checkpoint_config(source))
+        required_family = config["model_type"]
+    else:
+        config = read_config(source).config
     composite_moshi = (
         required_family == config["model_type"] == "moshi"
         and config.get("architectures") == ["MoshiForConditionalGeneration"]
@@ -609,6 +643,10 @@ def _quantize_checkpoint(
         from .moshi import moshi_temporal_index
 
         index = moshi_temporal_index(index)
+    if composite_musicgen:
+        from .musicgen import musicgen_decoder_index
+
+        index = musicgen_decoder_index(index)
     index = _model_index(index, model)
     if fp8_block is not None:
         from .fp8_checkpoint import dequantize_block_fp8_index

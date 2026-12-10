@@ -87,6 +87,30 @@ def test_diffusion_gemma_local_checkpoint_selects_definition(diffusion_gemma_che
     assert auto.check_and_get_model_definition(checkpoint) is DiffusionGemmaQModel
 
 
+def test_diffusion_gemma_self_conditioning_width_preserves_release_and_legacy_layout(tmp_path):
+    from safetensors.torch import save_file
+
+    from gptqmodel.models.ports.native.diffusion_gemma.modeling_diffusion_gemma import DiffusionGemmaSelfConditioning
+
+    config = _tiny_config()
+    config.text_config.hidden_size = 2816
+    config.text_config.intermediate_size = 2112
+    with torch.device("meta"):
+        self_conditioning = DiffusionGemmaSelfConditioning(config)
+    assert self_conditioning.gate_proj.weight.shape == (2112, 2816)
+    assert self_conditioning.up_proj.weight.shape == (2112, 2816)
+    assert self_conditioning.down_proj.weight.shape == (2816, 2112)
+
+    for width in (24, 16):
+        directory = tmp_path / str(width)
+        config = _tiny_config()
+        config.save_pretrained(directory)
+        save_file({"model.decoder.self_conditioning.gate_proj.weight": torch.zeros(width, 16)}, directory / "model.safetensors")
+        loaded = auto.load_model_config(directory)
+        assert loaded.self_conditioning_intermediate_size == width
+        assert DiffusionGemmaSelfConditioning(loaded).down_proj.weight.shape == (16, width)
+
+
 def test_diffusion_gemma_module_tree_covers_dense_and_packed_experts():
     config = _tiny_config()
     layer_modules = DiffusionGemmaQModel.simple_layer_modules(
