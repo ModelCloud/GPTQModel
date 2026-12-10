@@ -220,7 +220,7 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
         decoder = self._attach_decoder(text, self.text_class)
         self.text_config = decoder.config
 
-    def normalize_checkpoint_index(self, index):
+    def normalize_checkpoint_index(self, index, *, expert_fp8_block=None):
         index = super().normalize_checkpoint_index(index)
         if self.expert_count_key is None:
             return index
@@ -231,7 +231,7 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
             config["hidden_size"],
             config["moe_intermediate_size"],
             self.family,
-            layers="model.language_model.layers",
+            layers="model.language_model.layers", fp8_block=expert_fp8_block,
         )
 
     def _visual_features(self, pixels, grid):
@@ -321,6 +321,9 @@ class StandaloneInternS2Preview(StandaloneQwen35VLMoe):
     auxiliary_tensor_prefixes = (
         *StandaloneQwen35VLMoe.auxiliary_tensor_prefixes, "model.time_series.", "time_series_forecaster.",
     )
+
+    def normalize_block_fp8_checkpoint_index(self, index, block):
+        return self.normalize_checkpoint_index(index, expert_fp8_block=block)
 
     def _positions(self, ids, types, mask, image_grid, video_grid, seconds):
         # The released processor's optional token types identify image slots only.
