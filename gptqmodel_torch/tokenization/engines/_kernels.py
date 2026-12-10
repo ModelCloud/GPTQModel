@@ -1,3 +1,4 @@
+# Adapted for GPT-QModel from Tokenicer 0.0.30.
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 """Shared Python source for the JIT-compiled normalization and segmentation kernels."""

@@ -1,3 +1,4 @@
+# Adapted for GPT-QModel from Tokenicer 0.0.30.
 # Copyright 2025 ModelCloud.ai
 # Copyright 2025 qubitium@modelcloud.ai
 # Contact: qubitium@modelcloud.ai, x.com/qubitium

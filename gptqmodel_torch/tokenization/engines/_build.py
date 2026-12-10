@@ -1,3 +1,4 @@
+# Adapted for GPT-QModel from Tokenicer 0.0.30.
 # SPDX-License-Identifier: Apache-2.0
 """Build in a temporary directory in a separate interpreter."""
 

@@ -20,7 +20,9 @@ license-files = [
     "LICENSE",
     "licenses/*",
     "gptqmodel_torch/tokenization/LICENSE*",
+    "gptqmodel_torch/tokenization/NOTICE",
     "gptqmodel_torch/defusing/LICENSE*",
+    "gptqmodel_torch/defusing/NOTICE",
 ]
 authors = [
     { name = "ModelCloud", email = "qubitium@modelcloud.ai" },

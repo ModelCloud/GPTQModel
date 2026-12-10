@@ -50,8 +50,8 @@ def test_standalone_wheel_contains_shared_runtime_and_minimal_dependencies(tmp_p
             source = repo / "gptqmodel/models/ports/llava_qwen2" / name
             assert archive.read(metadata_path.rsplit("/", 1)[0] + "/licenses/third_party/fastvlm/" + name) == source.read_bytes()
         for name, licenses in {
-            "tokenization": ("LICENSE", "LICENSE-tiktoken"),
-            "defusing": ("LICENSE",),
+            "tokenization": ("LICENSE", "LICENSE-tiktoken", "NOTICE"),
+            "defusing": ("LICENSE", "NOTICE"),
         }.items():
             for filename in licenses:
                 source = repo / "gptqmodel_torch" / name / filename

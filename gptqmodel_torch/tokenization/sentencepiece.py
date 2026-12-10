@@ -1,3 +1,4 @@
+# Adapted for GPT-QModel from Tokenicer 0.0.30.
 # Copyright 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 

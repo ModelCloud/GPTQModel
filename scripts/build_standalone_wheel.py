@@ -41,6 +41,7 @@ def build_wheel(destination):
         for name in ("tokenization", "defusing"):
             notices = stage / "third_party" / name
             notices.mkdir()
+            shutil.copyfile(package / name / "NOTICE", notices / "NOTICE")
             for license_file in (package / name).glob("LICENSE*"):
                 shutil.copyfile(license_file, notices / license_file.name)
         shutil.copyfile(_ROOT / "scripts" / "standalone-wheel.toml", stage / "pyproject.toml")
