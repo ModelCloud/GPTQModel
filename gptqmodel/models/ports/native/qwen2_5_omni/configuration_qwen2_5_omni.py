@@ -14,12 +14,17 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+from dataclasses import dataclass
+
 from huggingface_hub.dataclasses import strict
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from gptqmodel_torch.config_group import FlatConfigGroup
+
 from ...configuration import ModelingConfig
+from ...configuration_group import GroupedConfigMixin
 from ..configuration_omni_geometry import OmniSpatialConfig, OmniThinkerSpatialConfig
 from ..configuration_vision_geometry import AxialVisionConfig
 from ..decoder_geometry import InferredHeadDim
@@ -277,9 +282,32 @@ class Qwen2_5OmniThinkerConfig(OmniThinkerSpatialConfig, ModelingConfig):
     tie_word_embeddings: bool = False
 
 
+@dataclass
+class SpeechTokenConfig(FlatConfigGroup):
+    """Token IDs for the talker's text and codec vocabularies."""
+
+    text_start: int = 151860
+    text_end: int = 151861
+    text_pad: int = 151859
+    codec_start: int = 8293
+    codec_end: int = 8294
+    codec_pad: int = 8292
+    codec_mask: int = 8296
+
+    wire_fields = {
+        "tts_text_start_token_id": "text_start",
+        "tts_text_end_token_id": "text_end",
+        "tts_text_pad_token_id": "text_pad",
+        "tts_codec_start_token_id": "codec_start",
+        "tts_codec_end_token_id": "codec_end",
+        "tts_codec_pad_token_id": "codec_pad",
+        "tts_codec_mask_token_id": "codec_mask",
+    }
+
+
 @auto_docstring(checkpoint="Qwen/Qwen2.5-Omni-7B")
 @strict
-class Qwen2_5OmniTalkerConfig(OmniSpatialConfig, ModelingConfig):
+class Qwen2_5OmniTalkerConfig(GroupedConfigMixin, OmniSpatialConfig, ModelingConfig):
     r"""
     tts_text_start_token_id (`int`, *optional*, defaults to 151860):
         The tts text start token index to encode the start of tts text.
@@ -325,6 +353,8 @@ class Qwen2_5OmniTalkerConfig(OmniSpatialConfig, ModelingConfig):
     >>> configuration = model.config
     ```"""
 
+    SpeechTokenConfig = SpeechTokenConfig
+    config_groups = {"speech_tokens": SpeechTokenConfig}
     model_type = "qwen2_5_omni_talker"
     default_theta = 1000000.0
     attribute_map = {
@@ -338,13 +368,13 @@ class Qwen2_5OmniTalkerConfig(OmniSpatialConfig, ModelingConfig):
     image_token_index: int = 151655
     video_token_index: int = 151656
     vocab_size: int = 8448
-    tts_text_start_token_id: int = 151860
-    tts_text_end_token_id: int = 151861
-    tts_text_pad_token_id: int = 151859
-    tts_codec_start_token_id: int = 8293
-    tts_codec_end_token_id: int = 8294
-    tts_codec_pad_token_id: int = 8292
-    tts_codec_mask_token_id: int = 8296
+    tts_text_start_token_id: int = SpeechTokenConfig.text_start
+    tts_text_end_token_id: int = SpeechTokenConfig.text_end
+    tts_text_pad_token_id: int = SpeechTokenConfig.text_pad
+    tts_codec_start_token_id: int = SpeechTokenConfig.codec_start
+    tts_codec_end_token_id: int = SpeechTokenConfig.codec_end
+    tts_codec_pad_token_id: int = SpeechTokenConfig.codec_pad
+    tts_codec_mask_token_id: int = SpeechTokenConfig.codec_mask
     vision_start_token_id: int = 151652
     vision_end_token_id: int = 151653
     embedding_size: int = 3584
