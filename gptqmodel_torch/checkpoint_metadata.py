@@ -1,12 +1,17 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Local checkpoint metadata readers shared by preprocessing and weight loading."""
+"""Checkpoint metadata readers shared by preprocessing and weight loading."""
 
 import json
 import os
 from pathlib import Path
 
-from .checkpoint_paths import assert_source_read_allowed, resolve_checkpoint_path, resolve_checkpoint_subfolder
+from .checkpoint_paths import (
+    assert_source_read_allowed,
+    get_config_selection_kwargs,
+    resolve_checkpoint_path,
+    resolve_checkpoint_subfolder,
+)
 
 
 def source_file(directory, name):
@@ -39,17 +44,25 @@ def checkpoint_config(directory, filename="config.json", *, optional=False):
     return config
 
 
-def local_model_config(model_id_or_path, *, subfolder=None, gguf_file=None, **kwargs):
-    """Return standard local config data, or defer to the caller's compatibility reader."""
+def read_model_config_metadata(model_id_or_path, *, gguf_file=None, **kwargs):
+    """Read standard directory or Hub config data before selecting a config class."""
     if (
         model_id_or_path is None
         or gguf_file is not None
         or "_configuration_file" in kwargs
         or "model_type" in kwargs
-        or not os.path.isdir(model_id_or_path)
     ):
         return None
-    root = resolve_checkpoint_subfolder(model_id_or_path, subfolder)
+    selection = get_config_selection_kwargs(kwargs)
+    if os.path.isdir(model_id_or_path):
+        root = resolve_checkpoint_subfolder(model_id_or_path, selection.get("subfolder"))
+    elif os.path.exists(model_id_or_path):
+        # Explicit local config filenames use the compatibility reader.
+        return None
+    else:
+        root = _hub_config_directory(os.fspath(model_id_or_path), selection)
+        if root is None:
+            return None
     try:
         payload = checkpoint_config(root, optional=True)
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
@@ -60,3 +73,22 @@ def local_model_config(model_id_or_path, *, subfolder=None, gguf_file=None, **kw
     if "model_type" not in payload and "pretrained_cfg" in payload:
         return None
     return payload
+
+
+def _hub_config_directory(repo_id, selection):
+    # Keep legacy transport options on the compatibility path.
+    if any(key in selection for key in ("proxies", "resume_download", "_commit_hash")):
+        return None
+
+    from huggingface_hub import hf_hub_download
+    from huggingface_hub.errors import HFValidationError
+
+    token = selection.get("token", selection.get("use_auth_token"))
+    options = {key: value for key, value in selection.items() if key not in {"token", "use_auth_token"}}
+    try:
+        config_path = hf_hub_download(repo_id, "config.json", token=token, **options)
+    except (OSError, HFValidationError):
+        # The framework compatibility path retains its existing diagnostics
+        # and fallbacks for missing or inaccessible checkpoint metadata.
+        return None
+    return Path(config_path).parent
