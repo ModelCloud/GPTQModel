@@ -17,17 +17,15 @@ from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.nn import rms_norm
 
+from ..glm5_next.modeling_glm5_next import chunked_delta
 from ..deepseek_v3.modeling_deepseek_v3 import (
     DeepseekV3Attention,
     DeepseekV3Experts,
     DeepseekV3MLP,
     DeepseekV3PreTrainedModel,
+    DeepseekV3RMSNorm as KimiLinearRMSNorm,
     DeepseekV3TopkRouter,
 )
-from ..deepseek_v3.modeling_deepseek_v3 import (
-    DeepseekV3RMSNorm as KimiLinearRMSNorm,
-)
-from ..glm5_next.modeling_glm5_next import chunked_delta
 from ..llama.modeling_llama import eager_attention_forward
 from ..mixtral.modeling_mixtral import MixtralForCausalLM
 from .configuration_kimi_linear import KimiLinearConfig
