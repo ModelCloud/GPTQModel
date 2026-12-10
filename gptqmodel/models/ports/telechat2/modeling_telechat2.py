@@ -21,6 +21,7 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.nn import apply_rotary as _rotate
+from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.telechat import telechat_rotary
 
 from ...dispatch import is_dispatch_cache
@@ -34,9 +35,7 @@ class MixedFusedRMSNorm(nn.Module):
         self.variance_epsilon = eps
 
     def forward(self, hidden_states):
-        values = hidden_states.float()
-        values = values * torch.rsqrt(values.square().mean(-1, keepdim=True) + self.variance_epsilon)
-        return self.weight * values.to(hidden_states.dtype)
+        return self.weight * rms_norm(hidden_states, self.variance_epsilon)
 
 
 class RotaryEmbedding(nn.Module):
