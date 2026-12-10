@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <cuda/annotated_ptr>
+
 namespace {
 
 template <typename T>
@@ -10,9 +12,17 @@ struct alignas(8 * sizeof(T)) NfxEight {
 };
 
 // Each block covers 64 output columns and one sixteenth of the K tiles.
+template <bool StreamWidePlanes>
 __global__ void tiled28_partial(const float* x, const uint16_t* high, const uint8_t* mid,
                                 const uint8_t* tail, const int16_t* ids, int64_t correction_rows,
                                 uint32_t exp_base, int k_tiles, int n_tiles, float* partials) {
+  // A wide projection exceeds Ada L2. Favor the small mantissa-tail plane
+  // on successive decode calls, and stream the two larger planes through.
+  if constexpr (StreamWidePlanes) {
+    high = cuda::associate_access_property(high, cuda::access_property::streaming{});
+    mid = cuda::associate_access_property(mid, cuda::access_property::streaming{});
+    tail = cuda::associate_access_property(tail, cuda::access_property::persisting{});
+  }
   const int column_tile = blockIdx.x;
   const int split = blockIdx.y;
   const int column = (threadIdx.x % 8) * 8;
@@ -78,8 +88,8 @@ torch::Tensor nfx_tiled28_gemv(const torch::Tensor& x, const torch::Tensor& high
   check(tail, torch::kUInt8, 4);
   check(outliers, torch::kInt32, 8);
   TORCH_CHECK(high.dim() == 2 && high.size(0) == x.size(1) &&
-              ((high.size(0) == 4096 && (high.size(1) == 4096 || high.size(1) == 8192)) ||
-               (high.size(0) == 8192 && high.size(1) == 8192)) &&
+              (high.size(0) == 4096 || high.size(0) == 8192) &&
+              (high.size(1) == 4096 || high.size(1) == 8192) &&
               mid.sizes() == high.sizes() && tail.dim() == 2 && tail.size(0) == high.size(0) &&
               tail.size(1) == high.size(1) / 2 && base >= 0 && base <= NF28_MAX_EXP_BASE, "invalid tiled NF28 layout");
   // 32 int16 IDs per tile followed by 128 signed bytes per correction row.
@@ -97,10 +107,14 @@ torch::Tensor nfx_tiled28_gemv(const torch::Tensor& x, const torch::Tensor& high
   auto partials = torch::empty({16, n_cols}, x.options());
   auto out = torch::empty({1, n_cols}, x.options());
   auto stream = c10::cuda::getCurrentCUDAStream().stream();
-  tiled28_partial<<<dim3(n_tiles, 16), 128, 0, stream>>>(
-      x.data_ptr<float>(), high.data_ptr<uint16_t>(), mid.data_ptr<uint8_t>(), tail.data_ptr<uint8_t>(),
-      reinterpret_cast<const int16_t*>(outliers.data_ptr<int32_t>()), (outliers.numel() - id_words) / 32,
-      static_cast<uint32_t>(base), k_tiles, n_tiles, partials.data_ptr<float>());
+  const auto launch_partial = [&](auto kernel) {
+    kernel<<<dim3(n_tiles, 16), 128, 0, stream>>>(
+        x.data_ptr<float>(), high.data_ptr<uint16_t>(), mid.data_ptr<uint8_t>(), tail.data_ptr<uint8_t>(),
+        reinterpret_cast<const int16_t*>(outliers.data_ptr<int32_t>()), (outliers.numel() - id_words) / 32,
+        static_cast<uint32_t>(base), k_tiles, n_tiles, partials.data_ptr<float>());
+  };
+  if (k_tiles == 64 && n_tiles == 64) launch_partial(tiled28_partial<false>);
+  else launch_partial(tiled28_partial<true>);
   NFX_CHECK(cudaGetLastError());
   tiled28_finish<<<n_cols / 128, 128, 0, stream>>>(
       partials.data_ptr<float>(), bias ? bias->data_ptr<float>() : nullptr, n_cols, out.data_ptr<float>());

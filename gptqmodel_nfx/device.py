@@ -148,11 +148,12 @@ class NfxDeviceLinear(NativeLinear):
             for name in ("high", "mid", "tail", "outliers"):
                 setattr(self, "_plane_" + name, getattr(planes, name))
             self._native_plane_gemv = (
-                planes.tag == -2 and (self.in_features, self.out_features) in ((4096, 4096), (4096, 8192), (8192, 8192))
+                planes.tag == -2 and self.in_features in (4096, 8192) and self.out_features in (4096, 8192)
                 and _ext.available()
             )
             self._hip_plane_gemv = False
-            if torch.version.hip and -1 <= planes.tag < 65536 and self.in_features == self.out_features == 4096:
+            if (torch.version.hip and planes.tag >= -1 and self.in_features in (4096, 8192)
+                    and self.out_features in (4096, 8192)):
                 from . import hip
 
                 self._hip_plane_gemv = hip.available()

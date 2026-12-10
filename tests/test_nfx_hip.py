@@ -299,3 +299,22 @@ def test_flat_plane_gemv_outlier_bounds_and_stream():
         expected = 4096 * value + bias
         expected[-1] = bias[-1]
         torch.testing.assert_close(y[0], expected, rtol=0, atol=0)
+
+
+def test_flat_plane_wide_multibank_gemv():
+    mod = nfx_hip.load()
+    # With first upper tag 1, upper code 2 selects raw entries 4096..8191.
+    k, n = 4096, 8192
+    high = torch.zeros(k, n, dtype=torch.uint16, device="cuda")
+    high[:, -2:] = 2
+    mid = torch.zeros(k, n, dtype=torch.uint8, device="cuda")
+    mid[:, -1] = 255
+    tail = torch.zeros(k, n // 2, dtype=torch.uint8, device="cuda")
+    raw = torch.zeros(4097, dtype=torch.float32, device="cuda")
+    raw[-1] = -1.
+    x = torch.ones(1, k, device="cuda")
+    y = mod.flat28_gemv(x, high, mid, tail, raw.view(torch.int32), 63, 65537, None)
+    expected = torch.full_like(y, k / 2)
+    expected[0, -2] = -k
+    expected[0, -1] = 0.
+    torch.testing.assert_close(y, expected, rtol=0, atol=0)
