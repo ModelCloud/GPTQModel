@@ -37,8 +37,12 @@ class AxialRotaryEmbedding(nn.Module):
         self.register_buffer("original_inv_freq", inverse.clone(), persistent=False)
 
     @staticmethod
-    def compute_axial_rope_parameters(config, **kwargs):
-        hidden = getattr(config, "embed_dim", config.hidden_size)
+    def rotary_hidden_size(config):
+        return config.hidden_size
+
+    @classmethod
+    def compute_axial_rope_parameters(cls, config, **kwargs):
+        hidden = cls.rotary_hidden_size(config)
         width = hidden // config.num_heads // 2
         exponents = torch.arange(0, width, 2, dtype=torch.float32) / width
         return 1 / config.rope_parameters["rope_theta"] ** exponents, 1.0
@@ -148,6 +152,7 @@ class SpatialMerger(nn.Module):
 class PackedVisionModel(Qwen2PreTrainedModel):
     input_modalities = ("image", "video")
     windowed = True
+    rotary_class = AxialRotaryEmbedding
     _can_record_outputs = {"hidden_states": VisionBlock, "attentions": VisionAttention}
     _no_split_modules = ["VisionBlock"]
 
@@ -156,7 +161,7 @@ class PackedVisionModel(Qwen2PreTrainedModel):
         width = config.hidden_size if self.windowed else config.embed_dim
         self.spatial_merge_size = config.spatial_merge_size
         self.patch_embed = PatchEmbedding(config, width)
-        self.rotary_emb = AxialRotaryEmbedding(config)
+        self.rotary_emb = self.rotary_class(config)
         self.blocks = nn.ModuleList(VisionBlock(config, width, self.windowed) for _ in range(config.depth))
         self.merger = SpatialMerger(config, width, self.windowed)
         self.post_init()
