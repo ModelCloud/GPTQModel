@@ -16,6 +16,7 @@ from gptqmodel.looper.loop_processor import CalibrationConfig
 from gptqmodel.looper.module_looper import ModuleLooper
 from gptqmodel.models.definitions.afmoe import AfMoeQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
+from gptqmodel.models.ports.native.afmoe.modeling_afmoe import AfmoeForCausalLM as VendoredAfmoeForCausalLM
 from gptqmodel.quantization.config import AWQConfig
 from tests.test_afmoe_local_port import split_expert_checkpoint, tiny_config
 
@@ -51,11 +52,16 @@ def test_full_native_meta_inventory_matches_pinned_checkpoint_schema(checkpoint)
 @pytest.mark.parametrize("dense_layers", [0, 1, 2])
 def test_real_checkpoint_owners_and_moe_consumers(device, dense_layers):
     config = tiny_config(num_dense_layers=dense_layers, num_attention_heads=4, num_key_value_heads=2)
+    with torch.device("meta"):
+        checkpoint_model = AfmoeForCausalLM(config)
+    source_keys = set(split_expert_checkpoint(checkpoint_model))
     with torch.device(device):
-        model = AfmoeForCausalLM(config)
-    source_keys = set(split_expert_checkpoint(model))
+        model = VendoredAfmoeForCausalLM(config)
     _convert_model_with_defuser(AfMoeQModel, model, cleanup_original=True)
-    assert set(model.state_dict()) == source_keys
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
+    expected = {canonicalize_checkpoint_key(name) for name in source_keys}
+    assert set(model.state_dict()) == expected
     wrapper = AfMoeQModel(model=model, quantized=False, quantize_config=None)
     plan = wrapper.module_plan()
     simple = {name for block in wrapper.simple_layer_modules(config, SimpleNamespace(dynamic=None)) for name in block}
@@ -76,13 +82,13 @@ def test_real_checkpoint_owners_and_moe_consumers(device, dense_layers):
         for norm in ("self_attn.q_norm", "self_attn.k_norm"):
             assert not plan.find(norm).quantize
             assert norm not in simple
-        for name, role in (("self_attn.q_proj", "q"), ("self_attn.k_proj", "k"), ("self_attn.v_proj", "v")):
+        for name, role in (("self_attn.q", "q"), ("self_attn.k", "k"), ("self_attn.v", "v")):
             assert role in plan.find(name).roles
         if index >= dense_layers:
             assert plan.find("mlp").capture_only
             assert not plan.find("mlp.router.gate").quantize
             for expert in range(config.num_experts):
-                name = f"mlp.experts.{expert}.gate_proj"
+                name = f"mlp.experts.{expert}.gate"
                 assert plan.is_expert(name)
                 assert looper._extract_moe_group_key(name) == f"mlp.experts.{expert}"
                 assert name in simple
@@ -95,7 +101,7 @@ def test_real_checkpoint_owners_and_moe_consumers(device, dense_layers):
 def _routed_tiny_model(dense_layers, **overrides):
     torch.manual_seed(52)
     config = tiny_config(num_dense_layers=dense_layers, **overrides)
-    model = AfmoeForCausalLM(config).eval()
+    model = VendoredAfmoeForCausalLM(config).eval()
     _convert_model_with_defuser(AfMoeQModel, model, cleanup_original=True)
     with torch.no_grad():
         for layer in model.model.layers:
@@ -112,7 +118,7 @@ def _routed_tiny_model(dense_layers, **overrides):
 
 ATTENTION_GROUP = (
     "input_layernorm",
-    ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.gate_proj"],
+    ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.gate"],
 )
 
 
@@ -121,12 +127,12 @@ def _expected_groups(layer, experts):
         # The dense MLP's `up_proj -> down_proj` fold is not emitted: the
         # shared planner merges it into the MoE down block and resolves its
         # source from the absent routed-expert `up_proj`.
-        return [ATTENTION_GROUP, ("pre_mlp_layernorm", ["mlp.gate_proj", "mlp.up_proj"])]
-    gate_up = ["mlp.shared_experts.gate_proj", "mlp.shared_experts.up_proj"]
+        return [ATTENTION_GROUP, ("pre_mlp_layernorm", ["mlp.gate", "mlp.up"])]
+    gate_up = ["mlp.shared_experts.gate", "mlp.shared_experts.up"]
     for expert in range(experts):
-        gate_up += [f"mlp.experts.{expert}.gate_proj", f"mlp.experts.{expert}.up_proj"]
+        gate_up += [f"mlp.experts.{expert}.gate", f"mlp.experts.{expert}.up"]
     return [ATTENTION_GROUP, ("pre_mlp_layernorm", gate_up)] + [
-        (f"{owner}.up_proj", [f"{owner}.down_proj"])
+        (f"{owner}.up", [f"{owner}.down"])
         for owner in ["mlp.shared_experts"] + [f"mlp.experts.{expert}" for expert in range(experts)]
     ]
 
@@ -147,9 +153,9 @@ def test_awq_scale_folds_preserve_dense_and_moe_layer_output(kv_heads):
         consumers = {source: consumers for source, _, consumers in checked}
         # The sigmoid router reads the same normalized MoE input as the experts.
         assert consumers["pre_mlp_layernorm"] == (["mlp.router.gate"] if hasattr(layer.mlp, "router") else [])
-        # `o_proj` reads `attn * sigmoid(gate_proj(x))`; `gate_proj` is `nosrc`,
+        # `out` reads `attn * sigmoid(gate(x))`; `gate` is `nosrc`,
         # so neither it nor the post-attention sandwich norm becomes a source.
-        assert all(source not in {"self_attn.gate_proj", "post_attention_layernorm"} for source, _, _ in checked)
+        assert all(source not in {"self_attn.gate", "post_attention_layernorm"} for source, _, _ in checked)
 
 
 @pytest.mark.parametrize("dense_layers", [0, 1, 2])

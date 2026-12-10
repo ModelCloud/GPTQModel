@@ -62,11 +62,19 @@ NORM_PROJECTION_ALIASES = {
     "key_layernorm": "k_norm",
 }
 
+# Attention output gates are scoped to the attention container, so they can
+# share the short canonical ``gate`` leaf with the feed-forward gate.
+ATTENTION_GATE_ALIASES = {
+    "gate_proj": "gate",
+    "g_proj": "gate",
+}
+
 ATTENTION_PROJECTION_ALIASES = {
     **SPLIT_PROJECTION_ALIASES,
     **FUSED_PROJECTION_ALIASES,
     **OUTPUT_PROJECTION_ALIASES,
     **NORM_PROJECTION_ALIASES,
+    **ATTENTION_GATE_ALIASES,
 }
 
 _ATTENTION_CONTAINERS = {
@@ -89,6 +97,7 @@ _DEFAULT_CHECKPOINT_PROJECTIONS = {
     "qk": "query_key",
     "kv": "key_value",
     "out": "o_proj",
+    "gate": "gate_proj",
     # `q_norm`/`k_norm` are both the canonical runtime names and the published
     # spelling of every checkpoint that uses them (Qwen3, Klear, ...). Families
     # that serialize `q_layernorm` declare it through their conversion map.
