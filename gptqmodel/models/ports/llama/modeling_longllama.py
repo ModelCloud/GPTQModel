@@ -37,6 +37,7 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 
 from ...dispatch import is_dispatch_cache
 from .configuration_longllama import LongLlamaConfig
@@ -70,12 +71,6 @@ class LongLlamaRotaryEmbedding(torch.nn.Module):
         freqs = torch.einsum("i,j->ij", t, self.inv_freq.to(device=x.device, dtype=torch.float32))
         emb = torch.cat((freqs, freqs), dim=-1)
         return emb.cos()[None, None].to(x.dtype), emb.sin()[None, None].to(x.dtype)
-
-
-def rotate_half(x):
-    x1 = x[..., : x.shape[-1] // 2]
-    x2 = x[..., x.shape[-1] // 2 :]
-    return torch.cat((-x2, x1), dim=-1)
 
 
 def rotate_one(x, cos, sin, position_ids):

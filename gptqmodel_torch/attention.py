@@ -23,6 +23,13 @@ def repeat_kv(hidden_states, n_rep):
     return hidden_states.repeat_interleave(n_rep, dim=1)
 
 
+def expand_grouped_kv(hidden_states, n_rep):
+    if n_rep == 1:
+        return hidden_states
+    groups = hidden_states.unsqueeze(2).expand(-1, -1, n_rep, -1, -1)
+    return groups.flatten(1, 2)
+
+
 def expand_single_head_kv(hidden_states, n_rep):
     if n_rep == 1:
         return hidden_states

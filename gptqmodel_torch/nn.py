@@ -94,6 +94,11 @@ def rotate_adjacent_pairs(x):
     return torch.stack((-x[..., 1::2], x[..., ::2]), dim=-1).flatten(-2)
 
 
+def rotate_at_midpoint(x):
+    midpoint = x.shape[-1] // 2
+    return torch.cat((-x[..., midpoint:], x[..., :midpoint]), dim=-1)
+
+
 def rotate_half(x):
     left, right = x.chunk(2, dim=-1)
     return torch.cat((-right, left), dim=-1)
