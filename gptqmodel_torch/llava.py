@@ -223,8 +223,34 @@ class _ModalPrefill:
     def continuation_inputs(self, context):
         return {}
 
-    def position_ids(self, mask, length):
+    @staticmethod
+    def position_ids(mask, length):
         return (mask.long().cumsum(-1) - 1).masked_fill(mask == 0, 1)[:, -length:]
+
+
+@dataclass
+class _ExpandedRequest(_ModalRequest):
+    extra_tokens: int = 0
+
+
+class _ExpandedPromptPrefill(_ModalPrefill):
+    context_class = _ExpandedRequest
+
+    def decode_step(self, input_ids, cache, context, values):
+        embeds, context.attention_mask = self.expand_inputs(input_ids, context.attention_mask, values)
+        length = input_ids.size(1) if embeds is None else embeds.size(1)
+        if embeds is not None:
+            context.extra_tokens = length - input_ids.size(1)
+        if context.extra_tokens:
+            cache = cache.for_expanded_prompt(context.extra_tokens, length)
+        return self.model(
+            input_ids if embeds is None else None,
+            inputs_embeds=embeds,
+            cache=cache,
+            use_cache=True,
+            attention_mask=context.attention_mask,
+            position_ids=self.position_ids(context.attention_mask, length),
+        ).logits[:, -1]
 
 
 class _ImageTokenDecoder(nn.Module):
