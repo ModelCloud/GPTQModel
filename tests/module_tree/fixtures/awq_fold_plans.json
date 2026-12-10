@@ -1478,7 +1478,7 @@
     "default": {
       "layers": {
         "model.layers": [
-        {"layers": "0-31", "groups": [{"source": "attention_norm", "targets": ["attention.wqkv"], "boundary": "attention", "feature": "attention.wqkv", "status": "ok"}, {"source": "ffn_norm", "targets": ["feed_forward.w1", "feed_forward.w3"], "boundary": "feed_forward", "feature": "feed_forward.w1", "status": "ok"}, {"source": "feed_forward.w3", "targets": ["feed_forward.w2"], "boundary": null, "feature": "feed_forward.w2", "status": "ok"}]}
+        {"layers": "0-31", "groups": [{"source": "attention_norm", "targets": ["attention.qkv"], "boundary": "attention", "feature": "attention.qkv", "status": "ok"}, {"source": "ffn_norm", "targets": ["feed_forward.gate", "feed_forward.up"], "boundary": "feed_forward", "feature": "feed_forward.gate", "status": "ok"}, {"source": "feed_forward.up", "targets": ["feed_forward.down"], "boundary": null, "feature": "feed_forward.down", "status": "ok"}]}
         ]
       }
     }

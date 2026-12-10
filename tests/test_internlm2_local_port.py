@@ -112,7 +112,7 @@ def reference_logits(model, ids, mask=None, positions=None):
     for i in range(c.num_hidden_layers):
         prefix = f"model.layers.{i}."
         h = norm(x, prefix + "attention_norm.weight")
-        packed = linear(h, prefix + "attention.wqkv", c.pretraining_tp > 1)
+        packed = linear(h, prefix + "attention.qkv", c.pretraining_tp > 1)
         # Independently index each KV group rather than reusing the port's reshape/split.
         groups, keys, values = [], [], []
         repeat = c.num_attention_heads // c.num_key_value_heads
@@ -131,9 +131,9 @@ def reference_logits(model, ids, mask=None, positions=None):
             allowed = allowed & mask[:, None, None].bool()
         scores = scores.masked_fill(~allowed, torch.finfo(scores.dtype).min)
         h = (F.softmax(scores.float(), -1).to(x.dtype) @ v).transpose(1, 2).reshape(batch, length, c.hidden_size)
-        x = x + linear(h, prefix + "attention.wo", c.pretraining_tp > 1)
+        x = x + linear(h, prefix + "attention.out", c.pretraining_tp > 1)
         h = norm(x, prefix + "ffn_norm.weight")
-        x = x + linear(F.silu(linear(h, prefix + "feed_forward.w1")) * linear(h, prefix + "feed_forward.w3"), prefix + "feed_forward.w2")
+        x = x + linear(F.silu(linear(h, prefix + "feed_forward.gate")) * linear(h, prefix + "feed_forward.up"), prefix + "feed_forward.down")
     return linear(norm(x, "model.norm.weight"), "output").float()
 
 
@@ -252,7 +252,7 @@ def test_invalid_inputs_fail_then_same_model_retries_with_cache():
     out = model(ids, labels=ids, output_hidden_states=True)
     assert out.loss.isfinite()
     out.loss.backward()
-    assert model.model.layers[0].attention.wqkv.weight.grad.abs().sum() > 0
+    assert model.model.layers[0].attention.qkv.weight.grad.abs().sum() > 0
     direct = model(ids, use_cache=False).logits
     embedded = model(inputs_embeds=model.get_input_embeddings()(ids), use_cache=False).logits
     torch.testing.assert_close(direct, embedded, atol=0, rtol=0)
@@ -277,7 +277,7 @@ def test_public_dense_load_never_dispatches_checkpoint_python(tmp_path, monkeypa
     loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust)
     assert isinstance(loaded, InternLM2QModel)
     assert type(loaded.model) is InternLM2ForCausalLM and type(loaded.model.config) is InternLM2Config
-    assert loaded.lm_head == "output" and loaded.module_plan().find("attention.wqkv").quantize
+    assert loaded.lm_head == "output" and loaded.module_plan().find("attention.qkv").quantize
     ids = torch.tensor([[1, 5, 7]])
     torch.testing.assert_close(loaded.model(ids, use_cache=False).logits, original(ids, use_cache=False).logits)
     assert not marker.exists()

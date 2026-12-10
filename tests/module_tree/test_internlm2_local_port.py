@@ -17,7 +17,7 @@ from gptqmodel.quantization import QuantizeConfig
 from gptqmodel.quantization.config import AWQConfig
 
 
-LINEARS = {"attention.wqkv", "attention.wo", "feed_forward.w1", "feed_forward.w3", "feed_forward.w2"}
+LINEARS = {"attention.qkv", "attention.out", "feed_forward.gate", "feed_forward.up", "feed_forward.down"}
 NORMS = {"attention_norm", "ffn_norm"}
 
 
@@ -43,7 +43,7 @@ def test_checkpoint_weights_exactly_owned_by_live_plan(heads, bias, device):
         prefix = f"model.layers.{i}."
         keys = {name + ".weight" for name in LINEARS | NORMS}
         if bias:
-            keys |= {"attention.wqkv.bias", "attention.wo.bias"}
+            keys |= {"attention.qkv.bias", "attention.out.bias"}
         assert set(layer.state_dict()) == keys
         expected |= {prefix + key for key in keys}
         for key in keys:
@@ -53,14 +53,14 @@ def test_checkpoint_weights_exactly_owned_by_live_plan(heads, bias, device):
             assert spec.quantize == (owner in LINEARS)
             if owner in NORMS:
                 assert "!" in spec.flags
-        assert layer.attention.wqkv.weight.shape == ((4 + 2 * heads) * 8, 32)
+        assert layer.attention.qkv.weight.shape == ((4 + 2 * heads) * 8, 32)
     assert set(model.state_dict()) == expected
     for method in ("gptq", "awq"):
         qcfg = QuantizeConfig() if method == "gptq" else AWQConfig()
         blocks = wrapper.simple_layer_modules(model.config, qcfg)
-        assert blocks == [["attention.wqkv"], ["attention.wo"], ["feed_forward.w1", "feed_forward.w3"], ["feed_forward.w2"]]
+        assert blocks == [["attention.qkv"], ["attention.out"], ["feed_forward.gate", "feed_forward.up"], ["feed_forward.down"]]
         assert {x for b in blocks for x in b} == LINEARS
-    for invalid in ("attention.wqkv_copy", "attention.wqkv.undeclared", "not_attention.wo"):
+    for invalid in ("attention.qkv_copy", "attention.qkv.undeclared", "not_attention.out"):
         assert plan.find(invalid) is None
 
 
@@ -122,7 +122,7 @@ def test_awq_scale_folds_preserve_real_layer_output(heads, bias):
     for layer in model.model.layers:
         checked = assert_awq_folds_neutral(InternLM2QModel, model, layer, forward)
         assert {source: targets for source, targets, _ in checked} == {
-            "attention_norm": ["attention.wqkv"],
-            "ffn_norm": ["feed_forward.w1", "feed_forward.w3"],
-            "feed_forward.w3": ["feed_forward.w2"],
+            "attention_norm": ["attention.qkv"],
+            "ffn_norm": ["feed_forward.gate", "feed_forward.up"],
+            "feed_forward.up": ["feed_forward.down"],
         }

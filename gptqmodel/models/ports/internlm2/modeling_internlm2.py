@@ -23,6 +23,10 @@ import torch.nn.functional as F
 from torch import nn
 from transformers import initialization as init
 from transformers.cache_utils import DynamicCache
+from transformers.conversion_mapping import (
+    get_checkpoint_conversion_mapping,
+    register_checkpoint_conversion_mapping,
+)
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
@@ -40,8 +44,20 @@ from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
+from ..inkling2_loop.conversion import CheckpointRename
 from ..model_entry import TypedPreTrainedModel
 from .configuration_internlm2 import InternLM2Config
+
+
+_CHECKPOINT_CONVERSION_MAPPING = [
+    CheckpointRename(source_patterns=r"\.attention\.wqkv\.", target_patterns=r".attention.qkv."),
+    CheckpointRename(source_patterns=r"\.attention\.wo\.", target_patterns=r".attention.out."),
+    CheckpointRename(source_patterns=r"\.feed_forward\.w1\.", target_patterns=r".feed_forward.gate."),
+    CheckpointRename(source_patterns=r"\.feed_forward\.w3\.", target_patterns=r".feed_forward.up."),
+    CheckpointRename(source_patterns=r"\.feed_forward\.w2\.", target_patterns=r".feed_forward.down."),
+]
+if get_checkpoint_conversion_mapping("internlm2") is None:
+    register_checkpoint_conversion_mapping("internlm2", _CHECKPOINT_CONVERSION_MAPPING)
 
 
 class InternLM2RMSNorm(nn.Module):
@@ -94,13 +110,13 @@ class InternLM2RotaryEmbedding(nn.Module):
 class InternLM2MLP(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.w1 = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
-        self.w3 = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
-        self.w2 = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
+        self.gate = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
+        self.up = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
+        self.down = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, x):
-        return self.w2(self.act_fn(self.w1(x)) * self.w3(x))
+        return self.down(self.act_fn(self.gate(x)) * self.up(x))
 
 
 class InternLM2Attention(nn.Module):
@@ -114,10 +130,10 @@ class InternLM2Attention(nn.Module):
         self.head_dim = config.hidden_size // self.num_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
-        self.wqkv = nn.Linear(
+        self.qkv = nn.Linear(
             config.hidden_size, (self.num_heads + 2 * self.num_key_value_heads) * self.head_dim, bias=config.bias,
         )
-        self.wo = nn.Linear(config.hidden_size, config.hidden_size, bias=config.bias)
+        self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=config.bias)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, past_key_values=None, **kwargs):
         batch, length, _ = hidden_states.shape
@@ -126,9 +142,9 @@ class InternLM2Attention(nn.Module):
         tp_eager = tp > 1 and self.config._attn_implementation == "eager"
         if tp_eager:
             width = self.num_key_value_heads * self.head_dim // tp
-            qkv = torch.cat([F.linear(hidden_states, w) for w in self.wqkv.weight.split(width, dim=0)], dim=-1)
+            qkv = torch.cat([F.linear(hidden_states, w) for w in self.qkv.weight.split(width, dim=0)], dim=-1)
         else:
-            qkv = self.wqkv(hidden_states)
+            qkv = self.qkv(hidden_states)
         qkv = qkv.reshape(batch, length, self.num_key_value_heads, self.num_key_value_groups + 2, self.head_dim)
         query = qkv[..., :self.num_key_value_groups, :].reshape(batch, length, self.num_heads, self.head_dim)
         query = query.transpose(1, 2)
@@ -146,9 +162,9 @@ class InternLM2Attention(nn.Module):
         output = output.reshape(batch, length, -1).contiguous()
         if tp_eager:
             parts = output.split(self.config.hidden_size // tp, dim=-1)
-            output = sum(F.linear(x, w) for x, w in zip(parts, self.wo.weight.chunk(tp, dim=1)))
+            output = sum(F.linear(x, w) for x, w in zip(parts, self.out.weight.chunk(tp, dim=1)))
         else:
-            output = self.wo(output)
+            output = self.out(output)
         return output, weights
 
 
