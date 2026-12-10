@@ -345,6 +345,7 @@ class ContinuousDispatch:
         conditional=None,
         requires_source=False,
         replay_prefix=False,
+        independent_prefix_replay=False,
         full_prefill=False,
         prompt_only_prefix=False,
         page_size=16,
@@ -374,6 +375,7 @@ class ContinuousDispatch:
         self.conditional = conditional
         self.requires_source = requires_source
         self.replay_prefix = replay_prefix
+        self.independent_prefix_replay = independent_prefix_replay
         self.full_prefill = full_prefill
         self.prompt_only_prefix = prompt_only_prefix
         self.layer_count = layer_count
@@ -539,8 +541,8 @@ class ContinuousDispatch:
         for ident, req in self._active.items():
             # A conditioned prompt is evaluated in full so the model can replace
             # all image/audio placeholders and establish its positional state.
-            if req.context is not None:
-                group = ("conditioned", ident)
+            if req.context is not None or self.independent_prefix_replay:
+                group = ("private", ident)
             else:
                 group = (
                     "text",

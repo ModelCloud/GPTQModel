@@ -5397,6 +5397,7 @@ class BaseQModel(nn.Module):
             adapter if adapter is not None else self.forward, device=device, dtype=model.dtype, vocab_size=getattr(config, "vocab_size", None),
             layer_count=getattr(config, "num_hidden_layers", 0), conditional=conditional,
             model_masks=encoder_decoder or adapter.model_masks, replay_prefix=bool(adapter and adapter.replay_prefix),
+            independent_prefix_replay=bool(adapter and adapter.independent_prefix_replay),
             requires_source=encoder_decoder, full_prefill=getattr(adapter, "full_prefill", False),
             page_size=page_size, max_batch_size=max_batch_size, max_prefix_pages=max_prefix_pages,
             forward_context=model_global_state_lock().reader,
