@@ -16,6 +16,7 @@ from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 from transformers.vision_utils import get_vision_attention_seqlens, get_vision_position_ids
 
 from .. import _qwen2_vision as vision
+from ..configuration_vision_geometry import normalize_video_timing
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration, MultimodalTextModel
 from ..ernie4_5_moe import modeling_ernie4_5_moe as core
 from .configuration_ernie4_5_vl_moe import Ernie4_5_VLMoeConfig, Ernie4_5_VLMoeTextConfig, Ernie4_5_VLMoeVisionConfig
@@ -261,6 +262,7 @@ class Ernie4_5_VLMoeModel(CompositeModel, Ernie4_5_VLMoePreTrainedModel):
     output_class = MultimodalMoeBaseModelOutputWithPast
 
     def __init__(self, config):
+        normalize_video_timing(config.vision_config)
         Ernie4_5_VLMoePreTrainedModel.__init__(self, config)
         self.language_model = Ernie4_5_VLMoeTextModel._from_config(config.text_config)
         self.vision_tower = Ernie4_5_VLMoeVisionTransformerPretrainedModel._from_config(config.vision_config)

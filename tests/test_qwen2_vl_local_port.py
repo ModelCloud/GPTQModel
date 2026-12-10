@@ -634,3 +634,19 @@ def test_public_awq_pack_and_two_reloads(tmp_path, text, legacy, offload):
             for key, value in state.items():
                 torch.testing.assert_close(wrapper.model.state_dict()[key], value, atol=0, rtol=0)
             torch.testing.assert_close(output_tensor(wrapper.model, ids, **media), expected)
+
+
+@pytest.mark.parametrize(("rate", "expected_times"), [(None, [0, 1, 2]), (3, [0, 6, 12]), (0, [0, 0, 0])])
+def test_video_position_rate_survives_checkpoint_reload(rate, expected_times, tmp_path):
+    config = tiny_config()
+    if rate is not None:
+        config.vision_config.tokens_per_second = rate
+    config.save_pretrained(tmp_path)
+    config = Qwen2VLConfig.from_pretrained(tmp_path)
+    model = Qwen2VLForConditionalGeneration(config).model
+    merge = config.vision_config.spatial_merge_size
+    ids = torch.full((1, 3), config.video_token_id)
+    positions, _ = model.get_rope_index(
+        ids, torch.full_like(ids, 2), video_grid_thw=torch.tensor([[3, merge, merge]]), second_per_grid_ts=[2.0],
+    )
+    assert positions[0, 0].tolist() == expected_times
