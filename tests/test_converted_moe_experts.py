@@ -62,7 +62,7 @@ def test_converted_experts_visit_tokens_in_routed_loop_order(family):
                 lambda m, args, name=name: calls.append((name, m.num_experts, args[0].detach(), args[1].detach()))
             ))
             for expert in range(module.num_experts):
-                proj = module.get_submodule(f"{expert}.up_proj")
+                proj = module.get_submodule(f"{expert}.up")
                 hooks.append(proj.register_forward_pre_hook(
                     lambda m, args, key=(name, expert): rows.setdefault(key, []).append(args[0].detach())
                 ))
@@ -142,11 +142,11 @@ class _RoutedExpert(nn.Module):
 
     def forward(self, hidden_states):
         container = self.container
-        if hasattr(container, "gate_proj"):
-            current = self.act_fn(container.gate_proj(hidden_states)) * container.up_proj(hidden_states)
+        if hasattr(container, "gate"):
+            current = self.act_fn(container.gate(hidden_states)) * container.up(hidden_states)
         else:
-            current = self.act_fn(container.up_proj(hidden_states))
-        return container.down_proj(current)
+            current = self.act_fn(container.up(hidden_states))
+        return container.down(current)
 
 
 def _install_routed_loop_reference(model):
