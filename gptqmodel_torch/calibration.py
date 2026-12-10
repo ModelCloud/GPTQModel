@@ -196,6 +196,7 @@ _GROUPS = (
     ("mlp.gate_proj", "mlp.up_proj"),
     ("mlp.down_proj",),
 )
+_GATED_EXPERT_GROUPS = (("gate_proj", "up_proj"), ("down_proj",))
 
 
 @dataclass(frozen=True)
@@ -328,7 +329,9 @@ class _MusicgenPlan(CalibrationPlan):
 class _RoutedGatedPlan(CalibrationPlan):
     routed_path: str = "mlp"
     shared_path: str | None = None
-    shared_groups: tuple[tuple[str, ...], ...] = (("gate_proj", "up_proj"), ("down_proj",))
+    shared_groups: tuple[tuple[str, ...], ...] = _GATED_EXPERT_GROUPS
+    expert_path: str = "experts"
+    expert_groups: tuple[tuple[str, ...], ...] = _GATED_EXPERT_GROUPS
 
     def attention_groups(self, layer):
         return self.groups[:2]
@@ -346,12 +349,14 @@ class _RoutedGatedPlan(CalibrationPlan):
         )
 
     def expert_phases(self, layer):
-        routed = layer.get_submodule(self.routed_path)
-        expert_path = f"{self.routed_path}.experts" if self.routed_path else "experts"
-        experts = tuple(f"{expert_path}.{i}" for i in range(len(routed.experts)))
-        phases = (
-            _CalibrationPhase(tuple((f"{expert}.gate_proj", f"{expert}.up_proj") for expert in experts), expert=True),
-            _CalibrationPhase(tuple((f"{expert}.down_proj",) for expert in experts), expert=True),
+        expert_path = f"{self.routed_path}.{self.expert_path}" if self.routed_path else self.expert_path
+        experts = tuple(f"{expert_path}.{i}" for i in range(len(layer.get_submodule(expert_path))))
+        phases = tuple(
+            _CalibrationPhase(
+                tuple(tuple(f"{expert}.{projection}" for projection in group) for expert in experts),
+                expert=True,
+            )
+            for group in self.expert_groups
         )
         if self.shared_path is not None:
             parent, _, name = self.shared_path.rpartition(".")
@@ -732,6 +737,13 @@ _CALIBRATION_PLANS["apertus1p5"] = replace(
     extra_embeddings=("model.vision_tokenizer", "model.audio_tokenizer"), prepared_media=True,
 )
 _CALIBRATION_PLANS.update(dict.fromkeys(("mimo_v2_flash", "mixtral", "olmoe", "phimoe", "qwen3_moe"), _ROUTED_GATED))
+_CALIBRATION_PLANS.update(dict.fromkeys(("dbrx", "dbrx_converted"), _RoutedGatedPlan(
+    (
+        ("norm_attn_norm.attn.q_proj", "norm_attn_norm.attn.k_proj", "norm_attn_norm.attn.v_proj"),
+        ("norm_attn_norm.attn.out_proj",),
+    ),
+    layers="transformer.blocks", routed_path="ffn", expert_path="experts.mlp", expert_groups=(("w1", "v1"), ("w2",)),
+)))
 _CALIBRATION_PLANS["interns1"] = replace(
     _ROUTED_GATED, layers="model.language_model.layers",
     extra_embeddings=("model.vision_tower", "model.multi_modal_projector"), prepared_media=True,

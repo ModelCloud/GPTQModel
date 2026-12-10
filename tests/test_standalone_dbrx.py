@@ -77,17 +77,22 @@ def test_dbrx_blocked_decode(packed, tmp_path, device):
     check_packed_moe(packed, tmp_path, device, 32)
 
 
-def test_fused_bank_quantizes_identically_to_converted(dbrx_sources, tmp_path, monkeypatch):
+@pytest.mark.parametrize("calibrated", [False, True])
+def test_fused_bank_quantizes_identically_to_converted(dbrx_sources, tmp_path, monkeypatch, calibrated):
     from gptqmodel_torch import checkpoint
 
     monkeypatch.setattr(checkpoint, "_TILE_BYTES", 8192)
     monkeypatch.setattr(checkpoint, "_SHARD_BYTES", 16384)
+    calibration = [torch.tensor([[5, 11, 3, 9, 13], [3, 8, 2, 9, 17]]), [4, 18, 41, 6, 25]] if calibrated else None
     outputs = []
     for name in ("dbrx", "dbrx_converted"):
         path = checkpoint.quantize_checkpoint(
-            dbrx_sources / name, tmp_path / name, group_size=32, checkpoint_format="gptq_v2"
+            dbrx_sources / name, tmp_path / name, group_size=32, checkpoint_format="gptq_v2",
+            calibration_data=calibration, desc_act=calibrated,
         )
         assert (path / "model.safetensors.index.json").is_file()
+        quant = json.loads((path / "config.json").read_text())["quantization_config"]
+        assert bool(quant.get("true_sequential")) == calibrated
         outputs.append(dict(checkpoint.checkpoint_tensors(path)))
     left, right = outputs
     assert left.keys() == right.keys()
