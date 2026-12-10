@@ -266,3 +266,62 @@ def _compare_float32_oracle(root, regular):
 
 if __name__ == "__main__":
     _worker(sys.argv[1], Path(sys.argv[2]), sys.argv[3])
+
+
+@pytest.mark.parametrize("regular", [False, True], ids=["unified", "regular"])
+@torch.inference_mode()
+def test_text_dispatch_remaps_generated_media_token(tmp_path, regular):
+    import json
+
+    import transformers
+    from safetensors.torch import save_file
+
+    from gptqmodel_torch import load_checkpoint
+    from gptqmodel_torch.checkpoint import quantize_checkpoint
+
+    prefix = "Gemma4" if regular else "Gemma4Unified"
+    config_cls = getattr(transformers, prefix + "Config")
+    model_cls = getattr(transformers, prefix + "ForConditionalGeneration")
+    text = {
+        "hidden_size": 32, "intermediate_size": 64, "vocab_size": 64, "num_hidden_layers": 1,
+        "num_attention_heads": 4, "num_key_value_heads": 2, "head_dim": 8, "global_head_dim": 16,
+        "layer_types": ["full_attention"], "hidden_size_per_layer_input": 0, "pad_token_id": 12,
+    }
+    config = config_cls(text_config=text, image_token_id=3, video_token_id=4, audio_token_id=5, tie_word_embeddings=False)
+    torch.manual_seed(265)
+    source = tmp_path / "source"
+    source.mkdir()
+    reference = model_cls(config).eval()
+    payload = config.to_dict() | {"architectures": [model_cls.__name__]}
+    (source / "config.json").write_text(json.dumps(payload), encoding="utf-8")
+    save_file({key: value.contiguous() for key, value in reference.state_dict().items()}, source / "model.safetensors")
+    packed = tmp_path / "packed"
+    quantize_checkpoint(source, packed, group_size=16)
+    model = load_checkpoint(packed)
+    prompt = torch.tensor([[2, 7, 9]])
+    media = torch.tensor([[config.image_token_id]])
+    pad = torch.tensor([[text["pad_token_id"]]])
+
+    def next_logits(tokens, forward):
+        prefix_cache = model(input_ids=prompt, use_cache=True).cache
+        return forward(input_ids=tokens, cache=prefix_cache, use_cache=True).logits[:, -1]
+
+    expected = next_logits(pad, model)
+    assert not torch.allclose(next_logits(media, model._text_forward), expected)
+
+    dispatch = model.continuous_dispatch(page_size=2)
+    dispatch.submit("text", prompt[0].tolist(), max_new_tokens=2)
+    observed = []
+    choose = dispatch._text_choices
+
+    def emit_media_once(logits):
+        observed.append(logits.clone())
+        return [config.image_token_id] if len(observed) == prompt.size(1) else choose(logits)
+
+    dispatch._text_choices = emit_media_once
+    events = []
+    for _ in range(prompt.size(1) + 1):
+        events.extend(dispatch.step())
+    torch.testing.assert_close(observed[-1], expected, rtol=4e-5, atol=1e-5)
+    torch.testing.assert_close(next_logits(media, model), expected)
+    assert [token for _, token, _ in events] == [config.image_token_id, expected.argmax(-1).item()]
