@@ -24,6 +24,8 @@ from transformers.utils.generic import (
 )
 from transformers.utils.output_capturing import capture_outputs
 
+from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
+
 from ..native.auto import AutoModel
 from ..native.siglip.modeling_siglip import SiglipMLP
 from .configuration_mage_vl import MageVLConfig, MageVLVisionConfig
@@ -336,16 +338,6 @@ class MageVLVisionPatchMerger(nn.Module):
             x = x + self.pos_emb_h(pp[:, 1]) + self.pos_emb_w(pp[:, 2])
 
         return x
-
-
-def rotate_half(x):
-    """
-    Interleaved rotation to match Source model's implementation.
-    (x1, x2, x3, x4) -> (-x2, x1, -x4, x3)
-    """
-    x_even = x[..., ::2]
-    x_odd = x[..., 1::2]
-    return torch.stack((-x_odd, x_even), dim=-1).flatten(-2)
 
 
 def get_norm_layer(config):
