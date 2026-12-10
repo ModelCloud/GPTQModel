@@ -12,6 +12,7 @@ from math import prod
 
 from ._checkpoint_registry import CONFIG_FAMILIES, LEGACY_ARCHITECTURES
 from .checkpoint_metadata import checkpoint_config
+from .jev_metadata import BACKBONES, published_decision_config
 
 
 _FAMILIES = {key.casefold(): (key, source) for source, keys in CONFIG_FAMILIES.items() for key in keys}
@@ -57,6 +58,10 @@ def resolve_config(payload):
 def read_config(directory):
     """Read embedded quantization metadata or the first recognized legacy sidecar."""
     selection = resolve_config(checkpoint_config(directory))
+    if selection.model_type in BACKBONES:
+        decision = published_decision_config(directory, selection.config)
+        if decision is not None:
+            selection = resolve_config(decision)
     if "quantization_config" not in selection.config:
         for filename in ("quantize_config.json", "quant_config.json"):
             metadata = checkpoint_config(directory, filename, optional=True)
