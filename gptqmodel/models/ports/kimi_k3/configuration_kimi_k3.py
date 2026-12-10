@@ -4,10 +4,12 @@ from typing import Optional
 
 from transformers.configuration_utils import PreTrainedConfig
 
-from ..configuration import ModelingConfig, checkpoint_fields
+from gptqmodel_torch.kda_config import KimiDeltaConfigMixin
+
+from ..configuration import ModelingConfig
 
 
-class KimiLinearConfig(ModelingConfig):
+class KimiLinearConfig(KimiDeltaConfigMixin, ModelingConfig):
     attention_dropout: float = 0.0
     model_type = "kimi_linear"
     keys_to_ignore_at_inference = ["cache"]
@@ -114,7 +116,6 @@ class KimiLinearConfig(ModelingConfig):
         self.topk_method = topk_method
 
         if linear_attn_config is not None:
-            linear_attn_config = checkpoint_fields(linear_attn_config, attention_heads="num_heads")
             assert linear_attn_config["kda_layers"] is not None
             assert linear_attn_config["full_attn_layers"] is not None
         self.linear_attn_config = linear_attn_config
@@ -144,21 +145,14 @@ class KimiLinearConfig(ModelingConfig):
 
     @property
     def is_linear_attn(self) -> bool:
-        return not (
-            self.linear_attn_config is None
-            or (
-                isinstance(self.linear_attn_config, dict)
-                and self.linear_attn_config["kda_layers"] is not None
-                and len(self.linear_attn_config["kda_layers"]) == 0
-            )
-        )
+        return self.linear_attn_config is not None and bool(self.linear_attn_config["kda_layers"])
 
     def is_kda_layer(self, layer_idx: int):
         return self.linear_attn_config is not None and (layer_idx + 1) in self.linear_attn_config["kda_layers"]
 
     @property
     def linear_attention_heads(self):
-        return self.linear_attn_config["num_heads"]
+        return self.linear_attn_config.attention_heads
 
 
 class KimiK3VisionConfig(ModelingConfig):

@@ -21,20 +21,20 @@ class KimiDeltaAttention(nn.Module):
         super().__init__()
         linear = config["linear_attn_config"]
         self.index = index
-        self.heads = linear["attention_heads"]
-        self.kv_heads = linear["key_value_heads"]
-        self.dim = linear["head_dim"]
-        self.kernel = linear["short_conv_kernel_size"]
+        self.heads = linear.attention_heads
+        self.kv_heads = linear.key_value_heads
+        self.dim = linear.head_dim
+        self.kernel = linear.conv_kernel
         kimi = config["model_type"] == "kimi_linear"
         ling = config["model_type"] == "bailing_hybrid"
         self.fp32_qk_norm = kimi or ling
-        self.skip_padding = kimi and config.get("kimi_release_layout", False)
+        self.skip_padding = kimi and config["kimi_release_layout"]
         self.fp32_beta = self.skip_padding or ling
-        self.full_gate_projection = config.get("kda_use_full_proj", False)
-        self.full_forget_projection = config.get("kda_use_full_forget_proj", self.full_gate_projection)
-        self.lower_bound = config.get("kda_gate_lower_bound")
-        self.safe_gate = config.get("kda_safe_gate", False)
-        self.beta_scale = 2 if config.get("kda_allow_neg_eigval", False) else 1
+        self.full_gate_projection = config["kda_use_full_proj"]
+        self.full_forget_projection = config["kda_use_full_forget_proj"]
+        self.lower_bound = config["kda_gate_lower_bound"]
+        self.safe_gate = config["kda_safe_gate"]
+        self.beta_scale = 2 if config["kda_allow_neg_eigval"] else 1
 
         hidden = config["hidden_size"]
         width, kv_width = self.heads * self.dim, self.kv_heads * self.dim
@@ -161,18 +161,18 @@ class _KDADecoder(HybridDecoder, _GroupedExpertDecoder):
         ):
             raise ValueError("layer_types must declare full or linear attention for each decoder layer")
         linear = config["linear_attn_config"]
-        heads = _positive_int(linear["attention_heads"], "linear_attn_config.num_heads")
-        kv_heads = _positive_int(linear["key_value_heads"], "linear_attn_config.num_kv_heads")
+        heads = _positive_int(linear.attention_heads, "linear_attn_config.num_heads")
+        kv_heads = _positive_int(linear.key_value_heads, "linear_attn_config.num_kv_heads")
         if heads % kv_heads:
             raise ValueError("KDA query heads must be divisible by key/value heads")
-        for field in ("head_dim", "short_conv_kernel_size"):
-            _positive_int(linear[field], f"linear_attn_config.{field}")
-        if (floor := config.get("kda_gate_lower_bound")) is not None and (
+        _positive_int(linear.head_dim, "linear_attn_config.head_dim")
+        _positive_int(linear.conv_kernel, "linear_attn_config.short_conv_kernel_size")
+        if (floor := config["kda_gate_lower_bound"]) is not None and (
             type(floor) not in (int, float) or not math.isfinite(floor) or floor > 0
         ):
             raise ValueError("kda_gate_lower_bound must be a finite nonpositive number")
         for field in ("kda_use_full_proj", "kda_allow_neg_eigval"):
-            if field in config and type(config[field]) is not bool:
+            if type(config[field]) is not bool:
                 raise ValueError(f"{field} must be a boolean")
         _validate_groups(config)
         super().__init__(expert_layer_config(config))

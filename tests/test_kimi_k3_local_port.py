@@ -1197,3 +1197,24 @@ def test_plain_kimi_linear_dispatch_matches_transformers_numerics():
             model.generate(ids, max_new_tokens=4, do_sample=False),
             oracle.generate(ids, max_new_tokens=4, do_sample=False),
         )
+
+
+def test_delta_settings_preserve_checkpoint_keys_and_live_edits(tmp_path):
+    from gptqmodel_torch.kda_config import KimiDeltaConfig
+
+    cfg = tiny_config()
+    wire = dict(cfg.linear_attn_config, vendor_extension={"revision": 3})
+    heads = wire.pop("num_heads")
+    cfg.linear_attn_config = dict(wire, attention_heads=heads)
+    assert isinstance(cfg.linear_attn_config, KimiDeltaConfig)
+    assert cfg.linear_attn_config.attention_heads == cfg.linear_attn_config.key_value_heads == heads
+    assert cfg.linear_attn_config.full_gate and cfg.linear_attn_config.gate_lower_bound == -5
+    cfg.linear_attn_config["num_heads"] = 4
+    assert cfg.linear_attention_heads == 4
+    cfg.save_pretrained(tmp_path)
+    restored = KimiLinearConfig.from_pretrained(tmp_path)
+    assert restored.to_dict()["linear_attn_config"] == dict(wire, num_heads=4)
+    assert restored.linear_attn_config.conv_kernel == 3
+    with pytest.raises(ValueError, match="Conflicting"):
+        cfg.linear_attn_config = {"num_heads": 4, "attention_heads": 2}
+    assert cfg.linear_attention_heads == 4

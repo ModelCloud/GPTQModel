@@ -872,7 +872,7 @@
   "status": "verbatim"
  },
  "kimi_linear/configuration_kimi_linear.py": {
-  "sha256": "a974bcdd26f1fec78ae1399cbacff957f6c42949a1c6f4993dbccc77ff08a57b",
+  "sha256": "e6a218efbc6191cea0c824b16cf26ae9d4da82496dde3ea04d38791e6c6af7d2",
   "status": "patched"
  },
  "laguna/__init__.py": {

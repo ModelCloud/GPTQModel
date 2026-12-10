@@ -5,6 +5,7 @@
 import math
 
 from .dimensions import model_dimensions
+from .kda_config import set_kda_options
 from .model_config import _positive_int, mla_config
 
 
@@ -303,7 +304,7 @@ def zamba2_config(config):
     return cfg
 
 
-def kimi_linear_config(config):
+def kimi_linear_config(config, *, k3=False):
     if (
         config.get("use_attn_residuals") or config.get("attn_res_block_size") is not None
         or not config.get("mla_use_nope", True) or config.get("moe_router_activation_func", "sigmoid") != "sigmoid"
@@ -343,7 +344,11 @@ def kimi_linear_config(config):
         **(settings.get("linear_attn_config") or {}),
     }
     linear["key_value_heads"] = linear["attention_heads"]
-    settings["linear_attn_config"] = linear
+    set_kda_options(settings, linear)
+    if k3:
+        geometry = settings["linear_attn_config"]
+        settings.update(kda_use_full_proj=geometry.full_gate, kda_use_full_forget_proj=False,
+                        kda_gate_lower_bound=geometry.gate_lower_bound, kda_safe_gate=True)
     if settings.get("layer_types") is None:
         full = linear.get("full_attn_layers")
         kda = linear.get("kda_layers")
@@ -398,7 +403,7 @@ def solar_open2_config(config):
     }
     if linear.get("key_value_heads") is None:
         linear["key_value_heads"] = linear["attention_heads"]
-    settings["linear_attn_config"] = linear
+    set_kda_options(settings, linear)
     if settings.get("layer_types") is None:
         count = _positive_int(settings.get("layers_hidden"), "layers_hidden")
         full = settings.get("gqa_layers")

@@ -16,8 +16,9 @@
 
 
 from huggingface_hub.dataclasses import strict
-
 from transformers.utils import auto_docstring
+
+from gptqmodel_torch.kda_config import KimiDeltaConfig
 
 from ...configuration import ModelingConfig
 
@@ -114,6 +115,8 @@ class KimiLinearConfig(ModelingConfig):
 
         self.qk_head_dim = self.qk_nope_head_dim + self.qk_rope_head_dim
         self.head_dim = self.qk_rope_head_dim
+        if "linear_attn_config" in kwargs:
+            kwargs["linear_attn_config"] = KimiDeltaConfig(kwargs["linear_attn_config"])
         super().__post_init__(**kwargs)
         # Checkpoint stores linear attention attributes in a config sub-dict: if it's there, extract them
         linear_attn_config = kwargs.get("linear_attn_config", {})
