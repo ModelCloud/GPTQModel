@@ -34,7 +34,9 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 from gptqmodel_torch.nn import rms_norm
+from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from .configuration_internlm2 import InternLM2Config
 
@@ -86,23 +88,9 @@ class InternLM2RotaryEmbedding(nn.Module):
             return emb.cos().to(x.dtype), emb.sin().to(x.dtype)
 
 
-def rotate_half(x):
-    x1, x2 = x.chunk(2, dim=-1)
-    return torch.cat((-x2, x1), dim=-1)
-
-
 def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
     cos, sin = cos.unsqueeze(unsqueeze_dim), sin.unsqueeze(unsqueeze_dim)
     return q * cos + rotate_half(q) * sin, k * cos + rotate_half(k) * sin
-
-
-def repeat_kv(hidden_states, n_rep):
-    batch, heads, length, dim = hidden_states.shape
-    if n_rep == 1:
-        return hidden_states
-    return hidden_states[:, :, None].expand(batch, heads, n_rep, length, dim).reshape(
-        batch, heads * n_rep, length, dim,
-    )
 
 
 def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
