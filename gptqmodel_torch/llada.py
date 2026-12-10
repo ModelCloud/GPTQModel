@@ -174,7 +174,7 @@ class _LladaRefiner(LLaDA2Generation):
                     attention_mask=mask, cache=self.cache, use_cache=True,
                 )
                 # Only fully computed blocks and complete pages are shareable.
-                if edge is not None and self.prefix_index.reserve(parent):
+                if edge is not None:
                     self.prefix_index.publish(parent, edge, history.pages[-1])
             history.position = end
 
