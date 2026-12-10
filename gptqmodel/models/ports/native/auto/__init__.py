@@ -13,13 +13,14 @@ from importlib import import_module
 
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.configuration_utils import SubConfigSpec as _FrameworkSubConfigSpec
-from transformers.modeling_utils import PreTrainedModel
 
+from ...configuration import ModelingConfig
+from ...model_entry import TypedPreTrainedModel
 from . import _local_registry as _local
 from . import _registry
 
 
-class NativePreTrainedModel(PreTrainedModel):
+class NativePreTrainedModel(TypedPreTrainedModel):
     """Base for vendored Transformers models.
 
     Transformers treats any class outside ``transformers.*`` as custom code and
@@ -102,6 +103,8 @@ class AutoConfig:
 def _model_from_config(mapping, config, **kwargs):
     if not isinstance(config, PreTrainedConfig):
         raise TypeError(f"expected a config instance, got {type(config).__name__}")
+    if not isinstance(config, ModelingConfig):
+        config = CONFIG_MAPPING[config.model_type].from_framework_config(config)
     model_class = mapping[config.model_type]
     return model_class._from_config(config, **kwargs)
 

@@ -13,8 +13,8 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-from transformers.configuration_utils import PreTrainedConfig
 
+from ..configuration import ModelingConfig
 from ..native.qwen3_5_moe.configuration_qwen3_5_moe import Qwen3_5MoeTextConfig, Qwen3_5MoeVisionConfig
 
 
@@ -29,7 +29,7 @@ class InternS2PreviewVisionConfig(Qwen3_5MoeVisionConfig):
     model_type = "intern_s2_preview"
 
 
-class InternS2PreviewTimeSeriesConfig(PreTrainedConfig):
+class InternS2PreviewTimeSeriesConfig(ModelingConfig):
     r"""
     This is the configuration class to store the configuration of a [`InternS2PreviewTimeSeriesModel`]. It is used to instantiate a
     InternS2PreviewTimeSeries model according to the specified arguments, defining the model architecture.
@@ -58,6 +58,7 @@ class InternS2PreviewTimeSeriesConfig(PreTrainedConfig):
     """
 
     model_type = "interns2_preview_time_series"
+    attribute_map = {"num_hidden_layers": "encoder_layers"}
     base_config_key = "ts_config"
 
     def __init__(
@@ -102,7 +103,7 @@ class InternS2PreviewTimeSeriesConfig(PreTrainedConfig):
         assert self.ts_adapt_out_dim == self.ts_hidden_dim, "ts_adapt_out_dim should be equal to ts_hidden_dim"
 
 
-class InternS2PreviewConfig(PreTrainedConfig):
+class InternS2PreviewConfig(ModelingConfig):
     r"""
     This is the configuration class to store the configuration of a [`InternS2PreviewModel`]. It is used to instantiate a
     Qwen3.5-MoE model according to the specified arguments, defining the model architecture. Instantiating a configuration

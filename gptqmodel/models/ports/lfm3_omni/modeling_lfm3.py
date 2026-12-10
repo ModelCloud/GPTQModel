@@ -31,7 +31,7 @@ from transformers.masking_utils import (
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, auto_docstring, torch_compilable_check
 from transformers.utils.deprecation import deprecate_kwarg
@@ -45,6 +45,7 @@ from gptqmodel_torch.attention import expanded_eager_attention as eager_attentio
 from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 
+from ..model_entry import TypedPreTrainedModel
 from .configuration_lfm3 import Lfm3Config
 
 
@@ -478,7 +479,7 @@ def create_masks_by_layer_type(
 
 
 @auto_docstring
-class Lfm3PreTrainedModel(PreTrainedModel):
+class Lfm3PreTrainedModel(TypedPreTrainedModel):
     config: Lfm3Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -539,11 +540,11 @@ class Lfm3Model(Lfm3PreTrainedModel):
     def __init__(self, config: Lfm3Config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
 
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, self.padding_idx)
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
-            [Lfm3DecoderLayer(config, layer_idx) for layer_idx in range(config.num_hidden_layers)]
+            [Lfm3DecoderLayer(config, layer_idx) for layer_idx in range(config.layers_hidden)]
         )
         self.rotary_emb = Lfm3RotaryEmbedding(config=config)
         self.gradient_checkpointing = False
@@ -693,7 +694,7 @@ class Lfm3Model(Lfm3PreTrainedModel):
             for layer_type in self.rotary_emb.layer_types
         }
 
-        for i, decoder_layer in enumerate(self.layers[: self.config.num_hidden_layers]):
+        for i, decoder_layer in enumerate(self.layers[: self.config.layers_hidden]):
             layer_type = self.config.layer_types[i]
             hidden_states = decoder_layer(
                 hidden_states,

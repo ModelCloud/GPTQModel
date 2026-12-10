@@ -18,13 +18,14 @@ from huggingface_hub.dataclasses import strict
 
 from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
 from transformers.utils import auto_docstring
+from ...configuration import ModelingConfig
 from ..auto import AutoConfig
 from ..auto import SubConfigSpec  # package-local registry
 
 
 @auto_docstring(checkpoint="zai-org/GLM-4.1V-9B-Thinking")
 @strict
-class Glm46VConfig(PreTrainedConfig):
+class Glm46VConfig(ModelingConfig):
     r"""
     image_start_token_id (`int`, *optional*, defaults to 151339):
         The image start token index to encode the start of image.

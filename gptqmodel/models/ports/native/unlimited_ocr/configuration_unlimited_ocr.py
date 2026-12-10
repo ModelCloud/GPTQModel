@@ -19,10 +19,12 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
+
 
 @auto_docstring(checkpoint="baidu/Unlimited-OCR")
 @strict
-class UnlimitedOcrSamVisionConfig(PreTrainedConfig):
+class UnlimitedOcrSamVisionConfig(ModelingConfig):
     r"""
     output_channels (`int`, *optional*, defaults to 256):
         Dimensionality of the output channels in the Patch Encoder.
@@ -67,7 +69,7 @@ class UnlimitedOcrSamVisionConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="baidu/Unlimited-OCR")
 @strict
-class UnlimitedOcrVisionEncoderConfig(PreTrainedConfig):
+class UnlimitedOcrVisionEncoderConfig(ModelingConfig):
     r"""
     Example:
 
@@ -105,7 +107,7 @@ class UnlimitedOcrVisionEncoderConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="baidu/Unlimited-OCR")
 @strict
-class UnlimitedOcrVisionConfig(PreTrainedConfig):
+class UnlimitedOcrVisionConfig(ModelingConfig):
     r"""
     sam_config (`dict` or `UnlimitedOcrSamVisionConfig`, *optional*):
         Configuration for the SAM vision encoder. Defaults to `UnlimitedOcrSamVisionConfig()`.
@@ -134,7 +136,7 @@ class UnlimitedOcrVisionConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="baidu/Unlimited-OCR")
 @strict
-class UnlimitedOcrTextConfig(PreTrainedConfig):
+class UnlimitedOcrTextConfig(ModelingConfig):
     r"""
     n_group (`int`, *optional*):
         Number of groups for grouped top-k expert routing.
@@ -251,7 +253,7 @@ class UnlimitedOcrTextConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="baidu/Unlimited-OCR")
 @strict
-class UnlimitedOcrConfig(PreTrainedConfig):
+class UnlimitedOcrConfig(ModelingConfig):
     r"""
     vision_config (`dict` or `UnlimitedOcrVisionConfig`, *optional*):
         Configuration for the vision encoders. Defaults to `UnlimitedOcrVisionConfig()`.

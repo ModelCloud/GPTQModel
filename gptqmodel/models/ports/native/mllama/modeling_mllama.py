@@ -173,14 +173,14 @@ class MllamaTextModel(MllamaPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size + 8, config.hidden_size, config.pad_token_id)
+        self.embed_tokens = nn.Embedding(config.vocab + 8, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(
             (
                 MllamaCrossAttentionDecoderLayer
                 if i in config.cross_attention_layers
                 else MllamaSelfAttentionDecoderLayer
             )(config, i)
-            for i in range(config.num_hidden_layers)
+            for i in range(config.layers_hidden)
         )
         self.norm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = LlamaRotaryEmbedding(config)
@@ -245,7 +245,7 @@ class MllamaForCausalLM(LlamaForCausalLM):
     def __init__(self, config):
         NativePreTrainedModel.__init__(self, config)
         self.model = MllamaTextModel(config)
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
         self.post_init()
 
@@ -376,7 +376,7 @@ class MllamaForConditionalGeneration(MllamaPreTrainedModel, GenerationMixin):
         super().__init__(config)
         self.model = MllamaModel(config)
         t = config.text_config
-        self.lm_head = nn.Linear(t.hidden_size, t.vocab_size, bias=False)
+        self.lm_head = nn.Linear(t.hidden_size, t.vocab, bias=False)
         self.post_init()
 
     def _update_model_kwargs_for_generation(self, outputs, model_kwargs, is_encoder_decoder=False, num_new_tokens=1):

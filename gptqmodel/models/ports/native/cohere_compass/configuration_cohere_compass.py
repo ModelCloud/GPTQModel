@@ -18,10 +18,12 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
+
 
 @auto_docstring(checkpoint="CohereLabs/North-Micro-Vision-Instruct")
 @strict
-class CohereCompassVisionConfig(PreTrainedConfig):
+class CohereCompassVisionConfig(ModelingConfig):
     r"""
     out_hidden_size (`int`, *optional*, defaults to 3584):
         The output hidden size of the vision model.
@@ -54,7 +56,7 @@ class CohereCompassVisionConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="CohereLabs/North-Micro-Vision-Instruct")
 @strict
-class CohereCompassTextConfig(PreTrainedConfig):
+class CohereCompassTextConfig(ModelingConfig):
     r"""
     logit_scale (`float`, *optional*):
         Scale applied to language-model logits.
@@ -145,7 +147,7 @@ class CohereCompassTextConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="CohereLabs/North-Micro-Vision-Instruct")
 @strict
-class CohereCompassConfig(PreTrainedConfig):
+class CohereCompassConfig(ModelingConfig):
     r"""
     Example:
 

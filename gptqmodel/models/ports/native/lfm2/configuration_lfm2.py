@@ -16,16 +16,16 @@
 
 
 from huggingface_hub.dataclasses import strict
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
 from ..liquid_config import LiquidDecoderConfig
 
 
 @auto_docstring(checkpoint="LiquidAI/LFM2-1.2B")
 @strict
-class Lfm2Config(LiquidDecoderConfig, PreTrainedConfig):
+class Lfm2Config(LiquidDecoderConfig, ModelingConfig):
     r"""
     conv_bias (`bool`, *optional*, defaults to `False`):
         Whether to use bias in the conv layers.

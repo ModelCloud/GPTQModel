@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 from transformers import PreTrainedConfig
 
+from ..configuration import ModelingConfig
 from ..native.granite.configuration_granite import GraniteConfig
 from ..native.siglip.configuration_siglip import SiglipVisionConfig
 
@@ -43,7 +44,7 @@ class GraniteDoclingVisionConfig(SiglipVisionConfig):
         super().__post_init__(**kwargs)
 
 
-class GraniteDoclingConfig(PreTrainedConfig):
+class GraniteDoclingConfig(ModelingConfig):
     model_type = "granite_docling"
     sub_configs_defaults = {"vision_config": GraniteDoclingVisionConfig, "text_config": GraniteDoclingTextConfig}
     text_config: dict | PreTrainedConfig | None = None

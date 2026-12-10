@@ -1,12 +1,11 @@
 # Copyright (c) 2023-2024 DeepSeek. Distributed under LICENSE-CODE (MIT).
 from typing import Tuple
 
-from transformers import PreTrainedConfig
-
+from ..configuration import ModelingConfig
 from .configuration_deepseek import DeepseekV2Config
 
 
-class VisionEncoderConfig(PreTrainedConfig):
+class VisionEncoderConfig(ModelingConfig):
     model_type: str = "vision"
 
     model_name: str = "siglip_large_patch16_384"
@@ -57,7 +56,7 @@ class VisionEncoderConfig(PreTrainedConfig):
         super().__init__(**kwargs)
 
 
-class MlpProjectorConfig(PreTrainedConfig):
+class MlpProjectorConfig(ModelingConfig):
     model_type = "mlp_projector"
     projector_type: str = "downsample_mlp_gelu"
     input_dim: int = 1152
@@ -87,7 +86,7 @@ class MlpProjectorConfig(PreTrainedConfig):
         super().__init__(**kwargs)
 
 
-class DeepseekVLV2Config(PreTrainedConfig):
+class DeepseekVLV2Config(ModelingConfig):
     model_type = "deepseek_vl_v2"
     sub_configs = {
         "vision_config": VisionEncoderConfig,

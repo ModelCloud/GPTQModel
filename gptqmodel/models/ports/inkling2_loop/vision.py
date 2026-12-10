@@ -8,14 +8,14 @@ from __future__ import annotations
 
 from transformers import initialization as init
 from transformers.modeling_outputs import BaseModelOutputWithPooling
-from transformers.modeling_utils import PreTrainedModel
 
 from gptqmodel_torch.inkling2_vision import Inkling2LoopVisionRotary, Inkling2VisionCore
 
+from ..model_entry import TypedPreTrainedModel
 from .configuration import Inkling2LoopVisionConfig
 
 
-class Inkling2LoopVisionModel(PreTrainedModel):
+class Inkling2LoopVisionModel(TypedPreTrainedModel):
     """Patch encoder that turns one image token's patch block into one embedding."""
 
     config_class = Inkling2LoopVisionConfig

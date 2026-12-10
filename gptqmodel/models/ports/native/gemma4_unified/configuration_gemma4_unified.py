@@ -16,11 +16,13 @@
 from typing import Any, Literal
 
 from huggingface_hub.dataclasses import strict
-from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
+from transformers.configuration_utils import SubConfigSpec
 from transformers.utils import (
     auto_docstring,
     logging,
 )
+
+from ...configuration import ModelingConfig
 
 
 logger = logging.get_logger(__name__)
@@ -28,7 +30,7 @@ logger = logging.get_logger(__name__)
 
 @auto_docstring(checkpoint="google/gemma-4-12B-it")
 @strict
-class Gemma4UnifiedAudioConfig(PreTrainedConfig):
+class Gemma4UnifiedAudioConfig(ModelingConfig):
     r"""
     audio_embed_dim (`int`, defaults to 640):
         Dimension of audio features input to the multimodal embedder. Each audio soft
@@ -80,7 +82,7 @@ class Gemma4UnifiedAudioConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="google/gemma-4-12B-it")
 @strict
-class Gemma4UnifiedTextConfig(PreTrainedConfig):
+class Gemma4UnifiedTextConfig(ModelingConfig):
     r"""
     use_bidirectional_attention (`str`, *optional*):
         Controls bidirectional attention behavior. When set to `"vision"`, vision tokens
@@ -230,7 +232,7 @@ class Gemma4UnifiedTextConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="google/gemma-4-12B-it")
 @strict
-class Gemma4UnifiedVisionConfig(PreTrainedConfig):
+class Gemma4UnifiedVisionConfig(ModelingConfig):
     r"""
     patch_size (`int`, defaults to 16):
         Size of the image patches in pixels. Images are first patchified at this resolution.
@@ -275,7 +277,7 @@ class Gemma4UnifiedVisionConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="google/gemma-4-12B-it")
 @strict
-class Gemma4UnifiedConfig(PreTrainedConfig):
+class Gemma4UnifiedConfig(ModelingConfig):
     r"""
     boi_token_id (`int`, *optional*, defaults to 255999):
         The begin-of-image token index to wrap the image prompt.

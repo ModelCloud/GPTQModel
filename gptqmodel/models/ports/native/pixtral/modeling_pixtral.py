@@ -72,7 +72,7 @@ class PixtralAttentionLayer(GradientCheckpointingLayer):
 class PixtralTransformer(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.layers = nn.ModuleList(PixtralAttentionLayer(config) for _ in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(PixtralAttentionLayer(config) for _ in range(config.layers_hidden))
 
     def forward(self, inputs_embeds, attention_mask, position_embeddings, **kwargs):
         for layer in self.layers:

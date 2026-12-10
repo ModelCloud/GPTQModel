@@ -18,6 +18,7 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
 from ..classification_config import DefaultClassifierDropoutConfig
 from ..configuration_vision_geometry import AxialVisionConfig
 
@@ -121,7 +122,7 @@ class Qwen3_5TextConfig(DefaultClassifierDropoutConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen3.5-27B")
 @strict
-class Qwen3_5VisionConfig(AxialVisionConfig, PreTrainedConfig):
+class Qwen3_5VisionConfig(AxialVisionConfig, ModelingConfig):
     r"""
     out_hidden_size (`int`, *optional*, defaults to 3584):
         The output hidden size of the vision model.
@@ -152,7 +153,7 @@ class Qwen3_5VisionConfig(AxialVisionConfig, PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen3.5-27B")
 @strict
-class Qwen3_5Config(PreTrainedConfig):
+class Qwen3_5Config(ModelingConfig):
     r"""
     Example:
 

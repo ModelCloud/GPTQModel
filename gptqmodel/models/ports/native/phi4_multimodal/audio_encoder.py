@@ -200,7 +200,7 @@ class Phi4MultimodalAudioModel(Phi4MultimodalAudioPreTrainedModel):
         self.embed = Phi4MultimodalAudioNemoConvSubsampling(config)
         self.relative_attention_bias_layer = Phi4MultimodalAudioRelativeAttentionBias(config)
         self.encoders = nn.ModuleList(
-            Phi4MultimodalAudioConformerEncoderLayer(config) for _ in range(config.num_blocks)
+            Phi4MultimodalAudioConformerEncoderLayer(config) for _ in range(config.layers_hidden)
         )
         self.gradient_checkpointing = False
         self.post_init()

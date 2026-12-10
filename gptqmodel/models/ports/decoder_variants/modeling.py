@@ -155,9 +155,9 @@ class _Decoder(LlamaPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
         self.embed_tokens = self._embedding(config)
-        self.layers = nn.ModuleList(self.layer(config, i) for i in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(self.layer(config, i) for i in range(config.layers_hidden))
         self.norm = self._norm(config)
         self.rotary_emb = self.rotary(config)
         self.gradient_checkpointing = False
@@ -167,7 +167,7 @@ class _Decoder(LlamaPreTrainedModel):
         return LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
 
     def _embedding(self, config):
-        return nn.Embedding(config.vocab_size, config.hidden_size, self.padding_idx)
+        return nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
 
 
 class ArceeModel(_Decoder):
@@ -240,8 +240,8 @@ class _Head(LlamaPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = self.decoder(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
 
@@ -326,9 +326,9 @@ class VaultGemmaModel(Gemma2PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.embed_tokens = Gemma2TextScaledWordEmbedding(
-            config.vocab_size, config.hidden_size, config.pad_token_id, config.hidden_size**0.5
+            config.vocab, config.hidden_size, config.pad_token_id, config.hidden_size**0.5
         )
-        self.layers = nn.ModuleList(_VaultLayer(config, i) for i in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(_VaultLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Gemma2RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Gemma2RotaryEmbedding(config)
         self.gradient_checkpointing = False

@@ -34,7 +34,7 @@ class PrefixEncoder(torch.nn.Module):
         self.prefix_projection = config.prefix_projection
         if self.prefix_projection:
             # Use a two-layer MLP to encode the prefix
-            kv_size = config.num_layers * config.kv_channels * config.num_key_value_heads * 2
+            kv_size = config.layers_hidden * config.kv_channels * config.num_key_value_heads * 2
             self.embedding = torch.nn.Embedding(config.pre_seq_len, kv_size)
             self.trans = torch.nn.Sequential(
                 torch.nn.Linear(kv_size, config.hidden_size),
@@ -43,7 +43,7 @@ class PrefixEncoder(torch.nn.Module):
             )
         else:
             self.embedding = torch.nn.Embedding(config.pre_seq_len,
-                                                config.num_layers * config.kv_channels * config.num_key_value_heads * 2)
+                                                config.layers_hidden * config.kv_channels * config.num_key_value_heads * 2)
 
     def forward(self, prefix: torch.Tensor):
         if self.prefix_projection:
@@ -460,7 +460,7 @@ class GLMTransformer(torch.nn.Module):
         self.post_layer_norm = config.post_layer_norm
 
         # Number of layers.
-        self.num_layers = config.num_layers
+        self.num_layers = config.layers_hidden
 
         # Transformer layers.
         def build_layer(layer_number):

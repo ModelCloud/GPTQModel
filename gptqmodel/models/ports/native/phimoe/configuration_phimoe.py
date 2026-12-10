@@ -18,16 +18,16 @@
 
 from huggingface_hub.dataclasses import strict
 
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
 from ..decoder_geometry import InferredHeadDim
 
 
 @auto_docstring(checkpoint="microsoft/Phi-3.5-MoE-instruct")
 @strict
-class PhimoeConfig(InferredHeadDim, PreTrainedConfig):
+class PhimoeConfig(InferredHeadDim, ModelingConfig):
     r"""
     num_local_experts (`int`, *optional*, defaults to 16):
         Number of experts per Sparse MLP layer.

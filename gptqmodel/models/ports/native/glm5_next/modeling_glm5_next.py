@@ -163,7 +163,7 @@ class Glm5NextVisionModel(Glm5NextPreTrainedModel):
         width, merge = config.hidden_size, config.spatial_merge_size
         self.patch_embed = Glm5NextVisionPatchEmbed(config, width, bias=True)
         self.rotary_emb = Glm5NextVisionRotaryEmbedding(config)
-        self.blocks = nn.ModuleList(self.block_class(config) for _ in range(config.depth))
+        self.blocks = nn.ModuleList(self.block_class(config) for _ in range(config.layers_hidden))
         self.merger = self.merger_class(config)
         self.downsample = nn.Conv2d(width, config.out_hidden_size, merge, stride=merge)
         self.post_layernorm = Glm5NextRMSNorm(width, config.rms_norm_eps)
@@ -535,8 +535,8 @@ class Glm5NextTextModel(Glm5NextPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.supports_state_quant = "linear_attention" in config.layer_types
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList(Glm5NextTextDecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList(Glm5NextTextDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Glm5NextTextRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.hc_head = Glm5NextTextHyperHead()
         self.post_init()
@@ -568,7 +568,7 @@ class Glm5NextTextModel(Glm5NextPreTrainedModel):
             linear_mask = None
         states = x.unsqueeze(-2).expand(-1, -1, self.config.hc_mult, -1)
         indices = None
-        for layer in self.layers[: self.config.num_hidden_layers]:
+        for layer in self.layers[: self.config.layers_hidden]:
             states, indices = layer(
                 states,
                 attention_mask=linear_mask if layer.is_linear else mask,
@@ -636,7 +636,7 @@ class Glm5NextForConditionalGeneration(LeapQuantGenerationMixin, Glm5NextPreTrai
         )
         logits = self.lm_head(slice_logits_to_keep(output.last_hidden_state, logits_to_keep))
         loss = (
-            self.loss_function(logits=logits, labels=labels, vocab_size=config.vocab_size, **kwargs)
+            self.loss_function(logits=logits, labels=labels, vocab_size=config.vocab, **kwargs)
             if labels is not None
             else None
         )

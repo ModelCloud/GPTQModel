@@ -14,12 +14,12 @@
 # limitations under the License.
 
 
-from transformers.configuration_utils import PretrainedConfig
 
+from ..configuration import ModelingConfig
 from ..native.auto import CONFIG_MAPPING, AutoConfig
 
 
-class InternS1VisionConfig(PretrainedConfig):
+class InternS1VisionConfig(ModelingConfig):
     r"""
     This is the configuration class to store the configuration of a [`InternS1VisionModel`]. It is used to instantiate an InternS1VisionModel
     model according to the specified arguments, defining the model architecture.
@@ -142,7 +142,7 @@ class InternS1VisionConfig(PretrainedConfig):
         self.use_mean_pooling = use_mean_pooling
 
 
-class InternS1Config(PretrainedConfig):
+class InternS1Config(ModelingConfig):
     r"""
     This is the configuration class to store the configuration of a [`InternS1ForConditionalGeneration`]. It is used to instantiate a
     InternS1 model according to the specified arguments, defining the model architecture.

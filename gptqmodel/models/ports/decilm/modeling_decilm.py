@@ -18,7 +18,7 @@ import copy
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import GenerationMixin, PreTrainedModel
+from transformers import GenerationMixin
 from transformers.cache_utils import Cache, CacheLayerMixin, DummyLayer, DynamicLayer
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
@@ -36,6 +36,7 @@ from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ...dispatch import is_dispatch_cache
+from ..model_entry import TypedPreTrainedModel
 from .configuration_decilm import DeciLMConfig
 
 
@@ -150,7 +151,7 @@ class DeciLMCache(Cache):
     """
 
     def __init__(self, config):
-        super().__init__(layers=[_cache_layer(config.layer_config(i)) for i in range(config.num_hidden_layers)])
+        super().__init__(layers=[_cache_layer(config.layer_config(i)) for i in range(config.layers_hidden)])
 
     def get_seq_length(self, layer_idx=0):
         if layer_idx == 0:
@@ -333,7 +334,7 @@ class DeciLMDecoderLayer(GradientCheckpointingLayer):
         return hidden_states
 
 
-class DeciLMPreTrainedModel(PreTrainedModel):
+class DeciLMPreTrainedModel(TypedPreTrainedModel):
     config_class = DeciLMConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -349,8 +350,8 @@ class DeciLMPreTrainedModel(PreTrainedModel):
 class DeciLMModel(DeciLMPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList([DeciLMDecoderLayer(config, i) for i in range(config.num_hidden_layers)])
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList([DeciLMDecoderLayer(config, i) for i in range(config.layers_hidden)])
         self.norm = DeciLMRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_init()
 
@@ -392,7 +393,7 @@ class DeciLMForCausalLM(DeciLMPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = DeciLMModel(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     def get_input_embeddings(self):
@@ -430,7 +431,7 @@ class DeciLMForCausalLM(DeciLMPreTrainedModel, GenerationMixin):
         logits = project(self.lm_head, hidden_states, self.config.pretraining_tp).float()
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size, **kwargs)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
         publish = caller_cache is not None and outputs.past_key_values is not None
         if publish:
             caller_cache.layers = outputs.past_key_values.layers

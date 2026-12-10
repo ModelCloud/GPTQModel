@@ -12,13 +12,13 @@ from torch import nn
 from transformers import initialization as init
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutput, BaseModelOutputWithPooling
-from transformers.modeling_utils import PreTrainedModel
 from transformers.utils import logging
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.nn import rms_norm
 
+from ..model_entry import TypedPreTrainedModel
 from .configuration_intern_vit import InternVisionConfig
 
 
@@ -199,7 +199,7 @@ class InternVisionEncoderLayer(GradientCheckpointingLayer):
 
 class InternVisionEncoder(nn.Module):
     """
-    Transformer encoder consisting of `config.num_hidden_layers` self attention layers. Each layer is a
+    Transformer encoder consisting of `config.layers_hidden` self attention layers. Each layer is a
     [`InternEncoderLayer`].
 
     Args:
@@ -211,10 +211,10 @@ class InternVisionEncoder(nn.Module):
         super().__init__()
         self.config = config
         # stochastic depth decay rule
-        dpr = [config.drop_path_rate * i / max(config.num_hidden_layers - 1, 1)
-               for i in range(config.num_hidden_layers)]
+        dpr = [config.drop_path_rate * i / max(config.layers_hidden - 1, 1)
+               for i in range(config.layers_hidden)]
         self.layers = nn.ModuleList([
-            InternVisionEncoderLayer(config, dpr[idx]) for idx in range(config.num_hidden_layers)])
+            InternVisionEncoderLayer(config, dpr[idx]) for idx in range(config.layers_hidden)])
         self.gradient_checkpointing = False
 
     def forward(self, inputs_embeds: torch.Tensor, **kwargs) -> BaseModelOutput:
@@ -224,7 +224,7 @@ class InternVisionEncoder(nn.Module):
         return BaseModelOutput(last_hidden_state=hidden_states)
 
 
-class InternVisionModel(PreTrainedModel):
+class InternVisionModel(TypedPreTrainedModel):
     main_input_name = 'pixel_values'
     supports_gradient_checkpointing = True
     config_class = InternVisionConfig

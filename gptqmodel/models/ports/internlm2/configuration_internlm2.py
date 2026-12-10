@@ -6,10 +6,10 @@
 import copy
 import math
 
-from transformers import PreTrainedConfig
+from ..configuration import ModelingConfig
 
 
-class InternLM2Config(PreTrainedConfig):
+class InternLM2Config(ModelingConfig):
     model_type = "internlm2"
     keys_to_ignore_at_inference = ["cache"]
 

@@ -13,12 +13,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
+
+from ..configuration import ModelingConfig
 
 
 @strict
-class SolarOpen2Config(PreTrainedConfig):
+class SolarOpen2Config(ModelingConfig):
     r"""
     This is the configuration class to store the configuration of a [`SolarOpen2Model`]. It is used to instantiate a
     SolarOpen2 model according to the specified arguments, defining the model architecture.

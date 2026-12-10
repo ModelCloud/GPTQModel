@@ -186,11 +186,11 @@ class Gemma3TextModel(Gemma3PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
         self.embed_tokens = Gemma3TextScaledWordEmbedding(
             self.vocab_size, config.hidden_size, self.padding_idx, config.hidden_size ** 0.5
         )
-        self.layers = nn.ModuleList(Gemma3DecoderLayer(config, index) for index in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(Gemma3DecoderLayer(config, index) for index in range(config.layers_hidden))
         self.norm = Gemma3RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Gemma3RotaryEmbedding(config)
         self.gradient_checkpointing = False
@@ -231,7 +231,7 @@ class Gemma3ForCausalLM(Gemma3PreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = Gemma3TextModel(config)
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
         self.post_init()
 
@@ -301,7 +301,7 @@ class Gemma3Model(Gemma3PreTrainedModel):
         self.vision_tower = AutoModel.from_config(config.vision_config)
         self.multi_modal_projector = Gemma3MultiModalProjector(config)
         self.language_model = Gemma3TextModel(config.text_config)
-        self.vocab_size = config.text_config.vocab_size
+        self.vocab_size = config.text_config.vocab
         self.post_init()
 
     @can_return_tuple
@@ -356,7 +356,7 @@ class Gemma3ForConditionalGeneration(Gemma3PreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = Gemma3Model(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 
     def get_image_features(self, pixel_values, **kwargs):

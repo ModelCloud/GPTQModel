@@ -3,10 +3,11 @@
 
 from transformers import PreTrainedConfig
 
+from ..configuration import ModelingConfig
 from ..native.qwen4_exp.configuration_qwen4_exp import Qwen4ExpVisionConfig
 
 
-class Qwen4TextConfig(PreTrainedConfig):
+class Qwen4TextConfig(ModelingConfig):
     model_type = "qwen4_text"
     engram_bits: int | None = None
     num_experts: int = 0
@@ -72,7 +73,7 @@ class Qwen4VisionConfig(Qwen4ExpVisionConfig):
         super().__init__(out_hidden_size=out_hidden_size, **kwargs)
 
 
-class Qwen4Config(PreTrainedConfig):
+class Qwen4Config(ModelingConfig):
     model_type = "qwen4"
     sub_configs = {"text_config": Qwen4TextConfig, "vision_config": Qwen4VisionConfig}
     keys_to_ignore_at_inference = ["cache"]

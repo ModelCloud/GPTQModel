@@ -19,13 +19,14 @@ from huggingface_hub.dataclasses import strict
 
 from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
 from transformers.utils import auto_docstring
+from ...configuration import ModelingConfig
 from ..auto import AutoConfig
 from ..auto import SubConfigSpec  # package-local registry
 
 
 @auto_docstring(checkpoint="openbmb/MiniCPM-V-4.6")
 @strict
-class MiniCPMV4_6VisionConfig(PreTrainedConfig):
+class MiniCPMV4_6VisionConfig(ModelingConfig):
     r"""
     insert_layer_id (`int`, *optional*, defaults to 6):
         Vision encoder layer index after which the window-attention merger is applied.
@@ -60,7 +61,7 @@ class MiniCPMV4_6VisionConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="openbmb/MiniCPM-V-4.6")
 @strict
-class MiniCPMV4_6Config(PreTrainedConfig):
+class MiniCPMV4_6Config(ModelingConfig):
     r"""
     insert_layer_id (`int`, *optional*, defaults to 6):
         Vision encoder layer index after which the window-attention merger is applied.

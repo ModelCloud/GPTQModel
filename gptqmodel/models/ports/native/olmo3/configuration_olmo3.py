@@ -15,16 +15,16 @@
 # limitations under the License.
 
 from huggingface_hub.dataclasses import strict
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
 from ..decoder_geometry import InferredHeadDim
 
 
 @auto_docstring(checkpoint="allenai/Olmo-3-7B-Instruct")
 @strict
-class Olmo3Config(InferredHeadDim, PreTrainedConfig):
+class Olmo3Config(InferredHeadDim, ModelingConfig):
     r"""
     Example:
 

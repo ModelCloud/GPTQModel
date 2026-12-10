@@ -52,7 +52,7 @@ class MiniCPM3DecoderLayer(granite.GraniteDecoderLayer):
     def __init__(self, config, layer_idx):
         nn.Module.__init__(self)
         self.hidden_size = config.hidden_size
-        self.residual_scale = self.residual_multiplier = config.scale_depth / sqrt(config.num_hidden_layers)
+        self.residual_scale = self.residual_multiplier = config.scale_depth / sqrt(config.layers_hidden)
         self.self_attn = MiniCPM3Attention(config, layer_idx)
         self.mlp = MiniCPM3MLP(config)
         self.input_layernorm = MiniCPM3RMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -74,12 +74,12 @@ class MiniCPM3Model(MiniCPM3PreTrainedModel, granite.GraniteModel):
     def __init__(self, config):
         MiniCPM3PreTrainedModel.__init__(self, config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
         self.embedding_multiplier = 1.0
         self.embed_tokens = MiniCPM3ScaledWordEmbedding(
-            config.vocab_size, config.hidden_size, config.pad_token_id, config.scale_emb
+            config.vocab, config.hidden_size, config.pad_token_id, config.scale_emb
         )
-        self.layers = nn.ModuleList(MiniCPM3DecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(MiniCPM3DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = MiniCPM3RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = MiniCPM3RotaryEmbedding(config)
         self.gradient_checkpointing = False
@@ -116,7 +116,7 @@ class MiniCPM3ForCausalLM(MiniCPM3PreTrainedModel, granite.GraniteForCausalLM):
         h = slice_logits_to_keep(out.last_hidden_state, logits_to_keep)
         logits = self.lm_head(h / (self.config.hidden_size / self.config.dim_model_base))
         loss = (
-            self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size, **kwargs)
+            self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
             if labels is not None
             else None
         )

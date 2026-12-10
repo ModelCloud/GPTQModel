@@ -14,7 +14,6 @@ from contextlib import contextmanager, nullcontext
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import PreTrainedModel
 from transformers import initialization as init
 from transformers.cache_utils import Cache, LinearAttentionAndFullAttentionLayer, LinearAttentionLayer
 from transformers.generation import GenerationMixin
@@ -31,6 +30,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.paged_stream import append_stream, read_stream
 
+from ..model_entry import TypedPreTrainedModel
 from .configuration_hymba import HymbaConfig
 
 
@@ -112,7 +112,7 @@ class HybridMambaAttentionDynamicCache(Cache):
     @staticmethod
     def _signature(config):
         return tuple(map(repr, (
-            config.hidden_size, config.num_hidden_layers, config.num_attention_heads,
+            config.hidden_size, config.layers_hidden, config.num_attention_heads,
             config.num_key_value_heads, config.mamba_expand, config.mamba_d_state,
             config.mamba_d_conv, config.kv_sources, config.num_memory_tokens,
             config.memory_tokens_interspersed_every, config.rope_type, config.rope_theta,
@@ -422,7 +422,7 @@ class HymbaDecoderLayer(GradientCheckpointingLayer):
         return hidden_states, router, shared
 
 
-class HymbaPreTrainedModel(PreTrainedModel):
+class HymbaPreTrainedModel(TypedPreTrainedModel):
     config_class = HymbaConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -451,7 +451,7 @@ class HymbaPreTrainedModel(PreTrainedModel):
 class HymbaModel(HymbaPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList([HymbaDecoderLayer(config, i, source != i)
                                      for i, source in enumerate(config.kv_sources)])
         self.final_layernorm = HymbaRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -589,7 +589,7 @@ class HymbaForCausalLM(HymbaPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = HymbaModel(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     def get_input_embeddings(self):
@@ -629,7 +629,7 @@ class HymbaForCausalLM(HymbaPreTrainedModel, GenerationMixin):
             logits = self.lm_head(hidden).float()
             loss = None
             if labels is not None:
-                loss = F.cross_entropy(logits[:, :-1].reshape(-1, self.config.vocab_size),
+                loss = F.cross_entropy(logits[:, :-1].reshape(-1, self.config.vocab),
                                        labels[:, 1:].to(logits.device).reshape(-1))
             aux_loss = None
             if outputs.router_logits:

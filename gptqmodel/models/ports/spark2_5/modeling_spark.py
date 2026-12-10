@@ -27,7 +27,7 @@ from transformers.modeling_outputs import (
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
 )
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, can_return_tuple, logging
 from transformers.utils.deprecation import deprecate_kwarg
@@ -40,6 +40,7 @@ from gptqmodel_torch.nn import rms_norm_with_float32_gain
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 
 from ...dispatch import is_dispatch_cache
+from ..model_entry import TypedPreTrainedModel
 from .configuration_spark import Spark2_5Config
 
 
@@ -294,7 +295,7 @@ class Spark2_5DecoderLayer(GradientCheckpointingLayer):
         return hidden_states
 
 
-class Spark2_5PreTrainedModel(PreTrainedModel):
+class Spark2_5PreTrainedModel(TypedPreTrainedModel):
     config_class = Spark2_5Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = False
@@ -323,11 +324,11 @@ class Spark2_5Model(Spark2_5PreTrainedModel):
     def __init__(self, config: Spark2_5Config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
 
-        self.embedding = nn.Embedding(config.vocab_size, config.hidden_size, self.padding_idx)
+        self.embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
-            [Spark2_5DecoderLayer(config, layer_idx) for layer_idx in range(config.num_hidden_layers)]
+            [Spark2_5DecoderLayer(config, layer_idx) for layer_idx in range(config.layers_hidden)]
         )
         self.norm = Spark2_5RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.gradient_checkpointing = False
@@ -439,8 +440,8 @@ class Spark2_5ForCausalLM(Spark2_5PreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = Spark2_5Model(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     def get_input_embeddings(self):
@@ -498,7 +499,7 @@ class Spark2_5ForCausalLM(Spark2_5PreTrainedModel, GenerationMixin):
 
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size, **kwargs)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
 
         return CausalLMOutputWithPast(
             loss=loss,

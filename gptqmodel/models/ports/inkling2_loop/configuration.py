@@ -18,7 +18,7 @@ import os
 from pathlib import Path
 from typing import Optional
 
-from transformers.configuration_utils import PreTrainedConfig
+from ..configuration import ModelingConfig
 
 
 #: File the released checkpoint ships next to ``config.json``. It is the only
@@ -31,7 +31,7 @@ _NVFP4_OUTPUT = "uint8"
 _MXFP8_OUTPUT = "float8_e4m3fn"
 
 
-class Inkling2LoopVisionConfig(PreTrainedConfig):
+class Inkling2LoopVisionConfig(ModelingConfig):
     """Vision backbone: a ViT with axial RoPE, layer scale and a merger MLP."""
 
     model_type = "inkling2_loop_vision"
@@ -70,7 +70,7 @@ class Inkling2LoopVisionConfig(PreTrainedConfig):
         return self.hidden_size // self.num_attention_heads
 
 
-class Inkling2LoopTextConfig(PreTrainedConfig):
+class Inkling2LoopTextConfig(ModelingConfig):
     """Language model: fixed loop core, hybrid sliding/full attention, routed MoE.
 
     ``layer_types`` marks the layers that attend over the whole context; every
@@ -212,7 +212,7 @@ class Inkling2LoopTextConfig(PreTrainedConfig):
         return loaded
 
 
-class Inkling2LoopConfig(PreTrainedConfig):
+class Inkling2LoopConfig(ModelingConfig):
     """Wrapper config: a vision backbone plus the looped language model."""
 
     model_type = "inkling2_loop"

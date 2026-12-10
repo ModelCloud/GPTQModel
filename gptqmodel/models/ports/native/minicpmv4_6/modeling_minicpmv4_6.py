@@ -64,7 +64,7 @@ class MiniCPMV4_6VisionEncoderLayer(SiglipEncoderLayer):
 class MiniCPMV4_6VisionEncoder(nn.Module):
     def __init__(self, c):
         super().__init__()
-        self.layers = nn.ModuleList(MiniCPMV4_6VisionEncoderLayer(c) for _ in range(c.num_hidden_layers))
+        self.layers = nn.ModuleList(MiniCPMV4_6VisionEncoderLayer(c) for _ in range(c.layers_hidden))
 
     def forward(self, inputs_embeds, attention_mask=None, **kwargs):
         for layer in self.layers:

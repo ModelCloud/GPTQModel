@@ -5,11 +5,12 @@
 
 import json
 
-from transformers import PretrainedConfig
 from transformers.utils.hub import cached_file
 
+from ..configuration import ModelingConfig
 
-class XverseConfig(PretrainedConfig):
+
+class XverseConfig(ModelingConfig):
     model_type = "xverse"
     keys_to_ignore_at_inference = ["cache"]
 

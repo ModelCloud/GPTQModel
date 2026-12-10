@@ -5,7 +5,7 @@ import math
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import GenerationMixin, PreTrainedConfig
+from transformers import GenerationMixin
 from transformers.cache_utils import DynamicCache, EncoderDecoderCache
 from transformers.masking_utils import create_bidirectional_mask, create_causal_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
@@ -17,11 +17,12 @@ from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 
+from ..configuration import ModelingConfig
 from ..native.auto import NativePreTrainedModel
 from ..native.bart.modeling_bart import BartAttention, BartScaledWordEmbedding
 
 
-class XGLMConfig(PreTrainedConfig):
+class XGLMConfig(ModelingConfig):
     model_type = "xglm"
     attribute_map = {"hidden_size": "d_model", "num_attention_heads": "attention_heads",
                      "num_hidden_layers": "num_layers"}
@@ -99,8 +100,8 @@ class XGLMModel(XGLMPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         scale = math.sqrt(config.d_model) if config.scale_embedding else 1.0
-        self.embed_tokens = BartScaledWordEmbedding(config.vocab_size, config.d_model, config.pad_token_id, scale)
-        self.layers = nn.ModuleList(XGLMDecoderLayer(config, idx) for idx in range(config.num_layers))
+        self.embed_tokens = BartScaledWordEmbedding(config.vocab, config.d_model, config.pad_token_id, scale)
+        self.layers = nn.ModuleList(XGLMDecoderLayer(config, idx) for idx in range(config.layers_hidden))
         self.layer_norm = nn.LayerNorm(config.d_model)
         self.gradient_checkpointing = False
         self.post_init()
@@ -154,7 +155,7 @@ class XGLMForCausalLM(XGLMPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = XGLMModel(config)
-        self.lm_head = nn.Linear(config.d_model, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.d_model, config.vocab, bias=False)
         self.post_init()
 
     @can_return_tuple
@@ -166,7 +167,7 @@ class XGLMForCausalLM(XGLMPreTrainedModel, GenerationMixin):
                              cache=cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs)
         logits = self.lm_head(slice_logits_to_keep(outputs.last_hidden_state, logits_to_keep))
         loss = None if labels is None else self.loss_function(logits=logits, labels=labels,
-                                                              vocab_size=self.config.vocab_size, **kwargs)
+                                                              vocab_size=self.config.vocab, **kwargs)
         return CausalLMOutputWithCrossAttentions(loss=loss, logits=logits, cache=outputs.cache,
                                                  hidden_states=outputs.hidden_states, attentions=outputs.attentions,
                                                  cross_attentions=outputs.cross_attentions)

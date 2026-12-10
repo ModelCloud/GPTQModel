@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Autoregressive ModernBERT with interleaved full and sliding-window layers."""
 from torch import nn
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.generation import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import CausalLMOutputWithPast
@@ -11,12 +10,13 @@ from transformers.utils import can_return_tuple
 
 from gptqmodel_torch.activations import ACT2FN
 
+from ..configuration import ModelingConfig
 from ..native.gemma2.modeling_gemma2 import Gemma2Model
 from ..native.gemma3.modeling_gemma3 import Gemma3PreTrainedModel, Gemma3RotaryEmbedding
 from ..native.llama.modeling_llama import LlamaAttention
 
 
-class ModernBertDecoderConfig(PreTrainedConfig):
+class ModernBertDecoderConfig(ModelingConfig):
     model_type = "modernbert-decoder"
     vocab_size: int = 50368
     hidden_size: int = 768
@@ -113,7 +113,7 @@ class ModernBertDecoderLayer(GradientCheckpointingLayer):
 class ModernBertEmbeddings(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.tok_embeddings = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
+        self.tok_embeddings = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.norm = _norm(config)
         self.drop = nn.Dropout(config.embedding_dropout)
 
@@ -133,7 +133,7 @@ class ModernBertDecoderModel(Gemma3PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.embeddings = ModernBertEmbeddings(config)
-        self.layers = nn.ModuleList(ModernBertDecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(ModernBertDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.final_norm = _norm(config)
         self.rotary_emb = ModernBertRotaryEmbedding(config)
         self.gradient_checkpointing = False
@@ -176,7 +176,7 @@ class ModernBertDecoderForCausalLM(Gemma3PreTrainedModel, GenerationMixin):
         super().__init__(config)
         self.model = ModernBertDecoderModel(config)
         self.lm_head = ModernBertPredictionHead(config)
-        self.decoder = nn.Linear(config.hidden_size, config.vocab_size, bias=config.decoder_bias)
+        self.decoder = nn.Linear(config.hidden_size, config.vocab, bias=config.decoder_bias)
         self.post_init()
 
     def get_output_embeddings(self):
@@ -186,6 +186,6 @@ class ModernBertDecoderForCausalLM(Gemma3PreTrainedModel, GenerationMixin):
     def forward(self, input_ids=None, labels=None, logits_to_keep=0, **kwargs):
         outputs = self.model(input_ids=input_ids, **kwargs)
         logits = self.decoder(self.lm_head(slice_logits_to_keep(outputs.last_hidden_state, logits_to_keep)))
-        loss = None if labels is None else self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size)
+        loss = None if labels is None else self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab)
         return CausalLMOutputWithPast(loss=loss, logits=logits, cache=outputs.cache,
                                       hidden_states=outputs.hidden_states, attentions=outputs.attentions)

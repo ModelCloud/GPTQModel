@@ -17,13 +17,14 @@ import math
 
 from huggingface_hub.dataclasses import strict
 
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
+
+from ...configuration import ModelingConfig
 
 
 @auto_docstring(checkpoint="tiiuae/falcon-mamba-7b")
 @strict
-class FalconMambaConfig(PreTrainedConfig):
+class FalconMambaConfig(ModelingConfig):
     r"""
     expand (`int`, *optional*, defaults to 2):
         Expanding factor used to determine the intermediate size.

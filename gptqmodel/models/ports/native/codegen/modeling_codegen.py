@@ -127,11 +127,11 @@ class CodeGenPreTrainedModel(NativePreTrainedModel):
 class CodeGenModel(CodeGenPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
         self.embed_dim = config.n_embd
         self.wte = nn.Embedding(self.vocab_size, self.embed_dim)
         self.drop = nn.Dropout(config.embd_pdrop)
-        self.h = nn.ModuleList(CodeGenBlock(config, i) for i in range(config.num_hidden_layers))
+        self.h = nn.ModuleList(CodeGenBlock(config, i) for i in range(config.layers_hidden))
         self.ln_f = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_epsilon)
         self.rotary_emb = CodeGenRotaryEmbedding(config)
         self.gradient_checkpointing = False
@@ -154,8 +154,8 @@ class CodeGenForCausalLM(CodeGenPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.transformer = CodeGenModel(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=True)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=True)
         self.post_init()
 
     forward = GPTJForCausalLM.forward

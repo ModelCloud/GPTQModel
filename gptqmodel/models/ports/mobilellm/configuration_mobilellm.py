@@ -5,7 +5,7 @@
 
 import copy
 
-from transformers.configuration_utils import PreTrainedConfig
+from ..configuration import ModelingConfig
 
 
 _ROPE_TYPES = ("default", "linear", "dynamic")
@@ -16,7 +16,7 @@ def _positive_int(name, value):
         raise ValueError(f"MobileLLM `{name}` must be a positive integer, got {value!r}")
 
 
-class MobileLLMConfig(PreTrainedConfig):
+class MobileLLMConfig(ModelingConfig):
     model_type = "mobilellm"
     keys_to_ignore_at_inference = ["cache"]
 

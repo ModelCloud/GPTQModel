@@ -28,10 +28,12 @@ from torch import nn
 from torch.nn import functional as F
 from torch.nn.utils.parametrizations import weight_norm
 from tqdm import tqdm
-from transformers import LogitsProcessor, PreTrainedModel, TopKLogitsWarper, TopPLogitsWarper
+from transformers import LogitsProcessor, TopKLogitsWarper, TopPLogitsWarper
 from transformers.cache_utils import DynamicCache
 from transformers.modeling_outputs import BaseModelOutputWithPast, ModelOutput
 
+from ..configuration import ModelingConfig
+from ..model_entry import TypedPreTrainedModel
 from ..native.llama.configuration_llama import LlamaConfig
 from .cache import cache_from_pairs, cache_pairs
 from .native import LlamaModel
@@ -39,10 +41,9 @@ from .native import LlamaModel
 
 logger = logging.getLogger(__name__)
 
-from transformers import PretrainedConfig
 
 
-class ConditionalChatTTSConfig(PretrainedConfig):
+class ConditionalChatTTSConfig(ModelingConfig):
     model_type = "conditional_chattts"
 
     def __init__(
@@ -467,7 +468,7 @@ class MultiModalProjector(nn.Module):
         return hidden_states
 
 
-class ConditionalChatTTS(PreTrainedModel):
+class ConditionalChatTTS(TypedPreTrainedModel):
     """A conditional text-to-speech model that can generate speech from text with speaker conditioning.
 
     This model extends PreTrainedModel to provide text-to-speech capabilities with:
@@ -499,7 +500,7 @@ class ConditionalChatTTS(PreTrainedModel):
             torch.zeros(1, model.config.num_attention_heads, initial_kv_cache_length, model.config.hidden_size // model.config.num_attention_heads, dtype=dtype, device=device),
             torch.zeros(1, model.config.num_attention_heads, initial_kv_cache_length, model.config.hidden_size // model.config.num_attention_heads, dtype=dtype, device=device)
         )
-        for _ in range(model.config.num_hidden_layers)
+        for _ in range(model.config.layers_hidden)
     )
 
     2. At the same time, create an empty `audio_input_ids` with shape [1, sequence length, num_vq], `num_vq` denotes multiple layer audio codebooks. But here we also include text tokens in the sequence, but they will be zeros, and will not be used, just a placeholder.
@@ -608,7 +609,7 @@ class ConditionalChatTTS(PreTrainedModel):
             hidden_size=config.hidden_size,
             intermediate_size=config.intermediate_size,
             num_attention_heads=config.num_attention_heads,
-            num_hidden_layers=config.num_hidden_layers,
+            layers_hidden=config.layers_hidden,
             max_position_embeddings=config.max_position_embeddings,
             attn_implementation=config.attn_implementation,
             num_key_value_heads=config.num_attention_heads,

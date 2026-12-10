@@ -58,7 +58,7 @@ class Idefics2EncoderLayer(CLIPEncoderLayer):
 class Idefics2Encoder(CLIPEncoder):
     def __init__(self, config):
         nn.Module.__init__(self)
-        self.layers = nn.ModuleList(Idefics2EncoderLayer(config) for _ in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(Idefics2EncoderLayer(config) for _ in range(config.layers_hidden))
 
 
 class Idefics2PreTrainedModel(NativePreTrainedModel):
@@ -225,7 +225,7 @@ class Idefics2Model(Idefics2PreTrainedModel):
         self.text_model = AutoModel.from_config(config.text_config)
         self.image_seq_len = self.image_sequence_length(config)
         self.image_token_id = config.image_token_id
-        self.vocab_size = config.text_config.vocab_size
+        self.vocab_size = config.text_config.vocab
         self.padding_idx = config.text_config.pad_token_id
         self.post_init()
 

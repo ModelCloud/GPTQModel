@@ -17,13 +17,14 @@
 
 from huggingface_hub.dataclasses import strict
 
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
+
+from ...configuration import ModelingConfig
 
 
 @auto_docstring(checkpoint="facebook/opt-350m")
 @strict
-class OPTConfig(PreTrainedConfig):
+class OPTConfig(ModelingConfig):
     r"""
     do_layer_norm_before (`bool`, *optional*, defaults to `True`):
         Whether to perform layer normalization before the attention block.

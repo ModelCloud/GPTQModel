@@ -11,7 +11,6 @@ import math
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import PreTrainedModel
 from transformers import initialization as init
 from transformers.cache_utils import Cache, DynamicCache, DynamicLayer
 from transformers.generation import GenerationMixin
@@ -21,6 +20,7 @@ from transformers.utils.deprecation import deprecate_kwarg
 from gptqmodel_torch.activations import ACT2FN
 
 from ...dispatch import is_dispatch_cache
+from ..model_entry import TypedPreTrainedModel
 from .configuration_moss import MossConfig
 
 
@@ -34,7 +34,7 @@ class MossDynamicLayer(DynamicLayer):
 
 class MossCache(DynamicCache):
     def __init__(self, config):
-        Cache.__init__(self, layers=[MossDynamicLayer() for _ in range(config.n_layer)])
+        Cache.__init__(self, layers=[MossDynamicLayer() for _ in range(config.layers_hidden)])
 
 
 def _rotary(x, positions, dim):
@@ -128,7 +128,7 @@ class MossBlock(nn.Module):
         return attended + self.mlp(normalized) + hidden_states, weights
 
 
-class MossPreTrainedModel(PreTrainedModel):
+class MossPreTrainedModel(TypedPreTrainedModel):
     config_class = MossConfig
     base_model_prefix = "transformer"
     _no_split_modules = ["MossBlock"]
@@ -144,9 +144,9 @@ class MossPreTrainedModel(PreTrainedModel):
 class MossModel(MossPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.wte = nn.Embedding(config.vocab_size, config.n_embd)
+        self.wte = nn.Embedding(config.vocab, config.n_embd)
         self.drop = nn.Dropout(config.embd_pdrop)
-        self.h = nn.ModuleList([MossBlock(config, i) for i in range(config.n_layer)])
+        self.h = nn.ModuleList([MossBlock(config, i) for i in range(config.layers_hidden)])
         self.ln_f = nn.LayerNorm(config.n_embd, eps=config.layer_norm_epsilon)
         self.post_init()
 
@@ -182,7 +182,7 @@ class MossModel(MossPreTrainedModel):
         if key_length > self.config.n_positions:
             raise ValueError("MOSS sequence exceeds n_positions")
         if cache is not None and any(
-            cache.get_seq_length(i) != past_length for i in range(self.config.n_layer)
+            cache.get_seq_length(i) != past_length for i in range(self.config.layers_hidden)
         ):
             raise ValueError("MOSS cache layers have inconsistent lengths")
         if position_ids is None:
@@ -198,8 +198,8 @@ class MossModel(MossPreTrainedModel):
             hidden = hidden + self.wte(token_type_ids)
         if head_mask is not None:
             if head_mask.ndim == 1:
-                head_mask = head_mask[None].expand(self.config.n_layer, -1)
-            if head_mask.shape != (self.config.n_layer, self.config.n_head):
+                head_mask = head_mask[None].expand(self.config.layers_hidden, -1)
+            if head_mask.shape != (self.config.layers_hidden, self.config.n_head):
                 raise ValueError("MOSS head_mask must have one value per head or per layer/head")
             head_mask = head_mask[:, None, :, None, None].to(hidden.dtype)
         hidden = self.drop(hidden)
@@ -227,7 +227,7 @@ class MossForCausalLM(MossPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.transformer = MossModel(config)
-        self.lm_head = nn.Linear(config.n_embd, config.vocab_size)
+        self.lm_head = nn.Linear(config.n_embd, config.vocab)
         self.post_init()
 
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
@@ -248,7 +248,7 @@ class MossForCausalLM(MossPreTrainedModel, GenerationMixin):
         if labels is not None:
             if not isinstance(logits_to_keep, int) or logits_to_keep != 0:
                 raise ValueError("MOSS labels require logits_to_keep=0")
-            loss = F.cross_entropy(logits[:, :-1].reshape(-1, self.config.vocab_size),
+            loss = F.cross_entropy(logits[:, :-1].reshape(-1, self.config.vocab),
                                    labels[:, 1:].reshape(-1).to(logits.device)).to(hidden.dtype)
         result = CausalLMOutputWithPast(loss=loss, logits=logits, past_key_values=outputs.past_key_values,
                                        hidden_states=outputs.hidden_states, attentions=outputs.attentions)

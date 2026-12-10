@@ -18,10 +18,12 @@ from huggingface_hub.dataclasses import strict
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
+
 
 @auto_docstring(checkpoint="nvidia/parakeet-ctc-1.1b")
 @strict
-class ParakeetEncoderConfig(PreTrainedConfig):
+class ParakeetEncoderConfig(ModelingConfig):
     r"""
     convolution_bias (`bool`, *optional*, defaults to `True`):
         Whether to use bias in convolutions of the conformer's convolution module.
@@ -89,7 +91,7 @@ class ParakeetEncoderConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="nvidia/parakeet-ctc-1.1b")
 @strict
-class ParakeetCTCConfig(PreTrainedConfig):
+class ParakeetCTCConfig(ModelingConfig):
     r"""
     ctc_loss_reduction (`str`, *optional*, defaults to `"mean"`):
         Specifies the reduction to apply to the output of `torch.nn.CTCLoss`. Only relevant when training an
@@ -132,7 +134,7 @@ class ParakeetCTCConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="nvidia/parakeet-rnnt-0.6b")
 @strict
-class ParakeetRNNTConfig(PreTrainedConfig):
+class ParakeetRNNTConfig(ModelingConfig):
     r"""
     decoder_hidden_size (`int`, *optional*, defaults to 640):
         Hidden size of the LSTM prediction network and joint network.

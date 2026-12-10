@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """InternLM 1 configuration adapted from internlm/internlm-chat-7b."""
 
-from transformers import PreTrainedConfig
+from ..configuration import ModelingConfig
 
 
-class InternLMConfig(PreTrainedConfig):
+class InternLMConfig(ModelingConfig):
     model_type = "internlm"
     keys_to_ignore_at_inference = ["cache"]
 

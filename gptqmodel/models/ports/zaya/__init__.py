@@ -239,10 +239,10 @@ class ZayaModel(MellumPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.input_hidden_states_bias = nn.Parameter(torch.zeros(config.hidden_size))
         self.input_hidden_states_scale = nn.Parameter(torch.ones(config.hidden_size))
-        self.layers = nn.ModuleList(ZayaDecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(ZayaDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = LagunaRotaryEmbedding(config)
         self.gradient_checkpointing = False
@@ -284,8 +284,8 @@ class ZayaForCausalLM(Qwen3MoeForCausalLM, MellumPreTrainedModel):
     def __init__(self, config):
         MellumPreTrainedModel.__init__(self, config)
         self.model = ZayaModel(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=config.lm_head_bias)
-        self.vocab_size = config.vocab_size
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=config.lm_head_bias)
+        self.vocab_size = config.vocab
         self.num_experts = config.num_experts
         self.num_experts_per_tok = 1
         self.router_aux_loss_coef = 0.0

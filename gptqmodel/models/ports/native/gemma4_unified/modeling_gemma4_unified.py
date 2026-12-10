@@ -60,7 +60,7 @@ class Gemma4UnifiedTextAttention(nn.Module):
         self.attention_dropout = config.attention_dropout
         self.num_key_value_groups = layer.num_attention_heads // layer.num_key_value_heads
         self.use_alternative_attention = config.attention_k_eq_v and not self.is_sliding
-        first_shared = config.num_hidden_layers - config.num_kv_shared_layers
+        first_shared = config.layers_hidden - config.num_kv_shared_layers
         self.is_kv_shared_layer = layer_idx >= first_shared
         self.store_full_length_kv = (
             not self.is_kv_shared_layer and self.layer_type not in config.layer_types[layer_idx + 1 : first_shared]
@@ -127,7 +127,7 @@ class Gemma4UnifiedTextDecoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.self_attn = Gemma4UnifiedTextAttention(config, layer_idx)
         width = config.per_layer_config[layer_idx].intermediate_size
-        if config.use_double_wide_mlp and layer_idx >= config.num_hidden_layers - config.num_kv_shared_layers:
+        if config.use_double_wide_mlp and layer_idx >= config.layers_hidden - config.num_kv_shared_layers:
             width *= 2
         self.mlp = Gemma4UnifiedTextMLP(config, width)
         for name in (
@@ -191,11 +191,11 @@ class Gemma4UnifiedTextModel(Gemma4UnifiedPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
         self.embed_tokens = Gemma3TextScaledWordEmbedding(
-            config.vocab_size, config.hidden_size, config.pad_token_id, math.sqrt(config.hidden_size)
+            config.vocab, config.hidden_size, config.pad_token_id, math.sqrt(config.hidden_size)
         )
-        self.layers = nn.ModuleList(self.layer_class(config, i) for i in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(self.layer_class(config, i) for i in range(config.layers_hidden))
         self.norm = Gemma3nRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Gemma4UnifiedTextRotaryEmbedding(config)
         self.gradient_checkpointing = False
@@ -304,8 +304,8 @@ class Gemma4UnifiedForCausalLM(Gemma4UnifiedPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = self.text_class(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
@@ -552,7 +552,7 @@ class Gemma4UnifiedForConditionalGeneration(Gemma4UnifiedPreTrainedModel, Genera
     def __init__(self, config):
         super().__init__(config)
         self.model = self.model_class(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 
     def get_image_features(self, pixel_values, image_position_ids=None, **kwargs):

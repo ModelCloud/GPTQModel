@@ -20,10 +20,11 @@
 from typing import Dict, List, Optional, Tuple, Union
 
 import torch
-from transformers import PreTrainedConfig
+
+from ..configuration import ModelingConfig
 
 
-class RADIOConfig(PreTrainedConfig):
+class RADIOConfig(ModelingConfig):
     model_type = "radio"
     amp_dtype: str | torch.dtype | None = None
 

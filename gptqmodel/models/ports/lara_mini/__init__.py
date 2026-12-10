@@ -5,7 +5,6 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import PreTrainedConfig
 from transformers.cache_utils import DynamicCache
 from transformers.masking_utils import (
     create_causal_mask,
@@ -18,6 +17,7 @@ from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
+from ..configuration import ModelingConfig
 from ..native.llama.modeling_llama import LlamaRotaryEmbedding
 from ..native.qwen3.modeling_qwen3 import Qwen3Attention, Qwen3RMSNorm, eager_attention_forward
 from ..native.qwen3_5_moe.modeling_qwen3_5_moe import Qwen3_5MoeGatedDeltaNet
@@ -31,7 +31,7 @@ from ..native.qwen3_moe.modeling_qwen3_moe import (
 )
 
 
-class LaraMiniConfig(PreTrainedConfig):
+class LaraMiniConfig(ModelingConfig):
     model_type = "lara_mini"
     vocab_size: int = 151936
     hidden_size: int = 1024
@@ -160,8 +160,8 @@ class LaraMiniModel(Qwen3MoePreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList(LaraMiniLayer(config, i) for i in range(config.num_hidden_layers))
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList(LaraMiniLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Qwen3RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = LlamaRotaryEmbedding(config)
         self.gradient_checkpointing = False
@@ -226,8 +226,8 @@ class LaraMiniForCausalLM(Qwen3MoeForCausalLM):
     def __init__(self, config):
         Qwen3MoePreTrainedModel.__init__(self, config)
         self.model = LaraMiniModel(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
-        self.vocab_size = config.vocab_size
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
+        self.vocab_size = config.vocab
         self.router_aux_loss_coef = config.router_aux_loss_coef
         self.num_experts = config.num_experts
         self.num_experts_per_tok = config.num_experts_per_tok

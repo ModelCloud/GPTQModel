@@ -179,7 +179,7 @@ class WhisperEncoder(WhisperPreTrainedModel):
         self.conv2 = nn.Conv1d(config.d_model, config.d_model, 3, stride=2, padding=1)
         self.embed_positions = nn.Embedding(config.max_source_positions, config.d_model)
         self.embed_positions.requires_grad_(False)
-        self.layers = nn.ModuleList(WhisperEncoderLayer(config, i) for i in range(config.encoder_layers))
+        self.layers = nn.ModuleList(WhisperEncoderLayer(config, i) for i in range(config.layers_hidden))
         self.layer_norm = nn.LayerNorm(config.d_model)
         self.gradient_checkpointing = False
         self.post_init()
@@ -209,7 +209,7 @@ class WhisperDecoder(WhisperPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.d_model, config.pad_token_id)
+        self.embed_tokens = nn.Embedding(config.vocab, config.d_model, config.pad_token_id)
         self.embed_positions = WhisperPositionalEmbedding(config.max_target_positions, config.d_model)
         self.layers = nn.ModuleList(WhisperDecoderLayer(config, i) for i in range(config.decoder_layers))
         self.layer_norm = nn.LayerNorm(config.d_model)
@@ -321,7 +321,7 @@ class WhisperForConditionalGeneration(_WhisperLM, WhisperGenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = WhisperModel(config)
-        self.proj_out = nn.Linear(config.d_model, config.vocab_size, bias=False)
+        self.proj_out = nn.Linear(config.d_model, config.vocab, bias=False)
         self.post_init()
 
     def freeze_encoder(self):
@@ -365,7 +365,7 @@ class WhisperForCausalLM(_WhisperLM, GenerationMixin):
         config.is_encoder_decoder = False
         super().__init__(config)
         self.model = WhisperDecoderWrapper(config)
-        self.proj_out = nn.Linear(config.d_model, config.vocab_size, bias=False)
+        self.proj_out = nn.Linear(config.d_model, config.vocab, bias=False)
         self.post_init()
 
     @can_return_tuple
@@ -385,7 +385,7 @@ class WhisperForAudioClassification(WhisperPreTrainedModel):
         super().__init__(config)
         self.encoder = WhisperEncoder(config)
         if config.use_weighted_layer_sum:
-            count = config.encoder_layers + 1
+            count = config.layers_hidden + 1
             self.layer_weights = nn.Parameter(torch.full((count,), 1 / count))
         self.projector = nn.Linear(config.d_model, config.classifier_proj_size)
         self.classifier = nn.Linear(config.classifier_proj_size, config.num_labels)

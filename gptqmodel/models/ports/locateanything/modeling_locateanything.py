@@ -11,10 +11,10 @@ import torch.nn.functional as F
 from torch import nn
 from transformers import initialization as init
 from transformers.modeling_outputs import CausalLMOutputWithPast
-from transformers.modeling_utils import PreTrainedModel
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 
+from ..model_entry import TypedPreTrainedModel
 from .configuration_locateanything import LocateAnythingConfig, normalize_attn_implementation
 from .generate_utils import handle_pattern, select_multi_position
 from .modeling_decoder import LocateAnythingQwen2ForCausalLM, LocateAnythingQwen3ForCausalLM
@@ -37,7 +37,7 @@ def _wrap_lora(module: nn.Module, rank: int, target_modules: list[str], task_typ
     return get_peft_model(module, lora_config)
 
 
-class LocateAnythingPreTrainedModel(PreTrainedModel):
+class LocateAnythingPreTrainedModel(TypedPreTrainedModel):
     config_class = LocateAnythingConfig
     config: LocateAnythingConfig
     base_model_prefix = "model"
@@ -181,7 +181,7 @@ class LocateAnythingForConditionalGeneration(LocateAnythingPreTrainedModel):
         logits = outputs.logits
         loss = None
         if labels is not None:
-            vocab_size = self.config.text_config.vocab_size
+            vocab_size = self.config.text_config.vocab
             shift_logits = logits[:, :-1].reshape(-1, vocab_size)
             shift_labels = labels[:, 1:].reshape(-1).to(shift_logits.device)
             loss = F.cross_entropy(shift_logits, shift_labels)

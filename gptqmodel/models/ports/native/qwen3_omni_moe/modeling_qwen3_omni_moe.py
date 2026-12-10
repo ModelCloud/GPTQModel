@@ -159,7 +159,7 @@ class Qwen3OmniMoeForConditionalGeneration(OmniGeneration, Qwen3OmniMoePreTraine
                 parts.append(prefix)
                 id_parts.append(prefix_ids)
         talker_ids = torch.cat(id_parts, dim=1)
-        vocab = cfg.text_config.vocab_size
+        vocab = cfg.text_config.vocab
         talker.setdefault(
             "suppress_tokens", [idx for idx in range(vocab - 1024, vocab) if idx != cfg.codec_eos_token_id]
         )

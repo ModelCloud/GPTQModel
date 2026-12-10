@@ -18,14 +18,15 @@ import math
 
 from huggingface_hub.dataclasses import strict
 
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
+
+from ...configuration import ModelingConfig
 
 
 @auto_docstring(checkpoint="openbmb/MiniCPM3-4B")
 @strict
-class MiniCPM3Config(PreTrainedConfig):
+class MiniCPM3Config(ModelingConfig):
     r"""
     kv_lora_rank (`int`, *optional*, defaults to 256):
         Rank of the low-rank KV projection in multi-head latent attention.

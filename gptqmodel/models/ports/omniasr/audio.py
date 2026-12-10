@@ -8,12 +8,13 @@ from torch.nn import functional as F
 from transformers.masking_utils import create_bidirectional_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPooling
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 
+from ..model_entry import TypedPreTrainedModel
 from .configuration import OmniASRAudioConfig
 
 
@@ -121,7 +122,7 @@ class EncoderLayer(GradientCheckpointingLayer):
         return x + self.dropout(self.feed_forward(self.final_layer_norm(x)))
 
 
-class OmniASRAudioModel(PreTrainedModel):
+class OmniASRAudioModel(TypedPreTrainedModel):
     config_class = OmniASRAudioConfig
     main_input_name = "input_values"
     _supports_sdpa = True
@@ -132,7 +133,7 @@ class OmniASRAudioModel(PreTrainedModel):
         super().__init__(config)
         self.subsampling = Subsampling(config)
         self.encode_positions = ConvPositions(config)
-        self.layers = nn.ModuleList(EncoderLayer(config) for _ in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(EncoderLayer(config) for _ in range(config.layers_hidden))
         self.layer_norm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.post_init()
 

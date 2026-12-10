@@ -19,10 +19,12 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
+
 
 @auto_docstring(checkpoint="MiniMaxAI/MiniMax-M3")
 @strict
-class MiniMaxM3VLTextConfig(PreTrainedConfig):
+class MiniMaxM3VLTextConfig(ModelingConfig):
     r"""
     dense_intermediate_size (`int`, *optional*, defaults to 12288):
         Intermediate size of the dense MLP used on layers whose `mlp_layer_types` entry is `"dense"`.
@@ -147,7 +149,7 @@ class MiniMaxM3VLTextConfig(PreTrainedConfig):
 # NOTE: can copy from qwen vision config!
 @auto_docstring(checkpoint="MiniMaxAI/MiniMax-M3")
 @strict
-class MiniMaxM3VLVisionConfig(PreTrainedConfig):
+class MiniMaxM3VLVisionConfig(ModelingConfig):
     r"""
     rope_parameters (`RopeParameters`, *optional*):
         Standard RoPE configuration for the vision tower's 3D rotary position embedding.
@@ -176,7 +178,7 @@ class MiniMaxM3VLVisionConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="MiniMaxAI/MiniMax-M3")
 @strict
-class MiniMaxM3VLConfig(PreTrainedConfig):
+class MiniMaxM3VLConfig(ModelingConfig):
     model_type = "minimax_m3_vl"
     sub_configs_defaults = {
         "text_config": MiniMaxM3VLTextConfig,

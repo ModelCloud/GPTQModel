@@ -3,7 +3,6 @@
 """CPM-Ant's prompt-conditioned decoder and segment-relative attention bias."""
 from torch import nn
 from transformers.cache_utils import DynamicCache
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.generation import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast
@@ -12,11 +11,12 @@ from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.cpmant_layers import CpmAntAttention, CpmAntLayer, build_backbone, decode
 
+from ..configuration import ModelingConfig
 from ..native.auto import NativePreTrainedModel
 from ..native.llama.modeling_llama import LlamaForCausalLM
 
 
-class CpmAntConfig(PreTrainedConfig):
+class CpmAntConfig(ModelingConfig):
     model_type = "cpmant"
     vocab_size: int = 30720
     hidden_size: int = 4096
@@ -75,7 +75,7 @@ class CpmAntForCausalLM(NativePreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.cpmant = CpmAntModel(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     @property

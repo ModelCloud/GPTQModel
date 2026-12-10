@@ -16,13 +16,14 @@ import math
 
 import numpy as np
 from huggingface_hub.dataclasses import strict
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
+
+from ..configuration import ModelingConfig
 
 
 @auto_docstring(checkpoint="swiss-ai/wavtokenizer-large-unify-40token")
 @strict
-class WavTokenizerConfig(PreTrainedConfig):
+class WavTokenizerConfig(ModelingConfig):
     r"""
     audio_channels (`int`, *optional*, defaults to 1):
         Number of channels in the audio data. Only mono (1) is supported.

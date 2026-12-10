@@ -100,9 +100,9 @@ class Glm4Model(DenseDecoderForward, Glm4PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
         self.embed_tokens = nn.Embedding(self.vocab_size, config.hidden_size, padding_idx=self.padding_idx)
-        self.layers = nn.ModuleList(Glm4DecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(Glm4DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Glm4RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Glm4RotaryEmbedding(config)
         self.gradient_checkpointing = False
@@ -118,7 +118,7 @@ class Glm4ForCausalLM(IndexedCausalLMForward, Glm4PreTrainedModel, GenerationMix
     def __init__(self, config):
         super().__init__(config)
         self.model = Glm4Model(config)
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
         self.post_init()
 

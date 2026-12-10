@@ -73,6 +73,8 @@ For sequential GPTQ, pass unpadded token-ID rows as `calibration_data` to `quant
 
 The standalone `nemotron_labs_diffusion` route converts Base and Instruct text checkpoints at 3B, 8B and 14B to weight-only INT4 AWQ GEMM or GPTQ v2. Conversion keeps the checkpoint's `encoder` and `diffusion_head` weight names and copies the published tokenizer assets. The 3B-Base and 8B-Base checkpoints use a shortened 4096-position rotary configuration. The same runtime accepts the extended-context releases. [Publisher model family](https://huggingface.co/collections/nvidia/nemotron-labs-diffusion) · [Pinned 3B-Base release](https://huggingface.co/nvidia/Nemotron-Labs-Diffusion-3B-Base/tree/4bd78816ba988ca8b71b8f432b00b682572b236c)
 
+For sequential GPTQ v2, supply unpadded token-ID rows through `calibration_data`. Calibration replays layers in the checkpoint's causal or bidirectional attention mode and accepts the model's mask token in diffusion calibration rows.
+
 Use `model.ar_generate(input_ids, max_new_tokens=32)` for causal generation or `model.generate(input_ids, max_new_tokens=32, block_length=8)` for block refinement. Both return the prompt and generated IDs together with the number of model evaluations reported by the sampler. The block sampler supports causal or bidirectional prompt context, confidence-based unmasking and optional thinking budgets. For continuous diffusion use `model.continuous_dispatch()` and submit token IDs with a per-request budget.
 
 ```mermaid
@@ -94,6 +96,8 @@ The optional self-speculation adapter remains outside this route.
 The standalone `nemotron_labs_diffusion_vlm` route converts the released 8B decoder to weight-only INT4 AWQ GEMM or GPTQ v2 and keeps the Pixtral vision tower and projector in floating point. Pass normalized `pixel_values`, integer `image_sizes` in height-width order, and token IDs with the expanded image placeholders (ID 19). The number of placeholder tokens per image is the product of its height and width in merged 28-pixel patches. The runtime consumes prepared tensors. The publisher documents image resizing, pixel normalization and prompt construction. [Pinned VLM release](https://huggingface.co/nvidia/Nemotron-Labs-Diffusion-VLM-8B/tree/adca93d16471c1e07d594ae444d23e1876f6b365)
 
 Use `model.generate(ids, max_new_tokens=32, steps=32, block_length=8, shift_logits=False, pixel_values=pixels, image_sizes=sizes)` for direct diffusion generation. Continuous dispatch accepts `pixel_values` and `image_sizes` as tensors in each request's `processor_inputs`. The vision tower runs once during prefill. Drafts and finalized blocks read that request's own paged KV. Text-only requests on the same checkpoint can reuse exact text prefills.
+
+Sequential GPTQ v2 also accepts prepared image samples in `calibration_data`. Each such sample contains `input_ids`, `pixel_values` and `image_sizes`. Calibration runs the floating-point Pixtral tower once per prepared sample and uses the resulting prompt embeddings to fit the decoder projections.
 
 ## Dream v0
 
@@ -445,6 +449,18 @@ Weight-only INT4 AWQ GEMM and GPTQ v2 cover 5,572 language projections in each r
 ## Gemma 4 media inputs
 
 Standalone `gemma4` accepts regular Gemma 4 processor outputs for image, video and audio conditioning. Image and video inputs use flattened RGB patches with two-axis patch positions. Audio inputs use batched mel spectrograms and their time masks. Pass the expanded `input_ids`, `mm_token_type_ids`, and corresponding media tensors to the model or as `processor_inputs` to continuous dispatch. Use the checkpoint's processor to prepare raw images, videos, and waveforms. The regular and Unified checkpoints have distinct media encoders and preprocessing contracts. The regular route currently supports the dense Gemma 4 text decoder.
+
+Gemma 4 and Gemma 4 Unified replace image, video, and audio placeholder IDs with the text configuration's padding ID before embedding. Text-only continuous dispatch uses the same substitution for prompt tokens and generated tokens while preserving the IDs returned to the caller. Prepared media enters the existing conditional prefill path.
+
+```mermaid
+flowchart LR
+    A[Queued token IDs] --> B{Prepared media}
+    B -->|No| C[Map placeholders to the text padding ID]
+    C --> D[Paged text decoder]
+    B -->|Yes| E[Conditional prefill with media]
+    E --> D
+    D --> F[Emit original sampled IDs]
+```
 
 ## Gemma 3n text, image, and audio
 
@@ -2196,13 +2212,15 @@ flowchart LR
 
 Packed verification covers reduced models and bounded subsets of released weights. The Solar Open 2 released shape inventory contains 47,019 tensors with SHA-256 `7d52b485b3108c3cecba8dff1b1ace109441c81c0165680a6b08533234d15467`. Kimi Linear Base and Instruct each have 20,493 tensors and share shape SHA-256 `135e270a6a14cc431b828823a8b0abe2d3155305c2b7121fc1546fd17b915c66`. A radix snapshot at Solar Open 2's released width includes 144 MiB of FP32 KDA matrices across its 36 recurrent layers. The dispatcher caps the number of retained snapshots with `max_prefix_pages`. [Solar Open 2](https://huggingface.co/upstage/Solar-Open2-250B/tree/9190fbe63a2ad8e17fc766ccceb36de7c66f004b) · [Kimi Linear Base](https://huggingface.co/moonshotai/Kimi-Linear-48B-A3B-Base/tree/dbe5e2512131accfd15c022abc096910e16e95ab) · [Kimi Linear Instruct](https://huggingface.co/moonshotai/Kimi-Linear-48B-A3B-Instruct/tree/919416f364ebe0eaf6733decbe0ad9f89b77001a)
 
-### Decode Kimi K3 text
+### Decode Kimi K3 text, images, and video
 
 `load_checkpoint` accepts Kimi K3's released compressed-tensors MXFP4 checkpoint for text decoding. It keeps the routed experts in packed E2M1 with one E8M0 scale per 32 values. The Torch reference path decodes bounded weight tiles during each projection. The remaining language weights use the selected activation dtype, with FP32 KDA state and the checkpoint's padded decay vectors trimmed after validating the zero tail.
 
-K3 combines KDA, gated NoPE MLA, SiTU latent experts, and block attention residuals. Each forward builds the residual bank across decoder layers. The generation cache retains the KDA memory and convolution history and paged latent MLA keys and values. Continuous dispatch supports interleaved text and radix reuse. At released dimensions, the 69 recurrent layers hold 414 MiB of FP32 memory matrices per request, before convolution history and attention pages. `max_prefix_pages` controls how many radix snapshots the dispatcher can retain.
+K3 combines KDA, gated NoPE MLA, SiTU latent experts, and block attention residuals. Each forward builds the residual bank across decoder layers. The generation cache retains the KDA memory and convolution history and paged latent MLA keys and values. Continuous dispatch supports interleaved text and radix reuse. At released dimensions, the 69 recurrent layers hold 414 MiB of FP32 memory matrices per request, before convolution history and attention pages. `max_prefix_pages` limits retained pages, and `max_prefix_state_bytes` limits retained recurrent snapshots.
 
-`quantize_checkpoint` can convert the released source to weight-only AWQ GEMM or GPTQ. It decodes the source experts by bounded row tiles and preserves tokenizer, processor and vision checkpoint data on export. This route serves text. MoonViT-V2 execution, activation-calibrated conversion, and the vendor's MXFP8 activation path have separate numerical requirements. The 96 released shard headers contain 497,220 tensors and 247,296 MXFP4 projections. [Pinned Kimi K3 release](https://huggingface.co/moonshotai/Kimi-K3/tree/f831ab66814297da540d832a5235f8e904f29d06)
+`quantize_checkpoint` can convert the released source to weight-only AWQ GEMM or GPTQ. It decodes the source experts by bounded row tiles and preserves tokenizer, processor and vision checkpoint data on export. Activation-calibrated conversion and the vendor's MXFP8 activation path have separate numerical requirements. The 96 released shard headers contain 497,220 tensors and 247,296 MXFP4 projections. [Pinned Kimi K3 release](https://huggingface.co/moonshotai/Kimi-K3/tree/f831ab66814297da540d832a5235f8e904f29d06)
+
+The released MoonViT-V2 tower and projector accept prepared `pixel_values` shaped as `[patches, channels, height, width]` and `grid_thws` with one time, height and width triple per image or video. Each media placeholder expands to the projected spatial features after temporal pooling. Direct cached decoding accepts either the original or expanded attention mask, followed by the new tokens. Pass the same prepared values as `processor_inputs` to continuous dispatch. Media requests keep private pages, and text requests still use the shared radix cache.
 
 The registered TrOCR, MVP, and BigBird-Pegasus causal heads can condition on prepared encoder hidden states. RoCBert accepts prompt-aligned shape and pronunciation IDs along with tokens, preserving those features for each request. GLM-4 MoE and Sarvam-30B use the released expert layouts, and Sarvam's fused source query, key, and value rows are read as bounded safetensors ranges. Youtu uses DeepSeek-style latent KV and a separate calibration group for each low-rank projection input.
 

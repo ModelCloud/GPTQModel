@@ -15,7 +15,7 @@
 # limitations under the License.
 """Ling 2.0 / 2.6 configuration, adapted from the sources pinned in README.md."""
 
-from transformers.configuration_utils import PretrainedConfig
+from ..configuration import ModelingConfig
 
 
 def is_native_hybrid(values):
@@ -26,7 +26,7 @@ def is_native_hybrid(values):
     )
 
 
-class BailingConfig(PretrainedConfig):
+class BailingConfig(ModelingConfig):
     model_type = "bailing_moe"
     keys_to_ignore_at_inference = ["cache"]
 

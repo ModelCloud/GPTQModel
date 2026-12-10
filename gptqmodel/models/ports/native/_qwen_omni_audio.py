@@ -111,7 +111,7 @@ class OmniAudioEncoder(Qwen2PreTrainedModel):
         self.positional_embedding = SinusoidsPositionEmbedding(config.max_source_positions, width)
         if not self.spatial_conv:
             self.audio_bos_eos_token = nn.Embedding(2, config.output_dim)
-        self.layers = nn.ModuleList(OmniAudioLayer(config) for _ in range(config.encoder_layers))
+        self.layers = nn.ModuleList(OmniAudioLayer(config) for _ in range(config.layers_hidden))
         self.ln_post = nn.LayerNorm(width)
         if self.spatial_conv:
             mid = config.downsample_hidden_size

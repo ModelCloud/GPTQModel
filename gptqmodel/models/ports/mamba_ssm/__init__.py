@@ -119,8 +119,8 @@ class MambaModel(FalconMambaPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embeddings = nn.Embedding(config.vocab_size, config.hidden_size)
-        self.layers = nn.ModuleList(MambaBlock(config, index, self.mixer) for index in range(config.num_hidden_layers))
+        self.embeddings = nn.Embedding(config.vocab, config.hidden_size)
+        self.layers = nn.ModuleList(MambaBlock(config, index, self.mixer) for index in range(config.layers_hidden))
         self.norm_f = FalconMambaRMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.gradient_checkpointing = False
         self.post_init()
@@ -153,7 +153,7 @@ class MambaForCausalLM(FalconMambaPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.backbone = self.backbone_class(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     def prepare_inputs_for_generation(self, input_ids, *, cache=None, attention_mask=None, use_cache=None,

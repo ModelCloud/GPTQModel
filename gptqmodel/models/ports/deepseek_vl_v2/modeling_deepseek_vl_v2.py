@@ -7,10 +7,10 @@ import torch
 import torch.nn.functional as F
 from einops import rearrange, repeat
 from torch import nn
-from transformers import PreTrainedModel
 from transformers.generation import GenerationMixin
 from transformers.utils.deprecation import deprecate_kwarg
 
+from ..model_entry import TypedPreTrainedModel
 from .configuration_deepseek_vl_v2 import DeepseekVLV2Config
 from .modeling_deepseek import DeepseekV2ForCausalLM
 from .siglip_vit import VisionTransformer
@@ -96,7 +96,7 @@ class MlpProjector(nn.Module):
         return self.layers(x)
 
 
-class DeepseekVLV2PreTrainedModel(PreTrainedModel):
+class DeepseekVLV2PreTrainedModel(TypedPreTrainedModel):
     config_class = DeepseekVLV2Config
     base_model_prefix = "deepseek_vl_v2"
     _no_split_modules = []

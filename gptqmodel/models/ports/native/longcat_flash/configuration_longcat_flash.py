@@ -17,14 +17,15 @@
 """LongCat Flash model configuration"""
 
 from huggingface_hub.dataclasses import strict
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
+
+from ...configuration import ModelingConfig
 
 
 @auto_docstring(checkpoint="meituan-longcat/LongCat-Flash-Chat")
 @strict
-class LongcatFlashConfig(PreTrainedConfig):
+class LongcatFlashConfig(ModelingConfig):
     r"""
     num_layers (`int`, *optional*, defaults to 28):
         Number of decoder layers. Each holds two attention sublayers, so
@@ -116,6 +117,10 @@ class LongcatFlashConfig(PreTrainedConfig):
     zero_expert_num: int = 256
     expert_ffn_hidden_size: int = 2048
     routed_scaling_factor: float = 6.0
+
+    @property
+    def layers_paired(self):
+        return self.num_layers
 
     @property
     def num_hidden_layers(self) -> int:

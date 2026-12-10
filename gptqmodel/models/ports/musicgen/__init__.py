@@ -5,7 +5,6 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers.cache_utils import DynamicCache, EncoderDecoderCache
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.generation import ClassifierFreeGuidanceLogitsProcessor, GenerationMixin, LogitsProcessorList
 from transformers.masking_utils import create_causal_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
@@ -17,11 +16,12 @@ from transformers.utils.output_capturing import capture_outputs
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.musicgen_inputs import MusicgenInputPreparation, musicgen_positions
 
+from ..configuration import ModelingConfig
 from ..native.auto import NativePreTrainedModel
 from ..native.bart.modeling_bart import BartAttention
 
 
-class MusicgenDecoderConfig(PreTrainedConfig):
+class MusicgenDecoderConfig(ModelingConfig):
     model_type = "musicgen_decoder"
     vocab_size: int = 2048
     hidden_size: int = 1024
@@ -89,9 +89,9 @@ class MusicgenDecoder(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.embed_tokens = nn.ModuleList(nn.Embedding(config.vocab_size + 1, config.hidden_size)
+        self.embed_tokens = nn.ModuleList(nn.Embedding(config.vocab + 1, config.hidden_size)
                                           for _ in range(config.num_codebooks))
-        self.layers = nn.ModuleList(MusicgenDecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(MusicgenDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.layer_norm = nn.LayerNorm(config.hidden_size)
         self.dropout = nn.Dropout(config.dropout)
 
@@ -164,7 +164,7 @@ class MusicgenForCausalLM(MusicgenInputPreparation, NativePreTrainedModel, Gener
     def __init__(self, config):
         super().__init__(config)
         self.model = self.backbone(config)
-        self.lm_heads = nn.ModuleList(nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_heads = nn.ModuleList(nn.Linear(config.hidden_size, config.vocab, bias=False)
                                       for _ in range(config.num_codebooks))
         self.post_init()
 
@@ -246,7 +246,7 @@ class MusicgenForCausalLM(MusicgenInputPreparation, NativePreTrainedModel, Gener
         loss = None
         if labels is not None:
             labels = labels.masked_fill(labels == self.config.pad_token_id, -100)
-            loss = torch.stack([F.cross_entropy(scores[:, i, -labels.shape[1]:].reshape(-1, self.config.vocab_size),
+            loss = torch.stack([F.cross_entropy(scores[:, i, -labels.shape[1]:].reshape(-1, self.config.vocab),
                                                  labels[:, :, i].reshape(-1)) for i in range(self.config.num_codebooks)]).mean()
         return CausalLMOutputWithCrossAttentions(logits=scores.flatten(0, 1), loss=loss, cache=out.cache,
                                                   hidden_states=out.hidden_states, attentions=out.attentions,

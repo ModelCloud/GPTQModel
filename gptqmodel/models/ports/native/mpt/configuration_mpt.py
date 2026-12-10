@@ -18,15 +18,16 @@
 from typing import Literal
 
 from huggingface_hub.dataclasses import strict
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
 
 from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 
+from ...configuration import ModelingConfig
+
 
 @auto_docstring(checkpoint="mosaicml/mpt-7b")
 @strict
-class MptAttentionConfig(PreTrainedConfig):
+class MptAttentionConfig(ModelingConfig):
     r"""
     attn_type (`str`, *optional*, defaults to `"multihead_attention"`):
         type of attention to use. Options: `"multihead_attention"`, `"multiquery_attention"`.

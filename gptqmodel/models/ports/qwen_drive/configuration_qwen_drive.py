@@ -9,12 +9,13 @@ Adapted from QwenLM/Qwen-Drive-1.0 at
 
 from copy import deepcopy
 
-from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
+from transformers.configuration_utils import SubConfigSpec
 
+from ..configuration import ModelingConfig
 from ..native.qwen3_5.configuration_qwen3_5 import Qwen3_5Config
 
 
-class QwenDriveConfig(PreTrainedConfig):
+class QwenDriveConfig(ModelingConfig):
     model_type = "qwen_drive"
     sub_configs_defaults = {"vlm_config": SubConfigSpec(Qwen3_5Config)}
 

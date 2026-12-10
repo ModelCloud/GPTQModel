@@ -27,7 +27,7 @@ from transformers.generation import GenerationMixin
 from transformers.modeling_flash_attention_utils import FlashAttentionKwargs
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutput, BaseModelOutputWithPooling
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.processing_utils import Unpack
 from transformers.utils import (
     ModelOutput,
@@ -43,6 +43,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.router_loss import masked_load_balancing_loss as load_balancing_loss_func
 
+from ..model_entry import TypedPreTrainedModel
 from ..native.qwen3.modeling_qwen3 import Qwen3Model
 from .configuration_interns1 import InternS1Config, InternS1VisionConfig
 from .text_interns1 import InternS1MoeModel
@@ -164,7 +165,7 @@ class InternS1VisionAttention(nn.Module):
         return output, attn_weights
 
 
-class InternS1VisionPreTrainedModel(PreTrainedModel):
+class InternS1VisionPreTrainedModel(TypedPreTrainedModel):
     config_class = InternS1VisionConfig
     base_model_prefix = "interns1_vision"
     main_input_name = "pixel_values"
@@ -427,8 +428,8 @@ class InternS1VisionEncoder(nn.Module):
     def __init__(self, config: InternS1VisionConfig) -> None:
         super().__init__()
         self.config = config
-        dpr = np.linspace(0.0, float(config.drop_path_rate), int(config.num_hidden_layers))
-        self.layer = nn.ModuleList([InternS1VisionLayer(config, dpr[idx]) for idx in range(config.num_hidden_layers)])
+        dpr = np.linspace(0.0, float(config.drop_path_rate), int(config.layers_hidden))
+        self.layer = nn.ModuleList([InternS1VisionLayer(config, dpr[idx]) for idx in range(config.layers_hidden)])
 
     def forward(self, hidden_states: torch.Tensor) -> BaseModelOutput:
         for layer_module in self.layer:
@@ -471,7 +472,7 @@ class InternS1VisionModel(InternS1VisionPreTrainedModel):
         return InternS1VisionModelOutputWithPooling(last_hidden_state=sequence_output)
 
 
-class InternS1PreTrainedModel(PreTrainedModel):
+class InternS1PreTrainedModel(TypedPreTrainedModel):
     config_class = InternS1Config
     base_model_prefix = ""
     supports_gradient_checkpointing = True
@@ -742,7 +743,7 @@ class InternS1CausalLMOutputWithPast(ModelOutput):
         loss (`torch.FloatTensor` of shape `(1,)`, *optional*, returned when `labels` is provided):
             Language modeling loss (for next-token prediction).
 
-        logits (`torch.FloatTensor` of shape `(batch_size, sequence_length, config.vocab_size)`):
+        logits (`torch.FloatTensor` of shape `(batch_size, sequence_length, config.vocab)`):
             Prediction scores of the language modeling head (scores for each vocabulary token before SoftMax).
 
         aux_loss (`torch.FloatTensor`, *optional*, returned when `labels` is provided):
@@ -792,7 +793,7 @@ class InternS1ForConditionalGeneration(InternS1PreTrainedModel, GenerationMixin)
     def __init__(self, config: InternS1Config):
         super().__init__(config)
         self.model = InternS1Model(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
 
         self.is_moe_model = self.model.is_moe_model
         self.post_init()
@@ -931,7 +932,7 @@ class InternS1ForConditionalGeneration(InternS1PreTrainedModel, GenerationMixin)
         loss = None
         if labels is not None:
             loss = self.loss_function(
-                logits=logits, labels=labels, vocab_size=self.config.text_config.vocab_size, **kwargs
+                logits=logits, labels=labels, vocab_size=self.config.text_config.vocab, **kwargs
             )
 
         aux_loss = None
