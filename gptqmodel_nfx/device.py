@@ -238,6 +238,12 @@ class NfxDeviceLinear(NativeLinear):
         return bits.view(torch.float64)
 
     def _prefill(self, x: torch.Tensor) -> torch.Tensor:
+        if self.dtype == torch.float64 and self.in_features * self.out_features >= 2**21:
+            from ._fp64_panels import packed_linear
+
+            return packed_linear(
+                x, self.packed, self.escapes, self.exp_base, self.bias, self.load_kernel().decode57_bits,
+            )
         return torch.nn.functional.linear(x, self.decode(), self.bias)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:

@@ -98,7 +98,7 @@ def test_auto_ada_prefill_dispatch_and_transient_weight(monkeypatch):
     linear = _cuda_fixedpoint.linear
 
     def track_weight(inputs, decoded, bias, **kwargs):
-        if kwargs.get("fixedpoint"):
+        if kwargs.get("fixedpoint", True):
             consumed.append((weakref.ref(decoded), decoded.shape[0]))
         return linear(inputs, decoded, bias, **kwargs)
 
@@ -137,10 +137,13 @@ def test_bounded_panels_input_and_bias_gradients():
     higher = torch.autograd.grad(grads[0].sum(), scale)
     higher_reference = torch.autograd.grad(reference[0].sum(), scale)
     torch.testing.assert_close(higher, higher_reference, atol=1e-10, rtol=1e-12)
+    tangent = torch.randn_like(x)
+    _, jvp = torch.func.jvp(layer, (x,), (tangent,))
+    torch.testing.assert_close(jvp, tangent @ w.cuda().T, atol=1e-10, rtol=1e-12)
 
 
 def test_fixedpoint_strided_destination_preserves_neighbours():
-    from gptqmodel_nfx._cuda_fixedpoint import _module
+    from gptqmodel_nfx._cuda_fixedpoint import _module, linear
 
     x = torch.randn(64, 128, device="cuda", dtype=torch.float64)
     w = torch.randn(63, 128, device=x.device, dtype=x.dtype)
@@ -152,3 +155,9 @@ def test_fixedpoint_strided_destination_preserves_neighbours():
     assert torch.all(destination[:, :2] == 123) and torch.all(destination[:, -2:] == 123)
     with pytest.raises(RuntimeError, match="disjoint"):
         _module().fixedpoint_mm(x, w, x[:, :63])
+    with pytest.raises(RuntimeError, match="disjoint"):
+        _module().fixedpoint_mm(x, w, torch._neg_view(destination[:, :63]))
+    with pytest.raises(RuntimeError, match="resolved"):
+        _module().fixedpoint_mm(torch._neg_view(x), w)
+    torch.testing.assert_close(linear(torch._neg_view(x), w, None), -(x @ w.T))
+    torch.testing.assert_close(linear(x, torch._neg_view(w), None), -(x @ w.T))

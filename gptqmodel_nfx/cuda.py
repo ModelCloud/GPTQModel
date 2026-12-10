@@ -102,7 +102,8 @@ class NfxCudaLinear(NfxDeviceLinear):
 
     def _prefill(self, x: torch.Tensor) -> torch.Tensor:
         if self.dtype == torch.float64:
-            from ._cuda_fixedpoint import linear, packed_linear
+            from ._cuda_fixedpoint import linear
+            from ._fp64_panels import packed_linear
 
             fixedpoint = self.fp64_mode == "fixedpoint" or (
                 self.fp64_mode == "auto"
@@ -114,7 +115,7 @@ class NfxCudaLinear(NfxDeviceLinear):
                 if self.in_features * self.out_features >= 2**21:
                     return packed_linear(
                         x, self.packed, self.escapes, self.exp_base, self.bias,
-                        self.load_kernel().decode57_bits, fixedpoint,
+                        self.load_kernel().decode57_bits, linear if fixedpoint else None,
                     )
                 return linear(x, self.decode(), self.bias, fixedpoint=fixedpoint)
         # Panel sizes measured on Ada at the 4096-wide prefill shapes.
