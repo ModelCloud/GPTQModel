@@ -28,7 +28,7 @@ class DeltaNetConfig(FlatConfigGroup):
             if type(value) is not int or value <= 0:
                 raise ValueError(f"DeltaNet {name} must be a positive integer")
 
-    def validate(self):
+    def validate_group(self):
         if self.value_heads % self.key_heads:
             raise ValueError("DeltaNet value heads must be a multiple of key heads")
 

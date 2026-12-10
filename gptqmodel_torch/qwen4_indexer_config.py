@@ -23,7 +23,7 @@ class Qwen4IndexerConfig(FlatConfigGroup):
         "indexer_compress_ratio": "compress_ratio",
     }
 
-    def validate(self):
+    def validate_group(self):
         # An entirely unset indexer is disabled; there is no geometry to validate yet.
         if all(value is None for value in vars(self).values()):
             return
@@ -45,10 +45,10 @@ class RoutedQwen4IndexerConfig(Qwen4IndexerConfig):
     # A routed standalone text export must explicitly enable its indexer.
     heads: int | None = None
 
-    def validate(self):
+    def validate_group(self):
         if self.heads is None:
             return
-        super().validate()
+        super().validate_group()
 
 
 @dataclass(frozen=True)

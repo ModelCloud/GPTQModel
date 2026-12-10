@@ -211,7 +211,7 @@ class Qwen4ExpTextConfig(GroupedConfigMixin, ModelingConfig):
             raise ValueError("moe_intermediate_size and shared_expert_intermediate_size must be > 0.")
         indexer = self.IndexerConfig.from_config(vars(self), "indexer")
         if any(value is not None for value in vars(indexer).values()):
-            indexer.validate()
+            indexer.validate_group()
             partial_rotary_factor = (self.rope_parameters or {}).get("partial_rotary_factor", 1.0)
             rotary_dim = int(self.head_dim * partial_rotary_factor)
             if rotary_dim > indexer.head_dim:

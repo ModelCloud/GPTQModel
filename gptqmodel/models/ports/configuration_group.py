@@ -26,7 +26,7 @@ class _GroupAttribute:
                 # Preserve the framework's error for an ambiguous global field.
                 getattr(obj, key)
         group = state[self.name]
-        group.validate()
+        group.validate_group()
         return group
 
     def __set__(self, obj, value):
