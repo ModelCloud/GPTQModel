@@ -138,8 +138,8 @@ class StandaloneNemotronH(HybridDecoder):
         )
         return settings
 
-    def normalize_checkpoint_index(self, index):
-        index = rename_checkpoint_prefixes(index, (("backbone.", "model."),), "Nemotron-H")
+    def normalize_checkpoint_index(self, index, *, prefix=""):
+        index = rename_checkpoint_prefixes(index, ((f"{prefix}backbone.", f"{prefix}model."),), "Nemotron-H")
         c = self.config
         return normalize_expert_index(
             index,
@@ -148,6 +148,7 @@ class StandaloneNemotronH(HybridDecoder):
             c["moe_intermediate_size"],
             "Nemotron-H",
             module="mixer",
+            layers=f"{prefix}model.layers",
             gated=False,
             inner_by_layer=self.expert_widths_by_layer,
         )

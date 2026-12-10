@@ -4,7 +4,6 @@
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 from transformers.generation import GenerationMixin
 from transformers.modeling_outputs import BaseModelOutputWithPooling, MultimodalCausalLMOutputWithPast
 from transformers.utils import torch_compilable_check
@@ -16,16 +15,6 @@ from gptqmodel_torch.activations import ACT2FN
 from ..auto import AutoModel, AutoModelForCausalLM, NativePreTrainedModel
 from ..nemotron_h.modeling_nemotron_h import NemotronHRMSNorm
 from .configuration_nemotron_h_omni import NemotronH_Omni_Reasoning_V3_Config
-
-
-def compute_retention_mask(video_embeds, num_tubelets, q):
-    frames = video_embeds.reshape(num_tubelets, -1, video_embeds.shape[-1])
-    change = 1 - F.cosine_similarity(frames[1:], frames[:-1], dim=-1)
-    scores = torch.cat((frames.new_full((1, frames.shape[1]), 255), change), dim=0).flatten()
-    keep = max(frames.shape[1], int(scores.numel() * (1 - q)))
-    return torch.zeros_like(scores, dtype=torch.bool).scatter_(
-        0, scores.argsort(descending=True, stable=True)[:keep], True
-    )
 
 
 class NemotronH_Omni_RMSNorm(NemotronHRMSNorm):

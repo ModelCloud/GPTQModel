@@ -11,10 +11,11 @@ import torch
 from transformers.modeling_outputs import BaseModelOutputWithPooling
 from transformers.utils import can_return_tuple
 
+from gptqmodel_torch.vision_patches import compute_retention_mask
+
 from ..native.nemotron_h_omni.modeling_nemotron_h_omni import (
     NemotronH_Omni_Reasoning_V3 as NativeOmni,
 )
-from ..native.nemotron_h_omni.modeling_nemotron_h_omni import compute_retention_mask
 from .configuration import NemotronOmniConfig
 
 

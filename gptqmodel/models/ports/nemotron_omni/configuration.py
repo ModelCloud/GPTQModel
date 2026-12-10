@@ -4,6 +4,8 @@
 
 from copy import deepcopy
 
+from gptqmodel_torch.radio_config import c_radio_config
+
 from ..native.nemotron_h.configuration_nemotron_h import NemotronHConfig
 from ..native.nemotron_h_omni.configuration_nemotron_h_omni import (
     NemotronH_Omni_Reasoning_V3_Config as NativeOmniConfig,
@@ -26,22 +28,7 @@ def _native_config(value, cls, allowed_types):
 def _radio_config(value, temporal_size):
     if isinstance(value, RadioConfig):
         return value
-    payload = deepcopy(value or {})
-    if "args" in payload:
-        payload.pop("model_type", None)
-        args = payload.pop("args") or {}
-        if args.get("model", "vit_huge_patch16_224") != "vit_huge_patch16_224":
-            raise ValueError("Unqualified legacy RADIO architecture in Nemotron Omni")
-        if any(payload.get(key) for key in ("adaptor_names", "adaptor_configs", "feature_normalizer_config",
-                                            "inter_feature_normalizer_config", "vitdet_window_size")):
-            raise ValueError("Legacy RADIO adaptors/normalizers/window attention require explicit qualification")
-        payload.update(
-            hidden_size=1280, num_hidden_layers=32, num_attention_heads=16, mlp_ratio=4.0,
-            max_img_size=payload.get("max_resolution", 2048),
-            num_cls_tokens=sum(bool(t.get("use_summary", True)) for t in args.get("teachers", [1, 2, 3])
-                               if isinstance(t, dict)) if args.get("teachers") else 3,
-            num_registers=args.get("register_multiple", 10) - 3,
-        )
+    payload = c_radio_config(deepcopy(value or {}))
     payload.setdefault("video_temporal_patch_size", temporal_size)
     return _native_config(payload, RadioConfig, {"radio"})
 
