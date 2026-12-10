@@ -36,7 +36,7 @@ The standalone `diffusion_gemma` route converts the tied BF16 DiffusionGemma che
 
 Pass token IDs to `model.generate(input_ids, max_new_tokens=256)`. It returns the prompt and completed canvases, rounding the requested budget up to a whole canvas as the publisher's sampler does. Supply prepared `pixel_values`, `image_position_ids` and `mm_token_type_ids` for image prompts. The converter copies the tokenizer and generation assets. Read the released `tokenizer.json` with standalone `load_tokenizer` after installing the compiled Tokenicer asset loader.
 
-Continuous dispatch uses `model.continuous_dispatch()`. Submit token IDs and a budget, plus per-request `processor_inputs` for an image prompt. The scheduler advances one encoder or denoiser pass per live cohort on each step and caps emitted tokens at the requested budget. The full-attention encoder KV grows in page-sized increments and sliding layers retain a bounded tail. Each canvas reads the committed cache and builds its own temporary keys until finalization.
+Continuous dispatch uses `model.continuous_dispatch()`. Submit token IDs and a budget, plus per-request `processor_inputs` for an image prompt. The scheduler advances one encoder or denoiser pass per live cohort on each step and caps emitted tokens at the requested budget. The encoder stores committed KV in pages. Full-attention layers retain the sequence and sliding layers retain a bounded tail. Complete text prompt pages can be reused through the dispatcher's bounded radix index, including across requests with different generation budgets. Image-conditioned encoder pages stay private to the request. Each canvas reads the committed pages and builds temporary keys until finalization.
 
 ```mermaid
 flowchart LR
@@ -48,7 +48,7 @@ flowchart LR
     E -->|More tokens requested| B
 ```
 
-This route still needs standalone raw-image preprocessing, activation-calibrated packing and cross-request radix reuse. The expanded release shapes and a reduced checkpoint with the original projection widths were verified separately.
+This route still needs standalone raw-image preprocessing and activation-calibrated packing. The expanded release shapes and a reduced checkpoint with the original projection widths were verified separately.
 
 ## Dream v0
 

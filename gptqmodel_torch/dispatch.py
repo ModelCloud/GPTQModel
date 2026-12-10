@@ -61,6 +61,30 @@ class _PrefixPageIndex(OrderedDict):
             parent.children += 1
 
 
+def _trim_window_pages(req, windows, page_size):
+    for layer, pages in req.window_pages.items():
+        first = max(0, req.position - windows[layer] + 1) // page_size
+        while pages and (oldest := next(iter(pages))) < first:
+            del pages[oldest]
+
+
+def _publish_prefix_page(prefix, req, page_size, end):
+    page_index = end // page_size - 1
+    slot = page_index - req.first_page
+    parent = req.pages[slot - 1] if slot else None
+    if parent is not None and not parent.indexed:
+        return
+    tokens = tuple(req.tokens[end - page_size : end])
+    if (page := prefix.lookup(parent, tokens)) is not None:
+        req.pages[slot] = page
+        req.sequence_state = page.sequence_state.copy()
+    elif prefix.reserve(parent):
+        page = req.pages[slot]
+        page.sequence_state = req.sequence_state.copy()
+        page.window_payloads = {layer: pages[page_index] for layer, pages in req.window_pages.items()}
+        prefix.publish(parent, tokens, page)
+
+
 @dataclass
 class _Request:
     tokens: list[int]
@@ -573,10 +597,7 @@ class ContinuousDispatch:
         return output
 
     def _release_old_pages(self, req):
-        for layer, pages in req.window_pages.items():
-            first = max(0, req.position - self.layer_windows[layer] + 1) // self.page_size
-            while pages and (oldest := next(iter(pages))) < first:
-                del pages[oldest]
+        _trim_window_pages(req, self.layer_windows, self.page_size)
         if self.sliding_window is None:
             return
         # Drop full pages before the next query's earliest visible key.
@@ -591,22 +612,7 @@ class ContinuousDispatch:
             req.first_page = first_page
 
     def _publish_page(self, req):
-        parent = req.pages[-2] if len(req.pages) > 1 else None
-        if parent is not None and not parent.indexed:
-            return
-        tokens = tuple(req.tokens[req.position - self.page_size : req.position])
-        if (page := self._prefix.lookup(parent, tokens)) is not None:
-            req.pages[-1] = page
-            req.sequence_state = page.sequence_state.copy()
-            return
-        if not self._prefix.reserve(parent):
-            return
-        page = req.pages[-1]
-        page.sequence_state = req.sequence_state.copy()
-        if self.layer_windows is not None:
-            index = req.position // self.page_size - 1
-            page.window_payloads = {layer: pages[index] for layer, pages in req.window_pages.items()}
-        self._prefix.publish(parent, tokens, page)
+        _publish_prefix_page(self._prefix, req, self.page_size, req.position)
 
 
 class ContinuousBatcher:
