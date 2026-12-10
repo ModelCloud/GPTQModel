@@ -21,9 +21,9 @@ from gptqmodel.quantization.config import AWQConfig
 
 
 CONFIGS = json.loads((Path(__file__).parents[1] / "fixtures/ports/codegen/upstream_configs.json").read_text())
-LINEARS = {"attn.qkv_proj", "attn.out_proj", "mlp.fc_in", "mlp.fc_out"}
-LAYER_KEYS = {"ln_1.weight", "ln_1.bias", "attn.qkv_proj.weight", "attn.out_proj.weight",
-              "mlp.fc_in.weight", "mlp.fc_in.bias", "mlp.fc_out.weight", "mlp.fc_out.bias"}
+LINEARS = {"attn.qkv", "attn.out", "mlp.up", "mlp.down"}
+LAYER_KEYS = {"input_layernorm.weight", "input_layernorm.bias", "attn.qkv.weight", "attn.out.weight",
+              "mlp.up.weight", "mlp.up.bias", "mlp.down.weight", "mlp.down.bias"}
 
 
 @pytest.mark.parametrize("name", CONFIGS)
@@ -38,7 +38,7 @@ def test_full_official_geometry_meta_ownership(name):
     assert wrapper.extract_layers_node() == ["transformer.h"]
     declared = {path for subset in wrapper.simple_layer_modules(config, None) for path in subset}
     assert declared == LINEARS
-    expected_keys = {"transformer.wte.weight", "transformer.ln_f.weight", "transformer.ln_f.bias", "lm_head.weight", "lm_head.bias"}
+    expected_keys = {"transformer.token_embedding.weight", "transformer.final_layernorm.weight", "transformer.final_layernorm.bias", "lm_head.weight", "lm_head.bias"}
     plan = wrapper.module_plan()
     for index, layer in enumerate(model.transformer.h):
         assert set(layer.state_dict()) == LAYER_KEYS
@@ -51,10 +51,10 @@ def test_full_official_geometry_meta_ownership(name):
                 assert owner in declared
             else:
                 assert "!" in spec.flags
-        for boundary in ("ln_1", "attn.qkv_proj", "attn.out_proj", "mlp.fc_in"):
+        for boundary in ("input_layernorm", "attn.qkv", "attn.out", "mlp.up"):
             assert "nosrc" in plan.find(boundary).flags
     assert set(model.state_dict()) == expected_keys
-    assert plan.find("attn.qkv_proj_fake") is None
+    assert plan.find("attn.qkv_fake") is None
 
 
 @pytest.mark.parametrize("partitions", [4, 8])
@@ -101,8 +101,8 @@ def test_awq_plain_quantization_reaches_every_supported_linear(monkeypatch, part
     for name, named in state.modules.items():
         assert named.state["q_scales"].numel() and named.state["q_zeros"].numel()
         assert not torch.equal(named.module.weight, original[f"{name}.weight"])
-    torch.testing.assert_close(layer.ln_1.weight, original["ln_1.weight"], rtol=0, atol=0)
-    torch.testing.assert_close(layer.ln_1.bias, original["ln_1.bias"], rtol=0, atol=0)
+    torch.testing.assert_close(layer.input_layernorm.weight, original["input_layernorm.weight"], rtol=0, atol=0)
+    torch.testing.assert_close(layer.input_layernorm.bias, original["input_layernorm.bias"], rtol=0, atol=0)
     with torch.inference_mode():
         after_logits = model(torch.tensor([[1, 7, 9, 3, 6]]), use_cache=False).logits
     assert after_logits.isfinite().all()

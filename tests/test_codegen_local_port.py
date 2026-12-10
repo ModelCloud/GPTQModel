@@ -29,6 +29,19 @@ from gptqmodel.utils.security import BYPASS_ENV
 CONFIGS = json.loads((Path(__file__).parent / "fixtures/ports/codegen/upstream_configs.json").read_text())
 
 
+def published_key(name):
+    """Map a canonical runtime key to the published CodeGen checkpoint key."""
+    return (
+        name.replace(".attn.qkv.", ".attn.qkv_proj.")
+        .replace(".attn.out.", ".attn.out_proj.")
+        .replace(".mlp.up.", ".mlp.fc_in.")
+        .replace(".mlp.down.", ".mlp.fc_out.")
+        .replace(".input_layernorm.", ".ln_1.")
+        .replace(".token_embedding.", ".wte.")
+        .replace(".final_layernorm.", ".ln_f.")
+    )
+
+
 def tiny_config(partitions=8, **kwargs):
     args = {"n_embd": 64, "n_head": 8, "n_layer": 2, "rotary_dim": 4, "n_inner": 96,
             "n_ctx": 32, "n_positions": 32, "vocab_size": 41, "bos_token_id": 1, "eos_token_id": 2,
@@ -43,7 +56,7 @@ def oracle_logits(model, ids, partitions, attention_mask=None):
     Does not call the port's partition, RoPE, attention or block helpers.
     """
     cfg = model.config
-    hidden = model.transformer.wte(ids)
+    hidden = model.transformer.token_embedding(ids)
     length = ids.shape[1]
     head_dim = cfg.n_embd // cfg.n_head
     positions = torch.arange(length, device=ids.device)
@@ -57,8 +70,8 @@ def oracle_logits(model, ids, partitions, attention_mask=None):
         return torch.cat((x[..., :rotary_dim] * cos + rotated * sin, x[..., rotary_dim:]), -1)
 
     for block in model.transformer.h:
-        norm = block.ln_1(hidden)
-        fused = torch.nn.functional.linear(norm, block.attn.qkv_proj.weight)
+        norm = block.input_layernorm(hidden)
+        fused = torch.nn.functional.linear(norm, block.attn.qkv.weight)
         q, v, k = [], [], []
         heads_per_partition = cfg.n_head // partitions
         for head in range(cfg.n_head):
@@ -79,12 +92,12 @@ def oracle_logits(model, ids, partitions, attention_mask=None):
             else:
                 scores = scores.masked_fill(~attention_mask[:, None, None, :].bool(), torch.finfo(scores.dtype).min)
         values = scores.softmax(-1).to(v.dtype) @ v
-        attention = torch.nn.functional.linear(values.transpose(1, 2).reshape(hidden.shape), block.attn.out_proj.weight)
-        mlp = torch.nn.functional.linear(norm, block.mlp.fc_in.weight, block.mlp.fc_in.bias)
+        attention = torch.nn.functional.linear(values.transpose(1, 2).reshape(hidden.shape), block.attn.out.weight)
+        mlp = torch.nn.functional.linear(norm, block.mlp.up.weight, block.mlp.up.bias)
         mlp = .5 * mlp * (1 + torch.tanh(math.sqrt(2 / math.pi) * (mlp + .044715 * mlp.pow(3))))
-        mlp = torch.nn.functional.linear(mlp, block.mlp.fc_out.weight, block.mlp.fc_out.bias)
+        mlp = torch.nn.functional.linear(mlp, block.mlp.down.weight, block.mlp.down.bias)
         hidden = attention + mlp + hidden
-    return model.lm_head(model.transformer.ln_f(hidden))
+    return model.lm_head(model.transformer.final_layernorm(hidden))
 
 
 @pytest.mark.parametrize("name", CONFIGS)
@@ -206,13 +219,13 @@ def test_full_model_numerics_and_layout_regression(partitions, rotary_dim, n_hea
         # The old default native load succeeds with identical key names/shapes,
         # but must fail the numerical oracle: this is the repaired regression.
         native = NativeCodeGenForCausalLM(NativeCodeGenConfig(**tiny_config(4, rotary_dim=rotary_dim, n_head=n_head, n_embd=8 * n_head).to_dict())).eval()
-        native.load_state_dict(model.state_dict(), strict=True)
+        native.load_state_dict({published_key(k): v for k, v in model.state_dict().items()}, strict=True)
         with torch.inference_mode():
             wrong = native(ids, attention_mask=mask, use_cache=False).logits
         assert (wrong - expected).abs().max() > .01
     else:
         native = NativeCodeGenForCausalLM(NativeCodeGenConfig(**model.config.to_dict())).eval()
-        native.load_state_dict(model.state_dict(), strict=True)
+        native.load_state_dict({published_key(k): v for k, v in model.state_dict().items()}, strict=True)
         with torch.inference_mode():
             torch.testing.assert_close(actual, native(ids, attention_mask=mask, use_cache=False).logits, rtol=0, atol=0)
 
@@ -237,10 +250,11 @@ def test_cache_generation_and_safetensors_roundtrips(tmp_path, partitions, dtype
     assert (tmp_path / "model.safetensors").exists()
     assert not list(tmp_path.glob("*.bin"))
     stored = load_file(tmp_path / "model.safetensors")
-    assert set(stored) == set(model.state_dict())
+    assert set(stored) == {published_key(key) for key in model.state_dict()}
     for key, tensor in model.state_dict().items():
-        assert stored[key].dtype == dtype
-        torch.testing.assert_close(stored[key], tensor, rtol=0, atol=0)
+        published = published_key(key)
+        assert stored[published].dtype == dtype
+        torch.testing.assert_close(stored[published], tensor, rtol=0, atol=0)
     restored = CodeGenQModel.loader.from_pretrained(tmp_path, dtype=dtype).eval()
     with torch.inference_mode():
         torch.testing.assert_close(restored(ids, use_cache=False).logits, full, rtol=0, atol=0)

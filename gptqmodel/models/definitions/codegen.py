@@ -15,6 +15,19 @@ class CodeGenQModel(BaseQModel):
 
     pre_lm_head_norm_module = "transformer.final_layernorm"
 
+    @classmethod
+    def checkpoint_key_for_save(cls, name: str) -> str:
+        """Emit the published ``qkv_proj``/``out_proj``/``fc_in``/``fc_out``/``wte``/``ln_f`` leaves."""
+        return (
+            name.replace(".attn.qkv.", ".attn.qkv_proj.")
+            .replace(".attn.out.", ".attn.out_proj.")
+            .replace(".mlp.up.", ".mlp.fc_in.")
+            .replace(".mlp.down.", ".mlp.fc_out.")
+            .replace(".input_layernorm.", ".ln_1.")
+            .replace(".token_embedding.", ".wte.")
+            .replace(".final_layernorm.", ".ln_f.")
+        )
+
     module_tree = [
         "transformer",
         "h",
@@ -27,6 +40,6 @@ class CodeGenQModel(BaseQModel):
             # non-sources below. AWQ uses plain quantization for both layouts.
             "input_layernorm": ("input_layernorm:!:nosrc",),
             "attn": ("qkv:0:nosrc", "out:1:nosrc"),
-            "mlp": ("fc_in:0:nosrc", "fc_out:1"),
+            "mlp": ("up:0:nosrc", "down:1"),
         }
     ]
