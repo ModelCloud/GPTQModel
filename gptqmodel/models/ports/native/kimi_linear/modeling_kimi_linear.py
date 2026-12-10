@@ -15,15 +15,19 @@ from transformers.modeling_outputs import MoeModelOutputWithPast
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
-from ..glm5_next.modeling_glm5_next import chunked_delta
+from gptqmodel_torch.nn import rms_norm
+
 from ..deepseek_v3.modeling_deepseek_v3 import (
     DeepseekV3Attention,
     DeepseekV3Experts,
     DeepseekV3MLP,
     DeepseekV3PreTrainedModel,
-    DeepseekV3RMSNorm as KimiLinearRMSNorm,
     DeepseekV3TopkRouter,
 )
+from ..deepseek_v3.modeling_deepseek_v3 import (
+    DeepseekV3RMSNorm as KimiLinearRMSNorm,
+)
+from ..glm5_next.modeling_glm5_next import chunked_delta
 from ..llama.modeling_llama import eager_attention_forward
 from ..mixtral.modeling_mixtral import MixtralForCausalLM
 from .configuration_kimi_linear import KimiLinearConfig
@@ -43,9 +47,7 @@ class KimiLinearRMSNormGated(nn.Module):
         self.activation = activation
 
     def forward(self, hidden_states, gate=None):
-        state = hidden_states.float()
-        state = state * torch.rsqrt(state.square().mean(-1, keepdim=True) + self.variance_epsilon)
-        state = state * self.weight.float()
+        state = rms_norm(hidden_states.float(), self.variance_epsilon) * self.weight.float()
         if gate is not None:
             state = state * gate.float().sigmoid()
         return state.to(hidden_states.dtype)
