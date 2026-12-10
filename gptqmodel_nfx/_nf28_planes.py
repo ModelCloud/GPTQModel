@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import torch
 
 from . import nf28
-from .core import encode_matrix
+from .core import encode_matrix, validate_escape_indices
 
 
 def _restore_outliers(high, low, table, tag):
@@ -70,6 +70,24 @@ class NF28Planes:
         return encode_matrix(self.decode(), nf28.SPEC, self.exp_base, chunk_groups=8192)
 
 
+def _slab_decoder(packed, escapes):
+    """Use the native byte decoder when the canonical buffers satisfy its ABI."""
+    if (not packed.is_cuda or not packed.is_contiguous() or packed.data_ptr() % 4 or not escapes.is_contiguous()
+            or packed.is_neg() or escapes.is_neg()):
+        return nf28.decode
+    if torch.version.hip:
+        from . import hip as backend
+    else:
+        from . import _ext as backend
+    if backend.available():
+        try:
+            return backend.load().decode28
+        except (RuntimeError, ImportError, OSError):
+            # The reference decoder also supports installations without a usable compiler.
+            pass
+    return nf28.decode
+
+
 def prepare_nf28_planes(
     packed: torch.Tensor, escapes: torch.Tensor, exp_base: int, n: int, k: int,
 ) -> NF28Planes | None:
@@ -84,6 +102,18 @@ def prepare_nf28_planes(
         return None
 
     device = packed.device
+    if packed.is_cuda and n % 64 == 0 and k % 64 == 0 and n * k < 2**31 and importlib.util.find_spec("triton"):
+        if torch.version.hip:
+            tiled = ((k, n) == (8192, 4096) and
+                     torch.cuda.get_device_properties(device).gcnArchName.split(":")[0] in ("gfx1200", "gfx1201"))
+        else:
+            tiled = torch.cuda.get_device_capability(device) == (8, 9)
+        if tiled:
+            from ._nf28_pack_tiles import prepare_tiles
+
+            planes = prepare_tiles(packed, escapes, exp_base, n, k)
+            if planes is not None:
+                return planes
     # Use signed int16 during preparation so indexed writes work on every torch backend.
     high = torch.empty((k, n), dtype=torch.int16, device=device)
     mid = torch.empty((k, n), dtype=torch.uint8, device=device)
@@ -95,21 +125,31 @@ def prepare_nf28_planes(
     outliers = []
     count = 0
 
-    for start in range(0, n, 64):
-        rows = slice(start, start + 64)
-        bits = nf28.decode(packed[rows], escapes, exp_base).view(torch.int32).T
+    decode = _slab_decoder(packed, escapes)
+    if decode is not nf28.decode:
+        # Native decode bounds-checks corrupt indices and substitutes zero. The packer rejects them.
+        validate_escape_indices(packed, len(escapes), nf28.SPEC)
+    # Keep temporary integer planes bounded as K grows. Paired output rows share each tail byte.
+    row_count = min(64, max(2, (65536 // k) & ~1)) if packed.is_cuda else 64
+    for start in range(0, n, row_count):
+        rows = slice(start, min(n, start + row_count))
+        slab = packed[rows]
+        bits = decode(slab, escapes, exp_base, rows.stop - start, k).view(torch.int32).T
         magnitude = bits & 0x7fffffff
         # [2^-26, 15] and zero fit the scaled FP16 split used by the WMMA kernel.
         safe &= ((magnitude == 0) | ((magnitude >= (101 << 23)) & (magnitude <= 0x41700000))).all()
         # Doubling the weight scale preserves the same normal FP16 interval for [2^-27, 7.5].
         safe_at_double_scale &= ((magnitude == 0) | ((magnitude >= (100 << 23)) & (magnitude <= 0x40f00000))).all()
         delta = (magnitude >> 23) - 2 * exp_base
+        del magnitude
         exceptional = (delta < 0) | (delta > 15)
         kk, nn = exceptional.nonzero(as_tuple=True)
+        del exceptional
         end = count + kk.numel()
         if end > 4096 and end * 8 >= n * k:
             return None
         upper = ((bits >> 16) & 0x8000) | ((delta & 15) << 11) | ((bits >> 12) & 2047)
+        del delta
         low = bits & 4095
         if end != count:
             locations.append((kk, nn + start, count))
@@ -121,6 +161,7 @@ def prepare_nf28_planes(
         high[:, rows] = upper.to(torch.int16)
         mid[:, rows] = (low >> 4).to(torch.uint8)
         tail[:, start // 2:(start + bits.shape[1]) // 2] = ((low[:, ::2] & 15) | ((low[:, 1::2] & 15) << 4)).byte()
+        del bits, upper, low
 
     tag = -1
     if count:
@@ -146,20 +187,7 @@ def prepare_nf28_planes(
                 high[kk, nn] = (first + (indices >> 12)).short()
     raw_outliers = torch.cat(outliers) if outliers else torch.empty(0, dtype=torch.int32, device=device)
     standard, doubled = torch.stack((safe, safe_at_double_scale)).tolist()
-    planes = NF28Planes(
+    return NF28Planes(
         high.view(torch.uint16), mid, tail, raw_outliers, tag, int(exp_base),
         standard or doubled, 4096 if standard else 8192,
     )
-    if device.type == "cuda":
-        if torch.version.hip:
-            tiled = (
-                planes.wmma_safe and (k, n) == (8192, 4096)
-                and torch.cuda.get_device_properties(device).gcnArchName.split(":")[0] in ("gfx1200", "gfx1201")
-            )
-        else:
-            tiled = torch.cuda.get_device_capability(device) == (8, 9)
-        if tiled:
-            from ._nf28_cuda_tiles import retile
-
-            return retile(planes)
-    return planes
