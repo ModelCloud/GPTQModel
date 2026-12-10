@@ -30,8 +30,7 @@ import time
 import pytest
 import torch
 
-from gptqmodel import BACKEND, GPTQModel
-from gptqmodel.models import loader as loader_module
+from gptqmodel import BACKEND, GPTQModel, _model_global_state
 from gptqmodel.models.loader import _ModelGlobalStateLock
 from gptqmodel.nn_modules.qlinear.torch import (
     TorchLinear,
@@ -85,7 +84,7 @@ def test_lazy_compile_takes_the_writer_side(monkeypatch):
     """The first call traces and must own the writer, not the shared reader."""
 
     lock = _RecordingLock()
-    monkeypatch.setattr(loader_module, "_MODEL_GLOBAL_STATE_LOCK", lock)
+    monkeypatch.setattr(_model_global_state, "_MODEL_GLOBAL_STATE_LOCK", lock)
 
     from torch._dynamo.backends.registry import lookup_backend
 
@@ -141,7 +140,7 @@ def test_eager_forward_waits_out_a_trace(tiny_model, monkeypatch):
     """
 
     lock = _ModelGlobalStateLock()
-    monkeypatch.setattr(loader_module, "_MODEL_GLOBAL_STATE_LOCK", lock)
+    monkeypatch.setattr(_model_global_state, "_MODEL_GLOBAL_STATE_LOCK", lock)
 
     trace_started = threading.Event()
     release_trace = threading.Event()
