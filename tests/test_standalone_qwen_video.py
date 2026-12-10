@@ -17,6 +17,7 @@ from tests.test_standalone_llama import _block_model_dependencies
 
 
 _PROMPT = "read <|vision_start|><|video_pad|><|vision_end|> here"
+_FAMILIES = ("qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_5", "sensenova_loop")
 
 
 def _frames(shape):
@@ -37,16 +38,20 @@ def _tokenizer():
                                    extra_special_tokens=special)
 
 
-def _oracle(timestamped, tokenizer, **metadata):
+def _oracle(family, tokenizer, **metadata):
     from transformers import (
         Qwen2_5_VLProcessor,
         Qwen2VLImageProcessor,
+        Qwen2VLProcessor,
         Qwen2VLVideoProcessor,
         Qwen3VLProcessor,
         Qwen3VLVideoProcessor,
     )
 
-    cls, video_cls = (Qwen3VLProcessor, Qwen3VLVideoProcessor) if timestamped else (Qwen2_5_VLProcessor, Qwen2VLVideoProcessor)
+    cls, video_cls = {
+        "qwen2_vl": (Qwen2VLProcessor, Qwen2VLVideoProcessor),
+        "qwen2_5_vl": (Qwen2_5_VLProcessor, Qwen2VLVideoProcessor),
+    }.get(family, (Qwen3VLProcessor, Qwen3VLVideoProcessor))
     return cls(tokenizer=tokenizer, image_processor=Qwen2VLImageProcessor(), video_processor=video_cls(**metadata))
 
 
@@ -58,20 +63,20 @@ def _expect(reference, text, clips, rates, options):
                      return_tensors="pt", **opts)
 
 
-@pytest.mark.parametrize("family", ("qwen2_5_vl", "qwen3_vl", "qwen3_5", "sensenova_loop"))
+@pytest.mark.parametrize("family", _FAMILIES)
 @pytest.mark.parametrize("sample", ({}, {"num_frames": 5, "do_sample_frames": True},
                                     {"do_sample_frames": False, "cap_pixels_per_frame": True, "max_video_tokens": 12}))
 def test_video_processor_matches_pinned_layout_and_ids(family, sample):
     from gptqmodel_torch.qwen_video import QwenVLVideoProcessor
 
-    timestamped = family != "qwen2_5_vl"
-    # These are the video settings at Qwen2.5-VL-7B-Instruct@cc594898,
+    timestamped = family not in {"qwen2_vl", "qwen2_5_vl"}
+    # These are the video settings at Qwen2-VL-2B-Instruct@1860c46f, Qwen2.5-VL-7B-Instruct@cc594898,
     # Qwen3-VL-8B-Instruct@0c351dd0, Qwen3.5-9B@c2022362, and SenseNova-Loop-9B@ca05fa02.
     metadata = ({"size": {"shortest_edge": 4096, "longest_edge": 25165824}, "patch_size": 16,
                      "image_mean": [0.5] * 3, "image_std": [0.5] * 3} if timestamped else
                 {"min_pixels": 3136, "max_pixels": 12845056, "patch_size": 14})
     tokenizer = _tokenizer()
-    reference = _oracle(timestamped, tokenizer, **metadata)
+    reference = _oracle(family, tokenizer, **metadata)
     processor = QwenVLVideoProcessor(tokenizer, {"model_type": family, "video_token_id": tokenizer.video_token_id,
                                                 "vision_config": {"patch_size": metadata["patch_size"]}}, metadata)
     clips = [_frames((9, 3, 59, 97)), _frames((11, 3, 103, 73)).flip(0)]
@@ -79,6 +84,7 @@ def test_video_processor_matches_pinned_layout_and_ids(family, sample):
     prompt = _PROMPT + " " + _PROMPT
     expected = _expect(reference, prompt, clips, rates, sample)
     actual = processor(prompt, videos=clips, source_fps=rates, **sample)
+    assert ("second_per_grid_ts" in actual) == ("second_per_grid_ts" in expected) == (family == "qwen2_5_vl")
     for key, value in actual.items():
         torch.testing.assert_close(value, expected[key], rtol=0, atol=0)
     if timestamped:
@@ -95,7 +101,7 @@ def test_timestamped_video_preserves_duplicates_when_sampling_past_clip_length()
     model = {"model_type": "qwen3_vl", "video_token_id": tokenizer.video_token_id, "vision_config": {}}
     metadata = {"size": {"shortest_edge": 4096, "longest_edge": 25165824}}
     processor = QwenVLVideoProcessor(tokenizer, model, metadata)
-    reference = _oracle(True, tokenizer, **metadata)
+    reference = _oracle(model["model_type"], tokenizer, **metadata)
     clip = _frames((3, 3, 31, 60))
     expected = _expect(reference, _PROMPT, [clip], [3], {"num_frames": 7})
     actual = processor(_PROMPT, videos=clip, source_fps=3, num_frames=7)
@@ -111,7 +117,7 @@ def test_timestamped_resize_uses_padded_clip_area_before_rounding():
     model = {"model_type": "qwen3_vl", "video_token_id": tokenizer.video_token_id, "vision_config": {}}
     metadata = {"size": {"shortest_edge": 4096, "longest_edge": 27200}, "do_sample_frames": False}
     processor = QwenVLVideoProcessor(tokenizer, model, metadata)
-    reference = _oracle(True, tokenizer, **metadata)
+    reference = _oracle(model["model_type"], tokenizer, **metadata)
     clip = _frames((5, 3, 192, 34))
     expected = _expect(reference, _PROMPT, [clip], [5], {})
     actual = processor(_PROMPT, videos=clip, source_fps=5)
@@ -122,7 +128,7 @@ def test_timestamped_resize_uses_padded_clip_area_before_rounding():
         torch.testing.assert_close(value, expected[key], rtol=0, atol=0)
 
 
-@pytest.mark.parametrize("family", ("qwen2_5_vl", "qwen3_vl", "qwen3_5", "sensenova_loop"))
+@pytest.mark.parametrize("family", _FAMILIES)
 def test_video_raw_frames_reach_packed_dispatch(tmp_path, family):
     pytest.importorskip("tokenicer_serialized")
     from tests.test_standalone_qwen2_vl import _source
@@ -144,7 +150,7 @@ def test_video_raw_frames_reach_packed_dispatch(tmp_path, family):
 
     # The tiny fixture contains a WordLevel tokenizer. Use its serialized backend directly.
     tokenizer = PreTrainedTokenizerFast(tokenizer_file=str(source / "tokenizer.json"), pad_token="<pad>", unk_token="<unk>")
-    reference = _oracle(family != "qwen2_5_vl", tokenizer, patch_size=2, temporal_patch_size=2, merge_size=2,
+    reference = _oracle(family, tokenizer, patch_size=2, temporal_patch_size=2, merge_size=2,
                         size={"shortest_edge": 16, "longest_edge": 256})
     expected = {}
     for key, clip, fps in (("first", frame, 4), ("second", other, 5)):

@@ -348,7 +348,7 @@ inputs = prepare(rendered_prompt, images=images)
 result = model(**{name: value.to(model.device) for name, value in inputs.items()})
 ```
 
-For continuous dispatch, pass the token IDs to `submit` and pass the patches, grid, and modality IDs in `processor_inputs`. The same prepared rows work with GPTQ calibration on families that expose a standalone media calibration plan. The processor supports Qwen2-VL, Qwen2.5-VL, Qwen3-VL, and Qwen3.5 image layouts, including the original Qwen2-VL releases with separate BPE and special-token assets. [Qwen2-VL processor](https://huggingface.co/Qwen/Qwen2-VL-2B-Instruct/blob/1860c46f12b7449d0f5b426a7474ab715342bc65/preprocessor_config.json) · [Qwen3.5 processor](https://huggingface.co/Qwen/Qwen3.5-0.8B/blob/2fc06364715b967f1860aea9cf38778875588b17/preprocessor_config.json)
+For continuous dispatch, pass the token IDs to `submit` and pass the patches, grid, and modality IDs in `processor_inputs`. The same prepared rows work with GPTQ calibration on families that expose a standalone media calibration plan. The processor supports Qwen2-VL, Qwen2.5-VL, Qwen3-VL, Qwen3.5 and SenseNova Loop, including the original Qwen2-VL releases with separate BPE and special-token assets. [Qwen2-VL processor](https://huggingface.co/Qwen/Qwen2-VL-2B-Instruct/blob/1860c46f12b7449d0f5b426a7474ab715342bc65/preprocessor_config.json) · [Qwen3.5 processor](https://huggingface.co/Qwen/Qwen3.5-0.8B/blob/2fc06364715b967f1860aea9cf38778875588b17/preprocessor_config.json) · [SenseNova Loop processor](https://huggingface.co/sensenova/SenseNova-Loop-9B/blob/ca05fa026b14e19a897afaa0c38d07809e84aabb/processor_config.json)
 
 ## Decode from InternVL image tiles and video frames
 
@@ -1422,7 +1422,7 @@ flowchart LR
     J --> K[Replay the packed loop before calibrating the suffix]
 ```
 
-Supply `pixel_values`, `image_grid_thw`, `pixel_values_videos`, `video_grid_thw`, and `mm_token_type_ids` as appropriate. Pass the same tensors as `processor_inputs` for continuous dispatch. The converter passes through the embedded `mtp.*` entries and dormant adaptive loop-gate data. Generation uses the configured fixed count. The route covers prepared media and unquantized KV. Raw-media preprocessing, speculative MTP generation, and the publisher's GGUF export remain outside this path. [Final release](https://huggingface.co/sensenova/SenseNova-Loop-9B/tree/ca05fa026b14e19a897afaa0c38d07809e84aabb) · [Preview](https://huggingface.co/sensenova/SenseNova-Loop-9B-Preview/tree/89d7970926e215f8da61726700cd026ccffbb6cb) · [AWQ release](https://huggingface.co/sensenova/SenseNova-Loop-9B-AWQ/tree/0ccc4290c3b6bd724183598d860ce8c795a9d412) · [LightLLM embedding reference](https://github.com/ModelTC/LightLLM/blob/a5216fb1e1ca1a50fc97595d9a1eccdb9bdf1896/lightllm/models/sensenova_loop/triton_kernel/awq.py)
+Supply `pixel_values`, `image_grid_thw`, `pixel_values_videos`, `video_grid_thw`, and `mm_token_type_ids` as appropriate. Use `QwenVLImageProcessor` for RGB stills and `QwenVLVideoProcessor` for decoded frames. Pass the prepared tensors as `processor_inputs` for continuous dispatch. The converter passes through the embedded `mtp.*` entries and dormant adaptive loop-gate data. Generation uses the configured fixed count and unquantized KV. [Final release](https://huggingface.co/sensenova/SenseNova-Loop-9B/tree/ca05fa026b14e19a897afaa0c38d07809e84aabb) · [Preview](https://huggingface.co/sensenova/SenseNova-Loop-9B-Preview/tree/89d7970926e215f8da61726700cd026ccffbb6cb) · [AWQ release](https://huggingface.co/sensenova/SenseNova-Loop-9B-AWQ/tree/0ccc4290c3b6bd724183598d860ce8c795a9d412) · [LightLLM embedding reference](https://github.com/ModelTC/LightLLM/blob/a5216fb1e1ca1a50fc97595d9a1eccdb9bdf1896/lightllm/models/sensenova_loop/triton_kernel/awq.py)
 
 ## MiniMax M2 text generation
 
@@ -2866,7 +2866,7 @@ The 62 pinned shard headers contain 76,108 physical entries. The target runs wit
 
 ## Prepare Qwen video frames without Transformers
 
-`QwenVLVideoProcessor` reads the local processor assets for Qwen2.5-VL, Qwen3-VL, Qwen3.5 and SenseNova Loop. It takes decoded uint8 RGB tensors with shape `[frames, channels, height, width]`. Provide the original frame rate for timing and supply one clip per video marker in an already rendered prompt. The processor produces `input_ids`, `attention_mask`, `mm_token_type_ids`, `pixel_values_videos` and `video_grid_thw` for the existing decoder and continuous dispatcher.
+`QwenVLVideoProcessor` reads the local processor assets for Qwen2-VL, Qwen2.5-VL, Qwen3-VL, Qwen3.5 and SenseNova Loop. It takes decoded uint8 RGB tensors with shape `[frames, channels, height, width]`. Provide the original frame rate for timing and supply one clip per video marker in an already rendered prompt. The processor produces `input_ids`, `attention_mask`, `mm_token_type_ids`, `pixel_values_videos` and `video_grid_thw` for the existing decoder and continuous dispatcher.
 
 ```python
 from gptqmodel_torch import load_checkpoint
@@ -2883,7 +2883,7 @@ dispatch.submit("video", prepared["input_ids"][0].tolist(), max_new_tokens=32,
 | Operation | Before | Current |
 | --- | --- | --- |
 | Sample, resize and pack decoded clips | Transformers video processor | Native frame sampling, Torch resize, and temporal patch packing |
-| Format Qwen2.5-VL timing | Transformers multimodal processor | One video token span and `second_per_grid_ts` from effective sampled FPS |
+| Format Qwen2-VL and Qwen2.5-VL timing | Transformers multimodal processor | One video token span per clip, with `second_per_grid_ts` for Qwen2.5-VL |
 | Format Qwen3-VL, Qwen3.5 and SenseNova timing | Transformers multimodal processor | Timestamped video groups encoded by Tokenicer |
 | Submit prepared video | Native dispatch with caller-supplied patches | Native dispatch with the same prepared tensor contract |
 
@@ -2893,10 +2893,10 @@ flowchart LR
     C[Local processor config and rendered prompt] --> B
     B --> D[Family-specific frame sampling and resize]
     D --> E[Shared spatial and temporal patch packing]
-    D --> F[Video span and effective FPS or timestamps]
+    D --> F[Contiguous video span or timestamped groups]
     F --> G[Tokenicer prompt IDs]
     E --> H[Prepared media dispatch]
     G --> H
 ```
 
-Qwen2.5 defaults to the supplied frames. Qwen3-VL, Qwen3.5 and SenseNova sample at 2 FPS by default and timestamp each temporal patch group. For Qwen2.5 sampling, pass `do_sample_frames=True` with `fps` or `num_frames`. To retain every supplied frame in a timestamped model, pass `do_sample_frames=False`. Video container decoding and variable-rate timestamps are outside this frame-tensor API. [Qwen2.5-VL](https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct/tree/cc594898137f460bfe9f0759e9844b3ce807cfb5) · [Qwen3-VL](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct/tree/0c351dd01ed87e9c1b53cbc748cba10e6187ff3b) · [Qwen3.5](https://huggingface.co/Qwen/Qwen3.5-9B/tree/c202236235762e1c871ad0ccb60c8ee5ba337b9a) · [SenseNova Loop](https://huggingface.co/sensenova/SenseNova-Loop-9B/tree/ca05fa026b14e19a897afaa0c38d07809e84aabb)
+Qwen2-VL and Qwen2.5-VL default to the supplied frames. To sample frames for those models, pass `do_sample_frames=True` with `fps` or `num_frames`. Qwen2-VL uses temporal grid indices for position IDs. Qwen2.5-VL uses `second_per_grid_ts` from the effective sampled FPS. Qwen3-VL, Qwen3.5 and SenseNova sample at 2 FPS by default and timestamp each temporal patch group. To retain every supplied frame in a timestamped model, pass `do_sample_frames=False`. Video container decoding and variable-rate timestamps are outside this frame-tensor API. [Qwen2-VL](https://huggingface.co/Qwen/Qwen2-VL-2B-Instruct/tree/1860c46f12b7449d0f5b426a7474ab715342bc65) · [Qwen2.5-VL](https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct/tree/cc594898137f460bfe9f0759e9844b3ce807cfb5) · [Qwen3-VL](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct/tree/0c351dd01ed87e9c1b53cbc748cba10e6187ff3b) · [Qwen3.5](https://huggingface.co/Qwen/Qwen3.5-9B/tree/c202236235762e1c871ad0ccb60c8ee5ba337b9a) · [SenseNova Loop](https://huggingface.co/sensenova/SenseNova-Loop-9B/tree/ca05fa026b14e19a897afaa0c38d07809e84aabb)

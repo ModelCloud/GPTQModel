@@ -16,7 +16,7 @@ from .vision_patches import aligned_image_size, frame_patch_rows
 _VIDEO_MARKER = "<|video_pad|>"
 _VISION_START, _VISION_END = "<|vision_start|>", "<|vision_end|>"
 _TIMESTAMPED = {"qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe", "sensenova_loop"}
-_MODELS = _TIMESTAMPED | {"qwen2_5_vl"}
+_MODELS = _TIMESTAMPED | {"qwen2_vl", "qwen2_5_vl"}
 
 
 def _frame_indices(total, source_fps, count, fps, minimum, maximum, temporal, *, timestamped):
@@ -76,6 +76,7 @@ class QwenVLVideoProcessor:
         if tokenizer.encode(_VIDEO_MARKER, add_special_tokens=False) != [self.video_token_id]:
             raise ValueError("Qwen-VL tokenizer and video_token_id disagree")
         self.timestamped = model["model_type"] in _TIMESTAMPED
+        self.emit_seconds_per_grid = model["model_type"] == "qwen2_5_vl"
         processor = "Qwen3VLVideoProcessor" if self.timestamped else "Qwen2VLVideoProcessor"
         if video.get("video_processor_type", processor) != processor:
             raise ValueError("Video preprocessing metadata does not match this Qwen model family")
@@ -184,13 +185,13 @@ class QwenVLVideoProcessor:
         expected = 0
         if clips:
             if sample and rate is not None and not self.timestamped and None in rates:
-                raise ValueError("Qwen2.5 video FPS sampling requires a source FPS")
+                raise ValueError("Qwen2-VL and Qwen2.5-VL video FPS sampling requires a source FPS")
             values = (self._clip(clip, 24 if original is None else _positive_float(original, "source_fps"),
                                  count, rate, sample, cap, video_tokens) for clip, original in zip(clips, rates, strict=True))
             patches, grids, replacements, seconds = zip(*values, strict=True)
             result["pixel_values_videos"] = patches[0] if len(patches) == 1 else torch.cat(patches)
             result["video_grid_thw"] = torch.tensor(grids, dtype=torch.long)
-            if not self.timestamped:
+            if self.emit_seconds_per_grid:
                 result["second_per_grid_ts"] = torch.tensor(seconds, dtype=torch.float32)
             expected = sum(math.prod(grid) // self.merge**2 for grid in grids)
             text = "".join(part + replacement for part, replacement in zip(segments[:-1], replacements, strict=True)) + segments[-1]
