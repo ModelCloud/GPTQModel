@@ -8,9 +8,11 @@ from torch.nn import functional as F
 
 from .activations import ACT2FN
 from .attention import eager_gqa
+from .dimensions import model_dimensions
 from .hybrid_decoder import HybridDecoder, _HybridCache
-from .inkling_checkpoint import inkling_head_width, normalize_inkling_index
+from .inkling_checkpoint import inkling_checkpoint_config, normalize_inkling_index
 from .inkling_ops import InklingRelativeLogits, InklingRouter, InklingSharedProjection, InklingShortResidual
+from .inkling_vocabulary import with_output_rows
 from .llama import _MLP, _Attention, _Layer, _positive_float, _positive_int, _RMSNorm, packed_linear
 from .llama_layers import GatedMLP
 from .mixtral import apply_experts
@@ -25,10 +27,11 @@ def _layer_schedule(config, name, count, default, choices):
 
 
 def inkling_text_config(config):
+    config = model_dimensions(config)
     if config.get("model_type") != "inkling_text":
         raise ValueError("Expected model_type='inkling_text'")
     cfg = {
-        "hidden_size": 6144, "layers_hidden": 66, "vocab": 201024,
+        "hidden_size": 6144, "layers_hidden": 66,
         "attention_heads": 64, "key_value_heads": 8, "head_dim": 128,
         "swa_attention_heads": 64, "swa_key_value_heads": 16, "swa_head_dim": 128,
         "d_rel": 16, "rel_extent": 1024, "log_scaling_n_floor": None, "log_scaling_alpha": 0.1,
@@ -72,9 +75,6 @@ def inkling_text_config(config):
         _positive_int(cfg["log_scaling_n_floor"], "log_scaling_n_floor")
     _positive_float(cfg["route_scale"], "route_scale")
     _positive_float(cfg["logits_mup_width_multiplier"], "logits_mup_width_multiplier")
-    limit = cfg.get("unpadded_vocab_size")
-    if limit is not None and (type(limit) is not int or not 0 < limit <= cfg["vocab"]):
-        raise ValueError("Invalid Inkling unpadded_vocab_size")
     return cfg
 
 
@@ -186,34 +186,39 @@ class _InklingLayer(_Layer):
 
 class _NormedEmbedding(nn.Embedding):
     def __init__(self, config):
-        super().__init__(config["vocab"], config["hidden_size"], padding_idx=config.get("pad_token_id"))
+        super().__init__(config["vocabulary"].embedding_rows, config["hidden_size"], padding_idx=config.get("pad_token_id"))
         self.embed_norm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
 
     def forward(self, ids):
         return self.embed_norm(super().forward(ids))
 
 
-class StandaloneInklingText(HybridDecoder):
+class InklingDecoder(HybridDecoder):
+    @staticmethod
+    def _output_projection(config):
+        return nn.Linear(config["hidden_size"], config["vocabulary"].output_rows, bias=False)
+
+
+class StandaloneInklingText(InklingDecoder):
     family = "inkling_text"
     final_norm_name = "norm"
     cache_class = _InklingCache
     layer_class = _InklingLayer
     auxiliary_tensor_prefixes = ("model.mtp.", "mtp.")
 
+    _token_embedding = staticmethod(_NormedEmbedding)
+
     def __init__(self, config, *, head_width=None):
-        super().__init__(inkling_text_config(config))
+        super().__init__(inkling_text_config(with_output_rows(config, head_width)))
         config = self.config
-        self.visible_vocab = config.get("unpadded_vocab_size") or config["vocab"]
-        self.model.embed_tokens = _NormedEmbedding(config)
-        self.lm_head = nn.Linear(config["hidden_size"], head_width or self.visible_vocab, bias=False)
-        self.tie_weights()
+        self.visible_vocab = config["vocabulary"].visible_tokens
         self.keep_in_fp32 = {
             f"model.layers.{i}.mlp.gate.global_scale" for i, kind in enumerate(config["mlp_layer_types"]) if kind == "sparse"
         } | {"e_score_correction_bias"}
 
     @classmethod
     def from_dense_index(cls, config, index):
-        return cls(config, head_width=inkling_head_width(config, index))
+        return cls(inkling_checkpoint_config(config, index))
 
     from_packed_index = from_dense_index
 

@@ -3,6 +3,7 @@
 """Translate a feature's flat checkpoint fields at the model config boundary."""
 
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import ClassVar
 
 
@@ -17,7 +18,7 @@ class FlatConfigGroup:
         nested = config.get(group_name, {})
         if isinstance(nested, cls):
             for wire, member in cls.wire_fields.items():
-                if wire in config and config[wire] != getattr(nested, member):
+                if wire in config and config[wire] != nested.checkpoint_value(wire):
                     raise ValueError(f"Conflicting {wire} and {group_name}.{member}")
             return nested
         if not isinstance(nested, Mapping):
@@ -35,8 +36,17 @@ class FlatConfigGroup:
         """Resolve group defaults after checkpoint and nested names have been reconciled."""
         return cls(**members)
 
+    def checkpoint_value(self, wire):
+        return getattr(self, self.wire_fields[wire])
+
+    def with_checkpoint_field(self, wire, value):
+        return replace(self, **{self.wire_fields[wire]: value})
+
     def to_checkpoint(self):
-        return {wire: getattr(self, member) for wire, member in self.wire_fields.items()}
+        return {wire: self.checkpoint_value(wire) for wire in self.wire_fields}
+
+    def constructor_options(self):
+        return self.to_checkpoint()
 
     @classmethod
     def translate(cls, config, group_name, *, checkpoint, source=None):

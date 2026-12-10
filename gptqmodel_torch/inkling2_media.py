@@ -72,7 +72,7 @@ class StandaloneInkling2(_ImageTokenDecoder):
         builder = self.text_class if index is None else lambda payload: self.text_class.from_dense_index(payload, index)
         decoder = self._attach_decoder(text, builder)
         self.image_token_id = config.get("image_token_id", 200054)
-        if type(self.image_token_id) is not int or not 0 <= self.image_token_id < decoder.arch.vocab:
+        if type(self.image_token_id) is not int or not 0 <= self.image_token_id < decoder.arch.vocabulary.embedding_rows:
             raise ValueError("Inkling 2 image_token_id must lie in the checkpoint vocabulary")
         self.model.vision_tower = Inkling2VisionCore(
             _vision_settings(config.get("vision_config") or {}, decoder.arch.hidden_size)

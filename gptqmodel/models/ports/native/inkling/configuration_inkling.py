@@ -16,15 +16,18 @@
 # coding=utf-8
 
 from huggingface_hub.dataclasses import strict
-
 from transformers.utils import auto_docstring
 
+from gptqmodel_torch.inkling_vocabulary import VocabularyConfig
+
 from ...configuration import ModelingConfig
+from ...configuration_group import GroupedConfigMixin
+from ...inkling_vocabulary import InklingCheckpointVocabulary
 
 
 @auto_docstring(checkpoint="thinkingmachines/Inkling")
 @strict
-class InklingTextConfig(ModelingConfig):
+class InklingTextConfig(InklingCheckpointVocabulary, GroupedConfigMixin, ModelingConfig):
     r"""
     unpadded_vocab_size (`int`, *optional*, defaults to `None`):
         Number of rows the checkpoint's unembedding matrix actually holds when the head is not padded to
@@ -69,6 +72,10 @@ class InklingTextConfig(ModelingConfig):
         Indices of the multi-token-prediction layers using sliding window attention. If `None`, every
         multi-token-prediction layer uses full attention.
     """
+
+    tie_word_embeddings = False
+    VocabularyConfig = VocabularyConfig
+    config_groups = {"vocabulary": VocabularyConfig}
 
     model_type = "inkling_text"
     base_config_key = "text_config"
@@ -244,7 +251,7 @@ class InklingVisionConfig(ModelingConfig):
     custom_intro="Top-level multimodal config (`InklingMMConfig` in the SGLang source).",
 )
 @strict
-class InklingConfig(ModelingConfig):
+class InklingConfig(InklingCheckpointVocabulary, ModelingConfig):
     r"""
     image_bos_token_id (`int`, *optional*, defaults to 200005):
         The beginning-of-image token index used to mark the start of image spans.
@@ -276,6 +283,9 @@ class InklingConfig(ModelingConfig):
             self.text_config.setdefault("mtp_local_layer_ids", mtp_config.get("local_layer_ids"))
 
         super().__post_init__(**kwargs)
+        # The multimodal model has an independent LM head even when its text config requests tying.
+        vocabulary = self.text_config.vocabulary
+        vars(self.text_config)["vocabulary"] = vocabulary.with_default_output_rows(vocabulary.visible_tokens)
         self.vision_config.text_hidden_size = self.text_config.hidden_size
         self.audio_config.text_hidden_size = self.text_config.hidden_size
 

@@ -8,6 +8,7 @@ from .deepseek_v41.engram_config import EngramConfig
 from .deltanet_config import AgnesDeltaNetConfig, DeltaNetConfig, LaraDeltaNetConfig, OlmoDeltaNetConfig
 from .gemma3n_altup_config import AltUpConfig
 from .gemma_ple_config import GemmaPleConfig
+from .inkling_vocabulary import INKLING_TEXT_TYPES, INKLING_VOCABULARIES
 from .nanbeige_ngram_config import NgramEmbeddingConfig
 from .qwen4_indexer_config import MoeQwen4IndexerConfig, Qwen4IndexerConfig, RoutedQwen4IndexerConfig
 from .qwen4_ple_config import QWEN4_TEXT_FAMILIES, QWEN4_TEXT_TYPES, checkpoint_qwen4_ple, normalize_qwen4_ple
@@ -146,6 +147,12 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
     delta_family = QWEN4_TEXT_TYPES.get(family, family) if "text_config" not in result else family
     if delta_family in _DELTA_NET_FAMILIES:
         _DELTA_NET_FAMILIES[delta_family].translate(result, "delta_net", checkpoint=checkpoint, source=source)
+    if family in INKLING_VOCABULARIES:
+        _move(result, "vocab", "vocab_size")
+        if source is not None and "vocab" in source:
+            source = source.copy()
+            _move(source, "vocab", "vocab_size")
+        INKLING_VOCABULARIES[family].translate(result, "vocabulary", checkpoint=checkpoint, source=source)
     layer_field = layer_field or _LAYER_FIELD.get(family, "num_hidden_layers")
     vocab_field = "padded_vocab_size" if family == "chatglm" else "vocab_size"
     if checkpoint:
@@ -223,6 +230,8 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
             child_parent = family
             if key == "text_config" and family == "deepseek_v41":
                 child_family = "deepseek_v41_text"
+            elif key == "text_config" and family in INKLING_TEXT_TYPES:
+                child_family = result[key].get("model_type", INKLING_TEXT_TYPES[family])
             elif key == "text_config" and family in ("gemma3n", "gemma4", "agnes", "qwen3_5", "qwen3_5_moe"):
                 child_family = result[key].get("model_type", family + "_text")
             elif key == "text_config" and family in QWEN4_TEXT_TYPES:
@@ -264,9 +273,16 @@ def checkpoint_dimensions(config, *, source=None):
     return _dimensions(config, True, source)
 
 
+def embedding_rows(config):
+    """Return the input embedding row count from a normalized decoder config."""
+    if config.get("model_type") in INKLING_VOCABULARIES:
+        return config["vocabulary"].embedding_rows
+    return config.get("vocab")
+
+
 def dispatch_vocab(config):
     """Read a normalized standalone mapping or the external generation framework ABI."""
-    return config["vocab"] if isinstance(config, dict) else config.vocab_size
+    return embedding_rows(config) if isinstance(config, dict) else config.vocab_size
 
 
 def dispatch_layers_hidden(config):

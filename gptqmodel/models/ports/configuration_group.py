@@ -3,7 +3,6 @@
 """Expose model-owned feature groups while retaining each family's checkpoint schema."""
 
 from copy import copy, deepcopy
-from dataclasses import replace
 from functools import wraps
 from typing import ClassVar
 
@@ -17,7 +16,7 @@ def _expand_groups(options, groups):
             continue
         nested = options.pop(name)
         if isinstance(nested, group):
-            values = nested.to_checkpoint()
+            values = nested.constructor_options()
         elif isinstance(nested, dict):
             by_member = {member: wire for wire, member in group.wire_fields.items()}
             unknown = nested.keys() - by_member.keys()
@@ -69,14 +68,14 @@ class _GroupAttribute:
 class _WireField:
     """Bridge published field access to the single runtime dataclass."""
 
-    def __init__(self, name, wire, member, default):
-        self.name, self.wire, self.member, self.default = name, wire, member, default
+    def __init__(self, name, wire, default):
+        self.name, self.wire, self.default = name, wire, default
 
     def __get__(self, obj, owner):
         if obj is not None:
             state = vars(obj)
             if self.name in state:
-                return getattr(state[self.name], self.member)
+                return state[self.name].checkpoint_value(self.wire)
             if self.wire in state:
                 return state[self.wire]
         if self.default is _MISSING:
@@ -89,7 +88,7 @@ class _WireField:
             # Family constructors normalize and validate their normal dataclass fields first.
             state[self.wire] = value
             return
-        state[self.name] = replace(state[self.name], **{self.member: value})
+        state[self.name] = state[self.name].with_checkpoint_field(self.wire, value)
         if self.wire in state.get("_omitted_group_fields", ()):
             omitted = state["_omitted_group_fields"].copy()
             del omitted[self.wire]
@@ -108,9 +107,10 @@ class GroupedConfigMixin:
         super().__init_subclass__(**kwargs)
         for name, group in cls.config_groups.items():
             setattr(cls, name, _GroupAttribute(name, group))
-            for wire, member in group.wire_fields.items():
+            for wire in group.wire_fields:
                 default = getattr(cls, wire, _MISSING)
-                setattr(cls, wire, _WireField(name, wire, member, default))
+                target = cls.attribute_map.get(wire, wire)
+                setattr(cls, target, _WireField(name, wire, default))
 
         init = cls.__init__
 

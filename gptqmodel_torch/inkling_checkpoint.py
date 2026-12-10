@@ -5,6 +5,7 @@
 import re
 
 from .checkpoint import CheckpointIndexView, InterleavedCheckpointRows, rename_checkpoint_keys, split_checkpoint_rows
+from .dimensions import model_dimensions
 from .mixtral import normalize_expert_index
 
 
@@ -14,16 +15,22 @@ _ORIGINAL_PROJECTIONS = {
 }
 
 
-def inkling_head_width(config, index):
+def inkling_checkpoint_config(config, index):
+    config = model_dimensions(config)
     text = config.get("text_config", config)
-    padded = text.get("vocab", 201024)
-    visible = text.get("unpadded_vocab_size") or padded
+    vocabulary = text["vocabulary"]
+    padded = vocabulary.embedding_rows
+    visible = vocabulary.visible_tokens
     head = index.refs.get("lm_head.weight") or index.refs.get("model.llm.unembed.weight")
     if head is None:
-        return padded if text.get("tie_word_embeddings") or config.get("tie_word_embeddings") else visible
-    if len(head.shape) != 2 or head.shape[0] not in (padded, visible):
-        raise ValueError("Inkling LM head does not match its padded or visible vocabulary")
-    return head.shape[0]
+        rows = padded if text.get("tie_word_embeddings") or config.get("tie_word_embeddings") else vocabulary.output_rows
+    else:
+        if len(head.shape) != 2 or head.shape[0] not in (padded, visible, vocabulary.output_rows):
+            raise ValueError("Inkling LM head does not match its padded or visible vocabulary")
+        rows = head.shape[0]
+    if rows != vocabulary.output_rows:
+        text["vocabulary"] = vocabulary.with_output_rows(rows)
+    return config
 
 
 def _canonical_name(name, backbone):

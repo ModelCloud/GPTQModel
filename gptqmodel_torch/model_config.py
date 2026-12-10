@@ -5,7 +5,8 @@
 
 import math
 
-from .dimensions import model_dimensions
+from .dimensions import embedding_rows, model_dimensions
+
 
 def rotary_parameters(config):
     """Resolve families where empty current parameters fall back to legacy scaling."""
@@ -384,7 +385,8 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         raise ValueError(f"Unsupported {title} decoder configuration")
     if config.get("pretraining_tp", 1) != 1:
         raise ValueError(f"Standalone{title} requires pretraining_tp=1")
-    for name in ("hidden_size", "intermediate_size", "layers_hidden", "attention_heads", "vocab"):
+    _positive_int(embedding_rows(config), "vocab")
+    for name in ("hidden_size", "intermediate_size", "layers_hidden", "attention_heads"):
         _positive_int(config.get(name), name)
     for name in ("attention_bias", "mlp_bias", "tie_word_embeddings"):
         if name in config and type(config[name]) is not bool:

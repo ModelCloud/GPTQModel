@@ -196,9 +196,9 @@ class Inkling2LoopTextModel(Inkling2LoopPreTrainedModel):
     def __init__(self, config: Inkling2LoopTextConfig):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab_size = config.vocabulary.embedding_rows
         self.embed_tokens = Inkling2LoopNormedEmbedding(
-            config.vocab, config.hidden_size, self.padding_idx, config.rms_norm_eps
+            config.vocabulary.embedding_rows, config.hidden_size, self.padding_idx, config.rms_norm_eps
         )
         layer_classes = {
             (False, False): Inkling2LoopSlidingDecoderLayer,
@@ -320,8 +320,8 @@ class Inkling2LoopForCausalLM(Inkling2LoopPreTrainedModel, GenerationMixin):
     def __init__(self, config: Inkling2LoopTextConfig):
         super().__init__(config)
         self.model = Inkling2LoopTextModel(config)
-        self.vocab_size = config.vocab
-        self.lm_head = nn.Linear(config.hidden_size, config.lm_head_size, bias=False)
+        self.vocab_size = config.vocabulary.embedding_rows
+        self.lm_head = nn.Linear(config.hidden_size, config.vocabulary.output_rows, bias=False)
         self.logit_softcap = Inkling2LoopSoftcap(config.final_logit_softcapping)
         self.post_init()
 
@@ -348,7 +348,7 @@ class Inkling2LoopForCausalLM(Inkling2LoopPreTrainedModel, GenerationMixin):
             **kwargs,
         )
         hidden_states = slice_logits_to_keep(outputs.last_hidden_state, logits_to_keep)
-        logits = self.lm_head(hidden_states)[..., : self.config.unpadded_vocab_size]
+        logits = self.lm_head(hidden_states)[..., : self.config.vocabulary.visible_tokens]
         logits = self.logit_softcap(logits.float())
         loss = None
         if labels is not None:
@@ -479,7 +479,7 @@ class Inkling2LoopForConditionalGeneration(Inkling2LoopPreTrainedModel, Generati
         super().__init__(config)
         self.model = Inkling2LoopModel(config)
         self.lm_head = nn.Linear(
-            config.text_config.hidden_size, config.text_config.lm_head_size, bias=False
+            config.text_config.hidden_size, config.text_config.vocabulary.output_rows, bias=False
         )
         self.logit_softcap = Inkling2LoopSoftcap(config.text_config.final_logit_softcapping)
         self.post_init()
@@ -516,7 +516,7 @@ class Inkling2LoopForConditionalGeneration(Inkling2LoopPreTrainedModel, Generati
             **kwargs,
         )
         hidden_states = slice_logits_to_keep(outputs.last_hidden_state, logits_to_keep)
-        logits = self.lm_head(hidden_states)[..., : self.config.text_config.unpadded_vocab_size]
+        logits = self.lm_head(hidden_states)[..., : self.config.text_config.vocabulary.visible_tokens]
         logits = self.logit_softcap(logits.float())
         loss = None
         if labels is not None:
