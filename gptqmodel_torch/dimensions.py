@@ -19,6 +19,7 @@ from .inkling_vocabulary import INKLING_TEXT_TYPES, INKLING_VOCABULARIES
 from .mimo_projection import MiMoProjectionConfig
 from .mla_config import LATENT_PROJECTION_FAMILIES, LatentProjectionConfig
 from .nanbeige_ngram_config import NgramEmbeddingConfig
+from .prophetnet_config import RelativePositionConfig as ProphetNetRelativePositionConfig
 from .qwen4_indexer_config import MoeQwen4IndexerConfig, Qwen4IndexerConfig, RoutedQwen4IndexerConfig
 from .qwen4_ple_config import QWEN4_TEXT_FAMILIES, QWEN4_TEXT_TYPES, checkpoint_qwen4_ple, normalize_qwen4_ple
 from .qwen_omni_audio_window import AudioWindowConfig as OmniAudioWindowConfig
@@ -262,6 +263,12 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
             VisionWindowConfig.translate(result, "attention_window", checkpoint=checkpoint, source=source)
     if family == "nanbeige":
         NgramEmbeddingConfig.translate(result, "ngram_embedding", checkpoint=checkpoint, source=source)
+    if family == "prophetnet":
+        _move(result, "buckets", "num_buckets")
+        if source is not None and "buckets" in source:
+            source = source.copy()
+            _move(source, "buckets", "num_buckets")
+        ProphetNetRelativePositionConfig.translate(result, "relative_position", checkpoint=checkpoint, source=source)
     if family == "reformer":
         for name in ("buckets", "hashes"):
             _move(result, name, "num_" + name)

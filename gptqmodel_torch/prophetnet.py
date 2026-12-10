@@ -46,8 +46,6 @@ class StandaloneProphetNet(_SourceDecoder):
             "decoder_ffn_dim": 4096,
             "max_position_embeddings": 512,
             "ngram": 2,
-            "buckets": 32,
-            "relative_max_distance": 128,
             "pad_token_id": 0,
             "use_cache": True,
             "dropout": 0.1,
@@ -71,15 +69,10 @@ class StandaloneProphetNet(_SourceDecoder):
             "max_position_embeddings",
             "vocab",
             "ngram",
-            "buckets",
         ):
             _positive_int(self.config[name], name)
-        if (
-            cfg.hidden_size % cfg.decoder_attention_heads
-            or cfg.buckets < 2
-            or cfg.relative_max_distance <= cfg.buckets // 2
-        ):
-            raise ValueError("Invalid ProphetNet attention dimensions or relative-position buckets")
+        if cfg.hidden_size % cfg.decoder_attention_heads:
+            raise ValueError("Invalid ProphetNet attention dimensions")
         self.supports_source = cfg.add_cross_attention
         self.tied_weights = cfg.tie_word_embeddings
         self.layer_windows = (None,) * cfg.decoder_layers

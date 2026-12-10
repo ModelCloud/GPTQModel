@@ -10,13 +10,16 @@ from transformers.cache_utils import Cache, DynamicCache, EncoderDecoderCache
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.utils import ModelOutput, can_return_tuple
 
+from gptqmodel_torch.prophetnet_config import RelativePositionConfig
 from gptqmodel_torch.prophetnet_layers import ProphetNetDecoder, ProphetNetLayer, decode_streams
 
 from ..configuration import ModelingConfig
+from ..configuration_group import GroupedConfigMixin
 from ..native.auto import NativePreTrainedModel
 
 
-class ProphetNetConfig(ModelingConfig):
+class ProphetNetConfig(GroupedConfigMixin, ModelingConfig):
+    config_groups = {"relative_position": RelativePositionConfig}
     model_type = "prophetnet"
     attribute_map = {"num_attention_heads": "num_decoder_attention_heads", "num_hidden_layers": "num_decoder_layers"}
     vocab_size: int = 30522
