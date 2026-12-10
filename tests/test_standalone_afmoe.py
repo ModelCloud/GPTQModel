@@ -82,7 +82,7 @@ def test_afmoe_router_bias_changes_ranking_and_keeps_fp32_weights(device):
     from gptqmodel_torch.afmoe import _AfmoeRouter
 
     config = {
-        "hidden_size": 8, "num_experts": 4, "num_experts_per_tok": 2,
+        "hidden_size": 8, "experts": 4, "experts_per_token": 2,
         "route_scale": 2.826, "score_func": "sigmoid", "route_norm": True,
     }
     router = _AfmoeRouter(config).to(device=device, dtype=torch.bfloat16)

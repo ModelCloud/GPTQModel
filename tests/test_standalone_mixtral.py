@@ -138,8 +138,8 @@ def test_mixtral_equal_router_scores_resolve_by_expert_index(device):
     config = {
         "hidden_size": 16,
         "intermediate_size": 16,
-        "num_local_experts": 4,
-        "num_experts_per_tok": 2,
+        "local_experts": 4,
+        "experts_per_token": 2,
         "quantization_config": {"quant_method": "awq"},
     }
     moe = SparseExpertMLP(config, 16).eval().to(device)

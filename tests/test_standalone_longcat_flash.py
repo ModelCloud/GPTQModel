@@ -61,7 +61,7 @@ def test_longcat_packed_decode(packed, tmp_path, device):
 def test_longcat_identity_routes_do_not_trigger_learned_experts():
     from gptqmodel_torch.longcat_flash import _LongcatMoE
 
-    config = {**_TINY, "n_routed_experts": 2, "moe_intermediate_size": 32, "num_experts_per_tok": 2}
+    config = {**_TINY, "n_routed_experts": 2, "moe_intermediate_size": 32, "experts_per_token": 2}
     moe = _LongcatMoE(config, None)
     hidden = torch.ones(1, 2, config["hidden_size"])
     router = moe.router
