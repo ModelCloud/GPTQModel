@@ -1107,6 +1107,35 @@ top-eight routing. The test crops retain 12 routed experts and 128 vocabulary
 rows. [Base checkpoint](https://huggingface.co/Kwai-Klear/Klear-46B-A2.5B-Base/tree/ffbbb37654c817052a9c0903747b6fdba1678dc9).
 [Instruct checkpoint](https://huggingface.co/Kwai-Klear/Klear-46B-A2.5B-Instruct/tree/ebb784451bc3981a46ea3c6a865c4eb2a6cf63d6).
 
+## Kimi K2.5 text and vision generation
+
+The `kimi_k25` route runs Kimi K2.5 from prepared image or video patches with the standalone Kimi K2 latent-attention decoder. MoonViT uses learned spatial positions, fixed frame positions, and attention within each image or clip. Temporal pooling keeps one language placeholder per merged spatial block. The vision tower and projector stay floating point.
+
+Convert the publisher checkpoint with `quantize_checkpoint(source, destination, group_size=32, checkpoint_format="gptq_v2")`. It transposes the stored INT4 expert words and scales into GPTQ v2 and writes the corresponding zero points and group indices. All expert values and the original floating tensors are preserved. Floating K2.5 checkpoints also support weight-only AWQ GEMM or GPTQ conversion and media-conditioned GPTQ calibration.
+
+| Operation | Before | Current |
+| --- | --- | --- |
+| Convert Kimi K2.5 publisher INT4 | Integrated model and compressed-tensors reader | Standalone GPTQ v2 conversion with exact expert grid values |
+| Decode prepared images and clips | Integrated vision-language model | Native MoonViT prefill and request-local paged latent KV |
+
+```mermaid
+flowchart LR
+    A[Publisher expert triples] --> B["publisher_expert_index"]
+    B --> C["pack_projection"]
+    C --> D["StandaloneKimiK25"]
+    E[Prepared pixels and visual grids] --> F["_MoonViT"]
+    F --> G["media_embeddings"]
+    G --> H["StandaloneKimiK2"]
+    D --> H
+    H --> I[Paged latent KV and text logits]
+    B --> J[Reject incompatible INT4 layout]
+    F --> K[Reject invalid patch geometry]
+```
+
+Image and video patches have shape `[patches, channels, height, width]`. Supply `pixel_values` and `image_grid_thw` for images, and `pixel_values_videos` and `video_grid_thw` for videos. The publisher format also accepts mixed patches and grids as `pixel_values` and `grid_thws` using the same media placeholder for images and clips. For continuous dispatch, pass the prepared tensors in `processor_inputs`. Text-only requests retain radix prefix reuse.
+
+The release contains 208,550 raw tensors across 64 shards, including 69,120 packed expert projections and 335 floating vision and projector tensors. Expert storage averages 4.500 bits per weight in the publisher format and 4.637 in GPTQ v2, including scales and layout metadata. The installed-wheel check uses one routed text layer, two released experts, one vision block, and the complete projector at their original widths. Raw media preprocessing and Kimi K3 checkpoint formats are outside this route. [Pinned Kimi K2.5 release](https://huggingface.co/moonshotai/Kimi-K2.5/tree/94b44e57fb4797fde1c1872bed70aef3c93a07f6)
+
 ## MiniMax M2 text generation
 
 The standalone `minimax_m2` route performs weight-only RTN conversion from local BF16 or released block-scaled FP8 safetensors. Pass `checkpoint_format="gemm"` for AWQ or `checkpoint_format="gptq_v2"` for GPTQ v2. The converter reads the FP8 codes and their FP32 inverse scales in bounded row tiles. It multiplies each tile in FP32, rounds to BF16, and packs the result into INT4. Use `load_checkpoint` for the resulting CPU or CUDA checkpoint and pass token IDs to the model or its continuous dispatcher.

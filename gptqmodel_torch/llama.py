@@ -798,6 +798,7 @@ _DECODERS = {
     "solar_open": (".glm4_moe", "StandaloneSolarOpen"),
     "sarvam_mla": (".deepseek", "StandaloneSarvamMLA"),
     "kimi_k2": (".deepseek", "StandaloneKimiK2"),
+    "kimi_k25": (".kimi_k25", "StandaloneKimiK25"),
     "kimi_linear": (".kimi_linear", "StandaloneKimiLinear"),
     "laguna": (".laguna", "StandaloneLaguna"),
     "codegen": (".classic_gpt", "StandaloneCodeGen"),
