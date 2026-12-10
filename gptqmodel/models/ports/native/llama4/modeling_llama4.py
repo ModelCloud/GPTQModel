@@ -7,31 +7,56 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from torch.nn import functional as F
-from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.llama4_layers import Llama4Router, Llama4TextMLP, apply_rotary_emb
-from gptqmodel_torch.llama4_vision import (
-    Llama4MultiModalProjector, Llama4UnfoldConvolution, Llama4VisionAttention as SharedVisionAttention,
-    Llama4VisionEncoderLayer as SharedVisionEncoderLayer, Llama4VisionMLP as Llama4VisionMLP,
-    Llama4VisionMLP2 as Llama4VisionMLP2, Llama4VisionPixelShuffleMLP, Llama4VisionRotaryEmbedding,
-    pixel_shuffle as pixel_shuffle, reshape_for_broadcast as reshape_for_broadcast,
-    vision_apply_rotary_emb as vision_apply_rotary_emb,
-)
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_chunked_causal_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import (
-    BaseModelOutput, BaseModelOutputWithPooling, MoeCausalLMOutputWithPast,
-    MoeModelOutputWithPast, MultimodalCausalLMOutputWithPast,
+    BaseModelOutput,
+    BaseModelOutputWithPooling,
+    MoeCausalLMOutputWithPast,
+    MoeModelOutputWithPast,
+    MultimodalCausalLMOutputWithPast,
 )
 from transformers.modeling_rope_utils import dynamic_rope_update
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils import can_return_tuple
 from transformers.utils.generic import merge_with_config_defaults
-from transformers.utils.output_capturing import capture_outputs, OutputRecorder
+from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
-from ..llama.modeling_llama import LlamaRMSNorm, LlamaRotaryEmbedding, eager_attention_forward, repeat_kv
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.llama4_layers import Llama4Router, Llama4TextMLP, apply_rotary_emb
+from gptqmodel_torch.llama4_vision import (
+    Llama4MultiModalProjector,
+    Llama4UnfoldConvolution,
+    Llama4VisionPixelShuffleMLP,
+    Llama4VisionRotaryEmbedding,
+)
+from gptqmodel_torch.llama4_vision import (
+    Llama4VisionAttention as SharedVisionAttention,
+)
+from gptqmodel_torch.llama4_vision import (
+    Llama4VisionEncoderLayer as SharedVisionEncoderLayer,
+)
+from gptqmodel_torch.llama4_vision import (
+    Llama4VisionMLP as Llama4VisionMLP,
+)
+from gptqmodel_torch.llama4_vision import (
+    Llama4VisionMLP2 as Llama4VisionMLP2,
+)
+from gptqmodel_torch.llama4_vision import (
+    pixel_shuffle as pixel_shuffle,
+)
+from gptqmodel_torch.llama4_vision import (
+    reshape_for_broadcast as reshape_for_broadcast,
+)
+from gptqmodel_torch.llama4_vision import (
+    vision_apply_rotary_emb as vision_apply_rotary_emb,
+)
+from gptqmodel_torch.nn import rms_norm
+
 from ..auto import NativePreTrainedModel
+from ..llama.modeling_llama import LlamaRMSNorm, LlamaRotaryEmbedding, eager_attention_forward, repeat_kv
 from .configuration_llama4 import Llama4Config, Llama4TextConfig, Llama4VisionConfig
 
 
@@ -57,8 +82,7 @@ class Llama4TextWeightlessRMSNorm(nn.Module):
         self.variance_epsilon = eps
 
     def forward(self, x):
-        fp = x.float()
-        return (fp * torch.rsqrt(fp.square().mean(-1, keepdim=True) + self.variance_epsilon)).to(x.dtype)
+        return rms_norm(x, self.variance_epsilon)
 
 
 class Llama4TextL2Norm(Llama4TextWeightlessRMSNorm):
