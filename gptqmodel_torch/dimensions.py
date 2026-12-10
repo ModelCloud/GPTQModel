@@ -238,6 +238,12 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
     if family == "nanbeige":
         NgramEmbeddingConfig.translate(result, "ngram_embedding", checkpoint=checkpoint, source=source)
     if family == "reformer":
+        for name in ("buckets", "hashes"):
+            _move(result, name, "num_" + name)
+        if source is not None and ("buckets" in source or "hashes" in source):
+            source = source.copy()
+            for name in ("buckets", "hashes"):
+                _move(source, name, "num_" + name)
         for name, group in REFORMER_CONFIG_GROUPS.items():
             group.translate(result, name, checkpoint=checkpoint, source=source)
     if family == "deepseek_v41_text":
