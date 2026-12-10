@@ -62,7 +62,6 @@ from .util import (
     auto_config,
     config_path,
     custom_tokenizer_class_ref,
-    tokenizer_class_name,
     tokenizer_special_token_overrides,
 )
 
@@ -466,24 +465,18 @@ class Tokenicer():
     @staticmethod
     def _declared_tokenizer_class(pretrained_model_name_or_path, load_kwargs=None) -> Optional[str]:
         # The tokenizer class the checkpoint asks for in `tokenizer_config.json`, or `None`.
-        if load_kwargs:
-            metadata = _tokenizer_metadata(pretrained_model_name_or_path, "tokenizer_config.json", **load_kwargs)
-            name = metadata.get("tokenizer_class")
-            return name if isinstance(name, str) and name else None
-        if not isinstance(pretrained_model_name_or_path, str):
+        if load_kwargs is None:
+            load_kwargs = {}
+        if not isinstance(pretrained_model_name_or_path, (str, os.PathLike)):
             return None
-
-        if os.path.isdir(pretrained_model_name_or_path):
-            return tokenizer_class_name(pretrained_model_name_or_path)
 
         try:
-            from transformers.models.auto.tokenization_auto import get_tokenizer_config
-
-            tokenizer_config = get_tokenizer_config(pretrained_model_name_or_path)
+            tokenizer_config = _tokenizer_metadata(
+                pretrained_model_name_or_path,
+                "tokenizer_config.json",
+                **load_kwargs,
+            )
         except Exception:
-            return None
-
-        if not isinstance(tokenizer_config, dict):
             return None
 
         tokenizer_cls_name = tokenizer_config.get("tokenizer_class")
