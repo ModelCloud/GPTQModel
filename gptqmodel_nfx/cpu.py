@@ -167,7 +167,8 @@ class NfxCpuLinear(NativeLinear):
             raise ValueError("expected CPU activations with final dimension equal to in_features")
         shape = (*x.shape[:-1], self.out_features)
         x = x.reshape(-1, self.in_features).contiguous()
-        if x.shape[0] >= 256:
+        full_precision = self.dtype == torch.float64 or torch.get_float32_matmul_precision() == "highest"
+        if x.shape[0] >= 256 and full_precision and not self.force_scalar:
             with torch.autocast("cpu", enabled=False):
                 return torch.nn.functional.linear(x, self.decode(), self.bias).reshape(shape)
         bias = self.bias

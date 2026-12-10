@@ -76,6 +76,22 @@ NFX_DEVICE uint32_t nfx_escape_index(const uint8_t* g) {
   return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+// Bounds travel with the table so even a corrupt packed group cannot address
+// storage outside the tensor. Emit zero bits for an invalid escape row.
+template <typename T>
+struct NfxEscapes {
+  const T* data;
+  int64_t rows;
+
+  NFX_DEVICE void decode(const uint8_t* group, T* out) const {
+    const uint32_t index = nfx_escape_index(group);
+#pragma unroll
+    for (int i = 0; i < NFX_GROUP; ++i) {
+      out[i] = index < rows ? data[static_cast<uint64_t>(index) * NFX_GROUP + i] : 0;
+    }
+  }
+};
+
 /*
  * Decode one NF28 group to eight float32 bit patterns.
  * ``escapes`` may be null when the caller knows the matrix has no escapes.
@@ -104,7 +120,7 @@ NFX_DEVICE void nfx_decode_group28(const uint8_t* g, uint32_t exp_base, const ui
 }
 
 /* Decode one NF57 group to eight float64 bit patterns. */
-NFX_DEVICE void nfx_decode_group57(const uint8_t* g, uint32_t exp_base, const uint64_t* escapes,
+NFX_DEVICE void nfx_decode_group57(const uint8_t* g, uint32_t exp_base, NfxEscapes<uint64_t> escapes,
                                    uint64_t* out8) {
   uint64_t meta[NFX_GROUP];
   uint64_t mant[NFX_GROUP];
@@ -115,8 +131,7 @@ NFX_DEVICE void nfx_decode_group57(const uint8_t* g, uint32_t exp_base, const ui
     if (meta[i] != 0ull) escaped = false;
   }
   if (escaped) {
-    const uint32_t idx = nfx_escape_index(g);
-    for (uint32_t i = 0; i < NFX_GROUP; ++i) out8[i] = escapes[(uint64_t)idx * NFX_GROUP + i];
+    escapes.decode(g, out8);
     return;
   }
   for (uint32_t i = 0; i < NFX_GROUP; ++i) {
