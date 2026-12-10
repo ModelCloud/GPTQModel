@@ -102,6 +102,6 @@ class NF57Linear(torch.nn.Module):
 
 
 def storage_bytes(packed: torch.Tensor, escapes: torch.Tensor) -> int:
-    """Total bytes held by a packed NF57 matrix, excluding the one-byte base."""
+    """Count the NF57 main stream and escapes in bytes, excluding metadata."""
 
     return _storage_bytes(packed, escapes, SPEC)

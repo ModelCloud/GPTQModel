@@ -130,8 +130,13 @@ def test_base_search_matches_brute_force(spec):
     assert int(counts.min()) <= int(counts[choose_exp_base(groups, spec)])
 
 
-def test_storage_bytes_accounting():
-    weight = torch.randn(16, 64, dtype=torch.float32)
-    packed, escapes, _ = encode_matrix(weight, FP32)
-    expected = packed.numel() + escapes.numel() * 4 + 1
-    assert storage_bytes(packed, escapes, FP32) == expected
+@pytest.mark.parametrize("spec, packed_bytes, escape_bytes", [(FP32, 28, 32), (FP64, 57, 64)])
+def test_storage_bytes_accounting(spec, packed_bytes, escape_bytes):
+    weight = torch.ones((2, GROUP), dtype=spec.dtype)
+    packed, escapes, _ = encode_matrix(weight, spec)
+    assert storage_bytes(packed, escapes, spec) == 2 * packed_bytes
+
+    weight[0, 0] = 2.0**-20
+    packed, escapes, _ = encode_matrix(weight, spec)
+    assert escapes.shape == (1, GROUP)
+    assert storage_bytes(packed, escapes, spec) == 2 * packed_bytes + escape_bytes

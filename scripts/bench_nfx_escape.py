@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Measure NFXX escape rate vs. exponent-delta width.
 
-NF12 uses a 4-bit exponent delta.  For FP32/FP64 the same choice gives 28/57
-bits per value.  A 3-bit delta saves one nominal bit but escapes far more
-groups, and each escape costs a full raw value in the side table, so the
-effective bytes/value is worse.  This script prints that tradeoff.
+NF12 uses a 4-bit exponent delta. For FP32 and FP64 the same choice gives
+28 and 57 nominal bits per weight. A narrower delta can create more escaped
+groups. Each adds eight raw weights to the escape table. The reported payload
+bits per weight include the escape table and exclude metadata.
 
 Run: ``python scripts/bench_nfx_escape.py``
 """
@@ -19,7 +19,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from gptqmodel_nfx.core import NFXSpec, encode_matrix
+from gptqmodel_nfx.core import GROUP, NFXSpec, encode_matrix, storage_bytes
 
 
 FORMATS = (
@@ -47,12 +47,12 @@ def main() -> None:
             for delta in (2, 3, 4, 5):
                 spec = NFXSpec(f"{name}_d{delta}", dtype, total_bits, exp_bits, mantissa_bits, delta_bits=delta)
                 packed, escapes, _ = encode_matrix(weight, spec)
-                groups = weight.numel() // 8
+                groups = weight.numel() // GROUP
                 rate = escapes.shape[0] / groups
-                bpv = (packed.numel() + escapes.numel() * (total_bits // 8)) / weight.numel()
+                payload_bits_per_weight = 8 * storage_bytes(packed, escapes, spec) / weight.numel()
                 print(
-                    f"  {kind:8s} delta={delta} value_bits={spec.value_bits:2d} "
-                    f"escape_rate={rate:7.3%} bytes/value={bpv:7.4f}"
+                    f"  {kind:8s} delta={delta} nominal_bits/weight={spec.value_bits:2d} "
+                    f"escape_rate={rate:7.3%} payload_bits/weight={payload_bits_per_weight:7.4f}"
                 )
 
 

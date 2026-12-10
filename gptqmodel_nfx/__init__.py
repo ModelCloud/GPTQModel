@@ -7,18 +7,13 @@ wider IEEE-754 formats: group eight values, store a sign, a 4-bit exponent
 delta against a matrix-wide base, and the full mantissa, and escape the rare
 groups whose exponent span does not fit the window.
 
-================  =========  ============  ============  ===============
-format            dtype      bits / value  bytes / group  ideal bytes/val
-================  =========  ============  ============  ===============
-NF28              float32    28            28            3.5
-NF57              float64    57            57            7.125
-================  =========  ============  ============  ===============
+NF28 packs FP32 from 32 to 28 bits per weight. NF57 packs FP64 from 64 to
+57 bits per weight. These main-stream rates exclude escapes and metadata.
 
 Both formats are bit exact: ``decode(encode(w))`` reproduces every input bit,
-including signed zero, subnormals, Inf and NaN payloads.  A 3-bit exponent
-delta would nominally save one bit, but on realistic weights it escapes
-14-18% of groups and ends up larger on disk; see
-``scripts/bench_nfx_escape.py``.
+including signed zero, subnormals, Inf and NaN payloads. See
+``scripts/bench_nfx_escape.py`` for the effect of exponent-delta width and
+escape frequency on the payload rate.
 """
 
 from __future__ import annotations

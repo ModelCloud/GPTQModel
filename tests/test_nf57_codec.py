@@ -175,16 +175,15 @@ def test_storage_bytes_accounting():
     g = torch.Generator().manual_seed(41)
     w = torch.randn(8, 64, generator=g, dtype=DTYPE)
     packed, escapes, _ = nf57.encode(w)
-    expected = packed.numel() + escapes.numel() * 8 + 1
+    expected = packed.nbytes + escapes.nbytes
     assert nf57.storage_bytes(packed, escapes) == expected
-    assert nf57.storage_bytes(packed, escapes) == 8 * 8 * 57 + 1
+    assert nf57.storage_bytes(packed, escapes) == 8 * 8 * 57
 
 
-def test_bytes_per_value():
+def test_bits_per_weight():
     g = torch.Generator().manual_seed(51)
     w = torch.randn(64, 256, generator=g, dtype=DTYPE)
     packed, escapes, _ = nf57.encode(w)
-    bpv = nf57.storage_bytes(packed, escapes) / w.numel()
-    print(f"\nnf57 bytes/value = {bpv:.6f} (escapes={escapes.shape[0]})")
-    assert bpv <= 8.0
-    assert bpv >= 7.0
+    bits_per_weight = 8 * nf57.storage_bytes(packed, escapes) / w.numel()
+    print(f"\nnf57 payload bits/weight={bits_per_weight:.6f} (escapes={escapes.shape[0]})")
+    assert 57 <= bits_per_weight <= 64

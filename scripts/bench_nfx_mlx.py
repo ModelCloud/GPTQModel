@@ -7,9 +7,9 @@ Run once per TF32 setting (the flag is read when MLX initialises):
     MLX_ENABLE_TF32=0 python scripts/bench_nfx_mlx.py
     MLX_ENABLE_TF32=1 python scripts/bench_nfx_mlx.py
 
-TFLOPS are ``2 * M * N * K / seconds``.  Accuracy is measured against an
-exact CPU fp64 reference; for NF28 the native Metal fp32 result is also
-compared to that reference.
+TFLOPS count ``2 * M * N * K`` operations per forward. Logical GB/s counts
+the stored weights (including escapes), input, bias and output once.
+Accuracy is measured against a CPU FP64 reference.
 """
 
 from __future__ import annotations
@@ -76,25 +76,8 @@ def gbs(total_bytes: float, seconds: float) -> float:
     return total_bytes / seconds / 1e9
 
 
-def bytes_fp32(m: int, n: int, k: int) -> float:
-    return (n * k + m * k + m * n) * 4.0
-
-
-def bytes_nf28(m: int, n: int, k: int) -> float:
-    return (n * k + m * k) * 4.0 + m * n * 4.0
-
-
-def bytes_nf57_exact(m: int, n: int, k: int) -> float:
-    # 2-limb exact path: 2 fp32 limbs per value.
-    return (n * k + m * k) * 8.0 + m * n * 8.0
-
-
-def bytes_nf57_fast(m: int, n: int, k: int) -> float:
-    return 6.0 * ((n * k + m * k) * 4.0 + m * n * 4.0)
-
-
-def bytes_fp64(m: int, n: int, k: int) -> float:
-    return (n * k + m * k + m * n) * 8.0
+def logical_bytes(weight_bytes: int, x: torch.Tensor, bias: torch.Tensor, output: np.ndarray) -> int:
+    return weight_bytes + x.nbytes + bias.nbytes + output.nbytes
 
 
 def errors(actual: np.ndarray, reference: np.ndarray) -> tuple[float, float]:
@@ -115,6 +98,7 @@ def main() -> None:
 
     tf32 = os.environ.get("MLX_ENABLE_TF32", "unset")
     print(f"# MLX_ENABLE_TF32={tf32}  device={mx.default_device()}")
+    print("# Logical GB/s counts the stored weights, input, bias and output once.")
     if tf32 == "1":
         print("# note: with TF32 on, NF57 fast falls back to the exact GEMV,")
         print("#       and NF28 falls back to the exact fp32 GEMV.")
@@ -142,11 +126,13 @@ def main() -> None:
         )
         y28 = np.array(l28(a28))
         y_metal32 = np.array(a28 @ b28.T + b32.numpy())
+        packed32_bytes = logical_bytes(l28.packed.nbytes + l28.escapes.nbytes, x32, b32, y28)
+        dense32_bytes = logical_bytes(w32.nbytes, x32, b32, y_metal32)
         nf28_rows.append(
             (
                 m, k, n,
-                tflops(m, n, k, t28), gbs(bytes_nf28(m, n, k), t28),
-                tflops(m, n, k, t_metal32), gbs(bytes_fp32(m, n, k), t_metal32),
+                tflops(m, n, k, t28), gbs(packed32_bytes, t28),
+                tflops(m, n, k, t_metal32), gbs(dense32_bytes, t_metal32),
                 *errors(y28, ref32), *errors(y_metal32, ref32),
             )
         )
@@ -165,15 +151,15 @@ def main() -> None:
             y64 = np.array(a57 @ b57.T + b64.numpy())
         y57e = np.array(l57(a57, backend="gpu"))
         y57f = np.array(l57(a57, fast=True))
+        packed64_bytes = logical_bytes(l57.packed.nbytes + l57.escapes.nbytes, x64, b64, y57e)
+        dense64_bytes = logical_bytes(w64.nbytes, x64, b64, y64)
         nf57_rows.append(
             (
                 m, k, n,
-                tflops(m, n, k, t57e), gbs(bytes_nf57_exact(m, n, k), t57e),
+                tflops(m, n, k, t57e), gbs(packed64_bytes, t57e),
                 tflops(m, n, k, t57a),
-                # With TF32 on, `fast` runs the exact GEMV, so count its bytes.
-                tflops(m, n, k, t57f),
-                gbs(bytes_nf57_exact(m, n, k) if tf32 == "1" else bytes_nf57_fast(m, n, k), t57f),
-                tflops(m, n, k, t64), gbs(bytes_fp64(m, n, k), t64),
+                tflops(m, n, k, t57f), gbs(packed64_bytes, t57f),
+                tflops(m, n, k, t64), gbs(dense64_bytes, t64),
                 *errors(y57e, y64), *errors(y57f, y64),
             )
         )
