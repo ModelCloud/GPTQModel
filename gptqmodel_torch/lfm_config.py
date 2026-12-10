@@ -70,6 +70,13 @@ def lfm3_layer_types(layers_hidden):
     ]
 
 
+def lfm3_default_rope_parameters():
+    return {
+        "full_attention": {"rope_type": "proportional", "partial_rotary_factor": 0.5, "rope_theta": 1e6},
+        "sliding_attention": {"rope_type": "default", "rope_theta": 1e4},
+    }
+
+
 def lfm3_config(config):
     settings = {
         "key_value_heads": 4, "sliding_window": 256, "head_dim": 128,
@@ -96,10 +103,7 @@ def lfm3_config(config):
 
     rotary = settings.get("rope_parameters")
     if rotary is None:
-        rotary = {
-            "full_attention": {"rope_type": "proportional", "partial_rotary_factor": 0.5, "rope_theta": 1e6},
-            "sliding_attention": {"rope_type": "default", "rope_theta": 1e4},
-        }
+        rotary = lfm3_default_rope_parameters()
     if not isinstance(rotary, dict):
         raise ValueError("LFM3 requires rotary parameters by attention type")
     return {**settings, "layer_types": schedule, "rope_parameters": rotary}

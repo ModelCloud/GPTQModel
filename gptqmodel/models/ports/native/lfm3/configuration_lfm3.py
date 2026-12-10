@@ -17,7 +17,7 @@ from huggingface_hub.dataclasses import strict
 
 from transformers.utils import auto_docstring
 
-from gptqmodel_torch.lfm_config import lfm3_layer_types
+from gptqmodel_torch.lfm_config import lfm3_default_rope_parameters, lfm3_layer_types
 
 from ...configuration import ModelingConfig
 from ..liquid_config import LiquidDecoderConfig
@@ -88,14 +88,7 @@ class Lfm3Config(LiquidDecoderConfig, ModelingConfig):
 
     def __post_init__(self, **kwargs):
         if self.rope_parameters is None:
-            self.rope_parameters = {
-                "sliding_attention": {"rope_type": "default", "rope_theta": 10_000.0},
-                "full_attention": {
-                    "rope_type": "proportional",
-                    "rope_theta": 1_000_000.0,
-                    "partial_rotary_factor": 0.5,
-                },
-            }
+            self.rope_parameters = lfm3_default_rope_parameters()
         if self.layer_types is None:
             self.layer_types = lfm3_layer_types(self.layers_hidden)
 
