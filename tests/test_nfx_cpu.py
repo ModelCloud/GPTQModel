@@ -278,3 +278,20 @@ def test_prefill_and_gemv_handle_panel_tails_and_mutated_escapes(dtype):
     for rows in (1, 65):
         with pytest.raises(RuntimeError, match="escape index"):
             layer(x[:rows])
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("use_bias", [False, True])
+def test_cpu_from_state_dict_adopts_checkpoint(tmp_path, dtype, use_bias):
+    weight = torch.randn(7, 24, dtype=dtype)
+    weight[0, 0] = torch.inf
+    bias = torch.randn(7, dtype=dtype) if use_bias else None
+    original = _layer(weight, bias)
+    checkpoint = tmp_path / "layer.pt"
+    torch.save(original.state_dict(prefix="layer."), checkpoint)
+    state = torch.load(checkpoint, weights_only=True, map_location="cpu")
+    restored = cpu.NfxCpuLinear.from_state_dict(state, prefix="layer.")
+    assert restored.packed is state["layer.packed"]
+    assert restored.escapes is state["layer.escapes"]
+    assert restored.bias is state.get("layer.bias")
+    assert np.array_equal(_bits(restored.decode()), _bits(weight))

@@ -19,6 +19,7 @@ import os
 import shutil
 import sysconfig
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 
 import torch
@@ -166,6 +167,25 @@ class NfxCpuLinear(NativeLinear):
         if packed.device.type != "cpu":
             raise ValueError("CPU layers require CPU packed buffers")
         self.force_scalar = force_scalar
+
+    @classmethod
+    def from_state_dict(
+        cls, state: Mapping[str, torch.Tensor], *, prefix: str = "",
+        mtile: int = _DEFAULT_MTILE, force_scalar: bool = False,
+    ) -> "NfxCpuLinear":
+        """Adopt canonical CPU checkpoint tensors directly, including their storage."""
+        packed = state[prefix + "packed"]
+        escapes = state[prefix + "escapes"]
+        if packed.ndim != 2 or escapes.dtype not in (torch.int32, torch.int64):
+            raise ValueError("expected a canonical NF28 or NF57 packed checkpoint")
+        dtype, group_bytes = (torch.float32, 28) if escapes.dtype == torch.int32 else (torch.float64, 57)
+        if packed.shape[1] % group_bytes:
+            raise ValueError("incomplete packed checkpoint group")
+        return cls(
+            packed, escapes, int(state[prefix + "_extra_state"]),
+            packed.shape[1] // group_bytes * 8, packed.shape[0], dtype,
+            state.get(prefix + "bias"), mtile, force_scalar=force_scalar,
+        )
 
     @classmethod
     def from_weight(
