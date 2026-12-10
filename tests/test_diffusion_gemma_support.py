@@ -90,9 +90,12 @@ def test_diffusion_gemma_local_checkpoint_selects_definition(diffusion_gemma_che
 def test_diffusion_gemma_self_conditioning_width_preserves_release_and_legacy_layout(tmp_path):
     from safetensors.torch import save_file
 
+    from gptqmodel.models.ports.native.diffusion_gemma.configuration_diffusion_gemma import (
+        DiffusionGemmaConfig as NativeDiffusionGemmaConfig,
+    )
     from gptqmodel.models.ports.native.diffusion_gemma.modeling_diffusion_gemma import DiffusionGemmaSelfConditioning
 
-    config = _tiny_config()
+    config = NativeDiffusionGemmaConfig.from_dict(_tiny_config().to_dict())
     config.text_config.hidden_size = 2816
     config.text_config.intermediate_size = 2112
     with torch.device("meta"):
