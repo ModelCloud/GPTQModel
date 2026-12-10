@@ -13,7 +13,6 @@ from tests.test_standalone_llama import _PROMPTS, convert_sharded
 
 @pytest.fixture(scope="module", params=["convert", "calibrate_gptq_v2"], ids=["awq", "calibrated_gptq"])
 def packed(request, tmp_path_factory):
-    from gptqmodel.models.ports.native.lfm3.configuration_lfm3 import Lfm3Config
     from gptqmodel.models.ports.native.lfm3.modeling_lfm3 import Lfm3ForCausalLM
     from tests.test_lfm3_local_port import tiny_config
     from tests.test_llama_local_port import save_tokenizer
@@ -34,7 +33,7 @@ def packed(request, tmp_path_factory):
     )
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(71)
-        model = Lfm3ForCausalLM(Lfm3Config.from_dict(config.to_dict())).half().eval()
+        model = Lfm3ForCausalLM(config).half().eval()
         with torch.no_grad():
             for name, tensor in model.named_parameters():
                 if "norm.weight" in name:
