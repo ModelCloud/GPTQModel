@@ -14,11 +14,18 @@ from gptqmodel.models.definitions.xverse import XverseQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.xverse import XverseConfig, XverseForCausalLM
+from gptqmodel_torch.attention_keys import canonicalize_attention_key
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf, canonicalize_moe_router
 from tests.port_assets import read_port_json
 from tests.test_xverse_local_port import PORT, tiny_config, tiny_model
 
 
 INVENTORIES = read_port_json(PORT / "checkpoint_inventories.json")
+
+
+def canonical_key(name):
+    """Map a published checkpoint key to the canonical runtime key."""
+    return canonicalize_checkpoint_leaf(canonicalize_moe_router(canonicalize_attention_key(name)))
 
 
 @pytest.mark.parametrize("release", sorted(INVENTORIES))
@@ -34,9 +41,9 @@ def test_exact_pinned_release_keys_and_available_header_shapes(release):
     with torch.device("meta"):
         model = XverseForCausalLM(config)
     actual = {name: list(t.shape) for name, t in model.state_dict().items()}
-    assert set(actual) == set(inventory["keys"])
+    assert set(actual) == {canonical_key(name) for name in inventory["keys"]}
     if "state" in inventory:
-        assert actual == {name: item["shape"] for name, item in inventory["state"].items()}
+        assert actual == {canonical_key(name): item["shape"] for name, item in inventory["state"].items()}
     assert all(t.device.type == "meta" for t in model.state_dict().values())
     assert len(inventory["revision"]) == 40
     assert config.xverse_rope_type == ("dynamic_256k" if release == "XVERSE-13B-256K" else "default")
@@ -54,13 +61,13 @@ def test_real_every_tensor_deepest_owner_roles_exclusions_and_plan(moe, shared, 
     model.gptqmodel_effective_module_tree = tree
     assert XverseQModel._resolve_effective_module_tree(model, None) == tree
     plan = ModulePlan.from_tree(tree)
-    expected = {"self_attn." + name for name in ["q_proj", "k_proj", "v_proj", "o_proj"]}
+    expected = {"self_attn." + name for name in ["q", "k", "v", "out"]}
     if moe:
-        expected |= {f"mlp.experts.{i}.{name}" for i in range(moe) for name in ["gate_proj", "up_proj", "down_proj"]}
+        expected |= {f"mlp.experts.{i}.{name}" for i in range(moe) for name in ["gate", "up", "down"]}
         if shared:
-            expected |= {f"mlp.shared_experts.{name}" for name in ["gate_proj", "up_proj", "down_proj"]}
+            expected |= {f"mlp.shared_experts.{name}" for name in ["gate", "up", "down"]}
     else:
-        expected |= {"mlp." + name for name in ["gate_proj", "up_proj", "down_proj"]}
+        expected |= {"mlp." + name for name in ["gate", "up", "down"]}
     with XverseQModel._module_tree_context(tree):
         declared = {
             name
@@ -81,10 +88,10 @@ def test_real_every_tensor_deepest_owner_roles_exclusions_and_plan(moe, shared, 
             assert plan.find(owner + ".undeclared") is None
         if moe:
             assert not plan.find("mlp.router").quantize
-            assert plan.is_expert("mlp.experts.3.gate_proj")
-            assert plan.find("mlp.experts.3.gate_proj").roles == ("gate",)
-            assert plan.find("mlp.experts.3.up_proj").roles == ("up",)
-            assert plan.find("mlp.experts.3.down_proj").roles == ("down",)
+            assert plan.is_expert("mlp.experts.3.gate")
+            assert plan.find("mlp.experts.3.gate").roles == ("gate",)
+            assert plan.find("mlp.experts.3.up").roles == ("up",)
+            assert plan.find("mlp.experts.3.down").roles == ("down",)
     assert MODEL_MAP["xverse"] is XverseQModel
     assert XverseQModel.fusable is None
 
@@ -99,21 +106,21 @@ def test_awq_scale_folds_preserve_real_dense_routed_and_shared_layers(experts, s
         return model(input_ids=ids, use_cache=False).logits
 
     if experts:
-        mlp = [f"mlp.experts.{i}.{name}" for i in range(experts) for name in ("gate_proj", "up_proj")]
-        mlp += ["mlp.shared_experts.gate_proj", "mlp.shared_experts.up_proj"] if shared else []
-        down = {f"mlp.experts.{i}.up_proj": [f"mlp.experts.{i}.down_proj"] for i in range(experts)}
+        mlp = [f"mlp.experts.{i}.{name}" for i in range(experts) for name in ("gate", "up")]
+        mlp += ["mlp.shared_experts.gate", "mlp.shared_experts.up"] if shared else []
+        down = {f"mlp.experts.{i}.up": [f"mlp.experts.{i}.down"] for i in range(experts)}
         if shared:
-            down["mlp.shared_experts.up_proj"] = ["mlp.shared_experts.down_proj"]
+            down["mlp.shared_experts.up"] = ["mlp.shared_experts.down"]
     else:
-        mlp, down = ["mlp.gate_proj", "mlp.up_proj"], {"mlp.up_proj": ["mlp.down_proj"]}
+        mlp, down = ["mlp.gate", "mlp.up"], {"mlp.up": ["mlp.down"]}
     expected = {
-        "input_layernorm": (["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"], []),
+        "input_layernorm": (["self_attn.q", "self_attn.k", "self_attn.v"], []),
         "post_attention_layernorm": (mlp, ["mlp.router"] if experts else []),
         **{source: (targets, []) for source, targets in down.items()},
     }
-    # GQA makes v_proj narrower than o_proj's input, so that fold only exists for MHA.
+    # GQA makes v narrower than out's input, so that fold only exists for MHA.
     if kv == model.config.num_attention_heads:
-        expected["self_attn.v_proj"] = (["self_attn.o_proj"], [])
+        expected["self_attn.v"] = (["self_attn.out"], [])
     # The routed root exists only in the effective tree; AWQ must still capture
     # its input so the expert gate/up group replays the whole routed block.
     wrapper = _wrapper(XverseQModel, model, tree)
@@ -135,12 +142,12 @@ def test_selection_is_request_local_and_central_proposal_is_exact():
     b = XverseQModel._resolve_effective_module_tree(dense, None)
     assert XverseQModel.build_layer_modules(b, include_capture_only=True) == [
         ["input_layernorm:!"],
-        ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-        ["self_attn.o_proj"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
         ["self_attn.rotary_emb.inv_freq:!"],
         ["post_attention_layernorm:!"],
-        ["mlp.gate_proj", "mlp.up_proj"],
-        ["mlp.down_proj"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
     ]
     a[-1].clear()
     assert XverseQModel._resolve_effective_module_tree(moe, None)[-1]
