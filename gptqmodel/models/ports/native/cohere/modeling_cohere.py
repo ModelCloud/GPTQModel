@@ -15,12 +15,12 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
-from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
 from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
 
 from ..auto import NativePreTrainedModel
+from ..dense_mlp import ActivatedGatedMLP
 from .configuration_cohere import CohereConfig
 
 
@@ -126,16 +126,9 @@ class CohereAttention(nn.Module):
         return self.o_proj(context.flatten(2)), weights
 
 
-class CohereMLP(nn.Module):
+class CohereMLP(ActivatedGatedMLP):
     def __init__(self, config):
-        super().__init__()
-        self.gate_proj = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
-        self.up_proj = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
-        self.down_proj = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
-        self.act_fn = ACT2FN[config.hidden_act]
-
-    def forward(self, x):
-        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
+        super().__init__(config.hidden_size, config.intermediate_size, config.hidden_act, bias=False)
 
 
 class CohereDecoderLayer(GradientCheckpointingLayer):
