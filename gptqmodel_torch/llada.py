@@ -57,7 +57,7 @@ def _llada_config(config):
     settings["norm_topk_prob"] = top_k > 1 if type(top_k) is int else False
     if version == "2.2":
         capacity, block, delete, split = signature
-        vocab = _positive_int(settings.get("vocab_size"), "vocab_size")
+        vocab = _positive_int(settings.get("vocab"), "vocab")
         if any(value is None for value in signature) or not (0 <= delete < vocab and 0 <= split < vocab and delete != split):
             raise ValueError("LLaDA2.2 requires block routing and distinct in-vocabulary edit tokens")
         _positive_int(block, "block_size")
@@ -140,7 +140,7 @@ class _LladaRefiner(LLaDA2Generation):
         self.block_length = block_length
         self.page_size = (page_size + block_length - 1) // block_length * block_length
         self.history = SimpleNamespace(position=0, pages=[])
-        self.cache = _BatchCache([self.history], self.page_size, layer_count=self.config["num_hidden_layers"])
+        self.cache = _BatchCache([self.history], self.page_size, layer_count=self.config["layers_hidden"])
         self.mutable_cache = _MutableBlockCache(self.cache)
 
     def _commit_prefix(self, ids, positions, stop, additive):

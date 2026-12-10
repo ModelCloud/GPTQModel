@@ -87,7 +87,7 @@ def normalize_molmo3_index(index, config):
     kv = config["num_key_value_heads"] * config["head_dim"]
     q = config["num_attention_heads"] * config["head_dim"]
     channels = config["intermediate_size"]
-    for i in range(config["num_hidden_layers"]):
+    for i in range(config["layers_hidden"]):
         prefix = f"model.language_model.layers.{i}."
         split_checkpoint_rows(refs, prefix + "att_proj.weight", [
             (prefix + f"self_attn.{part}_proj.weight", count) for part, count in (("q", q), ("k", kv), ("v", kv))
@@ -102,8 +102,8 @@ def normalize_molmo3_index(index, config):
         if (
             base is None or extra is None or target in refs or base.dtype != extra.dtype
             or base.shape[1:] != (width,) or extra.shape[1:] != (width,)
-            or base.shape[0] + extra.shape[0] != config["vocab_size"]
+            or base.shape[0] + extra.shape[0] != config["vocab"]
         ):
             raise ValueError("Invalid or mixed Molmo3 split embedding tables")
-        refs[target] = JoinedCheckpointRows(target, (base, extra), (config["vocab_size"], width), base.dtype)
+        refs[target] = JoinedCheckpointRows(target, (base, extra), (config["vocab"], width), base.dtype)
     return index if refs.keys() == index.refs.keys() else CheckpointIndexView(refs)

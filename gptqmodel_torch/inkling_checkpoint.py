@@ -16,7 +16,7 @@ _ORIGINAL_PROJECTIONS = {
 
 def inkling_head_width(config, index):
     text = config.get("text_config", config)
-    padded = text.get("vocab_size", 201024)
+    padded = text.get("vocab", 201024)
     visible = text.get("unpadded_vocab_size") or padded
     head = index.refs.get("lm_head.weight") or index.refs.get("model.llm.unembed.weight")
     if head is None:

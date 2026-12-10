@@ -66,12 +66,12 @@ class StandaloneModernBertDecoder(_StandaloneDecoder):
         nn.Module.__init__(self)
         self.config = config.copy()
         self.config.setdefault("tie_word_embeddings", True)
-        width, vocab = config["hidden_size"], config["vocab_size"]
+        width, vocab = config["hidden_size"], config["vocab"]
         heads = _positive_int(config["num_attention_heads"], "num_attention_heads")
         self.head_dim = width // heads
         if width % heads or self.head_dim % 2:
             raise ValueError("ModernBERT requires equal even-dimensional attention heads")
-        count = _positive_int(config["num_hidden_layers"], "num_hidden_layers")
+        count = _positive_int(config["layers_hidden"], "layers_hidden")
         kinds = config.get("layer_types")
         if kinds is None:
             stride = _positive_int(config.get("global_attn_every_n_layers", 3), "global_attn_every_n_layers")

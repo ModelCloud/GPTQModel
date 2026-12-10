@@ -97,7 +97,7 @@ class StandaloneGPT2(_StandaloneDecoder):
         if config.get("add_cross_attention") or config.get("is_encoder_decoder"):
             raise ValueError("Standalone GPT-2 requires a decoder-only checkpoint without cross-attention")
         config = dict(config)
-        for name in ("n_layer", "n_head", "n_embd", "n_positions", "vocab_size"):
+        for name in ("layers_hidden", "n_head", "n_embd", "n_positions", "vocab"):
             _positive_int(config.get(name), name)
         if config.get("n_inner") is not None:
             _positive_int(config["n_inner"], "n_inner")
@@ -126,14 +126,14 @@ class StandaloneGPT2(_StandaloneDecoder):
         self.config = config
         group = packed_group_size(config)
         self.transformer = _Transformer()
-        self.transformer.wte = nn.Embedding(config["vocab_size"], width)
+        self.transformer.wte = nn.Embedding(config["vocab"], width)
         self.transformer.wpe = nn.Embedding(config["n_positions"], width)
         self.transformer.h = nn.ModuleList(
-            _Block(config, i, group, activations[kind]) for i in range(config["n_layer"])
+            _Block(config, i, group, activations[kind]) for i in range(config["layers_hidden"])
         )
         self.transformer.ln_f = nn.LayerNorm(width, eps=eps)
-        self.lm_head = nn.Linear(width, config["vocab_size"], bias=False)
-        self.layer_windows = (None,) * config["n_layer"]
+        self.lm_head = nn.Linear(width, config["vocab"], bias=False)
+        self.layer_windows = (None,) * config["layers_hidden"]
         self.window = None
         self.mixed_windows = False
         self.tie_weights()

@@ -130,12 +130,12 @@ class StandaloneDeepseekV4(_StandaloneDecoder):
         nn.Module.__init__(self)
         cfg = deepseek_v4_config(config)
         settings = vars(cfg)
-        depth = cfg.num_hidden_layers
+        depth = cfg.layers_hidden
         self.config = settings
         self.layer_windows = (cfg.sliding_window,) * depth
         self.window = cfg.sliding_window
         self.model = nn.Module()
-        self.model.embed_tokens = nn.Embedding(cfg.vocab_size, cfg.hidden_size)
+        self.model.embed_tokens = nn.Embedding(cfg.vocab, cfg.hidden_size)
         self.model.rotary_emb = _Rotary(cfg)
         self.model.hc_head = ops.DeepseekV4HyperHead(cfg)
         self.model.norm = ops.DeepseekV4RMSNorm(cfg.hidden_size, cfg.rms_norm_eps)
@@ -145,7 +145,7 @@ class StandaloneDeepseekV4(_StandaloneDecoder):
             return packed_linear(settings, inputs, outputs, group, bias)
 
         self.model.layers = nn.ModuleList(_Layer(cfg, i, packed) for i in range(depth))
-        self.lm_head = nn.Linear(cfg.hidden_size, cfg.vocab_size, bias=False)
+        self.lm_head = nn.Linear(cfg.hidden_size, cfg.vocab, bias=False)
         self.keep_in_fp32 = {
             "fn",
             "base",
@@ -258,7 +258,7 @@ class StandaloneDeepseekV4(_StandaloneDecoder):
             self,
             device=self.device,
             dtype=self.dtype,
-            vocab_size=self.config["vocab_size"],
+            vocab_size=self.config["vocab"],
             layer_count=len(self.layer_windows),
             layer_windows=self.layer_windows,
             model_masks=True,

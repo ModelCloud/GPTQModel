@@ -49,7 +49,7 @@ class MolmoVision(nn.Module):
         self.patch_width = config["num_channels"] * config["patch_size"] ** 2
         self.patch_count = config["num_position_embeddings"]
         width = config["hidden_size"]
-        depth = config["num_hidden_layers"]
+        depth = config["layers_hidden"]
         self.patch_embedding = nn.Linear(self.patch_width, width)
         self.positional_embedding = nn.Parameter(torch.empty(self.patch_count, width))
         self.layers = nn.ModuleList(_MolmoVisionLayer(config) for _ in range(depth))
@@ -117,11 +117,11 @@ class MolmoMediaProjector(nn.Module):
 
 def vision_settings(options):
     config = {
-        "model_type": "molmo3_vision", "hidden_size": 1152, "intermediate_size": 4304, "num_hidden_layers": 25,
+        "model_type": "molmo3_vision", "hidden_size": 1152, "intermediate_size": 4304, "layers_hidden": 25,
         "num_attention_heads": 16, "hidden_act": "gelu_pytorch_tanh", "image_size": [378, 378],
         "num_channels": 3, "patch_size": 14, "layer_norm_eps": 1e-6, "attention_bias": True, **options,
     }
-    for name in ("hidden_size", "intermediate_size", "num_hidden_layers", "num_attention_heads", "num_channels", "patch_size"):
+    for name in ("hidden_size", "intermediate_size", "layers_hidden", "num_attention_heads", "num_channels", "patch_size"):
         _positive_int(config[name], "vision_config." + name)
     _positive_float(config["layer_norm_eps"], "vision_config.layer_norm_eps")
     size = config["image_size"]

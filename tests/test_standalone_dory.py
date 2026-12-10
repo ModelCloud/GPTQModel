@@ -59,7 +59,7 @@ def test_published_dory_inventory():
     with torch.device("meta"):
         model = StandaloneDory(config)
         shapes, projections = _source_shapes(model)
-    names = dory_release_names(model.config["num_hidden_layers"])
+    names = dory_release_names(model.config["layers_hidden"])
     inventory = {names.get(key, key): shape for key, shape in shapes.items()}
     digest = hashlib.sha256(json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert digest == "17a4e2c21181135f7d9a41dd87a4d9e159d4b228041506bb3676bfe6f45a7c13"

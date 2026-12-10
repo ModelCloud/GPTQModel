@@ -123,13 +123,13 @@ class StandaloneErgo(_StandaloneDecoder):
 
     def __init__(self, config):
         options = {
-            "vocab_size": 262144, "hidden_size": 8192, "num_attention_heads": 64, "num_key_value_heads": 8,
-            "num_hidden_layers": 64, "num_dense_blocks": 1, "first_dense_intermediate_size": 32768,
+            "vocab": 262144, "hidden_size": 8192, "num_attention_heads": 64, "num_key_value_heads": 8,
+            "layers_hidden": 64, "num_dense_blocks": 1, "first_dense_intermediate_size": 32768,
             "moe_intermediate_size": 4096, "shared_intermediate_size": 8192, "num_experts": 256,
             "num_experts_per_tok": 8, "moe_routed_scaling_factor": 8**0.5, "rms_norm_eps": 1e-12,
             "rope_theta": 1000000., "hidden_act": "relu2", "tie_word_embeddings": False, **config,
         }
-        depth = _positive_int(options["num_hidden_layers"], "num_hidden_layers")
+        depth = _positive_int(options["layers_hidden"], "layers_hidden")
         count = _positive_int(options["num_experts"], "num_experts")
         top_k = _positive_int(options["num_experts_per_tok"], "num_experts_per_tok")
         stride = _positive_int(options.get("global_attention_every_n_layers", 4), "global_attention_every_n_layers")

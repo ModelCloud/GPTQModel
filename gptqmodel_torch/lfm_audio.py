@@ -19,7 +19,7 @@ class _DenseBackbone:
     accepts_input_ids = False
 
     def __init__(self, config, bidirectional, window, **options):
-        super().__init__({**config, "vocab_size": 1, "tie_word_embeddings": False}, **options)
+        super().__init__({**config, "vocab": 1, "tie_word_embeddings": False}, **options)
         self.bidirectional = bidirectional
         if window is not None:
             window = _positive_int(window, "sliding_window")

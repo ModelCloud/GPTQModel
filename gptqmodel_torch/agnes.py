@@ -46,7 +46,7 @@ class _AgnesText(StandaloneQwenHybrid):
 
     def __init__(self, config):
         text = dict(config)
-        count = _positive_int(text["num_hidden_layers"], "num_hidden_layers")
+        count = _positive_int(text["layers_hidden"], "layers_hidden")
         plan = text.get("layer_types")
         if plan is None:
             period = _positive_int(text.get("global_attention_interval", 4), "global_attention_interval")
@@ -76,7 +76,7 @@ class StandaloneAgnes(StandaloneQwen35VL):
     default_theta = 10000000.0
     text_defaults = {
         **StandaloneQwen35VL.text_defaults, "hidden_size": 5120, "intermediate_size": 17408,
-        "num_hidden_layers": 72, "num_attention_heads": 24, "linear_num_value_heads": 48,
+        "layers_hidden": 72, "num_attention_heads": 24, "linear_num_value_heads": 48,
     }
     vision_defaults = {"out_hidden_size": 5120}
     processor_options = StandaloneQwen35VL.processor_options - {"second_per_grid_ts"}

@@ -183,11 +183,11 @@ class StandaloneQwenHybrid(_QwenHybridDecoder):
         self.config = config
         group = packed_group_size(config)
         self.model = nn.Module()
-        self.model.embed_tokens = nn.Embedding(config["vocab_size"], config["hidden_size"])
-        self.model.layers = nn.ModuleList(self.layer_class(config, i, group) for i in range(config["num_hidden_layers"]))
+        self.model.embed_tokens = nn.Embedding(config["vocab"], config["hidden_size"])
+        self.model.layers = nn.ModuleList(self.layer_class(config, i, group) for i in range(config["layers_hidden"]))
         self.layer_windows = (None,) * len(self.model.layers)
         self.model.norm = OffsetRMSNorm(config["hidden_size"], config["rms_norm_eps"])
-        self.lm_head = nn.Linear(config["hidden_size"], config["vocab_size"], bias=False)
+        self.lm_head = nn.Linear(config["hidden_size"], config["vocab"], bias=False)
         if config["tie_word_embeddings"]:
             self.lm_head.weight = self.model.embed_tokens.weight
         self.eval()

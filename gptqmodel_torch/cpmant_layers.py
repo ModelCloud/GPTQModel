@@ -98,10 +98,10 @@ class CpmAntLayer(nn.Module):
 def build_backbone(backbone, config, layer_factory):
     width = config.hidden_size
     backbone.encoder = nn.Module()
-    backbone.encoder.layers = nn.ModuleList(layer_factory(config, i) for i in range(config.num_hidden_layers))
+    backbone.encoder.layers = nn.ModuleList(layer_factory(config, i) for i in range(config.layers_hidden))
     backbone.encoder.output_layernorm = LlamaRMSNorm(width, config.eps)
     backbone.segment_embedding = nn.Embedding(config.segment_types, width)
-    backbone.input_embedding = nn.Embedding(config.vocab_size + config.prompt_types * config.prompt_length, width)
+    backbone.input_embedding = nn.Embedding(config.vocab + config.prompt_types * config.prompt_length, width)
     backbone.position_bias = SegmentPositionBias(config)
 
 
@@ -109,7 +109,7 @@ def prompt_inputs(backbone, input_ids, config, past):
     prompt_length = config.prompt_length
     batch, length = input_ids.shape
     text_positions = torch.arange(length, device=input_ids.device)
-    prompt = config.vocab_size + 2 * prompt_length + torch.arange(prompt_length, device=input_ids.device)
+    prompt = config.vocab + 2 * prompt_length + torch.arange(prompt_length, device=input_ids.device)
     tokens = torch.cat((prompt.expand(batch, -1), input_ids), dim=-1)
     pad = input_ids == 0
     segments = torch.cat((input_ids.new_zeros(batch, prompt_length), 2 * ~pad), dim=-1)

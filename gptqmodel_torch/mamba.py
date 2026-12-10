@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .dimensions import StandaloneConfigBoundary
 from .dispatch import ContinuousBatcher, ContinuousDispatch
 from .llama import _positive_float, _positive_int, _RMSNorm, packed_group_size, packed_linear
 from .nn import rms_norm
@@ -122,7 +123,7 @@ class _Block(nn.Module):
         return residual + self.mixer(signal, mask, cache)
 
 
-class StandaloneMamba(nn.Module):
+class StandaloneMamba(nn.Module, metaclass=StandaloneConfigBoundary):
     mixer = _Mixer
     defaults = {}
     family = "mamba"
@@ -137,10 +138,10 @@ class StandaloneMamba(nn.Module):
         ):
             raise ValueError(f"Expected a {self.architecture} checkpoint")
         cfg = {
-            "vocab_size": 50280,
+            "vocab": 50280,
             "hidden_size": 768,
             "state_size": 16,
-            "num_hidden_layers": 32,
+            "layers_hidden": 32,
             "layer_norm_epsilon": 1e-5,
             "expand": 2,
             "conv_kernel": 4,
@@ -155,7 +156,7 @@ class StandaloneMamba(nn.Module):
         }
         if cfg.get("hidden_act", "silu") not in ("silu", "swish") or cfg.get("is_encoder_decoder"):
             raise ValueError(f"Unsupported {self.architecture} decoder configuration")
-        for name in ("hidden_size", "state_size", "vocab_size", "num_hidden_layers", "conv_kernel", "expand"):
+        for name in ("hidden_size", "state_size", "vocab", "layers_hidden", "conv_kernel", "expand"):
             _positive_int(cfg[name], name)
         for name in ("tie_word_embeddings", "use_conv_bias", "use_bias", "residual_in_fp32"):
             if type(cfg[name]) is not bool:
@@ -170,10 +171,10 @@ class StandaloneMamba(nn.Module):
         group = packed_group_size(cfg)
         self.config = cfg
         self.backbone = nn.Module()
-        self.backbone.embeddings = nn.Embedding(cfg["vocab_size"], width)
-        self.backbone.layers = nn.ModuleList(_Block(cfg, i, group, self.mixer) for i in range(cfg["num_hidden_layers"]))
+        self.backbone.embeddings = nn.Embedding(cfg["vocab"], width)
+        self.backbone.layers = nn.ModuleList(_Block(cfg, i, group, self.mixer) for i in range(cfg["layers_hidden"]))
         self.backbone.norm_f = _RMSNorm(width, cfg["layer_norm_epsilon"])
-        self.lm_head = nn.Linear(width, cfg["vocab_size"], bias=False)
+        self.lm_head = nn.Linear(width, cfg["vocab"], bias=False)
         if cfg["tie_word_embeddings"]:
             self.lm_head.weight = self.backbone.embeddings.weight
         self.eval()
@@ -218,7 +219,7 @@ class StandaloneMamba(nn.Module):
             self,
             device=weight.device,
             dtype=weight.dtype,
-            vocab_size=self.config["vocab_size"],
+            vocab_size=self.config["vocab"],
             layer_count=len(self.backbone.layers),
             model_masks=True,
             page_size=page_size,

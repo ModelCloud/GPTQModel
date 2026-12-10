@@ -62,7 +62,7 @@ class StandaloneMossTranscribeDiarize(_AudioTokenDecoder):
         }
         text = {
             "model_type": "qwen3", "hidden_size": 1024, "intermediate_size": 3072, "num_attention_heads": 16,
-            "num_key_value_heads": 8, "num_hidden_layers": 28, "head_dim": 128, "vocab_size": 151936,
+            "num_key_value_heads": 8, "layers_hidden": 28, "head_dim": 128, "vocab": 151936,
             "rope_theta": 1000000.0, **(config.get("text_config") or {}),
         }
         if audio["model_type"] not in ("whisper", "moss_transcribe_diarize_audio") or text["model_type"] != "qwen3":
@@ -70,7 +70,7 @@ class StandaloneMossTranscribeDiarize(_AudioTokenDecoder):
         for key in ("d_model", "encoder_ffn_dim", "encoder_attention_heads", "encoder_layers",
                     "max_source_positions", "num_mel_bins"):
             _positive_int(audio[key], "audio " + key)
-        vocab = _positive_int(text["vocab_size"], "text vocab_size")
+        vocab = _positive_int(text["vocab"], "text vocab_size")
         self.audio_token_id = config.get("audio_token_id", 151671)
         if type(self.audio_token_id) is not int or not 0 <= self.audio_token_id < vocab:
             raise ValueError("MOSS audio_token_id must identify a token in the text vocabulary")

@@ -164,7 +164,7 @@ class StandaloneGlmOcr(_GlmVisionDecoder):
         super().__init__(config)
         text = self.config["text_config"]
         if text["num_nextn_predict_layers"]:
-            self.auxiliary_tensor_prefixes = (f"model.language_model.layers.{text['num_hidden_layers']}.",)
+            self.auxiliary_tensor_prefixes = (f"model.language_model.layers.{text['layers_hidden']}.",)
         else:
             self.auxiliary_tensor_prefixes = ()
 

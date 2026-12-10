@@ -22,7 +22,7 @@ class _Attention(nn.Module):
         self.head_width = width // config["num_attention_heads"]
         self.index = index
         self.dense_bias = None
-        if config["model_type"] == "gpt_neox_japanese" and index == config["num_hidden_layers"] - 1:
+        if config["model_type"] == "gpt_neox_japanese" and index == config["layers_hidden"] - 1:
             self.dense_bias = nn.Parameter(torch.zeros(width))
         bias = config["attention_bias"]
         self.query_key_value = packed_linear(config, width, 3 * width, group, bias)
@@ -109,14 +109,14 @@ class StandaloneGPTNeoX(_StandaloneDecoder):
         width = config["hidden_size"]
         group = packed_group_size(config)
         self.config = config
-        self.layer_windows = (None,) * config["num_hidden_layers"]
+        self.layer_windows = (None,) * config["layers_hidden"]
         self.window = None
         self.mixed_windows = False
         self.add_module(self.family, _Backbone())
-        self.model.embed_in = nn.Embedding(config["vocab_size"], width)
+        self.model.embed_in = nn.Embedding(config["vocab"], width)
         self.model.layers = nn.ModuleList(_Layer(config, i, group) for i in range(len(self.layer_windows)))
         self.model.final_layer_norm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
-        self.embed_out = nn.Linear(width, config["vocab_size"], bias=False)
+        self.embed_out = nn.Linear(width, config["vocab"], bias=False)
         self.tie_weights()
         self.eval()
 

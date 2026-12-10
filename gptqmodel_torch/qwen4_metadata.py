@@ -5,6 +5,7 @@
 
 from typing import Any
 
+from .dimensions import checkpoint_dimensions
 from .model_config import _positive_float, _positive_int
 from .qwen_config import QWEN_HEAD_DEFAULTS
 
@@ -73,6 +74,8 @@ def is_qwen4_35b_config(config: Any) -> bool:
     """
 
     text = _text_config_of(config)
+    if isinstance(text, dict):
+        text = checkpoint_dimensions(text)
     checks = {
         **QWEN4_35B_TEXT_CONFIG,
         **QWEN4_35B_INDEXER_CONFIG,
@@ -181,9 +184,9 @@ def normalize_qwen4_text_config(config):
     for name, default in defaults.items():
         _positive_int(config.setdefault(name, default), name)
     for name in (
-        "vocab_size",
+        "vocab",
         "hidden_size",
-        "num_hidden_layers",
+        "layers_hidden",
         "num_attention_heads",
         "num_key_value_heads",
     ):
@@ -201,7 +204,7 @@ def normalize_qwen4_text_config(config):
         raise ValueError("Qwen4 requires at least two residual streams")
     if config["indexer_budget"] % config["indexer_compress_ratio"]:
         raise ValueError("Qwen4 indexer budget must contain whole compression groups")
-    count = config["num_hidden_layers"]
+    count = config["layers_hidden"]
     if config.get("layer_types") is None:
         interval = _positive_int(config.get("full_attention_interval", 4), "full_attention_interval")
         config["layer_types"] = [

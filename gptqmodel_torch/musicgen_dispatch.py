@@ -110,7 +110,7 @@ class MusicgenDispatch:
         if (
             ids.dtype not in (torch.int32, torch.int64)
             or (ids < 0).any()
-            or (ids > self.config.vocab_size).any()
+            or (ids > self.config.vocab).any()
         ):
             raise ValueError("Codebook IDs must be valid integer embedding indices")
         ids = ids.detach().clone()
@@ -220,7 +220,7 @@ class MusicgenDispatch:
         for layer in first.cross:
             cross.update(*(torch.cat([req.cross[layer][slot] for req in requests]) for slot in (0, 1)), layer)
             cross.is_updated[layer] = True
-        cache = _EncoderDecoderCache(_BatchCache(rows, self.page_size, self.config.num_hidden_layers), cross)
+        cache = _EncoderDecoderCache(_BatchCache(rows, self.page_size, self.config.layers_hidden), cross)
         prepared = [
             self.model.prepare_inputs_for_generation(
                 req.ids,

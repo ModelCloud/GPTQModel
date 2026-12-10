@@ -28,7 +28,7 @@ _VISION_DEFAULTS = {
     "image_size": 980,
     "intermediate_size": 4304,
     "num_attention_heads": 16,
-    "num_hidden_layers": 27,
+    "layers_hidden": 27,
     "patch_size": 14,
     "num_channels": 3,
     "hidden_act": "gelu_pytorch_tanh",
@@ -124,8 +124,8 @@ class StandaloneMiniCPMV(_ImageTokenDecoder):
             vision_width = vision["width"]
         else:
             vision = _VISION_DEFAULTS | (config.get("vision_config") or {})
-            count = _positive_int(vision["num_hidden_layers"], "vision num_hidden_layers")
-            vision["num_hidden_layers"] = count - int(config.get("drop_vision_last_layer", True))
+            count = _positive_int(vision["layers_hidden"], "vision num_hidden_layers")
+            vision["layers_hidden"] = count - int(config.get("drop_vision_last_layer", True))
             vision["vision_use_head"] = False
             self.vpm = _StripEncoder(vision)
             vision_width = vision["hidden_size"]

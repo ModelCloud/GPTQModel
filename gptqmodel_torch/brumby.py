@@ -76,7 +76,7 @@ class StandaloneBrumby(_ScaledRotaryDecoder):
 
     def __init__(self, config):
         settings = {
-            "vocab_size": 151936, "hidden_size": 5120, "intermediate_size": 17408, "num_hidden_layers": 40,
+            "vocab": 151936, "hidden_size": 5120, "intermediate_size": 17408, "layers_hidden": 40,
             "num_attention_heads": 40, "num_key_value_heads": 8, "head_dim": 128, "max_window_layers": 40,
             "max_position_embeddings": 32768, "p": 2, "chunk_size": 512, "use_exp": False, **config,
         }

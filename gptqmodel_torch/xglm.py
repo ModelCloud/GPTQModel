@@ -24,10 +24,10 @@ class _PreNormDecoder(_SourceDecoder):
             raise ValueError(f"{self.family} requires a decoder-only checkpoint")
         cfg = self.settings(config)
         for name in (
-            "vocab_size",
+            "vocab",
             "hidden_size",
             "num_attention_heads",
-            "num_hidden_layers",
+            "layers_hidden",
             "ffn_dim",
             "max_position_embeddings",
         ):
@@ -48,13 +48,13 @@ class _PreNormDecoder(_SourceDecoder):
         self.embedding_scale = math.sqrt(width) if cfg["scale_embedding"] else 1.0
         decoder = nn.Module()
         setattr(self, self.backbone_name, decoder)
-        decoder.embed_tokens = nn.Embedding(cfg["vocab_size"], width)
+        decoder.embed_tokens = nn.Embedding(cfg["vocab"], width)
         self.init_positions(decoder, cfg)
         decoder.layers = nn.ModuleList(
-            _SourceLayer(cfg, i, group, ACT2FN[cfg["activation_function"]]) for i in range(cfg["num_hidden_layers"])
+            _SourceLayer(cfg, i, group, ACT2FN[cfg["activation_function"]]) for i in range(cfg["layers_hidden"])
         )
         decoder.layer_norm = nn.LayerNorm(width)
-        setattr(self, self.head_name, nn.Linear(width, cfg["vocab_size"], bias=False))
+        setattr(self, self.head_name, nn.Linear(width, cfg["vocab"], bias=False))
         self.layer_windows = (None,) * len(decoder.layers)
         self.mixed_windows = False
         self.window = None
@@ -77,10 +77,10 @@ class StandaloneXGLM(_PreNormDecoder):
 
     def settings(self, config):
         cfg = {
-            "vocab_size": 256008,
+            "vocab": 256008,
             "d_model": 1024,
             "ffn_dim": 4096,
-            "num_layers": 24,
+            "layers_hidden": 24,
             "attention_heads": 16,
             "max_position_embeddings": 2048,
             "scale_embedding": True,
@@ -91,7 +91,7 @@ class StandaloneXGLM(_PreNormDecoder):
             **config,
         }
         cfg.update(
-            hidden_size=cfg["d_model"], num_attention_heads=cfg["attention_heads"], num_hidden_layers=cfg["num_layers"]
+            hidden_size=cfg["d_model"], num_attention_heads=cfg["attention_heads"]
         )
         return cfg
 
@@ -122,10 +122,10 @@ class StandaloneBioGPT(_PreNormDecoder):
 
     def settings(self, config):
         cfg = {
-            "vocab_size": 42384,
+            "vocab": 42384,
             "hidden_size": 1024,
             "intermediate_size": 4096,
-            "num_hidden_layers": 24,
+            "layers_hidden": 24,
             "num_attention_heads": 16,
             "max_position_embeddings": 1024,
             "scale_embedding": True,

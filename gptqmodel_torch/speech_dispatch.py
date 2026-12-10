@@ -197,7 +197,7 @@ class SpeechDispatch:
         cache = _PredictorCache([req.predictor for req in group])
         decoder = self.model.decoder(ids, cache)
         logits = self.model.joint(decoder, frames)[:, 0, 0]
-        vocab = self.model.config.vocab_size
+        vocab = self.model.config.vocab
         tokens = logits[:, :vocab].argmax(-1).tolist()
         durations = logits[:, vocab:].argmax(-1).tolist() if self.kind == "parakeet_tdt" else None
         outputs = []

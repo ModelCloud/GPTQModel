@@ -135,7 +135,7 @@ class DeepseekV4HashRouter(_Router):
     def __init__(self, config):
         super().__init__(config)
         del self.e_score_correction_bias
-        self.register_buffer("tid2eid", torch.zeros(config.vocab_size, self.top_k, dtype=torch.long))
+        self.register_buffer("tid2eid", torch.zeros(config.vocab, self.top_k, dtype=torch.long))
 
 
 class DeepseekV4GroupedLinear(nn.Module):

@@ -26,7 +26,7 @@ _ARCHITECTURES = {
 }
 
 _VISION_DEFAULTS = {
-    "hidden_size": 1152, "intermediate_size": 4304, "num_hidden_layers": 27,
+    "hidden_size": 1152, "intermediate_size": 4304, "layers_hidden": 27,
     "num_attention_heads": 16, "image_size": 448, "patch_size": 14,
     "num_channels": 3, "hidden_act": "gelu_pytorch_tanh", "layer_norm_eps": 1e-6,
     "feature_layer": -2, "image_token_id": 200010, "vision_use_head": True,
@@ -218,7 +218,7 @@ class StandalonePhi4Media(StandalonePhi3):
                 rank = _positive_int(options["r"], name + "_lora.r")
                 self.adapters[name] = rank, _positive_float(options["lora_alpha"], name + "_lora.lora_alpha") / rank
         text = {
-            "vocab_size": 200064, "hidden_size": 3072, "intermediate_size": 8192, "num_hidden_layers": 32,
+            "vocab": 200064, "hidden_size": 3072, "intermediate_size": 8192, "layers_hidden": 32,
             "num_attention_heads": 24 if self.legacy else 32, "num_key_value_heads": 8,
             "max_position_embeddings": 131072, "original_max_position_embeddings": 4096,
             "partial_rotary_factor": 0.75 if self.legacy else 1.0, "tie_word_embeddings": self.legacy,
@@ -235,24 +235,24 @@ class StandalonePhi4Media(StandalonePhi3):
         self.tied_weights = text["tie_word_embeddings"]
         if self.legacy and config.get("full_attn_mod", 1) == 1:
             text["sliding_window"] = None
-        super().__init__(text, fused_layers=range(text["num_hidden_layers"]))
+        super().__init__(text, fused_layers=range(text["layers_hidden"]))
 
         vision = _VISION_DEFAULTS | (config.get("vision_config") or {})
         self.image_token_id = vision["image_token_id"]
         self.audio_token_id = (config.get("audio_config") or {}).get("audio_token_id", config.get("audio_token_id", 200011))
         media_ids = (self.image_token_id, self.audio_token_id)
-        if any(type(value) is not int or not 0 <= value < text["vocab_size"] for value in media_ids) or (
+        if any(type(value) is not int or not 0 <= value < text["vocab"] for value in media_ids) or (
             self.image_token_id == self.audio_token_id
         ):
             raise ValueError("Phi-4 requires distinct image and audio token IDs in the vocabulary")
-        for key in ("image_size", "patch_size", "hidden_size", "num_attention_heads", "num_hidden_layers"):
+        for key in ("image_size", "patch_size", "hidden_size", "num_attention_heads", "layers_hidden"):
             _positive_int(vision[key], "vision_config." + key)
         if (
             vision["image_size"] % (vision["patch_size"] * 2)
             or vision.get("crop_size", vision["image_size"]) != vision["image_size"]
             or vision["hidden_size"] % vision["num_attention_heads"]
             or type(vision["feature_layer"]) is not int
-            or not -vision["num_hidden_layers"] - 1 <= vision["feature_layer"] <= vision["num_hidden_layers"]
+            or not -vision["layers_hidden"] - 1 <= vision["feature_layer"] <= vision["layers_hidden"]
             or (config.get("embd_layer") or {}).get("image_embd_layer", {}).get("hd_transform_order", "sub_glb") != "sub_glb"
         ):
             raise ValueError("Phi-4 requires a valid poolable SigLIP crop grid and local-then-global tile order")

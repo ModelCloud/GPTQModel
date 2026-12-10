@@ -19,10 +19,10 @@ def internlm3_config(config):
         "internlm3",
         "InternLM3ForCausalLM",
         {
-            "vocab_size": 128512,
+            "vocab": 128512,
             "hidden_size": 4096,
             "intermediate_size": 10240,
-            "num_hidden_layers": 48,
+            "layers_hidden": 48,
             "num_attention_heads": 32,
             "num_key_value_heads": 2,
             "head_dim": 128,
@@ -44,10 +44,10 @@ def iquestcoder_config(config):
         "iquestcoder",
         "IQuestCoderForCausalLM",
         {
-            "vocab_size": 76800,
+            "vocab": 76800,
             "hidden_size": 5120,
             "intermediate_size": 27648,
-            "num_hidden_layers": 80,
+            "layers_hidden": 80,
             "num_attention_heads": 40,
             "num_key_value_heads": 8,
             "head_dim": 128,
@@ -63,10 +63,10 @@ def emu3_config(config):
     if config.get("architectures") and config["architectures"] != ["Emu3ForCausalLM"]:
         raise ValueError("Emu3 requires an Emu3ForCausalLM checkpoint")
     settings = _llama_config(config, family, "Emu3ForCausalLM", {
-        "vocab_size": 184622,
+        "vocab": 184622,
         "hidden_size": 4096,
         "intermediate_size": 14336,
-        "num_hidden_layers": 32,
+        "layers_hidden": 32,
         "num_attention_heads": 32,
         "num_key_value_heads": 8,
         "max_position_embeddings": 9216,
@@ -84,10 +84,10 @@ def yi_config(config):
         "yi",
         "YiForCausalLM",
         {
-            "vocab_size": 64000,
+            "vocab": 64000,
             "hidden_size": 4096,
             "intermediate_size": 11008,
-            "num_hidden_layers": 32,
+            "layers_hidden": 32,
             "num_attention_heads": 32,
             "num_key_value_heads": 4,
             "rope_theta": 5_000_000,
@@ -101,10 +101,10 @@ def cwm_config(config):
     if config.get("attention_bias"):
         raise ValueError("CWM requires bias-free attention projections")
     settings = {
-        "vocab_size": 128256,
+        "vocab": 128256,
         "hidden_size": 6144,
         "intermediate_size": 21504,
-        "num_hidden_layers": 64,
+        "layers_hidden": 64,
         "num_attention_heads": 48,
         "num_key_value_heads": 8,
         "head_dim": 128,
@@ -115,7 +115,7 @@ def cwm_config(config):
         **config,
     }
     if settings.get("layer_types") is None:
-        count = _positive_int(settings["num_hidden_layers"], "num_hidden_layers")
+        count = _positive_int(settings["layers_hidden"], "layers_hidden")
         settings["layer_types"] = ["full_attention" if i % 4 == 0 else "sliding_attention" for i in range(count)]
     if settings.get("rope_parameters") is None and settings.get("rope_scaling") is None:
         settings["rope_parameters"] = {
@@ -131,9 +131,9 @@ def cwm_config(config):
 
 def mllama_text_config(config):
     cfg = {
-        "vocab_size": 128256,
+        "vocab": 128256,
         "hidden_size": 4096,
-        "num_hidden_layers": 40,
+        "layers_hidden": 40,
         "num_attention_heads": 32,
         "num_key_value_heads": 8,
         "intermediate_size": 14336,
@@ -163,7 +163,7 @@ def mllama_modal_configs(config):
     vision = {
         "hidden_size": 1280,
         "hidden_act": "gelu",
-        "num_hidden_layers": 32,
+        "layers_hidden": 32,
         "num_global_layers": 8,
         "attention_heads": 16,
         "num_channels": 3,

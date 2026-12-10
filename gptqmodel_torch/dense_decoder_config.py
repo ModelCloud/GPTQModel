@@ -4,6 +4,7 @@
 
 import math
 
+from .dimensions import model_dimensions
 from .activations import ACT2FN
 from .model_config import _positive_float, _positive_int, _rope_config
 
@@ -22,7 +23,7 @@ def doge_config(config):
 def bitnet_config(config):
     config = {
         "hidden_size": 2560, "intermediate_size": 6912, "num_attention_heads": 20,
-        "num_key_value_heads": 5, "num_hidden_layers": 30, "vocab_size": 128256,
+        "num_key_value_heads": 5, "layers_hidden": 30, "vocab": 128256,
         "rms_norm_eps": 1e-5, "hidden_act": "relu2", "rope_theta": 500000., "bitnet_online": False, **config,
     }
     head_dim = config.get("head_dim")
@@ -61,10 +62,10 @@ def starcoder2_config(config):
 
 def baichuan_config(config):
     settings = {
-        "vocab_size": 125696,
+        "vocab": 125696,
         "hidden_size": 4096,
         "intermediate_size": 11008,
-        "num_hidden_layers": 32,
+        "layers_hidden": 32,
         "num_attention_heads": 32,
         "max_position_embeddings": 4096,
         "rms_norm_eps": 1e-6,
@@ -73,7 +74,7 @@ def baichuan_config(config):
     if settings.get("position_embedding_type") is None:
         settings["position_embedding_type"] = "alibi" if settings["hidden_size"] == 5120 else "rope"
     if settings.get("normalize_lm_head") is None:
-        settings["normalize_lm_head"] = settings["vocab_size"] == 125696
+        settings["normalize_lm_head"] = settings["vocab"] == 125696
     if (
         settings["position_embedding_type"] not in ("rope", "alibi")
         or type(settings["normalize_lm_head"]) is not bool
@@ -94,8 +95,8 @@ def baichuan_config(config):
 
 def nanochat_config(config):
     settings = {
-        "vocab_size": 50304, "hidden_size": 768, "intermediate_size": 8192,
-        "num_hidden_layers": 12, "num_attention_heads": 6,
+        "vocab": 50304, "hidden_size": 768, "intermediate_size": 8192,
+        "layers_hidden": 12, "num_attention_heads": 6,
         "rms_norm_eps": 1e-6, "hidden_act": "relu2", "final_logit_softcapping": 15.0,
         **config,
     }
@@ -121,8 +122,8 @@ def hyperclovax_config(config):
         "residual_multiplier": 1.0, "use_post_norm": True, "rms_norm_eps": 1e-6,
         "hidden_size": 4096,
         "intermediate_size": 11008,
-        "num_hidden_layers": 32,
-        "vocab_size": 32000,
+        "layers_hidden": 32,
+        "vocab": 32000,
         "num_attention_heads": 32,
         **config,
     }
@@ -130,8 +131,8 @@ def hyperclovax_config(config):
 
 def instella_config(config):
     settings = {
-        "vocab_size": 50304, "hidden_size": 4096, "intermediate_size": 11008,
-        "num_hidden_layers": 32, "num_attention_heads": 32, "rms_norm_eps": 1e-5,
+        "vocab": 50304, "hidden_size": 4096, "intermediate_size": 11008,
+        "layers_hidden": 32, "num_attention_heads": 32, "rms_norm_eps": 1e-5,
         **config,
     }
     width = _positive_int(settings["hidden_size"], "hidden_size")
@@ -145,8 +146,8 @@ def instella_config(config):
 
 def mobilellm_config(config):
     settings = {
-        "vocab_size": 32000, "hidden_size": 576, "intermediate_size": 1536,
-        "num_hidden_layers": 30, "num_attention_heads": 9, "num_key_value_heads": 3,
+        "vocab": 32000, "hidden_size": 576, "intermediate_size": 1536,
+        "layers_hidden": 30, "num_attention_heads": 9, "num_key_value_heads": 3,
         "rms_norm_eps": 1e-5, "share_embedding": True, "layer_sharing": False,
         **config,
     }
@@ -161,10 +162,10 @@ def seed_oss_config(config):
     if type(config.get("attention_out_bias", False)) is not bool:
         raise ValueError("attention_out_bias must be boolean")
     return {
-        "vocab_size": 155136,
+        "vocab": 155136,
         "hidden_size": 4096,
         "intermediate_size": 27648,
-        "num_hidden_layers": 64,
+        "layers_hidden": 64,
         "num_attention_heads": 80,
         "num_key_value_heads": 8,
         "head_dim": 128,
@@ -179,7 +180,7 @@ def ricursive_config(config):
         "sliding_window": 1024, "use_gated_attention": True, "gate_full_precision": True,
         "use_valres": False, "mlp_chunk_size": 2048, **config,
     }
-    count = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+    count = _positive_int(config.get("layers_hidden"), "layers_hidden")
     if config.get("layer_types") is None:
         config["layer_types"] = ["full_attention" if i % 5 == 4 else "sliding_attention" for i in range(count)]
     for name in ("use_gated_attention", "gate_full_precision", "use_valres"):
@@ -209,7 +210,7 @@ def falcon_config(config):
     cfg = config.copy()
     aliases = {"n_embed": "hidden_size"}
     if legacy:
-        aliases.update(n_head="num_attention_heads", n_head_kv="num_kv_heads", n_layer="num_hidden_layers")
+        aliases.update(n_head="num_attention_heads", n_head_kv="num_kv_heads", n_layer="layers_hidden")
     for old, new in aliases.items():
         if old in cfg:
             if new in cfg and cfg[old] != cfg[new]:
@@ -227,9 +228,9 @@ def falcon_config(config):
         if grouped:
             cfg["parallel_attn"] = True
     defaults = {
-        "vocab_size": 250880 if legacy else 65024,
+        "vocab": 250880 if legacy else 65024,
         "hidden_size": 64 if legacy else 4544,
-        "num_hidden_layers": 2 if legacy else 32,
+        "layers_hidden": 2 if legacy else 32,
         "num_attention_heads": 8 if legacy else 71,
         "parallel_attn": not legacy,
         "multi_query": not legacy,
@@ -241,7 +242,7 @@ def falcon_config(config):
         "activation": "gelu",
     }
     cfg = {**defaults, **cfg}
-    for name in ("vocab_size", "hidden_size", "num_hidden_layers", "num_attention_heads"):
+    for name in ("vocab", "hidden_size", "layers_hidden", "num_attention_heads"):
         _positive_int(cfg[name], name)
     for name in ("parallel_attn", "multi_query", "new_decoder_architecture", "alibi", "bias", "tie_word_embeddings"):
         if type(cfg[name]) is not bool:
@@ -268,7 +269,7 @@ def falcon_config(config):
 
 def granite_swa_config(config):
     config = {"sliding_window": 128, **config}
-    count = config["num_hidden_layers"]
+    count = config["layers_hidden"]
     if config.get("layer_types") is None:
         config["layer_types"] = ["sliding_attention" if i % 4 else "full_attention" for i in range(count)]
     theta = config.get("layer_rope_theta")
@@ -302,9 +303,10 @@ def olmo2_config(config):
 
 
 def olmo3_config(config):
+    config = model_dimensions(config)
     if config.get("mlp_bias"):
         raise ValueError("OLMo 3 uses bias-free feedforward projections")
-    count = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+    count = _positive_int(config.get("layers_hidden"), "layers_hidden")
     kinds = config.get("layer_types")
     if kinds is None:
         kinds = ["full_attention" if (i + 1) % 4 == 0 else "sliding_attention" for i in range(count)]

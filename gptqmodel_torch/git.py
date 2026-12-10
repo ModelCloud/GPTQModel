@@ -66,11 +66,11 @@ class StandaloneGit(_StandaloneDecoder):
         vision = clip_vision_config({"patch_size": 16, **vision_config})
         self.config = config = dict(config)
         for name in (
-            "vocab_size", "hidden_size", "intermediate_size", "num_hidden_layers",
+            "vocab", "hidden_size", "intermediate_size", "layers_hidden",
             "num_attention_heads", "max_position_embeddings",
         ):
             _positive_int(config.get(name), name)
-        for name in ("hidden_size", "intermediate_size", "num_hidden_layers", "num_attention_heads", "num_channels"):
+        for name in ("hidden_size", "intermediate_size", "layers_hidden", "num_attention_heads", "num_channels"):
             _positive_int(vision[name], f"vision_config.{name}")
         _positive_float(vision["layer_norm_eps"], "vision_config.layer_norm_eps")
         eps = _positive_float(config.setdefault("layer_norm_eps", 1e-12), "layer_norm_eps")
@@ -84,16 +84,16 @@ class StandaloneGit(_StandaloneDecoder):
         if frame_count is not None:
             _positive_int(frame_count, "num_image_with_embedding")
         group = packed_group_size(config) if config.get("quantization_config") is not None else None
-        self.layer_windows = (None,) * config["num_hidden_layers"]
+        self.layer_windows = (None,) * config["layers_hidden"]
 
         self.git = nn.Module()
         embeddings = self.git.embeddings = nn.Module()
-        embeddings.word_embeddings = nn.Embedding(config["vocab_size"], width, padding_idx=config.get("pad_token_id", 0))
+        embeddings.word_embeddings = nn.Embedding(config["vocab"], width, padding_idx=config.get("pad_token_id", 0))
         embeddings.position_embeddings = nn.Embedding(config["max_position_embeddings"], width)
         embeddings.LayerNorm = nn.LayerNorm(width, eps=eps)
         self.git.encoder = nn.Module()
         self.git.encoder.layer = nn.ModuleList(
-            _Layer(config, i, group, ACT2FN[act]) for i in range(config["num_hidden_layers"])
+            _Layer(config, i, group, ACT2FN[act]) for i in range(config["layers_hidden"])
         )
         self.git.image_encoder = nn.Module()
         self.git.image_encoder.vision_model = _ClipVision(vision)
@@ -105,7 +105,7 @@ class StandaloneGit(_StandaloneDecoder):
         self.git.img_temporal_embedding = nn.ParameterList(
             nn.Parameter(torch.zeros(1, 1, vision_width)) for _ in range(frame_count or 0)
         )
-        self.output = nn.Linear(width, config["vocab_size"])
+        self.output = nn.Linear(width, config["vocab"])
         self.tie_weights()
         self.eval()
 

@@ -169,7 +169,7 @@ class StandaloneErnie45VL(StandaloneQwen2VL):
         self.image_token_id = config.get("image_token_id", config.get("im_patch_id", 100295))
         self.video_token_id = config.get("video_token_id", 103367)
         if self.image_token_id == self.video_token_id or any(
-            type(token) is not int or not 0 <= token < text["vocab_size"]
+            type(token) is not int or not 0 <= token < text["vocab"]
             for token in (self.image_token_id, self.video_token_id)
         ):
             raise ValueError("ERNIE VL requires distinct image and video IDs inside the vocabulary")

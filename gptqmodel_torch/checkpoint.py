@@ -19,6 +19,7 @@ from tempfile import TemporaryDirectory
 import torch
 from datashoal import SafeTensors
 
+from .dimensions import checkpoint_dimensions, model_dimensions
 from .awq_quantize import quantize_awq_weight
 from .checkpoint_metadata import checkpoint_config as checkpoint_config
 from .checkpoint_metadata import source_file as _source_file
@@ -528,10 +529,12 @@ def _quantize_checkpoint(
     if required_family == "musicgen":
         from .musicgen import musicgen_decoder_config
 
-        config, composite_musicgen = musicgen_decoder_config(checkpoint_config(source))
+        source_config = checkpoint_config(source)
+        config, composite_musicgen = musicgen_decoder_config(model_dimensions(source_config))
         required_family = config["model_type"]
     else:
-        config = read_config(source).config
+        source_config = read_config(source).config
+        config = model_dimensions(source_config)
     composite_moshi = (
         required_family == config["model_type"] == "moshi"
         and config.get("architectures") == ["MoshiForConditionalGeneration"]
@@ -726,7 +729,8 @@ def _quantize_checkpoint(
         if export_key is not None:
             tensors = ((export_key(name), tensor) for name, tensor in tensors)
         _write_shards(stage, tensors)
-        (stage / "config.json").write_text(json.dumps(getattr(model, "packed_config", config), indent=2) + "\n", encoding="utf-8")
+        packed_config = checkpoint_dimensions(getattr(model, "packed_config", config), source=source_config)
+        (stage / "config.json").write_text(json.dumps(packed_config, indent=2) + "\n", encoding="utf-8")
         (stage / "quantize_config.json").write_text(json.dumps(quant, indent=2) + "\n", encoding="utf-8")
         for name in (*_AUXILIARY, *getattr(model, "auxiliary_files", ())):
             path = _source_file(source, name)
@@ -763,7 +767,7 @@ def split_gate_up_index(index, config, *, fused_layers=(), layers="model.layers"
     """Expose packed-model gate and up operands as ranges of fused dense weights."""
     refs = dict(index.refs)
     inner, width = config["intermediate_size"], config["hidden_size"]
-    for i in range(config["num_hidden_layers"]):
+    for i in range(config["layers_hidden"]):
         prefix = f"{layers}.{i}.mlp."
         source = prefix + "gate_up_proj.weight"
         if i in fused_layers and source in refs:

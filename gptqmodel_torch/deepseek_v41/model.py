@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import torch
 from torch import nn
 
+from ..dimensions import StandaloneConfigBoundary
 from ..dispatch import ContinuousBatcher, ContinuousDispatch
 from ..gptq import GPTQLinear
 from ..outputs import DecoderOutput
@@ -83,7 +84,7 @@ class _PackedProjection(nn.Module):
         ).to(x.dtype)
 
 
-class StandaloneDeepseekV41(V41Backbone, nn.Module):
+class StandaloneDeepseekV41(V41Backbone, nn.Module, metaclass=StandaloneConfigBoundary):
     def __init__(self, config):
         super().__init__()
         text = {
@@ -112,7 +113,7 @@ class StandaloneDeepseekV41(V41Backbone, nn.Module):
             image_token_id=config.get("image_token_id"),
         )
         self.init_backbone(self.config)
-        self.vocab_size = text["vocab_size"]
+        self.vocab_size = text["vocab"]
         if specs and (
             config["quantization_config"].get("quant_method") != "gptq"
             or config["quantization_config"].get("checkpoint_format", "gptq_v2") != "gptq_v2"

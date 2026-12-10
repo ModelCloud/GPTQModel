@@ -205,7 +205,7 @@ class _GroupedExpertDecoder(_StandaloneDecoder):
         # Published MTP weights follow the numbered causal decoder layers.
         extra = self.config.get("num_nextn_predict_layers", 0)
         if extra and self.family != "deepseek_v2" and not self.preserve_mtp:
-            start = self.config["num_hidden_layers"]
+            start = len(self.text_backbone.layers)
             def is_mtp(name):
                 layer = re.match(r"model\.layers\.(0|[1-9][0-9]*)\.", name)
                 return layer is not None and start <= int(layer[1]) < start + extra
@@ -253,7 +253,7 @@ class StandaloneKimiK2(StandaloneDeepseekV3):
         full_head = self.config["hidden_size"] // self.config["num_attention_heads"]
         frequency_shapes = {(self.head_dim // 2,), (full_head // 2,)}
         rotary = set()
-        for i in range(self.config["num_hidden_layers"]):
+        for i in range(self.config["layers_hidden"]):
             name = f"model.layers.{i}.self_attn.rotary_emb.inv_freq"
             ref = index.refs.get(name)
             if ref is not None:

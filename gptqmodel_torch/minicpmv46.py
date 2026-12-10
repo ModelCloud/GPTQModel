@@ -117,11 +117,11 @@ class StandaloneMiniCPMV46(_ImageTokenDecoder):
                     quantization_config=config.get("quantization_config"))
         if text.get("model_type") != "qwen3_5_text" or self.image_token_id == self.video_token_id:
             raise ValueError("MiniCPM-V 4.6 requires Qwen3.5 text and distinct media token IDs")
-        if any(type(token) is not int or not 0 <= token < text["vocab_size"]
+        if any(type(token) is not int or not 0 <= token < text["vocab"]
                for token in (self.image_token_id, self.video_token_id)):
             raise ValueError("MiniCPM-V image and video token IDs must be inside the vocabulary")
         vision = dict(config["vision_config"])
-        depth = _positive_int(vision["num_hidden_layers"], "vision num_hidden_layers")
+        depth = _positive_int(vision["layers_hidden"], "vision num_hidden_layers")
         insert = config.get("insert_layer_id", vision.get("insert_layer_id", 6))
         if self.downsample_mode not in ("4x", "16x") or type(insert) is not int or not 0 <= insert < depth:
             raise ValueError("Invalid MiniCPM-V vision downsampling configuration")

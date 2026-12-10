@@ -4,6 +4,7 @@
 
 from torch import nn
 
+from .dimensions import StandaloneConfigBoundary
 from .dispatch import ContinuousBatcher, ContinuousDispatch
 from .outputs import DecoderOutput
 
@@ -23,7 +24,7 @@ class _RecurrentCache:
         self.layers[layer_idx, state_idx] = value
 
 
-class RecurrentDecoder(nn.Module):
+class RecurrentDecoder(nn.Module, metaclass=StandaloneConfigBoundary):
     """Store the state of each recurrent layer on its owning request. Blocks return hidden and next state."""
 
     @property

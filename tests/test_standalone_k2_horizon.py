@@ -54,7 +54,7 @@ def test_horizon_packed_parity_and_cached_logits(horizon_checkpoint, tmp_path, d
         assert layer.self_attn.v_router.bias.dtype == layer.mlp.gate.bias.dtype == torch.float32
         assert "v_proj" not in dict(layer.self_attn.named_children())
 
-    ids = torch.arange(19, device=device).mul(43).remainder(model.config["vocab_size"])[None]
+    ids = torch.arange(19, device=device).mul(43).remainder(model.config["vocab"])[None]
     end = model.config["max_position_embeddings"]
     positions = torch.arange(end - ids.size(1), end, device=device)[None]
     full = model(ids, position_ids=positions).logits

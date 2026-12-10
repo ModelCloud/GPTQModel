@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Normalize standalone Qwen text and multimodal checkpoint configurations."""
 
+from .dimensions import model_dimensions
 from .model_config import _positive_float, _positive_int, rotary_parameters
 
 
@@ -27,7 +28,7 @@ def qwen_hybrid_config(config, architectures):
     if config.get("hidden_act", "silu") != "silu" or config.get("mlp_bias"):
         raise ValueError("Qwen hybrid requires a bias-free SiLU feed-forward network")
     _positive_float(config.setdefault("rms_norm_eps", 1e-6), "rms_norm_eps")
-    for name in ("vocab_size", "hidden_size", "num_attention_heads", "num_key_value_heads"):
+    for name in ("vocab", "hidden_size", "num_attention_heads", "num_key_value_heads"):
         _positive_int(config.get(name), name)
     for name, default in QWEN_HEAD_DEFAULTS.items():
         _positive_int(config.setdefault(name, default), name)
@@ -36,7 +37,7 @@ def qwen_hybrid_config(config, architectures):
         or config["num_attention_heads"] % config["num_key_value_heads"]
     ):
         raise ValueError("Qwen hybrid requires integral grouped query and delta head ratios")
-    count = _positive_int(config["num_hidden_layers"], "num_hidden_layers")
+    count = _positive_int(config["layers_hidden"], "layers_hidden")
     if config.get("layer_types") is None:
         interval = _positive_int(config.get("full_attention_interval", 4), "full_attention_interval")
         config["layer_types"] = [
@@ -108,10 +109,10 @@ def qwen2_audio_config(config):
         "model_type": "qwen2",
         "hidden_size": 4096,
         "intermediate_size": 22016,
-        "num_hidden_layers": 32,
+        "layers_hidden": 32,
         "num_attention_heads": 32,
         "num_key_value_heads": 32,
-        "vocab_size": 151936,
+        "vocab": 151936,
         **(config.get("text_config") or {}),
     }
     if text["model_type"] != "qwen2" or audio.get("model_type", "qwen2_audio_encoder") != "qwen2_audio_encoder":
@@ -164,11 +165,11 @@ def qwen2_vl_text_config(config, family):
     text = {
         "hidden_size": 8192,
         "intermediate_size": 29568,
-        "num_hidden_layers": 80,
+        "layers_hidden": 80,
         "num_attention_heads": 64,
         "num_key_value_heads": 8,
         "rms_norm_eps": 1e-5,
-        "vocab_size": 152064,
+        "vocab": 152064,
     }
     # Original Qwen2-VL configs stored text fields on the composite.
     text.update(
@@ -204,6 +205,7 @@ def qwen2_vl_headless_config(config):
 
 
 def qwen2_vl_config(config, family, architecture):
+    config = model_dimensions(config)
     if config.get("model_type") != family or config.get("architectures") not in (None, [], [architecture]):
         raise ValueError(f"Expected a {architecture} checkpoint")
     config = {"image_token_id": 151655, "video_token_id": 151656, **config}
@@ -263,7 +265,7 @@ def qwen25_omni_config(config):
                         "qwen2_5_omni")
     text["rms_norm_eps"] = raw_text.get("rms_norm_eps", 1e-6)
     text.setdefault("tie_word_embeddings", False)
-    thinker = _omni_marker_config(thinker, text["vocab_size"])
+    thinker = _omni_marker_config(thinker, text["vocab"])
     width = text["hidden_size"]
     vision = qwen_vision_config(raw_vision, out_hidden_size=width)
     if vision["out_hidden_size"] != width or vision.get("model_type") not in (None, "qwen2_5_omni_vision_encoder"):
@@ -281,8 +283,8 @@ def qwen3_omni_config(config):
     if thinker.get("model_type") not in (None, "qwen3_omni_moe_thinker"):
         raise ValueError("Expected a Qwen3-Omni thinker configuration")
     text = {
-        "hidden_size": 2048, "intermediate_size": 768, "num_hidden_layers": 48, "num_attention_heads": 32,
-        "num_key_value_heads": 4, "vocab_size": 152064, "head_dim": 128, "norm_topk_prob": True,
+        "hidden_size": 2048, "intermediate_size": 768, "layers_hidden": 48, "num_attention_heads": 32,
+        "num_key_value_heads": 4, "vocab": 152064, "head_dim": 128, "norm_topk_prob": True,
         **thinker["text_config"],
     }
     if text.get("model_type") not in (None, "qwen3_omni_moe_text"):
@@ -294,7 +296,7 @@ def qwen3_omni_config(config):
     text.update(model_type="qwen3_moe", architectures=None, rope_parameters=rope,
                 quantization_config=config.get("quantization_config"))
     text.setdefault("tie_word_embeddings", thinker.get("tie_word_embeddings", False))
-    thinker = _omni_marker_config(thinker, text["vocab_size"])
+    thinker = _omni_marker_config(thinker, text["vocab"])
     width = text["hidden_size"]
     vision = qwen3_vision_config(thinker["vision_config"], out_hidden_size=width)
     audio = {
@@ -331,7 +333,7 @@ def qwen2_moe_config(config):
             "sliding_attention"
             if config.get("use_sliding_window") and i % 2 == 0 and i < limit
             else "full_attention"
-            for i in range(config["num_hidden_layers"])
+            for i in range(config["layers_hidden"])
         ]
     return config
 
@@ -352,7 +354,7 @@ def qwen3_moe_config(config):
         config["mlp_only_layers"] = []
     dense = config["mlp_only_layers"]
     if not isinstance(dense, list) or any(
-        type(i) is not int or not 0 <= i < config["num_hidden_layers"] for i in dense
+        type(i) is not int or not 0 <= i < config["layers_hidden"] for i in dense
     ):
         raise ValueError("mlp_only_layers must contain valid layer indices")
     if config.get("mlp_bias"):
@@ -368,7 +370,7 @@ def qwen3_moe_config(config):
 
 def mellum_config(config):
     config = dict(config)
-    layers = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+    layers = _positive_int(config.get("layers_hidden"), "layers_hidden")
     if config.get("layer_types") is None:
         config["layer_types"] = ["full_attention"] * layers
     mlp_types = config.get("mlp_layer_types")

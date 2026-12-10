@@ -261,7 +261,7 @@ class Inkling2VisionCore(nn.Module):
         self.pre_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.rotary = Inkling2LoopVisionRotary(config)
         self.layers = nn.ModuleList(
-            [Inkling2LoopVisionLayer(config) for _ in range(config.num_hidden_layers)]
+            [Inkling2LoopVisionLayer(config) for _ in range(config.layers_hidden)]
         )
         self.merger = Inkling2LoopVisionMerger(config)
 

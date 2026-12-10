@@ -51,7 +51,7 @@ class StandaloneMolmo3(_ImageTokenDecoder):
             raise ValueError("Molmo3 requires full attention in every decoder layer")
         self.image_token_id = config.get("image_patch_id", 151938)
         self.low_res_token_id = config.get("image_low_res_id", 151942)
-        if any(type(i) is not int or not 0 <= i < text["vocab_size"] for i in (self.image_token_id, self.low_res_token_id)):
+        if any(type(i) is not int or not 0 <= i < text["vocab"] for i in (self.image_token_id, self.low_res_token_id)):
             raise ValueError("Molmo3 visual token IDs must lie within the checkpoint vocabulary")
         vision = vision_settings(config.get("vision_config") or {})
         adapter = projector_settings(config.get("adapter_config") or {}, text["hidden_size"])

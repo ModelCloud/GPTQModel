@@ -54,8 +54,8 @@ class StandaloneMpt(_StandaloneDecoder):
         config = {
             "d_model": 2048,
             "n_heads": 16,
-            "n_layers": 24,
-            "vocab_size": 50368,
+            "layers_hidden": 24,
+            "vocab": 50368,
             "max_seq_len": 2048,
             "layer_norm_epsilon": 1e-5,
             "tie_word_embeddings": True,
@@ -87,7 +87,7 @@ class StandaloneMpt(_StandaloneDecoder):
             or config.get("logit_scale") not in (None, 1)
         ):
             raise ValueError("Standalone MPT requires a bias-free causal multihead ALiBi decoder with a 4x FFN")
-        for name in ("d_model", "n_heads", "n_layers", "max_seq_len", "vocab_size"):
+        for name in ("d_model", "n_heads", "layers_hidden", "max_seq_len", "vocab"):
             _positive_int(config[name], name)
         width = config["d_model"]
         if width % config["n_heads"]:
@@ -110,11 +110,11 @@ class StandaloneMpt(_StandaloneDecoder):
         )
         linear = partial(packed_linear, config, group_size=packed_group_size(config))
         self.transformer = _Transformer()
-        self.transformer.wte = nn.Embedding(config["vocab_size"], width)
-        self.transformer.blocks = nn.ModuleList(_Block(settings, i, linear=linear) for i in range(config["n_layers"]))
+        self.transformer.wte = nn.Embedding(config["vocab"], width)
+        self.transformer.blocks = nn.ModuleList(_Block(settings, i, linear=linear) for i in range(config["layers_hidden"]))
         self.transformer.norm_f = nn.LayerNorm(width, eps=eps, bias=False)
-        self.lm_head = nn.Linear(width, config["vocab_size"], bias=False)
-        self.layer_windows = (None,) * config["n_layers"]
+        self.lm_head = nn.Linear(width, config["vocab"], bias=False)
+        self.layer_windows = (None,) * config["layers_hidden"]
         self.window = None
         self.mixed_windows = False
         self.tie_weights()

@@ -33,7 +33,7 @@ class _MiniMaxLightningAttention(_Attention):
         self.output_gate = packed_linear(config, config["hidden_size"], width, group, False)
         self.heads = heads
         self.block_size = config["block_size"]
-        layers = config["num_hidden_layers"]
+        layers = config["layers_hidden"]
         multiplier = 1 - index / (layers - 1 + 1e-5) + 1e-5
         slope = lightning_head_rates(heads) * multiplier
         self.register_buffer("slope_bits", slope.view(torch.int32), persistent=False)
@@ -102,7 +102,7 @@ class StandaloneMiniMax01(HybridDecoder, StandaloneMixtral):
 
     def __init__(self, config):
         settings = {"block_size": 256, "postnorm": True, "shared_intermediate_size": 0, **config}
-        layers = _positive_int(settings.get("num_hidden_layers"), "num_hidden_layers")
+        layers = _positive_int(settings.get("layers_hidden"), "layers_hidden")
         heads = _positive_int(settings.get("num_attention_heads"), "num_attention_heads")
         width = _positive_int(settings.get("hidden_size"), "hidden_size")
         head_dim = attention_head_dim(settings.get("head_dim"), width, heads)

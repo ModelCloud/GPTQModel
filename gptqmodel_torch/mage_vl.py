@@ -34,7 +34,7 @@ class _MageVision(nn.Module):
         super().__init__()
         width = _positive_int(config["hidden_size"], "vision hidden_size")
         heads = _positive_int(config["num_attention_heads"], "vision num_attention_heads")
-        depth = _positive_int(config["num_hidden_layers"], "vision num_hidden_layers")
+        depth = _positive_int(config["layers_hidden"], "vision num_hidden_layers")
         if width % (32 * heads):
             raise ValueError("Mage-VL vision head width must divide into 4:6:6 rotary sections")
         self.head_dim = width // heads
@@ -110,7 +110,7 @@ class StandaloneMageVL(_ImageTokenDecoder):
         if text.get("model_type", "qwen3") != "qwen3":
             raise ValueError("Standalone Mage-VL requires the Qwen3 text backbone")
         vision = {
-            "hidden_size": 1024, "num_attention_heads": 16, "num_hidden_layers": 24, "num_channels": 3,
+            "hidden_size": 1024, "num_attention_heads": 16, "layers_hidden": 24, "num_channels": 3,
             "patch_size": 16, "spatial_merge_size": 2, "frame_windows_size": 4, "rope_theta": 10000.,
             "hidden_act": "gelu", "intermediate_size": 4096, "layer_norm_eps": 1e-6,
             "out_hidden_size": text["hidden_size"], **config["vision_config"],
@@ -123,7 +123,7 @@ class StandaloneMageVL(_ImageTokenDecoder):
         self.image_token_id = config.get("image_token_id", 151655)
         self.video_token_id = config.get("video_token_id", 151656)
         ids = (self.image_token_id, self.video_token_id)
-        if any(type(token) is not int or not 0 <= token < text["vocab_size"] for token in ids) or len(set(ids)) != 2:
+        if any(type(token) is not int or not 0 <= token < text["vocab"] for token in ids) or len(set(ids)) != 2:
             raise ValueError("Mage-VL requires distinct image and video tokens in the text vocabulary")
         self.model = nn.Module()
         self.model.visual = _MageVision(vision)

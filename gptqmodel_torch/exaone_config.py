@@ -4,6 +4,7 @@
 
 import math
 
+from .dimensions import model_dimensions
 from .deepseek_config import _validate_groups
 from .model_config import _positive_int
 from .qwen_config import qwen_vision_config
@@ -27,10 +28,10 @@ def _exaone_attention_types(settings, count):
 def exaone_config(config):
     width = config.get("hidden_size", 2048)
     settings = {
-        "vocab_size": 102400,
+        "vocab": 102400,
         "hidden_size": width,
         "num_attention_heads": 32,
-        "num_hidden_layers": config.get("num_hidden_layers", config.get("num_layers", 32)),
+        "layers_hidden": config.get("layers_hidden", 32),
         "rms_norm_eps": config.get("rms_norm_eps", config.get("layer_norm_epsilon", 1e-5)),
         "hidden_act": config.get("hidden_act", config.get("activation_function", "silu")),
         "tie_word_embeddings": True,
@@ -52,8 +53,8 @@ def exaone4_config(config):
         raise ValueError("EXAONE 4 requires bias-free projections")
     settings = {
         "hidden_size": 4096,
-        "vocab_size": 102400,
-        "num_hidden_layers": 32,
+        "vocab": 102400,
+        "layers_hidden": 32,
         "intermediate_size": 16384,
         "num_attention_heads": 32,
         "num_key_value_heads": 32,
@@ -63,7 +64,7 @@ def exaone4_config(config):
         "model_type": "exaone4",
     }
     if settings.get("layer_types") is None:
-        count = _positive_int(settings["num_hidden_layers"], "num_hidden_layers")
+        count = _positive_int(settings["layers_hidden"], "layers_hidden")
         settings["layer_types"] = _exaone_attention_types(settings, count)
     return settings
 
@@ -86,7 +87,7 @@ def exaone_moe_config(config):
         raise ValueError("K-EXAONE requires bias-free projections")
     if settings.get("scoring_func", "sigmoid") != "sigmoid" or settings.get("topk_method", "noaux_tc") != "noaux_tc":
         raise ValueError("K-EXAONE requires sigmoid routing with expert score correction")
-    count = _positive_int(settings.get("num_hidden_layers"), "num_hidden_layers")
+    count = _positive_int(settings.get("layers_hidden"), "layers_hidden")
     windows = settings.get("sliding_windows")
     if windows is not None:
         if not isinstance(windows, list) or len(windows) != count or any(
@@ -125,6 +126,7 @@ def exaone_moe_config(config):
 
 
 def exaone45_config(config):
+    config = model_dimensions(config)
     architecture = "Exaone4_5_ForConditionalGeneration"
     if config.get("model_type") != "exaone4_5" or config.get("architectures") not in (None, [], [architecture]):
         raise ValueError(f"Expected an {architecture} checkpoint")

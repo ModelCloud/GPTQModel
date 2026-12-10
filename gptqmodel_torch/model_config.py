@@ -5,6 +5,7 @@
 
 import math
 
+from .dimensions import model_dimensions
 
 def rotary_parameters(config):
     """Resolve families where empty current parameters fall back to legacy scaling."""
@@ -12,6 +13,7 @@ def rotary_parameters(config):
 
 
 def telechat_config(config):
+    config = model_dimensions(config)
     if config.get("model_type") != "telechat" or config.get("architectures") not in (
         None, [], ["TelechatForCausalLM"], ["Telechat2ForCausalLM"], ["TeleChat2ForCausalLM"],
     ):
@@ -30,17 +32,17 @@ def telechat_config(config):
         "apply_residual_connection_post_layernorm": False,
         "embed_layernorm": False,
         **config,
-        "num_hidden_layers": config.get("n_layer", config.get("num_hidden_layers")),
+        "layers_hidden": config.get("layers_hidden"),
         "num_attention_heads": heads,
         "num_key_value_heads": config.get("num_key_value_heads") or heads,
         "hidden_size": config.get("n_embed", config.get("hidden_size")),
         "telechat_rope_policy": policy,
         "telechat_rope_precision": precision,
     }
-    _positive_int(cfg["num_hidden_layers"], "n_layer")
+    _positive_int(cfg["layers_hidden"], "n_layer")
     heads = _positive_int(cfg["num_attention_heads"], "n_head")
     width = _positive_int(cfg["hidden_size"], "hidden_size")
-    _positive_int(cfg.get("vocab_size"), "vocab_size")
+    _positive_int(cfg.get("vocab"), "vocab")
     kv_heads = _positive_int(cfg["num_key_value_heads"], "num_key_value_heads")
     head_dim = width // heads
     if heads % kv_heads or width % heads or head_dim <= 2 or head_dim % 2:
@@ -51,7 +53,7 @@ def telechat_config(config):
     _positive_float(cfg["layer_norm_epsilon"], "layer_norm_epsilon")
     if cfg["telechat_rope_policy"] not in ("modern", "legacy"):
         raise ValueError("Invalid TeleChat rotary policy")
-    for alias in ("n_head", "n_embed", "n_layer"):
+    for alias in ("n_head", "n_embed"):
         cfg.pop(alias, None)
     cfg["head_dim"] = head_dim
     return cfg
@@ -208,7 +210,7 @@ def _rope_config(config):
 
 
 def _configured_sliding_windows(config, title, *, allow_unbounded=False):
-    count = config["num_hidden_layers"]
+    count = config["layers_hidden"]
     enabled = config.get("use_sliding_window", False)
     if type(enabled) is not bool:
         raise ValueError("use_sliding_window must be a boolean")
@@ -374,7 +376,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         raise ValueError(f"Unsupported {title} decoder configuration")
     if config.get("pretraining_tp", 1) != 1:
         raise ValueError(f"Standalone{title} requires pretraining_tp=1")
-    for name in ("hidden_size", "intermediate_size", "num_hidden_layers", "num_attention_heads", "vocab_size"):
+    for name in ("hidden_size", "intermediate_size", "layers_hidden", "num_attention_heads", "vocab"):
         _positive_int(config.get(name), name)
     for name in ("attention_bias", "mlp_bias", "tie_word_embeddings"):
         if name in config and type(config[name]) is not bool:
@@ -401,7 +403,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         )
         and config.get("layer_types") is not None
         and config["layer_types"]
-        != [uniform_attention] * config["num_hidden_layers"]
+        != [uniform_attention] * config["layers_hidden"]
     ):
         raise ValueError(f"Standalone{title} requires a uniform attention schedule matching sliding_window")
     if family != "cohere2_moe" or config.get("rms_norm_eps") is not None:
@@ -417,10 +419,10 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         )
     elif mixed_schedule:
         windows = _explicit_layer_windows(
-            config["layer_types"], config["num_hidden_layers"], window, title, allow_unbounded=family == "ricursive",
+            config["layer_types"], config["layers_hidden"], window, title, allow_unbounded=family == "ricursive",
         )
     else:
-        windows = (window,) * config["num_hidden_layers"]
+        windows = (window,) * config["layers_hidden"]
     if family in ("mellum", "dory", "beam", "spark2_5", "olmo3"):
         parameters = config["rope_parameters"]
         if not isinstance(parameters, dict) or (family != "beam" and not set(config["layer_types"]).issubset(parameters)):

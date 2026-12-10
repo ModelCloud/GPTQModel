@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 from torch import nn
 
+from .dimensions import StandaloneConfigBoundary
 from .activations import ACT2FN
 from .checkpoint import CheckpointIndexView
 from .dispatch import ContinuousBatcher, ContinuousDispatch
@@ -25,7 +26,7 @@ def _settings(config):
     if config.get("tie_word_embeddings"):
         raise ValueError("Reformer's two-stream LM head cannot share the token embedding")
     settings = {
-        "vocab_size": 320, "hidden_size": 256, "feed_forward_size": 512, "attention_head_size": 64,
+        "vocab": 320, "hidden_size": 256, "feed_forward_size": 512, "attention_head_size": 64,
         "num_attention_heads": 12, "attn_layers": ("local", "lsh") * 3, "axial_pos_embds": True,
         "axial_pos_shape": (64, 64), "axial_pos_embds_dim": (64, 192), "axial_norm_std": 1.0,
         "hidden_act": "relu", "hidden_dropout_prob": 0.0, "layer_norm_eps": 1e-12,
@@ -36,7 +37,7 @@ def _settings(config):
         "hash_seed": None, "num_buckets": None, "num_hashes": 1, "max_position_embeddings": 4096,
         "use_cache": True, "pad_token_id": 0, **config,
     }
-    for name in ("vocab_size", "hidden_size", "feed_forward_size", "attention_head_size", "num_attention_heads",
+    for name in ("vocab", "hidden_size", "feed_forward_size", "attention_head_size", "num_attention_heads",
                  "local_attn_chunk_length", "lsh_attn_chunk_length", "num_hashes", "max_position_embeddings"):
         _positive_int(settings[name], name)
     _positive_float(settings["layer_norm_eps"], "layer_norm_eps")
@@ -103,7 +104,7 @@ class _ReformerDispatch:
             context.pages = None
 
 
-class StandaloneReformer(nn.Module):
+class StandaloneReformer(nn.Module, metaclass=StandaloneConfigBoundary):
     family = "reformer"
     tied_embedding_key = activation_dtype_key = "reformer.embeddings.word_embeddings.weight"
 
@@ -115,7 +116,7 @@ class StandaloneReformer(nn.Module):
         group = packed_group_size(config) if config.get("quantization_config") is not None else None
         self.reformer = _PackedBackbone(self._settings, partial(self._projection, group))
         self.lm_head = nn.Module()
-        self.lm_head.decoder = nn.Linear(2 * self._settings.hidden_size, self._settings.vocab_size)
+        self.lm_head.decoder = nn.Linear(2 * self._settings.hidden_size, self._settings.vocab)
         self.eval()
 
     def _projection(self, group, in_features, out_features, bias=True):
@@ -185,7 +186,7 @@ class StandaloneReformer(nn.Module):
             raise ValueError("Continuous dispatch requires evaluation mode")
         weight = self.get_input_embeddings().weight
         return ContinuousDispatch(
-            self.forward, device=weight.device, dtype=weight.dtype, vocab_size=self._settings.vocab_size,
+            self.forward, device=weight.device, dtype=weight.dtype, vocab_size=self._settings.vocab,
             layer_count=len(self.reformer.encoder.layers), conditional=_ReformerDispatch(self), **kwargs,
         )
 

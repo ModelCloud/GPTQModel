@@ -108,7 +108,7 @@ class StandaloneFalcon(_StandaloneDecoder):
     def __init__(self, config):
         nn.Module.__init__(self)
         cfg = self.config = falcon_config(config)
-        width, vocab = cfg["hidden_size"], cfg["vocab_size"]
+        width, vocab = cfg["hidden_size"], cfg["vocab"]
         self.head_dim = width // cfg["num_attention_heads"]
         if not cfg["alibi"]:
             if self.head_dim % 2:
@@ -117,7 +117,7 @@ class StandaloneFalcon(_StandaloneDecoder):
         group = packed_group_size(cfg)
         self.transformer = _Transformer()
         self.transformer.word_embeddings = nn.Embedding(vocab, width)
-        self.transformer.h = nn.ModuleList(_Layer(cfg, i, group) for i in range(cfg["num_hidden_layers"]))
+        self.transformer.h = nn.ModuleList(_Layer(cfg, i, group) for i in range(cfg["layers_hidden"]))
         self.transformer.ln_f = nn.LayerNorm(width, cfg["layer_norm_epsilon"])
         self.lm_head = nn.Linear(width, vocab, bias=False)
         self.layer_windows = (None,) * len(self.transformer.h)

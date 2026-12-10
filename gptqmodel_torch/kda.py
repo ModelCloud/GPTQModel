@@ -148,7 +148,7 @@ class _KDADecoder(HybridDecoder, _GroupedExpertDecoder):
     mask_single_recurrent_token = True
 
     def __init__(self, config):
-        count = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+        count = _positive_int(config.get("layers_hidden"), "layers_hidden")
         if config.get("sliding_window") is not None:
             raise ValueError("KDA hybrids require full causal attention on non-recurrent layers")
         first_sparse = config["first_k_dense_replace"]

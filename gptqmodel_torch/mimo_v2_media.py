@@ -239,7 +239,7 @@ class StandaloneMiMoV2Media(_MiMoV2FusedDecoder):
             marker = primary.get(key)
             if marker is None:
                 marker = fallback.get(key)
-            if type(marker) is not int or not 0 <= marker < self.config["vocab_size"]:
+            if type(marker) is not int or not 0 <= marker < self.config["vocab"]:
                 raise ValueError(f"MiMo {key} must be within the text vocabulary")
             markers[kind] = marker
         if len(set(markers.values())) != len(markers):

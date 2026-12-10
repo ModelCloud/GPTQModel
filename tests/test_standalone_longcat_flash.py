@@ -58,9 +58,11 @@ def test_longcat_packed_decode(packed, tmp_path, device):
 
 @torch.inference_mode()
 def test_longcat_identity_routes_do_not_trigger_learned_experts():
+    from gptqmodel_torch.deepseek_config import longcat_flash_config
+    from gptqmodel_torch.dimensions import model_dimensions
     from gptqmodel_torch.longcat_flash import _LongcatMoE
 
-    config = {**_TINY, "n_routed_experts": 2, "moe_intermediate_size": 32, "num_experts_per_tok": 2}
+    config = longcat_flash_config(model_dimensions({**_TINY, "model_type": "longcat_flash", "n_routed_experts": 2}))
     moe = _LongcatMoE(config, None)
     hidden = torch.ones(1, 2, config["hidden_size"])
     router = moe.router

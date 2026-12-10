@@ -74,7 +74,7 @@ class StandaloneErnie45Moe(StandaloneErnie45):
         config = ernie45_moe_config(config)
         super().__init__(config)
         if self.config["attention_bias"]:
-            self.lm_head.bias = nn.Parameter(self.lm_head.weight.new_zeros(config["vocab_size"]))
+            self.lm_head.bias = nn.Parameter(self.lm_head.weight.new_zeros(config["vocab"]))
         self.keep_in_fp32 = {"e_score_correction_bias"} | {
             f"model.layers.{index}.mlp.gate.weight" for index in config["moe_layers"]
         }

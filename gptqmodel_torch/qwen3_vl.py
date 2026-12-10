@@ -179,11 +179,11 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
         text = {
             "hidden_size": 4096,
             "intermediate_size": 22016,
-            "num_hidden_layers": 32,
+            "layers_hidden": 32,
             "num_attention_heads": 32,
             "num_key_value_heads": 32,
             "head_dim": 128,
-            "vocab_size": 151936,
+            "vocab": 151936,
             "rms_norm_eps": 1e-6,
             **self.text_defaults,
             **(config.get("text_config") or {}),
@@ -251,7 +251,7 @@ class StandaloneQwen3VLMoe(StandaloneQwen3VL):
     text_defaults = {
         "hidden_size": 2048,
         "intermediate_size": 5632,
-        "num_hidden_layers": 24,
+        "layers_hidden": 24,
         "num_attention_heads": 16,
         "num_key_value_heads": 16,
         "head_dim": None,
@@ -274,7 +274,7 @@ class StandaloneQwen35VL(StandaloneQwen3VL):
     vision_uses_family_type = True
     has_deepstack = False
     text_defaults = {
-        "vocab_size": 248320,
+        "vocab": 248320,
         "intermediate_size": 12288,
         "num_attention_heads": 16,
         "num_key_value_heads": 4,
@@ -329,7 +329,7 @@ class StandaloneQwen35VLMoe(StandaloneQwen35VL):
     text_defaults = dict(
         StandaloneQwen35VL.text_defaults,
         hidden_size=2048,
-        num_hidden_layers=40,
+        layers_hidden=40,
         num_key_value_heads=2,
         moe_intermediate_size=512,
         shared_expert_intermediate_size=512,
@@ -360,7 +360,7 @@ class StandaloneQwen4VL(StandaloneQwen35VL):
     text_type_aliases = ("qwen4_dense_text",)
     vision_uses_family_type = False
     text_class = StandaloneQwen4
-    text_defaults = dict(StandaloneQwen35VL.text_defaults, hidden_size=2048, num_hidden_layers=40, num_key_value_heads=2)
+    text_defaults = dict(StandaloneQwen35VL.text_defaults, hidden_size=2048, layers_hidden=40, num_key_value_heads=2)
     vision_defaults = {"out_hidden_size": 2048}
     auxiliary_files = tuple(
         "tokenizer-compat/" + name

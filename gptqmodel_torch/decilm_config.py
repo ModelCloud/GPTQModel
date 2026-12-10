@@ -38,7 +38,7 @@ def nas_config(config):
     blocks = config.get("block_configs")
     if (
         not isinstance(blocks, list)
-        or len(blocks) != config["num_hidden_layers"]
+        or len(blocks) != config["layers_hidden"]
         or any(
             not isinstance(block, dict)
             or not all(isinstance(block.get(name), dict) for name in ("attention", "ffn"))
@@ -76,12 +76,12 @@ def decilm_config(config):
     if config.get("sliding_window") is not None:
         raise ValueError("Dense DeciLM requires full causal attention")
     heads = _positive_int(config.get("num_attention_heads", 32), "num_attention_heads")
-    count = _positive_int(config.get("num_hidden_layers", 32), "num_hidden_layers")
+    count = _positive_int(config.get("layers_hidden", 32), "layers_hidden")
     config.setdefault("num_attention_heads", heads)
-    config.setdefault("num_hidden_layers", count)
+    config.setdefault("layers_hidden", count)
     config.setdefault("hidden_size", 4096)
     config.setdefault("intermediate_size", 11008)
-    config.setdefault("vocab_size", 32000)
+    config.setdefault("vocab", 32000)
     if config.get("num_key_value_heads_per_layer") is None:
         kv_heads = config.get("num_key_value_heads")
         config["num_key_value_heads_per_layer"] = [heads if kv_heads is None else kv_heads] * count

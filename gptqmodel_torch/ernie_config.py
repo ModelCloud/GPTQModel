@@ -32,7 +32,7 @@ def ernie45_moe_config(config):
     shared = config["moe_num_shared_experts"]
     if type(shared) is not int or shared < 0:
         raise ValueError("ERNIE moe_num_shared_experts must be a nonnegative integer")
-    count = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+    count = _positive_int(config.get("layers_hidden"), "layers_hidden")
     start, end = config["moe_layer_start_index"], config["moe_layer_end_index"]
     step = _positive_int(config["moe_layer_interval"], "moe_layer_interval")
     if type(start) is not int or type(end) is not int or start < 0 or end < -1:
@@ -90,12 +90,12 @@ def ernie45_vl_config(config):
     ):
         raise ValueError("Expected an ERNIE 4.5 VL MoE conditional generation checkpoint")
     text = {
-        "hidden_size": 2560, "intermediate_size": 12288, "num_hidden_layers": 28, "num_attention_heads": 20,
-        "num_key_value_heads": 4, "vocab_size": 103424, "moe_intermediate_size": [1536, 512],
+        "hidden_size": 2560, "intermediate_size": 12288, "layers_hidden": 28, "num_attention_heads": 20,
+        "num_key_value_heads": 4, "vocab": 103424, "moe_intermediate_size": [1536, 512],
         "moe_num_experts": 64, "moe_num_shared_experts": 2, "moe_k": 6, "moe_norm_min": 1e-12,
         **(config.get("text_config") or config),
     }
-    depth = _positive_int(text["num_hidden_layers"], "num_hidden_layers")
+    depth = _positive_int(text["layers_hidden"], "layers_hidden")
     experts = text["moe_num_experts"] = ernie_vl_expert_count(text["moe_num_experts"])
     if _positive_int(text["moe_k"], "moe_k") > experts:
         raise ValueError("ERNIE VL moe_k exceeds moe_num_experts")

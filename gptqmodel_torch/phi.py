@@ -76,9 +76,9 @@ class StandalonePhi(_StandaloneDecoder):
     defaults = {
         "hidden_size": 2048,
         "intermediate_size": 8192,
-        "num_hidden_layers": 24,
+        "layers_hidden": 24,
         "num_attention_heads": 32,
-        "vocab_size": 51200,
+        "vocab": 51200,
         "hidden_act": "gelu_new",
     }
 
@@ -88,18 +88,18 @@ class StandalonePhi(_StandaloneDecoder):
         self.config = config
         width, heads = config["hidden_size"], config["num_attention_heads"]
         kv_heads, head_dim = config["num_key_value_heads"], config["head_dim"]
-        self.layer_windows = (None,) * config["num_hidden_layers"]
+        self.layer_windows = (None,) * config["layers_hidden"]
         self.window = None
         self.mixed_windows = False
         group = packed_group_size(config)
         eps = _positive_float(config["layer_norm_eps"], "layer_norm_eps")
         self.model = _PhiModel()
-        self.model.embed_tokens = nn.Embedding(config["vocab_size"], width)
+        self.model.embed_tokens = nn.Embedding(config["vocab"], width)
         self.model.layers = nn.ModuleList(
             self.layer_class(config, i, heads, kv_heads, head_dim, group) for i in range(len(self.layer_windows))
         )
         self.model.final_layernorm = nn.LayerNorm(width, eps=eps)
-        self.lm_head = nn.Linear(width, config["vocab_size"], bias=self.head_bias)
+        self.lm_head = nn.Linear(width, config["vocab"], bias=self.head_bias)
         self.tie_weights()
         self.eval()
 
@@ -133,9 +133,9 @@ class StandalonePersimmon(StandalonePhi):
     defaults = {
         "hidden_size": 4096,
         "intermediate_size": 16384,
-        "num_hidden_layers": 36,
+        "layers_hidden": 36,
         "num_attention_heads": 64,
-        "vocab_size": 262144,
+        "vocab": 262144,
         "hidden_act": "relu2",
         "qk_layernorm": True,
     }

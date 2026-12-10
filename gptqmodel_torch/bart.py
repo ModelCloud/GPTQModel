@@ -228,7 +228,7 @@ class _SourceDecoder(_StandaloneDecoder):
             max_batch_size=max_batch_size,
             max_prefix_pages=max_prefix_pages,
             layer_count=len(self.layer_windows),
-            vocab_size=self.config["vocab_size"],
+            vocab_size=self.config["vocab"],
             conditional=self.source_adapter() if self.supports_source else None,
             requires_source=self.requires_source,
         )
@@ -254,7 +254,7 @@ class StandaloneBart(_SourceDecoder):
         config = {**self.config_defaults, **config}
         for name, default in (
             ("d_model", 1024),
-            ("vocab_size", 50265),
+            ("vocab", 50265),
             ("decoder_layers", 12),
             ("decoder_attention_heads", 16),
             ("decoder_ffn_dim", 4096),
@@ -282,7 +282,7 @@ class StandaloneBart(_SourceDecoder):
         self.embedding_scale = math.sqrt(width) if config.get("scale_embedding") else 1.0
         self.model = nn.Module()
         decoder = self.model.decoder = nn.Module()
-        decoder.embed_tokens = nn.Embedding(config["vocab_size"], width)
+        decoder.embed_tokens = nn.Embedding(config["vocab"], width)
         if _fixed_positions is None:
             decoder.embed_positions = nn.Embedding(config["max_position_embeddings"] + self.position_offset, width)
         else:
@@ -293,7 +293,7 @@ class StandaloneBart(_SourceDecoder):
             _SourceLayer(config, index, group, ACT2FN[activation]) for index in range(config["decoder_layers"])
         )
         self.layer_windows = (None,) * len(decoder.layers)
-        setattr(self, self.head_name, nn.Linear(width, config["vocab_size"], bias=False))
+        setattr(self, self.head_name, nn.Linear(width, config["vocab"], bias=False))
         self.tie_weights()
         self.eval()
 
@@ -332,7 +332,7 @@ class StandaloneBlenderbot(StandaloneBart):
     normalize_embeddings = False
     config_defaults = {
         "d_model": 2560,
-        "vocab_size": 8008,
+        "vocab": 8008,
         "decoder_layers": 24,
         "decoder_attention_heads": 32,
         "decoder_ffn_dim": 10240,
@@ -355,7 +355,7 @@ class StandalonePLBart(StandaloneBart):
     architecture = "PLBartForCausalLM"
     config_defaults = {
         "d_model": 768,
-        "vocab_size": 50005,
+        "vocab": 50005,
         "decoder_layers": 6,
         "decoder_attention_heads": 12,
         "decoder_ffn_dim": 3072,
@@ -368,18 +368,18 @@ class StandaloneMarian(StandaloneBart):
     architecture = "MarianForCausalLM"
     position_offset = 0
     normalize_embeddings = False
-    config_defaults = {"vocab_size": 58101}
+    config_defaults = {"vocab": 58101}
 
     def __init__(self, config):
         if config.get("decoder_vocab_size") is not None:
-            config = {**config, "vocab_size": config["decoder_vocab_size"]}
+            config = {**config, "vocab": config["decoder_vocab_size"]}
         super().__init__(config)
 
 
 class StandaloneMvp(StandaloneBart):
     family = "mvp"
     architecture = "MvpForCausalLM"
-    config_defaults = {"vocab_size": 50267}
+    config_defaults = {"vocab": 50267}
 
 
 class StandaloneTrOCR(StandaloneBart):
@@ -413,7 +413,7 @@ class StandaloneBigBirdPegasus(StandaloneBart):
     pre_norm = True
     position_offset = 0
     config_defaults = {
-        "vocab_size": 96103,
+        "vocab": 96103,
         "decoder_layers": 16,
         "max_position_embeddings": 4096,
         "scale_embedding": True,

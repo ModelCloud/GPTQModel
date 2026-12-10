@@ -109,7 +109,7 @@ class BlockDiffusionCache:
         self.is_full_block_cache = full_cache
         kinds = _config_value(config, "layer_types")
         if full_cache:
-            kinds = ["full_attention"] * _config_value(config, "num_hidden_layers")
+            kinds = ["full_attention"] * _config_value(config, "layers_hidden")
         self.layers = [
             _EncoderLayerKV(_config_value(config, "sliding_window") if kind == "sliding_attention" else None, max_length, page_size)
             for kind in kinds
@@ -414,7 +414,7 @@ class DiffusionDispatch:
         prefix_type = _GemmaFullPromptIndex if exact_prefill else _PrefixPageIndex
         self._prefix = prefix_type(max_prefix_pages) if max_prefix_pages else None
         text_config = _config_value(model.config, "text_config") if self.family == "diffusion_gemma" else model.config
-        self.vocab_size = _config_value(text_config, "vocab_size")
+        self.vocab_size = _config_value(text_config, "vocab")
         self.options = dict(generation_kwargs or {})
         self.processor_fields = getattr(model, "diffusion_processor_inputs", frozenset())
         if self.processor_fields.intersection(self.options):

@@ -64,7 +64,7 @@ class V41VisionTower(nn.Module):
         self.theta = config.rope_theta
         self.patch_embed = nn.Module()
         self.patch_embed.proj = nn.Linear(3 * config.patch_size**2, config.hidden_size, dtype=dtype)
-        self.blocks = nn.ModuleList(_VisionBlock(config, dtype) for _ in range(config.num_hidden_layers))
+        self.blocks = nn.ModuleList(_VisionBlock(config, dtype) for _ in range(config.layers_hidden))
         self.norm = V41RMSNorm(config.hidden_size, config.rms_norm_eps, dtype)
 
     def forward(self, patches, height, width):

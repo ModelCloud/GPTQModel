@@ -63,7 +63,7 @@ class StandaloneSpark(_StandaloneDecoder):
             raise ValueError("Spark requires GELU and a boolean headwise attention gate")
         if settings["gate_attn_act_mode"] not in ("sigmoid", "silu"):
             raise ValueError("Spark attention gates support sigmoid and SiLU")
-        layers = _positive_int(settings.get("num_hidden_layers"), "num_hidden_layers")
+        layers = _positive_int(settings.get("layers_hidden"), "layers_hidden")
         kinds = settings.get("layer_types")
         if kinds is None:
             kinds = settings["layer_types"] = ["full_attention"] * layers

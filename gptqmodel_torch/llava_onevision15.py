@@ -107,7 +107,7 @@ def _vision_settings(vision, text_width):
 
 def _media_token_ids(config):
     ids = config.get("image_token_id", 151655), config.get("video_token_id", 151656)
-    vocab_size = _positive_int(config["text_config"].get("vocab_size"), "text_config.vocab_size")
+    vocab_size = _positive_int(config["text_config"].get("vocab"), "text_config.vocab_size")
     if any(type(token) is not int or not 0 <= token < vocab_size for token in ids) or ids[0] == ids[1]:
         raise ValueError("OneVision requires distinct image and video IDs in the text vocabulary")
     return ids

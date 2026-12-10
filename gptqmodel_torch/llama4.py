@@ -128,8 +128,8 @@ class StandaloneLlama4Text(_StandaloneDecoder):
             "hidden_size": 5120,
             "intermediate_size": 8192,
             "intermediate_size_mlp": 16384,
-            "num_hidden_layers": 48,
-            "vocab_size": 202048,
+            "layers_hidden": 48,
+            "vocab": 202048,
             "num_attention_heads": 40,
             "num_key_value_heads": 8,
             "head_dim": 128,
@@ -145,7 +145,7 @@ class StandaloneLlama4Text(_StandaloneDecoder):
             "attention_chunk_size": 8192,
             **config,
         }
-        count = _positive_int(cfg["num_hidden_layers"], "num_hidden_layers")
+        count = _positive_int(cfg["layers_hidden"], "layers_hidden")
         _positive_int(cfg["floor_scale"], "floor_scale")
         _positive_int(cfg["intermediate_size_mlp"], "intermediate_size_mlp")
         if _positive_int(cfg["num_experts_per_tok"], "num_experts_per_tok") > _positive_int(
@@ -197,7 +197,7 @@ class _VisionTower(nn.Module):
         self.layernorm_pre = nn.LayerNorm(cfg.hidden_size, eps=cfg.norm_eps)
         self.layernorm_post = nn.LayerNorm(cfg.hidden_size, eps=cfg.norm_eps)
         self.model = nn.Module()
-        self.model.layers = nn.ModuleList(Llama4VisionEncoderLayer(cfg) for _ in range(cfg.num_hidden_layers))
+        self.model.layers = nn.ModuleList(Llama4VisionEncoderLayer(cfg) for _ in range(cfg.layers_hidden))
         self.vision_adapter = Llama4VisionPixelShuffleMLP(cfg)
 
     def forward(self, pixels):
@@ -238,7 +238,7 @@ class StandaloneLlama4(_ImageTokenDecoder):
         self.image_token_id = config.get("image_token_index", 200092)
         vision = {
             "hidden_size": 768,
-            "num_hidden_layers": 34,
+            "layers_hidden": 34,
             "num_attention_heads": 16,
             "num_channels": 3,
             "intermediate_size": 5632,

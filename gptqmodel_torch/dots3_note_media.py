@@ -20,7 +20,7 @@ from .qwen2_vl import _vision_grid, _vision_rotary
 def _vision_config(config, text_width):
     settings = {
         "hidden_size": 1536, "intermediate_size": 4224, "moe_intermediate_size": 2112, "num_attention_heads": 24,
-        "num_hidden_layers": 42, "num_channels": 3, "patch_size": 14, "spatial_merge_size": 2,
+        "layers_hidden": 42, "num_channels": 3, "patch_size": 14, "spatial_merge_size": 2,
         "rms_norm_eps": 1e-5, "adapter_out_dim": 5120, "num_local_experts": 64,
         **config,
     }
@@ -28,7 +28,7 @@ def _vision_config(config, text_width):
     heads = config.get("num_heads", settings["num_attention_heads"])
     settings["num_attention_heads"] = _positive_int(heads, "vision num_attention_heads")
     width = _positive_int(settings["hidden_size"], "vision hidden_size")
-    count = _positive_int(settings["num_hidden_layers"], "vision num_hidden_layers")
+    count = _positive_int(settings["layers_hidden"], "vision num_hidden_layers")
     merge = _positive_int(settings["spatial_merge_size"], "vision spatial_merge_size")
     if (
         width % (4 * heads)
@@ -147,13 +147,13 @@ class _Dots3VisionTower(nn.Module):
 
 def _audio_config(config, text_width):
     settings = {
-        "hidden_size": 1280, "intermediate_size": 5120, "num_hidden_layers": 32, "num_attention_heads": 20,
+        "hidden_size": 1280, "intermediate_size": 5120, "layers_hidden": 32, "num_attention_heads": 20,
         "feature_size": 128, "downsample_hidden_size": 480, "hop_length": 160, "attention_bias": True,
         "adapter_out_dim": 5120, **config,
     }
     legacy = settings.get("whisper_config") or {}
     for old, key in (
-        ("d_model", "hidden_size"), ("encoder_ffn_dim", "intermediate_size"), ("encoder_layers", "num_hidden_layers"),
+        ("d_model", "hidden_size"), ("encoder_ffn_dim", "intermediate_size"), ("encoder_layers", "layers_hidden"),
         ("encoder_attention_heads", "num_attention_heads"), ("num_mel_bins", "feature_size"),
     ):
         settings[key] = _positive_int(legacy.get(old, settings[key]), "audio " + key)
@@ -211,7 +211,7 @@ class _Dots3AudioTower(nn.Module):
         channels = _positive_int(config["downsample_hidden_size"], "audio downsample_hidden_size")
         self.conv_stem.convs = nn.ModuleList(nn.Conv2d(inp, channels, 3, 2, 1) for inp in (1, channels, channels))
         self.conv_stem.conv_out = nn.Linear(channels * ((self.mel_bins + 7) // 8), width, bias=False)
-        self.layers = nn.ModuleList(_Dots3AudioLayer(config) for _ in range(config["num_hidden_layers"]))
+        self.layers = nn.ModuleList(_Dots3AudioLayer(config) for _ in range(config["layers_hidden"]))
         self.layer_norm = _RMSNorm(width, 1e-6)
         self.adapter = nn.Module()
         self.adapter.norm = nn.LayerNorm(width)

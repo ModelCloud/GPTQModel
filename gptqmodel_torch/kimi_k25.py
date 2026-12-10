@@ -31,7 +31,7 @@ def _moonvit_config(vision):
     config = dict(vision)
     for native, publisher, default in (
         ("hidden_size", "vt_hidden_size", 1152), ("intermediate_size", "vt_intermediate_size", 4304),
-        ("num_heads", "vt_num_attention_heads", 16), ("num_hidden_layers", "vt_num_hidden_layers", 27),
+        ("num_heads", "vt_num_attention_heads", 16), ("layers_hidden", "vt_num_hidden_layers", 27),
         ("pos_emb_height", "init_pos_emb_height", 64), ("pos_emb_width", "init_pos_emb_width", 64),
         ("pos_emb_time", "init_pos_emb_time", 4), ("patch_size", "patch_size", 14),
     ):
@@ -76,7 +76,7 @@ class _MoonViT(nn.Module):
         self.position_embedding = nn.Parameter(torch.empty(config["pos_emb_height"], config["pos_emb_width"], width))
         self.layers = nn.ModuleList(
             _Block(config, width, False, norm_eps=1e-5, split_qkv=True, rotary_fp32=False)
-            for _ in range(config["num_hidden_layers"])
+            for _ in range(config["layers_hidden"])
         )
         self.final_norm = nn.LayerNorm(width)
 
@@ -198,7 +198,7 @@ class StandaloneKimiK25(_ImageTokenDecoder):
             raise ValueError("Convert Kimi K2.5 publisher INT4 before loading the standalone model")
         self.config = dict(config)
         self.tied_weights = config.get("tie_word_embeddings", True)
-        vocab = text["vocab_size"]
+        vocab = text["vocab"]
         self.image_token_id = config.get("image_token_id", config.get("media_placeholder_token_id", 163605))
         self.video_token_id = config.get("video_token_id", 163840)
         if (

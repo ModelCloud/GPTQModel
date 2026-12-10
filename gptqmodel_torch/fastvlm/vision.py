@@ -96,7 +96,7 @@ def clip_config(config):
             "patch_size": patch,
             "hidden_size": hidden,
             "intermediate_size": intermediate,
-            "num_hidden_layers": layers,
+            "layers_hidden": layers,
             "num_attention_heads": heads,
         }
     else:
